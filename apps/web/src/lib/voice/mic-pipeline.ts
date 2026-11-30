@@ -767,16 +767,7 @@ export async function openMicPipeline(
   }
   const { watch, unwatch } = abortWatcher(signal);
   try {
-    const raw = await acquireUserMedia({
-      settings,
-      withVideo: false,
-      enhanced: denoiser !== "none",
-    });
-    watch(raw);
-    if (superseded()) {
-      releaseTracks(raw);
-      throw new Error(SUPERSEDED);
-    }
+    const raw = await captureMic(settings, denoiser !== "none", superseded, watch);
     const pipeline = await createMicPipeline(
       raw,
       settings,
@@ -821,13 +812,27 @@ async function reopenWithBrowserSuppression(
   if (superseded()) {
     throw new Error(SUPERSEDED);
   }
-  const plain = await acquireUserMedia({ settings, withVideo: false, enhanced: false });
-  watch(plain);
+  const plain = await captureMic(settings, false, superseded, watch);
+  return createMicPipeline(plain, settings, "none", null, undefined, signal);
+}
+
+/**
+ * Opens a microphone capture, with the browser's own processing off when
+ * `enhanced`. Released at once if the open was superseded meanwhile.
+ */
+async function captureMic(
+  settings: VoiceDeviceSettings,
+  enhanced: boolean,
+  superseded: () => boolean,
+  watch: (stream: MediaStream) => void,
+): Promise<MediaStream> {
+  const stream = await acquireUserMedia({ settings, withVideo: false, enhanced });
+  watch(stream);
   if (superseded()) {
-    releaseTracks(plain);
+    releaseTracks(stream);
     throw new Error(SUPERSEDED);
   }
-  return createMicPipeline(plain, settings, "none", null, undefined, signal);
+  return stream;
 }
 
 /**
