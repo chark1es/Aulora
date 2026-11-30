@@ -793,17 +793,8 @@ export async function openMicPipeline(
       // A pipeline that never started has a no-op `stop`, so release the first
       // capture explicitly before reopening.
       releaseTracks(raw);
-      if (superseded()) {
-        throw new Error(SUPERSEDED);
-      }
-      const plain = await acquireUserMedia({ settings, withVideo: false, enhanced: false });
-      watch(plain);
-      if (superseded()) {
-        releaseTracks(plain);
-        throw new Error(SUPERSEDED);
-      }
       return describePipeline(
-        await createMicPipeline(plain, settings, "none", null, undefined, signal),
+        await reopenWithBrowserSuppression(settings, superseded, watch, signal),
         settings,
         level,
         prepared,
@@ -818,6 +809,25 @@ export async function openMicPipeline(
     // An abort after this point must not touch an installed pipeline.
     unwatch();
   }
+}
+
+/** Opens the microphone again with only the browser's own suppression. */
+async function reopenWithBrowserSuppression(
+  settings: VoiceDeviceSettings,
+  superseded: () => boolean,
+  watch: (stream: MediaStream) => void,
+  signal: AbortSignal | undefined,
+): Promise<BuiltPipeline> {
+  if (superseded()) {
+    throw new Error(SUPERSEDED);
+  }
+  const plain = await acquireUserMedia({ settings, withVideo: false, enhanced: false });
+  watch(plain);
+  if (superseded()) {
+    releaseTracks(plain);
+    throw new Error(SUPERSEDED);
+  }
+  return createMicPipeline(plain, settings, "none", null, undefined, signal);
 }
 
 /**
