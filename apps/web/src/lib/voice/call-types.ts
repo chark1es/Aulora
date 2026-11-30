@@ -3,11 +3,13 @@ import type {
   CallEndNotice,
   CallView,
   FeatureFlags,
+  NoiseSuppressionLevel,
   VoiceDeviceSettings,
   VoicePort,
   VoiceSubscriptions,
 } from "@aulora/core";
 import type { VoiceLevelsStore } from "./levels";
+import type { MicFallback } from "./mic-pipeline";
 
 export interface VoiceLocalState {
   readonly muted: boolean;
@@ -68,6 +70,17 @@ export interface VoiceSnapshot {
    * the call tears down until dismissed or a new call starts.
    */
   readonly endedNotice: CallEndNotice | null;
+  /**
+   * What the open microphone is actually running: `active` is the noise
+   * suppression level, `fallback` says why it is below the one chosen, and
+   * `stale` is set when it was opened for other settings than the current ones
+   * (a reopen failed). `null` while there is no microphone.
+   */
+  readonly micProcessing: {
+    readonly active: NoiseSuppressionLevel;
+    readonly fallback: MicFallback | null;
+    readonly stale: boolean;
+  } | null;
 }
 
 export interface VoiceEngineOptions {

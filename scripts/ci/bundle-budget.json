@@ -70,6 +70,10 @@
       "raw": 3712,
       "gzip": 1664
     },
+    "assets/deepfilter.wasm": {
+      "raw": 6732992,
+      "gzip": 1770304
+    },
     "assets/DesktopContextMenuPolicy.js": {
       "raw": 5632,
       "gzip": 2432
@@ -97,6 +101,10 @@
     "assets/hooks.js": {
       "raw": 6336,
       "gzip": 2496
+    },
+    "assets/hush-worklet.js": {
+      "raw": 11968,
+      "gzip": 3968
     },
     "assets/Icon.js": {
       "raw": 41536,
@@ -275,8 +283,8 @@
       "gzip": 384
     },
     "assets/TranscriptionNoticeView.js": {
-      "raw": 108736,
-      "gzip": 33152
+      "raw": 121344,
+      "gzip": 37248
     },
     "assets/TranscriptionOrbCanvas.js": {
       "raw": 28352,
@@ -344,8 +352,8 @@
     "gzip": 228608
   },
   "total": {
-    "raw": 19004224,
-    "gzip": 6098560
+    "raw": 25770368,
+    "gzip": 7879808
   },
   "lazyOnly": [
     {
@@ -372,6 +380,16 @@
       "match": "rnnoise",
       "contentMarkers": ["rnnoise"],
       "reason": "RNNoise noise suppression is loaded by the audio pipeline on demand."
+    },
+    {
+      "match": "deepfilter",
+      "contentMarkers": ["deepfilter"],
+      "reason": "The Voice isolation runtime is fetched only once the user has downloaded its model."
+    },
+    {
+      "match": "hush-worklet",
+      "contentMarkers": ["aulora-hush"],
+      "reason": "The Voice isolation worklet is loaded by the audio pipeline on demand."
     }
   ]
 }

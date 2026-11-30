@@ -52,6 +52,7 @@ describe("micProcessingKey", () => {
     expect(
       micProcessingKey({ ...DEFAULT_VOICE_SETTINGS, enhancedNoiseSuppression: true }),
     ).not.toBe(base);
+    expect(micProcessingKey({ ...DEFAULT_VOICE_SETTINGS, voiceIsolation: true })).not.toBe(base);
   });
 
   it("ignores settings that apply without reopening the microphone", () => {

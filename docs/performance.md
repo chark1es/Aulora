@@ -32,7 +32,7 @@ reviewed reason.
   Dynamic imports are deliberately not followed.
 - Heavy on-demand libraries must stay out of that initial graph: LiveKit,
   MediaPipe tasks-vision, the MediaPipe WebAssembly loader, the selfie
-  segmentation model, and RNNoise. The guard checks emitted chunk names and
+  segmentation model, RNNoise, and DeepFilterNet (Hush). The guard checks emitted chunk names and
   also scans initial-graph code for their markers, so renaming a chunk or
   merging a library into the entry chunk still fails.
 - A stale chunk entry only warns: a removed chunk is not a performance
@@ -126,7 +126,7 @@ bun run perf:embed -- --update-budget
 ```
 
 Bulk assets that the shell does not need offline should be fetched on demand
-instead. The MediaPipe and RNNoise assets are kept on purpose: the shell's
+instead. The MediaPipe, RNNoise and DeepFilterNet assets are kept on purpose: the shell's
 no-remote-code CSP cannot re-fetch them from the workspace origin.
 
 ## End-to-end tests

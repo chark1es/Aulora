@@ -63,6 +63,7 @@ vi.mock("../lib/voice/mic-pipeline", () => ({
     };
   },
   micProcessingKey: () => "processing",
+  subscribeVoiceIsolationAvailable: () => () => {},
 }));
 
 vi.mock("../lib/voice/local-camera", () => ({

@@ -64,6 +64,16 @@ export const DEFAULT_LAZY_ONLY = [
     contentMarkers: ["rnnoise"],
     reason: "RNNoise noise suppression is loaded by the audio pipeline on demand.",
   },
+  {
+    match: "deepfilter",
+    contentMarkers: ["deepfilter"],
+    reason: "The Voice isolation runtime is fetched only once the user has downloaded its model.",
+  },
+  {
+    match: "hush-worklet",
+    contentMarkers: ["aulora-hush"],
+    reason: "The Voice isolation worklet is loaded by the audio pipeline on demand.",
+  },
 ];
 
 /**

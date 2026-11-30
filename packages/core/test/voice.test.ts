@@ -25,6 +25,8 @@ import {
   memoryVoiceSettingsStore,
   mergeVoiceSettings,
   networkQuality,
+  noiseSuppressionFlags,
+  noiseSuppressionLevel,
   resolutionConstraints,
   saveVoiceSettings,
   shouldOffer,
@@ -106,6 +108,37 @@ describe("voice settings", () => {
     expect(merged.streamResolution).toBe("1080p");
     expect(merged.streamFrameRate).toBe(60);
     expect(merged.streamAudio).toBe(true);
+  });
+
+  it("defaults voice isolation off and keeps stored settings without it valid", () => {
+    expect(DEFAULT_VOICE_SETTINGS.voiceIsolation).toBe(false);
+    expect(mergeVoiceSettings({ enhancedNoiseSuppression: true }).voiceIsolation).toBe(false);
+    expect(mergeVoiceSettings({ voiceIsolation: true }).voiceIsolation).toBe(true);
+    expect(mergeVoiceSettings({ voiceIsolation: "yes" as never }).voiceIsolation).toBe(false);
+  });
+
+  it("derives the noise suppression level, the most specific flag winning", () => {
+    const flags = (noiseSuppression: boolean, enhanced: boolean, isolation: boolean) => ({
+      noiseSuppression,
+      enhancedNoiseSuppression: enhanced,
+      voiceIsolation: isolation,
+    });
+    expect(noiseSuppressionLevel(flags(false, true, true))).toBe("off");
+    expect(noiseSuppressionLevel(flags(true, false, false))).toBe("standard");
+    expect(noiseSuppressionLevel(flags(true, true, false))).toBe("enhanced");
+    expect(noiseSuppressionLevel(flags(true, true, true))).toBe("voiceIsolation");
+    expect(noiseSuppressionLevel(flags(true, false, true))).toBe("voiceIsolation");
+  });
+
+  it("writes consistent flags for every level", () => {
+    for (const level of ["off", "standard", "enhanced", "voiceIsolation"] as const) {
+      expect(noiseSuppressionLevel(noiseSuppressionFlags(level))).toBe(level);
+    }
+    expect(noiseSuppressionFlags("voiceIsolation")).toEqual({
+      noiseSuppression: true,
+      enhancedNoiseSuppression: false,
+      voiceIsolation: true,
+    });
   });
 
   it("rejects an unknown effect, quality or malformed backdrop id", () => {

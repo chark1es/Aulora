@@ -158,6 +158,7 @@ const EMPTY_SNAPSHOT: VoiceSnapshot = {
   mediaError: null,
   qualityNotice: null,
   endedNotice: null,
+  micProcessing: null,
 };
 
 export interface VoiceProviderProps {

@@ -6,8 +6,8 @@
 // web build to `apps/web/dist-desktop` without that duplicate and points
 // `frontendDist` at it.
 //
-// The on-demand call-effect assets (MediaPipe/RNNoise WebAssembly and the
-// selfie segmentation model) are deliberately KEPT: under the shell's
+// The on-demand call-effect assets (MediaPipe/RNNoise/DeepFilterNet WebAssembly and
+// the selfie segmentation model) are deliberately KEPT: under the shell's
 // no-remote-code CSP (`script-src 'self' 'wasm-unsafe-eval'`) they cannot be
 // re-fetched from the workspace origin, so dropping them from the embed would
 // silently disable background blur and noise suppression. Shrinking the embed

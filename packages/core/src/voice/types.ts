@@ -58,6 +58,14 @@ export interface VoiceDeviceSettings {
    * the signal is not processed twice.
    */
   readonly enhancedNoiseSuppression: boolean;
+  /**
+   * Runs the Hush speech-enhancement model on the microphone, which removes
+   * background voices as well as noise. Web and desktop only, and only once the
+   * user has downloaded the model to the device; otherwise the client falls
+   * back to the next level down. Selected together with `noiseSuppression` and
+   * `enhancedNoiseSuppression` (see `noiseSuppressionLevel`).
+   */
+  readonly voiceIsolation: boolean;
   readonly autoGainControl: boolean;
   /** Input gain applied client-side, 0..2 (1 is unity). */
   readonly inputVolume: number;

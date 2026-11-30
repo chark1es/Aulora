@@ -23,10 +23,14 @@ chat.example.com {
 		# scripts: the theme bootstrap lives in /theme-boot.js, so `script-src
 		# 'self'` is enough, plus 'wasm-unsafe-eval' so the call engine can
 		# compile WebAssembly (noise suppression, background blur); it does not
-		# allow JavaScript eval. The optional screen-streaming server is reached
+		# allow JavaScript eval. `https://huggingface.co https://*.hf.co` in
+		# `connect-src` is only for the optional "Voice isolation" noise
+		# suppression, whose model a user downloads once from Hugging Face; drop
+		# them if you do not want to offer it (the option then cannot download).
+		# The optional screen-streaming server is reached
 		# at <web origin>/livekit, so `'self'` already covers it. Inter and
 		# JetBrains Mono are self-hosted under /assets, so `font-src 'self'`.
-		Content-Security-Policy "default-src 'self'; base-uri 'self'; frame-ancestors 'none'; object-src 'none'; img-src 'self' data: blob:; font-src 'self'; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self' https://convex.example.com wss://convex.example.com"
+		Content-Security-Policy "default-src 'self'; base-uri 'self'; frame-ancestors 'none'; object-src 'none'; img-src 'self' data: blob:; font-src 'self'; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self' https://convex.example.com wss://convex.example.com https://huggingface.co https://*.hf.co"
 	}
 
 	# Better Auth must be same-origin as the web app so the session cookie is
