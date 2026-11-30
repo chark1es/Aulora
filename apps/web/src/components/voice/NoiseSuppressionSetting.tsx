@@ -351,7 +351,13 @@ export function NoiseSuppressionSetting() {
                   : "Enhanced"}{" "}
               is used instead.
             </Text>
-            <Button size="sm" variant="secondary" onClick={() => setPanel({ kind: "consent" })}>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => {
+                setPanel({ kind: "consent" });
+              }}
+            >
               Download model
             </Button>
           </div>

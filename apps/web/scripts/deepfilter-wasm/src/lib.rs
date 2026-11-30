@@ -23,7 +23,7 @@ static mut LAST_ERROR: String = String::new();
 fn set_error(message: String) {
     // SAFETY: wasm32-unknown-unknown without atomics is single threaded.
     #[allow(static_mut_refs)]
-    unsafe {
+    unsafe { // nosemgrep -- single-threaded wasm32 global, see the SAFETY note on `set_error`
         LAST_ERROR = message;
     }
 }
@@ -50,7 +50,7 @@ pub unsafe extern "C" fn df_dealloc(ptr: *mut u8, len: usize) {
 #[no_mangle]
 pub extern "C" fn df_error_ptr() -> *const u8 {
     #[allow(static_mut_refs)]
-    unsafe {
+    unsafe { // nosemgrep -- single-threaded wasm32 global, see the SAFETY note on `set_error`
         LAST_ERROR.as_ptr()
     }
 }
@@ -58,7 +58,7 @@ pub extern "C" fn df_error_ptr() -> *const u8 {
 #[no_mangle]
 pub extern "C" fn df_error_len() -> usize {
     #[allow(static_mut_refs)]
-    unsafe {
+    unsafe { // nosemgrep -- single-threaded wasm32 global, see the SAFETY note on `set_error`
         LAST_ERROR.len()
     }
 }
@@ -180,7 +180,7 @@ fn fill_seed(buf: &mut [u8]) -> Result<(), getrandom::Error> {
     static mut STATE: u64 = 0x9E37_79B9_7F4A_7C15;
     for byte in buf.iter_mut() {
         // SAFETY: single threaded, see `set_error`.
-        unsafe {
+        unsafe { // nosemgrep -- single-threaded wasm32 global, see the SAFETY note on `set_error`
             STATE ^= STATE << 13;
             STATE ^= STATE >> 7;
             STATE ^= STATE << 17;

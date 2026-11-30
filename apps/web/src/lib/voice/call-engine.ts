@@ -1260,6 +1260,29 @@ export class VoiceEngine {
     void this.reacquireMic();
   }
 
+  /** Swaps a reopened microphone in for the previous one. */
+  private installReacquiredMic(pipeline: MicPipeline, processingKey: string): void {
+    const previousPipeline = this.micPipeline;
+    const previousStream = this.micStream;
+    this.micPipeline = pipeline;
+    this.micStream = this.micPipeline.stream;
+    this.micProcessingKey = processingKey;
+    this.micPendingTarget = null;
+    this.micFailedTarget = null;
+    // Volume and gate changes made while the mic was opening.
+    pipeline.setSettings(this.getSettings());
+    this.onMicInstalled(pipeline);
+    previousPipeline?.stop();
+    previousStream?.getTracks().forEach((track) => {
+      track.stop();
+    });
+    this.mediaError = null;
+    this.applyMicEnabled();
+    this.startLevelMeter();
+    this.emit();
+    this.recheckVoiceIsolation();
+  }
+
   /** `retry` is set for the timed reopen after a crash, which keeps counting attempts. */
   private async reacquireMic(retry = false): Promise<void> {
     const { epoch, request, signal } = this.beginMicRequest(retry);
@@ -1280,25 +1303,7 @@ export class VoiceEngine {
         releasePipeline(pipeline);
         return;
       }
-      const previousPipeline = this.micPipeline;
-      const previousStream = this.micStream;
-      this.micPipeline = pipeline;
-      this.micStream = this.micPipeline.stream;
-      this.micProcessingKey = processingKey;
-      this.micPendingTarget = null;
-      this.micFailedTarget = null;
-      // Volume and gate changes made while the mic was opening.
-      pipeline.setSettings(this.getSettings());
-      this.onMicInstalled(pipeline);
-      previousPipeline?.stop();
-      previousStream?.getTracks().forEach((track) => {
-        track.stop();
-      });
-      this.mediaError = null;
-      this.applyMicEnabled();
-      this.startLevelMeter();
-      this.emit();
-      this.recheckVoiceIsolation();
+      this.installReacquiredMic(pipeline, processingKey);
     } catch (error) {
       if (epoch !== this.callEpoch || request !== this.micRequest) {
         return;

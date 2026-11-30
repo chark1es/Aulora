@@ -193,6 +193,33 @@ async function readBody(
   return bytes;
 }
 
+/** Fetches the model file, reporting progress, without checking or storing it. */
+async function fetchModelBytes(
+  onProgress: (fraction: number) => void,
+  signal: AbortSignal,
+  spec: HushModelSpec,
+): Promise<Uint8Array<ArrayBuffer>> {
+  try {
+    const response = await fetch(spec.url, {
+      signal,
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+    });
+    if (!response.ok) {
+      throw new HushModelError(`The download failed (HTTP ${response.status}).`, "network");
+    }
+    return await readBody(response, spec, onProgress, signal);
+  } catch (error) {
+    if (signal.aborted) {
+      throw signal.reason ?? error;
+    }
+    if (error instanceof HushModelError) {
+      throw error;
+    }
+    throw new HushModelError("Could not reach Hugging Face. Check your connection.", "network");
+  }
+}
+
 /**
  * Downloads the model, checks its size and SHA-256, and stores it. Nothing is
  * stored unless the whole file verified. `onProgress` gets 0..1. Rejects with
@@ -208,26 +235,7 @@ export async function downloadHushModel(
   if (!hushModelStorageAvailable() || storage === null) {
     throw new HushModelError("This browser cannot keep the model on your device.", "storage");
   }
-  let bytes: Uint8Array<ArrayBuffer>;
-  try {
-    const response = await fetch(spec.url, {
-      signal,
-      credentials: "omit",
-      referrerPolicy: "no-referrer",
-    });
-    if (!response.ok) {
-      throw new HushModelError(`The download failed (HTTP ${response.status}).`, "network");
-    }
-    bytes = await readBody(response, spec, onProgress, signal);
-  } catch (error) {
-    if (signal.aborted) {
-      throw signal.reason ?? error;
-    }
-    if (error instanceof HushModelError) {
-      throw error;
-    }
-    throw new HushModelError("Could not reach Hugging Face. Check your connection.", "network");
-  }
+  const bytes = await fetchModelBytes(onProgress, signal, spec);
   if (!(await matchesModel(bytes, spec))) {
     throw new HushModelError(
       "The downloaded file did not match the expected checksum, so it was discarded.",

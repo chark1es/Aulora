@@ -761,41 +761,11 @@ export async function openMicPipeline(
 ): Promise<MicPipeline> {
   const superseded = () => signal?.aborted === true || !isCurrent();
   const level = noiseSuppressionLevel(settings);
-  let denoiser: Denoiser = "none";
-  let hush: HushAssets | null = null;
-  let prepared: PreparedHush | null = null;
-  if (level === "voiceIsolation") {
-    prepared = await prepareHush();
-    hush = prepared.assets;
-    if (hush !== null) {
-      denoiser = "hush";
-    }
-  }
-  if (
-    denoiser === "none" &&
-    (level === "voiceIsolation" || level === "enhanced") &&
-    (await enhancedNoiseSuppressionAvailable())
-  ) {
-    denoiser = "rnnoise";
-  }
+  const { denoiser, hush, prepared } = await chooseDenoiser(level);
   if (superseded()) {
     throw new Error(SUPERSEDED);
   }
-  // Stops a capture the moment the signal aborts, even while the fallback
-  // steps below are still awaiting something slow.
-  const stopOnAbort: (() => void)[] = [];
-  const watch = (stream: MediaStream) => {
-    if (signal === undefined) {
-      return;
-    }
-    if (signal.aborted) {
-      releaseTracks(stream);
-      return;
-    }
-    const onAbort = () => releaseTracks(stream);
-    signal.addEventListener("abort", onAbort, { once: true });
-    stopOnAbort.push(() => signal.removeEventListener("abort", onAbort));
-  };
+  const { watch, unwatch } = abortWatcher(signal);
   try {
     const raw = await acquireUserMedia({
       settings,
@@ -846,10 +816,62 @@ export async function openMicPipeline(
     return describePipeline(pipeline, settings, level, prepared);
   } finally {
     // An abort after this point must not touch an installed pipeline.
+    unwatch();
+  }
+}
+
+/**
+ * Picks the denoiser to try: Hush when Voice isolation is asked for and its
+ * assets are ready, else RNNoise when it can run, else none.
+ */
+async function chooseDenoiser(level: NoiseSuppressionLevel): Promise<{
+  denoiser: Denoiser;
+  hush: HushAssets | null;
+  prepared: PreparedHush | null;
+}> {
+  let prepared: PreparedHush | null = null;
+  if (level === "voiceIsolation") {
+    prepared = await prepareHush();
+    if (prepared.assets !== null) {
+      return { denoiser: "hush", hush: prepared.assets, prepared };
+    }
+  }
+  if (
+    (level === "voiceIsolation" || level === "enhanced") &&
+    (await enhancedNoiseSuppressionAvailable())
+  ) {
+    return { denoiser: "rnnoise", hush: null, prepared };
+  }
+  return { denoiser: "none", hush: null, prepared };
+}
+
+/**
+ * Stops a capture the moment `signal` aborts, even while later steps are still
+ * awaiting something slow. `unwatch` removes every listener added.
+ */
+function abortWatcher(signal: AbortSignal | undefined): {
+  watch: (stream: MediaStream) => void;
+  unwatch: () => void;
+} {
+  const stopOnAbort: (() => void)[] = [];
+  const watch = (stream: MediaStream) => {
+    if (signal === undefined) {
+      return;
+    }
+    if (signal.aborted) {
+      releaseTracks(stream);
+      return;
+    }
+    const onAbort = () => releaseTracks(stream);
+    signal.addEventListener("abort", onAbort, { once: true });
+    stopOnAbort.push(() => signal.removeEventListener("abort", onAbort));
+  };
+  const unwatch = () => {
     for (const remove of stopOnAbort) {
       remove();
     }
-  }
+  };
+  return { watch, unwatch };
 }
 
 /**

@@ -12,6 +12,7 @@ const LICENSE_DIR = /^licen[cs]es?$/i;
 /** License and notice files of a crate: top-level ones plus those in license directories. */
 function licenseFiles(dir, nested = false) {
   const found = [];
+  // eslint-disable-next-line security/detect-non-literal-fs-filename -- A crate directory from `cargo metadata` (the local registry), or a license directory inside it.
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const path = join(dir, entry.name);
     if (entry.isFile() && (nested || LICENSE_FILE.test(entry.name))) {
@@ -95,6 +96,7 @@ const texts = new Map();
 for (const pkg of crates) {
   const dir = dirname(pkg.manifest_path);
   const found = licenseFiles(dir).map((path) =>
+    // eslint-disable-next-line security/detect-non-literal-fs-filename -- A license file found inside a crate directory from `cargo metadata`.
     readFileSync(path, "utf8").replace(/\r\n/g, "\n").trim(),
   );
   if (found.length === 0) {
