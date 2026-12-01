@@ -47,7 +47,7 @@ The `quality` job enforces three guards after the workspace build:
 
 - `bun run perf:bundle` compares every `apps/web/dist` asset, the initial chunk
   graph, and total bundle size with the committed budget, and fails if LiveKit,
-  MediaPipe or RNNoise becomes reachable from the initial graph.
+  MediaPipe, RNNoise or DeepFilterNet (Hush) becomes reachable from the initial graph.
 - `bun run perf:embed` checks the frontend Tauri embeds against its size
   ceiling.
 - `bun run perf:convex` rejects new unbounded Convex reads; it runs as part of

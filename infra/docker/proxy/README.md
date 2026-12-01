@@ -175,7 +175,7 @@ Content-Security-Policy:
   media-src 'self' blob:;
   style-src 'self' 'unsafe-inline';
   script-src 'self' 'wasm-unsafe-eval';
-  connect-src 'self' https://convex.example.com wss://convex.example.com wss:
+  connect-src 'self' https://convex.example.com wss://convex.example.com wss: https://huggingface.co https://*.hf.co
 ```
 
 `font-src 'self'` covers the app's typefaces: Inter and JetBrains Mono are
@@ -184,14 +184,20 @@ the same year-long `immutable` cache as the scripts), and no font is loaded
 from a third-party CDN.
 `style-src` needs `'unsafe-inline'` for the Tailwind runtime-injected theme
 variables; `script-src` is `'self'` plus `'wasm-unsafe-eval'`. The latter only
-lets the call engine compile its WebAssembly modules (RNNoise noise suppression
-and the background-blur model runtime); it does not permit JavaScript `eval`.
+lets the call engine compile its WebAssembly modules (RNNoise and Voice isolation
+noise suppression, and the background-blur model runtime); it does not permit JavaScript `eval`.
 Serve `.wasm` as `application/wasm` (the bundled nginx already does). The theme bootstrap in `index.html`
 is an inline script — either hash it, serve it as a file, or add a nonce before
 locking `script-src` down to `'self'` (see `Caddyfile.example` for the note).
-Tighten `connect-src` to exactly your Convex origins. For a **single-host**
+`https://huggingface.co https://*.hf.co` in `connect-src` are only needed for the
+optional "Voice isolation" noise suppression: when a user chooses it, the client
+downloads the Hush model (8.6 MB) once from Hugging Face (`huggingface.co`
+redirects to a `*.hf.co` CDN host), verifies its SHA-256 and keeps it on the
+device. Remove them if you do not want to allow that download; the rest of
+noise suppression is unaffected and no audio is ever sent to Hugging Face.
+Tighten `connect-src` to your Convex origins (plus those two hosts if you keep Voice isolation). For a **single-host**
 deployment (Convex proxied at `<web origin>/api/*`, see contract item 4),
-`connect-src 'self' wss:` is sufficient and no Convex host is needed. Calls are
+`connect-src 'self' wss:` is sufficient and no Convex host is needed (add `https://huggingface.co https://*.hf.co` if you use Voice isolation). Calls are
 peer-to-peer
 WebRTC with signalling over Convex, so `connect-src` must allow `wss:` and
 `media-src` must allow `blob:` for the call UI's local/recorded tracks;

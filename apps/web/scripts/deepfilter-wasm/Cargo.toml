@@ -1,0 +1,31 @@
+[package]
+name = "aulora-deepfilter-wasm"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "PolyForm-Noncommercial-1.0.0"
+description = "A dependency-free WebAssembly build of DeepFilterNet's libDF runtime for Aulora's optional voice isolation."
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# `upstream/` is a checkout of Rikorose/DeepFilterNet at the commit pinned in
+# build.sh. Only the `tract` feature is used, so no model is compiled in and no
+# wasm-bindgen glue is needed.
+deep_filter = { path = "upstream/libDF", default-features = false, features = ["tract"] }
+
+ndarray = "0.15"
+# Some dependency seeds hash maps; there is no entropy source without JS imports,
+# so a custom (non-cryptographic) one is registered in src/lib.rs.
+getrandom = { version = "0.2", features = ["custom"] }
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# Keep this crate out of any parent workspace.
+[workspace]

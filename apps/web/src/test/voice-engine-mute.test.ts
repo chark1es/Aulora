@@ -35,6 +35,7 @@ vi.mock("../lib/voice/mic-pipeline", () => ({
     stop: () => {},
   }),
   micProcessingKey: () => "processing",
+  subscribeVoiceIsolationAvailable: () => () => {},
 }));
 
 vi.mock("../lib/voice/media", () => ({

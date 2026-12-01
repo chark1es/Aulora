@@ -367,6 +367,8 @@ function verifyPrepareFrontend() {
     "selfie_segmenter_",
     "rnnoise-",
     "rnnoise_",
+    "deepfilter-",
+    "hush-worklet-",
   ]) {
     check(
       `prepare-frontend.mjs must keep the effect asset ${pattern}`,

@@ -35,6 +35,8 @@ test("keeps the app shell, vendors, effect assets and unrelated files", () => {
     "assets/selfie_segmenter_landscape-C0qNgSaC.tflite",
     "assets/rnnoise-lVVwgm0Y.wasm",
     "assets/rnnoise_simd-BsE3sPy6.wasm",
+    "assets/deepfilter-CNR9-3B-.wasm",
+    "assets/hush-worklet-Mxg_-KF_.js",
   ];
   for (const path of kept) {
     expect(isExcludedDesktopAsset(path)).toBe(false);

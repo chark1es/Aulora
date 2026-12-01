@@ -8,6 +8,7 @@ import {
   type FeatureFlags,
   isCallElsewhereError,
   isOnThisDevice,
+  noiseSuppressionLevel,
   resolutionConstraints,
   type SfuAccess,
   streamProfile,
@@ -22,7 +23,12 @@ import { IceServerSource } from "./ice-servers";
 import { type LinkQuality, VoiceLevelsStore } from "./levels";
 import { LocalCamera } from "./local-camera";
 import { applySinkId, createLevelMeter } from "./media";
-import { type MicPipeline, micProcessingKey, openMicPipeline } from "./mic-pipeline";
+import {
+  type MicPipeline,
+  micProcessingKey,
+  openMicPipeline,
+  subscribeVoiceIsolationAvailable,
+} from "./mic-pipeline";
 import { DEFAULT_ICE, PeerMesh } from "./peer-mesh";
 import { ScreenShare } from "./screen-share";
 import { SfuCall } from "./sfu-call";
@@ -95,6 +101,20 @@ function releasePipeline(pipeline: MicPipeline): void {
   }
 }
 
+const VOICE_ISOLATION_FAILED =
+  "Voice isolation could not start, so your microphone uses the next noise suppression level. Reload the page to try again.";
+const VOICE_ISOLATION_RETRYING =
+  "Voice isolation could not start yet, so your microphone uses the next noise suppression level. It will switch over when it is ready.";
+/** Waits before each automatic reopen of a microphone that was lost to a Hush crash. */
+const CRASH_RETRY_DELAYS_MS = [2_000, 5_000, 15_000];
+
+const VOICE_ISOLATION_CRASHED =
+  "Voice isolation stopped working. Your microphone now uses the next noise suppression level.";
+
+function micTarget(settings: VoiceDeviceSettings, processingKey: string): string {
+  return `${settings.inputDeviceId ?? ""}|${processingKey}`;
+}
+
 export class VoiceEngine {
   private readonly port: VoicePort;
   private readonly subscriptions: VoiceSubscriptions;
@@ -117,6 +137,29 @@ export class VoiceEngine {
   private micStream: MediaStream | null = null;
   private micPipeline: MicPipeline | null = null;
   private micProcessingKey = "";
+  /** Input and processing the in-flight mic open was started for; null when none. */
+  private micPendingTarget: string | null = null;
+  /** Target of the latest open that failed with nothing installed; null otherwise. */
+  private micFailedTarget: string | null = null;
+  /** Bumped per applySettings call so an older call does not undo a newer one. */
+  private settingsGeneration = 0;
+  /** Aborted when the in-flight mic open is superseded or the call ends. */
+  private micAbort: AbortController | null = null;
+  /** Set once a crashed pipeline was released, until a microphone is installed again. */
+  private crashReleased = false;
+  private crashRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  private crashRetryAttempt = 0;
+  /** The pipeline whose Hush crashed, until another one is installed. */
+  private micDead: MicPipeline | null = null;
+  /** The error shown when a mic open failed; cleared once a mic is installed. */
+  private micErrorMessage: string | null = null;
+  /** Voice isolation became available while a mic open was pending. */
+  private voiceIsolationRecheck = false;
+  private readonly availableUnsub: () => void;
+  /** The Voice isolation failure notice is shown once per engine. */
+  private voiceIsolationNoticeShown = false;
+  /** Counts microphone opens; only the latest one may be installed. */
+  private micRequest = 0;
   /** The audio track peers currently receive, or `null` while we send nothing. */
   private micSending: MediaStreamTrack | null = null;
   /** Serializes sender swaps so quick mute/unmute lands in the requested order. */
@@ -181,6 +224,9 @@ export class VoiceEngine {
     this.getFlags = options.getFeatureFlags ?? (() => DEFAULT_FEATURE_FLAGS);
     this.onError = options.onError ?? (() => undefined);
     this.levels = options.levels ?? new VoiceLevelsStore();
+    this.availableUnsub = subscribeVoiceIsolationAvailable(() => {
+      this.onVoiceIsolationAvailable();
+    });
     this.ice = new IceServerSource({
       base: () => this.getIceServers(),
       fetchTurn: async () => (await this.port.turnCredentials?.()) ?? null,
@@ -350,6 +396,23 @@ export class VoiceEngine {
       mediaError: this.mediaError,
       qualityNotice: this.qualityNotice,
       endedNotice: this.endedNotice,
+      micProcessing: this.micProcessing(),
+    };
+  }
+
+  private micProcessing(): VoiceSnapshot["micProcessing"] {
+    const pipeline = this.micPipeline;
+    if (pipeline === null) {
+      return null;
+    }
+    return {
+      active: pipeline.level,
+      fallback: pipeline.fallback,
+      // A reopen for the current settings is not under way, yet the open mic
+      // was made for others: that reopen failed.
+      stale:
+        this.micPendingTarget === null &&
+        this.micProcessingKey !== micProcessingKey(this.getSettings()),
     };
   }
 
@@ -595,7 +658,8 @@ export class VoiceEngine {
     void this.port
       .updateParticipant({
         callId,
-        muted: settings.joinMuted,
+        // The user may have toggled mute while the microphone was opening.
+        muted: this.local.muted,
         ...(this.sfuAllowed() ? { sfuCall: true } : {}),
       })
       .catch(() => undefined);
@@ -643,12 +707,22 @@ export class VoiceEngine {
     this.sfuSpeaking.clear();
     this.stopLevelMeter();
     this.levels.reset();
+    this.micAbort?.abort();
+    this.micAbort = null;
+    this.cancelCrashRetry();
+    this.crashRetryAttempt = 0;
+    this.crashReleased = false;
+    this.micDead = null;
+    this.micErrorMessage = null;
+    this.voiceIsolationRecheck = false;
     this.micPipeline?.stop();
     this.micPipeline = null;
     this.micStream?.getTracks().forEach((track) => {
       track.stop();
     });
     this.micStream = null;
+    this.micPendingTarget = null;
+    this.micFailedTarget = null;
     this.micSending = null;
     this.micSync = Promise.resolve();
     this.camera.close();
@@ -674,32 +748,155 @@ export class VoiceEngine {
 
   private async acquireMic(): Promise<void> {
     this.mediaError = null;
-    const epoch = this.callEpoch;
+    const { epoch, request, signal } = this.beginMicRequest(false);
+    const settings = this.getSettings();
+    const processingKey = micProcessingKey(settings);
+    this.micPendingTarget = micTarget(settings, processingKey);
+    this.emit();
+    const pipelineRef: { current: MicPipeline | null } = { current: null };
     try {
-      const pipeline = await openMicPipeline(this.getSettings());
-      if (epoch !== this.callEpoch) {
-        // The call ended while the browser opened the microphone: release it
-        // rather than leaving a capture running for a call that is gone.
+      const pipeline = await openMicPipeline(
+        settings,
+        () => this.onDenoiserFailed(pipelineRef),
+        () => epoch === this.callEpoch && request === this.micRequest,
+        signal,
+      );
+      pipelineRef.current = pipeline;
+      if (epoch !== this.callEpoch || request !== this.micRequest) {
+        // The call ended (or a newer open superseded this one) while the browser
+        // opened the microphone: release it rather than leave a capture running.
         releasePipeline(pipeline);
         return;
       }
       this.micPipeline = pipeline;
       this.micStream = pipeline.stream;
-      this.micProcessingKey = micProcessingKey(this.getSettings());
+      this.micProcessingKey = processingKey;
+      this.micPendingTarget = null;
+      this.micFailedTarget = null;
+      // Volume and gate changes made while the mic was opening.
+      pipeline.setSettings(this.getSettings());
+      this.onMicInstalled(pipeline);
     } catch (error) {
-      if (epoch !== this.callEpoch) {
+      if (epoch !== this.callEpoch || request !== this.micRequest) {
         return;
       }
+      this.micPendingTarget = null;
       // Surface why media is unavailable; the call still connects for others.
       this.mediaError = mediaMessage(error);
+      if (this.recoverFromCrash()) {
+        return;
+      }
+      this.micFailedTarget = micTarget(settings, processingKey);
       this.micStream = null;
       this.micPipeline = null;
+      this.recheckVoiceIsolation();
       return;
     }
     this.startLevelMeter();
     // A peer may have been created (and offered) before the mic resolved; give
     // it the real track now that we have it. `replaceTrack` needs no renegotiation.
     this.applyMicEnabled();
+    this.recheckVoiceIsolation();
+  }
+
+  /**
+   * Starts a mic request: a newer one cancels the one in flight (its mic is
+   * released at once) and any automatic reopen waiting to run. A crash retry
+   * keeps counting its attempts; any other request starts over.
+   */
+  private beginMicRequest(retry: boolean): {
+    readonly epoch: number;
+    readonly request: number;
+    readonly signal: AbortSignal;
+  } {
+    this.cancelCrashRetry();
+    if (!retry) {
+      this.crashRetryAttempt = 0;
+    }
+    this.micAbort?.abort();
+    const controller = new AbortController();
+    this.micAbort = controller;
+    return { epoch: this.callEpoch, request: ++this.micRequest, signal: controller.signal };
+  }
+
+  private cancelCrashRetry(): void {
+    if (this.crashRetryTimer !== null) {
+      clearTimeout(this.crashRetryTimer);
+      this.crashRetryTimer = null;
+    }
+  }
+
+  /** Bookkeeping shared by every install of a new pipeline. */
+  private onMicInstalled(pipeline: MicPipeline): void {
+    this.micDead = null;
+    this.crashReleased = false;
+    this.crashRetryAttempt = 0;
+    if (
+      this.error !== null &&
+      (this.error === this.micErrorMessage || this.error === VOICE_ISOLATION_CRASHED)
+    ) {
+      this.error = null;
+    }
+    this.micErrorMessage = null;
+    this.noticeVoiceIsolationFailed(pipeline);
+  }
+
+  /**
+   * After a failed open: if a crashed pipeline is still installed or was
+   * released, send nothing and keep retrying. Returns whether that applies.
+   */
+  private recoverFromCrash(): boolean {
+    if (this.micDead === null) {
+      return false;
+    }
+    if (this.micPipeline === this.micDead) {
+      this.releaseDeadMic(this.micDead);
+    }
+    this.scheduleCrashRetry();
+    return true;
+  }
+
+  /** Switches to Voice isolation if it became available while a mic open was pending. */
+  private recheckVoiceIsolation(): void {
+    if (!this.voiceIsolationRecheck) {
+      return;
+    }
+    this.voiceIsolationRecheck = false;
+    if (
+      this.micPipeline !== null &&
+      this.micPipeline.denoiser !== "hush" &&
+      noiseSuppressionLevel(this.getSettings()) === "voiceIsolation"
+    ) {
+      void this.reacquireMic();
+    }
+  }
+
+  private noticeVoiceIsolationFailed(pipeline: MicPipeline): void {
+    if (pipeline.voiceIsolationFailed && !this.voiceIsolationNoticeShown) {
+      this.voiceIsolationNoticeShown = true;
+      this.setError(
+        pipeline.voiceIsolationRetrying ? VOICE_ISOLATION_RETRYING : VOICE_ISOLATION_FAILED,
+      );
+    } else if (
+      this.error === VOICE_ISOLATION_RETRYING &&
+      pipeline.voiceIsolationFailed &&
+      !pipeline.voiceIsolationRetrying
+    ) {
+      // The failure turned permanent, so "it will switch over" is no longer true.
+      this.setError(VOICE_ISOLATION_FAILED);
+    } else if (
+      (this.error === VOICE_ISOLATION_RETRYING || this.error === VOICE_ISOLATION_FAILED) &&
+      pipeline.denoiser === "hush"
+    ) {
+      // Voice isolation took over after all.
+      this.error = null;
+    } else if (
+      (this.error === VOICE_ISOLATION_RETRYING || this.error === VOICE_ISOLATION_FAILED) &&
+      noiseSuppressionLevel(this.getSettings()) !== "voiceIsolation"
+    ) {
+      // Voice isolation is no longer asked for.
+      this.error = null;
+    }
   }
 
   private startLevelMeter(): void {
@@ -946,15 +1143,30 @@ export class VoiceEngine {
   /** Re-reads device settings: swaps a changed microphone and rebuilds the meter. */
   async applySettings(settings: VoiceDeviceSettings): Promise<void> {
     const epoch = this.callEpoch;
+    const generation = ++this.settingsGeneration;
     const previousInput = this.currentInputId();
     const nextInput = settings.inputDeviceId;
     const previousProcessing = this.micProcessingKey;
     const nextProcessing = micProcessingKey(settings);
-    if (
-      this.micStream !== null &&
-      (previousInput !== nextInput || previousProcessing !== nextProcessing)
-    ) {
+    // While a mic open is in flight, compare against what it will install.
+    // After a failed open, a different choice gets another try, with or
+    // without a stream left over.
+    const nextTarget = micTarget(settings, nextProcessing);
+    const needsMic =
+      this.micPendingTarget !== null
+        ? this.micPendingTarget !== nextTarget
+        : this.micStream === null && this.crashReleased
+          ? true
+          : this.micFailedTarget !== null
+            ? this.micFailedTarget !== nextTarget
+            : this.micStream !== null &&
+              (previousInput !== nextInput || previousProcessing !== nextProcessing);
+    if (needsMic) {
       await this.reacquireMic();
+    }
+    // A newer call applies everything.
+    if (generation !== this.settingsGeneration) {
+      return;
     }
     // The devices changed under a call that has since ended; the next call
     // brings its own settings, so none of this belongs to it.
@@ -990,32 +1202,127 @@ export class VoiceEngine {
     return track?.getSettings().deviceId ?? this.getSettings().inputDeviceId ?? null;
   }
 
-  private async reacquireMic(): Promise<void> {
-    const epoch = this.callEpoch;
+  /**
+   * Voice isolation broke mid-call and its output went silent: reopen the
+   * microphone, which falls back to the next denoiser, and say so.
+   */
+  private onDenoiserFailed(pipelineRef: { current: MicPipeline | null }): void {
+    if (pipelineRef.current === null || pipelineRef.current !== this.micPipeline) {
+      return;
+    }
+    this.setError(VOICE_ISOLATION_CRASHED);
+    this.micDead = pipelineRef.current;
+    void this.reacquireMic();
+  }
+
+  /** Releases a crashed pipeline whose silent output must not reach peers. */
+  private releaseDeadMic(dead: MicPipeline): void {
+    this.stopLevelMeter();
+    releasePipeline(dead);
+    this.micPipeline = null;
+    this.micStream = null;
+    this.crashReleased = true;
+    this.applyMicEnabled();
+  }
+
+  /** Opens the microphone again a little later, up to three times. */
+  private scheduleCrashRetry(): void {
+    const delay = CRASH_RETRY_DELAYS_MS[this.crashRetryAttempt];
+    if (delay === undefined) {
+      // Out of attempts: later plain failures are not crash recovery.
+      this.micDead = null;
+      return;
+    }
+    this.crashRetryAttempt += 1;
+    this.crashRetryTimer = setTimeout(() => {
+      this.crashRetryTimer = null;
+      void this.reacquireMic(true);
+    }, delay);
+  }
+
+  /** Voice isolation can run now: switch over if this call asked for it and has less. */
+  private onVoiceIsolationAvailable(): void {
+    if (this.callId === null) {
+      return;
+    }
+    if (this.micPendingTarget !== null) {
+      // Look again once the pending open has installed something.
+      this.voiceIsolationRecheck = true;
+      return;
+    }
+    if (
+      this.micPipeline === null ||
+      this.micPipeline.denoiser === "hush" ||
+      noiseSuppressionLevel(this.getSettings()) !== "voiceIsolation"
+    ) {
+      return;
+    }
+    void this.reacquireMic();
+  }
+
+  /** Swaps a reopened microphone in for the previous one. */
+  private installReacquiredMic(pipeline: MicPipeline, processingKey: string): void {
+    const previousPipeline = this.micPipeline;
+    const previousStream = this.micStream;
+    this.micPipeline = pipeline;
+    this.micStream = this.micPipeline.stream;
+    this.micProcessingKey = processingKey;
+    this.micPendingTarget = null;
+    this.micFailedTarget = null;
+    // Volume and gate changes made while the mic was opening.
+    pipeline.setSettings(this.getSettings());
+    this.onMicInstalled(pipeline);
+    previousPipeline?.stop();
+    previousStream?.getTracks().forEach((track) => {
+      track.stop();
+    });
+    this.mediaError = null;
+    this.applyMicEnabled();
+    this.startLevelMeter();
+    this.emit();
+    this.recheckVoiceIsolation();
+  }
+
+  /** `retry` is set for the timed reopen after a crash, which keeps counting attempts. */
+  private async reacquireMic(retry = false): Promise<void> {
+    const { epoch, request, signal } = this.beginMicRequest(retry);
+    const settings = this.getSettings();
+    const processingKey = micProcessingKey(settings);
+    this.micPendingTarget = micTarget(settings, processingKey);
+    this.emit();
+    const pipelineRef: { current: MicPipeline | null } = { current: null };
     try {
-      const pipeline = await openMicPipeline(this.getSettings());
-      if (epoch !== this.callEpoch) {
+      const pipeline = await openMicPipeline(
+        settings,
+        () => this.onDenoiserFailed(pipelineRef),
+        () => epoch === this.callEpoch && request === this.micRequest,
+        signal,
+      );
+      pipelineRef.current = pipeline;
+      if (epoch !== this.callEpoch || request !== this.micRequest) {
         releasePipeline(pipeline);
         return;
       }
-      const previousPipeline = this.micPipeline;
-      const previousStream = this.micStream;
-      this.micPipeline = pipeline;
-      this.micStream = this.micPipeline.stream;
-      this.micProcessingKey = micProcessingKey(this.getSettings());
-      previousPipeline?.stop();
-      previousStream?.getTracks().forEach((track) => {
-        track.stop();
-      });
-      this.mediaError = null;
-      this.applyMicEnabled();
-      this.startLevelMeter();
+      this.installReacquiredMic(pipeline, processingKey);
     } catch (error) {
-      if (epoch !== this.callEpoch) {
+      if (epoch !== this.callEpoch || request !== this.micRequest) {
         return;
       }
+      this.micPendingTarget = null;
+      // A crashed pipeline is silent and no replacement opened: send nothing,
+      // say so, and keep trying. The failed target is not recorded, so the
+      // same settings may reopen it too.
+      const crashed = this.recoverFromCrash();
+      if (!crashed) {
+        this.micFailedTarget = micTarget(settings, processingKey);
+      }
       this.mediaError = mediaMessage(error);
-      this.onError(messageOf(error));
+      this.setError(messageOf(error));
+      this.micErrorMessage = this.error;
+      if (!crashed) {
+        // A pending switch failed; an old fallback pipeline may still be running.
+        this.recheckVoiceIsolation();
+      }
     }
   }
 
@@ -1327,6 +1634,7 @@ export class VoiceEngine {
   }
 
   dispose(): void {
+    this.availableUnsub();
     this.enterTeardown();
     this.listeners.clear();
   }

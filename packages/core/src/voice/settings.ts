@@ -14,6 +14,7 @@ export const DEFAULT_VOICE_SETTINGS: VoiceDeviceSettings = {
   echoCancellation: true,
   noiseSuppression: true,
   enhancedNoiseSuppression: false,
+  voiceIsolation: false,
   autoGainControl: true,
   inputVolume: 1,
   outputVolume: 1,
@@ -31,6 +32,36 @@ export const DEFAULT_VOICE_SETTINGS: VoiceDeviceSettings = {
   joinMuted: false,
   joinWithCamera: true,
 };
+
+/** How strongly the microphone is cleaned up, from the three suppression flags. */
+export type NoiseSuppressionLevel = "off" | "standard" | "enhanced" | "voiceIsolation";
+
+/** The level the stored flags describe; the more specific flag wins. */
+export function noiseSuppressionLevel(
+  settings: Pick<
+    VoiceDeviceSettings,
+    "noiseSuppression" | "enhancedNoiseSuppression" | "voiceIsolation"
+  >,
+): NoiseSuppressionLevel {
+  if (!settings.noiseSuppression) {
+    return "off";
+  }
+  if (settings.voiceIsolation) {
+    return "voiceIsolation";
+  }
+  return settings.enhancedNoiseSuppression ? "enhanced" : "standard";
+}
+
+/** The flags that select a level, so the three are always written together. */
+export function noiseSuppressionFlags(
+  level: NoiseSuppressionLevel,
+): Pick<VoiceDeviceSettings, "noiseSuppression" | "enhancedNoiseSuppression" | "voiceIsolation"> {
+  return {
+    noiseSuppression: level !== "off",
+    enhancedNoiseSuppression: level === "enhanced",
+    voiceIsolation: level === "voiceIsolation",
+  };
+}
 
 function clamp(value: unknown, min: number, max: number, fallback: number): number {
   if (typeof value !== "number" || !Number.isFinite(value)) {
@@ -98,6 +129,7 @@ function mergeAudio(p: Stored) {
       p.enhancedNoiseSuppression,
       DEFAULT_VOICE_SETTINGS.enhancedNoiseSuppression,
     ),
+    voiceIsolation: bool(p.voiceIsolation, DEFAULT_VOICE_SETTINGS.voiceIsolation),
     autoGainControl: bool(p.autoGainControl, DEFAULT_VOICE_SETTINGS.autoGainControl),
     inputVolume: clamp(p.inputVolume, 0, 2, DEFAULT_VOICE_SETTINGS.inputVolume),
     outputVolume: clamp(p.outputVolume, 0, 2, DEFAULT_VOICE_SETTINGS.outputVolume),
