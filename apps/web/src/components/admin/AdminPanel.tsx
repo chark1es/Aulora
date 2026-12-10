@@ -46,6 +46,8 @@ export interface AdminPanelProps {
   /** Public workspace origin, or `null` until the client knows it. */
   readonly origin: string | null;
   readonly onClose: () => void;
+  /** Accessible name of the close control; a phone opened from the list says where it goes. */
+  readonly closeLabel?: string;
 }
 
 type AdminPage = RolePage | ScopePage;
@@ -98,13 +100,19 @@ function useAdminLookups(
   return { memberNames, roleNames, categoryNames };
 }
 
-function AdminPanelHeader({ onClose }: { readonly onClose: () => void }) {
+function AdminPanelHeader({
+  onClose,
+  closeLabel,
+}: {
+  readonly onClose: () => void;
+  readonly closeLabel: string;
+}) {
   return (
     <header className="material-chrome flex h-[52px] shrink-0 items-center gap-2 border-b border-border px-3">
       <h2 className="min-w-0 flex-1 truncate text-[14px] font-semibold tracking-[-0.01em] text-text">
         Workspace settings
       </h2>
-      <IconButton label="Close admin panel" onClick={onClose}>
+      <IconButton label={closeLabel} onClick={onClose}>
         <Icon name="x" size={16} />
       </IconButton>
     </header>
@@ -137,7 +145,7 @@ export function AdminPanel(props: AdminPanelProps) {
       data-testid="admin-panel"
       aria-label="Workspace settings"
     >
-      <AdminPanelHeader onClose={onClose} />
+      <AdminPanelHeader onClose={onClose} closeLabel={props.closeLabel ?? "Close admin panel"} />
 
       <div className="flex min-h-0 flex-1 flex-col md:flex-row">
         <AdminNav sections={sections} active={nav.tab} onSelect={goToTab} />

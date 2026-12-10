@@ -1,4 +1,5 @@
 import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { SearchPanel, type SearchPanelProps } from "../components/chat/SearchPanel";
 
@@ -45,5 +46,33 @@ describe("SearchPanel archive progress", () => {
     render(panel({ query: "test", results: [], archive: "complete" }));
     expect(screen.queryAllByTestId("search-result")).toHaveLength(0);
     expect(screen.getByTestId("search-empty").textContent).toContain("test");
+  });
+});
+
+describe("SearchPanel views", () => {
+  const views = [
+    { key: "threads", label: "Threads", icon: null, onSelect: vi.fn() },
+    { key: "user-settings", label: "Your settings", icon: null, onSelect: vi.fn() },
+  ];
+
+  it("lists views for an empty query and filters them by name", () => {
+    const { rerender } = render(panel({ query: "", views }));
+    expect(screen.getAllByTestId("search-view").map((row) => row.textContent)).toEqual([
+      "Threads",
+      "Your settings",
+    ]);
+    rerender(panel({ query: "sett", views }));
+    expect(screen.getAllByTestId("search-view").map((row) => row.textContent)).toEqual([
+      "Your settings",
+    ]);
+  });
+
+  it("opens a view with Enter on the highlighted entry", async () => {
+    const onSelect = vi.fn();
+    render(
+      panel({ query: "thr", views: [{ key: "threads", label: "Threads", icon: null, onSelect }] }),
+    );
+    await userEvent.type(screen.getByLabelText("Search messages"), "{Enter}");
+    expect(onSelect).toHaveBeenCalledTimes(1);
   });
 });

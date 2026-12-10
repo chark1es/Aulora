@@ -179,7 +179,7 @@ export function ThreadsPanel(props: ThreadsPanelProps) {
   return (
     <aside
       aria-label="Thread"
-      className="pane chat-canvas flex h-full w-[352px] shrink-0 animate-slide-in-right flex-col border-l border-border"
+      className="pane chat-canvas flex h-full w-full shrink-0 flex-col md:w-[352px] border-l border-border"
     >
       <header className="material-chrome flex h-[52px] shrink-0 items-center gap-3 border-b border-border px-4">
         <Icon name="thread" size={18} className="shrink-0 text-text-muted" />

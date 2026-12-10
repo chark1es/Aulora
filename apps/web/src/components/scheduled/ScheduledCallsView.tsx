@@ -528,7 +528,8 @@ function JoinButtons({
       {canJoinNow && (
         <Button
           size="sm"
-          variant="success"
+          // Primary's disabled style is neutral gray; green only when pressable.
+          variant={stalled && !joining ? "primary" : "success"}
           loading={joining}
           disabled={stalled}
           aria-describedby={hintId}

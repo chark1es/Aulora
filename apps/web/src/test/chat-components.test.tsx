@@ -513,7 +513,7 @@ describe("ChannelSidebar", () => {
       within(nav)
         .getAllByRole("button")
         .map((row) => row.textContent),
-    ).toEqual(["Threads9+", "Addons"]);
+    ).toEqual(["Threads9+", "Kanban"]);
     const trigger = within(nav).getByTestId("sidebar-addons");
     expect(trigger).toHaveAttribute("aria-current", "page");
     expect(trigger).toHaveAttribute("aria-haspopup", "menu");

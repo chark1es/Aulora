@@ -2,12 +2,20 @@
 import type { ChannelView } from "@aulora/core";
 import { activityLabel, dmPartnerId } from "@aulora/core";
 import { cn, Icon, Kbd, MODAL_SHADOW, Spinner, usePrefersReducedMotion } from "@aulora/ui-web";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type { ChatSearchHit } from "../../providers/ChatProvider";
 import { GroupAvatar, PresenceAvatar } from "./PresenceAvatar";
 
 /** Progress of reading older server history into the device-local index. */
 export type SearchArchiveState = "loading" | "complete" | "failed";
+
+/** A non-conversation destination the switcher can jump to (Threads, an addon, settings). */
+export interface SearchView {
+  readonly key: string;
+  readonly label: string;
+  readonly icon: ReactNode;
+  readonly onSelect: () => void;
+}
 
 export interface SearchPanelProps {
   readonly query: string;
@@ -16,6 +24,8 @@ export interface SearchPanelProps {
   /** Defaults to `complete`, for hosts whose whole history is already local. */
   readonly archive?: SearchArchiveState;
   readonly conversations: readonly ChannelView[];
+  /** Views the viewer can open; each calls the same handler as its sidebar row. */
+  readonly views?: readonly SearchView[];
   readonly titles: ReadonlyMap<string, string>;
   readonly ownUserId: string;
   readonly memberNames: ReadonlyMap<string, string>;
@@ -27,6 +37,7 @@ export interface SearchPanelProps {
 
 type Entry =
   | { readonly kind: "conversation"; readonly channel: ChannelView }
+  | { readonly kind: "view"; readonly view: SearchView }
   | { readonly kind: "message"; readonly hit: ChatSearchHit };
 
 /**
@@ -41,6 +52,7 @@ export function SearchPanel({
   searching,
   archive = "complete",
   conversations,
+  views = [],
   titles,
   ownUserId,
   memberNames,
@@ -51,6 +63,14 @@ export function SearchPanel({
 }: SearchPanelProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [active, setActive] = useState(0);
+  const resultsRef = useRef<HTMLDivElement | null>(null);
+  // Arrow keys move the highlight; keep that row inside the scrolled results.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: re-run when the highlight moves; the row is read from the DOM
+  useEffect(() => {
+    resultsRef.current
+      ?.querySelector<HTMLElement>("[data-active]")
+      ?.scrollIntoView?.({ block: "nearest" });
+  }, [active]);
   const reduced = usePrefersReducedMotion();
   const [entered, setEntered] = useState(reduced);
   const trimmed = query.trim().toLowerCase();
@@ -82,12 +102,18 @@ export function SearchPanel({
       .slice(0, 6);
   }, [conversations, titles, trimmed]);
 
+  const viewMatches = useMemo(
+    () => views.filter((view) => view.label.toLowerCase().includes(trimmed)),
+    [views, trimmed],
+  );
+
   const entries = useMemo<Entry[]>(
     () => [
       ...matches.map((channel) => ({ kind: "conversation" as const, channel })),
+      ...viewMatches.map((view) => ({ kind: "view" as const, view })),
       ...(trimmed.length > 0 ? results.map((hit) => ({ kind: "message" as const, hit })) : []),
     ],
-    [matches, results, trimmed],
+    [matches, viewMatches, results, trimmed],
   );
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: reset the cursor when the query changes
@@ -98,6 +124,8 @@ export function SearchPanel({
   const choose = (entry: Entry | undefined) => {
     if (entry?.kind === "conversation") {
       onSelectConversation(entry.channel.id);
+    } else if (entry?.kind === "view") {
+      entry.view.onSelect();
     } else if (entry?.kind === "message") {
       onSelect(entry.hit);
     }
@@ -162,12 +190,8 @@ export function SearchPanel({
           <Kbd size="sm">esc</Kbd>
         </div>
 
-        <div className="max-h-[min(60vh,440px)] overflow-y-auto p-2">
-          {matches.length > 0 && (
-            <SectionTitle>
-              {trimmed.length === 0 ? "Recent conversations" : "Conversations"}
-            </SectionTitle>
-          )}
+        <div ref={resultsRef} className="max-h-[min(60vh,440px)] overflow-y-auto p-2">
+          {matches.length > 0 && <SectionTitle>Conversations</SectionTitle>}
           <ul>
             {matches.map((channel, index) => {
               const partner = dmPartnerId(channel, ownUserId);
@@ -182,6 +206,7 @@ export function SearchPanel({
                     onClick={() => {
                       onSelectConversation(channel.id);
                     }}
+                    data-active={active === index ? "" : undefined}
                     className={cn(
                       "flex w-full items-center gap-3 rounded-[8px] px-2.5 py-2 text-left",
                       active === index ? "bg-accent-soft" : "hover:bg-surface-3",
@@ -211,6 +236,46 @@ export function SearchPanel({
             })}
           </ul>
 
+          {viewMatches.length > 0 && (
+            <>
+              <SectionTitle>Views</SectionTitle>
+              <ul>
+                {viewMatches.map((view, offset) => {
+                  const index = matches.length + offset;
+                  return (
+                    <li key={view.key}>
+                      <button
+                        type="button"
+                        data-testid="search-view"
+                        onMouseEnter={() => {
+                          setActive(index);
+                        }}
+                        onClick={() => {
+                          view.onSelect();
+                        }}
+                        data-active={active === index ? "" : undefined}
+                        className={cn(
+                          "flex w-full items-center gap-3 rounded-[8px] px-2.5 py-2 text-left",
+                          active === index ? "bg-accent-soft" : "hover:bg-surface-3",
+                        )}
+                      >
+                        <span className="flex h-7 w-7 items-center justify-center rounded-[6px] bg-surface-3 text-text-muted">
+                          {view.icon}
+                        </span>
+                        <span className="flex-1 truncate text-sm font-medium text-text">
+                          {view.label}
+                        </span>
+                        {active === index && (
+                          <Icon name="chevron-right" size={16} className="text-accent-text" />
+                        )}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </>
+          )}
+
           {trimmed.length === 0 ? (
             <p className="flex items-center gap-2 px-3 pb-2 pt-3 text-xs text-text-muted">
               <Icon name="lock" size={12} className="text-secondary-text" />
@@ -227,7 +292,7 @@ export function SearchPanel({
               ) : (
                 <ul>
                   {results.map((hit, offset) => {
-                    const index = matches.length + offset;
+                    const index = matches.length + viewMatches.length + offset;
                     return (
                       <li key={hit.messageId}>
                         <button
@@ -239,6 +304,7 @@ export function SearchPanel({
                           onClick={() => {
                             onSelect(hit);
                           }}
+                          data-active={active === index ? "" : undefined}
                           className={cn(
                             "flex w-full items-start gap-3 rounded-[8px] px-2.5 py-2 text-left",
                             active === index ? "bg-accent-soft" : "hover:bg-surface-3",

@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   type ChatSurfaceState,
+  escapeBelongsElsewhere,
   isChatCanvasOnScreen,
   isThreadsInboxOnScreen,
 } from "../lib/chat-surface";
@@ -29,6 +30,20 @@ describe("chat surface visibility", () => {
     expect(isChatCanvasOnScreen(state({ userSettingsOpen: true }))).toBe(false);
   });
 
+  it("ignores an overlay left open inside an inert subtree", () => {
+    const root = document.createElement("div");
+    root.innerHTML = '<section inert><ul role="listbox"></ul></section>';
+    const event = { defaultPrevented: false, target: document.body };
+    expect(escapeBelongsElsewhere(event, root)).toBe(false);
+    root.innerHTML = '<ul role="listbox"></ul>';
+    expect(escapeBelongsElsewhere(event, root)).toBe(true);
+  });
+
+  it("hides the timeline behind a full-screen panel on a phone", () => {
+    expect(isChatCanvasOnScreen(state({ wideShell: false, panelCoversCanvas: true }))).toBe(false);
+    expect(isChatCanvasOnScreen(state({ wideShell: false, panelCoversCanvas: false }))).toBe(true);
+  });
+
   it("hides the timeline behind the sidebar on a phone", () => {
     expect(isChatCanvasOnScreen(state({ wideShell: false, mobilePane: "list" }))).toBe(false);
     expect(isChatCanvasOnScreen(state({ wideShell: false, mobilePane: "chat" }))).toBe(true);
@@ -45,5 +60,43 @@ describe("chat surface visibility", () => {
     expect(
       isThreadsInboxOnScreen(state({ mainView: "threads", wideShell: false, mobilePane: "list" })),
     ).toBe(false);
+  });
+});
+
+describe("escapeBelongsElsewhere", () => {
+  afterEach(() => {
+    document.body.replaceChildren();
+  });
+
+  const press = (target: EventTarget | null, defaultPrevented = false) => ({
+    defaultPrevented,
+    target,
+  });
+
+  it("yields to a handler that already consumed the event", () => {
+    expect(escapeBelongsElsewhere(press(document.body, true))).toBe(true);
+    expect(escapeBelongsElsewhere(press(document.body))).toBe(false);
+  });
+
+  it("yields to an open dialog, menu or listbox", () => {
+    for (const role of ["dialog", "menu", "listbox"]) {
+      const node = document.createElement("div");
+      node.setAttribute("role", role);
+      document.body.append(node);
+      expect(escapeBelongsElsewhere(press(document.body))).toBe(true);
+      node.remove();
+    }
+  });
+
+  it("yields to text fields but not the main composer", () => {
+    const edit = document.createElement("textarea");
+    edit.setAttribute("aria-label", "Edit message");
+    const composer = document.createElement("textarea");
+    composer.setAttribute("aria-label", "Message");
+    const input = document.createElement("input");
+    document.body.append(edit, composer, input);
+    expect(escapeBelongsElsewhere(press(edit))).toBe(true);
+    expect(escapeBelongsElsewhere(press(input))).toBe(true);
+    expect(escapeBelongsElsewhere(press(composer))).toBe(false);
   });
 });

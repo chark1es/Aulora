@@ -139,7 +139,7 @@ export function MembersPanel({
   return (
     <aside
       aria-label="Members"
-      className="pane flex h-full w-[264px] shrink-0 animate-slide-in-right flex-col border-l border-border"
+      className="pane flex h-full w-full shrink-0 flex-col md:w-[264px] border-l border-border"
     >
       <header className="material-chrome flex h-[52px] shrink-0 items-center justify-between border-b border-border px-4">
         <div>

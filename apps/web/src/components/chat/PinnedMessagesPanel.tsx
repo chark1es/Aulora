@@ -24,14 +24,12 @@ export function PinnedMessagesPanel({
 
   return (
     <aside
-      className="absolute right-3 top-[58px] z-30 flex max-h-[min(70vh,600px)] w-[min(360px,calc(100%-24px))] flex-col overflow-hidden rounded-[12px] border border-border bg-surface-2 shadow-xl shadow-black/20"
+      className="pane flex h-full w-full shrink-0 flex-col border-l border-border md:w-[264px]"
       aria-label="Pinned messages"
       data-testid="pinned-messages-panel"
     >
-      <div className="flex items-center justify-between border-b border-border px-4 py-3">
-        <h3 className="flex items-center gap-2 text-[13px] font-semibold text-text">
-          <Icon name="pin" size={16} /> Pinned messages
-        </h3>
+      <header className="material-chrome flex h-[52px] shrink-0 items-center justify-between border-b border-border px-4">
+        <h2 className="text-[14px] font-semibold tracking-[-0.01em] text-text">Pinned messages</h2>
         <button
           type="button"
           aria-label="Close pinned messages"
@@ -39,10 +37,10 @@ export function PinnedMessagesPanel({
           onClick={onClose}
           className="flex h-8 w-8 items-center justify-center rounded-[8px] text-text-muted transition hover:bg-surface-3 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
         >
-          <Icon name="x" size={16} />
+          <Icon name="x" size={20} />
         </button>
-      </div>
-      <div className="min-h-0 overflow-y-auto p-2">
+      </header>
+      <div className="min-h-0 flex-1 overflow-y-auto p-2">
         {status === "LoadingFirstPage" && (
           <p className="px-2 py-3 text-xs text-text-muted">Loading pins…</p>
         )}

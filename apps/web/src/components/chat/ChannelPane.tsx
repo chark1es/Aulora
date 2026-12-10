@@ -16,7 +16,6 @@ import type { VoiceContextValue } from "../../providers/VoiceProvider";
 import { Composer, type ComposerSeed } from "./Composer";
 import { ConversationHeader } from "./ConversationHeader";
 import { MessageList } from "./MessageList";
-import { PinnedMessagesPanel } from "./PinnedMessagesPanel";
 import { GroupAvatar, PresenceAvatar, type PresenceStatus } from "./PresenceAvatar";
 
 export interface ChannelMentionEntry {
@@ -215,40 +214,29 @@ function truncateReply(text: string): string {
   return trimmed.length > max ? `${trimmed.slice(0, max - 1)}…` : trimmed;
 }
 
-/** Header plus optional pin panel for a channel. */
+/** The conversation header; pinned messages open in the right panel. */
 function ChannelHeader(props: ChannelPaneProps) {
   const { voice, channel, channelPermissions } = props;
   return (
-    <>
-      <ConversationHeader
-        channel={channel}
-        title={props.title}
-        ownUserId={props.ownUserId}
-        memberCount={props.visibleMemberCount}
-        presenceOf={props.presenceOf}
-        membersOpen={props.membersOpen}
-        onToggleMembers={props.onToggleMembers}
-        onOpenSearch={props.onOpenSearch}
-        pinsOpen={props.pinsOpen}
-        onTogglePins={props.onTogglePins}
-        onBack={props.onBack}
-        canStartCall={voice.canConnect && hasPermission(channelPermissions, Permission.Connect)}
-        canStartVideoCall={voice.canVideo && hasPermission(channelPermissions, Permission.UseVideo)}
-        onStartCall={(kind) => {
-          props.onSetNewConversationOpen(false);
-          void voice.startCall(channel.id, kind);
-        }}
-      />
-      {props.pinsOpen && (
-        <PinnedMessagesPanel
-          key={channel.id}
-          channelId={channel.id}
-          memberNames={props.memberNames}
-          permissions={channelPermissions}
-          onClose={props.onTogglePins}
-        />
-      )}
-    </>
+    <ConversationHeader
+      channel={channel}
+      title={props.title}
+      ownUserId={props.ownUserId}
+      memberCount={props.visibleMemberCount}
+      presenceOf={props.presenceOf}
+      membersOpen={props.membersOpen}
+      onToggleMembers={props.onToggleMembers}
+      onOpenSearch={props.onOpenSearch}
+      pinsOpen={props.pinsOpen}
+      onTogglePins={props.onTogglePins}
+      onBack={props.onBack}
+      canStartCall={voice.canConnect && hasPermission(channelPermissions, Permission.Connect)}
+      canStartVideoCall={voice.canVideo && hasPermission(channelPermissions, Permission.UseVideo)}
+      onStartCall={(kind) => {
+        props.onSetNewConversationOpen(false);
+        void voice.startCall(channel.id, kind);
+      }}
+    />
   );
 }
 

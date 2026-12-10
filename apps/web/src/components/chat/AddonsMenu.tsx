@@ -72,7 +72,8 @@ export function AddonsMenu({ items }: { readonly items: readonly AddonMenuItem[]
   const containerRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
-  const active = items.some((item) => item.active);
+  const activeItem = items.find((item) => item.active);
+  const active = activeItem !== undefined;
 
   const close = useCallback((restoreFocus: boolean) => {
     setOpen(false);
@@ -165,9 +166,9 @@ export function AddonsMenu({ items }: { readonly items: readonly AddonMenuItem[]
     <div ref={containerRef} className="relative">
       <SidebarNavButton
         ref={triggerRef}
-        label="Addons"
+        label={activeItem?.label ?? "Addons"}
         testId="sidebar-addons"
-        icon={<Icon name="grid" size={16} />}
+        icon={activeItem?.icon ?? <Icon name="grid" size={16} />}
         active={active}
         hasPopup="menu"
         expanded={open}

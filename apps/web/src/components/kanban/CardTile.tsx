@@ -32,7 +32,7 @@ function TimerMeta({ card, now }: { card: Card; now: number }) {
       className={cn(meta, "tabular-nums", running && "font-medium text-accent")}
       title={running ? "Timer running" : "Time tracked"}
     >
-      <Icon name="timer" size={12} className={running ? "animate-pulse" : undefined} />
+      <Icon name="timer" size={12} />
       {running ? kanbanDuration(tracked) : shortDuration(tracked)}
     </span>
   );
@@ -55,7 +55,7 @@ function CardMeta({ card, now }: { card: Card; now: number }) {
   const due = card.dueAt === undefined ? null : dueLabel(card.dueAt, now);
   const priority = priorityInfo(card.priority);
   return (
-    <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-text-muted">
+    <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-1 text-[12px] text-text-muted">
       {card.priority !== "none" && (
         <span className={cn(meta, priority.tone)}>
           <PriorityFlag priority={card.priority} size={12} />

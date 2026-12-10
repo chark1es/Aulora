@@ -14,9 +14,8 @@ import {
   messageMentionsUser,
   messageTime,
   Permission,
-  roleColorCss,
 } from "@aulora/core";
-import { MENTION_BACKGROUND, MENTION_COLOR } from "@aulora/tokens";
+import { MENTION_COLOR } from "@aulora/tokens";
 import { Badge, Button, ConfirmDialog, cn, Icon, Spinner, useContextMenu } from "@aulora/ui-web";
 import {
   Fragment,
@@ -30,6 +29,7 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { AUTHOR_NAME_COLOR_CLASS, authorNameColors, authorNameStyle } from "../../lib/author-color";
 import type { ChatRuntime } from "../../lib/chat-runtime";
 import { AttachmentView } from "./AttachmentView";
 import { EmojiPicker } from "./EmojiPicker";
@@ -703,8 +703,9 @@ function ReplyLine({
   readonly onJump: (id: string) => void;
 }) {
   const replyAuthorId = replyPreview?.authorId;
-  const replyAuthorColor =
-    replyAuthorId !== undefined ? list.memberColors?.get(replyAuthorId) : undefined;
+  const replyAuthorColors = authorNameColors(
+    replyAuthorId !== undefined ? list.memberColors?.get(replyAuthorId) : undefined,
+  );
   return (
     <button
       type="button"
@@ -723,9 +724,9 @@ function ReplyLine({
             <span
               className={cn(
                 "min-w-0 truncate font-semibold",
-                replyAuthorColor === undefined && "text-accent-text",
+                replyAuthorColors !== null ? AUTHOR_NAME_COLOR_CLASS : "text-accent-text",
               )}
-              style={replyAuthorColor !== undefined ? { color: replyAuthorColor } : undefined}
+              style={authorNameStyle(replyAuthorColors)}
             >
               {replyPreview.authorName}
             </span>
@@ -771,7 +772,7 @@ function MessageRowContent({
   const text = list.decrypted.get(message.id) ?? message.body;
   const attachments = list.attachments.get(message.id) ?? [];
   const authorName = own ? "You" : (memberNames.get(message.authorId) ?? "Unknown member");
-  const authorColor = roleColorCss(memberColors?.get(message.authorId));
+  const authorColors = authorNameColors(memberColors?.get(message.authorId));
   const replyToId = message.replyToId ?? null;
   const replyPreview = replyToId !== null ? list.replyPreviews?.get(replyToId) : undefined;
 
@@ -867,8 +868,9 @@ function MessageRowContent({
   ) : null;
 
   const replyAuthorId = replyPreview?.authorId;
-  const replyAuthorColor =
-    replyAuthorId !== undefined ? memberColors?.get(replyAuthorId) : undefined;
+  const replyAuthorColors = authorNameColors(
+    replyAuthorId !== undefined ? memberColors?.get(replyAuthorId) : undefined,
+  );
 
   const replyLine = replyToId !== null && (
     <ReplyLine
@@ -982,9 +984,7 @@ function MessageRowContent({
         // rendered, and `auto` lets the browser reuse its last measurement.
         contentVisibility: "auto",
         containIntrinsicSize: startsGroup ? "auto 96px" : "auto 44px",
-        ...(pinged
-          ? { backgroundColor: MENTION_BACKGROUND, boxShadow: `-3px 0 0 ${MENTION_COLOR}` }
-          : {}),
+        ...(pinged ? { boxShadow: `-3px 0 0 ${MENTION_COLOR}` } : {}),
       }}
     >
       {replyToId !== null && (
@@ -1002,9 +1002,9 @@ function MessageRowContent({
             className={cn(
               "pointer-events-none absolute top-[9px] h-[18px] w-[28px] overflow-visible",
               mirror ? "right-[19px] -scale-x-100" : "left-[19px]",
-              replyAuthorColor === undefined && "text-text-muted",
+              replyAuthorColors !== null ? AUTHOR_NAME_COLOR_CLASS : "text-text-muted",
             )}
-            style={replyAuthorColor !== undefined ? { color: replyAuthorColor } : undefined}
+            style={authorNameStyle(replyAuthorColors)}
           >
             <path
               d="M 16 23 L 16 18 Q 16 10 24 10 L 39 10"
@@ -1042,8 +1042,11 @@ function MessageRowContent({
               )}
             >
               <span
-                className="min-w-0 truncate text-[13px] font-semibold text-text"
-                style={authorColor !== null ? { color: authorColor } : undefined}
+                className={cn(
+                  "min-w-0 truncate text-[13px] font-semibold",
+                  authorColors !== null ? AUTHOR_NAME_COLOR_CLASS : "text-text",
+                )}
+                style={authorNameStyle(authorColors)}
               >
                 {authorName}
               </span>
