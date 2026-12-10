@@ -1,5 +1,6 @@
 import { activityLabel } from "@aulora/core";
-import { EmptyState } from "@aulora/ui-web";
+import { EmptyState, Icon, IconButton } from "@aulora/ui-web";
+import type { ReactNode } from "react";
 import { PersonAvatar } from "./member-avatars";
 
 /** One row of the Threads inbox, as returned by `api.messages.threadInbox`. */
@@ -28,6 +29,8 @@ export interface ThreadsInboxProps {
   readonly titles: ReadonlyMap<string, string>;
   readonly ownUserId: string;
   readonly onOpen: (thread: ThreadInboxItem) => void;
+  /** Phone only: returns to the conversation list. The control is hidden from `md` up. */
+  readonly onBack?: () => void;
 }
 
 function replyLabel(count: number): string {
@@ -38,7 +41,25 @@ function replyLabel(count: number): string {
  * The "Threads" main view: every thread the viewer replied to or was mentioned
  * in, most recently active first. Selecting a row opens the thread panel.
  */
-export function ThreadsInbox({
+export function ThreadsInbox({ onBack, ...props }: ThreadsInboxProps) {
+  return (
+    <>
+      {onBack !== undefined && (
+        <header className="material-chrome flex h-[52px] shrink-0 items-center gap-2 border-b border-border px-3 md:hidden">
+          <IconButton label="Back to conversations" onClick={onBack}>
+            <Icon name="chevron-left" size={20} />
+          </IconButton>
+          <h2 className="min-w-0 flex-1 truncate text-[14px] font-semibold tracking-[-0.01em] text-text">
+            Threads
+          </h2>
+        </header>
+      )}
+      <ThreadsInboxBody {...props} />
+    </>
+  );
+}
+
+function ThreadsInboxBody({
   threads,
   loading,
   channelNames,
@@ -47,7 +68,7 @@ export function ThreadsInbox({
   ownUserId,
   onOpen,
   onLoadMore,
-}: ThreadsInboxProps) {
+}: Omit<ThreadsInboxProps, "onBack">): ReactNode {
   if (loading) {
     return (
       <div

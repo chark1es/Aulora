@@ -31,6 +31,8 @@ export interface UserSettingsViewProps {
   }) => void | Promise<void>;
   readonly onDirtyChange?: (dirty: boolean) => void;
   readonly onBack: () => void;
+  /** Accessible name of the back control; defaults to "Back to chat". */
+  readonly backLabel?: string;
   readonly onSignOut?: () => void;
   /** This workspace’s picture, when one is set. */
   readonly hasAvatar?: boolean;
@@ -76,6 +78,7 @@ export function UserSettingsView({
   error = null,
   onSave,
   onBack,
+  backLabel = "Back to chat",
   onDirtyChange,
   onSignOut,
   hasAvatar = false,
@@ -216,7 +219,7 @@ export function UserSettingsView({
       aria-label="Your settings"
     >
       <header className="material-chrome flex h-[52px] shrink-0 items-center gap-2 border-b border-border px-3">
-        <IconButton label="Back to chat" onClick={goBack}>
+        <IconButton label={backLabel} onClick={goBack}>
           <Icon name="chevron-left" size={16} />
         </IconButton>
         <h2 className="min-w-0 flex-1 truncate text-[14px] font-semibold tracking-[-0.01em] text-text">

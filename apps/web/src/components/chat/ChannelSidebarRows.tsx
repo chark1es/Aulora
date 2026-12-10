@@ -3,7 +3,7 @@ import type { ChannelView } from "@aulora/core";
 import { badgeCount, dmPartnerId } from "@aulora/core";
 import { CapText, cn, Icon } from "@aulora/ui-web";
 import type { ChannelUnread } from "./channel-sidebar-model";
-import { GroupAvatar, PresenceAvatar, type PresenceStatus, presenceLabel } from "./PresenceAvatar";
+import { GroupAvatar, PresenceAvatar, type PresenceStatus } from "./PresenceAvatar";
 
 /**
  * The trailing unread marker. Mentions get a compact count pill; plain unread
@@ -169,12 +169,6 @@ export function DmRow({
   const status = partner !== undefined ? viewer.presenceOf(partner) : undefined;
   const isUnread = unread?.unread === true && !active;
   const isMuted = channel.muted === true;
-  const subtitle =
-    channel.kind === "group_dm"
-      ? `${others.length + 1} members`
-      : status !== undefined
-        ? presenceLabel(status)
-        : "Direct message";
   return (
     <button
       type="button"
@@ -189,20 +183,20 @@ export function DmRow({
       }}
       aria-current={active ? "page" : undefined}
       className={cn(
-        "group relative flex h-12 w-full items-center gap-2 rounded-[6px] px-2 text-left transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent",
+        "group relative flex h-8 w-full items-center gap-2 rounded-[6px] px-2 text-left transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent",
         active ? "bg-accent-soft" : "hover:bg-surface-2",
       )}
     >
       {channel.kind === "group_dm" ? (
         <GroupAvatar
           userIds={others}
-          size={32}
+          size={24}
           padClassName={active ? "bg-surface-2" : "bg-surface-1 group-hover:bg-surface-2"}
         />
       ) : (
         <PresenceAvatar
           userId={partner ?? viewer.ownUserId}
-          size={32}
+          size={24}
           status={status}
           ringClassName={active ? "ring-surface-2" : "ring-surface-1 group-hover:ring-surface-2"}
         />
@@ -222,7 +216,9 @@ export function DmRow({
         >
           {title}
         </span>
-        <span className="mt-0.5 block truncate text-xs leading-4 text-text-muted">{subtitle}</span>
+        {channel.kind === "group_dm" && (
+          <span className="sr-only">{`${others.length + 1} members`}</span>
+        )}
       </span>
       <span className="flex shrink-0 items-center gap-1.5">
         {isMuted && (

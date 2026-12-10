@@ -495,7 +495,15 @@ export async function createDemoWorkspace(): Promise<DemoWorkspace> {
     session,
     port,
     subscriptions: port,
-    client: { query: () => new Promise(() => undefined) } as unknown as ConvexReactClient,
+    // Offline stand-in: reads never resolve, watches report no value, writes no-op.
+    client: {
+      query: () => new Promise(() => undefined),
+      mutation: () => Promise.resolve(undefined),
+      watchQuery: () => ({
+        localQueryResult: () => undefined,
+        onUpdate: () => () => undefined,
+      }),
+    } as unknown as ConvexReactClient,
     watchThread(threadRootId, onChange) {
       const emit = () =>
         onChange(

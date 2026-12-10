@@ -710,7 +710,7 @@ function ScopedComposer({
           "relative rounded-[10px] border bg-surface-2/60 transition-colors",
           dragging
             ? "border-accent bg-accent-soft"
-            : "border-border focus-within:border-accent focus-within:ring-2 focus-within:ring-accent focus-within:bg-surface-2",
+            : "border-border focus-within:border-text-muted/60 focus-within:bg-surface-2",
         )}
       >
         {suggestions.length > 0 && (

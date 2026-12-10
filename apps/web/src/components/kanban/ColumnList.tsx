@@ -136,7 +136,7 @@ function ColumnRow(props: ColumnRowProps) {
       onDragLeave={drag.onDragLeave}
       onDrop={drag.onDrop}
       className={cn(
-        "group relative flex items-center gap-1.5 rounded-[9px] border border-transparent py-1 pl-1 pr-1.5",
+        "group relative flex items-center gap-1.5 max-sm:flex-wrap rounded-[9px] border border-transparent py-1 pl-1 pr-1.5",
         "motion-safe:transition hover:bg-surface-3/60",
         drag.dragging &&
           "border-accent/60 bg-surface-2 shadow-lg shadow-black/20 ring-1 ring-accent/30 motion-safe:scale-[1.01]",
@@ -171,35 +171,37 @@ function ColumnRow(props: ColumnRowProps) {
         }}
         className="h-9 min-w-0 flex-1 rounded-[7px] bg-transparent px-2 text-[13px] font-medium text-text placeholder:font-normal placeholder:text-text-muted motion-safe:transition hover:bg-surface-3 focus:bg-surface-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
       />
-      {cardCount !== undefined && <CardCount count={cardCount} limit={column.wipLimit} />}
-      <label
-        title="Work-in-progress limit"
-        className="flex h-9 shrink-0 items-center gap-1 rounded-[7px] border border-border bg-surface-1 pl-2 pr-1 text-[11px] font-semibold uppercase tracking-wide text-text-muted motion-safe:transition hover:border-text-muted/40 focus-within:border-accent focus-within:ring-2 focus-within:ring-accent-soft"
-      >
-        <span aria-hidden="true">WIP</span>
-        <input
-          type="number"
-          min={1}
-          max={500}
-          placeholder="–"
-          aria-label={`Work-in-progress limit for ${column.name}`}
-          value={column.wipLimit ?? ""}
-          onChange={(event) => {
-            const raw = event.target.value;
-            props.onWipLimit(raw === "" ? undefined : Number(raw));
-          }}
-          className="h-7 w-9 rounded-[5px] bg-transparent text-center text-[13px] font-medium normal-case tracking-normal tabular-nums text-text placeholder:text-text-muted focus-visible:outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
-        />
-      </label>
-      <IconButton
-        size="md"
-        variant="danger"
-        disabled={!props.canRemove}
-        label={`Remove ${column.name} column`}
-        onClick={props.onRemove}
-      >
-        <Icon name="trash" size={16} />
-      </IconButton>
+      <div className="flex shrink-0 items-center gap-1.5 max-sm:basis-full max-sm:justify-end sm:contents">
+        {cardCount !== undefined && <CardCount count={cardCount} limit={column.wipLimit} />}
+        <label
+          title="Work-in-progress limit"
+          className="flex h-9 shrink-0 items-center gap-1 rounded-[7px] border border-border bg-surface-1 pl-2 pr-1 text-[11px] font-semibold uppercase tracking-wide text-text-muted motion-safe:transition hover:border-text-muted/40 focus-within:border-accent focus-within:ring-2 focus-within:ring-accent-soft"
+        >
+          <span aria-hidden="true">WIP</span>
+          <input
+            type="number"
+            min={1}
+            max={500}
+            placeholder="–"
+            aria-label={`Work-in-progress limit for ${column.name}`}
+            value={column.wipLimit ?? ""}
+            onChange={(event) => {
+              const raw = event.target.value;
+              props.onWipLimit(raw === "" ? undefined : Number(raw));
+            }}
+            className="h-7 w-9 rounded-[5px] bg-transparent text-center text-[13px] font-medium normal-case tracking-normal tabular-nums text-text placeholder:text-text-muted focus-visible:outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+          />
+        </label>
+        <IconButton
+          size="md"
+          variant="danger"
+          disabled={!props.canRemove}
+          label={`Remove ${column.name} column`}
+          onClick={props.onRemove}
+        >
+          <Icon name="trash" size={16} />
+        </IconButton>
+      </div>
     </li>
   );
 }
@@ -276,14 +278,14 @@ export function ColumnList({ boardId, columns, cards, onChange }: ColumnListProp
   };
 
   return (
-    <fieldset className="flex flex-col gap-3">
+    <fieldset className="flex min-w-0 flex-col gap-3">
       <legend className="mb-1.5 flex w-full items-baseline justify-between gap-3 text-[13.5px] font-semibold text-text">
         <span>Columns</span>
         <span className="text-[12px] font-normal tabular-nums text-text-muted">
           {columns.length} / {MAX_COLUMNS}
         </span>
       </legend>
-      <p id={hintId} className="text-[12.5px] leading-snug text-text-muted">
+      <p id={hintId} className="min-w-0 text-[12.5px] leading-snug text-text-muted">
         Drag a handle to reorder, or focus it and press space, then use the arrow keys. Move every
         card out of a column, including archived cards, before removing it.
       </p>

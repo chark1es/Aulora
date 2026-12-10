@@ -36,7 +36,11 @@ import {
 import { api } from "../../../../../packages/convex/convex/_generated/api";
 import { DEFAULT_MAX_UPLOAD_BYTES, uploadFiles } from "../../lib/attachments";
 import { selectEagerChannelIds } from "../../lib/channel-priority";
-import { isChatCanvasOnScreen, isThreadsInboxOnScreen } from "../../lib/chat-surface";
+import {
+  escapeBelongsElsewhere,
+  isChatCanvasOnScreen,
+  isThreadsInboxOnScreen,
+} from "../../lib/chat-surface";
 import { isDesktop } from "../../lib/desktop";
 import { publicOriginOrNull, publicUrl } from "../../lib/public-origin";
 import { sendThreadReply } from "../../lib/send-thread-reply";
@@ -58,7 +62,7 @@ import { useSettingsNavigation } from "../../lib/use-settings-navigation";
 import { useUnopenedChannelAlerts } from "../../lib/use-unopened-channel-alerts";
 import { useVisitedViews } from "../../lib/use-visited-views";
 import { useWebPush } from "../../lib/use-web-push";
-import { useWideShell } from "../../lib/use-wide-shell";
+import { useDockedPanels, useWideShell } from "../../lib/use-wide-shell";
 import {
   type CategoryView,
   type MemberView,
@@ -103,10 +107,11 @@ import { type MemberEntry, MembersPanel } from "./MembersPanel";
 import { MemberAvatarProvider } from "./member-avatars";
 import { NewConversationDialog } from "./NewConversationDialog";
 import { NotificationsSettingsSection } from "./NotificationsSettingsSection";
+import { PinnedMessagesPanel } from "./PinnedMessagesPanel";
 import type { PresenceStatus } from "./PresenceAvatar";
 import { RenameChannelModal } from "./RenameChannelModal";
 import { type RestoreTracking, restoreMentionedChannels } from "./restore-channels";
-import { type SearchArchiveState, SearchPanel } from "./SearchPanel";
+import { type SearchArchiveState, SearchPanel, type SearchView } from "./SearchPanel";
 import { type ThreadInboxItem, ThreadsInbox } from "./ThreadsInbox";
 import { ThreadsPanel } from "./ThreadsPanel";
 
@@ -332,7 +337,21 @@ function ChatViewContent({
   const [editChannelError, setEditChannelError] = useState<string | null>(null);
   const [editChannelBusy, setEditChannelBusy] = useState(false);
   const [threadRoot, setThreadRoot] = useState<MessagePayload>();
-  const [pinsOpen, setPinsOpen] = useState(false);
+  // Pins are per channel: remembering which channel opened them closes them
+  // when the channel changes, with no reset effect.
+  const [pinsChannelId, setPinsChannelId] = useState<string | undefined>();
+  // Phone only: whether Settings/Workspace settings were opened from the
+  // conversation list, so closing them returns there instead of to a channel.
+  const [settingsFromList, setSettingsFromList] = useState(false);
+  const rightPanelRef = useRef<HTMLDivElement | null>(null);
+  /** The control that opened the right panel, refocused when the panel closes. */
+  const rightPanelOpener = useRef<HTMLElement | null>(null);
+  const rememberRightPanelOpener = useCallback(() => {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && !rightPanelRef.current?.contains(active)) {
+      rightPanelOpener.current = active;
+    }
+  }, []);
   const [replyTarget, setReplyTarget] = useState<MessagePayload>();
   const [userSettingsOpen, setUserSettingsOpen] = useState(false);
   const [userSettingsDirty, setUserSettingsDirty] = useState(false);
@@ -385,7 +404,21 @@ function ChatViewContent({
   const reported = useRef(new Set<string>());
   const attentive = useAttentive();
   const wideShell = useWideShell();
-  const surfaceState = { mainView, adminOpen, userSettingsOpen, mobilePane, wideShell } as const;
+  const dockedPanels = useDockedPanels();
+  // Below `md` the right panel fills the screen, so the timeline under it is not seen.
+  const panelCoversCanvas =
+    !wideShell &&
+    (threadRoot !== undefined ||
+      (pinsChannelId !== undefined && pinsChannelId === activeChannelId) ||
+      membersOpen);
+  const surfaceState = {
+    mainView,
+    adminOpen,
+    userSettingsOpen,
+    mobilePane,
+    wideShell,
+    panelCoversCanvas,
+  } as const;
   // Kept panes stay mounted (see `KeepAlive`), so their effects keep running
   // while another surface is on screen. Anything that acknowledges messages has
   // to ask whether the reader can actually see them.
@@ -892,16 +925,11 @@ function ChatViewContent({
   }, []);
 
   // The native View > Toggle Sidebar menu item hides/shows the channel list.
-  // The Threads inbox is reachable only through the sidebar, so hiding it while
-  // Threads is open would strand the user; fall back to the chat view instead.
+  // It only changes visibility: Threads, addons and settings stay open, and the
+  // quick switcher (Ctrl+K) still reaches every view without the sidebar.
   useEffect(() => {
     const onToggleSidebar = () => {
-      setSidebarHidden((hidden) => {
-        if (!hidden) {
-          setMainView("chat");
-        }
-        return !hidden;
-      });
+      setSidebarHidden((hidden) => !hidden);
     };
     window.addEventListener("aulora:toggle-sidebar", onToggleSidebar);
     return () => {
@@ -1326,9 +1354,14 @@ function ChatViewContent({
         setReplyTarget(undefined);
         setMobilePane("chat");
         setSendError(null);
+        // On a phone the members panel fills the screen; a channel opens to its
+        // messages, not to a members list remembered from an earlier visit.
+        if (!wideShell) {
+          setMembersOpen(false);
+        }
       });
     },
-    [navigateFromSettings],
+    [navigateFromSettings, wideShell],
   );
 
   const startConversation = useCallback(
@@ -1353,9 +1386,11 @@ function ChatViewContent({
     [runtime, navigateFromSettings],
   );
 
-  // A Threads-inbox row opens the existing thread panel for its root message.
+  // A Threads-inbox row opens the right-hand thread panel for its root message,
+  // keeping the inbox on the left.
   const openThreadFromInbox = useCallback(
     (thread: ThreadInboxItem) => {
+      rememberRightPanelOpener();
       navigateFromSettings(() => {
         const root: MessagePayload = {
           id: thread.id,
@@ -1372,15 +1407,15 @@ function ChatViewContent({
           lastReplyAt: thread.lastReplyAt,
           createdAt: thread.createdAt,
         };
+        // The inbox stays the main view; the thread opens beside it.
         setActiveChannelId(thread.channelId);
         setThreadRoot(root);
-        setMainView("chat");
         setAdminOpen(false);
         setUserSettingsOpen(false);
         setMobilePane("chat");
       });
     },
-    [navigateFromSettings],
+    [navigateFromSettings, rememberRightPanelOpener],
   );
 
   const selectSearchHit = useCallback(
@@ -1488,6 +1523,83 @@ function ChatViewContent({
       setUserSettingsOpen(false);
     });
   }, [transcriptRequest, transcriptsReachable, navigateFromSettings]);
+
+  const adminView = adminOpen && showAdmin;
+  const pinsOpen = channel !== undefined && pinsChannelId === channel.id;
+  // Thread, pins and members share one slot, in that priority. Only a thread
+  // can sit beside the Threads inbox.
+  const rightPanel: "thread" | "pins" | "members" | null =
+    channel === undefined
+      ? null
+      : threadRoot !== undefined
+        ? "thread"
+        : mainView !== "chat"
+          ? null
+          : pinsOpen
+            ? "pins"
+            : membersOpen
+              ? "members"
+              : null;
+  const rightPanelVisible =
+    rightPanel !== null &&
+    !adminView &&
+    !userSettingsOpen &&
+    (mainView === "chat" || mainView === "threads");
+  // Below `lg` the panel floats over a scrim: the covered shell goes inert so
+  // keyboard focus stays in the panel until it closes.
+  // On a phone showing the conversation list the panel and scrim are hidden, so
+  // nothing may go inert there.
+  const panelOverlay = rightPanelVisible && !dockedPanels && (wideShell || mobilePane === "chat");
+
+  // Move focus into a floating panel when it opens; closing it restores focus
+  // to the opener (below).
+  // biome-ignore lint/correctness/useExhaustiveDependencies: switching between thread, pins and members re-homes focus too
+  useEffect(() => {
+    const panel = rightPanelRef.current;
+    if (!panelOverlay || panel === null || panel.contains(document.activeElement)) {
+      return;
+    }
+    panel.focus();
+  }, [panelOverlay, rightPanel]);
+
+  // Escape closes the topmost right-panel view. It yields to anything that
+  // already handled the key: modals, menus, search, and fields that use Escape.
+  useEffect(() => {
+    if (!rightPanelVisible || searchOpen) {
+      return;
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || escapeBelongsElsewhere(event)) {
+        return;
+      }
+      event.preventDefault();
+      if (rightPanel === "thread") {
+        setThreadRoot(undefined);
+      } else if (rightPanel === "pins") {
+        setPinsChannelId(undefined);
+      } else {
+        setMembersOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [rightPanelVisible, rightPanel, searchOpen]);
+
+  // Give focus back to the control that opened the panel once it is gone, unless
+  // the reader has already moved focus somewhere else.
+  useEffect(() => {
+    if (rightPanelVisible) {
+      return;
+    }
+    const opener = rightPanelOpener.current;
+    rightPanelOpener.current = null;
+    const active = document.activeElement;
+    if (opener?.isConnected === true && (active === null || active === document.body)) {
+      opener.focus();
+    }
+  }, [rightPanelVisible]);
 
   if (!ready || runtime === undefined) {
     return (
@@ -1607,12 +1719,120 @@ function ChatViewContent({
     await setAvatar({ storageId: body.storageId as never });
   };
 
-  const showList = mobilePane === "list" || (mainView === "chat" && channel === undefined);
-  const adminView = adminOpen && showAdmin;
+  // One opener per main view, shared by the sidebar and the quick switcher.
+  // `setMobilePane("chat")` is what makes a phone leave the conversation list.
+  const openMainView = (view: "threads" | "kanban" | "notes" | "scheduled" | "transcripts") => {
+    navigateFromSettings(() => {
+      setMainView(view);
+      setMobilePane("chat");
+      setThreadRoot(undefined);
+      setAdminOpen(false);
+      setUserSettingsOpen(false);
+    });
+  };
+  const openThreads = () => {
+    openMainView("threads");
+  };
+  const openKanban = () => {
+    openMainView("kanban");
+  };
+  const openNotes = () => {
+    openMainView("notes");
+  };
+  const openScheduled = () => {
+    openMainView("scheduled");
+  };
+  const openTranscripts = () => {
+    openMainView("transcripts");
+  };
+  const openUserSettings = () => {
+    navigateFromSettings(() => {
+      setSettingsFromList(!wideShell && mobilePane === "list");
+      setMobilePane("chat");
+      setAdminOpen(false);
+      setUserSettingsOpen(true);
+    });
+  };
+  const openAdmin = () => {
+    navigateFromSettings(() => {
+      setSettingsFromList(!wideShell && mobilePane === "list");
+      setMobilePane("chat");
+      setUserSettingsOpen(false);
+      setAdminOpen(true);
+    });
+  };
+  // On a phone, settings opened from the conversation list close back to it.
+  const closeSettings = () => {
+    setAdminOpen(false);
+    setUserSettingsOpen(false);
+    if (settingsFromList) {
+      setSettingsFromList(false);
+      setMobilePane("list");
+    }
+  };
+  // Open settings win over the empty-workspace fallback, so a phone with no
+  // conversations can still reach them.
+  const showList =
+    mobilePane === "list" ||
+    (mainView === "chat" && channel === undefined && !userSettingsOpen && !adminView);
+
   const kanbanAllowed = kanbanEnabled && hasPermission(permissions, Permission.ViewKanban);
   const notesAllowed = notesEnabled && hasPermission(permissions, Permission.ViewNotes);
   const scheduledAllowed = canViewScheduledCalls(permissions, voice.addons.scheduledCalls);
   const transcriptsAllowed = canViewTranscripts(permissions, voice.addons.transcription);
+  // Quick-switcher destinations: the same handlers and permission gates as the
+  // sidebar rows. Choosing one closes the switcher first.
+  const searchViews: SearchView[] = [
+    { key: "threads", label: "Threads", icon: <Icon name="thread" size={15} />, go: openThreads },
+    ...(kanbanAllowed
+      ? [{ key: "kanban", label: "Kanban", icon: <Icon name="kanban" size={15} />, go: openKanban }]
+      : []),
+    ...(notesAllowed
+      ? [{ key: "notes", label: "Notes", icon: <Icon name="note" size={15} />, go: openNotes }]
+      : []),
+    ...(scheduledAllowed
+      ? [
+          {
+            key: "scheduled",
+            label: "Scheduled",
+            icon: <Icon name="calendar" size={15} />,
+            go: openScheduled,
+          },
+        ]
+      : []),
+    ...(transcriptsAllowed
+      ? [
+          {
+            key: "transcripts",
+            label: "Transcripts",
+            icon: <Icon name="message" size={15} />,
+            go: openTranscripts,
+          },
+        ]
+      : []),
+    {
+      key: "user-settings",
+      label: "Your settings",
+      icon: <Icon name="settings" size={15} />,
+      go: openUserSettings,
+    },
+    ...(showAdmin
+      ? [
+          {
+            key: "workspace-settings",
+            label: "Workspace settings",
+            icon: <Icon name="settings" size={15} />,
+            go: openAdmin,
+          },
+        ]
+      : []),
+  ].map(({ go, ...view }) => ({
+    ...view,
+    onSelect: () => {
+      setSearchOpen(false);
+      go();
+    },
+  }));
   // Every surface except the chat canvas stays mounted after its first visit
   // (see `KeepAlive`); these flags decide which one is actually on screen.
   const surfaceAvailable = !adminView && !userSettingsOpen;
@@ -1622,8 +1842,6 @@ function ChatViewContent({
   const transcriptsVisible = surfaceAvailable && mainView === "transcripts" && transcriptsAllowed;
   const chatVisible =
     surfaceAvailable && !kanbanVisible && !notesVisible && !scheduledVisible && !transcriptsVisible;
-  const rightPanel =
-    threadRoot !== undefined && channel !== undefined ? "thread" : membersOpen ? "members" : null;
   const callTitle =
     voice.call !== null
       ? ((voice.call.channelId !== null ? titles.get(voice.call.channelId) : undefined) ??
@@ -1723,7 +1941,7 @@ function ChatViewContent({
         canAttach={canAttach}
         canMentionEveryone={canMentionEveryone}
         maxUploadBytes={maxUploadBytes}
-        pinsOpen={pinsOpen}
+        pinsOpen={rightPanel === "pins"}
         membersOpen={rightPanel === "members"}
         {...(replyTarget !== undefined ? { replyTarget } : {})}
         sendError={sendError}
@@ -1732,16 +1950,26 @@ function ChatViewContent({
         }}
         onOpenChannel={openChannel}
         onSetReplyTarget={setReplyTarget}
-        onSetThreadRoot={setThreadRoot}
+        onSetThreadRoot={(message) => {
+          rememberRightPanelOpener();
+          setPinsChannelId(undefined);
+          setThreadRoot(message);
+        }}
         onToggleMembers={() => {
+          rememberRightPanelOpener();
           setThreadRoot(undefined);
-          setMembersOpen((open) => (threadRoot !== undefined ? true : !open));
+          setPinsChannelId(undefined);
+          setMembersOpen(rightPanel !== "members");
         }}
         onOpenSearch={() => {
           setSearchOpen(true);
         }}
         onTogglePins={() => {
-          setPinsOpen((open) => !open);
+          rememberRightPanelOpener();
+          setThreadRoot(undefined);
+          // Pins replace Members in the slot, so closing pins never reopens Members.
+          setMembersOpen(false);
+          setPinsChannelId(rightPanel === "pins" ? undefined : channel.id);
         }}
         onBack={() => {
           setMobilePane("list");
@@ -1771,7 +1999,10 @@ function ChatViewContent({
       />
       <div className="relative flex min-h-0 min-w-0 flex-1">
         {!sidebarHidden && (
-          <div className={cn("min-h-0 w-full md:flex md:w-auto", showList ? "flex" : "hidden")}>
+          <div
+            inert={panelOverlay}
+            className={cn("min-h-0 w-full md:flex md:w-auto", showList ? "flex" : "hidden")}
+          >
             <ChannelSidebar
               workspaceName={workspaceName}
               workspaceIconSeed={workspaceIconSeed}
@@ -1791,85 +2022,28 @@ function ChatViewContent({
               canCreateChannel={canCreateChannel}
               mainView={mainView}
               {...(kanbanEnabled && hasPermission(permissions, Permission.ViewKanban)
-                ? {
-                    onOpenKanban: () => {
-                      navigateFromSettings(() => {
-                        setMainView("kanban");
-                        setMobilePane("chat");
-                        setThreadRoot(undefined);
-                        setAdminOpen(false);
-                        setUserSettingsOpen(false);
-                      });
-                    },
-                  }
+                ? { onOpenKanban: openKanban }
                 : {})}
               {...(notesEnabled && hasPermission(permissions, Permission.ViewNotes)
-                ? {
-                    onOpenNotes: () => {
-                      navigateFromSettings(() => {
-                        setMainView("notes");
-                        setMobilePane("chat");
-                        setThreadRoot(undefined);
-                        setAdminOpen(false);
-                        setUserSettingsOpen(false);
-                      });
-                    },
-                  }
+                ? { onOpenNotes: openNotes }
                 : {})}
               {...(canViewScheduledCalls(permissions, voice.addons.scheduledCalls)
-                ? {
-                    onOpenScheduled: () => {
-                      navigateFromSettings(() => {
-                        setMainView("scheduled");
-                        setMobilePane("chat");
-                        setThreadRoot(undefined);
-                        setAdminOpen(false);
-                        setUserSettingsOpen(false);
-                      });
-                    },
-                  }
+                ? { onOpenScheduled: openScheduled }
                 : {})}
               {...(canViewTranscripts(permissions, voice.addons.transcription)
-                ? {
-                    onOpenTranscripts: () => {
-                      navigateFromSettings(() => {
-                        setMainView("transcripts");
-                        setMobilePane("chat");
-                        setThreadRoot(undefined);
-                        setAdminOpen(false);
-                        setUserSettingsOpen(false);
-                      });
-                    },
-                  }
+                ? { onOpenTranscripts: openTranscripts }
                 : {})}
               threadMentionCount={threadMentionCount}
-              onOpenThreads={() => {
-                navigateFromSettings(() => {
-                  setMainView("threads");
-                  setThreadRoot(undefined);
-                  setAdminOpen(false);
-                  setUserSettingsOpen(false);
-                });
-              }}
+              onOpenThreads={openThreads}
               onCreateCategory={() => {
                 setCreateCategoryOpen(true);
               }}
               canManageCategories={canManageCategories}
               appUpdateAvailable={desktopUpdate.status?.updateAvailable ?? false}
               workspaceUpdateAvailable={workspaceUpdate.available}
-              onOpenUserSettings={() => {
-                navigateFromSettings(() => {
-                  setAdminOpen(false);
-                  setUserSettingsOpen(true);
-                });
-              }}
+              onOpenUserSettings={openUserSettings}
               showAdmin={showAdmin}
-              onOpenAdmin={() => {
-                navigateFromSettings(() => {
-                  setUserSettingsOpen(false);
-                  setAdminOpen(true);
-                });
-              }}
+              onOpenAdmin={openAdmin}
               workspaceSwitcher={<WorkspaceMenu onlineCount={onlineCount} variant="header" />}
               onSelect={(channelId) => {
                 openChannel(channelId);
@@ -2083,6 +2257,7 @@ function ChatViewContent({
         )}
         <KeepAlive active={chatVisible}>
           <section
+            inert={panelOverlay}
             className={cn(
               "pane chat-canvas relative min-h-0 min-w-0 flex-1 flex-col",
               showList ? "hidden md:flex" : "flex",
@@ -2101,6 +2276,10 @@ function ChatViewContent({
                 titles={titles}
                 ownUserId={ownUserId}
                 onOpen={openThreadFromInbox}
+                onBack={() => {
+                  setThreadRoot(undefined);
+                  setMobilePane("list");
+                }}
               />
             ) : channel === undefined ? (
               <EmptyState
@@ -2135,9 +2314,8 @@ function ChatViewContent({
               channels={channels}
               channelNames={channelNames}
               origin={shareableOrigin}
-              onClose={() => {
-                setAdminOpen(false);
-              }}
+              onClose={closeSettings}
+              {...(settingsFromList && !wideShell ? { closeLabel: "Back to conversations" } : {})}
             />
           </Suspense>
         )}
@@ -2158,9 +2336,8 @@ function ChatViewContent({
               onClearAvatar={async () => {
                 await setAvatar({});
               }}
-              onBack={() => {
-                setUserSettingsOpen(false);
-              }}
+              onBack={closeSettings}
+              {...(settingsFromList && !wideShell ? { backLabel: "Back to conversations" } : {})}
               onSignOut={onSignOut}
               voiceSettings={<DeviceSettingsSection />}
               soundSettings={
@@ -2190,16 +2367,32 @@ function ChatViewContent({
           </Suspense>
         )}
 
-        {rightPanel !== null &&
-          channel !== undefined &&
-          !adminView &&
-          mainView !== "kanban" &&
-          mainView !== "notes" &&
-          mainView !== "scheduled" &&
-          mainView !== "transcripts" &&
-          !userSettingsOpen &&
-          mainView === "chat" && (
-            <div className="fixed inset-y-2.5 right-2.5 z-30 flex lg:static lg:z-auto">
+        {rightPanelVisible && channel !== undefined && (
+          <>
+            {/* Below lg the panel floats over the conversation: a scrim dismisses it. */}
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label="Close panel"
+              onClick={() => {
+                setThreadRoot(undefined);
+                setPinsChannelId(undefined);
+                setMembersOpen(false);
+              }}
+              className={cn(
+                "fixed inset-0 z-30 cursor-default bg-black/25 lg:hidden dark:bg-black/45",
+                showList && "hidden md:block",
+              )}
+            />
+            <div
+              ref={rightPanelRef}
+              tabIndex={-1}
+              className={cn(
+                "focus-visible:outline-none",
+                "fixed inset-0 z-30 flex md:inset-y-2.5 md:left-auto md:right-2.5 lg:static lg:z-auto",
+                showList && "hidden md:flex",
+              )}
+            >
               {rightPanel === "thread" && threadRoot !== undefined ? (
                 <ThreadsPanel
                   channelKind={channel.kind}
@@ -2270,6 +2463,16 @@ function ChatViewContent({
                     void runtime.session.toggleReaction(channel.id, message.id, emoji);
                   }}
                 />
+              ) : rightPanel === "pins" ? (
+                <PinnedMessagesPanel
+                  key={channel.id}
+                  channelId={channel.id}
+                  memberNames={memberNames}
+                  permissions={channelPermissions}
+                  onClose={() => {
+                    setPinsChannelId(undefined);
+                  }}
+                />
               ) : (
                 <MembersPanel
                   members={visibleMembers}
@@ -2295,6 +2498,7 @@ function ChatViewContent({
                     ...(hasPermission(permissions, Permission.ManageRoles)
                       ? {
                           assignRoles: () => {
+                            setSettingsFromList(false);
                             setAdminOpen(true);
                           },
                         }
@@ -2317,7 +2521,8 @@ function ChatViewContent({
                 />
               )}
             </div>
-          )}
+          </>
+        )}
 
         {profileMember !== undefined && profileTarget !== null && rightPanel === "members" && (
           <MemberProfilePopover
@@ -2403,6 +2608,7 @@ function ChatViewContent({
             searching={searching}
             archive={searchArchive}
             conversations={channels}
+            views={searchViews}
             titles={titles}
             ownUserId={ownUserId}
             memberNames={memberNames}
