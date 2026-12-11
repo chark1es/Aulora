@@ -28,6 +28,20 @@ export function RemoteAudio({
   );
 }
 
+/**
+ * Identifies the audio a stream carries, so the element can follow it. The
+ * peer mesh publishes a participant's stream as soon as the connection is
+ * created and adds the received tracks to it later; script-added tracks fire
+ * no `addtrack` event, so the identity has to be read on every render (the
+ * engine re-renders after each track arrives).
+ */
+function audioTracksKey(stream: MediaStream): string {
+  return stream
+    .getAudioTracks()
+    .map((track) => track.id)
+    .join(",");
+}
+
 function RemoteAudioElement({
   stream,
   deafened,
@@ -40,11 +54,18 @@ function RemoteAudioElement({
   readonly outputVolume: number;
 }) {
   const ref = useRef<HTMLAudioElement | null>(null);
-  const boostRef = useRef<OutputGain | null>(null);
+  const boostRef = useRef<{ readonly gain: OutputGain | null; readonly audio: string } | null>(
+    null,
+  );
+  const audio = audioTracksKey(stream);
 
+  // Bound only once the stream carries audio, and bound again whenever that
+  // audio changes. Chromium never starts an element whose MediaStream had no
+  // audio when it was assigned, even after a track is added to that stream, so
+  // binding the still-empty stream of a new peer left the call silent.
   useEffect(() => {
     const element = ref.current;
-    if (element === null) {
+    if (element === null || audio.length === 0) {
       return;
     }
     element.srcObject = stream;
@@ -52,7 +73,7 @@ function RemoteAudioElement({
     return () => {
       element.srcObject = null;
     };
-  }, [stream]);
+  }, [stream, audio]);
 
   useEffect(() => {
     if (ref.current !== null) {
@@ -62,29 +83,32 @@ function RemoteAudioElement({
 
   // Past unity the element's `volume` cannot go, so route through a WebAudio
   // gain instead; at or below unity the element plays directly and keeps the
-  // chosen output device.
+  // chosen output device. The gain reads the audio tracks the stream has when
+  // it is built (and WebAudio refuses a stream with none), so it waits for the
+  // audio and is rebuilt when that changes.
   useEffect(() => {
     const element = ref.current;
     if (element === null) {
       return;
     }
-    if (outputVolume <= 1) {
-      boostRef.current?.stop();
+    if (outputVolume <= 1 || audio.length === 0) {
+      boostRef.current?.gain?.stop();
       boostRef.current = null;
-      element.volume = Math.max(0, outputVolume);
-    } else {
-      element.volume = 1;
-      if (boostRef.current === null) {
-        boostRef.current = createOutputGain(stream, outputVolume);
-      } else {
-        boostRef.current.setVolume(outputVolume);
-      }
+      element.volume = Math.min(1, Math.max(0, outputVolume));
+      return;
     }
-  }, [outputVolume, stream]);
+    element.volume = 1;
+    if (boostRef.current?.audio === audio) {
+      boostRef.current.gain?.setVolume(outputVolume);
+      return;
+    }
+    boostRef.current?.gain?.stop();
+    boostRef.current = { gain: createOutputGain(stream, outputVolume), audio };
+  }, [outputVolume, stream, audio]);
 
   useEffect(
     () => () => {
-      boostRef.current?.stop();
+      boostRef.current?.gain?.stop();
       boostRef.current = null;
     },
     [],
