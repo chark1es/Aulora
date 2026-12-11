@@ -5,6 +5,8 @@ import { fileURLToPath } from "node:url";
 
 function checkedInNotes(version) {
   switch (version) {
+    case "1.9.0":
+      return readFileSync("docs/release-notes-v1.9.0.md", "utf8");
     case "1.8.0":
       return readFileSync("docs/release-notes-v1.8.0.md", "utf8");
     case "1.7.1":
