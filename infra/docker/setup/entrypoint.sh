@@ -331,9 +331,12 @@ set_env_if_present AULORA_ICE_SERVERS "$(host_value AULORA_ICE_SERVERS)"
 
 # Optional TURN relay. `turn.credentials` mints short-lived HMAC credentials
 # from TURN_SECRET, so the backend needs the secret and the URLs clients should
-# try. Without all of them, clients keep their public-STUN default.
+# try. Without all of them, clients keep their public-STUN default. Under
+# Coolify, TURN_GENERATED_SECRET is the generated value the bundled coturn also
+# falls back to; an explicit TURN_SECRET wins in both places.
 set_env_if_present TURN_URLS "$(host_value TURN_URLS)"
-set_env_if_present TURN_SECRET "$(host_value TURN_SECRET)" 1
+TURN_SECRET_VALUE="$(host_value TURN_SECRET)"
+set_env_if_present TURN_SECRET "${TURN_SECRET_VALUE:-${TURN_GENERATED_SECRET:-}}" 1
 set_env_if_present TURN_TTL_SECONDS "$(host_value TURN_TTL_SECONDS)"
 
 # Optional screen-streaming server (compose profile `streaming`). Convex only

@@ -9,7 +9,7 @@ edge proxy (Coolify, Traefik, Caddy, nginx, a cloud LB) — see `proxy/`.
 
 For [Coolify](https://coolify.io), deploy a release tag (for example `v1.8.0`) using
 `docker-compose.coolify.yml` instead of `docker-compose.yml`, and follow [the Coolify guide](../../apps/docs/content/coolify.md). It
-publishes no host ports, marks the one-shot services for Coolify's health
+publishes no host ports beyond the streaming and TURN media ports, marks the one-shot services for Coolify's health
 check, and keeps generated secrets in the `setup-state` named volume so a
 redeploy never regenerates the encryption master key.
 
@@ -153,6 +153,7 @@ Reproducibility matters more than freshness here, so every image is pinned:
 | `pgsty/mc` | digest `sha256:cfc831…` | MinIO client used for bucket init |
 | `hashicorp/vault` | `1.21.4` | optional EKM for the `ekm` profile (see below) |
 | `livekit/livekit-server` | `v1.13.10` | optional screen-streaming server for the `streaming` profile (Apache-2.0; see below) |
+| `coturn/coturn` | `4.18.0-r0` | optional TURN relay for the `turn` profile; always on in the Coolify file |
 
 ### Pull or build
 

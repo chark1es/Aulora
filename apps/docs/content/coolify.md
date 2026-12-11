@@ -3,7 +3,8 @@
 [Coolify](https://coolify.io) runs the Aulora stack from this Git repository and
 terminates TLS for you with its Traefik proxy. Aulora ships a Coolify-ready
 compose file, `infra/docker/docker-compose.coolify.yml`. Use it instead of
-`docker-compose.yml`: it publishes no host ports, keeps the generated secrets in
+`docker-compose.yml`: it publishes no host ports beyond the streaming and TURN
+media ports, keeps the generated secrets in
 a named volume so redeploys do not regenerate them, and marks the one-shot
 services so they do not fail Coolify's health check.
 
@@ -152,6 +153,17 @@ Do not delete the `setup-state` volume, and keep an offline copy of
 ## Screen streaming
 
 Streaming a desktop or an application to many people uses the bundled LiveKit server, which this resource runs and configures for you. It creates its own keys, `setup` hands them to Convex, and clients reach it at your web domain under `/livekit`, so there is nothing to set and no third domain to add. The only step Coolify cannot do is open the media ports: allow `7881/tcp` and `7882/udp` to the server in its firewall. Until you do, shares still work, sent directly to each viewer instead. Behind NAT, see [Self-hosting](self-hosting.md#screen-streaming-server-optional).
+
+## TURN relay
+
+Calls that cannot connect peer to peer (both sides behind strict NAT or a firewall) need a TURN relay. This resource runs coturn for you and shares a Coolify-generated secret (`SERVICE_PASSWORD_64_TURN`) between the relay and `setup`, so there is no secret to set. Clients only use the relay once you tell them where it is:
+
+1. Allow `3478/udp`, `3478/tcp` and the relay range `49160-49200/udp` to the server in its firewall.
+2. Set `TURN_URLS` to an address that reaches the server directly, for example `turn:<server-ip-or-dns-only-host>:3478?transport=udp,turn:<server-ip-or-dns-only-host>:3478?transport=tcp`. Do not use a name behind a CDN proxy such as Cloudflare's orange cloud: it cannot carry TURN. Use the server IP or a DNS-only record.
+3. Optional: set `TURN_EXTERNAL_IP` to the server's public address when it sits behind 1:1 NAT or cannot look its own address up. Set `TURN_SECRET` only to use your own secret; it then replaces the generated one in both the relay and Convex.
+4. Redeploy.
+
+Until `TURN_URLS` is set, the relay stays idle and calls keep using public STUN. The relay refuses peers on private, loopback, link-local and carrier-grade NAT ranges, so it cannot be used to reach the server's internal networks.
 
 ## Optional services
 

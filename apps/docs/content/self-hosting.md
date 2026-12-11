@@ -276,11 +276,11 @@ Start with a small test team and measure CPU, memory, storage, and upload growth
 
 ## TURN relay (optional)
 
-Calls connect peer to peer, which fails when both sides sit behind symmetric NAT or a firewall that blocks outbound media. A TURN server relays those calls. The stack ships coturn as an optional profile; it is off by default and a deployment without it behaves exactly as before, using public STUN.
+Calls connect peer to peer, which fails when both sides sit behind symmetric NAT or a firewall that blocks outbound media. A TURN server relays those calls. The stack ships coturn as an optional profile; it is off by default and a deployment without it behaves exactly as before, using public STUN. On Coolify the relay always runs; see [Coolify → TURN relay](coolify.md#turn-relay).
 
 1. Generate a shared secret with `openssl rand -hex 32` and set `TURN_SECRET` in `infra/docker/.env`.
 2. Set `TURN_URLS` to the addresses clients can reach, for example `turn:chat.example.com:3478?transport=udp,turn:chat.example.com:3478?transport=tcp`. Add a `turns:` URL when TLS is configured.
-3. Open `3478/udp`, `3478/tcp`, `5349/tcp` and the relay range `49160-49200` udp/tcp on the host. Widen the range in `docker-compose.yml` if many calls run at once.
+3. Open `3478/udp`, `3478/tcp`, `5349/tcp` and the relay range `49160-49200/udp` on the host. Widen the range in `docker-compose.yml` if many calls run at once.
 4. Start the relay with `docker compose --profile turn up -d`, then re-run `docker compose run --rm setup` so Convex receives `TURN_SECRET`, `TURN_URLS` and `TURN_TTL_SECONDS`.
 5. Behind 1:1 NAT, set `TURN_EXTERNAL_IP` to the public address so the relay advertises it. For TURN over TLS, place `cert.pem` and `key.pem` in `infra/docker/coturn/certs`.
 

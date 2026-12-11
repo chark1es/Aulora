@@ -594,46 +594,70 @@ services:
   # the peer mesh unchanged. The backend mints short-lived credentials from
   # TURN_SECRET (RFC 5766 time-limited HMAC), so no user password is stored
   # here. Point TURN_URLS at the addresses clients can reach, open 3478
-  # udp/tcp, 5349/tcp and the relay range below, and see
+  # udp/tcp, 5349/tcp and the 49160-49200/udp relay range, and see
   # apps/docs/content/self-hosting.md. Certificates for 5349 are optional: with
   # none mounted coturn logs a TLS warning and still serves 3478.
   coturn:
     image: coturn/coturn:4.18.0-r0
     profiles: ["turn"]
     restart: unless-stopped
+    environment:
+      # From the operator's `.env`; never committed. Blank leaves the relay
+      # refusing every credential.
+      TURN_SECRET: ${TURN_SECRET:-}
+      # The image's `detect-external-ip` returns this when set; blank asks
+      # OpenDNS for the host's public address. Set TURN_EXTERNAL_IP for 1:1 NAT
+      # or a host the probe cannot resolve.
+      REAL_EXTERNAL_IP: ${TURN_EXTERNAL_IP:-}
+    # The image's entrypoint evaluates each argument in a shell; `$$` is
+    # Compose's escape for a literal `$`, so the secret and the external-address
+    # probe are expanded inside the container (a secret with shell characters
+    # stays intact). Do not add the removed `--no-cli`, `--no-dtls` or
+    # `--no-loopback-peers`: coturn 4.18 exits on them (the CLI and DTLS are
+    # off and loopback peers denied by default).
     command:
-      - "--no-cli"
       - "--log-file=stdout"
       - "--fingerprint"
       - "--lt-cred-mech"
       - "--use-auth-secret"
-      # Interpolated from the operator's environment at deploy time; the secret
-      # is never committed. Blank leaves the relay refusing every credential.
-      - "--static-auth-secret=${TURN_SECRET:-}"
+      - '--static-auth-secret="$$TURN_SECRET"'
       - "--realm=${TURN_REALM:-aulora}"
       - "--server-name=${TURN_REALM:-aulora}"
       - "--stale-nonce=600"
       - "--listening-port=3478"
       - "--tls-listening-port=5349"
-      - "--no-dtls"
       - "--cert=${TURN_TLS_CERT:-/certs/cert.pem}"
       - "--pkey=${TURN_TLS_KEY:-/certs/key.pem}"
       - "--min-port=49160"
       - "--max-port=49200"
+      # Browsers only use UDP relay ports, even when they reach the relay over TCP.
+      - "--no-tcp-relay"
       - "--no-multicast-peers"
       - "--no-software-attribute"
-      # `$$` escapes compose interpolation; the image's entrypoint evaluates the
-      # helper so the relay advertises the host's public address. Set
-      # TURN_EXTERNAL_IP for 1:1 NAT or a host the probe cannot resolve.
-      - "--external-ip=${TURN_EXTERNAL_IP:-$$(detect-external-ip)}"
+      # One member's mesh call needs about two allocations per peer.
+      - "--user-quota=24"
+      # Keep the relay off the host's own networks (Docker bridges, LAN, cloud
+      # metadata at 169.254.169.254); it should only reach public addresses.
+      - "--denied-peer-ip=0.0.0.0-0.255.255.255"
+      - "--denied-peer-ip=10.0.0.0-10.255.255.255"
+      - "--denied-peer-ip=100.64.0.0-100.127.255.255"
+      - "--denied-peer-ip=127.0.0.0-127.255.255.255"
+      - "--denied-peer-ip=169.254.0.0-169.254.255.255"
+      - "--denied-peer-ip=172.16.0.0-172.31.255.255"
+      - "--denied-peer-ip=192.0.0.0-192.0.0.255"
+      - "--denied-peer-ip=192.168.0.0-192.168.255.255"
+      - "--denied-peer-ip=198.18.0.0-198.19.255.255"
+      - "--denied-peer-ip=::1"
+      - "--denied-peer-ip=fc00::-fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"
+      - "--denied-peer-ip=fe80::-febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff"
+      - "--external-ip=$$(detect-external-ip)"
     ports:
       - "${TURN_PORT:-3478}:3478/udp"
       - "${TURN_PORT:-3478}:3478/tcp"
       - "${TURN_TLS_PORT:-5349}:5349/tcp"
-      # Bounded relay allocation range. Each concurrent relayed stream uses one
-      # UDP (and, over TCP, one TCP) port; widen both when calls get cut off.
+      # Bounded relay allocation range, one UDP port per relayed stream. Widen
+      # it together with --min-port/--max-port when calls get cut off.
       - "49160-49200:49160-49200/udp"
-      - "49160-49200:49160-49200/tcp"
     volumes:
       # Optional TLS certificate and key for 5349/tcp.
       - ./coturn/certs:/certs:ro
