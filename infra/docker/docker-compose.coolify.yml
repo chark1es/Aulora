@@ -44,8 +44,10 @@
 #     an explicit value always wins over the volume.
 #
 # Only `web` and `convex-backend` need a Coolify domain. Every other service is
-# internal-only: no host `ports:` are published here on purpose. Coolify routes
-# a domain to `<service>:<container port>`; it does not need published ports.
+# internal-only: no host `ports:` are published here on purpose, except the
+# media ports of `livekit` and `coturn` below, which clients reach directly.
+# Coolify routes a domain to `<service>:<container port>`; it does not need
+# published ports.
 #
 # Screen streaming: unlike the plain compose file, the LiveKit streaming server
 # is not behind a profile here, because Coolify does not start profiled
@@ -54,6 +56,17 @@
 # `web` proxies to the server. The one thing Coolify cannot do for you is open
 # the media ports: allow 7881/tcp and 7882/udp to this server in its firewall.
 # Without them shares still work, sent directly to each viewer instead.
+#
+# TURN relay: `coturn` also runs without a profile and shares a Coolify-generated
+# secret (SERVICE_PASSWORD_64_TURN) with `setup`, so the relay and Convex agree
+# with no setup. Clients only use it once you set TURN_URLS, because the relay
+# must be reached on an address that is NOT behind a CDN proxy (a Cloudflare
+# orange-cloud name cannot carry TURN): the server IP or a DNS-only hostname,
+#   TURN_URLS=turn:<server-ip-or-dns-only-host>:3478?transport=udp,turn:<server-ip-or-dns-only-host>:3478?transport=tcp
+# Then allow 3478/udp, 3478/tcp and 49160-49200/udp in the firewall and
+# redeploy. Set TURN_EXTERNAL_IP when the server's public address is not what
+# a DNS lookup from the server returns (1:1 NAT), and TURN_SECRET only to use
+# your own secret (it wins over the generated one in both services).
 #
 # Profiles: Coolify does not start profiled services, so `backups`, `ekm` and
 # `push-relay` stay off. To enable one, run this compose file with the profile as
@@ -369,6 +382,13 @@ services:
       AULORA_ICE_SERVERS: ${AULORA_ICE_SERVERS:-}
       TURN_URLS: ${TURN_URLS:-}
       TURN_TTL_SECONDS: ${TURN_TTL_SECONDS:-}
+      # The relay's shared secret. An explicit TURN_SECRET wins; otherwise setup
+      # falls back to the Coolify-generated value that `coturn` below also
+      # falls back to, so both always agree. Interpolations, not credentials.
+      # nosemgrep: codacy.yaml.security.hard-coded-tokens
+      TURN_SECRET: ${TURN_SECRET:-}
+      # nosemgrep: codacy.yaml.security.hard-coded-tokens
+      TURN_GENERATED_SECRET: ${SERVICE_PASSWORD_64_TURN:-}
       GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
       GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
@@ -706,6 +726,74 @@ services:
     ports:
       - "7881:7881"
       - "7882:7882/udp"
+    logging: *logging
+
+  # TURN relay (coturn) for calls that cannot connect peer to peer. Not profiled,
+  # so Coolify starts it; clients use it only once TURN_URLS is set (see the
+  # header), and until then it sits idle.
+  coturn:
+    image: coturn/coturn:4.18.0-r0
+    restart: unless-stopped
+    environment:
+      # Same Coolify-generated value as `setup` above, so the relay and Convex
+      # share the secret with no setup; an explicit TURN_SECRET wins in both.
+      # Interpolations, not stored credentials.
+      # nosemgrep: codacy.yaml.security.hard-coded-tokens
+      TURN_SECRET: ${TURN_SECRET:-}
+      # nosemgrep: codacy.yaml.security.hard-coded-tokens
+      TURN_GENERATED_SECRET: ${SERVICE_PASSWORD_64_TURN:-}
+      # The image's `detect-external-ip` returns this when set; blank asks
+      # OpenDNS for the server's public address on each start. Not
+      # COOLIFY_SERVER_IP: that is the address Coolify reaches the server on,
+      # which can be private, a VPN address or `host.docker.internal`.
+      REAL_EXTERNAL_IP: ${TURN_EXTERNAL_IP:-}
+    # The image's entrypoint evaluates each argument in a shell. `$$` is
+    # Compose's escape for a literal `$`, so the secret fallback and the
+    # external-address probe run inside the container at start, and nothing
+    # here depends on nested Compose interpolation. Do not add the removed
+    # `--no-cli`, `--no-dtls` or `--no-loopback-peers`: coturn 4.18 exits on
+    # them (the CLI and DTLS are off and loopback peers denied by default).
+    command:
+      - "--log-file=stdout"
+      - "--fingerprint"
+      - "--lt-cred-mech"
+      - "--use-auth-secret"
+      - '--static-auth-secret="$${TURN_SECRET:-$$TURN_GENERATED_SECRET}"'
+      - "--realm=${TURN_REALM:-aulora}"
+      - "--server-name=${TURN_REALM:-aulora}"
+      - "--stale-nonce=600"
+      - "--listening-port=3478"
+      # No certificate here: Coolify's Traefik cannot terminate TURN TLS.
+      - "--no-tls"
+      - "--min-port=49160"
+      - "--max-port=49200"
+      # Browsers only use UDP relay ports, even when they reach the relay over TCP.
+      - "--no-tcp-relay"
+      - "--no-multicast-peers"
+      - "--no-software-attribute"
+      # One member's mesh call needs about two allocations per peer.
+      - "--user-quota=24"
+      # Keep the relay off the host's own networks (Docker bridges, LAN, cloud
+      # metadata at 169.254.169.254); it should only reach public addresses.
+      - "--denied-peer-ip=0.0.0.0-0.255.255.255"
+      - "--denied-peer-ip=10.0.0.0-10.255.255.255"
+      - "--denied-peer-ip=100.64.0.0-100.127.255.255"
+      - "--denied-peer-ip=127.0.0.0-127.255.255.255"
+      - "--denied-peer-ip=169.254.0.0-169.254.255.255"
+      - "--denied-peer-ip=172.16.0.0-172.31.255.255"
+      - "--denied-peer-ip=192.0.0.0-192.0.0.255"
+      - "--denied-peer-ip=192.168.0.0-192.168.255.255"
+      - "--denied-peer-ip=198.18.0.0-198.19.255.255"
+      - "--denied-peer-ip=::1"
+      - "--denied-peer-ip=fc00::-fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"
+      - "--denied-peer-ip=fe80::-febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff"
+      - "--external-ip=$$(detect-external-ip)"
+    ports:
+      - "3478:3478/udp"
+      - "3478:3478/tcp"
+      # Relay range, one UDP port per relayed stream. Widen it together with
+      # --min-port/--max-port when calls with many relayed members get cut off.
+      - "49160-49200:49160-49200/udp"
     logging: *logging
 
 volumes:

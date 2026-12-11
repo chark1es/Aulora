@@ -1,6 +1,7 @@
 import { Permission } from "@aulora/core";
 import { describe, expect, it } from "vitest";
 import { api, internal } from "../convex/_generated/api";
+import type { Id } from "../convex/_generated/dataModel";
 import { newTest, seedChannel, seedWorkspace, type Test } from "./helpers";
 
 async function seed(options: Parameters<typeof seedWorkspace>[1] = {}) {
@@ -511,5 +512,79 @@ describe("one call per user", () => {
         clientId: "device-b",
       }),
     ).rejects.toThrow(/another device/);
+  });
+});
+
+describe("rejoining from the same device", () => {
+  async function sessionOf(t: Test, callId: Id<"calls">, userId: string): Promise<number> {
+    const call = await t.withIdentity({ subject: userId }).query(api.calls.get, { callId });
+    const row = call?.participants.find((participant) => participant.userId === userId);
+    if (row === undefined) {
+      throw new Error(`${userId} is not in the call`);
+    }
+    return row.session;
+  }
+
+  // The app was killed, crashed or reloaded without reaching `calls.leave`, and
+  // comes back on the same install while its old seat is still live. Peers key
+  // their WebRTC connection on the seat's session: if it does not change, the
+  // participant that offers keeps its dead connection, never offers again, and
+  // neither side hears the other.
+  it("starts a new seat generation through join and clears the old signalling", async () => {
+    const t = await seed({ members: [{ userId: "user-1" }, { userId: "user-2" }] });
+    const channelId = await seedChannel(t, { kind: "voice", name: "Lounge" });
+    const { callId } = await t
+      .withIdentity({ subject: "user-1" })
+      .mutation(api.calls.start, { channelId, kind: "voice", clientId: "device-a" });
+    await t
+      .withIdentity({ subject: "user-2" })
+      .mutation(api.calls.join, { callId, clientId: "device-b" });
+    const before = await sessionOf(t, callId, "user-2");
+    // The offer user-1 sent to the engine that is now gone.
+    await t.withIdentity({ subject: "user-1" }).mutation(api.calls.signal, {
+      callId,
+      clientId: "device-a",
+      toUserId: "user-2",
+      kind: "offer",
+      payload: "v=0",
+    });
+
+    await t
+      .withIdentity({ subject: "user-2" })
+      .mutation(api.calls.join, { callId, clientId: "device-b" });
+
+    expect(await sessionOf(t, callId, "user-2")).toBe(before + 1);
+    expect(await sessionOf(t, callId, "user-1")).toBe(1);
+    expect(
+      await t.withIdentity({ subject: "user-2" }).query(api.calls.signals, { callId }),
+    ).toEqual([]);
+    // The seat stays the same one: no duplicate row, same device.
+    const call = await t.withIdentity({ subject: "user-2" }).query(api.calls.get, { callId });
+    expect(call?.participants.map((participant) => participant.userId)).toEqual([
+      "user-1",
+      "user-2",
+    ]);
+    expect(
+      call?.participants.find((participant) => participant.userId === "user-2")?.clientId,
+    ).toBe("device-b");
+  });
+
+  it("starts a new seat generation through start on the live call", async () => {
+    const t = await seed({ members: [{ userId: "user-1" }, { userId: "user-2" }] });
+    const channelId = await seedChannel(t, { kind: "voice", name: "Lounge" });
+    const { callId } = await t
+      .withIdentity({ subject: "user-1" })
+      .mutation(api.calls.start, { channelId, kind: "voice", clientId: "device-a" });
+    await t
+      .withIdentity({ subject: "user-2" })
+      .mutation(api.calls.join, { callId, clientId: "device-b" });
+
+    const again = await t
+      .withIdentity({ subject: "user-1" })
+      .mutation(api.calls.start, { channelId, kind: "voice", clientId: "device-a" });
+
+    expect(again).toEqual({ callId, created: false });
+    expect(await sessionOf(t, callId, "user-1")).toBe(2);
+    expect(await sessionOf(t, callId, "user-2")).toBe(1);
   });
 });

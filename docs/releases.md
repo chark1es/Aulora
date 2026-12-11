@@ -302,6 +302,30 @@ the repo mints room tokens but has no media-server admin API, so a disconnected
 device closes its own room connection when the roster change tears the call
 down.
 
+## Call seat generations
+
+Every client pairs its peer-to-peer connection with a participant's seat
+`session`, and rebuilds the connection when that number changes. The backend
+used to raise it only when a different device took the seat over. A device that
+came back to its own still-live seat (the app was killed, crashed or reloaded
+without reaching `calls.leave`) kept the same session, so the participant that
+makes the offer kept its connection to the engine that was gone and never
+offered again: both people stayed in the call, but neither heard the other.
+
+`calls.start`, `calls.join` and `scheduledCalls.join` now start a new session
+whenever they re-seat someone who already holds a seat in that call, from the
+same device too, and drop the signalling addressed to or from the old one. No
+function, argument, response field or stored shape changes, and released web,
+desktop and mobile clients already handle a new session, so they recover from
+such a rejoin without an update.
+
+Current clients no longer claim a seat they are already connected to when Start
+or Join is pressed for that call. A released desktop or mobile build that does
+(for example the direct-message call button pressed during that call) restarts
+its own connections: when that device is the one that makes the offer, the pair
+stays silent until either side leaves and rejoins. Updating the client removes
+this. No minimum client version change is required.
+
 ## Release-author checklist for a breaking change
 
 1. Prefer a compatible expansion: add optional fields or a versioned API, deploy

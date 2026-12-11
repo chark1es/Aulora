@@ -88,7 +88,7 @@ export class MobileVoiceEngine extends CallEngineMedia {
       this.closePeer(remoteId, existing);
     }
     const pc = createPeerConnection({
-      iceServers: [...this.iceServers],
+      iceServers: [...this.ice.current()],
       bundlePolicy: "max-bundle",
       rtcpMuxPolicy: "require",
     });

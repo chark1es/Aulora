@@ -6,7 +6,7 @@ import type { CallSignalKind, VoicePort } from "./types";
  * Shared implementation of the Convex voice port.
  *
  * Web and mobile keep their own thin adapter for the pieces that differ (the
- * streaming-server and TURN grants are web-only), but every call-state mutation
+ * streaming-server grant is web-only), but every call-state mutation
  * is identical: the same arguments, the same `call_elsewhere` translation and
  * the same batched-signal fallback. Passing the mutation function and the
  * generated function references keeps this module free of a Convex dependency.
