@@ -4,6 +4,7 @@ import {
   type CallSeatResult,
   type CallSignalRow,
   type CallView,
+  IceServerSource,
   isCallElsewhereError,
   type PeerConnectionState,
   type VoiceDeviceSettings,
@@ -68,6 +69,10 @@ export interface MobileVoiceEngineOptions {
   /** This install. A seat held by any other id is not ours. */
   readonly clientId: string;
   readonly getSettings: () => VoiceDeviceSettings;
+  /**
+   * The deployment's `AULORA_ICE_SERVERS`. Empty or absent means public STUN;
+   * the member's relay credential is added on top either way.
+   */
   readonly iceServers?: readonly { urls: string | readonly string[] }[];
   readonly onError?: (message: string) => void;
 }
@@ -84,10 +89,6 @@ export interface Peer {
   /** Seat generation this connection was opened against. */
   session: number;
 }
-
-const DEFAULT_ICE: readonly { urls: readonly string[] }[] = [
-  { urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"] },
-];
 
 /** Whether two per-participant level maps hold the same values. */
 function sameLevels(a: ReadonlyMap<string, number>, b: ReadonlyMap<string, number>): boolean {
@@ -120,6 +121,9 @@ function sameStreams(
 
 const HEARTBEAT_MS = 15_000;
 
+/** How long joining waits for the relay credential before peers start without it. */
+const ICE_PRELOAD_MS = 2_000;
+
 /**
  * Shared engine state, lifecycle and call observation. Media handling is added
  * in {@link CallEngineMedia}; the peer mesh in {@link MobileVoiceEngine}.
@@ -130,7 +134,8 @@ export abstract class CallEngineCore {
   protected readonly userId: string;
   protected readonly clientId: string;
   protected readonly getSettings: () => VoiceDeviceSettings;
-  protected readonly iceServers: readonly { urls: string | readonly string[] }[];
+  /** The ICE servers new peers use: deployment list or public STUN, plus the relay. */
+  protected readonly ice: IceServerSource;
   protected readonly onError: (message: string) => void;
   protected readonly listeners = new Set<() => void>();
 
@@ -163,6 +168,8 @@ export abstract class CallEngineCore {
   protected signalUnsub: (() => void) | null = null;
   protected heartbeat: ReturnType<typeof setInterval> | null = null;
   protected levelHunt: ReturnType<typeof setInterval> | null = null;
+  /** Bumped on every teardown, so a join that was replaced while waiting stops. */
+  protected callEpoch = 0;
 
   constructor(options: MobileVoiceEngineOptions) {
     this.port = options.port;
@@ -170,10 +177,12 @@ export abstract class CallEngineCore {
     this.userId = options.userId;
     this.clientId = options.clientId;
     this.getSettings = options.getSettings;
-    this.iceServers =
-      options.iceServers !== undefined && options.iceServers.length > 0
-        ? options.iceServers
-        : DEFAULT_ICE;
+    const configured = options.iceServers ?? [];
+    this.ice = new IceServerSource({
+      base: () => configured,
+      // An older backend without the mutation rejects it; the source keeps STUN.
+      fetchTurn: async () => (await this.port.turnCredentials?.()) ?? null,
+    });
     this.onError = options.onError ?? (() => {});
   }
 
@@ -238,12 +247,31 @@ export abstract class CallEngineCore {
 
   // ---- Call lifecycle ------------------------------------------------------
 
+  /**
+   * The call this engine is already connected to on `channelId`, if any. Start
+   * and Join stay no-ops for it (the chat header's call buttons stay visible
+   * during a direct call): every seat claim opens a new seat generation on the
+   * server, and the peers would drop this working connection for one this
+   * engine never opens.
+   */
+  protected liveCallOn(channelId: string): string | null {
+    const call = this.call;
+    if (this.callId === null || call === null || call.status === "ended") {
+      return null;
+    }
+    return call.channelId === channelId ? this.callId : null;
+  }
+
   async startCall(args: {
     readonly channelId: string;
     readonly kind: CallKind;
     readonly ringingUserIds?: readonly string[];
     readonly takeover?: boolean;
   }): Promise<Exclude<CallSeatResult, { status: "cancelled" }>> {
+    const live = this.liveCallOn(args.channelId);
+    if (live !== null) {
+      return { status: "joined", callId: live };
+    }
     this.setError(null);
     this.pending = true;
     this.emit();
@@ -267,6 +295,9 @@ export abstract class CallEngineCore {
     callId: string,
     options?: { readonly takeover?: boolean },
   ): Promise<Exclude<CallSeatResult, { status: "cancelled" }>> {
+    if (this.callId === callId) {
+      return { status: "joined", callId };
+    }
     this.setError(null);
     this.pending = true;
     this.emit();
@@ -328,8 +359,15 @@ export abstract class CallEngineCore {
     this.enterTeardown();
     // A fresh call replaces whatever notice the last one left.
     this.endedNotice = null;
+    const epoch = this.callEpoch;
     this.callId = callId;
     this.processedSignals.clear();
+    // Peers are created as soon as the roster arrives and keep the ICE servers
+    // they start with, so the relay credential is fetched first.
+    await this.preloadIce();
+    if (epoch !== this.callEpoch) {
+      return;
+    }
     const watched = callId;
     this.callUnsub = this.subscriptions.watchCallById(callId, (call) => {
       if (this.callId !== watched) {
@@ -358,7 +396,22 @@ export abstract class CallEngineCore {
     this.emit();
   }
 
+  /** Waits briefly for the relay credential; never fails the join. */
+  private async preloadIce(): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, ICE_PRELOAD_MS);
+    });
+    try {
+      await Promise.race([this.ice.load(), timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   protected enterTeardown(): void {
+    this.callEpoch += 1;
+    this.ice.dispose();
     this.callUnsub?.();
     this.signalUnsub?.();
     this.callUnsub = null;

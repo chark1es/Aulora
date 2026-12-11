@@ -239,7 +239,8 @@ export class VoiceEngine {
     this.mesh = new PeerMesh({
       userId: this.userId,
       getCallId: () => this.callId,
-      getIceServers: () => this.ice.current(),
+      // The deployment's servers (public STUN when it set none) plus the relay.
+      getIceServers: () => this.ice.current() as readonly RTCIceServer[],
       sendSignal: (signal) => this.port.sendSignal(signal),
       ackSignals: (signalIds) =>
         this.port.ackSignals({ signalIds: signalIds.map((id) => id as never) }),
@@ -495,12 +496,30 @@ export class VoiceEngine {
 
   // ---- Call lifecycle ------------------------------------------------------
 
+  /**
+   * The call this engine is already connected to on `channelId`, if any. Start
+   * and Join stay no-ops for it: every seat claim opens a new seat generation
+   * on the server, and the peers would drop this working connection for one
+   * this engine never opens.
+   */
+  private liveCallOn(channelId: string): string | null {
+    const call = this.call;
+    if (this.callId === null || call === null || call.status === "ended") {
+      return null;
+    }
+    return call.channelId === channelId ? this.callId : null;
+  }
+
   async startCall(args: {
     readonly channelId: string;
     readonly kind: CallKind;
     readonly ringingUserIds?: readonly string[];
     readonly takeover?: boolean;
   }): Promise<Exclude<CallSeatResult, { status: "cancelled" }>> {
+    const live = this.liveCallOn(args.channelId);
+    if (live !== null) {
+      return { status: "joined", callId: live };
+    }
     this.setError(null);
     this.pending = true;
     this.emit();
@@ -524,6 +543,9 @@ export class VoiceEngine {
     callId: string,
     options?: { readonly takeover?: boolean },
   ): Promise<Exclude<CallSeatResult, { status: "cancelled" }>> {
+    if (this.callId === callId) {
+      return { status: "joined", callId };
+    }
     this.setError(null);
     this.pending = true;
     this.emit();

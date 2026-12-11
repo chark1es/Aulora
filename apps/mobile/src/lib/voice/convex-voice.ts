@@ -12,13 +12,18 @@ import { api } from "../../../../../packages/convex/convex/_generated/api";
 /**
  * Live Convex adapter for `@aulora/core`'s `VoicePort` and `VoiceSubscriptions`.
  * The call-state mutations and the subscription glue are shared with web in
- * `@aulora/core`; mobile omits the streaming-server and TURN grants it does not
- * use. Media is peer-to-peer and never reaches the server.
+ * `@aulora/core`; mobile adds the TURN grant and omits the streaming-server
+ * grant it does not use. Media is peer-to-peer and never reaches the server.
  */
 export function convexVoicePort(client: ConvexReactClient, clientId: string): VoicePort {
-  return createVoicePortBase(clientId, api.calls, (reference, args) =>
-    client.mutation(reference as never, args as never),
-  );
+  return {
+    ...createVoicePortBase(clientId, api.calls, (reference, args) =>
+      client.mutation(reference as never, args as never),
+    ),
+    async turnCredentials() {
+      return await client.mutation(api.turn.credentials, {});
+    },
+  };
 }
 
 export function convexVoiceSubscriptions(client: ConvexReactClient): VoiceSubscriptions {

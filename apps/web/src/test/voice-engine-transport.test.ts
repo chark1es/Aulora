@@ -1,6 +1,7 @@
 import {
   type CallView,
   DEFAULT_FEATURE_FLAGS,
+  DEFAULT_STUN_SERVERS,
   DEFAULT_VOICE_SETTINGS,
   type FeatureFlags,
   type SfuAccess,
@@ -39,6 +40,8 @@ const mock = vi.hoisted(() => {
     stream: { getAudioTracks: () => [track], getTracks: () => [track] },
     meshAudio: [] as unknown[],
     remoteAudio: [] as boolean[],
+    /** The engine handed each mesh this host; it supplies new peers' ICE servers. */
+    meshHosts: [] as { getIceServers(): readonly RTCIceServer[] }[],
     sfu: {
       connect: vi.fn(),
       setMic: vi.fn(async (_track: unknown) => {}),
@@ -97,6 +100,9 @@ vi.mock("../lib/voice/peer-mesh", () => ({
   PeerMesh: class {
     readonly remoteStreams = new Map();
     readonly remoteSpeaking = new Set<string>();
+    constructor(host: { getIceServers(): readonly RTCIceServer[] }) {
+      mock.meshHosts.push(host);
+    }
     reset(): void {}
     reconcile(): void {}
     setRemoteAudioEnabled(enabled: boolean): void {
@@ -150,6 +156,14 @@ async function settle(): Promise<void> {
 
 const ACCESS: SfuAccess = { url: "wss://sfu.test", token: "t", canPublish: true };
 
+const RELAY: TurnCredentials = {
+  urls: ["turn:relay.test:3478"],
+  username: "u",
+  credential: "c",
+  ttlSeconds: 3600,
+  expiresAt: 4_000_000_000,
+};
+
 /** A call large enough, and capable enough, to move onto the streaming server. */
 function bigCall(status: string = "active"): CallView {
   const participants = ["me", "a", "b", "c", "d"].map((userId, index) => ({
@@ -189,6 +203,7 @@ interface Harness {
 function harness(
   overrides: Partial<VoicePort> = {},
   flags: { current: FeatureFlags } = { current: DEFAULT_FEATURE_FLAGS },
+  getIceServers?: () => readonly RTCIceServer[],
 ): Harness {
   let listener: ((call: CallView | null) => void) | null = null;
   const watchCallById = vi.fn((_id: string, next: (call: CallView | null) => void) => {
@@ -221,6 +236,7 @@ function harness(
     clientId: "client-a",
     getSettings: () => DEFAULT_VOICE_SETTINGS,
     getFeatureFlags: () => flags.current,
+    ...(getIceServers !== undefined ? { getIceServers } : {}),
   });
   return {
     engine,
@@ -256,6 +272,27 @@ describe("relay credential before peers", () => {
     });
     await joined;
     expect(watchCallById).toHaveBeenCalledTimes(1);
+    engine.dispose();
+  });
+
+  it("adds the relay alongside public STUN when the deployment configured no ICE servers", async () => {
+    const { engine } = harness({ turnCredentials: async () => RELAY }, undefined, () => []);
+    await engine.joinCall("call-1");
+    expect(mock.meshHosts.at(-1)?.getIceServers()).toEqual([
+      ...DEFAULT_STUN_SERVERS,
+      { urls: ["turn:relay.test:3478"], username: "u", credential: "c" },
+    ]);
+    engine.dispose();
+  });
+
+  it("keeps an explicit deployment list without adding public STUN", async () => {
+    const operator: RTCIceServer = { urls: ["stun:stun.operator.test:3478"] };
+    const { engine } = harness({ turnCredentials: async () => RELAY }, undefined, () => [operator]);
+    await engine.joinCall("call-1");
+    expect(mock.meshHosts.at(-1)?.getIceServers()).toEqual([
+      operator,
+      { urls: ["turn:relay.test:3478"], username: "u", credential: "c" },
+    ]);
     engine.dispose();
   });
 

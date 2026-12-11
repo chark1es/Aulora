@@ -486,6 +486,13 @@ export function VoiceProvider({
       if (engine === null) {
         return { ok: false, message: "Calls are not ready yet. Try again in a moment." };
       }
+      // Already connected to this meeting here: claiming the seat again would
+      // start a new seat generation and drop this working connection.
+      const current = engine.getSnapshot();
+      if (current.callId !== null && current.call?.scheduledCallId === scheduledCallId) {
+        setView("dock");
+        return { ok: true };
+      }
       try {
         const joined = await client.mutation(api.scheduledCalls.join, {
           scheduledCallId: scheduledCallId as never,

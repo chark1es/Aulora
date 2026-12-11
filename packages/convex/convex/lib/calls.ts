@@ -740,6 +740,20 @@ async function ensureSeatAvailable(
   }
 }
 
+/**
+ * Re-seats a user who already holds a row in `target`. Every claim opens a new
+ * client connection, so the seat's `session` (the generation peers key their
+ * WebRTC connection on) always moves forward, and signalling addressed to or
+ * from the previous connection is dropped.
+ *
+ * That holds for the same install too: an app that was killed, crashed or
+ * reloaded without reaching `calls.leave` comes back with the same client id
+ * while its old seat is still live. If the session stayed the same, the peer
+ * that makes the offer would keep its connection to the engine that is gone
+ * and never offer again, and the two participants could not hear each other.
+ * Clients already rebuild a peer when its session changes, so this needs no
+ * client update.
+ */
 async function claimSeat(
   ctx: MutationCtx,
   row: Doc<"callParticipants">,
@@ -751,9 +765,9 @@ async function claimSeat(
   await ctx.db.patch(row._id, {
     clientId,
     lastSeen: Date.now(),
+    session: (row.session ?? 0) + 1,
     ...(takingOver
       ? {
-          session: (row.session ?? 0) + 1,
           muted: false,
           deafened: false,
           video: false,
@@ -761,14 +775,12 @@ async function claimSeat(
         }
       : {}),
   });
-  if (takingOver) {
-    await clearSignalsFor(ctx, target._id, userId);
-    if (target.screenShareUserId === userId) {
-      await ctx.db.patch(target._id, {
-        screenShareUserId: undefined,
-        updatedAt: Date.now(),
-      });
-    }
+  await clearSignalsFor(ctx, target._id, userId);
+  if (takingOver && target.screenShareUserId === userId) {
+    await ctx.db.patch(target._id, {
+      screenShareUserId: undefined,
+      updatedAt: Date.now(),
+    });
   }
 }
 
