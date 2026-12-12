@@ -1,7 +1,14 @@
+import type { MessagePayload, Paginated } from "@aulora/core";
+import { ConvexError } from "convex/values";
+import { setBadgeCountAsync } from "expo-notifications";
 import { beforeEach, expect, it, vi } from "vitest";
 import { useChatScreenNavigation } from "../src/components/chat/use-chat-screen-actions";
 import type { ChatScreenData } from "../src/components/chat/use-chat-screen-data";
 import { useChatScreenUiState } from "../src/components/chat/use-chat-screen-ui-state";
+import { createMobileChatRuntime } from "../src/lib/chat-runtime";
+import type { ChatSurfaceRuntime } from "../src/lib/chat-surface";
+import { useLocalNotifications } from "../src/lib/notifications";
+import { useChannelSession } from "../src/lib/use-channel";
 
 // The hook cells let the real chat controllers run without a native renderer.
 const hooks = vi.hoisted(() => ({
@@ -10,7 +17,13 @@ const hooks = vi.hoisted(() => ({
   changed: false,
   effects: [] as (() => void)[],
 }));
+vi.mock("../src/lib/push", () => ({ devicePushPlatform: () => "ios" }));
+vi.mock("expo-notifications", () => ({
+  setBadgeCountAsync: vi.fn(async () => true),
+  scheduleNotificationAsync: vi.fn(async () => "notification"),
+}));
 vi.mock("react-native", () => ({
+  AppState: { currentState: "active" },
   Alert: { alert: vi.fn() },
   Keyboard: { dismiss: vi.fn() },
 }));
@@ -51,6 +64,10 @@ vi.mock("react", () => {
     useMemo: memo,
     useCallback: (callback: unknown, deps: readonly unknown[]) => memo(() => callback, deps),
     useRef: (current: unknown) => memo(() => ({ current }), []),
+    useLayoutEffect: (effect: () => void, deps: readonly unknown[]) =>
+      memo(() => {
+        hooks.effects.push(effect);
+      }, deps),
     useEffect: (effect: () => void, deps: readonly unknown[]) =>
       memo(() => {
         hooks.effects.push(effect);
@@ -63,27 +80,34 @@ beforeEach(() => {
   hooks.changed = false;
 });
 
-interface ChannelSummary {
-  readonly id: string;
-}
-
-function setup() {
+function setup(overrides: Partial<ChatSurfaceRuntime> = {}) {
   const opened: string[] = [];
   const availability = { boards: true, notes: true };
   const runtime = {
     session: {
-      openChannel: async (channel: ChannelSummary) => {
-        opened.push(channel.id);
+      onDecrypted: () => () => {},
+      receiveMessages: async () => {},
+    },
+    subscriptions: {
+      watchReadState: () => () => {},
+      watchTyping: () => () => {},
+      watchMessages: (id: string, publish: (rows: MessagePayload[]) => void) => {
+        opened.push(id);
+        publish([
+          { id, channelId: id, authorId: "other", mentionUserIds: [] } as unknown as MessagePayload,
+        ]);
+        return () => {};
       },
     },
-  };
-  const channels: ChannelSummary[] = [{ id: "A" }, { id: "B" }];
+    ...overrides,
+  } as unknown as ChatSurfaceRuntime;
   const render = (nextAvailability?: { boards: boolean; notes: boolean }) => {
     if (nextAvailability !== undefined) {
       availability.boards = nextAvailability.boards;
       availability.notes = nextAvailability.notes;
     }
     let ui: ReturnType<typeof useChatScreenUiState>;
+    let conversation: ReturnType<typeof useChannelSession>;
     let navigation: ReturnType<typeof useChatScreenNavigation>;
     do {
       hooks.changed = false;
@@ -95,11 +119,12 @@ function setup() {
       navigation = useChatScreenNavigation({
         ...ui,
         runtime,
-        channels,
       } as unknown as ChatScreenData);
+      // biome-ignore lint/correctness/useHookAtTopLevel: run the reader with the navigation state.
+      conversation = useChannelSession(runtime, ui.activeChannelId, "me");
       for (const effect of hooks.effects) effect();
     } while (hooks.changed);
-    return { ui, navigation };
+    return { ui, navigation, conversation };
   };
   return { render, opened };
 }
@@ -127,7 +152,8 @@ it("restores A after A -> hub -> B -> Back -> Back and reopens A's session", () 
   ({ ui, navigation } = render());
   expect(navigation.handleBack()).toBe(true);
   expect(render().ui).toMatchObject({ activeChannelId: "A", pane: 1 });
-  expect(opened).toEqual(["A"]);
+  expect(render().conversation.messages.map((row) => row.channelId)).toEqual(["A"]);
+  expect(opened).toEqual(["A", "B"]);
 });
 
 it("leaves a restored addon tab that was revoked mid-session", () => {
@@ -188,7 +214,8 @@ it("restores the thread, quote and message jump that belonged to the conversatio
     quote,
     jumpToMessageId: "jump-1",
   });
-  expect(opened).toEqual(["A"]);
+  expect(render().conversation.messages.map((row) => row.channelId)).toEqual(["A"]);
+  expect(opened).toEqual(["A", "B"]);
 });
 
 it("returns from an addon to its chooser before the prior hub tab", () => {
@@ -205,4 +232,112 @@ it("returns from an addon to its chooser before the prior hub tab", () => {
   expect(ui.hubTab).toBe("addons");
   expect(navigation.handleBack()).toBe(true);
   expect(render().ui.hubTab).toBe("chats");
+});
+
+it("retains mobile history on a temporary failure and clears loaded and pending pages on revocation", async () => {
+  const row = (id: string) =>
+    ({ id, channelId: "A", authorId: "other", mentionUserIds: [] }) as unknown as MessagePayload;
+  const page = (id: string) => ({ page: [row(id)], isDone: false, continueCursor: id });
+  let error: Error | undefined;
+  let update = () => {};
+  const mobile = await createMobileChatRuntime({
+    client: {
+      mutation: async () => null,
+      watchQuery: () => ({
+        onUpdate: (listener: () => void) => {
+          update = listener;
+          return () => {};
+        },
+        localQueryResult: () => {
+          if (error) throw error;
+          return page("latest");
+        },
+      }),
+    } as never,
+  });
+  const pending = Promise.withResolvers<Paginated<MessagePayload>>();
+  const { render } = setup({
+    watchHistory: mobile.watchHistory,
+    port: {
+      listMessages: vi
+        .fn()
+        .mockResolvedValueOnce(page("older"))
+        .mockReturnValueOnce(pending.promise),
+    } as never,
+  });
+  render().ui.setActiveChannelId("A");
+  render().conversation.loadOlder();
+  await vi.waitFor(() => expect(render().conversation.loadingOlder).toBe(false));
+  error = new Error("temporary failure");
+  update();
+  expect(render().conversation.messages.map((message) => message.id)).toEqual(["older", "latest"]);
+  render().conversation.loadOlder();
+  expect(render().conversation.loadingOlder).toBe(true);
+  error = new ConvexError("Not a channel member");
+  update();
+  expect(render().conversation).toMatchObject({
+    messages: [],
+    hasOlder: false,
+    loadingOlder: false,
+  });
+  pending.resolve(page("late"));
+  await pending.promise;
+  expect(render().conversation.messages).toEqual([]);
+  mobile.session.dispose();
+});
+
+it("cues once per summary update with or without a retained mobile conversation", () => {
+  const onCue = vi.fn();
+  let publish = (_messages: MessagePayload[]) => {};
+  const runtime = {
+    client: { watchQuery: () => ({ localQueryResult: () => [], onUpdate: () => () => {} }) },
+    session: {
+      onDecrypted(listener: typeof publish) {
+        publish = listener;
+        listener([]);
+        return () => {};
+      },
+      decryptedText: () => "hi",
+    },
+  };
+  const render = (count: number) => {
+    const row = {
+      unread: true,
+      unreadCount: count,
+      mentionCount: 0,
+      lastActivityAt: count,
+      lastAuthorId: "ada",
+    };
+    hooks.slot = 0;
+    hooks.effects = [];
+    useLocalNotifications(runtime as never, "me", new Map(), {
+      activeChannelId: "B",
+      mutedChannelIds: new Set(["muted"]),
+      unreadByChannel: new Map([
+        ["A", row],
+        ["B", row],
+        ["muted", row],
+      ]),
+      onCue,
+    });
+    for (const effect of hooks.effects) effect();
+  };
+  render(1);
+  expect(onCue).not.toHaveBeenCalled();
+  publish([
+    {
+      id: "new",
+      channelId: "A",
+      authorId: "ada",
+      createdAt: Date.now(),
+      threadRootId: null,
+    } as MessagePayload,
+  ]);
+  render(2);
+  expect(onCue).toHaveBeenCalledOnce();
+  expect(setBadgeCountAsync).toHaveBeenLastCalledWith(1);
+  // After eviction only the summary arrives.
+  render(3);
+  expect(onCue).toHaveBeenCalledTimes(2);
+  expect(setBadgeCountAsync).toHaveBeenLastCalledWith(2);
 });

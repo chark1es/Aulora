@@ -11,12 +11,13 @@ import type {
   TypingRow,
 } from "@aulora/core";
 import {
+  createPresenceScope,
   normalizeChannelSummary,
   normalizeMessagePayloads,
   normalizeStoredFile,
-  PRESENCE_SCOPE_MAX,
   reportBroadcastFallback,
   resolveServerCapabilities,
+  type ScopedPresence,
   watchLocalQuery,
 } from "@aulora/core";
 import type { ConvexReactClient } from "convex/react";
@@ -563,82 +564,51 @@ export function convexSubscriptions(client: ConvexReactClient): ChatSubscription
  * Every listener shares one underlying query, and changing the scope tears the
  * old query down and starts a new one for the new ids.
  */
-export interface ScopedPresence {
-  /** Subscribes to the current scope; emits immediately with the latest rows. */
-  watch(onChange: (rows: readonly PresenceRow[]) => void): () => void;
-  /** Replaces the scope. Ids are de-duplicated and capped client-side. */
-  setScope(userIds: readonly string[]): void;
-}
+export type { ScopedPresence };
 
 export function createScopedPresence(client: ConvexReactClient): ScopedPresence {
-  const listeners = new Set<(rows: readonly PresenceRow[]) => void>();
-  let latest: readonly PresenceRow[] = [];
-  let scopeIds: readonly string[] = [];
-  let scopeKey = "";
-  let teardown: (() => void) | null = null;
-
-  const emit = (): void => {
-    for (const listener of [...listeners]) {
-      listener(latest);
-    }
-  };
-
-  const stop = (): void => {
-    teardown?.();
-    teardown = null;
-  };
-
-  /**
-   * Publishes a watched query's rows. If reading its result throws, it
-   * unsubscribes and runs `onError` once, whether that happens on the first
-   * read or later from the query's own update.
-   */
-  const subscribe = (
-    open: () => { localQueryResult(): unknown; onUpdate(listener: () => void): () => void },
-    toRows: (value: unknown) => PresenceRow[],
-    onError: () => void,
-  ): (() => void) => {
-    const watch = open();
-    let closed = false;
-    let off: (() => void) | undefined;
-    const close = (): void => {
-      if (!closed) {
-        closed = true;
-        off?.();
-      }
+  return createPresenceScope((scopeIds, publish) => {
+    /**
+     * Publishes a watched query's rows. If reading its result throws, it
+     * unsubscribes and runs `onError` once, whether that happens on the first
+     * read or later from the query's own update.
+     */
+    const subscribe = (
+      open: () => { localQueryResult(): unknown; onUpdate(listener: () => void): () => void },
+      toRows: (value: unknown) => PresenceRow[],
+      onError: () => void,
+    ): (() => void) => {
+      const watch = open();
+      let closed = false;
+      let off: (() => void) | undefined;
+      const close = (): void => {
+        if (!closed) {
+          closed = true;
+          off?.();
+        }
+      };
+      const update = (): void => {
+        if (closed) {
+          return;
+        }
+        let value: unknown;
+        try {
+          value = watch.localQueryResult();
+        } catch {
+          close();
+          onError();
+          return;
+        }
+        if (value !== undefined) {
+          publish(toRows(value));
+        }
+      };
+      off = watch.onUpdate(update);
+      // A warm client can deliver the first result before `onUpdate` is attached.
+      update();
+      return close;
     };
-    const update = (): void => {
-      if (closed) {
-        return;
-      }
-      let value: unknown;
-      try {
-        value = watch.localQueryResult();
-      } catch {
-        close();
-        onError();
-        return;
-      }
-      if (value !== undefined) {
-        latest = toRows(value);
-        emit();
-      }
-    };
-    off = watch.onUpdate(update);
-    // A warm client can deliver the first result before `onUpdate` is attached.
-    update();
-    return close;
-  };
 
-  const start = (): void => {
-    if (teardown !== null || listeners.size === 0) {
-      return;
-    }
-    if (scopeIds.length === 0) {
-      latest = [];
-      emit();
-      return;
-    }
     const scoped = new Set(scopeIds);
     // A server that predates `presence.getMany` does not fail `watchQuery`: the
     // error arrives with the query result, so `localQueryResult()` throws from
@@ -657,39 +627,9 @@ export function createScopedPresence(client: ConvexReactClient): ScopedPresence 
         );
       },
     );
-    teardown = () => {
+    return () => {
       offScoped();
       offFallback?.();
     };
-  };
-
-  return {
-    watch(onChange) {
-      listeners.add(onChange);
-      onChange(latest);
-      start();
-      return () => {
-        listeners.delete(onChange);
-        if (listeners.size === 0) {
-          stop();
-          latest = [];
-        }
-      };
-    },
-    setScope(userIds) {
-      const next = [...new Set(userIds.filter((id) => id.length > 0))].slice(0, PRESENCE_SCOPE_MAX);
-      const key = next.join("\u0000");
-      if (key === scopeKey) {
-        return;
-      }
-      scopeKey = key;
-      scopeIds = next;
-      stop();
-      // Clear stale rows at once so a status for someone the UI no longer
-      // renders can never linger; `start` repopulates from the new query.
-      latest = [];
-      start();
-      emit();
-    },
-  };
+  });
 }

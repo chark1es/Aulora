@@ -11,17 +11,18 @@ import type {
   TypingRow,
 } from "@aulora/core";
 import {
+  createPresenceScope,
+  isClosedChannelError,
   normalizeChannelSummary,
   normalizeMessagePayloads,
   normalizeStoredFile,
-  PRESENCE_SCOPE_MAX,
   reportBroadcastFallback,
   resolveServerCapabilities,
+  type ScopedPresence,
 } from "@aulora/core";
 import type { ConvexReactClient } from "convex/react";
 import { getFunctionName } from "convex/server";
 import { api } from "../../../../packages/convex/convex/_generated/api";
-import { isClosedChannelError } from "./channel-query-error";
 
 /**
  * Live Convex adapter for `@aulora/core`'s `ChatPort` + `ChatSubscriptions`.
@@ -531,48 +532,22 @@ export function convexSubscriptions(
  * set instead. Every listener shares one underlying query, and changing the
  * scope tears the old query down and starts a new one for the new ids.
  */
-export interface ScopedPresence {
-  /** Subscribes to the current scope; emits immediately with the latest rows. */
-  watch(onChange: (rows: readonly PresenceRow[]) => void): () => void;
-  /** Replaces the scope. Ids are de-duplicated and capped client-side. */
-  setScope(userIds: readonly string[]): void;
-}
+export type { ScopedPresence };
 
 export function createScopedPresence(
   client: ConvexReactClient,
   onError: (error: unknown) => void = () => undefined,
 ): ScopedPresence {
-  const listeners = new Set<(rows: readonly PresenceRow[]) => void>();
-  let latest: readonly PresenceRow[] = [];
-  let scopeIds: readonly string[] = [];
-  let scopeKey = "";
-  let teardown: (() => void) | null = null;
-
-  const emit = (): void => {
-    for (const listener of [...listeners]) {
-      listener(latest);
-    }
-  };
-
-  const stop = (): void => {
-    teardown?.();
-    teardown = null;
-  };
-
-  const start = (): void => {
-    if (teardown !== null || listeners.size === 0) {
-      return;
-    }
-    if (scopeIds.length === 0) {
-      latest = [];
-      emit();
-      return;
-    }
-    let off: () => void;
-    try {
-      const watch = client.watchQuery(api.presence.getMany, { userIds: scopeIds as never[] });
+  return createPresenceScope((ids, publish) => {
+    const subscribe = (
+      watch: {
+        localQueryResult(): readonly PresenceRow[] | undefined;
+        onUpdate(listener: () => void): () => void;
+      },
+      scoped?: Set<string>,
+    ) => {
       const update = () => {
-        let value: ReturnType<typeof watch.localQueryResult>;
+        let value: readonly PresenceRow[] | undefined;
         try {
           value = watch.localQueryResult();
         } catch (error) {
@@ -580,66 +555,18 @@ export function createScopedPresence(
           return;
         }
         if (value !== undefined) {
-          latest = value as PresenceRow[];
-          emit();
+          publish(scoped ? value.filter((row) => scoped.has(row.userId)) : value);
         }
       };
-      off = watch.onUpdate(update);
-      // A warm client can deliver the first result before `onUpdate` is attached.
+      const off = watch.onUpdate(update);
       update();
-    } catch {
-      // Older servers do not have `presence.getMany`; keep only the ids this
-      // client renders from the full list instead of breaking presence.
-      const watch = client.watchQuery(api.presence.list, {});
-      const scoped = new Set(scopeIds);
-      const update = () => {
-        let value: ReturnType<typeof watch.localQueryResult>;
-        try {
-          value = watch.localQueryResult();
-        } catch (error) {
-          onError(error);
-          return;
-        }
-        if (value !== undefined) {
-          latest = (value as PresenceRow[]).filter((row) => scoped.has(row.userId));
-          emit();
-        }
-      };
-      off = watch.onUpdate(update);
-      update();
-    }
-    teardown = () => {
-      off();
+      return off;
     };
-  };
-
-  return {
-    watch(onChange) {
-      listeners.add(onChange);
-      onChange(latest);
-      start();
-      return () => {
-        listeners.delete(onChange);
-        if (listeners.size === 0) {
-          stop();
-          latest = [];
-        }
-      };
-    },
-    setScope(userIds) {
-      const next = [...new Set(userIds.filter((id) => id.length > 0))].slice(0, PRESENCE_SCOPE_MAX);
-      const key = next.join("\u0000");
-      if (key === scopeKey) {
-        return;
-      }
-      scopeKey = key;
-      scopeIds = next;
-      stop();
-      // Clear stale rows at once so a status for someone the UI no longer
-      // renders can never linger; `start` repopulates from the new query.
-      latest = [];
-      start();
-      emit();
-    },
-  };
+    try {
+      return subscribe(client.watchQuery(api.presence.getMany, { userIds: [...ids] }));
+    } catch {
+      // Older servers may only support the full list.
+      return subscribe(client.watchQuery(api.presence.list, {}), new Set(ids));
+    }
+  });
 }

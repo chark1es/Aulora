@@ -1,8 +1,8 @@
 import type { MessagePayload } from "@aulora/core";
 import { ChatSession } from "@aulora/core";
-import { act, render } from "@testing-library/react";
+import { act, render, renderHook } from "@testing-library/react";
 import { ConvexReactClient } from "convex/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createMockPort } from "../../../../packages/core/src/chat/testing";
 import type { ChatRuntime } from "../lib/chat-runtime";
 import {
@@ -120,4 +120,93 @@ describe("useChannelSession retained window", () => {
     expect(state().messages).toHaveLength(2 * MESSAGE_PAGE_SIZE);
     expect(state().messages[0]?.id).toBe(`m${TOTAL_MESSAGES - 2 * MESSAGE_PAGE_SIZE}`);
   });
+});
+
+it("reuses the live previous tail, releases history and drops late results on eviction", async () => {
+  vi.useFakeTimers();
+  const watches: {
+    id: string;
+    publish: (rows: MessagePayload[]) => void;
+    off: ReturnType<typeof vi.fn>;
+  }[] = [];
+  const runtime: ChatRuntime = {
+    ...pagedRuntime(),
+    watchChannelMessages(id, listener) {
+      const off = vi.fn();
+      watches.push({
+        id,
+        off,
+        publish: (page) => listener({ page, isDone: false, continueCursor: "next" }),
+      });
+      return off;
+    },
+  };
+  const { result, rerender, unmount } = renderHook(
+    (id: string) => useChannelSession(runtime, id, "me"),
+    { initialProps: "c1" },
+  );
+  try {
+    await act(async () => watches[0]?.publish(ALL_MESSAGES.slice(-100)));
+    act(() => result.current.loadOlder());
+    rerender("c2");
+    expect(watches[1]?.off).toHaveBeenCalledOnce();
+    expect(result.current.messages).toEqual([]);
+    expect(result.current.loading).toBe(true);
+    await act(async () => watches[2]?.publish([{ ...message(0), id: "b", channelId: "c2" }]));
+    const edited = { ...message(2999), body: "updated" };
+    act(() => {
+      for (let i = 0; i < 50; i++) watches[0]?.publish([...ALL_MESSAGES.slice(-100, -1), edited]);
+    });
+    expect(result.current.messages.map((row) => row.id)).toEqual(["b"]);
+    rerender("c1");
+    expect(result.current.loading).toBe(false);
+    expect(result.current.messages.at(-1)).toEqual(edited);
+    expect(result.current.decrypted.get(edited.id)).toBe("updated");
+    expect(watches.map((watch) => watch.id)).toEqual(["c1", "c1", "c2"]);
+    rerender("c3");
+    expect(watches[2]?.off).toHaveBeenCalledOnce();
+    act(() => vi.advanceTimersByTime(60_000));
+    expect(watches[0]?.off).toHaveBeenCalledOnce();
+    rerender("c1");
+    act(() => watches[0]?.publish([message(0)]));
+    expect(result.current.messages).toEqual([]);
+    expect(result.current.loading).toBe(true);
+    await act(async () => watches[4]?.publish([]));
+    expect(result.current.loading).toBe(false);
+  } finally {
+    unmount();
+    vi.useRealTimers();
+  }
+  for (const watch of watches) expect(watch.off).toHaveBeenCalledOnce();
+});
+
+it("does not replay revoked history or carry a warm page across runtimes", async () => {
+  const watches = new Map<string, (messages: MessagePayload[]) => void>();
+  const runtime: ChatRuntime = {
+    ...pagedRuntime(),
+    watchChannelMessages(id, listener) {
+      watches.set(id, (page) => listener({ page, isDone: true, continueCursor: "" }));
+      return () => {
+        watches.delete(id);
+      };
+    },
+  };
+  const { result, rerender, unmount } = renderHook(
+    ({ id, owner }) => useChannelSession(owner, id, "me"),
+    { initialProps: { id: "c1", owner: runtime } },
+  );
+  await act(async () => watches.get("c1")?.([message(1)]));
+  rerender({ id: "c2", owner: runtime });
+  // The subscription adapter delivers an empty page on permission loss.
+  act(() => watches.get("c1")?.([]));
+  rerender({ id: "c1", owner: runtime });
+  expect(result.current.messages).toEqual([]);
+  expect(result.current.decrypted.size).toBe(0);
+  await act(async () => watches.get("c1")?.([message(2)]));
+  expect(result.current.messages).toHaveLength(1);
+  rerender({ id: "c1", owner: { ...pagedRuntime(), watchChannelMessages: () => () => {} } });
+  expect(watches.size).toBe(0);
+  expect(result.current.messages).toEqual([]);
+  expect(result.current.loading).toBe(true);
+  unmount();
 });

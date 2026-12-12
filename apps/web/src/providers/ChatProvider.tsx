@@ -33,7 +33,7 @@ import { sendOutboxItem } from "../lib/outbox-send";
 import { webOutboxStore } from "../lib/outbox-store";
 import { webSearchStore } from "../lib/search-store";
 import { usePresenceHeartbeat } from "../lib/use-presence-heartbeat";
-import { channelViewName } from "./channel-view-name";
+import { channelViewName, namedChannels } from "./channel-view-name";
 
 /** A mutable ref target that starts unset without spelling out a union at each use. */
 type Maybe<T> = T | undefined;
@@ -70,14 +70,6 @@ export interface ChatContextValue {
   readonly runtime: ChatRuntime | undefined;
   /** Channel names, keyed by channel id. */
   readonly channelNames: ReadonlyMap<string, string>;
-  /** Caches plaintext channel names for the given channels. */
-  reportChannelNames: (_entries: readonly { id: string; name: string }[]) => void;
-  /**
-   * Opens a channel's live stream and records it with the provider, so it is
-   * released when the reader switches away instead of accumulating.
-   */
-  // eslint-disable-next-line no-unused-vars -- parameter name documents the contract
-  openChannel: (_channel: ChannelView) => Promise<void>;
   readonly presence: readonly PresenceRow[];
   readonly channels: readonly ChannelView[];
   readonly ready: boolean;
@@ -109,7 +101,6 @@ const ChatContext = createContext<ChatContextValue | null>(null);
 export interface ChatProviderProps {
   readonly client: ConvexReactClient;
   readonly userId: string;
-  readonly displayName: string;
   readonly channels: readonly ChannelSummary[];
   /**
    * The bounded set of channels whose message streams stay open eagerly for
@@ -129,7 +120,6 @@ export interface ChatProviderProps {
 export function ChatProvider({
   client,
   userId,
-  displayName,
   channels,
   eagerChannelIds,
   children,
@@ -137,7 +127,7 @@ export function ChatProvider({
   const [runtime, setRuntime] = useState<ChatRuntime | undefined>(undefined);
   const [queryError, setQueryError] = useState<Error | null>(null);
   const [ready, setReady] = useState(false);
-  const [channelNames, setChannelNames] = useState<ReadonlyMap<string, string>>(new Map());
+  const channelNames = useMemo(() => namedChannels(channels), [channels]);
   const [presence, setPresence] = useState<readonly PresenceRow[]>([]);
   const [online, setOnline] = useState<boolean>(() =>
     typeof navigator === "undefined" ? true : navigator.onLine,
@@ -213,7 +203,7 @@ export function ChatProvider({
       .catch((error: unknown) => {
         scope.record("outbox.startup", error);
       });
-    void createChatRuntime({ client, userId, displayName, onError: reportQueryError })
+    void createChatRuntime({ client, userId, onError: reportQueryError })
       .then((created) => {
         if (isCancelled()) {
           created.session.dispose();
@@ -247,7 +237,7 @@ export function ChatProvider({
       searchRef.current = undefined;
       backfillRef.current = undefined;
     };
-  }, [client, userId, displayName]);
+  }, [client, userId]);
 
   // Index every message the session opens with its plaintext body.
   useEffect(() => {
@@ -351,107 +341,24 @@ export function ChatProvider({
     };
   }, [flush]);
 
-  const reportChannelNames = useCallback((entries: readonly { id: string; name: string }[]) => {
-    if (entries.length === 0) {
-      return;
-    }
-    setChannelNames((current) => {
-      const next = new Map(current);
-      for (const entry of entries) {
-        if (entry.name.length > 0) {
-          next.set(entry.id, entry.name);
-        }
-      }
-      return next;
-    });
-  }, []);
-
-  // Open only a bounded eager set of channels once the runtime is ready, and
-  // cache each channel's plaintext name. Opening every channel fanned out to
-  // one live `messages.list` subscription (and its decrypted history) per
-  // conversation. The open conversation is streamed separately by
-  // `useChannelSession`, and every other channel's unread/mention alerts come
-  // from the already-subscribed `readStates.summary`.
-  const eagerSet = useMemo(() => {
-    const ids = eagerChannelIds ?? selectEagerChannelIds(channels, EMPTY_UNREAD);
-    return new Set(ids);
-  }, [eagerChannelIds, channels]);
-  // Channels this provider currently holds open, so ones that leave the eager
-  // set (e.g. after being read) are closed instead of accumulating.
+  // The reader owns the selected channel and recent tail. Keep only the
+  // bounded background alert streams here, independent of navigation.
   const openedRef = useRef(new Set<string>());
-  // The channel opened on demand by the reader; tracked separately so switching
-  // releases the previous one and the eager cleanup does not close it.
-  const activeOpenedRef = useRef<string | null>(null);
-  const eagerSetRef = useRef(eagerSet);
-  eagerSetRef.current = eagerSet;
-
-  const openChannel = useCallback(async (channel: ChannelView) => {
-    const active = runtimeRef.current;
-    if (active === undefined) {
-      return;
-    }
-    const previous = activeOpenedRef.current;
-    if (previous !== null && previous !== channel.id && !eagerSetRef.current.has(previous)) {
-      active.session.closeChannel(previous);
-      openedRef.current.delete(previous);
-    }
-    activeOpenedRef.current = channel.id;
-    await active.session.openChannel(channel);
-    if (activeOpenedRef.current !== channel.id) {
-      // A newer switch won the race; do not leave an untracked subscription.
-      if (!eagerSetRef.current.has(channel.id)) {
-        active.session.closeChannel(channel.id);
-      }
-      return;
-    }
-    openedRef.current.add(channel.id);
-  }, []);
-
   useEffect(() => {
-    const active = runtimeRef.current;
-    if (runtime === undefined || active === undefined || channels.length === 0) {
-      return;
+    if (!runtime) return;
+    const eager = new Set(eagerChannelIds ?? selectEagerChannelIds(channels, EMPTY_UNREAD));
+    const opened = new Set<string>();
+    runtime.session.hydrateChannelNames(channels);
+    for (const channel of channels) {
+      if (!eager.has(channel.id)) continue;
+      opened.add(channel.id);
+      void runtime.session.openChannel(channel);
     }
-    let cancelled = false;
-    const isCancelled = () => cancelled;
-    for (const channelId of [...openedRef.current]) {
-      if (!eagerSet.has(channelId) && channelId !== activeOpenedRef.current) {
-        active.session.closeChannel(channelId);
-        openedRef.current.delete(channelId);
-      }
+    for (const id of openedRef.current) {
+      if (!opened.has(id)) runtime.session.closeChannel(id);
     }
-    void Promise.allSettled(
-      channels.map((channel) =>
-        (async () => {
-          if (isCancelled()) {
-            return;
-          }
-          if (eagerSet.has(channel.id)) {
-            await active.session.openChannel(channel);
-            openedRef.current.add(channel.id);
-            if (isCancelled()) {
-              return;
-            }
-          }
-          active.session.hydrateChannelNames([channel]);
-          if (isCancelled()) {
-            return;
-          }
-          if (channel.kind !== "dm" && channel.kind !== "group_dm") {
-            const name = active.session.channelNameFor(channel.id, channel.name);
-            setChannelNames((current) => {
-              const next = new Map(current);
-              next.set(channel.id, name);
-              return next;
-            });
-          }
-        })(),
-      ),
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, [runtime, channels, eagerSet]);
+    openedRef.current = opened;
+  }, [runtime, channels, eagerChannelIds]);
 
   const sendMessage = useCallback(
     async (
@@ -611,8 +518,6 @@ export function ChatProvider({
     () => ({
       runtime,
       channelNames,
-      reportChannelNames,
-      openChannel,
       presence,
       channels: views,
       ready,
@@ -627,8 +532,6 @@ export function ChatProvider({
     [
       runtime,
       channelNames,
-      reportChannelNames,
-      openChannel,
       presence,
       views,
       ready,

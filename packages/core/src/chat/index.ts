@@ -4,6 +4,7 @@ export {
   reportBroadcastFallback,
   summaryMentionIncreased,
 } from "./broadcast-feedback.js";
+export { ChannelTails } from "./channel-tails.js";
 export { type DmPinGroups, partitionPinnedDms } from "./dm-pins.js";
 export {
   type ChannelView,

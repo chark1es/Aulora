@@ -59,6 +59,7 @@ export {
   DEFAULT_ERROR_MESSAGE,
   type ErrorDisposition,
   isAuthenticationError,
+  isClosedChannelError,
   messageSendError,
   userFacingError,
 } from "./errors/index";

@@ -4,6 +4,7 @@ import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { type ThreadInboxItem, ThreadsInbox } from "../components/chat/ThreadsInbox";
 import { UserSettingsView } from "../components/chat/UserSettingsView";
+import { namedChannels } from "../providers/channel-view-name";
 
 const NOW = new Date(2026, 8, 25, 12, 0, 0).getTime();
 
@@ -26,7 +27,12 @@ function thread(id: string, extra: Partial<ThreadInboxItem> = {}): ThreadInboxIt
 
 const baseProps = {
   loading: false,
-  channelNames: new Map([["c-general", "general"]]),
+  channelNames: namedChannels([
+    { id: "c-general", kind: "text", name: "general" },
+    { id: "dm-1", kind: "dm", name: null },
+    { id: "group", kind: "group_dm", name: "Group message" },
+    { id: "unnamed", kind: "text", name: "" },
+  ]),
   memberNames: new Map([
     ["u-ada", "Ada Lovelace"],
     ["me", "Me"],
@@ -52,6 +58,7 @@ describe("ThreadsInbox", () => {
   });
 
   it("labels a DM by its member-derived title and badges mentions", () => {
+    expect([...baseProps.channelNames]).toEqual([["c-general", "general"]]);
     render(
       <ThreadsInbox
         {...baseProps}

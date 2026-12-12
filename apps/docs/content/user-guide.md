@@ -37,7 +37,7 @@ Windows downloads are currently unsigned, so Windows may show an unknown-publish
 
 ## Messages and conversations
 
-Choose a channel in the sidebar to read or send messages. Start a direct conversation from the conversation controls and choose a member. Use a message's action menu for replies, reactions, editing, or other available actions.
+Choose a channel in the sidebar to read or send messages. If you switch back within a minute, the previous conversation’s recent messages stay up to date while you’re away. Start a direct conversation from the conversation controls and choose a member. Use a message's action menu for replies, reactions, editing, or other available actions.
 
 Threads keep replies attached to a message. Under a thread's first message, a reply line shows the count, the people who replied and when the last reply arrived; select it to open the thread. The threads inbox helps you return to discussions. Drag a file into the web/desktop composer or use the attachment control; mobile offers the device's file and photo pickers. Upload limits depend on the server.
 

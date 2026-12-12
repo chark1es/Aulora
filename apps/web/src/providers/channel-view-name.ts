@@ -1,5 +1,18 @@
 import type { ChannelSummary } from "@aulora/core";
 
+/** Names for #channel labels. DMs are titled from their participants. */
+export function namedChannels(
+  channels: readonly Pick<ChannelSummary, "kind" | "id" | "name">[],
+): ReadonlyMap<string, string> {
+  const names = new Map<string, string>();
+  for (const channel of channels) {
+    if (channel.kind !== "dm" && channel.kind !== "group_dm" && channel.name) {
+      names.set(channel.id, channel.name);
+    }
+  }
+  return names;
+}
+
 /** The label for a channel whose name is not known at all. */
 export function placeholderName(channel: ChannelSummary): string {
   if (channel.kind === "dm") {

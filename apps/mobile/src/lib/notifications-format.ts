@@ -5,6 +5,37 @@
  * it is unit-testable on any host.
  */
 
+import { summaryMentionIncreased } from "@aulora/core";
+
+export interface NotificationSummary {
+  readonly unread: boolean;
+  readonly unreadCount: number;
+  readonly mentionCount: number;
+  readonly massMentionCount?: number;
+  readonly lastActivityAt: number | null;
+  readonly lastAuthorId: string | null;
+}
+
+/** A newly subscribed channel seeds its baseline without replaying history. */
+export function summaryCue(
+  before: NotificationSummary | undefined,
+  now: NotificationSummary,
+  ownUserId: string,
+  suppressMass: boolean,
+): "message" | "mention" | undefined {
+  if (
+    !before ||
+    !now.unread ||
+    now.lastAuthorId === ownUserId ||
+    now.lastActivityAt == null ||
+    now.lastActivityAt <= (before.lastActivityAt ?? 0)
+  )
+    return;
+  if (summaryMentionIncreased(now, before, suppressMass)) return "mention";
+  if (suppressMass && now.mentionCount > before.mentionCount) return;
+  return "message";
+}
+
 export interface NotificationContent {
   readonly title: string;
   readonly body: string;

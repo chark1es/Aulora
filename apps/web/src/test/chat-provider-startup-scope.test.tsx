@@ -85,7 +85,7 @@ const client = { url: "https://one.example" } as unknown as ConvexReactClient;
 
 function provider(userId: string) {
   return (
-    <ChatProvider client={client} userId={userId} displayName={userId} channels={[]}>
+    <ChatProvider client={client} userId={userId} channels={[]}>
       <div data-testid="child" />
     </ChatProvider>
   );
@@ -104,6 +104,7 @@ beforeEach(() => {
   state.runtime = {
     session: {
       dispose: vi.fn(),
+      hydrateChannelNames: vi.fn(),
       onDecrypted: () => () => undefined,
     },
     port: {},

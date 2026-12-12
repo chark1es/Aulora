@@ -3,6 +3,7 @@ import {
   NOTIFICATION_BODY_LIMIT,
   notificationContent,
   shouldNotify,
+  summaryCue,
 } from "../src/lib/notifications-format";
 
 describe("notificationContent", () => {
@@ -41,5 +42,28 @@ describe("shouldNotify", () => {
     expect(shouldNotify(base, "a", 6_000)).toBe(false);
     expect(shouldNotify({ ...base, text: "   " }, "a", 1_000)).toBe(false);
     expect(shouldNotify({ ...base, text: undefined }, "a", 1_000)).toBe(false);
+  });
+});
+
+describe("summaryCue", () => {
+  const before = {
+    unread: false,
+    unreadCount: 0,
+    mentionCount: 0,
+    lastActivityAt: 10,
+    lastAuthorId: "ada",
+  };
+  const now = { ...before, unread: true, unreadCount: 1, lastActivityAt: 20 };
+  it("alerts on new messages after the live conversation is evicted, without replaying history", () => {
+    expect(summaryCue(undefined, now, "me", false)).toBeUndefined();
+    expect(summaryCue(now, now, "me", false)).toBeUndefined();
+    expect(summaryCue(before, now, "ada", false)).toBeUndefined();
+    expect(summaryCue(before, now, "me", false)).toBe("message");
+  });
+  it("keeps direct mention cues when broadcast alerts are suppressed", () => {
+    const mass = { ...now, mentionCount: 1, massMentionCount: 1 };
+    expect(summaryCue(before, mass, "me", true)).toBeUndefined();
+    expect(summaryCue(before, mass, "me", false)).toBe("mention");
+    expect(summaryCue(before, { ...mass, mentionCount: 2 }, "me", true)).toBe("mention");
   });
 });

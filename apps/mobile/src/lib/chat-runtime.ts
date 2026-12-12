@@ -1,4 +1,9 @@
-import { type ChannelSummary, ChatSession, type MessagePayload } from "@aulora/core";
+import {
+  type ChannelSummary,
+  ChatSession,
+  isClosedChannelError,
+  type MessagePayload,
+} from "@aulora/core";
 import type { ConvexReactClient } from "convex/react";
 import { api } from "../../../../packages/convex/convex/_generated/api";
 import type { ChatSurfaceRuntime } from "./chat-surface";
@@ -59,9 +64,10 @@ export async function createMobileChatRuntime(
         let value: ReturnType<typeof watch.localQueryResult>;
         try {
           value = watch.localQueryResult();
-        } catch {
-          // Access can be revoked while a page is live; leave the loader intact
-          // and let a later update try again.
+        } catch (error) {
+          // Keep the last good page through transient failures. A revoked
+          // channel must replace it, including when the reader is elsewhere.
+          if (isClosedChannelError(error)) onChange({ messages: [], cursor: "", isDone: true });
           return;
         }
         if (value !== undefined)

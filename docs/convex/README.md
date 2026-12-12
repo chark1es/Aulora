@@ -57,8 +57,20 @@ a hidden surface is unmounted after 60 seconds without navigation. Unmounting
 releases that surface's Convex subscriptions and any pages it had loaded.
 
 The web chat canvas is outside that retained-view set: it remains mounted as the
-single open-conversation window even while settings or admin cover it, so its
-one channel subscription continues while hidden. The Threads inbox query is
+single open-conversation window even while settings or admin cover it. On
+desktop, web and mobile, the reader keeps the current and immediately previous
+100-message tails on the session's Convex connection. Switching discards older
+pages, typing and read cursors. The previous tail expires after 60 seconds or
+when another channel replaces it. Desktop and web separately keep up to eight
+background alert streams. Identical queries share the Convex subscription.
+
+Desktop and web keep the viewer and DM identities live independently from
+timeline authors and mentions. Both queries together request at most 300 ids.
+A per-account, in-memory cache of up to 300 member rows fills only pending
+lookups. Presence keeps overlapping rows until the new scope answers, with
+one live query for up to 300 ids. Reordering the same set needs no new watch.
+
+The Threads inbox query is
 gated to the selected main view and skips when Threads is not on screen. On
 mobile the retained set is the hub tabs, while the Threads inbox query follows
 the retained tab and therefore skips once Threads is evicted or expires. A

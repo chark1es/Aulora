@@ -103,13 +103,19 @@ export function ChatSessionShell({
   }, [channelResult, dmResult]);
 
   const channelIds = useMemo(() => channels.map((channel) => channel.id), [channels]);
-  const summaryResult = useQuery(
-    api.readStates.summary,
-    channelIds.length > 0 ? { channelIds: channelIds as never[] } : "skip",
+  // A changed channel list gives the summary a new query key. Keep badges
+  // for channels still present while that query connects.
+  const summaryResult = useLastDefined(
+    useQuery(
+      api.readStates.summary,
+      channelIds.length > 0 ? { channelIds: channelIds as never[] } : "skip",
+    ),
   );
   const unreadByChannel = useMemo(() => {
     const map = new Map<string, ChannelUnread>();
+    const visible = new Set(channelIds);
     for (const row of summaryResult ?? []) {
+      if (!visible.has(row.channelId)) continue;
       map.set(row.channelId, {
         unread: row.unread,
         unreadCount: row.unreadCount,
@@ -119,7 +125,7 @@ export function ChatSessionShell({
       });
     }
     return map;
-  }, [summaryResult]);
+  }, [summaryResult, channelIds]);
 
   const roles = (rolesResult ?? []) as readonly RoleView[];
   const categories = (categoriesResult ?? []) as readonly CategoryView[];
@@ -192,7 +198,6 @@ export function ChatSessionShell({
     <ChatProvider
       client={client}
       userId={user.id}
-      displayName={ownName}
       channels={channels}
       eagerChannelIds={eagerChannelIds}
     >

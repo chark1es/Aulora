@@ -22,8 +22,6 @@ import type { ChatScreenData } from "./use-chat-screen-data";
 
 export function useChatScreenNavigation(data: ChatScreenData) {
   const {
-    runtime,
-    channels,
     voice,
     threadRoot,
     pane,
@@ -42,12 +40,8 @@ export function useChatScreenNavigation(data: ChatScreenData) {
       setQuote(null);
       setJumpToMessageId(null);
       setPane(1);
-      const summary = channels.find((entry) => entry.id === channelId);
-      if (runtime !== undefined && summary !== undefined) {
-        await runtime.session.openChannel(summary);
-      }
     },
-    [runtime, channels, setActiveChannelId, setThreadRoot, setQuote, setJumpToMessageId, setPane],
+    [setActiveChannelId, setThreadRoot, setQuote, setJumpToMessageId, setPane],
   );
 
   const joinVoiceChannel = useCallback(
@@ -77,12 +71,8 @@ export function useChatScreenNavigation(data: ChatScreenData) {
       setActiveChannelId(thread.channelId);
       setThreadRoot(root);
       setPane(1);
-      const summary = channels.find((entry) => entry.id === thread.channelId);
-      if (runtime !== undefined && summary !== undefined) {
-        void runtime.session.openChannel(summary);
-      }
     },
-    [channels, runtime, setActiveChannelId, setThreadRoot, setPane],
+    [setActiveChannelId, setThreadRoot, setPane],
   );
 
   /**
@@ -98,20 +88,10 @@ export function useChatScreenNavigation(data: ChatScreenData) {
       setThreadRoot(null);
       return true;
     }
-    const restored = restorePreviousLocation();
-    if (restored === null) return false;
-    // A restored conversation must be reopened in the chat session, not merely
-    // selected: otherwise Back shows the pane somebody left but the message
-    // session still belongs to the channel they opened from the hub. A hub
-    // entry carries no conversation to open.
-    if (restored.pane === 1 && restored.channelId !== undefined) {
-      const summary = channels.find((entry) => entry.id === restored.channelId);
-      if (runtime !== undefined && summary !== undefined) {
-        void runtime.session.openChannel(summary);
-      }
-    }
-    return true;
-  }, [threadRoot, pane, setThreadRoot, restorePreviousLocation, channels, runtime]);
+    // useChannelSession follows the restored id. An additional imperative
+    // open here would leave every visited conversation subscribed.
+    return restorePreviousLocation() !== null;
+  }, [threadRoot, pane, setThreadRoot, restorePreviousLocation]);
 
   const goToPane = useCallback(
     (next: PaneIndex) => {

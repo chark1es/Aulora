@@ -124,7 +124,6 @@ it("uses thread page cursors and keeps runtime thread errors local", async () =>
   const runtime = await createChatRuntime({
     client: { watchQuery, mutation: vi.fn(async () => ({})) } as unknown as ConvexReactClient,
     userId: "alice",
-    displayName: "Alice",
     onError,
   });
   const onPage = vi.fn();
@@ -279,7 +278,6 @@ it.each(["Missing permission", "Channel not found", "Not a channel member"])(
     const runtime = await createChatRuntime({
       client,
       userId: "alice",
-      displayName: "Alice",
       onError,
     });
     result = "error";

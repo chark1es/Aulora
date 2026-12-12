@@ -385,6 +385,7 @@ function SignedInShell({
             />
           </Suspense>
           <ChatSessionShell
+            key={storageScope(profile.baseUrl, user.id)}
             client={client}
             workspaceName={profile.name}
             workspaceIconSeed={profile.iconSeed}
