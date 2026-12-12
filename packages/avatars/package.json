@@ -1,6 +1,6 @@
 {
   "name": "@aulora/avatars",
-  "version": "1.9.0",
+  "version": "1.9.1",
   "private": true,
   "description": "Deterministic Blobatar avatars for Aulora web and native clients.",
   "type": "module",
