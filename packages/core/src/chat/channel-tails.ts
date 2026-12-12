@@ -1,11 +1,12 @@
 import type { MessagePayload, Paginated } from "./port";
 
 type Page = Paginated<MessagePayload>;
+// eslint-disable-next-line no-unused-vars -- The base rule treats callback type parameters as variables.
 type Listener = (page: Page) => void;
 
 interface Tail {
   latest?: Page;
-  off: () => void;
+  off?: () => void;
 }
 
 /**
@@ -19,7 +20,9 @@ export class ChannelTails {
   private timer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
+    // eslint-disable-next-line no-unused-vars -- TypeScript parameter property used as this.watch in select().
     private readonly watch: (id: string, listener: Listener) => () => void,
+    // eslint-disable-next-line no-unused-vars -- TypeScript parameter property used as this.onBackground in select().
     private readonly onBackground?: (id: string, page: Page) => void,
   ) {}
 
@@ -36,7 +39,9 @@ export class ChannelTails {
       if (key !== id && key !== previous) this.release(key);
     }
     if (previous !== undefined && previous !== id) {
-      this.timer = setTimeout(() => this.release(previous), 60_000);
+      this.timer = setTimeout(() => {
+        this.release(previous);
+      }, 60_000);
     }
 
     const cached = this.tails.get(id);
@@ -44,20 +49,23 @@ export class ChannelTails {
       if (cached.latest !== undefined) listener(cached.latest);
       return;
     }
-    const tail: Tail = { off: () => {} };
+    const tail: Tail = {};
     this.tails.set(id, tail);
-    tail.off = this.watch(id, (page) => {
+    const off = this.watch(id, (page) => {
       if (this.tails.get(id) !== tail) return;
       tail.latest = page;
       if (this.active?.id === id) this.active.listener(page);
       else this.onBackground?.(id, page);
     });
+    // The first page can be delivered synchronously and release this tail.
+    if (this.tails.get(id) === tail) tail.off = off;
+    else off();
   }
 
   private release(id: string): void {
     const tail = this.tails.get(id);
     this.tails.delete(id);
-    tail?.off();
+    tail?.off?.();
   }
 
   clear(): void {

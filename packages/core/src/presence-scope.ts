@@ -64,17 +64,18 @@ export function buildPresenceScope(input: PresenceScopeInput): readonly string[]
   return all.length <= PRESENCE_SCOPE_MAX ? all : all.slice(0, PRESENCE_SCOPE_MAX);
 }
 
+/* eslint-disable no-unused-vars -- The base rule treats TypeScript signature parameters as variables. */
 type PresenceListener = (rows: readonly PresenceRow[]) => void;
+type SubscribePresence = (ids: readonly string[], publish: PresenceListener) => () => void;
 
 export interface ScopedPresence {
   watch(onChange: PresenceListener): () => void;
   setScope(userIds: readonly string[]): void;
 }
+/* eslint-enable no-unused-vars */
 
 /** Share one live query and keep overlapping rows while its replacement loads. */
-export function createPresenceScope(
-  subscribe: (ids: readonly string[], publish: PresenceListener) => () => void,
-): ScopedPresence {
+export function createPresenceScope(subscribe: SubscribePresence): ScopedPresence {
   const listeners = new Set<PresenceListener>();
   let ids: readonly string[] = [];
   let latest: readonly PresenceRow[] = [];
@@ -93,7 +94,7 @@ export function createPresenceScope(
   }
 
   function start() {
-    if (off || listeners.size === 0 || ids.length === 0) return;
+    if (off !== undefined || listeners.size === 0 || ids.length === 0) return;
     const current = generation;
     off = subscribe(ids, (rows) => {
       if (current === generation) publish(rows);
