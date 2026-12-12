@@ -158,7 +158,7 @@ export function ChannelSidebar(props: ChannelSidebarProps) {
           {
             key: "kanban",
             label: "Kanban",
-            icon: <Icon name="kanban" size={15} />,
+            icon: <Icon name="kanban" size={16} />,
             active: props.mainView === "kanban",
             onSelect: props.onOpenKanban,
           },
@@ -169,7 +169,7 @@ export function ChannelSidebar(props: ChannelSidebarProps) {
           {
             key: "notes",
             label: "Notes",
-            icon: <Icon name="note" size={15} />,
+            icon: <Icon name="note" size={16} />,
             active: props.mainView === "notes",
             onSelect: props.onOpenNotes,
           },
@@ -180,7 +180,7 @@ export function ChannelSidebar(props: ChannelSidebarProps) {
           {
             key: "scheduled",
             label: "Scheduled",
-            icon: <Icon name="calendar" size={15} />,
+            icon: <Icon name="calendar" size={16} />,
             active: props.mainView === "scheduled",
             onSelect: props.onOpenScheduled,
           },
@@ -191,7 +191,7 @@ export function ChannelSidebar(props: ChannelSidebarProps) {
           {
             key: "transcripts",
             label: "Transcripts",
-            icon: <Icon name="message" size={15} />,
+            icon: <Icon name="message" size={16} />,
             active: props.mainView === "transcripts",
             onSelect: props.onOpenTranscripts,
           },
@@ -203,17 +203,15 @@ export function ChannelSidebar(props: ChannelSidebarProps) {
       className="pane flex h-full w-full flex-col border-r border-border md:w-[276px] md:shrink-0"
       aria-label="Conversations"
     >
-      <div className="flex items-center gap-2.5 px-3 pb-2 pt-3">
+      <div className="flex min-h-[60px] shrink-0 items-center gap-2.5 border-b border-border px-3">
         {props.workspaceSwitcher !== undefined ? (
           <div className="min-w-0 flex-1">{props.workspaceSwitcher}</div>
         ) : (
           <>
             <Avatar seed={workspaceIconSeed} size={32} shape="squircle" title={workspaceName} />
             <div className="min-w-0 flex-1">
-              <h1 className="truncate text-[14px] font-semibold tracking-[-0.01em] text-text">
-                {workspaceName}
-              </h1>
-              <p className="flex items-center gap-1.5 text-[11px] text-text-muted">
+              <h1 className="pane-title">{workspaceName}</h1>
+              <p className="flex items-center gap-1.5 text-xs text-text-muted">
                 <span className="h-1.5 w-1.5 rounded-full bg-secondary" aria-hidden="true" />
                 <span title="Online among the people currently shown">
                   {props.onlineCount} online
@@ -246,22 +244,22 @@ export function ChannelSidebar(props: ChannelSidebarProps) {
         {props.workspaceSwitcher === undefined && props.workspaceMenu}
       </div>
 
-      <div className="px-3 pb-2">
+      <div className="px-3 pb-2 pt-3">
         <button
           type="button"
           onClick={props.onOpenSearch}
-          className="flex h-8 w-full items-center gap-2 rounded-[8px] bg-surface-3 px-2.5 text-[13px] text-text-muted transition hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          className="flex h-10 w-full items-center gap-2 rounded-input border border-border bg-surface-2 md:h-9 px-2.5 text-[13px] text-text-muted transition hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
         >
           <Icon name="search" size={15} />
           <span className={cn("flex-1 text-left", CAP_TEXT_CLASS)}>Jump to or search…</span>
-          <kbd className="inline-flex h-5 items-center justify-center rounded-[5px] border border-border bg-surface-2 px-1.5 font-sans text-[12px] font-medium">
+          <kbd className="hidden h-5 items-center md:inline-flex justify-center rounded-[5px] border border-border bg-surface-2 px-1.5 font-sans text-[12px] font-medium">
             <CapText>{SEARCH_SHORTCUT}</CapText>
           </kbd>
         </button>
       </div>
 
       {(props.onOpenThreads !== undefined || addonItems.length > 0) && (
-        <nav aria-label="Workspace" className="flex flex-col gap-0.5 px-2 pb-2">
+        <nav aria-label="Workspace" className="flex flex-col gap-0.5 px-2 pb-1">
           {props.onOpenThreads !== undefined && (
             <SidebarNavButton
               label="Threads"
@@ -281,7 +279,7 @@ export function ChannelSidebar(props: ChannelSidebarProps) {
           const categoryDrag =
             category !== undefined && canReorderCategories ? headerDrag(category.id) : undefined;
           return (
-            <section key={group.key} className="mt-2">
+            <section key={group.key} className="mt-3">
               {categoryDrag?.dropPlacement === "before" && <CategoryDropLine />}
               <SectionHeader
                 title={group.name}
@@ -411,7 +409,7 @@ export function ChannelSidebar(props: ChannelSidebarProps) {
           );
         })}
 
-        <section className="mt-4">
+        <section className="mt-3">
           <SectionHeader
             title="Direct messages"
             collapsed={collapsed.has("dms")}
@@ -426,11 +424,7 @@ export function ChannelSidebar(props: ChannelSidebarProps) {
           />
           {!collapsed.has("dms") && (
             <ul className="flex flex-col gap-px">
-              {pinnedDms.length > 0 && (
-                <li className="px-3 pb-0.5 pt-1 text-[12px] font-semibold uppercase tracking-[0.06em] text-text-muted">
-                  Pinned
-                </li>
-              )}
+              {pinnedDms.length > 0 && <li className="px-3 pb-0.5 pt-1 section-label">Pinned</li>}
               {[...pinnedDms, ...dms].map((channel) => (
                 <li key={channel.id}>
                   <DmRow
@@ -462,7 +456,7 @@ export function ChannelSidebar(props: ChannelSidebarProps) {
         </section>
 
         {hiddenChannels.length > 0 && (
-          <section className="mt-4">
+          <section className="mt-3">
             <SectionHeader
               title="Hidden channels"
               collapsed={collapsed.has("hidden")}
@@ -482,7 +476,7 @@ export function ChannelSidebar(props: ChannelSidebarProps) {
                       onClick={() => {
                         onSelect(channel.id);
                       }}
-                      className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-[6px] px-2 text-left text-[13px] text-text-muted transition-colors duration-150 hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+                      className="sidebar-row min-w-0 flex-1 text-text-muted hover:bg-surface-2 hover:text-text"
                     >
                       <Icon
                         name={channel.kind === "voice" ? "volume" : "hash"}

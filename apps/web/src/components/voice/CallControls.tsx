@@ -202,7 +202,7 @@ export function CallControls(props: CallControlsProps) {
     onInviteGuest,
   });
   return (
-    <div className={cn("flex items-center justify-center gap-1.5", compact ? "gap-1" : "gap-1.5")}>
+    <div className={cn("flex items-center justify-center", compact ? "gap-1" : "gap-2")}>
       {controls.map((control) => (
         <CallButton
           key={control.key}
@@ -253,7 +253,7 @@ function CallButton({
         "flex shrink-0 items-center justify-center rounded-full transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent active:scale-95 disabled:opacity-60",
         size,
         tone === "danger-solid"
-          ? "bg-danger text-on-accent hover:brightness-110"
+          ? "bg-danger text-on-accent hover:brightness-95 dark:hover:brightness-110"
           : tone === "danger"
             ? "bg-danger/15 text-danger-text hover:bg-danger/25"
             : tone === "accent"

@@ -1,5 +1,5 @@
 /* eslint-disable no-unused-vars -- the base rule reports parameter names in type signatures; Biome checks real unused code */
-import { cn, Icon, MODAL_SHADOW } from "@aulora/ui-web";
+import { cn, Icon, POPUP_SHADOW } from "@aulora/ui-web";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { HeaderButton } from "./ChannelSidebarChrome";
 
@@ -99,7 +99,7 @@ function CreateMenu({
       onKeyDown={handleKeyDown}
       className={cn(
         "absolute right-0 top-full z-20 mt-1 min-w-[200px] animate-pop-in rounded-[10px] bg-surface-2 p-1",
-        MODAL_SHADOW,
+        POPUP_SHADOW,
       )}
     >
       {canCreateChannel && (

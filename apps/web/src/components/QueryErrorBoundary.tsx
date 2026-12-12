@@ -185,10 +185,10 @@ function ErrorRecovery({
   return (
     <div className="pane flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
       {reconnecting && <Spinner size={28} label="Reconnecting" />}
-      <Text size="md" className="font-medium">
+      <Text size="lg" className="font-semibold tracking-heading">
         {title}
       </Text>
-      <Text tone="muted" size="sm">
+      <Text tone="muted" className="max-w-[44ch] text-pretty leading-relaxed">
         {description}
       </Text>
       <div className="flex flex-wrap items-center justify-center gap-2">

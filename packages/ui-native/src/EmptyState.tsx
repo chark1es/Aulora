@@ -43,7 +43,7 @@ export function EmptyState({
   return (
     <View
       className={cn(
-        "flex-1 justify-center gap-1.5 px-8 py-8",
+        "flex-1 justify-center gap-2 px-6 py-8",
         centered ? "items-center" : "items-start",
       )}
     >
@@ -56,7 +56,7 @@ export function EmptyState({
         {title}
       </Heading>
       {message !== undefined && message.length > 0 && (
-        <Text size="sm" tone="muted" {...(centered ? { className: "text-center" } : {})}>
+        <Text size="base" tone="muted" {...(centered ? { className: "text-center" } : {})}>
           {message}
         </Text>
       )}

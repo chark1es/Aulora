@@ -23,8 +23,8 @@ function SwitcherButton({ ctl, open, onToggle }: Props & { open: boolean; onTogg
         open && "bg-surface-3",
       )}
     >
-      <Icon name="kanban" size={18} className="text-accent-text" />
-      <span className="min-w-0 truncate text-[15px] font-semibold">
+      <Icon name="kanban" size={18} className="text-text-muted" />
+      <span className="min-w-0 pane-title">
         {board?.name ?? (ctl.archivedBoards ? "Archived boards" : "Kanban")}
       </span>
       {board?.private === true && <Icon name="lock" size={13} className="text-text-muted" />}
@@ -76,7 +76,7 @@ function BoardSwitcher({ ctl }: Props) {
       />
       {open && (
         <div className={cn(popoverPanel, "left-0")}>
-          <p className="px-2 pb-1 pt-1.5 text-[11px] font-semibold uppercase tracking-[0.06em] text-text-muted">
+          <p className="px-2 pb-1 pt-1.5 section-label">
             {ctl.archivedBoards ? "Archived boards" : "Boards"}
           </p>
           <div className="max-h-72 overflow-y-auto">
@@ -129,11 +129,15 @@ function BoardButtons({ ctl, board }: Props & { board: Board }) {
   return (
     <>
       {board.private && (
-        <AvatarStack userIds={board.memberIds} members={ctl.members} max={4} size={22} />
+        <span className="mr-2 addon-compact:hidden">
+          <AvatarStack userIds={board.memberIds} members={ctl.members} max={4} size={22} />
+        </span>
       )}
       <Button
         size="sm"
         variant="secondary"
+        title="GitHub"
+        className="ml-auto shrink-0 addon-compact:px-2 addon-compact:[&>svg]:hidden"
         onClick={() => {
           ctl.setGithub(true);
         }}
@@ -168,14 +172,14 @@ function BoardButtons({ ctl, board }: Props & { board: Board }) {
 export function BoardHeader({ ctl }: Props) {
   const { board } = ctl;
   return (
-    <header className="material-chrome relative z-30 flex min-h-[52px] shrink-0 items-center gap-2 border-b border-border px-3 py-2">
+    <header className="pane-header relative z-30 gap-1 addon-compact:px-2">
       <IconButton label="Back to chat" size="sm" onClick={ctl.onBack}>
         <Icon name="chevron-left" size={18} />
       </IconButton>
       <BoardSwitcher ctl={ctl} />
       {board?.description ? (
         <p
-          className="hidden min-w-0 flex-1 truncate text-[13px] text-text-muted md:block"
+          className="mx-2 min-w-0 flex-1 truncate border-l border-border pl-4 text-sm text-text-muted addon-compact:hidden"
           title={board.description}
         >
           {board.description}

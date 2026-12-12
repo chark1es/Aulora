@@ -1,5 +1,5 @@
 /* eslint-disable no-unused-vars -- the base rule reports parameter names in type signatures; Biome checks real unused code */
-import { cn, Icon, MODAL_SHADOW } from "@aulora/ui-web";
+import { cn, Icon, POPUP_SHADOW } from "@aulora/ui-web";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { SidebarNavButton } from "./ChannelSidebarChrome";
 
@@ -192,9 +192,9 @@ export function AddonsMenu({ items }: { readonly items: readonly AddonMenuItem[]
           }}
           style={{ maxHeight: placement.maxHeight }}
           className={cn(
-            "absolute left-0 right-0 z-20 animate-pop-in overflow-y-auto overscroll-contain rounded-[10px] bg-surface-2 p-1",
+            "absolute left-0 right-0 z-20 animate-pop-in overflow-y-auto overscroll-contain rounded-card bg-surface-2 p-1.5",
             placement.placement === "down" ? "top-full mt-1" : "bottom-full mb-1",
-            MODAL_SHADOW,
+            POPUP_SHADOW,
           )}
         >
           {items.map((item) => (
@@ -213,9 +213,9 @@ export function AddonsMenu({ items }: { readonly items: readonly AddonMenuItem[]
                 close(true);
                 item.onSelect();
               }}
-              className="group flex h-8 w-full items-center gap-2.5 rounded-[8px] px-2.5 text-left text-[13px] text-text transition hover:bg-surface-3 focus-visible:bg-surface-3 focus-visible:outline-none"
+              className="group flex h-11 w-full items-center gap-2.5 rounded-lg px-2.5 md:h-9 text-left text-base font-medium text-text transition-colors aria-checked:bg-accent-soft aria-checked:text-accent-text hover:bg-surface-3 focus-visible:bg-surface-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
             >
-              <span className="flex h-4 w-4 shrink-0 items-center justify-center text-text-muted transition group-hover:text-text group-focus-visible:text-text">
+              <span className="flex size-4 shrink-0 items-center justify-center text-text-muted group-aria-checked:text-accent-text">
                 {item.icon}
               </span>
               <span className="min-w-0 flex-1 truncate">{item.label}</span>

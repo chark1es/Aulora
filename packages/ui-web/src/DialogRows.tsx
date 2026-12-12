@@ -30,9 +30,9 @@ export function DialogSection(props: DialogSectionProps) {
     >
       <div className="flex items-end justify-between gap-3">
         <div className="min-w-0">
-          <h3 className="text-[13.5px] font-semibold text-text">{title}</h3>
+          <h3 className="text-base font-semibold text-text">{title}</h3>
           {hint !== undefined && (
-            <p className="mt-0.5 text-[12.5px] leading-snug text-text-muted">{hint}</p>
+            <p className="mt-0.5 text-sm leading-normal text-text-muted">{hint}</p>
           )}
         </div>
         {trailing !== undefined && (
@@ -53,33 +53,25 @@ export interface DialogToggleRowProps {
   readonly checked: boolean;
   readonly onChange: (next: boolean) => void;
   readonly disabled?: boolean;
-  /** Tints the glyph tile while on, e.g. danger for a destructive mode. */
+  /** Use danger for an enabled destructive mode. */
   readonly tone?: "accent" | "danger";
 }
 
-/**
- * A setting in a dialog: a glyph tile, a title with one line of explanation, and
- * a switch. The tile takes the accent while the setting is on, so the state is
- * readable from the row as well as the switch.
- */
 export function DialogToggleRow(props: DialogToggleRowProps) {
   const { icon, title, description, checked, onChange, disabled = false, tone = "accent" } = props;
-  const on =
-    tone === "danger" ? "bg-danger/[0.12] text-danger-text" : "bg-accent/[0.12] text-accent-text";
   return (
     <div className="flex items-center gap-3">
-      <span
-        aria-hidden="true"
+      <Icon
+        name={icon}
+        size={16}
         className={cn(
-          "flex h-8 w-8 shrink-0 items-center justify-center rounded-[9px] transition-colors",
-          checked ? on : "bg-surface-3 text-text-muted",
+          "shrink-0",
+          checked && tone === "danger" ? "text-danger-text" : "text-text-muted",
         )}
-      >
-        <Icon name={icon} size={15} />
-      </span>
+      />
       <span className="min-w-0 flex-1">
-        <span className="block text-[13.5px] font-medium text-text">{title}</span>
-        <span className="mt-0.5 block text-[12px] leading-snug text-text-muted">{description}</span>
+        <span className="block text-base font-medium text-text">{title}</span>
+        <span className="mt-0.5 block text-xs leading-normal text-text-muted">{description}</span>
       </span>
       <Switch bare label={title} checked={checked} disabled={disabled} onChange={onChange} />
     </div>

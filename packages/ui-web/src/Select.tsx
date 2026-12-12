@@ -170,7 +170,7 @@ export function Select<T extends string>({
         <label
           htmlFor={buttonId}
           id={`${buttonId}-label`}
-          className="text-[12px] font-medium text-text-muted"
+          className="text-sm font-medium text-text"
         >
           {label}
         </label>
@@ -204,8 +204,8 @@ export function Select<T extends string>({
               : cn(
                   // text-centering-ok: truncate keeps a 16px leading-4 line box,
                   // which is Inter's centred cap band for 13px text (measured 0.25).
-                  "h-9 w-full border bg-surface-3 px-2.5 text-text",
-                  open ? "border-accent" : "border-border hover:border-text-muted/40",
+                  "h-10 w-full border bg-chat px-3 text-text",
+                  open ? "border-accent" : "border-border hover:border-text-muted/60",
                 ),
             triggerClassName,
           )}
@@ -263,7 +263,7 @@ export function Select<T extends string>({
                 }
               }}
               className={cn(
-                "fixed z-[100] focus:outline-none overflow-y-auto overscroll-contain rounded-[10px] border border-border bg-surface-2 p-1 text-left shadow-2xl shadow-black/25",
+                "fixed z-[100] focus:outline-none overflow-y-auto overscroll-contain rounded-card bg-surface-2 p-1 text-left shadow-popup",
                 popupClassName,
               )}
             >
@@ -345,7 +345,7 @@ function OptionRow<T extends string>({
       <span className="min-w-0 flex-1">
         <span className="block truncate text-text">{option.label}</span>
         {option.description !== undefined && (
-          <span className="block truncate text-[11px] text-text-muted">{option.description}</span>
+          <span className="block truncate text-xs text-text-muted">{option.description}</span>
         )}
       </span>
       {selected && <Icon name="check" size={14} className="text-accent" />}

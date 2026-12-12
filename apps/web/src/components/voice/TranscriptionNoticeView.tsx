@@ -75,18 +75,18 @@ export function TranscriptionNoticeView({
       aria-live="polite"
       data-testid="transcription-notice"
       className={cn(
-        "flex items-center gap-2.5 rounded-[8px] border",
+        "flex flex-wrap items-center gap-2.5 rounded-input border",
         text.tone === "warn" ? "border-idle/30 bg-idle/10" : "border-border bg-surface-2",
-        compact ? "px-2 py-1.5" : "px-3 py-2",
+        compact ? "px-2 py-1.5" : "px-4 py-3",
         className,
       )}
     >
       <TranscriptionIndicator />
-      <div className="min-w-0 flex-1">
-        <p className={cn("font-medium text-text", compact ? "text-[11px]" : "text-[12px]")}>
+      <div className="min-w-0 flex-1 basis-32">
+        <p className={cn("font-semibold text-text", compact ? "text-xs" : "text-base")}>
           {text.title}
         </p>
-        {!compact && <p className="text-[11px] leading-snug text-text-muted">{text.body}</p>}
+        {!compact && <p className="mt-0.5 text-sm leading-normal text-text-muted">{text.body}</p>}
         {compact && <span className="sr-only">{text.body}</span>}
       </div>
       {onResume !== undefined &&
@@ -97,7 +97,7 @@ export function TranscriptionNoticeView({
             onClick={onResume}
             className={cn(
               "inline-flex shrink-0 items-center gap-1 rounded-[7px] border border-border px-2 font-medium text-text transition hover:bg-surface-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent",
-              compact ? "h-6 text-[11px]" : "h-7 text-[12px]",
+              compact ? "min-h-7 text-xs" : "min-h-8 text-sm",
             )}
           >
             Resume
@@ -111,7 +111,7 @@ export function TranscriptionNoticeView({
         }}
         className={cn(
           "inline-flex shrink-0 items-center gap-1 rounded-[7px] border border-border px-2 font-medium text-text transition hover:bg-surface-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent",
-          compact ? "h-6 text-[11px]" : "h-7 text-[12px]",
+          compact ? "min-h-7 text-xs" : "min-h-8 text-sm",
         )}
       >
         <Icon name={state.optedOut ? "mic" : "mic-off"} size={compact ? 12 : 13} />

@@ -1,5 +1,5 @@
 /* eslint-disable no-unused-vars -- the base rule reports parameter names in type signatures; Biome checks real unused code */
-import { Button, Icon, Modal } from "@aulora/ui-web";
+import { Button, Modal } from "@aulora/ui-web";
 import { useMemo, useState } from "react";
 import { type PeopleOption, PeoplePicker } from "./PeoplePicker";
 import { PresenceAvatar, type PresenceStatus } from "./PresenceAvatar";
@@ -66,7 +66,6 @@ export function NewConversationDialog({
       label="New message"
       title="New message"
       description={`Pick one person, or up to ${MAX_GROUP_DM_OTHERS} for a group.`}
-      icon={<Icon name="compose" size={18} />}
       footer={
         <>
           <Button type="button" variant="ghost" onClick={onClose}>

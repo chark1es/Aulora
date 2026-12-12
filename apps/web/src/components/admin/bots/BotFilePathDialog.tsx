@@ -1,5 +1,5 @@
 /* eslint-disable no-unused-vars -- the base rule reports parameter names in type signatures; Biome checks real unused code */
-import { Button, Icon, Input, Modal } from "@aulora/ui-web";
+import { Button, Input, Modal } from "@aulora/ui-web";
 import { useState } from "react";
 import { validateBotPath } from "./bot-format";
 
@@ -42,7 +42,6 @@ export function BotFilePathDialog({
       size="sm"
       label={adding ? "Add file" : "Rename file"}
       title={adding ? "Add file" : "Rename file"}
-      icon={<Icon name="file" size={18} />}
       footer={
         <>
           <Button variant="ghost" onClick={onCancel}>

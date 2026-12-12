@@ -15,10 +15,10 @@ export function RouteError({ error, reset }: ErrorComponentProps) {
   const reconnecting = classifyError(error) === "reconnecting";
   return (
     <div className="pane flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
-      <Text size="md" className="font-medium">
+      <Text size="lg" className="font-semibold tracking-heading">
         {reconnecting ? "Reconnecting…" : "Something went wrong"}
       </Text>
-      <Text tone="muted" size="sm">
+      <Text tone="muted" className="max-w-[44ch] text-pretty leading-relaxed">
         {reconnecting
           ? "Check your connection, then try again."
           : "This view could not load. Try again to reload it."}

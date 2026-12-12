@@ -15,7 +15,7 @@ interface WebhookSecretNoticeProps {
 export function WebhookSecretNotice({ secret, onDismiss }: WebhookSecretNoticeProps) {
   return (
     <div
-      className="flex flex-col gap-2 rounded-[12px] border border-accent/40 bg-accent-soft p-3.5"
+      className="flex flex-col gap-2 rounded-[12px] border border-border bg-surface-3 p-3.5"
       data-testid="webhook-secret"
     >
       <Text size="sm" className="font-medium">

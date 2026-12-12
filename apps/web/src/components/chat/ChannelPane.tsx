@@ -56,9 +56,9 @@ function ConversationAction({
     <button
       type="button"
       onClick={onClick}
-      className="inline-flex h-8 select-none items-center gap-1.5 rounded-full border border-border bg-surface-2 px-3 text-[12.5px] font-medium text-text transition hover:bg-surface-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-chat"
+      className="inline-flex h-8 select-none items-center gap-1.5 rounded-lg border border-border bg-surface-2 px-3 text-sm font-medium text-text transition hover:bg-surface-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-chat"
     >
-      <Icon name={icon} size={15} className="text-accent-text" />
+      <Icon name={icon} size={15} className="text-text-muted" />
       {children}
     </button>
   );
@@ -90,12 +90,12 @@ function ConversationOpening(props: ConversationStartProps) {
             />
           )}
           <div className="min-w-0 pt-1">
-            <h3 className="break-words text-[22px] font-semibold leading-[1.2] tracking-[-0.02em] text-text sm:text-[26px]">
+            <h3 className="break-words text-[22px] font-semibold leading-[1.2] tracking-display text-text sm:text-[26px]">
               {title}
             </h3>
           </div>
         </div>
-        <p className="mt-5 max-w-[52ch] text-sm leading-6 text-text-muted">{body}</p>
+        <p className="mt-3 max-w-[52ch] text-base leading-6 text-text-muted">{body}</p>
         {opening.showActions && (
           <div className="mt-5 flex flex-wrap items-center gap-2">
             {sayHi !== null && (
@@ -134,7 +134,7 @@ export function ConversationStart(props: ConversationStartProps) {
       <span className="flex h-12 w-12 items-center justify-center rounded-[10px] bg-accent-soft text-accent-text">
         <Icon name={icon} size={24} />
       </span>
-      <h3 className="text-xl font-semibold tracking-tight text-text">{opening.heading}</h3>
+      <h3 className="text-xl font-semibold tracking-heading text-text">{opening.heading}</h3>
       <p className="max-w-sm text-sm text-text-muted">{opening.body}</p>
     </div>
   );

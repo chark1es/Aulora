@@ -58,7 +58,7 @@ function SheetHeader({
   readonly onClose: () => void;
 }) {
   return (
-    <View className="flex-row items-center border-b border-border px-2 py-1">
+    <View className="flex-row items-center border-b border-border bg-chat px-2 py-1.5">
       {/* Action slots keep their label whole at large text; the title gives way. */}
       <View className="max-w-[45%] shrink-0 items-start">
         {dismiss === "cancel" && (

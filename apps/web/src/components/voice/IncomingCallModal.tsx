@@ -37,9 +37,7 @@ export function IncomingCallModal({
       <div className="flex flex-col items-center gap-4 pb-2 pt-1 text-center">
         <PresenceAvatar userId={call.initiatorId} size={80} ringClassName="ring-surface-2" />
         <div className="flex min-w-0 flex-col gap-1">
-          <p className="truncate text-[19px] font-semibold tracking-[-0.015em] text-text">
-            {title}
-          </p>
+          <p className="truncate text-[19px] font-semibold tracking-heading text-text">{title}</p>
           <p className="text-[13.5px] leading-relaxed text-text-muted">
             Incoming call{caller !== title ? ` from ${caller}` : ""} · {callKindLabel(call.kind)}
           </p>

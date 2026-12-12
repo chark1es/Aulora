@@ -1,9 +1,9 @@
 import { canViewTranscripts } from "@aulora/core";
-import { cn, Icon } from "@aulora/ui-web";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { requestOpenTranscript } from "../../lib/transcription/transcript-navigation";
 import { nextTranscriptionEnd } from "../../lib/transcription/transcription-end";
 import { useVoice } from "../../providers/VoiceProvider";
+import { CallToast } from "./CallToast";
 
 /** How long the notice stays before it fades out on its own. */
 const NOTICE_TIMEOUT_MS = 15_000;
@@ -47,8 +47,6 @@ export function TranscriptionEndedNotice() {
   return (
     <EndedToast
       key={ended}
-      // The solo-call notice uses the same slot; sit below it when both show.
-      stacked={voice.endedNotice !== null}
       onDismiss={dismiss}
       onView={() => {
         requestOpenTranscript(ended);
@@ -61,13 +59,13 @@ export function TranscriptionEndedNotice() {
 export function EndedToast({
   onView,
   onDismiss,
-  stacked = false,
 }: {
   readonly onView: () => void;
   readonly onDismiss: () => void;
-  readonly stacked?: boolean;
 }) {
-  const [paused, setPaused] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const paused = hovered || focused;
   useEffect(() => {
     if (paused) {
       return;
@@ -79,50 +77,24 @@ export function EndedToast({
   }, [paused, onDismiss]);
 
   return (
-    <div
-      className={cn(
-        "desktop-titlebar-offset pointer-events-none fixed inset-x-0 z-[95] flex justify-center px-3",
-        stacked && "mt-16",
-      )}
-    >
-      <div
-        role="status"
-        aria-live="polite"
-        onMouseEnter={() => {
-          setPaused(true);
-        }}
-        onMouseLeave={() => {
-          setPaused(false);
-        }}
-        onFocus={() => {
-          setPaused(true);
-        }}
-        onBlur={() => {
-          setPaused(false);
-        }}
-        className={cn(
-          "pointer-events-auto flex w-[min(420px,calc(100vw-24px))] items-center gap-2.5 rounded-card border border-border bg-surface-1 px-3 py-2.5 text-[12px] text-text shadow-2xl shadow-black/40",
-          "motion-safe:animate-slide-up",
-        )}
-      >
-        <Icon name="message" size={15} className="shrink-0 text-accent" />
-        <span className="min-w-0 flex-1 font-medium">Transcription ended</span>
+    <CallToast
+      icon="message"
+      onDismiss={onDismiss}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      onFocus={() => setFocused(true)}
+      onBlur={() => setFocused(false)}
+      action={
         <button
           type="button"
-          className="shrink-0 rounded-[6px] px-2 py-1 text-[12px] font-medium text-accent-text transition hover:bg-surface-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+          className="rounded-lg bg-accent-soft px-2.5 py-1.5 text-xs font-semibold text-accent-text transition-colors hover:bg-accent/20"
           onClick={onView}
         >
           View transcript
         </button>
-        <button
-          type="button"
-          aria-label="Dismiss"
-          className="shrink-0 rounded-[6px] p-0.5 text-text-muted transition hover:bg-surface-3 hover:text-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
-          onClick={onDismiss}
-        >
-          <Icon name="x" size={13} />
-        </button>
-      </div>
-    </div>
+      }
+    >
+      <strong className="font-semibold">Transcription ended</strong>
+    </CallToast>
   );
 }

@@ -707,10 +707,10 @@ function ScopedComposer({
         className={cn(
           // A flat composer: a hairline top rule and a rounded focus
           // surface behind the text, not a boxed card around every message.
-          "relative rounded-[10px] border bg-surface-2/60 transition-colors",
+          "relative rounded-[14px] border bg-surface-2 shadow-sm transition-colors",
           dragging
             ? "border-accent bg-accent-soft"
-            : "border-border focus-within:border-text-muted/60 focus-within:bg-surface-2",
+            : "border-border focus-within:border-accent/50 focus-within:ring-2 focus-within:ring-accent-soft",
         )}
       >
         {suggestions.length > 0 && (
@@ -718,7 +718,7 @@ function ScopedComposer({
             role="listbox"
             id={listboxId}
             aria-label="Mention suggestions"
-            className="absolute bottom-full left-0 z-30 mb-1 w-72 max-w-full animate-pop-in overflow-hidden rounded-[10px] border border-border bg-surface-2 p-1 shadow-xl shadow-black/20"
+            className="absolute bottom-full left-0 z-30 mb-1 w-72 max-w-full animate-pop-in overflow-hidden rounded-[10px] bg-surface-2 p-1 shadow-popup"
           >
             {suggestions.map((suggestion, index) => (
               <div key={suggestion.key}>
@@ -743,7 +743,7 @@ function ScopedComposer({
                   {suggestion.userId !== undefined ? (
                     <PersonAvatar userId={suggestion.userId} size={24} />
                   ) : (
-                    <span className="flex h-6 w-6 items-center justify-center rounded-full bg-surface-3 text-accent-text">
+                    <span className="flex h-6 w-6 items-center justify-center text-text-muted">
                       <Icon name="at" size={14} />
                     </span>
                   )}
@@ -759,7 +759,7 @@ function ScopedComposer({
 
         {replyTo !== null && (
           <div className="flex items-center gap-2 border-b border-border px-3 py-2">
-            <Icon name="reply" size={14} className="shrink-0 text-accent-text" />
+            <Icon name="reply" size={14} className="shrink-0 text-text-muted" />
             <span className="min-w-0 flex-1 truncate text-xs">
               <span className="font-semibold text-text">{replyTo.authorName}</span>{" "}
               <span className="text-text-muted">
@@ -874,30 +874,7 @@ function ScopedComposer({
           </div>
         )}
 
-        <div className="flex items-end gap-1.5 px-2 pt-2">
-          <span className="relative">
-            <button
-              type="button"
-              aria-label="Insert emoji"
-              className="flex h-8 w-8 items-center justify-center rounded-[8px] text-text-muted transition hover:bg-surface-3 hover:text-text"
-              onClick={() => {
-                setEmojiOpen((open) => !open);
-              }}
-            >
-              <Icon name="smile" size={18} />
-            </button>
-            {emojiOpen && (
-              <EmojiPicker
-                className="absolute bottom-full left-0 mb-2"
-                onPick={(emoji) => {
-                  insertAtCaret(emoji);
-                }}
-                onClose={() => {
-                  setEmojiOpen(false);
-                }}
-              />
-            )}
-          </span>
+        <div className="flex px-4 pt-2.5 pb-1">
           <textarea
             ref={textareaRef}
             role="combobox"
@@ -912,7 +889,7 @@ function ScopedComposer({
             value={value}
             rows={1}
             disabled={disabled}
-            className="max-h-[220px] min-h-[32px] flex-1 resize-none bg-transparent py-1 text-[14px] leading-relaxed text-text placeholder:text-text-muted focus-visible:outline-none disabled:opacity-60"
+            className="max-h-[220px] min-h-8 min-w-0 flex-1 resize-none bg-transparent py-1 text-md leading-6 text-text placeholder:text-text-muted focus-visible:outline-none disabled:opacity-60"
             onChange={(event) => {
               const next = event.target.value;
               setValue(next);
@@ -967,32 +944,15 @@ function ScopedComposer({
               }
             }}
           />
-          <button
-            type="button"
-            aria-label="Send"
-            aria-describedby={lengthError === null ? undefined : lengthErrorId}
-            title={lengthError ?? undefined}
-            onClick={() => {
-              send();
-            }}
-            disabled={!canSend}
-            className={cn(
-              "flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] transition",
-              canSend
-                ? "bg-accent text-on-accent hover:brightness-110 active:brightness-95"
-                : "bg-surface-3 text-text-muted",
-            )}
-          >
-            <Icon name="send" size={18} />
-          </button>
         </div>
 
+        {toolbarExtra}
         {broadcastNote && (
-          <p role="status" className="text-xs text-text-muted">
+          <p role="status" className="px-4 pb-2 text-xs text-text-muted">
             {broadcastNote}
           </p>
         )}
-        <div className="flex items-center gap-0.5 px-2 pb-1.5">
+        <div className="flex flex-wrap items-center gap-0.5 px-2 pb-2">
           <input
             ref={fileInputRef}
             type="file"
@@ -1017,6 +977,29 @@ function ScopedComposer({
               event.target.value = "";
             }}
           />
+          <span className="relative">
+            <button
+              type="button"
+              aria-label="Insert emoji"
+              className="flex h-8 w-8 items-center justify-center rounded-[8px] text-text-muted transition hover:bg-surface-3 hover:text-text"
+              onClick={() => {
+                setEmojiOpen((open) => !open);
+              }}
+            >
+              <Icon name="smile" size={18} />
+            </button>
+            {emojiOpen && (
+              <EmojiPicker
+                className="absolute bottom-full left-0 mb-2"
+                onPick={(emoji) => {
+                  insertAtCaret(emoji);
+                }}
+                onClose={() => {
+                  setEmojiOpen(false);
+                }}
+              />
+            )}
+          </span>
           {canAttach && (
             <>
               <ToolButton
@@ -1064,8 +1047,25 @@ function ScopedComposer({
               }}
             />
           )}
-          {toolbarExtra}
           <ComposerCounter value={value} />
+          <button
+            type="button"
+            aria-label="Send"
+            aria-describedby={lengthError === null ? undefined : lengthErrorId}
+            title={lengthError ?? undefined}
+            onClick={() => {
+              send();
+            }}
+            disabled={!canSend}
+            className={cn(
+              "flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] transition",
+              canSend
+                ? "bg-accent text-on-accent hover:brightness-110 active:brightness-95"
+                : "bg-surface-3 text-text-muted",
+            )}
+          >
+            <Icon name="send" size={18} />
+          </button>
         </div>
       </div>
 

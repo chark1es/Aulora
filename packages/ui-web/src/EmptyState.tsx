@@ -27,10 +27,10 @@ export interface EmptyStateProps {
 
 const TITLE = new Map<NonNullable<EmptyStateProps["size"]>, string>([
   ["sm", "text-[15px]"],
-  ["md", "text-[16px]"],
+  ["md", "text-[18px]"],
 ]);
 
-const COPY = "text-[13px] leading-relaxed";
+const COPY = "text-base leading-normal";
 
 const SPACE = new Map<NonNullable<EmptyStateProps["size"]>, string>([
   ["sm", "py-4"],
@@ -69,12 +69,12 @@ export function EmptyState({
           centered ? "max-w-md" : "max-w-[56ch]",
         )}
       >
-        {icon !== undefined && <Icon name={icon} size={16} className="mb-2 text-text-muted" />}
-        <h2 className={cn("font-semibold tracking-[-0.01em] text-text", TITLE.get(size))}>
-          {title}
-        </h2>
+        {icon !== undefined && <Icon name={icon} size={16} className="mb-3 text-text-muted" />}
+        <h2 className={cn("font-semibold tracking-heading text-text", TITLE.get(size))}>{title}</h2>
         {description !== undefined && (
-          <p className={cn("mt-1 text-text-muted", COPY)}>{description}</p>
+          <p className={cn("mt-1.5 max-w-[40ch] text-pretty text-text-muted", COPY)}>
+            {description}
+          </p>
         )}
         {details !== undefined && <div className="mt-4 w-full text-[13px]">{details}</div>}
         {action !== undefined && (

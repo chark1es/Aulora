@@ -31,6 +31,25 @@
     text-rendering: optimizeLegibility;
   }
 
+  :where(button, a, [tabindex], input, textarea, select, summary):focus-visible {
+    outline: 2px solid var(--aulora-accent);
+    outline-offset: 2px;
+  }
+
+  :where(input, textarea, [contenteditable]) {
+    caret-color: var(--aulora-accent);
+    accent-color: var(--aulora-accent);
+  }
+
+  :where(h1, h2, h3) {
+    text-wrap: balance;
+    overflow-wrap: anywhere;
+  }
+
+  :where(time, kbd) {
+    font-variant-numeric: tabular-nums;
+  }
+
   ::selection {
     background-color: color-mix(in srgb, var(--aulora-accent) 28%, transparent);
   }
@@ -188,7 +207,7 @@
 @layer components {
   /* The conversation pane: a plain content surface. No dot grid, no ornament —
      the desktop shell reads as one window, not a canvas of floating cards. */
-  .chat-canvas {
+  .pane.chat-canvas {
     background-color: var(--aulora-chat);
   }
 
@@ -198,11 +217,27 @@
     @apply overflow-hidden bg-surface-1;
   }
 
-  /* Translucent chrome for the sidebar and toolbar over live content. */
-  .material-chrome {
-    background-color: color-mix(in srgb, var(--aulora-surface-1) 84%, transparent);
-    -webkit-backdrop-filter: saturate(180%) blur(20px);
-    backdrop-filter: saturate(180%) blur(20px);
+  /* Match the workspace switcher across chat, side panels and addons. */
+  .pane-header {
+    @apply flex min-h-[60px] shrink-0 items-center gap-2 border-b border-border bg-chat px-3 py-2 sm:px-5;
+  }
+
+  .addon-pane {
+    container: addon / inline-size;
+    @apply flex min-h-0 min-w-0 flex-1 flex-col;
+  }
+
+  .pane-title {
+    @apply truncate text-lg font-semibold tracking-heading text-text;
+  }
+
+  .sidebar-row {
+    @apply relative flex h-11 w-full items-center gap-2 rounded-lg px-2.5 text-left text-base transition-colors md:h-8;
+    @apply focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent;
+  }
+
+  .section-label {
+    @apply text-sm font-semibold text-text-muted;
   }
 
   /*
@@ -266,22 +301,6 @@
     content-visibility: auto;
     contain-intrinsic-size: auto 56px;
   }
-
-  /*
-   * Stagger helper: apply `.stagger` to a list and each direct child animates
-   * in sequence. The delay caps at 8 items so long lists never feel slow.
-   */
-  .stagger > * {
-    animation: slide-up 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
-  }
-  .stagger > *:nth-child(1) { animation-delay: 0ms; }
-  .stagger > *:nth-child(2) { animation-delay: 22ms; }
-  .stagger > *:nth-child(3) { animation-delay: 44ms; }
-  .stagger > *:nth-child(4) { animation-delay: 66ms; }
-  .stagger > *:nth-child(5) { animation-delay: 88ms; }
-  .stagger > *:nth-child(6) { animation-delay: 110ms; }
-  .stagger > *:nth-child(7) { animation-delay: 132ms; }
-  .stagger > *:nth-child(n + 8) { animation-delay: 154ms; }
 
   /*
    * A full-window overlay that stops below the dedicated desktop title bar, so

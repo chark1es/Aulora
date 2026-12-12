@@ -86,6 +86,13 @@ describe("UserSettingsView", () => {
     onSave: vi.fn(),
   };
 
+  it("waits for the profile without showing an in-progress save", () => {
+    render(<UserSettingsView {...viewProps} isOwner={false} busy />);
+    const save = screen.getByRole("button", { name: "Save" });
+    expect(save).toBeDisabled();
+    expect(save).not.toHaveAttribute("aria-busy");
+  });
+
   it("marks owners with an admin badge and saves settings", async () => {
     const onSave = vi.fn();
     const user = userEvent.setup();

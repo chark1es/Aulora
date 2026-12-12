@@ -10,7 +10,7 @@ import {
   useState,
 } from "react";
 import { cn } from "./cn";
-import { MODAL_SHADOW } from "./ModalShell";
+import { POPUP_SHADOW } from "./ModalShell";
 
 export interface ContextMenuItem {
   readonly id: string;
@@ -152,8 +152,8 @@ function ContextMenu({
         event.preventDefault();
       }}
       className={cn(
-        "fixed z-[60] min-w-[196px] animate-pop-in rounded-[10px] bg-surface-2 p-1",
-        MODAL_SHADOW,
+        "fixed z-[60] min-w-[196px] animate-pop-in rounded-card bg-surface-2 p-1",
+        POPUP_SHADOW,
       )}
     >
       {state.items.map((item) => (
@@ -168,7 +168,7 @@ function ContextMenu({
               item.onSelect();
             }}
             className={cn(
-              "flex w-full items-center gap-2.5 rounded-[7px] px-2.5 py-1.5 text-left text-[13px] transition disabled:pointer-events-none disabled:opacity-40",
+              "flex w-full items-center gap-2.5 rounded-[7px] px-2.5 py-2 text-left text-sm transition disabled:pointer-events-none disabled:opacity-40",
               item.danger === true
                 ? "text-danger-text hover:bg-danger/10"
                 : "text-text hover:bg-surface-3",
@@ -181,9 +181,7 @@ function ContextMenu({
             )}
             <span className="flex-1 truncate">{item.label}</span>
             {item.shortcut !== undefined && (
-              <span className="shrink-0 font-mono text-[10px] text-text-muted">
-                {item.shortcut}
-              </span>
+              <span className="shrink-0 font-sans text-xs text-text-muted">{item.shortcut}</span>
             )}
           </button>
         </div>

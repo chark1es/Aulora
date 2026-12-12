@@ -19,9 +19,9 @@ Every operation also requires View Notes. Workspace owners and administrators ha
 
 ## Folders
 
-Organize notes into a tree of folders. Create a folder from the sidebar and nest it under another folder to any depth. Rename or move a folder from its **⋯** menu; a folder cannot be moved inside itself or one of its descendants. The sidebar shows the tree, and selecting a folder lists the notes it contains. Root holds notes that are not filed in any folder.
+On web and desktop, choose **New note** to start writing. The arrow beside it lets you create a folder or a subfolder. Use a folder’s **⋯** menu to rename or move it. A folder cannot move into itself or one of its descendants.
 
-The **New note** button is split: its main half creates a note, and its menu also creates a folder or a subfolder of the open one. Browse folders like a file explorer — select one to open it and use the breadcrumbs above the list to move back up. The list opens full width, and selecting a note shows it in a side pane so the list stays visible.
+The library shows a short preview under each note title when the note has content. Open a folder and follow the breadcrumbs to move back up. The **Library** menu lets you switch to **Unfiled** or **All notes**. Selecting a note opens it beside the list when there’s room.
 
 A folder must be empty before you delete it. Remove or move its child folders and notes first, then confirm the delete. Archived notes still count as children until you delete or restore them. A workspace holds up to 500 folders and up to 2000 notes.
 
@@ -51,7 +51,7 @@ The preview renders headings, paragraphs, fenced code, ordered and unordered lis
 
 ## Tags
 
-Tags label notes across folders. Create a tag from the sidebar with a name of up to 32 characters and a color. Add or remove tags on any note in the editor, and select a tag in the sidebar to filter the note list. Rename or recolor a tag at any time; deleting a tag removes it from every note that used it. A workspace holds up to 200 tags.
+Tags label notes across folders. On web and desktop, open **Library options (⋯) → Add tag** and choose a name of up to 32 characters and a color. Assign tags in the editor, then use **Tags** above the list to filter notes. To rename, recolor or delete a tag, open **Library options → Manage tags**. Deleting a tag removes it from every note that used it. A workspace holds up to 200 tags.
 
 ## Search
 
@@ -67,7 +67,7 @@ Every entry names the member who made the change and shows the title and body as
 
 ## Archive and delete
 
-Archive a note to keep its content while removing it from the active list. Show archived notes from the folder menu and restore them at any time. Archived notes stay searchable by members who can read them and keep their history.
+Archive a note to keep its content while removing it from the active list. On web and desktop, choose **Library options (⋯) → Archived** to find and restore archived notes. Archived notes stay searchable by members who can read them and keep their history.
 
 Deleting a note is permanent. Delete removes the note and its revisions after a confirmation, and cannot be undone. On the server the note is removed immediately and its history is purged in the background.
 

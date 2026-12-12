@@ -218,19 +218,17 @@ export function UserSettingsView({
       data-testid="user-settings-view"
       aria-label="Your settings"
     >
-      <header className="material-chrome flex h-[52px] shrink-0 items-center gap-2 border-b border-border px-3">
+      <header className="pane-header">
         <IconButton label={backLabel} onClick={goBack}>
           <Icon name="chevron-left" size={16} />
         </IconButton>
-        <h2 className="min-w-0 flex-1 truncate text-[14px] font-semibold tracking-[-0.01em] text-text">
-          Your settings
-        </h2>
+        <h2 className="min-w-0 flex-1 pane-title">Your settings</h2>
       </header>
 
-      <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
+      <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
         <nav
           aria-label="Settings categories"
-          className="flex shrink-0 gap-1 overflow-x-auto border-b border-border p-2 sm:w-[212px] sm:flex-col sm:overflow-visible sm:border-b-0 sm:border-r sm:p-3"
+          className="flex shrink-0 gap-1 overflow-x-auto border-b border-border p-2 lg:w-[212px] lg:flex-col lg:overflow-y-auto lg:border-b-0 lg:border-r lg:p-3"
         >
           {CATEGORIES.filter((entry) => entry.id !== "updates" || updateSettings !== undefined).map(
             (entry) => (
@@ -244,7 +242,7 @@ export function UserSettingsView({
                 className={cn(
                   "flex shrink-0 items-center gap-2.5 whitespace-nowrap rounded-[8px] px-2.5 py-2 text-left text-[13px]",
                   category === entry.id
-                    ? "bg-surface-3 font-medium text-text"
+                    ? "bg-accent-soft font-semibold text-accent-text"
                     : "text-text-muted transition hover:bg-surface-2 hover:text-text",
                 )}
               >
@@ -262,20 +260,20 @@ export function UserSettingsView({
           )}
         </nav>
 
-        <div className="min-h-0 flex-1 overflow-y-auto">
-          <div className="mx-auto flex w-full max-w-[760px] flex-col gap-6 p-6">
+        <div className="min-h-0 flex-1 overflow-y-auto bg-chat">
+          <div className="mx-auto flex w-full max-w-[704px] flex-col gap-6 px-4 py-6 sm:px-8 sm:py-8">
             {category === "debug" && <DebugLogsSection />}
             {category === "updates" && updateSettings}
             {category === "account" && (
               <>
-                <div className="flex items-center gap-3">
+                <div className="flex flex-wrap items-center gap-4 border-b border-border pb-6">
                   <PresenceAvatar userId={ownUserId} size={56} />
-                  <div className="min-w-0 flex-1">
-                    <span className="flex items-center gap-2 truncate text-[17px] font-semibold text-text">
-                      {ownName}
+                  <div className="min-w-0 flex-1 basis-[190px]">
+                    <span className="flex items-center gap-2 text-xl font-semibold tracking-heading text-text">
+                      <span className="truncate">{ownName}</span>
                       {isOwner && (
                         <span
-                          className="rounded-full bg-accent-soft px-2 py-0.5 text-[12px] font-medium text-accent-text"
+                          className="shrink-0 rounded-md bg-surface-3 px-2 py-0.5 text-xs font-medium text-text-muted"
                           data-testid="user-settings-admin-badge"
                         >
                           Admin
@@ -286,51 +284,50 @@ export function UserSettingsView({
                       Your profile in this workspace.
                     </p>
                   </div>
-                </div>
-
-                {onChangeAvatar !== undefined && (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <input
-                      ref={avatarInputRef}
-                      type="file"
-                      accept="image/*"
-                      className="hidden"
-                      aria-label="Change profile picture"
-                      onChange={(event) => {
-                        const file = event.target.files?.[0];
-                        event.target.value = "";
-                        if (file !== undefined) {
-                          changeAvatar(file);
-                        }
-                      }}
-                    />
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      loading={avatarBusy}
-                      disabled={avatarBusy}
-                      leading={<Icon name="image" size={15} />}
-                      onClick={() => avatarInputRef.current?.click()}
-                    >
-                      Change picture
-                    </Button>
-                    {hasAvatar && onClearAvatar !== undefined && (
+                  {onChangeAvatar !== undefined && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        ref={avatarInputRef}
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        aria-label="Change profile picture"
+                        onChange={(event) => {
+                          const file = event.target.files?.[0];
+                          event.target.value = "";
+                          if (file !== undefined) {
+                            changeAvatar(file);
+                          }
+                        }}
+                      />
                       <Button
                         type="button"
-                        variant="ghost"
+                        variant="secondary"
+                        loading={avatarBusy}
                         disabled={avatarBusy}
-                        onClick={clearAvatar}
+                        leading={<Icon name="image" size={15} />}
+                        onClick={() => avatarInputRef.current?.click()}
                       >
-                        Use generated avatar
+                        Change picture
                       </Button>
-                    )}
-                    {avatarError !== null && (
-                      <Text tone="danger" size="sm" role="alert">
-                        {avatarError}
-                      </Text>
-                    )}
-                  </div>
-                )}
+                      {hasAvatar && onClearAvatar !== undefined && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          disabled={avatarBusy}
+                          onClick={clearAvatar}
+                        >
+                          Use generated avatar
+                        </Button>
+                      )}
+                      {avatarError !== null && (
+                        <Text tone="danger" size="sm" role="alert">
+                          {avatarError}
+                        </Text>
+                      )}
+                    </div>
+                  )}
+                </div>
 
                 <form
                   className="flex flex-col gap-5"
@@ -358,7 +355,7 @@ export function UserSettingsView({
                   )}
 
                   <label className="flex flex-col gap-1.5">
-                    <span className="text-[13px] font-medium text-text-muted">Bio</span>
+                    <span className="text-sm font-medium text-text">Bio</span>
                     <textarea
                       value={bio}
                       maxLength={500}
@@ -368,7 +365,7 @@ export function UserSettingsView({
                         setBioEdited(true);
                         setBio(event.target.value);
                       }}
-                      className="w-full resize-y rounded-input border border-border bg-surface-3 px-3 py-2 text-[14px] text-text placeholder:text-text-muted transition focus-visible:border-accent focus-visible:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-soft"
+                      className="w-full resize-y rounded-input border border-border bg-chat px-3 py-2 text-base text-text placeholder:text-text-muted transition focus-visible:border-accent focus-visible:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-soft"
                     />
                     <span className="text-xs text-text-muted">{bio.length}/500 characters</span>
                   </label>
@@ -379,7 +376,7 @@ export function UserSettingsView({
                     </Text>
                   )}
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center justify-end gap-2">
                     {onSignOut !== undefined && (
                       <Button
                         type="button"
@@ -396,7 +393,7 @@ export function UserSettingsView({
                     <Button type="button" variant="ghost" onClick={goBack}>
                       Cancel
                     </Button>
-                    <Button type="submit" loading={isBusy} disabled={isBusy || !dirty}>
+                    <Button type="submit" loading={submitting} disabled={isBusy || !dirty}>
                       Save
                     </Button>
                   </div>
@@ -431,7 +428,7 @@ export function UserSettingsView({
                 }}
               >
                 <div>
-                  <h3 className="text-[14px] font-semibold text-text">Appearance</h3>
+                  <h3 className="text-xl font-semibold tracking-heading text-text">Appearance</h3>
                   <p className="text-[12px] text-text-muted">How conversations look to you.</p>
                 </div>
                 <Field label="Message alignment" hint="Which side your own messages sit on.">
@@ -449,7 +446,7 @@ export function UserSettingsView({
                   />
                 </Field>
                 <div className="flex items-center justify-end gap-3">
-                  <Button type="submit" loading={isBusy} disabled={isBusy || !alignmentDirty}>
+                  <Button type="submit" loading={submitting} disabled={isBusy || !alignmentDirty}>
                     Save
                   </Button>
                 </div>
@@ -482,7 +479,6 @@ export function UserSettingsView({
         description="You can sign back in at any time."
         confirmLabel="Sign out"
         variant="danger"
-        icon="logout"
         onConfirm={() => {
           setConfirmSignOut(false);
           onSignOut?.();

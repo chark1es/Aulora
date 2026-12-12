@@ -17,7 +17,7 @@ export function BoardHeader({ ctl }: { readonly ctl: BoardController }) {
   const { board, searching, filters } = ctl;
   const title = board?.name ?? (ctl.archivedBoards ? "Archived boards" : "Kanban");
   return (
-    <View className="flex-row items-center gap-1 border-b border-border px-3 py-3">
+    <View className="flex-row items-center gap-1 px-3 pt-2 pb-1">
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={board ? `${board.name}, switch board` : "Switch board"}

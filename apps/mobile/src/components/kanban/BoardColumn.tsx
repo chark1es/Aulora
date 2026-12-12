@@ -35,12 +35,15 @@ function ColumnHeader({ column, count, full, onAdd }: ColumnHeaderProps) {
   const limit = column.wipLimit === undefined ? "" : ` / ${column.wipLimit}`;
   return (
     <View className="min-h-12 flex-row items-center gap-2 pl-4 pr-1">
+      {column.name.trim().toLowerCase() === "done" && (
+        <Icon name="check" size={16} color={palette.success} />
+      )}
       <Text className="shrink font-semibold" numberOfLines={1}>
         {column.name}
       </Text>
       <View
         className="rounded-pill px-2 py-0.5"
-        style={{ backgroundColor: full ? `${palette.danger}26` : palette["surface-3"] }}
+        style={{ backgroundColor: full ? `${palette.danger}26` : palette["surface-2"] }}
       >
         <Text
           size="xs"
@@ -95,8 +98,8 @@ export function BoardColumn(props: BoardColumnProps) {
   return (
     <View
       accessibilityLabel={`${column.name} column`}
-      className="rounded-card bg-surface-2"
-      style={{ width: props.width }}
+      className="rounded-card bg-bg"
+      style={{ width: props.width, alignSelf: "flex-start", maxHeight: "100%" }}
     >
       <ColumnHeader
         column={column}
@@ -106,6 +109,7 @@ export function BoardColumn(props: BoardColumnProps) {
       />
       <ScrollView
         ref={list}
+        style={{ flexGrow: 0, flexShrink: 1 }}
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={{ gap: 8, paddingHorizontal: 8, paddingBottom: 8 }}
       >

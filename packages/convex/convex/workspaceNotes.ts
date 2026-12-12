@@ -68,6 +68,16 @@ export const setEnabled = mutation({
   },
 });
 
+/** The existing overview read opens both fields. Send only a short first line,
+ * without extra reads, a body subscription per row, or another stored copy. */
+function notePreview(body: string): string {
+  const first = body.trimStart().match(/^[^\r\n]{0,120}/u)?.[0] ?? "";
+  const line = first.replace(/^(?:#{1,6}|[-*+>])\s+/u, "").trim();
+  // Count code points so a preview never ends with half an emoji.
+  const characters = Array.from(line);
+  return characters.length > 96 ? `${characters.slice(0, 95).join("")}…` : line;
+}
+
 /** Folders, notes (including archived) and tags, newest notes first. */
 export const overview = query({
   args: {},
@@ -90,11 +100,13 @@ export const overview = query({
     );
     const notes = await Promise.all(
       noteDocs.map(async (note) => {
-        const { title } = await noteContent(note);
+        const { title, body } = await noteContent(note);
+        const preview = notePreview(body);
         return {
           id: note._id,
           folderId: note.folderId ?? null,
           title,
+          ...(preview ? { preview } : {}),
           tagIds: note.tagIds,
           creatorId: note.creatorId,
           lastEditorId: note.lastEditorId,

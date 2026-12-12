@@ -59,7 +59,6 @@ export function DisplaySourcePicker() {
       label={blocked === null ? "Share your screen" : "Screen sharing permission"}
       title={modalTitle(state.status, permission)}
       {...(description !== undefined ? { description } : {})}
-      icon={<Icon name={blocked === null ? "monitor" : "shield"} size={18} />}
       size="lg"
       footer={
         <PickerFooter

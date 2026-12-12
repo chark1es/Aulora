@@ -28,8 +28,8 @@ export function PinnedMessagesPanel({
       aria-label="Pinned messages"
       data-testid="pinned-messages-panel"
     >
-      <header className="material-chrome flex h-[52px] shrink-0 items-center justify-between border-b border-border px-4">
-        <h2 className="text-[14px] font-semibold tracking-[-0.01em] text-text">Pinned messages</h2>
+      <header className="pane-header justify-between">
+        <h2 className="pane-title">Pinned messages</h2>
         <button
           type="button"
           aria-label="Close pinned messages"
@@ -49,7 +49,7 @@ export function PinnedMessagesPanel({
         )}
         {results.map((message) => (
           <div key={message.id} className="group rounded-[8px] px-2 py-2.5 hover:bg-surface-3">
-            <div className="flex items-center gap-2 text-[11px] text-text-muted">
+            <div className="flex items-center gap-2 text-xs text-text-muted">
               <span className="font-semibold text-text">
                 {memberNames.get(message.authorId) ?? "Member"}
               </span>

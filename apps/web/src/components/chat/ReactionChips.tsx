@@ -16,7 +16,7 @@ export interface ReactionChipsProps {
 /** Compact reaction pills under a bubble; the viewer’s own reactions are accented. */
 export function ReactionChips({ groups, onToggle, align = "start" }: ReactionChipsProps) {
   return (
-    <div className={cn("mt-1 flex flex-wrap gap-1", align === "end" && "justify-end")}>
+    <div className={cn("mt-1.5 flex flex-wrap gap-1.5", align === "end" && "justify-end")}>
       {groups.map((group) => (
         <button
           key={group.emoji}
@@ -27,10 +27,10 @@ export function ReactionChips({ groups, onToggle, align = "start" }: ReactionChi
           aria-pressed={group.mine}
           aria-label={`${group.emoji} ${group.count}`}
           className={cn(
-            "inline-flex h-6 items-center gap-1 rounded-full border px-2 text-xs font-semibold transition",
+            "inline-flex h-7 items-center gap-1.5 rounded-lg border px-2 text-xs font-semibold tabular-nums transition-colors",
             group.mine
               ? "border-accent/50 bg-accent-soft text-accent-text"
-              : "border-border bg-surface-2 text-text-muted hover:border-text-muted/40 hover:text-text",
+              : "border-transparent bg-surface-3 text-text-muted hover:border-text-muted/40 hover:text-text",
           )}
         >
           <span aria-hidden="true" className="text-[14px] leading-none">

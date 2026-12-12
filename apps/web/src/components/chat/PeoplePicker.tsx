@@ -66,7 +66,7 @@ function PickedChip(props: {
     <span
       data-testid={testId}
       className={cn(
-        "flex h-7 max-w-[200px] items-center gap-1.5 rounded-full py-0.5 pl-0.5 pr-1 text-[12.5px] font-medium text-text",
+        "flex h-7 max-w-[200px] items-center gap-1.5 rounded-full py-0.5 pl-0.5 pr-1 text-sm font-medium text-text",
         toneOf(tone).chip,
       )}
     >
@@ -95,7 +95,7 @@ function PickerField(props: PeoplePickerProps) {
     return option === undefined ? [] : [option];
   });
   return (
-    <div className="flex min-h-10 flex-wrap items-center gap-1.5 rounded-[10px] bg-surface-3 px-2 py-1.5 transition focus-within:ring-2 focus-within:ring-accent/60">
+    <div className="flex min-h-10 flex-wrap items-center gap-1.5 rounded-input border border-border bg-chat px-2 py-1.5 transition-colors focus-within:border-accent focus-within:ring-[3px] focus-within:ring-accent-soft">
       <Icon name="search" size={15} className="ml-1 shrink-0 text-text-muted" />
       {picked.map((option) => (
         <PickedChip
@@ -128,7 +128,7 @@ function PickerField(props: PeoplePickerProps) {
           }
           props.onSearchKeyDown?.(event);
         }}
-        className="h-7 min-w-[8rem] flex-1 bg-transparent px-1 text-[13.5px] text-text placeholder:text-text-muted focus-visible:outline-none"
+        className="h-7 min-w-[8rem] flex-1 bg-transparent px-1 text-base text-text placeholder:text-text-muted focus-visible:outline-none"
       />
     </div>
   );
@@ -153,7 +153,7 @@ function PickerRow(props: {
       disabled={disabled}
       onClick={onToggle}
       className={cn(
-        "flex w-full items-center gap-3 rounded-[9px] px-2 py-1.5 text-left transition",
+        "flex w-full items-center gap-3 rounded-input px-2 py-2 text-left transition",
         "hover:bg-surface-3/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent",
         "disabled:cursor-default disabled:hover:bg-transparent",
         checked && colors.row,
@@ -162,7 +162,7 @@ function PickerRow(props: {
     >
       <span className="flex shrink-0">{option.leading(30)}</span>
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-[13.5px] font-medium text-text">{option.label}</span>
+        <span className="block truncate text-base font-medium text-text">{option.label}</span>
         {option.sublabel !== undefined && (
           <span className="block truncate text-[12px] text-text-muted">{option.sublabel}</span>
         )}
@@ -195,7 +195,7 @@ export function PeoplePicker(props: PeoplePickerProps) {
       <PickerField {...props} />
       <ul
         className={cn(
-          "flex flex-col gap-0.5 overflow-y-auto rounded-[12px] bg-surface-1/70 p-1",
+          "flex flex-col gap-0.5 overflow-y-auto overscroll-contain pt-1",
           props.listClassName ?? "max-h-[232px]",
         )}
       >
@@ -217,7 +217,7 @@ export function PeoplePicker(props: PeoplePickerProps) {
           );
         })}
         {visible.length === 0 && (
-          <li className="px-3 py-6 text-center text-[12.5px] text-text-muted">{props.emptyText}</li>
+          <li className="px-3 py-6 text-center text-sm text-text-muted">{props.emptyText}</li>
         )}
       </ul>
     </div>

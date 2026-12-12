@@ -3,7 +3,6 @@ import {
   Button,
   ConfirmDialog,
   DialogToggleRow,
-  Icon,
   Input,
   Modal,
   ModalFooter,
@@ -83,7 +82,6 @@ export function BoardSettings({
         onClose={close}
         label="Board settings"
         title="Board settings"
-        icon={<Icon name="kanban" size={18} />}
         size="lg"
         className="[&>footer]:flex-wrap"
         footer={

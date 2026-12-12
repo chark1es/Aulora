@@ -141,10 +141,10 @@ export function MembersPanel({
       aria-label="Members"
       className="pane flex h-full w-full shrink-0 flex-col md:w-[264px] border-l border-border"
     >
-      <header className="material-chrome flex h-[52px] shrink-0 items-center justify-between border-b border-border px-4">
+      <header className="pane-header justify-between">
         <div>
-          <h2 className="text-[14px] font-semibold tracking-[-0.01em] text-text">Members</h2>
-          <p className="text-[11px] text-text-muted">
+          <h2 className="pane-title">Members</h2>
+          <p className="text-xs text-text-muted">
             {onlineCount} online · {members.length}
             {hasMore ? "+" : ""} shown
           </p>
@@ -234,13 +234,10 @@ function MemberGroup({
   const tint = roleColorCss(color);
   return (
     <section className="mb-4">
-      <h3
-        className="px-2 pb-1 text-[11px] font-semibold uppercase tracking-[0.06em] text-text-muted"
-        style={tint !== null ? { color: tint } : undefined}
-      >
+      <h3 className="px-2 pb-1 section-label" style={tint !== null ? { color: tint } : undefined}>
         {title} — {members.length}
       </h3>
-      <ul className="stagger flex flex-col gap-px">
+      <ul className="flex flex-col gap-0.5">
         {members.map((member) => {
           const custom = customStatuses.get(member.userId);
           const self = member.userId === ownUserId;
@@ -286,7 +283,7 @@ function MemberGroup({
                       {self ? " (you)" : ""}
                     </span>
                     {member.isOwner === true && (
-                      <span className="rounded-[5px] bg-accent-soft px-1 text-[12px] font-semibold uppercase text-accent-text">
+                      <span className="rounded-[5px] bg-accent-soft px-1 text-xs font-semibold text-accent-text">
                         Owner
                       </span>
                     )}
@@ -304,7 +301,7 @@ function MemberGroup({
                     </span>
                   )}
                   {custom !== undefined && (
-                    <span className="block truncate text-[11px] text-text-muted">{custom}</span>
+                    <span className="block truncate text-xs text-text-muted">{custom}</span>
                   )}
                 </span>
               </button>

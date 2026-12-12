@@ -43,8 +43,14 @@ function ChecklistMeta({ card }: { card: Card }) {
   const done = card.checklist.filter((item) => item.done).length;
   if (total === 0) return null;
   return (
-    <span className={cn(meta, done === total && "text-secondary")} title="Checklist">
-      <Icon name="checklist" size={12} />
+    <span className={cn(meta, done === total && "text-success")} title="Checklist">
+      <span aria-hidden="true" className="h-1 w-10 overflow-hidden rounded-full bg-surface-3">
+        <span
+          className="block h-full rounded-full bg-success"
+          style={{ width: `${(done / total) * 100}%` }}
+        />
+      </span>
+      <span className="sr-only">Checklist </span>
       {done}/{total}
     </span>
   );
@@ -116,7 +122,7 @@ function CardFace({
   return (
     <>
       {labels.length > 0 && (
-        <span className="flex flex-wrap gap-1 pr-6">
+        <span className="flex flex-wrap gap-x-3 gap-y-1 pr-6">
           {labels.map((label) => (
             <LabelChip key={label.id} name={label.name} color={label.color} />
           ))}
@@ -124,14 +130,14 @@ function CardFace({
       )}
       <span
         className={cn(
-          "break-words text-[13px] font-medium leading-snug",
+          "break-words text-base font-semibold leading-snug",
           labels.length === 0 && "pr-6",
         )}
       >
         {card.title}
       </span>
       {hasFooter(card) && (
-        <span className="flex items-end gap-2">
+        <span className="mt-0.5 flex min-h-5 items-center gap-2">
           <CardMeta card={card} now={now} />
           <AvatarStack userIds={card.assigneeIds} members={members} />
         </span>
@@ -170,8 +176,8 @@ export function CardTile(props: CardTileProps) {
         onDragEnd={props.onDragEnd}
         onClick={props.onOpen}
         className={cn(
-          "flex w-full flex-col gap-2 rounded-[10px] border border-border bg-surface-1 p-3 text-left shadow-sm shadow-black/5 transition duration-150 ease-out",
-          "hover:-translate-y-px hover:border-text-muted/40 hover:shadow-md hover:shadow-black/10 active:translate-y-0 active:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
+          "flex w-full flex-col gap-2 rounded-input border border-border/70 bg-surface-2 p-3 text-left transition-colors",
+          "hover:border-accent/60 active:bg-accent-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
           canDrag && "cursor-grab active:cursor-grabbing",
         )}
       >
@@ -183,7 +189,7 @@ export function CardTile(props: CardTileProps) {
         onClick={(event) => {
           onMenu(below(event.currentTarget));
         }}
-        className="absolute right-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-[6px] bg-surface-1 text-text-muted opacity-0 transition hover:bg-surface-3 hover:text-text focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent group-hover:opacity-100"
+        className="absolute right-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-[6px] bg-surface-2 text-text-muted opacity-0 [@media(hover:none)]:opacity-100 transition hover:bg-surface-3 hover:text-text focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent group-hover:opacity-100"
       >
         <Icon name="more-horizontal" size={16} />
       </button>

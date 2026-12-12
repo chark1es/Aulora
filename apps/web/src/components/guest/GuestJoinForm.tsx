@@ -97,12 +97,12 @@ export function GuestJoinForm({
   const blocked = notice.kind !== "open";
 
   return (
-    <main className="min-h-dvh bg-bg px-5 py-8 text-text">
-      <div className="mx-auto grid w-full max-w-[980px] items-start gap-8 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] lg:gap-12 lg:pt-10">
+    <main className="h-dvh overflow-y-auto bg-chat px-5 py-6 text-text">
+      <div className="mx-auto grid w-full max-w-[980px] grid-cols-1 items-start gap-6 md:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] lg:gap-12 md:pt-10">
         <DeviceCheck choices={choices} onChange={onChoices} />
 
         <form
-          className="flex flex-col gap-5"
+          className="flex min-w-0 flex-col gap-5"
           onSubmit={(event) => {
             event.preventDefault();
             setSubmitted(true);
@@ -117,7 +117,7 @@ export function GuestJoinForm({
           }}
         >
           <header className="flex flex-col gap-1.5">
-            <h1 className="text-[24px] leading-tight font-semibold tracking-[-0.02em]">
+            <h1 className="text-[24px] leading-tight font-semibold tracking-display">
               {preview.title}
             </h1>
             <p className="text-[14px] leading-relaxed text-text-muted">
@@ -129,7 +129,7 @@ export function GuestJoinForm({
             <p
               role="status"
               data-testid="guest-not-started"
-              className="rounded-[10px] border border-border bg-surface-2 px-3.5 py-3 text-[13.5px] leading-relaxed"
+              className="rounded-[10px] border border-border bg-surface-2 px-3.5 py-3 text-base leading-normal"
             >
               <strong className="font-semibold">The call hasn’t started yet.</strong> It starts{" "}
               {formatLocalDateTime(notice.startsAt, now)} and opens for guests at{" "}
@@ -140,7 +140,7 @@ export function GuestJoinForm({
             <p
               role="status"
               data-testid="guest-waiting-for-host"
-              className="rounded-[10px] border border-border bg-surface-2 px-3.5 py-3 text-[13.5px] leading-relaxed"
+              className="rounded-[10px] border border-border bg-surface-2 px-3.5 py-3 text-base leading-normal"
             >
               <strong className="font-semibold">The call hasn’t started yet.</strong> This page
               updates when the host starts it.

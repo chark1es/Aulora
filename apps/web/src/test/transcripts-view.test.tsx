@@ -97,6 +97,26 @@ describe("TranscriptsView", () => {
     expect(screen.getByText("No transcripts yet")).toBeInTheDocument();
   });
 
+  it("filters by call title or channel and clears an empty result", async () => {
+    const user = userEvent.setup();
+    state.values.set("transcription:listSessions", [
+      { ...session, title: "Project sync" },
+      { ...session, id: "s2", channelId: null, title: "Weekly review" },
+    ]);
+    view(Permission.ViewTranscripts);
+    const input = screen.getByRole("textbox", { name: "Filter transcripts" });
+    await user.type(input, "LOUNGE");
+    expect(screen.getByRole("button", { name: /Project sync/u })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Weekly review/u })).not.toBeInTheDocument();
+    await user.clear(input);
+    await user.type(input, "weekly");
+    expect(screen.getByRole("button", { name: /Weekly review/u })).toBeInTheDocument();
+    await user.type(input, "x");
+    expect(screen.getByText("No matching calls")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Clear Filter transcripts" }));
+    expect(screen.getByRole("button", { name: /Project sync/u })).toBeInTheDocument();
+  });
+
   it("opens a transcript with a speaker-labelled body and a text-only summary", async () => {
     const user = userEvent.setup();
     const { container } = view(Permission.ViewTranscripts);

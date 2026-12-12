@@ -204,7 +204,7 @@ function ConnectForm(props: ConnectFormProps) {
     onSubmit();
   };
   return (
-    <form className="flex flex-col gap-7" onSubmit={submit} noValidate={true}>
+    <form className="flex flex-col gap-5" onSubmit={submit} noValidate={true}>
       <HostField {...props} />
       <AuthButton type="submit" loading={busy} disabled={host.trim().length === 0}>
         {busy ? "Checking…" : "Continue"}
@@ -226,7 +226,7 @@ function RecentList({ profiles, disabled, onSwitch, onRemove }: RecentListProps)
   }
   return (
     <div className="flex flex-col gap-2">
-      <p className="text-[12px] font-medium text-text-muted">Recent workspaces</p>
+      <p className="section-label">Recent workspaces</p>
       <ul className="-mx-2.5 flex flex-col">
         {profiles.map((profile) => (
           <li key={profile.id} className="flex items-center gap-1">
@@ -241,7 +241,7 @@ function RecentList({ profiles, disabled, onSwitch, onRemove }: RecentListProps)
               <Avatar seed={profile.iconSeed} size={34} shape="squircle" />
               <span className="flex min-w-0 flex-col">
                 <span className="truncate text-[14px] font-medium text-text">{profile.name}</span>
-                <span className="truncate font-mono text-xs text-text-muted">
+                <span className="truncate text-xs text-text-muted">
                   {serverHost(profile.baseUrl)}
                 </span>
               </span>

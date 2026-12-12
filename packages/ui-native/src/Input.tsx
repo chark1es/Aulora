@@ -24,7 +24,7 @@ export interface InputProps extends TextInputProps {
   trailing?: ReactNode;
 }
 
-/** Text input with a 14px radius, hairline border and token placeholder color. */
+/** Text input with the shared input radius, hairline border and token placeholder color. */
 export function Input(props: InputProps) {
   const { label, hint, error, size, leading, trailing, className, style, ...rest } = props;
   const palette = usePalette();
@@ -34,7 +34,7 @@ export function Input(props: InputProps) {
   };
   return (
     <View className="w-full gap-1.5">
-      <Text size="sm" tone="muted" className="font-medium">
+      <Text size="sm" className="font-medium">
         {label}
       </Text>
       <View className="relative w-full justify-center">

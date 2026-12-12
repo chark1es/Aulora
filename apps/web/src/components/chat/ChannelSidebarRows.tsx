@@ -112,20 +112,20 @@ export function ChannelRow({
         : {})}
       {...(drag !== undefined ? { onDragEnd: drag.onDragEnd } : {})}
       className={cn(
-        "relative flex h-8 w-full items-center gap-2 rounded-[6px] px-2 text-left text-[13px] transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent",
+        "sidebar-row",
         active
-          ? "bg-accent-soft font-medium text-text"
+          ? "bg-accent-soft font-semibold text-accent-text"
           : isMuted
             ? "text-text-muted hover:bg-surface-2"
             : isUnread
-              ? "font-medium text-text hover:bg-surface-2"
+              ? "font-semibold text-text hover:bg-surface-2"
               : "text-text-muted hover:bg-surface-2 hover:text-text",
         drag?.dragging === true && "opacity-40",
       )}
     >
       <Icon
         name={channel.kind === "announcement" ? "announce" : isPrivate ? "lock" : "hash"}
-        size={16}
+        size={18}
         className={cn(
           "shrink-0 transition-colors",
           active ? "text-accent-text" : "text-text-muted",
@@ -182,10 +182,7 @@ export function DmRow({
         onContextMenu(event);
       }}
       aria-current={active ? "page" : undefined}
-      className={cn(
-        "group relative flex h-8 w-full items-center gap-2 rounded-[6px] px-2 text-left transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent",
-        active ? "bg-accent-soft" : "hover:bg-surface-2",
-      )}
+      className={cn("group sidebar-row", active ? "bg-accent-soft" : "hover:bg-surface-2")}
     >
       {channel.kind === "group_dm" ? (
         <GroupAvatar
@@ -204,13 +201,13 @@ export function DmRow({
       <span className="min-w-0 flex-1">
         <span
           className={cn(
-            "block truncate text-[13px] leading-4",
+            "block truncate leading-5",
             active
-              ? "font-medium text-text"
+              ? "font-semibold text-accent-text"
               : isMuted
                 ? "font-normal text-text-muted"
                 : isUnread
-                  ? "font-medium text-text"
+                  ? "font-semibold text-text"
                   : "font-normal text-text-muted group-hover:text-text",
           )}
         >

@@ -56,7 +56,7 @@ export function EditorToolbar({
   redo: () => void;
 }) {
   return (
-    <div className="inline-flex items-center gap-0.5 self-start rounded-[11px] border border-border bg-surface-2 p-0.5">
+    <div className="inline-flex max-w-full flex-wrap items-center gap-0.5 self-start rounded-[11px] border border-border bg-surface-2 p-0.5">
       <ToolButton
         label="Undo"
         title={actionLabel(UNDO, mac)}
@@ -98,7 +98,7 @@ export function PreviewToggle({ preview, onToggle }: { preview: boolean; onToggl
       type="button"
       aria-pressed={preview}
       onClick={onToggle}
-      className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[10px] border px-3 text-[12.5px] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+      className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[10px] border px-3 text-sm font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
         preview
           ? "border-accent/40 bg-accent-soft text-accent-text"
           : "border-border bg-surface-2 text-text-muted hover:text-text"
@@ -122,7 +122,7 @@ function TitleField({ ctl, current }: { ctl: NotesController; current: NoteDraft
       onChange={(event) => {
         ctl.setDraft({ ...current, title: event.target.value });
       }}
-      className="w-full border-none bg-transparent text-2xl font-semibold tracking-tight text-text placeholder:text-text-muted focus-visible:outline-none disabled:opacity-60"
+      className="w-full border-none bg-transparent text-2xl font-semibold tracking-display text-text placeholder:text-text-muted focus-visible:outline-none disabled:opacity-60"
     />
   );
 }
@@ -141,30 +141,29 @@ function NoteReader({
   const folderLabel = selectedFolder?.title ?? selectedFolder?.label;
   const selectedTags = ctl.tags.filter((tag) => current.tagIds.includes(tag.id));
   return (
-    <div className="flex min-h-0 flex-col gap-4 p-4">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[12.5px] text-text-muted">
-        <span className="flex items-center gap-1.5">
-          <Icon name="grid" size={14} />
-          {folderLabel ?? "No folder"}
-        </span>
-        {selectedTags.length > 0 && (
-          <>
-            <span className="h-3.5 w-px bg-border" />
-            <span className="flex flex-wrap items-center gap-1.5">
-              <Icon name="label" size={14} />
-              {selectedTags.map((tag) => (
-                <span
-                  key={tag.id}
-                  className="inline-flex items-center gap-1.5 rounded-full bg-surface-2 px-2 py-0.5 text-[12px]"
-                >
-                  <span className="h-2 w-2 rounded-full" style={{ backgroundColor: tag.color }} />
-                  {tag.name}
-                </span>
-              ))}
+    <div className="mx-auto flex w-full max-w-[760px] min-h-0 flex-col gap-5 p-5 sm:p-8">
+      {(current.folderId !== null || selectedTags.length > 0) && (
+        <div className="flex flex-wrap items-center gap-2 text-sm text-text-muted">
+          {current.folderId !== null && folderLabel && (
+            <span className="flex min-w-0 items-center gap-1.5">
+              <Icon name="folder" size={14} className="shrink-0" />
+              <span className="truncate">{folderLabel}</span>
             </span>
-          </>
-        )}
-      </div>
+          )}
+          {selectedTags.map((tag) => (
+            <span
+              key={tag.id}
+              className="inline-flex min-w-0 items-center gap-1.5 rounded-full bg-surface-3 px-2 py-0.5 text-xs"
+            >
+              <span
+                className="size-2 shrink-0 rounded-full"
+                style={{ backgroundColor: tag.color }}
+              />
+              <span className="truncate">{tag.name}</span>
+            </span>
+          ))}
+        </div>
+      )}
       <div className="min-h-0 flex-1 overflow-y-auto">
         <NotePreview title={current.title} body={current.body} />
       </div>
@@ -250,7 +249,7 @@ export function NoteEditor({ ctl }: { ctl: NotesController }) {
   if (!ctl.editing) return <NoteReader ctl={ctl} current={current} options={options} />;
 
   return (
-    <div className="flex min-h-0 flex-col gap-3 p-4">
+    <div className="mx-auto flex w-full max-w-[840px] min-h-0 flex-col gap-4 p-4 sm:p-6">
       <TitleField ctl={ctl} current={current} />
 
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">

@@ -180,7 +180,7 @@ function ModeSwitch({
               <Text
                 size="sm"
                 className={active ? "font-semibold" : "font-medium"}
-                style={{ color: active ? palette.text : palette["text-muted"] }}
+                style={{ color: active ? palette["accent-text"] : palette["text-muted"] }}
               >
                 {option.label}
               </Text>
@@ -305,10 +305,10 @@ export interface SignInPanelProps {
 function LocalForm({ panel }: { readonly panel: SignInPanelProps }) {
   const signUp = panel.mode === "sign-up";
   return (
-    <View className="gap-6">
+    <View className="gap-5">
       {panel.signup && <ModeSwitch mode={panel.mode} onToggle={panel.onToggleMode} />}
       <AnimatedModeContent mode={panel.mode}>
-        <View className="gap-6">
+        <View className="gap-5">
           {signUp && (
             <AuthField
               label="Name"
@@ -355,7 +355,7 @@ function LocalForm({ panel }: { readonly panel: SignInPanelProps }) {
 export function SignInPanel({ panel }: { readonly panel: SignInPanelProps }) {
   const { methods, providers, pending, error, onProvider } = panel;
   return (
-    <View className="gap-6">
+    <View className="gap-5">
       {error !== null && (
         <Text size="sm" tone="danger" accessibilityRole="alert">
           {error}

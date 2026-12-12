@@ -59,14 +59,6 @@ function kindIcon(kind: ChannelKind): "announce" | "volume" | "hash" {
   return kind === "voice" ? "volume" : "hash";
 }
 
-/** The glyph beside the dialog title: the kind, or a lock for a private channel. */
-function headerIcon(
-  kind: ChannelKind,
-  isPrivate: boolean,
-): "announce" | "volume" | "lock" | "hash" {
-  return isPrivate ? "lock" : kindIcon(kind);
-}
-
 /** The dialog body: name, type rows, privacy and (when private) the whitelist. */
 function CreateChannelForm(props: {
   readonly name: string;
@@ -199,7 +191,6 @@ export function CreateChannelModal({
       onClose={onClose}
       label="Create a channel"
       title="Create a channel"
-      icon={<Icon name={headerIcon(kind, isPrivate)} size={18} />}
       footer={
         <>
           <Button type="button" variant="ghost" onClick={onClose}>

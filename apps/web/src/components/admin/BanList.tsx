@@ -74,13 +74,11 @@ export function BanList(props: {
         <div className="flex items-baseline gap-3">
           <span
             aria-hidden="true"
-            className="text-[40px] font-semibold leading-none tracking-[-0.03em] text-text-muted/60 [font-variant-numeric:tabular-nums]"
+            className="text-[40px] font-semibold leading-none tracking-display text-text-muted/60 [font-variant-numeric:tabular-nums]"
           >
             0
           </span>
-          <h3 className="text-[15px] font-semibold tracking-[-0.01em] text-text">
-            Nobody is banned
-          </h3>
+          <h3 className="text-[15px] font-semibold tracking-heading text-text">Nobody is banned</h3>
         </div>
         <p className="max-w-[46ch] text-[13px] leading-relaxed text-text-muted">
           To ban someone, open their panel in the member list and choose Ban. They will appear here

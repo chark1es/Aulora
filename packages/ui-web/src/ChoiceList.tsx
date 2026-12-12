@@ -6,7 +6,7 @@ export interface ChoiceOption<T extends string> {
   readonly value: T;
   readonly title: string;
   readonly description?: string;
-  /** The glyph inside the 32px tile: an Icon, or a short text mark. */
+  /** An icon or short text mark before the label. */
   readonly leading: ReactNode;
 }
 
@@ -33,7 +33,7 @@ const STEP = new Map([
 ]);
 
 /**
- * A single choice drawn as rows: a glyph tile, a title, one line of description
+ * A single choice drawn as rows: a glyph, a title, one line of description
  * and a radio dot. Real radio inputs underneath, so arrow keys move the
  * selection and Tab stops only on the chosen row, as in a native radio group.
  */
@@ -60,7 +60,9 @@ export function ChoiceList<T extends string>(props: ChoiceListProps<T>) {
     <div
       role="radiogroup"
       aria-label={label}
-      className={cn(layout === "grid" ? "grid grid-cols-2 gap-1.5" : "flex flex-col gap-1")}
+      className={cn(
+        layout === "grid" ? "grid grid-cols-1 gap-2 sm:grid-cols-2" : "flex flex-col gap-1",
+      )}
     >
       {options.map((option) => (
         <ChoiceRow
@@ -100,7 +102,7 @@ function ChoiceRow(props: ChoiceRowProps) {
     <label
       className={cn(
         "group relative flex w-full cursor-pointer select-none items-center gap-3 rounded-[10px] px-2.5 py-2 text-left transition focus-within:ring-2 focus-within:ring-accent",
-        active ? "bg-accent/10 ring-1 ring-inset ring-accent/40" : "hover:bg-surface-3",
+        active ? "bg-accent-soft ring-1 ring-inset ring-accent/40" : "hover:bg-surface-3",
       )}
     >
       <input
@@ -115,20 +117,16 @@ function ChoiceRow(props: ChoiceRowProps) {
       />
       <span
         className={cn(
-          "flex h-8 w-8 shrink-0 items-center justify-center rounded-[9px] transition-colors",
-          active
-            ? "bg-accent/15 text-accent-text"
-            : "bg-surface-3 text-text-muted group-hover:text-text",
+          "flex w-5 shrink-0 items-center justify-center",
+          active ? "text-text" : "text-text-muted group-hover:text-text",
         )}
       >
         {option.leading}
       </span>
       <span className="min-w-0 flex-1">
-        <span className="block text-[13.5px] font-medium text-text">{option.title}</span>
+        <span className="block text-base font-medium text-text">{option.title}</span>
         {option.description !== undefined && (
-          <span className="mt-0.5 block truncate text-[12px] text-text-muted">
-            {option.description}
-          </span>
+          <span className="mt-0.5 block text-xs text-text-muted">{option.description}</span>
         )}
       </span>
       <span

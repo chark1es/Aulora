@@ -149,11 +149,11 @@ function WorkspaceHeaderTrigger({
         </span>
       )}
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-[14px] font-semibold tracking-[-0.01em] text-text">
+        <span className="block truncate text-lg font-semibold tracking-heading text-text">
           {name}
         </span>
         {activeProfile !== undefined && (
-          <span className="flex items-center gap-1.5 text-[11px] text-text-muted">
+          <span className="flex items-center gap-1.5 text-xs text-text-muted">
             <span className="h-1.5 w-1.5 rounded-full bg-secondary" aria-hidden="true" />
             <span title="Online among the people currently shown">{onlineCount ?? 0} online</span>
           </span>
@@ -219,13 +219,11 @@ function WorkspaceMenuPanel({
       role="menu"
       aria-label="Workspaces"
       className={cn(
-        "absolute top-[calc(100%+6px)] z-40 w-[260px] animate-pop-in overflow-hidden rounded-[10px] border border-border bg-surface-2 p-1 shadow-2xl shadow-black/25",
+        "absolute top-[calc(100%+6px)] z-40 w-[260px] max-w-[calc(100vw-32px)] animate-pop-in overflow-hidden rounded-[10px] bg-surface-2 p-1 shadow-popup",
         align === "right" ? "right-0" : "left-0",
       )}
     >
-      <p className="px-2.5 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-[0.06em] text-text-muted">
-        {multiple ? "Workspaces" : "Workspace"}
-      </p>
+      <p className="px-2.5 pb-1 pt-2 section-label">{multiple ? "Workspaces" : "Workspace"}</p>
       {profiles.map((profile) => (
         <WorkspaceMenuItem
           key={profile.id}
@@ -267,7 +265,7 @@ function WorkspaceMenuItem({
       <Avatar seed={profile.iconSeed} size={26} shape="squircle" />
       <span className="min-w-0 flex-1">
         <span className="block truncate text-[13px] font-medium text-text">{profile.name}</span>
-        <span className="block truncate font-mono text-[10px] text-text-muted">
+        <span className="block truncate text-xs text-text-muted">
           {new URL(profile.baseUrl).host}
         </span>
       </span>

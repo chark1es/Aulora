@@ -19,7 +19,7 @@ function ReactionChip({ group, disabled, onPress }: ReactionChipProps) {
       accessibilityLabel={`${group.emoji} ${group.count}`}
       accessibilityState={{ selected: group.mine }}
       hitSlop={{ top: 8, bottom: 8, left: 2, right: 2 }}
-      className={`min-h-11 flex-row items-center gap-1 rounded-pill border px-2.5 active:opacity-70 ${
+      className={`min-h-11 flex-row items-center gap-1.5 rounded-input border px-2.5 active:opacity-70 ${
         group.mine ? "border-accent bg-accent-soft" : "border-transparent bg-surface-2"
       }`}
       onPress={onPress}
@@ -106,7 +106,7 @@ export function ReactionRow(props: ReactionRowProps) {
           accessibilityLabel="Add reaction"
           disabled={pending}
           hitSlop={8}
-          className="min-h-11 min-w-11 items-center justify-center rounded-pill bg-surface-2 active:opacity-70"
+          className="min-h-11 min-w-11 items-center justify-center rounded-input bg-surface-2 active:opacity-70"
           onPress={props.onAdd}
         >
           <Icon name="smile" size={16} color={palette["text-muted"]} />

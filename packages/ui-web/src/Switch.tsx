@@ -44,7 +44,7 @@ export function Switch({
       className={cn(
         "relative inline-flex h-[22px] w-[38px] shrink-0 items-center rounded-full transition-colors duration-200",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface-2",
-        checked ? "bg-accent" : "bg-surface-3 ring-1 ring-inset ring-border",
+        checked ? "bg-accent" : "bg-text-muted/45 ring-1 ring-inset ring-text/10",
       )}
     >
       <span
@@ -66,9 +66,7 @@ export function Switch({
       <label htmlFor={switchId} className="min-w-0 flex-1 cursor-pointer">
         <span className="block text-[13px] font-medium text-text">{label}</span>
         {description !== undefined && (
-          <span className="mt-0.5 block text-[11px] leading-snug text-text-muted">
-            {description}
-          </span>
+          <span className="mt-0.5 block text-xs leading-normal text-text-muted">{description}</span>
         )}
       </label>
       {control}
@@ -102,7 +100,7 @@ export function SegmentedControl<T extends string>({
     <fieldset
       aria-label={label}
       className={cn(
-        "inline-grid max-w-full grid-flow-col auto-cols-fr items-center gap-0.5 rounded-[8px] bg-surface-3 p-0.5",
+        "inline-grid max-w-full grid-flow-col auto-cols-fr items-center gap-0.5 rounded-input bg-surface-3 p-[3px]",
         className,
       )}
     >
@@ -112,10 +110,14 @@ export function SegmentedControl<T extends string>({
           <label
             key={option.value}
             className={cn(
-              "relative flex h-[26px] cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-[6px] px-2.5 text-[12px] font-medium transition",
-              active ? "bg-surface-2 text-text shadow-sm" : "text-text-muted hover:text-text",
+              "relative flex min-h-8 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-[7px] px-2 text-sm transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-accent",
+              active
+                ? "bg-surface-2 font-semibold text-text shadow-sm"
+                : "font-medium text-text-muted hover:text-text",
             )}
           >
+            {option.icon}
+            <CapText>{option.label}</CapText>
             <input
               type="radio"
               name={label}
@@ -126,8 +128,6 @@ export function SegmentedControl<T extends string>({
               }}
               className="sr-only"
             />
-            {option.icon}
-            <CapText>{option.label}</CapText>
           </label>
         );
       })}

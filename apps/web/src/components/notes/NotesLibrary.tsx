@@ -1,6 +1,6 @@
 import { highlightMatches } from "@aulora/core";
 import { Badge, Button, cn, EmptyState, Icon, IconButton, SearchInput } from "@aulora/ui-web";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { FolderRow, Menu, TagMenu } from "./NotesLibraryMenus";
 import {
   folderPath,
@@ -38,7 +38,7 @@ function NoteFolderPath({ ctl, note }: { ctl: NotesController; note: NoteSummary
   if (!ctl.searching && !ctl.showAllNotes) return null;
   const names = folderPath(ctl.folders, note.folderId ?? UNFILED).map((folder) => folder.name);
   return (
-    <span className="flex items-center gap-1 truncate text-[11px] text-text-muted">
+    <span className="flex items-center gap-1 truncate text-xs text-text-muted">
       <Icon name="grid" size={11} />
       {names.length > 0 ? names.join(" › ") : "Unfiled"}
     </span>
@@ -47,7 +47,7 @@ function NoteFolderPath({ ctl, note }: { ctl: NotesController; note: NoteSummary
 
 function NoteRow({ ctl, note, now }: { ctl: NotesController; note: NoteSummary; now: number }) {
   const active = ctl.noteId === note.id;
-  const snippet = ctl.hitById.get(note.id)?.snippet;
+  const snippet = ctl.hitById.get(note.id)?.snippet ?? note.preview;
   const tags = note.tagIds
     .map((id) => ctl.tags.find((tag) => tag.id === id))
     .filter((tag): tag is NonNullable<typeof tag> => tag !== undefined);
@@ -61,42 +61,61 @@ function NoteRow({ ctl, note, now }: { ctl: NotesController; note: NoteSummary; 
           ctl.openNote(note.id);
         }}
         className={cn(
-          "flex w-full flex-col gap-1 rounded-[10px] border px-3 py-2 text-left transition",
-          active ? "border-accent/40 bg-accent-soft" : "border-transparent hover:bg-surface-3",
+          "flex w-full items-start gap-3 rounded-lg px-3 py-3 text-left transition-colors",
+          active ? "bg-accent-soft" : "hover:bg-surface-3",
         )}
       >
-        <span className="flex items-center gap-2">
-          <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-text">
-            {note.title.trim().length > 0 ? note.title : "Untitled note"}
+        <Icon
+          name="note"
+          size={16}
+          className={cn("mt-0.5 shrink-0", active ? "text-accent-text" : "text-text-muted")}
+        />
+        <span className="flex min-w-0 flex-1 flex-col gap-1">
+          <span className="flex items-center gap-2">
+            <span
+              className={cn(
+                "min-w-0 flex-1 truncate text-base font-medium",
+                active ? "text-accent-text" : "text-text",
+              )}
+            >
+              {note.title.trim().length > 0 ? note.title : "Untitled note"}
+            </span>
+            {note.archived && (
+              <Badge size="sm" tone="neutral" className="uppercase tracking-wide">
+                Archived
+              </Badge>
+            )}
           </span>
-          {note.archived && (
-            <Badge size="sm" tone="neutral" className="uppercase tracking-wide">
-              Archived
-            </Badge>
+          {snippet !== undefined && snippet.length > 0 && (
+            <span
+              className={cn(
+                "text-sm leading-5 text-text-muted",
+                ctl.searching ? "line-clamp-2" : "truncate",
+              )}
+            >
+              <HighlightedText text={snippet} query={ctl.query} />
+            </span>
+          )}
+          <NoteFolderPath ctl={ctl} note={note} />
+          {tags.length > 0 && (
+            <span className="flex flex-wrap items-center gap-1.5">
+              {tags.slice(0, 3).map((tag) => (
+                <span
+                  key={tag.id}
+                  className="inline-flex min-w-0 max-w-[110px] items-center gap-1.5 text-xs text-text-muted"
+                >
+                  <span
+                    className="h-1.5 w-1.5 shrink-0 rounded-full"
+                    style={{ backgroundColor: tag.color }}
+                  />
+                  <span className="truncate">{tag.name}</span>
+                </span>
+              ))}
+            </span>
           )}
         </span>
-        {snippet !== undefined && snippet.length > 0 && (
-          <span className="line-clamp-2 text-[12px] leading-snug text-text-muted">
-            <HighlightedText text={snippet} query={ctl.query} />
-          </span>
-        )}
-        <NoteFolderPath ctl={ctl} note={note} />
-        <span className="flex items-center gap-1.5">
-          {tags.slice(0, 3).map((tag) => (
-            <span
-              key={tag.id}
-              className="inline-flex max-w-[110px] items-center gap-1 rounded-full bg-surface-3 px-1.5 py-0.5 text-[12px] font-medium text-text-muted"
-            >
-              <span
-                className="h-1.5 w-1.5 shrink-0 rounded-full"
-                style={{ backgroundColor: tag.color }}
-              />
-              <span className="truncate">{tag.name}</span>
-            </span>
-          ))}
-          <span className="ml-auto shrink-0 text-[11px] text-text-muted">
-            {relativeTime(note.updatedAt, now)}
-          </span>
+        <span className="shrink-0 text-xs leading-5 tabular-nums text-text-muted">
+          {relativeTime(note.updatedAt, now)}
         </span>
       </button>
     </li>
@@ -112,13 +131,13 @@ function countNotes(ctl: NotesController) {
   return { tagCounts };
 }
 
-interface NewMenuItemProps {
+interface LibraryMenuItemProps {
   icon: ReactNode;
   label: string;
   onSelect: () => void;
 }
 
-function NewMenuItem({ icon, label, onSelect }: NewMenuItemProps) {
+function LibraryMenuItem({ icon, label, onSelect }: LibraryMenuItemProps) {
   return (
     <button
       type="button"
@@ -141,12 +160,12 @@ function NewNoteMenu({ ctl, onClose }: { ctl: NotesController; onClose: () => vo
   };
   return (
     <Menu open onClose={onClose} className="right-0 top-[calc(100%+2px)] w-44 p-1">
-      <NewMenuItem
+      <LibraryMenuItem
         icon={<Icon name="note" size={14} />}
         label="New note"
         onSelect={then(() => void ctl.createNote())}
       />
-      <NewMenuItem
+      <LibraryMenuItem
         icon={<Icon name="plus" size={14} />}
         label="New folder"
         onSelect={then(() => {
@@ -154,7 +173,7 @@ function NewNoteMenu({ ctl, onClose }: { ctl: NotesController; onClose: () => vo
         })}
       />
       {folder !== undefined && (
-        <NewMenuItem
+        <LibraryMenuItem
           icon={<Icon name="plus" size={14} />}
           label="New subfolder"
           onSelect={then(() => {
@@ -167,12 +186,14 @@ function NewNoteMenu({ ctl, onClose }: { ctl: NotesController; onClose: () => vo
 }
 
 /** The 'New note' split button: a primary click plus a small creation menu. */
-function NewNoteButton({ ctl }: { ctl: NotesController }) {
+export function NewNoteButton({ ctl }: { ctl: NotesController }) {
   const [open, setOpen] = useState(false);
+  const variant = ctl.noteId === undefined ? "primary" : "secondary";
   return (
     <div className="relative flex items-center">
       <Button
         size="sm"
+        variant={variant}
         className="rounded-r-none"
         leading={<Icon name="plus" size={14} />}
         loading={ctl.busy}
@@ -182,7 +203,11 @@ function NewNoteButton({ ctl }: { ctl: NotesController }) {
       </Button>
       <Button
         size="sm"
-        className="rounded-l-none px-1.5"
+        variant={variant}
+        className={cn(
+          "rounded-l-none px-1.5",
+          variant === "primary" ? "border-l border-current/25" : "border-l-0",
+        )}
         aria-label="New note options"
         aria-haspopup="menu"
         aria-expanded={open}
@@ -206,16 +231,13 @@ function NewNoteButton({ ctl }: { ctl: NotesController }) {
 
 function LibrarySearch({ ctl }: { ctl: NotesController }) {
   return (
-    <div className="flex items-center gap-2">
-      <SearchInput
-        label="Search notes"
-        placeholder="Search notes"
-        value={ctl.query}
-        onChange={ctl.setQuery}
-        className="flex-1"
-      />
-      {ctl.canCreate && <NewNoteButton ctl={ctl} />}
-    </div>
+    <SearchInput
+      label="Search notes"
+      placeholder="Search notes"
+      value={ctl.query}
+      onChange={ctl.setQuery}
+      size={ctl.noteId === undefined ? "md" : "sm"}
+    />
   );
 }
 
@@ -225,168 +247,153 @@ function LibraryBreadcrumbs({ ctl }: { ctl: NotesController }) {
     "min-w-0 truncate rounded-[6px] px-1.5 py-0.5 transition hover:bg-surface-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent";
   return (
     <nav className="flex min-w-0 items-center gap-1 text-[12px]" aria-label="Current folder">
-      {path.length > 0 && (
-        <IconButton
-          label="Up one folder"
-          size="sm"
-          onClick={() => {
-            ctl.openFolder(path.at(-2)?.id ?? ROOT);
-          }}
-        >
-          <Icon name="chevron-left" size={14} />
-        </IconButton>
-      )}
-      <button
-        type="button"
-        onClick={() => {
-          ctl.openFolder(ROOT);
-        }}
-        className={cn(crumb, path.length === 0 ? "font-semibold text-text" : "text-text-muted")}
-      >
-        Notes
-      </button>
-      {path.map((folder, index) => (
-        <span key={folder.id} className="flex min-w-0 items-center gap-1">
-          <span className="shrink-0 text-text-muted">›</span>
-          <button
-            type="button"
+      <div className="flex min-w-0 flex-1 items-center">
+        {path.length > 0 && (
+          <IconButton
+            label="Up one folder"
+            size="sm"
             onClick={() => {
-              ctl.openFolder(folder.id);
+              ctl.openFolder(path.at(-2)?.id ?? ROOT);
             }}
-            className={cn(
-              crumb,
-              index === path.length - 1 ? "text-text" : "text-text-muted hover:text-text",
-            )}
           >
-            {folder.name}
-          </button>
-        </span>
-      ))}
-      {ctl.folderId === UNFILED && (
-        <span className="flex min-w-0 items-center gap-1">
-          <span className="shrink-0 text-text-muted">›</span>
-          <span className="truncate px-1.5 font-semibold text-text">Unfiled</span>
-        </span>
-      )}
-      <span className="flex-1" />
-      <Button
-        size="sm"
-        variant={ctl.folderId === UNFILED ? "secondary" : "ghost"}
-        aria-pressed={ctl.folderId === UNFILED}
-        leading={<Icon name="file" size={13} />}
-        onClick={() => {
-          ctl.openFolder(ctl.folderId === UNFILED ? ROOT : UNFILED);
-        }}
-      >
-        Unfiled
-      </Button>
-      <Button
-        size="sm"
-        variant={ctl.showAllNotes ? "secondary" : "ghost"}
-        aria-pressed={ctl.showAllNotes}
-        leading={<Icon name="grid" size={13} />}
-        onClick={() => {
-          ctl.setShowAllNotes(!ctl.showAllNotes);
-        }}
-      >
-        All notes
-      </Button>
+            <Icon name="chevron-left" size={14} />
+          </IconButton>
+        )}
+        <button
+          type="button"
+          onClick={() => {
+            ctl.openFolder(ROOT);
+          }}
+          className={cn(crumb, path.length === 0 ? "font-semibold text-text" : "text-text-muted")}
+        >
+          Notes
+        </button>
+        {path.map((folder, index) => (
+          <span key={folder.id} className="flex min-w-0 items-center gap-1">
+            <span className="shrink-0 text-text-muted">›</span>
+            <button
+              type="button"
+              onClick={() => {
+                ctl.openFolder(folder.id);
+              }}
+              className={cn(
+                crumb,
+                index === path.length - 1 ? "text-text" : "text-text-muted hover:text-text",
+              )}
+            >
+              {folder.name}
+            </button>
+          </span>
+        ))}
+      </div>
     </nav>
   );
 }
 
-function LibraryTags({ ctl }: { ctl: NotesController }) {
-  const [menu, setMenu] = useState(false);
-  if (ctl.tags.length === 0 && !ctl.canEdit) return null;
+/** Keep the same filter row in the full library and beside an open note. */
+function LibraryFilters({ ctl, countLabel }: { ctl: NotesController; countLabel: string }) {
+  const [menu, setMenu] = useState<"scope" | "tags" | "actions" | "manage" | null>(null);
+  const options = useRef<HTMLButtonElement>(null);
+  const close = () => setMenu(null);
+  const selectedTag = ctl.tags.find((tag) => tag.id === ctl.tagId);
+  const scope = ctl.showAllNotes ? "All notes" : ctl.folderId === UNFILED ? "Unfiled" : "Library";
+  const choose = (action: () => void) => () => {
+    close();
+    action();
+  };
   return (
-    <div className="flex flex-wrap items-center gap-1">
-      {ctl.tags.map((tag) => {
-        const active = ctl.tagId === tag.id;
-        return (
-          <button
-            key={tag.id}
-            type="button"
-            data-testid={`note-tag-${tag.id}`}
-            aria-pressed={active}
-            onClick={() => {
-              ctl.setTagId(active ? undefined : tag.id);
-            }}
-            className={cn(
-              "inline-flex h-6 items-center gap-1.5 rounded-full border px-2 text-[11.5px] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
-              active
-                ? "border-accent/40 bg-accent-soft font-semibold text-accent-text"
-                : "border-border text-text-muted hover:bg-surface-3 hover:text-text",
-            )}
-          >
-            <span
-              className="h-2 w-2 shrink-0 rounded-full"
-              style={{ backgroundColor: tag.color }}
-            />
-            {tag.name}
-          </button>
-        );
-      })}
-      {ctl.canEdit && (
-        <div className="relative flex items-center gap-1">
-          <Button
-            size="sm"
-            variant="secondary"
-            className="h-6 gap-1 px-2 text-[11.5px]"
-            leading={<Icon name="label" size={13} />}
-            onClick={() => {
-              ctl.setTagDialog({ mode: "new" });
-            }}
-          >
-            Add tag
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            className="h-6 px-2 text-[11.5px]"
-            aria-haspopup="menu"
-            aria-expanded={menu}
-            onClick={() => {
-              setMenu((value) => !value);
-            }}
-          >
-            Manage
-          </Button>
-          <Menu
-            open={menu}
-            onClose={() => {
-              setMenu(false);
-            }}
-            className="left-0 top-[calc(100%+4px)] w-56"
-          >
-            <TagMenu
-              ctl={ctl}
-              counts={countNotes(ctl)}
-              onClose={() => {
-                setMenu(false);
-              }}
-            />
-          </Menu>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function LibraryCountBar({ ctl, countLabel }: { ctl: NotesController; countLabel: string }) {
-  return (
-    <div className="flex items-center justify-between gap-2 px-3 py-2">
-      <span className="text-[11px] tabular-nums text-text-muted">{countLabel}</span>
+    <div className="relative mb-3 flex min-w-0 items-center gap-1 border-b border-border pb-2">
       <Button
         size="sm"
         variant="ghost"
-        aria-pressed={ctl.showArchived}
-        leading={<Icon name="archive" size={13} />}
-        onClick={() => {
-          ctl.setShowArchived(!ctl.showArchived);
-        }}
+        aria-haspopup="menu"
+        aria-expanded={menu === "scope"}
+        onClick={() => setMenu("scope")}
       >
-        {ctl.showArchived ? "Active" : "Archived"}
+        {scope} <Icon name="chevron-down" size={13} />
       </Button>
+      {ctl.tags.length > 0 && (
+        <Button
+          size="sm"
+          variant="ghost"
+          className="min-w-0 gap-1 px-2"
+          aria-haspopup="menu"
+          aria-expanded={menu === "tags"}
+          onClick={() => setMenu("tags")}
+        >
+          {selectedTag && (
+            <span
+              className="size-2 shrink-0 rounded-full"
+              style={{ backgroundColor: selectedTag.color }}
+            />
+          )}
+          <span className="truncate">{selectedTag?.name ?? "Tags"}</span>
+          <Icon name="chevron-down" size={13} className="shrink-0" />
+        </Button>
+      )}
+      <span className="ml-auto shrink-0 text-xs tabular-nums text-text-muted">
+        {ctl.showArchived ? "Archived" : countLabel}
+      </span>
+      <IconButton
+        size="sm"
+        ref={options}
+        label="Library options"
+        aria-haspopup="menu"
+        aria-expanded={menu === "actions" || menu === "manage"}
+        onClick={() => setMenu("actions")}
+      >
+        <Icon name="more-horizontal" size={16} />
+      </IconButton>
+      <Menu open={menu === "scope"} onClose={close} className="left-0 top-full w-44">
+        <LibraryMenuItem
+          label="Library"
+          icon={<Icon name="folder" size={15} />}
+          onSelect={choose(() => ctl.openFolder(ROOT))}
+        />
+        <LibraryMenuItem
+          label="Unfiled"
+          icon={<Icon name="file" size={15} />}
+          onSelect={choose(() => ctl.openFolder(UNFILED))}
+        />
+        <LibraryMenuItem
+          label="All notes"
+          icon={<Icon name="grid" size={15} />}
+          onSelect={choose(() => ctl.setShowAllNotes(true))}
+        />
+      </Menu>
+      <Menu open={menu === "actions"} onClose={close} className="right-0 top-full w-48">
+        <LibraryMenuItem
+          label={ctl.showArchived ? "Show active notes" : "Archived"}
+          icon={<Icon name="archive" size={15} />}
+          onSelect={choose(() => ctl.setShowArchived(!ctl.showArchived))}
+        />
+        {ctl.canEdit && (
+          <LibraryMenuItem
+            label="Add tag"
+            icon={<Icon name="plus" size={15} />}
+            onSelect={choose(() => ctl.setTagDialog({ mode: "new" }))}
+          />
+        )}
+        {(ctl.canEdit || ctl.canDelete) && (
+          <LibraryMenuItem
+            label="Manage tags"
+            icon={<Icon name="label" size={15} />}
+            onSelect={() => {
+              options.current?.focus();
+              setMenu("manage");
+            }}
+          />
+        )}
+      </Menu>
+      {(menu === "tags" || menu === "manage") && (
+        <Menu
+          open
+          onClose={close}
+          className={cn("top-full w-60 max-w-full", menu === "tags" ? "left-0" : "right-0")}
+        >
+          <TagMenu ctl={ctl} manage={menu === "manage"} counts={countNotes(ctl)} onClose={close} />
+        </Menu>
+      )}
     </div>
   );
 }
@@ -422,24 +429,32 @@ function LibraryBody({ ctl, now }: { ctl: NotesController; now: number }) {
       ? "No archived notes here."
       : "This folder is empty.";
   return (
-    <ul className="flex flex-col gap-0.5 p-0.5">
-      {showFolders &&
-        ctl.visibleFolders.map((folder: NoteFolder) => (
-          <FolderRow key={folder.id} ctl={ctl} folder={folder} now={now} />
-        ))}
-      {total > 0 ? (
-        ctl.visible.map((note) => <NoteRow key={note.id} ctl={ctl} note={note} now={now} />)
-      ) : (
-        <li className="px-3 py-6 text-center text-[12px] text-text-muted">{emptyLabel}</li>
+    <>
+      {showFolders && (
+        <ul
+          aria-label="Folders"
+          className="mb-4 grid grid-cols-[repeat(auto-fill,minmax(min(100%,210px),1fr))] gap-2"
+        >
+          {ctl.visibleFolders.map((folder: NoteFolder) => (
+            <FolderRow key={folder.id} ctl={ctl} folder={folder} now={now} />
+          ))}
+        </ul>
       )}
-    </ul>
+      <ul aria-label="Notes" className="divide-y divide-border/60">
+        {total > 0 ? (
+          ctl.visible.map((note) => <NoteRow key={note.id} ctl={ctl} note={note} now={now} />)
+        ) : (
+          <li className="px-3 py-6 text-center text-[12px] text-text-muted">{emptyLabel}</li>
+        )}
+      </ul>
+    </>
   );
 }
 
 export function NotesLibrary({ ctl }: { ctl: NotesController }) {
   const now = Date.now();
   const total = ctl.visible.length;
-  const countLabel = `${total} ${total === 1 ? "note" : "notes"}${ctl.showArchived ? " archived" : ""}`;
+  const countLabel = `${total} ${total === 1 ? "note" : "notes"}`;
   // The roomy, scannable list is the default; it narrows to a column only once
   // a note is open beside it.
   const open = ctl.noteId !== undefined;
@@ -447,23 +462,24 @@ export function NotesLibrary({ ctl }: { ctl: NotesController }) {
   return (
     <aside
       className={cn(
-        "min-h-0 w-full shrink-0 flex-col border-border md:flex",
-        open ? "hidden md:w-[330px] md:border-r" : "flex md:border-r-0",
+        "min-h-0 shrink-0 flex-col border-border",
+        open
+          ? "hidden w-[304px] border-r addon-split:flex"
+          : "mx-auto flex w-full max-w-[960px] addon-split:px-3 addon-split:pt-5",
       )}
       aria-label="Notes"
     >
-      <div className="mx-auto flex w-full max-w-3xl flex-col gap-2 border-b border-border px-3 py-2.5 md:mx-0 md:max-w-none">
-        <LibrarySearch ctl={ctl} />
-        <LibraryBreadcrumbs ctl={ctl} />
-        <LibraryTags ctl={ctl} />
-      </div>
-
-      <LibraryCountBar ctl={ctl} countLabel={countLabel} />
-
-      <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
-        <div className="mx-auto w-full max-w-3xl md:max-w-none">
-          <LibraryBody ctl={ctl} now={now} />
+      <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-4">
+        <div className="sticky top-0 z-10 bg-surface-1 py-3">
+          <LibrarySearch ctl={ctl} />
         </div>
+        <LibraryFilters ctl={ctl} countLabel={countLabel} />
+        {ctl.currentFolder && !ctl.showAllNotes && !ctl.searching && (
+          <div className="mb-2">
+            <LibraryBreadcrumbs ctl={ctl} />
+          </div>
+        )}
+        <LibraryBody ctl={ctl} now={now} />
       </div>
     </aside>
   );

@@ -298,7 +298,6 @@ export function EditChannelModal(props: EditChannelModalProps) {
       onClose={onClose}
       label="Edit channel"
       title={`Edit #${props.channelName}`}
-      icon={<Icon name={form.privateChannel ? "lock" : "hash"} size={18} />}
       size="lg"
       footer={
         <EditChannelFooter

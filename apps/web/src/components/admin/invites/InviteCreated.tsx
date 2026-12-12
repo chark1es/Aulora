@@ -44,7 +44,7 @@ export function InviteCreated({ invite }: { readonly invite: CreatedInvite }) {
   const emailed = invite.emailedTo !== null;
   return (
     <div
-      className="flex animate-fade-in flex-col gap-2.5 rounded-[12px] border border-accent/30 bg-accent-soft/40 p-3.5"
+      className="flex animate-fade-in flex-col gap-2.5 rounded-[12px] border border-border bg-surface-3 p-3.5"
       data-testid="invite-created"
     >
       <div className="flex items-center gap-2">

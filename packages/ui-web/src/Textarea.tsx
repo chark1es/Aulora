@@ -29,7 +29,7 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(function 
   return (
     <div className="flex w-full flex-col gap-1.5">
       {hideLabel ? null : (
-        <label htmlFor={fieldId} className="text-[13px] font-medium text-text-muted">
+        <label htmlFor={fieldId} className="text-sm font-medium text-text">
           {label}
         </label>
       )}
@@ -40,8 +40,8 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(function 
         aria-invalid={error !== undefined || undefined}
         aria-describedby={describedBy.length > 0 ? describedBy.join(" ") : undefined}
         className={cn(
-          "w-full resize-y rounded-input border bg-surface-3 px-3 py-2 text-[14px] leading-5 text-text placeholder:text-text-muted",
-          "transition focus-visible:border-accent focus-visible:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-soft",
+          "w-full resize-y rounded-input border bg-chat px-3 py-2 text-[14px] leading-5 text-text placeholder:text-text-muted",
+          "transition-colors hover:border-text-muted/60 focus-visible:border-accent focus-visible:bg-surface-2 focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-accent-soft aria-[invalid=true]:border-danger aria-[invalid=true]:ring-danger/15",
           "disabled:pointer-events-none disabled:opacity-50",
           error !== undefined ? "border-danger" : "border-border",
           className,

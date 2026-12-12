@@ -10,7 +10,7 @@ import type { BoardController } from "./use-board";
 import { type CardDrag, useCardDrag } from "./use-card-drag";
 
 /** Columns share the width evenly between these bounds, then the board scrolls sideways. */
-const COLUMN_MIN = 272;
+const COLUMN_MIN = 232;
 const COLUMN_MAX = 420;
 const COLUMN_GAP = 12;
 
@@ -41,13 +41,16 @@ function ColumnHeader({
 }: Pick<ColumnProps, "ctl" | "column"> & { count: number }) {
   const full = isColumnFull(column, ctl.cards ?? []);
   return (
-    <header className="flex h-11 shrink-0 items-center gap-2 pl-3.5 pr-2">
-      <h3 className="min-w-0 truncate text-[13px] font-semibold">{column.name}</h3>
+    <header className="flex h-11 shrink-0 items-center gap-2 px-3 pt-1">
+      {column.name.trim().toLowerCase() === "done" && (
+        <Icon name="check" size={16} className="shrink-0 text-success" />
+      )}
+      <h3 className="min-w-0 truncate text-base font-semibold">{column.name}</h3>
       <span
         title={column.wipLimit ? `Limit of ${column.wipLimit} cards` : undefined}
         className={cn(
-          "rounded-full px-1.5 py-0.5 text-[11px] font-medium tabular-nums transition-colors",
-          full ? "bg-danger/15 text-danger-text" : "bg-surface-3 text-text-muted",
+          "shrink-0 rounded-md px-1.5 py-0.5 text-xs font-semibold tabular-nums transition-colors",
+          full ? "bg-danger/15 text-danger-text" : "bg-surface-2 text-text-muted",
         )}
       >
         {count}
@@ -128,10 +131,7 @@ function BoardColumn({ ctl, dnd, board, column }: ColumnProps) {
   return (
     <section
       aria-label={column.name}
-      className={cn(
-        "flex min-h-0 min-w-0 flex-1 basis-0 flex-col rounded-[14px] bg-surface-2 transition-shadow",
-        refused ? "ring-2 ring-danger/60" : targeted && "ring-2 ring-accent/50",
-      )}
+      className="flex min-h-0 min-w-0 flex-1 basis-0 flex-col addon-compact:snap-start"
       onDragOver={(event) => {
         dnd.hover(event, column.id);
       }}
@@ -142,40 +142,48 @@ function BoardColumn({ ctl, dnd, board, column }: ColumnProps) {
         openColumnMenu(ctl, event, column);
       }}
     >
-      <ColumnHeader ctl={ctl} column={column} count={cards.length} />
-      {/*
+      {/* Keep the full lane available for drops, including the space below short lists. */}
+      <div
+        className={cn(
+          "flex min-h-0 max-h-full flex-col rounded-card bg-surface-3 dark:bg-bg transition-shadow",
+          refused ? "ring-2 ring-danger/60" : targeted && "ring-2 ring-accent/50",
+        )}
+      >
+        <ColumnHeader ctl={ctl} column={column} count={cards.length} />
+        {/*
         The list clips to its padding box. A flipping card is drawn at its old
         slot before it glides into place, so padding (not just px/pb) keeps the
         clip edge clear of the card’s border, focus ring and shadow.
       */}
-      <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2">
-        {refused && (
-          <p
-            role="status"
-            className="shrink-0 animate-fade-in rounded-[10px] border border-dashed border-danger/50 bg-danger/10 px-2 py-2.5 text-center text-xs font-medium text-danger-text"
-          >
-            Column limit reached
-          </p>
-        )}
-        <ColumnCards ctl={ctl} dnd={dnd} board={board} column={column} cards={cards} />
-        {ctl.canArrange && (
-          <NewCard
-            full={isColumnFull(column, ctl.cards ?? [])}
-            columnName={column.name}
-            open={ctl.composing === column.id}
-            onOpen={() => {
-              ctl.setComposing(column.id);
-            }}
-            onClose={() => {
-              ctl.setComposing(undefined);
-            }}
-            onCreate={(title) =>
-              ctl.run(() =>
-                ctl.mutations.createCard({ boardId: board.id, columnId: column.id, title }),
-              )
-            }
-          />
-        )}
+        <div className="flex min-h-0 flex-auto flex-col gap-2.5 overflow-y-auto p-2">
+          {refused && (
+            <p
+              role="status"
+              className="shrink-0 animate-fade-in rounded-[10px] border border-dashed border-danger/50 bg-danger/10 px-2 py-2.5 text-center text-xs font-medium text-danger-text"
+            >
+              Column limit reached
+            </p>
+          )}
+          <ColumnCards ctl={ctl} dnd={dnd} board={board} column={column} cards={cards} />
+          {ctl.canArrange && (
+            <NewCard
+              full={isColumnFull(column, ctl.cards ?? [])}
+              columnName={column.name}
+              open={ctl.composing === column.id}
+              onOpen={() => {
+                ctl.setComposing(column.id);
+              }}
+              onClose={() => {
+                ctl.setComposing(undefined);
+              }}
+              onCreate={(title) =>
+                ctl.run(() =>
+                  ctl.mutations.createCard({ boardId: board.id, columnId: column.id, title }),
+                )
+              }
+            />
+          )}
+        </div>
       </div>
     </section>
   );
@@ -189,7 +197,7 @@ export function BoardColumns({ ctl, board }: { ctl: BoardController; board: Boar
   const count = board.columns.length;
   return (
     <section
-      className="flex min-h-0 flex-1 overflow-x-auto overflow-y-hidden p-4"
+      className="flex min-h-0 flex-1 overflow-x-auto overflow-y-hidden p-4 addon-compact:snap-x addon-compact:scroll-px-3 addon-compact:p-3"
       ref={root}
       aria-label="Board columns"
       onDragOver={(event) => {
@@ -203,9 +211,10 @@ export function BoardColumns({ ctl, board }: { ctl: BoardController; board: Boar
     >
       <div
         key={board.id}
-        className="mx-auto flex min-h-0 w-full shrink-0 animate-fade-in gap-3"
+        className="mx-auto flex min-h-0 w-full shrink-0 animate-fade-in gap-3 addon-compact:[--lane-width:min(80cqi,332px)]"
         style={{
-          minWidth: count * (COLUMN_MIN + COLUMN_GAP) - COLUMN_GAP,
+          // On phones, show one readable lane and the edge of the next.
+          minWidth: `calc(${count} * max(${COLUMN_MIN}px, var(--lane-width, 0px)) + ${(count - 1) * COLUMN_GAP}px)`,
           maxWidth: count * (COLUMN_MAX + COLUMN_GAP) - COLUMN_GAP,
         }}
       >

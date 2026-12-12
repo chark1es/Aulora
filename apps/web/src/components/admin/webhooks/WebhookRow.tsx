@@ -19,11 +19,11 @@ export function WebhookRow(props: WebhookRowProps) {
   const { webhook, channelLabel, busy, rotateDisabled, now, onEdit, onRotate, onDelete } = props;
   return (
     <li
-      className="flex min-h-[52px] flex-wrap items-center gap-3 px-4 py-2"
+      className="flex min-h-[56px] flex-wrap items-center gap-3 px-2 py-2.5"
       data-testid={`webhook-row-${webhook.id}`}
     >
       <div className="min-w-0 flex-1">
-        <Text as="span" size="sm" className="block truncate font-medium">
+        <Text as="span" size="base" className="block truncate font-medium">
           {webhook.name}
         </Text>
         <Text as="span" size="xs" tone="muted" className="block truncate text-[12px]">

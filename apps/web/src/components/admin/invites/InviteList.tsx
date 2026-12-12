@@ -151,7 +151,6 @@ export function InviteList(props: InviteListProps) {
         }
         confirmLabel={pending?.action === "delete" ? "Delete" : "Revoke"}
         variant="danger"
-        icon={pending?.action === "delete" ? "trash" : "x"}
         onConfirm={() => {
           if (pending?.action === "delete") {
             onDelete(pending.id);

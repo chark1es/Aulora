@@ -22,7 +22,7 @@ export function GuestMessageScreen({
       >
         <Icon name={icon} size={22} />
       </span>
-      <h1 className="text-[20px] font-semibold tracking-[-0.02em]">{title}</h1>
+      <h1 className="text-[20px] font-semibold tracking-heading">{title}</h1>
       {children !== undefined && (
         <div className="mt-2 max-w-[44ch] text-[14px] leading-relaxed text-text-muted">
           {children}

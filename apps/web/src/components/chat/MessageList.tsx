@@ -15,7 +15,6 @@ import {
   messageTime,
   Permission,
 } from "@aulora/core";
-import { MENTION_COLOR } from "@aulora/tokens";
 import { Badge, Button, ConfirmDialog, cn, Icon, Spinner, useContextMenu } from "@aulora/ui-web";
 import {
   Fragment,
@@ -498,7 +497,7 @@ export function MessageList(props: MessageListProps) {
       >
         <div
           ref={contentRef}
-          className="flex min-h-full flex-col justify-end px-4 pb-4 pt-5 sm:px-6"
+          className="flex min-h-full flex-col justify-end px-4 pb-4 pt-3 sm:px-6"
         >
           {hasOlder && (
             <div className="flex justify-center py-3">
@@ -549,7 +548,7 @@ export function MessageList(props: MessageListProps) {
             setAtBottom(true);
             scrollToBottom("smooth");
           }}
-          className="absolute bottom-3 left-1/2 flex -translate-x-1/2 animate-pop-in items-center gap-1.5 rounded-full border border-border bg-surface-2 px-3.5 py-1.5 text-xs font-semibold text-text shadow-lg shadow-black/15 transition hover:bg-surface-3"
+          className="absolute bottom-3 left-1/2 flex -translate-x-1/2 animate-pop-in items-center gap-1.5 rounded-full bg-surface-2 px-3.5 py-2 text-xs font-semibold text-text shadow-popup transition hover:bg-surface-3"
         >
           <Icon name="arrow-down" size={14} />
           Jump to latest
@@ -570,11 +569,9 @@ const TimelineRow = memo(function TimelineRow({
 }) {
   if (item.kind === "day") {
     return (
-      <div className="flex items-center gap-3 py-3">
+      <div className="flex items-center gap-3 py-2">
         <span className="h-px flex-1 bg-border" />
-        <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-text-muted">
-          {dayLabel(item.dayStart)}
-        </span>
+        <span className="section-label">{dayLabel(item.dayStart)}</span>
         <span className="h-px flex-1 bg-border" />
       </div>
     );
@@ -583,9 +580,7 @@ const TimelineRow = memo(function TimelineRow({
     return (
       <div className="flex items-center gap-3 py-2" data-unread-divider>
         <span className="h-px flex-1 bg-accent/60" />
-        <span className="text-[11px] font-semibold uppercase tracking-wider text-accent-text">
-          New messages
-        </span>
+        <span className="text-sm font-semibold text-accent-text">New messages</span>
         <span className="h-px flex-1 bg-accent/60" />
       </div>
     );
@@ -851,7 +846,7 @@ function MessageRowContent({
     <div
       data-context-menu-text
       className={cn(
-        "min-w-0 max-w-full whitespace-pre-wrap break-words text-[14px] leading-relaxed text-text [overflow-wrap:anywhere]",
+        "min-w-0 max-w-full whitespace-pre-wrap break-words text-md leading-[1.45] text-text [overflow-wrap:anywhere]",
         unsent && "opacity-70",
       )}
     >
@@ -887,7 +882,7 @@ function MessageRowContent({
       className={cn(
         // Pinned to the far edge of the full-width row and revealed on hover or
         // keyboard focus. Mirrored own messages pin it to the left instead.
-        "absolute top-0 z-20 hidden items-center gap-0.5 rounded-[9px] border border-border bg-surface-2 p-0.5 shadow-lg shadow-black/20 group-focus-within/message:flex group-hover/message:flex",
+        "absolute top-0 z-20 hidden items-center gap-0.5 rounded-[9px] bg-surface-2 p-1 shadow-popup group-focus-within/message:flex group-hover/message:flex",
         mirror ? "left-3" : "right-3",
         pickerOpen && "flex",
       )}
@@ -974,8 +969,9 @@ function MessageRowContent({
       tabIndex={unsent ? undefined : -1}
       onContextMenu={openContextMenu}
       className={cn(
-        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent group/message relative -mx-1 w-full px-1 py-0.5 transition-colors",
-        startsGroup ? "mt-3" : "mt-0.5",
+        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent group/message relative -mx-2 rounded-md px-2 py-0.5 transition-colors hover:bg-surface-3/45",
+        startsGroup ? "mt-2" : "mt-0",
+        pinged && "before:absolute before:inset-y-0 before:left-0 before:w-0.5 before:bg-accent",
       )}
       data-pinged={pinged ? "true" : undefined}
       style={{
@@ -984,12 +980,11 @@ function MessageRowContent({
         // rendered, and `auto` lets the browser reuse its last measurement.
         contentVisibility: "auto",
         containIntrinsicSize: startsGroup ? "auto 96px" : "auto 44px",
-        ...(pinged ? { boxShadow: `-3px 0 0 ${MENTION_COLOR}` } : {}),
       }}
     >
       {replyToId !== null && (
         <>
-          <div className={cn("mb-1.5 flex w-full gap-2.5", mirror && "flex-row-reverse")}>
+          <div className={cn("mb-1.5 flex w-full gap-3", mirror && "flex-row-reverse")}>
             <div className="w-8 shrink-0" />
             <div className={cn("flex min-w-0 flex-1", mirror ? "justify-end" : "justify-start")}>
               {replyLine}
@@ -1015,7 +1010,7 @@ function MessageRowContent({
           </svg>
         </>
       )}
-      <div className={cn("relative flex w-full gap-2.5", mirror && "flex-row-reverse")}>
+      <div className={cn("relative flex w-full gap-3", mirror && "flex-row-reverse")}>
         <div className="flex w-8 shrink-0 items-start justify-end pt-0.5">
           {startsGroup ? (
             <PresenceAvatar userId={message.authorId} size={32} />
@@ -1043,7 +1038,7 @@ function MessageRowContent({
             >
               <span
                 className={cn(
-                  "min-w-0 truncate text-[13px] font-semibold",
+                  "min-w-0 truncate text-base font-semibold",
                   authorColors !== null ? AUTHOR_NAME_COLOR_CLASS : "text-text",
                 )}
                 style={authorNameStyle(authorColors)}
@@ -1052,7 +1047,7 @@ function MessageRowContent({
               </span>
               {!own && <AuthorBadge authorId={message.authorId} />}
               <time
-                className="shrink-0 text-[11px] text-text-muted"
+                className="shrink-0 text-xs text-text-muted"
                 dateTime={new Date(message.createdAt).toISOString()}
               >
                 {time}
@@ -1300,10 +1295,10 @@ function HistorySeamRow() {
   return (
     <div
       data-testid="history-seam"
-      className="flex items-center gap-3 py-3 text-[11px] text-text-muted"
+      className="flex items-center gap-3 py-2 text-[11px] text-text-muted"
     >
       <span className="h-px flex-1 bg-border" />
-      <span className="whitespace-nowrap">Some messages were unloaded to keep this view fast</span>
+      <span className="text-center">Some messages were unloaded to keep this view fast</span>
       <span className="h-px flex-1 bg-border" />
     </div>
   );

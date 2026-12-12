@@ -18,7 +18,7 @@ export interface AdminPageHeaderProps {
 
 /**
  * The one page header every workspace-settings page renders: an optional back
- * breadcrumb, a 20px title and a single-line description. Page titles live here
+ * breadcrumb, a 24px title and a single-line description. Page titles live here
  * rather than in the sidebar or a second per-page header.
  */
 export function AdminPageHeader({
@@ -42,11 +42,11 @@ export function AdminPageHeader({
       )}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
         <div className="min-w-0">
-          <h1 className="text-[20px] leading-tight font-semibold tracking-[-0.02em] text-text">
+          <h1 className="text-2xl leading-tight font-semibold tracking-display text-text">
             {title}
           </h1>
           {description !== undefined && (
-            <p className="mt-1.5 max-w-[68ch] text-[13px] leading-relaxed text-text-muted">
+            <p className="mt-1.5 max-w-[68ch] text-base leading-normal text-text-muted">
               {description}
             </p>
           )}

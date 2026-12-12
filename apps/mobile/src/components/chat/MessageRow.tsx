@@ -8,7 +8,6 @@ import {
   Permission,
   roleColorCss,
 } from "@aulora/core";
-import { MENTION_BACKGROUND, MENTION_COLOR } from "@aulora/tokens";
 import { Icon, Text, usePalette } from "@aulora/ui-native";
 import { memo } from "react";
 import { Pressable, View } from "react-native";
@@ -131,7 +130,11 @@ function AuthorLine({ name, color, time, pinned }: AuthorLineProps) {
   const tint = roleColorCss(color);
   return (
     <View className="flex-row flex-wrap items-baseline gap-x-2">
-      <Text size="sm" className="font-semibold" style={tint !== null ? { color: tint } : undefined}>
+      <Text
+        size="base"
+        className="font-semibold"
+        style={tint !== null ? { color: tint } : undefined}
+      >
         {name}
       </Text>
       <Text size="xs" tone="muted">
@@ -156,7 +159,7 @@ function ThreadChip({ replies, onPress }: ThreadChipProps) {
       accessibilityLabel={`Open thread, ${label}`}
       hitSlop={8}
       onPress={onPress}
-      className="flex-row items-center gap-1.5 self-start rounded-pill bg-surface-2 px-3 py-1.5 active:opacity-70"
+      className="flex-row items-center gap-1.5 self-start rounded-input bg-surface-2 px-3 py-1.5 active:opacity-70"
     >
       <Icon name="thread" size={14} color={palette.accent} />
       <Text size="xs" tone="accent" className="font-semibold">
@@ -276,17 +279,12 @@ export const MessageRow = memo(function MessageRow(props: MessageRowProps) {
       delayLongPress={280}
       onPress={openActions}
       onLongPress={openActions}
-      className={`px-4 active:bg-surface-1 ${grouped ? "py-0.5" : "pb-0.5 pt-2.5"} ${
+      className={`px-4 active:bg-surface-1 ${grouped ? "py-0.5" : "pb-1 pt-3"} ${
         props.highlighted ? "bg-accent-soft" : ""
       } ${pending ? "opacity-60" : ""}`}
-      style={pinged && !props.highlighted ? { backgroundColor: MENTION_BACKGROUND } : undefined}
     >
       {pinged && (
-        <View
-          pointerEvents="none"
-          className="absolute inset-y-0 left-0 w-[3px]"
-          style={{ backgroundColor: MENTION_COLOR }}
-        />
+        <View pointerEvents="none" className="absolute inset-y-0 left-0 w-0.5 bg-accent" />
       )}
       {reply !== null && (
         <ReplyLine

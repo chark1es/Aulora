@@ -22,11 +22,10 @@ export function dockLabelLines(label: string) {
   return hasWhitespace ? 2 : 1;
 }
 
-const ACTIVE_LABEL_STYLE = { fontSize: 11, lineHeight: 14, fontWeight: "600" } as const;
-const IDLE_LABEL_STYLE = { fontSize: 11, lineHeight: 14, fontWeight: "400" } as const;
+const ACTIVE_LABEL_STYLE = { fontSize: 12, lineHeight: 16, fontWeight: "600" } as const;
+const IDLE_LABEL_STYLE = { fontSize: 12, lineHeight: 16, fontWeight: "400" } as const;
 
-const DOCK_TAB_BASE =
-  "min-h-[52px] min-w-0 flex-1 items-center justify-center gap-0.5 rounded-pill";
+const DOCK_TAB_BASE = "min-h-[52px] min-w-0 flex-1 items-center justify-center gap-1 rounded-card";
 
 /** The tab’s glyph with the mention count on its corner. */
 interface DockTabGlyphProps {

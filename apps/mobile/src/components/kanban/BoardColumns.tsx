@@ -17,7 +17,7 @@ import type { BoardController } from "./use-board";
 
 /** From this width the columns sit side by side instead of paging. */
 const WIDE = 768;
-const GAP = 10;
+const GAP = 12;
 const EDGE = 16;
 
 /** How wide each column is: a page with the next one peeking, or a share of a tablet. */
@@ -25,7 +25,7 @@ function useColumnWidth(count: number) {
   const { width } = useWindowDimensions();
   const wide = width >= WIDE;
   const share = (width - EDGE * 2 - GAP * (count - 1)) / Math.max(count, 1);
-  const columnWidth = wide ? Math.min(420, Math.max(280, share)) : Math.min(width - 56, 400);
+  const columnWidth = wide ? Math.min(420, Math.max(232, share)) : Math.min(width - 56, 400);
   return { wide, columnWidth, interval: columnWidth + GAP };
 }
 
@@ -68,7 +68,7 @@ function ColumnStrip({ ctl, board, active, onShow }: StripProps) {
             onPress={() => {
               onShow(index);
             }}
-            className={`min-h-9 flex-row items-center gap-1.5 rounded-pill px-3 ${
+            className={`min-h-10 flex-row items-center gap-1.5 rounded-input px-3 ${
               selected ? "bg-surface-3" : ""
             }`}
           >

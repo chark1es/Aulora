@@ -236,7 +236,7 @@ export function WaitingPrompt({ scheduledCallId }: { readonly scheduledCallId: s
   return (
     <aside
       aria-label="People waiting to join"
-      className="fixed bottom-4 right-3 z-[85] flex max-h-[60vh] w-[min(340px,calc(100vw-24px))] flex-col gap-2 overflow-y-auto rounded-card border border-border bg-surface-1 p-3 shadow-2xl shadow-black/30"
+      className="fixed bottom-4 right-3 z-[85] flex max-h-[60vh] w-[min(340px,calc(100vw-24px))] flex-col gap-2 overflow-y-auto rounded-card bg-surface-2 p-4 shadow-popup"
     >
       <h2 className="text-[13px] font-semibold text-text">
         <span role="status">{waitingLabel(rows.length)}</span>

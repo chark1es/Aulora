@@ -218,7 +218,7 @@ export function settingRowClass(
   options: { pressable?: boolean; disabled?: boolean; className?: string } = {},
 ): string {
   return [
-    "min-h-[52px] flex-row items-center gap-3 px-4 py-2.5",
+    "min-h-[52px] flex-row items-center gap-3 px-4 py-3",
     options.pressable === true ? "active:bg-surface-3" : "",
     options.disabled === true ? "opacity-50" : "",
     options.className ?? "",
@@ -239,7 +239,7 @@ export function segmentedOptionClass(options: {
   className?: string;
 }): string {
   return [
-    "min-h-11 flex-1 flex-row items-center justify-center rounded-input border px-3",
+    "min-h-11 flex-1 flex-row items-center justify-center rounded-input border px-2 py-1",
     options.active ? "border-accent bg-accent-soft" : "border-border bg-surface-3",
     options.disabled === true ? "opacity-50" : "active:opacity-80",
     options.className ?? "",
@@ -261,7 +261,7 @@ export function inputClass(
 ): string {
   const size = options.size ?? "md";
   return [
-    "w-full rounded-input border bg-surface-3 text-text",
+    "w-full rounded-input border bg-chat text-text",
     INPUT_SIZES.get(size),
     options.error === true ? "border-danger" : "border-border",
     options.className ?? "",

@@ -147,7 +147,7 @@ export function MemberManager({
           </p>
           <ul aria-hidden="true" className="divide-y divide-border/60">
             {[0, 1, 2, 3, 4].map((row) => (
-              <li key={row} className="flex min-h-[52px] items-center gap-3 px-4 py-2">
+              <li key={row} className="flex min-h-[56px] items-center gap-3 px-2 py-2.5">
                 <span className="h-7 w-7 shrink-0 animate-pulse rounded-full bg-surface-3 motion-reduce:animate-none" />
                 <span className="min-w-0 flex-1">
                   <span className="block h-3.5 w-32 animate-pulse rounded bg-surface-3 motion-reduce:animate-none" />
@@ -194,7 +194,7 @@ export function MemberManager({
                     setError(null);
                     setMemberOpen(true);
                   }}
-                  className="group flex min-h-[52px] w-full items-center gap-3 px-4 py-2 text-left transition hover:bg-surface-3/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+                  className="group flex min-h-[56px] w-full items-center gap-3 px-2 py-2.5 text-left transition hover:bg-surface-3/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
                 >
                   <PersonAvatar userId={member.userId} size={28} />
                   <span className="min-w-0 flex-1">
@@ -353,8 +353,6 @@ export function MemberManager({
             ? "They keep their membership and roles but lose owner-only control of the instance."
             : "Owners are peers with full control of roles, members, instance settings and environment credentials."
         }
-        tone={ownerConfirm?.kind === "demote" ? "danger" : "default"}
-        icon={<Icon name="shield" size={18} />}
         footer={
           <>
             <Button
@@ -402,8 +400,6 @@ export function MemberManager({
         label="Banned members"
         title="Banned members"
         description="They cannot rejoin until the ban ends or you lift it."
-        tone="danger"
-        icon={<Icon name="lock" size={18} />}
         footer={
           <Button
             variant="secondary"
@@ -439,12 +435,12 @@ function MemberBadges({ isOwner, isBot }: MemberBadgesProps) {
   return (
     <>
       {isOwner && (
-        <Badge size="sm" tone="accent" className="uppercase">
+        <Badge size="sm" tone="neutral" className="uppercase">
           Owner
         </Badge>
       )}
       {isBot && (
-        <Badge size="sm" tone="accent" className="uppercase">
+        <Badge size="sm" tone="neutral" className="uppercase">
           BOT
         </Badge>
       )}

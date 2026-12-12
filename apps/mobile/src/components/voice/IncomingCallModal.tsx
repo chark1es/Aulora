@@ -24,7 +24,7 @@ export function IncomingCallModal({ callerName }: IncomingCallModalProps) {
     >
       <ScreenContainer className="flex-1 bg-black/70 min-w-0">
         <ScrollView contentContainerStyle={{ flexGrow: 1, justifyContent: "center", padding: 24 }}>
-          <View className="w-full items-center gap-4 rounded-card border border-border bg-surface-1 p-6">
+          <View className="w-full max-w-content self-center items-center gap-5 rounded-[16px] bg-surface-2 p-5">
             {call !== null && (
               <>
                 <MemberAvatar userId={call.initiatorId} size={72} />

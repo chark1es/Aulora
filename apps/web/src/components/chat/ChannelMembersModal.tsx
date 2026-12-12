@@ -58,7 +58,6 @@ export function ChannelMembersModal({
           ? "Only the people listed here can see this channel."
           : "Anyone with the View channel permission can join this channel."
       }
-      icon={<Icon name={isPrivate ? "lock" : "users"} size={18} />}
     >
       <div className="flex flex-col gap-3">
         {isPrivate && canManage && (
@@ -76,7 +75,7 @@ export function ChannelMembersModal({
           </div>
         )}
 
-        <ul className="stagger flex max-h-[min(46vh,340px)] flex-col overflow-y-auto">
+        <ul className="flex max-h-[min(46vh,340px)] flex-col overflow-y-auto">
           {visible.map((member) => {
             const inRoom = inChannel.has(member.userId);
             const self = member.userId === ownUserId;

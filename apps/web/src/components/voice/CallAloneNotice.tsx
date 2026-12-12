@@ -38,8 +38,8 @@ export function CallAloneNotice({ compact = false }: { readonly compact?: boolea
   return (
     <div
       className={cn(
-        "flex items-center gap-2 rounded-[8px] border border-accent/30 bg-accent/10",
-        compact ? "px-2 py-1 text-[11px]" : "mx-3 mb-1 px-3 py-2 text-[12px]",
+        "flex items-center gap-2 rounded-input border border-accent/30 bg-accent/10",
+        compact ? "px-2 py-1.5 text-xs" : "mx-3 mb-1 px-3 py-2.5 text-sm",
       )}
     >
       <Icon name="timer" size={compact ? 12 : 14} className="shrink-0 text-accent-text" />

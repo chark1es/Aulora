@@ -50,14 +50,16 @@ export function SummaryView({ summary }: { readonly summary: TranscriptSummary }
               >
                 <span
                   aria-hidden="true"
-                  className="mt-[7px] h-1.5 w-1.5 shrink-0 rounded-full bg-accent"
+                  className="mt-[7px] h-1.5 w-1.5 shrink-0 rounded-full bg-text-muted"
                 />
-                <span className="min-w-0 flex-1">{item.text}</span>
-                {item.owner !== null && (
-                  <span className="shrink-0 rounded-full bg-surface-3 px-2 py-0.5 text-[11px] font-medium text-text-muted">
-                    {item.owner}
-                  </span>
-                )}
+                <span className="min-w-0 [overflow-wrap:anywhere]">
+                  {item.text}
+                  {item.owner !== null && (
+                    <span className="ml-2 inline-block max-w-full rounded-md bg-surface-3 px-1.5 text-xs font-medium text-text-muted">
+                      {item.owner}
+                    </span>
+                  )}
+                </span>
               </li>
             ))}
           </ul>

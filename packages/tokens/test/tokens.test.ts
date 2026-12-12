@@ -22,6 +22,7 @@ describe("color tokens", () => {
     expect([...COLOR_TOKENS]).toEqual([
       "bg",
       "grid-dot",
+      "success",
       "surface-1",
       "surface-2",
       "surface-3",

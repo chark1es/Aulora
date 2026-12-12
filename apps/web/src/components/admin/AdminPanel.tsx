@@ -108,10 +108,8 @@ function AdminPanelHeader({
   readonly closeLabel: string;
 }) {
   return (
-    <header className="material-chrome flex h-[52px] shrink-0 items-center gap-2 border-b border-border px-3">
-      <h2 className="min-w-0 flex-1 truncate text-[14px] font-semibold tracking-[-0.01em] text-text">
-        Workspace settings
-      </h2>
+    <header className="pane-header">
+      <h2 className="min-w-0 flex-1 pane-title">Workspace settings</h2>
       <IconButton label={closeLabel} onClick={onClose}>
         <Icon name="x" size={16} />
       </IconButton>
@@ -147,12 +145,12 @@ export function AdminPanel(props: AdminPanelProps) {
     >
       <AdminPanelHeader onClose={onClose} closeLabel={props.closeLabel ?? "Close admin panel"} />
 
-      <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+      <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
         <AdminNav sections={sections} active={nav.tab} onSelect={goToTab} />
 
-        <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="min-h-0 flex-1 overflow-y-auto bg-chat">
           <div
-            className={`flex w-full flex-col px-8 pb-20 pt-8 lg:px-12 ${
+            className={`flex w-full flex-col px-4 pb-20 pt-6 sm:px-8 sm:pt-8 lg:px-10 ${
               nav.tab === "instance" ? "max-w-[1120px]" : "max-w-[784px]"
             }`}
           >

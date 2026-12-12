@@ -1,4 +1,4 @@
-import { cn, Icon, IconButton, MODAL_SHADOW } from "@aulora/ui-web";
+import { cn, Icon, IconButton, POPUP_SHADOW } from "@aulora/ui-web";
 import { type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
 import { type NoteFolder, relativeTime } from "./types";
 import type { NotesController } from "./use-notes";
@@ -11,9 +11,6 @@ const rowClass = (active: boolean) =>
       : "text-text-muted hover:bg-surface-3 hover:text-text",
   );
 
-const actionClass =
-  "shrink-0 opacity-0 transition group-hover:opacity-100 focus-visible:opacity-100";
-
 /** Moves focus between the menu items with the arrow keys, Home and End. */
 function useMenuKeys(ref: RefObject<HTMLDivElement | null>, open: boolean, onClose: () => void) {
   const close = useRef(onClose);
@@ -23,14 +20,16 @@ function useMenuKeys(ref: RefObject<HTMLDivElement | null>, open: boolean, onClo
     const node = ref.current;
     if (node === null) return;
     const items = () => [
-      ...node.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])'),
+      ...node.querySelectorAll<HTMLElement>('[role^="menuitem"]:not([disabled])'),
     ];
+    const opener = document.activeElement;
     items()[0]?.focus();
     const onKey = (event: KeyboardEvent) => {
       const list = items();
       if (event.key === "Escape") {
         event.stopPropagation();
         close.current();
+        if (opener instanceof HTMLElement) opener.focus();
         return;
       }
       if (list.length === 0) return;
@@ -85,7 +84,7 @@ export function Menu({
         role="menu"
         className={cn(
           "absolute z-50 max-h-[360px] overflow-y-auto rounded-[12px] bg-surface-2 p-1.5",
-          MODAL_SHADOW,
+          POPUP_SHADOW,
           className,
         )}
       >
@@ -99,20 +98,26 @@ function TagRow({
   ctl,
   tag,
   count,
+  manage,
+  onClose,
 }: {
   ctl: NotesController;
   tag: NotesController["tags"][number];
   count: number;
+  manage: boolean;
+  onClose: () => void;
 }) {
   const active = ctl.tagId === tag.id;
   return (
     <div className="group flex items-center gap-px">
       <button
         type="button"
+        role="menuitemcheckbox"
         data-testid={`note-tag-${tag.id}`}
-        aria-pressed={active}
+        aria-checked={active}
         onClick={() => {
           ctl.setTagId(active ? undefined : tag.id);
+          onClose();
         }}
         className={cn(rowClass(active), "flex-1 pl-3")}
       >
@@ -123,25 +128,29 @@ function TagRow({
         <span className="min-w-0 flex-1 truncate">{tag.name}</span>
         {count > 0 && <span className="text-[11px] tabular-nums text-text-muted">{count}</span>}
       </button>
-      {ctl.canEdit && (
+      {manage && ctl.canEdit && (
         <IconButton
+          role="menuitem"
           label={`Edit ${tag.name}`}
           size="sm"
-          className={actionClass}
+          className="shrink-0"
           onClick={() => {
+            onClose();
             ctl.setTagDialog({ mode: "edit", tag });
           }}
         >
           <Icon name="pencil" size={13} />
         </IconButton>
       )}
-      {ctl.canDelete && (
+      {manage && ctl.canDelete && (
         <IconButton
+          role="menuitem"
           label={`Delete ${tag.name}`}
           size="sm"
           variant="danger"
-          className={actionClass}
+          className="shrink-0"
           onClick={() => {
+            onClose();
             ctl.requestDeleteTag(tag);
           }}
         >
@@ -160,32 +169,44 @@ export interface LibraryCounts {
 export function TagMenu({
   ctl,
   counts,
+  manage,
   onClose,
 }: {
   ctl: NotesController;
   counts: LibraryCounts;
+  manage: boolean;
   onClose: () => void;
 }) {
   const { tagCounts } = counts;
   return (
     <>
       {ctl.tags.map((tag) => (
-        <TagRow key={tag.id} ctl={ctl} tag={tag} count={tagCounts.get(tag.id) ?? 0} />
+        <TagRow
+          manage={manage}
+          onClose={onClose}
+          key={tag.id}
+          ctl={ctl}
+          tag={tag}
+          count={tagCounts.get(tag.id) ?? 0}
+        />
       ))}
       {ctl.tags.length === 0 && <p className="px-3 py-1.5 text-xs text-text-muted">No tags yet</p>}
-      <div className="mt-1 border-t border-border pt-1">
-        <button
-          type="button"
-          onClick={() => {
-            ctl.setTagDialog({ mode: "new" });
-            onClose();
-          }}
-          className={cn(rowClass(false), "w-full pl-3")}
-        >
-          <Icon name="plus" size={14} />
-          <span className="min-w-0 flex-1 truncate">New tag</span>
-        </button>
-      </div>
+      {manage && ctl.canEdit && (
+        <div className="mt-1 border-t border-border pt-1">
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              ctl.setTagDialog({ mode: "new" });
+              onClose();
+            }}
+            className={cn(rowClass(false), "w-full pl-3")}
+          >
+            <Icon name="plus" size={14} />
+            <span className="min-w-0 flex-1 truncate">New tag</span>
+          </button>
+        </div>
+      )}
     </>
   );
 }
@@ -293,7 +314,7 @@ export function FolderRow({
   const [menu, setMenu] = useState(false);
   const subtitle = folderSubtitle(ctl, folder, now);
   return (
-    <li className="group relative flex items-center gap-px">
+    <li className="group relative flex min-w-0 items-center gap-px rounded-input border border-border/70 bg-surface-2 pr-1.5 transition-colors hover:border-accent/50">
       <button
         type="button"
         data-testid={`note-folder-${folder.id}`}
@@ -303,19 +324,18 @@ export function FolderRow({
         }}
         className="flex min-w-0 flex-1 items-center gap-2.5 rounded-[10px] px-3 py-2 text-left transition hover:bg-surface-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
       >
-        <Icon name="file" size={16} className="shrink-0 text-accent-text" />
+        <Icon name="folder" size={18} className="shrink-0 text-text-muted" />
         <span className="flex min-w-0 flex-1 flex-col">
-          <span className="truncate text-[13px] font-medium text-text">{folder.name}</span>
-          <span className="truncate text-[11px] text-text-muted">{subtitle}</span>
+          <span className="truncate text-base font-medium text-text">{folder.name}</span>
+          <span className="truncate text-xs text-text-muted">{subtitle}</span>
         </span>
-        <Icon name="chevron-right" size={16} className="shrink-0 text-text-muted" />
       </button>
       <IconButton
         label={`${folder.name} actions`}
         size="sm"
         aria-haspopup="menu"
         aria-expanded={menu}
-        className={cn(actionClass, menu && "opacity-100")}
+        className="shrink-0"
         onClick={() => {
           setMenu((value) => !value);
         }}

@@ -103,7 +103,7 @@ function RailChip({
       onPress={onPress}
       onLongPress={onLongPress}
       delayLongPress={280}
-      className={`min-h-9 flex-row items-center gap-1.5 rounded-pill border px-3 active:opacity-70 ${
+      className={`min-h-11 flex-row items-center gap-1.5 rounded-input border px-3 active:opacity-70 ${
         active ? "border-accent bg-accent-soft" : "border-border bg-surface-2"
       }`}
     >
@@ -198,7 +198,13 @@ function NoteRowSnippet({
 }) {
   const query = ctl.filters.query.trim();
   const snippet = ctl.hits.get(note.id)?.snippet;
-  if (query.length === 0 || snippet === undefined || snippet.length === 0) return null;
+  if (!query || !snippet) {
+    return note.preview ? (
+      <Text size="sm" tone="muted" numberOfLines={1}>
+        {note.preview}
+      </Text>
+    ) : null;
+  }
   return (
     <Text size="xs" tone="muted" numberOfLines={2}>
       {highlightMatches(snippet, query).map((segment, index) =>
@@ -272,7 +278,7 @@ function NoteRow({
         onLongPress={() => {
           ctl.setOpen({ kind: "note", noteId: note.id });
         }}
-        className="gap-1.5 border-b border-border px-4 py-3 active:bg-surface-2"
+        className="gap-1 border-b border-border px-4 py-2.5 active:bg-surface-2"
       >
         <NoteRowTitle ctl={ctl} note={note} />
         <NoteRowSnippet ctl={ctl} note={note} />
@@ -329,9 +335,9 @@ function FolderRow({
           ctl.setOpen({ kind: "folder", folderId: folder.id });
         }
       }}
-      className="flex-row items-center gap-3 border-b border-border px-4 py-3 active:bg-surface-2"
+      className="mx-4 mt-2 flex-row items-center gap-3 rounded-input border border-border bg-surface-2 px-3 py-3 active:bg-surface-3"
     >
-      <Icon name="file" size={20} color={palette.accent} />
+      <Icon name="folder" size={20} color={palette["text-muted"]} />
       <View className="min-w-0 flex-1">
         <Text className="font-medium" numberOfLines={1}>
           {folder.name}
@@ -386,11 +392,11 @@ function NoteListBody({ ctl }: { readonly ctl: NotesController }) {
           }}
         />
       ))}
-      {ctl.visible.length > 0 && folders.length > 0 && (
+      {!grouped && ctl.visible.length > 0 && folders.length > 0 && (
         <Text
           size="xs"
           tone="muted"
-          className="px-4 pb-1 pt-3 font-semibold uppercase"
+          className="px-4 pb-2 pt-5 font-semibold"
           accessibilityRole="header"
         >
           Notes
@@ -402,7 +408,7 @@ function NoteListBody({ ctl }: { readonly ctl: NotesController }) {
               <Text
                 size="xs"
                 tone="muted"
-                className="px-4 pb-1 pt-3 font-semibold uppercase"
+                className="px-4 pb-2 pt-5 font-semibold"
                 accessibilityRole="header"
               >
                 {group.label}

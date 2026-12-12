@@ -6,7 +6,7 @@
  */
 
 body.docs {
-  background: var(--bg);
+  background: var(--chat);
 }
 
 .docs-shell {
@@ -50,11 +50,11 @@ body.docs {
 .docs-nav a {
   display: flex;
   align-items: center;
-  min-height: 32px;
-  border-radius: 6px;
+  min-height: 36px;
+  border-radius: 8px;
   padding: 4px 10px;
   color: var(--text-muted);
-  font-size: 14.5px;
+  font-size: 14px;
   line-height: 1.35;
 }
 
@@ -64,8 +64,8 @@ body.docs {
 }
 
 .docs-nav a[aria-current="page"] {
-  background: var(--surface-3);
-  color: var(--text);
+  background: var(--accent-soft);
+  color: var(--accent-text);
   font-weight: 600;
 }
 
@@ -78,7 +78,7 @@ body.docs {
 
 .page-header {
   max-width: 700px;
-  margin-bottom: 36px;
+  margin-bottom: 32px;
 }
 
 .page-eyebrow {
@@ -120,8 +120,9 @@ body.docs {
 
 .prose {
   max-width: 700px;
-  font-size: 17px;
-  line-height: 1.7;
+  font-size: 16px;
+  line-height: 1.75;
+  overflow-wrap: anywhere;
 }
 
 .prose > :first-child {
@@ -169,7 +170,7 @@ body.docs {
 }
 
 .prose h2 {
-  margin: 56px 0 14px;
+  margin: 44px 0 14px;
   font-size: 26px;
   font-weight: 700;
 }

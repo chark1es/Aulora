@@ -127,7 +127,7 @@ export function CallDock({
       ref={panelRef}
       style={style}
       className={cn(
-        "fixed z-[70] overflow-hidden rounded-card border border-border bg-surface-1 shadow-2xl shadow-black/40",
+        "fixed z-[70] overflow-hidden rounded-card bg-surface-2 shadow-popup",
         voice.pipPinned && "ring-1 ring-accent/40",
       )}
       aria-label={`${callKindLabel(call.kind)} in ${title}`}

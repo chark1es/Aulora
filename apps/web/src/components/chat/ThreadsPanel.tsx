@@ -181,11 +181,11 @@ export function ThreadsPanel(props: ThreadsPanelProps) {
       aria-label="Thread"
       className="pane chat-canvas flex h-full w-full shrink-0 flex-col md:w-[352px] border-l border-border"
     >
-      <header className="material-chrome flex h-[52px] shrink-0 items-center gap-3 border-b border-border px-4">
+      <header className="pane-header">
         <Icon name="thread" size={18} className="shrink-0 text-text-muted" />
         <div className="min-w-0 flex-1">
-          <h2 className="text-[14px] font-semibold tracking-[-0.01em] text-text">Thread</h2>
-          <p className="truncate text-[11px] text-text-muted">
+          <h2 className="pane-title">Thread</h2>
+          <p className="truncate text-xs text-text-muted">
             {Math.max(root.replyCount ?? 0, replies.length)}{" "}
             {Math.max(root.replyCount ?? 0, replies.length) === 1 ? "reply" : "replies"} ·{" "}
             {props.channelTitle}
@@ -283,7 +283,7 @@ export function ThreadsPanel(props: ThreadsPanelProps) {
           })
         }
         toolbarExtra={
-          <label className="ml-1 flex cursor-pointer select-none items-center gap-1.5 rounded-[7px] px-1.5 py-1 text-xs text-text-muted hover:text-text">
+          <label className="mx-2 mb-1 flex w-fit min-w-0 cursor-pointer select-none items-center gap-1.5 rounded-[7px] px-1.5 py-1 text-xs text-text-muted hover:text-text">
             <input
               type="checkbox"
               className="h-3.5 w-3.5 accent-accent"

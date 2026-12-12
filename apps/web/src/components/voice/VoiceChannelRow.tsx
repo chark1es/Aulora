@@ -43,9 +43,9 @@ export function VoiceChannelRow({
           onContextMenu(event);
         }}
         className={cn(
-          "relative flex h-8 w-full items-center gap-2 rounded-[6px] px-2 text-left text-[13px] transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent",
+          "sidebar-row",
           active
-            ? "bg-accent-soft font-medium text-text"
+            ? "bg-accent-soft font-semibold text-accent-text"
             : channel.muted === true
               ? "text-text-muted hover:bg-surface-2"
               : "text-text-muted hover:bg-surface-2 hover:text-text",

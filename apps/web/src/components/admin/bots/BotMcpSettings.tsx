@@ -113,7 +113,6 @@ export function BotMcpSettings({ origin, onBack }: BotMcpSettingsProps) {
         description="Any AI client using it loses access right away. This cannot be undone."
         confirmLabel="Revoke token"
         variant="danger"
-        icon="key"
         onConfirm={confirmRevoke}
       />
     </div>

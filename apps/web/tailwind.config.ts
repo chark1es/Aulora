@@ -39,6 +39,13 @@ const config: Config = {
         ),
         idle: IDLE_COLOR,
       },
+      letterSpacing: { heading: "-0.015em", display: "-0.025em" },
+      boxShadow: {
+        popup:
+          "0 0 0 1px color-mix(in srgb,var(--aulora-text) 10%,transparent), 0 2px 5px rgb(0 0 0 / 6%), 0 10px 30px -8px rgb(0 0 0 / 20%)",
+        dialog:
+          "0 0 0 1px color-mix(in srgb,var(--aulora-text) 10%,transparent), 0 3px 8px rgb(0 0 0 / 8%), 0 22px 64px -16px rgb(0 0 0 / 32%)",
+      },
       keyframes: {
         "typing-dot": {
           "0%, 60%, 100%": { transform: "translateY(0)", opacity: "0.45" },
@@ -69,31 +76,24 @@ const config: Config = {
           "0%": { backgroundPosition: "200% 0" },
           "100%": { backgroundPosition: "-200% 0" },
         },
-        "blob-drift": {
-          "0%, 100%": { transform: "translate3d(-3%, -2%, 0) scale(1)" },
-          "50%": { transform: "translate3d(4%, 3%, 0) scale(1.12)" },
-        },
-        "blob-drift-alt": {
-          "0%, 100%": { transform: "translate3d(3%, 2%, 0) scale(1.06)" },
-          "50%": { transform: "translate3d(-4%, -3%, 0) scale(1)" },
-        },
       },
       animation: {
         "typing-dot": "typing-dot 1.2s ease-in-out infinite",
         "fade-in": "fade-in 140ms ease-out",
-        "pop-in": "pop-in 160ms cubic-bezier(0.2, 0.9, 0.3, 1.2)",
+        "pop-in": "pop-in 160ms cubic-bezier(0.16, 1, 0.3, 1)",
         "slide-in-right": "slide-in-right 200ms cubic-bezier(0.16, 1, 0.3, 1)",
         "slide-up": "slide-up 220ms cubic-bezier(0.16, 1, 0.3, 1) both",
         "message-in": "message-in 200ms cubic-bezier(0.16, 1, 0.3, 1) both",
         "scale-in": "scale-in 140ms ease-out both",
         shimmer: "shimmer 1.6s linear infinite",
-        "blob-drift": "blob-drift 26s ease-in-out infinite",
-        "blob-drift-alt": "blob-drift-alt 34s ease-in-out infinite",
       },
     },
   },
   plugins: [
-    plugin(({ addBase }) => {
+    plugin(({ addBase, addVariant }) => {
+      // A visible channel sidebar can take 276px from an otherwise wide viewport.
+      addVariant("addon-compact", "@container addon (width < 680px)");
+      addVariant("addon-split", "@container addon (min-width: 760px)");
       addBase({ ":root": cssVariables("light"), ".dark": cssVariables("dark") });
       // Self-hosted Inter and JetBrains Mono. The URLs are relative to
       // src/styles/globals.css, where Tailwind emits the base layer, so Vite

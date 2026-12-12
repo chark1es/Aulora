@@ -13,9 +13,9 @@ function SettingsRowLabel(props: { readonly label: string; readonly description?
   const { label, description } = props;
   return (
     <>
-      <span className="block text-[13px] font-medium text-text">{label}</span>
+      <span className="block text-base font-medium text-text">{label}</span>
       {description !== undefined && (
-        <span className="mt-0.5 block text-[11px] leading-snug text-text-muted">{description}</span>
+        <span className="mt-0.5 block text-xs leading-normal text-text-muted">{description}</span>
       )}
     </>
   );
@@ -30,14 +30,16 @@ export function SettingsRow(props: SettingsRowProps) {
   return (
     <div
       className={cn(
-        "flex justify-between gap-4 py-3",
+        "flex flex-wrap justify-between gap-x-4 gap-y-2 py-3.5",
         align === "start" ? "items-start" : "items-center",
         className,
       )}
       {...rest}
     >
-      <div className="min-w-0 flex-1">{text}</div>
-      {children !== undefined && <div className="flex shrink-0 items-center gap-2">{children}</div>}
+      <div className="min-w-0 flex-1 basis-40">{text}</div>
+      {children !== undefined && (
+        <div className="flex max-w-full flex-wrap items-center gap-2">{children}</div>
+      )}
     </div>
   );
 }

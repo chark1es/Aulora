@@ -79,23 +79,7 @@
   gap: 48px;
   max-width: var(--site-max);
   margin: 0 auto;
-  padding: 76px var(--site-pad) 24px;
-}
-
-/* The faint Ember wash from the app's sign-in frame, and no other ornament. */
-.hero::before {
-  content: "";
-  position: absolute;
-  inset: -56px -50vw auto;
-  z-index: -1;
-  height: 760px;
-  background: radial-gradient(
-    50% 70% at 70% 0%,
-    color-mix(in srgb, var(--accent) 11%, transparent),
-    transparent
-  );
-  -webkit-mask-image: linear-gradient(to bottom, #000 40%, transparent);
-  mask-image: linear-gradient(to bottom, #000 40%, transparent);
+  padding: 60px var(--site-pad) 24px;
 }
 
 .hero-copy {
@@ -103,7 +87,6 @@
   flex-direction: column;
   align-items: flex-start;
   gap: 22px;
-  animation: rise 520ms var(--ease-out) both;
 }
 
 .hero h1 {
@@ -115,7 +98,7 @@
 .lede {
   max-width: 34em;
   color: var(--text-muted);
-  font-size: 17.5px;
+  font-size: 18px;
   line-height: 1.6;
 }
 
@@ -192,13 +175,11 @@
   height: 620px;
   margin: 0;
   overflow: hidden;
-  border: 1px solid var(--border);
-  border-radius: 14px;
+  border-radius: 16px;
   background: var(--chat);
   box-shadow:
-    0 0 0 1px color-mix(in srgb, var(--text) 4%, transparent),
-    0 40px 80px -40px rgba(0, 0, 0, 0.45),
-    0 18px 36px -24px rgba(0, 0, 0, 0.3);
+    0 0 0 1px var(--border),
+    0 18px 48px -16px rgba(0, 0, 0, 0.2);
   color: var(--text);
   font-size: 13.5px;
   line-height: 1.45;
@@ -310,8 +291,9 @@
   align-items: center;
   gap: 8px;
   margin-bottom: 6px;
-  border-radius: 8px;
-  background: var(--surface-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-input);
+  background: var(--surface-2);
   padding: 6px 8px;
   color: var(--text-muted);
   font-size: 12.5px;
@@ -340,10 +322,8 @@
   margin-top: 10px;
   padding: 4px 6px;
   color: var(--text-muted);
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
 }
 
 .app-window .app-label .icon {
@@ -373,9 +353,11 @@
   text-box: trim-both cap alphabetic;
 }
 
-.app-row.is-active {
+.app-window .app-row.is-active,
+.app-window .app-dm.is-active {
+  border-radius: 7px;
   background: var(--accent-soft);
-  color: var(--text);
+  color: var(--accent-text);
   font-weight: 600;
 }
 
@@ -503,10 +485,8 @@
   align-items: center;
   gap: 14px;
   color: var(--text-muted);
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 600;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
 }
 
 .day::before,
@@ -564,9 +544,9 @@
 
 .reactions span,
 .reactions button {
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--surface-2);
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: var(--surface-3);
   padding: 1px 8px;
   font-size: 12px;
 }
@@ -639,8 +619,9 @@
 
 .app-composer {
   margin: 4px 16px 16px;
-  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
-  border-radius: 12px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface-2);
   padding: 8px 10px;
   color: var(--text-muted);
 }
@@ -1841,9 +1822,10 @@
   text-align: left;
 }
 
-.app-dm.is-active {
-  border-radius: 7px;
-  background: var(--surface-3);
+.app-search:focus-within,
+.app-composer:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
 }
 
 .app-search input {

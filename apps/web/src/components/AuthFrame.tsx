@@ -83,16 +83,16 @@ function SplitFrame({ children, seed, stage }: SplitFrameProps) {
       className="pane bg-bg relative flex flex-1 flex-col overflow-y-auto overflow-x-hidden lg:flex-row"
       style={SPLIT_STYLE}
     >
-      <aside className="relative isolate m-3 flex min-h-[220px] shrink-0 overflow-hidden rounded-[28px] ring-1 ring-inset ring-black/[0.05] dark:ring-white/[0.07] lg:m-4 lg:min-h-0 lg:w-[48%] lg:max-w-[780px]">
+      <aside className="relative isolate m-3 flex min-h-[168px] shrink-0 overflow-hidden rounded-[20px] ring-1 ring-inset ring-black/[0.05] dark:ring-white/[0.07] lg:m-4 lg:min-h-0 lg:w-[48%] lg:max-w-[780px]">
         {seed !== undefined && <BlobBackdrop seed={seed} vignette={false} />}
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-x-0 bottom-0 hidden h-1/2 bg-gradient-to-t from-bg/55 to-transparent lg:block"
         />
-        <div className="relative flex w-full flex-col p-6 lg:p-10">{stage}</div>
+        <div className="relative flex w-full flex-col px-6 py-2 lg:p-10">{stage}</div>
       </aside>
-      <main className="flex flex-1 flex-col justify-center px-6 py-8 lg:px-16 lg:py-12">
-        <div className="mx-auto flex w-full max-w-[380px] animate-pop-in flex-col gap-8">
+      <main className="flex flex-1 flex-col justify-center px-6 pb-8 pt-4 lg:px-16 lg:py-12">
+        <div className="mx-auto flex w-full max-w-[400px] animate-pop-in flex-col gap-6">
           {children}
         </div>
       </main>
@@ -119,13 +119,11 @@ export function AuthStage({ hero, headline, caption }: AuthStageProps) {
     <div className="flex w-full flex-1 flex-col justify-between gap-6 lg:pt-11">
       <div className="grid flex-1 place-items-center">{hero}</div>
       <div className="hidden flex-col gap-3 lg:flex">
-        <p className="max-w-[13ch] text-balance text-[clamp(2.25rem,3.6vw,3.6rem)] font-semibold leading-[1.02] tracking-[-0.035em] text-text">
+        <p className="max-w-[13ch] text-balance text-[clamp(2.25rem,3.6vw,3.6rem)] font-semibold leading-[1.02] tracking-display text-text">
           {headline}
         </p>
         {caption !== undefined && (
-          <p className="w-fit max-w-full truncate rounded-full bg-bg/50 px-2.5 py-0.5 font-mono text-xs text-text-muted backdrop-blur-sm">
-            {caption}
-          </p>
+          <p className="max-w-full truncate font-mono text-sm text-text">{caption}</p>
         )}
       </div>
     </div>
@@ -140,8 +138,8 @@ export interface AuthHeadingProps {
 /** The title and supporting line at the top of the form column. */
 export function AuthHeading({ title, subtitle }: AuthHeadingProps) {
   return (
-    <header className="flex flex-col gap-2.5">
-      <h1 className="text-balance text-[34px] font-semibold leading-[1.08] tracking-[-0.03em] text-text">
+    <header className="flex flex-col gap-2">
+      <h1 className="text-balance text-[28px] sm:text-3xl font-semibold leading-[1.08] tracking-display text-text">
         {title}
       </h1>
       {subtitle !== undefined && subtitle.length > 0 && (
@@ -160,11 +158,7 @@ export interface AuthFieldProps extends Omit<InputHTMLAttributes<HTMLInputElemen
   readonly trailing?: ReactNode;
 }
 
-/**
- * A field with no box: a sentence-case label, large text, and a single rule
- * underneath that turns to the accent on focus. It reads as part of the page
- * rather than a form widget dropped onto it.
- */
+/** Keep the leading and trailing controls inside the field’s focus boundary. */
 export function AuthField(props: AuthFieldProps) {
   const { label, error, leading, trailing, className, id, ...rest } = props;
   const generated = useId();
@@ -172,15 +166,15 @@ export function AuthField(props: AuthFieldProps) {
   const errorId = `${inputId}-error`;
   return (
     <div className="flex flex-col gap-1.5">
-      <label htmlFor={inputId} className="text-[12px] font-medium text-text-muted">
+      <label htmlFor={inputId} className="text-sm font-medium text-text">
         {label}
       </label>
       <div
         className={cn(
-          "flex items-center gap-2.5 border-b-2 transition-colors",
+          "flex items-center gap-2.5 rounded-input border bg-surface-2 px-3.5 transition-colors focus-within:ring-[3px]",
           error === undefined
-            ? "border-border focus-within:border-accent hover:border-text-muted/60"
-            : "border-danger",
+            ? "border-border focus-within:border-accent focus-within:ring-accent-soft hover:border-text-muted/60"
+            : "border-danger focus-within:ring-danger/15",
         )}
       >
         {leading !== undefined && <span className="text-text-muted">{leading}</span>}
@@ -189,7 +183,7 @@ export function AuthField(props: AuthFieldProps) {
           aria-invalid={error !== undefined || undefined}
           aria-describedby={error !== undefined ? errorId : undefined}
           className={cn(
-            "h-12 min-w-0 flex-1 bg-transparent text-[19px] tracking-[-0.01em] text-text placeholder:text-text-muted/55 focus:outline-none",
+            "h-12 min-w-0 flex-1 bg-transparent text-lg text-text placeholder:text-text-muted focus:outline-none",
             className,
           )}
           {...rest}
@@ -220,7 +214,7 @@ export function AuthHeader({ mark, title, subtitle, caption }: AuthHeaderProps) 
     <header className="flex flex-col items-center gap-5 text-center">
       {mark}
       <div className="flex flex-col items-center gap-2">
-        <h1 className="text-balance text-[27px] font-semibold leading-[1.15] tracking-[-0.02em] text-text">
+        <h1 className="text-balance text-[27px] font-semibold leading-[1.15] tracking-display text-text">
           {title}
         </h1>
         {subtitle !== undefined && subtitle.length > 0 && (
@@ -243,19 +237,12 @@ export interface AuthCardProps {
   readonly className?: string;
 }
 
-/**
- * The translucent surface inside {@link AuthFrame}. Layered and hairlined: a
- * blurred plate, a 1px inner highlight so the edge catches light, and a shadow
- * that is soft and far rather than hard and close.
- */
+/** A shared surface for compact pre-session forms. */
 export function AuthCard({ children, className }: AuthCardProps) {
   return (
     <div
       className={cn(
-        "flex flex-col gap-4 rounded-[22px] border border-border/80 bg-surface-2/75 p-5 backdrop-blur-2xl",
-        "ring-1 ring-inset ring-black/[0.04] dark:ring-white/[0.06]",
-        "shadow-[0_1px_2px_rgba(0,0,0,0.04),0_22px_60px_-28px_rgba(0,0,0,0.35)]",
-        "dark:shadow-[0_1px_2px_rgba(0,0,0,0.5),0_26px_64px_-30px_rgba(0,0,0,0.95)]",
+        "flex flex-col gap-4 rounded-[16px] bg-surface-2 p-5 shadow-popup sm:p-6",
         className,
       )}
     >
@@ -308,17 +295,16 @@ export interface AuthButtonProps extends ButtonHTMLAttributes<HTMLButtonElement>
 }
 
 /**
- * The single primary action of a pre-session screen. Bigger than the in-app
- * button and fully rounded, because it is the only target on the page.
+ * The single primary action of a pre-session screen. Its height matches the auth fields.
  *
  * Its disabled state is deliberately *not* the app’s flat grey: the point of
  * the state is "almost ready", so it keeps the Ember hue at a tint and gains a
  * hairline ring. It stays unmistakably clearer than the enabled state, which is
- * solid accent with a lit shadow. Busy is a third state and the brightest of the
+ * solid accent. Busy is a third state and the brightest of the
  * two inactive ones, because "Checking…" is a word someone is reading.
  */
 const READY_CLASSES =
-  "bg-accent text-on-accent shadow-[0_12px_28px_-12px_color-mix(in_srgb,var(--aulora-accent)_75%,transparent)] hover:brightness-110 active:brightness-95";
+  "bg-accent text-on-accent hover:brightness-95 dark:hover:brightness-110 active:brightness-95";
 const BUSY_CLASSES = "pointer-events-none bg-accent/25 text-text ring-1 ring-inset ring-accent/35";
 const WAITING_CLASSES =
   "cursor-not-allowed bg-accent/[0.14] text-accent-text ring-1 ring-inset ring-accent/25";
@@ -347,7 +333,7 @@ export function AuthButton(props: AuthButtonProps) {
       disabled={isDisabled}
       aria-busy={loading || undefined}
       className={cn(
-        "inline-flex h-12 w-full select-none items-center justify-center gap-2 rounded-full px-5 text-[15px] font-semibold transition",
+        "inline-flex h-12 w-full select-none items-center justify-center gap-2 rounded-input px-5 text-md font-semibold transition",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-bg",
         stateClasses(loading, disabled === true),
         className,

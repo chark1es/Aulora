@@ -33,13 +33,13 @@ export interface AuthScaffoldProps {
 export function AuthScaffold({ children, aura, intro, seed, reduceMotion }: AuthScaffoldProps) {
   return (
     <View className="flex-1 px-4 pb-8 pt-4 min-w-0">
-      <View className="h-[236px] w-full max-w-content self-center overflow-hidden rounded-[28px] border border-border">
+      <View className="h-[180px] w-full max-w-content self-center overflow-hidden rounded-[20px] border border-border">
         {seed !== undefined && (
           <BlobBackdrop seed={seed} {...(reduceMotion !== undefined ? { reduceMotion } : {})} />
         )}
         <View className="flex-1 items-center justify-center min-w-0">{aura}</View>
       </View>
-      <View className="w-full max-w-content gap-7 self-center px-2 pt-8">
+      <View className="w-full max-w-content gap-6 self-center px-2 pt-6">
         {intro !== undefined && <View className="items-stretch">{intro}</View>}
         {children}
       </View>

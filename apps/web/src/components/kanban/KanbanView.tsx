@@ -73,7 +73,7 @@ function BoardBody({ ctl }: { ctl: BoardController }) {
 function KanbanContent(props: KanbanProps) {
   const ctl = useBoard(props);
   return (
-    <section className="pane flex min-h-0 min-w-0 flex-1 flex-col" aria-label="Kanban board">
+    <section className="pane addon-pane" aria-label="Kanban board">
       <BoardHeader ctl={ctl} />
       <BoardError ctl={ctl} />
       <BoardBody ctl={ctl} />

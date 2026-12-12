@@ -3,6 +3,7 @@ export type ThemeName = "dark" | "light";
 export const COLOR_TOKENS = [
   "bg",
   "grid-dot",
+  "success",
   "surface-1",
   "surface-2",
   "surface-3",
@@ -30,14 +31,6 @@ export type Palette = { readonly [K in ColorToken]: string };
 export const IDLE_COLOR = "#E8A33B";
 
 /**
- * Marks a message that pings the viewer (`@everyone`, `@here`, a role or their
- * name): a warm gold bar and a faint wash, readable on both themes without
- * competing with the Ember accent.
- */
-export const MENTION_COLOR = "#E8A33B";
-export const MENTION_BACKGROUND = "rgba(232, 163, 59, 0.14)";
-
-/**
  * Dark theme ("Loam"): Apple-style system neutrals (near-black window, lighter
  * elevated surfaces) with Ember kept as a signal, not a wash. `accent` is the
  * lighter Ember used by the native clients so dark text on it clears 8:1, and
@@ -46,6 +39,7 @@ export const MENTION_BACKGROUND = "rgba(232, 163, 59, 0.14)";
 export const darkPalette = {
   bg: "#1C1C1E",
   "grid-dot": "#2C2C2E",
+  success: "#4CD964",
   "surface-1": "#242426",
   "surface-2": "#2C2C2E",
   "surface-3": "#3A3A3C",
@@ -54,7 +48,7 @@ export const darkPalette = {
   "text-muted": "#A6A6AE",
   accent: "#FF9B68",
   "accent-text": "#FFD0B8",
-  "accent-soft": "#FF9B6824",
+  "accent-soft": "#FF9B6818",
   "on-accent": "#1C1C1E",
   secondary: "#4CD964",
   "secondary-text": "#9DEDAA",
@@ -73,6 +67,7 @@ export const darkPalette = {
 export const lightPalette = {
   bg: "#F2F2F7",
   "grid-dot": "#E5E5EA",
+  success: "#1F7A36",
   "surface-1": "#F7F7FA",
   "surface-2": "#FFFFFF",
   "surface-3": "#EFEFF4",

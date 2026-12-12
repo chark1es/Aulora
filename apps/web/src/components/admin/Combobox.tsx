@@ -308,7 +308,7 @@ function ComboboxPopover(props: ComboboxPopoverProps) {
     listRef,
   } = props;
   return (
-    <div className="absolute left-0 right-0 top-[calc(100%+4px)] z-40 animate-pop-in overflow-hidden rounded-[10px] border border-border bg-surface-2 shadow-2xl shadow-black/25">
+    <div className="absolute left-0 right-0 top-[calc(100%+4px)] z-40 animate-pop-in overflow-hidden rounded-[10px] bg-surface-2 shadow-popup">
       <ComboboxSearch
         listId={listId}
         label={label}
