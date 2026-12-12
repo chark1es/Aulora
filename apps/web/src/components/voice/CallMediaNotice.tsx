@@ -22,8 +22,8 @@ export function CallMediaNotice({ compact = false }: { readonly compact?: boolea
     <div
       role="status"
       className={cn(
-        "flex items-center gap-2 rounded-[8px] border border-idle/30 bg-idle/10 text-idle",
-        compact ? "px-2 py-1 text-[11px]" : "mx-3 mt-2 px-3 py-2 text-[12px]",
+        "flex items-center gap-2 rounded-input border border-idle/30 bg-idle/10 text-text",
+        compact ? "px-2 py-1.5 text-xs" : "mx-3 mt-2 px-3 py-2.5 text-sm",
       )}
     >
       <Icon
@@ -46,7 +46,7 @@ export function CallMediaNotice({ compact = false }: { readonly compact?: boolea
           <button
             type="button"
             aria-label="Dismiss"
-            className="shrink-0 rounded-[6px] p-0.5 hover:bg-idle/15 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+            className="shrink-0 rounded-sm p-1.5 hover:bg-idle/15 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
             onClick={() => {
               voice.dismissQualityNotice();
             }}

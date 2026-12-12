@@ -2550,10 +2550,10 @@ function ChatViewContent({
         {voice.error !== null && (
           <div
             role="alert"
-            className="fixed bottom-4 left-1/2 z-[75] flex -translate-x-1/2 items-center gap-3 rounded-[10px] border border-danger/30 bg-surface-2 px-4 py-2.5 text-[13px] text-text shadow-2xl shadow-black/30"
+            className="fixed bottom-4 left-1/2 z-[75] flex w-max max-w-[calc(100vw-24px)] -translate-x-1/2 items-center gap-3 rounded-card bg-surface-2 px-4 py-3 text-sm text-text shadow-popup"
           >
             <Icon name="phone-off" size={16} className="shrink-0 text-danger" />
-            <span className="max-w-[420px]">{voice.error}</span>
+            <span className="min-w-0 max-w-[420px] break-words">{voice.error}</span>
             <button
               type="button"
               aria-label="Dismiss call error"

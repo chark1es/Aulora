@@ -137,7 +137,7 @@ export function SearchPanel({
     <div
       className={cn(
         "fixed inset-0 z-40 flex items-start justify-center px-4 pt-[12vh]",
-        "bg-black/25 backdrop-blur-[3px] dark:bg-black/45",
+        "bg-black/30 backdrop-blur-[2px] dark:bg-black/55",
         "transition-opacity duration-[160ms] motion-reduce:transition-none",
         entered ? "opacity-100" : "opacity-0",
       )}
@@ -184,13 +184,16 @@ export function SearchPanel({
                 choose(entries.at(active));
               }
             }}
-            className="h-12 flex-1 bg-transparent text-[15px] text-text placeholder:text-text-muted focus-visible:outline-none"
+            className="h-14 min-w-0 flex-1 bg-transparent text-[15px] text-text placeholder:text-text-muted focus-visible:outline-none"
           />
           {searching && <Spinner size={18} label="Searching" />}
           <Kbd size="sm">esc</Kbd>
         </div>
 
-        <div ref={resultsRef} className="max-h-[min(60vh,440px)] overflow-y-auto p-2">
+        <div
+          ref={resultsRef}
+          className="max-h-[min(65dvh,520px)] overflow-y-auto overscroll-contain p-2"
+        >
           {matches.length > 0 && <SectionTitle>Conversations</SectionTitle>}
           <ul>
             {matches.map((channel, index) => {
@@ -208,23 +211,23 @@ export function SearchPanel({
                     }}
                     data-active={active === index ? "" : undefined}
                     className={cn(
-                      "flex w-full items-center gap-3 rounded-[8px] px-2.5 py-2 text-left",
+                      "flex min-h-9 w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left",
                       active === index ? "bg-accent-soft" : "hover:bg-surface-3",
                     )}
                   >
                     {channel.kind === "dm" ? (
-                      <PresenceAvatar userId={partner ?? ownUserId} size={28} />
+                      <PresenceAvatar userId={partner ?? ownUserId} size={20} />
                     ) : channel.kind === "group_dm" ? (
-                      <GroupAvatar userIds={others} size={28} />
+                      <GroupAvatar userIds={others} size={20} />
                     ) : (
-                      <span className="flex h-7 w-7 items-center justify-center rounded-[6px] bg-surface-3 text-text-muted">
+                      <span className="flex size-5 shrink-0 items-center justify-center text-text-muted">
                         <Icon
                           name={channel.kind === "announcement" ? "announce" : "hash"}
                           size={15}
                         />
                       </span>
                     )}
-                    <span className="flex-1 truncate text-sm font-medium text-text">
+                    <span className="flex-1 truncate text-base font-medium text-text">
                       {titles.get(channel.id) ?? channel.name}
                     </span>
                     {active === index && (
@@ -255,14 +258,14 @@ export function SearchPanel({
                         }}
                         data-active={active === index ? "" : undefined}
                         className={cn(
-                          "flex w-full items-center gap-3 rounded-[8px] px-2.5 py-2 text-left",
+                          "flex min-h-9 w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left",
                           active === index ? "bg-accent-soft" : "hover:bg-surface-3",
                         )}
                       >
-                        <span className="flex h-7 w-7 items-center justify-center rounded-[6px] bg-surface-3 text-text-muted">
+                        <span className="flex size-5 shrink-0 items-center justify-center text-text-muted">
                           {view.icon}
                         </span>
-                        <span className="flex-1 truncate text-sm font-medium text-text">
+                        <span className="flex-1 truncate text-base font-medium text-text">
                           {view.label}
                         </span>
                         {active === index && (
@@ -278,9 +281,8 @@ export function SearchPanel({
 
           {trimmed.length === 0 ? (
             <p className="flex items-center gap-2 px-3 pb-2 pt-3 text-xs text-text-muted">
-              <Icon name="lock" size={12} className="text-secondary-text" />
-              Search runs on this device over content the server decrypted for it. Nothing is sent
-              to the server.
+              <Icon name="lock" size={13} />
+              Searched on this device
             </p>
           ) : (
             <>
@@ -310,7 +312,7 @@ export function SearchPanel({
                             active === index ? "bg-accent-soft" : "hover:bg-surface-3",
                           )}
                         >
-                          <PresenceAvatar userId={hit.authorId} size={28} />
+                          <PresenceAvatar userId={hit.authorId} size={20} />
                           <span className="min-w-0 flex-1">
                             <span className="flex items-baseline gap-2 text-xs">
                               <span className="font-semibold text-text">
@@ -357,9 +359,5 @@ export function SearchPanel({
 }
 
 function SectionTitle({ children }: { readonly children: string }) {
-  return (
-    <h3 className="px-2.5 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-[0.06em] text-text-muted">
-      {children}
-    </h3>
-  );
+  return <h3 className="px-2.5 pb-1 pt-2 section-label">{children}</h3>;
 }

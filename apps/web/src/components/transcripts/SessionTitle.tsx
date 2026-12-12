@@ -37,7 +37,7 @@ export function SessionTitle({
   return (
     <div className="min-w-0">
       <div className="flex min-w-0 items-center gap-1.5">
-        <h2 className="truncate text-[18px] font-semibold tracking-[-0.01em] text-text">{title}</h2>
+        <h2 className="truncate text-[18px] font-semibold tracking-heading text-text">{title}</h2>
         {canEdit && (
           <IconButton label="Rename transcript" size="sm" onClick={onEdit}>
             <Icon name="pencil" size={14} />

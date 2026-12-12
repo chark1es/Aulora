@@ -5,6 +5,7 @@ import {
   Permission,
   parseTranscriptSummary,
   TRANSCRIPTION_MAX_LIST_SESSIONS,
+  timeAgo,
 } from "@aulora/core";
 import {
   Badge,
@@ -14,10 +15,12 @@ import {
   EmptyState,
   Icon,
   IconButton,
+  SearchInput,
   Spinner,
   Text,
 } from "@aulora/ui-web";
 import { useMutation, useQuery } from "convex/react";
+import type { FunctionReturnType } from "convex/server";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { api } from "../../../../../packages/convex/convex/_generated/api";
 import {
@@ -26,6 +29,7 @@ import {
   subscribeTranscriptNavigation,
 } from "../../lib/transcription/transcript-navigation";
 import { AddonBoundary } from "../addons/AddonBoundary";
+import { useNow } from "../scheduled/use-now";
 import { SessionTitle } from "./SessionTitle";
 import { SummaryEditor } from "./SummaryEditor";
 import { SummaryView } from "./SummaryView";
@@ -49,14 +53,57 @@ export function TranscriptsView(props: TranscriptsViewProps) {
   );
 }
 
+function TranscriptLabel({
+  session,
+  channel,
+  selected,
+}: {
+  readonly session: FunctionReturnType<typeof api.transcription.listSessions>[number];
+  readonly channel: string;
+  readonly selected: boolean;
+}) {
+  return (
+    <span className="min-w-0">
+      <span className="flex items-center gap-2">
+        <span
+          className={cn(
+            "min-w-0 truncate text-base font-semibold",
+            selected ? "text-accent-text" : "text-text",
+          )}
+        >
+          {session.title ?? channel}
+        </span>
+        {session.status === "active" && <Badge tone="success">Live</Badge>}
+        {session.status === "ending" && <Badge>Finishing</Badge>}
+        {session.status === "failed" && <Badge tone="danger">Failed</Badge>}
+      </span>
+      {session.title != null && (
+        <span className="mt-0.5 block truncate text-xs text-text-muted">{channel}</span>
+      )}
+    </span>
+  );
+}
+
 function TranscriptsBody({ permissions, titles, onBack }: TranscriptsViewProps) {
   const sessions = useQuery(api.transcription.listSessions, {
     limit: TRANSCRIPTION_MAX_LIST_SESSIONS,
   });
+  const [filter, setFilter] = useState("");
+  const query = filter.trim().toLowerCase();
+  const visible =
+    sessions?.filter(
+      (session) =>
+        !query ||
+        [session.title, sessionTitle(session.channelId, titles)].some((label) =>
+          label?.toLowerCase().includes(query),
+        ),
+    ) ?? [];
   const [openId, setOpenId] = useState<string | null>(null);
   // The detail loads the session on its own, so a request for one older than the
   // listed window (the newest TRANSCRIPTION_MAX_LIST_SESSIONS) still opens.
   const open = sessions === undefined || openId === null ? null : { id: openId };
+
+  const now = useNow(60_000, open !== null);
 
   // A request from elsewhere in the app (the call-ended toast, the live panel)
   // to show one session. Works whether this surface was just mounted or kept.
@@ -73,12 +120,11 @@ function TranscriptsBody({ permissions, titles, onBack }: TranscriptsViewProps) 
   }, [request]);
 
   return (
-    <section className="pane flex min-h-0 min-w-0 flex-1 flex-col" aria-label="Transcripts">
-      <header className="material-chrome relative z-30 flex min-h-[52px] shrink-0 items-center gap-2 border-b border-border px-3 py-2">
+    <section className="pane addon-pane" aria-label="Transcripts">
+      <header className="pane-header relative z-30">
         <IconButton
           label={open !== null ? "Back to transcripts" : "Back to chat"}
           size="sm"
-          className={open !== null ? "" : "md:hidden"}
           onClick={() => {
             if (open !== null) {
               setOpenId(null);
@@ -89,8 +135,8 @@ function TranscriptsBody({ permissions, titles, onBack }: TranscriptsViewProps) 
         >
           <Icon name="chevron-left" size={18} />
         </IconButton>
-        <Icon name="message" size={18} className="text-accent-text" />
-        <h1 className="min-w-0 truncate text-[15px] font-semibold">Transcripts</h1>
+        <Icon name="message" size={18} className="text-text-muted" />
+        <h1 className="min-w-0 pane-title">Transcripts</h1>
       </header>
 
       {sessions === undefined ? (
@@ -107,61 +153,87 @@ function TranscriptsBody({ permissions, titles, onBack }: TranscriptsViewProps) 
         </div>
       ) : (
         <div className="flex min-h-0 flex-1">
-          <ul
-            aria-label="Transcribed calls"
+          <div
             className={cn(
-              "min-h-0 w-full shrink-0 overflow-y-auto border-border p-2 md:w-[300px] md:border-r",
-              open !== null && "hidden md:block",
+              "min-h-0 shrink-0 flex-col",
+              open === null
+                ? "mx-auto flex w-full max-w-[960px] px-3 py-5 addon-split:px-6 addon-split:py-8"
+                : "hidden w-[304px] border-r border-border p-3 addon-split:flex",
             )}
           >
-            {sessions.map((session) => {
-              const selected = session.id === openId;
-              return (
-                <li key={session.id}>
-                  <button
-                    type="button"
-                    aria-current={selected ? "true" : undefined}
-                    onClick={() => {
-                      setOpenId(session.id);
-                    }}
-                    className={cn(
-                      "flex w-full flex-col gap-0.5 rounded-[10px] px-3 py-2.5 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
-                      selected ? "bg-accent/10" : "hover:bg-surface-2",
-                    )}
-                  >
-                    <span className="flex items-center gap-2">
-                      <span className="min-w-0 flex-1 truncate text-[13.5px] font-medium text-text">
-                        {session.title ?? sessionTitle(session.channelId, titles)}
-                      </span>
-                      {session.status === "active" && <Badge tone="success">Live</Badge>}
-                      {session.status === "ending" && <Badge>Finishing</Badge>}
-                      {session.status === "failed" && <Badge tone="danger">Failed</Badge>}
-                    </span>
-                    {session.title != null && (
-                      <span className="truncate text-[12px] text-text-muted">
-                        {sessionTitle(session.channelId, titles)}
-                      </span>
-                    )}
-                    <span className="text-[12px] tabular-nums text-text-muted">
-                      {formatLocalDateTime(session.startedAt)}
-                    </span>
-                    <span className="text-[12px] text-text-muted">
-                      {formatSessionLength(session.startedAt, session.endedAt)} ·{" "}
-                      {session.segmentCount} {session.segmentCount === 1 ? "line" : "lines"}
-                    </span>
-                  </button>
+            <SearchInput
+              label="Filter transcripts"
+              placeholder="Filter by call or channel"
+              value={filter}
+              onChange={setFilter}
+              size={open === null ? "md" : "sm"}
+            />
+            <ul
+              aria-label="Transcribed calls"
+              className={cn(
+                "mt-3 min-h-0 overflow-y-auto",
+                open === null
+                  ? "divide-y divide-border rounded-card border border-border bg-surface-2"
+                  : "space-y-1",
+              )}
+            >
+              {visible.length === 0 && (
+                <li className="p-5 text-center text-sm text-text-muted" role="status">
+                  {query ? "No matching calls" : "No recent calls"}
                 </li>
-              );
-            })}
-          </ul>
-          <div className={cn("min-h-0 min-w-0 flex-1", open === null && "hidden md:block")}>
-            {open === null ? (
-              <div className="flex h-full items-center justify-center p-6">
-                <Text tone="muted" size="sm">
-                  Choose a call to read its transcript.
-                </Text>
-              </div>
-            ) : (
+              )}
+              {visible.map((session) => {
+                const selected = session.id === openId;
+                return (
+                  <li key={session.id}>
+                    <button
+                      type="button"
+                      aria-current={selected ? "true" : undefined}
+                      onClick={() => {
+                        setOpenId(session.id);
+                      }}
+                      className={cn(
+                        "grid w-full items-center gap-x-4 gap-y-1 px-3 py-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent",
+                        open === null
+                          ? "grid-cols-[minmax(0,1fr)_auto] p-4 addon-split:grid-cols-[minmax(0,1fr)_210px_144px_auto] addon-split:p-5"
+                          : "grid-cols-1 rounded-input",
+                        selected ? "bg-surface-3" : "hover:bg-surface-2",
+                      )}
+                    >
+                      <TranscriptLabel
+                        session={session}
+                        channel={sessionTitle(session.channelId, titles)}
+                        selected={selected}
+                      />
+                      {open === null && (
+                        <span className="col-start-1 text-sm tabular-nums text-text-muted addon-split:col-auto">
+                          {formatLocalDateTime(session.startedAt)}
+                        </span>
+                      )}
+                      <span className="col-start-1 text-sm tabular-nums text-text-muted addon-split:col-auto">
+                        {open !== null && (
+                          <span title={formatLocalDateTime(session.startedAt)}>
+                            {timeAgo(session.startedAt, now)} ·{" "}
+                          </span>
+                        )}
+                        {formatSessionLength(session.startedAt, session.endedAt)} ·{" "}
+                        {session.segmentCount} {session.segmentCount === 1 ? "line" : "lines"}
+                      </span>
+                      {open === null && (
+                        <Icon
+                          name="chevron-right"
+                          size={16}
+                          className="col-start-2 row-start-1 row-span-3 text-text-muted addon-split:col-auto addon-split:row-auto"
+                        />
+                      )}
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+          {open !== null && (
+            <div className="min-h-0 min-w-0 flex-1 bg-chat">
               <SessionDetail
                 key={open.id}
                 sessionId={open.id}
@@ -172,8 +244,8 @@ function TranscriptsBody({ permissions, titles, onBack }: TranscriptsViewProps) 
                   setOpenId(null);
                 }}
               />
-            )}
-          </div>
+            </div>
+          )}
         </div>
       )}
     </section>
@@ -298,8 +370,8 @@ function SessionDetail({
 
   return (
     <div className="h-full overflow-y-auto">
-      <div className="mx-auto flex w-full max-w-[760px] flex-col gap-7 px-5 py-6">
-        <header className="flex flex-wrap items-start gap-3">
+      <div className="mx-auto flex w-full max-w-[800px] flex-col gap-6 px-5 py-6 addon-split:px-8 addon-split:py-8">
+        <header className="flex flex-wrap items-start gap-3 border-b border-border pb-5">
           <div className="min-w-0 flex-1">
             <SessionTitle
               title={title}
@@ -317,7 +389,7 @@ function SessionDetail({
               }}
               onRename={rename}
             />
-            <p className="mt-0.5 text-[12.5px] tabular-nums text-text-muted">
+            <p className="mt-2 text-sm tabular-nums text-text-muted">
               {formatLocalDateTime(session.startedAt)} ·{" "}
               {formatSessionLength(session.startedAt, session.endedAt)}
               {session.status === "active"
@@ -354,7 +426,7 @@ function SessionDetail({
 
         <section aria-labelledby="summary-heading" className="flex flex-col gap-3">
           <div className="flex items-center gap-3">
-            <h3 id="summary-heading" className="text-[14px] font-semibold text-text">
+            <h3 id="summary-heading" className="text-lg font-semibold text-text">
               Summary
             </h3>
             <span className="flex-1" />
@@ -450,7 +522,7 @@ function SessionDetail({
         </section>
 
         <section aria-labelledby="transcript-heading" className="flex flex-col gap-2">
-          <h3 id="transcript-heading" className="text-[14px] font-semibold text-text">
+          <h3 id="transcript-heading" className="text-lg font-semibold text-text">
             Transcript
           </h3>
           <TranscriptBody sessionId={sessionId} canEdit={canEdit} />

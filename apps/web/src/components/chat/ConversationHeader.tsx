@@ -63,7 +63,7 @@ export function ConversationHeader({
   }
 
   return (
-    <header className="material-chrome flex h-[52px] shrink-0 items-center gap-2.5 border-b border-border px-3 sm:px-4">
+    <header className="pane-header">
       {onBack !== undefined && (
         <span className="md:hidden">
           <HeaderAction label="Back to conversations" onClick={onBack}>
@@ -88,8 +88,8 @@ export function ConversationHeader({
         />
       )}
       <div className="min-w-0 flex-1">
-        <h2 className="truncate text-[14px] font-semibold tracking-[-0.01em] text-text">{title}</h2>
-        <p className="truncate text-[11px] text-text-muted">{subtitle}</p>
+        <h2 className="pane-title">{title}</h2>
+        <p className="truncate text-xs text-text-muted">{subtitle}</p>
       </div>
       <div className="flex items-center gap-0.5">
         <HeaderAction label="Search messages" onClick={onOpenSearch}>
@@ -155,9 +155,9 @@ function HeaderAction({
       aria-pressed={pressed}
       onClick={onClick}
       className={cn(
-        "flex h-8 w-8 items-center justify-center rounded-[8px] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
+        "flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-[8px] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
         pressed === true
-          ? "bg-surface-3 text-accent"
+          ? "bg-accent-soft text-accent-text"
           : "text-text-muted hover:bg-surface-3 hover:text-text",
       )}
     >

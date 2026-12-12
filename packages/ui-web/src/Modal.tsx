@@ -19,7 +19,7 @@ export interface ModalProps {
   readonly label: string;
   readonly title?: string;
   readonly description?: string;
-  /** Leading element beside the title. A bare {@link Icon} is tinted by `tone`. */
+  /** Optional identity beside the title, such as a member avatar. */
   readonly icon?: ReactNode;
   readonly children: ReactNode;
   /** Footer actions, usually buttons. */
@@ -27,8 +27,6 @@ export interface ModalProps {
   readonly size?: "sm" | "md" | "lg";
   readonly className?: string;
   readonly backdropClassName?: string;
-  /** `danger` tints an icon tile and is used by destructive confirms. */
-  readonly tone?: "default" | "danger";
   /** Hides the corner close button, for a fully custom action row. */
   readonly hideClose?: boolean;
   /** Hides the title block, for sheet-style dialogs such as an incoming call. */
@@ -212,11 +210,11 @@ export function Field({
 } & HTMLAttributes<HTMLDivElement>) {
   return (
     <div className={cn("flex flex-col gap-1.5", className)} {...rest}>
-      <span className="text-[12.5px] font-medium text-text">{label}</span>
+      <span className="text-sm font-medium text-text">{label}</span>
       {children}
-      {hint !== undefined && <span className="text-[12px] text-text-muted">{hint}</span>}
+      {hint !== undefined && <span className="text-xs text-text-muted">{hint}</span>}
       {error !== undefined && (
-        <span role="alert" className="text-[12px] text-danger-text">
+        <span role="alert" className="text-xs text-danger-text">
           {error}
         </span>
       )}
@@ -239,7 +237,7 @@ export function ModalFooter({
   return (
     <>
       {destructive !== undefined && (
-        <span className="mr-auto flex items-center gap-2">{destructive}</span>
+        <span className="mr-auto flex items-center gap-2 max-sm:basis-full">{destructive}</span>
       )}
       {children}
     </>

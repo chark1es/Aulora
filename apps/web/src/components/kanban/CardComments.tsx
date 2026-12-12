@@ -241,7 +241,7 @@ export function CardActivity({ editor }: Props) {
       </button>
       {shown && (
         <>
-          <ol className="stagger flex flex-col gap-1.5 border-l border-border pl-3">
+          <ol className="flex flex-col gap-1.5 border-l border-border pl-3">
             {history?.map((entry) => (
               <li key={entry.id} className="text-xs text-text-muted">
                 <span className="font-medium text-text">{editor.memberName(entry.actorId)}</span>{" "}

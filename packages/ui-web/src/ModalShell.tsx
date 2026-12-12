@@ -1,21 +1,22 @@
 /* eslint-disable no-unused-vars -- the base rule reports parameter names in type signatures; Biome checks real unused code */
-import { isValidElement, type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
 import { cn } from "./cn";
 import { Icon } from "./Icon";
 import type { ModalProps } from "./Modal";
 
 const SIZE = new Map<NonNullable<ModalProps["size"]>, string>([
-  ["sm", "sm:max-w-[400px] sm:rounded-[16px]"],
-  ["md", "sm:max-w-[520px] sm:rounded-[16px]"],
-  ["lg", "sm:max-w-[720px] sm:rounded-[18px]"],
+  ["sm", "sm:max-w-[400px]"],
+  ["md", "sm:max-w-[520px]"],
+  ["lg", "sm:max-w-[720px]"],
 ]);
 
 /**
  * One elevation for every dialog: a hairline drawn inside the shadow stack, a
  * tight contact shadow and a wide ambient shadow. No separate border class.
  */
-export const MODAL_SHADOW =
-  "shadow-[0_0_0_1px_color-mix(in_srgb,var(--aulora-text)_8%,transparent),0_2px_6px_-2px_rgba(0,0,0,0.18),0_28px_70px_-20px_rgba(0,0,0,0.5)]";
+export const MODAL_SHADOW = "shadow-dialog";
+/** Menus sit one level closer to the workspace than a modal. */
+export const POPUP_SHADOW = "shadow-popup";
 
 /** True while the scroll body has more content than it can show. */
 function useBodyOverflow(scrollRef: RefObject<HTMLDivElement | null>) {
@@ -47,37 +48,11 @@ function useBodyOverflow(scrollRef: RefObject<HTMLDivElement | null>) {
   return overflowing;
 }
 
-/** A bare icon gets the shared 36px tile; pre-styled nodes pass through. */
-function ModalIcon({
-  icon,
-  tone,
-}: {
-  readonly icon: ReactNode;
-  readonly tone: NonNullable<ModalProps["tone"]>;
-}) {
-  if (isValidElement(icon) && icon.type === Icon) {
-    return (
-      <span
-        className={cn(
-          "flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px]",
-          tone === "danger"
-            ? "bg-danger/[0.12] text-danger-text"
-            : "bg-accent/[0.12] text-accent-text",
-        )}
-      >
-        {icon}
-      </span>
-    );
-  }
-  return <span className="shrink-0">{icon}</span>;
-}
-
 interface ModalHeaderProps {
   readonly label: string;
   readonly title?: string;
   readonly description?: string;
   readonly icon?: ReactNode;
-  readonly tone: NonNullable<ModalProps["tone"]>;
   readonly hideClose: boolean;
   readonly titleId: string;
   readonly descriptionId: string;
@@ -85,26 +60,16 @@ interface ModalHeaderProps {
 }
 
 function ModalHeader(props: ModalHeaderProps) {
-  const { label, title, description, icon, tone, hideClose, titleId, descriptionId, onClose } =
-    props;
-  // A lone title centers on the 36px icon tile; with a description the pair hangs from its top.
-  const tiled = icon !== undefined;
-  const centered = tiled && description === undefined;
+  const { label, title, description, icon, hideClose, titleId, descriptionId, onClose } = props;
   return (
-    <header className="flex shrink-0 items-start gap-3 px-6 pb-4 pt-6">
-      {tiled && <ModalIcon icon={icon} tone={tone} />}
+    <header className="flex shrink-0 items-start gap-3 px-4 pb-3 pt-4 sm:px-6 sm:pt-5">
+      {icon && <span className="shrink-0">{icon}</span>}
       <div className="min-w-0 flex-1">
-        <h2
-          id={titleId}
-          className={cn(
-            "text-[17px] font-semibold leading-6 tracking-[-0.015em] text-text",
-            centered && "flex min-h-9 items-center",
-          )}
-        >
+        <h2 id={titleId} className="text-[18px] font-semibold leading-6 tracking-heading text-text">
           {title ?? label}
         </h2>
         {description !== undefined && (
-          <p id={descriptionId} className="mt-1 text-[13.5px] leading-relaxed text-text-muted">
+          <p id={descriptionId} className="mt-1 text-base leading-normal text-text-muted">
             {description}
           </p>
         )}
@@ -115,12 +80,9 @@ function ModalHeader(props: ModalHeaderProps) {
           aria-label="Close"
           data-modal-close=""
           onClick={onClose}
-          className={cn(
-            "-mr-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] text-text-muted transition hover:bg-surface-3 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent active:bg-surface-3/80",
-            centered ? "mt-1" : "-mt-0.5",
-          )}
+          className="-mr-1 -mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-[7px] text-text-muted transition hover:bg-surface-3 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent active:bg-surface-3/80"
         >
-          <Icon name="x" size={16} />
+          <Icon name="x" size={18} />
         </button>
       )}
     </header>
@@ -142,9 +104,9 @@ function ModalBody({
     <div
       ref={scrollRef}
       className={cn(
-        "min-h-0 flex-1 overflow-y-auto px-6",
-        hideHeader ? "pt-6" : "pt-0",
-        hasFooter ? "pb-5" : "pb-6",
+        "min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 sm:px-6",
+        hideHeader ? "pt-6" : "pt-1",
+        hasFooter ? "pb-4" : "pb-6",
       )}
     >
       {children}
@@ -162,9 +124,9 @@ function ModalActions({
   return (
     <footer
       className={cn(
-        "flex shrink-0 items-center justify-end gap-2 px-6 pb-6 pt-4",
-        "max-sm:[&>button]:flex-1",
-        overflowing && "border-t border-border/60",
+        "flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-border/75 bg-surface-1 px-4 py-4 sm:px-6",
+        "max-sm:[&>button]:min-h-10 max-sm:[&>button]:flex-1",
+        overflowing && "shadow-[0_-4px_12px_-6px_rgb(0_0_0/0.12)]",
       )}
     >
       {children}
@@ -223,7 +185,6 @@ function ModalPanel(props: ModalPanelProps) {
           {...(title !== undefined ? { title } : {})}
           {...(description !== undefined ? { description } : {})}
           {...(props.icon !== undefined ? { icon: props.icon } : {})}
-          tone={props.tone ?? "default"}
           hideClose={props.hideClose === true}
           titleId={props.titleId}
           descriptionId={props.descriptionId}
@@ -253,7 +214,7 @@ function ModalSurface(props: ModalPanelProps) {
       data-modal-backdrop=""
       className={cn(
         "fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:px-4",
-        props.backdropClassName ?? "bg-black/25 backdrop-blur-[3px] dark:bg-black/45",
+        props.backdropClassName ?? "bg-black/30 backdrop-blur-[2px] dark:bg-black/55",
         "transition-opacity duration-[160ms] motion-reduce:transition-none",
         entered ? "opacity-100" : "opacity-0",
       )}

@@ -16,7 +16,7 @@ const PRIORITY_INFO = new Map<Card["priority"], PriorityInfo>([
   ["none", NO_PRIORITY],
   ["low", { label: "Low", tone: "text-text-muted" }],
   ["medium", { label: "Medium", tone: "text-idle" }],
-  ["high", { label: "High", tone: "text-accent-text" }],
+  ["high", { label: "High", tone: "text-text" }],
   ["urgent", { label: "Urgent", tone: "text-danger-text" }],
 ]);
 
@@ -63,10 +63,7 @@ export { timeAgo };
 
 export function LabelChip({ name, color }: { name: string; color: string }) {
   return (
-    <span
-      className="inline-flex max-w-full items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium text-text"
-      style={{ backgroundColor: `color-mix(in srgb, ${color} 18%, transparent)` }}
-    >
+    <span className="inline-flex min-w-0 max-w-full items-center gap-1.5 text-xs font-medium text-text-muted">
       <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ backgroundColor: color }} />
       <span className="truncate">{name}</span>
     </span>
@@ -144,7 +141,7 @@ export function usePopover() {
 }
 
 export const popoverPanel =
-  "absolute top-[calc(100%+4px)] z-40 w-max min-w-[220px] max-w-[min(320px,calc(100vw-32px))] animate-pop-in rounded-[10px] border border-border bg-surface-2 p-1 shadow-2xl shadow-black/25";
+  "absolute top-[calc(100%+4px)] z-40 w-max min-w-[220px] max-w-[min(320px,calc(100vw-32px))] animate-pop-in rounded-[10px] bg-surface-2 p-1 shadow-popup";
 export const menuRow =
   "flex w-full items-center gap-2.5 rounded-[7px] px-2 py-1.5 text-left text-[13px] text-text transition hover:bg-surface-3 focus-visible:bg-surface-3 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-40";
 
@@ -267,7 +264,7 @@ export function ChecklistMenu({
 export function filterChip(active: boolean) {
   return (open: boolean) =>
     cn(
-      "flex h-8 items-center gap-1.5 rounded-[8px] border px-2.5 text-[13px] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
+      "flex h-8 items-center gap-1.5 rounded-[8px] border px-2.5 addon-compact:h-9 addon-compact:gap-1 addon-compact:px-1.5 addon-compact:border-transparent addon-compact:bg-transparent addon-compact:text-xs text-[13px] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
       active
         ? "border-accent/50 bg-accent-soft text-text"
         : "border-border bg-surface-2 text-text-muted hover:bg-surface-3 hover:text-text",
@@ -287,14 +284,14 @@ export function FilterTrigger({
 }) {
   return (
     <>
-      <Icon name={icon} size={14} />
+      <Icon name={icon} size={14} className="addon-compact:hidden" />
       <CapText>{label}</CapText>
       {count > 0 && (
         <span className="flex h-4 min-w-4 animate-scale-in items-center justify-center rounded-full bg-accent px-1 text-[10px] font-semibold text-on-accent">
           <CapText>{count}</CapText>
         </span>
       )}
-      <Icon name="chevron-down" size={12} className="text-text-muted" />
+      <Icon name="chevron-down" size={12} className="shrink-0 text-text-muted" />
     </>
   );
 }

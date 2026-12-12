@@ -23,11 +23,11 @@ export function SettingsSection({
 }: SettingsSectionProps) {
   return (
     <section className={cn("flex flex-col gap-3", className)}>
-      <div className="flex items-baseline justify-between gap-3">
+      <div className="flex flex-wrap items-baseline justify-between gap-3">
         <div className="min-w-0">
-          <h2 className="text-[14px] font-semibold text-text">{title}</h2>
+          <h2 className="text-lg font-semibold tracking-heading text-text">{title}</h2>
           {description !== undefined && (
-            <p className="mt-0.5 text-[12px] leading-snug text-text-muted">{description}</p>
+            <p className="mt-1 text-sm leading-normal text-text-muted">{description}</p>
           )}
         </div>
         {trailing !== undefined && (

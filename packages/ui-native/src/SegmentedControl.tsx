@@ -40,7 +40,12 @@ export function SegmentedControl<T extends string>(props: SegmentedControlProps<
             }}
             className={segmentedOptionClass({ active, disabled })}
           >
-            <Text size="sm" tone={active ? "accent" : "muted"} numberOfLines={1}>
+            <Text
+              size="sm"
+              tone={active ? "accent" : "muted"}
+              numberOfLines={2}
+              className={active ? "text-center font-semibold" : "text-center font-medium"}
+            >
               {option.label}
             </Text>
           </Pressable>

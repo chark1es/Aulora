@@ -52,7 +52,7 @@ function ChatConversationHeader({
   const compact = width < 380 || fontScale > 1.3;
   return (
     <View
-      className="flex-row flex-wrap items-center gap-3 border-b border-border px-3 pb-2 pt-1"
+      className="flex-row flex-wrap items-center gap-2 border-b border-border bg-chat px-3 py-2"
       style={compact ? { rowGap: 4 } : undefined}
     >
       <RoundButton
@@ -104,7 +104,7 @@ function ChatHeaderTitle({
     >
       <ChannelIdentityIcon model={model} palette={palette} />
       <View className="min-w-0 flex-1">
-        <Text className="font-semibold" numberOfLines={1} maxFontSizeMultiplier={1.5}>
+        <Text size="base" className="font-semibold" numberOfLines={1} maxFontSizeMultiplier={1.5}>
           {model.channelTitle}
         </Text>
         {model.channelSubtitle !== undefined && model.channelSubtitle.length > 0 && (
@@ -138,7 +138,7 @@ function ChannelIdentityIcon({
   if (channel === undefined || model.isDirect) {
     return null;
   }
-  return <Icon name={channelIconName(channel)} size={20} color={palette["text-muted"]} />;
+  return <Icon name={channelIconName(channel)} size={20} color={palette["accent-text"]} />;
 }
 
 function channelIconName(channel: NonNullable<ChatScreenModel["channel"]>) {

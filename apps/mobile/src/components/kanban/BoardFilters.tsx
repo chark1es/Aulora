@@ -1,4 +1,3 @@
-import type { IconName } from "@aulora/tokens";
 import { Button, CountBadge, Icon, Text, usePalette } from "@aulora/ui-native";
 import { Pressable, View } from "react-native";
 import Animated, { FadeIn, FadeInDown, FadeOut } from "react-native-reanimated";
@@ -9,13 +8,12 @@ import { SearchField } from "./sheets";
 import type { BoardController, OpenSheet } from "./use-board";
 
 interface FilterChipProps {
-  readonly icon: IconName;
   readonly label: string;
   readonly count: number;
   readonly onPress: () => void;
 }
 
-function FilterChip({ icon, label, count, onPress }: FilterChipProps) {
+function FilterChip({ label, count, onPress }: FilterChipProps) {
   const palette = usePalette();
   const active = count > 0;
   const hint = active ? `, ${count} selected` : "";
@@ -25,11 +23,10 @@ function FilterChip({ icon, label, count, onPress }: FilterChipProps) {
       accessibilityLabel={`Filter by ${label.toLowerCase()}${hint}`}
       hitSlop={4}
       onPress={onPress}
-      className={`min-h-9 flex-row items-center gap-1.5 rounded-pill border px-3 active:opacity-70 ${
-        active ? "border-accent bg-accent-soft" : "border-border bg-surface-2"
+      className={`min-h-11 flex-row items-center gap-1 rounded-input px-2 active:opacity-70 ${
+        active ? "bg-accent-soft" : ""
       }`}
     >
-      <Icon name={icon} size={16} color={active ? palette.text : palette["text-muted"]} />
       <Text size="sm" tone={active ? "default" : "muted"}>
         {label}
       </Text>
@@ -81,12 +78,12 @@ export function BoardFilters({
           contentContainerStyle={{
             gap: 8,
             paddingHorizontal: 16,
-            paddingVertical: 8,
+            paddingTop: 4,
+            paddingBottom: 10,
             alignItems: "center",
           }}
         >
           <FilterChip
-            icon="users"
             label="Assignee"
             count={filters.assignees.length}
             onPress={() => {
@@ -94,7 +91,6 @@ export function BoardFilters({
             }}
           />
           <FilterChip
-            icon="label"
             label="Label"
             count={filters.labels.length}
             onPress={() => {
@@ -102,7 +98,6 @@ export function BoardFilters({
             }}
           />
           <FilterChip
-            icon="flag"
             label="Priority"
             count={filters.priorities.length}
             onPress={() => {
@@ -113,7 +108,7 @@ export function BoardFilters({
             <Animated.View entering={FadeIn.duration(160)} exiting={FadeOut.duration(120)}>
               <Pressable
                 accessibilityRole="button"
-                className="min-h-9 justify-center px-2 active:opacity-60"
+                className="min-h-11 justify-center px-2 active:opacity-60"
                 hitSlop={4}
                 onPress={() => {
                   ctl.setFilters(NO_FILTERS);

@@ -7,9 +7,9 @@ import { NoteMarkdown } from "./NoteMarkdown";
 export function NotePreview({ title, body }: { title?: string; body: string }) {
   const heading = (title ?? "").trim();
   return (
-    <article className="flex flex-col gap-3">
+    <article className="flex flex-col gap-5">
       {title !== undefined && (
-        <h2 className="text-xl font-semibold tracking-tight text-text">
+        <h2 className="text-[28px] leading-tight font-semibold tracking-display text-text">
           {heading.length > 0 ? heading : "Untitled note"}
         </h2>
       )}

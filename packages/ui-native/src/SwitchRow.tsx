@@ -42,10 +42,10 @@ export function SwitchRow({
       }}
       className={settingRowClass({ disabled, pressable: true, className: className ?? "" })}
     >
-      <View className="min-w-0 flex-1">
+      <View className="min-w-0 flex-1 gap-0.5">
         <Text className="font-medium">{label}</Text>
         {hasDescription && (
-          <Text size="xs" tone="muted">
+          <Text size="sm" tone="muted" className="leading-5">
             {description}
           </Text>
         )}

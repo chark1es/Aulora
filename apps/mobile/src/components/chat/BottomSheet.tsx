@@ -101,7 +101,7 @@ export function BottomSheet({
       enablePanDownToClose
       animateOnMount={reducedMotion !== true}
       backdropComponent={backdrop}
-      backgroundStyle={{ backgroundColor: palette["surface-1"], borderRadius: 24 }}
+      backgroundStyle={{ backgroundColor: palette["surface-1"], borderRadius: 20 }}
       handleIndicatorStyle={{ backgroundColor: palette["surface-3"], width: 40, height: 5 }}
       keyboardBehavior="interactive"
       keyboardBlurBehavior="restore"
@@ -127,8 +127,8 @@ export function BottomSheet({
           paddingRight: insets.right,
         }}
       >
-        <View style={theme} className="gap-3 px-4">
-          <View className="flex-row items-center gap-3 pb-1 pl-1">
+        <View style={theme} className="gap-4 px-5">
+          <View className="flex-row items-center gap-3 pb-1">
             <View className="min-w-0 flex-1">
               {header ?? (
                 <>
@@ -142,7 +142,7 @@ export function BottomSheet({
                     {title}
                   </Text>
                   {subtitle !== undefined && subtitle.length > 0 && (
-                    <Text size="xs" tone="muted" numberOfLines={1}>
+                    <Text size="sm" tone="muted" className="mt-0.5" numberOfLines={2}>
                       {subtitle}
                     </Text>
                   )}
@@ -154,7 +154,7 @@ export function BottomSheet({
               accessibilityLabel={`Close ${title}`}
               hitSlop={10}
               onPress={() => ref.current?.dismiss()}
-              className="h-8 w-8 items-center justify-center rounded-pill bg-surface-3 active:opacity-70"
+              className="h-9 w-9 items-center justify-center rounded-input bg-surface-3 active:opacity-70"
             >
               <Icon name="x" size={16} color={palette["text-muted"]} />
             </Pressable>

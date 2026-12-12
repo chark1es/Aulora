@@ -3,27 +3,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "../convex/_generated/api";
 import { isSealed } from "../convex/lib/sse";
 import { newTest, seedWorkspace, type Test } from "./helpers";
+import { NOTES_PERMISSIONS, setupNotes } from "./notes-helpers";
 
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
-
-const FULL =
-  Permission.ViewNotes | Permission.CreateNotes | Permission.EditNotes | Permission.DeleteNotes;
-
-async function setup(permissions = FULL) {
-  const t = newTest();
-  await seedWorkspace(t, {
-    everyonePermissions: permissions,
-    members: [{ userId: "alice" }, { userId: "bob" }],
-  });
-  const owner = t.withIdentity({ subject: "owner-1" });
-  await owner.mutation(api.workspaceNotes.setEnabled, { enabled: true });
-  const alice = t.withIdentity({ subject: "alice" });
-  const bob = t.withIdentity({ subject: "bob" });
-  return { t, owner, alice, bob };
-}
 
 async function enable(t: Test, userId = "owner-1") {
   await t
@@ -60,7 +45,7 @@ describe("Notes authorization", () => {
   it("is off by default and only workspace managers may enable it", async () => {
     const t = newTest();
     await seedWorkspace(t, {
-      everyonePermissions: FULL,
+      everyonePermissions: NOTES_PERMISSIONS,
       members: [{ userId: "alice" }],
     });
     expect((await t.query(api.server.publicConfig)).addons.notes).toBe(false);
@@ -83,7 +68,7 @@ describe("Notes authorization", () => {
   });
 
   it("rejects anonymous users, non-members and banned members", async () => {
-    const { t, alice } = await setup();
+    const { t, alice } = await setupNotes();
     await expect(t.query(api.workspaceNotes.overview)).rejects.toThrow("Not authenticated");
     await expect(
       t.withIdentity({ subject: "outsider" }).query(api.workspaceNotes.overview),
@@ -146,7 +131,7 @@ describe("Notes authorization", () => {
   });
 
   it("writes audit rows for enable and destructive actions", async () => {
-    const { t, alice } = await setup();
+    const { t, alice } = await setupNotes();
     const folderId = await alice.mutation(api.workspaceNotes.createFolder, { name: "F" });
     const tagId = await alice.mutation(api.workspaceNotes.createTag, {
       name: "T",
@@ -175,7 +160,7 @@ describe("Notes authorization", () => {
 
 describe("Notes storage and CRUD", () => {
   it("seals all content at rest and never stores plaintext", async () => {
-    const { t, alice } = await setup();
+    const { t, alice } = await setupNotes();
     const folderId = await alice.mutation(api.workspaceNotes.createFolder, {
       name: "CANARY-FOLDER",
     });
@@ -211,7 +196,7 @@ describe("Notes storage and CRUD", () => {
   });
 
   it("round-trips notes and records sealed before/after revisions", async () => {
-    const { t, alice } = await setup();
+    const { t, alice } = await setupNotes();
     const noteId = await alice.mutation(api.workspaceNotes.createNote, {
       title: "Plan",
       body: "one",
@@ -258,7 +243,7 @@ describe("Notes storage and CRUD", () => {
   });
 
   it("keeps the full revision limit and prunes the oldest row when an edit exceeds it", async () => {
-    const { t, alice } = await setup();
+    const { t, alice } = await setupNotes();
     const noteId = await alice.mutation(api.workspaceNotes.createNote, {
       title: "Plan",
       body: "before",
@@ -302,7 +287,7 @@ describe("Notes storage and CRUD", () => {
   });
 
   it("classifies rename, move, tag, content and archive revisions", async () => {
-    const { alice } = await setup();
+    const { alice } = await setupNotes();
     const noteId = await alice.mutation(api.workspaceNotes.createNote, { title: "A", body: "b" });
     const folderId = await alice.mutation(api.workspaceNotes.createFolder, { name: "F" });
     const tagId = await alice.mutation(api.workspaceNotes.createTag, {
@@ -335,7 +320,7 @@ describe("Notes storage and CRUD", () => {
   });
 
   it("enforces folder and tag references and text limits", async () => {
-    const { alice } = await setup();
+    const { alice } = await setupNotes();
     const folderId = await alice.mutation(api.workspaceNotes.createFolder, { name: "F" });
     await alice.mutation(api.workspaceNotes.deleteFolder, { folderId });
     await expect(
@@ -363,7 +348,7 @@ describe("Notes storage and CRUD", () => {
 
 describe("Notes folders and tags", () => {
   it("nests folders, rejects cycles, and only deletes empty folders", async () => {
-    const { alice } = await setup();
+    const { alice } = await setupNotes();
     const root = await alice.mutation(api.workspaceNotes.createFolder, { name: "Root" });
     const child = await alice.mutation(api.workspaceNotes.createFolder, {
       name: "Child",
@@ -396,7 +381,7 @@ describe("Notes folders and tags", () => {
   });
 
   it("creates, updates and deletes tags, stripping them from notes", async () => {
-    const { alice } = await setup();
+    const { alice } = await setupNotes();
     const tagId = await alice.mutation(api.workspaceNotes.createTag, {
       name: "Bug",
       color: "#FF0000",
@@ -424,7 +409,7 @@ describe("Notes folders and tags", () => {
 
 describe("Notes search", () => {
   it("finds by title and body, honours the limit and the flag", async () => {
-    const { t, alice } = await setup();
+    const { t, alice } = await setupNotes();
     const first = await alice.mutation(api.workspaceNotes.createNote, {
       title: "Roadmap",
       body: "quarterly planning",
@@ -452,7 +437,7 @@ describe("Notes search", () => {
   });
 
   it("matches a single character against titles and decrypted bodies", async () => {
-    const { alice } = await setup();
+    const { alice } = await setupNotes();
     const roadmap = await alice.mutation(api.workspaceNotes.createNote, {
       title: "Roadmap",
       body: "annual planning",
@@ -469,7 +454,7 @@ describe("Notes search", () => {
   });
 
   it("bounds the scan to the most recently updated notes", async () => {
-    const { t, alice } = await setup();
+    const { t, alice } = await setupNotes();
     await t.run(async (ctx) => {
       const now = Date.now();
       const base = {

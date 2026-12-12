@@ -12,8 +12,8 @@ export function Kbd({ size = "sm", className, children, ...rest }: KbdProps) {
   return (
     <kbd
       className={cn(
-        "inline-flex items-center justify-center rounded-[5px] border border-border bg-surface-3 px-1.5 font-mono text-text-muted",
-        size === "sm" ? "h-5 min-w-5 text-[10px]" : "h-6 min-w-6 text-[11px]",
+        "inline-flex items-center justify-center rounded-[5px] border border-border bg-surface-3 px-1.5 font-sans font-medium text-text-muted",
+        size === "sm" ? "h-5 min-w-5 text-[11px]" : "h-6 min-w-6 text-xs",
         className,
       )}
       {...rest}

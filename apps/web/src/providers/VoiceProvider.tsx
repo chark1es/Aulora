@@ -29,6 +29,7 @@ import {
 } from "react";
 import { api } from "../../../../packages/convex/convex/_generated/api";
 import { CallEndedNotice } from "../components/voice/CallEndedNotice";
+import { CallNoticeStack } from "../components/voice/CallToast";
 import { SwitchDeviceCallModal } from "../components/voice/SwitchDeviceCallModal";
 import { TranscriptionEndedNotice } from "../components/voice/TranscriptionEndedNotice";
 import { TranscriptionRuntime } from "../components/voice/TranscriptionRuntime";
@@ -740,8 +741,10 @@ export function VoiceProvider({
           outputDeviceId={settings.outputDeviceId}
           outputVolume={settings.outputVolume}
         />
-        <CallEndedNotice />
-        <TranscriptionEndedNotice />
+        <CallNoticeStack>
+          <CallEndedNotice />
+          <TranscriptionEndedNotice />
+        </CallNoticeStack>
         {callActive && (
           <TranscriptionRuntime
             sessionId={

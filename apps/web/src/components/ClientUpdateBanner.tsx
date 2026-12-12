@@ -92,7 +92,7 @@ function UpdateBannerCard(props: {
   return (
     <div className="desktop-titlebar-offset pointer-events-none fixed inset-x-0 z-50 flex justify-center px-3">
       <Card
-        className="pointer-events-auto flex w-full max-w-md flex-col gap-3 p-3.5 shadow-lg"
+        className="pointer-events-auto flex w-full max-w-md flex-col gap-3 p-4 shadow-popup"
         data-testid="client-update-banner"
         role="region"
         aria-label="Desktop update"
@@ -130,7 +130,7 @@ function BannerHeader(props: { readonly badge: string | null; readonly status: s
           Aulora update
         </Text>
         {props.badge !== null && (
-          <span className="rounded-full bg-surface-3 px-1.5 py-0.5 font-mono text-[10px] text-text-muted">
+          <span className="rounded-full bg-surface-3 px-1.5 py-0.5 font-mono text-xs text-text-muted">
             {props.badge}
           </span>
         )}

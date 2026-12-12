@@ -114,11 +114,11 @@ function InCallHeader({
   readonly identity: CallIdentity;
 }) {
   return (
-    <header className="material-chrome flex h-[52px] shrink-0 items-center gap-2.5 border-b border-border px-4">
+    <header className="pane-header">
       <Icon name="volume" size={18} className="shrink-0 text-text-muted" />
       <div className="min-w-0 flex-1">
-        <h2 className="truncate text-[14px] font-semibold text-text">{title}</h2>
-        <p className="truncate text-[11px] text-text-muted">
+        <h2 className="pane-title">{title}</h2>
+        <p className="truncate text-xs text-text-muted">
           {call.participants.length} in call
           {voice.local.sharingScreen ? " · You are sharing your screen" : ""}
         </p>
@@ -181,7 +181,7 @@ function PreJoinVoiceView({
 }) {
   return (
     <div className="pane flex min-h-0 flex-1 flex-col items-center justify-center bg-surface-1 p-8 text-center">
-      <h2 className="text-xl font-semibold tracking-tight text-text">{title}</h2>
+      <h2 className="text-xl font-semibold tracking-heading text-text">{title}</h2>
       <p className="mt-1 max-w-sm text-[13px] text-text-muted">
         {channel.topic !== null && channel.topic.length > 0
           ? channel.topic

@@ -134,12 +134,8 @@ export function DeviceCheck({
   const unsupported = typeof navigator === "undefined" || navigator.mediaDevices === undefined;
 
   return (
-    <section aria-label="Check your camera and microphone" className="flex flex-col gap-3">
-      <div
-        className={cn(
-          "relative flex aspect-video w-full items-center justify-center overflow-hidden rounded-card border border-border bg-surface-2",
-        )}
-      >
+    <section aria-label="Check your camera and microphone" className="flex min-w-0 flex-col gap-3">
+      <div className="relative flex aspect-video min-h-[210px] w-full min-w-0 items-center justify-center overflow-hidden rounded-card bg-surface-3">
         {/* The preview is a mirror, so it is flipped like the in-call self view. */}
         <video
           ref={videoRef}
@@ -152,9 +148,9 @@ export function DeviceCheck({
           )}
         />
         {preview.video === null && (
-          <div className="flex flex-col items-center gap-2 px-4 text-center text-text-muted">
+          <div className="flex flex-col items-center gap-2 px-5 pb-14 text-center text-text-muted">
             <Icon name="video-off" size={26} />
-            <p className="text-[12.5px]">
+            <p className="text-sm">
               {!checking
                 ? "Check how you look and sound before you ask to join."
                 : cameraOn
@@ -163,7 +159,12 @@ export function DeviceCheck({
             </p>
           </div>
         )}
-        <div className="absolute inset-x-0 bottom-0 flex items-center justify-center gap-2 bg-gradient-to-t from-black/55 to-transparent p-3">
+        <div
+          className={cn(
+            "absolute inset-x-0 bottom-0 flex items-center justify-center gap-3 p-3",
+            preview.video !== null && "bg-gradient-to-t from-black/55 to-transparent",
+          )}
+        >
           <RoundToggle
             label={micOn ? "Turn off microphone" : "Turn on microphone"}
             on={micOn}
@@ -293,7 +294,7 @@ function RoundToggle({
       className={cn(
         "flex h-10 w-10 items-center justify-center rounded-full transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent active:scale-95",
         on
-          ? "bg-surface-1/90 text-text hover:bg-surface-1"
+          ? "bg-surface-2 text-text shadow-sm hover:bg-surface-1"
           : "bg-danger text-on-accent hover:brightness-110",
       )}
     >

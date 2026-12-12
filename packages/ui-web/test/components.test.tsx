@@ -315,7 +315,7 @@ describe("Modal", () => {
     expect(screen.queryByRole("heading")).not.toBeInTheDocument();
   });
 
-  it("renders a danger confirm with body copy and a tinted icon", () => {
+  it("keeps destructive emphasis on the confirmation button", () => {
     render(
       <ConfirmDialog
         open
@@ -328,8 +328,12 @@ describe("Modal", () => {
       />,
     );
     expect(screen.getByText("This cannot be undone.").className).toContain("text-[14px]");
-    const tile = screen.getByRole("dialog").querySelector("header span");
-    expect(tile?.className.split(" ")).toContain("text-danger-text");
+    expect(
+      screen.getByRole("dialog", { name: "Delete message" }).querySelector("header span"),
+    ).toBeNull();
+    expect(screen.getByRole("button", { name: "Delete" }).className.split(" ")).toContain(
+      "bg-danger",
+    );
   });
 });
 

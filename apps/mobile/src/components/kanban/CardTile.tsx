@@ -92,7 +92,7 @@ function CardMeta({ card, now }: { readonly card: Card; readonly now: number }) 
           icon="checklist"
           text={`${done}/${total}`}
           label={`${done} of ${total} checklist items done`}
-          color={done === total ? palette.secondary : muted}
+          color={done === total ? palette.success : muted}
         />
       )}
       {card.fileIds.length > 0 && (
@@ -170,16 +170,16 @@ export const CardTile = memo(function CardTile(props: CardTileProps) {
         onLongPress={() => {
           onMenu(card);
         }}
-        className="gap-2 rounded-input border border-border bg-surface-1 p-3 active:opacity-80"
+        className="gap-2.5 rounded-input border border-border bg-surface-2 p-3.5 active:opacity-80"
       >
         {labels.length > 0 && (
-          <View className="flex-row flex-wrap gap-1 pr-8">
+          <View className="flex-row flex-wrap gap-x-3 gap-y-1 pr-8">
             {labels.map((label) => (
               <LabelChip key={label.id} name={label.name} color={label.color} />
             ))}
           </View>
         )}
-        <Text size="sm" className={`font-medium leading-5 ${labels.length > 0 ? "" : "pr-8"}`}>
+        <Text size="base" className={`font-medium leading-6 ${labels.length > 0 ? "" : "pr-8"}`}>
           {card.title}
         </Text>
         {hasFooter(card) && (

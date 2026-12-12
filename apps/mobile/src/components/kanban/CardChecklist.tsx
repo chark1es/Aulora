@@ -141,7 +141,7 @@ function Progress({ done, total }: { readonly done: number; readonly total: numb
         className="h-full rounded-pill"
         style={{
           width: `${(done / total) * 100}%`,
-          backgroundColor: done === total ? palette.secondary : palette.accent,
+          backgroundColor: palette.success,
         }}
       />
     </View>

@@ -209,7 +209,7 @@ export function ClientVersionNotice({
   return (
     <div className="desktop-titlebar-offset pointer-events-none fixed inset-x-0 z-40 flex justify-center px-3">
       <Card
-        className="pointer-events-auto flex w-full max-w-md items-center gap-3 p-3 shadow-lg"
+        className="pointer-events-auto flex w-full max-w-md items-center gap-3 p-4 shadow-popup"
         data-testid="client-version-notice"
         role="status"
       >

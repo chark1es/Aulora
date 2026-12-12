@@ -54,13 +54,9 @@ export function CheckBox({ checked }: { readonly checked: boolean }) {
 
 export function LabelChip({ name, color }: { readonly name: string; readonly color: string }) {
   return (
-    <View
-      className="max-w-full flex-row items-center gap-1.5 rounded-pill px-2 py-0.5"
-      // An 8-digit hex adds ~18% alpha to the label color.
-      style={{ backgroundColor: /^#[0-9a-f]{6}$/i.test(color) ? `${color}2E` : undefined }}
-    >
+    <View className="max-w-full flex-row items-center gap-1.5">
       <View className="h-2 w-2 rounded-pill" style={{ backgroundColor: color }} />
-      <Text size="xs" className="shrink font-medium" numberOfLines={1}>
+      <Text size="xs" tone="muted" className="shrink font-medium" numberOfLines={1}>
         {name}
       </Text>
     </View>

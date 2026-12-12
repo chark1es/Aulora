@@ -15,17 +15,23 @@ export function ErrorBanner({ message, onDismiss }: ErrorBannerProps) {
   return (
     <View
       accessibilityRole="alert"
-      className="flex-row items-center gap-2 border-b border-border px-4 py-2"
+      className="min-h-12 flex-row items-center gap-3 border-b border-border px-4 py-2.5"
       style={{ backgroundColor: `${palette.danger}1F` }}
     >
-      <Text size="sm" tone="danger" className="flex-1 min-w-0">
+      <Text
+        size="sm"
+        tone="danger"
+        className="flex-1 min-w-0 leading-5"
+        style={{ color: palette["danger-text"] }}
+      >
         {message}
       </Text>
       {onDismiss !== undefined && (
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Dismiss error"
-          hitSlop={10}
+          className="h-8 w-8 items-center justify-center rounded-input active:bg-surface-3"
+          hitSlop={8}
           onPress={onDismiss}
         >
           <Icon name="x" size={18} color={palette.danger} />

@@ -218,7 +218,7 @@ function BanMenu({
         Ban…
       </ActionButton>
       {open && (
-        <div className="absolute bottom-full right-0 z-30 mb-1 w-[220px] animate-pop-in rounded-[9px] border border-border bg-surface-2 p-1.5 shadow-2xl shadow-black/25">
+        <div className="absolute bottom-full right-0 z-30 mb-1 w-[220px] animate-pop-in rounded-[9px] bg-surface-2 p-1.5 shadow-popup">
           <input
             aria-label="Ban reason"
             value={reason}
@@ -270,7 +270,7 @@ function TimeoutMenu({
         Time out…
       </ActionButton>
       {open && (
-        <div className="absolute bottom-full left-0 z-30 mb-1 min-w-[140px] animate-pop-in rounded-[9px] border border-border bg-surface-2 p-1 shadow-2xl shadow-black/25">
+        <div className="absolute bottom-full left-0 z-30 mb-1 min-w-[140px] animate-pop-in rounded-[9px] bg-surface-2 p-1 shadow-popup">
           {TIMEOUTS.map((duration) => (
             <button
               key={duration.label}

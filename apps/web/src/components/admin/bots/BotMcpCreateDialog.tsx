@@ -1,4 +1,4 @@
-import { Button, Icon, Modal } from "@aulora/ui-web";
+import { Button, Modal } from "@aulora/ui-web";
 import { type ReactMutation, useMutation } from "convex/react";
 import { useState } from "react";
 import { api } from "../../../../../../packages/convex/convex/_generated/api";
@@ -86,7 +86,6 @@ export function BotMcpCreateDialog({ bots, url, onClose }: BotMcpCreateDialogPro
           ? "Add it to your AI client now. It is not stored and cannot be shown again."
           : "Gives an AI assistant scoped access to manage bots over MCP."
       }
-      icon={<Icon name="key" size={18} />}
       footer={
         revealed ? (
           <Button onClick={onClose}>Done</Button>

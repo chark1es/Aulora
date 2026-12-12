@@ -77,7 +77,7 @@ export function EmojiPicker({
       role="dialog"
       aria-label="Pick an emoji"
       className={cn(
-        "z-40 grid w-[272px] animate-pop-in grid-cols-8 gap-0.5 rounded-[10px] border border-border bg-surface-2 p-2 shadow-xl shadow-black/20",
+        "z-40 grid w-[272px] animate-pop-in grid-cols-8 gap-0.5 rounded-[10px] bg-surface-2 p-2 shadow-popup",
         className,
       )}
     >

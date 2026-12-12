@@ -33,7 +33,7 @@ function Segment({
       accessibilityState={{ selected: active }}
       hitSlop={{ top: 4, bottom: 4 }}
       onPress={onPress}
-      className={`min-h-9 flex-1 items-center justify-center rounded-[7px] ${
+      className={`min-h-11 flex-1 items-center justify-center rounded-[7px] ${
         active ? "bg-surface-3" : ""
       }`}
     >
@@ -59,7 +59,7 @@ export function NoteTitleInput({ editor }: { readonly editor: NoteEditorControll
       value={title}
       onChangeText={setTitle}
       maxLength={200}
-      className="mx-4 mb-2 min-h-12 rounded-input border border-border bg-surface-1 px-3 text-[20px] font-semibold text-text"
+      className="mx-4 mb-2 min-h-12 rounded-input border border-border bg-chat px-3 text-[22px] font-semibold text-text"
     />
   );
 }
@@ -163,7 +163,7 @@ export function NoteBodyInput({ editor }: { readonly editor: NoteEditorControlle
             selection={selection}
             multiline
             textAlignVertical="top"
-            className="mx-4 min-h-[220px] rounded-input border border-border bg-surface-1 p-3 text-[16px] text-text"
+            className="mx-4 min-h-[220px] rounded-input border border-border bg-chat p-4 text-[16px] leading-6 text-text"
             style={{ lineHeight: 22 }}
           />
         </>

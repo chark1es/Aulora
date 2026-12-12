@@ -33,7 +33,7 @@ function AttachButton({
       accessibilityLabel="Attach"
       disabled={disabled}
       hitSlop={4}
-      className={`h-11 w-11 items-center justify-center rounded-pill bg-surface-2 active:opacity-70 ${dimmed ? "opacity-50" : ""}`}
+      className={`h-11 w-11 items-center justify-center rounded-card bg-surface-2 active:opacity-70 ${dimmed ? "opacity-50" : ""}`}
       onPress={onPress}
     >
       <Icon name="plus" size={22} color={palette.text} />
@@ -60,7 +60,7 @@ function SendButton({
       disabled={!canSend}
       hitSlop={4}
       onPress={onPress}
-      className={`h-11 w-11 items-center justify-center rounded-pill active:opacity-80 ${canSend ? "bg-accent" : "bg-surface-2"}`}
+      className={`h-11 w-11 items-center justify-center rounded-card active:opacity-80 ${canSend ? "bg-accent" : "bg-surface-2"}`}
     >
       <Icon name="send" size={20} color={canSend ? palette["on-accent"] : palette["text-muted"]} />
     </Pressable>
@@ -78,7 +78,7 @@ export function ComposerInputRow(props: ComposerInputRowProps) {
         dimmed={disabled}
         onPress={props.onAttach}
       />
-      <View className="min-h-11 flex-1 justify-center rounded-[22px] border border-border bg-surface-2 px-4 min-w-0">
+      <View className="min-h-11 flex-1 justify-center rounded-[14px] border border-border bg-surface-2 px-3.5 min-w-0">
         <TextField
           maxFontSizeMultiplier={2}
           ref={props.inputRef}

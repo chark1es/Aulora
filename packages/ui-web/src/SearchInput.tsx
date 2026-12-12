@@ -83,7 +83,7 @@ export const SearchInput = forwardRef<HTMLInputElement, SearchInputProps>(
           onKeyDown={props.onKeyDown}
           className={cn(
             "w-full rounded-input border border-border bg-surface-2 text-text placeholder:text-text-muted",
-            "transition focus-visible:border-accent focus-visible:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-soft",
+            "transition-colors hover:border-text-muted/60 focus-visible:border-accent focus-visible:bg-surface-2 focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-accent-soft aria-[invalid=true]:border-danger aria-[invalid=true]:ring-danger/15",
             "disabled:pointer-events-none disabled:opacity-50",
             SIZE_CLASSES.get(size),
             value.length > 0 && "pr-8",

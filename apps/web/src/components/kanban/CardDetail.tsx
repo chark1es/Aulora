@@ -211,7 +211,6 @@ export function CardDetail(props: CardDetailProps) {
         label="Card details"
         initialFocus="panel"
         title={`${board.name} · ${column?.name ?? "Unknown column"}`}
-        icon={<Icon name="kanban" size={18} />}
         footer={<CardFooter editor={editor} />}
       >
         <div className="flex flex-col gap-6 md:flex-row md:items-start">

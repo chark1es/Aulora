@@ -124,7 +124,7 @@ export function MemberProfilePopover({
       role="dialog"
       aria-labelledby={titleId}
       style={{ left: position.left, top: position.top }}
-      className="fixed z-50 flex max-h-[calc(100dvh-16px)] w-[320px] max-w-[calc(100vw-16px)] animate-pop-in flex-col overflow-hidden rounded-[14px] border border-border bg-surface-2 shadow-2xl shadow-black/30"
+      className="fixed z-50 flex max-h-[calc(100dvh-16px)] w-[320px] max-w-[calc(100vw-16px)] animate-pop-in flex-col overflow-hidden rounded-[14px] bg-surface-2 shadow-popup"
     >
       <header className="flex shrink-0 items-start gap-3 p-4 pb-2">
         <PresenceAvatar
@@ -136,7 +136,7 @@ export function MemberProfilePopover({
         <div className="min-w-0 flex-1">
           <h2
             id={titleId}
-            className="break-words text-[15px] font-semibold tracking-[-0.01em] text-text"
+            className="break-words text-[15px] font-semibold tracking-heading text-text"
           >
             {member.displayName}
           </h2>

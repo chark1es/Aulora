@@ -4,8 +4,7 @@ import {
   canCreateGuestLinks,
   canEditScheduledCall,
   canScheduleCalls,
-  formatCallTimeRange,
-  formatLocalTimeWithZone,
+  formatLocalTime,
   formatOpensIn,
   formatZoneName,
   groupByLocalDay,
@@ -115,15 +114,15 @@ function ScheduledCallsBody(props: ScheduledCallsViewProps) {
   const pastGroups = groupByLocalDay(past, (call) => call.startsAt, now, "desc");
 
   return (
-    <section className="pane flex min-h-0 min-w-0 flex-1 flex-col" aria-label="Scheduled calls">
-      <header className="material-chrome relative z-30 flex min-h-[52px] shrink-0 items-center gap-2 border-b border-border px-3 py-2">
-        <IconButton label="Back to chat" size="sm" onClick={props.onBack} className="md:hidden">
+    <section className="pane addon-pane" aria-label="Scheduled calls">
+      <header className="pane-header relative z-30">
+        <IconButton label="Back to chat" size="sm" onClick={props.onBack}>
           <Icon name="chevron-left" size={18} />
         </IconButton>
-        <Icon name="calendar" size={18} className="text-accent" />
-        <h1 className="min-w-0 truncate text-[15px] font-semibold">Scheduled calls</h1>
+        <Icon name="calendar" size={18} className="text-text-muted" />
+        <h1 className="min-w-0 pane-title">Scheduled calls</h1>
         <span className="flex-1" />
-        <span className="hidden text-xs text-text-muted sm:inline" data-testid="scheduled-zone">
+        <span className="text-sm text-text-muted addon-compact:hidden" data-testid="scheduled-zone">
           Times in {zone} ({formatZoneName(now)})
         </span>
         {canSchedule && (
@@ -140,8 +139,8 @@ function ScheduledCallsBody(props: ScheduledCallsViewProps) {
       </header>
 
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto flex w-full max-w-[760px] flex-col gap-8 px-4 py-6">
-          <p className="text-xs text-text-muted sm:hidden">
+        <div className="mx-auto flex w-full max-w-[960px] flex-col gap-7 px-6 py-8 addon-compact:gap-4 addon-compact:px-3 addon-compact:py-4">
+          <p className="hidden px-1 text-xs text-text-muted addon-compact:block">
             Times in {zone} ({formatZoneName(now)})
           </p>
           {error !== null && (
@@ -281,7 +280,6 @@ function ScheduledCallsBody(props: ScheduledCallsViewProps) {
         confirmLabel="Cancel call"
         cancelLabel="Keep it"
         variant="danger"
-        icon="calendar"
         onConfirm={() => {
           const target = dialog;
           setDialog(null);
@@ -318,7 +316,7 @@ function CallSection(props: {
   return (
     <section className="flex flex-col gap-5">
       {title !== undefined && (
-        <h2 className="text-[13px] font-semibold text-text-muted">{title}</h2>
+        <h2 className="text-xl font-semibold tracking-heading text-text">{title}</h2>
       )}
       {groups.length === 0 && props.emptyText !== undefined && (
         <Text tone="muted" size="sm">
@@ -326,9 +324,14 @@ function CallSection(props: {
         </Text>
       )}
       {groups.map((group) => (
-        <div key={group.key} className="flex flex-col gap-1.5">
-          <h3 className="text-[12px] font-semibold text-text">{group.label}</h3>
-          <ul className="divide-y divide-border/60 rounded-[12px] border border-border bg-surface-1">
+        <div key={group.key} className="flex flex-col gap-2">
+          <h3 className="flex items-center gap-2 text-base font-semibold text-text">
+            {group.label}
+            <span aria-hidden="true" className="text-xs font-medium tabular-nums text-text-muted">
+              {group.items.length}
+            </span>
+          </h3>
+          <ul className="divide-y divide-border/75 rounded-card border border-border bg-surface-2">
             {group.items.map((call) => (
               <CallRow key={call.id} call={call} {...props} waiting={props.waiting.get(call.id)} />
             ))}
@@ -426,78 +429,87 @@ function CallRow({
   };
 
   return (
-    <li className="flex flex-col gap-2 px-4 py-3" data-testid={`scheduled-call-${call.id}`}>
-      <div className="flex flex-wrap items-start gap-x-3 gap-y-2">
-        <div className="min-w-0 flex-1 basis-[220px]">
-          <div className="flex items-center gap-2">
-            <h4 className="min-w-0 truncate text-[14px] font-semibold text-text">{call.title}</h4>
-            {call.status === "open" && <Badge tone="success">Open now</Badge>}
-            {call.status === "cancelled" && <Badge tone="danger">Cancelled</Badge>}
-            {call.status === "ended" && <Badge>Ended</Badge>}
-            {call.inviteOnly === true && call.channelId !== null && <Badge>Invite only</Badge>}
-          </div>
-          <p className="mt-0.5 text-[12.5px] tabular-nums text-text-muted">
-            {formatCallTimeRange(call.startsAt, call.durationMinutes)}
-            <span aria-hidden="true"> · </span>
-            <span className="not-italic">
-              <span className="sr-only">, </span>
-              {where}
-            </span>
-          </p>
-          {call.description.length > 0 && (
-            <p className="mt-1 line-clamp-2 text-[12.5px] text-text-muted">{call.description}</p>
-          )}
-        </div>
-        <div className="flex shrink-0 items-center gap-1.5">
-          {guestLinks && (call.status === "scheduled" || call.status === "open") && (
-            <IconButton
-              label={`Invite a guest to ${call.title}`}
-              size="sm"
-              onClick={() => {
-                onGuest(call);
-              }}
-            >
-              <Icon name="link" size={15} />
-            </IconButton>
-          )}
-          {actions.edit && (
-            <IconButton
-              label={`Edit ${call.title}`}
-              size="sm"
-              onClick={() => {
-                onEdit(call);
-              }}
-            >
-              <Icon name="pencil" size={15} />
-            </IconButton>
-          )}
-          {actions.cancel && (
-            <IconButton
-              label={`Cancel ${call.title}`}
-              size="sm"
-              variant="danger"
-              onClick={() => {
-                onCancel(call);
-              }}
-            >
-              <Icon name="x" size={15} />
-            </IconButton>
-          )}
-          <JoinButtons
-            mode={mode}
-            joining={joining}
-            canConnect={voice.canConnect}
-            hintId={state.kind === "not-open" ? hintId : undefined}
-            onJoin={join}
-            onKnock={knock}
-            onLeave={stopWaiting}
-          />
-        </div>
+    <li
+      className="grid grid-cols-[124px_minmax(0,1fr)] items-start gap-x-5 gap-y-2 p-5 addon-compact:grid-cols-1 addon-compact:p-4"
+      data-testid={`scheduled-call-${call.id}`}
+    >
+      <div className="flex flex-col gap-1 text-sm tabular-nums text-text-muted addon-compact:flex-row addon-compact:items-baseline">
+        <span className="text-base font-semibold text-text">{formatLocalTime(call.startsAt)}</span>
+        {call.durationMinutes !== null && (
+          <span>to {formatLocalTime(call.startsAt + call.durationMinutes * 60_000)}</span>
+        )}
       </div>
-      <RowNotices mode={mode} state={state} hintId={hintId} voice={voice} joinError={joinError} />
-      {call.canManageWaiting === true && (
-        <RowWaitingControls scheduledCallId={call.id} enabled={watchWaiting} />
-      )}
+      <div className="min-w-0 space-y-2">
+        <div className="flex flex-wrap items-start gap-x-3 gap-y-3">
+          <div className="min-w-0 flex-1 basis-[188px]">
+            <div className="flex items-center gap-2">
+              <h4 className="min-w-0 text-lg font-semibold leading-snug tracking-heading text-text">
+                {call.title}
+              </h4>
+              {call.status === "open" && <Badge tone="success">Open now</Badge>}
+              {call.status === "cancelled" && <Badge tone="danger">Cancelled</Badge>}
+              {call.status === "ended" && <Badge>Ended</Badge>}
+              {call.inviteOnly === true && call.channelId !== null && <Badge>Invite only</Badge>}
+            </div>
+            <p className="mt-1 flex min-w-0 items-center gap-1.5 text-sm text-text-muted">
+              <Icon name={call.channelId === null ? "users" : "hash"} size={14} />
+              <span className="truncate">{where}</span>
+            </p>
+            {call.description.length > 0 && (
+              <p className="mt-2 line-clamp-2 text-sm text-text-muted">{call.description}</p>
+            )}
+          </div>
+          <div className="flex max-w-full flex-wrap items-center gap-1.5 addon-compact:w-full">
+            {guestLinks && (call.status === "scheduled" || call.status === "open") && (
+              <IconButton
+                label={`Invite a guest to ${call.title}`}
+                size="sm"
+                onClick={() => {
+                  onGuest(call);
+                }}
+              >
+                <Icon name="link" size={15} />
+              </IconButton>
+            )}
+            {actions.edit && (
+              <IconButton
+                label={`Edit ${call.title}`}
+                size="sm"
+                onClick={() => {
+                  onEdit(call);
+                }}
+              >
+                <Icon name="pencil" size={15} />
+              </IconButton>
+            )}
+            {actions.cancel && (
+              <IconButton
+                label={`Cancel ${call.title}`}
+                size="sm"
+                variant="danger"
+                onClick={() => {
+                  onCancel(call);
+                }}
+              >
+                <Icon name="x" size={15} />
+              </IconButton>
+            )}
+            <JoinButtons
+              mode={mode}
+              joining={joining}
+              canConnect={voice.canConnect}
+              hintId={state.kind === "not-open" ? hintId : undefined}
+              onJoin={join}
+              onKnock={knock}
+              onLeave={stopWaiting}
+            />
+          </div>
+        </div>
+        <RowNotices mode={mode} state={state} hintId={hintId} voice={voice} joinError={joinError} />
+        {call.canManageWaiting === true && (
+          <RowWaitingControls scheduledCallId={call.id} enabled={watchWaiting} />
+        )}
+      </div>
     </li>
   );
 }
@@ -527,6 +539,7 @@ function JoinButtons({
     <>
       {canJoinNow && (
         <Button
+          className="addon-compact:ml-auto"
           size="sm"
           // Primary's disabled style is neutral gray; green only when pressable.
           variant={stalled && !joining ? "primary" : "success"}
@@ -541,6 +554,7 @@ function JoinButtons({
       )}
       {(mode.kind === "wait" || mode.kind === "ask" || mode.kind === "declined") && (
         <Button
+          className="addon-compact:ml-auto"
           size="sm"
           variant={mode.kind === "wait" ? "success" : "secondary"}
           loading={joining}
@@ -557,7 +571,7 @@ function JoinButtons({
         </Button>
       )}
       {mode.kind === "waiting" && (
-        <Button size="sm" variant="secondary" onClick={onLeave}>
+        <Button className="addon-compact:ml-auto" size="sm" variant="secondary" onClick={onLeave}>
           Leave
         </Button>
       )}
@@ -570,7 +584,7 @@ function notOpenHint(
   mode: RowMode,
   state: { readonly opensAt: number; readonly opensInMs: number },
 ): string {
-  const at = formatLocalTimeWithZone(state.opensAt);
+  const at = formatLocalTime(state.opensAt);
   const inTime = formatOpensIn(state.opensInMs);
   if (mode.kind === "join-early") {
     return `Opens to everyone at ${at} (${inTime}). As an administrator, you can join now.`;
@@ -596,7 +610,7 @@ function WaitingStatus({ mode }: { readonly mode: RowMode }) {
   const text =
     mode.waitingKind === "knock"
       ? "Waiting for a host to let you in"
-      : `You’ll join automatically when it opens at ${formatLocalTimeWithZone(mode.opensAt)}`;
+      : `You’ll join automatically when it opens at ${formatLocalTime(mode.opensAt)}`;
   return (
     <p role="status" className="text-[12px] text-text-muted" data-testid="scheduled-waiting-status">
       {text}

@@ -157,6 +157,8 @@ bun run docs:dev
 
 The browser E2E suite requires a running disposable stack. From `apps/web`, install the browser with `bunx playwright install chromium`. Set `AULORA_E2E_BASE_URL`, `AULORA_E2E_OWNER_EMAIL`, and `AULORA_E2E_OWNER_PASSWORD` for your test instance, then run `bun run --cwd apps/web test:e2e`. Do not use a real team's server.
 
+For a visual check with sample data, compare the [sign-in screen](screenshots/login.png), [Kanban board](screenshots/kanban.png), and [Notes editor](screenshots/notes.png). The sign-in colors depend on the workspace icon. At narrower widths, check that board filters remain accessible and that you can return to the Notes list from the editor.
+
 ## Project conventions
 
 [CONTRIBUTING.md](../CONTRIBUTING.md) covers pull requests, the CLA, and secret handling. Current guides take precedence over historical phase reports. Release version changes use the process in [releasing.md](releasing.md).

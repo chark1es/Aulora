@@ -59,7 +59,7 @@ export function RichText({
             <pre
               key={key}
               className={cn(
-                "overflow-x-auto rounded-[8px] px-3 py-2 font-mono text-[12.5px] leading-relaxed",
+                "overflow-x-auto rounded-[8px] px-3 py-2 font-mono text-sm leading-relaxed",
                 onAccent ? "bg-black/20 text-on-accent" : "bg-surface-3 text-text",
               )}
             >
@@ -103,7 +103,7 @@ function renderInline(
             key={key}
             className={cn(
               "rounded-[5px] px-1 py-px font-mono text-[0.88em]",
-              onAccent ? "bg-black/20" : "bg-surface-3 text-accent-text",
+              onAccent ? "bg-black/20" : "bg-surface-3 text-text",
             )}
           >
             {segment.text}
@@ -130,7 +130,7 @@ function renderInline(
             rel="noopener noreferrer"
             className={cn(
               "underline decoration-1 underline-offset-2",
-              onAccent ? "text-on-accent" : "text-accent-text hover:brightness-110",
+              onAccent ? "text-on-accent" : "text-text decoration-text-muted hover:decoration-text",
             )}
           >
             {segment.text}
@@ -146,8 +146,8 @@ function renderInline(
               onAccent
                 ? "bg-black/20 text-on-accent"
                 : self
-                  ? "bg-accent text-on-accent ring-1 ring-accent/40"
-                  : "bg-accent/15 text-accent-text dark:bg-accent/10 dark:text-accent-text ring-1 ring-accent/25",
+                  ? "bg-accent text-on-accent"
+                  : "bg-accent-soft text-accent-text",
             )}
           >
             @{segment.name}
@@ -167,7 +167,7 @@ function renderInline(
               "rounded-[5px] px-1 font-semibold",
               onAccent
                 ? "bg-black/20 text-on-accent"
-                : "bg-accent/15 text-accent-text dark:bg-accent/10 dark:text-accent-text ring-1 ring-accent/25 hover:bg-accent/15 dark:hover:bg-accent/10",
+                : "bg-accent-soft text-accent-text hover:bg-accent/15 dark:hover:bg-accent/10",
             )}
           >
             #{segment.name}

@@ -8,9 +8,9 @@ export interface HeadingProps extends HTMLAttributes<HTMLHeadingElement> {
 }
 
 const LEVEL_CLASSES = new Map<HeadingLevel, string>([
-  [1, "text-3xl font-semibold tracking-tight"],
-  [2, "text-2xl font-semibold tracking-tight"],
-  [3, "text-lg font-semibold tracking-tight"],
+  [1, "text-3xl font-semibold tracking-display"],
+  [2, "text-2xl font-semibold tracking-display"],
+  [3, "text-lg font-semibold tracking-heading"],
 ]);
 
 /** Section heading; `level` picks both the tag and the type size. */

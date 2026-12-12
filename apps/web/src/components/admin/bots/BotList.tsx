@@ -21,7 +21,7 @@ interface BotRowProps {
 
 function BotRow({ bot, busy, onOpen, onToggle }: BotRowProps) {
   return (
-    <li className="group flex min-h-[52px] items-center gap-3 px-4 py-2 transition hover:bg-surface-3/40">
+    <li className="group flex min-h-[56px] items-center gap-3 px-2 py-2.5 transition hover:bg-surface-3/40">
       <button
         type="button"
         data-testid={`bot-row-${bot.id}`}
@@ -29,7 +29,7 @@ function BotRow({ bot, busy, onOpen, onToggle }: BotRowProps) {
         className="min-w-0 flex-1 rounded-[6px] text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
       >
         <span className="flex items-center gap-2">
-          <Text as="span" size="sm" className="truncate font-medium">
+          <Text as="span" size="base" className="truncate font-medium">
             {bot.name}
           </Text>
           <Badge tone="outline" size="sm">

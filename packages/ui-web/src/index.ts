@@ -27,7 +27,7 @@ export { Input, type InputProps, type InputSize } from "./Input";
 export { Kbd, type KbdProps } from "./Kbd";
 export { Logo, type LogoProps } from "./Logo";
 export { Field, Modal, ModalFooter, type ModalProps } from "./Modal";
-export { MODAL_SHADOW } from "./ModalShell";
+export { MODAL_SHADOW, POPUP_SHADOW } from "./ModalShell";
 export { ProviderIcon, type ProviderIconProps } from "./ProviderIcon";
 export { RoleColorPreview, type RoleColorPreviewProps } from "./RoleColorPreview";
 export { SearchInput, type SearchInputProps, type SearchInputSize } from "./SearchInput";

@@ -26,7 +26,7 @@ function SearchBox({ ctl }: { ctl: BoardController }) {
       onChange={(search) => {
         ctl.setFilters({ ...ctl.filters, search });
       }}
-      className="min-w-[160px] max-w-[280px] flex-1"
+      className="min-w-[144px] max-w-[300px] flex-1 addon-compact:max-w-none"
     />
   );
 }
@@ -86,6 +86,7 @@ function PriorityFilter({ ctl }: { ctl: BoardController }) {
   return (
     <ChecklistMenu
       label="Filter by priority"
+      align="right"
       options={[...PRIORITIES].reverse().map((priority) => ({
         id: priority,
         label: priorityInfo(priority).label,
@@ -111,17 +112,21 @@ function cardCount(ctl: BoardController): string {
 /** Search and the three checklist filters, with a running count of cards. */
 export function BoardToolbar({ ctl, board }: Props) {
   return (
-    <div className="relative z-20 flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-4 py-2">
+    <div className="relative z-20 flex shrink-0 flex-wrap items-center gap-2 px-4 pt-4 addon-compact:px-3 addon-compact:pt-3">
       <SearchBox ctl={ctl} />
-      <AssigneeFilter ctl={ctl} />
-      <LabelFilter ctl={ctl} board={board} />
-      <PriorityFilter ctl={ctl} />
+      <div className="relative flex gap-2 addon-compact:order-last addon-compact:w-full addon-compact:flex-wrap addon-compact:gap-1 addon-compact:[&>div]:static addon-compact:[&_fieldset]:inset-x-0 addon-compact:[&_fieldset]:w-full addon-compact:[&_fieldset]:max-w-full">
+        <AssigneeFilter ctl={ctl} />
+        <LabelFilter ctl={ctl} board={board} />
+        <PriorityFilter ctl={ctl} />
+      </div>
       {ctl.filtering && (
         <Button size="sm" variant="ghost" className="animate-fade-in" onClick={ctl.clearFilters}>
           Clear
         </Button>
       )}
-      <span className="ml-auto text-xs tabular-nums text-text-muted">{cardCount(ctl)}</span>
+      <span className="ml-auto whitespace-nowrap text-sm tabular-nums text-text-muted">
+        {cardCount(ctl)}
+      </span>
     </div>
   );
 }

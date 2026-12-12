@@ -22,10 +22,10 @@ export function SettingRow(props: SettingRowProps) {
   const { label, description, control, disabled = false } = props;
   const body = (
     <>
-      <View className="min-w-0 flex-1">
+      <View className="min-w-0 flex-1 gap-0.5">
         <Text className="font-medium">{label}</Text>
         {description !== undefined && description.length > 0 && (
-          <Text size="xs" tone="muted">
+          <Text size="sm" tone="muted" className="leading-5">
             {description}
           </Text>
         )}

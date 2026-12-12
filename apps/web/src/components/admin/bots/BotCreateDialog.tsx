@@ -203,7 +203,6 @@ export function BotCreateDialog(props: BotCreateDialogProps) {
       label="New bot"
       title="New bot"
       description="It starts switched off with no permissions. Add code and grant access once it exists."
-      icon={<Icon name="code" size={18} />}
       footer={<BotCreateFooter busy={busy} onClose={onClose} onSubmit={submit} />}
     >
       <BotCreateFields

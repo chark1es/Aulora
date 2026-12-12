@@ -38,7 +38,7 @@ function SnippetBlock(props: {
 export function BotMcpReveal({ token, url }: BotMcpRevealProps) {
   return (
     <div className="flex flex-col gap-5" data-testid="mcp-reveal">
-      <div className="flex flex-col gap-2 rounded-[12px] border border-accent/40 bg-accent-soft p-3.5">
+      <div className="flex flex-col gap-2 rounded-[12px] border border-border bg-surface-3 p-3.5">
         <Text size="sm" className="font-medium">
           Copy this token now. You will not see it again.
         </Text>

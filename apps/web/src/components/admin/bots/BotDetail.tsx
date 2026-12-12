@@ -44,8 +44,8 @@ function BotTabNav({
           aria-current={tab === entry.id ? "page" : undefined}
           className={
             tab === entry.id
-              ? "shrink-0 rounded-[7px] bg-surface-3 px-2.5 py-1 text-[12px] font-medium text-text"
-              : "shrink-0 rounded-[7px] px-2.5 py-1 text-[12px] text-text-muted transition hover:bg-surface-2 hover:text-text"
+              ? "shrink-0 rounded-lg bg-accent-soft px-3 py-2 text-sm font-semibold text-accent-text"
+              : "shrink-0 rounded-lg px-3 py-2 text-sm font-medium text-text-muted transition-colors hover:bg-surface-3 hover:text-text"
           }
           onClick={() => {
             onSelect(entry.id);

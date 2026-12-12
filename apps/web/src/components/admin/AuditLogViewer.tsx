@@ -125,7 +125,7 @@ export function AuditLogViewer({
                   onClick={() => {
                     setSelected(row);
                   }}
-                  className="flex min-h-[44px] w-full items-center gap-2.5 px-4 py-2 text-left transition hover:bg-surface-3/40 focus-visible:bg-surface-3/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+                  className="flex min-h-[56px] w-full items-center gap-3 px-2 py-2.5 text-left transition hover:bg-surface-3/40 focus-visible:bg-surface-3/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
                   aria-label={`View details: ${summary}`}
                 >
                   <Icon

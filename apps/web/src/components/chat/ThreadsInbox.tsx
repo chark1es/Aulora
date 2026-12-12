@@ -45,13 +45,11 @@ export function ThreadsInbox({ onBack, ...props }: ThreadsInboxProps) {
   return (
     <>
       {onBack !== undefined && (
-        <header className="material-chrome flex h-[52px] shrink-0 items-center gap-2 border-b border-border px-3 md:hidden">
-          <IconButton label="Back to conversations" onClick={onBack}>
+        <header className="pane-header">
+          <IconButton className="md:hidden" label="Back to conversations" onClick={onBack}>
             <Icon name="chevron-left" size={20} />
           </IconButton>
-          <h2 className="min-w-0 flex-1 truncate text-[14px] font-semibold tracking-[-0.01em] text-text">
-            Threads
-          </h2>
+          <h2 className="min-w-0 flex-1 pane-title">Threads</h2>
         </header>
       )}
       <ThreadsInboxBody {...props} />
@@ -79,9 +77,12 @@ function ThreadsInboxBody({
         <p role="status" className="sr-only">
           Loading threads…
         </p>
-        <ul aria-hidden="true" className="flex flex-col gap-0.5">
+        <ul
+          aria-hidden="true"
+          className="mx-auto flex max-w-3xl flex-col divide-y divide-border/60"
+        >
           {[0, 1, 2, 3, 4].map((row) => (
-            <li key={row} className="flex w-full items-start gap-3 rounded-[8px] px-2.5 py-2">
+            <li key={row} className="flex w-full items-start gap-3 rounded-lg px-3 py-4">
               <span className="h-8 w-8 shrink-0 animate-pulse rounded-full bg-surface-3 motion-reduce:animate-none" />
               <span className="min-w-0 flex-1">
                 <span className="flex items-baseline gap-2">
@@ -112,7 +113,10 @@ function ThreadsInboxBody({
 
   return (
     <div data-testid="threads-inbox" className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
-      <ul aria-label="Threads" className="flex flex-col gap-0.5">
+      <ul
+        aria-label="Threads"
+        className="mx-auto flex max-w-3xl flex-col divide-y divide-border/60"
+      >
         {threads.map((thread) => {
           const channelName = channelNames.get(thread.channelId);
           const channelLabel =
@@ -132,11 +136,11 @@ function ThreadsInboxBody({
                 onClick={() => {
                   onOpen(thread);
                 }}
-                className="flex w-full items-start gap-3 rounded-[8px] px-2.5 py-2 text-left transition hover:bg-surface-3"
+                className="flex w-full items-start gap-3 rounded-lg px-3 py-4 text-left transition hover:bg-surface-3"
               >
                 <PersonAvatar userId={thread.authorId} size={32} />
                 <span className="min-w-0 flex-1">
-                  <span className="flex items-baseline gap-2 text-xs">
+                  <span className="flex items-baseline gap-2 text-sm">
                     <span className="truncate font-semibold text-text">{authorName}</span>
                     <span className="truncate text-text-muted">{channelLabel}</span>
                     {thread.viewerMentioned && (
@@ -148,7 +152,7 @@ function ThreadsInboxBody({
                       {activityLabel(lastActivity)}
                     </span>
                   </span>
-                  <span className="mt-0.5 line-clamp-2 text-sm text-text">{thread.body}</span>
+                  <span className="mt-0.5 line-clamp-2 text-base text-text">{thread.body}</span>
                   <span className="mt-1 block text-xs text-text-muted">
                     {replyLabel(thread.replyCount)}
                   </span>

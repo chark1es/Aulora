@@ -3,12 +3,12 @@ import { cn } from "@aulora/ui-web";
 import { type ReactNode, useMemo } from "react";
 
 const HEADING_CLASSES = new Map<number, string>([
-  [1, "text-2xl font-semibold tracking-tight"],
-  [2, "text-xl font-semibold tracking-tight"],
+  [1, "text-2xl font-semibold tracking-display"],
+  [2, "text-xl font-semibold tracking-heading"],
   [3, "text-lg font-semibold"],
   [4, "text-base font-semibold"],
-  [5, "text-sm font-semibold uppercase tracking-wide"],
-  [6, "text-xs font-semibold uppercase tracking-wide text-text-muted"],
+  [5, "text-sm font-semibold"],
+  [6, "text-xs font-semibold text-text-muted"],
 ]);
 
 /**
@@ -24,10 +24,7 @@ export function NoteMarkdown({ text, className }: { text: string; className?: st
   return (
     <div
       data-context-menu-text
-      className={cn(
-        "flex flex-col gap-3 break-words text-[14px] leading-relaxed text-text",
-        className,
-      )}
+      className={cn("flex flex-col gap-3 break-words text-md leading-relaxed text-text", className)}
     >
       {blocks.map((block, index) => {
         const blockKey = `${block.type}:${index}`;
@@ -42,7 +39,13 @@ function renderBlock(block: NoteBlock, key: string): ReactNode {
     case "heading": {
       const Tag = `h${block.level}` as "h1" | "h2" | "h3" | "h4" | "h5" | "h6";
       return (
-        <Tag key={key} className={cn("text-text", HEADING_CLASSES.get(block.level))}>
+        <Tag
+          key={key}
+          className={cn(
+            "mt-4 leading-tight text-text first:mt-0",
+            HEADING_CLASSES.get(block.level),
+          )}
+        >
           {renderInline(block.children)}
         </Tag>
       );
@@ -87,7 +90,7 @@ function renderInline(segments: readonly InlineSegment[]): ReactNode[] {
         return (
           <code
             key={key}
-            className="rounded-[5px] bg-surface-3 px-1 py-px font-mono text-[0.88em] text-accent"
+            className="rounded-[5px] bg-surface-3 px-1 py-px font-mono text-[0.88em] text-text"
           >
             {segment.text}
           </code>
@@ -150,7 +153,7 @@ function renderLink(segment: Extract<InlineSegment, { type: "link" }>, key: stri
       href={segment.href}
       target="_blank"
       rel="noopener noreferrer"
-      className="text-accent underline decoration-1 underline-offset-2 hover:brightness-110"
+      className="text-text underline decoration-text-muted decoration-1 underline-offset-2 hover:decoration-text"
     >
       {segment.text}
     </a>

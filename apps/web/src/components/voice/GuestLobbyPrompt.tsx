@@ -78,7 +78,7 @@ export function LobbyList({ callId }: { readonly callId: string }) {
   return (
     <aside
       aria-label="Guests"
-      className="fixed right-3 top-[calc(var(--titlebar-height)+12px)] z-[85] flex max-h-[70vh] w-[min(340px,calc(100vw-24px))] flex-col gap-2 overflow-y-auto rounded-card border border-border bg-surface-1 p-3 shadow-2xl shadow-black/30"
+      className="fixed right-3 top-[calc(var(--titlebar-height)+12px)] z-[85] flex max-h-[70vh] w-[min(340px,calc(100vw-24px))] flex-col gap-2 overflow-y-auto rounded-card bg-surface-2 p-4 shadow-popup"
     >
       {pending.length > 0 && (
         <section aria-labelledby="lobby-waiting" className="flex flex-col gap-2">

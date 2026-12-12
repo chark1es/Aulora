@@ -40,7 +40,7 @@ export function BotTokenTab({ bot }: { readonly bot: BotDetail }) {
       </Text>
 
       {token !== null ? (
-        <div className="flex flex-col gap-2 rounded-[12px] border border-accent/40 bg-accent-soft p-3.5">
+        <div className="flex flex-col gap-2 rounded-[12px] border border-border bg-surface-3 p-3.5">
           <Text size="sm" className="font-medium">
             Copy this token now. It is shown only once.
           </Text>

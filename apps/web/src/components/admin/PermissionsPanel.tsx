@@ -260,7 +260,7 @@ function ScopeGroup({
               }}
               className="group flex min-h-[44px] w-full items-center gap-3 px-4 py-2 text-left transition hover:bg-surface-3/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
             >
-              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px] bg-surface-3 text-text-muted group-hover:text-accent">
+              <span className="shrink-0 text-text-muted group-hover:text-text">
                 <Icon name={scopeIcon(scope)} size={15} />
               </span>
               <Text as="span" size="sm" className="min-w-0 flex-1 truncate font-medium">

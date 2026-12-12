@@ -66,7 +66,6 @@ export function CreateCategoryModal({
           ? "Give this category a new name."
           : "Group related channels together in the sidebar."
       }
-      icon={<Icon name={mode === "rename" ? "pencil" : "folder-plus"} size={18} />}
       footer={
         <>
           <Button type="button" variant="ghost" onClick={onClose}>

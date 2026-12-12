@@ -69,6 +69,27 @@ describe("TranscriptionEndedNotice", () => {
     expect(screen.queryByRole("status")).toBeNull();
   });
 
+  it("keeps the action available while it has keyboard focus after the pointer leaves", async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const { rerender } = render(<TranscriptionEndedNotice />);
+    setVoice(null);
+    rerender(<TranscriptionEndedNotice />);
+    const action = screen.getByRole("button", { name: "View transcript" });
+    await user.hover(action);
+    await user.tab();
+    await user.unhover(action);
+    act(() => {
+      vi.advanceTimersByTime(16_000);
+    });
+    expect(action).toHaveFocus();
+    await user.tab();
+    await user.tab();
+    act(() => {
+      vi.advanceTimersByTime(16_000);
+    });
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
   it("stays quiet for viewers who cannot read transcripts", () => {
     setVoice(running, 0n);
     const { rerender } = render(<TranscriptionEndedNotice />);

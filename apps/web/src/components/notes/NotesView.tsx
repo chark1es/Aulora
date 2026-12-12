@@ -3,7 +3,7 @@ import {
   cn,
   Icon,
   IconButton,
-  MODAL_SHADOW,
+  POPUP_SHADOW,
   SegmentedControl,
   Spinner,
   usePrefersReducedMotion,
@@ -12,7 +12,7 @@ import { Component, type ReactNode, useState } from "react";
 import { NoteDialogs } from "./NoteDialogs";
 import { NoteEditor } from "./NoteEditor";
 import { NoteHistory } from "./NoteHistory";
-import { NotesLibrary } from "./NotesLibrary";
+import { NewNoteButton, NotesLibrary } from "./NotesLibrary";
 import { folderPath, relativeTime } from "./types";
 import { type NotesController, type NotesProps, useNotes } from "./use-notes";
 
@@ -55,16 +55,13 @@ class NotesBoundary extends Component<BoundaryProps, { error: boolean }> {
 
 function NotesHeader({ ctl }: { ctl: NotesController }) {
   return (
-    <header className="material-chrome relative z-30 flex min-h-[52px] shrink-0 items-center gap-2 border-b border-border px-3 py-2">
+    <header className="pane-header relative z-30">
       <IconButton label="Back to chat" size="sm" onClick={ctl.onBack}>
         <Icon name="chevron-left" size={18} />
       </IconButton>
-      <Icon name="note" size={18} className="text-accent-text" />
-      <span className="min-w-0 truncate text-[15px] font-semibold">Notes</span>
-      <span className="flex-1" />
-      <span className="text-xs tabular-nums text-text-muted">
-        {ctl.notes.length} {ctl.notes.length === 1 ? "note" : "notes"}
-      </span>
+      <Icon name="note" size={18} className="text-text-muted" />
+      <h1 className="min-w-0 flex-1 pane-title">Notes</h1>
+      {ctl.overview !== undefined && ctl.canCreate && <NewNoteButton ctl={ctl} />}
     </header>
   );
 }
@@ -123,7 +120,7 @@ function DetailMenu({ ctl }: { ctl: NotesController }) {
             role="menu"
             className={cn(
               "absolute right-0 top-[calc(100%+4px)] z-50 w-44 rounded-[12px] bg-surface-2 p-1",
-              MODAL_SHADOW,
+              POPUP_SHADOW,
             )}
           >
             <button
@@ -192,16 +189,15 @@ function DetailTabs({ ctl }: { ctl: NotesController }) {
   const now = Date.now();
   const path = folderPath(ctl.folders, ctl.detail?.folderId ?? null);
   return (
-    <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border px-4 py-2">
+    <div className="flex min-h-14 shrink-0 items-center gap-2 border-b border-border px-3 py-2 addon-compact:gap-1 addon-compact:px-2">
       <IconButton label="Back to list" size="sm" onClick={ctl.closeNote}>
         <Icon name="chevron-left" size={16} />
       </IconButton>
       <nav
-        className="flex min-w-0 flex-1 items-center gap-1 text-[12px] text-text-muted"
+        className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden text-xs text-text-muted"
         aria-label="Note folder"
       >
-        <Icon name="grid" size={13} className="shrink-0" />
-        <span className="shrink-0">Notes</span>
+        <span className="min-w-0 truncate font-medium">Library</span>
         {path.map((folder) => (
           <span key={folder.id} className="flex min-w-0 items-center gap-1">
             <span className="shrink-0">›</span>
@@ -209,7 +205,7 @@ function DetailTabs({ ctl }: { ctl: NotesController }) {
           </span>
         ))}
         {ctl.detail !== undefined && (
-          <span className="ml-2 hidden shrink-0 text-[11px] lg:inline">
+          <span className="ml-2 shrink-0 text-xs addon-compact:hidden">
             Updated {relativeTime(ctl.detail.updatedAt, now)}
           </span>
         )}
@@ -305,7 +301,7 @@ function NotesContent(props: NotesProps) {
     );
   }
   return (
-    <section className="pane flex min-h-0 min-w-0 flex-1 flex-col" aria-label="Notes">
+    <section className="pane addon-pane" aria-label="Notes">
       <NotesHeader ctl={ctl} />
       <NotesError ctl={ctl} />
       {ctl.overview === undefined ? (
@@ -316,7 +312,7 @@ function NotesContent(props: NotesProps) {
           {selected && (
             <div
               className={cn(
-                "flex min-h-0 min-w-0 flex-1 flex-col",
+                "flex min-h-0 min-w-0 flex-1 flex-col bg-chat",
                 !reduced && "animate-slide-in-right",
               )}
             >

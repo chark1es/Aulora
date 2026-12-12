@@ -62,7 +62,7 @@ export function CardTitle({ editor }: Props) {
       onKeyDown={(event) => {
         if (event.key === "Enter") event.preventDefault();
       }}
-      className="-mx-2 w-[calc(100%+1rem)] resize-none overflow-hidden rounded-[8px] border border-transparent bg-transparent px-2 py-1 text-[20px] font-semibold leading-tight tracking-[-0.01em] text-text placeholder:text-text-muted enabled:hover:bg-surface-3 focus-visible:border-accent focus-visible:bg-surface-3 focus-visible:outline-none"
+      className="-mx-2 w-[calc(100%+1rem)] resize-none overflow-hidden rounded-[8px] border border-transparent bg-transparent px-2 py-1 text-[20px] font-semibold leading-tight tracking-heading text-text placeholder:text-text-muted enabled:hover:bg-surface-3 focus-visible:border-accent focus-visible:bg-surface-3 focus-visible:outline-none"
     />
   );
 }
@@ -218,10 +218,7 @@ function Progress({ done, total }: { done: number; total: number }) {
   return (
     <div className="h-1 overflow-hidden rounded-full bg-surface-3">
       <div
-        className={cn(
-          "h-full rounded-full transition-all duration-300 ease-out",
-          done === total ? "bg-secondary" : "bg-accent",
-        )}
+        className="h-full rounded-full bg-success transition-all duration-300 ease-out"
         style={{ width: `${(done / total) * 100}%` }}
       />
     </div>

@@ -1,6 +1,6 @@
 import { hasPermission, Permission } from "@aulora/core";
 import type { ReactNode } from "react";
-import { Alert, View } from "react-native";
+import { Alert, ScrollView, View } from "react-native";
 import { addonChooserEntries, showAddonsDockTab } from "../../lib/addons";
 import { pickFromLibrary } from "../../lib/attachments";
 import { selectionFeedback } from "../../lib/haptics";
@@ -188,14 +188,13 @@ function ChatHubAddonsTab({ model }: { readonly model: ChatScreenModel }) {
   return (
     <View className="flex-1 min-w-0" style={{ paddingBottom: clearance }}>
       <PaneHeader title="Addons" subtitle="Tools enabled in this workspace" />
-      <View className="px-4">
+      <ScrollView contentContainerStyle={{ paddingHorizontal: 16, paddingVertical: 8 }}>
         <ListGroup>
           {entries.map((entry) => (
             <ListRow
               key={entry.key}
               icon={entry.icon}
               title={entry.title}
-              subtitle={entry.subtitle}
               chevron
               onPress={() => {
                 selectionFeedback();
@@ -204,7 +203,7 @@ function ChatHubAddonsTab({ model }: { readonly model: ChatScreenModel }) {
             />
           ))}
         </ListGroup>
-      </View>
+      </ScrollView>
     </View>
   );
 }

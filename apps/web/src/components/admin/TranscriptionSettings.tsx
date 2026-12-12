@@ -451,7 +451,6 @@ function TranscriptionForm({ config }: { readonly config: Config }) {
         description="Your server will be able to send call transcripts and the API key to private addresses inside your own network, such as 192.168.x.x, 10.x.x.x or host.docker.internal. Only do this for a service you run and trust. Loopback (localhost), link-local and cloud-metadata addresses stay refused."
         confirmLabel="Allow private network"
         variant="danger"
-        icon="shield"
         onConfirm={() => {
           setConfirmPrivate(false);
           set({ allowPrivateEndpoint: true });

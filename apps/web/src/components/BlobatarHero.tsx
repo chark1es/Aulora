@@ -7,7 +7,7 @@ import { useEffect, useState } from "react";
 const GLOW = 1.5;
 /** Below this width the hero steps down, so a phone keeps its content on screen. */
 const COMPACT_QUERY = "(max-width: 640px)";
-const COMPACT_SCALE = 0.68;
+const COMPACT_SCALE = 0.58;
 
 /** Whether the viewport is currently phone width. */
 function matchesCompact(): boolean {
@@ -131,7 +131,7 @@ export function BlobatarHero(props: BlobatarHeroProps) {
             size={px}
             {...(title !== undefined ? { title } : {})}
             {...(watch !== undefined ? { watch } : {})}
-            className="drop-shadow-[0_20px_32px_rgba(0,0,0,0.32)]"
+            className="drop-shadow-[0_8px_10px_rgba(0,0,0,0.1)]"
           />
         )}
       </div>

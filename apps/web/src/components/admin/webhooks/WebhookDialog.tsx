@@ -1,6 +1,6 @@
 /* eslint-disable no-unused-vars -- the base rule reports parameter names in type signatures; Biome checks real unused code */
 import { type ChannelSummary, WEBHOOK_LIMITS } from "@aulora/core";
-import { Button, Icon, Input, Modal, Select, Text } from "@aulora/ui-web";
+import { Button, Input, Modal, Select, Text } from "@aulora/ui-web";
 import { useMutation } from "convex/react";
 import { useState } from "react";
 import { api } from "../../../../../../packages/convex/convex/_generated/api";
@@ -94,7 +94,6 @@ export function WebhookDialog(props: WebhookDialogProps) {
       label={title}
       title={title}
       description="Anything that can send an HTTP request can post to the channel with the URL."
-      icon={<Icon name="link" size={18} />}
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>

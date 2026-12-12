@@ -229,7 +229,7 @@ function ProviderStack({ providers, pending, onProvider }: ProviderStackProps) {
             size={compact ? "md" : "lg"}
             variant="secondary"
             className={cn(
-              "!h-12 !min-w-0 !rounded-full !bg-transparent hover:!bg-surface-2",
+              "!h-12 !min-w-0",
               compact ? "!gap-2 !px-3" : "",
               // An odd provider count would leave the last one half-width and
               // orphaned; let it span the row (two-column layout only).
@@ -301,9 +301,11 @@ function ModeSwitch({ mode, onToggle }: ModeSwitchProps) {
               onToggle();
             }}
             className={cn(
-              "relative z-10 flex h-10 items-center justify-center text-[14px] transition-colors",
+              "relative z-10 flex h-11 items-center justify-center text-[14px] transition-colors",
               "rounded-[6px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
-              active ? "font-semibold text-text" : "font-medium text-text-muted hover:text-text",
+              active
+                ? "font-semibold text-accent-text"
+                : "font-medium text-text-muted hover:text-text",
             )}
           >
             <CapText>{option.label}</CapText>
@@ -440,7 +442,7 @@ function LocalForm({ state, signup, onPatch, onWatch, onSubmit, onToggleMode }: 
   };
   return (
     <form
-      className="flex flex-col gap-6"
+      className="flex flex-col gap-5"
       onSubmit={(event: FormEvent<HTMLFormElement>) => {
         event.preventDefault();
         onSubmit();
@@ -449,7 +451,7 @@ function LocalForm({ state, signup, onPatch, onWatch, onSubmit, onToggleMode }: 
     >
       {signup && <ModeSwitch mode={state.mode} onToggle={onToggleMode} />}
       <AnimatedModePanel mode={signup ? state.mode : "sign-in"}>
-        <div className="flex flex-col gap-6">
+        <div className="flex flex-col gap-5">
           {signUp && (
             <AuthField
               label="Name"
@@ -514,7 +516,7 @@ interface SignInPanelProps extends LocalFormProps {
 function SignInPanel(props: SignInPanelProps) {
   const { methods, providers, state, pending, onProvider, ...formProps } = props;
   return (
-    <div className="flex flex-col gap-6">
+    <div className="flex flex-col gap-5">
       {state.error !== null && (
         <Text tone="danger" size="sm" role="alert">
           {state.error}

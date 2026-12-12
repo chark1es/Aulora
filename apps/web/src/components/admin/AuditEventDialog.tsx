@@ -1,15 +1,13 @@
-import { Button, Icon, Modal, Text } from "@aulora/ui-web";
+import { Button, Modal, Text } from "@aulora/ui-web";
 import {
   type AuditDetailField,
   auditActionLabel,
   auditActorLabel,
-  auditCategory,
   auditEventFields,
   auditTargetKind,
   formatAuditEvent,
   shortId,
 } from "../../lib/audit-format";
-import { AUDIT_CATEGORY_ICON } from "./audit-icons";
 
 /** One row from the paginated audit-log query. */
 export interface AuditEventView {
@@ -192,9 +190,6 @@ export function AuditEventDialog({
       label="Audit event"
       title="Audit event"
       description={detail.when}
-      icon={
-        <Icon name={AUDIT_CATEGORY_ICON.get(auditCategory(event.action)) ?? "file"} size={18} />
-      }
       size="md"
       footer={
         <Button variant="secondary" onClick={onClose}>

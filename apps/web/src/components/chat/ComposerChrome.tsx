@@ -66,7 +66,7 @@ export function ComposerCounter({ value }: { readonly value: string }) {
     <span
       data-testid="composer-counter"
       className={cn(
-        "ml-auto h-4 min-w-[4.5rem] shrink-0 pr-1 text-right text-[11px] leading-4 tabular-nums",
+        "ml-auto h-4 shrink-0 pr-1 text-right text-[11px] leading-4 tabular-nums",
         over ? "text-danger-text" : "text-text-muted",
       )}
     >

@@ -1,5 +1,5 @@
 /* eslint-disable no-unused-vars -- the base rule reports parameter names in type signatures; Biome checks real unused code */
-import { Button, Icon, Input, Modal } from "@aulora/ui-web";
+import { Button, Input, Modal } from "@aulora/ui-web";
 import { useEffect, useRef, useState } from "react";
 
 export interface RenameChannelModalProps {
@@ -54,7 +54,6 @@ export function RenameChannelModal({
       label="Rename channel"
       title="Rename channel"
       description={`New name for this ${kindLabel}.`}
-      icon={<Icon name="pencil" size={18} />}
       footer={
         <>
           <Button type="button" variant="ghost" onClick={onClose}>

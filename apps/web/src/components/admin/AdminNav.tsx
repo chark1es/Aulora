@@ -50,10 +50,10 @@ function AdminNavItem({ section, active, onSelect }: AdminNavItemProps) {
         onSelect(section.id);
       }}
       className={cn(
-        "flex h-8 shrink-0 items-center gap-2.5 rounded-[8px] px-2 text-left text-[13px] whitespace-nowrap transition md:w-full",
+        "flex h-9 shrink-0 items-center gap-2.5 rounded-[8px] px-2 text-left text-[13px] whitespace-nowrap transition lg:w-full",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
         current
-          ? "bg-surface-3 font-medium text-text"
+          ? "bg-accent-soft font-semibold text-accent-text"
           : "text-text-muted hover:bg-surface-2 hover:text-text",
       )}
     >
@@ -92,7 +92,7 @@ export function AdminNav({ sections, active, onSelect }: AdminNavProps) {
     <nav
       ref={navRef}
       aria-label="Settings sections"
-      className="flex shrink-0 gap-1 overflow-x-auto border-b border-border bg-surface-1 p-2 md:w-[220px] md:flex-col md:gap-5 md:overflow-y-auto md:border-r md:border-b-0 md:p-3"
+      className="flex shrink-0 gap-1 overflow-x-auto border-b border-border bg-surface-1 p-2 lg:w-[220px] lg:flex-col lg:gap-5 lg:overflow-y-auto lg:border-r lg:border-b-0 lg:p-3"
       onKeyDown={handleNavKeyDown}
     >
       {ADMIN_GROUPS.map((group) => {
@@ -101,10 +101,8 @@ export function AdminNav({ sections, active, onSelect }: AdminNavProps) {
           return null;
         }
         return (
-          <div key={group.id} className="flex shrink-0 gap-0.5 md:flex-col">
-            <span className="hidden px-2 pt-1 pb-1 text-[11px] font-semibold text-text-muted md:block">
-              {group.label}
-            </span>
+          <div key={group.id} className="flex shrink-0 gap-0.5 lg:flex-col">
+            <span className="hidden px-2 py-1 section-label lg:block">{group.label}</span>
             {items.map((section) => (
               <AdminNavItem
                 key={section.id}

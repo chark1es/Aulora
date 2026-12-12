@@ -26,7 +26,7 @@ export function SectionHeader({
   return (
     <div
       className={cn(
-        "flex items-center justify-between py-1 pl-1.5 pr-1",
+        "flex items-center justify-between min-h-8 pl-1 pr-1",
         drag?.dragging === true && "opacity-50",
       )}
       {...(drag !== undefined
@@ -46,14 +46,14 @@ export function SectionHeader({
         {...(onContextMenu !== undefined ? { onContextMenu } : {})}
         aria-expanded={!collapsed}
         onClick={onToggle}
-        className="flex items-center gap-1 rounded-[6px] px-1 text-[11px] font-semibold uppercase tracking-[0.06em] text-text-muted transition hover:text-text"
+        className="flex items-center min-h-8 min-w-0 gap-1.5 rounded-sm px-1 section-label transition hover:text-text"
       >
         <Icon
           name="chevron-down"
-          size={11}
+          size={14}
           className={cn("transition-transform", collapsed && "-rotate-90")}
         />
-        {title}
+        <span className="truncate">{title}</span>
       </button>
       {action}
     </div>
@@ -82,7 +82,7 @@ export const HeaderButton = forwardRef<
       onClick={onClick}
       className={cn(
         "flex shrink-0 items-center justify-center rounded-[8px] text-text-muted transition hover:bg-surface-3 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
-        small ? "h-6 w-6" : "h-8 w-8",
+        small ? "h-8 w-8 md:h-7 md:w-7" : "h-9 w-9",
       )}
     >
       {children}
@@ -121,9 +121,9 @@ export const SidebarNavButton = forwardRef<
       {...(expanded === undefined ? {} : { "aria-expanded": expanded })}
       onClick={onClick}
       className={cn(
-        "relative flex h-8 w-full items-center gap-2 rounded-[6px] px-2 text-left text-[13px] transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent",
+        "sidebar-row",
         active
-          ? "bg-accent-soft font-medium text-text"
+          ? "bg-accent-soft font-semibold text-accent-text"
           : "text-text-muted hover:bg-surface-2 hover:text-text",
       )}
     >
@@ -137,6 +137,13 @@ export const SidebarNavButton = forwardRef<
         {icon}
       </span>
       <span className="min-w-0 flex-1 truncate">{label}</span>
+      {hasPopup === "menu" && (
+        <Icon
+          name="chevron-down"
+          size={14}
+          className={cn("shrink-0 transition-transform", expanded && "rotate-180")}
+        />
+      )}
       {badge !== undefined && badge > 0 && (
         <span
           role="img"
@@ -215,7 +222,7 @@ export function AccountFooter(props: ChannelSidebarProps) {
         <div
           role="menu"
           aria-label="Set your status"
-          className="absolute bottom-full left-2 right-2 mb-1 animate-pop-in rounded-[10px] border border-border bg-surface-2 p-1 shadow-xl shadow-black/20"
+          className="absolute bottom-full left-2 right-2 mb-1 animate-pop-in rounded-[10px] bg-surface-2 p-1 shadow-popup"
         >
           {STATUS_OPTIONS.map((option) => (
             <button
@@ -298,10 +305,10 @@ export function AccountFooter(props: ChannelSidebarProps) {
         >
           <PresenceAvatar userId={props.ownUserId} size={30} status={props.ownStatus} />
           <span className="min-w-0 flex-1">
-            <span className="block truncate text-[13px] font-semibold text-text">
+            <span className="block truncate text-base font-semibold text-text">
               {props.ownName}
             </span>
-            <span className="block truncate text-[11px] text-text-muted">{statusLabel}</span>
+            <span className="block truncate text-xs text-text-muted">{statusLabel}</span>
           </span>
         </button>
         {props.onOpenUserSettings !== undefined && (
@@ -340,7 +347,6 @@ export function AccountFooter(props: ChannelSidebarProps) {
         description="You can sign back in at any time."
         confirmLabel="Sign out"
         variant="danger"
-        icon="logout"
         onConfirm={() => {
           setConfirmSignOut(false);
           props.onSignOut();

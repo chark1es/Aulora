@@ -23,7 +23,7 @@ function MenuUpdateNote() {
   return (
     <div className="desktop-titlebar-offset pointer-events-none fixed inset-x-0 z-50 flex justify-center px-3">
       <div
-        className="max-w-xl rounded-input border border-border bg-surface-1 px-3 py-2"
+        className="max-w-md rounded-card bg-surface-2 px-4 py-3 shadow-popup"
         data-testid="desktop-update-note"
         role="status"
       >

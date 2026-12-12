@@ -38,6 +38,7 @@ const overview = {
       id: "note-1" as Id<"notePages">,
       folderId: null,
       title: "Roadmap",
+      preview: "Design work for the next release",
       tagIds: ["tag-1"],
       creatorId: "alice",
       lastEditorId: "alice",
@@ -118,6 +119,7 @@ describe("Notes UI", () => {
         onBack={vi.fn()}
       />,
     );
+    expect(screen.getByText("Design work for the next release")).toBeVisible();
     // Nothing is selected until the viewer picks a note, so the list starts full width.
     expect(screen.queryByRole("textbox", { name: "Note body" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Back to list" })).not.toBeInTheDocument();
@@ -141,6 +143,7 @@ describe("Notes UI", () => {
     expect(screen.queryByRole("button", { name: "Open note Roadmap" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Open note Meeting" })).toBeInTheDocument();
     await user.clear(screen.getByRole("textbox", { name: "Search notes" }));
+    await user.click(screen.getByRole("button", { name: "Tags" }));
     await user.click(screen.getByTestId("note-tag-tag-1"));
     expect(screen.getByRole("button", { name: "Open note Roadmap" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Open note Meeting" })).not.toBeInTheDocument();
@@ -225,7 +228,27 @@ describe("Notes UI", () => {
     expect(await screen.findByRole("dialog", { name: "Delete folder?" })).toBeInTheDocument();
   });
 
-  it("reaches tag management from the labeled Add tag and Manage controls", async () => {
+  it("lets readers browse the archive without offering tag management", async () => {
+    const user = userEvent.setup();
+    render(
+      <NotesView
+        ownUserId="alice"
+        permissions={Permission.ViewNotes}
+        members={members}
+        onBack={vi.fn()}
+      />,
+    );
+    const options = screen.getByRole("button", { name: "Library options" });
+    await user.click(options);
+    expect(screen.queryByRole("menuitem", { name: /tag/i })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("menuitem", { name: "Archived" }));
+    expect(screen.getByText("No archived notes here.")).toBeInTheDocument();
+    await user.click(options);
+    await user.click(screen.getByRole("menuitem", { name: "Show active notes" }));
+    expect(screen.getByText("Design work for the next release")).toBeInTheDocument();
+  });
+
+  it("returns focus to Library options after managing tags", async () => {
     const user = userEvent.setup();
     render(
       <NotesView
@@ -235,11 +258,18 @@ describe("Notes UI", () => {
         onBack={vi.fn()}
       />,
     );
-    await user.click(screen.getByRole("button", { name: "Add tag" }));
+    await user.click(screen.getByRole("button", { name: "Library options" }));
+    await user.click(screen.getByRole("menuitem", { name: "Add tag" }));
     expect(await screen.findByRole("dialog", { name: "New tag" })).toBeInTheDocument();
     await user.keyboard("{Escape}");
-    await user.click(screen.getByRole("button", { name: "Manage" }));
-    expect(screen.getByRole("button", { name: /New tag/ })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Library options" }));
+    await user.click(screen.getByRole("menuitem", { name: "Manage tags" }));
+    const newTag = screen.getByRole("menuitem", { name: "New tag" });
+    await user.keyboard("{End}");
+    expect(newTag).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Library options" })).toHaveFocus();
   });
 
   it("closes the create menu with Escape and moves between its items with arrows", async () => {

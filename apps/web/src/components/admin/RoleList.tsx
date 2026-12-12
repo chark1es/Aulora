@@ -64,10 +64,7 @@ export function RoleList(props: RoleListProps) {
           }
         />
       ) : (
-        <ul
-          className="stagger divide-y divide-border/60 border-y border-border/60"
-          data-testid="role-list"
-        >
+        <ul className="divide-y divide-border/60 border-y border-border/60" data-testid="role-list">
           {sorted.map((role, index) => (
             <RoleRow
               key={role.id}
@@ -112,7 +109,7 @@ function RoleRow(props: RoleRowProps) {
   const canMoveDown = editable && index < count - 1;
   return (
     <li
-      className="group flex min-h-[44px] items-center gap-2.5 px-4 py-1.5 transition hover:bg-surface-3/40"
+      className="group flex min-h-[56px] items-center gap-3 px-2 py-2.5 transition hover:bg-surface-3/40"
       data-testid={`role-row-${role.name}`}
     >
       <span
@@ -132,7 +129,7 @@ function RoleRow(props: RoleRowProps) {
         }}
       >
         <span className="flex items-center gap-1.5">
-          <Text as="span" size="sm" className="font-medium">
+          <Text as="span" size="base" className="font-medium">
             {role.name}
           </Text>
           {role.isEveryone && (

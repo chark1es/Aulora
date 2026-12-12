@@ -95,7 +95,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(pro
 
   return (
     <div className="flex w-full flex-col gap-1.5">
-      <label htmlFor={inputId} className="text-[13px] font-medium text-text-muted">
+      <label htmlFor={inputId} className="text-sm font-medium text-text">
         {label}
       </label>
       <div className="relative w-full">
@@ -114,9 +114,9 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(pro
           aria-describedby={describedBy.length > 0 ? describedBy.join(" ") : undefined}
           style={{ ...style, ...insetFor(leading, trailing) }}
           className={cn(
-            "w-full rounded-input border bg-surface-3 text-text placeholder:text-text-muted",
+            "w-full rounded-input border bg-chat text-text placeholder:text-text-muted",
             SIZE_CLASSES.get(size),
-            "transition focus-visible:border-accent focus-visible:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-soft",
+            "transition-colors hover:border-text-muted/60 focus-visible:border-accent focus-visible:bg-surface-2 focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-accent-soft aria-[invalid=true]:border-danger aria-[invalid=true]:ring-danger/15",
             "disabled:pointer-events-none disabled:opacity-50",
             error !== undefined ? "border-danger" : "border-border",
             className,

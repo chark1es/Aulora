@@ -7,7 +7,6 @@ export interface MobileAddonEntry {
   readonly key: MobileAddonKey;
   readonly icon: "kanban" | "note";
   readonly title: string;
-  readonly subtitle: string;
 }
 
 /**
@@ -28,7 +27,6 @@ export function addonChooserEntries(available: {
             key: "boards" as const,
             icon: "kanban" as const,
             title: "Kanban",
-            subtitle: "Boards, cards, checklists and comments",
           },
         ]
       : []),
@@ -38,7 +36,6 @@ export function addonChooserEntries(available: {
             key: "notes" as const,
             icon: "note" as const,
             title: "Notes",
-            subtitle: "Shared notes, folders and history",
           },
         ]
       : []),

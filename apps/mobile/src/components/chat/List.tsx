@@ -5,7 +5,7 @@ import { Children, type ReactNode } from "react";
 import { Pressable, StyleSheet, View } from "react-native";
 import { type RowUnread, rowAccessibilityLabel } from "../../lib/conversation-row";
 
-/** Small caps label above a group, with an optional action on the right. */
+/** Section label above a group, with an optional action on the right. */
 export function ListHeader({
   title,
   action,
@@ -14,7 +14,7 @@ export function ListHeader({
   readonly action?: ReactNode;
 }) {
   return (
-    <View className="min-h-9 flex-row items-end justify-between pb-1.5 pl-4 pr-1">
+    <View className="min-h-9 flex-row items-center justify-between gap-2 pb-1 pl-4 pr-1">
       <Text
         size="sm"
         tone="muted"
@@ -112,13 +112,13 @@ function RowLabel({
     <View className="min-w-0 flex-1">
       <Text
         numberOfLines={1}
-        className={emphasized ? "font-medium" : ""}
+        className={emphasized ? "font-semibold" : ""}
         style={color !== undefined ? { color } : undefined}
       >
         {title}
       </Text>
       {subtitle !== undefined && subtitle.length > 0 && (
-        <Text size="xs" tone="muted" numberOfLines={1}>
+        <Text size="sm" tone="muted" numberOfLines={1} className="mt-0.5">
           {subtitle}
         </Text>
       )}
@@ -180,7 +180,7 @@ export function ListRow(props: ListRowProps) {
       onPress={props.onPress}
       onLongPress={props.onLongPress}
       delayLongPress={280}
-      className={`relative min-h-[52px] flex-row items-center gap-3 px-3 py-2 ${
+      className={`relative min-h-[52px] flex-row items-center gap-3 px-3 py-2.5 ${
         selected ? "bg-accent-soft active:bg-accent-soft" : "active:bg-surface-3"
       } ${disabled ? "opacity-50" : ""}`}
     >

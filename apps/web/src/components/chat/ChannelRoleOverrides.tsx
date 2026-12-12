@@ -266,7 +266,7 @@ function RolePermissionGroup(props: RolePermissionGroupProps) {
   const { group, overrides, target, disabled, roleId, onSetLevel } = props;
   return (
     <section className="overflow-clip rounded-[8px] border border-border bg-surface-1">
-      <h4 className="border-b border-border bg-surface-2/80 px-2.5 py-1 text-[12px] font-semibold uppercase tracking-[0.06em] text-text-muted">
+      <h4 className="border-b border-border bg-surface-2/80 px-2.5 py-1 section-label">
         {group.label}
       </h4>
       <div className="divide-y divide-border">
