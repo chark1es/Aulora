@@ -20,6 +20,7 @@ import {
   Text,
 } from "@aulora/ui-web";
 import { useMutation, useQuery } from "convex/react";
+import type { FunctionReturnType } from "convex/server";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { api } from "../../../../../packages/convex/convex/_generated/api";
 import {
@@ -49,6 +50,37 @@ export function TranscriptsView(props: TranscriptsViewProps) {
     <AddonBoundary title="Transcripts" onBack={props.onBack}>
       <TranscriptsBody {...props} />
     </AddonBoundary>
+  );
+}
+
+function TranscriptLabel({
+  session,
+  channel,
+  selected,
+}: {
+  readonly session: FunctionReturnType<typeof api.transcription.listSessions>[number];
+  readonly channel: string;
+  readonly selected: boolean;
+}) {
+  return (
+    <span className="min-w-0">
+      <span className="flex items-center gap-2">
+        <span
+          className={cn(
+            "min-w-0 truncate text-base font-semibold",
+            selected ? "text-accent-text" : "text-text",
+          )}
+        >
+          {session.title ?? channel}
+        </span>
+        {session.status === "active" && <Badge tone="success">Live</Badge>}
+        {session.status === "ending" && <Badge>Finishing</Badge>}
+        {session.status === "failed" && <Badge tone="danger">Failed</Badge>}
+      </span>
+      {session.title != null && (
+        <span className="mt-0.5 block truncate text-xs text-text-muted">{channel}</span>
+      )}
+    </span>
   );
 }
 
@@ -168,26 +200,11 @@ function TranscriptsBody({ permissions, titles, onBack }: TranscriptsViewProps) 
                         selected ? "bg-surface-3" : "hover:bg-surface-2",
                       )}
                     >
-                      <span className="min-w-0">
-                        <span className="flex items-center gap-2">
-                          <span
-                            className={cn(
-                              "min-w-0 truncate text-base font-semibold",
-                              selected ? "text-accent-text" : "text-text",
-                            )}
-                          >
-                            {session.title ?? sessionTitle(session.channelId, titles)}
-                          </span>
-                          {session.status === "active" && <Badge tone="success">Live</Badge>}
-                          {session.status === "ending" && <Badge>Finishing</Badge>}
-                          {session.status === "failed" && <Badge tone="danger">Failed</Badge>}
-                        </span>
-                        {session.title != null && (
-                          <span className="mt-0.5 block truncate text-xs text-text-muted">
-                            {sessionTitle(session.channelId, titles)}
-                          </span>
-                        )}
-                      </span>
+                      <TranscriptLabel
+                        session={session}
+                        channel={sessionTitle(session.channelId, titles)}
+                        selected={selected}
+                      />
                       {open === null && (
                         <span className="col-start-1 text-sm tabular-nums text-text-muted addon-split:col-auto">
                           {formatLocalDateTime(session.startedAt)}

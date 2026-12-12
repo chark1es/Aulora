@@ -131,6 +131,11 @@ function countNotes(ctl: NotesController) {
   return { tagCounts };
 }
 
+interface LibraryMenuProps {
+  readonly ctl: NotesController;
+  readonly onClose: () => void;
+}
+
 interface LibraryMenuItemProps {
   icon: ReactNode;
   label: string;
@@ -152,7 +157,7 @@ function LibraryMenuItem({ icon, label, onSelect }: LibraryMenuItemProps) {
 }
 
 /** What the split button’s chevron offers: a note, a folder, a subfolder of the open one. */
-function NewNoteMenu({ ctl, onClose }: { ctl: NotesController; onClose: () => void }) {
+function NewNoteMenu({ ctl, onClose }: LibraryMenuProps) {
   const folder = ctl.currentFolder;
   const then = (action: () => void) => () => {
     onClose();
@@ -290,17 +295,112 @@ function LibraryBreadcrumbs({ ctl }: { ctl: NotesController }) {
   );
 }
 
+function ScopeMenu({ ctl, onClose }: LibraryMenuProps) {
+  return (
+    <Menu open onClose={onClose} className="left-0 top-full w-44">
+      <LibraryMenuItem
+        label="Library"
+        icon={<Icon name="folder" size={15} />}
+        onSelect={() => {
+          onClose();
+          ctl.openFolder(ROOT);
+        }}
+      />
+      <LibraryMenuItem
+        label="Unfiled"
+        icon={<Icon name="file" size={15} />}
+        onSelect={() => {
+          onClose();
+          ctl.openFolder(UNFILED);
+        }}
+      />
+      <LibraryMenuItem
+        label="All notes"
+        icon={<Icon name="grid" size={15} />}
+        onSelect={() => {
+          onClose();
+          ctl.setShowAllNotes(true);
+        }}
+      />
+    </Menu>
+  );
+}
+
+function LibraryActions({
+  ctl,
+  onClose,
+  onManage,
+}: LibraryMenuProps & { readonly onManage: () => void }) {
+  return (
+    <Menu open onClose={onClose} className="right-0 top-full w-48">
+      <LibraryMenuItem
+        label={ctl.showArchived ? "Show active notes" : "Archived"}
+        icon={<Icon name="archive" size={15} />}
+        onSelect={() => {
+          onClose();
+          ctl.setShowArchived(!ctl.showArchived);
+        }}
+      />
+      {ctl.canEdit && (
+        <LibraryMenuItem
+          label="Add tag"
+          icon={<Icon name="plus" size={15} />}
+          onSelect={() => {
+            onClose();
+            ctl.setTagDialog({ mode: "new" });
+          }}
+        />
+      )}
+      {(ctl.canEdit || ctl.canDelete) && (
+        <LibraryMenuItem
+          label="Manage tags"
+          icon={<Icon name="label" size={15} />}
+          onSelect={onManage}
+        />
+      )}
+    </Menu>
+  );
+}
+
+function TagFilterButton({
+  ctl,
+  open,
+  onClick,
+}: {
+  readonly ctl: NotesController;
+  readonly open: boolean;
+  readonly onClick: () => void;
+}) {
+  const selectedTag = ctl.tags.find((tag) => tag.id === ctl.tagId);
+  return (
+    <Button
+      size="sm"
+      variant="ghost"
+      className="min-w-0 gap-1 px-2"
+      aria-haspopup="menu"
+      aria-expanded={open}
+      onClick={onClick}
+    >
+      {selectedTag && (
+        <span
+          className="size-2 shrink-0 rounded-full"
+          style={{ backgroundColor: selectedTag.color }}
+        />
+      )}
+      <span className="truncate">{selectedTag?.name ?? "Tags"}</span>
+      <Icon name="chevron-down" size={13} className="shrink-0" />
+    </Button>
+  );
+}
+
 /** Keep the same filter row in the full library and beside an open note. */
 function LibraryFilters({ ctl, countLabel }: { ctl: NotesController; countLabel: string }) {
   const [menu, setMenu] = useState<"scope" | "tags" | "actions" | "manage" | null>(null);
   const options = useRef<HTMLButtonElement>(null);
-  const close = () => setMenu(null);
-  const selectedTag = ctl.tags.find((tag) => tag.id === ctl.tagId);
-  const scope = ctl.showAllNotes ? "All notes" : ctl.folderId === UNFILED ? "Unfiled" : "Library";
-  const choose = (action: () => void) => () => {
-    close();
-    action();
+  const close = () => {
+    setMenu(null);
   };
+  const scope = ctl.showAllNotes ? "All notes" : ctl.folderId === UNFILED ? "Unfiled" : "Library";
   return (
     <div className="relative mb-3 flex min-w-0 items-center gap-1 border-b border-border pb-2">
       <Button
@@ -308,28 +408,20 @@ function LibraryFilters({ ctl, countLabel }: { ctl: NotesController; countLabel:
         variant="ghost"
         aria-haspopup="menu"
         aria-expanded={menu === "scope"}
-        onClick={() => setMenu("scope")}
+        onClick={() => {
+          setMenu("scope");
+        }}
       >
         {scope} <Icon name="chevron-down" size={13} />
       </Button>
       {ctl.tags.length > 0 && (
-        <Button
-          size="sm"
-          variant="ghost"
-          className="min-w-0 gap-1 px-2"
-          aria-haspopup="menu"
-          aria-expanded={menu === "tags"}
-          onClick={() => setMenu("tags")}
-        >
-          {selectedTag && (
-            <span
-              className="size-2 shrink-0 rounded-full"
-              style={{ backgroundColor: selectedTag.color }}
-            />
-          )}
-          <span className="truncate">{selectedTag?.name ?? "Tags"}</span>
-          <Icon name="chevron-down" size={13} className="shrink-0" />
-        </Button>
+        <TagFilterButton
+          ctl={ctl}
+          open={menu === "tags"}
+          onClick={() => {
+            setMenu("tags");
+          }}
+        />
       )}
       <span className="ml-auto shrink-0 text-xs tabular-nums text-text-muted">
         {ctl.showArchived ? "Archived" : countLabel}
@@ -340,51 +432,23 @@ function LibraryFilters({ ctl, countLabel }: { ctl: NotesController; countLabel:
         label="Library options"
         aria-haspopup="menu"
         aria-expanded={menu === "actions" || menu === "manage"}
-        onClick={() => setMenu("actions")}
+        onClick={() => {
+          setMenu("actions");
+        }}
       >
         <Icon name="more-horizontal" size={16} />
       </IconButton>
-      <Menu open={menu === "scope"} onClose={close} className="left-0 top-full w-44">
-        <LibraryMenuItem
-          label="Library"
-          icon={<Icon name="folder" size={15} />}
-          onSelect={choose(() => ctl.openFolder(ROOT))}
+      {menu === "scope" && <ScopeMenu ctl={ctl} onClose={close} />}
+      {menu === "actions" && (
+        <LibraryActions
+          ctl={ctl}
+          onClose={close}
+          onManage={() => {
+            options.current?.focus();
+            setMenu("manage");
+          }}
         />
-        <LibraryMenuItem
-          label="Unfiled"
-          icon={<Icon name="file" size={15} />}
-          onSelect={choose(() => ctl.openFolder(UNFILED))}
-        />
-        <LibraryMenuItem
-          label="All notes"
-          icon={<Icon name="grid" size={15} />}
-          onSelect={choose(() => ctl.setShowAllNotes(true))}
-        />
-      </Menu>
-      <Menu open={menu === "actions"} onClose={close} className="right-0 top-full w-48">
-        <LibraryMenuItem
-          label={ctl.showArchived ? "Show active notes" : "Archived"}
-          icon={<Icon name="archive" size={15} />}
-          onSelect={choose(() => ctl.setShowArchived(!ctl.showArchived))}
-        />
-        {ctl.canEdit && (
-          <LibraryMenuItem
-            label="Add tag"
-            icon={<Icon name="plus" size={15} />}
-            onSelect={choose(() => ctl.setTagDialog({ mode: "new" }))}
-          />
-        )}
-        {(ctl.canEdit || ctl.canDelete) && (
-          <LibraryMenuItem
-            label="Manage tags"
-            icon={<Icon name="label" size={15} />}
-            onSelect={() => {
-              options.current?.focus();
-              setMenu("manage");
-            }}
-          />
-        )}
-      </Menu>
+      )}
       {(menu === "tags" || menu === "manage") && (
         <Menu
           open
