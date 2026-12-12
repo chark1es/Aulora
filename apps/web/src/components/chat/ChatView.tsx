@@ -57,6 +57,7 @@ import {
   useDesktopNotifications,
 } from "../../lib/use-desktop-notifications";
 import { useUnreadBadge } from "../../lib/use-desktop-unread";
+import { useMemberDirectory } from "../../lib/use-member-directory";
 import { useMemberPages } from "../../lib/use-member-pages";
 import { useSettingsNavigation } from "../../lib/use-settings-navigation";
 import { useUnopenedChannelAlerts } from "../../lib/use-unopened-channel-alerts";
@@ -205,8 +206,6 @@ export interface ChatViewProps {
   readonly onSignOut: () => void;
 }
 
-/** Ids one `members.brief` call resolves (matches the server’s cap). */
-const MEMBER_DIRECTORY_MAX = 300;
 /** Member panel page size, grown by one step per "Show more". */
 const MEMBER_PAGE_INITIAL = 100;
 /** Roster rows loaded for pickers, the admin surface and the addons. */
@@ -401,7 +400,6 @@ function ChatViewContent({
     readonly createdAt?: number;
   } | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
-  const reported = useRef(new Set<string>());
   const attentive = useAttentive();
   const wideShell = useWideShell();
   const dockedPanels = useDockedPanels();
@@ -425,43 +423,16 @@ function ChatViewContent({
   const chatCanvasOnScreen = isChatCanvasOnScreen(surfaceState);
   const threadsInboxOnScreen = isThreadsInboxOnScreen(surfaceState);
 
+  const channel = channels.find((entry) => entry.id === activeChannelId);
   // The open channel’s live session. Declared before the member directory
   // because the directory is scoped to the authors and mentions it displays.
-  const sessionState = useChannelSession(runtime, activeChannelId, ownUserId);
+  const sessionState = useChannelSession(runtime, channel?.id, ownUserId);
 
-  // Member data is scoped instead of subscribed wholesale: `members.brief`
-  // resolves exactly the people this view renders (timeline authors, the users
-  // they mention, DM partners and an open profile), while the member panel
-  // pages and the pickers load a bounded roster only while they are open.
-  const directoryIds = useMemo(() => {
-    const ids = new Set<string>();
-    // People whose names are always needed come first, so the cap never trims
-    // DM partners or the open profile.
-    ids.add(ownUserId);
-    for (const entry of channels) {
-      if (entry.kind !== "dm" && entry.kind !== "group_dm") {
-        continue;
-      }
-      for (const memberId of entry.memberIds ?? []) {
-        ids.add(memberId);
-      }
-    }
-    if (profileTarget !== null) {
-      ids.add(profileTarget.userId);
-    }
-    // Then authors and mentions, newest first: the retained history window can
-    // hold more distinct authors than one `members.brief` call resolves.
-    for (const message of sessionState.messages.slice().reverse()) {
-      ids.add(message.authorId);
-      for (const mentioned of message.mentionUserIds) {
-        ids.add(mentioned);
-      }
-    }
-    return [...ids].slice(0, MEMBER_DIRECTORY_MAX);
-  }, [channels, ownUserId, profileTarget, sessionState.messages]);
-  const directoryRows = useQuery(
-    api.members.brief,
-    directoryIds.length > 0 ? { userIds: directoryIds } : "skip",
+  const directoryRows = useMemberDirectory(
+    ownUserId,
+    channels,
+    profileTarget?.userId,
+    sessionState.messages,
   );
   const toEntry = useCallback(
     (member: MemberView) => ({
@@ -490,7 +461,7 @@ function ChatViewContent({
   );
   const directory = useMemo(() => {
     const merged = new Map<string, MemberEntry>();
-    for (const member of directoryRows ?? []) {
+    for (const member of directoryRows) {
       merged.set(member.userId, toEntry(member));
     }
     // Preview hosts inject their own people; production has none.
@@ -500,7 +471,7 @@ function ChatViewContent({
     return [...merged.values()];
   }, [directoryRows, toEntry, membersFallback]);
   const directoryRoster = useMemo(
-    () => (directoryRows ?? []).map((member) => ({ userId: member.userId })),
+    () => directoryRows.map((member) => ({ userId: member.userId })),
     [directoryRows],
   );
 
@@ -544,7 +515,7 @@ function ChatViewContent({
   // member panel’s page and any open picker’s roster.
   const avatarRows = useMemo(() => {
     const merged = new Map<string, { userId: string; avatarUrl?: string | null }>();
-    for (const list of [directoryRows ?? [], panelRows, rosterRows]) {
+    for (const list of [directoryRows, panelRows, rosterRows]) {
       for (const member of list) {
         merged.set(member.userId, member);
       }
@@ -853,29 +824,6 @@ function ChatViewContent({
   }, [activeChannelId, lastChannelKey]);
 
   useEffect(() => {
-    if (runtime === undefined) {
-      return;
-    }
-    const pending = channels
-      .filter(
-        (channel) =>
-          channel.name.length > 0 && !reported.current.has(`${channel.id}:${channel.name}`),
-      )
-      .map((channel) => ({
-        id: channel.id,
-        name: channel.name as string,
-        key: `${channel.id}:${channel.name}`,
-      }));
-    if (pending.length === 0) {
-      return;
-    }
-    for (const entry of pending) {
-      reported.current.add(entry.key);
-    }
-    chat.reportChannelNames(pending.map(({ id, name }) => ({ id, name })));
-  }, [runtime, channels, chat]);
-
-  useEffect(() => {
     // Build the map once per presence update instead of a `setState` per row,
     // so a scoped refresh of N rows costs one render, not N.
     setCustomStatuses((current) => {
@@ -991,7 +939,6 @@ function ChatViewContent({
     writeLocal(MEMBERS_OPEN_KEY, String(membersOpen));
   }, [membersOpen]);
 
-  const channel = channels.find((entry) => entry.id === activeChannelId);
   // The viewer’s role refs come from the shell’s resolved viewer, so channel
   // permission math no longer needs a member-roster subscription.
   const viewerMember: MemberView | null = {
@@ -1016,23 +963,43 @@ function ChatViewContent({
           categoryOverrides: category?.overrides ?? [],
           channelOverrides: channel.overrides ?? [],
         });
-  // Who can actually see the open channel. The panel starts empty until its
-  // first page arrives (it no longer holds the whole roster).
-  const visibleMemberIds = useQuery(
+  // DMs and private channels already carry their live audience in the sidebar.
+  const explicitMembers =
+    channel?.kind === "dm" || channel?.kind === "group_dm" || channel?.isPrivate
+      ? channel.memberIds
+      : undefined;
+  const canMentionEveryone = canUseMassMentions(channel, undefined, channelPermissions);
+  const audience = useQuery(
     api.channels.visibleMemberIds,
-    channel !== undefined ? { channelId: channel.id as never } : "skip",
+    channel !== undefined && explicitMembers === undefined && (membersOpen || canMentionEveryone)
+      ? { channelId: channel.id as never }
+      : "skip",
   );
+  const visibleMemberIds = explicitMembers ?? audience;
   const visibleMembers = useMemo(() => {
-    const page = panelRows;
-    const entries = page.map(toEntry);
-    if (visibleMemberIds === undefined) {
-      return entries;
+    if (visibleMemberIds !== undefined) {
+      const visible = new Set(visibleMemberIds);
+      return panelRows.filter((row) => visible.has(row.userId)).map(toEntry);
     }
-    // A Set keeps the visibility filter O(page) instead of scanning the
-    // visible id list per member.
-    const visible = new Set(visibleMemberIds as readonly string[]);
-    return entries.filter((member) => visible.has(member.userId));
-  }, [panelRows, toEntry, visibleMemberIds]);
+    // While the public audience loads, apply the same overrides to the rows
+    // already on screen. Never flash the entire workspace in a restricted room.
+    if (!channel || channel.isPrivate || channel.kind === "dm" || channel.kind === "group_dm")
+      return [];
+    return withoutBots(panelRows)
+      .filter((member) =>
+        hasPermission(
+          resolveViewerPermissions({
+            viewer: { userId: member.userId, isOwner: admin.ownerIds.includes(member.userId) },
+            member,
+            roles: admin.roleViews,
+            categoryOverrides: category?.overrides ?? [],
+            channelOverrides: channel.overrides ?? [],
+          }),
+          Permission.ViewChannel,
+        ),
+      )
+      .map(toEntry);
+  }, [panelRows, toEntry, visibleMemberIds, channel, admin.ownerIds, admin.roleViews, category]);
 
   // Presence is fetched only for the people on screen: the open timeline’s
   // authors, the member panel/modal’s displayed members, the sidebar’s DM
@@ -1154,7 +1121,6 @@ function ChatViewContent({
     channel.kind === "dm" ||
     channel.kind === "group_dm" ||
     hasPermission(channelPermissions, Permission.AttachFiles);
-  const canMentionEveryone = canUseMassMentions(channel, undefined, channelPermissions);
 
   const showAdmin = useMemo(
     () =>
@@ -1279,7 +1245,17 @@ function ChatViewContent({
     return map;
   }, [mergedMessages, mergedDecrypted, ownUserId, ownName, memberNames]);
 
+  // Descriptor hydration can complete after the live message page renders.
+  const [attachmentRevision, setAttachmentRevision] = useState(0);
+  useEffect(
+    () =>
+      runtime?.session.onDecrypted(() => {
+        setAttachmentRevision((current) => current + 1);
+      }),
+    [runtime],
+  );
   const attachmentsByMessage = useMemo(() => {
+    void attachmentRevision;
     const map = new Map<string, readonly AttachmentDescriptor[]>();
     if (runtime !== undefined) {
       for (const message of sessionState.messages) {
@@ -1295,7 +1271,7 @@ function ChatViewContent({
       }
     }
     return map;
-  }, [runtime, sessionState.messages, optimisticItems]);
+  }, [runtime, sessionState.messages, optimisticItems, attachmentRevision]);
 
   const pendingIds = useMemo(
     () =>
@@ -1325,23 +1301,6 @@ function ChatViewContent({
       ),
     [optimisticItems],
   );
-
-  // Open whichever channel is active, however it became active (a click, the
-  // restored last channel, a search hit or a new DM). `openChannel` is
-  // idempotent and subscribes the channel’s live message stream.
-  const activeSummary = channel;
-  const activeChannelKey = activeSummary?.id;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: keyed on the channel id, not the object identity
-  useEffect(() => {
-    if (runtime === undefined || activeSummary === undefined) {
-      return;
-    }
-    void chat.openChannel(activeSummary).then(() => {
-      if (activeSummary.name.length > 0) {
-        chat.reportChannelNames([{ id: activeSummary.id, name: activeSummary.name }]);
-      }
-    });
-  }, [runtime, activeChannelKey]);
 
   const openChannel = useCallback(
     (channelId: string) => {
@@ -2757,14 +2716,14 @@ function ChatViewContent({
 }
 
 /**
- * Creates a channel and opens its session; the server stores the plaintext name
+ * Creates a channel; the server stores the plaintext name
  * sealed at rest.
  */
 async function createChannel(
   runtime: NonNullable<ReturnType<typeof useChat>["runtime"]>,
   input: CreateChannelInput,
 ): Promise<string | undefined> {
-  const channelId = await runtime.port.createChannel({
+  return await runtime.port.createChannel({
     kind: input.kind,
     name: input.name,
     ...(input.categoryId !== undefined ? { categoryId: input.categoryId } : {}),
@@ -2776,16 +2735,6 @@ async function createChannel(
       ? { roleIds: input.roleIds }
       : {}),
   });
-  await runtime.session.openChannel({
-    id: channelId,
-    kind: input.kind,
-    categoryId: input.categoryId ?? null,
-    name: input.name,
-    topic: null,
-    archived: false,
-    ...(input.private ? { isPrivate: true } : {}),
-  });
-  return channelId;
 }
 
 /** Archives a channel (owner or ManageChannels only). */
@@ -2805,20 +2754,9 @@ async function createConversation(
   userIds: readonly string[],
 ): Promise<string> {
   const group = userIds.length > 1;
-  const { channelId, created } = group
+  const { channelId } = group
     ? await runtime.port.createGroupDm({ memberIds: userIds })
     : await runtime.port.createDm({ otherUserId: userIds[0] as string });
-  if (!created) {
-    return channelId;
-  }
-  await runtime.session.openChannel({
-    id: channelId,
-    kind: group ? "group_dm" : "dm",
-    categoryId: null,
-    name: null,
-    topic: null,
-    archived: false,
-  });
   return channelId;
 }
 

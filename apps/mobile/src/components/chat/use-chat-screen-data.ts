@@ -16,7 +16,9 @@ import { useMutation, usePaginatedQuery, useQuery } from "convex/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Platform } from "react-native";
 import { api } from "../../../../../packages/convex/convex/_generated/api";
+import { useLastDefined } from "../../lib/last-defined";
 import { useIncomingCallNotification, useLocalNotifications } from "../../lib/notifications";
+import type { NotificationSummary } from "../../lib/notifications-format";
 import { presenceLabel, typingLabel } from "../../lib/presence";
 import { recentSearchKey } from "../../lib/search-ui";
 import { threadInboxQueryArgs } from "../../lib/thread-inbox-query";
@@ -75,25 +77,22 @@ export function useConvexChatScreenSession(
   // One bounded subscription serves every conversation row in the sidebar,
   // matching the web sidebar; the open channel keeps its own live read state.
   const channelIds = useMemo(() => chat.channels.map((channel) => channel.id), [chat.channels]);
-  const unreadRows = useQuery(
-    api.readStates.summary,
-    channelIds.length > 0 ? { channelIds: channelIds as never[] } : "skip",
+  // A changed channel list gives the summary a new query key. Keep badges
+  // for channels still present while that query connects.
+  const unreadRows = useLastDefined(
+    useQuery(
+      api.readStates.summary,
+      channelIds.length > 0 ? { channelIds: channelIds as never[] } : "skip",
+    ),
   );
   const unreadByChannel = useMemo(() => {
-    const map = new Map<
-      string,
-      { unread: boolean; unreadCount: number; mentionCount: number; massMentionCount: number }
-    >();
+    const map = new Map<string, NotificationSummary>();
+    const visible = new Set(channelIds);
     for (const row of unreadRows ?? []) {
-      map.set(row.channelId, {
-        unread: row.unread,
-        unreadCount: row.unreadCount,
-        mentionCount: row.mentionCount,
-        massMentionCount: row.massMentionCount,
-      });
+      if (visible.has(row.channelId)) map.set(row.channelId, row);
     }
     return map;
-  }, [unreadRows]);
+  }, [unreadRows, channelIds]);
   return {
     ...chat,
     mentionMarkers: resolveServerCapabilities(publicConfig).mentionMarkers,
@@ -264,6 +263,7 @@ function useChatScreenChannelList(
   );
 
   useLocalNotifications(runtime, ownUserId, channelNames, {
+    unreadByChannel: session.unreadByChannel,
     mutedChannelIds,
     activeChannelId,
     onCue: (event) => sound?.play(event),
@@ -396,9 +396,16 @@ function useChatScreenConversation(
 
   const channel = channels.find((entry) => entry.id === activeChannelId);
   const channelPermissions = channel === undefined ? viewerPermissions : permissionsFor(channel);
-  const visibleMentionIds = useQuery(
+  const explicitMembers =
+    channel?.kind === "dm" || channel?.kind === "group_dm" || channel?.isPrivate
+      ? channel.memberIds
+      : undefined;
+  const canMentionEveryone = canUseMassMentions(channel, undefined, channelPermissions);
+  const audience = useQuery(
     api.channels.visibleMemberIds,
-    activeChannelId === undefined ? "skip" : { channelId: activeChannelId as never },
+    channel === undefined || explicitMembers !== undefined || !canMentionEveryone
+      ? "skip"
+      : { channelId: channel.id as never },
   );
   const sessionState = useChannelSession(
     runtime,
@@ -434,8 +441,8 @@ function useChatScreenConversation(
   return {
     channel,
     channelPermissions,
-    canMentionEveryone: canUseMassMentions(channel, undefined, channelPermissions),
-    mentionMemberIds: visibleMentionIds ?? [],
+    canMentionEveryone,
+    mentionMemberIds: explicitMembers ?? audience ?? [],
     sessionState,
     messageContext,
     ...meta,

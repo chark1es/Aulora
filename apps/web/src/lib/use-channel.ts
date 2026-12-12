@@ -5,8 +5,8 @@ import type {
   ReadStateRow,
   TypingRow,
 } from "@aulora/core";
-import { activeTypers, summarizeUnread, type UnreadSummary } from "@aulora/core";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { activeTypers, ChannelTails, summarizeUnread, type UnreadSummary } from "@aulora/core";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ChatRuntime } from "./chat-runtime";
 
 /** Roots per page: the live tail, and each older history page loaded on scroll. */
@@ -25,7 +25,6 @@ export const MAX_RETAINED_PAGES = 12;
 
 /** Stable empty list returned while a channel's state has not settled yet. */
 const EMPTY_MESSAGES: readonly MessagePayload[] = [];
-const EMPTY_DECRYPTED: ReadonlyMap<string, string> = new Map();
 
 /**
  * Neutral unread summary used until the read cursor has arrived. Without it,
@@ -81,46 +80,25 @@ interface ChannelSubscriptions {
   readonly setTail: (messages: readonly MessagePayload[]) => void;
   readonly setTailNext: (cursor: string | null) => void;
   readonly setLoading: (loading: boolean) => void;
-  readonly setDecrypted: (
-    updater: (current: ReadonlyMap<string, string>) => ReadonlyMap<string, string>,
-  ) => void;
   readonly setTypers: (typers: readonly TypingRow[]) => void;
   readonly setReadState: (state: ReadStateRow | null) => void;
   readonly setReadStateLoaded: (loaded: boolean) => void;
 }
 
 /**
- * Opens the live tail, plaintext-mirror, typing and read-state subscriptions
- * for one channel and returns a teardown that releases all four.
+ * Select the live tail and attach only the active channel’s reader state.
  */
 function subscribeToChannel(
   runtime: ChatRuntime,
   channelId: string,
+  tails: ChannelTails,
   state: ChannelSubscriptions,
 ): () => void {
-  const offTail = runtime.watchChannelMessages(
-    channelId,
-    (page) => {
-      state.setTail(page.page);
-      state.setTailNext(page.isDone ? null : page.continueCursor);
-      state.setLoading(false);
-      void runtime.session.receiveMessages(page.page, `web:channel:${channelId}:tail`);
-    },
-    { limit: MESSAGE_PAGE_SIZE },
-  );
-  // The session owns the plaintext cache; mirror its events into React state
-  // so a message opened by any subscription path (not just this one) renders.
-  const offDecrypted = runtime.session.onDecrypted((messages) => {
-    state.setDecrypted((current) => {
-      const next = new Map(current);
-      for (const message of messages) {
-        if (message.channelId !== channelId) {
-          continue;
-        }
-        next.set(message.id, runtime.session.decryptedText(message.id));
-      }
-      return next;
-    });
+  tails.select(channelId, (page) => {
+    state.setTail(page.page);
+    state.setTailNext(page.isDone ? null : page.continueCursor);
+    state.setLoading(false);
+    void runtime.session.receiveMessages(page.page, `web:channel:${channelId}:tail`);
   });
   const offTyping = runtime.subscriptions.watchTyping(channelId, state.setTypers);
   const offRead = runtime.subscriptions.watchReadState(channelId, (readState) => {
@@ -128,8 +106,6 @@ function subscribeToChannel(
     state.setReadStateLoaded(true);
   });
   return () => {
-    offTail();
-    offDecrypted();
     offTyping();
     offRead();
   };
@@ -178,7 +154,6 @@ export function useChannelSession(
 ): ChannelSessionState {
   const [tail, setTail] = useState<readonly MessagePayload[]>([]);
   const [olderPages, setOlderPages] = useState<readonly OlderPage[]>([]);
-  const [decrypted, setDecrypted] = useState<ReadonlyMap<string, string>>(new Map());
   const [typers, setTypers] = useState<readonly TypingRow[]>([]);
   const [readState, setReadState] = useState<ReadStateRow | null>(null);
   const [readStateLoaded, setReadStateLoaded] = useState(false);
@@ -189,10 +164,19 @@ export function useChannelSession(
   // the oldest page was dropped, so the timeline can mark the seam.
   const [truncated, setTruncated] = useState(false);
   const [now, setNow] = useState(() => Date.now());
-  // Which channel the currently-held state belongs to. Until it matches the
-  // active channel we render the empty state, so a switch never flashes the
-  // previous channel's messages for a frame.
-  const [loadedChannelId, setLoadedChannelId] = useState<string | undefined>(undefined);
+  // Only reuse state from this reader. A switch can immediately show the
+  // destination’s live tail, but never the previous channel’s history.
+  const [reader, setReader] = useState<{ id: string; tails: ChannelTails }>();
+
+  const tails = useMemo(
+    () =>
+      runtime &&
+      new ChannelTails((id, listener) =>
+        runtime.watchChannelMessages(id, listener, { limit: MESSAGE_PAGE_SIZE }),
+      ),
+    [runtime],
+  );
+  useLayoutEffect(() => () => tails?.clear(), [tails]);
 
   const olderOffs = useRef<Map<string, () => void>>(new Map());
   const channelRef = useRef<string | undefined>(channelId);
@@ -216,7 +200,7 @@ export function useChannelSession(
 
   // A new channel starts from the live tail again: tear down older pages so the
   // next scroll load begins from the tail's cursor.
-  useEffect(() => {
+  useLayoutEffect(() => {
     channelRef.current = channelId;
     releaseOlder();
     setTail([]);
@@ -227,28 +211,22 @@ export function useChannelSession(
     setTruncated(false);
     setReadState(null);
     setReadStateLoaded(false);
-  }, [channelId, releaseOlder]);
-
-  useEffect(() => {
-    if (runtime === undefined || channelId === undefined) {
-      setTail([]);
-      setDecrypted(new Map());
-      setTypers([]);
-      setReadState(null);
-      setLoadedChannelId(undefined);
+    setTypers([]);
+    if (runtime === undefined || tails === undefined || channelId === undefined) {
+      tails?.clear();
+      setReader(undefined);
       return;
     }
-    setLoadedChannelId(channelId);
-    return subscribeToChannel(runtime, channelId, {
+    setReader({ id: channelId, tails });
+    return subscribeToChannel(runtime, channelId, tails, {
       setTail,
       setTailNext,
       setLoading,
-      setDecrypted,
       setTypers,
       setReadState,
       setReadStateLoaded,
     });
-  }, [runtime, channelId]);
+  }, [runtime, channelId, tails, releaseOlder]);
 
   // Release any remaining history subscriptions on unmount.
   useEffect(() => {
@@ -343,8 +321,20 @@ export function useChannelSession(
     setTruncated(true);
   }, [olderPages]);
 
-  const settled = loadedChannelId === channelId;
-  const activeMessages = settled ? messages : EMPTY_MESSAGES;
+  const settled = reader !== undefined && reader.id === channelId && reader.tails === tails;
+  const cached = !settled && channelId !== undefined ? tails?.peek(channelId) : undefined;
+  const activeMessages = settled ? messages : (cached?.page ?? EMPTY_MESSAGES);
+  // Bodies arrive as plaintext. An older session snapshot must never overwrite
+  // a live edit or deletion received while this channel was in the background.
+  const decrypted = useMemo(
+    () =>
+      new Map(
+        activeMessages.map(
+          (message) => [message.id, message.deletedAt === null ? message.body : ""] as const,
+        ),
+      ),
+    [activeMessages],
+  );
   const activeReadState = settled ? readState : null;
   const activeReadStateLoaded = settled && readStateLoaded;
 
@@ -371,13 +361,13 @@ export function useChannelSession(
 
   return {
     messages: activeMessages,
-    decrypted: settled ? decrypted : EMPTY_DECRYPTED,
+    decrypted,
     typers: visibleTypers,
     readState: activeReadState,
     readStateLoaded: activeReadStateLoaded,
     unread,
     hasOlder,
-    loading: settled ? loading : true,
+    loading: settled ? loading : cached === undefined,
     loadingOlder: settled && loadingOlder,
     historySeamId,
     loadOlder,

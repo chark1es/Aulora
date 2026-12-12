@@ -2,13 +2,13 @@ import {
   type ChannelSummary,
   type ChatPort,
   ChatSession,
+  isClosedChannelError,
   type MessagePayload,
   type Paginated,
   type ChatSubscriptions as Subscriptions,
 } from "@aulora/core";
 import type { ConvexReactClient } from "convex/react";
 import { api } from "../../../../packages/convex/convex/_generated/api";
-import { isClosedChannelError } from "./channel-query-error";
 import { convexPort, convexSubscriptions, createScopedPresence } from "./convex-chat";
 import { isDesktop } from "./desktop";
 
@@ -58,7 +58,6 @@ export interface ChatRuntime {
 export interface CreateChatRuntimeOptions {
   readonly client: ConvexReactClient;
   readonly userId: string;
-  readonly displayName: string;
   /** Primary query failures; null clears a previous failure after a successful result. */
   readonly onError?: (error: unknown) => void;
 }

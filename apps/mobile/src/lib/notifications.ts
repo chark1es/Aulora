@@ -5,7 +5,12 @@ import { useEffect, useRef } from "react";
 import { AppState, Platform } from "react-native";
 import { api } from "../../../../packages/convex/convex/_generated/api";
 import type { MobileChatRuntime } from "./chat-runtime";
-import { notificationContent, shouldNotify } from "./notifications-format";
+import {
+  type NotificationSummary,
+  notificationContent,
+  shouldNotify,
+  summaryCue,
+} from "./notifications-format";
 import { CALL_CHANNEL_ID } from "./push";
 
 /**
@@ -18,6 +23,7 @@ function bestEffort(task: Promise<unknown>): void {
 }
 
 export interface LocalNotificationOptions {
+  readonly unreadByChannel?: ReadonlyMap<string, NotificationSummary>;
   /** Channels the viewer muted: never cue or notify for them. */
   readonly mutedChannelIds?: ReadonlySet<string>;
   /** Plays the device sound cue for a message or mention. */
@@ -52,6 +58,8 @@ export function useLocalNotifications(
   /** Badge count, shared so opening a conversation can clear it. */
   const unreadRef = useRef(0);
   const activeChannelId = options.activeChannelId;
+  const prefs = useRef<Parameters<typeof suppressesBroadcast>[2]>(undefined);
+  const previous = useRef<LocalNotificationOptions["unreadByChannel"]>(undefined);
 
   // Opening a conversation means the reader is reading it: the badge should no
   // longer count what is now on screen.
@@ -66,10 +74,10 @@ export function useLocalNotifications(
       return;
     }
     const prefWatch = runtime.client.watchQuery(api.notifications.getPrefs, {});
-    let prefs: ReturnType<typeof prefWatch.localQueryResult>;
+    prefs.current = undefined;
     const refreshPrefs = () => {
       try {
-        prefs = prefWatch.localQueryResult();
+        prefs.current = prefWatch.localQueryResult();
       } catch {
         /* Older server: no preference value. */
       }
@@ -104,7 +112,7 @@ export function useLocalNotifications(
         ) {
           continue;
         }
-        if (suppressesBroadcast(message, ownUserId, prefs)) continue;
+        if (suppressesBroadcast(message, ownUserId, prefs.current)) continue;
         const text = runtime.session.decryptedText(message.id);
         if (
           !shouldNotify(
@@ -124,8 +132,16 @@ export function useLocalNotifications(
           continue;
         }
         const mentioned = messageMentionsUser(message, ownUserId);
-        optionsRef.current.onCue?.(mentioned ? "mention" : "message");
-        added += 1;
+        // Foreground root cues come from the summary even while this tail is
+        // warm. The full message still supplies the local notification text.
+        if (
+          AppState.currentState !== "active" ||
+          message.threadRootId !== null ||
+          !optionsRef.current.unreadByChannel?.has(message.channelId)
+        ) {
+          optionsRef.current.onCue?.(mentioned ? "mention" : "message");
+          added += 1;
+        }
         const content = notificationContent(namesRef.current.get(message.channelId), text, {
           mention: mentioned,
         });
@@ -153,6 +169,34 @@ export function useLocalNotifications(
       bestEffort(Notifications.setBadgeCountAsync(0));
     };
   }, [runtime, ownUserId]);
+
+  // Use the sidebar subscription for foreground sounds and badges, including
+  // conversations whose live message pages have expired.
+  const current = options.unreadByChannel;
+  useEffect(() => {
+    const before = previous.current;
+    previous.current = runtime ? current : undefined;
+    if (!runtime || !before || !current || AppState.currentState !== "active") return;
+    let added = 0;
+    for (const [id, row] of current) {
+      if (id === activeChannelId || optionsRef.current.mutedChannelIds?.has(id)) continue;
+      const prior = before.get(id);
+      if (!prior || row.lastActivityAt === prior.lastActivityAt) continue;
+      const suppressed = suppressesBroadcast(
+        { channelId: id, mentionEveryone: true },
+        ownUserId,
+        prefs.current,
+      );
+      const cue = summaryCue(prior, row, ownUserId, suppressed);
+      if (!cue) continue;
+      optionsRef.current.onCue?.(cue);
+      added += Math.max(1, row.unreadCount - prior.unreadCount);
+    }
+    if (added > 0) {
+      unreadRef.current += added;
+      bestEffort(Notifications.setBadgeCountAsync(unreadRef.current));
+    }
+  }, [runtime, current, activeChannelId, ownUserId]);
 }
 
 /**

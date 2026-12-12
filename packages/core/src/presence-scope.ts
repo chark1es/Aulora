@@ -1,4 +1,4 @@
-import type { ChannelSummary } from "./chat/port";
+import type { ChannelSummary, PresenceRow } from "./chat/port";
 import { dmPartnerId } from "./chat/timeline";
 
 /**
@@ -62,4 +62,68 @@ export function buildPresenceScope(input: PresenceScopeInput): readonly string[]
   }
   const all = [...ids];
   return all.length <= PRESENCE_SCOPE_MAX ? all : all.slice(0, PRESENCE_SCOPE_MAX);
+}
+
+/* eslint-disable no-unused-vars -- The base rule treats TypeScript signature parameters as variables. */
+type PresenceListener = (rows: readonly PresenceRow[]) => void;
+type SubscribePresence = (ids: readonly string[], publish: PresenceListener) => () => void;
+
+export interface ScopedPresence {
+  watch(onChange: PresenceListener): () => void;
+  setScope(userIds: readonly string[]): void;
+}
+/* eslint-enable no-unused-vars */
+
+/** Share one live query and keep overlapping rows while its replacement loads. */
+export function createPresenceScope(subscribe: SubscribePresence): ScopedPresence {
+  const listeners = new Set<PresenceListener>();
+  let ids: readonly string[] = [];
+  let latest: readonly PresenceRow[] = [];
+  let off: (() => void) | undefined;
+  let generation = 0;
+
+  function publish(rows: readonly PresenceRow[]) {
+    latest = rows;
+    for (const listener of listeners) listener(rows);
+  }
+
+  function stop() {
+    generation++;
+    off?.();
+    off = undefined;
+  }
+
+  function start() {
+    if (off !== undefined || listeners.size === 0 || ids.length === 0) return;
+    const current = generation;
+    off = subscribe(ids, (rows) => {
+      if (current === generation) publish(rows);
+    });
+  }
+
+  return {
+    watch(listener) {
+      listeners.add(listener);
+      listener(latest);
+      start();
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size === 0) {
+          stop();
+          latest = [];
+        }
+      };
+    },
+    setScope(userIds) {
+      const next = [...new Set(userIds.filter(Boolean))].slice(0, PRESENCE_SCOPE_MAX);
+      const visible = new Set(next);
+      // Apply priority before the cap, then ignore changes in display order.
+      if (ids.length === next.length && ids.every((id) => visible.has(id))) return;
+      stop();
+      ids = next;
+      const retained = latest.filter((row) => visible.has(row.userId));
+      if (retained.length !== latest.length) publish(retained);
+      start();
+    },
+  };
 }

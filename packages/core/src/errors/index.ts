@@ -38,6 +38,17 @@ export function userFacingError(error: unknown, fallback: string = DEFAULT_ERROR
   return fallback;
 }
 
+/** Only a definitive access rejection should discard a live conversation. */
+export function isClosedChannelError(error: unknown): boolean {
+  const reason = userFacingError(error);
+  return (
+    reason === "Missing permission" ||
+    reason === "Channel not found" ||
+    reason === "Not a channel member" ||
+    reason === "Not a member of this workspace"
+  );
+}
+
 /**
  * Substrings that mark an authentication failure. Convex surfaces a server
  * `requireAuth` rejection as `Uncaught ConvexError: Not authenticated`; the

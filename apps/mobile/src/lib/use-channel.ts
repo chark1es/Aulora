@@ -5,9 +5,11 @@ import type {
   ReadStateRow,
   TypingRow,
 } from "@aulora/core";
-import { summarizeUnread, type UnreadSummary } from "@aulora/core";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { ChannelTails, summarizeUnread, type UnreadSummary } from "@aulora/core";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ChatSurfaceRuntime } from "./chat-surface";
+
+const EMPTY_MESSAGES: readonly MessagePayload[] = [];
 
 export interface ChannelSessionState {
   readonly messages: readonly MessagePayload[];
@@ -32,43 +34,64 @@ export function useChannelSession(
   userId: string,
 ): ChannelSessionState {
   const [messages, setMessages] = useState<readonly MessagePayload[]>([]);
-  const [decrypted, setDecrypted] = useState<ReadonlyMap<string, string>>(new Map());
+  const [attachmentRevision, setAttachmentRevision] = useState(0);
   const [typers, setTypers] = useState<readonly TypingRow[]>([]);
   const [readState, setReadState] = useState<ReadStateRow | null>(null);
-  const [loadedChannelId, setLoadedChannelId] = useState<string | undefined>(undefined);
+  const [reader, setReader] = useState<{ id: string; tails: ChannelTails }>();
   const [hasOlder, setHasOlder] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const loadOlderRef = useRef<() => void>(() => {});
 
-  useEffect(() => {
+  const tails = useMemo(
+    () =>
+      runtime &&
+      new ChannelTails(
+        (id, listener) =>
+          runtime.watchHistory === undefined
+            ? runtime.subscriptions.watchMessages(id, (page) =>
+                listener({ page, isDone: true, continueCursor: "" }),
+              )
+            : runtime.watchHistory(id, null, (page) =>
+                listener({ page: page.messages, isDone: page.isDone, continueCursor: page.cursor }),
+              ),
+        // Local notification cues and search listen to the session, not the reader.
+        (id, page) => {
+          void runtime.session.receiveMessages(page.page, `mobile:channel:${id}`);
+        },
+      ),
+    [runtime],
+  );
+  useLayoutEffect(() => () => tails?.clear(), [tails]);
+
+  useLayoutEffect(() => {
     setHasOlder(false);
     setLoadingOlder(false);
     loadOlderRef.current = () => {};
-    if (runtime === undefined || channelId === undefined) {
+    if (runtime === undefined || tails === undefined || channelId === undefined) {
+      tails?.clear();
       setMessages([]);
-      setDecrypted(new Map());
       setTypers([]);
       setReadState(null);
-      setLoadedChannelId(undefined);
+      setReader(undefined);
       return;
     }
     // Clear the previous channel's state immediately so a switch never shows a
     // stale timeline or reactions for one frame.
     setMessages([]);
-    setDecrypted(new Map());
     setTypers([]);
     setReadState(null);
-    setLoadedChannelId(channelId);
+    setReader({ id: channelId, tails });
     const receive = (incoming: readonly MessagePayload[]) => {
       setMessages(incoming);
       void runtime.session.receiveMessages(incoming, `mobile:channel:${channelId}`);
     };
     // The newest page stays live; older pages are fetched on demand as one-off
     // snapshots (not subscriptions) and prepended, so scrolling back N pages
-    // leaves exactly one live query open and never re-sorts the whole window.
+    // never adds subscriptions or re-sorts the whole window.
     let tail: readonly MessagePayload[] = [];
     let tailNext: string | null = null;
     let tailLoaded = false;
+    let historyGeneration = 0;
     let loading = false;
     let cancelled = false;
     const olderPages: { messages: readonly MessagePayload[]; nextCursor: string | null }[] = [];
@@ -88,34 +111,34 @@ export function useChannelSession(
       merged.push(...tail);
       receive(merged);
     }
-    const offMessages =
-      runtime.watchHistory === undefined
-        ? runtime.subscriptions.watchMessages(channelId, (messages) => {
-            tail = messages;
-            tailNext = null;
-            tailLoaded = true;
-            setHasOlder(false);
-            merge();
-          })
-        : runtime.watchHistory(channelId, null, (page) => {
-            tail = page.messages;
-            tailNext = page.isDone ? null : page.cursor;
-            tailLoaded = true;
-            setHasOlder(hasOlderNow());
-            merge();
-          });
+    tails.select(channelId, (page) => {
+      if (page.isDone && page.page.length === 0) {
+        // Access loss is a definitive empty page. Invalidate even a history
+        // request already in flight so it cannot restore the old messages.
+        historyGeneration++;
+        olderPages.length = 0;
+        loading = false;
+        setLoadingOlder(false);
+      }
+      tail = page.page;
+      tailNext = page.isDone ? null : page.continueCursor;
+      tailLoaded = true;
+      setHasOlder(hasOlderNow());
+      merge();
+    });
     loadOlderRef.current = () => {
       if (loading) return;
       const last = olderPages.at(-1);
       const cursor = last === undefined ? tailNext : last.nextCursor;
       const listMessages = runtime.port.listMessages;
       if (cursor === null || listMessages === undefined) return;
+      const generation = historyGeneration;
       loading = true;
       setLoadingOlder(true);
       void listMessages
         .call(runtime.port, { channelId, cursor })
         .then((page) => {
-          if (cancelled) return;
+          if (cancelled || generation !== historyGeneration) return;
           olderPages.push({
             messages: page.page,
             nextCursor: page.isDone ? null : page.continueCursor,
@@ -125,40 +148,42 @@ export function useChannelSession(
         })
         .catch(() => undefined)
         .finally(() => {
-          if (cancelled) return;
+          if (cancelled || generation !== historyGeneration) return;
           loading = false;
           setLoadingOlder(false);
         });
     };
-    const offDecrypted = runtime.session.onDecrypted((opened) => {
-      setDecrypted((current) => {
-        const next = new Map(current);
-        for (const message of opened) {
-          if (message.channelId !== channelId) {
-            continue;
-          }
-          next.set(message.id, runtime.session.decryptedText(message.id));
-        }
-        return next;
-      });
+    const offDecrypted = runtime.session.onDecrypted(() => {
+      setAttachmentRevision((current) => current + 1);
     });
     const offTyping = runtime.subscriptions.watchTyping(channelId, setTypers);
     const offRead = runtime.subscriptions.watchReadState(channelId, setReadState);
     return () => {
       cancelled = true;
-      offMessages();
       offDecrypted();
       offTyping();
       offRead();
     };
-  }, [runtime, channelId]);
+  }, [runtime, channelId, tails]);
 
-  const settled = loadedChannelId === channelId;
+  const settled = reader !== undefined && reader.id === channelId && reader.tails === tails;
+  const cached = !settled && channelId !== undefined ? tails?.peek(channelId) : undefined;
+  const activeMessages = settled ? messages : (cached?.page ?? EMPTY_MESSAGES);
+  const activeReadState = settled ? readState : null;
+  const decrypted = useMemo(() => {
+    // Also notify the attachment renderer when descriptors finish loading.
+    void attachmentRevision;
+    return new Map(
+      activeMessages.map(
+        (message) => [message.id, message.deletedAt === null ? message.body : ""] as const,
+      ),
+    );
+  }, [activeMessages, attachmentRevision]);
 
   const unread = useMemo(
     () =>
       summarizeUnread(
-        messages.map((message) => ({
+        activeMessages.map((message) => ({
           id: message.id,
           createdAt: message.createdAt,
           authorId: message.authorId,
@@ -168,19 +193,19 @@ export function useChannelSession(
         })),
         {
           lastReadAt: null,
-          lastReadMessageId: readState?.lastReadMessageId ?? null,
-          mentionCount: readState?.mentionCount ?? 0,
+          lastReadMessageId: activeReadState?.lastReadMessageId ?? null,
+          mentionCount: activeReadState?.mentionCount ?? 0,
         },
         userId,
       ),
-    [messages, readState, userId],
+    [activeMessages, activeReadState, userId],
   );
 
   return {
-    messages: settled ? messages : [],
-    decrypted: settled ? decrypted : new Map(),
+    messages: activeMessages,
+    decrypted,
     typers: settled ? typers : [],
-    readState: settled ? readState : null,
+    readState: activeReadState,
     unread,
     hasOlder: settled && hasOlder,
     loadingOlder: settled && loadingOlder,

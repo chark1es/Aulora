@@ -77,3 +77,36 @@ describe("createScopedPresence", () => {
     offB();
   });
 });
+
+it("keeps shared statuses through a delayed scope change and ignores superseded updates", () => {
+  const watches: { update: () => void; off: ReturnType<typeof vi.fn> }[] = [];
+  let result: PresenceRow[] | undefined;
+  const presence = createScopedPresence({
+    watchQuery: () => ({
+      localQueryResult: () => result,
+      onUpdate: (update: () => void) => {
+        const off = vi.fn();
+        watches.push({ update, off });
+        return off;
+      },
+    }),
+  } as never);
+  const seen: string[][] = [];
+  const stop = presence.watch((rows) => seen.push(rows.map((member) => member.userId)));
+  result = [row("dm"), row("old")];
+  presence.setScope(["dm", "old"]);
+  presence.setScope(["old", "dm"]);
+  expect(watches).toHaveLength(1);
+  result = undefined;
+  presence.setScope(["dm", "new"]);
+  expect(watches[0]?.off).toHaveBeenCalledOnce();
+  expect(seen.at(-1)).toEqual(["dm"]);
+  result = [row("old")];
+  watches[0]?.update();
+  expect(seen.at(-1)).toEqual(["dm"]);
+  result = [row("new")];
+  watches[1]?.update();
+  expect(seen.at(-1)).toEqual(["new"]);
+  stop();
+  expect(watches[1]?.off).toHaveBeenCalledOnce();
+});
