@@ -1,0 +1,252 @@
+//! Reconcile independently of cargo-deny, including inactive target packages.
+use sha2::{Digest, Sha256};
+use std::{collections::BTreeMap, fs, path::Path, process::Command};
+use toml::Value;
+
+fn text<'a>(row: &'a Value, key: &str) -> &'a str {
+    row.get(key)
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| panic!("missing {key} in {row:?}"))
+}
+fn packages<'a>(file: &'a Value, table: &str) -> BTreeMap<(&'a str, &'a str, &'a str), &'a Value> {
+    let mut result = BTreeMap::new();
+    for p in file[table].as_array().unwrap() {
+        if table == "package" && p.get("source").is_none() {
+            continue;
+        }
+        let key = (text(p, "name"), text(p, "version"), text(p, "source"));
+        assert!(result.insert(key, p).is_none(), "duplicate {key:?}");
+    }
+    result
+}
+fn main() {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    assert!(
+        args.is_empty() || args == ["license-drift"],
+        "usage: cargo xtask license-drift"
+    );
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let read = |file: &str| {
+        toml::from_str::<Value>(&fs::read_to_string(root.join(file)).unwrap())
+            .unwrap_or_else(|e| panic!("{file}: {e}"))
+    };
+    let inventory = read("licenses/inventory.toml");
+    let lock = read("Cargo.lock");
+    let output = Command::new("cargo")
+        .current_dir(root)
+        .args(["metadata", "--locked", "--format-version=1"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let metadata: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let package_count = verify_packages(&inventory, &lock, &metadata);
+    let component_count = verify_components(&inventory);
+    let assets = root.join("crates/ui-gpui/assets");
+    let mut files = vec![];
+    for dir in [assets.clone(), assets.join("fonts")] {
+        for item in fs::read_dir(dir).unwrap() {
+            let item = item.unwrap();
+            let path = item.path();
+            let kind = item.file_type().unwrap();
+            if kind.is_file() {
+                files.push(path);
+            } else {
+                assert!(
+                    kind.is_dir() && path == assets.join("fonts"),
+                    "unexpected asset path {path:?}"
+                );
+            }
+        }
+    }
+    files.sort();
+    let mut hash = Sha256::new();
+    for file in &files {
+        hash.update(
+            file.strip_prefix(&assets)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .replace('\\', "/"),
+        );
+        hash.update([0]);
+        let bytes = if file.extension().unwrap() == "ttf" {
+            fs::read(file).unwrap()
+        } else {
+            fs::read_to_string(file)
+                .unwrap()
+                .replace("\r\n", "\n")
+                .into_bytes()
+        };
+        hash.update(Sha256::digest(bytes));
+    }
+    assert_eq!(
+        text(&inventory, "assets_sha256"),
+        hash.finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>(),
+        "bundled assets changed"
+    );
+    println!(
+        "{} third-party packages, {} component records, {} asset files. No drift.",
+        package_count,
+        component_count,
+        files.len()
+    );
+}
+
+fn verify_components(inventory: &Value) -> usize {
+    let mut components = BTreeMap::new();
+    for c in inventory["component"].as_array().unwrap() {
+        let name = text(c, "name");
+        assert!(components.insert(name, c).is_none(), "duplicate {name}");
+        let _ = text(c, "source");
+        let _ = text(c, "version");
+        let _ = text(c, "notices");
+        let _ = text(c, "obligations");
+        if text(c, "review") == "planned" {
+            assert_eq!(c["included"].as_bool(), Some(false));
+            continue;
+        }
+        assert_eq!(text(c, "review"), "reviewed", "{name}");
+        let _ = text(c, "license");
+    }
+    for name in [
+        "DM Sans",
+        "Space Grotesk",
+        "Ember Loam",
+        "GPUI input example",
+        "FreeType",
+        "libFuzzer",
+        "alloca shim",
+        "Wayland logging shim",
+        "Visual Studio discovery",
+        "rav1e SIMD",
+        "av-scenechange SIMD",
+        "Windows import libraries",
+        "winapi GNU import libraries",
+    ] {
+        assert_eq!(text(components[name], "review"), "reviewed");
+    }
+    for name in ["PDFium", "LibreOffice", "LiveKit"] {
+        let record = components
+            .get(name)
+            .unwrap_or_else(|| panic!("missing {name}"));
+        assert_eq!(text(record, "review"), "planned", "{name}");
+        assert_eq!(record["included"].as_bool(), Some(false), "{name}");
+    }
+    components.len()
+}
+
+fn verify_packages(inventory: &Value, lock: &Value, metadata: &serde_json::Value) -> usize {
+    let mut entries = packages(inventory, "crates");
+    let locked = packages(lock, "package");
+    let licenses: BTreeMap<_, _> = metadata["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|p| {
+            Some((
+                (
+                    p["name"].as_str()?,
+                    p["version"].as_str()?,
+                    p["source"].as_str()?,
+                ),
+                p["license"].as_str()?,
+            ))
+        })
+        .collect();
+    for (&key, package) in &locked {
+        let entry = entries
+            .remove(&key)
+            .unwrap_or_else(|| panic!("missing {key:?}"));
+        assert_eq!(text(entry, "review"), "policy-checked", "{key:?}");
+        assert_eq!(text(entry, "license"), licenses[&key], "{key:?}");
+        assert_eq!(entry.get("checksum"), package.get("checksum"), "{key:?}");
+        let _ = text(entry, "notices");
+        let _ = text(entry, "obligations");
+    }
+    assert!(entries.is_empty(), "stale entries {:?}", entries.keys());
+    locked.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn required_components() {
+        let mut inventory: Value = toml::from_str(include_str!("../inventory.toml")).unwrap();
+        assert_eq!(verify_components(&inventory), 16);
+        for i in 0..16 {
+            let record = inventory["component"].as_array_mut().unwrap().remove(i);
+            assert!(std::panic::catch_unwind(|| verify_components(&inventory)).is_err());
+            inventory["component"]
+                .as_array_mut()
+                .unwrap()
+                .insert(i, record);
+        }
+    }
+    #[test]
+    #[should_panic(expected = "LiveKit")]
+    fn cannot_promote_planned_component() {
+        let mut inventory: Value = toml::from_str(include_str!("../inventory.toml")).unwrap();
+        let live = inventory["component"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|r| text(r, "name") == "LiveKit")
+            .unwrap();
+        live["review"] = "reviewed".into();
+        live["included"] = true.into();
+        live.as_table_mut()
+            .unwrap()
+            .insert("license".into(), "MIT".into());
+        verify_components(&inventory);
+    }
+    fn verify(entries: &str) {
+        let key = r#"name="demo",version="1.0.0",source="registry+demo",checksum="123""#;
+        let record = format!(
+            r#"{{{key},license="MIT",review="policy-checked",notices="LICENSE",obligations="Retain notice"}}"#
+        );
+        let lock = toml::from_str(&format!("package=[{{{key}}}]")).unwrap();
+        let inventory = toml::from_str(&format!(
+            "crates=[{}]",
+            entries
+                .replace("ENTRY", &record)
+                .replace("PENDING", &record.replace("policy-checked", "pending"))
+                .replace("STALE", &record.replace("1.0.0", "1.0.1"))
+        ))
+        .unwrap();
+        let metadata = serde_json::json!({"packages":[{"name":"demo","version":"1.0.0","source":"registry+demo","license":"MIT"}]});
+        assert_eq!(verify_packages(&inventory, &lock, &metadata), 1);
+    }
+    #[test]
+    fn accepts_exact_match() {
+        verify("ENTRY");
+    }
+    #[test]
+    #[should_panic(expected = "missing")]
+    fn rejects_missing() {
+        verify("");
+    }
+    #[test]
+    #[should_panic(expected = "stale")]
+    fn rejects_stale() {
+        verify("ENTRY,STALE");
+    }
+    #[test]
+    #[should_panic(expected = "pending")]
+    fn rejects_pending() {
+        verify("PENDING");
+    }
+    #[test]
+    #[should_panic(expected = "duplicate")]
+    fn rejects_duplicate() {
+        verify("ENTRY,ENTRY");
+    }
+}

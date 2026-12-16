@@ -4,3 +4,7 @@
 # Shell scripts must keep LF endings so they run on Linux/macOS/WSL.
 *.sh text eol=lf
 install.sh text eol=lf
+
+# Bundled third-party assets are hashed by the Rust license inventory;
+# store them byte-for-byte.
+rust/crates/ui-gpui/assets/** -text

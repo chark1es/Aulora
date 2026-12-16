@@ -1,0 +1,10 @@
+Diagnostic only, 2026-12-16. Uncommitted instrumentation on base 2eac65994ff083c7218125af9ad9dea2b892b382.
+Debian 13, WSLg Weston, Mesa 25.0.7-2+deb13u1 llvmpipe LLVM 19.1.7.
+1440 x 900 logical at scale 1, wp_presentation v1, clock 4, output 3.
+Refresh 16666666 ns, seq=0, flags=0 (software estimates, no physical display validation).
+Seed 0xA0102026, fixture SHA-256 8030b4e8440c457233fd5e1192ac3f8172e20918aea48e29f6a2e4c66da36147.
+Release executable predates IME replay logging. Builds and tests overlapped timing.
+Both traces start at index 0. Replay with summarize 60 0.01 reproduces each CSV.
+Focus replay completed 603 stops including 100 drags and reorder/close.
+200 requested 16 ms steps took 16.230 to 85.281 ms in the live window.
+No native reader, IME or physical scanout claim.

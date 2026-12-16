@@ -1,0 +1,15 @@
+cargo-deny 0.22.3
+cargo deny check licenses
+warning[license-not-encountered]: license was not encountered
+  ┌─ deny.toml:4:24
+  │
+4 │     "MIT", "MPL-2.0", "NCSA", "Unicode-3.0", "Zlib",
+  │                        ━━━━ unmatched license allowance
+
+licenses ok
+
+cargo xtask license-drift
+684 third-party packages, 16 component records, 66 asset files. No drift.
+065738847f836c024b1fb7bc9a23cddd7f1d50192cffb168a0fa7f1c33fc3c48  Cargo.lock
+1f7df5c050fe4830a36c51b306123c5037a1338e18e361493a923b1649b22465  deny.toml
+0059c02c164ad1b982622baf7d2e861c58e23c2f53ed888ecd7f65156f38ad7e  licenses/inventory.toml

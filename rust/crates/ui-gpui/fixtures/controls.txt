@@ -1,0 +1,172 @@
+# State lines expand named groups in keyboard order. A group entry is
+# id|role|actions|state|name (name defaults to id). F = Focus, C = Click,
+# S = SetTextSelection.
+# V = SetValue + Increment + Decrement. "-" means no action or state.
+# $section and $active are the selected sidebar and directory tabs.
+# $chat and $drive are selected tab IDs. All controls omitted are absent.
+# Revealed close and message actions remain in the tree while transparent.
+# state section active chat drive groups...
+@initial Chat design-review 0 4 chrome sections channels footer chatTabs chatHead today composer driveTabs paper end
+@scrolled Chat design-review 0 4 chrome sections channels footer chatTabs chatHead history composer driveTabs paper end
+@general Chat general 2 4 chrome sections channels footer chatTabs generalBody driveTabs paper end
+@board Board Board 1 4 chrome sections board footer chatTabs boardBody driveTabs paper end
+@notes Notes Notes 3 4 chrome sections notes footer chatTabs notesBody driveTabs paper end
+@roadmap Drive Roadmap 0 4 chrome sections drive footer chatTabs chatHead today composer driveTabs paper end
+@guide Drive Guide 0 5 chrome sections drive footer chatTabs chatHead today composer driveTabs guideBody end
+@reorder Board Board 1 4 chrome sections board footer movedTabs boardBody driveTabs paper end
+@close Chat design-review 0 4 chrome sections channels footer remainingTabs chatHead today composer driveTabs paper end
+
+[chrome]
+Toggle sidebar|Button|FC|expanded
+Back|Button|F|-
+Forward|Button|F|-
+search|Button|F|-|Search Ridgeline Studio
+Notifications|Button|F|-
+Minimize|Button|FC|-
+Maximize or restore|Button|FC|-
+Close window|Button|FC|-
+RS|Tab|F|selected
+NB|Tab|F|unselected
+FW|Tab|F|unselected
+OT|Tab|F|unselected
+Add server|Button|F|-
+Ridgeline Studio|Button|F|-
+[sections]
+Chat & Calls|Tab|FC|$section.Chat
+Meetings|Tab|F|unselected
+Board|Tab|FC|$section.Board
+Notes|Tab|FC|$section.Notes
+GitHub|Tab|F|unselected
+Calendar|Tab|F|unselected
+Drive|Tab|FC|$section.Drive
+[channels]
+Add channel|Button|F|-
+general|Tab|FC|$active.general
+announcements|Tab|F|unselected
+design-review|Tab|FC|$active.design-review
+engineering|Tab|F|unselected
+product|Tab|F|unselected
+studio-leads|Tab|F|unselected
+New direct message|Button|F|-
+Mira Solen|Button|F|online
+Theo Park|Button|F|online
+Nina Vale|Button|F|idle
+Liv Chen|Button|F|offline
+[board]
+Launch board|Tab|FC|$active.Board
+[notes]
+Field trip|Tab|FC|$active.Notes
+[drive]
+Q3 roadmap|Tab|FC|$active.Roadmap
+Field guide.pdf|Tab|FC|$active.Guide
+[footer]
+self-status|Status|-|-|Eli Rowan, online
+Mute|Button|F|-
+Settings|Button|F|-
+[chatTabs]
++designTab boardTab otherTabs
+[movedTabs]
++boardTab designTab otherTabs
+[remainingTabs]
++designTab otherTabs
+[designTab]
+tab.0|Tab|FC|$chat.0|design-review
+close.0|Button|FC|-|Close design-review
+[boardTab]
+tab.1|Tab|FC|$chat.1|Launch board
+close.1|Button|FC|-|Close Launch board
+[otherTabs]
+tab.2|Tab|FC|$chat.2|general
+close.2|Button|FC|-|Close general
+tab.3|Tab|FC|$chat.3|Field trip
+close.3|Button|FC|-|Close Field trip
+strip.0.plus|Button|F|-|New tab
+strip.0.split|Button|FC|-|Focus other pane
+strip.0.down|Button|FC|-|Next tab
+[generalBody]
+heading.general|Heading|-|level1|general
+composer|TextInput|FS|empty|Message #general
+[chatHead]
+heading.design|Heading|-|level1|design-review
+Channel details|Button|F|-
+members|Button|F|-|12 members
+Pinned messages|Button|F|-
+Search messages|Button|F|-
+Channel actions|Button|F|-
+join|Button|F|-|Join call
+[today]
++mira
++theo
+row.998|ListItem|F|-|Eli Rowan, 10:26 AM. Yes, let’s move the beta up a week. @Nina could you update the roadmap while we’re on the call?
++actions.998
+row.999|ListItem|F|-|Nina Vale, 10:28 AM. Done! July 12 gives us six days to test before we head out.
+row.999.eyes|Button|F|off|eyes, 2
+row.999.Add reaction|Button|F|-|Add reaction
++actions.999
+[history]
+row.993|ListItem|F|-|Theo Park, June 23 · 16:30. Can we make one more pass at the trailhead signs?
++actions.993
+row.994|ListItem|F|-|Mira Solen, June 23 · 17:00. Let’s check the northern loop with the guides. We should pack spare batteries and a paper copy of the chart. I’ll take a route recording for the elevation comparison and share it after the hike.
++actions.994
+row.995|ListItem|F|-|Theo Park, June 23 · 17:30. Let’s check the northern loop with the guides. We should pack spare batteries and a paper copy of the chart. I’ll take a route recording for the elevation comparison and share it after the hike.
++actions.995 mira theo
+[theo]
+row.997|ListItem|F|-|Theo Park, 10:24 AM. The contour lines are much easier to read now. Can we test the offline maps on the July field trip?
++actions.997
+[mira]
+row.996|ListItem|F|-|Mira Solen, 10:14 AM. The new field guide is ready! I used the cover palette for the maps.
+row.996.guide|Button|F|-|Download Ridgeline field guide.pdf
+row.996.heart|Button|F|on|heart, 6
+row.996.flame|Button|F|off|flame, 3
+row.996.Add reaction|Button|F|-|Add reaction
+row.996.replies|Button|F|-|4 replies
++actions.996
+[actions]
+row.%.React|Button|F|-|React
+row.%.Reply|Button|F|-|Reply
+row.%.Pin message|Button|F|-|Pin message
+row.%.More actions|Button|F|-|More actions
+[composer]
+incoming|Status|-|polite|
+composer|TextInput|FS|empty|Message #design-review
+Attach|Button|F|-
+Format|Button|F|-
+Emoji|Button|F|-
+Mention|Button|F|-
+Voice message|Button|F|-
+Send|Button|F|-
+[driveTabs]
+tab.4|Tab|FC|$drive.4|Q3 roadmap
+close.4|Button|FC|-|Close Q3 roadmap
+tab.5|Tab|FC|$drive.5|Field guide.pdf
+close.5|Button|FC|-|Close Field guide.pdf
+strip.1.plus|Button|F|-|New tab
+strip.1.split|Button|FC|-|Focus other pane
+strip.1.down|Button|FC|-|Next tab
+[paper]
+Comments|Button|F|-
+share|Button|F|-|Share
+Document options|Button|F|-
+Undo|Button|-|disabled
+Redo|Button|-|disabled
+Normal text|Button|-|disabled-popup
+Bold|Button|-|disabled-on
+Italic|Button|-|disabled-off
+Underline|Button|-|disabled-off
+Link|Button|-|disabled
+Align left|Button|-|disabled-on
+List|Button|-|disabled-off
+Read only|Status|-|-
+paper|Article|F|-|Q3 roadmap, read only
+Confirm the test route with our trail guides|CheckBox|-|disabled-on
+Download the full map pack on both mobile platforms|CheckBox|-|disabled-off
+Zoom out|Button|F|-
+Zoom in|Button|F|-
+[boardBody]
+preview.1|Article|F|-|Launch board
+[notesBody]
+preview.3|Article|F|-|Field trip
+[guideBody]
+preview.5|Article|F|-|Field guide.pdf
+[end]
+divider|Splitter|FV|51.0%|Resize panes

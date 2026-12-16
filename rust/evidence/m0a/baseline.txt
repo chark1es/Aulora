@@ -1,0 +1,87 @@
+commit=UNCOMMITTED (blocked)
+mapping sha256=f60f6b565889cdbf5008d2c7f30ccaa5b1729536900c2706a2b041d15d729d15
+week ranges sha256=561dfb26d2eee6da0307d91a3f85feeeb67a205db418818414718cee9fa85e9c
+
+| Work row | Frozen shares and multipliers |
+| --- | --- |
+| M1 · Shell and import | 80% shell M0a, 20% import M0c |
+| M2 · Foundation (16–26) | 30% sync M0b, 25% migration M0c, 45% auth, encryption and operations 1.0 |
+| M2 · Legacy protocol (2–4) | 100% 1.0 |
+| M3 · Navigation, channels, DMs, timeline, composer and offline sends | 40% shell M0a, 40% delivery M0b, 20% channel rules 1.0 |
+| M3 · Replies through read state | 30% delivery M0b, 70% interactions and policy 1.0 |
+| M3 · Uploads and viewer | 100% 1.0 |
+| M3 · Search through typing | 100% 1.0 |
+| M3 · Notifications and badges | 100% 1.0 |
+| M3 · Call lifecycle and operator benchmark | 50% room transport M0e, 50% grants, ringing and operations 1.0 |
+| M3 · Desktop sharing through PiP | 50% capture and playback M0e, 50% effects and window controls 1.0 |
+| M3 · Meetings and guests | 100% 1.0 |
+| M3 · Consent through follow-ups | 100% 1.0 |
+| M4 · Board | 100% 1.0 |
+| M4 · Notes | 100% 1.0 |
+| M4 · Provider service and GitHub | 20% connection service M0f, 80% GitHub and Board 1.0 |
+| M4 · Calendar | 40% sync M0f, 60% views, recurrence and Meetings 1.0 |
+| M4 · Picker and grants | 100% M0f |
+| M4 · Two-way Drive sync | 40% conflict handling M0d, 60% provider sync M0f |
+| M4 · Docs | 25% provider writes M0f, 75% editor 1.0 |
+| M4 · Sheets | 70% grid M0g, 30% provider writes M0f |
+| M4 · Slides | 70% canvas M0g, 30% revision handling M0f |
+| M4 · Office and PDF | 100% M0d |
+| M4 · Images through code files | 100% 1.0 |
+| M5 · Workspace and member administration | 100% 1.0 |
+| M5 · Owner dashboard | 100% 1.0 |
+| M5 · Licensing | 100% 1.0 |
+| M5 · Bot identities and editor | 100% 1.0 |
+| M5 · Supervisor | 100% 1.0 |
+| M5 · External bots and SDKs | 100% 1.0 |
+| M5 · MCP and webhooks | 100% 1.0 |
+| M5 · Installer and deployment | 100% 1.0 |
+| M5 · Backups and restore | 25% import reconciliation M0c, 75% operations 1.0 |
+| M5 · Signed artifacts and handoff | 100% 1.0 |
+| M5 · Downloads and guides | 100% 1.0 |
+| M5 · Scale and rollback rehearsals | 20% desktop accessibility M0a, 80% other rehearsals 1.0 |
+| M6/M8/M9 · Shell and renderer | 100% 1.0 |
+| M6/M8/M9 · Profiles and login | 100% 1.0 |
+| M6/M8/M9 · Chat through badges | 100% 1.0 |
+| M6/M8/M9 · Board and Notes | 100% 1.0 |
+| M6/M8/M9 · GitHub | 100% 1.0 |
+| M6/M8/M9 · Calendar | 100% 1.0 |
+| M6/M8/M9 · Picker, previews and sync status | 100% 1.0 |
+| M6/M8/M9 · Meetings | 100% 1.0 |
+| M9 · Host controls | 100% 1.0 |
+| M9 · Transcripts | 100% 1.0 |
+| M9 · Guest entry | 100% 1.0 |
+| M6/M8/M9 · Moderation | 100% 1.0 |
+| M9 · Administration | 100% 1.0 |
+| M6/M8/M9 · Bot messages | 100% 1.0 |
+| M9 · Bot management | 100% 1.0 |
+| M6/M8 · Foreground audio and seat takeover | 100% 1.0 |
+| M9 · Wasm LiveKit SDK | 100% 1.0 |
+| M9 · Web call views | 100% 1.0 |
+| M9 · Wasm noise suppression | 100% 1.0 |
+| M9 · Segmentation and blur | 100% 1.0 |
+| M9 · Browser PiP | 100% 1.0 |
+| M9 · Seat takeover | 100% 1.0 |
+| M6/M8/M9 · Builds, recovery and rehearsals | 100% 1.0 |
+| M7 · Android spike | 100% 1.0 |
+| M10 · Coordinated release | 100% 1.0 |
+
+Weeks in D10 order
+1–2
+3–5
+2–3
+3–5
+7–12
+2–4
+6–11
+3–5
+27–47
+8–12
+18–30
+47–79
+127–210
+46–79
+33–55
+2
+35–59
+48–86 GPUI web or 71–120 Leptos
+6–10

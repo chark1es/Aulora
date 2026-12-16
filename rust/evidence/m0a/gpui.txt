@@ -1,0 +1,23 @@
+Linux GPUI test window, 1440 x 900, 1x. Synthetic inputs only.
+cargo test --locked --workspace --all-targets -- --nocapture
+
+initial: 115 controls, 100 tab stops
+scrolled: 118 controls, 103 tab stops
+general: 75 controls, 61 tab stops
+board: 63 controls, 50 tab stops
+notes: 63 controls, 50 tab stops
+roadmap: 105 controls, 90 tab stops
+guide: 88 controls, 85 tab stops
+reorder: 63 controls, 50 tab stops
+close: 113 controls, 98 tab stops
+
+803 manifest observations including repeated controls across states.
+687 focus stops. Zero tree, tab group or traversal mismatches.
+100/100 focus cycles and the three-step reorder/close tail matched.
+20/20 direct marked-text replacements matched.
+Map caret and directed selections matched the text run through all eight steps.
+Scrolled Unicode draft passed UTF-16 hit-testing and scaled position checks.
+Enter and Space reached all scripted sidebar destinations.
+One polite status change for F8. No change for F9 or repeated triggers.
+Inactive close overlay retained its 24 px target and closed the intended tab.
+No native reader, speech or platform IME results.

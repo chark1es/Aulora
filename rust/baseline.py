@@ -1,0 +1,72 @@
+"""Freeze or independently recheck both D10 inputs from Git."""
+from hashlib import sha256
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+DOC = "docs/rust-redesign/architecture.md"
+RECORD = Path("evidence/m0a/baseline.txt")
+
+
+def inputs(doc):
+    mapping = re.search(r"^\| Work row \| Frozen shares and multipliers \|\n(?:\|[^\n]+\n)+", doc, re.M)[0]
+    packages = doc.split("| Package and deliverable |", 1)[1].split("\n\n", 1)[0]
+    milestones = doc.split("### Milestones through release", 1)[1].split("\n\n", 2)[1]
+    weeks = []
+    for table, names, column in (
+        (packages, ["Drive gate"] + ["M0" + c for c in "abcdefg"], -2),
+        (milestones, [f"M{i}" for i in range(11)], 2),
+    ):
+        rows = [s.split("|") for s in table.splitlines() if s.startswith("| ")]
+        selected = [(r[1].split(" · ")[0].strip(), r[column].strip()) for r in rows]
+        selected = [(k, v) for k, v in selected if k in names]
+        if [k for k, _ in selected] != names:
+            raise ValueError("missing or reordered week ranges")
+        weeks.extend(v + "\n" for _, v in selected)
+    weeks = "".join(weeks)
+    result = ""
+    for key, data in (("mapping", mapping), ("week ranges", weeks)):
+        expected, = re.findall(r"\*\*Revision [0-9]+ " + key + r"\*\* · `([a-f0-9]{64})`", doc)
+        actual = sha256(data.encode()).hexdigest()
+        if actual != expected:
+            raise ValueError(f"D10 {key} mismatch: {actual}")
+        result += f"{key} sha256={actual}\n"
+    return result + "\n" + mapping + "\nWeeks in D10 order\n" + weeks
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args]).decode()
+
+
+def main(mode):
+    local = inputs((Path("..") / DOC).read_text(encoding="utf-8"))
+    if mode == "--draft":
+        print("commit=UNCOMMITTED (blocked)\n" + local, end="")
+        return
+    head = git("rev-parse", "HEAD").strip()
+    if subprocess.run(["git", "cat-file", "-e", head + ":" + DOC], stderr=subprocess.DEVNULL).returncode:
+        sys.exit("D10 architecture is absent from HEAD. Qualification blocked.")
+    frozen = inputs(git("show", head + ":" + DOC))
+    if frozen != local:
+        sys.exit("D10 working tree changed")
+    old = RECORD.read_text(encoding="utf-8") if RECORD.exists() else ""
+    if mode == "--freeze":
+        if old and not old.startswith("commit=UNCOMMITTED "):
+            sys.exit("baseline already frozen")
+        RECORD.write_bytes((f"commit={head}\n" + frozen).encode())
+    elif mode == "--verify":
+        commit = re.match(r"commit=([0-9a-f]{40})\n", old)
+        if not commit:
+            sys.exit("missing baseline commit")
+        sha = commit[1]
+        subprocess.run(["git", "merge-base", "--is-ancestor", sha, head], check=True)
+        if inputs(git("show", sha + ":" + DOC)) != frozen or old != f"commit={sha}\n" + frozen:
+            sys.exit("D10 baseline changed")
+    else:
+        sys.exit("usage: python baseline.py --draft|--freeze|--verify")
+    print(RECORD.read_text(encoding="utf-8").split("\n\n", 1)[0])
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])

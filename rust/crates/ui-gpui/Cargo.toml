@@ -1,0 +1,36 @@
+[package]
+name = "aulora-ui-gpui"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+gpui.workspace = true
+aulora-workspace = { path = "../workspace" }
+aulora-tokens = { path = "../tokens" }
+unicode-segmentation = "1"
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+gpui_renderer_wgpu = { version = "=0.3.0", features = ["test-support"] }
+serde_json = "1"
+sha2 = "0.11"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+raw-window-handle = "0.6"
+wayland-client = { version = "0.31", features = ["system"] }
+wayland-protocols = { version = "0.32", features = ["client"] }
+rustix = { version = "1", features = ["time"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62", features = ["Win32_Graphics_Dxgi", "Win32_Graphics_Dwm", "Win32_System_Performance", "Win32_System_Time", "Win32_System_Diagnostics_Etw"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+raw-window-handle = "0.6"
+block2 = "0.6"
+objc2 = "0.6"
+objc2-metal = { version = "0.3", default-features = false, features = ["MTLDrawable", "block2", "objc2-core-foundation"] }
+
+[[example]]
+name = "summarize"
+test = true

@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 232" >
+<defs><linearGradient id="dawn" x2="0" y2="1">
+          <stop stop-color="#ffae7a" />
+          <stop offset=".8" stop-color="#ffdf9f" />
+        </linearGradient>
+        <symbol id="fir" viewBox="0 0 24 64">
+          <path d="M12 0 8 17l2-1-5 12 4-1-6 13 4-2-7 15 10-4v15h4V49l10 4-7-15 4 2-6-14 4 2-5-13 2 2Z" />
+        </symbol>
+        </defs>
+          <path fill="url(#dawn)" d="M0 0h920v232H0z" />
+          <circle cx="594" cy="84" r="60" fill="#fff0bb" />
+          <path
+            fill="#ffedc1"
+            d="M360 56h164l-69-5-19-5-37 5Zm299 12h198l-54-10-25 1-30-9-40 12Zm-435-44h142l-72-9-27 6Z"
+          />
+          <path
+            fill="#ec9568"
+            d="m0 83 105-16 50 9 92-27 42 17 49-10 65 34 39-10 61 25 29-7 18 5 49-17 22 8 91-38 58 16L920 22v210H0Z"
+          />
+          <path
+            fill="#b86852"
+            d="m0 22 69 19 45-13 43 23 49-12 40 18 50 5 68 27 50 1 58 23 80 12 89-18 60-22 48 12 92-52 79 7v180H0Z"
+          />
+          <path
+            fill="#7f5048"
+            d="m0 69 48-15 28 5 35-10 15 4 51-31 23 4 10-7 30 19 27 5 42 33 39 10 58 34 117 30H0Z"
+          />
+          <path
+            fill="#f7a170"
+            d="m177 22-26 25 29-14 14 4-6-9 22-9 30 19 27 5 42 33-52-27 17 16-38-21-5 6-29-18Z"
+          />
+          <path fill="#513e40" d="m0 37 74 21 16 14 23 3 8-7 69 21 33-5 96 32 51 2 96 29 54 12v19H0Z" />
+          <path fill="#754846" d="m920 15-75 43-20-3-71 39-50 7-68 27-39 4-75 25h398Z" />
+          <path fill="#f7b97a" d="M0 147h920v85H0Z" />
+          <path
+            fill="#ffdf95"
+            d="M512 149h140l-65 4 45 4-75 3 41 4-77 7 134 4-90 5 34 5-121 7 164 8-138 9 116 11-177 2 76-19-100-2 138-22-44-4 62-11-23-5 39-4Z"
+          />
+          <path
+            fill="#384040"
+            d="m0 81 106 23 67 17 55 1 94 23 71 5 33 12H0Zm920-18-127 33-88 31-31 4-37 18 283 8Z"
+          />
+          <path
+            fill="#aa654d"
+            d="m59 166 350-3 22 4-197 1Zm580-6 270 2-163 5Zm-319 20 142-4-21 4Zm280 11 164-7-46 8Z"
+          />
+          <g fill="#273738">
+            <path d="m0 96 123 38 69 13 132 34 57 3-144 11L0 190Zm920 17-67 6-57 23-87 20 65 5 146-1Z" />
+            <use href="#fir" x="183" y="112" width="20" height="52" />
+            <use href="#fir" x="203" y="124" width="17" height="43" />
+            <use href="#fir" x="226" y="135" width="13" height="34" />
+            <use href="#fir" x="851" y="65" width="27" height="83" />
+            <use href="#fir" x="815" y="90" width="23" height="63" />
+            <use href="#fir" x="796" y="107" width="15" height="42" />
+            <use href="#fir" x="773" y="115" width="14" height="43" />
+          </g>
+          <g fill="#14292b">
+            <path d="M0 137q90 24 175 41l45 15 67 7 44 20 104 12H0Zm920-18-96 43-52 12-22 17-90 14-73 27h333Z" />
+            <use href="#fir" x="-15" y="13" width="77" height="210" />
+            <use href="#fir" x="36" y="66" width="51" height="144" />
+            <use href="#fir" x="63" y="22" width="71" height="185" />
+            <use href="#fir" x="105" y="81" width="45" height="129" />
+            <use href="#fir" x="142" y="110" width="38" height="103" />
+            <use href="#fir" x="178" y="143" width="24" height="67" />
+            <use href="#fir" x="214" y="154" width="24" height="65" />
+            <use href="#fir" x="263" y="175" width="16" height="46" />
+            <use href="#fir" x="754" y="139" width="29" height="86" />
+            <use href="#fir" x="722" y="164" width="19" height="50" />
+            <use href="#fir" x="784" y="101" width="42" height="123" />
+            <use href="#fir" x="813" y="68" width="60" height="168" />
+            <use href="#fir" x="852" y="47" width="57" height="173" />
+            <use href="#fir" x="879" y="5" width="77" height="215" />
+            <path d="M413 26q8-1 12 4 2-7 12-8-8 4-11 12Zm39 12q5 0 8 3 3-5 9-5-6 3-9 8Zm-65 5 7 2 7-4-7 7Z" />
+          </g>
+</svg>

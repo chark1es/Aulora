@@ -1,0 +1,170 @@
+//! Ask Wayland about the next commit on GPUI's surface. A frame callback
+//! alone is a scheduling hint and cannot establish presentation.
+use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
+use rustix::time::{ClockId, clock_gettime};
+use wayland_client::{
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle,
+    backend::{Backend, ObjectId},
+    globals::{GlobalListContents, registry_queue_init},
+    protocol::{wl_registry, wl_surface::WlSurface},
+};
+use wayland_protocols::wp::presentation_time::client::{
+    wp_presentation as wp, wp_presentation_feedback as feedback,
+};
+
+pub struct Presentation {
+    queue: EventQueue<Events>,
+    protocol: wp::WpPresentation,
+    surface: WlSurface,
+    events: Events,
+}
+#[derive(Default)]
+struct Events {
+    clock: Option<ClockId>,
+    epoch: u64,
+    output: Option<u32>,
+}
+impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Events {
+    fn event(
+        _: &mut Self,
+        _: &wl_registry::WlRegistry,
+        _: wl_registry::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+impl Dispatch<wp::WpPresentation, ()> for Events {
+    fn event(
+        state: &mut Self,
+        _: &wp::WpPresentation,
+        event: wp::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wp::Event::ClockId { clk_id } = event {
+            state.clock = match clk_id {
+                1 => Some(ClockId::Monotonic),
+                4 => Some(ClockId::MonotonicRaw),
+                _ => None,
+            };
+            eprintln!("presentation clock {clk_id}");
+        }
+    }
+}
+impl Dispatch<feedback::WpPresentationFeedback, usize> for Events {
+    fn event(
+        state: &mut Self,
+        _: &feedback::WpPresentationFeedback,
+        event: feedback::Event,
+        id: &usize,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            feedback::Event::SyncOutput { output } => {
+                let output = output.id().protocol_id();
+                if *state.output.get_or_insert(output) != output {
+                    eprintln!("capture-error,Wayland output changed,{id}");
+                }
+                eprintln!("output,{id},{output}");
+            }
+            feedback::Event::Presented {
+                flags,
+                tv_sec_hi,
+                tv_sec_lo,
+                tv_nsec,
+                refresh,
+                seq_hi,
+                seq_lo,
+                ..
+            } => {
+                let bits: u32 = flags.into();
+                eprintln!("flags,{id},{bits}");
+                let sec = (u64::from(tv_sec_hi) << 32) | u64::from(tv_sec_lo);
+                let seq = (u64::from(seq_hi) << 32) | u64::from(seq_lo);
+                let ns = sec * 1_000_000_000 + u64::from(tv_nsec);
+                eprintln!(
+                    "present,{id},{},{seq},{refresh}",
+                    ns.saturating_sub(state.epoch)
+                );
+            }
+            feedback::Event::Discarded => eprintln!("discard,{id}"),
+            _ => {}
+        }
+    }
+}
+impl Presentation {
+    pub fn new(w: &gpui::Window) -> Option<Self> {
+        let RawDisplayHandle::Wayland(display) = w.display_handle().ok()?.as_raw() else {
+            return None;
+        };
+        let RawWindowHandle::Wayland(window) = HasWindowHandle::window_handle(w).ok()?.as_raw()
+        else {
+            return None;
+        };
+        // SAFETY: the Wayland handles are borrowed from this live GPUI window.
+        // This guest queue belongs only to its root Shell and never escapes
+        // to a worker. GPUI owns the connection for the app's lifetime.
+        let backend = unsafe { Backend::from_foreign_display(display.display.as_ptr().cast()) };
+        let conn = Connection::from_backend(backend);
+        let id =
+            unsafe { ObjectId::from_ptr(WlSurface::interface(), window.surface.as_ptr().cast()) }
+                .ok()?;
+        let surface = WlSurface::from_id(&conn, id).ok()?;
+        let (globals, mut queue) = registry_queue_init::<Events>(&conn).ok()?;
+        let Ok(protocol) = globals.bind::<wp::WpPresentation, _, _>(&queue.handle(), 1..=2, ())
+        else {
+            eprintln!("capture-error,wp_presentation unavailable");
+            return None;
+        };
+        eprintln!("wp_presentation version {}", protocol.version());
+        let mut events = Events::default();
+        queue.roundtrip(&mut events).ok()?;
+        let Some(clock) = events.clock else {
+            eprintln!("capture-error,unsupported or missing Wayland clock ID");
+            return None;
+        };
+        let now = clock_gettime(clock);
+        events.epoch = now.tv_sec as u64 * 1_000_000_000 + now.tv_nsec as u64;
+        Some(Self {
+            queue,
+            protocol,
+            surface,
+            events,
+        })
+    }
+    pub fn poll(&mut self) {
+        if let Err(err) = self.queue.dispatch_pending(&mut self.events) {
+            eprintln!("capture-error,presentation queue,{err}");
+        }
+    }
+    pub fn request(&self, id: usize) {
+        let Some(clock) = self.events.clock else {
+            eprintln!("capture-error,Wayland clock unavailable,{id}");
+            return;
+        };
+        let now = clock_gettime(clock);
+        let ns = now.tv_sec as u64 * 1_000_000_000 + now.tv_nsec as u64;
+        eprintln!("submit,{id},{}", ns - self.events.epoch);
+        self.protocol
+            .feedback(&self.surface, &self.queue.handle(), id);
+    }
+}
+impl Drop for Presentation {
+    fn drop(&mut self) {
+        self.protocol.destroy();
+    }
+}
+
+// Called by the qualification copy of gpui_renderer_wgpu just before queue.present.
+#[unsafe(no_mangle)]
+extern "C" fn aulora_wayland_submit() {
+    super::with_capture(|capture| {
+        if let Some(id) = super::FRAME.take() {
+            capture.request(id);
+        }
+    });
+}
