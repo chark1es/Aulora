@@ -31,9 +31,29 @@ The aggregate check includes lint, types, workspace tests, web/docs builds, infr
 - Never commit real `.env` files, credentials, user data, or private messages. Native debug keystores are public testing material and must never sign releases.
 - Do not force-push shared branches.
 
-Keep shared client logic in `packages/core`, backend behavior in `packages/convex`, and reusable UI in `packages/ui-web` or `packages/ui-native`. The [repository map](README.md#repository-map) explains the rest.
+On the 1.x stack, keep shared client logic in `packages/core`, backend behavior in `packages/convex`, and reusable UI in `packages/ui-web` or `packages/ui-native`. The [repository map](README.md#repository-map) explains the rest.
 
-For backend data access, subscriptions, schema or index changes, migrations, Convex version changes, and deployment scripts, follow [Convex performance and upgrades](docs/convex/README.md). Include the applicable load, compatibility, upgrade, and recovery evidence in the PR.
+For the 1.x stack, follow [Convex performance and upgrades](docs/convex/README.md) when changing `packages/convex`, Convex client subscriptions in `apps/*` or `packages/core`, Convex dependencies or engine images, or Convex deployment and update scripts. Include the applicable load, compatibility, upgrade and recovery evidence in the PR.
+
+## Rust rebuild
+
+The single-lockfile rule applies to the JavaScript workspace and its `bun.lock`. The existing Cargo lockfiles in `apps/desktop/src-tauri` and `apps/web/scripts/deepfilter-wasm` stay independent. The [Rust rebuild](docs/rust-redesign/architecture.md#cargo-workspace) has its own `rust/Cargo.toml` and checked-in `rust/Cargo.lock`.
+
+Use Rust **1.100.0** with rustfmt and Clippy as pinned in [rust/rust-toolchain.toml](rust/rust-toolchain.toml). Run the Rust checks from the workspace directory so rustup selects that toolchain.
+
+```sh
+cd rust
+cargo fmt --all -- --check
+cargo build --workspace --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo deny check licenses
+cargo xtask license-drift
+```
+
+Install cargo-deny for the license check. M0a requires [the D11 inventory](docs/rust-redesign/architecture.md#d11-license-inventory) in `rust/licenses/inventory.toml` and policy in `rust/deny.toml`. Locally and in Rust CI, use `cargo xtask license-drift` to compare all third-party package names, versions and sources in `rust/Cargo.lock` against the inventory. Fail on drift or unreviewed entries. Review non-crate components by hand and include the reports in the PR.
+
+For backend changes under `rust/server`, include the applicable [M2 and M5 benchmark evidence](docs/rust-redesign/architecture.md#backend-benchmark) in the PR.
 
 ## Documentation
 
