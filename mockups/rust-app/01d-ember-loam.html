@@ -1,0 +1,3536 @@
+<!doctype html>
+<!--
+Variation 01d: Ember Loam
+Character: A dark studio desk with sheets of warm paper on it. Ember marks only the pane that owns the
+  keyboard and the things addressed to you. Paper is the brand object: documents, file slips and the
+  folded corner cut at the Aulora mark's angle.
+
+Signature moves:
+  • Ember has two jobs and no others. (1) Focus: a 2px line across the top of the focused pane's tab
+    strip, and the focus ring of the field holding the caret. (2) For you: count badges and pips for
+    mentions, DMs, replies to you and review requests, plus the New line. Selection, hover, pressed
+    toggles, other people's mentions and plain unread are graphite.
+  • Paper with the Aulora fold. Documents and file attachments are paper sheets in ink. Their top-right
+    corner is folded along the mark's leg angle (rise 2 : run 1, about 63°). The same cut appears in
+    the Notes, Board and Drive glyphs.
+  • Field log with thread lines. Messages carry their time in a fixed tabular gutter. A message that
+    references something open in the other pane gets a thread tick in that gutter; hovering or focusing
+    either end draws the thread across the divider. The live-audio waveform (five 2px bars at
+    6:12:16:10:6) is the one shape for "sound is live here".
+
+Layout / rail:
+  • Title bar: Aulora mark, the "elsewhere" stack (activity on other servers), the server switcher,
+    back/forward, search, window controls.
+    – The switcher is the current server's monogram, its name and a chevron. It never carries a number.
+    – Activity on other servers sits left of it, on a separate 3-tile stack glyph with its own count or
+      dot and the tooltip "North Bay: 2 mentions". Its shape says "elsewhere", so it can't be read as
+      this server's count. Clicking it opens the switcher.
+  • The 64px rail holds the 7 features. Below them sit the live-call group (return, mute, deafen,
+    leave; only during a call) and your avatar.
+  • The rail's selected tile follows the focused pane's current tab: a neutral surface-3 tile, a
+    2px text-colored notch and aria-current="page".
+  • Account popover → "Show server list" (a switch) adds a 56px column of server monograms left of the
+    rail. It's off by default (#server-list shows it on). When it's on, the elsewhere stack hides.
+
+Rail click semantics:
+  • Click focuses the most recently used tab of that feature, in whichever pane holds it.
+  • If the feature has no open tab, click opens its last-used view as a new tab in the focused pane.
+  • Click never replaces a tab that belongs to a different feature.
+  • Mod-click (Ctrl on Windows/Linux, ⌘ on macOS) or middle-click opens a new tab; Shift-click
+    opens it in the other pane, creating a split if needed.
+
+Unread rule (directory rows, tabs, rail, elsewhere stack, switcher, palette):
+  • Count badge (Ember): items addressed to you, meaning mentions (including @here and @channel), DM
+    messages, thread replies to you and review requests.
+  • Dot (graphite, the text color): new activity with nothing addressed to you. It carries no number.
+  • Reactions to your messages are listed in For you but never counted.
+  • One number per fact per screen. When a conversation's directory row is visible in the same pane,
+    its tab shows an 8px Ember pip instead of repeating the number. Rail totals, the elsewhere total
+    and the For you row are aggregates and stay numeric: For you is where the Chat rail total clicks
+    through, so the two always match by definition.
+  • Unread rows are set in 700 as well. Accessible names spell the state out.
+
+Read rule:
+  • A conversation is read only while it is visible in some pane and the app window has OS focus. Pane
+    focus doesn't matter, so a DM visible in the unfocused pane is read.
+  • The New line is drawn on first view in either pane, and stays until that conversation is left.
+  • In #chat-split, Theo's DM is visible, so it is read: Chat drops from 4 to 3, as does For you.
+
+Focus ownership (tracked on focusin and pointerdown; see script):
+  • The focused pane gets the Ember line, its active tab joins the content in text color, the rail
+    selects its feature, and its aria-label says "focused". The unfocused pane has no line and muted
+    tab labels, and its document selection drops to the unemphasized rule grey (HIG inactive
+    selection). These are applied as a set and never split.
+  • F6 moves focus to the other pane. #focus-right shows the Drive pane focused.
+  • The shared divider is neutral: a 1px border line with a 24px hit area. Hover or drag shows a 4px
+    bar in the control color.
+
+Tabs & split:
+  • Tabs are titled by content. A channel is "design-review" with a # icon. A DM is the person's name
+    with their avatar. A document uses its source feature's glyph.
+  • Close ✕ (24px target) shows on the active tab and on hover/focus. A count or pip sits in the
+    close slot, and the ✕ replaces it on hover.
+  • Each Chat tab owns its directory state, selection, draft and scroll. Read state is shared.
+
+Chat as a tab:
+  • The directory starts with "For you" (the Chat inbox: everything addressed to you, plus reactions),
+    then Channels and Direct messages.
+  • Collapse state is stored per pane in localStorage and read back on load. Default: open in the
+    first Chat pane, closed elsewhere.
+  • A ResizeObserver on each chat view collapses the directory whenever the conversation would be
+    narrower than 520px. In that state the toggle opens it as an overlay. The toggle stays on top of
+    the overlay, in the same place, and closes it, as do Esc and a click outside.
+    #chat-split-list shows the overlay open.
+
+Narrow windows:
+  1. Each pane collapses its directory at the 520px rule.
+  2. Tabs that don't fit fold into All tabs.
+  3. Below 2 × 520px plus the rail, both panes' tabs merge into one strip. The split is kept.
+  4. The rail never collapses. It drops the call-timer text before it drops controls.
+
+Shortcut map. Mod means Ctrl on Windows/Linux and ⌘ on macOS. In code: mod = isMac ? metaKey : ctrlKey,
+so plain Ctrl+K in a macOS text field keeps Cocoa's "kill to end of line". Labels and aria-keyshortcuts
+render per platform (?mac forces macOS rendering).
+  Action                         Windows / Linux          macOS
+  Jump palette                   Ctrl+K                   ⌘K
+  Jump palette, everywhere       Ctrl+Shift+K             ⇧⌘K
+  New tab (palette, new-tab)     Ctrl+T                   ⌘T
+  Search this server             Ctrl+Shift+F             ⇧⌘F
+  Find in conversation/doc       Ctrl+F                   ⌘F
+  Tab 1…9 in focused pane        Alt+1…9                  ⌘1…9
+  Rail feature 1…7               Ctrl+1…7                 ⌥⌘1…7   (⌘1…9 already selects tabs)
+  Next / previous tab            Ctrl+Tab / Ctrl+Shift+Tab  ⌃Tab / ⌃⇧Tab  (⌘Tab is the OS app switcher)
+  Close tab                      Ctrl+W                   ⌘W
+  Split the focused pane         Ctrl+\                   ⌘\
+  Other pane                     F6                       F6
+  Back / forward                 Alt+← / Alt+→            ⌘[ / ⌘]
+  Server 1…9                     Ctrl+Shift+1…9           ⌃⌘1…9   (⇧⌘3–5 are macOS screenshots)
+  Mute / deafen                  Ctrl+Shift+M / D         ⇧⌘M / ⇧⌘D
+  Settings                       Ctrl+,                   ⌘,
+  Close palette, popover, tip    Esc                      Esc
+  • Ctrl+Alt+digit is gone. On Windows Ctrl+Alt is AltGr, and German AltGr+7…0 types { [ ] }. The
+    handler ignores every event with the AltGraph modifier, and every unmodified key that types text.
+    Digit shortcuts match KeyboardEvent.code, so Shift and Option layers (!, ¡) don't break them.
+  • Ctrl+K / ⌘K in a field that formats text (composer, Notes and Drive documents, card
+    descriptions) is the native editor's link command. The global handler returns without
+    preventDefault and doesn't implement link insertion itself: the Rust rich-text component owns that
+    binding while it has focus. In this mockup the key falls through to the browser. Mod+Shift+K opens
+    the palette from anywhere.
+  • The palette is a modal dialog. While it is open, everything behind it is inert and Tab stays on its
+    field. ↑/↓ move, Enter opens, Mod+Enter opens in a new tab, Shift+Enter opens in the other pane,
+    and Esc closes and returns focus.
+
+Hash states: #switcher, #palette, #chat-split, #account (keep 01c's), plus #focus-right,
+  #chat-split-list, #compose-menu and #server-list. Add ?mac to any state for macOS labels.
+
+Type: DM Sans (UI) and Space Grotesk (headings), both SIL OFL 1.1, static weights 400/500/600/700.
+  Noto Sans Symbols 2 (SIL OFL 1.1) is a 5-glyph fallback for ⌘ ⇧ ⌥ ⌃ ↩ in macOS shortcut labels.
+  The 6 sizes are 12, 14, 15, 18, 20 and 36. Gutter times use tabular figures at 12.
+
+Feature glyphs (Chat, Meetings, Board, Notes, Calendar, Drive): one custom set on a 20px grid with 2px
+  steps, 1.75 stroke, square caps, mitred joins and 2-unit corners. That is radius-s at icon scale: a
+  literal 4 rounds 12px shapes into pills. Folds and card cuts use the mark's 2:1 rise. GitHub is the
+  third-party mark as a single-color outline. Utility icons stay conventional (round caps, 24 grid).
+  Meetings swaps to its "starting soon" glyph (a clock in the camera body, in secondary-text) instead
+  of carrying a corner dot that read as presence.
+
+Palette:
+  • Chrome: bg → #17181a, surface-1 → #1e1f22, surface-2 → #27282c, surface-3 → #34353b,
+    border → #3b3c42, text → #f7f6f4, text-muted → #b0b1bb.
+  • Accent: accent → #ff9b68, accent-text → #ffc39e, accent-soft → #49332a, on-accent → #271a13.
+  • Status: secondary → #75dfb8, secondary-text → #a1eacc, success → #67d5aa, danger → #ff8f80,
+    idle → #f5c565.
+  • Shell: rail → #141517, rail-text → #c4c4cc, chat → #222326, control → #878791,
+    shadow → #090a0c52, scrim → #0b0c0eb3.
+  • Document: highlight → #ffebad, selection → #caebdf, paper → #f5f1e8, ink → #23292d,
+    ink-muted → #515e65, rule → #d6dcda, shade → #eae7de, editor → #206453.
+  • Other: call → #213730, thread → #c18a6c, focus → accent on chrome and editor on paper,
+    pane-focus → accent, status-cutout → the surface under the avatar (set per context).
+
+Proposed tokens: danger, scrim, pane-focus, focus, thread, control, shadow, highlight, selection, paper,
+  ink, ink-muted, rule, shade, editor, call, idle, status-cutout, row-bg, copy-line, and the radius-s/radius-m
+  pair.
+
+Rust notes:
+  • Everything is a solid fill, a 1–2px stroke, a rounded rect, a triangle or one soft drop shadow.
+    The paper fold is two triangles: the cut, in the surface behind, and the flap, in rule. The
+    palette scrim is a flat translucent fill; there is no blur.
+  • The thread line is a cubic from the message row's right edge to the comment anchor, drawn on an
+    overlay layer below the message action strip. Recompute it on scroll, resize and pane changes.
+  • The speaking waveform animates bar heights only. It stops under reduced motion.
+  • Map the remote cursor to its text run.
+  • Tooltips are app-drawn layers anchored to their control. Hovering keeps them open, and Esc
+    dismisses them.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Ridgeline Studio, design-review</title>
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&amp;family=Space+Grotesk:wght@700&amp;display=swap"
+    />
+    <!-- macOS key glyphs only (⌘ ⇧ ⌥ ⌃ ↩): DM Sans has none. The app uses the system font for these. -->
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Noto+Sans+Symbols+2&amp;text=%E2%8C%98%E2%87%A7%E2%8C%A5%E2%8C%83%E2%86%A9&amp;display=swap"
+    />
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #17181a;
+        --surface-1: #1e1f22;
+        --surface-2: #27282c;
+        --surface-3: #34353b;
+        --border: #3b3c42;
+        --text: #f7f6f4;
+        --text-muted: #b0b1bb;
+        --accent: #ff9b68;
+        --accent-text: #ffc39e;
+        --accent-soft: #49332a;
+        --on-accent: #271a13;
+        --secondary: #75dfb8;
+        --secondary-text: #a1eacc;
+        --success: #67d5aa;
+        --danger: #ff8f80;
+        --rail: #141517;
+        --rail-text: #c4c4cc;
+        --chat: #222326;
+        --control: #878791;
+        --shadow: #090a0c52;
+        --scrim: #0b0c0eb3;
+        --highlight: #ffebad;
+        --selection: #caebdf;
+        --paper: #f5f1e8;
+        --ink: #23292d;
+        --ink-muted: #515e65;
+        --rule: #d6dcda;
+        --shade: #eae7de;
+        --editor: #206453;
+        --call: #213730;
+        --idle: #f5c565;
+        --thread: #c18a6c;
+        --focus: var(--accent);
+        --pane-focus: var(--accent);
+        --status-border: 2px;
+        --status-cutout: var(--surface-1);
+        --row-bg: var(--chat);
+        --s1: 4px;
+        --s2: 8px;
+        --s3: 12px;
+        --s4: 16px;
+        --s5: 20px;
+        --s6: 24px;
+        --s7: 28px;
+        --s8: 32px;
+        --s9: 36px;
+        --s10: 40px;
+        --s11: 44px;
+        --s12: 48px;
+        --s14: 56px;
+        --s16: 64px;
+        --radius-s: var(--s1);
+        --radius-m: var(--s2);
+        --directory-width: calc(56 * var(--s1));
+        --side-width: calc(142 * var(--s1));
+        --tiny: 12px;
+        --ui: 14px;
+        --copy: 15px;
+        --copy-line: 22px; /* type metric: the 15px copy line box, shared by the time gutter */
+        --head: 18px;
+        --sub: 20px;
+        --title: 36px;
+        --display: "Space Grotesk", Arial, sans-serif;
+        font:
+          400 var(--ui) / 1.4 "DM Sans",
+          "Noto Sans Symbols 2",
+          Arial,
+          sans-serif;
+        font-synthesis: none;
+        color: var(--text);
+        background: var(--bg);
+      }
+      * {
+        box-sizing: border-box;
+      }
+      /* [hidden] always wins over component display rules (palette options, popovers, directory). */
+      [hidden] {
+        display: none !important;
+      }
+      .sprite {
+        position: absolute;
+        width: 0;
+        height: 0;
+      }
+      .sr-only {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+      }
+      .push-end {
+        margin-top: auto;
+      }
+      body,
+      h1,
+      h2,
+      h3,
+      p,
+      ul {
+        margin: 0;
+      }
+      ul {
+        padding: 0;
+        list-style: none;
+      }
+      body {
+        position: relative;
+        width: 1440px;
+        height: 900px;
+        overflow: hidden;
+        display: grid;
+        grid-template-rows: var(--s12) minmax(0, 1fr);
+        background: var(--bg);
+      }
+      ::selection {
+        background: var(--accent-soft);
+        color: var(--text);
+      }
+      button,
+      input {
+        font: inherit;
+        color: inherit;
+        background: none;
+        border: 0;
+        padding: 0;
+      }
+      input {
+        outline: none;
+        caret-color: var(--text);
+      }
+      input::placeholder {
+        color: var(--text-muted);
+        opacity: 1;
+      }
+      kbd {
+        font: inherit;
+        white-space: nowrap;
+      }
+      button {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: var(--s2);
+        cursor: pointer;
+        white-space: nowrap;
+        border-radius: var(--radius-s);
+      }
+      button:hover {
+        background: var(--surface-3);
+        color: var(--text);
+      }
+      button[disabled] {
+        cursor: default;
+        color: var(--text-muted);
+      }
+      button[disabled]:hover {
+        background: none;
+      }
+      :focus-visible {
+        outline: 2px solid var(--focus);
+        outline-offset: 2px;
+      }
+      :where(button[aria-label]:has(> .i:only-child)) {
+        flex: none;
+        width: var(--s7);
+        height: var(--s7);
+      }
+      b,
+      strong,
+      h2,
+      h3 {
+        font-weight: 600;
+      }
+      h1,
+      h2,
+      h3 {
+        font-size: inherit;
+      }
+      small,
+      time,
+      .small {
+        font-size: var(--tiny);
+        font-weight: 400;
+        color: var(--text-muted);
+      }
+      .muted {
+        color: var(--text-muted);
+      }
+      .row {
+        display: flex;
+        align-items: center;
+        gap: var(--s2);
+      }
+      .end {
+        margin-left: auto;
+      }
+      .i,
+      .picture,
+      .emoji,
+      .mark {
+        display: block;
+        flex: none;
+        width: var(--s4);
+        height: var(--s4);
+      }
+      .i {
+        stroke: currentColor;
+        fill: none;
+        stroke-width: 1.7;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+      .big {
+        width: var(--s5);
+        height: var(--s5);
+      }
+      .mark {
+        width: var(--s6);
+        height: var(--s6);
+      }
+      .rule-v {
+        flex: none;
+        width: 1px;
+        height: var(--s4);
+        background: var(--border);
+      }
+
+      /* Counts and dots: one rule everywhere (see header). */
+      .badge {
+        flex: none;
+        min-width: var(--s5);
+        height: var(--s5);
+        padding: 0 var(--s1);
+        border-radius: var(--s5);
+        background: var(--accent);
+        color: var(--on-accent);
+        font: 700 var(--tiny) / var(--s5) "DM Sans", sans-serif;
+        text-align: center;
+      }
+      .dot {
+        flex: none;
+        width: var(--s2);
+        height: var(--s2);
+        border-radius: 50%;
+        background: var(--text);
+      }
+
+      /* People and presence: filled = online, crescent = away, bar = do not disturb, ring = offline. */
+      .person {
+        position: relative;
+        display: block;
+        flex: none;
+        width: var(--s6);
+        height: var(--s6);
+      }
+      .picture {
+        width: 100%;
+        height: 100%;
+        border-radius: 50%;
+      }
+      .status {
+        position: absolute;
+        right: calc(-1 * var(--status-border));
+        bottom: calc(-1 * var(--status-border));
+        width: var(--s3);
+        height: var(--s3);
+        border: var(--status-border) solid var(--status-cutout);
+        border-radius: 50%;
+        background: var(--success);
+      }
+      .status.away {
+        background: var(--idle);
+      }
+      .status.away::after {
+        content: "";
+        position: absolute;
+        left: calc(-1 * var(--status-border));
+        top: calc(-1 * var(--status-border));
+        width: 70%;
+        height: 70%;
+        border-radius: 50%;
+        background: var(--status-cutout);
+      }
+      .status.dnd {
+        background: var(--danger);
+      }
+      .status.dnd::after {
+        content: "";
+        position: absolute;
+        inset: calc(50% - 1px) 1px auto;
+        height: 2px;
+        background: var(--status-cutout);
+      }
+      .status.offline {
+        background: var(--status-cutout);
+        box-shadow: inset 0 0 0 2px var(--text-muted);
+      }
+
+      /* Title bar ------------------------------------------------------------------ */
+      .window {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) calc(110 * var(--s1)) minmax(0, 1fr);
+        align-items: center;
+        gap: var(--s4);
+        padding-left: var(--s4);
+        background: var(--rail);
+        border-bottom: 1px solid var(--border);
+        color: var(--text-muted);
+      }
+      .window > .row:first-child {
+        gap: var(--s3);
+      }
+      .workspace {
+        position: relative;
+        display: flex;
+        align-items: center;
+        gap: var(--s1);
+      }
+      /* Activity on other servers: its own shape and target, left of the current server. */
+      .elsewhere {
+        position: relative;
+        width: var(--s8);
+        height: var(--s8);
+        color: var(--text-muted);
+      }
+      .elsewhere .i {
+        width: var(--s5);
+        height: var(--s5);
+      }
+      .elsewhere > :is(.badge, .dot) {
+        position: absolute;
+        top: calc(-1 * var(--s1));
+        right: calc(-1 * var(--s1));
+        box-shadow: 0 0 0 2px var(--rail);
+      }
+      .elsewhere > .badge {
+        min-width: var(--s4);
+        height: var(--s4);
+        padding: 0 var(--s1);
+        line-height: var(--s4);
+      }
+      .server {
+        height: var(--s8);
+        padding: 0 var(--s2) 0 var(--s1);
+        color: var(--text);
+        font-weight: 600;
+        border-radius: var(--radius-m);
+      }
+      .server[aria-expanded="true"] {
+        background: var(--surface-2);
+      }
+      .server .chev {
+        color: var(--text-muted);
+      }
+      .server[aria-expanded="true"] .chev {
+        transform: rotate(180deg);
+      }
+      .monogram {
+        display: grid;
+        place-items: center;
+        flex: none;
+        width: var(--s6);
+        height: var(--s6);
+        border-radius: var(--radius-s);
+        background: var(--surface-3);
+        color: var(--rail-text);
+        font: 700 var(--tiny) var(--display);
+      }
+      .history {
+        margin-left: auto;
+        gap: var(--s1);
+      }
+      .search {
+        display: flex;
+        align-items: center;
+        gap: var(--s2);
+        height: var(--s8);
+        padding: 0 var(--s3);
+        background: var(--surface-1);
+        border: 1px solid var(--control);
+        border-radius: var(--radius-s);
+        color: var(--text-muted);
+      }
+      .search input {
+        flex: 1;
+        min-width: 0;
+      }
+      /* Fields draw focus on their frame, so the inner input draws none. */
+      :is(.search, .filter, .compose, .palette-field) input:focus-visible {
+        outline: none;
+      }
+      .search:focus-within,
+      .filter:focus-within,
+      .compose:focus-within,
+      .palette-field:focus-within {
+        border-color: var(--focus);
+        box-shadow: 0 0 0 1px var(--focus);
+      }
+      .search kbd,
+      .hint {
+        font-size: var(--tiny);
+        color: var(--text-muted);
+      }
+      .winctl {
+        justify-self: end;
+        display: flex;
+        height: 100%;
+      }
+      .winctl button {
+        width: var(--s12);
+        height: 100%;
+        border-radius: 0;
+      }
+
+      /* Rail ---------------------------------------------------------------------- */
+      main {
+        display: grid;
+        grid-template-columns: var(--s16) minmax(0, 1fr) var(--side-width);
+        min-height: 0;
+      }
+      .rail {
+        position: relative;
+        z-index: 3;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: var(--s2);
+        padding: var(--s3) 0 var(--s3);
+        background: var(--rail);
+        color: var(--rail-text);
+        --status-cutout: var(--rail);
+      }
+      .rail > button,
+      .callbar button {
+        position: relative;
+        width: var(--s11);
+        height: var(--s11);
+        border-radius: var(--radius-m);
+      }
+      .rail > button:hover,
+      .callbar button:hover {
+        background: var(--surface-2);
+      }
+      .rail .i {
+        width: var(--s5);
+        height: var(--s5);
+      }
+      .rail > button[aria-current] {
+        background: var(--surface-3);
+        color: var(--text);
+      }
+      .rail > button[aria-current]::before {
+        content: "";
+        position: absolute;
+        left: calc(-1 * var(--s2));
+        top: var(--s3);
+        bottom: var(--s3);
+        width: 2px;
+        border-radius: 2px;
+        background: var(--text);
+      }
+      .rail .badge,
+      .rail .dot {
+        position: absolute;
+        top: calc(-1 * var(--s1));
+        right: calc(-1 * var(--s1));
+        box-shadow: 0 0 0 2px var(--rail);
+      }
+      .rail .dot {
+        top: var(--s1);
+        right: var(--s1);
+      }
+      /* Meetings "starting soon": the glyph itself changes (clock in the camera body). No corner dot,
+         so it can't be read as presence. */
+      .rail > button.soon {
+        color: var(--secondary-text);
+      }
+      .callbar {
+        margin-top: auto;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: var(--s1);
+        padding: var(--s1) 0;
+        width: var(--s12);
+        border-radius: var(--radius-m);
+        background: var(--call);
+        color: var(--secondary-text);
+      }
+      .callbar .back-to-call {
+        flex-direction: column;
+        gap: 0;
+        height: var(--s12);
+        font-size: var(--tiny);
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
+        line-height: 1;
+      }
+      .callbar .back-to-call .i {
+        width: var(--s5);
+        height: var(--s5);
+        margin-bottom: var(--s1);
+      }
+      .callbar button:hover {
+        color: var(--text);
+      }
+      .callbar .i {
+        width: var(--s5);
+        height: var(--s5);
+      }
+      .rail .user {
+        margin-top: var(--s1);
+      }
+      .rail .user .person {
+        width: var(--s9);
+        height: var(--s9);
+      }
+      .rail .user[aria-expanded="true"] {
+        background: var(--surface-2);
+      }
+
+      /* Tooltips: real hover or focus only; hoverable; Esc dismisses (WCAG 1.4.13). */
+      .tip {
+        display: none;
+        position: absolute;
+        z-index: 5;
+        left: calc(100% + var(--s2));
+        top: 50%;
+        transform: translateY(-50%);
+        align-items: center;
+        gap: var(--s3);
+        padding: var(--s1) var(--s2);
+        line-height: var(--s5);
+        font-size: var(--tiny);
+        font-weight: 600;
+        color: var(--text);
+        background: var(--surface-3);
+        border: 1px solid var(--control);
+        border-radius: var(--radius-s);
+        box-shadow: 0 var(--s1) var(--s2) var(--shadow);
+        white-space: nowrap;
+        cursor: default;
+      }
+      .tip::before {
+        content: "";
+        position: absolute;
+        right: 100%;
+        top: 0;
+        bottom: 0;
+        width: var(--s2);
+      }
+      .tip kbd {
+        font-weight: 500;
+        color: var(--text-muted);
+      }
+      .tip.below {
+        left: 50%;
+        top: calc(100% + var(--s2));
+        transform: translateX(-50%);
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 0;
+      }
+      .tip.below::before {
+        right: 0;
+        left: 0;
+        top: auto;
+        bottom: 100%;
+        width: auto;
+        height: var(--s2);
+      }
+      body:not(.tips-off) :is(.rail > button, .callbar button, .elsewhere, .server-list button):is(:hover, :focus-visible) > .tip {
+        display: flex;
+      }
+
+      /* Panes ---------------------------------------------------------------------- */
+      .pane {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+        min-height: 0;
+        background: var(--chat);
+      }
+      .pane + .pane {
+        border-left: 1px solid var(--border);
+      }
+      .divider {
+        position: absolute;
+        z-index: 2;
+        top: 0;
+        bottom: 0;
+        left: 100%;
+        width: var(--s6);
+        transform: translateX(-50%);
+        cursor: col-resize;
+      }
+      .divider:is(:hover, :focus-visible, .dragging)::after {
+        content: "";
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        left: 50%;
+        width: var(--s1);
+        transform: translateX(-50%);
+        background: var(--control);
+      }
+      .divider:focus-visible {
+        outline: none;
+      }
+
+      .tabs {
+        position: relative;
+        display: flex;
+        align-items: stretch;
+        flex: none;
+        height: var(--s10);
+        padding-right: var(--s2);
+        background: var(--bg);
+        border-bottom: 1px solid var(--border);
+        font-size: var(--tiny);
+        color: var(--text-muted);
+        --status-cutout: var(--bg);
+      }
+      .tabs > button {
+        align-self: center;
+      }
+      .focused > .tabs::before {
+        content: "";
+        position: absolute;
+        z-index: 2;
+        top: 0;
+        left: 0;
+        right: 0;
+        height: 2px;
+        background: var(--pane-focus);
+      }
+      .tab {
+        position: relative;
+        display: flex;
+        align-items: center;
+        flex: none;
+        border-right: 1px solid var(--border);
+        font-weight: 500;
+      }
+      .tab:not(.current):hover {
+        background: var(--surface-1);
+        color: var(--text);
+      }
+      .tab.current {
+        margin-bottom: -1px;
+        background: var(--chat);
+        color: var(--rail-text);
+        font-weight: 600;
+        --status-cutout: var(--chat);
+      }
+      .focused .tab.current {
+        color: var(--text);
+      }
+      .drive .tab.current {
+        background: var(--surface-1);
+        --status-cutout: var(--surface-1);
+      }
+      .tab-open {
+        height: 100%;
+        padding: 0 var(--s3);
+        justify-content: flex-start;
+        border-radius: 0;
+      }
+      .tab-open:hover {
+        background: none;
+      }
+      .tab-open:focus-visible {
+        outline-offset: -2px;
+      }
+      .tab.current .tab-open,
+      .tab:has(> :is(.badge, .pip)) .tab-open {
+        padding-right: var(--s2);
+      }
+      .tab-open .truncated {
+        display: block;
+        max-width: calc(30 * var(--s1));
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .tab .person {
+        width: var(--s4);
+        height: var(--s4);
+      }
+      .tab .status {
+        width: var(--s2);
+        height: var(--s2);
+        right: calc(-1 * var(--status-border));
+        bottom: calc(-1 * var(--status-border));
+        border-width: 1px;
+      }
+      .tab > .badge {
+        margin-right: var(--s3);
+      }
+      /* The row with the number is visible in this pane, so the tab only says "for you". */
+      .pip {
+        flex: none;
+        width: var(--s2);
+        height: var(--s2);
+        margin: 0 var(--s5) 0 var(--s1);
+        border-radius: 50%;
+        background: var(--accent);
+      }
+      .tab .close {
+        width: var(--s6);
+        height: var(--s6);
+        margin-right: var(--s2);
+        color: var(--text-muted);
+      }
+      .tab .close .i {
+        width: var(--s3);
+        height: var(--s3);
+      }
+      .tab:not(.current) .close {
+        position: absolute;
+        right: 0;
+        visibility: hidden;
+        background: var(--surface-1);
+      }
+      .tab:not(.current):is(:hover, :focus-within) .close {
+        visibility: visible;
+      }
+
+      .panehead {
+        display: flex;
+        align-items: center;
+        gap: var(--s2);
+        flex: none;
+        height: var(--s12);
+        padding: 0 var(--s3) 0 var(--s4);
+        border-bottom: 1px solid var(--border);
+      }
+      .panehead h1 {
+        font: 700 var(--head) / 1 var(--display);
+        letter-spacing: -0.02em;
+      }
+      .panehead .tools-end {
+        margin-left: auto;
+        display: flex;
+        align-items: center;
+        gap: var(--s1);
+        color: var(--text-muted);
+      }
+      .members {
+        height: var(--s7);
+        padding: 0 var(--s2);
+        gap: var(--s1);
+        font-size: var(--tiny);
+        font-variant-numeric: tabular-nums;
+      }
+      /* The toggle sits above the overlay directory, so it never covers its own control. */
+      .toggle-list {
+        position: relative;
+        z-index: 4;
+        color: var(--text-muted);
+      }
+      .toggle-list[aria-expanded="true"] {
+        color: var(--text);
+      }
+      .panehead .i.hash {
+        color: var(--text-muted);
+      }
+
+      /* Chat view ------------------------------------------------------------------ */
+      .chat-view {
+        position: relative;
+        display: flex;
+        flex: 1;
+        min-height: 0;
+      }
+      .directory {
+        display: flex;
+        flex-direction: column;
+        flex: none;
+        width: var(--directory-width);
+        padding: 0 var(--s2) var(--s4);
+        background: var(--surface-1);
+      }
+      .directory[hidden] {
+        display: none;
+      }
+      .directory.overlay {
+        position: absolute;
+        z-index: 3;
+        top: 0;
+        bottom: 0;
+        left: 0;
+        box-shadow: var(--s2) 0 var(--s4) var(--shadow);
+      }
+      .directory.overlay .dirhead {
+        padding-left: var(--s12);
+      }
+      .dirhead {
+        display: flex;
+        align-items: center;
+        height: var(--s12);
+        margin: 0 calc(-1 * var(--s2)) var(--s2);
+        padding: 0 var(--s2);
+        border-bottom: 1px solid var(--border);
+      }
+      .filter {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        align-items: center;
+        gap: var(--s2);
+        height: var(--s8);
+        padding: 0 var(--s2);
+        background: var(--bg);
+        border: 1px solid var(--control);
+        border-radius: var(--radius-s);
+        color: var(--text-muted);
+      }
+      .filter input {
+        flex: 1;
+        min-width: 0;
+      }
+      .listhead {
+        justify-content: flex-start;
+        gap: var(--s2);
+        width: 100%;
+        height: var(--s8);
+        padding: 0 var(--s2);
+        color: var(--text-muted);
+        font-size: var(--tiny);
+        font-weight: 600;
+      }
+      .listhead .i {
+        width: var(--s3);
+        height: var(--s3);
+      }
+      .group-head {
+        display: flex;
+        align-items: center;
+      }
+      .group-head .listhead {
+        flex: 1;
+      }
+      .group-head > button[aria-label] {
+        color: var(--text-muted);
+      }
+      .group-head.dms {
+        margin-top: var(--s4);
+      }
+      .foryou + .group-head,
+      ul.foryou-list + .group-head {
+        margin-top: var(--s3);
+      }
+      .navrow {
+        justify-content: flex-start;
+        gap: var(--s3);
+        width: 100%;
+        height: var(--s8);
+        padding: 0 var(--s2);
+        color: var(--rail-text);
+        font-weight: 500;
+      }
+      .navrow:hover {
+        background: var(--surface-2);
+        --status-cutout: var(--surface-2);
+      }
+      .navrow[aria-current] {
+        background: var(--surface-3);
+        color: var(--text);
+        font-weight: 600;
+        --status-cutout: var(--surface-3);
+      }
+      .navrow.foryou {
+        margin-top: var(--s2);
+      }
+      .navrow.unread {
+        color: var(--text);
+        font-weight: 700;
+      }
+      .navrow > .i {
+        color: var(--text-muted);
+      }
+      .navrow .person {
+        width: var(--s5);
+        height: var(--s5);
+      }
+      .navrow > :is(.badge, .dot, .wave) {
+        margin-left: auto;
+      }
+      .navrow > .badge {
+        margin-right: calc(-1 * var(--s1));
+      }
+      .wave,
+      .navrow > .i.wave {
+        color: var(--secondary);
+      }
+
+      .conversation {
+        display: flex;
+        flex-direction: column;
+        flex: 1;
+        min-width: 0;
+      }
+      .call {
+        display: flex;
+        align-items: center;
+        gap: var(--s3);
+        flex: none;
+        height: var(--s10);
+        padding: 0 var(--s3) 0 var(--s6);
+        background: var(--call);
+        color: var(--secondary-text);
+        border-bottom: 1px solid var(--border);
+      }
+      .speaker {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--s1);
+        color: var(--text);
+        font-weight: 600;
+      }
+      .speaker .i {
+        color: var(--secondary);
+        fill: currentColor;
+        stroke: none;
+      }
+      .call b {
+        font-weight: 600;
+      }
+      .call time {
+        color: inherit;
+        font-size: inherit;
+        font-variant-numeric: tabular-nums;
+      }
+      .call .leave {
+        margin-left: auto;
+        height: var(--s7);
+        padding: 0 var(--s3);
+        border: 1px solid var(--secondary);
+        font-weight: 600;
+      }
+      .date,
+      .new {
+        display: flex;
+        align-items: center;
+        gap: var(--s3);
+        margin: var(--s4) var(--s6) var(--s1);
+        color: var(--text-muted);
+        font-size: var(--tiny);
+      }
+      .date::before,
+      .date::after,
+      .new::before {
+        content: "";
+        flex: 1;
+        height: 1px;
+        background: var(--border);
+      }
+      .new {
+        margin-top: var(--s1);
+        color: var(--accent);
+        font-weight: 600;
+      }
+      .new::before {
+        background: var(--accent);
+      }
+      /* Field log: [time gutter][avatar][body]. Grouped lines (same author, under 5 minutes) drop the
+         name and avatar and show their time only on hover or focus. */
+      .message {
+        --row-bg: var(--chat);
+        position: relative;
+        display: grid;
+        grid-template-columns: var(--s12) var(--s9) minmax(0, 1fr);
+        column-gap: var(--s3);
+        padding: var(--s2) var(--s6) var(--s2) 0;
+        background: var(--row-bg);
+      }
+      .message + .message {
+        margin-top: var(--s2);
+      }
+      .message.cont {
+        margin-top: 0;
+        padding-top: var(--s1);
+      }
+      .message:has(+ .cont) {
+        padding-bottom: var(--s1);
+      }
+      .message > .person {
+        grid-column: 2;
+        width: var(--s9);
+        height: var(--s9);
+      }
+      .message > .body {
+        grid-column: 3;
+        min-width: 0;
+      }
+      .gutter {
+        grid-column: 1;
+        grid-row: 1;
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        gap: var(--s1);
+        height: var(--s5);
+        font-size: var(--tiny);
+        font-variant-numeric: tabular-nums;
+        color: var(--text-muted);
+      }
+      .cont .gutter {
+        height: var(--copy-line);
+      }
+      .cont .gutter time {
+        visibility: hidden;
+      }
+      .message:is(:hover, :focus-within, .hovered) .gutter time {
+        visibility: visible;
+      }
+      .message h2 {
+        line-height: var(--s5);
+      }
+      .message p {
+        margin-top: var(--s1);
+        font-size: var(--copy);
+        line-height: var(--copy-line);
+      }
+      .cont p {
+        margin-top: 0;
+      }
+      .message:focus-visible {
+        outline-offset: -2px;
+      }
+      .message:hover,
+      .message:focus-within,
+      .message.hovered,
+      .message.linked-hot {
+        --row-bg: var(--surface-2);
+      }
+      /* Thread tick: this message references something; the ring fills while the thread is drawn. */
+      .tick {
+        flex: none;
+        width: var(--s2);
+        height: var(--s2);
+        border: 2px solid var(--thread);
+        border-radius: 50%;
+      }
+      .thread-on .tick {
+        background: var(--thread);
+      }
+      /* Actions dock flush into the row's top-right corner: a flat strip, no card, no shadow. */
+      .actions {
+        position: absolute;
+        z-index: 4;
+        right: 0;
+        top: 0;
+        display: flex;
+        height: var(--s7);
+        background: var(--surface-3);
+        border-radius: 0 0 0 var(--radius-s);
+        visibility: hidden;
+      }
+      .actions button {
+        border-radius: 0;
+      }
+      .actions button:hover {
+        background: var(--surface-2);
+      }
+      .message:is(:hover, :focus-within, .hovered) .actions {
+        visibility: visible;
+      }
+      /* Files are paper slips: ink on paper, the Aulora fold at the top-right corner. */
+      .slip {
+        --focus: var(--editor);
+        position: relative;
+        display: flex;
+        align-items: center;
+        gap: var(--s3);
+        width: calc(86 * var(--s1));
+        margin-top: var(--s3);
+        padding: var(--s2) var(--s2) var(--s2) var(--s2);
+        background: var(--paper);
+        color: var(--ink);
+        border-radius: var(--radius-s) 0 var(--radius-s) var(--radius-s);
+      }
+      .slip::before,
+      .page::before {
+        content: "";
+        position: absolute;
+        top: 0;
+        right: 0;
+        width: var(--s2);
+        height: var(--s4);
+        background: linear-gradient(to bottom left, var(--row-bg) 50%, var(--rule) 50%);
+      }
+      .slip small {
+        color: var(--ink-muted);
+      }
+      .slip button {
+        color: var(--ink);
+      }
+      .slip button:hover {
+        background: var(--shade);
+        color: var(--ink);
+      }
+      .cover {
+        width: var(--s10);
+        height: var(--s12);
+        border-radius: var(--radius-s);
+      }
+      /* Voice message: the live-audio bar proportions, played part in text, the rest in control. */
+      .voice {
+        display: flex;
+        align-items: center;
+        gap: var(--s3);
+        margin-top: var(--s1);
+        font-size: var(--tiny);
+        font-variant-numeric: tabular-nums;
+        color: var(--text-muted);
+      }
+      .voice .play {
+        width: var(--s8);
+        height: var(--s8);
+        background: var(--surface-3);
+        color: var(--text);
+      }
+      .voice svg.bars {
+        width: calc(46 * var(--s1));
+        height: var(--s5);
+        fill: var(--control);
+      }
+      .voice .bars .played {
+        fill: var(--text);
+      }
+      .reactions,
+      .replies {
+        margin-top: var(--s2);
+        font-size: var(--tiny);
+      }
+      .reactions .pill {
+        height: var(--s7);
+        padding: 0 var(--s2);
+        gap: var(--s1);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-m);
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
+        color: var(--rail-text);
+      }
+      .reactions .pill[aria-pressed="true"] {
+        background: var(--surface-3);
+        border-color: var(--text-muted);
+        color: var(--text);
+      }
+      .replies {
+        height: var(--s7);
+        margin-left: calc(-1 * var(--s2));
+        padding: 0 var(--s2);
+        gap: var(--s2);
+        color: var(--text);
+        font-weight: 600;
+      }
+      .replies span {
+        font-weight: 500;
+        color: var(--rail-text);
+      }
+      .mention {
+        background: var(--surface-3);
+        font-weight: 600;
+      }
+      .typing {
+        margin: auto var(--s6) var(--s2);
+        font-size: var(--tiny);
+        color: var(--text-muted);
+      }
+      .compose {
+        position: relative;
+        margin: 0 var(--s6) var(--s4);
+        padding: var(--s3) var(--s3) var(--s2) var(--s4);
+        background: var(--surface-2);
+        border: 1px solid var(--control);
+        border-radius: var(--radius-m);
+      }
+      .compose input {
+        width: 100%;
+        font-size: var(--copy);
+      }
+      .compose .row {
+        margin-top: var(--s2);
+        margin-left: calc(-1 * var(--s1));
+        gap: var(--s1);
+        color: var(--rail-text);
+      }
+      .compose .add[aria-expanded="true"] {
+        background: var(--surface-3);
+        color: var(--text);
+      }
+      .compose-menu {
+        bottom: calc(100% + var(--s2));
+        left: 0;
+        width: calc(68 * var(--s1));
+      }
+
+      /* Drive ---------------------------------------------------------------------- */
+      .drive {
+        background: var(--surface-2);
+      }
+      .drive .panehead,
+      .drive .tools,
+      .drive .footer {
+        background: var(--surface-1);
+      }
+      .crumbs {
+        gap: var(--s1);
+        min-width: 0;
+      }
+      .crumbs button {
+        height: var(--s7);
+        padding: 0 var(--s1);
+        color: var(--text-muted);
+      }
+      .crumbs .i {
+        color: var(--text-muted);
+        width: var(--s3);
+        height: var(--s3);
+      }
+      .viewers {
+        display: flex;
+        margin-right: var(--s2);
+      }
+      .viewers .person {
+        border-radius: 50%;
+        box-shadow: 0 0 0 2px var(--surface-1);
+      }
+      .viewers .person + .person {
+        margin-left: calc(-1 * var(--s1));
+      }
+      .share {
+        height: var(--s8);
+        padding: 0 var(--s3);
+        background: var(--surface-3);
+        font-weight: 600;
+      }
+      .tools {
+        display: flex;
+        align-items: center;
+        gap: var(--s1);
+        flex: none;
+        height: var(--s10);
+        padding: 0 var(--s3);
+        border-bottom: 1px solid var(--border);
+        color: var(--text-muted);
+        font-size: var(--tiny);
+      }
+      .tools .rule-v {
+        margin: 0 var(--s1);
+      }
+      .tools .menu {
+        height: var(--s7);
+        padding: 0 var(--s2);
+        gap: var(--s1);
+      }
+      .tools button[aria-pressed="true"] {
+        background: var(--surface-3);
+        color: var(--text);
+      }
+      .page {
+        --focus: var(--editor);
+        --row-bg: var(--surface-2);
+        position: relative;
+        flex: 1;
+        min-height: 0;
+        margin: var(--s5) var(--s5) 0;
+        padding: var(--s7) var(--s8);
+        color: var(--ink);
+        background: var(--paper);
+        border-radius: var(--radius-s) 0 0 0;
+        box-shadow: 0 var(--s1) var(--s2) var(--shadow);
+      }
+      .page::before {
+        width: var(--s4);
+        height: var(--s8);
+      }
+      .page:focus-visible {
+        outline: none;
+      }
+      .page ::selection {
+        background: var(--selection);
+        color: var(--ink);
+      }
+      .landscape {
+        display: block;
+        width: 100%;
+        aspect-ratio: 920/232;
+        border-radius: var(--radius-s);
+      }
+      .page h1,
+      .page h2 {
+        font-family: var(--display);
+        font-weight: 700;
+        letter-spacing: -0.03em;
+      }
+      .page h1 {
+        margin: var(--s4) 0 var(--s1);
+        font-size: var(--title);
+        line-height: 1.15;
+      }
+      .page h2 {
+        margin: var(--s6) 0 var(--s3);
+        font-size: var(--sub);
+      }
+      .by {
+        display: flex;
+        align-items: center;
+        gap: var(--s2);
+        font-size: var(--tiny);
+        font-weight: 500;
+        color: var(--ink-muted);
+      }
+      .by .person,
+      .page td .person {
+        width: var(--s5);
+        height: var(--s5);
+      }
+      .by .rule-v {
+        margin: 0 var(--s1);
+        background: var(--rule);
+      }
+      .page p {
+        position: relative;
+        margin-top: var(--s4);
+        line-height: 1.5;
+      }
+      /* Comment anchor: a 24px target in the page margin. */
+      .page .anchor {
+        position: absolute;
+        left: calc(-1 * var(--s7));
+        bottom: calc(-1 * var(--s1) / 2);
+        width: var(--s6);
+        height: var(--s6);
+        background: var(--highlight);
+        color: var(--ink);
+      }
+      .page .anchor:hover,
+      .page .anchor.linked-hot {
+        background: var(--highlight);
+        box-shadow: inset 0 0 0 2px var(--ink-muted);
+      }
+      /* The thread overlay: drawn by script between the two ends, below the action strip. */
+      .threadline {
+        position: absolute;
+        z-index: 3;
+        inset: 0;
+        width: 1440px;
+        height: 900px;
+        pointer-events: none;
+        fill: none;
+        stroke: var(--thread);
+        stroke-width: 1.5;
+      }
+      .threadline circle {
+        fill: var(--thread);
+        stroke: none;
+      }
+      /* The local selection is drawn unemphasized while its pane is unfocused (HIG inactive selection). */
+      .sel {
+        background: var(--rule);
+      }
+      .pane.focused .sel {
+        background: var(--selection);
+      }
+      mark {
+        background: var(--highlight);
+        color: inherit;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        text-align: left;
+        font-variant-numeric: tabular-nums;
+      }
+      th,
+      td {
+        height: var(--s10);
+        padding: 0 var(--s3);
+        border-bottom: 1px solid var(--rule);
+      }
+      th {
+        height: var(--s9);
+        font-size: var(--tiny);
+        font-weight: 600;
+        color: var(--ink-muted);
+        background: var(--shade);
+      }
+      td:first-child {
+        font-weight: 500;
+      }
+      .remote {
+        position: relative;
+        background: var(--selection);
+        border-right: 2px solid var(--editor);
+      }
+      .remote b {
+        position: absolute;
+        left: 100%;
+        bottom: 100%;
+        padding: 0 var(--s2);
+        line-height: var(--s5);
+        font-size: var(--tiny);
+        color: var(--paper);
+        background: var(--editor);
+        border-radius: var(--radius-s) var(--radius-s) var(--radius-s) 0;
+      }
+      /* One target per checklist item: the 16px box and its label, 32px tall. */
+      .check {
+        display: flex;
+        align-items: center;
+        gap: var(--s2);
+        min-height: var(--s8);
+        margin-left: calc(-1 * var(--s2));
+        padding: 0 var(--s2);
+        border-radius: var(--radius-s);
+        cursor: pointer;
+      }
+      .check:hover {
+        background: var(--shade);
+      }
+      .check:focus-visible {
+        outline-offset: 0;
+      }
+      .box {
+        display: grid;
+        place-content: center;
+        width: var(--s4);
+        height: var(--s4);
+        border: 1px solid var(--ink-muted);
+        border-radius: var(--radius-s);
+        flex: none;
+      }
+      .box .i {
+        width: var(--s3);
+        height: var(--s3);
+        stroke-width: 3;
+      }
+      [aria-checked="true"] > .box {
+        background: var(--editor);
+        border-color: var(--editor);
+        color: var(--paper);
+      }
+      [aria-checked="false"] > .box .i {
+        visibility: hidden;
+      }
+      .footer {
+        display: flex;
+        align-items: center;
+        gap: var(--s2);
+        flex: none;
+        height: var(--s8);
+        margin-top: auto;
+        padding: 0 var(--s3) 0 var(--s4);
+        border-top: 1px solid var(--border);
+        font-size: var(--tiny);
+        color: var(--text-muted);
+      }
+      .footer .zoom {
+        margin-left: auto;
+        gap: var(--s1);
+        font-variant-numeric: tabular-nums;
+      }
+      .footer .i.saved {
+        color: var(--success);
+      }
+
+      /* Chat | Chat split ------------------------------------------------------------ */
+      .chat2 {
+        display: none;
+      }
+      body.split main {
+        --side-width: calc(154 * var(--s1));
+      }
+      body.split .drive {
+        display: none;
+      }
+      body.split .chat2 {
+        display: flex;
+      }
+      body.split .split-hide {
+        display: none;
+      }
+      .chat2 .panehead .person {
+        width: var(--s6);
+        height: var(--s6);
+      }
+      .conversation {
+        --status-cutout: var(--chat);
+      }
+      .chat2 .panehead small {
+        margin-left: var(--s1);
+      }
+
+      /* Server list column: off by default, the account popover switch turns it on. */
+      .server-list {
+        display: none;
+      }
+      body.servers-on main {
+        grid-template-columns: var(--s14) var(--s16) minmax(0, 1fr) calc(140 * var(--s1));
+      }
+      body.servers-on .server-list {
+        position: relative;
+        z-index: 4;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: var(--s2);
+        padding-top: var(--s3);
+        background: var(--rail);
+        border-right: 1px solid var(--border);
+      }
+      body.servers-on .elsewhere {
+        display: none;
+      }
+      .server-list button {
+        position: relative;
+        width: var(--s10);
+        height: var(--s10);
+        border-radius: var(--radius-m);
+      }
+      .server-list .monogram {
+        width: var(--s9);
+        height: var(--s9);
+        border-radius: var(--radius-m);
+        background: var(--surface-2);
+        font-size: var(--ui);
+      }
+      .server-list [aria-current] .monogram {
+        background: var(--surface-3);
+        color: var(--text);
+      }
+      .server-list [aria-current]::before {
+        content: "";
+        position: absolute;
+        left: calc(-1 * var(--s2));
+        top: var(--s2);
+        bottom: var(--s2);
+        width: 2px;
+        border-radius: 2px;
+        background: var(--text);
+      }
+      .server-list :is(.badge, .dot) {
+        position: absolute;
+        top: calc(-1 * var(--s1));
+        right: calc(-1 * var(--s1));
+        box-shadow: 0 0 0 2px var(--rail);
+      }
+      .server-list .dot {
+        top: 0;
+        right: 0;
+      }
+      .server-list button:hover {
+        background: none;
+      }
+      .server-list button:hover .monogram {
+        background: var(--surface-3);
+      }
+
+      /* Popovers --------------------------------------------------------------------- */
+      .popover {
+        position: absolute;
+        z-index: 6;
+        padding: var(--s1);
+        background: var(--surface-2);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-m);
+        box-shadow: 0 var(--s2) var(--s6) var(--shadow);
+        color: var(--text);
+        --status-cutout: var(--surface-2);
+      }
+      .popover h2 {
+        padding: var(--s2) var(--s3) var(--s1);
+        font-size: var(--tiny);
+        font-weight: 600;
+        color: var(--text-muted);
+      }
+      .popover .item {
+        justify-content: flex-start;
+        gap: var(--s3);
+        width: 100%;
+        height: var(--s10);
+        padding: 0 var(--s3);
+        font-weight: 500;
+      }
+      .popover .item:hover {
+        --status-cutout: var(--surface-3);
+      }
+      .popover .item > :is(.badge, .dot, .check-i, kbd, .meta, .switch) {
+        margin-left: auto;
+      }
+      .popover .item kbd,
+      .popover .item .meta {
+        font-size: var(--tiny);
+        font-weight: 400;
+        color: var(--text-muted);
+      }
+      .popover .sep {
+        height: 1px;
+        margin: var(--s1) calc(-1 * var(--s1));
+        background: var(--border);
+      }
+      .servers {
+        top: calc(100% + var(--s2));
+        left: 0;
+        width: calc(68 * var(--s1));
+      }
+      .servers [aria-current] {
+        font-weight: 600;
+      }
+      .servers .hint-row {
+        display: flex;
+        align-items: center;
+        height: var(--s9);
+        padding: 0 var(--s3);
+        font-size: var(--tiny);
+        color: var(--text-muted);
+      }
+      .servers .hint-row button {
+        width: 100%;
+        height: 100%;
+        justify-content: space-between;
+        padding: 0;
+        color: var(--text-muted);
+      }
+      .servers .hint-row button:hover {
+        background: none;
+        color: var(--text);
+      }
+
+      body.servers-on .account {
+        left: calc(var(--s14) + var(--s16) + var(--s2));
+      }
+      .account {
+        left: calc(var(--s16) + var(--s2));
+        bottom: var(--s3);
+        width: calc(72 * var(--s1));
+      }
+      .account .who {
+        display: flex;
+        align-items: center;
+        gap: var(--s3);
+        padding: var(--s3);
+      }
+      .account .who .person {
+        width: var(--s10);
+        height: var(--s10);
+      }
+      .account .who b {
+        display: block;
+      }
+      .account .who button {
+        height: var(--s6);
+        margin-left: calc(-1 * var(--s1));
+        padding: 0 var(--s1);
+        font-size: var(--tiny);
+        color: var(--text-muted);
+      }
+      .account .who button .i {
+        width: var(--s3);
+        height: var(--s3);
+      }
+      .account [role="menuitemradio"] .person {
+        width: var(--s4);
+        height: var(--s4);
+      }
+      .account [role="menuitemradio"] .status {
+        right: 0;
+        bottom: 0;
+        width: 100%;
+        height: 100%;
+      }
+      /* Switch: graphite, not Ember (Ember is focus and "for you" only). */
+      .switch {
+        position: relative;
+        flex: none;
+        width: var(--s8);
+        height: var(--s5);
+        border: 1px solid var(--control);
+        border-radius: var(--s5);
+        background: var(--surface-1);
+      }
+      .switch::after {
+        content: "";
+        position: absolute;
+        top: 1px;
+        left: 1px;
+        width: var(--s4);
+        height: var(--s4);
+        border-radius: 50%;
+        background: var(--text-muted);
+      }
+      [aria-checked="true"] > .switch {
+        border-color: var(--text);
+        background: var(--text);
+      }
+      [aria-checked="true"] > .switch::after {
+        left: auto;
+        right: 1px;
+        background: var(--bg);
+      }
+      .account [aria-checked="false"] .check-i {
+        visibility: hidden;
+      }
+      .account .item .meta {
+        display: flex;
+        align-items: center;
+        gap: var(--s1);
+      }
+      .account .item .meta .i {
+        width: var(--s3);
+        height: var(--s3);
+      }
+
+      .scrim {
+        position: absolute;
+        z-index: 7;
+        inset: 0;
+        background: var(--scrim);
+      }
+      .palette {
+        position: absolute;
+        top: calc(var(--s16) + var(--s2));
+        left: calc(var(--s16) + (100% - var(--s16)) / 2 - 75 * var(--s1));
+        width: calc(150 * var(--s1));
+        padding: 0;
+        overflow: hidden;
+      }
+      .palette-field {
+        display: flex;
+        align-items: center;
+        gap: var(--s3);
+        height: var(--s12);
+        margin: var(--s2);
+        padding: 0 var(--s3);
+        background: var(--surface-1);
+        border: 1px solid var(--control);
+        border-radius: var(--radius-s);
+        color: var(--text-muted);
+      }
+      .palette-field input {
+        flex: 1;
+        min-width: 0;
+        font-size: var(--copy);
+      }
+      .palette [role="listbox"] {
+        padding: 0 var(--s2) var(--s2);
+      }
+      .palette [role="group"] + [role="group"] {
+        margin-top: var(--s1);
+      }
+      .palette [role="presentation"] {
+        padding: var(--s2) var(--s2) var(--s1);
+        font-size: var(--tiny);
+        font-weight: 600;
+        color: var(--text-muted);
+      }
+      .palette [role="option"] {
+        display: flex;
+        align-items: center;
+        gap: var(--s3);
+        height: var(--s9);
+        padding: 0 var(--s2);
+        border-radius: var(--radius-s);
+        font-weight: 500;
+        cursor: pointer;
+      }
+      .palette [role="option"]:hover,
+      .palette [role="option"][aria-selected="true"] {
+        background: var(--surface-3);
+        --status-cutout: var(--surface-3);
+      }
+      .palette [role="option"] .i {
+        color: var(--text-muted);
+      }
+      .palette [role="option"] .person {
+        width: var(--s4);
+        height: var(--s4);
+      }
+      .palette [role="option"] .status {
+        width: var(--s2);
+        height: var(--s2);
+        right: calc(-1 * var(--status-border));
+        bottom: calc(-1 * var(--status-border));
+        border-width: 1px;
+      }
+      .palette .meta {
+        font-size: var(--tiny);
+        color: var(--text-muted);
+        font-weight: 400;
+      }
+      .palette [role="option"] > :is(.badge, .dot) {
+        margin-left: auto;
+      }
+      .palette [role="option"] > .meta + :is(.badge, .dot) {
+        margin-left: var(--s2);
+      }
+      .palette [role="option"] > .meta.end {
+        margin-left: auto;
+      }
+      .palette-foot {
+        display: flex;
+        gap: var(--s5);
+        height: var(--s9);
+        align-items: center;
+        padding: 0 var(--s4);
+        border-top: 1px solid var(--border);
+        font-size: var(--tiny);
+        color: var(--text-muted);
+      }
+      .palette-foot kbd {
+        margin-right: var(--s1);
+        font-weight: 600;
+        color: var(--rail-text);
+      }
+      .palette-empty {
+        padding: var(--s4);
+        color: var(--text-muted);
+      }
+      @media (prefers-reduced-motion: no-preference) {
+        .speaking rect {
+          transform-box: fill-box;
+          transform-origin: center;
+          animation: speak 0.9s ease-in-out infinite alternate;
+        }
+        .speaking rect:nth-child(2n) {
+          animation-delay: -0.45s;
+        }
+        .speaking rect:nth-child(3n) {
+          animation-delay: -0.2s;
+        }
+      }
+      @keyframes speak {
+        to {
+          transform: scaleY(0.5);
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <svg xmlns="http://www.w3.org/2000/svg" class="sprite" aria-hidden="true">
+      <defs>
+        <symbol id="i-headphones" viewBox="0 0 24 24">
+          <path d="M4 15v-3a8 8 0 0 1 16 0v3M4 15h3v6H5q-1 0-1-1Zm16 0h-3v6h2q1 0 1-1Z" />
+        </symbol>
+        <symbol id="i-exit" viewBox="0 0 24 24">
+          <path d="M10 4H6q-2 0-2 2v12q0 2 2 2h4m5-12 4 4-4 4m4-4H9" />
+        </symbol>
+        <symbol id="aulora" viewBox="245 290 770 650">
+          <title>Aulora</title>
+          <defs>
+            <linearGradient id="gMain" gradientUnits="userSpaceOnUse" x1="740" y1="259" x2="729" y2="871">
+              <stop offset="0" stop-color="#FFB84D" />
+              <stop offset="0.5" stop-color="#F3651E" />
+              <stop offset="1" stop-color="#D0481B" />
+            </linearGradient>
+            <linearGradient id="gFold" gradientUnits="userSpaceOnUse" x1="642" y1="467" x2="834" y2="665">
+              <stop offset="0" stop-color="#7C1D0A" />
+              <stop offset="0.5" stop-color="#D84C1C" />
+              <stop offset="0.85" stop-color="#FF7723" />
+              <stop offset="1" stop-color="#F89C3E" />
+            </linearGradient>
+            <linearGradient id="gWave" gradientUnits="userSpaceOnUse" x1="536" y1="998" x2="991" y2="663">
+              <stop offset="0" stop-color="#002301" />
+              <stop offset="0.22" stop-color="#B42510" />
+              <stop offset="0.6" stop-color="#F86F22" />
+              <stop offset="1" stop-color="#FCD75E" />
+            </linearGradient>
+          </defs>
+
+          <!-- Lower right wave (behind the left leg) -->
+          <path
+            fill="url(#gWave)"
+            d="M 452.8 870.6 C 496.4 771.5 602.2 660 687.1 654.4 C 747.4 649.9 773 668 810 685 C 857.5 707.4 900.2 711.2 926.4 762 L 980 863.6 C 997 894.6 993.9 922.4 947.9 922 L 885.8 921.2 C 838.6 920 802.2 890 753.5 840 C 715.4 801.5 672.4 757.2 612 754.2 C 543.1 751.2 474 806.8 452.8 870.6 Z"
+          />
+
+          <!-- Left leg, apex and upper right leg -->
+          <path
+            fill="url(#gMain)"
+            d="M 312 922 L 374.9 921 C 390 920.5 424.4 901.9 446.5 868.7 C 468.7 836.6 484 810.6 505.5 773.8 L 585 639 C 604 607 620 580 631.5 578 C 670.1 573 700.6 594 723 607 C 785.5 644 832.5 662 861 668 C 882.5 672.8 873.2 657.3 865.1 642 L 726.5 374.5 C 701.4 326.5 662.4 311 627.5 311 C 579.9 312 548.6 340.4 534 368.9 L 274.2 843.1 C 252.8 879.5 265.4 921.2 312 922 Z"
+          />
+
+          <!-- Inner fold (shaded underside) -->
+          <path
+            fill="url(#gFold)"
+            d="M 585 639 C 636.4 556.8 687.6 455 733.5 455 C 757.2 455 782.5 485.2 800.5 519.2 L 865.1 642 C 873.2 657.3 882.5 672.8 861 668 C 832.5 662 785.5 644 725 608 C 700.6 594 670.1 573 631.5 578 C 620 580 604 607 585 639 Z"
+          />
+        </symbol>
+        <symbol id="mira" viewBox="0 0 48 48">
+          <rect width="48" height="48" fill="#eab68f" />
+          <path fill="#422832" d="M6 45Q2 6 22 4 40 1 41 25l4 21Z" />
+          <path fill="#e8976e" d="M19 27v13h12l-2-14Z" />
+          <path fill="#eb6444" d="M4 48q1-12 14-14 5 8 13 0 13 3 14 14" />
+          <path fill="#ffbd8c" d="M14 22q0-15 13-14 10 2 9 16-1 11-10 10-7-1-10-8-6-3-4-6Z" />
+          <path fill="#422832" d="M11 20Q13 3 27 6q10 1 11 12-8-2-11-8-4 8-16 10Z" />
+          <path stroke="#472632" stroke-width="2" stroke-linecap="round" d="M22 21v1m9-1v1" />
+          <path fill="#ac4137" d="M24 27h6q-3 5-6 0" />
+          <circle cx="14" cy="27" r="2" fill="#ffe59b" />
+        </symbol>
+        <symbol id="theo" viewBox="0 0 48 48">
+          <rect width="48" height="48" fill="#a2cfbc" />
+          <path fill="#243f53" d="M2 49q4-17 21-16t22 16" />
+          <path fill="#a35f40" d="M17 24h12v14q-5 7-12-1" />
+          <path fill="#c27b51" d="M10 19Q9 7 24 8q12 1 11 12 5-2 2 4l-4 3q-5 10-13 7-10-2-10-15" />
+          <path
+            fill="#282129"
+            d="M10 19Q4 13 9 10q0-6 6-5 4-7 10-2 8-3 10 3 8 3 3 11l-5 6-2-10q-9 4-17 1ZM11 24q8 8 17 2l5-6q-1 17-12 16-9-1-10-12"
+          />
+          <g fill="none" stroke="#281d20" stroke-width="1.8">
+            <circle cx="15" cy="20" r="4" />
+            <circle cx="26" cy="20" r="4" />
+            <path d="M19 20h3m8 0 4-1" />
+          </g>
+          <path stroke="#fff" stroke-linecap="round" d="M18 29q3 2 5 0" />
+        </symbol>
+        <symbol id="nina" viewBox="0 0 48 48">
+          <rect width="48" height="48" fill="#b7b2dd" />
+          <g fill="#292231">
+            <circle cx="24" cy="19" r="15" />
+            <circle cx="11" cy="22" r="9" />
+            <circle cx="36" cy="23" r="10" />
+            <circle cx="14" cy="12" r="8" />
+            <circle cx="30" cy="10" r="9" />
+            <circle cx="22" cy="9" r="9" />
+          </g>
+          <path fill="#905039" d="M19 27v9l-9 4 13 8 15-8-9-6v-9Z" />
+          <path fill="#b87050" d="M13 19q12-2 15-9l7 10q5-1 1 5l-2 1q-2 8-11 8-10-1-10-15" />
+          <path fill="#f1ce5d" d="M4 48q2-10 12-13 8 9 15 0 10 2 13 13" />
+          <path stroke="#2a1521" stroke-width="2" stroke-linecap="round" d="M18 21v1m10-1v1" />
+          <path fill="#fff1de" d="M20 27h7q-3 5-7 0" />
+          <circle fill="none" stroke="#ffdd85" stroke-width="1.6" cx="36" cy="28" r="3" />
+        </symbol>
+        <symbol id="eli" viewBox="0 0 48 48">
+          <rect width="48" height="48" fill="#a6c6e4" />
+          <path fill="#f4b38c" d="M17 25h13v15H17Z" />
+          <path fill="#4478a2" d="M2 48q3-12 14-14 7 8 15 0 10 3 14 14" />
+          <path fill="#ffcea5" d="M13 19Q14 5 27 8q12 1 10 16-2 11-10 10-8 0-11-8-7-2-5-6Z" />
+          <path fill="#5a3328" d="M12 21Q4 9 14 5 26-3 38 7l3 6-6-1q-7 5-15 3l-4 8Z" />
+          <path stroke="#472632" stroke-width="2" stroke-linecap="round" d="M23 20v1m10-1v1" />
+          <path fill="none" stroke="#a94f39" stroke-width="1.5" d="M25 27q3 3 6 0" />
+        </symbol>
+        <symbol id="liv" viewBox="0 0 48 48">
+          <rect width="48" height="48" fill="#ecd19e" />
+          <circle fill="#5f3330" cx="26" cy="16" r="13" />
+          <path fill="#ffcfad" d="M12 17h23q0 15-7 15l2 8H15l2-9q-6-2-5-14" />
+          <path fill="#3c7564" d="M1 49q5-14 15-15 6 7 13 0 13 1 17 15" />
+          <path fill="#d65e33" d="M9 16Q8 2 24 2t15 14Z" />
+          <rect fill="#ec7d43" x="7" y="12" width="33" height="7" rx="3" />
+          <path stroke="#4c2522" stroke-linecap="round" stroke-width="2" d="M17 22v1m10-1v1" />
+          <path fill="none" stroke="#a94f39" stroke-width="1.5" d="M19 28q3 2 6-1" />
+        </symbol>
+        <!-- An original Ridgeline illustration. The PDF uses a vertical crop of the same print. -->
+        <linearGradient id="dawn" x2="0" y2="1">
+          <stop stop-color="#ffae7a" />
+          <stop offset=".8" stop-color="#ffdf9f" />
+        </linearGradient>
+        <symbol id="fir" viewBox="0 0 24 64">
+          <path d="M12 0 8 17l2-1-5 12 4-1-6 13 4-2-7 15 10-4v15h4V49l10 4-7-15 4 2-6-14 4 2-5-13 2 2Z" />
+        </symbol>
+        <symbol id="valley" viewBox="0 0 920 232">
+          <path fill="url(#dawn)" d="M0 0h920v232H0z" />
+          <circle cx="594" cy="84" r="60" fill="#fff0bb" />
+          <path
+            fill="#ffedc1"
+            d="M360 56h164l-69-5-19-5-37 5Zm299 12h198l-54-10-25 1-30-9-40 12Zm-435-44h142l-72-9-27 6Z"
+          />
+          <path
+            fill="#ec9568"
+            d="m0 83 105-16 50 9 92-27 42 17 49-10 65 34 39-10 61 25 29-7 18 5 49-17 22 8 91-38 58 16L920 22v210H0Z"
+          />
+          <path
+            fill="#b86852"
+            d="m0 22 69 19 45-13 43 23 49-12 40 18 50 5 68 27 50 1 58 23 80 12 89-18 60-22 48 12 92-52 79 7v180H0Z"
+          />
+          <path
+            fill="#7f5048"
+            d="m0 69 48-15 28 5 35-10 15 4 51-31 23 4 10-7 30 19 27 5 42 33 39 10 58 34 117 30H0Z"
+          />
+          <path
+            fill="#f7a170"
+            d="m177 22-26 25 29-14 14 4-6-9 22-9 30 19 27 5 42 33-52-27 17 16-38-21-5 6-29-18Z"
+          />
+          <path fill="#513e40" d="m0 37 74 21 16 14 23 3 8-7 69 21 33-5 96 32 51 2 96 29 54 12v19H0Z" />
+          <path fill="#754846" d="m920 15-75 43-20-3-71 39-50 7-68 27-39 4-75 25h398Z" />
+          <path fill="#f7b97a" d="M0 147h920v85H0Z" />
+          <path
+            fill="#ffdf95"
+            d="M512 149h140l-65 4 45 4-75 3 41 4-77 7 134 4-90 5 34 5-121 7 164 8-138 9 116 11-177 2 76-19-100-2 138-22-44-4 62-11-23-5 39-4Z"
+          />
+          <path
+            fill="#384040"
+            d="m0 81 106 23 67 17 55 1 94 23 71 5 33 12H0Zm920-18-127 33-88 31-31 4-37 18 283 8Z"
+          />
+          <path
+            fill="#aa654d"
+            d="m59 166 350-3 22 4-197 1Zm580-6 270 2-163 5Zm-319 20 142-4-21 4Zm280 11 164-7-46 8Z"
+          />
+          <g fill="#273738">
+            <path d="m0 96 123 38 69 13 132 34 57 3-144 11L0 190Zm920 17-67 6-57 23-87 20 65 5 146-1Z" />
+            <use href="#fir" x="183" y="112" width="20" height="52" />
+            <use href="#fir" x="203" y="124" width="17" height="43" />
+            <use href="#fir" x="226" y="135" width="13" height="34" />
+            <use href="#fir" x="851" y="65" width="27" height="83" />
+            <use href="#fir" x="815" y="90" width="23" height="63" />
+            <use href="#fir" x="796" y="107" width="15" height="42" />
+            <use href="#fir" x="773" y="115" width="14" height="43" />
+          </g>
+          <g fill="#14292b">
+            <path d="M0 137q90 24 175 41l45 15 67 7 44 20 104 12H0Zm920-18-96 43-52 12-22 17-90 14-73 27h333Z" />
+            <use href="#fir" x="-15" y="13" width="77" height="210" />
+            <use href="#fir" x="36" y="66" width="51" height="144" />
+            <use href="#fir" x="63" y="22" width="71" height="185" />
+            <use href="#fir" x="105" y="81" width="45" height="129" />
+            <use href="#fir" x="142" y="110" width="38" height="103" />
+            <use href="#fir" x="178" y="143" width="24" height="67" />
+            <use href="#fir" x="214" y="154" width="24" height="65" />
+            <use href="#fir" x="263" y="175" width="16" height="46" />
+            <use href="#fir" x="754" y="139" width="29" height="86" />
+            <use href="#fir" x="722" y="164" width="19" height="50" />
+            <use href="#fir" x="784" y="101" width="42" height="123" />
+            <use href="#fir" x="813" y="68" width="60" height="168" />
+            <use href="#fir" x="852" y="47" width="57" height="173" />
+            <use href="#fir" x="879" y="5" width="77" height="215" />
+            <path d="M413 26q8-1 12 4 2-7 12-8-8 4-11 12Zm39 12q5 0 8 3 3-5 9-5-6 3-9 8Zm-65 5 7 2 7-4-7 7Z" />
+          </g>
+        </symbol>
+        <symbol id="heart" viewBox="0 0 24 24">
+          <path fill="#ff6962" d="M12 22 3 13Q-2 7 4 3q5-3 8 2 4-5 9-1 4 4 0 9Z" />
+        </symbol>
+        <symbol id="flame" viewBox="0 0 24 24">
+          <path fill="#ff7633" d="M10 0q2 5-3 10l-2-3Q-3 22 12 24q15-2 7-18l-2 4Q16 3 10 0" />
+          <path fill="#ffd458" d="M12 23q-7-1-3-8l2 2 3-6q7 10-2 12" />
+        </symbol>
+        <symbol id="eyes" viewBox="0 0 24 24">
+          <g fill="white">
+            <ellipse cx="6" cy="12" rx="5" ry="8" />
+            <ellipse cx="18" cy="12" rx="5" ry="8" />
+          </g>
+          <g fill="#312e34">
+            <ellipse cx="4" cy="13" rx="3" ry="5" />
+            <ellipse cx="16" cy="13" rx="3" ry="5" />
+          </g>
+        </symbol>
+        <!-- Feature glyphs: 20px grid, 2px steps, 1.75 stroke, square caps, mitred joins, 2-unit corners.
+             Diagonals (chat tail, Notes fold, Board card cuts, Drive folder tab) use the Aulora mark's 2:1 rise. -->
+        <symbol id="f-chat" viewBox="0 0 20 20">
+          <g stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter">
+            <path d="M2 8a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H8l-2 4v-4H4a2 2 0 0 1-2-2Z" />
+            <path d="M6 6V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" />
+          </g>
+        </symbol>
+        <symbol id="f-meetings" viewBox="0 0 20 20">
+          <g stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter">
+            <path d="M2 7a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2Z" />
+            <path d="M12 9l6-3v8l-6-3" />
+          </g>
+        </symbol>
+        <symbol id="f-meetings-soon" viewBox="0 0 20 20">
+          <g stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter">
+            <path d="M2 7a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2Z" />
+            <path d="M12 9l6-3v8l-6-3" />
+            <path d="M7 8v3h2" />
+          </g>
+        </symbol>
+        <symbol id="f-board" viewBox="0 0 20 20">
+          <g stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter">
+            <path d="M2 4a2 2 0 0 1 2-2h3l2 4v2a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2Z" />
+            <path d="M2 15a2 2 0 0 1 2-2h3a2 2 0 0 1 2 2v1a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2Z" />
+            <path d="M11 4a2 2 0 0 1 2-2h3a2 2 0 0 1 2 2v1a2 2 0 0 1-2 2h-3a2 2 0 0 1-2-2Z" />
+            <path d="M11 12a2 2 0 0 1 2-2h3l2 4v2a2 2 0 0 1-2 2h-3a2 2 0 0 1-2-2Z" />
+          </g>
+        </symbol>
+        <symbol id="f-notes" viewBox="0 0 20 20">
+          <g stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter">
+            <path d="M12 2H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V10Z" />
+            <path d="M12 2v8h4M7 13h6M7 16h3" />
+          </g>
+        </symbol>
+        <symbol id="f-calendar" viewBox="0 0 20 20">
+          <g stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter">
+            <path d="M4 4h12a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM6 2v3M14 2v3M2 8h16" />
+            <rect x="11" y="11" width="4" height="4" fill="currentColor" stroke="none" />
+          </g>
+        </symbol>
+        <symbol id="f-drive" viewBox="0 0 20 20">
+          <g stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter">
+            <path d="M2 5a2 2 0 0 1 2-2h4l2 4h6a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2Z" />
+            <path d="M2 10h16" />
+          </g>
+        </symbol>
+        <!-- GitHub: the third-party mark as one single-color outline (round joins are part of the mark). -->
+        <symbol id="f-github" viewBox="0 0 24 24">
+          <g stroke-width="2.1">
+            <path
+              d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.4 5.4 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65S8.93 17.38 9 18v4M9 18c-4.51 2-5-2-7-2"
+            />
+          </g>
+        </symbol>
+        <!-- Other servers: three stacked monogram tiles. -->
+        <symbol id="i-servers" viewBox="0 0 20 20">
+          <g stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter">
+            <path d="M2 10a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2Z" />
+            <path d="M5 8V7a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2h-1" />
+            <path d="M8 5V4a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2h-1" />
+          </g>
+        </symbol>
+        <!-- Live audio: five 2px bars at 6:12:16:10:6. The one shape for "sound is live here". -->
+        <symbol id="i-wave" viewBox="0 0 20 20">
+          <g fill="currentColor" stroke="none">
+            <rect x="1" y="7" width="2" height="6" /><rect x="5" y="4" width="2" height="12" /><rect x="9" y="2" width="2" height="16" /><rect x="13" y="5" width="2" height="10" /><rect x="17" y="7" width="2" height="6" />
+          </g>
+        </symbol>
+        <!-- Record a voice message: record dot plus three bars of the same proportions. -->
+        <symbol id="i-voice" viewBox="0 0 20 20">
+          <g fill="currentColor" stroke="none">
+            <circle cx="4" cy="10" r="3" /><rect x="10" y="4" width="2" height="12" /><rect x="14" y="2" width="2" height="16" /><rect x="18" y="5" width="2" height="10" />
+          </g>
+        </symbol>
+        <symbol id="i-hangup" viewBox="0 0 24 24">
+          <path d="M2.5 14.5q9.5-8 19 0l-.6 2.6q-.3 1-1.3.8l-3.2-.7q-.9-.2-.9-1.2v-2q-3.5-1.5-7 0v2q0 1-.9 1.2l-3.2.7q-1 .2-1.3-.8Z" />
+        </symbol>
+        <symbol id="i-upload" viewBox="0 0 24 24">
+          <path d="M12 16V4M7 9l5-5 5 5M4 15v4q0 2 2 2h12q2 0 2-2v-4" />
+        </symbol>
+        <symbol id="i-play" viewBox="0 0 24 24">
+          <path d="M8 5v14l11-7Z" fill="currentColor" stroke="none" />
+        </symbol>
+        <!-- Controls -->
+        <symbol id="i-left" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" /></symbol>
+        <symbol id="i-right" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7" /></symbol>
+        <symbol id="i-down" viewBox="0 0 24 24"><path d="M5 9l7 7 7-7" /></symbol>
+        <symbol id="i-minus" viewBox="0 0 24 24"><path d="M4 12h16" /></symbol>
+        <symbol id="i-maximize" viewBox="0 0 24 24"><path d="M5 5h14v14H5Z" /></symbol>
+        <symbol id="i-x" viewBox="0 0 24 24"><path d="M5 5l14 14M5 19 19 5" /></symbol>
+        <symbol id="i-search" viewBox="0 0 24 24">
+          <path d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0Zm-2 5 6 6" />
+        </symbol>
+        <symbol id="i-hash" viewBox="0 0 24 24"><path d="M10 3 6 21M18 3l-4 18M4 9h17M3 15h17" /></symbol>
+        <symbol id="i-lock" viewBox="0 0 24 24">
+          <path d="M6 10h12q2 0 2 2v7q0 2-2 2H6q-2 0-2-2v-7q0-2 2-2Zm1 0V7a5 5 0 0 1 10 0v3" />
+        </symbol>
+        <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 4v16M4 12h16" /></symbol>
+        <symbol id="i-mic" viewBox="0 0 24 24">
+          <path d="M9 6a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0ZM5 11v1a7 7 0 0 0 14 0v-1m-7 8v3" />
+        </symbol>
+        <symbol id="i-people" viewBox="0 0 24 24">
+          <path d="M14 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM2 20q0-5 6-5h4q6 0 6 5m0-16q5 4 0 8m1 3q3 1 3 5" />
+        </symbol>
+        <symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 3l9 9-3 1-4 4v4L3 10h4l4-4ZM8 16l-5 5" /></symbol>
+        <symbol id="i-more" viewBox="0 0 24 24">
+          <path stroke-width="3.6" d="M5 12h.1m6.9 0h.1m6.9 0h.1" />
+        </symbol>
+        <symbol id="i-download" viewBox="0 0 24 24">
+          <path d="M12 3v12m-5-5 5 5 5-5M4 15v4q0 2 2 2h12q2 0 2-2v-4" />
+        </symbol>
+        <symbol id="i-smile" viewBox="0 0 24 24">
+          <path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM8 14q4 5 8 0M9 9v1m6-1v1" />
+        </symbol>
+        <symbol id="i-react" viewBox="0 0 24 24">
+          <path d="M21 12a9 9 0 1 1-9-9M8 14q4 5 8 0M9 9v1m6-1v1m4-9v6m-3-3h6" />
+        </symbol>
+        <symbol id="i-reply" viewBox="0 0 24 24"><path d="M10 6 3 12l7 6v-4q9 0 11 5 0-9-11-9Z" /></symbol>
+        <symbol id="i-at" viewBox="0 0 24 24">
+          <path d="M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM16 8v6q0 4 4 2 2-1 2-5a10 10 0 1 0-6 10" />
+        </symbol>
+        <symbol id="i-type" viewBox="0 0 24 24">
+          <path d="M2 18 8 5l6 13M4 14h8m4-3q6-3 6 1v6m0-4q-7-1-6 3 1 3 6 0" />
+        </symbol>
+        <symbol id="i-send" viewBox="0 0 24 24"><path d="M3 3l19 9-19 9 3-9Zm3 9h15" /></symbol>
+        <symbol id="i-comment" viewBox="0 0 24 24">
+          <path d="M5 3h14q2 0 2 2v11q0 2-2 2H9l-6 4V5q0-2 2-2ZM7 8h10m-10 5h6" />
+        </symbol>
+        <symbol id="i-undo" viewBox="0 0 24 24"><path d="M4 5v6h6M4 11q4-6 10-4 6 1 6 10" /></symbol>
+        <symbol id="i-redo" viewBox="0 0 24 24"><path d="M20 5v6h-6m6 0q-4-6-10-4-6 1-6 10" /></symbol>
+        <symbol id="i-bold" viewBox="0 0 24 24">
+          <path stroke-width="2.7" d="M6 4h8a4 4 0 0 1 0 8H6Zm0 8h9a4 4 0 0 1 0 8H6Z" />
+        </symbol>
+        <symbol id="i-italic" viewBox="0 0 24 24"><path d="M10 4h9M5 20h9M15 4 9 20" /></symbol>
+        <symbol id="i-under" viewBox="0 0 24 24"><path d="M6 4v7a6 6 0 0 0 12 0V4M4 21h16" /></symbol>
+        <symbol id="i-link" viewBox="0 0 24 24">
+          <path d="M10 14a5 5 0 0 1 0-7l3-3a5 5 0 0 1 7 7l-2 2m-4-3a5 5 0 0 1 0 7l-3 3a5 5 0 0 1-7-7l2-2" />
+        </symbol>
+        <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6h12M9 12h12M9 18h12M3 6h1m-1 6h1m-1 6h1" /></symbol>
+        <symbol id="i-align" viewBox="0 0 24 24"><path d="M3 5h18M3 10h12M3 15h18M3 20h12" /></symbol>
+        <symbol id="i-pen" viewBox="0 0 24 24"><path d="M3 21l5-1L21 7l-4-4L4 16ZM14 6l4 4" /></symbol>
+        <symbol id="i-check" viewBox="0 0 24 24"><path d="M4 12l6 6L20 6" /></symbol>
+        <symbol id="i-cloud" viewBox="0 0 24 24">
+          <path d="M6 18a5 5 0 0 1-1-10 7 7 0 0 1 13 1 5 5 0 0 1 0 10M8 14l3 3 5-6" />
+        </symbol>
+        <symbol id="i-video" viewBox="0 0 24 24">
+          <path d="M4 6h9q2 0 2 2v8q0 2-2 2H4q-2 0-2-2V8q0-2 2-2Zm11 4 6-3.5v11L15 14" />
+        </symbol>
+        <symbol id="i-settings" viewBox="0 0 24 24">
+          <path
+            d="M10 2h4l1 3 2 1 3-.4 2 3.5-2 2v2l2 2-2 3.5-3-.6-2 1-1 3h-4l-1-3-2-1-3 .6-2-3.5 2-2v-2l-2-2 2-3.5L7 6l2-1ZM16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0Z"
+          />
+        </symbol>
+        <symbol id="i-side" viewBox="0 0 24 24">
+          <path d="M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2ZM9 4v16" />
+        </symbol>
+        <symbol id="i-split" viewBox="0 0 24 24">
+          <path d="M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2ZM12 4v16" />
+        </symbol>
+      </defs>
+    </svg>
+
+    <header class="window">
+      <div class="row">
+        <svg class="mark" role="img" aria-label="Aulora"><use href="#aulora" /></svg>
+        <div class="workspace">
+          <button class="elsewhere" aria-controls="switcher" aria-haspopup="menu" aria-expanded="false"
+                  aria-label="Other servers: North Bay, 2 mentions. Open Trail, unread" aria-describedby="tip-elsewhere">
+            <svg aria-hidden="true" class="i"><use href="#i-servers" /></svg>
+            <span class="badge" aria-hidden="true">2</span>
+            <span class="tip below" role="tooltip" id="tip-elsewhere"><span>North Bay: 2 mentions</span><span>Open Trail: new activity</span></span>
+          </button>
+          <button class="server" aria-expanded="false" aria-controls="switcher" aria-haspopup="menu"
+                  aria-label="Ridgeline Studio, switch server">
+            <span class="monogram" aria-hidden="true">RS</span>Ridgeline Studio
+            <svg aria-hidden="true" class="i chev"><use href="#i-down" /></svg>
+          </button>
+          <div class="popover servers" id="switcher" role="menu" aria-label="Servers" hidden>
+            <button class="item" role="menuitemradio" aria-checked="true" aria-current="true">
+              <span class="monogram" aria-hidden="true">RS</span>Ridgeline Studio
+              <svg aria-hidden="true" class="i check-i"><use href="#i-check" /></svg>
+            </button>
+            <button class="item" role="menuitemradio" aria-checked="false" aria-label="North Bay, 2 mentions">
+              <span class="monogram" aria-hidden="true">NB</span>North Bay<span class="badge" aria-hidden="true">2</span>
+            </button>
+            <button class="item" role="menuitemradio" aria-checked="false" aria-label="Open Trail, unread">
+              <span class="monogram" aria-hidden="true">OT</span>Open Trail<span class="dot" aria-hidden="true"></span>
+            </button>
+            <button class="item" role="menuitemradio" aria-checked="false">
+              <span class="monogram" aria-hidden="true">FW</span>Fieldwork
+            </button>
+            <div class="sep" role="separator"></div>
+            <button class="item" role="menuitem">
+              <svg aria-hidden="true" class="i big"><use href="#i-plus" /></svg>Join or create a server
+            </button>
+            <div class="sep" role="separator"></div>
+            <div class="hint-row">
+              <button role="menuitem" data-open-palette data-keys="Mod+K">
+                Find a server in the jump palette<kbd>Ctrl+K</kbd>
+              </button>
+            </div>
+          </div>
+        </div>
+        <div class="row history">
+          <button aria-label="Back" data-keys="Alt+ArrowLeft" data-keys-mac="Mod+BracketLeft">
+            <svg aria-hidden="true" class="i"><use href="#i-left" /></svg>
+          </button>
+          <button aria-label="Forward" data-keys="Alt+ArrowRight" data-keys-mac="Mod+BracketRight" disabled>
+            <svg aria-hidden="true" class="i"><use href="#i-right" /></svg>
+          </button>
+        </div>
+      </div>
+      <label class="search">
+        <svg aria-hidden="true" class="i"><use href="#i-search" /></svg>
+        <input id="search" placeholder="Search Ridgeline Studio" data-keys="Mod+Shift+F" />
+        <kbd aria-hidden="true" data-keys="Mod+Shift+F">Ctrl+Shift+F</kbd>
+      </label>
+      <div class="winctl">
+        <button aria-label="Minimize"><svg aria-hidden="true" class="i"><use href="#i-minus" /></svg></button>
+        <button aria-label="Maximize"><svg aria-hidden="true" class="i"><use href="#i-maximize" /></svg></button>
+        <button aria-label="Close window"><svg aria-hidden="true" class="i"><use href="#i-x" /></svg></button>
+      </div>
+    </header>
+
+    <main>
+      <!-- Off by default; account popover → Show server list (#server-list). -->
+      <nav class="server-list" aria-label="Servers">
+        <button aria-current="page" aria-label="Ridgeline Studio" aria-describedby="tip-s1">
+          <span class="monogram" aria-hidden="true">RS</span>
+          <span class="tip" role="tooltip" id="tip-s1">Ridgeline Studio<kbd data-keys="Mod+Shift+1" data-keys-mac="Ctrl+Mod+1">Ctrl+Shift+1</kbd></span>
+        </button>
+        <button aria-label="North Bay, 2 mentions" aria-describedby="tip-s2">
+          <span class="monogram" aria-hidden="true">NB</span><span class="badge" aria-hidden="true">2</span>
+          <span class="tip" role="tooltip" id="tip-s2">North Bay: 2 mentions<kbd data-keys="Mod+Shift+2" data-keys-mac="Ctrl+Mod+2">Ctrl+Shift+2</kbd></span>
+        </button>
+        <button aria-label="Open Trail, unread" aria-describedby="tip-s3">
+          <span class="monogram" aria-hidden="true">OT</span><span class="dot" aria-hidden="true"></span>
+          <span class="tip" role="tooltip" id="tip-s3">Open Trail: new activity<kbd data-keys="Mod+Shift+3" data-keys-mac="Ctrl+Mod+3">Ctrl+Shift+3</kbd></span>
+        </button>
+        <button aria-label="Fieldwork" aria-describedby="tip-s4">
+          <span class="monogram" aria-hidden="true">FW</span>
+          <span class="tip" role="tooltip" id="tip-s4">Fieldwork<kbd data-keys="Mod+Shift+4" data-keys-mac="Ctrl+Mod+4">Ctrl+Shift+4</kbd></span>
+        </button>
+        <button aria-label="Join or create a server" aria-describedby="tip-s5">
+          <svg aria-hidden="true" class="i big"><use href="#i-plus" /></svg>
+          <span class="tip" role="tooltip" id="tip-s5">Join or create a server</span>
+        </button>
+      </nav>
+
+      <nav class="rail" aria-label="Features">
+        <button aria-current="page" data-feature="chat" data-keys="Mod+1" data-keys-mac="Mod+Alt+1"
+                aria-label="Chat, 4 for you, more unread" aria-describedby="tip-chat">
+          <svg aria-hidden="true" class="i"><use href="#f-chat" /></svg>
+          <span class="badge" id="chat-count" aria-hidden="true">4</span>
+          <span class="tip" role="tooltip" id="tip-chat">Chat<kbd>Ctrl+1</kbd></span>
+        </button>
+        <button class="soon" data-feature="meetings" data-keys="Mod+2" data-keys-mac="Mod+Alt+2"
+                aria-label="Meetings, Roadmap sync starts at 11:00" aria-describedby="tip-meetings">
+          <svg aria-hidden="true" class="i"><use href="#f-meetings-soon" /></svg>
+          <span class="tip" role="tooltip" id="tip-meetings">Meetings: Roadmap sync at 11:00<kbd>Ctrl+2</kbd></span>
+        </button>
+        <button data-feature="board" data-keys="Mod+3" data-keys-mac="Mod+Alt+3" aria-label="Board" aria-describedby="tip-board">
+          <svg aria-hidden="true" class="i"><use href="#f-board" /></svg>
+          <span class="tip" role="tooltip" id="tip-board">Board<kbd>Ctrl+3</kbd></span>
+        </button>
+        <button data-feature="notes" data-keys="Mod+4" data-keys-mac="Mod+Alt+4" aria-label="Notes" aria-describedby="tip-notes">
+          <svg aria-hidden="true" class="i"><use href="#f-notes" /></svg>
+          <span class="tip" role="tooltip" id="tip-notes">Notes<kbd>Ctrl+4</kbd></span>
+        </button>
+        <button data-feature="github" data-keys="Mod+5" data-keys-mac="Mod+Alt+5" aria-label="GitHub, 2 review requests"
+                aria-describedby="tip-github">
+          <svg aria-hidden="true" class="i"><use href="#f-github" /></svg>
+          <span class="badge" aria-hidden="true">2</span>
+          <span class="tip" role="tooltip" id="tip-github">GitHub: 2 review requests<kbd>Ctrl+5</kbd></span>
+        </button>
+        <button data-feature="calendar" data-keys="Mod+6" data-keys-mac="Mod+Alt+6" aria-label="Calendar" aria-describedby="tip-calendar">
+          <svg aria-hidden="true" class="i"><use href="#f-calendar" /></svg>
+          <span class="tip" role="tooltip" id="tip-calendar">Calendar<kbd>Ctrl+6</kbd></span>
+        </button>
+        <button data-feature="drive" data-keys="Mod+7" data-keys-mac="Mod+Alt+7" aria-label="Drive" aria-describedby="tip-drive">
+          <svg aria-hidden="true" class="i"><use href="#f-drive" /></svg>
+          <span class="tip" role="tooltip" id="tip-drive">Drive<kbd>Ctrl+7</kbd></span>
+        </button>
+
+        <div class="callbar push-end" role="group" aria-label="Call in #design-review">
+          <button class="back-to-call" aria-label="Return to the call in #design-review, 12 minutes 48 seconds"
+                  aria-describedby="tip-call">
+            <svg aria-hidden="true" class="i"><use href="#i-wave" /></svg><span aria-hidden="true">12:48</span>
+            <span class="tip" role="tooltip" id="tip-call">Return to #design-review call</span>
+          </button>
+          <button id="mute" aria-label="Mute microphone" aria-pressed="false" data-keys="Mod+Shift+M" aria-describedby="tip-mute">
+            <svg aria-hidden="true" class="i"><use href="#i-mic" /></svg>
+            <span class="tip" role="tooltip" id="tip-mute">Mute<kbd>Ctrl+Shift+M</kbd></span>
+          </button>
+          <button id="deafen" aria-label="Deafen" aria-pressed="false" data-keys="Mod+Shift+D" aria-describedby="tip-deafen">
+            <svg aria-hidden="true" class="i"><use href="#i-headphones" /></svg>
+            <span class="tip" role="tooltip" id="tip-deafen">Deafen<kbd>Ctrl+Shift+D</kbd></span>
+          </button>
+          <button class="leave-call" aria-label="Leave call" aria-describedby="tip-leave">
+            <svg aria-hidden="true" class="i"><use href="#i-hangup" /></svg>
+            <span class="tip" role="tooltip" id="tip-leave">Leave call</span>
+          </button>
+        </div>
+
+        <button class="user" aria-label="Eli Rowan, online. Account and status" aria-expanded="false"
+                aria-controls="account" aria-haspopup="menu">
+          <span class="person">
+            <svg aria-hidden="true" class="picture"><use href="#eli" /></svg>
+            <span class="status" aria-hidden="true"></span>
+          </span>
+        </button>
+      </nav>
+
+      <!-- Left pane: Chat. Focus is tracked by script; .focused here is only the no-script start. -->
+      <section class="pane focused" data-side="Left" aria-label="Left pane, focused">
+        <div class="tabs" role="tablist" aria-label="Left pane tabs">
+          <div class="tab current" data-feature="chat">
+            <button class="tab-open" role="tab" aria-selected="true">
+              <svg aria-hidden="true" class="i"><use href="#i-hash" /></svg><span>design-review</span>
+            </button>
+            <button class="close" aria-label="Close design-review" data-keys="Mod+W">
+              <svg aria-hidden="true" class="i"><use href="#i-x" /></svg>
+            </button>
+          </div>
+          <div class="tab" data-feature="board">
+            <button class="tab-open" role="tab" aria-selected="false">
+              <svg aria-hidden="true" class="i"><use href="#f-board" /></svg><span>Launch board</span>
+            </button>
+            <button class="close" aria-label="Close Launch board"><svg aria-hidden="true" class="i"><use href="#i-x" /></svg></button>
+          </div>
+          <!-- Theo's row (with its 1) is visible in this pane's directory, so the tab carries a pip, not a number. -->
+          <div class="tab split-hide" data-feature="chat">
+            <button class="tab-open" role="tab" aria-selected="false" aria-label="Theo Park, 1 direct message">
+              <span class="person"><svg aria-hidden="true" class="picture"><use href="#theo" /></svg><span class="status" aria-hidden="true"></span></span><span>Theo Park</span>
+            </button>
+            <span class="pip" aria-hidden="true"></span>
+            <button class="close" aria-label="Close Theo Park"><svg aria-hidden="true" class="i"><use href="#i-x" /></svg></button>
+          </div>
+          <div class="tab" data-feature="notes">
+            <button class="tab-open" role="tab" aria-selected="false" aria-label="Field trip itinerary and packing list">
+              <svg aria-hidden="true" class="i"><use href="#f-notes" /></svg><span class="truncated">Field trip itinerary and packing list</span>
+            </button>
+            <button class="close" aria-label="Close Field trip itinerary and packing list"><svg aria-hidden="true" class="i"><use href="#i-x" /></svg></button>
+          </div>
+          <button aria-label="New tab" data-keys="Mod+T" data-open-palette><svg aria-hidden="true" class="i"><use href="#i-plus" /></svg></button>
+          <button class="end" aria-label="Split pane" data-keys="Mod+Backslash"><svg aria-hidden="true" class="i"><use href="#i-split" /></svg></button>
+          <button aria-label="All tabs"><svg aria-hidden="true" class="i"><use href="#i-down" /></svg></button>
+        </div>
+
+        <div class="chat-view">
+          <nav class="directory" id="directory-1" aria-label="Conversations">
+            <div class="dirhead">
+              <label class="filter">
+                <svg aria-hidden="true" class="i"><use href="#i-search" /></svg>
+                <input placeholder="Find a conversation" aria-label="Find a conversation" />
+              </label>
+            </div>
+            <ul class="foryou-list">
+              <li><button class="navrow unread foryou" aria-label="For you, 4 items addressed to you">
+                <svg aria-hidden="true" class="i"><use href="#i-at" /></svg>For you<span class="badge foryou-count" aria-hidden="true">4</span>
+              </button></li>
+            </ul>
+            <div class="group-head">
+              <button class="listhead" aria-expanded="true">
+                <svg aria-hidden="true" class="i"><use href="#i-down" /></svg>Channels
+              </button>
+              <button aria-label="Browse or create channels"><svg aria-hidden="true" class="i"><use href="#i-plus" /></svg></button>
+            </div>
+            <ul>
+              <li><button class="navrow unread" aria-label="general, unread">
+                <svg aria-hidden="true" class="i"><use href="#i-hash" /></svg>general<span class="dot" aria-hidden="true"></span>
+              </button></li>
+              <li><button class="navrow">
+                <svg aria-hidden="true" class="i"><use href="#i-hash" /></svg>announcements
+              </button></li>
+              <li><button class="navrow" aria-current="page" aria-label="design-review, call in progress">
+                <svg aria-hidden="true" class="i"><use href="#i-hash" /></svg>design-review<svg aria-hidden="true" class="i wave"><use href="#i-wave" /></svg>
+              </button></li>
+              <li><button class="navrow unread" id="row-engineering" aria-label="engineering, 2 mentions">
+                <svg aria-hidden="true" class="i"><use href="#i-hash" /></svg>engineering<span class="badge" aria-hidden="true">2</span>
+              </button></li>
+              <li><button class="navrow">
+                <svg aria-hidden="true" class="i"><use href="#i-hash" /></svg>product
+              </button></li>
+              <li><button class="navrow" aria-label="studio-leads, private">
+                <svg aria-hidden="true" class="i"><use href="#i-lock" /></svg>studio-leads
+              </button></li>
+            </ul>
+            <div class="group-head dms">
+              <button class="listhead" aria-expanded="true">
+                <svg aria-hidden="true" class="i"><use href="#i-down" /></svg>Direct messages
+              </button>
+              <button aria-label="New message"><svg aria-hidden="true" class="i"><use href="#i-plus" /></svg></button>
+            </div>
+            <ul>
+              <li><button class="navrow" aria-label="Mira Solen, online">
+                <span class="person"><svg aria-hidden="true" class="picture"><use href="#mira" /></svg><span class="status" aria-hidden="true"></span></span>Mira Solen
+              </button></li>
+              <li><button class="navrow unread theo-row" id="row-theo" aria-label="Theo Park, online, 1 direct message">
+                <span class="person"><svg aria-hidden="true" class="picture"><use href="#theo" /></svg><span class="status" aria-hidden="true"></span></span>Theo Park<span class="badge theo-badge" aria-hidden="true">1</span>
+              </button></li>
+              <li><button class="navrow" aria-label="Nina Vale, online">
+                <span class="person"><svg aria-hidden="true" class="picture"><use href="#nina" /></svg><span class="status" aria-hidden="true"></span></span>Nina Vale
+              </button></li>
+              <li><button class="navrow" aria-label="Liv Chen, away">
+                <span class="person"><svg aria-hidden="true" class="picture"><use href="#liv" /></svg><span class="status away" aria-hidden="true"></span></span>Liv Chen
+              </button></li>
+            </ul>
+          </nav>
+
+          <section class="conversation" aria-label="design-review">
+            <div class="panehead">
+              <button class="toggle-list" aria-expanded="true" aria-controls="directory-1"
+                      aria-label="Hide conversation list">
+                <svg aria-hidden="true" class="i big"><use href="#i-side" /></svg>
+              </button>
+              <svg aria-hidden="true" class="i big hash"><use href="#i-hash" /></svg>
+              <h1>design-review</h1>
+              <button aria-label="Channel details"><svg aria-hidden="true" class="i"><use href="#i-down" /></svg></button>
+              <div class="tools-end">
+                <button class="members" aria-label="12 members"><svg aria-hidden="true" class="i"><use href="#i-people" /></svg>12</button>
+                <button aria-label="Pinned messages"><svg aria-hidden="true" class="i"><use href="#i-pin" /></svg></button>
+                <button aria-label="Find in conversation" data-keys="Mod+F"><svg aria-hidden="true" class="i"><use href="#i-search" /></svg></button>
+                <button aria-label="More channel actions"><svg aria-hidden="true" class="i"><use href="#i-more" /></svg></button>
+              </div>
+            </div>
+            <div class="call" role="status">
+              <span><b>You’re in the call</b> with
+                <span class="speaker"><span>Mira</span><svg class="i speaking" viewBox="0 0 20 20" role="img" aria-label="speaking"><rect x="1" y="7" width="2" height="6" /><rect x="5" y="4" width="2" height="12" /><rect x="9" y="2" width="2" height="16" /><rect x="13" y="5" width="2" height="10" /><rect x="17" y="7" width="2" height="6" /></svg></span>
+                and Theo</span>
+              <time>12:48</time>
+              <button class="leave">Leave call</button>
+            </div>
+            <div class="date">Today, June 24</div>
+            <article class="message" tabindex="0" aria-label="Mira Solen, 10:14 AM">
+              <div class="gutter"><time datetime="2026-06-24T10:14">10:14</time></div>
+              <span class="person"><svg aria-hidden="true" class="picture"><use href="#mira" /></svg></span>
+              <div class="body">
+                <h2>Mira Solen</h2>
+                <p>The new field guide is ready! I used the cover palette for the maps.</p>
+                <div class="slip">
+                  <svg viewBox="0 0 160 192" class="cover" aria-hidden="true">
+                    <use href="#valley" x="-384" width="764" height="192" />
+                  </svg>
+                  <div><b>Ridgeline field guide.pdf</b><br /><small>PDF, 4.8 MB</small></div>
+                  <button class="end" aria-label="Download Ridgeline field guide.pdf">
+                    <svg aria-hidden="true" class="i"><use href="#i-download" /></svg>
+                  </button>
+                </div>
+                <div class="row reactions">
+                  <button class="pill" aria-pressed="true" aria-label="Heart, 6, including you">
+                    <svg aria-hidden="true" class="emoji"><use href="#heart" /></svg>6</button>
+                  <button class="pill" aria-pressed="false" aria-label="Flame, 3">
+                    <svg aria-hidden="true" class="emoji"><use href="#flame" /></svg>3</button>
+                  <button aria-label="Add reaction"><svg aria-hidden="true" class="i"><use href="#i-react" /></svg></button>
+                </div>
+                <button class="row replies" aria-label="4 replies from Theo, Nina and Liv. Last reply 10:22 AM">4 replies<span>from Theo, Nina and Liv</span><time>Last reply 10:22 AM</time></button>
+              </div>
+              <div class="actions" role="group" aria-label="Message actions">
+                <button aria-label="React"><svg aria-hidden="true" class="i"><use href="#i-react" /></svg></button>
+                <button aria-label="Reply in thread"><svg aria-hidden="true" class="i"><use href="#i-reply" /></svg></button>
+                <button aria-label="More actions"><svg aria-hidden="true" class="i"><use href="#i-more" /></svg></button>
+              </div>
+            </article>
+            <article class="message" tabindex="0" aria-label="Theo Park, 10:24 AM">
+              <div class="gutter"><time datetime="2026-06-24T10:24">10:24</time></div>
+              <span class="person"><svg aria-hidden="true" class="picture"><use href="#theo" /></svg></span>
+              <div class="body">
+                <h2>Theo Park</h2>
+                <p>The contour lines are much easier to read now.</p>
+              </div>
+              <div class="actions" role="group" aria-label="Message actions">
+                <button aria-label="React"><svg aria-hidden="true" class="i"><use href="#i-react" /></svg></button>
+                <button aria-label="Reply in thread"><svg aria-hidden="true" class="i"><use href="#i-reply" /></svg></button>
+                <button aria-label="More actions"><svg aria-hidden="true" class="i"><use href="#i-more" /></svg></button>
+              </div>
+            </article>
+            <!-- Grouped line (same author, 1 minute later). .hovered stands in for the pointer resting here
+                 (BRIEF rule 5): it shows the gutter time, the docked action strip and the drawn thread. -->
+            <article class="message cont linked hovered" id="offline-maps" tabindex="0"
+                     aria-label="Theo Park, 10:25 AM, linked to a comment in Q3 roadmap">
+              <div class="gutter"><span class="tick" aria-hidden="true"></span><time datetime="2026-06-24T10:25">10:25</time></div>
+              <div class="body">
+                <p id="offline-maps-text">Can we test offline maps on the July field trip?</p>
+              </div>
+              <div class="actions" role="group" aria-label="Message actions">
+                <button aria-label="React"><svg aria-hidden="true" class="i"><use href="#i-react" /></svg></button>
+                <button aria-label="Reply in thread"><svg aria-hidden="true" class="i"><use href="#i-reply" /></svg></button>
+                <button aria-label="More actions"><svg aria-hidden="true" class="i"><use href="#i-more" /></svg></button>
+              </div>
+            </article>
+            <article class="message" tabindex="0" aria-label="Eli Rowan, 10:26 AM">
+              <div class="gutter"><time datetime="2026-06-24T10:26">10:26</time></div>
+              <span class="person"><svg aria-hidden="true" class="picture"><use href="#eli" /></svg></span>
+              <div class="body">
+                <h2>Eli Rowan</h2>
+                <p>Yes, let’s move the beta up a week. <span class="mention">@Nina</span> could you update the roadmap while we’re on the call?</p>
+              </div>
+              <div class="actions" role="group" aria-label="Message actions">
+                <button aria-label="React"><svg aria-hidden="true" class="i"><use href="#i-react" /></svg></button>
+                <button aria-label="Edit message"><svg aria-hidden="true" class="i"><use href="#i-pen" /></svg></button>
+                <button aria-label="More actions"><svg aria-hidden="true" class="i"><use href="#i-more" /></svg></button>
+              </div>
+            </article>
+            <div class="new" role="separator" aria-label="New messages">New</div>
+            <article class="message" tabindex="0" aria-label="Nina Vale, 10:28 AM">
+              <div class="gutter"><time datetime="2026-06-24T10:28">10:28</time></div>
+              <span class="person"><svg aria-hidden="true" class="picture"><use href="#nina" /></svg></span>
+              <div class="body">
+                <h2>Nina Vale</h2>
+                <p>Done! July 12 gives us six days to test before we head out.</p>
+                <div class="row reactions">
+                  <button class="pill" aria-pressed="false" aria-label="Eyes, 2">
+                    <svg aria-hidden="true" class="emoji"><use href="#eyes" /></svg>2</button>
+                </div>
+              </div>
+              <div class="actions" role="group" aria-label="Message actions">
+                <button aria-label="React"><svg aria-hidden="true" class="i"><use href="#i-react" /></svg></button>
+                <button aria-label="Reply in thread"><svg aria-hidden="true" class="i"><use href="#i-reply" /></svg></button>
+                <button aria-label="More actions"><svg aria-hidden="true" class="i"><use href="#i-more" /></svg></button>
+              </div>
+            </article>
+            <div class="typing row" aria-live="polite">
+              <svg aria-hidden="true" class="i"><use href="#i-more" /></svg>Mira is typing…
+            </div>
+            <div class="compose">
+              <input id="composer" aria-label="Message #design-review" placeholder="Message #design-review" data-rich />
+              <div class="row">
+                <button class="add" aria-label="Add to message" aria-haspopup="menu" aria-expanded="false" aria-controls="compose-menu"><svg aria-hidden="true" class="i"><use href="#i-plus" /></svg></button>
+                <button aria-label="Formatting"><svg aria-hidden="true" class="i"><use href="#i-type" /></svg></button>
+                <button aria-label="Emoji"><svg aria-hidden="true" class="i"><use href="#i-smile" /></svg></button>
+                <button aria-label="Mention someone"><svg aria-hidden="true" class="i"><use href="#i-at" /></svg></button>
+                <button class="end" aria-label="Send" disabled><svg aria-hidden="true" class="i"><use href="#i-send" /></svg></button>
+              </div>
+              <div class="popover compose-menu" id="compose-menu" role="menu" aria-label="Add to message" hidden>
+                <button class="item" role="menuitem"><svg aria-hidden="true" class="i"><use href="#i-upload" /></svg>Upload a file</button>
+                <button class="item" role="menuitem"><svg aria-hidden="true" class="i"><use href="#f-drive" /></svg>Share from Drive</button>
+                <button class="item" role="menuitem"><svg aria-hidden="true" class="i"><use href="#i-voice" /></svg>Record a voice message</button>
+              </div>
+            </div>
+          </section>
+        </div>
+        <div class="divider" role="separator" tabindex="0" aria-orientation="vertical"
+             aria-label="Resize panes" aria-valuemin="30" aria-valuemax="70" aria-valuenow="59"></div>
+      </section>
+
+      <!-- Right pane: Drive document ---------------------------------------------------------------- -->
+      <section class="pane drive" data-side="Right" aria-label="Right pane">
+        <div class="tabs" role="tablist" aria-label="Right pane tabs">
+          <div class="tab current" data-feature="drive">
+            <button class="tab-open" id="tab-q3" role="tab" aria-selected="true">
+              <svg aria-hidden="true" class="i"><use href="#f-drive" /></svg><span>Q3 roadmap</span>
+            </button>
+            <button class="close" aria-label="Close Q3 roadmap"><svg aria-hidden="true" class="i"><use href="#i-x" /></svg></button>
+          </div>
+          <div class="tab" data-feature="drive">
+            <button class="tab-open" role="tab" aria-selected="false">
+              <svg aria-hidden="true" class="i"><use href="#f-drive" /></svg><span>Ridgeline field guide.pdf</span>
+            </button>
+            <button class="close" aria-label="Close Ridgeline field guide.pdf"><svg aria-hidden="true" class="i"><use href="#i-x" /></svg></button>
+          </div>
+          <button aria-label="New tab" data-open-palette><svg aria-hidden="true" class="i"><use href="#i-plus" /></svg></button>
+          <button class="end" aria-label="Split pane"><svg aria-hidden="true" class="i"><use href="#i-split" /></svg></button>
+          <button aria-label="All tabs"><svg aria-hidden="true" class="i"><use href="#i-down" /></svg></button>
+        </div>
+        <div class="panehead">
+          <nav class="row crumbs" aria-label="Location">
+            <button>Drive</button><svg aria-hidden="true" class="i"><use href="#i-right" /></svg><button>Planning</button>
+          </nav>
+          <div class="tools-end">
+            <div class="viewers" role="img" aria-label="Also here: Nina Vale (editing), Mira Solen">
+              <span class="person"><svg aria-hidden="true" class="picture"><use href="#nina" /></svg></span>
+              <span class="person"><svg aria-hidden="true" class="picture"><use href="#mira" /></svg></span>
+            </div>
+            <button aria-label="Comments, 1 open"><svg aria-hidden="true" class="i"><use href="#i-comment" /></svg></button>
+            <button class="share"><svg aria-hidden="true" class="i"><use href="#i-lock" /></svg>Share</button>
+            <button aria-label="More document actions"><svg aria-hidden="true" class="i"><use href="#i-more" /></svg></button>
+          </div>
+        </div>
+        <div class="tools" role="toolbar" aria-label="Formatting">
+          <button aria-label="Undo" data-keys="Mod+Z"><svg aria-hidden="true" class="i"><use href="#i-undo" /></svg></button>
+          <button aria-label="Redo" data-keys="Mod+Y" data-keys-mac="Mod+Shift+Z" disabled><svg aria-hidden="true" class="i"><use href="#i-redo" /></svg></button>
+          <span class="rule-v"></span>
+          <button class="menu" aria-haspopup="listbox">Paragraph<svg aria-hidden="true" class="i"><use href="#i-down" /></svg></button>
+          <span class="rule-v"></span>
+          <button aria-label="Bold" aria-pressed="true" data-keys="Mod+B"><svg aria-hidden="true" class="i"><use href="#i-bold" /></svg></button>
+          <button aria-label="Italic" aria-pressed="false" data-keys="Mod+I"><svg aria-hidden="true" class="i"><use href="#i-italic" /></svg></button>
+          <button aria-label="Underline" aria-pressed="false" data-keys="Mod+U"><svg aria-hidden="true" class="i"><use href="#i-under" /></svg></button>
+          <button aria-label="Insert link" data-keys="Mod+K"><svg aria-hidden="true" class="i"><use href="#i-link" /></svg></button>
+          <button aria-label="Bulleted list"><svg aria-hidden="true" class="i"><use href="#i-list" /></svg></button>
+          <button class="menu end" aria-haspopup="menu" aria-label="Mode: editing"><svg aria-hidden="true" class="i"><use href="#i-pen" /></svg>Editing<svg aria-hidden="true" class="i"><use href="#i-down" /></svg></button>
+        </div>
+        <article class="page" data-rich tabindex="0" aria-label="Q3 roadmap document, editing">
+          <svg class="landscape" viewBox="0 0 920 232" role="img" aria-label="Sunset at Ridgeline Lake"><use href="#valley" /></svg>
+          <h1>Q3 roadmap</h1>
+          <div class="by">
+            <span class="person"><svg aria-hidden="true" class="picture"><use href="#nina" /></svg></span>Nina Vale<span class="rule-v"></span>July – September 2026
+          </div>
+          <p>
+            This quarter, we’re taking Ridgeline off the grid. Hikers should be able to
+            <mark>plan a route, save a map, and find their way back</mark> <strong class="sel">without a signal</strong>.<button
+              class="anchor" aria-label="Open Theo’s comment about offline maps, linked to his message in design-review"
+              aria-describedby="offline-maps-text">
+              <svg aria-hidden="true" class="i"><use href="#i-comment" /></svg>
+            </button>
+          </p>
+          <h2>Launch milestones</h2>
+          <table>
+            <thead><tr><th>Deliverable</th><th>Owner</th><th>Target date</th></tr></thead>
+            <tbody>
+              <tr>
+                <td>Offline maps beta</td>
+                <td><div class="row"><span class="person"><svg aria-hidden="true" class="picture"><use href="#theo" /></svg></span>Theo</div></td>
+                <td><span class="remote">Jul 12<b>Nina</b></span></td>
+              </tr>
+              <tr>
+                <td>Field guide redesign</td>
+                <td><div class="row"><span class="person"><svg aria-hidden="true" class="picture"><use href="#mira" /></svg></span>Mira</div></td>
+                <td>Aug 6</td>
+              </tr>
+              <tr>
+                <td>Route sharing</td>
+                <td><div class="row"><span class="person"><svg aria-hidden="true" class="picture"><use href="#eli" /></svg></span>Eli</div></td>
+                <td>Sep 15</td>
+              </tr>
+            </tbody>
+          </table>
+          <h2>Before the field trip</h2>
+          <div class="check" role="checkbox" aria-checked="true" tabindex="0">
+            <span class="box" aria-hidden="true"><svg class="i"><use href="#i-check" /></svg></span>Confirm the test route with our trail guides
+          </div>
+          <div class="check" role="checkbox" aria-checked="false" tabindex="0">
+            <span class="box" aria-hidden="true"><svg class="i"><use href="#i-check" /></svg></span>Download the full map pack on both mobile platforms
+          </div>
+        </article>
+        <div class="footer">
+          <svg aria-hidden="true" class="i saved"><use href="#i-cloud" /></svg>Saved
+          <div class="row zoom">
+            <button aria-label="Zoom out" data-keys="Mod+Minus"><svg aria-hidden="true" class="i"><use href="#i-minus" /></svg></button>
+            <span aria-label="Zoom 100%">100%</span>
+            <button aria-label="Zoom in" data-keys="Mod+Plus"><svg aria-hidden="true" class="i"><use href="#i-plus" /></svg></button>
+          </div>
+        </div>
+      </section>
+
+      <!-- #chat-split: second Chat pane. Under the 520px rule, so its directory is an overlay. ----- -->
+      <section class="pane chat2" data-side="Right" aria-label="Right pane">
+        <div class="tabs" role="tablist" aria-label="Right pane tabs">
+          <div class="tab current" data-feature="chat">
+            <button class="tab-open" role="tab" aria-selected="true">
+              <span class="person"><svg aria-hidden="true" class="picture"><use href="#theo" /></svg><span class="status" aria-hidden="true"></span></span><span>Theo Park</span>
+            </button>
+            <button class="close" aria-label="Close Theo Park"><svg aria-hidden="true" class="i"><use href="#i-x" /></svg></button>
+          </div>
+          <div class="tab" data-feature="drive">
+            <button class="tab-open" role="tab" aria-selected="false">
+              <svg aria-hidden="true" class="i"><use href="#f-drive" /></svg><span>Q3 roadmap</span>
+            </button>
+            <button class="close" aria-label="Close Q3 roadmap"><svg aria-hidden="true" class="i"><use href="#i-x" /></svg></button>
+          </div>
+          <div class="tab" data-feature="drive">
+            <button class="tab-open" role="tab" aria-selected="false">
+              <svg aria-hidden="true" class="i"><use href="#f-drive" /></svg><span>Ridgeline field guide.pdf</span>
+            </button>
+            <button class="close" aria-label="Close Ridgeline field guide.pdf"><svg aria-hidden="true" class="i"><use href="#i-x" /></svg></button>
+          </div>
+          <button aria-label="New tab" data-open-palette><svg aria-hidden="true" class="i"><use href="#i-plus" /></svg></button>
+          <button class="end" aria-label="Split pane"><svg aria-hidden="true" class="i"><use href="#i-split" /></svg></button>
+          <button aria-label="All tabs"><svg aria-hidden="true" class="i"><use href="#i-down" /></svg></button>
+        </div>
+        <div class="chat-view">
+          <nav class="directory" id="directory-2" aria-label="Conversations" hidden>
+            <div class="dirhead">
+              <label class="filter">
+                <svg aria-hidden="true" class="i"><use href="#i-search" /></svg>
+                <input placeholder="Find a conversation" aria-label="Find a conversation" />
+              </label>
+            </div>
+            <ul class="foryou-list">
+              <li><button class="navrow unread foryou" aria-label="For you, 4 items addressed to you">
+                <svg aria-hidden="true" class="i"><use href="#i-at" /></svg>For you<span class="badge foryou-count" aria-hidden="true">4</span>
+              </button></li>
+            </ul>
+            <div class="group-head">
+              <button class="listhead" aria-expanded="true"><svg aria-hidden="true" class="i"><use href="#i-down" /></svg>Channels</button>
+            </div>
+            <ul>
+              <li><button class="navrow unread" aria-label="general, unread"><svg aria-hidden="true" class="i"><use href="#i-hash" /></svg>general<span class="dot" aria-hidden="true"></span></button></li>
+              <li><button class="navrow" aria-label="design-review, call in progress"><svg aria-hidden="true" class="i"><use href="#i-hash" /></svg>design-review<svg aria-hidden="true" class="i wave"><use href="#i-wave" /></svg></button></li>
+              <li><button class="navrow unread" aria-label="engineering, 2 mentions"><svg aria-hidden="true" class="i"><use href="#i-hash" /></svg>engineering<span class="badge" aria-hidden="true">2</span></button></li>
+            </ul>
+            <div class="group-head dms">
+              <button class="listhead" aria-expanded="true"><svg aria-hidden="true" class="i"><use href="#i-down" /></svg>Direct messages</button>
+            </div>
+            <ul>
+              <li><button class="navrow theo-row" aria-current="page" aria-label="Theo Park, online, 1 direct message"><span class="person"><svg aria-hidden="true" class="picture"><use href="#theo" /></svg><span class="status" aria-hidden="true"></span></span>Theo Park<span class="badge theo-badge" aria-hidden="true">1</span></button></li>
+              <li><button class="navrow" aria-label="Liv Chen, away"><span class="person"><svg aria-hidden="true" class="picture"><use href="#liv" /></svg><span class="status away" aria-hidden="true"></span></span>Liv Chen</button></li>
+            </ul>
+          </nav>
+          <section class="conversation" aria-label="Theo Park">
+            <div class="panehead">
+              <button class="toggle-list" aria-expanded="false" aria-controls="directory-2" aria-label="Show conversation list">
+                <svg aria-hidden="true" class="i big"><use href="#i-side" /></svg>
+              </button>
+              <span class="person"><svg aria-hidden="true" class="picture"><use href="#theo" /></svg><span class="status" aria-hidden="true"></span></span>
+              <h1>Theo Park</h1><small>Online</small>
+              <div class="tools-end">
+                <button aria-label="Start a call with Theo"><svg aria-hidden="true" class="i"><use href="#i-video" /></svg></button>
+                <button aria-label="Find in conversation" data-keys="Mod+F"><svg aria-hidden="true" class="i"><use href="#i-search" /></svg></button>
+                <button aria-label="More conversation actions"><svg aria-hidden="true" class="i"><use href="#i-more" /></svg></button>
+              </div>
+            </div>
+            <div class="date">Today, June 24</div>
+            <article class="message" tabindex="0" aria-label="Theo Park, 9:48 AM, voice message, 42 seconds">
+              <div class="gutter"><time datetime="2026-06-24T09:48">9:48</time></div>
+              <span class="person"><svg aria-hidden="true" class="picture"><use href="#theo" /></svg></span>
+              <div class="body">
+                <h2>Theo Park</h2>
+                <div class="voice">
+                  <button class="play" aria-label="Play voice message, 42 seconds, 16 seconds played"><svg aria-hidden="true" class="i"><use href="#i-play" /></svg></button>
+                  <svg class="bars" viewBox="0 0 184 20" aria-hidden="true"><rect class="played" x="0" y="7" width="2" height="6" /><rect class="played" x="4" y="5" width="2" height="10" /><rect class="played" x="8" y="2" width="2" height="16" /><rect class="played" x="12" y="4" width="2" height="12" /><rect class="played" x="16" y="7" width="2" height="6" /><rect class="played" x="20" y="5" width="2" height="10" /><rect class="played" x="24" y="4" width="2" height="12" /><rect class="played" x="28" y="2" width="2" height="16" /><rect class="played" x="32" y="5" width="2" height="10" /><rect class="played" x="36" y="7" width="2" height="6" /><rect class="played" x="40" y="4" width="2" height="12" /><rect class="played" x="44" y="2" width="2" height="16" /><rect class="played" x="48" y="4" width="2" height="12" /><rect class="played" x="52" y="5" width="2" height="10" /><rect class="played" x="56" y="7" width="2" height="6" /><rect class="played" x="60" y="7" width="2" height="6" /><rect class="played" x="64" y="5" width="2" height="10" /><rect class="played" x="68" y="4" width="2" height="12" /><rect x="72" y="2" width="2" height="16" /><rect x="76" y="2" width="2" height="16" /><rect x="80" y="4" width="2" height="12" /><rect x="84" y="5" width="2" height="10" /><rect x="88" y="7" width="2" height="6" /><rect x="92" y="5" width="2" height="10" /><rect x="96" y="4" width="2" height="12" /><rect x="100" y="5" width="2" height="10" /><rect x="104" y="7" width="2" height="6" /><rect x="108" y="7" width="2" height="6" /><rect x="112" y="5" width="2" height="10" /><rect x="116" y="2" width="2" height="16" /><rect x="120" y="4" width="2" height="12" /><rect x="124" y="5" width="2" height="10" /><rect x="128" y="4" width="2" height="12" /><rect x="132" y="7" width="2" height="6" /><rect x="136" y="5" width="2" height="10" /><rect x="140" y="2" width="2" height="16" /><rect x="144" y="5" width="2" height="10" /><rect x="148" y="7" width="2" height="6" /><rect x="152" y="4" width="2" height="12" /><rect x="156" y="5" width="2" height="10" /><rect x="160" y="7" width="2" height="6" /><rect x="164" y="7" width="2" height="6" /><rect x="168" y="5" width="2" height="10" /><rect x="172" y="4" width="2" height="12" /><rect x="176" y="7" width="2" height="6" /><rect x="180" y="7" width="2" height="6" /></svg>
+                  <span aria-hidden="true">0:16 / 0:42</span>
+                </div>
+              </div>
+            </article>
+            <article class="message" tabindex="0" aria-label="Eli Rowan, 9:52 AM">
+              <div class="gutter"><time datetime="2026-06-24T09:52">9:52</time></div>
+              <span class="person"><svg aria-hidden="true" class="picture"><use href="#eli" /></svg></span>
+              <div class="body">
+                <h2>Eli Rowan</h2>
+                <p>How big is the offline tile pack for the lake loop? Guides will be on older phones.</p>
+              </div>
+            </article>
+            <!-- First view of this DM: the New line shows in the unfocused pane too. -->
+            <div class="new" role="separator" aria-label="New messages">New</div>
+            <article class="message" tabindex="0" aria-label="Theo Park, 10:30 AM">
+              <div class="gutter"><time datetime="2026-06-24T10:30">10:30</time></div>
+              <span class="person"><svg aria-hidden="true" class="picture"><use href="#theo" /></svg></span>
+              <div class="body">
+                <h2>Theo Park</h2>
+                <p>About 180 MB at full detail. I can cut it to 60 MB by dropping the satellite layer below zoom 14.</p>
+              </div>
+            </article>
+            <div class="compose push-end">
+              <input aria-label="Message Theo Park" placeholder="Message Theo Park" data-rich />
+              <div class="row">
+                <button aria-label="Add to message" aria-haspopup="menu" aria-expanded="false"><svg aria-hidden="true" class="i"><use href="#i-plus" /></svg></button>
+                <button aria-label="Formatting"><svg aria-hidden="true" class="i"><use href="#i-type" /></svg></button>
+                <button aria-label="Emoji"><svg aria-hidden="true" class="i"><use href="#i-smile" /></svg></button>
+                <button aria-label="Mention someone"><svg aria-hidden="true" class="i"><use href="#i-at" /></svg></button>
+                <button class="end" aria-label="Send" disabled><svg aria-hidden="true" class="i"><use href="#i-send" /></svg></button>
+              </div>
+            </div>
+          </section>
+        </div>
+      </section>
+    </main>
+
+    <!-- Thread overlay: drawn by script between a linked message and its comment anchor. -->
+    <svg class="threadline" id="threadline" aria-hidden="true" hidden>
+      <path d="" /><circle r="3" /><circle r="3" />
+    </svg>
+
+    <!-- Account and presence popover (#account) -->
+    <div class="popover account" id="account" role="menu" aria-label="Account" hidden>
+      <div class="who">
+        <span class="person"><svg aria-hidden="true" class="picture"><use href="#eli" /></svg><span class="status" aria-hidden="true"></span></span>
+        <div>
+          <b>Eli Rowan</b>
+          <button role="menuitem"><svg aria-hidden="true" class="i"><use href="#i-pen" /></svg>Set a status message</button>
+        </div>
+      </div>
+      <div class="sep" role="separator"></div>
+      <button class="item" role="menuitemradio" aria-checked="true">
+        <span class="person"><span class="status" aria-hidden="true"></span></span>Online
+        <svg aria-hidden="true" class="i check-i"><use href="#i-check" /></svg>
+      </button>
+      <button class="item" role="menuitemradio" aria-checked="false">
+        <span class="person"><span class="status away" aria-hidden="true"></span></span>Away
+        <svg aria-hidden="true" class="i check-i"><use href="#i-check" /></svg>
+      </button>
+      <button class="item" role="menuitemradio" aria-checked="false">
+        <span class="person"><span class="status dnd" aria-hidden="true"></span></span>Do not disturb<span class="meta">Mentions only</span>
+      </button>
+      <button class="item" role="menuitemradio" aria-checked="false">
+        <span class="person"><span class="status offline" aria-hidden="true"></span></span>Invisible
+        <svg aria-hidden="true" class="i check-i"><use href="#i-check" /></svg>
+      </button>
+      <div class="sep" role="separator"></div>
+      <button class="item" role="menuitem">
+        <svg aria-hidden="true" class="i"><use href="#i-mic" /></svg>Microphone<span class="meta">Desk mic<svg aria-hidden="true" class="i"><use href="#i-right" /></svg></span>
+      </button>
+      <button class="item" role="menuitem">
+        <svg aria-hidden="true" class="i"><use href="#i-headphones" /></svg>Speaker<span class="meta">Headset<svg aria-hidden="true" class="i"><use href="#i-right" /></svg></span>
+      </button>
+      <div class="sep" role="separator"></div>
+      <button class="item" role="menuitemcheckbox" aria-checked="false" id="toggle-servers">
+        <svg aria-hidden="true" class="i"><use href="#i-servers" /></svg>Show server list<span class="switch" aria-hidden="true"></span>
+      </button>
+      <button class="item" role="menuitem" data-keys="Mod+Comma">
+        <svg aria-hidden="true" class="i"><use href="#i-settings" /></svg>Settings<kbd>Ctrl+,</kbd>
+      </button>
+      <button class="item" role="menuitem">
+        <svg aria-hidden="true" class="i"><use href="#i-exit" /></svg>Sign out
+      </button>
+    </div>
+
+    <!-- Jump palette (#palette): Mod+K outside formatting fields, Mod+Shift+K anywhere. Modal. -->
+    <div class="scrim" id="palette-scrim" hidden>
+      <div class="popover palette" role="dialog" aria-modal="true" aria-label="Jump to">
+        <label class="palette-field">
+          <svg aria-hidden="true" class="i big"><use href="#i-search" /></svg>
+          <input id="palette-input" role="combobox" aria-expanded="true" aria-controls="palette-list"
+                 aria-autocomplete="list" aria-activedescendant="opt-0"
+                 placeholder="Jump to a conversation, document or server" />
+          <span class="hint">Search messages <kbd data-keys="Mod+Shift+F">Ctrl+Shift+F</kbd></span>
+        </label>
+        <div role="listbox" id="palette-list" aria-label="Results">
+          <div role="group" aria-labelledby="g-you">
+            <div role="presentation" id="g-you">For you</div>
+            <div role="option" id="opt-0" aria-selected="true" data-name="engineering" data-go="#row-engineering"><svg aria-hidden="true" class="i"><use href="#i-hash" /></svg>engineering<span class="meta end">2 mentions</span><span class="badge" aria-hidden="true">2</span></div>
+            <div role="option" id="opt-1" aria-selected="false" class="theo-opt" data-name="Theo Park" data-go="#row-theo"><span class="person"><svg aria-hidden="true" class="picture"><use href="#theo" /></svg><span class="status" aria-hidden="true"></span></span>Theo Park<span class="meta end">Direct message</span><span class="badge" aria-hidden="true">1</span></div>
+            <div role="option" id="opt-2" aria-selected="false" data-name="Mira’s reply to your thread"><svg aria-hidden="true" class="i"><use href="#i-reply" /></svg>Mira replied to your thread<span class="meta end">design-review</span><span class="badge" aria-hidden="true">1</span></div>
+            <div role="option" id="opt-3" aria-selected="false" data-name="Reactions to your message"><svg aria-hidden="true" class="i"><use href="#i-react" /></svg>Theo and 2 others reacted to your message<span class="meta end">design-review</span></div>
+            <div role="option" id="opt-4" aria-selected="false" data-name="Review requests"><svg aria-hidden="true" class="i"><use href="#f-github" /></svg>Review requests on offline-tiles<span class="meta end">GitHub</span><span class="badge" aria-hidden="true">2</span></div>
+          </div>
+          <div role="group" aria-labelledby="g-recent">
+            <div role="presentation" id="g-recent">Recent</div>
+            <div role="option" id="opt-5" aria-selected="false" data-name="general"><svg aria-hidden="true" class="i"><use href="#i-hash" /></svg>general<span class="dot" aria-hidden="true"></span></div>
+            <div role="option" id="opt-6" aria-selected="false" data-name="design-review" data-go="#composer"><svg aria-hidden="true" class="i"><use href="#i-hash" /></svg>design-review<span class="meta end">Open in left pane</span></div>
+            <div role="option" id="opt-7" aria-selected="false" data-name="Nina Vale"><span class="person"><svg aria-hidden="true" class="picture"><use href="#nina" /></svg><span class="status" aria-hidden="true"></span></span>Nina Vale</div>
+          </div>
+          <div role="group" aria-labelledby="g-docs">
+            <div role="presentation" id="g-docs">Documents</div>
+            <div role="option" id="opt-8" aria-selected="false" data-name="Q3 roadmap" data-go="#tab-q3"><svg aria-hidden="true" class="i"><use href="#f-drive" /></svg>Q3 roadmap<span class="meta end">Drive › Planning</span></div>
+            <div role="option" id="opt-9" aria-selected="false" data-name="Field trip itinerary and packing list"><svg aria-hidden="true" class="i"><use href="#f-notes" /></svg>Field trip itinerary and packing list<span class="meta end">Notes</span></div>
+            <div role="option" id="opt-10" aria-selected="false" data-name="Launch board"><svg aria-hidden="true" class="i"><use href="#f-board" /></svg>Launch board<span class="meta end">Board</span></div>
+          </div>
+          <div role="group" aria-labelledby="g-servers">
+            <div role="presentation" id="g-servers">Servers</div>
+            <div role="option" id="opt-11" aria-selected="false" data-name="North Bay"><span class="monogram" aria-hidden="true">NB</span>North Bay<kbd class="meta end" data-keys="Mod+Shift+2" data-keys-mac="Ctrl+Mod+2">Ctrl+Shift+2</kbd><span class="badge" aria-hidden="true">2</span></div>
+            <div role="option" id="opt-12" aria-selected="false" data-name="Open Trail"><span class="monogram" aria-hidden="true">OT</span>Open Trail<kbd class="meta end" data-keys="Mod+Shift+3" data-keys-mac="Ctrl+Mod+3">Ctrl+Shift+3</kbd><span class="dot" aria-hidden="true"></span></div>
+            <div role="option" id="opt-13" aria-selected="false" data-name="Fieldwork"><span class="monogram" aria-hidden="true">FW</span>Fieldwork<kbd class="meta end" data-keys="Mod+Shift+4" data-keys-mac="Ctrl+Mod+4">Ctrl+Shift+4</kbd></div>
+          </div>
+          <p class="palette-empty" hidden>Nothing matches. Search message text with <kbd data-keys="Mod+Shift+F">Ctrl+Shift+F</kbd>.</p>
+        </div>
+        <div class="palette-foot" aria-hidden="true">
+          <span><kbd>↑↓</kbd>Move</span><span><kbd data-keys="Enter">Enter</kbd>Open</span><span><kbd data-keys="Mod+Enter">Ctrl+Enter</kbd>New tab</span><span><kbd data-keys="Shift+Enter">Shift+Enter</kbd>Other pane</span><span><kbd data-keys="Escape">Esc</kbd>Close</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="sr-only" id="announce" role="status" aria-live="polite"></div>
+
+    <script>
+      const $ = (s, r = document) => r.querySelector(s);
+      const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+      const body = document.body;
+      const announce = (msg) => ($("#announce").textContent = msg);
+
+      /* Platform ------------------------------------------------------------------------------------ */
+      // ?mac forces macOS rendering for review. mod = isMac ? metaKey : ctrlKey, so plain Ctrl+K in a
+      // macOS text field keeps Cocoa's "kill to end of line".
+      const isMac =
+        new URLSearchParams(location.search).has("mac") ||
+        /mac/i.test((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "");
+      const modOf = (e) => (isMac ? e.metaKey : e.ctrlKey);
+
+      // Shortcut specs: "Mod" = Ctrl / ⌘, "Ctrl" = the Control key on both, plus Alt and Shift.
+      const KEY_LABEL = {
+        Comma: ",", Backslash: "\\", BracketLeft: "[", BracketRight: "]", ArrowLeft: "←", ArrowRight: "→",
+        Minus: "-", Plus: "+", Escape: "Esc", Enter: isMac ? "↩" : "Enter",
+      };
+      const KEY_ARIA = { Comma: ",", Backslash: "\\", BracketLeft: "[", BracketRight: "]", Minus: "-", Plus: "Plus" };
+      function parse(spec) {
+        const parts = spec.split("+");
+        return { key: parts.pop(), mods: parts };
+      }
+      function keyLabel(spec) {
+        const { key, mods } = parse(spec);
+        const k = KEY_LABEL[key] || key;
+        if (isMac) {
+          const glyph = { Ctrl: "⌃", Alt: "⌥", Shift: "⇧", Mod: "⌘" };
+          return ["Ctrl", "Alt", "Shift", "Mod"].filter((m) => mods.includes(m)).map((m) => glyph[m]).join("") + k;
+        }
+        const name = { Mod: "Ctrl", Ctrl: "Ctrl", Alt: "Alt", Shift: "Shift" };
+        return [...["Mod", "Ctrl", "Alt", "Shift"].filter((m) => mods.includes(m)).map((m) => name[m]), k].join("+");
+      }
+      function keyAria(spec) {
+        const { key, mods } = parse(spec);
+        const name = { Mod: isMac ? "Meta" : "Control", Ctrl: "Control", Alt: "Alt", Shift: "Shift" };
+        return [...["Mod", "Ctrl", "Alt", "Shift"].filter((m) => mods.includes(m)).map((m) => name[m]), KEY_ARIA[key] || key].join("+");
+      }
+      // Tabs: Alt+1…9 on Windows/Linux, ⌘1…9 on macOS.
+      $$(".tabs").forEach((strip) =>
+        $$(".tab-open", strip).forEach((t, i) => {
+          if (i > 8) return;
+          t.dataset.keys = `Alt+${i + 1}`;
+          t.dataset.keysMac = `Mod+${i + 1}`;
+        }),
+      );
+      $$("[data-keys]").forEach((el) => {
+        const spec = (isMac && el.dataset.keysMac) || el.dataset.keys;
+        if (el.tagName === "KBD") {
+          el.textContent = keyLabel(spec);
+          return;
+        }
+        el.setAttribute("aria-keyshortcuts", keyAria(spec));
+        $$(":scope > .tip kbd, :scope > kbd", el).forEach((k) => {
+          if (!k.dataset.keys) k.textContent = keyLabel(spec);
+        });
+      });
+
+      /* Pane focus: line, active tab, rail selection and accessible state move together ----------------- */
+      const panes = $$(".pane");
+      const visible = (el) => !!el && el.offsetParent !== null;
+      function setFocusedPane(pane) {
+        if (!pane) return;
+        panes.forEach((p) => {
+          const on = p === pane;
+          p.classList.toggle("focused", on);
+          p.setAttribute("aria-label", `${p.dataset.side} pane${on ? ", focused" : ""}`);
+        });
+        const feature = $(".tab.current", pane)?.dataset.feature;
+        $$(".rail > button[data-feature]").forEach((b) => {
+          if (b.dataset.feature === feature) b.setAttribute("aria-current", "page");
+          else b.removeAttribute("aria-current");
+        });
+      }
+      document.addEventListener("focusin", (e) => setFocusedPane(e.target.closest && e.target.closest(".pane")));
+      document.addEventListener("pointerdown", (e) => setFocusedPane(e.target.closest && e.target.closest(".pane")), true);
+      const focusTargetIn = (pane) =>
+        $(".page", pane) || $(".directory.overlay:not([hidden]) input", pane) || $("[data-rich]", pane) || $(".tab.current .tab-open", pane);
+
+      // Rail click: focus the feature's tab where it is already current. Otherwise it would open the
+      // last-used view in a new tab, which this static mockup only announces.
+      $$(".rail > button[data-feature]").forEach((b) =>
+        b.addEventListener("click", () => {
+          const pane = panes.filter(visible).find((p) => $(".tab.current", p)?.dataset.feature === b.dataset.feature);
+          if (pane) focusTargetIn(pane).focus();
+          else announce(`${b.getAttribute("aria-label").split(",")[0]} would open in a new tab in the focused pane`);
+        }),
+      );
+
+      /* Popovers -------------------------------------------------------------------------------------- */
+      const server = $(".server"), elsewhere = $(".elsewhere"), switcher = $("#switcher");
+      const userBtn = $(".rail .user"), account = $("#account");
+      const addBtn = $(".compose .add"), composeMenu = $("#compose-menu");
+      const scrim = $("#palette-scrim"), pInput = $("#palette-input");
+      let returnFocus = null;
+
+      function setSwitcher(open) {
+        switcher.hidden = !open;
+        server.setAttribute("aria-expanded", String(open));
+        elsewhere.setAttribute("aria-expanded", String(open));
+      }
+      function setAccount(open) {
+        account.hidden = !open;
+        userBtn.setAttribute("aria-expanded", String(open));
+      }
+      function setComposeMenu(open) {
+        composeMenu.hidden = !open;
+        addBtn.setAttribute("aria-expanded", String(open));
+      }
+      function setPalette(open, restore = true) {
+        if (open && scrim.hidden) returnFocus = document.activeElement;
+        scrim.hidden = !open;
+        // Modal containment: everything behind the dialog is inert while it is open.
+        $$("body > header, body > main, #account, #threadline").forEach((el) => (el.inert = open));
+        if (open) {
+          setSwitcher(false);
+          setAccount(false);
+          setComposeMenu(false);
+          pInput.focus();
+        } else {
+          if (restore && returnFocus && returnFocus !== body) returnFocus.focus();
+          returnFocus = null;
+        }
+      }
+      server.onclick = () => setSwitcher(switcher.hidden);
+      elsewhere.onclick = () => setSwitcher(switcher.hidden);
+      userBtn.onclick = () => setAccount(account.hidden);
+      addBtn.onclick = () => {
+        setComposeMenu(composeMenu.hidden);
+        if (!composeMenu.hidden) $(".item", composeMenu).focus();
+      };
+      $$("[data-open-palette]").forEach((b) => (b.onclick = () => setPalette(true)));
+      scrim.addEventListener("mousedown", (e) => e.target === scrim && setPalette(false));
+      document.addEventListener("mousedown", (e) => {
+        if (!e.target.closest(".workspace")) setSwitcher(false);
+        if (!e.target.closest("#account, .rail .user")) setAccount(false);
+        if (!e.target.closest(".compose")) setComposeMenu(false);
+        if (!e.target.closest(".directory.overlay, .toggle-list")) closeOverlays(false);
+      });
+      // Menus: arrow keys move between items (WAI-ARIA menu pattern).
+      $$('.popover[role="menu"]').forEach((menu) =>
+        menu.addEventListener("keydown", (e) => {
+          if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+          e.preventDefault();
+          const items = $$('[role^="menuitem"]', menu);
+          const i = items.indexOf(document.activeElement);
+          items[(i + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length].focus();
+        }),
+      );
+
+      /* Server list (account → Show server list) ---------------------------------------------------- */
+      const serverToggle = $("#toggle-servers");
+      function setServerList(on) {
+        body.classList.toggle("servers-on", on);
+        serverToggle.setAttribute("aria-checked", String(on));
+      }
+      serverToggle.onclick = () => {
+        const on = !body.classList.contains("servers-on");
+        setServerList(on);
+        try { localStorage.setItem("aulora.serverList", on ? "1" : "0"); } catch {}
+      };
+      const storedServerList = () => {
+        try { return localStorage.getItem("aulora.serverList") === "1"; } catch { return false; }
+      };
+
+      /* Palette: filter, arrows, Enter, Mod+Enter, Shift+Enter --------------------------------------- */
+      const options = $$('[role="option"]', scrim);
+      const visibleOptions = () => options.filter((o) => !o.hidden);
+      function select(opt) {
+        options.forEach((o) => o.setAttribute("aria-selected", String(o === opt)));
+        if (opt) pInput.setAttribute("aria-activedescendant", opt.id);
+        else pInput.removeAttribute("aria-activedescendant");
+      }
+      function filterPalette() {
+        const q = pInput.value.trim().toLowerCase();
+        options.forEach((o) => (o.hidden = !!o.dataset.gone || (!!q && !o.textContent.toLowerCase().includes(q))));
+        $$('[role="group"]', scrim).forEach((g) => (g.hidden = !$$('[role="option"]', g).some((o) => !o.hidden)));
+        $(".palette-empty").hidden = visibleOptions().length > 0;
+        select(visibleOptions()[0]);
+      }
+      function activate(opt, how) {
+        const target = opt.dataset.go && $(opt.dataset.go);
+        setPalette(false, !target);
+        if (target) target.focus();
+        const where = how === "tab" ? " in a new tab" : how === "other" ? " in the other pane" : "";
+        announce(`Opened ${opt.dataset.name}${where}`);
+      }
+      const howOf = (e) => (e.shiftKey ? "other" : modOf(e) ? "tab" : "here");
+      pInput.addEventListener("input", filterPalette);
+      pInput.addEventListener("keydown", (e) => {
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+          e.preventDefault();
+          const opts = visibleOptions();
+          if (!opts.length) return;
+          const i = opts.findIndex((o) => o.getAttribute("aria-selected") === "true");
+          select(opts[(i + (e.key === "ArrowDown" ? 1 : opts.length - 1)) % opts.length]);
+        } else if (e.key === "Enter") {
+          e.preventDefault();
+          const opt = visibleOptions().find((o) => o.getAttribute("aria-selected") === "true");
+          if (opt) activate(opt, howOf(e));
+        }
+      });
+      // The field is the dialog's only tab stop (options use aria-activedescendant), so Tab stays put.
+      scrim.addEventListener("keydown", (e) => {
+        if (e.key === "Tab") {
+          e.preventDefault();
+          pInput.focus();
+        }
+      });
+      options.forEach((o) => {
+        o.addEventListener("mousemove", () => select(o));
+        o.addEventListener("click", (e) => activate(o, howOf(e)));
+      });
+
+      /* Directory: per-pane memory, 520px auto-collapse, overlay ------------------------------------- */
+      const DIRECTORY = 224, MIN_CONVERSATION = 520;
+      const DEFAULT_OPEN = { "directory-1": true, "directory-2": false };
+      const dirState = new Map();
+      const readPref = (id) => {
+        try {
+          const v = localStorage.getItem("aulora.dir." + id);
+          return v === null ? DEFAULT_OPEN[id] : v === "1";
+        } catch {
+          return DEFAULT_OPEN[id];
+        }
+      };
+      const writePref = (id, open) => {
+        try { localStorage.setItem("aulora.dir." + id, open ? "1" : "0"); } catch {}
+      };
+      function layoutDirectory(view) {
+        const dir = $(".directory", view), toggle = $(".toggle-list", view);
+        const st = dirState.get(dir.id) || { narrow: false, overlay: false };
+        if (!visible(view)) return;
+        st.narrow = view.clientWidth - DIRECTORY < MIN_CONVERSATION;
+        if (!st.narrow) st.overlay = false;
+        const open = st.narrow ? st.overlay : readPref(dir.id);
+        dir.classList.toggle("overlay", st.narrow);
+        dir.hidden = !open;
+        toggle.setAttribute("aria-expanded", String(open));
+        toggle.setAttribute("aria-label", open ? "Hide conversation list" : "Show conversation list");
+        dirState.set(dir.id, st);
+      }
+      function setOverlay(view, open, focus = true) {
+        const dir = $(".directory", view);
+        dirState.get(dir.id).overlay = open;
+        layoutDirectory(view);
+        if (focus) (open ? $("input", dir) : $(".toggle-list", view)).focus();
+      }
+      function closeOverlays(focus) {
+        let closed = false;
+        $$(".chat-view").forEach((v) => {
+          const st = dirState.get($(".directory", v).id);
+          if (st && st.overlay) {
+            setOverlay(v, false, focus);
+            closed = true;
+          }
+        });
+        return closed;
+      }
+      $$(".toggle-list").forEach((t) =>
+        t.addEventListener("click", () => {
+          const view = t.closest(".chat-view"), dir = $(".directory", view);
+          const st = dirState.get(dir.id);
+          if (st && st.narrow) setOverlay(view, !st.overlay);
+          else {
+            writePref(dir.id, dir.hidden);
+            layoutDirectory(view);
+          }
+        }),
+      );
+      const ro = new ResizeObserver((entries) => {
+        entries.forEach((en) => layoutDirectory(en.target));
+        drawThread();
+      });
+      $$(".chat-view").forEach((v) => {
+        layoutDirectory(v);
+        ro.observe(v);
+      });
+
+      /* Read state: visible in some pane AND the window has OS focus ---------------------------------- */
+      let split = false, theoRead = false;
+      function renderCounts() {
+        const n = theoRead ? 3 : 4;
+        $("#chat-count").textContent = n;
+        $('.rail [data-feature="chat"]').setAttribute("aria-label", `Chat, ${n} for you, more unread`);
+        $$(".foryou").forEach((r) => r.setAttribute("aria-label", `For you, ${n} items addressed to you`));
+        $$(".foryou-count").forEach((b) => (b.textContent = n));
+        $$(".theo-badge").forEach((b) => (b.hidden = theoRead));
+        $$(".theo-row").forEach((r) => {
+          r.classList.toggle("unread", !theoRead);
+          r.setAttribute("aria-label", theoRead ? "Theo Park, online" : "Theo Park, online, 1 direct message");
+        });
+        const opt = $(".theo-opt");
+        opt.dataset.gone = theoRead ? "1" : "";
+        if (!theoRead) delete opt.dataset.gone;
+        filterPalette();
+      }
+      function checkRead() {
+        if (split && !theoRead && document.hasFocus()) {
+          theoRead = true;
+          renderCounts();
+        }
+      }
+      window.addEventListener("focus", checkRead);
+
+      /* Thread line: hover or focus either end draws it and highlights the other end ------------------ */
+      const threadline = $("#threadline"), linked = $("#offline-maps"), anchor = $(".page .anchor");
+      let msgHot = false, anchorHot = false;
+      function drawThread() {
+        const ends = visible(linked) && visible(anchor);
+        const fromMsg = msgHot || linked.classList.contains("hovered");
+        const show = ends && (fromMsg || anchorHot);
+        threadline.toggleAttribute("hidden", !show); // SVG elements have no .hidden property
+        anchor.classList.toggle("linked-hot", show && !anchorHot);
+        linked.classList.toggle("linked-hot", show && anchorHot && !fromMsg);
+        linked.classList.toggle("thread-on", show);
+        if (!show) return;
+        const b = body.getBoundingClientRect(), m = linked.getBoundingClientRect(), a = anchor.getBoundingClientRect();
+        const x1 = m.right - b.left - 4, y1 = m.top + m.height / 2 - b.top;
+        const x2 = a.left - b.left - 4, y2 = a.top + a.height / 2 - b.top;
+        const xm = (x1 + x2) / 2;
+        const [path, c1, c2] = threadline.children;
+        path.setAttribute("d", `M${x1} ${y1}C${xm} ${y1} ${xm} ${y2} ${x2} ${y2}`);
+        c1.setAttribute("cx", x1); c1.setAttribute("cy", y1);
+        c2.setAttribute("cx", x2); c2.setAttribute("cy", y2);
+      }
+      // The pointer takes over from the static .hovered stand-in as soon as it touches a message.
+      $$(".message").forEach((m) =>
+        m.addEventListener("pointerenter", () => {
+          $$(".message.hovered").forEach((h) => h.classList.remove("hovered"));
+          drawThread();
+        }),
+      );
+      const hot = (el, set) => {
+        el.addEventListener("pointerenter", () => { set(true); drawThread(); });
+        el.addEventListener("pointerleave", () => { set(el.matches(":focus-within")); drawThread(); });
+        el.addEventListener("focusin", () => { set(true); drawThread(); });
+        el.addEventListener("focusout", () => { set(el.matches(":hover")); drawThread(); });
+      };
+      hot(linked, (v) => (msgHot = v));
+      hot(anchor, (v) => (anchorHot = v));
+      window.addEventListener("resize", drawThread);
+      document.fonts.ready.then(drawThread); // text metrics move both ends
+
+      /* Checklist, call toggles ---------------------------------------------------------------------- */
+      $$('.check[role="checkbox"]').forEach((c) => {
+        const flip = () => c.setAttribute("aria-checked", String(c.getAttribute("aria-checked") !== "true"));
+        c.addEventListener("click", flip);
+        c.addEventListener("keydown", (e) => {
+          if (e.key === " ") {
+            e.preventDefault();
+            flip();
+          }
+        });
+      });
+      const togglePressed = (b) => b.setAttribute("aria-pressed", String(b.getAttribute("aria-pressed") !== "true"));
+      $$("#mute, #deafen").forEach((b) => b.addEventListener("click", () => togglePressed(b)));
+
+      /* Keyboard ------------------------------------------------------------------------------------- */
+      // Formatting fields own Mod+K as their native link command; the global handler steps aside and
+      // never calls preventDefault there. Link insertion itself is the editor component's job.
+      const ownsLink = (el) => el && el.closest && el.closest("[data-rich], [contenteditable]");
+      document.addEventListener("keydown", (e) => {
+        // AltGr (Ctrl+Alt on Windows) types characters such as { [ ] } on many layouts: never a shortcut.
+        if (e.getModifierState && e.getModifierState("AltGraph")) return;
+        if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.length === 1) return; // plain typing
+        const mod = modOf(e);
+        const k = e.key.toLowerCase();
+        const digit = /^Digit([1-9])$/.exec(e.code);
+        if (digit) {
+          const n = Number(digit[1]);
+          const only = (want) => ["ctrlKey", "metaKey", "altKey", "shiftKey"].every((m) => e[m] === want.includes(m));
+          const serverKey = isMac ? only(["ctrlKey", "metaKey"]) : only(["ctrlKey", "shiftKey"]);
+          const railKey = isMac ? only(["metaKey", "altKey"]) : only(["ctrlKey"]);
+          const tabKey = isMac ? only(["metaKey"]) : only(["altKey"]);
+          if (serverKey) {
+            e.preventDefault();
+            const item = $$('#switcher [role="menuitemradio"]')[n - 1];
+            if (item) announce(`Switching to ${[...item.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join("").trim()}`);
+          } else if (railKey) {
+            e.preventDefault();
+            $$(".rail > button[data-feature]")[n - 1]?.click();
+          } else if (tabKey) {
+            e.preventDefault();
+            $$(".tab-open", $(".pane.focused"))[n - 1]?.focus();
+          }
+          return;
+        }
+        if (mod && k === "k" && !e.altKey) {
+          if (!e.shiftKey && ownsLink(e.target)) return; // the editor's link command
+          e.preventDefault();
+          setPalette(true);
+        } else if (mod && !e.shiftKey && !e.altKey && k === "t") {
+          e.preventDefault();
+          setPalette(true);
+        } else if (mod && e.shiftKey && k === "f") {
+          e.preventDefault();
+          setPalette(false, false);
+          $("#search").focus();
+        } else if (mod && e.shiftKey && (k === "m" || k === "d")) {
+          e.preventDefault();
+          togglePressed($(k === "m" ? "#mute" : "#deafen"));
+        } else if (e.ctrlKey && !e.metaKey && e.key === "Tab") {
+          // Ctrl+Tab on every platform; ⌘Tab belongs to the OS app switcher.
+          e.preventDefault();
+          const tabs = $$(".tab-open", $(".pane.focused"));
+          const i = tabs.indexOf(document.activeElement);
+          tabs[(i + (e.shiftKey ? tabs.length - 1 : 1)) % tabs.length].focus();
+        } else if (e.key === "F6") {
+          e.preventDefault();
+          const vis = panes.filter(visible);
+          const i = vis.findIndex((p) => p.classList.contains("focused"));
+          focusTargetIn(vis[(i + 1) % vis.length]).focus();
+        } else if (e.key === "Escape") {
+          if (!scrim.hidden) setPalette(false);
+          else if (!composeMenu.hidden) { setComposeMenu(false); addBtn.focus(); }
+          else if (closeOverlays(true)) { /* closed the overlay directory */ }
+          else if (!switcher.hidden) { setSwitcher(false); server.focus(); }
+          else if (!account.hidden) { setAccount(false); userBtn.focus(); }
+          else body.classList.add("tips-off"); // WCAG 1.4.13: dismiss without moving the pointer
+        }
+      });
+      const tipsOn = () => body.classList.remove("tips-off");
+      document.addEventListener("pointerover", tipsOn);
+      document.addEventListener("focusin", tipsOn);
+
+      /* Hash states --------------------------------------------------------------------------------------- */
+      function applyHash() {
+        const h = location.hash;
+        split = h === "#chat-split" || h === "#chat-split-list";
+        body.classList.toggle("split", split);
+        if (!split) theoRead = false;
+        renderCounts();
+        checkRead();
+        setServerList(h === "#server-list" || storedServerList());
+        setSwitcher(h === "#switcher");
+        setAccount(h === "#account");
+        setComposeMenu(h === "#compose-menu");
+        setPalette(h === "#palette");
+        $$(".chat-view").forEach(layoutDirectory);
+        if (h === "#chat-split-list") setOverlay($(".chat2 .chat-view"), true);
+        else if (h === "#focus-right") $(".drive .page").focus();
+        else if (h === "#compose-menu") $$(".item", composeMenu)[2].focus();
+        else if (h !== "#palette") $("#composer").focus();
+        drawThread();
+      }
+      window.addEventListener("hashchange", applyHash);
+      applyHash();
+    </script>
+  </body>
+</html>

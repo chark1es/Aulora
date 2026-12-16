@@ -1,0 +1,1960 @@
+<!doctype html>
+<!--
+Variation 01b: Ember Loam · Icon rail
+Character: A dark studio with a warm sheet of paper beside the conversation.
+Signature moves:
+  • A soft Ember tile identifies Chat. The bright Ember rule and edge trace the focused pane.
+  • The call waveform echoes from the channel list into the live call strip.
+  • A fine thread line joins Theo’s offline maps message to the roadmap comment in the facing margin.
+Layout / sidebar: The 64px rail holds features, settings and self-presence. The title bar names
+  the server once for both panes. A monogram and chevron make the switcher easy to spot while
+  keeping the full width for work. One click or Ctrl+K reveals joined servers, unread dots and
+  Add server. Open #switcher to preview it. Settings → Show server list restores a slim rail
+  of server monograms beside the features for people who switch frequently.
+Tabs & split: Each Chat tab owns its directory, selection, draft and scroll position. Selecting
+  a conversation reuses that tab. Open in split keeps #design-review and a DM independent,
+  with shared read state. Other features replace the entire tab, including its directory.
+  Chat has a 4px Ember rule and 2px edge. Drive has a 2px graphite rule. The divider has a 12px hit area.
+Narrow windows: Collapse the list first, keeping its toggle beside the channel name. Reopen it
+  as an overlay in a narrow pane. Fold excess tabs into All tabs. When two panes no longer fit,
+  bring both sets of tabs into one strip and retain the split for when the window widens.
+Type: DM Sans keeps small UI labels open. Space Grotesk gives the headings a wider, cut finish. Both are SIL OFL 1.1, using static weights.
+Palette: bg → #17181a, surface-1 → #1e1f22, surface-2 → #27282c, surface-3 → #34353b, border → #3b3c42, text → #f7f6f4, text-muted → #b0b1bb, accent → #ff9b68, accent-text → #ffc39e, accent-soft → #49332a, on-accent → #271a13, secondary → #75dfb8, secondary-text → #a1eacc, success → #67d5aa, rail → #141517, rail-text → #c4c4cc, chat → #222326, control → #878791, shadow → #090a0c52, highlight → #ffebad, selection → #caebdf, paper → #f5f1e8, ink → #23292d, ink-muted → #515e65, rule → #d6dcda, shade → #eae7de, editor → #206453, call → #213730, idle → #f5c565, tab-active-focused → accent, tab-active-unfocused → control, focus → accent on chrome and editor on paper, thread → #c18a6c.
+Proposed tokens: tab-active-focused, tab-active-unfocused, focus, thread, control, shadow, highlight, selection, paper, ink, ink-muted, rule, shade, editor, call, idle.
+Rust notes: Use a native split and retained block layout. Map the remote cursor to its text run and draw the thread between the visible message and comment bounds. Cache the vector cover at both sizes. The marks, portraits and landscape are from study 00 and the web favicon.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Aulora · Ridgeline Studio · Design review</title>
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&amp;display=swap"
+    />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&amp;display=swap"
+    />
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #17181a;
+        --surface-1: #1e1f22;
+        --surface-2: #27282c;
+        --surface-3: #34353b;
+        --border: #3b3c42;
+        --text: #f7f6f4;
+        --text-muted: #b0b1bb;
+        --accent: #ff9b68;
+        --accent-text: #ffc39e;
+        --accent-soft: #49332a;
+        --on-accent: #271a13;
+        --secondary: #75dfb8;
+        --secondary-text: #a1eacc;
+        --success: #67d5aa;
+        --rail: #141517;
+        --rail-text: #c4c4cc;
+        --chat: #222326;
+        --control: #878791;
+        --shadow: #090a0c52;
+        --highlight: #ffebad;
+        --selection: #caebdf;
+        --paper: #f5f1e8;
+        --ink: #23292d;
+        --ink-muted: #515e65;
+        --rule: #d6dcda;
+        --shade: #eae7de;
+        --editor: #206453;
+        --call: #213730;
+        --idle: #f5c565;
+        --focus: var(--accent);
+        --thread: #c18a6c;
+        --tab-active-focused: var(--accent);
+        --tab-active-unfocused: var(--control);
+        --status-border: 2px;
+        --s1: 4px;
+        --s2: 8px;
+        --s3: 12px;
+        --s4: 16px;
+        --s5: 20px;
+        --s6: 24px;
+        --s7: 28px;
+        --s8: 32px;
+        --s9: 36px;
+        --s10: 40px;
+        --s11: 44px;
+        --s12: 48px;
+        --s14: 56px;
+        --s16: 64px;
+        --directory-width: calc(52 * var(--s1));
+        --drive-width: calc(142 * var(--s1));
+        --tiny: 12px;
+        --ui: 14px;
+        --copy: 15px;
+        --head: 18px;
+        --sub: 20px;
+        --title: 36px;
+        --display: "Space Grotesk", Arial, sans-serif;
+        font:
+          400 var(--ui)/1.4 "DM Sans",
+          Arial,
+          sans-serif;
+        font-synthesis: none;
+        color: var(--text);
+        background: var(--bg);
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body,
+      h1,
+      h2,
+      h3,
+      p,
+      figure,
+      blockquote,
+      dl,
+      dd {
+        margin: 0;
+      }
+      body {
+        width: 1440px;
+        height: 900px;
+        display: grid;
+        grid-template-rows: var(--s12) 1fr;
+      }
+      button,
+      input {
+        font: inherit;
+        color: inherit;
+        background: none;
+        border: 0;
+        padding: 0;
+      }
+      button,
+      .row,
+      .bar,
+      .tabs,
+      .tab,
+      .avatars,
+      .actions,
+      .tools,
+      .brand,
+      .window,
+      .panehead,
+      .navrow,
+      .by,
+      .footer,
+      .search {
+        display: flex;
+        align-items: center;
+        gap: var(--s2);
+      }
+      button {
+        cursor: pointer;
+        justify-content: center;
+        white-space: nowrap;
+        border-radius: var(--s1);
+      }
+      button:hover {
+        background: var(--surface-3);
+        color: var(--text);
+      }
+      :focus-visible {
+        outline: 2px solid var(--focus);
+        outline-offset: 2px;
+      }
+      :where(button[aria-label]:has(> .i:only-child)) {
+        flex: none;
+        width: var(--s7);
+        height: var(--s7);
+      }
+      b,
+      strong,
+      h2,
+      h3 {
+        font-weight: 600;
+      }
+      h1,
+      h2,
+      h3 {
+        font-size: inherit;
+      }
+      small,
+      time,
+      .small,
+      .tabs,
+      .footer {
+        font-size: var(--tiny);
+      }
+      small,
+      time,
+      .muted,
+      .footer,
+      .tools,
+      .window,
+      .tabs,
+      .search {
+        color: var(--text-muted);
+      }
+      .i,
+      .picture,
+      .emoji,
+      .mark {
+        display: block;
+        flex: none;
+        width: var(--s4);
+        height: var(--s4);
+      }
+      .i {
+        stroke: currentColor;
+        fill: none;
+        stroke-width: 1.7;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+      .big {
+        width: var(--s5);
+        height: var(--s5);
+      }
+      .mark {
+        width: var(--s6);
+        height: var(--s6);
+      }
+      .end {
+        margin-left: auto;
+      }
+      .spacer {
+        height: var(--s4);
+        width: 1px;
+        background: var(--border);
+        margin: 0 var(--s2);
+      }
+      .window {
+        display: grid;
+        grid-template-columns: 1fr calc(110 * var(--s1)) 1fr;
+        padding: 0 var(--s4);
+        border-bottom: 1px solid var(--border);
+        background: var(--rail);
+      }
+      .workspace {
+        position: relative;
+      }
+      .server {
+        padding: var(--s1) var(--s2);
+        border-radius: var(--s2);
+        color: var(--text);
+        font-weight: 600;
+      }
+      .server[aria-expanded="true"] {
+        background: var(--surface-2);
+      }
+      .server[aria-expanded="true"] .i {
+        transform: rotate(180deg);
+      }
+      .monogram {
+        display: grid;
+        place-items: center;
+        width: var(--s7);
+        height: var(--s7);
+        border-radius: var(--s2);
+        background: var(--surface-3);
+        color: var(--rail-text);
+        font: 700 var(--tiny) var(--display);
+      }
+      .server .monogram,
+      .servers [aria-current] .monogram {
+        background: var(--accent-soft);
+        color: var(--accent-text);
+      }
+      .servers {
+        position: absolute;
+        z-index: 3;
+        top: calc(100% + var(--s2));
+        right: var(--s6);
+        width: calc(56 * var(--s1));
+        padding: var(--s2);
+        background: var(--surface-2);
+        border: 1px solid var(--border);
+        border-radius: var(--s3);
+        box-shadow: 0 var(--s2) var(--s4) var(--shadow);
+        color: var(--text);
+      }
+      .servers .row {
+        padding: 0 var(--s2) var(--s2);
+        height: var(--s10);
+        border-bottom: 1px solid var(--border);
+        margin-bottom: var(--s1);
+      }
+      .servers kbd {
+        font: 500 var(--tiny) "DM Sans", sans-serif;
+        color: var(--rail-text);
+      }
+      .servers button {
+        justify-content: flex-start;
+        width: 100%;
+        height: var(--s11);
+        gap: var(--s3);
+        padding: 0 var(--s2);
+        border-radius: var(--s2);
+      }
+      .servers [aria-current] {
+        color: var(--accent-text);
+        font-weight: 600;
+      }
+      .servers .dot {
+        background: var(--accent);
+      }
+      .servers .add {
+        margin-top: var(--s1);
+        border-top: 1px solid var(--border);
+        padding-top: var(--s1);
+      }
+      .add .i {
+        margin: 0 var(--s1);
+      }
+      .brand {
+        font: 700 var(--head) var(--display);
+        letter-spacing: -0.03em;
+        color: var(--text);
+      }
+      .search {
+        background: var(--surface-1);
+        border: 1px solid var(--control);
+        border-radius: var(--s2);
+        padding: 0 var(--s3);
+        height: var(--s8);
+      }
+      .search input {
+        flex: 1;
+        min-width: 0;
+      }
+      input::placeholder {
+        color: var(--text-muted);
+        opacity: 1;
+      }
+      .window .end {
+        gap: var(--s4);
+      }
+      main {
+        display: grid;
+        grid-template-columns: var(--s16) 1fr var(--drive-width);
+        min-height: 0;
+      }
+      section {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+        position: relative;
+      }
+      .tabs {
+        height: var(--s11);
+        flex: none;
+        gap: 0;
+        border-bottom: 1px solid var(--border);
+        padding-right: var(--s2);
+        background: var(--bg);
+        --active-rule: var(--tab-active-unfocused);
+        --rule-size: 2px;
+      }
+      .tab {
+        position: relative;
+        flex: none;
+        height: 100%;
+        border-right: 1px solid var(--border);
+        font-weight: 500;
+        gap: 0;
+      }
+      .tab-open {
+        height: 100%;
+        padding: 0 var(--s3);
+        justify-content: flex-start;
+        border-radius: 0;
+      }
+      .tab-open:focus-visible {
+        outline-offset: calc(-1 * var(--s1));
+      }
+      .tab.current .tab-open {
+        padding-right: var(--s2);
+        background: none;
+      }
+      .tab-open:has(.truncated) {
+        width: calc(42 * var(--s1));
+      }
+      .tab-open .truncated {
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .tab .close {
+        width: var(--s6);
+        height: var(--s6);
+        color: var(--text-muted);
+        margin-right: var(--s3);
+      }
+      .tab:not(.current) .close {
+        position: absolute;
+        right: var(--s1);
+        margin: 0;
+        visibility: hidden;
+      }
+      .tab:not(.current):is(:hover, :focus-within) .close {
+        visibility: visible;
+      }
+      .tab:not(.current):is(:hover, :focus-within) .tab-open span {
+        max-width: calc(100% - var(--s11));
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .tab .close .i {
+        width: var(--s3);
+        height: var(--s3);
+      }
+      .panehead {
+        height: var(--s14);
+        flex: none;
+        padding: 0 var(--s5);
+        border-bottom: 1px solid var(--border);
+      }
+      .tools {
+        gap: var(--s1);
+        height: var(--s11);
+        padding: 0 var(--s4);
+        border-bottom: 1px solid var(--border);
+      }
+      .tools button[aria-pressed="true"] {
+        background: var(--surface-3);
+        color: var(--text);
+      }
+      .footer {
+        height: var(--s8);
+        padding: 0 var(--s4);
+        margin-top: auto;
+        border-top: 1px solid var(--border);
+      }
+      .picture {
+        border-radius: 50%;
+        width: 100%;
+        height: 100%;
+      }
+      .person {
+        position: relative;
+        display: block;
+        width: var(--s6);
+        height: var(--s6);
+        flex: none;
+      }
+      .avatars {
+        gap: 0;
+      }
+      .avatars .person + .person {
+        margin-left: calc(-1 * var(--s2));
+      }
+      .avatars .person {
+        box-shadow: 0 0 0 2px var(--chat);
+        border-radius: 50%;
+      }
+      .status {
+        position: absolute;
+        height: var(--s3);
+        width: var(--s3);
+        right: calc(-1 * var(--status-border));
+        bottom: calc(-1 * var(--status-border));
+        border: var(--status-border) solid var(--surface-1);
+        border-radius: 50%;
+        background: var(--success);
+      }
+      .offline {
+        background: var(--surface-1);
+        box-shadow: inset 0 0 0 2px var(--text-muted);
+      }
+      .user .person,
+      .message > .person {
+        width: var(--s9);
+        height: var(--s9);
+      }
+      .message {
+        display: flex;
+        gap: var(--s3);
+        position: relative;
+      }
+      .message > div {
+        flex: 1;
+        min-width: 0;
+      }
+      .message time {
+        margin-left: var(--s2);
+        font-weight: 400;
+      }
+      .actions {
+        position: absolute;
+        right: var(--s4);
+        top: calc(-1 * var(--s3));
+        padding: var(--s1);
+        gap: var(--s1);
+        background: var(--surface-2);
+        border: 1px solid var(--border);
+        border-radius: var(--s2);
+        box-shadow: 0 var(--s1) var(--s2) var(--shadow);
+        visibility: hidden;
+      }
+      .message:hover .actions,
+      .message:focus-within .actions,
+      .hovered .actions {
+        visibility: visible;
+      }
+      .message:focus-visible {
+        outline-offset: calc(-1 * var(--s1));
+      }
+      .message:hover,
+      .message:focus-within,
+      .hovered {
+        background: var(--surface-2);
+      }
+      .check {
+        display: flex;
+        gap: var(--s2);
+        align-items: center;
+      }
+      .box {
+        border: 1px solid var(--ink-muted);
+        width: var(--s4);
+        height: var(--s4);
+        border-radius: var(--s1);
+        display: grid;
+        place-content: center;
+      }
+      .box .i {
+        width: var(--s3);
+        height: var(--s3);
+        stroke-width: 3;
+      }
+      table {
+        border-collapse: collapse;
+        width: 100%;
+        text-align: left;
+      }
+      mark {
+        background: var(--highlight);
+        color: inherit;
+      }
+
+      .rail {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: var(--s3);
+        padding: var(--s3) 0 var(--s4);
+        background: var(--rail);
+        color: var(--rail-text);
+      }
+      .rail button {
+        position: relative;
+        width: var(--s11);
+        height: var(--s11);
+        border-radius: var(--s3);
+      }
+      .rail .i {
+        width: var(--s6);
+        height: var(--s6);
+      }
+      .rail button[aria-current] {
+        color: var(--accent);
+        background: var(--accent-soft);
+      }
+      .rail [aria-current] .i {
+        stroke-width: 2;
+      }
+      .rail .badge,
+      .rail .dot {
+        position: absolute;
+        top: 0;
+        right: 0;
+        transform: translate(25%, -25%);
+        box-shadow: 0 0 0 2px var(--rail);
+      }
+      .rail .dot {
+        top: var(--s1);
+        right: var(--s1);
+        background: var(--idle);
+      }
+      .rail .reviews {
+        background: var(--rail-text);
+      }
+      .rail .settings {
+        margin-top: auto;
+      }
+      .user .status {
+        border-color: var(--rail);
+      }
+      .tip {
+        display: none;
+        position: absolute;
+        z-index: 2;
+        left: calc(100% + var(--s4));
+        background: var(--surface-3);
+        border: 1px solid var(--control);
+        color: var(--text);
+        padding: var(--s1) var(--s3);
+        line-height: var(--s5);
+        font-size: var(--tiny);
+        font-weight: 600;
+        border-radius: var(--s2);
+        box-shadow: 0 var(--s1) var(--s2) var(--shadow);
+        pointer-events: none;
+      }
+      .rail button:not([aria-current]):is(:hover, :focus-visible),
+      body:not(:has(.server[aria-expanded="true"], .rail button:hover, :focus-visible)) .preview {
+        background: var(--surface-2);
+      }
+      .rail button:is(:hover, :focus-visible) .tip,
+      body:not(:has(.server[aria-expanded="true"], .rail button:hover, :focus-visible)) .preview .tip {
+        display: block;
+      }
+      .chat-view {
+        position: relative;
+        display: flex;
+        flex: 1;
+      }
+      .directory {
+        width: var(--directory-width);
+        flex: none;
+        background: var(--surface-1);
+        padding: 0 var(--s3);
+      }
+      .directory h2 {
+        height: var(--s14);
+        display: flex;
+        align-items: center;
+        padding-left: var(--s2);
+        font: 700 var(--copy) var(--display);
+        border-bottom: 1px solid var(--border);
+      }
+      .toggle-list {
+        position: absolute;
+        z-index: 1;
+        top: var(--s3);
+        left: calc(var(--directory-width) - var(--s11));
+        width: var(--s8);
+        height: var(--s8);
+        color: var(--rail-text);
+      }
+      .toggle-list[aria-expanded="false"] {
+        left: var(--s4);
+      }
+      .toggle-list[aria-expanded="false"] ~ .conversation .panehead {
+        padding-left: var(--s14);
+      }
+      .conversation {
+        flex: 1;
+      }
+      .navrow {
+        height: var(--s9);
+        padding: 0 var(--s2);
+        gap: var(--s3);
+        font-weight: 500;
+        color: var(--rail-text);
+        border-radius: var(--s2);
+      }
+      .navrow > .i,
+      .message .emoji {
+        width: var(--s4);
+        height: var(--s4);
+      }
+      .navrow .person {
+        width: var(--s5);
+        height: var(--s5);
+      }
+      .away {
+        background: var(--idle);
+      }
+      .away:after {
+        content: "";
+        position: absolute;
+        width: var(--s2);
+        height: var(--s2);
+        background: var(--surface-1);
+        border-radius: 50%;
+        left: var(--status-border);
+        bottom: var(--status-border);
+      }
+      .navrow.selected {
+        background: var(--surface-3);
+        color: var(--accent-text);
+        font-weight: 600;
+      }
+      .listhead {
+        display: flex;
+        align-items: center;
+        padding: 0 var(--s2);
+        gap: var(--s2);
+        height: var(--s10);
+        color: var(--text-muted);
+        font-size: var(--tiny);
+        font-weight: 600;
+      }
+      .listhead .i {
+        width: var(--s3);
+        height: var(--s3);
+      }
+      .dms {
+        margin-top: var(--s9);
+      }
+      .unread {
+        font-weight: 700;
+        color: var(--text);
+      }
+      .badge {
+        font-size: var(--tiny);
+        font-weight: 700;
+        min-width: var(--s5);
+        line-height: var(--s5);
+        text-align: center;
+        border-radius: var(--s2);
+        background: var(--accent);
+        color: var(--on-accent);
+      }
+      .dot {
+        width: var(--s2);
+        height: var(--s2);
+        background: var(--rail-text);
+        border-radius: 50%;
+      }
+      .wave {
+        color: var(--secondary);
+      }
+      .focused {
+        background: var(--chat);
+        border-right: 2px solid var(--accent);
+      }
+      .divider {
+        position: absolute;
+        z-index: 1;
+        inset-block: 0;
+        left: 100%;
+        width: var(--s3);
+        transform: translateX(-50%);
+        cursor: col-resize;
+      }
+      .divider:is(:hover, :focus-visible)::after {
+        content: "";
+        position: absolute;
+        inset: 0 var(--s1);
+        background: var(--accent);
+      }
+      .focused .tabs {
+        --active-rule: var(--tab-active-focused);
+        --rule-size: var(--s1);
+        background: var(--surface-1);
+        box-shadow: inset 0 2px var(--accent-soft);
+      }
+      .tab.current {
+        background: var(--chat);
+        box-shadow: inset 0 var(--rule-size) var(--active-rule);
+        color: var(--rail-text);
+        font-weight: 600;
+      }
+      .focused .tab.current {
+        background: var(--accent-soft);
+        color: var(--text);
+      }
+      .focused .current .tab-open .i {
+        color: var(--active-rule);
+      }
+      .conversation .panehead {
+        padding-inline: var(--s6);
+      }
+      .conversation .panehead h1 {
+        font: 700 var(--head) var(--display);
+        letter-spacing: -0.03em;
+      }
+      .call {
+        border-radius: var(--s2);
+        padding: 0 var(--s3);
+        height: var(--s12);
+        margin: var(--s3) var(--s6) 0;
+        gap: var(--s3);
+        background: var(--call);
+        color: var(--secondary-text);
+      }
+      .call time {
+        color: inherit;
+        font-variant-numeric: tabular-nums;
+      }
+      .call button {
+        background: var(--secondary);
+        color: var(--on-accent);
+        padding: 0 var(--s3);
+        height: var(--s8);
+        font-weight: 600;
+        border-radius: var(--s2);
+      }
+      .date,
+      .new {
+        display: flex;
+        align-items: center;
+        gap: var(--s3);
+        color: var(--text-muted);
+        font-size: var(--tiny);
+        margin: var(--s4) var(--s6) var(--s1);
+      }
+      .date:before,
+      .date:after,
+      .new:before {
+        height: 1px;
+        content: "";
+        flex: 1;
+        background: var(--border);
+      }
+      .new {
+        color: var(--accent);
+        margin-top: var(--s1);
+        font-weight: 600;
+      }
+      .new:before {
+        background: var(--accent);
+      }
+      .message {
+        padding: var(--s3) var(--s6);
+      }
+      .message p {
+        font-size: var(--copy);
+        line-height: 1.45;
+        margin-top: var(--s1);
+      }
+      #offline-maps p {
+        padding-right: var(--s6);
+      }
+      .attachment {
+        display: flex;
+        align-items: center;
+        gap: var(--s3);
+        padding: var(--s2) var(--s3);
+        margin-top: var(--s3);
+        border: 1px solid var(--border);
+        width: calc(86 * var(--s1));
+        background: var(--surface-2);
+        border-radius: var(--s2);
+      }
+      .cover {
+        width: var(--s10);
+        height: var(--s12);
+        border-radius: var(--s1);
+      }
+      .reactions,
+      .replies {
+        margin-top: var(--s2);
+        font-size: var(--tiny);
+      }
+      .reactions button:not(:last-child) {
+        background: var(--surface-2);
+        border: 1px solid var(--border);
+        padding: var(--s1) var(--s2);
+        border-radius: var(--s2);
+      }
+      .reactions button[aria-pressed="true"] {
+        background: var(--accent-soft);
+        border-color: var(--control);
+        color: var(--accent-text);
+      }
+      .replies {
+        color: var(--accent-text);
+        font-weight: 600;
+      }
+      .replies .person {
+        width: var(--s5);
+        height: var(--s5);
+      }
+      .mention {
+        background: var(--accent-soft);
+        color: var(--accent-text);
+        font-weight: 600;
+      }
+      .typing {
+        margin: auto var(--s6) var(--s2);
+        font-size: var(--tiny);
+        color: var(--text-muted);
+      }
+      .compose {
+        padding: var(--s3) var(--s4);
+        border-radius: var(--s3);
+        background: var(--surface-2);
+        margin: 0 var(--s6) var(--s4);
+        border: 1px solid var(--control);
+        box-shadow: 0 0 0 2px var(--surface-3);
+      }
+      .compose input {
+        border-left: 2px solid var(--text-muted);
+        padding-left: var(--s1);
+        width: 100%;
+        font-size: var(--copy);
+      }
+      .compose .row {
+        margin-top: var(--s3);
+        color: var(--rail-text);
+      }
+      .compose .send {
+        border: 1px solid var(--control);
+        background: var(--accent-soft);
+        color: var(--accent-text);
+        width: var(--s9);
+        border-radius: var(--s2);
+      }
+      .drive {
+        background: var(--surface-2);
+      }
+      .drive .panehead,
+      .drive .tools,
+      .drive .footer {
+        background: var(--surface-1);
+      }
+      .drive .panehead {
+        gap: var(--s3);
+      }
+      .share {
+        background: var(--surface-3);
+        padding: var(--s2) var(--s3);
+        font-weight: 600;
+        border-radius: var(--s2);
+      }
+      .page {
+        --focus: var(--editor);
+        margin: var(--s5) var(--s5) 0;
+        padding: var(--s7) var(--s8);
+        color: var(--ink);
+        background: var(--paper);
+        border-radius: var(--s1);
+        flex: 1;
+        box-shadow: 0 var(--s1) var(--s2) var(--shadow);
+      }
+      .landscape {
+        width: 100%;
+        display: block;
+        aspect-ratio: 920/232;
+        border-radius: var(--s1);
+      }
+      .page h1,
+      .page h2 {
+        font-family: var(--display);
+        font-weight: 700;
+        letter-spacing: -0.04em;
+      }
+      .page h1 {
+        font-size: var(--title);
+        margin: var(--s4) 0 var(--s1);
+      }
+      .page h2 {
+        font-size: var(--sub);
+        margin: var(--s5) 0 var(--s3);
+      }
+      .by {
+        font-size: var(--tiny);
+        font-weight: 500;
+        color: var(--ink-muted);
+      }
+      .by .person,
+      .page td .person {
+        width: var(--s5);
+        height: var(--s5);
+      }
+      .page p {
+        margin-top: var(--s4);
+        line-height: 1.5;
+        position: relative;
+      }
+      .page .anchor {
+        position: absolute;
+        left: calc(-1 * var(--s7));
+        bottom: 0;
+        background: var(--highlight);
+        width: var(--s5);
+        height: var(--s5);
+        color: var(--ink);
+      }
+      .thread {
+        position: absolute;
+        right: 100%;
+        top: 50%;
+        width: var(--s16);
+        height: var(--s4);
+        stroke: var(--thread);
+        fill: none;
+        overflow: visible;
+        pointer-events: none;
+      }
+      .anchor:focus-visible .thread {
+        visibility: hidden;
+      }
+      th,
+      td {
+        padding: 0 var(--s3);
+        border-bottom: 1px solid var(--rule);
+        height: var(--s10);
+      }
+      th {
+        font-size: var(--tiny);
+        font-weight: 600;
+        background: var(--shade);
+        color: var(--ink-muted);
+        height: var(--s9);
+      }
+      td:first-child {
+        font-weight: 500;
+      }
+      .remote {
+        position: relative;
+        background: var(--selection);
+        border-right: 2px solid var(--editor);
+      }
+      .remote b {
+        position: absolute;
+        left: 100%;
+        bottom: 100%;
+        background: var(--editor);
+        color: var(--paper);
+        padding: 0 var(--s2);
+        line-height: var(--s5);
+        font-size: var(--tiny);
+        border-radius: var(--s1) var(--s1) var(--s1) 0;
+      }
+      .check + .check {
+        margin-top: var(--s3);
+      }
+      .box[aria-checked="true"] {
+        background: var(--editor);
+        color: var(--paper);
+        border-color: var(--editor);
+      }
+      .footer .wave {
+        width: var(--s4);
+      }
+      .tools {
+        font-size: var(--tiny);
+      }
+      .by .spacer {
+        background: var(--rule);
+      }
+      .tools button[aria-pressed="true"] {
+        color: var(--accent-text);
+      }
+    </style>
+  </head>
+  <body>
+    <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position: absolute" aria-hidden="true">
+      <defs>
+        <symbol id="aulora" viewBox="245 290 770 650">
+          <title>Aulora</title>
+          <defs>
+            <linearGradient id="gMain" gradientUnits="userSpaceOnUse" x1="740" y1="259" x2="729" y2="871">
+              <stop offset="0" stop-color="#FFB84D" />
+              <stop offset="0.5" stop-color="#F3651E" />
+              <stop offset="1" stop-color="#D0481B" />
+            </linearGradient>
+            <linearGradient id="gFold" gradientUnits="userSpaceOnUse" x1="642" y1="467" x2="834" y2="665">
+              <stop offset="0" stop-color="#7C1D0A" />
+              <stop offset="0.5" stop-color="#D84C1C" />
+              <stop offset="0.85" stop-color="#FF7723" />
+              <stop offset="1" stop-color="#F89C3E" />
+            </linearGradient>
+            <linearGradient id="gWave" gradientUnits="userSpaceOnUse" x1="536" y1="998" x2="991" y2="663">
+              <stop offset="0" stop-color="#002301" />
+              <stop offset="0.22" stop-color="#B42510" />
+              <stop offset="0.6" stop-color="#F86F22" />
+              <stop offset="1" stop-color="#FCD75E" />
+            </linearGradient>
+          </defs>
+
+          <!-- Lower right wave (behind the left leg) -->
+          <path
+            fill="url(#gWave)"
+            d="M 452.8 870.6 C 496.4 771.5 602.2 660 687.1 654.4 C 747.4 649.9 773 668 810 685 C 857.5 707.4 900.2 711.2 926.4 762 L 980 863.6 C 997 894.6 993.9 922.4 947.9 922 L 885.8 921.2 C 838.6 920 802.2 890 753.5 840 C 715.4 801.5 672.4 757.2 612 754.2 C 543.1 751.2 474 806.8 452.8 870.6 Z"
+          />
+
+          <!-- Left leg, apex and upper right leg -->
+          <path
+            fill="url(#gMain)"
+            d="M 312 922 L 374.9 921 C 390 920.5 424.4 901.9 446.5 868.7 C 468.7 836.6 484 810.6 505.5 773.8 L 585 639 C 604 607 620 580 631.5 578 C 670.1 573 700.6 594 723 607 C 785.5 644 832.5 662 861 668 C 882.5 672.8 873.2 657.3 865.1 642 L 726.5 374.5 C 701.4 326.5 662.4 311 627.5 311 C 579.9 312 548.6 340.4 534 368.9 L 274.2 843.1 C 252.8 879.5 265.4 921.2 312 922 Z"
+          />
+
+          <!-- Inner fold (shaded underside) -->
+          <path
+            fill="url(#gFold)"
+            d="M 585 639 C 636.4 556.8 687.6 455 733.5 455 C 757.2 455 782.5 485.2 800.5 519.2 L 865.1 642 C 873.2 657.3 882.5 672.8 861 668 C 832.5 662 785.5 644 725 608 C 700.6 594 670.1 573 631.5 578 C 620 580 604 607 585 639 Z"
+          />
+        </symbol>
+        <symbol id="mira" viewBox="0 0 48 48">
+          <rect width="48" height="48" fill="#eab68f" />
+          <path fill="#422832" d="M6 45Q2 6 22 4 40 1 41 25l4 21Z" />
+          <path fill="#e8976e" d="M19 27v13h12l-2-14Z" />
+          <path fill="#eb6444" d="M4 48q1-12 14-14 5 8 13 0 13 3 14 14" />
+          <path fill="#ffbd8c" d="M14 22q0-15 13-14 10 2 9 16-1 11-10 10-7-1-10-8-6-3-4-6Z" />
+          <path fill="#422832" d="M11 20Q13 3 27 6q10 1 11 12-8-2-11-8-4 8-16 10Z" />
+          <path stroke="#472632" stroke-width="2" stroke-linecap="round" d="M22 21v1m9-1v1" />
+          <path fill="#ac4137" d="M24 27h6q-3 5-6 0" />
+          <circle cx="14" cy="27" r="2" fill="#ffe59b" />
+        </symbol>
+        <symbol id="theo" viewBox="0 0 48 48">
+          <rect width="48" height="48" fill="#a2cfbc" />
+          <path fill="#243f53" d="M2 49q4-17 21-16t22 16" />
+          <path fill="#a35f40" d="M17 24h12v14q-5 7-12-1" />
+          <path fill="#c27b51" d="M10 19Q9 7 24 8q12 1 11 12 5-2 2 4l-4 3q-5 10-13 7-10-2-10-15" />
+          <path
+            fill="#282129"
+            d="M10 19Q4 13 9 10q0-6 6-5 4-7 10-2 8-3 10 3 8 3 3 11l-5 6-2-10q-9 4-17 1ZM11 24q8 8 17 2l5-6q-1 17-12 16-9-1-10-12"
+          />
+          <g fill="none" stroke="#281d20" stroke-width="1.8">
+            <circle cx="15" cy="20" r="4" />
+            <circle cx="26" cy="20" r="4" />
+            <path d="M19 20h3m8 0 4-1" />
+          </g>
+          <path stroke="#fff" stroke-linecap="round" d="M18 29q3 2 5 0" />
+        </symbol>
+        <symbol id="nina" viewBox="0 0 48 48">
+          <rect width="48" height="48" fill="#b7b2dd" />
+          <g fill="#292231">
+            <circle cx="24" cy="19" r="15" />
+            <circle cx="11" cy="22" r="9" />
+            <circle cx="36" cy="23" r="10" />
+            <circle cx="14" cy="12" r="8" />
+            <circle cx="30" cy="10" r="9" />
+            <circle cx="22" cy="9" r="9" />
+          </g>
+          <path fill="#905039" d="M19 27v9l-9 4 13 8 15-8-9-6v-9Z" />
+          <path fill="#b87050" d="M13 19q12-2 15-9l7 10q5-1 1 5l-2 1q-2 8-11 8-10-1-10-15" />
+          <path fill="#f1ce5d" d="M4 48q2-10 12-13 8 9 15 0 10 2 13 13" />
+          <path stroke="#2a1521" stroke-width="2" stroke-linecap="round" d="M18 21v1m10-1v1" />
+          <path fill="#fff1de" d="M20 27h7q-3 5-7 0" />
+          <circle fill="none" stroke="#ffdd85" stroke-width="1.6" cx="36" cy="28" r="3" />
+        </symbol>
+        <symbol id="eli" viewBox="0 0 48 48">
+          <rect width="48" height="48" fill="#a6c6e4" />
+          <path fill="#f4b38c" d="M17 25h13v15H17Z" />
+          <path fill="#4478a2" d="M2 48q3-12 14-14 7 8 15 0 10 3 14 14" />
+          <path fill="#ffcea5" d="M13 19Q14 5 27 8q12 1 10 16-2 11-10 10-8 0-11-8-7-2-5-6Z" />
+          <path fill="#5a3328" d="M12 21Q4 9 14 5 26-3 38 7l3 6-6-1q-7 5-15 3l-4 8Z" />
+          <path stroke="#472632" stroke-width="2" stroke-linecap="round" d="M23 20v1m10-1v1" />
+          <path fill="none" stroke="#a94f39" stroke-width="1.5" d="M25 27q3 3 6 0" />
+        </symbol>
+        <symbol id="liv" viewBox="0 0 48 48">
+          <rect width="48" height="48" fill="#ecd19e" />
+          <circle fill="#5f3330" cx="26" cy="16" r="13" />
+          <path fill="#ffcfad" d="M12 17h23q0 15-7 15l2 8H15l2-9q-6-2-5-14" />
+          <path fill="#3c7564" d="M1 49q5-14 15-15 6 7 13 0 13 1 17 15" />
+          <path fill="#d65e33" d="M9 16Q8 2 24 2t15 14Z" />
+          <rect fill="#ec7d43" x="7" y="12" width="33" height="7" rx="3" />
+          <path stroke="#4c2522" stroke-linecap="round" stroke-width="2" d="M17 22v1m10-1v1" />
+          <path fill="none" stroke="#a94f39" stroke-width="1.5" d="M19 28q3 2 6-1" />
+        </symbol>
+        <!-- An original Ridgeline illustration. The PDF uses a vertical crop of the same print. -->
+        <linearGradient id="dawn" x2="0" y2="1">
+          <stop stop-color="#ffae7a" />
+          <stop offset=".8" stop-color="#ffdf9f" />
+        </linearGradient>
+        <symbol id="fir" viewBox="0 0 24 64">
+          <path d="M12 0 8 17l2-1-5 12 4-1-6 13 4-2-7 15 10-4v15h4V49l10 4-7-15 4 2-6-14 4 2-5-13 2 2Z" />
+        </symbol>
+        <symbol id="valley" viewBox="0 0 920 232">
+          <path fill="url(#dawn)" d="M0 0h920v232H0z" />
+          <circle cx="594" cy="84" r="60" fill="#fff0bb" />
+          <path
+            fill="#ffedc1"
+            d="M360 56h164l-69-5-19-5-37 5Zm299 12h198l-54-10-25 1-30-9-40 12Zm-435-44h142l-72-9-27 6Z"
+          />
+          <path
+            fill="#ec9568"
+            d="m0 83 105-16 50 9 92-27 42 17 49-10 65 34 39-10 61 25 29-7 18 5 49-17 22 8 91-38 58 16L920 22v210H0Z"
+          />
+          <path
+            fill="#b86852"
+            d="m0 22 69 19 45-13 43 23 49-12 40 18 50 5 68 27 50 1 58 23 80 12 89-18 60-22 48 12 92-52 79 7v180H0Z"
+          />
+          <path
+            fill="#7f5048"
+            d="m0 69 48-15 28 5 35-10 15 4 51-31 23 4 10-7 30 19 27 5 42 33 39 10 58 34 117 30H0Z"
+          />
+          <path
+            fill="#f7a170"
+            d="m177 22-26 25 29-14 14 4-6-9 22-9 30 19 27 5 42 33-52-27 17 16-38-21-5 6-29-18Z"
+          />
+          <path fill="#513e40" d="m0 37 74 21 16 14 23 3 8-7 69 21 33-5 96 32 51 2 96 29 54 12v19H0Z" />
+          <path fill="#754846" d="m920 15-75 43-20-3-71 39-50 7-68 27-39 4-75 25h398Z" />
+          <path fill="#f7b97a" d="M0 147h920v85H0Z" />
+          <path
+            fill="#ffdf95"
+            d="M512 149h140l-65 4 45 4-75 3 41 4-77 7 134 4-90 5 34 5-121 7 164 8-138 9 116 11-177 2 76-19-100-2 138-22-44-4 62-11-23-5 39-4Z"
+          />
+          <path
+            fill="#384040"
+            d="m0 81 106 23 67 17 55 1 94 23 71 5 33 12H0Zm920-18-127 33-88 31-31 4-37 18 283 8Z"
+          />
+          <path
+            fill="#aa654d"
+            d="m59 166 350-3 22 4-197 1Zm580-6 270 2-163 5Zm-319 20 142-4-21 4Zm280 11 164-7-46 8Z"
+          />
+          <g fill="#273738">
+            <path d="m0 96 123 38 69 13 132 34 57 3-144 11L0 190Zm920 17-67 6-57 23-87 20 65 5 146-1Z" />
+            <use href="#fir" x="183" y="112" width="20" height="52" />
+            <use href="#fir" x="203" y="124" width="17" height="43" />
+            <use href="#fir" x="226" y="135" width="13" height="34" />
+            <use href="#fir" x="851" y="65" width="27" height="83" />
+            <use href="#fir" x="815" y="90" width="23" height="63" />
+            <use href="#fir" x="796" y="107" width="15" height="42" />
+            <use href="#fir" x="773" y="115" width="14" height="43" />
+          </g>
+          <g fill="#14292b">
+            <path d="M0 137q90 24 175 41l45 15 67 7 44 20 104 12H0Zm920-18-96 43-52 12-22 17-90 14-73 27h333Z" />
+            <use href="#fir" x="-15" y="13" width="77" height="210" />
+            <use href="#fir" x="36" y="66" width="51" height="144" />
+            <use href="#fir" x="63" y="22" width="71" height="185" />
+            <use href="#fir" x="105" y="81" width="45" height="129" />
+            <use href="#fir" x="142" y="110" width="38" height="103" />
+            <use href="#fir" x="178" y="143" width="24" height="67" />
+            <use href="#fir" x="214" y="154" width="24" height="65" />
+            <use href="#fir" x="263" y="175" width="16" height="46" />
+            <use href="#fir" x="754" y="139" width="29" height="86" />
+            <use href="#fir" x="722" y="164" width="19" height="50" />
+            <use href="#fir" x="784" y="101" width="42" height="123" />
+            <use href="#fir" x="813" y="68" width="60" height="168" />
+            <use href="#fir" x="852" y="47" width="57" height="173" />
+            <use href="#fir" x="879" y="5" width="77" height="215" />
+            <path d="M413 26q8-1 12 4 2-7 12-8-8 4-11 12Zm39 12q5 0 8 3 3-5 9-5-6 3-9 8Zm-65 5 7 2 7-4-7 7Z" />
+          </g>
+        </symbol>
+        <symbol id="heart" viewBox="0 0 24 24">
+          <path fill="#ff6962" d="M12 22 3 13Q-2 7 4 3q5-3 8 2 4-5 9-1 4 4 0 9Z" />
+        </symbol>
+        <symbol id="flame" viewBox="0 0 24 24">
+          <path fill="#ff7633" d="M10 0q2 5-3 10l-2-3Q-3 22 12 24q15-2 7-18l-2 4Q16 3 10 0" />
+          <path fill="#ffd458" d="M12 23q-7-1-3-8l2 2 3-6q7 10-2 12" />
+        </symbol>
+        <symbol id="eyes" viewBox="0 0 24 24">
+          <g fill="white">
+            <ellipse cx="6" cy="12" rx="5" ry="8" />
+            <ellipse cx="18" cy="12" rx="5" ry="8" />
+          </g>
+          <g fill="#312e34">
+            <ellipse cx="4" cy="13" rx="3" ry="5" />
+            <ellipse cx="16" cy="13" rx="3" ry="5" />
+          </g>
+        </symbol>
+        <!-- Controls -->
+        <symbol id="side" viewBox="0 0 24 24">
+          <path d="M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2ZM9 4v16" />
+        </symbol>
+        <symbol id="split" viewBox="0 0 24 24">
+          <path d="M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2ZM12 4v16" />
+        </symbol>
+        <symbol id="left" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" /></symbol>
+        <symbol id="right" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7" /></symbol>
+        <symbol id="down" viewBox="0 0 24 24"><path d="M5 9l7 7 7-7" /></symbol>
+        <symbol id="minus" viewBox="0 0 24 24"><path d="M4 12h16" /></symbol>
+        <symbol id="maximize" viewBox="0 0 24 24"><path d="M5 5h14v14H5Z" /></symbol>
+        <symbol id="x" viewBox="0 0 24 24"><path d="M5 5l14 14M5 19 19 5" /></symbol>
+        <symbol id="search" viewBox="0 0 24 24">
+          <path d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0Zm-2 5 6 6" />
+        </symbol>
+        <symbol id="bell" viewBox="0 0 24 24">
+          <path d="M4 17h16l-2-4V9a6 6 0 1 0-12 0v4Zm6 3q2 3 4 0M12 3V2" />
+        </symbol>
+        <symbol id="chat" viewBox="0 0 24 24">
+          <path d="M16 15H8l-5 4V6q0-3 3-3h10q3 0 3 3v6q0 3-3 3ZM9 18h7l5 3v-9M7 8h8m-8 3h5" />
+        </symbol>
+        <symbol id="video" viewBox="0 0 24 24">
+          <path d="M4 5h10q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V7q0-2 2-2ZM16 10l6-4v12l-6-4" />
+        </symbol>
+        <symbol id="board" viewBox="0 0 24 24">
+          <path d="M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2Zm2 5v7m5-7v4m5-4v9" />
+        </symbol>
+        <symbol id="notes" viewBox="0 0 24 24">
+          <path d="M5 3h14q2 0 2 2v10l-6 6H5q-2 0-2-2V5q0-2 2-2Zm10 18v-5q0-1 1-1h5M7 8h10m-10 4h6" />
+        </symbol>
+        <symbol id="github" viewBox="0 0 24 24">
+          <path
+            d="M9 22v-4q-6 1-6-3l-1-1m13 8v-4q0-1-1-2 7-1 7-7 0-2-2-4l-.2-3-4 1q-3-1-6 0l-4-1L5 5Q3 7 3 9q0 6 7 7l-1 2"
+          />
+        </symbol>
+        <symbol id="calendar" viewBox="0 0 24 24">
+          <path
+            d="M5 5h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V7q0-2 2-2ZM7 3v4m10-4v4M3 10h18M8 14h1m3 0h1m3 0h1M8 17h1m3 0h1"
+          />
+        </symbol>
+        <symbol id="storage" viewBox="0 0 24 24">
+          <path d="M8 3h8l7 13-3 5H4l-3-5Zm0 0 8 13h7M16 3 6 21m-5-5h15" />
+        </symbol>
+        <symbol id="hash" viewBox="0 0 24 24"><path d="M10 3 6 21M18 3l-4 18M4 9h17M3 15h17" /></symbol>
+        <symbol id="lock" viewBox="0 0 24 24">
+          <path d="M6 10h12q2 0 2 2v7q0 2-2 2H6q-2 0-2-2v-7q0-2 2-2Zm1 0V7a5 5 0 0 1 10 0v3" />
+        </symbol>
+        <symbol id="plus" viewBox="0 0 24 24"><path d="M12 4v16M4 12h16" /></symbol>
+        <symbol id="wave" viewBox="0 0 24 24"><path d="M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4" /></symbol>
+        <symbol id="mic" viewBox="0 0 24 24">
+          <path d="M9 6a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0ZM5 11v1a7 7 0 0 0 14 0v-1m-7 8v3" />
+        </symbol>
+        <symbol id="settings" viewBox="0 0 24 24">
+          <path
+            d="M10 2h4l1 3 2 1 3-.4 2 3.5-2 2v2l2 2-2 3.5-3-.6-2 1-1 3h-4l-1-3-2-1-3 .6-2-3.5 2-2v-2l-2-2 2-3.5L7 6l2-1ZM16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0Z"
+          />
+        </symbol>
+        <symbol id="people" viewBox="0 0 24 24">
+          <path d="M14 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM2 20q0-5 6-5h4q6 0 6 5m0-16q5 4 0 8m1 3q3 1 3 5" />
+        </symbol>
+        <symbol id="pin" viewBox="0 0 24 24"><path d="M12 3l9 9-3 1-4 4v4L3 10h4l4-4ZM8 16l-5 5" /></symbol>
+        <symbol id="more" viewBox="0 0 24 24">
+          <path stroke-width="3.6" d="M5 12h.1m6.9 0h.1m6.9 0h.1" />
+        </symbol>
+        <symbol id="download" viewBox="0 0 24 24">
+          <path d="M12 3v12m-5-5 5 5 5-5M4 15v4q0 2 2 2h12q2 0 2-2v-4" />
+        </symbol>
+        <symbol id="smile" viewBox="0 0 24 24">
+          <path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM8 14q4 5 8 0M9 9v1m6-1v1" />
+        </symbol>
+        <symbol id="react" viewBox="0 0 24 24">
+          <path d="M21 12a9 9 0 1 1-9-9M8 14q4 5 8 0M9 9v1m6-1v1m4-9v6m-3-3h6" />
+        </symbol>
+        <symbol id="reply" viewBox="0 0 24 24"><path d="M10 6 3 12l7 6v-4q9 0 11 5 0-9-11-9Z" /></symbol>
+        <symbol id="at" viewBox="0 0 24 24">
+          <path d="M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM16 8v6q0 4 4 2 2-1 2-5a10 10 0 1 0-6 10" />
+        </symbol>
+        <symbol id="type" viewBox="0 0 24 24">
+          <path d="M2 18 8 5l6 13M4 14h8m4-3q6-3 6 1v6m0-4q-7-1-6 3 1 3 6 0" />
+        </symbol>
+        <symbol id="send" viewBox="0 0 24 24"><path d="M3 3l19 9-19 9 3-9Zm3 9h15" /></symbol>
+        <symbol id="comment" viewBox="0 0 24 24">
+          <path d="M5 3h14q2 0 2 2v11q0 2-2 2H9l-6 4V5q0-2 2-2ZM7 8h10m-10 5h6" />
+        </symbol>
+        <symbol id="undo" viewBox="0 0 24 24"><path d="M4 5v6h6M4 11q4-6 10-4 6 1 6 10" /></symbol>
+        <symbol id="redo" viewBox="0 0 24 24"><path d="M20 5v6h-6m6 0q-4-6-10-4-6 1-6 10" /></symbol>
+        <symbol id="bold" viewBox="0 0 24 24">
+          <path stroke-width="2.7" d="M6 4h8a4 4 0 0 1 0 8H6Zm0 8h9a4 4 0 0 1 0 8H6Z" />
+        </symbol>
+        <symbol id="italic" viewBox="0 0 24 24"><path d="M10 4h9M5 20h9M15 4 9 20" /></symbol>
+        <symbol id="under" viewBox="0 0 24 24"><path d="M6 4v7a6 6 0 0 0 12 0V4M4 21h16" /></symbol>
+        <symbol id="link" viewBox="0 0 24 24">
+          <path d="M10 14a5 5 0 0 1 0-7l3-3a5 5 0 0 1 7 7l-2 2m-4-3a5 5 0 0 1 0 7l-3 3a5 5 0 0 1-7-7l2-2" />
+        </symbol>
+        <symbol id="list" viewBox="0 0 24 24"><path d="M9 6h12M9 12h12M9 18h12M3 6h1m-1 6h1m-1 6h1" /></symbol>
+        <symbol id="align" viewBox="0 0 24 24"><path d="M3 5h18M3 10h12M3 15h18M3 20h12" /></symbol>
+        <symbol id="pen" viewBox="0 0 24 24"><path d="M3 21l5-1L21 7l-4-4L4 16ZM14 6l4 4" /></symbol>
+        <symbol id="check" viewBox="0 0 24 24"><path d="M4 12l6 6L20 6" /></symbol>
+        <symbol id="cloud" viewBox="0 0 24 24">
+          <path d="M6 18a5 5 0 0 1-1-10 7 7 0 0 1 13 1 5 5 0 0 1 0 10M8 14l3 3 5-6" />
+        </symbol>
+      </defs>
+    </svg>
+
+    <header class="window">
+      <div class="row">
+        <div class="brand">
+          <svg aria-hidden="true" class="mark"><use href="#aulora" /></svg>Aulora
+        </div>
+        <span class="spacer"></span>
+        <div class="workspace">
+          <button class="server" aria-label="Switch server, Ridgeline Studio" aria-expanded="false"
+                  aria-controls="switcher" aria-keyshortcuts="Control+k">
+            <span class="monogram" aria-hidden="true">RS</span>Ridgeline Studio
+            <svg aria-hidden="true" class="i muted"><use href="#down" /></svg>
+          </button>
+          <nav class="servers" id="switcher" aria-label="Switch server" hidden>
+            <div class="row"><b>Switch server</b><kbd class="end">Ctrl+K</kbd></div>
+            <button aria-current="true">
+              <span class="monogram" aria-hidden="true">RS</span>Ridgeline Studio
+              <svg aria-hidden="true" class="i end"><use href="#check" /></svg>
+            </button>
+            <button>
+              <span class="monogram" aria-hidden="true">NB</span>North Bay
+              <span class="dot end" role="img" aria-label="Unread"></span>
+            </button>
+            <button><span class="monogram" aria-hidden="true">FW</span>Fieldwork</button>
+            <button>
+              <span class="monogram" aria-hidden="true">OT</span>Open Trail
+              <span class="dot end" role="img" aria-label="Unread"></span>
+            </button>
+            <div class="add">
+              <button><svg aria-hidden="true" class="i big"><use href="#plus" /></svg>Add server</button>
+            </div>
+          </nav>
+        </div>
+        <div class="end row">
+          <button class="" aria-label="Back">
+            <svg aria-hidden="true" class="i"><use href="#left" /></svg></button
+          ><button class="" aria-label="Forward">
+            <svg aria-hidden="true" class="i"><use href="#right" /></svg>
+          </button>
+        </div>
+      </div>
+      <label class="search"
+        ><svg aria-hidden="true" class="i"><use href="#search" /></svg
+        ><input placeholder="Search Ridgeline Studio" aria-label="Search Ridgeline Studio" />
+      </label>
+      <div class="row end">
+        <button class="" aria-label="Notifications">
+          <svg aria-hidden="true" class="i"><use href="#bell" /></svg></button
+        ><span class="spacer"></span
+        ><button class="" aria-label="Minimize">
+          <svg aria-hidden="true" class="i"><use href="#minus" /></svg></button
+        ><button class="" aria-label="Maximize">
+          <svg aria-hidden="true" class="i"><use href="#maximize" /></svg></button
+        ><button class="" aria-label="Close window">
+          <svg aria-hidden="true" class="i"><use href="#x" /></svg>
+        </button>
+      </div>
+    </header>
+    <main>
+      <nav class="rail" aria-label="Features">
+        <button aria-label="Chat, 3 unread" aria-current="true">
+          <svg aria-hidden="true" class="i"><use href="#chat" /></svg>
+          <span class="badge" aria-hidden="true">3</span>
+          <span class="tip" role="tooltip">Chat · 3 unread</span>
+        </button>
+        <button aria-label="Meetings, Starting soon">
+          <svg aria-hidden="true" class="i"><use href="#video" /></svg>
+          <span class="dot" aria-hidden="true"></span>
+          <span class="tip" role="tooltip">Meetings · Starting soon</span>
+        </button>
+        <button aria-label="Board">
+          <svg aria-hidden="true" class="i"><use href="#board" /></svg>
+          <span class="tip" role="tooltip">Board</span>
+        </button>
+        <button aria-label="Notes">
+          <svg aria-hidden="true" class="i"><use href="#notes" /></svg>
+          <span class="tip" role="tooltip">Notes</span>
+        </button>
+        <button aria-label="GitHub, 2 reviews waiting">
+          <svg aria-hidden="true" class="i"><use href="#github" /></svg>
+          <span class="badge reviews" aria-hidden="true">2</span>
+          <span class="tip" role="tooltip">GitHub · 2 reviews waiting</span>
+        </button>
+        <button aria-label="Calendar">
+          <svg aria-hidden="true" class="i"><use href="#calendar" /></svg>
+          <span class="tip" role="tooltip">Calendar</span>
+        </button>
+        <button aria-label="Drive" class="preview">
+          <svg aria-hidden="true" class="i"><use href="#storage" /></svg>
+          <span class="tip" role="tooltip">Drive</span>
+        </button>
+        <button aria-label="Settings" class="settings">
+          <svg aria-hidden="true" class="i"><use href="#settings" /></svg>
+          <span class="tip" role="tooltip">Settings</span>
+        </button>
+        <button aria-label="Eli Rowan, Online" class="user">
+          <span class="person">
+            <svg aria-hidden="true" class="picture"><use href="#eli" /></svg>
+            <span class="status online" aria-hidden="true"></span>
+          </span>
+          <span class="tip" role="tooltip">Eli Rowan · Online</span>
+        </button>
+      </nav>
+      <section class="focused" aria-label="Chat and calls">
+        <div class="tabs">
+          <div class="tab current">
+            <button class="tab-open" aria-current="page">
+              <svg aria-hidden="true" class="i"><use href="#chat" /></svg><span>Chat · #design-review</span>
+            </button>
+            <button class="close" aria-label="Close design-review">
+              <svg aria-hidden="true" class="i"><use href="#x" /></svg>
+            </button>
+          </div>
+          <div class="tab">
+            <button class="tab-open">
+              <svg aria-hidden="true" class="i"><use href="#board" /></svg><span>Launch board</span>
+            </button>
+            <button class="close" aria-label="Close Launch board">
+              <svg aria-hidden="true" class="i"><use href="#x" /></svg>
+            </button>
+          </div>
+          <div class="tab">
+            <button class="tab-open">
+              <svg aria-hidden="true" class="i"><use href="#chat" /></svg><span>Chat · Theo Park</span>
+            </button>
+            <button class="close" aria-label="Close chat with Theo Park">
+              <svg aria-hidden="true" class="i"><use href="#x" /></svg>
+            </button>
+          </div>
+          <div class="tab">
+            <button class="tab-open" aria-label="Field trip itinerary and packing list">
+              <svg aria-hidden="true" class="i"><use href="#notes" /></svg><span class="truncated">Field trip itinerary and packing list</span>
+            </button>
+            <button class="close" aria-label="Close Field trip itinerary and packing list">
+              <svg aria-hidden="true" class="i"><use href="#x" /></svg>
+            </button>
+          </div>
+          <button class="" aria-label="Open tab">
+            <svg aria-hidden="true" class="i"><use href="#plus" /></svg></button
+          ><button class="end" aria-label="Split pane">
+            <svg aria-hidden="true" class="i"><use href="#split" /></svg></button
+          ><button class="" aria-label="All tabs">
+            <svg aria-hidden="true" class="i"><use href="#down" /></svg>
+          </button>
+        </div>
+        <div class="chat-view">
+          <button class="toggle-list" aria-expanded="true" aria-controls="directory" aria-label="Toggle chat list">
+            <svg aria-hidden="true" class="i big"><use href="#side" /></svg>
+          </button>
+          <nav class="directory" id="directory" aria-label="Channels and direct messages">
+            <h2>Chat &amp; Calls</h2>
+            <div class="listhead">
+              <svg aria-hidden="true" class="i"><use href="#down" /></svg>Channels<button
+                class="end"
+                aria-label="Add to Channels"
+              >
+                <svg aria-hidden="true" class="i"><use href="#plus" /></svg>
+              </button>
+            </div>
+            <div class="navrow unread">
+              <svg aria-hidden="true" class="i"><use href="#hash" /></svg>general<span class="dot end" role="img" aria-label="Unread"></span>
+            </div>
+            <div class="navrow">
+              <svg aria-hidden="true" class="i"><use href="#hash" /></svg>announcements
+            </div>
+            <div class="navrow selected">
+              <svg aria-hidden="true" class="i"><use href="#hash" /></svg>design-review<svg
+                aria-hidden="true"
+                class="i end wave"
+              >
+                <use href="#wave" />
+              </svg>
+            </div>
+            <div class="navrow unread">
+              <svg aria-hidden="true" class="i"><use href="#hash" /></svg>engineering<span class="badge end">2</span>
+            </div>
+            <div class="navrow">
+              <svg aria-hidden="true" class="i"><use href="#hash" /></svg>product
+            </div>
+            <div class="navrow">
+              <svg aria-hidden="true" class="i"><use href="#lock" /></svg>studio-leads
+            </div>
+            <div class="dms">
+              <div class="listhead">
+                <svg aria-hidden="true" class="i"><use href="#down" /></svg>Direct messages<button
+                  class="end"
+                  aria-label="Add to Direct messages"
+                >
+                  <svg aria-hidden="true" class="i"><use href="#plus" /></svg>
+                </button>
+              </div>
+            </div>
+            <div class="navrow">
+              <span class="person"
+                ><svg aria-hidden="true" class="picture"><use href="#mira" /></svg
+                ><span class="status online" role="img" aria-label="online"></span></span
+              >Mira Solen
+            </div>
+            <div class="navrow unread">
+              <span class="person"
+                ><svg aria-hidden="true" class="picture"><use href="#theo" /></svg
+                ><span class="status online" role="img" aria-label="online"></span></span
+              >Theo Park<span class="badge end">1</span>
+            </div>
+            <div class="navrow">
+              <span class="person"
+                ><svg aria-hidden="true" class="picture"><use href="#nina" /></svg
+                ><span class="status away" role="img" aria-label="away"></span></span
+              >Nina Vale
+            </div>
+            <div class="navrow">
+              <span class="person"
+                ><svg aria-hidden="true" class="picture"><use href="#liv" /></svg
+                ><span class="status offline" role="img" aria-label="offline"></span></span
+              >Liv Chen
+            </div>
+          </nav>
+          <section class="conversation" aria-label="Design review">
+            <div class="panehead">
+              <svg aria-hidden="true" class="i big muted"><use href="#hash" /></svg>
+              <h1>design-review</h1>
+              <button class="" aria-label="Channel options">
+                <svg aria-hidden="true" class="i"><use href="#down" /></svg>
+              </button>
+              <div class="row end muted">
+                <svg aria-hidden="true" class="i"><use href="#people" /></svg>12<span class="spacer"></span
+                ><button class="" aria-label="Pinned items">
+                  <svg aria-hidden="true" class="i"><use href="#pin" /></svg></button
+                ><button class="" aria-label="Find messages">
+                  <svg aria-hidden="true" class="i"><use href="#search" /></svg></button
+                ><button class="" aria-label="More">
+                  <svg aria-hidden="true" class="i"><use href="#more" /></svg>
+                </button>
+              </div>
+            </div>
+            <div class="call row">
+              <svg aria-hidden="true" class="i big wave"><use href="#wave" /></svg><b>Call in progress</b
+              ><time>12:48</time
+              ><span class="end"
+                ><span class="avatars"
+                  ><span class="person"
+                    ><svg aria-hidden="true" class="picture"><use href="#mira" /></svg></span
+                  ><span class="person"
+                    ><svg aria-hidden="true" class="picture"><use href="#theo" /></svg></span
+                  ><span class="person"
+                    ><svg aria-hidden="true" class="picture"><use href="#nina" /></svg></span></span></span
+              ><button>
+                <svg aria-hidden="true" class="i"><use href="#video" /></svg>Join call
+              </button>
+            </div>
+            <div class="date">Today, June 24</div>
+            <article class="message" tabindex="0">
+              <span class="person"
+                ><svg aria-hidden="true" class="picture"><use href="#mira" /></svg
+              ></span>
+              <div>
+                <h2>Mira Solen<time>10:14 AM</time></h2>
+                <p>The new field guide is ready! I used the cover palette for the maps.</p>
+                <div class="attachment">
+                  <svg viewBox="0 0 160 192" class="cover" aria-hidden="true">
+                    <use href="#valley" x="-384" width="764" height="192" />
+                  </svg>
+                  <div><b>Ridgeline field guide.pdf</b><br /><small>PDF · 4.8 MB</small></div>
+                  <button class="end" aria-label="Download field guide">
+                    <svg aria-hidden="true" class="i"><use href="#download" /></svg>
+                  </button>
+                </div>
+                <div class="row reactions">
+                  <button aria-pressed="true" aria-label="heart, 6 reactions">
+                    <svg aria-hidden="true" class="emoji"><use href="#heart" /></svg>6</button
+                  ><button aria-pressed="false" aria-label="flame, 3 reactions">
+                    <svg aria-hidden="true" class="emoji"><use href="#flame" /></svg>3</button
+                  ><button class="" aria-label="Add reaction">
+                    <svg aria-hidden="true" class="i"><use href="#react" /></svg>
+                  </button>
+                </div>
+                <div class="row replies">
+                  <span class="avatars"
+                    ><span class="person"
+                      ><svg aria-hidden="true" class="picture"><use href="#theo" /></svg></span
+                    ><span class="person"
+                      ><svg aria-hidden="true" class="picture"><use href="#nina" /></svg></span
+                    ><span class="person"
+                      ><svg aria-hidden="true" class="picture"><use href="#eli" /></svg></span></span
+                  >4 replies<time>Last reply at 10:22 AM</time
+                  ><svg aria-hidden="true" class="i"><use href="#right" /></svg>
+                </div>
+              </div>
+              <div class="actions" role="group" aria-label="Message actions">
+                <button class="" aria-label="React">
+                  <svg aria-hidden="true" class="i"><use href="#react" /></svg></button
+                ><button class="" aria-label="Reply">
+                  <svg aria-hidden="true" class="i"><use href="#reply" /></svg></button
+                ><button class="" aria-label="Pin message">
+                  <svg aria-hidden="true" class="i"><use href="#pin" /></svg></button
+                ><button class="" aria-label="More actions">
+                  <svg aria-hidden="true" class="i"><use href="#more" /></svg>
+                </button>
+              </div>
+            </article>
+            <article class="message hovered" id="offline-maps" tabindex="0">
+              <span class="person"
+                ><svg aria-hidden="true" class="picture"><use href="#theo" /></svg
+              ></span>
+              <div>
+                <h2>Theo Park<time>10:24 AM</time></h2>
+                <p>
+                  The contour lines are much easier to read now. Can we test the offline maps on the July field trip?
+                </p>
+              </div>
+              <div class="actions" role="group" aria-label="Message actions">
+                <button class="" aria-label="React">
+                  <svg aria-hidden="true" class="i"><use href="#react" /></svg></button
+                ><button class="" aria-label="Reply">
+                  <svg aria-hidden="true" class="i"><use href="#reply" /></svg></button
+                ><button class="" aria-label="Pin message">
+                  <svg aria-hidden="true" class="i"><use href="#pin" /></svg></button
+                ><button class="" aria-label="More actions">
+                  <svg aria-hidden="true" class="i"><use href="#more" /></svg>
+                </button>
+              </div>
+            </article>
+            <article class="message" tabindex="0">
+              <span class="person"
+                ><svg aria-hidden="true" class="picture"><use href="#eli" /></svg
+              ></span>
+              <div>
+                <h2>Eli Rowan<time>10:26 AM</time></h2>
+                <p>
+                  Yes, let’s move the beta up a week. <span class="mention">@Nina</span> could you update the roadmap
+                  while we’re on the call?
+                </p>
+              </div>
+              <div class="actions" role="group" aria-label="Message actions">
+                <button class="" aria-label="React">
+                  <svg aria-hidden="true" class="i"><use href="#react" /></svg></button
+                ><button class="" aria-label="Reply">
+                  <svg aria-hidden="true" class="i"><use href="#reply" /></svg></button
+                ><button class="" aria-label="Pin message">
+                  <svg aria-hidden="true" class="i"><use href="#pin" /></svg></button
+                ><button class="" aria-label="More actions">
+                  <svg aria-hidden="true" class="i"><use href="#more" /></svg>
+                </button>
+              </div>
+            </article>
+            <div class="new">New</div>
+            <article class="message" tabindex="0">
+              <span class="person"
+                ><svg aria-hidden="true" class="picture"><use href="#nina" /></svg
+              ></span>
+              <div>
+                <h2>Nina Vale<time>10:28 AM</time></h2>
+                <p>Done! July 12 gives us six days to test before we head out.</p>
+                <div class="row reactions">
+                  <button aria-pressed="false" aria-label="eyes, 2 reactions">
+                    <svg aria-hidden="true" class="emoji"><use href="#eyes" /></svg>2</button
+                  ><button class="" aria-label="Add reaction">
+                    <svg aria-hidden="true" class="i"><use href="#react" /></svg>
+                  </button>
+                </div>
+              </div>
+              <div class="actions" role="group" aria-label="Message actions">
+                <button class="" aria-label="React">
+                  <svg aria-hidden="true" class="i"><use href="#react" /></svg></button
+                ><button class="" aria-label="Reply">
+                  <svg aria-hidden="true" class="i"><use href="#reply" /></svg></button
+                ><button class="" aria-label="Pin message">
+                  <svg aria-hidden="true" class="i"><use href="#pin" /></svg></button
+                ><button class="" aria-label="More actions">
+                  <svg aria-hidden="true" class="i"><use href="#more" /></svg>
+                </button>
+              </div>
+            </article>
+            <div class="typing row">
+              <svg aria-hidden="true" class="i"><use href="#more" /></svg>Mira is typing…
+            </div>
+            <div class="compose">
+              <input aria-label="Message design-review" placeholder="Message #design-review" />
+              <div class="row">
+                <button class="" aria-label="Attach">
+                  <svg aria-hidden="true" class="i"><use href="#plus" /></svg></button
+                ><span class="spacer"></span
+                ><button class="" aria-label="Format">
+                  <svg aria-hidden="true" class="i"><use href="#type" /></svg></button
+                ><button class="" aria-label="Emoji">
+                  <svg aria-hidden="true" class="i"><use href="#smile" /></svg></button
+                ><button class="" aria-label="Mention">
+                  <svg aria-hidden="true" class="i"><use href="#at" /></svg></button
+                ><button class="end" aria-label="Voice message">
+                  <svg aria-hidden="true" class="i"><use href="#mic" /></svg></button
+                ><button class="send" aria-label="Send">
+                  <svg aria-hidden="true" class="i"><use href="#send" /></svg>
+                </button>
+              </div>
+            </div>
+          </section>
+        </div>
+        <div
+          class="divider"
+          role="separator"
+          aria-label="Resize chat and Drive panes"
+          aria-orientation="vertical"
+          aria-valuenow="59"
+          tabindex="0"
+        ></div>
+      </section>
+      <section class="drive" aria-label="Drive editor">
+        <div class="tabs">
+          <div class="tab current">
+            <button class="tab-open" aria-current="page">
+              <svg aria-hidden="true" class="i"><use href="#notes" /></svg><span>Q3 roadmap</span>
+            </button>
+            <button class="close" aria-label="Close Q3 roadmap">
+              <svg aria-hidden="true" class="i"><use href="#x" /></svg>
+            </button>
+          </div>
+          <div class="tab">
+            <button class="tab-open">
+              <svg aria-hidden="true" class="i"><use href="#notes" /></svg><span>Field guide.pdf</span>
+            </button>
+            <button class="close" aria-label="Close Field guide.pdf">
+              <svg aria-hidden="true" class="i"><use href="#x" /></svg>
+            </button>
+          </div>
+          <button class="" aria-label="Open tab">
+            <svg aria-hidden="true" class="i"><use href="#plus" /></svg></button
+          ><button class="end" aria-label="Split pane">
+            <svg aria-hidden="true" class="i"><use href="#split" /></svg></button
+          ><button class="" aria-label="All tabs">
+            <svg aria-hidden="true" class="i"><use href="#down" /></svg>
+          </button>
+        </div>
+        <div class="panehead">
+          <svg aria-hidden="true" class="i big muted"><use href="#storage" /></svg><span class="muted">Drive</span
+          ><svg aria-hidden="true" class="i muted"><use href="#right" /></svg><b>Q3 roadmap</b>
+          <div class="end">
+            <span class="avatars"
+              ><span class="person"
+                ><svg aria-hidden="true" class="picture"><use href="#nina" /></svg></span
+              ><span class="person"
+                ><svg aria-hidden="true" class="picture"><use href="#mira" /></svg></span
+            ></span>
+          </div>
+          <button class="" aria-label="Comments">
+            <svg aria-hidden="true" class="i"><use href="#comment" /></svg></button
+          ><button class="share">
+            <svg aria-hidden="true" class="i"><use href="#lock" /></svg> Share</button
+          ><button class="" aria-label="More">
+            <svg aria-hidden="true" class="i"><use href="#more" /></svg>
+          </button>
+        </div>
+        <div class="tools">
+          <button class="" aria-label="Undo">
+            <svg aria-hidden="true" class="i"><use href="#undo" /></svg></button
+          ><button class="" aria-label="Redo">
+            <svg aria-hidden="true" class="i"><use href="#redo" /></svg></button
+          ><span class="spacer"></span
+          ><button>
+            Normal text <svg aria-hidden="true" class="i"><use href="#down" /></svg></button
+          ><span class="spacer"></span
+          ><button aria-label="Bold" aria-pressed="true">
+            <svg aria-hidden="true" class="i"><use href="#bold" /></svg></button
+          ><button class="" aria-label="Italic">
+            <svg aria-hidden="true" class="i"><use href="#italic" /></svg></button
+          ><button class="" aria-label="Underline">
+            <svg aria-hidden="true" class="i"><use href="#under" /></svg></button
+          ><span class="spacer"></span
+          ><button class="" aria-label="Link">
+            <svg aria-hidden="true" class="i"><use href="#link" /></svg></button
+          ><button aria-label="Align left" aria-pressed="true">
+            <svg aria-hidden="true" class="i"><use href="#align" /></svg></button
+          ><button class="" aria-label="List">
+            <svg aria-hidden="true" class="i"><use href="#list" /></svg></button
+          ><button class="end small">
+            <svg aria-hidden="true" class="i"><use href="#pen" /></svg>Editing<svg aria-hidden="true" class="i">
+              <use href="#down" />
+            </svg>
+          </button>
+        </div>
+        <article class="page">
+          <svg class="landscape" viewBox="0 0 920 232" aria-label="Sunset at Ridgeline Lake">
+            <use href="#valley" />
+          </svg>
+          <h1>Q3 roadmap</h1>
+          <div class="by">
+            <span class="person"
+              ><svg aria-hidden="true" class="picture"><use href="#nina" /></svg></span
+            >Nina Vale<span class="spacer"></span>July – September 2026
+          </div>
+          <p>
+            This quarter, we’re taking Ridgeline off the grid. Hikers should be able to
+            <mark>plan a route, save a map, and find their way back</mark> without a signal.<button
+              class="anchor"
+              aria-label="Read Theo’s comment about offline maps"
+              aria-describedby="offline-maps"
+            >
+              <svg class="thread" aria-hidden="true" viewBox="0 0 64 16">
+                <path d="M64 0H28C20 0 20 8 12 8H8" />
+                <circle cx="4" cy="8" r="4" />
+              </svg>
+              <svg aria-hidden="true" class="i"><use href="#comment" /></svg>
+            </button>
+          </p>
+          <h2>Launch milestones</h2>
+          <table>
+            <thead>
+              <tr>
+                <th>Deliverable</th>
+                <th>Owner</th>
+                <th>Target date</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Offline maps beta</td>
+                <td>
+                  <div class="row">
+                    <span class="person"
+                      ><svg aria-hidden="true" class="picture"><use href="#theo" /></svg></span
+                    >Theo
+                  </div>
+                </td>
+                <td>
+                  <span class="remote">Jul 12<b>Nina</b></span>
+                </td>
+              </tr>
+              <tr>
+                <td>Field guide redesign</td>
+                <td>
+                  <div class="row">
+                    <span class="person"
+                      ><svg aria-hidden="true" class="picture"><use href="#mira" /></svg></span
+                    >Mira
+                  </div>
+                </td>
+                <td>Aug 6</td>
+              </tr>
+              <tr>
+                <td>Route sharing</td>
+                <td>
+                  <div class="row">
+                    <span class="person"
+                      ><svg aria-hidden="true" class="picture"><use href="#eli" /></svg></span
+                    >Eli
+                  </div>
+                </td>
+                <td>Sep 15</td>
+              </tr>
+            </tbody>
+          </table>
+          <h2>Before the field trip</h2>
+          <div class="check">
+            <span
+              role="checkbox"
+              aria-checked="true"
+              aria-label="Confirm the test route with our trail guides"
+              class="box"
+              ><svg aria-hidden="true" class="i"><use href="#check" /></svg></span
+            >Confirm the test route with our trail guides
+          </div>
+          <div class="check">
+            <span
+              role="checkbox"
+              aria-checked="false"
+              aria-label="Download the full map pack on both mobile platforms"
+              class="box"
+            ></span
+            >Download the full map pack on both mobile platforms
+          </div>
+        </article>
+        <div class="footer">
+          <svg aria-hidden="true" class="i wave"><use href="#cloud" /></svg>Saved to Drive<span class="end"
+            >Page 1 of 1</span
+          ><span class="spacer"></span
+          ><button class="" aria-label="Zoom out">
+            <svg aria-hidden="true" class="i"><use href="#minus" /></svg></button
+          >100%<button class="" aria-label="Zoom in">
+            <svg aria-hidden="true" class="i"><use href="#plus" /></svg>
+          </button>
+        </div>
+      </section>
+    </main>
+    <script>
+      const toggle = document.querySelector(".toggle-list");
+      const directory = document.getElementById("directory");
+      toggle.onclick = () => {
+        directory.hidden = !directory.hidden;
+        toggle.setAttribute("aria-expanded", String(!directory.hidden));
+      };
+
+      const server = document.querySelector(".server");
+      const menu = document.getElementById("switcher");
+      function showServers(open) {
+        menu.hidden = !open;
+        server.setAttribute("aria-expanded", String(open));
+      }
+      window.onhashchange = () => showServers(location.hash === "#switcher");
+      window.onhashchange();
+      server.onclick = () => showServers(menu.hidden);
+      document.addEventListener("keydown", (event) => {
+        if (event.ctrlKey && event.key.toLowerCase() === "k") {
+          event.preventDefault();
+          showServers(true);
+          menu.querySelector("button").focus();
+        } else if (event.key === "Escape" && !menu.hidden) {
+          showServers(false);
+          server.focus();
+        }
+      });
+      document.addEventListener("click", (event) => {
+        if (!event.target.closest(".workspace")) showServers(false);
+      });
+      document.addEventListener("focusin", (event) => {
+        if (!event.target.closest(".workspace")) showServers(false);
+      });
+    </script>
+  </body>
+</html>
