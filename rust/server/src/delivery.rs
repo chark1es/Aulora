@@ -36,7 +36,16 @@ pub struct Delivery {
 }
 
 impl Delivery {
-    pub(super) async fn write<T>(
+    pub async fn write<T>(
+        self,
+        write: impl Future<Output = anyhow::Result<T>>,
+    ) -> anyhow::Result<T> {
+        let result = self.write_before_deadline(write).await;
+        self.finish().await?;
+        result
+    }
+
+    async fn write_before_deadline<T>(
         &self,
         write: impl Future<Output = anyhow::Result<T>>,
     ) -> anyhow::Result<T> {

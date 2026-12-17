@@ -146,9 +146,12 @@ impl Peer {
         if item != Reply::Denied
             && let Some(guard) = self.user.begin_delivery(&self.state.pool).await?
         {
-            let result = guard.write(self.reply(item)).await;
-            guard.finish().await?;
-            result?;
+            // Serialize first. The deadline check now directly precedes each
+            // poll of the socket send, including its first poll.
+            let frame = Message::Text(serde_json::to_string(&item)?.into());
+            guard
+                .write(async { Ok(self.ws.send(frame).await?) })
+                .await?;
             return Ok(true);
         }
         self.cursor = None;

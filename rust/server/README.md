@@ -25,7 +25,9 @@ python -B m0b/provenance.py --verify
 ```
 
 Use a new database name and URL for every run. Stop older server processes before
-applying migration 0002, which retires their outstanding writes.
+applying migration 0002, which retires their outstanding writes. Migration
+0003 changes the session foreign key and installs a drain trigger. Run
+session changes at PostgreSQL’s default READ COMMITTED isolation.
 The recovery test quits a client offline, starts another with its outbox,
 checks the single committed operation, then disconnects, revokes the session
 and verifies denial and purge. Use `--sender theo` to reverse the diagnostic.
@@ -70,7 +72,9 @@ M0B_MEASURE unset. Use Enter or Send in Design. A third session with
 Submit hands the operation to a bounded background writer and shows Saving…
 until storage completes. The writer persists up to 32 operations per account
 in an exclusive profile before optimistic insertion. It syncs the file, atomically renames it and
-syncs the directory on Unix. Storage errors leave the composer text intact.
+syncs the directory on Unix. Errors before rename leave the draft intact.
+An uncertain directory sync clears the submitted draft and announces the
+uncertainty. The worker retries storage before sending with the same ID.
 Offline operations bind the server epoch durably before their first send.
 Restart restores the same origin, body, state, ID and any bound epoch. Cursor and projection live in memory. A process restart
 loads a fresh tail. A transport reconnect resumes at the last applied sequence.
@@ -85,9 +89,11 @@ above the composer shows Connecting…, Offline or a denial, and the composer
 stops sending after a denial. Offline devices cannot observe immediate
 revocation. A Denied frame or a sync handshake with the explicit
 `x-aulora-auth-reason: revoked` header clears the Design timeline, drafts in
-every tab and outbox. The profile lock records and syncs a revocation marker
-before journal replacement. Restart skips marked journals and only a new
-authorized Ready can replace them with an empty journal and clear the marker.
+every tab and outbox. Under the exclusive profile lock the client replaces
+the journal with a synced tombstone, then writes a separate denial marker.
+On failure it still attempts both and scrubs the old file. Restart blocks
+restoration on any marker, interrupted purge or malformed journal. Only a new
+authorized Ready can install an empty journal and clear the markers.
 Session expiry or invalid credentials request sign-in and preserve operations.
 Restart with a fresh session for the same member and origin to resume with
 the same IDs. Unclassified HTTP failures, including ingress and discovery
@@ -124,28 +130,35 @@ Use a top-level `CALL revoke_access('theo','grant')`, or pass `'member'` for
 membership and `'session'` with a third bytea token digest for a single session.
 Keep the soft-revoked rows. Only regrant after the call returns successfully.
 
-1. A delivery takes shared locks on session, member and grant, checks expiry
-   and all three revocation markers, and commits a five-second lease before
-   writing. No database connection is held while the socket stalls. The
-   two-second write deadline starts **before** authorization. An already
-   authorized frame may therefore be written up to two seconds after ordinary
-   session expiry. Each poll checks the deadline, including after a late commit.
-2. The revoker updates the relevant marker. Its lock conflicts with the
-   shared locks. Earlier transactions finish publishing their leases or roll
-   back. Later checks see the marker and cannot start another delivery.
-   This first commit closes admission. It does not signal completion.
-3. The procedure waits for the finite set of live leases to drain, deletes
-   expired rows and returns. Only this final commit completes revocation.
-   A two-second policy lock timeout or eight-second drain deadline fails the
-   call explicitly. Retry the same call on failure. No new deliveries extend
-   the drain. Delivery means handing bytes to the socket. Previously handed-off
-   bytes can arrive later. Leases assume stable clocks and a running system
-   where a nonblocking socket poll completes within the three-second margin.
+1. The guarantee covers Snapshot, Event and Ready. Ack, Conflict, Expired
+   and Absent carry no message content and may be sent after revocation.
+   Each content delivery locks session, member and grant for sharing, checks
+   expiry and revocation and commits a five-second lease. The two-second
+   write budget starts just before lease insertion, after pool acquisition
+   and policy locks. It is capped by remaining session lifetime. No database
+   connection stays open for a stalled write. Each socket poll checks the
+   deadline immediately after serialization or on resumption.
+2. Updating the revocation marker conflicts with the shared locks. Earlier
+   transactions publish leases or roll back. The first commit closes
+   admission. A two-second lock timeout triggers up to two retries after
+   50 and 100 ms. A session expiry update or deletion holds the session row
+   lock through the drain and takes effect at commit. The trigger also
+   removes expired leases left by interrupted writers.
+3. Revocation completes only after live leases drain and expired rows are
+   removed. On an admission failure or eight-second drain timeout retry
+   the call. Delivery means handing bytes to the socket. Previously handed-off
+   bytes can arrive later.
 4. A drop guard retries failed or cancelled cleanup. The server locks a
    writable sibling file named `aulora-server.instance` for its lifetime.
    Startup retires the previous random ID from that exclusive slot and only
    expired leases from other instances. Crash recovery also works without a
    restart because the revoker itself reclaims expired leases.
+
+**Accepted scheduler risk.** The five-second lease and two-second deadline
+leave a three-second margin. Multi-instance deployments assume stable clocks
+and no process pause longer than that margin. Suspension between the final
+check and socket write can otherwise allow a late write after lease expiry.
+At M2 revisit recipient-side fencing, such as epoch-tagged frames.
 
 ## Evidence and later benchmarks
 

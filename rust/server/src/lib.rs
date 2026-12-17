@@ -33,6 +33,13 @@ pub async fn migrate(pool: &PgPool) -> anyhow::Result<()> {
                 include_str!("../migrations/0002_revocation.sql").into(),
                 false,
             ),
+            Migration::new(
+                3,
+                "session fence".into(),
+                MigrationType::Simple,
+                include_str!("../migrations/0003_session_fence.sql").into(),
+                false,
+            ),
         ]
         .into(),
         ..Migrator::DEFAULT

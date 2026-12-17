@@ -686,6 +686,17 @@ M8 assumes the M7 spike passes. For M9 choose one column. Both include 1–2 wee
 
 Estimates exclude critical-path provider and store waits, unplanned rework, an Android replacement if M7 fails and additional scope from unresolved questions. Platform estimates assume shared Rust behavior and the proposed matrix. No AI productivity multiplier is assumed before M0 evidence. The bridge is scheduled transition work in M10.
 
+### M0b delivery lease assumption
+
+The [Design stream](../../rust/server/README.md#delivery-and-revocation-ordering)
+checks the deadline before each content write. We accept a bounded scheduler
+risk for M0b. A five-second lease and two-second write deadline leave a
+three-second margin. Multi-instance deployments assume stable clocks and no
+process pause longer than this margin. A process suspended between the check
+and socket write could resume after lease expiry and send a stale frame.
+Revisit recipient-side fencing at M2, for example by tagging frames with
+the authorization epoch and rejecting obsolete epochs at the receiver.
+
 ### Backend benchmark
 
 At M2 and M5 compare [Postgres NOTIFY](https://www.postgresql.org/docs/current/sql-notify.html) per write, coalesced wakeups and polling with identical hot-channel and many-stream loads. Record hardware, dataset, clients, message and heartbeat rates, fan-out, rows and bytes, queue usage, lock waits, retries, p95/p99 commit and delivery latency, CPU and memory. Include slow listeners and reconnect storms. Stop if contention stalls unrelated streams or backlog fails to drain. Retain durable replay in every variant.

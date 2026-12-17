@@ -84,16 +84,18 @@ impl Session {
     }
 
     pub async fn begin_delivery(&self, pool: &PgPool) -> Result<Option<Delivery>, sqlx::Error> {
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
         let mut tx = pool.begin().await?;
         if !self.allowed(&mut tx, true).await? {
             return Ok(None);
         }
-        let id = sqlx::query_scalar(
+        // Charge neither pool acquisition nor policy lock waits to the write.
+        // Sample before INSERT so even a slow commit cannot extend the lease.
+        let start = tokio::time::Instant::now();
+        let (id, remaining) = sqlx::query_as::<_, (i64,i64)>(
             "INSERT INTO deliveries(token_hash,member,expires,workspace,channel,instance_id)
              SELECT token_hash,member,expires,workspace,'design',$2
              FROM sessions JOIN members ON member=name WHERE token_hash=$1
-             RETURNING id",
+             RETURNING id, floor(extract(epoch FROM (expires-clock_timestamp())) * 1000000)::bigint",
         )
         .bind(&self.token_hash)
         .bind(&*INSTANCE)
@@ -103,7 +105,8 @@ impl Session {
         Ok(Some(Delivery {
             id,
             pool: pool.clone(),
-            deadline,
+            deadline: start
+                + std::time::Duration::from_micros(remaining.clamp(0, 2_000_000) as u64),
         }))
     }
 }

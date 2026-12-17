@@ -36,6 +36,9 @@ async fn exercise(db: &PgPool) -> anyhow::Result<()> {
     let observer = Session::authenticate(db, &session(db, "observer").await?)
         .await?
         .unwrap();
+    cancellation(db, &user).await?;
+    session_changes(db).await?;
+    natural_expiry(db).await?;
     subscribers(db, &user).await?;
     roll_epoch(db, user, observer, &token).await
 }
@@ -219,12 +222,19 @@ async fn busy_channel(db: &PgPool, user: &Session) -> anyhow::Result<()> {
         sqlx::query_scalar::<_, Vec<u8>>("SELECT token_hash FROM sessions WHERE member='mira'")
             .fetch_one(db)
             .await?;
-    tokio::time::timeout(
-        std::time::Duration::from_secs(2),
-        sqlx::query("CALL revoke_access('mira','session',$1)")
-            .bind(hash)
-            .execute(db),
-    )
+    // Force one lock timeout while the other peers continue authorizing.
+    let mut held = db.begin().await?;
+    assert!(user.allowed(&mut held, true).await?);
+    let release = async {
+        tokio::time::sleep(std::time::Duration::from_millis(2250)).await;
+        held.commit().await
+    };
+    let revoke = sqlx::query("CALL revoke_access('mira','session',$1)")
+        .bind(hash)
+        .execute(db);
+    tokio::time::timeout(std::time::Duration::from_secs(7), async {
+        tokio::try_join!(release, revoke)
+    })
     .await??;
     while let Some(done) = peers.join_next().await {
         done?;
@@ -233,5 +243,101 @@ async fn busy_channel(db: &PgPool, user: &Session) -> anyhow::Result<()> {
     sqlx::query("UPDATE sessions SET revoked_at=NULL WHERE member='mira'")
         .execute(db)
         .await?;
+    Ok(())
+}
+
+async fn cancellation(db: &PgPool, user: &Session) -> anyhow::Result<()> {
+    use tokio::{
+        io::AsyncWriteExt,
+        net::{TcpListener, TcpStream},
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let mut socket = TcpStream::connect(listener.local_addr()?).await?;
+    let (_unread, _) = listener.accept().await?;
+    let guard = user.begin_delivery(db).await?.unwrap();
+    let until = sqlx::query_scalar::<_, i64>(
+        "SELECT floor(extract(epoch FROM lease_until)*1000000)::bigint FROM deliveries",
+    )
+    .fetch_one(db)
+    .await?;
+    // The peer stays connected without reading. Fill the kernel buffers.
+    let mut written = 0;
+    let start = std::time::Instant::now();
+    let error = guard
+        .write::<()>(async {
+            let bytes = [0; 16384];
+            loop {
+                socket.write_all(&bytes).await?;
+                written += bytes.len();
+            }
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        error.is::<tokio::time::error::Elapsed>()
+            || error.to_string() == "delivery deadline elapsed"
+    );
+    assert!(start.elapsed().as_millis() >= 1500);
+    assert!(written > 0);
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT extract(epoch FROM clock_timestamp())*1000000 < $1::bigint
+         AND NOT EXISTS (SELECT FROM deliveries)"
+        )
+        .bind(until)
+        .fetch_one(db)
+        .await?
+    );
+    Ok(())
+}
+
+async fn session_changes(db: &PgPool) -> anyhow::Result<()> {
+    for change in [
+        "UPDATE sessions SET expires=clock_timestamp() WHERE member='theo'",
+        "DELETE FROM sessions WHERE member='theo'",
+    ] {
+        let token = session(db, "theo").await?;
+        let user = Session::authenticate(db, &token).await?.unwrap();
+        let lost = user.begin_delivery(db).await?.unwrap();
+        sqlx::query("UPDATE deliveries SET lease_until=clock_timestamp()-interval '1 second'")
+            .execute(db)
+            .await?;
+        let live = user.begin_delivery(db).await?.unwrap();
+        let pool = db.clone();
+        let pending = tokio::spawn(async move { sqlx::query(change).execute(&pool).await });
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(!pending.is_finished());
+        live.finish().await?;
+        tokio::time::timeout(std::time::Duration::from_secs(1), pending).await???;
+        assert!(user.begin_delivery(db).await?.is_none());
+        assert!(Session::authenticate(db, &token).await?.is_err());
+        assert!(
+            sqlx::query_scalar::<_, bool>("SELECT NOT EXISTS (SELECT FROM deliveries)")
+                .fetch_one(db)
+                .await?
+        );
+        drop(lost);
+    }
+    Ok(())
+}
+
+async fn natural_expiry(db: &PgPool) -> anyhow::Result<()> {
+    let token = session(db, "theo").await?;
+    sqlx::query("UPDATE sessions SET expires=clock_timestamp()+interval '500 milliseconds' WHERE member='theo'")
+        .execute(db).await?;
+    let user = Session::authenticate(db, &token).await?.unwrap();
+    let live = user.begin_delivery(db).await?.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(550)).await;
+    let mut attempted = false;
+    assert!(
+        live.write(async {
+            attempted = true;
+            Ok(())
+        })
+        .await
+        .is_err()
+    );
+    assert!(!attempted);
+    assert!(user.begin_delivery(db).await?.is_none());
     Ok(())
 }
