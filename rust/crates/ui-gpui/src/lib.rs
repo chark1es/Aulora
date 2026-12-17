@@ -1,14 +1,18 @@
 //! M0a desktop shell. No transport, authentication or document editing.
 mod assets;
 mod chat;
+mod commands;
 mod document;
 mod fixture;
 mod input;
 mod layout;
 mod navigation;
+mod overlay;
+use overlay::{Menu, Popup};
 mod replay;
 #[cfg(test)]
 mod tests;
+mod thread;
 mod trace;
 
 pub use trace::report_build_info;
@@ -136,9 +140,34 @@ pub struct Shell {
     panes: HashMap<Pane, FocusHandle>,
     tabs: HashMap<Tab, FocusHandle>,
     closes: HashMap<Tab, FocusHandle>,
-    strips: HashMap<Pane, ScrollHandle>,
+    routes: HashMap<Tab, Tab>,
+    editors: HashMap<Tab, Entity<input::TextInput>>,
+    papers: HashMap<Tab, (FocusHandle, ScrollHandle)>,
+    history: HashMap<Tab, (Vec<Tab>, Vec<Tab>)>,
+    next_id: u64,
+    memory: HashMap<Pane, FocusHandle>,
+    mru: Vec<Tab>,
+    detached: bool,
+    open_button: FocusHandle,
+    popup: Option<Popup>,
+    query: Entity<input::TextInput>,
+    search: Entity<input::TextInput>,
+    filter: Entity<input::TextInput>,
+    openers: HashMap<Menu, FocusHandle>,
+    server: usize,
+    sessions: HashMap<usize, (Workspace, f32)>,
+    hidden: std::collections::HashSet<Tab>,
+    directory_overlay: Option<Tab>,
+    call: bool,
+    muted: bool,
+    deafened: bool,
+    announcement: &'static str,
     divider: FocusHandle,
     paper: FocusHandle,
+    tick: thread::Endpoint,
+    anchor: thread::Endpoint,
+    tick_focus: FocusHandle,
+    anchor_focus: FocusHandle,
     document_scroll: ScrollHandle,
     input: Entity<input::TextInput>,
     general: Entity<input::TextInput>,
@@ -148,7 +177,7 @@ pub struct Shell {
     incoming: bool,
     prepended: bool,
     rows: Vec<FocusHandle>,
-    sidebar: bool,
+    server_list: bool,
     resizing: bool,
     trace: Option<trace::Trace>,
     observer: Option<replay::Observer>,
@@ -183,37 +212,8 @@ impl Shell {
         }
         panes
     }
-    fn tab_handles(window: &mut Window, cx: &mut Context<Self>) -> HashMap<Tab, FocusHandle> {
-        let tab_ids = [DESIGN, BOARD, GENERAL, NOTES, ROADMAP, GUIDE];
-        tab_ids
-            .into_iter()
-            .map(|id| {
-                let handle = cx.focus_handle().tab_stop(true);
-                cx.on_focus(&handle, window, move |this, _, cx| {
-                    let pane = id.pane();
-                    if let Some(index) = this
-                        .workspace
-                        .root()
-                        .leaf(pane)
-                        .and_then(|leaf| leaf.tabs().iter().position(|tab| *tab == id))
-                    {
-                        this.strips[&pane].scroll_to_item(index);
-                        cx.notify()
-                    }
-                })
-                .detach();
-                (id, handle)
-            })
-            .collect()
-    }
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let panes = Self::pane_handles(window, cx);
-        let strips: HashMap<_, _> = [CHAT, DRIVE]
-            .into_iter()
-            .map(|p| (p, ScrollHandle::new()))
-            .collect();
-        let tabs = Self::tab_handles(window, cx);
-        let closes = Self::tab_handles(window, cx);
         let input = input::input(cx, "Message #design-review");
         window.focus(&input.focus_handle(cx), cx);
         let messages = chat::fixture();
@@ -223,97 +223,95 @@ impl Shell {
             .collect();
         let timeline = ListState::new(0, ListAlignment::Bottom, px(120.));
         timeline.splice_focusable(0..0, rows.iter().cloned().map(Some));
-        Self {
+        let query = input::field(cx, "query", "Jump to");
+        cx.observe(&query, |this, _, cx| {
+            if let Some(popup) = &mut this.popup {
+                popup.index = 0;
+            }
+            cx.notify()
+        })
+        .detach();
+        cx.observe_window_activation(window, |this, w, cx| {
+            if !w.is_window_active() && this.menu().is_some() {
+                this.dismiss(w, cx);
+            }
+        })
+        .detach();
+        let filter = input::field(cx, "filter", "Find a conversation");
+        cx.observe(&filter, |_, _, cx| cx.notify()).detach();
+        let mut shell = Self {
             workspace: fixture::workspace(),
             saved_ratio: INITIAL_RATIO,
             panes,
-            tabs,
-            closes,
-            strips,
+            tabs: HashMap::new(),
+            closes: HashMap::new(),
+            previews: HashMap::new(),
+            routes: HashMap::new(),
+            editors: HashMap::new(),
+            papers: HashMap::new(),
+            history: HashMap::new(),
+            next_id: 0,
+            memory: HashMap::new(),
+            mru: vec![DESIGN, ROADMAP],
+            detached: false,
+            open_button: cx.focus_handle().tab_stop(true),
+            popup: None,
+            query,
+            search: input::field(cx, "search", "Search Ridgeline Studio"),
+            filter,
+            openers: [
+                Menu::Servers,
+                Menu::Elsewhere,
+                Menu::Account,
+                Menu::Tabs(CHAT),
+                Menu::Tabs(DRIVE),
+                Menu::Compose,
+            ]
+            .into_iter()
+            .map(|m| (m, cx.focus_handle().tab_stop(true)))
+            .collect(),
+            server: 0,
+            sessions: HashMap::new(),
+            hidden: Default::default(),
+            directory_overlay: None,
+            call: true,
+            muted: false,
+            deafened: false,
+            announcement: "",
             input,
             general: input::input(cx, "Message #general"),
-            previews: [BOARD, NOTES, GUIDE]
-                .into_iter()
-                .map(|tab| (tab, cx.focus_handle().tab_stop(true)))
-                .collect(),
             divider: cx.focus_handle().tab_stop(true),
             paper: cx.focus_handle().tab_stop(true),
+            tick: Default::default(),
+            anchor: Default::default(),
+            tick_focus: cx.focus_handle().tab_stop(true),
+            anchor_focus: cx.focus_handle().tab_stop(true),
             document_scroll: ScrollHandle::new(),
             timeline,
             messages,
             incoming: false,
             prepended: false,
             rows,
-            sidebar: true,
+            server_list: false,
             resizing: false,
             trace: trace::Trace::from_env(),
             observer: None,
-        }
-    }
-
-    fn activate(&mut self, tab: Tab) {
-        let id = tab.pane();
-        if self.workspace.root().leaf(id).is_none() {
-            self.workspace.split_leaf(
-                self.workspace.focused(),
-                id,
-                tab,
-                Axis::Horizontal,
-                self.saved_ratio,
-                id == CHAT,
-            );
-        }
-        self.workspace.activate(id, tab);
-    }
-    fn command(&mut self, cmd: Command, w: &mut Window, cx: &mut Context<Self>) {
-        if let Command::Close(tab) = cmd
-            && let Node::Leaf(last) = self.workspace.root()
-            && last.tabs() == [tab]
-        {
-            w.remove_window();
-            return;
-        }
-        match cmd {
-            Command::Focus(id) => self.workspace.focus(id),
-            Command::Activate(tab) | Command::SelectTab(tab) => self.activate(tab),
-            Command::Move(tab, boundary) => self.workspace.move_tab(tab, tab.pane(), boundary),
-            Command::Close(tab) => {
-                if let Node::Split { ratio, .. } = self.workspace.root() {
-                    self.saved_ratio = *ratio;
-                }
-                self.workspace.close(tab);
-            }
-        }
-        if let Command::Move(tab, _) = cmd
-            && let Some(index) = self
-                .workspace
-                .root()
-                .leaf(tab.pane())
-                .and_then(|leaf| leaf.tabs().iter().position(|id| *id == tab))
-        {
-            self.strips[&tab.pane()].scroll_to_item(index);
-        }
-        let tab = self.workspace.current().active();
-        let target = match (cmd, tab) {
-            (Command::Focus(_) | Command::Activate(_), DESIGN) => self.input.focus_handle(cx),
-            (Command::Focus(_) | Command::Activate(_), ROADMAP) => self.paper.clone(),
-            (Command::Focus(_) | Command::Activate(_), GENERAL) => self.general.focus_handle(cx),
-            (Command::Focus(_) | Command::Activate(_), tab) => self.previews[&tab].clone(),
-            (Command::Move(t, _), _) => self.tabs[&t].clone(),
-            _ => self.tabs[&tab].clone(),
         };
-        w.focus(&target, cx);
-        cx.notify()
+        for i in 0..=10 {
+            shell.allocate(Tab(i), cx);
+        }
+        shell
     }
     fn offset(&self) -> f32 {
-        if self.sidebar {
-            t::SIDEBAR_WIDTH + t::space(16)
-        } else {
-            t::space(16)
-        }
+        t::RAIL_WIDTH
+            + if self.server_list {
+                t::SERVER_WIDTH
+            } else {
+                0.
+            }
     }
     fn width(&self, w: &Window) -> f32 {
-        (w.viewport_size().width.as_f32() - self.offset()).max(2. * MIN_PANE)
+        (w.viewport_size().width.as_f32() - self.offset()).max(1.)
     }
     fn resize(&mut self, left: f32, w: &Window, cx: &mut Context<Self>) {
         self.workspace.resize(left, self.width(w));
@@ -345,13 +343,8 @@ impl Shell {
         self.document_scroll.set_offset(offset);
         cx.notify();
     }
-    fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
-        let mods = e.keystroke.modifiers;
-        let key = e.keystroke.key.as_str();
-        let leaf = self.workspace.current();
+    fn diagnostic(&mut self, key: &str, w: &mut Window, cx: &mut Context<Self>) -> bool {
         match key {
-            "tab" if mods.shift => w.focus_prev(cx),
-            "tab" => w.focus_next(cx),
             "f7" if self.input.focus_handle(cx).is_focused(w)
                 // Enable the local IME recording shortcut.
                 // nosemgrep: rust.lang.security.args.args
@@ -372,27 +365,8 @@ impl Shell {
             "f8" | "f9" if self.input.focus_handle(cx).is_focused(w) => {
                 self.reader_message(key == "f8", cx)
             }
-            "f6" => self.command(
-                Command::Focus(if leaf.id == CHAT { DRIVE } else { CHAT }),
-                w,
-                cx,
-            ),
-            "w" if mods.control || mods.platform => {
-                self.command(Command::Close(leaf.active()), w, cx)
-            }
-            "up" | "down" | "pageup" | "pagedown" if self.paper.is_focused(w) => {
-                self.scroll_document(key, cx)
-            }
-            "left" | "right" if self.divider.is_focused(w) => {
-                self.nudge(if key == "left" { -16. } else { 16. }, w, cx)
-            }
-            _ => return,
+            _ => return false,
         }
-        match key {
-            "f6" => self.record("f6", Point::default(), w, cx),
-            "w" => self.record("ctrl-w", Point::default(), w, cx),
-            _ => {}
-        }
-        cx.stop_propagation();
+        true
     }
 }

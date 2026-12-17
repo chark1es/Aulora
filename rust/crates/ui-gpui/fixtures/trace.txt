@@ -3,11 +3,11 @@
 [cycle]
 0 start composer
 50 f6 paper
-100 down divider 880 333 912
-16 move divider 912 333 880
-16 up divider 912 333 880
+100 down divider 872 333 904
+16 move divider 904 333 872
+16 up divider 904 333 872
 50 f6 composer
 [tail]
-100 board tab.1 518 70 518
+100 board tab.1 264 70 264
 50 alt-shift-left tab.1
 50 ctrl-w tab.0

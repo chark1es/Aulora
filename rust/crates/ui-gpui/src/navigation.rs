@@ -1,16 +1,39 @@
 use super::*;
 use aulora_workspace::Leaf;
-mod tabs;
+pub(super) mod tabs;
 
 pub fn title(tab: Tab) -> &'static str {
     match tab {
         DESIGN => "design-review",
         BOARD => "Launch board",
+        THEO => "Theo Park",
         GENERAL => "general",
-        NOTES => "Field trip",
+        NOTES => "Field trip itinerary and packing list",
         ROADMAP => "Q3 roadmap",
-        GUIDE => "Field guide.pdf",
-        _ => unreachable!("unknown fixture view"),
+        GUIDE => "Ridgeline field guide.pdf",
+        MEETINGS => "Meetings",
+        GITHUB => "GitHub",
+        CALENDAR => "Calendar",
+        INBOX => "For you",
+        Tab(11) => "announcements",
+        Tab(12) => "engineering",
+        Tab(13) => "product",
+        Tab(14) => "studio-leads",
+        Tab(15) => "Mira Solen",
+        Tab(16) => "Nina Vale",
+        Tab(17) => "Liv Chen",
+        _ => unreachable!(),
+    }
+}
+pub fn glyph(tab: Tab) -> &'static str {
+    match feature(tab) {
+        BOARD => "board",
+        MEETINGS => "video",
+        NOTES => "notes",
+        GITHUB => "github",
+        CALENDAR => "calendar",
+        ROADMAP => "storage",
+        _ => "chat",
     }
 }
 struct Drag(Tab);
@@ -19,17 +42,19 @@ impl Render for Drag {
         label(title(self.0))
             .p_2()
             .rounded_md()
-            .bg(c(t::ACCENT_SOFT))
-            .text_color(c(t::ACCENT_TEXT))
+            .bg(c(t::ACCENT))
+            .text_color(c(t::ON_ACCENT))
     }
 }
-fn badge(count: &'static str) -> Div {
+pub(super) fn badge(count: &'static str) -> Div {
     tiny(count)
-        .bg(c(t::ACCENT_SOFT))
-        .text_color(c(t::ACCENT_TEXT))
+        .bg(c(t::ACCENT))
+        .text_color(c(t::ON_ACCENT))
         .font_weight(weight(Weight::Bold))
-        .px_1()
-        .rounded_md()
+        .w(s(5))
+        .h(s(5))
+        .text_center()
+        .rounded_full()
 }
 fn presence(name: &str, units: u16) -> Div {
     let dot = div()
@@ -45,7 +70,7 @@ fn presence(name: &str, units: u16) -> Div {
         .size(s(units))
         .child(avatar(name, units))
         .child(match name {
-            "liv" => dot.child(
+            "offline" => dot.child(
                 div()
                     .size_full()
                     .rounded_full()
@@ -53,7 +78,7 @@ fn presence(name: &str, units: u16) -> Div {
                     .border_color(c(t::TEXT_MUTED))
                     .bg(c(t::SURFACE_1)),
             ),
-            "nina" => dot.bg(c(t::IDLE)).child(
+            "liv" => dot.bg(c(t::IDLE)).child(
                 div()
                     .absolute()
                     .left(px(3.))
@@ -73,8 +98,8 @@ fn tab_group(id: &'static str, name: &'static str) -> Control {
         .aria_orientation(accesskit::Orientation::Vertical)
 }
 fn selected_item(item: Control) -> Control {
-    item.bg(c(t::ACCENT_SOFT))
-        .text_color(c(t::ACCENT_TEXT))
+    item.bg(c(t::SURFACE_3))
+        .text_color(c(t::TEXT))
         .font_weight(weight(Weight::Semibold))
 }
 fn drag() -> Div {
@@ -88,366 +113,310 @@ fn drag() -> Div {
             }
         })
 }
-fn search() -> Control {
-    control("search", "Search Ridgeline Studio")
-        .hover(|x| x.bg(c(t::SURFACE_3)).text_color(c(t::TEXT)))
+pub(super) fn monogram(name: &'static str) -> Div {
+    tiny(name)
+        .size(s(6))
+        .bg(c(t::SURFACE_3))
+        .rounded(s(1))
+        .text_center()
+        .line_height(s(6))
+        .text_color(c(t::RAIL_TEXT))
+        .font_weight(weight(Weight::Bold))
+}
+pub(super) fn dot() -> Div {
+    div().size(s(2)).bg(c(t::TEXT)).rounded_full()
+}
+fn notch() -> Div {
+    div()
+        .absolute()
+        .left(-s(2))
+        .w(px(2.))
+        .h(s(5))
+        .bg(c(t::TEXT))
+        .rounded_full()
+}
+fn search(field: &Entity<input::TextInput>, cx: &Context<Shell>) -> Div {
+    let handle = field.focus_handle(cx);
+    row()
         .w(px(440.))
+        .min_w(s(12))
         .h(s(8))
-        .rounded_lg()
+        .rounded(s(1))
+        .border_1()
         .border_color(c(t::CONTROL))
         .bg(c(t::SURFACE_1))
-        .px_3()
+        .px_2()
         .gap_2()
         .child(icon("search"))
-        .child("Search Ridgeline Studio")
-        .child(spacer())
-        .child(tiny("Ctrl K"))
-}
-fn window_controls() -> Div {
-    row()
-        .gap_4()
-        .child(button("Notifications", "bell"))
-        .child(div().w(px(1.)).h(s(4)).bg(c(t::BORDER)))
-        .child(button("Minimize", "minus").on_click(|_, w, _| w.minimize_window()))
-        .child(button("Maximize or restore", "maximize").on_click(|_, w, _| w.zoom_window()))
-        .child(button("Close window", "x").on_click(|_, w, _| w.remove_window()))
-}
-fn server(i: usize, name: &'static str) -> Div {
-    row()
-        .relative()
-        .child(
-            control(name, name)
-                .role(Role::Tab)
-                .aria_selected(i == 0)
-                .aria_position_in_set(i + 1)
-                .aria_size_of_set(4)
-                .when(i != 0, |x| x.hover(|x| x.bg(c(t::SURFACE_3))))
-                .size(s(10))
-                .rounded(px(12.))
-                .bg(c(t::SURFACE_2))
-                .text_color(c(t::RAIL_TEXT))
-                .when(i == 0, |x| x.hover(|x| x.text_color(c(t::TEXT))))
-                .when(i == 0, |x| {
-                    x.border_color(c(t::CONTROL))
-                        .bg(c(t::ACCENT_SOFT))
-                        .text_color(c(t::ACCENT_TEXT))
-                })
-                .child(bold(name).font_family(t::DISPLAY)),
-        )
-        .when(i == 1 || i == 3, |x| {
-            x.child(
-                div()
-                    .absolute()
-                    .left(-s(2))
-                    .w(s(1))
-                    .h(s(2))
-                    .rounded_full()
-                    .bg(c(t::RAIL_TEXT)),
-            )
-        })
-}
-fn item(name: &'static str) -> Control {
-    control(name, name)
-        .hover(|x| x.text_color(c(t::TEXT)))
-        .justify_start()
-        .w_full()
-        .px_2()
-        .gap_3()
-        .h(s(8))
-        .rounded_lg()
-}
-fn group(name: &'static str, id: &'static str) -> Div {
-    row()
-        .w_full()
-        .px_2()
-        .h(s(9))
-        .gap_2()
-        .text_color(c(t::TEXT_MUTED))
-        .child(icon("down").size(s(3)))
-        .child(tiny(name).font_weight(weight(Weight::Semibold)))
-        .child(spacer())
-        .child(button(id, "plus"))
-}
-fn account() -> Div {
-    row()
-        .h(s(16))
-        .flex_none()
-        .px_4()
-        .gap_2()
-        .border_t_1()
-        .border_color(c(t::BORDER))
-        .child(
-            div()
-                .id("self-status")
-                .stable("self-status")
-                .role(Role::Status)
-                .aria_label("Eli Rowan, online")
-                .child(presence("eli", 9)),
-        )
-        .child(
-            col()
-                .child(bold("Eli Rowan").text_color(c(t::TEXT)))
-                .child(tiny("Online")),
-        )
-        .child(spacer())
-        .child(button("Mute", "mic"))
-        .child(button("Settings", "settings"))
+        .child(spacer().min_w_0().child(field.clone()))
+        .child(tiny(if cfg!(target_os = "macos") {
+            "⇧⌘F"
+        } else {
+            "Ctrl+Shift+F"
+        }))
+        .on_mouse_down(MouseButton::Left, move |_, w, cx| w.focus(&handle, cx))
 }
 impl Shell {
     pub(super) fn chrome(&self, cx: &Context<Self>) -> Div {
+        let (abbr, name) = SERVERS[self.server];
+        let switch = self
+            .opener(
+                control("server", format!("{name}, switch server")),
+                Menu::Servers,
+                cx,
+            )
+            .gap_2()
+            .h(s(8))
+            .px_1()
+            .child(monogram(abbr))
+            .child(label(name).font_weight(weight(Weight::Semibold)))
+            .child(icon("down"))
+            .when(self.menu() == Some(Menu::Servers), |x| {
+                x.bg(c(t::SURFACE_2))
+            });
         row()
             .h(s(12))
             .flex_none()
-            .px_4()
-            .bg(c(t::RAIL))
-            .text_color(c(t::TEXT_MUTED))
+            .pl_4()
             .border_b_1()
             .border_color(c(t::BORDER))
+            .text_color(c(t::TEXT_MUTED))
             .child(
                 row()
-                    .w(px(260.))
-                    .gap_2()
-                    .child(art("aulora").size(s(6)))
-                    .child(heading("Aulora").text_color(c(t::TEXT)))
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .gap_1()
+                    .child(art("aulora").size(s(6)).mr_2())
+                    .when(!self.server_list, |x| {
+                        x.child(
+                            self.opener(
+                                control(
+                                    "elsewhere",
+                                    "Other servers: North Bay, 2 mentions. Open Trail, unread",
+                                ),
+                                Menu::Elsewhere,
+                                cx,
+                            )
+                            .gap_1()
+                            .px_1()
+                            .child(
+                                monogram("NB")
+                                    .border_1()
+                                    .border_color(c(t::CONTROL))
+                                    .bg(c(t::BG)),
+                            )
+                            .child(badge("2")),
+                        )
+                    })
+                    .child(switch.text_color(c(t::TEXT)))
                     .child(drag())
                     .child(
-                        button("Toggle sidebar", "side")
-                            .aria_expanded(self.sidebar)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.sidebar = !this.sidebar;
-                                cx.notify()
-                            })),
+                        button("Back", "left")
+                            .on_click(cx.listener(|this, _, w, cx| this.history(false, w, cx))),
+                    )
+                    .child(
+                        button("Forward", "right")
+                            .mr_3()
+                            .on_click(cx.listener(|this, _, w, cx| this.history(true, w, cx))),
                     ),
             )
-            .child(drag())
-            .child(button("Back", "left"))
-            .child(button("Forward", "right").mx_2())
-            .child(search())
-            .child(drag())
-            .child(div().w(px(154.)))
-            .child(window_controls())
+            .child(search(&self.search, cx))
+            .child(
+                row()
+                    .flex_1()
+                    .h_full()
+                    .child(drag())
+                    .child(
+                        button("Minimize", "minus")
+                            .size(s(12))
+                            .on_click(|_, w, _| w.minimize_window()),
+                    )
+                    .child(
+                        button("Maximize or restore", "maximize")
+                            .size(s(12))
+                            .on_click(|_, w, _| w.zoom_window()),
+                    )
+                    .child(
+                        button("Close window", "x")
+                            .size(s(12))
+                            .on_click(|_, w, _| w.remove_window()),
+                    ),
+            )
     }
-    pub(super) fn rail(&self) -> Control {
-        col()
-            .id("servers")
-            .role(Role::Navigation)
-            .aria_label("Servers")
+    pub(super) fn servers(&self, cx: &Context<Self>) -> Control {
+        tab_group("servers", "Servers")
+            .w(px(t::SERVER_WIDTH))
             .h_full()
-            .w(s(16))
             .flex_none()
-            .bg(c(t::RAIL))
+            .pt_3()
             .items_center()
-            .gap_4()
-            .pt_4()
-            .child(
-                tab_group("server-tabs", "Servers").gap_4().children(
-                    ["RS", "NB", "FW", "OT"]
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, name)| server(i, name)),
-                ),
-            )
-            .child(
-                control("Add server", "Add server")
-                    .size(s(10))
-                    .rounded(px(12.))
-                    .border_dashed()
-                    .border_color(c(t::CONTROL))
-                    .bg(c(t::RAIL))
-                    .child(icon("plus")),
-            )
-    }
-
-    fn channel(&self, i: usize, name: &'static str, cx: &Context<Self>) -> Control {
-        let open = |t| {
-            cx.listener(move |this, _: &ClickEvent, w, cx| {
-                this.command(Command::Activate(t), w, cx)
-            })
-        };
-        let active = title(self.workspace.current().active()) == name;
-        item(name)
-            .role(Role::Tab)
-            .aria_selected(active)
-            .aria_size_of_set(6)
-            .aria_position_in_set(i + 1)
-            .child(icon(if name == "studio-leads" {
-                "lock"
-            } else {
-                "hash"
-            }))
-            .child(name)
-            .child(spacer())
-            .when(active, selected_item)
-            .when(name == "design-review", |x| {
-                x.child(icon("wave").text_color(c(t::SECONDARY)))
-                    .on_click(open(DESIGN))
-            })
-            .when(name == "general", |x| {
-                x.font_weight(weight(Weight::Bold))
-                    .child(div().size(s(2)).rounded_full().bg(c(t::RAIL_TEXT)))
-                    .on_click(open(GENERAL))
-            })
-            .when(name == "engineering", |x| {
-                x.font_weight(weight(Weight::Bold)).child(badge("2"))
-            })
-    }
-    fn chat_directory(&self, directory: Div, cx: &Context<Self>) -> Div {
-        directory
-            .child(group("Channels", "Add channel"))
-            .child(
-                tab_group("channel-tabs", "Channels").children(
-                    [
-                        "general",
-                        "announcements",
-                        "design-review",
-                        "engineering",
-                        "product",
-                        "studio-leads",
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, name)| self.channel(i, name, cx)),
-                ),
-            )
-            .child(div().h(s(3)))
-            .child(group("Direct messages", "New direct message"))
-            .children(
-                [
-                    ("mira", "Mira Solen", "online"),
-                    ("theo", "Theo Park", "online"),
-                    ("nina", "Nina Vale", "idle"),
-                    ("liv", "Liv Chen", "offline"),
-                ]
-                .into_iter()
-                .map(|(image, name, status)| {
-                    item(name)
-                        .aria_description(status)
-                        .gap_2()
-                        .child(presence(image, 5))
-                        .child(name)
-                        .child(spacer())
-                        .when(image == "theo", |x| x.child(badge("1")))
-                }),
-            )
-    }
-    fn directory(&self, section: &'static str, cx: &Context<Self>) -> Div {
-        let open = |t| {
-            cx.listener(move |this, _: &ClickEvent, w, cx| {
-                this.command(Command::Activate(t), w, cx)
-            })
-        };
-        let directory = col()
-            .pt_4()
-            .mt_4()
-            .px_3()
-            .border_t_1()
+            .gap_3()
+            .bg(c(t::RAIL))
+            .border_r_1()
             .border_color(c(t::BORDER))
-            .child(
-                bold(section)
-                    .ml_2()
-                    .mb_1()
-                    .text_color(c(t::TEXT))
-                    .font_family(t::DISPLAY)
-                    .text_size(fs(FontSize::Copy)),
-            );
-        if section == "Chat & Calls" {
-            return self.chat_directory(directory, cx);
-        }
-        let tabs = match section {
-            "Drive" => vec![ROADMAP, GUIDE],
-            "Notes" => vec![NOTES],
-            _ => vec![BOARD],
-        };
-        directory.child(tab_group("directory-tabs", section).children(
-            tabs.iter().copied().enumerate().map(|(i, tab)| {
-                item(title(tab))
-                    .child(icon("notes"))
-                    .child(title(tab))
+            .children(SERVERS.into_iter().enumerate().map(|(i, (id, name))| {
+                control(id, name)
+                    .relative()
                     .role(Role::Tab)
-                    .aria_selected(tab == self.workspace.current().active())
-                    .aria_size_of_set(tabs.len())
+                    .aria_selected(i == self.server)
                     .aria_position_in_set(i + 1)
-                    .when(tab == self.workspace.current().active(), selected_item)
-                    .on_click(open(tab))
-            }),
-        ))
+                    .aria_size_of_set(4)
+                    .size(s(9))
+                    .rounded(s(2))
+                    .bg(c(t::SURFACE_2))
+                    .child(bold(id))
+                    .when(i == self.server, |x| x.bg(c(t::SURFACE_3)).child(notch()))
+                    .when(i == 1, |x| {
+                        x.aria_label("North Bay, 2 mentions")
+                            .child(badge("2").absolute().right(-s(2)).top(-s(2)))
+                    })
+                    .when(i == 2, |x| {
+                        x.aria_label("Open Trail, unread")
+                            .child(dot().absolute().right_0().top_0())
+                    })
+                    .on_click(cx.listener(move |this, _, w, cx| this.switch_server(i, w, cx)))
+            }))
+            .child(button("Join or create a server", "plus"))
     }
-    fn sections(section: &str, cx: &Context<Self>) -> Control {
-        let open = |t| {
-            cx.listener(move |this, _: &ClickEvent, w, cx| {
-                this.command(Command::Activate(t), w, cx)
-            })
-        };
-        tab_group("section-tabs", "Sections").children(
-            [
-                ("chat", "Chat & Calls", Some(DESIGN)),
-                ("video", "Meetings", None),
-                ("board", "Board", Some(BOARD)),
-                ("notes", "Notes", Some(NOTES)),
-                ("github", "GitHub", None),
-                ("calendar", "Calendar", None),
-                ("storage", "Drive", Some(ROADMAP)),
-            ]
-            .into_iter()
-            .enumerate()
-            .map(|(i, (glyph, name, target))| {
-                item(name)
-                    .role(Role::Tab)
-                    .aria_selected(section == name)
-                    .aria_size_of_set(7)
-                    .aria_position_in_set(i + 1)
-                    .when(section == name, selected_item)
-                    .child(icon(glyph))
-                    .child(name)
-                    .child(spacer())
-                    .when(glyph == "chat", |x| x.child(badge("3")))
-                    .when_some(target, |x, t| x.on_click(open(t)))
-            }),
+    fn tile(&self, i: usize, route: Tab, cx: &Context<Self>) -> Control {
+        let current =
+            !self.detached && feature(self.routes[&self.workspace.current().active()]) == route;
+        let name = [
+            "Chat & Calls",
+            "Meetings",
+            "Board",
+            "Notes",
+            "GitHub",
+            "Calendar",
+            "Drive",
+        ][i];
+        control(
+            name,
+            match route {
+                DESIGN => "Chat and Calls, 4 for you, more unread",
+                MEETINGS => "Meetings, Roadmap sync starts at 11:00",
+                GITHUB => "GitHub, 2 review requests",
+                _ => name,
+            },
+        )
+        .role(Role::Tab)
+        .aria_selected(current)
+        .aria_size_of_set(7)
+        .aria_position_in_set(i + 1)
+        .relative()
+        .flex_col()
+        .size(s(11))
+        .rounded(s(2))
+        .hover(|x| x.bg(c(t::SURFACE_2)))
+        .when(current, |x| x.bg(c(t::SURFACE_3)).child(notch()))
+        .child(
+            icon(glyph(route))
+                .size(s(5))
+                .when(current, |x| x.text_color(c(t::TEXT))),
+        )
+        .when(route == MEETINGS, |x| {
+            x.child(
+                tiny("11:00")
+                    .font_weight(weight(Weight::Bold))
+                    .line_height(s(4)),
+            )
+        })
+        .when(matches!(route, DESIGN | GITHUB), |x| {
+            x.child(
+                badge(if route == DESIGN { "4" } else { "2" })
+                    .absolute()
+                    .right(-s(1))
+                    .top(-s(1)),
+            )
+        })
+        .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
+            this.visit(
+                route,
+                true,
+                commands::primary(e.modifiers()),
+                e.modifiers().shift,
+                w,
+                cx,
+            )
+        }))
+        .on_mouse_down(
+            MouseButton::Middle,
+            cx.listener(move |this, _, w, cx| this.visit(route, true, true, false, w, cx)),
         )
     }
-    pub(super) fn sidebar(&self, cx: &Context<Self>) -> Control {
-        let section = match self.workspace.current().active() {
-            BOARD => "Board",
-            NOTES => "Notes",
-            ROADMAP | GUIDE => "Drive",
-            _ => "Chat & Calls",
-        };
-        let directory = self.directory(section, cx);
+    pub(super) fn rail(&self, cx: &Context<Self>) -> Div {
         col()
-            .id("sidebar")
-            .role(Role::Navigation)
-            .aria_label("Ridgeline Studio")
+            .w(px(t::RAIL_WIDTH))
             .h_full()
-            .w(px(t::SIDEBAR_WIDTH))
             .flex_none()
-            .bg(c(t::SURFACE_1))
+            .items_center()
+            .pt_3()
+            .pb_4()
+            .gap_4()
+            .bg(c(t::RAIL))
             .text_color(c(t::RAIL_TEXT))
             .child(
-                col()
-                    .id("directory")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(
-                        col()
-                            .px_3()
-                            .pt_2()
-                            .child(
-                                item("Ridgeline Studio")
-                                    .h(s(12))
-                                    .child(
-                                        bold("Ridgeline Studio")
-                                            .text_size(fs(FontSize::Copy))
-                                            .font_family(t::DISPLAY)
-                                            .text_color(c(t::TEXT)),
-                                    )
-                                    .child(spacer())
-                                    .child(icon("switch")),
-                            )
-                            .child(Self::sections(section, cx)),
-                    )
-                    .child(directory),
+                tab_group("features", "Features").gap_2().children(
+                    FEATURES
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, r)| self.tile(i, r, cx)),
+                ),
             )
-            .child(account())
+            .child(spacer())
+            .when(self.call, |x| x.child(self.calls(cx)))
+            .child(
+                self.opener(
+                    control("account", "Eli Rowan, online. Account and status"),
+                    Menu::Account,
+                    cx,
+                )
+                .size(s(9))
+                .child(presence("eli", 9)),
+            )
+    }
+    fn calls(&self, cx: &Context<Self>) -> Div {
+        let call = |id, glyph| {
+            control(id, id)
+                .size(s(12))
+                .child(icon(glyph).size(s(5)).text_color(c(t::SECONDARY_TEXT)))
+        };
+        col()
+            .rounded(s(2))
+            .bg(c(t::CALL))
+            .text_color(c(t::SECONDARY_TEXT))
+            .child(
+                control(
+                    "return",
+                    "Return to the call in #design-review, 12 minutes 48 seconds",
+                )
+                .w(s(12))
+                .h(s(14))
+                .flex_col()
+                .child(icon("wave").size(s(5)).text_color(c(t::SECONDARY)))
+                .child(tiny("12:48"))
+                .on_click(
+                    cx.listener(|this, _, w, cx| this.visit(DESIGN, false, false, false, w, cx)),
+                ),
+            )
+            .child(
+                call("Mute", "mic")
+                    .aria_toggled(self.muted.into())
+                    .on_click(cx.listener(|this, _, _, cx| this.call_key(true, cx))),
+            )
+            .child(
+                call("Deafen", "headphones")
+                    .aria_toggled(self.deafened.into())
+                    .on_click(cx.listener(|this, _, _, cx| this.call_key(false, cx))),
+            )
+            .child(call("Leave call", "hangup").on_click(cx.listener(Self::leave_call)))
+    }
+    pub(super) fn leave_call(&mut self, _: &ClickEvent, w: &mut Window, cx: &mut Context<Self>) {
+        self.call = false;
+        self.announcement = "";
+        w.focus(&self.target(self.workspace.current().active(), cx), cx);
+        cx.notify()
     }
 }
+mod directory;

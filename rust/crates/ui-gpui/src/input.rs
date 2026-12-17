@@ -47,10 +47,11 @@ pub(super) struct TextInput {
     replay: Option<ImeReplay>,
     focus_handle: FocusHandle,
     pub(super) content: SharedString,
-    placeholder: SharedString,
+    pub(super) placeholder: SharedString,
+    pub(super) id: &'static str,
     selected_range: Range<usize>,
     selection_reversed: bool,
-    marked_range: Option<Range<usize>>,
+    pub(super) marked_range: Option<Range<usize>>,
     last_layout: Option<ShapedLine>,
     viewport: Option<Bounds<Pixels>>,
     text_x: Pixels,
@@ -82,7 +83,12 @@ impl TextInput {
         self.select_to(self.next_boundary(self.cursor_offset()), window, cx);
     }
 
-    fn select_all(&mut self, _: &SelectAll, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn select_all(
+        &mut self,
+        _: &SelectAll,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.move_to(0, window, cx);
         self.select_to(self.content.len(), window, cx)
     }
@@ -335,6 +341,7 @@ pub(super) fn input(cx: &mut App, placeholder: &'static str) -> Entity<TextInput
         focus_handle: cx.focus_handle().tab_stop(true),
         content: "".into(),
         placeholder: placeholder.into(),
+        id: "composer",
         selected_range: 0..0,
         selection_reversed: false,
         marked_range: None,
@@ -365,4 +372,14 @@ pub(super) fn bind(cx: &mut App) {
         KeyBinding::new("ctrl-c", Copy, Some("TextInput")),
         KeyBinding::new("ctrl-x", Cut, Some("TextInput")),
     ]);
+}
+
+pub(super) fn field(
+    cx: &mut App,
+    id: &'static str,
+    placeholder: &'static str,
+) -> Entity<TextInput> {
+    let field = input(cx, placeholder);
+    field.update(cx, |this, _| this.id = id);
+    field
 }

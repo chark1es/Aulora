@@ -132,7 +132,7 @@ impl Step {
             .join("/");
         let ok = focus == self.expected
             && match self.action {
-                "move" | "up" => near(left, self.position.x.as_f32() - 296.),
+                "move" | "up" => near(left, self.position.x.as_f32() - shell.offset()),
                 "board" => leaf.active() == BOARD && tabs == "0/1/2/3",
                 "alt-shift-left" => leaf.active() == BOARD && tabs == "1/0/2/3",
                 "ctrl-w" => leaf.active() == DESIGN && tabs == "0/2/3",

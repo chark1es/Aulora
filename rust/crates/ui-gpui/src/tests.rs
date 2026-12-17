@@ -16,18 +16,41 @@ fn screenshot() {
         .open_window(size(px(1440.), px(900.)), Shell::open)
         .unwrap();
     cx.simulate_window_scale_factor_change(window.into(), 1.);
-    for _ in 0..4 {
-        cx.run_until_parked();
-        cx.update_window(window.into(), |_, w, cx| {
-            w.simulate_mouse_move(point(px(573.), px(513.)), cx);
-            w.draw(cx).clear(cx);
-        })
-        .unwrap();
+    for state in ["initial", "switcher", "server-list"] {
+        window
+            .update(&mut cx, |shell, w, cx| {
+                shell.dismiss(w, cx);
+                match state {
+                    "switcher" => shell.open_menu(Menu::Servers, None, w, cx),
+                    "server-list" => {
+                        shell.server_list = true;
+                        w.focus(&shell.input.focus_handle(cx), cx);
+                        cx.notify()
+                    }
+                    _ => {}
+                }
+            })
+            .unwrap();
+        for _ in 0..5 {
+            cx.run_until_parked();
+            cx.update_window(window.into(), |_, w, cx| {
+                w.simulate_mouse_move(
+                    if state == "initial" {
+                        point(px(573.), px(513.))
+                    } else {
+                        point(px(180.), px(24.))
+                    },
+                    cx,
+                );
+                w.draw(cx).clear(cx);
+            })
+            .unwrap();
+        }
+        cx.capture_screenshot(window.into())
+            .unwrap()
+            .save(format!("../../target/gpui-01g-{state}.png"))
+            .unwrap();
     }
-    cx.capture_screenshot(window.into())
-        .unwrap()
-        .save("../../target/m0a-offscreen.png")
-        .unwrap();
 }
 
 pub(super) fn shell() -> (VisualTestContext, Entity<Shell>) {
@@ -133,41 +156,41 @@ fn tab_interactions() {
     assert_eq!(active(&mut view), BOARD);
     view.simulate_keystrokes("alt-shift-left");
     view.update(|_, cx| assert_eq!(shell.read(cx).workspace.current().tabs()[0], BOARD));
-    view.simulate_mouse_down(at(335.), MouseButton::Left, Modifiers::default());
-    for x in [340., 370., 420., 510., 620.] {
+    view.simulate_mouse_down(at(110.), MouseButton::Left, Modifiers::default());
+    for x in [120., 210., 300., 390., 416.] {
         view.simulate_mouse_move(at(x), MouseButton::Left, Modifiers::default());
     }
-    view.simulate_mouse_up(at(620.), MouseButton::Left, Modifiers::default());
+    view.simulate_mouse_up(at(416.), MouseButton::Left, Modifiers::default());
     view.update(|_, cx| assert_eq!(shell.read(cx).workspace.current().tabs()[1], BOARD));
     assert_focus(&mut view, "tab.1");
     // The left edge of Design is boundary 0.
-    view.simulate_mouse_down(at(490.), MouseButton::Left, Modifiers::default());
-    for x in [470., 410., 345.] {
+    view.simulate_mouse_down(at(262.), MouseButton::Left, Modifiers::default());
+    for x in [240., 190., 110.] {
         view.simulate_mouse_move(at(x), MouseButton::Left, Modifiers::default());
     }
-    view.simulate_mouse_up(at(345.), MouseButton::Left, Modifiers::default());
+    view.simulate_mouse_up(at(110.), MouseButton::Left, Modifiers::default());
     view.update(|_, cx| {
         assert_eq!(
             shell.read(cx).workspace.current().tabs(),
-            [BOARD, DESIGN, GENERAL, NOTES]
+            [BOARD, DESIGN, THEO, NOTES]
         )
     });
     assert_focus(&mut view, "tab.1");
-    view.simulate_click(at(620.), Modifiers::default());
-    assert_eq!(active(&mut view), GENERAL);
+    view.simulate_click(at(416.), Modifiers::default());
+    assert_eq!(active(&mut view), THEO);
     view.simulate_keystrokes("ctrl-w");
-    assert_eq!(active(&mut view), NOTES);
-    assert_focus(&mut view, "tab.3");
+    assert_eq!(active(&mut view), BOARD);
+    assert_focus(&mut view, "tab.1");
 }
 
 #[cfg(debug_assertions)]
 #[test]
-fn inactive_close_overlays_label_without_reflow() {
+fn inactive_close_reserves_space_without_reflow() {
     let (mut view, shell) = shell();
     let tab = view.debug_bounds("tab.1").unwrap();
     let close = view.debug_bounds("close.1").unwrap();
     assert_eq!(close.size, size(px(24.), px(24.)));
-    assert!(close.center().x < tab.right());
+    assert!(close.left() >= tab.right());
     let next = view.debug_bounds("tab.2").unwrap();
     view.update(|w, cx| w.focus(&shell.read(cx).closes[&BOARD].clone(), cx));
     view.run_until_parked();
@@ -201,6 +224,7 @@ use manifest::check_manifest;
 fn scripted_manifest() {
     for (state, tab) in [
         ("initial", None),
+        ("servers", None),
         ("scrolled", None),
         ("general", Some(GENERAL)),
         ("board", Some(BOARD)),
@@ -214,12 +238,22 @@ fn scripted_manifest() {
         if let Some(tab) = tab {
             view.update(|w, cx| {
                 shell.update(cx, |shell, cx| {
-                    shell.command(Command::SelectTab(tab), w, cx)
+                    if tab == GENERAL {
+                        shell.navigate(GENERAL, w, cx)
+                    } else {
+                        shell.command(Command::SelectTab(tab), w, cx)
+                    }
                 })
             });
             view.run_until_parked();
         }
         match state {
+            "servers" => view.update(|_, cx| {
+                shell.update(cx, |s, cx| {
+                    s.server_list = true;
+                    cx.notify()
+                })
+            }),
             "scrolled" => {
                 view.update(|w, cx| w.focus(&shell.read(cx).rows[996].clone(), cx));
                 view.simulate_keystrokes("up up up");
@@ -245,7 +279,7 @@ fn scoped_shortcuts_and_reopen() {
     view.update(|w, cx| {
         assert_eq!(
             shell.read(cx).workspace.current().tabs(),
-            [DESIGN, BOARD, GENERAL, NOTES]
+            [DESIGN, BOARD, THEO, NOTES]
         );
         w.focus(&shell.read(cx).closes[&BOARD].clone(), cx);
     });
@@ -255,14 +289,14 @@ fn scoped_shortcuts_and_reopen() {
         shell.update(cx, |shell, cx| {
             assert_eq!(
                 shell.workspace.current().tabs(),
-                [DESIGN, GENERAL, BOARD, NOTES]
+                [DESIGN, THEO, BOARD, NOTES]
             );
             shell.resize(633., w, cx);
             shell.command(Command::Close(ROADMAP), w, cx);
             shell.command(Command::Close(GUIDE), w, cx);
-            assert_eq!(shell.workspace.split(1144.), None);
-            shell.command(Command::Activate(ROADMAP), w, cx);
-            assert_eq!(shell.workspace.split(1144.), Some(633.));
+            assert_eq!(shell.workspace.split(1376.), None);
+            shell.visit(ROADMAP, false, false, true, w, cx);
+            assert_eq!(shell.workspace.split(1376.), Some(633.));
         })
     });
     view.run_until_parked();
@@ -270,7 +304,7 @@ fn scoped_shortcuts_and_reopen() {
 }
 
 #[test]
-fn sidebar_destinations() {
+fn feature_and_directory_destinations() {
     for activation in ["enter", "space"] {
         for (name, tab, destination) in [
             ("Chat & Calls", DESIGN, "composer"),
@@ -279,25 +313,18 @@ fn sidebar_destinations() {
             ("Board", BOARD, "preview.1"),
             ("Notes", NOTES, "preview.3"),
             ("Drive", ROADMAP, "paper"),
-            ("Launch board", BOARD, "preview.1"),
-            ("Field trip", NOTES, "preview.3"),
-            ("Q3 roadmap", ROADMAP, "paper"),
-            ("Field guide.pdf", GUIDE, "preview.5"),
+            ("Meetings", MEETINGS, "preview.11"),
+            ("GitHub", GITHUB, "preview.11"),
+            ("Calendar", CALENDAR, "preview.11"),
         ] {
             let (mut view, shell) = shell();
             view.update(|w, cx| {
                 shell.update(cx, |shell, cx| {
-                    if matches!(
-                        name,
-                        "Launch board" | "Field trip" | "Q3 roadmap" | "Field guide.pdf"
-                    ) {
-                        shell.command(Command::SelectTab(tab), w, cx);
-                    }
                     w.focus(&shell.divider, cx);
                 })
             });
             view.run_until_parked();
-            for _ in 0..40 {
+            for _ in 0..56 {
                 view.simulate_keystrokes("tab");
                 let t = tree(&mut view);
                 if t["nodes"][t["gpui_focus"].as_str().unwrap()]["aria"]["tooltip"] == name {
@@ -314,7 +341,12 @@ fn sidebar_destinations() {
                 .unwrap(),
             });
             assert_focus(&mut view, destination);
-            view.update(|_, cx| assert_eq!(shell.read(cx).workspace.current().active(), tab));
+            view.update(|_, cx| {
+                assert_eq!(
+                    shell.read(cx).routes[&shell.read(cx).workspace.current().active()],
+                    tab
+                )
+            });
         }
     }
 }
@@ -484,3 +516,4 @@ fn reader_live_events() {
         "Theo Park, June 2 · 23:30. Earlier trail notes."
     );
 }
+mod ember;

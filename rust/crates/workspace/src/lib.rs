@@ -77,7 +77,9 @@ impl Node {
         };
         let a = first.minimum(*axis);
         let b = second.minimum(*axis);
-        let extent = extent.max(a + b);
+        if extent < a + b {
+            return Some(extent * a / (a + b));
+        }
         Some((ratio * extent).round().clamp(a, extent - b))
     }
 
@@ -163,7 +165,7 @@ impl Node {
     }
 }
 pub const MAX_LEAVES: usize = 4;
-pub const MIN_PANE: f32 = 408.;
+pub const MIN_PANE: f32 = 400.;
 pub struct Workspace {
     root: Node,
     focused: LeafId,
@@ -267,7 +269,7 @@ impl Workspace {
         {
             return false;
         }
-        *ratio = (offset / extent).clamp(0., 1.);
+        *ratio = offset.clamp(first.minimum(*axis), extent - second.minimum(*axis)) / extent;
         true
     }
     /// False only for a missing tab or the last window tab.
@@ -323,7 +325,7 @@ mod tests {
         assert!(w.split_leaf(B, c, TabId(2), Axis::Horizontal, 0.5, false));
         assert_eq!(w.root.minimum(Axis::Horizontal), 3. * MIN_PANE);
         assert_eq!(w.root.minimum(Axis::Vertical), MIN_PANE);
-        assert_eq!(w.split(1300.), Some(484.));
+        assert_eq!(w.split(1300.), Some(500.));
         let path = [Branch::Second];
         assert!(w.resize_at(&path, 600., 1100.));
         assert_eq!(w.root.at(&path).unwrap().divider(1100.), Some(600.));
@@ -398,8 +400,8 @@ mod tests {
         w.activate(B, TabId(2));
         assert_eq!(w.root.leaf(A).unwrap().active(), views[0].0);
         w.resize(720., 1200.);
-        assert_eq!(w.split(900.), Some(492.));
-        assert_eq!(w.split(600.), Some(MIN_PANE));
+        assert_eq!(w.split(900.), Some(500.));
+        assert_eq!(w.split(600.), Some(300.));
         w.resize(0., 600.);
         assert_eq!(w.split(1200.), Some(720.));
     }

@@ -1,0 +1,333 @@
+use super::*;
+use commands::{modified, primary};
+use navigation::{monogram, title};
+use std::time::{Duration, Instant};
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Menu {
+    Servers,
+    Elsewhere,
+    Account,
+    Tabs(Pane),
+    Compose,
+}
+#[derive(Clone, Copy)]
+enum Action {
+    Server(usize),
+    Tab(Tab),
+    Route(Tab),
+    Cycle(bool),
+    Search,
+    Link,
+    Jump,
+    Setting,
+    Fixture,
+}
+#[derive(Clone, Copy)]
+struct Item {
+    label: &'static str,
+    action: Action,
+}
+impl Item {
+    fn new(label: &'static str, action: Action) -> Self {
+        Self { label, action }
+    }
+}
+pub(super) struct Popup {
+    menu: Option<Menu>,
+    new: bool,
+    origin: FocusHandle,
+    pub index: usize,
+    handles: Vec<FocusHandle>,
+    prefix: String,
+    last: Instant,
+}
+fn menu_name(menu: Menu) -> &'static str {
+    match menu {
+        Menu::Servers | Menu::Elsewhere => "Switch server",
+        Menu::Account => "Account",
+        Menu::Tabs(_) => "All tabs",
+        Menu::Compose => "Add to message",
+    }
+}
+impl Shell {
+    pub(super) fn menu(&self) -> Option<Menu> {
+        self.popup.as_ref()?.menu
+    }
+    pub(super) fn opener(&self, button: Control, menu: Menu, cx: &Context<Self>) -> Control {
+        let expanded = self.menu() == Some(menu);
+        button
+            .track_focus(&self.openers[&menu])
+            .aria_expanded(expanded)
+            .a11y_synthetic_children(|b| {
+                let n = b.parent_node();
+                n.set_has_popup(accesskit::HasPopup::Menu);
+                #[cfg(test)]
+                mirror_id(n);
+            })
+            .on_click(cx.listener(move |this, _, w, cx| {
+                if expanded {
+                    this.dismiss(w, cx)
+                } else {
+                    this.open_menu(menu, None, w, cx)
+                }
+            }))
+    }
+    fn menu_items(&self, menu: Menu) -> Vec<Item> {
+        use self::Action::*;
+        match menu {
+            Menu::Servers | Menu::Elsewhere => SERVERS
+                .iter()
+                .enumerate()
+                .map(|(i, (_, n))| Item::new(n, Server(i)))
+                .chain([
+                    Item::new("Join or create a server", Fixture),
+                    Item::new("Jump to any server or conversation", Jump),
+                ])
+                .collect(),
+            Menu::Account => [
+                "Set a status message",
+                "Online",
+                "Away",
+                "Do not disturb",
+                "Invisible",
+                "Microphone",
+                "Speaker",
+                "Show server list",
+                "Settings",
+                "Sign out",
+            ]
+            .map(|n| {
+                Item::new(
+                    n,
+                    if n == "Show server list" {
+                        Setting
+                    } else {
+                        Fixture
+                    },
+                )
+            })
+            .into(),
+            Menu::Compose => [
+                "Upload a file",
+                "Share from Drive",
+                "Record a voice message",
+            ]
+            .map(|n| Item::new(n, Fixture))
+            .into(),
+            Menu::Tabs(p) => self
+                .workspace
+                .root()
+                .leaf(p)
+                .unwrap()
+                .tabs()
+                .iter()
+                .map(|t| Item::new(title(self.routes[t]), Tab(*t)))
+                .collect(),
+        }
+    }
+    fn results(&self, new: bool, cx: &App) -> Vec<Item> {
+        let q = self.query.read(cx).content.to_lowercase();
+        let mut items = vec![];
+        for route in [
+            Tab(12),
+            THEO,
+            INBOX,
+            DESIGN,
+            GENERAL,
+            ROADMAP,
+            GUIDE,
+            BOARD,
+            NOTES,
+            MEETINGS,
+            GITHUB,
+            CALENDAR,
+        ] {
+            items.push(Item::new(title(route), Action::Route(route)))
+        }
+        if !new {
+            items.extend(
+                SERVERS
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (_, n))| Item::new(n, Action::Server(i))),
+            );
+            if !q.is_empty() {
+                items.extend([
+                    Item::new("Search messages", Action::Search),
+                    Item::new("Insert link", Action::Link),
+                    Item::new("Next tab", Action::Cycle(false)),
+                    Item::new("Previous tab", Action::Cycle(true)),
+                ]);
+            }
+        }
+        items.retain(|item| item.label.to_lowercase().contains(&q));
+        items
+    }
+    pub(super) fn dismiss(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(p) = self.popup.take() {
+            w.focus(&p.origin, cx);
+            cx.notify()
+        }
+    }
+    pub(super) fn open_menu(
+        &mut self,
+        menu: Menu,
+        last: Option<bool>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let count = self.menu_items(menu).len();
+        let selected = match menu {
+            Menu::Account => 1,
+            Menu::Servers | Menu::Elsewhere => self.server,
+            Menu::Tabs(p) => {
+                let l = self.workspace.root().leaf(p).unwrap();
+                l.tabs().iter().position(|t| *t == l.active()).unwrap()
+            }
+            Menu::Compose => 0,
+        };
+        let index = last.map_or(selected, |last| if last { count - 1 } else { 0 });
+        let handles: Vec<_> = (0..count).map(|_| cx.focus_handle()).collect();
+        w.focus(&handles[index], cx);
+        self.popup = Some(Popup {
+            menu: Some(menu),
+            new: false,
+            origin: self.openers[&menu].clone(),
+            index,
+            handles,
+            prefix: String::new(),
+            last: Instant::now(),
+        });
+        cx.notify()
+    }
+    pub(super) fn palette(&mut self, new: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let switching = self.popup.is_some() && self.menu().is_none();
+        let origin = self
+            .popup
+            .take()
+            .map(|p| p.origin)
+            .or_else(|| w.focused(cx))
+            .unwrap_or_else(|| self.target(self.workspace.current().active(), cx));
+        self.query.update(cx, |f, cx| {
+            if switching {
+                f.select_all(&input::SelectAll, w, cx)
+            } else {
+                f.reset(w, cx)
+            }
+            f.placeholder = if new { "Open in new tab" } else { "Jump to" }.into()
+        });
+        self.popup = Some(Popup {
+            menu: None,
+            new,
+            origin,
+            index: 0,
+            handles: vec![],
+            prefix: String::new(),
+            last: Instant::now(),
+        });
+        w.focus(&self.query.focus_handle(cx), cx);
+        cx.notify()
+    }
+    fn choose(&mut self, item: Item, m: Modifiers, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = &self.popup else { return };
+        if m.alt
+            || (m.control && cfg!(target_os = "macos"))
+            || (m.platform && !cfg!(target_os = "macos"))
+        {
+            return;
+        }
+        let new = p.new || primary(m);
+        let compose = p.menu == Some(Menu::Compose);
+        self.dismiss(w, cx);
+        match item.action {
+            Action::Jump => self.palette(false, w, cx),
+            Action::Setting => {
+                self.server_list = !self.server_list;
+                cx.notify()
+            }
+            Action::Server(i) => self.switch_server(i, w, cx),
+            Action::Tab(t) => self.command(Command::SelectTab(t), w, cx),
+            Action::Route(t) => self.visit(t, false, new, m.shift, w, cx),
+            Action::Cycle(prev) => self.cycle(prev, w, cx),
+            Action::Search => w.focus(&self.search.focus_handle(cx), cx),
+            Action::Fixture if compose => {
+                w.focus(&self.target(self.workspace.current().active(), cx), cx)
+            }
+            _ => {}
+        }
+    }
+    pub(super) fn popup_key(
+        &mut self,
+        key: &str,
+        m: Modifiers,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let menu = self.menu();
+        let items = if let Some(menu) = menu {
+            self.menu_items(menu)
+        } else {
+            self.results(self.popup.as_ref().unwrap().new, cx)
+        };
+        let p = self.popup.as_mut().unwrap();
+        let n = items.len().max(1);
+        let plain = m == Modifiers::default();
+        let prefix = p.last.elapsed() < Duration::from_millis(500) && !p.prefix.is_empty();
+        match key {
+            "escape" if plain => self.dismiss(w, cx),
+            "tab" if menu.is_some() && (plain || m == Modifiers::shift()) => {
+                self.dismiss(w, cx);
+                return false;
+            }
+            "down" | "up" if plain => {
+                p.index = (p.index + if key == "down" { 1 } else { n - 1 }) % n
+            }
+            "home" | "end" if menu.is_some() && plain => {
+                p.index = if key == "home" { 0 } else { n - 1 }
+            }
+            "space" if menu.is_some() && plain && !prefix => {
+                let item = items[p.index];
+                self.choose(item, m, w, cx)
+            }
+            "enter"
+                if plain || menu.is_none() && (modified(m, m.shift) || m == Modifiers::shift()) =>
+            {
+                if let Some(item) = items.get(p.index) {
+                    self.choose(*item, m, w, cx)
+                }
+            }
+            _ if menu.is_some() && plain && (key.len() == 1 || key == "space") => {
+                if !prefix || p.prefix == key {
+                    p.prefix.clear()
+                }
+                p.prefix.push_str(if key == "space" { " " } else { key });
+                p.last = Instant::now();
+                if let Some(i) = (1..=n)
+                    .map(|offset| (p.index + offset) % n)
+                    .find(|i| items[*i].label.to_lowercase().starts_with(&p.prefix))
+                {
+                    p.index = i
+                }
+            }
+            _ if menu.is_some()
+                && !plain
+                && !matches!(
+                    key,
+                    "escape" | "enter" | "space" | "up" | "down" | "home" | "end"
+                ) =>
+            {
+                self.dismiss(w, cx);
+                return false;
+            }
+            _ => {}
+        }
+        if let Some(p) = &self.popup
+            && let Some(handle) = p.handles.get(p.index)
+        {
+            w.focus(handle, cx)
+        }
+        cx.notify();
+        true
+    }
+}
+mod render;

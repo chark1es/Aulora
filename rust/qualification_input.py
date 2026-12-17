@@ -14,18 +14,18 @@ class NativeInput(unittest.TestCase):
     def test_fixture_and_timing_bounds(self):
         steps = list(os_replay.script())
         self.assertEqual(len(steps), 603)
-        self.assertEqual(steps[3], (0, 16, "move", "divider", 912, 333))
-        self.assertEqual(steps[9], (1, 16, "move", "divider", 880, 333))
+        self.assertEqual(steps[3], (0, 16, "move", "divider", 904, 333))
+        self.assertEqual(steps[9], (1, 16, "move", "divider", 872, 333))
         self.assertEqual([s[2] for s in steps[-3:]], ["board", "alt-shift-left", "ctrl-w"])
         row = dict(cycle="0", delay_ms="16", action="move", expected="divider", focus="divider",
-                   x="912", y="333", ok="true", timing_ok="true", actual_us="16230")
+                   x="904", y="333", ok="true", timing_ok="true", actual_us="16230")
         os_replay.check(row, steps[3], 16000)
         for actual, sent in [(85281, 16000), (16230, 85281), (7999, 16000)]:
             with self.assertRaisesRegex(ValueError, "timing deviation"):
                 os_replay.check(dict(row, actual_us=actual), steps[3], sent)
 
-        os_replay.check(dict(row, x="911.5", y="333.5"), steps[3], 16000)
-        for change in (dict(x="911.49"), dict(action="down"), dict(focus="paper")):
+        os_replay.check(dict(row, x="903.5", y="333.5"), steps[3], 16000)
+        for change in (dict(x="903.49"), dict(action="down"), dict(focus="paper")):
             with self.assertRaises(ValueError):
                 os_replay.check(dict(row, **change), steps[3], 16000)
 
@@ -61,10 +61,10 @@ class NativeInput(unittest.TestCase):
         driver.api.GetDpiForWindow.return_value = 96
         driver.emit = Mock()
         driver.mouse = lambda *args: args
-        driver.send(42, "board", 758, 160)
+        driver.send(42, "board", 504, 160)
         move, down, up = driver.emit.call_args.args[0]
         self.assertEqual((move[2], down[2], up[2]), (0x8001, 2, 4))
-        self.assertEqual(tuple(v * n // 65536 for v, n in zip(move, driver.size)), (758, 160))
+        self.assertEqual(tuple(v * n // 65536 for v, n in zip(move, driver.size)), (504, 160))
         for n in driver.size:
             for v in range(n):
                 self.assertEqual(os_replay.windows_axis(v, n) * n // 65536, v)
@@ -81,9 +81,9 @@ class NativeInput(unittest.TestCase):
         driver.workspace.frontmostApplication().processIdentifier.return_value = 42
         driver.q = Mock(kCGEventFlagMaskAlternate=1, kCGEventFlagMaskShift=2,
                         kCGEventMouseMoved=5, kCGEventLeftMouseDown=1, kCGEventLeftMouseUp=2)
-        driver.send(42, "board", *os_replay.screen_point((240, 90), 518, 70))
+        driver.send(42, "board", *os_replay.screen_point((240, 90), 264, 70))
         self.assertEqual(driver.q.CGEventCreateMouseEvent.call_args_list,
-                         [call(None, kind, (758, 160), 0) for kind in (5, 1, 2)])
+                         [call(None, kind, (504, 160), 0) for kind in (5, 1, 2)])
         self.assertEqual(driver.q.CGEventPost.call_count, 3)
         driver.send(42, "probe", 813, 603)
         driver.q.CGEventCreateMouseEvent.assert_called_with(None, 5, (813, 603), 0)
@@ -102,11 +102,11 @@ class NativeInput(unittest.TestCase):
             driver = os_replay.Wayland(1920, 1080)
         axes = evdev.UInput.call_args.args[0][e.EV_ABS]
         for (_, (_, low, high, *_)), extent in zip(axes, (1920, 1080), strict=True):
-            for v in (0, 758, extent - 1):
+            for v in (0, 504, extent - 1):
                 self.assertEqual((v - low) * extent / (high - low + 1), v)
-        driver.send(42, "board", 758, 160)
+        driver.send(42, "board", 504, 160)
         self.assertEqual(driver.pointer.method_calls, [
-            call.write(3, 0, 758), call.write(3, 1, 160), call.syn(),
+            call.write(3, 0, 504), call.write(3, 1, 160), call.syn(),
             call.write(1, e.BTN_LEFT, 1), call.syn(), call.write(1, e.BTN_LEFT, 0), call.syn()])
 
     def test_failed_preflight(self):
@@ -138,6 +138,9 @@ class NativeInput(unittest.TestCase):
                 if i == 1 and not done.wait(timeout=2):
                     return
                 fields = line.split(",")
+                # Translate the archived diagnostic geometry for this synthetic protocol test.
+                fields[4] = {"0": "0", "880": "872", "912": "904", "518": "264"}[fields[4]]
+                fields[8] = {"584": "808", "616": "840"}[fields[8]]
                 fields[2] = str(1000 * int(fields[1]))
                 yield ",".join(fields) + ",true"
             yield from trailing
@@ -190,7 +193,7 @@ class NativeInput(unittest.TestCase):
         rows = self.run_protocol(driver)
         self.assertEqual(len(rows), 603)
         self.assertEqual(driver.send.call_count, 504)
-        self.assertEqual(driver.send.call_args_list[3].args, (42, "move", 1152, 423))
+        self.assertEqual(driver.send.call_args_list[3].args, (42, "move", 1144, 423))
         self.assertEqual(driver.send.call_args_list[-1].args[1], "ctrl-w")
         driver.release.assert_not_called()
         self.assertEqual(rows[0]["layout"], "English (US)")

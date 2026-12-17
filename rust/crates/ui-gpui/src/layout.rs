@@ -4,6 +4,8 @@ impl Shell {
     fn divider_control(&self, left: f32, w: &Window, cx: &Context<Self>) -> Control {
         let width = self.width(w);
         let percent = |x: f32| 100. * f64::from(x) / f64::from(width);
+        let min = percent(MIN_PANE.min(width * 0.5)).ceil().min(50.);
+        let current = percent(left).round().clamp(min, 100. - min);
         let entity = cx.weak_entity();
         row()
             .id("divider")
@@ -12,11 +14,11 @@ impl Shell {
             .role(Role::Splitter)
             .aria_label("Resize panes")
             .aria_orientation(accesskit::Orientation::Vertical)
-            .aria_numeric_value(percent(left))
-            .aria_value(format!("{:.1}%", percent(left)))
+            .aria_numeric_value(current)
+            .aria_value(format!("Left pane {current}%, {left:.0} pixels"))
             .aria_numeric_value_step(percent(16.))
-            .aria_min_numeric_value(percent(MIN_PANE))
-            .aria_max_numeric_value(percent(width - MIN_PANE))
+            .aria_min_numeric_value(min)
+            .aria_max_numeric_value(100. - min)
             .on_a11y_action(AccessibleAction::SetValue, move |data, w, cx| {
                 let value = match data {
                     Some(accesskit::ActionData::NumericValue(v)) => *v,
@@ -38,9 +40,9 @@ impl Shell {
         let mut bar = self
             .divider_control(left, w, cx)
             .absolute()
-            .left(px(left - 6.))
+            .left(px(left - 12.))
             .top_0()
-            .w(s(3))
+            .w(s(6))
             .h_full()
             .justify_center()
             .cursor_col_resize()
@@ -48,6 +50,7 @@ impl Shell {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, w, cx| {
+                    this.remember(w, cx);
                     this.resizing = true;
                     w.focus(&this.divider, cx);
                     this.record("down", event.position, w, cx);
@@ -58,19 +61,11 @@ impl Shell {
             .child(
                 div()
                     .h_full()
-                    .w(px(if focused { 4. } else { 2. }))
-                    .bg(c(t::ACCENT)),
-            )
-            .when(!focused, |x| {
-                x.child(
-                    div()
-                        .absolute()
-                        .w(s(1))
-                        .h(s(10))
-                        .rounded_full()
-                        .group_hover("divider", |x| x.bg(c(t::ACCENT_TEXT))),
-                )
-            });
+                    .w(px(1.))
+                    .bg(c(t::BORDER))
+                    .group_hover("divider", |x| x.w(s(1)).bg(c(t::CONTROL)))
+                    .when(focused || self.resizing, |x| x.w(s(1)).bg(c(t::CONTROL))),
+            );
         for (action, delta) in [
             (AccessibleAction::Increment, 16.),
             (AccessibleAction::Decrement, -16.),
@@ -88,62 +83,108 @@ impl Shell {
         col()
             .id(("pane", id.0 as usize))
             .track_focus(&self.panes[&id])
+            .stable(if id == CHAT { "left" } else { "right" })
+            .role(Role::Group)
+            .aria_label(match (id == CHAT, self.workspace.focused() == id) {
+                (true, true) => "Left pane, focused",
+                (true, false) => "Left pane",
+                (false, true) => "Right pane, focused",
+                _ => "Right pane",
+            })
             .w(px(width))
             .h_full()
             .flex_none()
             .overflow_hidden()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    this.workspace.focus(id);
-                    cx.notify()
-                }),
-            )
-            .child(self.strip(leaf, w, cx))
-            .child(self.tab_content(tab, w, cx))
+            .capture_any_mouse_down(cx.listener(move |this, _, w, cx| {
+                this.remember(w, cx);
+                this.workspace.focus(id);
+                cx.notify()
+            }))
+            .child(self.strip(leaf, width, w, cx))
+            .child(self.tab_content(tab, width, w, cx))
     }
-    fn tab_content(&self, tab: Tab, w: &Window, cx: &Context<Self>) -> Div {
-        match tab {
-            DESIGN => self.chat(w, cx),
-            ROADMAP => self.document(cx),
-            GENERAL => col()
+    fn tab_content(&self, tab: Tab, width: f32, w: &Window, cx: &Context<Self>) -> Div {
+        let route = self.routes[&tab];
+        if self.detached {
+            return col()
                 .flex_1()
-                .p_5()
-                .child(channel_title("heading.general", "general"))
-                .child(spacer())
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .child("Nothing is open in this pane")
                 .child(
-                    div()
-                        .p_3()
-                        .mb_4()
-                        .rounded_lg()
-                        .bg(c(t::SURFACE_2))
-                        .when(self.general.focus_handle(cx).is_focused(w), |x| {
-                            x.shadow(ring())
-                        })
-                        .child(self.general.clone()),
-                ),
-            _ => col().flex_1().p_3().child(
-                col()
-                    .id("preview")
-                    .stable(format!("preview.{}", tab.0))
-                    .track_focus(&self.previews[&tab])
-                    .role(Role::Article)
-                    .aria_label(navigation::title(tab))
-                    .focus(|x| x.shadow(ring()))
-                    .flex_1()
-                    .items_center()
-                    .justify_center()
-                    .gap_3()
-                    .child(heading(navigation::title(tab)))
-                    .child(label("Preview unavailable in this shell").text_color(c(t::TEXT_MUTED))),
-            ),
+                    control("open", "Open a conversation or document")
+                        .track_focus(&self.open_button)
+                        .h(s(8))
+                        .child("Open a conversation or document")
+                        .on_click(cx.listener(|this, _, w, cx| this.palette(true, w, cx))),
+                );
         }
+        if route == ROADMAP {
+            return self.document(tab);
+        }
+        if feature(route) == DESIGN {
+            let dock = width >= t::DIRECTORY_WIDTH + t::CONVERSATION_MIN;
+            let overlay = !dock && self.directory_overlay == Some(tab);
+            let visible = dock && !self.hidden.contains(&tab);
+            return row()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .items_stretch()
+                .when(visible, |x| x.child(self.directory(tab, w, cx)))
+                .child(self.chat(tab, dock, w, cx))
+                .when(overlay, |x| {
+                    x.child(
+                        self.directory(tab, w, cx)
+                            .absolute()
+                            .top(s(12))
+                            .left_0()
+                            .bottom_0()
+                            .occlude()
+                            .shadow(elevation())
+                            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                                this.directory_overlay = None;
+                                cx.notify()
+                            })),
+                    )
+                });
+        }
+        self.preview(tab)
     }
-
+    pub(super) fn preview(&self, tab: Tab) -> Div {
+        let name = navigation::title(self.routes[&tab]);
+        col().flex_1().p_3().child(
+            col()
+                .id("preview")
+                .stable(format!("preview.{}", tab.0))
+                .track_focus(&self.previews[&tab])
+                .role(Role::Article)
+                .aria_label(name)
+                .focus(|x| x.shadow(ring()))
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .child(heading(name))
+                .child(label("Preview unavailable in this shell").text_color(c(t::TEXT_MUTED))),
+        )
+    }
+    pub(super) fn pane_width(&self, p: Pane, w: &Window) -> f32 {
+        let width = self.width(w);
+        if width < 640. {
+            return width;
+        }
+        self.workspace
+            .split(width)
+            .map_or(width, |left| if p == CHAT { left } else { width - left })
+    }
     fn workspace_body(&self, width: f32, w: &Window, cx: &mut Context<Self>) -> Div {
         let split = self.workspace.split(width);
         let mut body = row().relative().flex_1().min_w_0().h_full();
-        if let Some(left) = split {
+        if width < 640. {
+            body = body.child(self.pane(self.workspace.focused(), width, w, cx))
+        } else if let Some(left) = split {
             body = body
                 .child(self.pane(CHAT, left, w, cx))
                 .child(self.pane(DRIVE, width - left, w, cx))
@@ -154,7 +195,7 @@ impl Shell {
         body
     }
 
-    fn application(&self, body: Div, cx: &Context<Self>) -> Control {
+    fn application(&self, body: Div, w: &Window, cx: &Context<Self>) -> Control {
         col()
             .id("aulora")
             .role(Role::Application)
@@ -181,11 +222,14 @@ impl Shell {
                 row()
                     .flex_1()
                     .min_h_0()
-                    .child(self.rail())
-                    .when(self.sidebar, |x| x.child(self.sidebar(cx)))
+                    .when(self.server_list, |x| x.child(self.servers(cx)))
+                    .child(self.rail(cx))
                     .child(body),
             )
+            .child(self.connector(w))
             .children(resize_edges())
+            .when_some(self.popup.as_ref(), |x, p| x.child(self.overlay(p, w, cx)))
+            .when(!self.announcement.is_empty(), |x| x.child(self.toast()))
     }
 }
 
@@ -222,7 +266,7 @@ impl Render for Shell {
                 .into_any_element();
         }
         let body = self.workspace_body(width, w, cx);
-        self.application(body, cx)
+        self.application(body, w, cx)
             .when_some(sample, |x, sample| {
                 x.child(
                     canvas(|_, _, _| (), move |_, _, _, _| sample.finish())

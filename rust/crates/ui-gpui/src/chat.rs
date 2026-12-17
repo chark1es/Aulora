@@ -73,7 +73,7 @@ fn rule(new: bool) -> Div {
     };
     row()
         .h(s(8))
-        .px_5()
+        .px_6()
         .gap_3()
         .text_color(c(if new { t::ACCENT } else { t::TEXT_MUTED }))
         .child(line())
@@ -96,7 +96,7 @@ fn reaction(i: usize, name: &'static str, count: &'static str) -> Control {
         .border_color(c(t::BORDER))
         .bg(c(t::SURFACE_2))
         .when(name == "heart", |x| {
-            x.bg(c(t::ACCENT_SOFT)).border_color(c(t::CONTROL))
+            x.bg(c(t::SURFACE_3)).border_color(c(t::CONTROL))
         })
         .child(art(name).size(s(4)))
         .child(tiny(count))
@@ -104,40 +104,37 @@ fn reaction(i: usize, name: &'static str, count: &'static str) -> Control {
 fn attachment(i: usize) -> Control {
     control("guide", "Download Ridgeline field guide.pdf")
         .stable(format!("row.{i}.guide"))
-        .hover(|x| x.bg(c(t::SURFACE_3)))
-        .h(px(66.))
+        .hover(|x| x.bg(c(t::SHADE)))
+        .h(s(16))
         .w_full()
         .max_w(px(344.))
         .mt_1()
-        .px_3()
+        .px_2()
         .gap_3()
-        .rounded_lg()
+        .rounded(s(1))
         .border_color(c(t::BORDER))
-        .bg(c(t::SURFACE_2))
+        .bg(c(t::PAPER))
+        .text_color(c(t::INK))
         .child(art("valley").w(s(10)).h(s(12)).rounded(s(1)))
         .child(
             col()
                 .child(bold("Ridgeline field guide.pdf"))
-                .child(tiny("PDF · 4.8 MB").text_color(c(t::TEXT_MUTED))),
+                .child(tiny("PDF · 4.8 MB").text_color(c(t::INK_MUTED))),
         )
         .child(spacer())
-        .child(icon("download"))
+        .child(icon("download").text_color(c(t::INK)))
+        .child(thread::fold(t::CHAT))
 }
 fn actions(i: usize) -> Div {
     row()
         .absolute()
-        .right_4()
-        .top_0()
-        .p_1()
-        .gap_1()
-        .bg(c(t::SURFACE_2))
-        .rounded_lg()
-        .shadow(elevation())
-        .border_1()
-        .border_color(c(t::BORDER))
+        .right_0()
+        .when(i != 997, |x| x.top_0())
+        .when(i == 997, |x| x.bottom(s(8)))
+        .bg(c(t::SURFACE_3))
+        .rounded(s(1))
         .child(button("React", "react").stable(format!("row.{i}.React")))
         .child(button("Reply", "reply").stable(format!("row.{i}.Reply")))
-        .child(button("Pin message", "pin").stable(format!("row.{i}.Pin message")))
         .child(button("More actions", "more").stable(format!("row.{i}.More actions")))
 }
 
@@ -187,8 +184,8 @@ impl Shell {
                 (
                     start..start + name.len(),
                     HighlightStyle {
-                        color: Some(c(t::ACCENT_TEXT).into()),
-                        background_color: Some(c(t::ACCENT_SOFT).into()),
+                        color: Some(c(t::TEXT).into()),
+                        background_color: Some(c(t::SURFACE_3).into()),
                         font_weight: Some(weight(Weight::Semibold)),
                         ..Default::default()
                     },
@@ -211,40 +208,84 @@ impl Shell {
     fn replies(i: usize) -> Control {
         control("replies", "4 replies")
             .stable(format!("row.{i}.replies"))
+            .mt_1()
             .hover(|x| x.bg(c(t::SURFACE_3)))
             .justify_start()
             .h(s(6))
             .gap_2()
-            .child(portraits(&["theo", "nina", "eli"], 5))
-            .child(tiny("4 replies").text_color(c(t::ACCENT_TEXT)))
-            .child(tiny("Last reply at 10:22 AM").text_color(c(t::TEXT_MUTED)))
-            .child(icon("right"))
+            .child(tiny("4 replies").font_weight(weight(Weight::Semibold)))
+            .child(tiny("from Theo, Nina and Liv").text_color(c(t::RAIL_TEXT)))
+            .child(tiny("Last reply 10:22 AM").text_color(c(t::TEXT_MUTED)))
     }
-    fn message_content(msg: &Message) -> Div {
+    fn thread_tick(&self) -> Control {
+        let anchor = self.anchor_focus.clone();
+        control("tick", "Go to comment in Q3 roadmap")
+            .track_focus(&self.tick_focus)
+            .absolute()
+            .left(-s(27))
+            .top_0()
+            .size(s(6))
+            .border_0()
+            .child(
+                div()
+                    .size(s(2))
+                    .rounded_full()
+                    .border_2()
+                    .border_color(c(t::THREAD)),
+            )
+            .child(self.tick.marker())
+            .on_click(move |_, w, cx| w.focus(&anchor, cx))
+    }
+    fn message_content(&self, msg: &Message) -> Div {
         let i = msg.id;
         let (image, name) = PEOPLE[msg.author];
         div()
             .flex()
-            .px_5()
+            .px_6()
             .py_3()
+            .when(i == 999, |x| x.pb_5())
             .gap_3()
+            .child(
+                tiny(if (996..=1000).contains(&i) {
+                    &msg.time[..5]
+                } else {
+                    &msg.time[msg.time.len() - 5..]
+                })
+                .w(s(6))
+                .flex_none()
+                .text_right()
+                .text_color(c(t::TEXT_MUTED)),
+            )
             .child(avatar(image, 9))
             .child(
                 col()
                     .flex_1()
                     .min_w_0()
                     .gap_1()
-                    .child(
-                        row()
-                            .gap_2()
-                            .child(bold(name))
-                            .child(tiny(msg.time.clone()).text_color(c(t::TEXT_MUTED))),
-                    )
+                    .child(row().gap_2().child(bold(name)))
                     .child(
                         div()
                             .text_size(fs(FontSize::Copy))
-                            .line_height(px(21.))
-                            .child(Self::message_text(msg)),
+                            .line_height(px(t::COPY_LINE))
+                            .when(i != 997, |x| x.child(Self::message_text(msg)))
+                            .when(i == 997, |x| {
+                                x.child("The contour lines are much easier to read now.")
+                                    .child(
+                                    div()
+                                        .relative()
+                                        .mt_2()
+                                        .child(
+                                            tiny("10:25")
+                                                .absolute()
+                                                .left(-s(22))
+                                                .text_color(c(t::TEXT_MUTED)),
+                                        )
+                                        .child(self.thread_tick())
+                                        .child(
+                                            "Can we test the offline maps on the July field trip?",
+                                        ),
+                                )
+                            }),
                     )
                     .when(msg.attachment, |x| x.child(attachment(i)))
                     .when(msg.reactions, |x| x.child(Self::reactions(msg)))
@@ -301,24 +342,58 @@ impl Shell {
                             .inset(),
                     ])
                 })
-                .child(Self::message_content(msg))
+                .child(self.message_content(msg))
                 .child(actions(i).when(!focused, |x| {
                     x.opacity(0.).group_hover("message", |x| x.opacity(1.))
                 })),
         )
     }
 
-    fn channel_header() -> Div {
+    fn channel_header(&self, tab: Tab, dock: bool, cx: &Context<Self>) -> Div {
+        let route = self.routes[&tab];
+        let visible = if dock {
+            !self.hidden.contains(&tab)
+        } else {
+            self.directory_overlay == Some(tab)
+        };
+
         row()
-            .h(s(14))
+            .h(s(12))
             .flex_none()
-            .px_5()
-            .gap_2()
+            .px_3()
+            .gap_1()
             .text_color(c(t::TEXT_MUTED))
             .border_b_1()
             .border_color(c(t::BORDER))
+            .child(
+                button("Toggle conversations", "side")
+                    .aria_expanded(visible)
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        if dock {
+                            if !this.hidden.remove(&tab) {
+                                this.hidden.insert(tab);
+                            }
+                        } else if visible {
+                            this.directory_overlay = None
+                        } else {
+                            this.directory_overlay = Some(tab);
+                            w.focus(&this.filter.focus_handle(cx), cx)
+                        }
+                        cx.notify();
+                    })),
+            )
             .child(icon("hash").size(s(5)))
-            .child(channel_title("heading.design", "design-review").text_color(c(t::TEXT)))
+            .child(
+                channel_title(
+                    if route == DESIGN {
+                        "heading.design"
+                    } else {
+                        "heading.general"
+                    },
+                    navigation::title(route),
+                )
+                .text_color(c(t::TEXT)),
+            )
             .child(button("Channel details", "down"))
             .child(spacer())
             .child(
@@ -332,41 +407,36 @@ impl Shell {
             .child(button("Search messages", "search"))
             .child(button("Channel actions", "more"))
     }
-    fn call_banner() -> Div {
+    fn call_banner(cx: &Context<Self>) -> Div {
         row()
-            .h(s(12))
+            .h(s(10))
             .flex_none()
-            .mx_5()
-            .mt_3()
-            .mb_1()
-            .px_3()
-            .gap_3()
-            .rounded_lg()
+            .pl_6()
+            .pr_3()
+            .gap_1()
             .bg(c(t::CALL))
             .text_color(c(t::SECONDARY_TEXT))
-            .child(icon("wave").size(s(5)).text_color(c(t::SECONDARY)))
-            .child(bold("Call in progress"))
-            .child(tiny("12:48"))
+            .child(label("You’re in the call").font_weight(weight(Weight::Semibold)))
+            .child("with")
+            .child(bold("Mira").text_color(c(t::TEXT)))
+            .child(icon("wave").text_color(c(t::SECONDARY)))
+            .child("and Theo")
+            .child(label("12:48").ml_2())
             .child(spacer())
-            .child(portraits(&["mira", "theo", "nina"], 6))
             .child(
-                control("join", "Join call")
-                    .hover(|x| x.bg(c(t::SECONDARY_TEXT)))
-                    .h(s(8))
+                control("leave", "Leave call")
+                    .h(s(7))
                     .px_3()
-                    .gap_2()
-                    .rounded_lg()
-                    .bg(c(t::SECONDARY))
-                    .text_color(c(t::RAIL))
-                    .child(icon("video").text_color(c(t::RAIL)))
-                    .child(bold("Join call")),
+                    .border_color(c(t::SECONDARY))
+                    .child("Leave call")
+                    .on_click(cx.listener(Self::leave_call)),
             )
     }
     fn typing_status(&self) -> Div {
         let announcement = "Mira Solen, Looks good!";
         row()
             .h(s(8))
-            .px_5()
+            .px_6()
             .flex_none()
             .gap_2()
             .text_color(c(t::TEXT_MUTED))
@@ -393,54 +463,56 @@ impl Shell {
             .child(icon("more"))
             .child(tiny("Mira is typing…"))
     }
-    fn composer(&self, w: &Window, cx: &App) -> Control {
+    fn composer(&self, tab: Tab, w: &Window, cx: &Context<Self>) -> Control {
+        let input = self.editor(tab);
+        let handle = input.focus_handle(cx);
         col()
             .id("composer")
             .flex_none()
-            .mx_5()
+            .mx_6()
             .mb_4()
-            .p_3()
-            .gap_3()
+            .px_3()
+            .py_2()
+            .gap_2()
             .bg(c(t::SURFACE_2))
-            .rounded(px(12.))
-            .border_2()
+            .rounded(s(2))
+            .border_1()
             .border_color(c(t::CONTROL))
-            .when(self.input.focus_handle(cx).is_focused(w), |x| {
-                x.shadow(ring())
+            .when(handle.is_focused(w), |x| {
+                x.border_color(c(t::FOCUS)).shadow(vec![
+                    BoxShadow::new(px(0.), px(0.), c(t::FOCUS).into()).spread_radius(px(1.)),
+                ])
             })
-            .child(self.input.clone())
+            .on_mouse_down(MouseButton::Left, move |_, w, cx| w.focus(&handle, cx))
+            .child(input.clone())
             .child(
                 row()
-                    .gap_2()
+                    .gap_1()
                     .text_color(c(t::RAIL_TEXT))
-                    .child(button("Attach", "plus"))
-                    .child(div().w(px(1.)).h(s(4)).mx_2().bg(c(t::BORDER)))
+                    .child(self.opener(button("Add to message", "plus"), Menu::Compose, cx))
                     .child(button("Format", "type"))
                     .child(button("Emoji", "smile"))
                     .child(button("Mention", "at"))
                     .child(spacer())
-                    .child(button("Voice message", "mic"))
-                    .child(
-                        control("Send", "Send")
-                            .h(s(7))
-                            .child(icon("send"))
-                            .hover(|x| x.bg(c(t::ACCENT_TEXT)).text_color(c(t::ON_ACCENT)))
-                            .w(s(9))
-                            .rounded_lg()
-                            .bg(c(t::ACCENT_SOFT))
-                            .border_color(c(t::CONTROL))
-                            .text_color(c(t::ACCENT_TEXT)),
-                    ),
+                    .child(button("Send", "send")),
             )
     }
-    pub(super) fn chat(&self, w: &Window, cx: &Context<Self>) -> Div {
+    pub(super) fn chat(&self, tab: Tab, dock: bool, w: &Window, cx: &Context<Self>) -> Div {
         let shell = cx.entity();
-        col()
+        let route = self.routes[&tab];
+        let chat = col()
             .flex_1()
+            .min_w_0()
             .min_h_0()
             .bg(c(t::CHAT))
-            .child(Self::channel_header())
-            .child(Self::call_banner())
+            .child(self.channel_header(tab, dock, cx));
+        if route == GENERAL {
+            return chat.child(spacer()).child(self.composer(tab, w, cx));
+        }
+        if route != DESIGN {
+            return chat.child(self.preview(tab));
+        }
+        chat.when(self.call, |x| x.child(Self::call_banner(cx)))
             .child(
                 col()
                     .id("timeline")
@@ -458,7 +530,7 @@ impl Shell {
                     ),
             )
             .child(self.typing_status())
-            .child(self.composer(w, cx))
+            .child(self.composer(tab, w, cx))
     }
 }
 

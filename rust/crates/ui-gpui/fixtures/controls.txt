@@ -1,68 +1,71 @@
+# A = Focus available to assistive technology outside sequential Tab traversal.
 # State lines expand named groups in keyboard order. A group entry is
 # id|role|actions|state|name (name defaults to id). F = Focus, C = Click,
 # S = SetTextSelection.
 # V = SetValue + Increment + Decrement. "-" means no action or state.
-# $section and $active are the selected sidebar and directory tabs.
-# $chat and $drive are selected tab IDs. All controls omitted are absent.
-# Revealed close and message actions remain in the tree while transparent.
-# state section active chat drive groups...
-@initial Chat design-review 0 4 chrome sections channels footer chatTabs chatHead today composer driveTabs paper end
-@scrolled Chat design-review 0 4 chrome sections channels footer chatTabs chatHead history composer driveTabs paper end
-@general Chat general 2 4 chrome sections channels footer chatTabs generalBody driveTabs paper end
-@board Board Board 1 4 chrome sections board footer chatTabs boardBody driveTabs paper end
-@notes Notes Notes 3 4 chrome sections notes footer chatTabs notesBody driveTabs paper end
-@roadmap Drive Roadmap 0 4 chrome sections drive footer chatTabs chatHead today composer driveTabs paper end
-@guide Drive Guide 0 5 chrome sections drive footer chatTabs chatHead today composer driveTabs guideBody end
-@reorder Board Board 1 4 chrome sections board footer movedTabs boardBody driveTabs paper end
-@close Chat design-review 0 4 chrome sections channels footer remainingTabs chatHead today composer driveTabs paper end
+# $section and $active track the focused feature and Chat destination.
+# $chat and $drive are the selected left and right tab IDs respectively.
+# All unlisted controls are absent. Hover actions stay in the tree.
+@initial Chat design-review 0 4 chrome sections focusedLeft chatTabs channels chatHead today composer right driveTabs paper end
+@scrolled Chat design-review 0 4 chrome sections focusedLeft chatTabs channels chatHead history composer right driveTabs paper end
+@general Chat general 0 4 chrome sections focusedLeft generalTabs channels generalBody right driveTabs paper end
+@board Board - 1 4 chrome sections focusedLeft chatTabs boardBody right driveTabs paper end
+@notes Notes - 3 4 chrome sections focusedLeft chatTabs notesBody right driveTabs paper end
+@roadmap Drive design-review 0 4 chrome sections left chatTabs channels chatHead today composer focusedRight driveTabs paper end
+@guide Drive design-review 0 5 chrome sections left chatTabs channels chatHead today composer focusedRight driveTabs guideBody end
+@reorder Board - 1 4 chrome sections focusedLeft movedTabs boardBody right driveTabs paper end
+@close Chat design-review 0 4 chrome sections focusedLeft remainingTabs channels chatHead today composer right driveTabs paper end
+@servers Chat design-review 0 4 serverChrome servers sections focusedLeft chatTabs channels chatHead today composer right driveTabs paper serverEnd
 
 [chrome]
-Toggle sidebar|Button|FC|expanded
-Back|Button|F|-
-Forward|Button|F|-
-search|Button|F|-|Search Ridgeline Studio
-Notifications|Button|F|-
+elsewhere|Button|FC|collapsed|Other servers: North Bay, 2 mentions. Open Trail, unread
++serverChrome
+[serverChrome]
+server|Button|FC|collapsed|Ridgeline Studio, switch server
+Back|Button|FC|-
+Forward|Button|FC|-
+search|TextInput|FS|empty|Search Ridgeline Studio
 Minimize|Button|FC|-
 Maximize or restore|Button|FC|-
 Close window|Button|FC|-
-RS|Tab|F|selected
-NB|Tab|F|unselected
-FW|Tab|F|unselected
-OT|Tab|F|unselected
-Add server|Button|F|-
-Ridgeline Studio|Button|F|-
+[servers]
+RS|Tab|FC|selected|Ridgeline Studio
+NB|Tab|FC|unselected|North Bay, 2 mentions
+OT|Tab|FC|unselected|Open Trail, unread
+FW|Tab|FC|unselected|Fieldwork
+Join or create a server|Button|F|-
 [sections]
-Chat & Calls|Tab|FC|$section.Chat
-Meetings|Tab|F|unselected
+Chat & Calls|Tab|FC|$section.Chat|Chat and Calls, 4 for you, more unread
+Meetings|Tab|FC|$section.Meetings|Meetings, Roadmap sync starts at 11:00
 Board|Tab|FC|$section.Board
 Notes|Tab|FC|$section.Notes
-GitHub|Tab|F|unselected
-Calendar|Tab|F|unselected
+GitHub|Tab|FC|$section.GitHub|GitHub, 2 review requests
+Calendar|Tab|FC|$section.Calendar
 Drive|Tab|FC|$section.Drive
+return|Button|FC|-|Return to the call in #design-review, 12 minutes 48 seconds
+Mute|Button|FC|off
+Deafen|Button|FC|off
+Leave call|Button|FC|-
+account|Button|FC|collapsed|Eli Rowan, online. Account and status
 [channels]
+filter|TextInput|FS|empty|Find a conversation
+For you|Button|FC|$active.inbox|For you, 4 items addressed to you
 Add channel|Button|F|-
-general|Tab|FC|$active.general
-announcements|Tab|F|unselected
-design-review|Tab|FC|$active.design-review
-engineering|Tab|F|unselected
-product|Tab|F|unselected
-studio-leads|Tab|F|unselected
+general|Button|FC|$active.general|general, unread
+announcements|Button|FC|unselected
+design-review|Button|FC|$active.design-review
+engineering|Button|FC|unselected|engineering, 2 mentions
+product|Button|FC|unselected
+studio-leads|Button|FC|unselected
 New direct message|Button|F|-
-Mira Solen|Button|F|online
-Theo Park|Button|F|online
-Nina Vale|Button|F|idle
-Liv Chen|Button|F|offline
-[board]
-Launch board|Tab|FC|$active.Board
-[notes]
-Field trip|Tab|FC|$active.Notes
-[drive]
-Q3 roadmap|Tab|FC|$active.Roadmap
-Field guide.pdf|Tab|FC|$active.Guide
-[footer]
-self-status|Status|-|-|Eli Rowan, online
-Mute|Button|F|-
-Settings|Button|F|-
+Mira Solen|Button|FC|unselected-online
+Theo Park|Button|FC|unselected-online|Theo Park, online, 1 direct message
+Nina Vale|Button|FC|unselected-online
+Liv Chen|Button|FC|unselected-idle
+[generalTabs]
+tab.0|Tab|FC|selected|general
+close.0|Button|FC|-|Close general
++boardTab otherTabs
 [chatTabs]
 +designTab boardTab otherTabs
 [movedTabs]
@@ -76,24 +79,30 @@ close.0|Button|FC|-|Close design-review
 tab.1|Tab|FC|$chat.1|Launch board
 close.1|Button|FC|-|Close Launch board
 [otherTabs]
-tab.2|Tab|FC|$chat.2|general
-close.2|Button|FC|-|Close general
-tab.3|Tab|FC|$chat.3|Field trip
-close.3|Button|FC|-|Close Field trip
-strip.0.plus|Button|F|-|New tab
-strip.0.split|Button|FC|-|Focus other pane
-strip.0.down|Button|FC|-|Next tab
+tab.2|Tab|FC|$chat.2|Theo Park, 1 direct message
+close.2|Button|FC|-|Close Theo Park
+tab.3|Tab|FC|$chat.3|Field trip itinerary and packing list
+close.3|Button|FC|-|Close Field trip itinerary and packing list
+strip.0.plus|Button|FC|-|New tab
+strip.0.split|Button|FC|-|Show in the other pane
+strip.0.down|Button|FC|collapsed|All tabs
 [generalBody]
+Toggle conversations|Button|FC|expanded
 heading.general|Heading|-|level1|general
++details
 composer|TextInput|FS|empty|Message #general
++tools
 [chatHead]
+Toggle conversations|Button|FC|expanded
 heading.design|Heading|-|level1|design-review
++details
+leave|Button|FC|-|Leave call
+[details]
 Channel details|Button|F|-
 members|Button|F|-|12 members
 Pinned messages|Button|F|-
 Search messages|Button|F|-
 Channel actions|Button|F|-
-join|Button|F|-|Join call
 [today]
 +mira
 +theo
@@ -109,9 +118,10 @@ row.993|ListItem|F|-|Theo Park, June 23 · 16:30. Can we make one more pass at t
 row.994|ListItem|F|-|Mira Solen, June 23 · 17:00. Let’s check the northern loop with the guides. We should pack spare batteries and a paper copy of the chart. I’ll take a route recording for the elevation comparison and share it after the hike.
 +actions.994
 row.995|ListItem|F|-|Theo Park, June 23 · 17:30. Let’s check the northern loop with the guides. We should pack spare batteries and a paper copy of the chart. I’ll take a route recording for the elevation comparison and share it after the hike.
-+actions.995 mira theo
++actions.995 mira
 [theo]
 row.997|ListItem|F|-|Theo Park, 10:24 AM. The contour lines are much easier to read now. Can we test the offline maps on the July field trip?
+tick|Button|FC|-|Go to comment in Q3 roadmap
 +actions.997
 [mira]
 row.996|ListItem|F|-|Mira Solen, 10:14 AM. The new field guide is ready! I used the cover palette for the maps.
@@ -124,40 +134,40 @@ row.996.replies|Button|F|-|4 replies
 [actions]
 row.%.React|Button|F|-|React
 row.%.Reply|Button|F|-|Reply
-row.%.Pin message|Button|F|-|Pin message
 row.%.More actions|Button|F|-|More actions
 [composer]
 incoming|Status|-|polite|
 composer|TextInput|FS|empty|Message #design-review
-Attach|Button|F|-
++tools
+[tools]
+Add to message|Button|FC|collapsed
 Format|Button|F|-
 Emoji|Button|F|-
 Mention|Button|F|-
-Voice message|Button|F|-
 Send|Button|F|-
 [driveTabs]
 tab.4|Tab|FC|$drive.4|Q3 roadmap
 close.4|Button|FC|-|Close Q3 roadmap
-tab.5|Tab|FC|$drive.5|Field guide.pdf
-close.5|Button|FC|-|Close Field guide.pdf
-strip.1.plus|Button|F|-|New tab
-strip.1.split|Button|FC|-|Focus other pane
-strip.1.down|Button|FC|-|Next tab
+tab.5|Tab|FC|$drive.5|Ridgeline field guide.pdf
+close.5|Button|FC|-|Close Ridgeline field guide.pdf
+strip.1.plus|Button|FC|-|New tab
+strip.1.split|Button|FC|-|Show in the other pane
+strip.1.down|Button|FC|collapsed|All tabs
 [paper]
 Comments|Button|F|-
 share|Button|F|-|Share
 Document options|Button|F|-
 Undo|Button|-|disabled
 Redo|Button|-|disabled
-Normal text|Button|-|disabled-popup
+Paragraph|Button|-|disabled-popup
 Bold|Button|-|disabled-on
 Italic|Button|-|disabled-off
 Underline|Button|-|disabled-off
 Link|Button|-|disabled
-Align left|Button|-|disabled-on
 List|Button|-|disabled-off
 Read only|Status|-|-
 paper|Article|F|-|Q3 roadmap, read only
+anchor|Button|FC|-|Go to Theo Park’s message at 10:25
 Confirm the test route with our trail guides|CheckBox|-|disabled-on
 Download the full map pack on both mobile platforms|CheckBox|-|disabled-off
 Zoom out|Button|F|-
@@ -165,8 +175,18 @@ Zoom in|Button|F|-
 [boardBody]
 preview.1|Article|F|-|Launch board
 [notesBody]
-preview.3|Article|F|-|Field trip
+preview.3|Article|F|-|Field trip itinerary and packing list
 [guideBody]
-preview.5|Article|F|-|Field guide.pdf
+preview.5|Article|F|-|Ridgeline field guide.pdf
 [end]
-divider|Splitter|FV|51.0%|Resize panes
+divider|Splitter|FV|Left pane 59%, 808 pixels|Resize panes
+[serverEnd]
+divider|Splitter|FV|Left pane 59%, 775 pixels|Resize panes
+[left]
+left|Group|A|-|Left pane
+[right]
+right|Group|A|-|Right pane
+[focusedLeft]
+left|Group|A|-|Left pane, focused
+[focusedRight]
+right|Group|A|-|Right pane, focused

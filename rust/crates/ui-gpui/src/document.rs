@@ -7,7 +7,7 @@ fn sub(text: &'static str) -> Control {
         .aria_level(2)
         .text_size(fs(FontSize::Sub))
         .line_height(px(28.))
-        .mt_5()
+        .mt_6()
         .mb_3()
 }
 fn milestone_row(
@@ -85,7 +85,7 @@ fn task(done: bool, text: &'static str) -> Control {
         .aria_toggled(if done { Toggled::True } else { Toggled::False })
         .a11y_synthetic_children(disable)
         .gap_2()
-        .mb_2()
+        .mb_3()
         .child(
             row()
                 .size(s(4))
@@ -160,7 +160,7 @@ fn toolbar() -> Control {
         .id("formatting")
         .role(Role::Toolbar)
         .aria_label("Document formatting")
-        .h(s(11))
+        .h(s(10))
         .px_3()
         .gap_1()
         .flex_none()
@@ -171,12 +171,11 @@ fn toolbar() -> Control {
             [
                 ("Undo", "undo"),
                 ("Redo", "redo"),
-                ("Normal text", "down"),
+                ("Paragraph", "down"),
                 ("Bold", "bold"),
                 ("Italic", "italic"),
                 ("Underline", "under"),
                 ("Link", "link"),
-                ("Align left", "align"),
                 ("List", "list"),
                 ("Read only", "lock"),
             ]
@@ -185,16 +184,15 @@ fn toolbar() -> Control {
 }
 fn drive_header() -> Div {
     row()
-        .h(s(14))
+        .h(s(12))
         .flex_none()
         .px_5()
-        .gap_3()
+        .gap_2()
         .border_b_1()
         .border_color(c(t::BORDER))
-        .child(icon("storage").size(s(5)))
         .child("Drive")
         .child(icon("right"))
-        .child(bold("Q3 roadmap").text_color(c(t::TEXT)))
+        .child("Planning")
         .child(spacer())
         .child(portraits(&["nina", "mira"], 6))
         .child(button("Comments", "comment"))
@@ -203,7 +201,7 @@ fn drive_header() -> Div {
                 .hover(|x| x.bg(c(t::ACCENT_SOFT)).text_color(c(t::ACCENT_TEXT)))
                 .gap_2()
                 .px_3()
-                .h(s(9))
+                .h(s(8))
                 .bg(c(t::SURFACE_3))
                 .rounded_lg()
                 .text_color(c(t::TEXT))
@@ -212,29 +210,51 @@ fn drive_header() -> Div {
         )
         .child(button("Document options", "more"))
 }
-fn introduction(text: &'static str) -> Div {
+fn introduction(shell: &Shell, focused: bool, text: &'static str) -> Div {
     let phrase = "plan a route, save a map, and find their way back";
     let start = text.find(phrase).unwrap();
-    let paragraph = StyledText::new(text).with_highlights([(
-        start..start + phrase.len(),
-        HighlightStyle {
-            background_color: Some(c(t::HIGHLIGHT).into()),
-            ..Default::default()
-        },
-    )]);
+    let selection = text.find("without a signal").unwrap();
+    let paragraph = StyledText::new(text).with_highlights([
+        (
+            start..start + phrase.len(),
+            HighlightStyle {
+                background_color: Some(c(t::HIGHLIGHT).into()),
+                ..Default::default()
+            },
+        ),
+        (
+            selection..text.len() - 1,
+            HighlightStyle {
+                font_weight: Some(weight(Weight::Semibold)),
+                background_color: Some(c(if focused { t::SELECTION } else { t::RULE }).into()),
+                ..Default::default()
+            },
+        ),
+    ]);
     div()
         .relative()
         .line_height(px(21.))
         .child(paragraph)
         .child(
-            row()
+            control("anchor", "Go to Theo Park’s message at 10:25")
+                .track_focus(&shell.anchor_focus)
                 .absolute()
                 .left(-s(7))
                 .top_5()
-                .size(s(5))
-                .justify_center()
-                .rounded(s(1))
+                .size(s(6))
+                .border_0()
                 .bg(c(t::HIGHLIGHT))
+                .child(shell.anchor.marker())
+                .on_click({
+                    let tick = shell.tick_focus.clone();
+                    let list = shell.timeline.clone();
+                    let index = 997 + usize::from(shell.prepended);
+                    move |_, w, cx| {
+                        list.scroll_to_reveal_item(index);
+                        w.focus(&tick, cx);
+                        w.refresh()
+                    }
+                })
                 .child(icon("comment").text_color(c(t::INK))),
         )
 }
@@ -255,12 +275,12 @@ fn document_title() -> Control {
         .role(Role::Heading)
         .aria_label("Q3 roadmap")
         .aria_level(1)
-        .mt_5()
+        .mt_4()
         .text_size(fs(FontSize::Title))
         .line_height(px(44.))
 }
 impl Shell {
-    fn paper(&self) -> Control {
+    fn paper(&self, tab: Tab) -> Control {
         let text = "This quarter, we’re taking Ridgeline off the grid. Hikers should be able to plan a route, save a map, and find their way back without a signal.";
         col()
             .id("paper")
@@ -268,7 +288,7 @@ impl Shell {
             .role(Role::Article)
             .aria_label("Q3 roadmap, read only")
             .aria_description(text)
-            .track_focus(&self.paper)
+            .track_focus(self.papers.get(&tab).map_or(&self.paper, |p| &p.0))
             .flex_none()
             .w_full()
             .bg(c(t::PAPER))
@@ -286,11 +306,16 @@ impl Shell {
             })
             .px(px(30.))
             .pt(px(26.))
-            .pb_8()
+            .pb_12()
             .child(art("valley").w_full().h(px(115.)).rounded(s(1)))
+            .child(thread::fold(t::SURFACE_2))
             .child(document_title())
             .child(byline())
-            .child(introduction(text))
+            .child(introduction(
+                self,
+                self.workspace.current().active() == tab,
+                text,
+            ))
             .child(sub("Launch milestones"))
             .child(table())
             .child(sub("Before the field trip"))
@@ -300,7 +325,7 @@ impl Shell {
                 "Download the full map pack on both mobile platforms",
             ))
     }
-    pub(super) fn document(&self, _: &Context<Self>) -> Div {
+    pub(super) fn document(&self, tab: Tab) -> Div {
         col()
             .flex_1()
             .min_h_0()
@@ -314,11 +339,15 @@ impl Shell {
                     .min_h_0()
                     .bg(c(t::SURFACE_2))
                     .id("page-scroll")
-                    .track_scroll(&self.document_scroll)
+                    .track_scroll(
+                        self.papers
+                            .get(&tab)
+                            .map_or(&self.document_scroll, |p| &p.1),
+                    )
                     .overflow_y_scroll()
                     .px_5()
                     .pt_5()
-                    .child(self.paper()),
+                    .child(self.paper(tab)),
             )
             .child(
                 row()
@@ -327,9 +356,8 @@ impl Shell {
                     .px_4()
                     .gap_2()
                     .child(icon("cloud").text_color(c(t::SECONDARY)))
-                    .child(tiny("Saved to Drive"))
+                    .child(tiny("Saved"))
                     .child(spacer())
-                    .child(tiny("Page 1 of 1"))
                     .child(button("Zoom out", "minus"))
                     .child(tiny("100%"))
                     .child(button("Zoom in", "plus")),

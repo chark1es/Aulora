@@ -1,23 +1,20 @@
 shift-tab · Message #design-review
 shift-tab · More actions
-shift-tab · Pin message
 shift-tab · Reply
 shift-tab · React
 shift-tab · Add reaction
 shift-tab · eyes, 2
 shift-tab · Nina Vale, 10:28 AM. Done! July 12 gives us six days to test before we head out.
 shift-tab · More actions
-shift-tab · Pin message
 shift-tab · Reply
 shift-tab · React
 shift-tab · Eli Rowan, 10:26 AM. Yes, let’s move the beta up a week. @Nina could you update the roadmap while we’re on the call?
 shift-tab · More actions
-shift-tab · Pin message
 shift-tab · Reply
 shift-tab · React
+shift-tab · Go to comment in Q3 roadmap
 shift-tab · Theo Park, 10:24 AM. The contour lines are much easier to read now. Can we test the offline maps on the July field trip?
 shift-tab · More actions
-shift-tab · Pin message
 shift-tab · Reply
 shift-tab · React
 shift-tab · 4 replies
@@ -26,77 +23,77 @@ shift-tab · flame, 3
 shift-tab · heart, 6
 shift-tab · Download Ridgeline field guide.pdf
 shift-tab · Mira Solen, 10:14 AM. The new field guide is ready! I used the cover palette for the maps.
-shift-tab · Join call
+shift-tab · Leave call
 shift-tab · Channel actions
 shift-tab · Search messages
 shift-tab · Pinned messages
 shift-tab · 12 members
 shift-tab · Channel details
-shift-tab · Next tab
-shift-tab · Focus other pane
-shift-tab · New tab
-shift-tab · Close Field trip
-shift-tab · Field trip
-shift-tab · Close general
-shift-tab · general
-shift-tab · Close Launch board
-shift-tab · Launch board
-shift-tab · Close design-review
-shift-tab · design-review
-shift-tab · Settings
-shift-tab · Mute
+shift-tab · Toggle conversations
 shift-tab · Liv Chen
 shift-tab · Nina Vale
-shift-tab · Theo Park
+shift-tab · Theo Park, online, 1 direct message
 shift-tab · Mira Solen
 shift-tab · New direct message
 shift-tab · studio-leads
 shift-tab · product
-shift-tab · engineering
+shift-tab · engineering, 2 mentions
 shift-tab · design-review
 shift-tab · announcements
-shift-tab · general
+shift-tab · general, unread
 shift-tab · Add channel
+shift-tab · For you, 4 items addressed to you
+shift-tab · Find a conversation
+shift-tab · All tabs
+shift-tab · Show in the other pane
+shift-tab · New tab
+shift-tab · Close Field trip itinerary and packing list
+shift-tab · Field trip itinerary and packing list
+shift-tab · Close Theo Park
+shift-tab · Theo Park, 1 direct message
+shift-tab · Close Launch board
+shift-tab · Launch board
+shift-tab · Close design-review
+shift-tab · design-review
+shift-tab · Eli Rowan, online. Account and status
+shift-tab · Leave call
+shift-tab · Deafen
+shift-tab · Mute
+shift-tab · Return to the call in #design-review, 12 minutes 48 seconds
 shift-tab · Drive
 shift-tab · Calendar
-shift-tab · GitHub
+shift-tab · GitHub, 2 review requests
 shift-tab · Notes
 shift-tab · Board
-shift-tab · Meetings
-shift-tab · Chat & Calls
-shift-tab · Ridgeline Studio
-shift-tab · Add server
-shift-tab · OT
-shift-tab · FW
-shift-tab · NB
-shift-tab · RS
+shift-tab · Meetings, Roadmap sync starts at 11:00
+shift-tab · Chat and Calls, 4 for you, more unread
 shift-tab · Close window
 shift-tab · Maximize or restore
 shift-tab · Minimize
-shift-tab · Notifications
 shift-tab · Search Ridgeline Studio
 shift-tab · Forward
 shift-tab · Back
-shift-tab · Toggle sidebar
+shift-tab · Ridgeline Studio, switch server
+shift-tab · Other servers: North Bay, 2 mentions. Open Trail, unread
 shift-tab · Resize panes
 tab · Message #design-review
-tab · Attach
+tab · Add to message
 tab · Format
 tab · Emoji
 tab · Mention
-tab · Voice message
 tab · Send
 tab · Q3 roadmap
 tab · Close Q3 roadmap
-tab · Field guide.pdf
-tab · Close Field guide.pdf
+tab · Ridgeline field guide.pdf
+tab · Close Ridgeline field guide.pdf
 tab · New tab
-tab · Focus other pane
-tab · Next tab
+tab · Show in the other pane
+tab · All tabs
 tab · Comments
 tab · Share
 tab · Document options
 tab · Q3 roadmap, read only
+tab · Go to Theo Park’s message at 10:25
 tab · Zoom out
 tab · Zoom in
 tab · Resize panes

@@ -257,7 +257,7 @@ impl TextInput {
     fn editor(&self, cx: &Context<Self>) -> crate::Control {
         div()
             .flex()
-            .key_context("TextInput")
+            .when(self.marked_range.is_none(), |x| x.key_context("TextInput"))
             .track_focus(&self.focus_handle(cx))
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(Self::backspace))
@@ -278,7 +278,7 @@ impl TextInput {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .id("composer-input")
-            .stable("composer")
+            .stable(self.id)
             .role(gpui::Role::TextInput)
             .aria_label(self.placeholder.clone())
             .aria_placeholder(self.placeholder.clone())
@@ -366,7 +366,11 @@ impl Render for TextInput {
             .w_full()
             .h(px(24.))
             .line_height(px(22.))
-            .text_size(px(15.))
+            .text_size(super::super::fs(if self.id == "composer" {
+                super::super::FontSize::Copy
+            } else {
+                super::super::FontSize::Ui
+            }))
             .child(TextElement {
                 input: cx.entity(),
                 layout,

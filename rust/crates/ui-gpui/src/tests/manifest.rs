@@ -51,7 +51,7 @@ fn controls(tree: &Value) -> BTreeMap<&str, &Value> {
 }
 fn check_actions(a: &Value, actions: &str, state: &str, id: &str) {
     let mut allowed = vec![];
-    if actions.contains('F') {
+    if actions.contains('F') || actions.contains('A') {
         allowed.push("Focus");
     }
     if actions.contains('C') {
@@ -151,7 +151,7 @@ fn check_control(actual: &mut BTreeMap<&str, &Value>, line: &str, parts: &[&str]
     assert_eq!(actual_state, expected_state, "{state} {id}");
     if role == "Splitter" {
         let value = a["numeric_value"].as_f64().unwrap();
-        assert!((value - 58400. / 1144.).abs() < 0.001);
+        assert!((value - 59.).abs() < 0.001);
         assert!(
             a["min_numeric_value"].as_f64().unwrap() <= value
                 && value <= a["max_numeric_value"].as_f64().unwrap()
@@ -224,12 +224,9 @@ fn check_tab_groups(nodes: &serde_json::Value) {
             let expected = match tab["tooltip"].as_str().unwrap() {
                 "RS" | "NB" | "FW" | "OT" => "Servers",
                 "Chat & Calls" | "Meetings" | "Board" | "Notes" | "GitHub" | "Calendar"
-                | "Drive" => "Sections",
-                "Launch board" => "Board",
-                "Field trip" => "Notes",
-                "Q3 roadmap" | "Field guide.pdf" => "Drive",
-                "tab.4" | "tab.5" => "Drive tabs",
-                "tab.0" | "tab.1" | "tab.2" | "tab.3" => "Chat tabs",
+                | "Drive" => "Features",
+                "tab.4" | "tab.5" => "Right pane tabs",
+                "tab.0" | "tab.1" | "tab.2" | "tab.3" => "Left pane tabs",
                 _ => "Channels",
             };
             assert_eq!(label, expected);
