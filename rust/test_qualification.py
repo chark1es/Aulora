@@ -1,5 +1,6 @@
 import math
 import random
+
 # Only the reviewed argument-list calls below start processes.
 import subprocess  # nosec B404
 import sys
@@ -9,12 +10,14 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from presentmon import CaptureError, app_records, record_kind
-from qualification_capture import NativeSmoke, Provenance, WindowsJoin
+from qualification_build import CargoArtifacts, NativeRelease
+from qualification_capture import NativeSmoke, WindowsJoin
 from qualification_input import NativeInput
+from qualification_provenance import Provenance
 from qualification_records import DIAGNOSTICS, record_cases
 
 # Keep every case discoverable with python -m unittest test_qualification.
-__all__ = ["NativeInput", "NativeSmoke", "Provenance", "Reduction", "WindowsJoin"]
+__all__ = ["CargoArtifacts", "NativeInput", "NativeRelease", "NativeSmoke", "Provenance", "Reduction", "WindowsJoin"]
 
 
 @dataclass
@@ -53,7 +56,7 @@ class Reduction(unittest.TestCase):
             rows.append(f"render,{i},{ms}\nsubmit,{i},{submit}\n{outcome}")
         p95 = sorted(times)[(95 * count - 1) // 100]
         summary = f"{seconds}s · {count} app render samples · p95 {p95:.3f} ms"
-        return "\n".join([f"capture-start,{start}", *reversed(rows), summary, ""])
+        return "\n".join(["build,debug_assertions=0", f"capture-start,{start}", *reversed(rows), summary, ""])
 
     @staticmethod
     def reduce(data, *flags, hz=60):
@@ -89,6 +92,24 @@ class Reduction(unittest.TestCase):
         for result in (run, self.qualify(run.stdout)):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stderr.splitlines().count(marker), 1)
+
+    def test_assertion_report_required_for_qualification(self):
+        trace = self.fixture(count=18_001, seconds=300)
+        header = "build,debug_assertions=0\n"
+        for report in ("", "build,debug_assertions=1\n"):
+            data = trace.replace(header, report)
+            diagnostic = self.reduce(data, "--diagnostic")
+            self.assertEqual(diagnostic.returncode, 2, diagnostic.stderr)
+            for source in (data, diagnostic.stdout):
+                result = self.qualify(source)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("requires build,debug_assertions=0", result.stderr)
+                self.assertNotIn("qualification-passed", result.stderr)
+        self.assertNotEqual(self.qualify(header + trace).returncode, 0)
+        saved = self.qualify(trace).stdout
+        for value in ("1", "", "00"):
+            mixed = saved.replace(",0\n", f",{value}\n", 1)
+            self.assertNotEqual(self.qualify(mixed).returncode, 0)
 
     def test_capture_duration(self):
         for count in (594, 720, 780):
@@ -198,7 +219,7 @@ class Reduction(unittest.TestCase):
         # Fixed seed for reproducible parser cases.
         rng = random.Random(14)  # nosec B311
         templates = (
-            "qpc,42,100,10000000,{}", "dxgi,{},2,3", "capture-start,{}", "render,0,{}",
+            "build,debug_assertions={}", "qpc,42,100,10000000,{}", "dxgi,{},2,3", "capture-start,{}", "render,0,{}",
             "submit,{},10999000", "present,0,11000000,{},16666667", "discard,{}",
             "flags,0,{}", "output,{},3", "presentation clock {}", "wp_presentation version {}",
             "10s · {} app render samples · p95 1 ms", "300s · 4 app render samples · p95 {} ms",
@@ -298,7 +319,7 @@ class Reduction(unittest.TestCase):
                     hz=60, queued=(), jitter_ns=0):
         # Start work on vsync, submit after paint, display at the next refresh.
         period = round(1e9 / hz)
-        rows = ["capture-start,0"]
+        rows = ["build,debug_assertions=0", "capture-start,0"]
         times = []
         for slot in range(302 * hz):
             if slot in skipped:
@@ -411,7 +432,7 @@ class Reduction(unittest.TestCase):
                 self.assertNotEqual(self.calibrate(saved + record).returncode, 0)
         header = saved.splitlines()[0]
         for bad in (header + "\n" + saved, saved.replace(",1,3,7,", ",4,3,7,", 1),
-                    saved.replace(",3000000,2\n", ",3000000,\n", 1)):
+                    saved.replace(",3000000,2,0\n", ",3000000,,0\n", 1)):
             self.assertNotEqual(self.calibrate(bad).returncode, 0)
 
     def test_csv_precision_at_p95_boundary(self):
@@ -442,7 +463,7 @@ class Reduction(unittest.TestCase):
         run = self.calibrate(self.fixture(latency=1_200_000_000))
         self.assertNotEqual(run.returncode, 0)
         self.assertIn("capture-error,first display", run.stderr)
-        self.assertNotEqual(self.calibrate(self.fixture().split("\n", 1)[1]).returncode, 0)
+        self.assertNotEqual(self.calibrate(self.fixture().replace("capture-start,3000000\n", "")).returncode, 0)
 
     def test_five_minute_gates(self):
         def trace(**kwargs):

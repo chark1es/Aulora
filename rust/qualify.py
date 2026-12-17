@@ -91,7 +91,8 @@ def qualification_directory(root):
     for path in (root.parent, root):
         path.mkdir(parents=True, exist_ok=True)
         if not real_directory(path):
-            raise ValueError(f"linked qualification directory: {path}")
+            hint = "; set CARGO_TARGET_DIR to the real path" if path == root.parent else ""
+            raise ValueError(f"linked qualification directory: {path}{hint}")
     lock_path = root / ".lock"
     if sys.platform == "win32":
         import _winapi
@@ -215,18 +216,28 @@ def external_path(path, target):
     return path
 
 
-def verified_executable_hash(binary, saved):
-    digest = hashlib.sha256(saved.read_bytes()).hexdigest()
-    if digest != hashlib.sha256(binary.read_bytes()).hexdigest():
+def executable_hash(path):
+    with path.open("rb") as binary:
+        return hashlib.file_digest(binary, "sha256").hexdigest()
+
+
+def run_saved(saved, digest, flags, **options):
+    if executable_hash(saved) != digest:
         raise ValueError("instrumented binary changed")
-    return digest
+    return run_native([saved, *flags], **options)
+
+
+def check_build_info(saved, digest):
+    result = run_saved(saved, digest, ["--build-info"], capture_output=True, timeout=10)
+    if result.stdout.splitlines() != [b"build,debug_assertions=0"]:
+        raise ValueError("native release requires build,debug_assertions=0")
 
 
 def verify_record(root, names, hashes, binary, manifest):
     # Derive the path from fresh, pinned sources. Never follow a path supplied
     # by the manifest. Both records must agree with the entire derived record.
     verify_tree((root / hashes["renderer_path"]).parent, names, hashes["patched_sha256"])
-    hashes["executable_sha256"] = verified_executable_hash(binary, root / binary.name)
+    hashes["executable_sha256"] = executable_hash(binary)
     if hashes != json.loads((root / "build.json").read_bytes()):
         raise ValueError("build.json differs from recomputed hashes")
     if hashes != json.loads(manifest.read_bytes()):
@@ -244,7 +255,10 @@ def run():
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--prune", action="store_true", help="remove unused trees only when all builds are idle")
     parser.add_argument("--smoke", action="store_true", help="native debug build and hook exercise")
-    parser.add_argument("--record", type=Path, help="verify binary and save build hashes in a run directory")
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--capture", choices=("trace", "calibrate", "dxgi-check"),
+                        help="verify and launch the saved native executable")
+    action.add_argument("--record", type=Path, help="verify binary and save build hashes in a run directory")
     parser.add_argument("--manifest", type=Path, help="owner-retained native release manifest outside target/")
     args = parser.parse_args()
     if args.manifest:
@@ -260,20 +274,22 @@ def check_release_environment():
     if os.environ.get(profile, "").strip().lower() == "true":
         raise ValueError(f"unset {profile} for native release qualification")
     for key in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_RUSTFLAGS"):
-        if "debug-assertions" in os.environ.get(key, ""):
+        if re.search("debug[-_]assertions", os.environ.get(key, "")):
             raise ValueError(f"remove debug-assertions from {key} for native release qualification")
 
 
 def run_in_workspace(parser, args):
     if args.smoke and (args.target or args.check):
         parser.error("smoke requires a native build")
-    if args.prune and (args.check or args.smoke or args.target or args.record):
+    existing = args.record or args.capture
+    non_release = args.check or args.smoke or args.target
+    if args.prune and (non_release or existing):
         parser.error("--prune accepts only an optional --manifest")
-    native_release = not (args.target or args.check or args.smoke or args.prune)
+    native_release = not (non_release or args.prune)
     if not args.prune and native_release != bool(args.manifest):
-        parser.error("--manifest PATH is required only for native release builds and --record, optional for --prune")
-    if args.record and not native_release:
-        parser.error("--record only applies to native release builds")
+        parser.error("--manifest PATH is required only for native release builds, --record and --capture, optional for --prune")
+    if existing and not native_release:
+        parser.error("--record and --capture only apply to native release builds")
     if native_release:
         check_release_environment()
     # Cargo metadata uses fixed arguments from the local toolchain.
@@ -294,21 +310,30 @@ def run_in_workspace(parser, args):
 
 def qualify_release(parser, args, metadata, root):
     manifest = external_path(args.manifest, root.parent)
-    if args.record:
-        directory = external_path(args.record, root.parent)
-        record_build(metadata, root, manifest, source_revision(), directory)
+    if args.record or args.capture:
+        directory = external_path(args.record, root.parent) if args.record else None
+        use_release(metadata, root, manifest, directory, args.capture)
         return
     if manifest.exists():
         parser.error("refusing to replace an existing build manifest")
     build(args, metadata, root, manifest, source_revision())
 
 
-def record_build(metadata, root, manifest, revision, directory):
+def use_release(metadata, root, manifest, directory, capture):
+    revision = source_revision()
     with tempfile.TemporaryDirectory(dir=root, prefix=STAGE_PREFIX) as tmp:
         names, _, hashes = prepare(metadata, Path(tmp), sys.platform, False)
-    binary = root.parent / "release" / ("aulora-desktop.exe" if sys.platform == "win32" else "aulora-desktop")
+    binary = root / ("aulora-desktop.exe" if sys.platform == "win32" else "aulora-desktop")
     hashes["source_revision"] = revision
     record = verify_record(root, names, hashes, binary, manifest)
+    digest = hashes["executable_sha256"]
+    if capture:
+        # PresentMon stops on process exit. Only launch the measured process
+        # here, after --record has probed the same manifest-bound bytes.
+        flags = ["--calibrate", "--dxgi-check"] if capture == "dxgi-check" else ["--" + capture]
+        run_saved(binary, digest, flags)
+        return
+    check_build_info(binary, digest)
     with (directory / "build.json").open("xb") as output:
         output.write(record.encode())
     print(record, end="")
@@ -332,13 +357,13 @@ def smoke_failure(log):
     return RuntimeError("native hook smoke failed: " + log.decode(errors="replace"))
 
 
-def smoke_test(binary, platform):
+def smoke_test(binary, platform, digest):
     env = os.environ.copy()
     x11 = env.pop("AULORA_X11_SMOKE", None) == "1" and platform == "linux"
     if x11:
         env["AULORA_X11_SMOKE"] = "1"
     try:
-        stderr = run_native([binary, "--calibrate"], env=env, capture_output=True, timeout=60).stderr
+        stderr = run_saved(binary, digest, ["--calibrate"], env=env, capture_output=True, timeout=60).stderr
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
         raise smoke_failure(error.stderr or b"") from error
     if not smoke_passed(stderr.decode(errors="replace"), platform, x11=x11):
@@ -361,24 +386,52 @@ def build(args, metadata, root, manifest, revision):
         command += ["--release"]
     if args.target:
         command += ["--target", args.target]
-    run_native(command + features)
     if args.check:
+        run_native(command + features)
         return
-    exe = "aulora-desktop.exe" if platform == "win32" or "windows" in platform else "aulora-desktop"
-    profile = "debug" if args.smoke else "release"
-    binary = root.parent / (args.target or "") / profile / exe
-    if args.smoke:
-        hashes["executable_sha256"] = hashlib.sha256(binary.read_bytes()).hexdigest()
-        print(json.dumps(hashes, indent=2, sort_keys=True))
-        smoke_test(binary, platform)
-        return
-    save_build(root, binary, hashes, manifest, revision)
+    command += ["--message-format=json-render-diagnostics", *features]
+    with tempfile.TemporaryDirectory(dir=root, prefix=STAGE_PREFIX) as tmp:
+        saved, digest = copy_artifact(command, Path(tmp))
+        hashes["executable_sha256"] = digest
+        if args.smoke:
+            print(json.dumps(hashes, indent=2, sort_keys=True))
+            smoke_test(saved, platform, digest)
+            return
+        if manifest is not None:
+            check_build_info(saved, digest)
+        saved.replace(root / saved.name)
+    save_build(root, hashes, manifest, revision)
 
 
-def save_build(root, binary, hashes, manifest, revision):
-    saved = root / binary.name
-    shutil.copyfile(binary, saved)
-    hashes["executable_sha256"] = verified_executable_hash(binary, saved)
+def cargo_artifact(command):
+    output = run_native(command, stdout=subprocess.PIPE).stdout
+    artifacts = []
+    for line in output.splitlines():
+        message = json.loads(line)
+        if message["reason"] != "compiler-artifact":
+            continue
+        target = message["target"]
+        if target["name"] == "aulora-desktop" and target["kind"] == ["bin"]:
+            artifacts.append(message)
+    if len(artifacts) != 1 or not artifacts[0].get("executable"):
+        raise ValueError("expected exactly one aulora-desktop executable from Cargo")
+    return Path(artifacts[0]["executable"]), artifacts[0].get("fresh") is True
+
+
+def copy_artifact(command, staging):
+    binary, _ = cargo_artifact(command)
+    saved = staging / binary.name
+    shutil.copy(binary, saved)
+    digest = executable_hash(saved)
+    # An orphaned Cargo can replace the shared output before or during the
+    # copy. Require the same build to be fresh and still match our bytes.
+    current, fresh = cargo_artifact(command)
+    if not fresh or current != binary or executable_hash(current) != digest:
+        raise ValueError("instrumented binary changed or rebuilt during qualification")
+    return saved, digest
+
+
+def save_build(root, hashes, manifest, revision):
     if manifest is not None:
         if source_revision() != revision:
             raise ValueError("source revision changed during build")

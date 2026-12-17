@@ -199,7 +199,9 @@ cargo build --locked -p aulora-ui-gpui --examples
 mkdir -p "evidence/m0a/$os"
 manifest="evidence/m0a/$os/build-$(git rev-parse HEAD).json"
 "$py" qualify.py --manifest "$manifest"
-app=target/release/aulora-desktop$ext
+target_dir=$(cargo metadata --no-deps --format-version=1 --locked |
+  "$py" -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
+app="$target_dir/qualification/aulora-desktop$ext"
 reduce=target/debug/examples/summarize$ext
 ```
 
@@ -221,16 +223,23 @@ outlives Python can continue reading the same files.
 
 `qualify.py` requires Python 3.12 or newer for junction detection. It refuses
 symlinks and junctions at the Cargo target directory or its `qualification/`
-child before cleanup. Python holds a non-inherited lock from cleanup through
-staging, publication, Cargo and the final output writes. It hashes the saved
-executable and compares it with Cargo's output before writing either record.
-`--record` holds the same lock through verification and output. A concurrent
-qualification command, including `--prune`, exits if the lock is busy.
+child before cleanup. If your target directory is linked, set
+`CARGO_TARGET_DIR` to its real path. Python holds a non-inherited lock
+through cleanup, staging, publication, Cargo and the final writes.
+`--record` and `--capture` hold the same lock through verification and
+execution. A concurrent qualification command, including `--prune`, exits
+if the lock is busy.
 
-Keep debug assertions disabled for native release builds and `--record`.
-Both reject `CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true` and any
-`debug-assertions` flag in `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS` or
-`CARGO_BUILD_RUSTFLAGS`.
+Cargo must report exactly one `aulora-desktop` binary artifact. The script
+copies and hashes the executable at the reported path, including any
+configured target triple. It repeats the same build and requires a fresh
+artifact at the same path with the same hash before publishing the copy.
+
+Keep debug assertions disabled. The native build and `--record` query the
+copy with `--build-info` and require exactly `build,debug_assertions=0`.
+The desktop reports 1 if either the executable or the GPUI capture crate
+has assertions enabled. The script also checks common environment overrides
+early, including both `debug-assertions` and `debug_assertions` in Rust flags.
 
 **Run `"$py" qualify.py --prune` only when no build or recording is in
 progress and all surviving compilers have finished.** The lock cannot
@@ -252,14 +261,17 @@ and patch digests, full `patched_sha256` and `renderer_path` relative to
 after building. Use a fresh manifest name for any rebuild and retain the old
 one. Keep HEAD fixed until all three runs have finished.
 
-Each `--record` repeats verification, extraction and patching in a fresh
-directory. It rejects a missing or changed published tree at the exact path
-in the manifest without republishing it. It hashes the release executable and
-its saved copy, and checks the hashes and current commit against both the
-local build record and the retained manifest. Compare each run's `build.json`
-to the owner's copy before acceptance. This detects local drift, including
-replacement of both executables and the local record. The manifest is
-unsigned. Someone able to replace the owner's copy too can defeat this check.
+Each `--record` and `--capture` repeats verification, extraction and patching
+in a fresh directory. Both reject a missing or changed published tree
+without republishing it. They compare the saved executable hash, source
+digests and current commit with both the local record and the retained
+manifest. Each launch rechecks the saved copy's hash immediately before
+execution. Cargo's shared output can change independently after publication.
+
+Compare each run's `build.json` to the owner's copy before acceptance.
+The separate manifest detects replacement of the executable and local
+record together. It is unsigned. Someone able to replace the owner's copy
+too can defeat this check.
 
 For each desktop repeat the run setup below and sections 4–5 with `n=1`, `n=2`, then `n=3`.
 Start each run in a new directory. Keep raw captures in ignored target storage.
@@ -337,7 +349,7 @@ if [ "$os" = linux-wayland ]; then
   record_tracking "$mode" before
 fi
 # Check the limits before continuing.
-"$app" --"$mode" 2>"$raw/$mode.log"
+"$py" qualify.py --manifest "$manifest" --capture "$mode" 2>"$raw/$mode.log"
 if [ "$os" = linux-wayland ]; then record_tracking "$mode" after; fi
 grep -E '^(viewport |wp_presentation version |presentation clock )' "$raw/$mode.log" > "$run/$mode-display.txt"
 ```
@@ -360,7 +372,7 @@ grep -E '^(viewport |wp_presentation version |presentation clock )' "$raw/$mode.
 chronyc waitsync 60 0.001 10
 record_tracking wayland-debug before
 # Check the limits before continuing.
-WAYLAND_DEBUG=client "$app" --calibrate 2>"$raw/wayland-debug.log"
+WAYLAND_DEBUG=client "$py" qualify.py --manifest "$manifest" --capture calibrate 2>"$raw/wayland-debug.log"
 record_tracking wayland-debug after
 grep -E 'wp_presentation|wl_surface.*commit' "$raw/wayland-debug.log" > "$raw/commits.log"
 ```
@@ -385,7 +397,7 @@ PresentMon-2.4.1-x64.exe --process_name aulora-desktop.exe --v1_metrics --qpc_ti
 pm=$!
 sleep 2
 kill -0 "$pm"
-"$app" --"$mode" 2>"$prefix.app.log"
+"$py" qualify.py --manifest "$manifest" --capture "$mode" 2>"$prefix.app.log"
 wait "$pm"
 logman stop AuloraM0a -ets
 trap - EXIT
@@ -405,8 +417,8 @@ differ by at most one QPC tick. It checks swap-chain identity and call order,
 adds msUntilDisplayed to the PresentMon time and preserves Dropped as a
 terminal discard. A missing, duplicated, reordered or ambiguous call fails
 the join. Malformed application records also fail the join, even alongside
-valid rows. The importer writes only `capture-start,<ns>`, numeric frame
-records and the app summary to stdout.
+valid rows. The importer writes the build report, `capture-start,<ns>`,
+numeric frame records and the app summary to stdout.
 
 For both calibration and qualification, check all three values on stderr.
 They are available only after the marker, DXGI start and PresentMon counts
@@ -425,7 +437,7 @@ markers and DXGI starts.
 
 Keep all ETLs, private CSVs, addresses and
 process identities under target. For an optional separate
-cross-check use `"$app" --calibrate --dxgi-check 2>"$raw/dxgi.log"`.
+cross-check use `"$py" qualify.py --manifest "$manifest" --capture dxgi-check 2>"$raw/dxgi.log"`.
 DwmFlush can perturb timing. Sparse DXGI counts cannot identify frame IDs.
 
 The [CSV test fixture](crates/ui-gpui/fixtures/presentmon-2.4.1.csv)
@@ -458,7 +470,10 @@ cp "$raw/$mode.csv" "$raw/$mode-summary.txt" "$raw/$mode-replay.txt" "$run/"
 ```
 
 Select exactly one reducer mode. `--calibration` requires a ten-second run.
-`--qualify` requires a 300-second run. For qualification, retain both stderr
+`--qualify` requires a 300-second run with exactly one
+`build,debug_assertions=0` record. Every CSV row must preserve the same
+zero in the `debug_assertions` column. A missing or enabled assertion
+report fails qualification. For qualification, retain both stderr
 summaries and require exactly one `qualification-passed,300s` line in each.
 A successful calibration exits zero without that line.
 
@@ -484,7 +499,7 @@ collapse each interior run to one ASCII space and map only ASCII `A–Z` to
 U+0009–000D, U+001C–0020, U+0085, U+00A0, U+1680, U+2000–200A, U+2028,
 U+2029, U+202F, U+205F and U+3000. Leave all other characters unchanged.
 
-Both importers reserve the prefixes `capture-error`, `capture-start`, `qpc`,
+Both importers reserve the prefixes `build,`, `capture-error`, `capture-start`, `qpc`,
 `dxgi`, `render`, `submit`, `present` (including `presentation clock`),
 `wp_presentation`, `flags`, `output`, `discard` and `frame,`. The original
 line must match the complete record grammar. Ignore unrelated diagnostics.

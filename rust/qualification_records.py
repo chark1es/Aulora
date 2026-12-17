@@ -13,6 +13,7 @@ def record_cases(summary):
         "feedback": ("discard,0", "present,0,11000000,0,16666667", "flags,0,7", "output,0,3",
                      "presentation clock 1", "wp_presentation version 2"),
         "malformed": (
+            "build,debug_assertions=", "build,debug_assertions=2", "BUILD,debug_assertions=0",
             "present,broken", "0,1,2,3", "qpc,42", "DXGI,bad", "dxgi,bad", "frame,",
             "  600,1,123,4", "600,1,1000,,,,,10,601,1,1", " frame,render_ms,present_ns,refresh_index",
             "render,0,junk", "render,1,2,3", "render", "capture-start,abc", "capture-start,12,34",

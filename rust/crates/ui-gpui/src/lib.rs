@@ -11,6 +11,8 @@ mod replay;
 mod tests;
 mod trace;
 
+pub use trace::report_build_info;
+
 use assets::{art, icon};
 use aulora_tokens::{self as t, Color, Size as FontSize, Weight};
 use aulora_workspace::{Axis, LeafId as Pane, MIN_PANE, Node, TabId as Tab, Workspace};

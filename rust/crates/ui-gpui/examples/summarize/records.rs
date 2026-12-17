@@ -26,6 +26,7 @@ fn reserved_record(line: &str) -> bool {
         "qpc",
         "dxgi",
         "capture-error",
+        "build,",
         "capture-start",
         "present", // Includes the presentation clock declaration.
         "wp_presentation",
@@ -98,6 +99,7 @@ pub(super) enum Record {
     Summary(u64, usize, f64),
     Clock(u32),
     Version(u32),
+    Build(bool),
     Start(u64),
     Flags(usize, u32),
     Output(usize, u32),
@@ -133,6 +135,8 @@ pub(super) fn parse_record(line: &str) -> Option<Record> {
             integer::<u64>(time)?;
             Record::Dxgi
         }
+        ["build", "debug_assertions=0"] => Record::Build(false),
+        ["build", "debug_assertions=1"] => Record::Build(true),
         ["capture-start", ns] => Record::Start(integer(ns)?),
         ["flags", id, bits] => Record::Flags(integer(id)?, integer(bits)?),
         ["output", id, output] => Record::Output(integer(id)?, integer(output)?),
@@ -211,6 +215,10 @@ impl Capture {
                 "duplicate presentation clock"
             ),
             Some(Record::Version(value)) => assert!(self.version.replace(value).is_none()),
+            Some(Record::Build(debug)) => assert!(
+                self.debug_assertions.replace(debug).is_none(),
+                "duplicate build report"
+            ),
             Some(Record::Start(ns)) => assert!(grid.start.replace(ns).is_none()),
             Some(Record::Flags(id, bits)) => assert!(self.flags.insert(id, bits).is_none()),
             Some(Record::Output(id, value)) => {
@@ -231,9 +239,20 @@ impl Capture {
     }
     fn metadata(&mut self, grid: &mut Grid, id: usize, metadata: &[&str]) {
         let metadata = if self.format == Format::Current {
-            let [.., start, wp] = metadata else {
+            let [.., start, wp, debug] = metadata else {
                 panic!("invalid metadata")
             };
+            let debug = match *debug {
+                "0" => Some(false),
+                "1" => Some(true),
+                "" => None,
+                _ => panic!("invalid debug_assertions"),
+            };
+            assert!(
+                self.render.is_empty() || self.debug_assertions == debug,
+                "inconsistent debug_assertions"
+            );
+            self.debug_assertions = debug;
             let ns = number(start);
             assert_eq!(*grid.start.get_or_insert(ns), ns);
             let v = (!wp.is_empty()).then(|| integer(wp).unwrap());
@@ -242,7 +261,7 @@ impl Capture {
                 "inconsistent Wayland version"
             );
             self.version = v;
-            &metadata[..metadata.len() - 2]
+            &metadata[..metadata.len() - 3]
         } else {
             metadata
         };

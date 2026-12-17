@@ -8,7 +8,7 @@ const ARCHIVE: &str = "frame,render_ms,submit_ns,present_ns,seq,period_ns,refres
 
 const ANCHORED: &str = "frame,render_ms,submit_ns,present_ns,seq,period_ns,refresh_index,duration_s,frames,window,generation,clock_id,output,flags";
 
-const HEADER: &str = "frame,render_ms,submit_ns,present_ns,seq,period_ns,refresh_index,duration_s,frames,window,generation,clock_id,output,flags,capture_start_ns,wp_version";
+const HEADER: &str = "frame,render_ms,submit_ns,present_ns,seq,period_ns,refresh_index,duration_s,frames,window,generation,clock_id,output,flags,capture_start_ns,wp_version,debug_assertions";
 const MAX_LEAD_PERIODS: u64 = 4;
 
 #[derive(Clone, Copy)]
@@ -115,6 +115,7 @@ struct Capture {
     feedback: BTreeMap<usize, Option<Presented>>,
     saved: BTreeMap<usize, String>,
     version: Option<u32>,
+    debug_assertions: Option<bool>,
     metadata_error: bool,
     flags: BTreeMap<usize, u32>,
     outputs: BTreeMap<usize, u32>,
@@ -330,9 +331,12 @@ impl Capture {
         };
         if self.format != Format::Archived && self.format != Format::Anchored {
             meta.push_str(&format!(
-                ",{},{}",
+                ",{},{},{}",
                 grid.start.unwrap(),
-                self.version.map(|v| v.to_string()).unwrap_or_default()
+                self.version.map(|v| v.to_string()).unwrap_or_default(),
+                self.debug_assertions
+                    .map(|v| u8::from(v).to_string())
+                    .unwrap_or_default()
             ));
         }
         println!(
@@ -511,6 +515,10 @@ fn main() {
     for (index, line) in io::stdin().lock().lines().enumerate() {
         let line = line.unwrap();
         capture.read(&mut grid, index, &line);
+    }
+    if required_seconds == Some(300) && capture.debug_assertions != Some(false) {
+        eprintln!("capture-error,qualification requires build,debug_assertions=0");
+        std::process::exit(1);
     }
     let seconds = capture.duration(required_seconds);
     let window_frames = capture.window_frames(&grid, seconds);

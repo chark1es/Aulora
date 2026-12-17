@@ -3,6 +3,9 @@ use gpui::TaskExt;
 use gpui::{App, Bounds, WindowBounds, WindowDecorations, WindowOptions, px, size};
 
 fn main() {
+    if aulora_ui_gpui::report_build_info(cfg!(debug_assertions)) {
+        return;
+    }
     gpui_platform::application().run(|cx: &mut App| {
         init(cx);
         let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);

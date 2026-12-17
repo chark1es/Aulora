@@ -1,12 +1,12 @@
 """Join PresentMon 2.4.1 v1 metrics to DXGI/marker ETW on raw QPC ticks."""
 import csv
-from decimal import Decimal, DecimalException
 import io
 import math
-from pathlib import Path
 import re
 import sys
 import unicodedata
+from decimal import Decimal, DecimalException
+from pathlib import Path
 
 
 class CaptureError(ValueError):
@@ -46,7 +46,7 @@ FIELDS = {
     "flags": (MAX_COUNT, U32),
     "output": (MAX_COUNT, U32),
 }
-RESERVED = (*FIELDS, "capture-error", "wp_presentation", "frame,")
+RESERVED = (*FIELDS, "build,", "capture-error", "wp_presentation", "frame,")
 
 
 def unsigned(value, limit=U64):
@@ -67,6 +67,8 @@ ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstu
 
 def record_kind(line):
     """Classify raw syntax before applying Windows-specific join constraints."""
+    if line in ("build,debug_assertions=0", "build,debug_assertions=1"):
+        return "build"
     name, *values = line.split(",")
     if name in FIELDS:
         fields = FIELDS[name]
@@ -113,7 +115,7 @@ def app_records(lines):
         # Windows obtains terminal feedback exclusively from the ETW/PM join.
         require(kind not in ("present", "discard", "flags", "output", "metadata"),
                 "malformed app log, unexpected presentation feedback or metadata")
-        if kind in ("render", "submit", "capture-start", "summary"):
+        if kind in ("build", "render", "submit", "capture-start", "summary"):
             output.append(line)
     return output
 

@@ -14,10 +14,10 @@ platform behavior separately.
 
 ```sh
 cargo test --locked -p aulora-ui-gpui --lib -- --nocapture
-# Set run and state as in the qualification runbook. Use a fresh state per restart.
+# Set app, run and state as in the qualification runbook. Use a fresh state per restart.
 mkdir -p "$run/reader"
 mkdir "$run/reader/$state"
-target/release/aulora-desktop --reader > "$run/reader/$state/gpui.txt"
+"$app" --reader > "$run/reader/$state/gpui.txt"
 ```
 
 Enable the reader first. In reader mode F10 prints the last GPUI tree on

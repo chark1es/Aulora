@@ -16,6 +16,7 @@ fn shared_records() {
             Some(Record::Dxgi) => "dxgi",
             Some(Record::Summary(..)) => "summary",
             Some(Record::Clock(_) | Record::Version(_)) => "metadata",
+            Some(Record::Build(_)) => "build",
             Some(Record::Start(_)) => "capture-start",
             Some(Record::Flags(..)) => "flags",
             Some(Record::Output(..)) => "output",

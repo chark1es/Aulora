@@ -36,13 +36,15 @@ impl Sample {
     }
 }
 impl Trace {
-    pub fn from_env() -> Option<Self> {
+    fn requested(flag: &str) -> bool {
         // Select the local calibration workload.
         // nosemgrep: rust.lang.security.args.args
-        let calibration = std::env::args().any(|s| s == "--calibrate");
-        // Enable local frame timing.
-        // nosemgrep: rust.lang.security.args.args
-        (calibration || std::env::args().any(|s| s == "--trace")).then(|| Self {
+        std::env::args().skip(1).any(|s| s == flag)
+    }
+
+    pub fn from_env() -> Option<Self> {
+        let calibration = Self::requested("--calibrate");
+        (calibration || Self::requested("--trace")).then(|| Self {
             calibration,
             warmed: false,
             start: Instant::now(),
@@ -166,6 +168,20 @@ impl Trace {
         });
         Some(Sample(now, self.times.clone()))
     }
+}
+
+/// Print the same report for the headless probe and the capture header.
+/// A package-specific profile can enable assertions in just one crate.
+pub fn report_build_info(desktop_debug: bool) -> bool {
+    let debug = u8::from(desktop_debug || cfg!(debug_assertions));
+    if Trace::requested("--build-info") {
+        println!("build,debug_assertions={debug}");
+        return true;
+    }
+    if Trace::requested("--trace") || Trace::requested("--calibrate") {
+        eprintln!("build,debug_assertions={debug}");
+    }
+    false
 }
 
 #[cfg(test)]
