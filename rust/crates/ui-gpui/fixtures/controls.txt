@@ -9,11 +9,11 @@
 @initial Chat design-review 0 4 chrome sections focusedLeft chatTabs channels chatHead today composer right driveTabs paper end
 @scrolled Chat design-review 0 4 chrome sections focusedLeft chatTabs channels chatHead history composer right driveTabs paper end
 @general Chat general 0 4 chrome sections focusedLeft generalTabs channels generalBody right driveTabs paper end
-@board Board - 1 4 chrome sections focusedLeft chatTabs boardBody right driveTabs paper end
-@notes Notes - 3 4 chrome sections focusedLeft chatTabs notesBody right driveTabs paper end
-@roadmap Drive design-review 0 4 chrome sections left chatTabs channels chatHead today composer focusedRight driveTabs paper end
-@guide Drive design-review 0 5 chrome sections left chatTabs channels chatHead today composer focusedRight driveTabs guideBody end
-@reorder Board - 1 4 chrome sections focusedLeft movedTabs boardBody right driveTabs paper end
+@board Board - 1 4 emptyHistory sections focusedLeft chatTabs boardBody right driveTabs paper end
+@notes Notes - 3 4 emptyHistory sections focusedLeft chatTabs notesBody right driveTabs paper end
+@roadmap Drive design-review 0 4 emptyHistory sections left chatTabs channels chatHead today composer focusedRight driveTabs paper end
+@guide Drive design-review 0 5 emptyHistory sections left chatTabs channels chatHead today composer focusedRight driveTabs guideBody end
+@reorder Board - 1 4 emptyHistory sections focusedLeft movedTabs boardBody right driveTabs paper end
 @close Chat design-review 0 4 chrome sections focusedLeft remainingTabs channels chatHead today composer right driveTabs paper end
 @servers Chat design-review 0 4 serverChrome servers sections focusedLeft chatTabs channels chatHead today composer right driveTabs paper serverEnd
 
@@ -36,11 +36,20 @@
 [inert]
 background|Group|-|hidden|Workspace
 [chrome]
++otherServers serverChrome
+[emptyHistory]
++otherServers switchServer
+Back|Button|-|disabled
++chromeEnd
+[otherServers]
 elsewhere|Button|FC|collapsed|Other servers: North Bay, 2 mentions. Open Trail, unread
-+serverChrome
 [serverChrome]
-server|Button|FC|collapsed|Ridgeline Studio, switch server
++switchServer
 Back|Button|FC|-
++chromeEnd
+[switchServer]
+server|Button|FC|collapsed|Ridgeline Studio, switch server
+[chromeEnd]
 Forward|Button|-|disabled
 search|TextInput|FS|empty|Search Ridgeline Studio
 Minimize|Button|FC|-
@@ -177,14 +186,14 @@ strip.1.down|Button|FC|collapsed|All tabs
 Comments|Button|F|-
 share|Button|F|-|Share
 Document options|Button|F|-
-Undo|Button|-|disabled
+Undo|Button|FC|-
 Redo|Button|-|disabled
-Paragraph|Button|-|disabled-popup
-Bold|Button|-|disabled-on
-Italic|Button|-|disabled-off
-Underline|Button|-|disabled-off
-Link|Button|-|disabled
-List|Button|-|disabled-off
+Paragraph|Button|FC|listbox
+Bold|Button|FC|on
+Italic|Button|FC|off
+Underline|Button|FC|off
+Insert link|Button|FC|-
+Bulleted list|Button|FC|-
 Read only|Status|-|-
 paper|Article|F|-|Q3 roadmap, read only
 anchor|Button|FC|-|Go to Theo Park’s message at 10:25

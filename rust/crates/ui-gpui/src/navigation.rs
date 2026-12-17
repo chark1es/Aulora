@@ -206,17 +206,20 @@ impl Shell {
         )
         .child(badge("2"))
     }
-    fn forward_button(&self, cx: &Context<Self>) -> Control {
-        if self
-            .views
-            .history
-            .get(&self.workspace.current().active())
-            .is_some_and(|(_, next)| !next.is_empty())
-        {
-            button("Forward", "right")
-                .on_click(cx.listener(|this, _, w, cx| this.history(true, w, cx)))
+    fn history_button(&self, forward: bool, cx: &Context<Self>) -> Control {
+        let (name, glyph) = if forward {
+            ("Forward", "right")
         } else {
-            disabled_button("Forward".into(), "Forward", "right")
+            ("Back", "left")
+        };
+        let history = self.views.history.get(&self.workspace.current().active());
+        if !self.detached
+            && history.is_some_and(|(back, next)| !(if forward { next } else { back }).is_empty())
+        {
+            button(name, glyph)
+                .on_click(cx.listener(move |this, _, w, cx| this.history(forward, w, cx)))
+        } else {
+            disabled_button(name.into(), name, glyph)
         }
     }
     pub(super) fn chrome(&self, cx: &Context<Self>) -> Div {
@@ -237,11 +240,8 @@ impl Shell {
                     .when(!self.server_list, |x| x.child(self.elsewhere(cx)))
                     .child(self.server_switch(cx).text_color(c(t::TEXT)))
                     .child(drag())
-                    .child(
-                        button("Back", "left")
-                            .on_click(cx.listener(|this, _, w, cx| this.history(false, w, cx))),
-                    )
-                    .child(self.forward_button(cx).mr_4()),
+                    .child(self.history_button(false, cx))
+                    .child(self.history_button(true, cx).mr_4()),
             )
             .child(search(&self.search, cx))
             .child(

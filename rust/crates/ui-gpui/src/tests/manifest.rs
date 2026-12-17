@@ -113,7 +113,7 @@ fn actual_state(a: &Value, role: &str) -> String {
     let mut states = vec![];
     match a["role_description"].as_str() {
         Some("disabled") => states.push("disabled"),
-        Some("disabled-popup") => states.push("disabled-popup"),
+        Some("listbox") => states.push("listbox"),
         Some("hidden") => states.push("hidden"),
         Some("modal") => states.push("modal"),
         Some("Polite") => states.push("polite"),

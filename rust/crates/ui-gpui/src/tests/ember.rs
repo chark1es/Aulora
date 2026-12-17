@@ -338,3 +338,50 @@ fn directory_disclosures_preserve_focus_and_hide_only_their_group() {
         }
     }
 }
+
+#[test]
+fn back_exhausts_the_seeded_history_and_forward_restores_design() {
+    let (mut view, shell) = shell();
+    for (button, route) in [("Back", GENERAL), ("Forward", DESIGN)] {
+        view.update(|w, cx| w.focus(&shell.read(cx).divider.clone(), cx));
+        view.shell_keys("tab tab tab");
+        assert_focus(&mut view, button);
+        press(&mut view, "enter");
+        assert_focus(&mut view, "composer");
+        view.update(|_, cx| assert_eq!(shell.read(cx).views.routes[&DESIGN], route));
+        let frame = tree(&mut view);
+        let controls = manifest::controls(&frame);
+        assert_eq!(controls[button]["role_description"], "disabled");
+        assert!(controls[button]["on_action"].is_null());
+    }
+}
+
+#[test]
+fn read_only_toolbar_announces_link_without_changing_formatting() {
+    let (mut view, shell) = shell();
+    view.shell_keys("f6");
+    for name in [
+        "Bulleted list",
+        "Insert link",
+        "Underline",
+        "Italic",
+        "Bold",
+        "Paragraph",
+        "Undo",
+    ] {
+        view.shell_keys("shift-tab");
+        assert_focus(&mut view, name);
+        press(&mut view, "space");
+        assert_focus(&mut view, name);
+        if name == "Insert link" {
+            view.update(|_, cx| {
+                assert_eq!(shell.read(cx).announcement, "Insert link on the selection")
+            });
+        }
+    }
+    let frame = tree(&mut view);
+    let controls = manifest::controls(&frame);
+    assert_eq!(controls["Bold"]["toggled"], "True");
+    assert_eq!(controls["Italic"]["toggled"], "False");
+    assert_eq!(controls["Underline"]["toggled"], "False");
+}

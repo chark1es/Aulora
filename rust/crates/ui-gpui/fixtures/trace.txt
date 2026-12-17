@@ -1,5 +1,7 @@
 # delay_ms action focus [even_x y odd_x] in logical content coordinates
 # 01g at 1440 x 900. Rail 64, Chat 808. Drag the divider 32 px and back.
+# F6 targets the paper directly, skipping formatting. Back is unavailable on
+# Roadmap and Board and available on design-review after the close.
 # Repeat cycle 100 times starting at iteration 0, then run tail once (603 steps).
 [cycle]
 0 start composer

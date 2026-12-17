@@ -326,6 +326,10 @@ impl Shell {
             shell.allocate(Tab(i), cx);
         }
         shell
+            .views
+            .history
+            .insert(DESIGN, (vec![GENERAL], Vec::new()));
+        shell
     }
     fn offset(&self) -> f32 {
         t::RAIL_WIDTH

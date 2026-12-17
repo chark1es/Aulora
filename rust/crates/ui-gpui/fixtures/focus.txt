@@ -91,6 +91,13 @@ tab · All tabs
 tab · Comments
 tab · Share
 tab · Document options
+tab · Undo
+tab · Paragraph
+tab · Bold
+tab · Italic
+tab · Underline
+tab · Insert link
+tab · Bulleted list
 tab · Q3 roadmap, read only
 tab · Go to Theo Park’s message at 10:25
 tab · Zoom out

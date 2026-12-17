@@ -1,7 +1,7 @@
 use super::*;
 impl Shell {
     pub(crate) fn call_key(&mut self, mute: bool, cx: &mut Context<Self>) {
-        self.announcement = if mute {
+        let message = if mute {
             self.muted = !self.muted;
             if self.muted {
                 "Microphone muted"
@@ -16,7 +16,10 @@ impl Shell {
                 "Sound on"
             }
         };
-        let message = self.announcement;
+        self.announce(message, cx)
+    }
+    pub(crate) fn announce(&mut self, message: &'static str, cx: &mut Context<Self>) {
+        self.announcement = message;
         cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(std::time::Duration::from_secs(3))

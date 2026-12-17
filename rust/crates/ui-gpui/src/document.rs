@@ -132,37 +132,44 @@ pub(super) fn disable(builder: &mut A11ySubtreeBuilder) {
         node.set_role_description("disabled");
     }
 }
-fn format_button(tab: Tab, name: &'static str, glyph: &'static str) -> Control {
-    let pressed = matches!(glyph, "bold" | "align");
-    row()
-        .id(name)
+fn format_button(
+    tab: Tab,
+    name: &'static str,
+    glyph: &'static str,
+    cx: &Context<Shell>,
+) -> Control {
+    // Like 01g, formatting leaves the fixture untouched. Insert link announces
+    // the mock selection, and Redo is the only unavailable button.
+    let button = match glyph {
+        "lock" => row().id(name).role(Role::Status).aria_label(name),
+        "redo" => row().id(name).role(Role::Button).aria_label(name),
+        _ => control(name, name)
+            .hover(|x| x.bg(c(t::SURFACE_3)).text_color(c(t::TEXT)))
+            .on_click(cx.listener(move |shell, _, _, cx| {
+                if glyph == "link" {
+                    shell.announce("Insert link on the selection", cx);
+                }
+            })),
+    };
+    let pressed = glyph == "bold";
+    button
         .stable(view_id(tab, name))
-        .role(if glyph == "lock" {
-            Role::Status
-        } else {
-            Role::Button
+        .when(glyph == "redo", |x| x.a11y_synthetic_children(disable))
+        .when(matches!(glyph, "bold" | "italic" | "under"), |x| {
+            x.aria_toggled(if pressed {
+                Toggled::True
+            } else {
+                Toggled::False
+            })
         })
-        .aria_label(name)
-        .when(
-            matches!(glyph, "bold" | "italic" | "under" | "align" | "list"),
-            |x| {
-                x.aria_toggled(if pressed {
-                    Toggled::True
-                } else {
-                    Toggled::False
-                })
-            },
-        )
-        .when(glyph != "lock", |x| {
-            x.a11y_synthetic_children(move |builder| {
-                disable(builder);
-                if glyph == "down" {
-                    let node = builder.parent_node();
-                    node.set_has_popup(accesskit::HasPopup::Menu);
-                    #[cfg(test)]
-                    if node.has_popup() == Some(accesskit::HasPopup::Menu) {
-                        node.set_role_description("disabled-popup");
-                    }
+        .when(glyph == "down", |x| {
+            x.a11y_synthetic_children(|builder| {
+                let node = builder.parent_node();
+                node.set_has_popup(accesskit::HasPopup::Listbox);
+                #[cfg(test)]
+                if node.has_popup() == Some(accesskit::HasPopup::Listbox) {
+                    mirror_id(node);
+                    node.set_role_description("listbox");
                 }
             })
         })
@@ -177,7 +184,7 @@ fn format_button(tab: Tab, name: &'static str, glyph: &'static str) -> Control {
         .child(icon(glyph).when(pressed, |x| x.text_color(c(t::TEXT))))
         .when(glyph == "lock", |x| x.ml_auto().child(tiny(name)))
 }
-fn toolbar(tab: Tab) -> Control {
+fn toolbar(tab: Tab, cx: &Context<Shell>) -> Control {
     row()
         .id("formatting")
         .role(Role::Toolbar)
@@ -197,8 +204,8 @@ fn toolbar(tab: Tab) -> Control {
                 ("Bold", "bold"),
                 ("Italic", "italic"),
                 ("Underline", "under"),
-                ("Link", "link"),
-                ("List", "list"),
+                ("Insert link", "link"),
+                ("Bulleted list", "list"),
                 ("Read only", "lock"),
             ]
             .into_iter()
@@ -207,7 +214,7 @@ fn toolbar(tab: Tab) -> Control {
                 // 01g separates history, block style and inline formatting.
                 let rule = matches!(i, 2 | 3).then(|| rule_v().mx_1().into_any_element());
                 rule.into_iter()
-                    .chain([format_button(tab, name, glyph).into_any_element()])
+                    .chain([format_button(tab, name, glyph, cx).into_any_element()])
             }),
         )
 }
@@ -363,7 +370,7 @@ impl Shell {
             .bg(c(t::SURFACE_1))
             .text_color(c(t::TEXT_MUTED))
             .child(drive_header(tab))
-            .child(toolbar(tab))
+            .child(toolbar(tab, cx))
             .child(
                 col()
                     .flex_1()

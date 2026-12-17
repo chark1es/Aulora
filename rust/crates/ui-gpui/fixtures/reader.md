@@ -37,8 +37,12 @@ follow reorder with Ctrl+W (Cmd+W on Mac). For servers, open the account
 menu and toggle Show server list. Inspect the Servers and Features tab lists,
 Left pane tabs and Right pane tabs, the Conversations navigation and the
 selected destination. Check positions, list totals, level-one headings and
-the disabled Paragraph popup. Undo and Redo have no pressed state. In the
-initial view Forward and Send are disabled and skipped by Tab. Nina’s Eyes
+the Paragraph listbox hint. Undo and Redo have no pressed state. In the
+initial view Forward, Redo and Send are disabled and skipped by Tab. From
+a fresh launch, Back opens general, disables itself and enables Forward.
+Forward returns to design-review. Back is unavailable on the other seeded
+tabs. The read-only toolbar leaves text and pressed states unchanged.
+Insert link announces “Insert link on the selection”. Nina’s Eyes
 reaction leads directly to React. Only Mira has an Add reaction stop.
 
 For each of these states, start on the divider. Press Tab for each F entry
