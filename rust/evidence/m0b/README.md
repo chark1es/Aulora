@@ -1,6 +1,6 @@
 # M0b Linux diagnostics · 17 December 2026
 
-Build commit cf93fca5b4b51c8e56704628b9c0ac6bfc415973 used Rust 1.100.0
+Build commit 014660fe391c0cd9313c0f0248b43b71f89daa9b used Rust 1.100.0
 debug, PostgreSQL 17.11, Python 3.12 and two 1440 × 900 Xvfb screens on
 one Linux machine. Each direction used a fresh database and profiles.
 Remote paint includes clock uncertainty and root-screen sampling at
@@ -9,8 +9,8 @@ still requires the reference pairs.
 
 | Diagnostic report | First to last send | Shortest to longest interval | Maximum combined error | Remote paint p95 |
 | --- | ---: | ---: | ---: | ---: |
-| [Mira → Theo](mira/report.json) | 99.900162 s | 98.946–101.782 ms | 0.068499 ms | 92.358135 ms |
-| [Theo → Mira](theo/report.json) | 99.899591 s | 98.926–100.989 ms | 0.078196 ms | 79.034526 ms |
+| [Mira → Theo](mira/report.json) | 99.899596 s | 98.239–101.728 ms | 0.075195 ms | 86.608975 ms |
+| [Theo → Mira](theo/report.json) | 99.900217 s | 99.005–100.984 ms | 0.110871 ms | 85.157958 ms |
 
 The receiver logs a GPUI paint callback on the frame marker. Each row in
 the linked traces gives the operation ID and two durations in nanoseconds,
@@ -20,12 +20,16 @@ All 2,000 remote samples were within 200 ms, including clock error.
 
 | Receiver trace | Delivery to paint p95 | Paint to screen p95 |
 | --- | ---: | ---: |
-| [Theo](mira/stages.csv) | 36.555 ms | 25.410 ms |
-| [Mira](theo/stages.csv) | 37.474 ms | 24.878 ms |
+| [Theo](mira/stages.csv) | 36.574 ms | 24.528 ms |
+| [Mira](theo/stages.csv) | 39.721 ms | 26.641 ms |
 
 ## Superseded runs and diagnosis
 
-The new captures supersede both Mira → Theo runs on `0998fa8e`. The first
+The previous isolated captures on `cf93fca5` measured 92.358135 ms from
+Mira to Theo and 79.034526 ms from Theo to Mira. This pair repeats the
+same procedure after the uncertain-save fix.
+
+Two earlier Mira → Theo runs used `0998fa8e`. The first
 measured **419.962106 ms** and the repeat archived in `6cf5ed99` measured
 **458.705064 ms**. The reverse direction measured 108.427384 ms.
 The first run was available locally for analysis. Only the repeat is in Git.
@@ -34,7 +38,8 @@ The first run was available locally for analysis. Only the repeat is in Git.
 | --- | ---: | ---: | ---: | ---: |
 | First run | 8.293 ms | 36.931 ms | 29.675 ms | 366.350 ms |
 | Repeat | 23.394 ms | 57.819 ms | 36.536 ms | 384.111 ms |
-| Current | 17.284 ms | 24.703 ms | 9.769 ms | 60.310 ms |
+| `cf93fca5` | 17.284 ms | 24.703 ms | 9.769 ms | 60.310 ms |
+| Current | 13.180 ms | 21.008 ms | 9.247 ms | 58.241 ms |
 
 These are independent percentiles. The proxy timestamps the first Ack
 after commit. The server trace records sequence numbers without commit
@@ -53,8 +58,8 @@ A path-limited bisect from `fd9297d3` (100.296 ms, archived in `56a4b36c`)
 to `1315a421` left only `0998fa8e`. The desktop and server hashes
 matched between `0998fa8e` and `1315a421`. The driver requires each
 enqueue to return `Synced`, so an uncertain save would have stopped the run.
-The new outbox test checks that the first healthy prepare returns the
-send command without waiting for a retry.
+The outbox tests check immediate sends after a healthy save and the
+normal 20 ms polling interval while the writer retries an uncertain save.
 
 On `1315a421`, overlapping GPUI suites reproduced 504.191 ms with about
 12 seconds of CPU run-queue wait on each desktop's main thread. A repeat
@@ -73,7 +78,8 @@ which other host workload was active. Linux diagnostics now take an
 exclusive lock on the GPUI crate directory before capture. Visual tests
 share the lock for the test process lifetime. Keep other CPU-intensive
 jobs off the host during capture, including tests from other checkouts.
-Storage, retry, revocation and reference measurement behavior are unchanged.
+The writer retains its I/O retry backoff. A pending save no longer delays
+the next worker tick after confirmation.
 
 An older unarchived run on `03211b69` reportedly measured 212.17 ms
 during qualification tests. Its traces remain unverifiable.
@@ -91,8 +97,8 @@ cursor and denied live access and replay after grant revocation.
 
 | Sender | Mira | Theo | Observer |
 | --- | ---: | ---: | ---: |
-| Mira | 0.069265 ms (108 bursts) | 0.079926 ms (107 bursts) | 0.106113 ms (110 bursts) |
-| Theo | 0.066826 ms (108 bursts) | 0.063043 ms (108 bursts) | 0.042563 ms (110 bursts) |
+| Mira | 0.068423 ms (108 bursts) | 0.064768 ms (107 bursts) | 0.093482 ms (110 bursts) |
+| Theo | 0.078281 ms (108 bursts) | 0.079452 ms (107 bursts) | 0.115994 ms (110 bursts) |
 
 The [Mira manifest](mira/build.json) and [Theo manifest](theo/build.json)
 bind the sanitized evidence to the same Cargo executable digests. Run
