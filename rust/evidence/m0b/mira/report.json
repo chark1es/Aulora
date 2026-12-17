@@ -5,11 +5,13 @@
   "dropped": 100,
   "rows": 1000,
   "operations": 1000,
+  "delivery_to_paint_p95_ms": 36.55532,
+  "paint_to_screen_p95_ms": 25.409678,
   "sender": "mira",
   "receiver": "theo",
   "deliveries_each": 1000,
   "displays_each": 1000,
   "duplicate_displays": 0,
-  "p95_ms_including_error": 458.705064,
+  "p95_ms_including_error": 92.358135,
   "diagnostic": true
 }

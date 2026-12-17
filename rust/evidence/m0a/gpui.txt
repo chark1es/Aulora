@@ -1,6 +1,6 @@
 Linux GPUI test window, 1440 x 900, 1x. Synthetic inputs only.
 cargo test --locked --workspace --all-targets -- --nocapture
-Build commit 5c673593305852430ba36d582f9ba3d8d5b71c9c
+Build commit cf93fca5b4b51c8e56704628b9c0ac6bfc415973
 Inputs commit e344a63ae98da152d20988230d78158a17551e49
 
 initial: 115 controls, 97 tab stops
