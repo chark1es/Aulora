@@ -937,3 +937,113 @@ notices = "ring/LICENSE including third-party notices"
 obligations = "Retain license texts, attribution and third-party notices"
 review = "reviewed"
 included = true
+
+[[component]]
+name = "aiohappyeyeballs"
+source = "https://pypi.org/project/aiohappyeyeballs/2.7.1/"
+version = "2.7.1"
+license = "Apache-2.0"
+notices = "Wheel dist-info/licenses including any vendored licenses"
+obligations = "Test only. Preserve license texts and attribution if redistributed."
+review = "reviewed"
+included = false
+
+[[component]]
+name = "aiohttp"
+source = "https://pypi.org/project/aiohttp/3.13.3/"
+version = "3.13.3"
+license = "Apache-2.0"
+notices = "Wheel dist-info/licenses including any vendored licenses"
+obligations = "Test only. Preserve license texts and attribution if redistributed."
+review = "reviewed"
+included = false
+
+[[component]]
+name = "aiosignal"
+source = "https://pypi.org/project/aiosignal/1.4.0/"
+version = "1.4.0"
+license = "Apache-2.0"
+notices = "Wheel dist-info/licenses including any vendored licenses"
+obligations = "Test only. Preserve license texts and attribution if redistributed."
+review = "reviewed"
+included = false
+
+[[component]]
+name = "attrs"
+source = "https://pypi.org/project/attrs/26.1.0/"
+version = "26.1.0"
+license = "MIT"
+notices = "Wheel dist-info/licenses including any vendored licenses"
+obligations = "Test only. Preserve license texts and attribution if redistributed."
+review = "reviewed"
+included = false
+
+[[component]]
+name = "frozenlist"
+source = "https://pypi.org/project/frozenlist/1.8.0/"
+version = "1.8.0"
+license = "Apache-2.0"
+notices = "Wheel dist-info/licenses including any vendored licenses"
+obligations = "Test only. Preserve license texts and attribution if redistributed."
+review = "reviewed"
+included = false
+
+[[component]]
+name = "idna"
+source = "https://pypi.org/project/idna/3.22/"
+version = "3.22"
+license = "BSD-3-Clause"
+notices = "Wheel dist-info/licenses including any vendored licenses"
+obligations = "Test only. Preserve license texts and attribution if redistributed."
+review = "reviewed"
+included = false
+
+[[component]]
+name = "multidict"
+source = "https://pypi.org/project/multidict/6.9.1/"
+version = "6.9.1"
+license = "Apache-2.0"
+notices = "Wheel dist-info/licenses including any vendored licenses"
+obligations = "Test only. Preserve license texts and attribution if redistributed."
+review = "reviewed"
+included = false
+
+[[component]]
+name = "propcache"
+source = "https://pypi.org/project/propcache/0.5.4/"
+version = "0.5.4"
+license = "Apache-2.0"
+notices = "Wheel dist-info/licenses including any vendored licenses"
+obligations = "Test only. Preserve license texts and attribution if redistributed."
+review = "reviewed"
+included = false
+
+[[component]]
+name = "typing_extensions"
+source = "https://pypi.org/project/typing_extensions/4.16.0/"
+version = "4.16.0"
+license = "PSF-2.0"
+notices = "Wheel dist-info/licenses including any vendored licenses"
+obligations = "Test only. Preserve license texts and attribution if redistributed."
+review = "reviewed"
+included = false
+
+[[component]]
+name = "yarl"
+source = "https://pypi.org/project/yarl/1.25.1/"
+version = "1.25.1"
+license = "Apache-2.0"
+notices = "Wheel dist-info/licenses including any vendored licenses"
+obligations = "Test only. Preserve license texts and attribution if redistributed."
+review = "reviewed"
+included = false
+
+[[component]]
+name = "PostgreSQL"
+source = "https://www.postgresql.org/ftp/source/v17.11/"
+version = "17.11"
+license = "PostgreSQL"
+notices = "COPYRIGHT and distribution-specific third-party notices"
+obligations = "External test service. Retain copyright and permission notice."
+review = "reviewed"
+included = false

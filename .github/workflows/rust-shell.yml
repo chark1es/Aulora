@@ -26,7 +26,7 @@ jobs:
     outputs:
       relevant: ${{ steps.paths.outputs.relevant }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         if: github.event_name == 'merge_group'
         with:
           persist-credentials: false
@@ -56,14 +56,14 @@ jobs:
       run:
         working-directory: rust
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libfontconfig-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwayland-dev xvfb xauth mesa-vulkan-drivers dbus-daemon
+          sudo apt-get install -y build-essential pkg-config libfontconfig-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwayland-dev xvfb xauth mesa-vulkan-drivers dbus-daemon postgresql-client
       - run: rustup toolchain install 1.100.0 --profile minimal --component clippy,rustfmt
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -72,9 +72,24 @@ jobs:
       - run: cargo build --workspace --all-targets --locked
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --all-targets --locked
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.12"
+      - name: Exercise M0b over TLS with two GPUI windows and a denied observer
+        if: runner.os == 'Linux'
+        env:
+          DATABASE_URL: postgres://postgres:fixture@127.0.0.1:55432/postgres
+        run: |
+          docker run -d --name m0b-pg -p 127.0.0.1:55432:5432 -e POSTGRES_PASSWORD=fixture postgres:17.11
+          trap 'docker rm -f m0b-pg' EXIT
+          python -m pip install -r m0b/requirements.txt
+          for i in {1..30}; do
+            if pg_isready -d "$DATABASE_URL"; then break; fi
+            sleep 1
+          done
+          M0B_TEST_DATABASE_URL="$DATABASE_URL" cargo test --locked -p aulora-server
+          python -B -m unittest discover -s m0b
+          python -B m0b/run.py
       - name: Reduce synthetic calibration and test PresentMon joins
         run: python -B -m unittest test_qualification
       - name: Build and exercise the instrumented desktop twice

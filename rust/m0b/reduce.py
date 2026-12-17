@@ -1,0 +1,142 @@
+"""Join message visibility to platform presentation and budget clock error."""
+from bisect import bisect_right
+from collections import Counter, defaultdict
+from itertools import pairwise
+from math import ceil
+
+from proxy import require
+from fixture import fixture
+
+MS = 1_000_000
+TAGS = {"entry", "probe", "delivery", "insert", "ack", "visible", "screen", "conversion",
+        "submit", "present", "discard", "ready", "disconnect", "capture-error"}
+
+
+def records(path):
+    result = defaultdict(list)
+    for line in path.read_text().splitlines():
+        tag, *data = line.split(",")
+        if tag in TAGS:
+            result[tag].append(data)
+    require(not result["capture-error"] and not result["disconnect"], "trace interrupted")
+    return result
+
+
+def samples(probes):
+    require(len(probes) >= 40 and len(probes) % 8 == 0, "missing clock burst")
+    result = []
+    for i in range(0, len(probes), 8):
+        burst = []
+        for j, row in enumerate(probes[i:i + 8]):
+            n, k, start, host, end = map(int, row)
+            require((n, k) == (i // 8, j) and start <= end, "invalid probe")
+            mid = (start + end) / 2
+            burst.append((end - start, mid, host - mid))
+        rtt, mid, offset = min(burst)
+        require(rtt <= MS, f"instrumentation not ready, burst {i//8} RTT {rtt}")
+        if result:
+            require(0.8e9 <= mid - result[-1][0] <= 1.2e9, "missing probe interval")
+        result.append((mid, offset, rtt / 2))
+    return result
+
+
+def budget(a, b):
+    return max(a[2], b[2]) + abs(a[1] - b[1])
+
+
+def calibrate(sender, receiver):
+    clocks = [samples(log["probe"]) for log in (sender, receiver)]
+    worst = sum(max(budget(a, b) for a, b in pairwise(clock)) for clock in clocks)
+    require(worst <= 5 * MS, "instrumentation not ready, combined clock error")
+    return clocks
+
+
+def correct(clock, t):
+    i = bisect_right(clock, t, key=lambda sample: sample[0])
+    require(0 < i < len(clock), "unbracketed event")
+    a, b = clock[i - 1:i + 1]
+    offset = a[1] + (t - a[0]) * (b[1] - a[1]) / (b[0] - a[0])
+    return t + offset, budget(a, b)
+
+
+def unique(rows):
+    mapping = {row[0]: row[1:] for row in rows}
+    require(len(mapping) == len(rows), "ambiguous record")
+    return mapping
+
+
+def presentations(log, diagnostic):
+    if diagnostic:
+        times = {}
+        for window, generation, frame, time in log["screen"]:
+            key = window, generation, frame
+            require(key not in times, "repeated screen transition")
+            times[key] = int(time), 0
+        return times
+    submits = unique(log["submit"])
+    discarded = unique(log["discard"])
+    presented = unique(log["present"])
+    conversions = unique(log["conversion"])
+    require(submits.keys() == conversions.keys() == discarded.keys() | presented.keys()
+            and not discarded.keys() & presented.keys(), "missing or ambiguous presentation")
+    times = {}
+    for frame, (time, *_) in presented.items():
+        before, native, after = map(int, conversions[frame])
+        require(0 <= after - before <= MS and int(time) >= int(submits[frame][0]), "bad clock")
+        times["1", "1", frame] = int(time) - native + (before + after) / 2, (after - before) / 2
+    return times
+
+
+def displays(log, ids, diagnostic):
+    times = presentations(log, diagnostic)
+    seen = defaultdict(set)
+    joins = {}
+    for window, generation, frame, key in log["visible"]:
+        token = window, generation, frame
+        require((window, generation) == ("1", "1"), "wrong surface")
+        require(key not in seen[token], "duplicate visible row")
+        seen[token].add(key)
+        if token in times:
+            candidate = (*times[token], *token)
+            joins[key] = min(candidate, joins.get(key, candidate))
+    for name in ("delivery", "insert"):
+        require(Counter(row[0] for row in log[name]) == Counter(ids), f"bad {name}")
+    require(joins.keys() == set(ids), f"missing presentations {len(set(ids)-joins.keys())}")
+    require([int(row[1]) for row in log["delivery"]] == list(range(1, 1001)), "stream order")
+    return joins
+
+
+def latency(ids, logs, joins, out):
+    sender, receiver = logs
+    left, right = calibrate(sender, receiver)
+    entries = unique(sender["entry"])
+    require(list(entries) == ids and int(entries[ids[0]][0]) >= left[4][0], "bad send order")
+    require(Counter(row[0] for row in sender["ack"]) == Counter(ids), "missing ack")
+    rows = []
+    for key in ids:
+        start, a = correct(left, int(entries[key][0]))
+        time, conversion, *token = joins[key]
+        end, b = correct(right, time)
+        error = a + b + conversion
+        require(error <= 5 * MS and end + error >= start, "clock uncertainty")
+        rows.append((key, *token, round(end-start), ceil(error), ceil(end-start+error)))
+    write(out / "latency.csv", rows)
+    return sorted(row[-1] for row in rows)[949] / MS
+
+
+def write(path, rows):
+    path.write_bytes("".join(",".join(map(str, row)) + "\n" for row in rows).encode())
+
+
+def report(out, diagnostic):
+    ids = fixture()
+    logs = [records(out / f"{name}.csv") for name in ("mira", "theo")]
+    for name, log in zip(("mira", "theo"), logs):
+        joins = displays(log, ids, diagnostic)
+        write(out / f"{name}-display.csv", [(key, *joins[key]) for key in ids])
+    require(all(row[2] == "0" for row in logs[0]["insert"]), "missing optimistic row")
+    require(all(row[2] != "0" for row in logs[1]["insert"]), "unexpected optimistic row")
+    p95 = latency(ids, logs, joins, out)
+    require(diagnostic or p95 <= 200, "reference latency exceeded 200 ms")
+    return {"deliveries_each": len(ids), "displays_each": len(joins), "duplicate_displays": 0,
+            "p95_ms_including_error": p95, "diagnostic": diagnostic}

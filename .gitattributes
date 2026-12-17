@@ -15,3 +15,4 @@ rust/licenses/inventory.toml text eol=lf
 # Bundled third-party assets are hashed by the Rust license inventory;
 # store them byte-for-byte.
 rust/crates/ui-gpui/assets/** -text
+rust/m0b/ids.txt text eol=lf

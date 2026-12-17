@@ -123,6 +123,7 @@ fn verify_components(inventory: &Value) -> usize {
     for name in [
         "DM Sans",
         "ring native crypto",
+        "PostgreSQL",
         "Space Grotesk",
         "Ember Loam",
         "GPUI input example",
@@ -137,6 +138,11 @@ fn verify_components(inventory: &Value) -> usize {
         "winapi GNU import libraries",
     ] {
         assert_eq!(text(components[name], "review"), "reviewed");
+    }
+    for requirement in include_str!("../../m0b/requirements.txt").lines() {
+        let (name, version) = requirement.split_once("==").unwrap();
+        assert_eq!(text(components[name], "review"), "reviewed");
+        assert_eq!(text(components[name], "version"), version);
     }
     for name in ["PDFium", "LibreOffice", "LiveKit"] {
         let record = components
@@ -186,8 +192,8 @@ mod tests {
     #[test]
     fn required_components() {
         let mut inventory: Value = toml::from_str(include_str!("../inventory.toml")).unwrap();
-        assert_eq!(verify_components(&inventory), 17);
-        for i in 0..17 {
+        assert_eq!(verify_components(&inventory), 28);
+        for i in 0..28 {
             let record = inventory["component"].as_array_mut().unwrap().remove(i);
             assert!(std::panic::catch_unwind(|| verify_components(&inventory)).is_err());
             inventory["component"]
