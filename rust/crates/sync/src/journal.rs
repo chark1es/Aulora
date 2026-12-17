@@ -273,10 +273,10 @@ impl Journal {
             .collect()
     }
 
-    pub fn due(&mut self, epoch: i64) -> Result<Vec<Command>> {
+    pub fn due(&mut self, epoch: i64) -> Result<Option<Vec<Command>>> {
         // The writer must post Saved before a tick can transmit the operation.
         if self.awaiting_save {
-            return Ok(Vec::new());
+            return Ok(None);
         }
         self.finish_sync()?;
         if self.entries.iter().any(|e| e.cmd.epoch == 0) {
@@ -298,7 +298,7 @@ impl Journal {
             });
             e.due = now + Duration::from_millis(rand::random_range(600..800));
         }
-        Ok(commands)
+        Ok(Some(commands))
     }
 
     pub fn resolve(&mut self, id: &str, state: Option<State>) -> bool {

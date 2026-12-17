@@ -11,12 +11,12 @@ fn restart_preserves_recovery_and_retries_atomically() -> Result<()> {
     assert!(open().is_err());
     drop(j);
     let mut j = open()?;
-    assert_eq!(j.due(7)?.len(), 2);
+    assert_eq!(j.due(7)?.unwrap().len(), 2);
     assert!(j.resolve("expired", Some(State::Checking)));
     assert!(j.resolve("conflict", Some(State::Failed)));
     drop(j);
     let mut j = open()?;
-    assert!(matches!(&j.due(8)?[..],[Command::Check(cmd)] if cmd.epoch==7));
+    assert!(matches!(&j.due(8)?.unwrap()[..],[Command::Check(cmd)] if cmd.epoch==7));
     drop(j);
     check_retry(&open)?;
     assert!(Journal::open(&dir, "https://other.test".into(), "mira").is_err());
@@ -33,13 +33,15 @@ fn check_retry(open: &impl Fn() -> Result<Journal>) -> Result<()> {
     assert!(j.resolve("expired", Some(State::Absent)));
     drop(j);
     let mut j = open()?;
-    assert!(j.due(8)?.is_empty());
+    assert!(j.due(8)?.unwrap().is_empty());
     j.enqueue("expired".into(), "expired".into(), Some("expired"))?;
     j.enqueue("new".into(), "conflict".into(), Some("conflict"))?;
     drop(j);
     let mut j = open()?;
-    assert!(matches!(&j.due(8)?[..],[Command::Send(a),Command::Send(b)]
-        if a.id=="expired" && a.epoch==8 && b.id=="new"));
+    assert!(
+        matches!(&j.due(8)?.unwrap()[..],[Command::Send(a),Command::Send(b)]
+        if a.id=="expired" && a.epoch==8 && b.id=="new")
+    );
     j.deny()?;
     drop(j);
     assert!(open()?.entries.is_empty());
@@ -73,7 +75,7 @@ fn failed_purge_cannot_restore_revoked_content() -> Result<()> {
         assert!(!fs::read_to_string(&j.path)?.contains("private draft"));
         drop(j);
         let mut j = open()?;
-        assert!(j.restore("mira").is_empty() && j.due(1)?.is_empty());
+        assert!(j.restore("mira").is_empty() && j.due(1)?.unwrap().is_empty());
         assert!(j.enqueue("blocked".into(), "body".into(), None).is_err());
         j.authorize()?;
         drop(j);
@@ -135,22 +137,22 @@ async fn renamed_but_unsynced_send_keeps_one_id() -> Result<()> {
     drop(writer);
     {
         let mut j = outbox.lock().unwrap();
-        assert!(j.due(1)?.is_empty());
+        assert!(j.due(1)?.is_none());
         j.faults.clear();
-        assert!(j.due(1)?.is_empty());
+        assert!(j.due(1)?.is_none());
     }
     let saved = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await?;
     assert!(matches!(saved, Some(Update::Saved(row,None)) if row.id=="original"));
     {
         let mut j = outbox.lock().unwrap();
-        assert!(matches!(&j.due(1)?[..],[Command::Send(cmd)] if cmd.id=="original"));
+        assert!(matches!(&j.due(1)?.unwrap()[..],[Command::Send(cmd)] if cmd.id=="original"));
     }
     while std::sync::Arc::strong_count(&outbox) > 1 {
         tokio::task::yield_now().await;
     }
     drop(outbox);
     assert!(
-        matches!(&open()?.due(2)?[..],[Command::Send(cmd)] if cmd.id=="original" && cmd.epoch==1)
+        matches!(&open()?.due(2)?.unwrap()[..],[Command::Send(cmd)] if cmd.id=="original" && cmd.epoch==1)
     );
     fs::remove_dir_all(dir)?;
     Ok(())
@@ -223,7 +225,7 @@ async fn unwritable_profile_reports_purge_failure_and_blocks_in_process() -> Res
     let open = || Journal::open(&dir, "https://fixture.test".into(), "mira");
     let mut j = open()?;
     j.enqueue("old".into(), "own draft".into(), None)?;
-    j.due(7)?;
+    j.due(7)?.unwrap();
     j.enqueue("offline".into(), "another draft".into(), None)?;
     j.faults = vec![Fault::PurgeOpen, Fault::MarkerOpen, Fault::Truncate];
     let (mut worker, mut rx) = worker(j);
@@ -236,7 +238,7 @@ async fn unwritable_profile_reports_purge_failure_and_blocks_in_process() -> Res
     assert!(!j.denied);
     j.authorize()?;
     assert!(
-        matches!(&j.due(8)?[..], [Command::Send(old), Command::Send(offline)]
+        matches!(&j.due(8)?.unwrap()[..], [Command::Send(old), Command::Send(offline)]
         if old.epoch == 7 && old.body == "own draft" && offline.epoch == 8)
     );
     drop(j);
@@ -396,6 +398,32 @@ async fn transient_prepare_failure_stays_silent() -> Result<()> {
     assert!(worker.prepare(7, &mut failures).await?.is_some());
     assert_eq!(failures, 0);
     assert!(rx.try_recv().is_err());
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn awaiting_save_preserves_stall_until_confirmed() -> Result<()> {
+    let dir = profile();
+    let mut journal = Journal::open(&dir, "https://fixture.test".into(), "mira")?;
+    journal.faults.push(Fault::DirectorySync);
+    assert!(matches!(
+        journal.enqueue("one".into(), "hello".into(), None)?,
+        Storage::Uncertain
+    ));
+    let (worker, mut rx) = worker(journal);
+    let mut failures = 2;
+    assert!(worker.prepare(7, &mut failures).await?.is_none());
+    assert_eq!(failures, 2);
+    assert!(rx.try_recv().is_err());
+    {
+        let mut journal = worker.outbox.lock().unwrap();
+        journal.faults.clear();
+        assert!(journal.confirm_save()?);
+    }
+    assert_eq!(worker.prepare(7, &mut failures).await?.unwrap().len(), 1);
+    assert!(matches!(rx.try_recv(), Ok(Update::StorageStalled(false))));
+    assert_eq!(failures, 0);
     fs::remove_dir_all(dir)?;
     Ok(())
 }

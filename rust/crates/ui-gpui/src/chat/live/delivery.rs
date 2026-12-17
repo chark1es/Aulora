@@ -190,6 +190,9 @@ impl Shell {
             live.link = before;
             return;
         }
+        live.stalled = false;
+        live.blocked = false;
+        live.stall_epoch += 1;
         let waiting: Vec<_> = live.pending.values().map(|&(index, _)| index).collect();
         for index in waiting {
             self.relabel(index);

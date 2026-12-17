@@ -148,7 +148,6 @@ impl Shell {
                 }
                 Update::StorageStalled(stalled) => self.storage_stalled(stalled, cx),
                 Update::Online(online) => {
-                    self.storage_stalled(false, cx);
                     self.set_link(if online { Link::Online } else { Link::Offline }, cx)
                 }
             }

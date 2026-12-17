@@ -315,6 +315,10 @@ impl Worker {
 
     async fn prepare(&self, epoch: i64, failures: &mut u8) -> Result<Option<Vec<Command>>> {
         let result = self.outbox.lock().unwrap().due(epoch);
+        // The writer still owns an uncertain save. Keep the debounce intact.
+        if matches!(result, Ok(None)) {
+            return Ok(None);
+        }
         let stalled = *failures >= 2;
         *failures = if result.is_err() {
             failures.saturating_add(1)
@@ -325,7 +329,7 @@ impl Worker {
             self.tx.send(Update::StorageStalled(!stalled)).await?;
         }
         Ok(match result {
-            Ok(commands) => Some(commands),
+            Ok(commands) => commands,
             Err(error) => {
                 eprintln!("Could not prepare outbox: {error:#}");
                 None

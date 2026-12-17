@@ -436,7 +436,12 @@ fn escalation_belongs_only_to_the_current_stall() {
         rig.read(|s| s.feedback.announcement),
         delivery::STORAGE_BLOCKED
     );
-    rig.push(Update::Online(true));
+    let before = rig.read(|s| s.feedback.generation);
+    rig.push(Update::Online(false));
+    assert_eq!(rig.read(|s| s.feedback.generation), before + 1);
+    assert!(rig.read(|s| s.feedback.announcement.starts_with("Connection lost")));
+    assert_eq!(rig.state(0).0, Delivery::Waiting);
     assert!(!rig.read(|s| s.live.as_ref().unwrap().blocked));
+    rig.push(Update::Online(true));
     assert_eq!(rig.state(0).0, Delivery::Sending);
 }
