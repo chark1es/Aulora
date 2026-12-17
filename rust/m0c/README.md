@@ -36,12 +36,19 @@ fresh isolated database. The harness generates its own secrets, selects the
 tag by peeled commit and deploys the archived Convex project with a private
 fixture module. The Git checkout and installed dependencies stay unchanged.
 
-The tagged Better Auth plugin sends failedVerificationCount on enrollment,
-which its component schema rejects. The harness adds typed optional
-failedVerificationCount and lockedUntil fields to the **disposable**
-component. The manifest identifies this extension. It leaves the validators,
-rate limits, session checks and lockout logic active. Enrollment uses the
-HTTP API with the signup cookie and spends one backup code before TOTP.
+**Checkpoint B remains open.** In v1.9.1, better-auth 1.6.33 writes
+`failedVerificationCount` and `lockedUntil` but the @convex-dev/better-auth
+0.12.5 component schema lacks those fields. This breaks enrollment and
+every TOTP or backup-code verification, including attempts against older
+enrollments. This run relied on a disposable schema extension that adds
+both optional typed fields. It preserves validation, session checks, rate
+limits and lockouts. The manifest identifies the extension. Checkpoint B
+requires a fixed 1.x bridge or explicit owner acceptance of this limitation,
+in addition to the reference runs.
+
+The HTTP fixture enrolls ten accounts with signup cookies and spends one
+backup code per account before TOTP. User 060 signs up with a Unicode
+password that changes under NFKC. Rust normalizes it before scrypt.
 Ridgeline signs short-lived synthetic ID tokens locally. An internal action
 checks the issuer, audience, signature and claims and provisions profiles via
 Better Auth's OAuth adapter. Browser discovery and redirects are outside this
@@ -67,3 +74,31 @@ single use. A password update cannot replace the factor row. The target
 stores original envelopes, including file bytes, in Postgres for this slice.
 There is no live login, password reset endpoint, S3 cutover or external
 effect. The launch server and final 1.x bridge remain later work.
+
+## Mapping and verification
+
+- A verified factor stays active even if the account flag is false. As in
+  Better Auth, an absent or null verification flag on an existing row
+  means verified. Explicit false preserves the sealed enrollment as pending
+  and inactive. An enabled account with a pending or absent factor requires
+  recovery. No factor and no enabled flag means disabled. Missing failure
+  counts default to zero and missing lock deadlines to null. Existing
+  counters and deadlines survive the restore.
+- The owner's Better Auth JWT calls the public `members:ban` mutation.
+  The archive contains 100 identities, 80 memberships and 20 audit events.
+  The importer keeps every ban by document ID, including optional reasons
+  and expiries. Any unexpired or permanent row makes the ban active.
+  It compares each actor, timestamp, reason and expiry with the snapshot.
+  Reported issue times allow the same two milliseconds of source clock
+  drift as the oracle. Temporary bans must last exactly one hour.
+- The oracle exercises implicit everyone membership, a keyless Administrator
+  role, competing role masks, member overrides and removed members.
+  The download query checks bans directly. Other non-ban cases use the
+  tagged workspace membership and permission gates. For each of 20 actors
+  the download pair covers a public and a private channel.
+- At cursor 50 the harness changes an email. The original manifest rejects
+  the new digest. With a matching replacement manifest the database rejects
+  the changed export. Both probes must leave 50 identities and cursor 50.
+  Verification also compares the archived fixture byte for byte with the
+  generator and checks clock sources and SHA-256 fields. The binary digest
+  identifies the local build. An archive alone cannot reproduce that binary.

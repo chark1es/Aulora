@@ -9,7 +9,7 @@ pub struct Protection {
 
 pub fn protection(row: &V) -> Result<Protection> {
     let factor = &row["factor"];
-    let enabled = row["enabled"].as_bool().context("enabled")?;
+    let enabled = serde_json::from_value::<Option<bool>>(row["enabled"].clone())?.unwrap_or(false);
     // Better Auth treats a legacy absent/null verified flag as verified.
     let verified = serde_json::from_value::<Option<bool>>(factor["verified"].clone())?;
     let state = if !factor.is_null() && verified != Some(false) {
@@ -95,6 +95,14 @@ mod tests {
                 }
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn nullable_enabled_does_not_discard_a_verified_factor() -> Result<()> {
+        let row = json!({"enabled":null,"factor":{"verified":true}});
+        assert_eq!(protection(&row)?.state, "verified");
+        assert_eq!(protection(&json!({}))?.state, "disabled");
         Ok(())
     }
 

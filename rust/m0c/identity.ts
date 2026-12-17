@@ -89,8 +89,14 @@ const override = (targetId: string, allow: bigint, deny: bigint) => ({
 });
 
 export const resources = internalMutation({
-  args: { implicit: v.string(), owners: v.array(v.string()), readers: v.array(v.string()), denied: v.array(v.string()) },
-  handler: async (ctx, { implicit, owners, readers, denied }) => {
+  args: {
+    implicit: v.string(),
+    owners: v.array(v.string()),
+    readers: v.array(v.string()),
+    denied: v.array(v.string()),
+    removed: v.array(v.string()),
+  },
+  handler: async (ctx, { implicit, owners, readers, denied, removed }) => {
     const member = await ctx.db.query("members")
       .withIndex("by_user", (q) => q.eq("userId", implicit)).unique();
     if (!member) throw Error("missing moderator");
@@ -123,7 +129,7 @@ export const resources = internalMutation({
       archived: false,
       overrides: [],
     });
-    for (const userId of readers)
+    for (const userId of [...readers, ...removed])
       await ctx.db.insert("channelMembers", {
         channelId: restricted,
         userId,

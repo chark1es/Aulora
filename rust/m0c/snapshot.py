@@ -137,6 +137,8 @@ def export(stack, refs, digest):
         "policy": policies,
         "records": list(records(tables, objects, refs)),
     }
+    removed = {row["uid"] for row in data["accounts"] if row["bans"]}
+    check(all(m["userId"] not in removed for m in policies["channelMembers"]), "ban did not detach")
     stack.ban_times = {
         row["id"]: [ban["at"] for ban in row["bans"]]
         for row in data["accounts"] if row["bans"]

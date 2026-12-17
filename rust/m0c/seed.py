@@ -164,6 +164,7 @@ def seed(stack, fixture):
         readers=selected("private"),
         denied=list(ids.values())[22:42],
         implicit=selected("implicitEveryone")[0],
+        removed=[ids[u["id"]] for u in fixture["accounts"] if "ban" in u],
     )
     ban_members(stack, fixture, ids)
     stack.digests = {}
