@@ -48,6 +48,7 @@ impl Shell {
             GENERAL => "general, unread",
             Tab(12) => "engineering, 2 mentions",
             THEO => "Theo Park, online, 1 direct message",
+            Tab(17) => "Liv Chen, Away",
             DESIGN if self.call => "design-review, call in progress",
             Tab(14) => "studio-leads, private",
             _ => name,
@@ -85,7 +86,7 @@ impl Shell {
             _ => "",
         };
         item.when(!image.is_empty(), |x| {
-            x.aria_description(if image == "liv" { "idle" } else { "online" })
+            x.aria_description(if image == "liv" { "Away" } else { "online" })
                 .child(presence(image, 5))
         })
         .when(image.is_empty(), |x| {
@@ -100,6 +101,7 @@ impl Shell {
         })
         .child(name)
         .child(spacer())
+        .when(image == "liv", |x| x.child(tiny("Away")))
         .when(route == GENERAL, |x| x.child(dot()))
         .when(route == DESIGN && call, |x| {
             x.child(icon("wave").text_color(c(t::SECONDARY)))

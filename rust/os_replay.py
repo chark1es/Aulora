@@ -76,7 +76,7 @@ class Windows:
             raise RuntimeError("cannot enable per-monitor DPI awareness")
         self.input = Input
         self.mouse = lambda x, y, flags: Input(0, Payload(mouse=Mouse(x, y, 0, flags)))
-        self.key = lambda vk, flags: Input(1, Payload(key=Key(vk, 0, flags | (vk == 0x25))))
+        self.key = lambda vk, flags: Input(1, Payload(key=Key(vk, 0, flags | (vk in (0x25, 0x27)))))
         self.size = tuple(self.api.GetSystemMetrics(i) for i in (0, 1))
 
     def emit(self, events):
@@ -94,7 +94,8 @@ class Windows:
         # target. Also check the primary display from our aware thread.
         if self.api.GetDpiForSystem() != 96 or self.api.GetDpiForWindow(hwnd) != 96:
             raise RuntimeError("Windows replay requires 100% scaling (96 DPI)")
-        keys = {"f6": [0x75], "alt-shift-left": [0x12, 0x10, 0x25], "ctrl-w": [0x11, 0x57]}
+        keys = {"tab": [0x09], "shift-tab": [0x10, 0x09], "left": [0x25], "right": [0x27],
+                "f6": [0x75], "alt-shift-left": [0x12, 0x10, 0x25], "ctrl-w": [0x11, 0x57]}
         if action in keys:
             chord = keys[action]
             self.emit([self.key(vk, 0) for vk in chord] + [self.key(vk, 2) for vk in reversed(chord)])
@@ -131,7 +132,9 @@ class Mac:
         if self.workspace.frontmostApplication().processIdentifier() != pid:
             raise RuntimeError("Aulora lost foreground focus")
         q = self.q
-        keys = {"f6": (97, q.kCGEventFlagMaskSecondaryFn),
+        keys = {"tab": (48, 0), "shift-tab": (48, q.kCGEventFlagMaskShift),
+                "left": (123, q.kCGEventFlagMaskSecondaryFn), "right": (124, q.kCGEventFlagMaskSecondaryFn),
+                "f6": (97, q.kCGEventFlagMaskSecondaryFn),
                 "alt-shift-left": (123, q.kCGEventFlagMaskAlternate | q.kCGEventFlagMaskShift),
                 "ctrl-w": (13, q.kCGEventFlagMaskCommand)}
         if action in keys:
@@ -158,7 +161,9 @@ class Wayland:
         from evdev import AbsInfo, UInput
         from evdev import ecodes as e
         self.e = e
-        self.keys = {"f6": [e.KEY_F6], "alt-shift-left": [e.KEY_LEFTALT, e.KEY_LEFTSHIFT, e.KEY_LEFT],
+        self.keys = {"tab": [e.KEY_TAB], "shift-tab": [e.KEY_LEFTSHIFT, e.KEY_TAB],
+                     "left": [e.KEY_LEFT], "right": [e.KEY_RIGHT],
+                     "f6": [e.KEY_F6], "alt-shift-left": [e.KEY_LEFTALT, e.KEY_LEFTSHIFT, e.KEY_LEFT],
                      "ctrl-w": [e.KEY_LEFTCTRL, e.KEY_W]}
         self.keyboard = UInput({e.EV_KEY: list(range(e.KEY_ESC, e.KEY_COMPOSE + 1))},
                                name="M0a keyboard")

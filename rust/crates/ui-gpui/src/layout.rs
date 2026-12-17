@@ -164,7 +164,7 @@ impl Shell {
                 );
         }
         if route == ROADMAP {
-            return self.document(tab, cx);
+            return self.document(tab, w, cx);
         }
         if feature(route) == DESIGN {
             let dock = width >= t::DIRECTORY_WIDTH + t::CONVERSATION_MIN;

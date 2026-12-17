@@ -177,16 +177,18 @@ fn advance(view: &mut VisualTestContext, seconds: u64) {
 }
 
 #[test]
-fn repeated_link_announcements_clear_for_one_frame_and_expire_independently() {
-    let (mut view, _) = shell();
-    let message = "Insert link on the selection";
+fn repeated_announcements_clear_for_one_frame_and_expire_independently() {
+    let (mut view, shell) = shell();
+    let message = "Microphone muted";
+    let announce = |view: &mut VisualTestContext| {
+        view.update(|_, cx| shell.update(cx, |s, cx| s.announce(message, true, cx)));
+        view.run_until_parked();
+    };
     assert_eq!(live_label(&tree(&mut view), None), "");
-    view.shell_keys("f6 shift-tab shift-tab");
-    assert_focus(&mut view, "Insert link");
-    press(&mut view, "space");
+    announce(&mut view);
     assert_eq!(live_label(&tree(&mut view), None), message);
     advance(&mut view, 1);
-    press(&mut view, "space");
+    announce(&mut view);
     assert_eq!(live_label(&tree(&mut view), None), "");
     view.update(|w, cx| w.simulate_next_frame(cx));
     view.run_until_parked();
@@ -195,7 +197,6 @@ fn repeated_link_announcements_clear_for_one_frame_and_expire_independently() {
     assert_eq!(live_label(&tree(&mut view), None), message);
     advance(&mut view, 1);
     assert_eq!(live_label(&tree(&mut view), None), "");
-    assert_focus(&mut view, "Insert link");
 }
 
 #[test]
@@ -204,20 +205,15 @@ fn insert_link_keeps_the_call_toast_until_its_own_deadline() {
     let toast = |v: &mut VisualTestContext| {
         v.update(|_, cx| shell.read(cx).feedback.toast.map(|(_, message)| message))
     };
-    view.shell_keys("f6 shift-tab shift-tab ctrl-shift-m");
+    view.shell_keys("f6 shift-tab end left ctrl-shift-m");
     assert_eq!(live_label(&tree(&mut view), None), "Microphone muted");
     assert_eq!(toast(&mut view), Some("Microphone muted"));
+    assert_focus(&mut view, "Insert link");
     advance(&mut view, 1);
     press(&mut view, "space");
-    assert_eq!(
-        live_label(&tree(&mut view), None),
-        "Insert link on the selection"
-    );
+    assert_eq!(live_label(&tree(&mut view), None), "Microphone muted");
     assert_eq!(toast(&mut view), Some("Microphone muted"));
     advance(&mut view, 2);
     assert_eq!(toast(&mut view), None);
-    assert_eq!(
-        live_label(&tree(&mut view), None),
-        "Insert link on the selection"
-    );
+    assert_eq!(live_label(&tree(&mut view), None), "");
 }

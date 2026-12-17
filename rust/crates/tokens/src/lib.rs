@@ -29,7 +29,7 @@ pub const RULE: Color = Color(0xd6dcda);
 pub const SHADE: Color = Color(0xeae7de);
 pub const EDITOR: Color = Color(0x206453);
 pub const CALL: Color = Color(0x213730);
-pub const IDLE: Color = Color(0xf5c565);
+pub const AWAY: Color = Color(0xf5c565);
 pub const THREAD: Color = Color(0xc18a6c);
 
 pub const FOCUS: Color = ACCENT;

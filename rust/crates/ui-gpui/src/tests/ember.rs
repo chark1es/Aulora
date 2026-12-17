@@ -231,11 +231,21 @@ fn duplicate_roadmap_scrolls_only_the_focused_copy() {
     });
     let frame = tree(&mut v);
     let nodes = manifest::controls(&frame);
-    for id in ["paper", "anchor"] {
+    for id in ["paper", "anchor", "formatting", "Undo"] {
         assert!(nodes.contains_key(id));
         assert!(nodes.contains_key(format!("{id}.view.11").as_str()));
     }
-    v.shell_keys("tab");
+    v.shell_keys("shift-tab right tab");
+    assert_focus(&mut v, "paper.view.11");
+    v.update(|w, cx| w.focus(&s.read(cx).views.papers[&ROADMAP].focus.clone(), cx));
+    v.run_until_parked();
+    v.shell_keys("shift-tab");
+    assert_focus(&mut v, "Undo");
+    v.update(|w, cx| w.focus(&s.read(cx).views.papers[&Tab(11)].focus.clone(), cx));
+    v.run_until_parked();
+    v.shell_keys("shift-tab");
+    assert_focus(&mut v, "Redo.view.11");
+    v.shell_keys("tab tab");
     assert_focus(&mut v, "anchor.view.11");
     v.update(|w, cx| assert!(!s.read(cx).views.papers[&ROADMAP].anchor.is_focused(w)));
     press(&mut v, "enter");
@@ -349,31 +359,46 @@ fn back_exhausts_the_seeded_history_and_forward_restores_design() {
 }
 
 #[test]
-fn read_only_toolbar_announces_link_without_changing_formatting() {
+fn read_only_toolbar_is_one_stop_and_never_edits_or_announces() {
     let (mut view, shell) = shell();
-    view.shell_keys("f6");
+    view.shell_keys("f6 shift-tab");
+    let frame = tree(&mut view);
+    let controls = manifest::controls(&frame);
+    let reason = "Read only. Editing isn't available for this document.";
+    assert_eq!(controls["formatting"]["description"], reason);
+    assert_eq!(controls["formatting"]["orientation"], "Horizontal");
     for name in [
-        "Bulleted list",
-        "Insert link",
-        "Underline",
-        "Italic",
-        "Bold",
-        "Paragraph",
         "Undo",
+        "Redo",
+        "Paragraph",
+        "Bold",
+        "Italic",
+        "Underline",
+        "Insert link",
+        "Bulleted list",
     ] {
-        view.shell_keys("shift-tab");
         assert_focus(&mut view, name);
-        press(&mut view, "space");
-        assert_focus(&mut view, name);
-        if name == "Insert link" {
-            view.update(|_, cx| {
-                let shell = shell.read(cx);
-                assert_eq!(shell.feedback.announcement, "Insert link on the selection");
-                // 01g announces it through the hidden #announce, without a toast.
-                assert!(shell.feedback.toast.is_none());
-            });
+        assert_eq!(controls[name]["description"], reason);
+        for key in ["space", "enter"] {
+            press(&mut view, key);
+            assert_focus(&mut view, name);
         }
+        view.shell_keys("right");
     }
+    assert_focus(&mut view, "Undo");
+    view.shell_keys("left");
+    assert_focus(&mut view, "Bulleted list");
+    view.shell_keys("home");
+    assert_focus(&mut view, "Undo");
+    view.shell_keys("end left tab");
+    assert_focus(&mut view, "paper");
+    view.shell_keys("shift-tab");
+    assert_focus(&mut view, "Insert link");
+    view.shell_keys("shift-tab");
+    assert_focus(&mut view, "Document options");
+    view.shell_keys("tab");
+    assert_focus(&mut view, "Insert link");
+    view.update(|_, cx| assert_eq!(shell.read(cx).feedback.generation, 0));
     let frame = tree(&mut view);
     let controls = manifest::controls(&frame);
     assert_eq!(controls["Bold"]["toggled"], "True");

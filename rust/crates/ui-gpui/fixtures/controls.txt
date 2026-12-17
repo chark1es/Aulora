@@ -90,7 +90,7 @@ New message|Button|F|-
 Mira Solen|Button|FC|unselected-online
 Theo Park|Button|FC|unselected-online|Theo Park, online, 1 direct message
 Nina Vale|Button|FC|unselected-online
-Liv Chen|Button|FC|unselected-idle
+Liv Chen|Button|FC|unselected-Away|Liv Chen, Away
 [generalTabs]
 tab.0|Tab|FC|selected|general
 close.0|Button|FC|-|Close general
@@ -186,14 +186,15 @@ strip.1.down|Button|FC|collapsed|All tabs
 Comments|Button|F|-
 share|Button|F|-|Share
 Document options|Button|F|-
-Undo|Button|FC|-
-Redo|Button|-|disabled
-Paragraph|Button|FC|listbox
-Bold|Button|FC|on
-Italic|Button|FC|off
-Underline|Button|FC|off
-Insert link|Button|FC|-
-Bulleted list|Button|FC|-
+formatting|Toolbar|-|-|Formatting
+Undo|Button|F|disabled
+Redo|Button|A|disabled
+Paragraph|Button|A|disabled-listbox
+Bold|Button|A|disabled-on
+Italic|Button|A|disabled-off
+Underline|Button|A|disabled-off
+Insert link|Button|A|disabled
+Bulleted list|Button|A|disabled
 Read only|Status|-|-
 paper|Article|F|-|Q3 roadmap, read only
 anchor|Button|FC|-|Go to Theo Park’s message at 10:25

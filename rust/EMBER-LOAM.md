@@ -3,7 +3,7 @@
 The [frozen design](../mockups/rust-app/01g-ember-loam.html) defines the target.
 The [M0a runbook](README.md) covers qualification. These captures use GPUI's
 headless wgpu renderer and Cosmic Text at scale 1. Each comparison places
-the original browser capture on the left and GPUI on the right, at native
+the amended 01g browser capture on the left and GPUI on the right, at native
 resolution. The initial pointer is over Theo's follow-up. The two other
 captures put it over the title-bar switcher.
 
@@ -12,6 +12,24 @@ captures put it over the title-bar switcher.
 | Initial | [Chat and roadmap](../mockups/rust-app/shots/gpui-01g-initial.png) | [Compare initial](../mockups/rust-app/shots/gpui-01g-initial-comparison.png) |
 | Server switcher | [Open menu](../mockups/rust-app/shots/gpui-01g-switcher.png) | [Compare switcher](../mockups/rust-app/shots/gpui-01g-switcher-comparison.png) |
 | Show server list | [Server column](../mockups/rust-app/shots/gpui-01g-server-list.png) | [Compare server list](../mockups/rust-app/shots/gpui-01g-server-list-comparison.png) |
+
+## Owner-approved amendments of 17 December 2026
+
+- The 32 px close slot contains a 28 × 28 px target with a 4 px inset.
+  The × stays 12 px. Liv Chen’s visible and accessible status is Away.
+  The `AWAY` token retains the amber crescent’s `#f5c565` fill.
+- Enabled history buttons use muted ink. Disabled history buttons, empty
+  Send and unavailable formatting buttons use `CONTROL` (`#878791`).
+- The browser starts in Editing. Append `?readonly` to the 01g URL to see
+  the shell’s Read only state. Undo, Redo and the other six formatting
+  buttons expose disabled state and no activation. The group and each button
+  explain “Read only. Editing isn't available for this document.”
+  Insert link makes no announcement.
+- Formatting has one Tab stop per view. Left and Right wrap through the
+  controls, including disabled buttons. Home and End reach the edges.
+  Tab returns to the last enabled item in Editing or the last visited
+  button in Read only, starting at Undo. Message actions and the composer
+  retain separate stops because neither has a toolbar role in 01g.
 
 ## Visible differences
 
@@ -67,7 +85,9 @@ The [focus sequence](crates/ui-gpui/fixtures/focus.txt),
 [control manifest](crates/ui-gpui/fixtures/controls.txt) and
 [reader protocol](crates/ui-gpui/fixtures/reader.md) describe the scripted
 states. The [shell tests](crates/ui-gpui/src/tests/ember.rs) supplement the
-100 focus and divider cycles, three tail actions and 20 marked-text cases.
+[611-step replay](crates/ui-gpui/fixtures/trace.txt) and 20 marked-text cases.
+The replay runs 100 focus and divider cycles, then eight toolbar and pane
+steps followed by tab selection, reorder and close.
 All state here is synthetic. A reader pass, a physical IME pass and the
 300-second presentation gate require the reference machines.
 
@@ -75,7 +95,7 @@ All state here is synthetic. A reader pass, a physical IME pass and the
 | --- | --- | --- |
 | I-1 | Focus-in and pointer capture select the pane, rail tile, strip and label. The splitter is independent. | Native announcements need reader testing. The paper selection is a visual sample. |
 | I-2 | Jump shortcuts and focus return from a field, tab or menu. | Selection ownership and link routing require an editable document. |
-| I-3 | The Insert link result returns focus. | Link editing and validation require rich text. The composer is a single-line input. |
+| I-3 | The palette’s Insert link result returns focus. The read-only toolbar disables the action. | Link editing and validation require rich text. The composer is a single-line input. |
 | I-4 | Server, account, composer and tab menus with checked states, wrapping arrows, Home, End, type-ahead, Escape and window deactivation. | Status, devices, settings, sign-out and joining servers are fixture entries. Real OS transitions and pointer dismissal still need platform tests. |
 | I-5 | One Add to message menu, with focus return. | Upload, Drive sharing and recording require media and transport. |
 | I-6 | Jump and New tab, groups, filtering, modal keyboard routing, mode switches, search transition, tab reuse and creation, history and committed text drafts. | Asynchronous loading, read tracking, search results, rich drafts and durable state need product data and storage. The shell does in-place navigation within Chat. |

@@ -18,8 +18,6 @@ impl Shell {
         };
         self.announce(message, true, cx)
     }
-    // 01g draws a toast only for the call keys. Other messages, such as
-    // Insert link, are announced without one (its `.sr-only` #announce).
     pub(crate) fn announce(&mut self, message: &'static str, toast: bool, cx: &mut Context<Self>) {
         let feedback = &mut self.feedback;
         feedback.generation += 1;
@@ -160,8 +158,14 @@ impl Shell {
                 self.record("ctrl-w", Point::default(), w, cx)
             }
             "\\" if modified(m, false) => self.show_other(self.workspace.focused(), w, cx),
-            "tab" if m == Modifiers::shift() => w.focus_prev(cx),
-            "tab" if plain => w.focus_next(cx),
+            "tab" if m == Modifiers::shift() => {
+                w.focus_prev(cx);
+                self.record("shift-tab", Point::default(), w, cx);
+            }
+            "tab" if plain => {
+                w.focus_next(cx);
+                self.record("tab", Point::default(), w, cx);
+            }
             _ => return false,
         }
         true

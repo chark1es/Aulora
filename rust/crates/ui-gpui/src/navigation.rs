@@ -79,7 +79,7 @@ pub(super) fn presence(name: &str, units: u16) -> Div {
                     .border_color(c(t::TEXT_MUTED))
                     .bg(c(t::SURFACE_1)),
             ),
-            "liv" => dot.bg(c(t::IDLE)).child(
+            "liv" => dot.bg(c(t::AWAY)).child(
                 div()
                     .absolute()
                     .left(px(3.))
@@ -216,7 +216,6 @@ impl Shell {
         if !self.detached
             && history.is_some_and(|(back, next)| !(if forward { next } else { back }).is_empty())
         {
-            // 01g `.window { color: var(--text-muted) }`: same ink as disabled.
             muted_button(name, glyph)
                 .on_click(cx.listener(move |this, _, w, cx| this.history(forward, w, cx)))
         } else {

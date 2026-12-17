@@ -694,10 +694,13 @@ case "$os" in
   macos) python3 os_replay.py "$app" --run "$run" --origin "$left" "$top" ;;
   linux-wayland) python3 os_replay.py "$app" --run "$run" --origin "$left" "$top" --screen "$width" "$height" ;;
 esac > "$run/focus-os.csv"
-awk -F, 'NR>1 && ($12!="true" || $13!="true") {bad=1} END {exit (bad || NR!=604)}' "$run/focus-os.csv"
+awk -F, 'NR>1 && ($12!="true" || $13!="true") {bad=1} END {exit (bad || NR!=612)}' "$run/focus-os.csv"
 ```
 
-Require all 603 observations across 100 cycles and the tail. Check focus,
+Require all 611 observations across 100 cycles and the tail. After the
+cycles, verify Shift+Tab from the paper reaches Undo, Right reaches Redo
+and Tab returns to the paper. Shift+Tab must restore Redo before Left
+selects Undo. Tab and F6 return to the paper and composer. Check focus,
 the alternating 808/840 widths, tab order and surviving active ID. Pointer
 coordinates and pane widths allow ±0.5 logical pixels. Action, focus and tab
 checks are exact. Sends follow cumulative deadlines from the initial focus

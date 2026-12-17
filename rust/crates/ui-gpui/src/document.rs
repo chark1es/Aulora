@@ -4,6 +4,8 @@ pub(super) struct Paper {
     pub focus: FocusHandle,
     pub anchor: FocusHandle,
     pub scroll: ScrollHandle,
+    pub formatting: [FocusHandle; FORMATS.len()],
+    entry: std::cell::Cell<usize>,
 }
 impl Paper {
     pub fn new(cx: &App) -> Self {
@@ -11,6 +13,8 @@ impl Paper {
             focus: cx.focus_handle().tab_stop(true),
             anchor: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
+            formatting: std::array::from_fn(|_| cx.focus_handle()),
+            entry: std::cell::Cell::new(0),
         }
     }
 }
@@ -132,102 +136,131 @@ pub(super) fn disable(builder: &mut A11ySubtreeBuilder) {
         node.set_role_description("disabled");
     }
 }
-fn paragraph_popup(builder: &mut A11ySubtreeBuilder) {
-    let node = builder.parent_node();
-    node.set_has_popup(accesskit::HasPopup::Listbox);
-    #[cfg(test)]
-    if node.has_popup() == Some(accesskit::HasPopup::Listbox) {
-        mirror_id(node);
-        node.set_role_description("listbox");
+const READ_ONLY: &str = "Read only. Editing isn't available for this document.";
+const FORMATS: [(&str, &str); 8] = [
+    ("Undo", "undo"),
+    ("Redo", "redo"),
+    ("Paragraph", "down"),
+    ("Bold", "bold"),
+    ("Italic", "italic"),
+    ("Underline", "under"),
+    ("Insert link", "link"),
+    ("Bulleted list", "list"),
+];
+
+impl Paper {
+    fn focused_format(&self, w: &Window) -> Option<usize> {
+        self.formatting
+            .iter()
+            .position(|handle| handle.is_focused(w))
     }
-}
-// 01g `.tools` glyphs use currentColor: muted at rest, text when pressed or
-// hovered. GPUI SVGs keep their own color, so the glyph follows hover.
-fn format_icon(glyph: &'static str, pressed: bool) -> Svg {
-    icon(glyph)
-        .text_color(c(if pressed { t::TEXT } else { t::TEXT_MUTED }))
-        .when(!matches!(glyph, "lock" | "redo"), |x| {
-            x.group_hover("format", |x| x.text_color(c(t::TEXT)))
-        })
-}
-fn format_button(
-    tab: Tab,
-    name: &'static str,
-    glyph: &'static str,
-    cx: &Context<Shell>,
-) -> Control {
-    // Like 01g, formatting leaves the fixture untouched. Insert link announces
-    // the mock selection, and Redo is the only unavailable button.
-    let button = match glyph {
-        "lock" => row().id(name).role(Role::Status).aria_label(name),
-        "redo" => row().id(name).role(Role::Button).aria_label(name),
-        _ => control(name, name)
-            .group("format")
-            .hover(|x| x.bg(c(t::SURFACE_3)).text_color(c(t::TEXT)))
-            .on_click(cx.listener(move |shell, _, _, cx| {
-                if glyph == "link" {
-                    shell.announce("Insert link on the selection", false, cx);
+
+    fn format_button(&self, tab: Tab, index: usize) -> Control {
+        let (name, glyph) = FORMATS[index];
+        let handle = self.formatting[index]
+            .clone()
+            .tab_stop(index == self.entry.get());
+        row()
+            .id(name)
+            .stable(view_id(tab, name))
+            .role(Role::Button)
+            .aria_label(name)
+            .aria_description(READ_ONLY)
+            .track_focus(&handle)
+            .focus_visible(|x| x.shadow(ring()))
+            .a11y_synthetic_children(move |builder| {
+                disable(builder);
+                if glyph == "down" {
+                    let node = builder.parent_node();
+                    node.set_has_popup(accesskit::HasPopup::Listbox);
+                    #[cfg(test)]
+                    if node.is_disabled() && node.has_popup() == Some(accesskit::HasPopup::Listbox)
+                    {
+                        node.set_role_description("disabled-listbox");
+                    }
                 }
-            })),
-    };
-    let pressed = glyph == "bold";
-    button
-        .stable(view_id(tab, name))
-        .when(glyph == "redo", |x| x.a11y_synthetic_children(disable))
-        .when(matches!(glyph, "bold" | "italic" | "under"), |x| {
-            x.aria_toggled(if pressed {
-                Toggled::True
-            } else {
-                Toggled::False
             })
-        })
-        .when(glyph == "down", |x| {
-            x.a11y_synthetic_children(paragraph_popup)
-        })
-        .h(s(7))
-        .min_w(s(7))
-        .when(glyph == "down", |x| x.px_2())
-        .justify_center()
-        .rounded(s(1))
-        .gap_1()
-        .when(glyph == "down", |x| x.child(tiny(name)))
-        .when(pressed, |x| x.bg(c(t::SURFACE_3)).text_color(c(t::TEXT)))
-        .child(format_icon(glyph, pressed))
-        .when(glyph == "lock", |x| x.ml_auto().child(tiny(name)))
-}
-fn toolbar(tab: Tab, cx: &Context<Shell>) -> Control {
-    row()
-        .id("formatting")
-        .role(Role::Toolbar)
-        .aria_label("Document formatting")
-        .h(s(10))
-        .px_3()
-        .gap_1()
-        .flex_none()
-        .border_b_1()
-        .border_color(c(t::BORDER))
-        .overflow_hidden()
-        .children(
-            [
-                ("Undo", "undo"),
-                ("Redo", "redo"),
-                ("Paragraph", "down"),
-                ("Bold", "bold"),
-                ("Italic", "italic"),
-                ("Underline", "under"),
-                ("Insert link", "link"),
-                ("Bulleted list", "list"),
-                ("Read only", "lock"),
-            ]
-            .into_iter()
-            .enumerate()
-            .flat_map(|(i, (name, glyph))| {
-                // 01g separates history, block style and inline formatting.
+            .when(matches!(glyph, "bold" | "italic" | "under"), |x| {
+                x.aria_toggled(if glyph == "bold" {
+                    Toggled::True
+                } else {
+                    Toggled::False
+                })
+            })
+            .h(s(7))
+            .min_w(s(7))
+            .justify_center()
+            .rounded(s(1))
+            .gap_1()
+            .text_color(c(t::CONTROL))
+            .when(glyph == "down", |x| x.px_2().child(tiny(name)))
+            .child(icon(glyph).text_color(c(t::CONTROL)))
+    }
+
+    fn toolbar(&self, tab: Tab, w: &Window, cx: &Context<Shell>) -> Control {
+        if let Some(index) = self.focused_format(w) {
+            self.entry.set(index);
+        }
+        row()
+            .id("formatting")
+            .stable(view_id(tab, "formatting"))
+            .role(Role::Toolbar)
+            .aria_label("Formatting")
+            .aria_description(READ_ONLY)
+            .aria_orientation(accesskit::Orientation::Horizontal)
+            .on_key_down(cx.listener(move |shell, event, w, cx| {
+                shell.format_key(tab, event, w, cx);
+            }))
+            .h(s(10))
+            .px_3()
+            .gap_1()
+            .flex_none()
+            .border_b_1()
+            .border_color(c(t::BORDER))
+            .overflow_hidden()
+            .children((0..FORMATS.len()).flat_map(|i| {
                 let rule = matches!(i, 2 | 3).then(|| rule_v().mx_1().into_any_element());
                 rule.into_iter()
-                    .chain([format_button(tab, name, glyph, cx).into_any_element()])
-            }),
-        )
+                    .chain([self.format_button(tab, i).into_any_element()])
+            }))
+            .child(
+                row()
+                    .id("Read only")
+                    .stable(view_id(tab, "Read only"))
+                    .role(Role::Status)
+                    .aria_label("Read only")
+                    .ml_auto()
+                    .gap_1()
+                    .child(icon("lock").text_color(c(t::TEXT_MUTED)))
+                    .child(tiny("Read only")),
+            )
+    }
+}
+
+impl Shell {
+    fn format_key(&mut self, tab: Tab, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        let paper = &self.views.papers[&tab];
+        let Some(i) = paper.focused_format(w) else {
+            return;
+        };
+        let m = e.keystroke.modifiers;
+        if m.shift || m.control || m.alt || m.platform {
+            return;
+        }
+        let key = e.keystroke.key.as_str();
+        let n = FORMATS.len();
+        let next = match key {
+            "left" => (i + n - 1) % n,
+            "right" => (i + 1) % n,
+            "home" => 0,
+            "end" => n - 1,
+            _ => return,
+        };
+        w.focus(&paper.formatting[next], cx);
+        self.record(key, Point::default(), w, cx);
+        cx.notify();
+        cx.stop_propagation();
+    }
 }
 fn rule_v() -> Div {
     div().flex_none().w(px(1.)).h(s(4)).bg(c(t::BORDER))
@@ -374,14 +407,14 @@ impl Shell {
                 "Download the full map pack on both mobile platforms",
             ))
     }
-    pub(super) fn document(&self, tab: Tab, cx: &Context<Self>) -> Div {
+    pub(super) fn document(&self, tab: Tab, w: &Window, cx: &Context<Self>) -> Div {
         col()
             .flex_1()
             .min_h_0()
             .bg(c(t::SURFACE_1))
             .text_color(c(t::TEXT_MUTED))
             .child(drive_header(tab))
-            .child(toolbar(tab, cx))
+            .child(self.views.papers[&tab].toolbar(tab, w, cx))
             .child(
                 col()
                     .flex_1()

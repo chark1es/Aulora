@@ -113,7 +113,7 @@ fn actual_state(a: &Value, role: &str) -> String {
     let mut states = vec![];
     match a["role_description"].as_str() {
         Some("disabled") => states.push("disabled"),
-        Some("listbox") => states.push("listbox"),
+        Some("disabled-listbox") => states.push("disabled-listbox"),
         Some("hidden") => states.push("hidden"),
         Some("modal") => states.push("modal"),
         Some("Polite") => states.push("polite"),
@@ -139,7 +139,7 @@ fn actual_state(a: &Value, role: &str) -> String {
     if let Some(v) = a["value"].as_str() {
         states.push(if v.is_empty() { "empty" } else { v });
     }
-    if let Some(v @ ("online" | "idle" | "offline")) = a["description"].as_str() {
+    if let Some(v @ ("online" | "Away" | "offline")) = a["description"].as_str() {
         states.push(v);
     }
     if states.is_empty() {

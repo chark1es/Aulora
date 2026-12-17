@@ -872,10 +872,10 @@ Input: the M0a GPUI port at `53bcdc38` (`rust/crates/ui-gpui`), judged against t
 - **The focus ring's gap.** It is painted in surface 1, not left transparent. A GPUI box shadow can't leave a transparent gap. On chat and rail backgrounds the difference is a 2px band one step darker.
 - **Glyph metrics.** Hinting, font widths, missing `letter-spacing: -0.02em` on headings, raster artwork and the read-only toolbar state all stay. EMBER-LOAM.md already lists these as renderer or fixture differences.
 
-## Proposals for owner (01g frozen)
+## Pass 1 amendments approved and applied on 17 December 2026
 
-- **Tab close target.** The 24px close button meets WCAG 2.5.8 exactly. Fluent and HIG desktop tab closes sit closer to 28px. Consider a 28px hit area inside the existing 32px slot. This is a 01g change, so it was not implemented.
-- **Direct-message status wording.** 01g calls Liv "away" in her label, while the token and visual are `IDLE`. One word should be used everywhere.
+- **Tab close target.** Both renderers reserve 32 px for a 28 × 28 px button and a 4 px inset. The × remains 12 px. Hover and focus leave the title and neighboring tabs in place.
+- **Liv Chen’s status.** Both directories show Away and expose “Liv Chen, Away”. The crescent keeps its amber `#f5c565` fill under the `--away` and `AWAY` tokens.
 
 ## Checks
 
@@ -907,10 +907,9 @@ Input: `0e28e3bf..1d3f3f6b` (Astra's fixes after the first pass) at `1d3f3f6b`, 
 - **Disclosure collapse.** 01g draws both group heads as `aria-expanded="true"` and never collapses them. GPUI collapses each group per tab, which the 01g semantics allow. Collapse is not stored across restarts (open item 20).
 - **Comparison file sizes.** The regenerated comparisons are a pixel-exact `hstack` of the 01g browser shot and the new GPUI capture (checked by raw-pixel hash). They are about 20 KB larger than the last ones only because of PNG encoder settings.
 
-## Pass 2 proposals for the owner (01g frozen)
+## Pass 2 amendments approved and applied on 17 December 2026
 
-- **A distinct disabled ink.** In 01g, a disabled title-bar button (`TEXT_MUTED`) has the same ink as an enabled one at rest, because header buttons are muted too. Forward is indistinguishable from Back until hovered. Consider `CONTROL` (`#878791`, 5.0:1 on `BG`) for `button[disabled]`, so the state shows at rest without a fade (Nielsen: visibility of system status). WCAG 1.4.3 and 1.4.11 exempt disabled controls, so the change is about clarity, not compliance. Not implemented, because it is a 01g change.
-- The two proposals from pass 1 (a 28px tab close target, and one word for Liv's idle status) are still open.
+- **Disabled ink.** Back and Forward use muted ink when enabled and `CONTROL` (`#878791`) when disabled. The same disabled ink applies to empty-draft Send, Redo and all read-only formatting controls in 01g and GPUI.
 
 ## Checks for pass 2
 
@@ -939,11 +938,10 @@ Input: `28cde908..f9c266d7` at `f9c266d7`. That range adds seeded Back history, 
 - **Duplicated roadmap views.** Each view has its own paper, anchor, task, header, toolbar and zoom IDs. Its paper and anchor focus rings are the existing paper and control rings. Tab order runs from the paper to that view's anchor, and the thread link works in both directions within a leaf. Nothing needed to change. The tests cover this.
 - **Insert link wording.** "Insert link on the selection" matches 01g's message for a selection, and the fixture always has one.
 
-## Pass 3 proposals for the owner (01g frozen)
+## Pass 3 amendments approved and applied on 17 December 2026
 
-- **Formatting in a read-only document.** 01g's document is in Editing mode, so its formatting buttons are live. The GPUI fixture marks the same document Read only, yet the formatting buttons are still enabled and focusable. Seven tab stops do nothing, Bold reads as pressed, and Insert link reports that a link will be added on the selection when nothing can change. That breaks the match between system and real world, and the visibility of system status. Matching 01g is correct for now. If the product will have read-only documents, consider one of two options. The first follows Google Docs Viewing mode: hide the formatting group and keep a "Read only" status with a "Request edit access" action. The second disables the group and keeps it reachable in a single-tab-stop toolbar (APG toolbar pattern), with a short reason such as "Read only. Ask the owner for edit access." This needs a read-only state in 01g. It is not implemented.
-- **Toolbar tab stops.** 01g puts every toolbar button in the Tab order. The APG toolbar pattern uses one tab stop with arrow keys inside, which would cut 7 to 8 stops from each document view. Changing it would change 01g and the pinned focus replay.
-- The pass 2 proposal for a distinct disabled ink, and the two pass 1 proposals (a 28px tab close target, and one word for Liv's idle status), are still open.
+- **Read-only formatting.** The reference opens in Editing. Append `?readonly` for the GPUI roadmap state. Both show Read only and disable all eight controls, including Undo and Redo. The group and every button explain “Read only. Editing isn't available for this document.” Insert link stays silent.
+- **Toolbar focus.** Formatting is the sole horizontal toolbar. Tab enters at Undo on first use. Left and Right wrap through every item, including disabled items. Home and End jump to the edges. Re-entry restores the last enabled item in Editing or the last visited button in Read only. Message actions and the composer keep their individual stops because 01g gives neither a toolbar role. The 611-step replay includes a round trip through disabled Redo.
 
 ## Checks for pass 3
 

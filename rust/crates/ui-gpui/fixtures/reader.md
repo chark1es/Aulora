@@ -38,12 +38,22 @@ menu and toggle Show server list. Inspect the Servers and Features tab lists,
 Left pane tabs and Right pane tabs, the Conversations navigation and the
 selected destination. Check positions, list totals, level-one headings and
 the Paragraph listbox hint. Undo and Redo have no pressed state. In the
-initial view Forward, Redo and Send are disabled and skipped by Tab. From
+initial view Forward and Send are disabled and skipped by Tab. From
 a fresh launch, Back opens general, disables itself and enables Forward.
 Forward returns to design-review. Back is unavailable on the other seeded
-tabs. The read-only toolbar leaves text and pressed states unchanged.
-Insert link announces “Insert link on the selection”. Nina’s Eyes
-reaction leads directly to React. Only Mira has an Add reaction stop.
+tabs. Liv Chen’s name includes Away. Nina’s Eyes reaction leads directly
+to React. Only Mira has an Add reaction stop.
+
+From Document options press Tab once to enter the horizontal Formatting
+toolbar at Undo. Confirm the Read only status and the following description
+on the toolbar and all eight disabled buttons. “Read only. Editing isn't
+available for this document.” Use Right to visit each button including
+Redo, wrapping to Undo. Left wraps to Bulleted list. Home and End go to
+Undo and Bulleted list. Move Left to Insert link. Enter and Space must
+leave the selection and pressed states unchanged and make no announcement.
+Tab goes to the paper. Shift+Tab returns to Insert link. Shift+Tab again
+goes to Document options. Restart to reset the toolbar stop before the
+manifest traversal.
 
 For each of these states, start on the divider. Press Tab for each F entry
 in order and Shift+Tab to return. Navigate static and disabled nodes in object order with

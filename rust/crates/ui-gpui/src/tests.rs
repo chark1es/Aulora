@@ -131,7 +131,7 @@ fn focus_drag_trace() {
         assert_focus(&mut view, step.expected);
         count += 1;
     }
-    assert_eq!(count, 603);
+    assert_eq!(count, 611);
 }
 
 #[test]
@@ -227,7 +227,7 @@ fn inactive_close_reserves_space_without_reflow() {
     let (mut view, shell) = shell();
     let tab = view.debug_bounds("tab.1").unwrap();
     let close = view.debug_bounds("close.1").unwrap();
-    assert_eq!(close.size, size(px(24.), px(24.)));
+    assert_eq!(close.size, size(px(28.), px(28.)));
     assert!(close.left() >= tab.right());
     let next = view.debug_bounds("tab.2").unwrap();
     view.update(|w, cx| w.focus(&shell.read(cx).views.closes[&BOARD].clone(), cx));

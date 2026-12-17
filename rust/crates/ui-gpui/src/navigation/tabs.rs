@@ -113,7 +113,7 @@ impl Shell {
                     && !self.views.closes[&tab].is_focused(w),
                 |x| x.opacity(0.).group_hover("tab", |x| x.opacity(1.)),
             )
-            .size(s(6))
+            .size(s(7))
             .child(
                 icon("x")
                     .size(s(3))
@@ -134,7 +134,7 @@ impl Shell {
             .w(px(tab_width(self.views.routes[&tab])))
             // 01g .tab.current covers the strip's bottom rule, joining the pane.
             .when(active, |x| x.self_start().h(s(10)))
-            .pr_2()
+            .pr_1()
             .border_r_1()
             .border_color(c(t::BORDER))
             .when(active, |x| {

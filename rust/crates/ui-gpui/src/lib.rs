@@ -125,8 +125,7 @@ fn disabled_button(stable: SharedString, id: &'static str, glyph: &str) -> Contr
         .size(s(7))
         .flex_none()
         .justify_center()
-        // 01g `button[disabled]`: muted ink, no hover, no dimming.
-        .child(icon(glyph).text_color(c(t::TEXT_MUTED)))
+        .child(icon(glyph).text_color(c(t::CONTROL)))
 }
 fn tinted_button(id: &'static str, glyph: &str, hover: Color) -> Control {
     ink_button(id, glyph, hover, t::RAIL_TEXT)

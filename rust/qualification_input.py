@@ -12,19 +12,21 @@ import os_replay
 class NativeInput(unittest.TestCase):
     def test_fixture_and_timing_bounds(self):
         steps = list(os_replay.script())
-        self.assertEqual(len(steps), 603)
+        self.assertEqual(len(steps), 611)
         self.assertEqual(steps[3], (0, 16, "move", "divider", 904, 333))
         self.assertEqual(steps[9], (1, 16, "move", "divider", 872, 333))
         self.assertEqual([s[2] for s in steps[-3:]], ["board", "alt-shift-left", "ctrl-w"])
-        row = dict(cycle="0", delay_ms="16", action="move", expected="divider", focus="divider",
-                   x="904", y="333", ok="true", timing_ok="true", actual_us="16230")
+        self.assertEqual([s[3] for s in steps[-11:-3]],
+                         ["paper", "Undo", "Redo", "paper", "Redo", "Undo", "paper", "composer"])
+        row = {"cycle": "0", "delay_ms": "16", "action": "move", "expected": "divider", "focus": "divider",
+               "x": "904", "y": "333", "ok": "true", "timing_ok": "true", "actual_us": "16230"}
         os_replay.check(row, steps[3], 16000)
         for actual, sent in [(85281, 16000), (16230, 85281), (7999, 16000)]:
             with self.assertRaisesRegex(ValueError, "timing deviation"):
                 os_replay.check(dict(row, actual_us=actual), steps[3], sent)
 
         os_replay.check(dict(row, x="903.5", y="333.5"), steps[3], 16000)
-        for change in (dict(x="903.49"), dict(action="down"), dict(focus="paper")):
+        for change in ({"x": "903.49"}, {"action": "down"}, {"focus": "paper"}):
             with self.assertRaises(ValueError):
                 os_replay.check(dict(row, **change), steps[3], 16000)
 
@@ -67,12 +69,17 @@ class NativeInput(unittest.TestCase):
         for n in driver.size:
             for v in range(n):
                 self.assertEqual(os_replay.windows_axis(v, n) * n // 65536, v)
+        driver.key = lambda *args: args
+        for action, chord in (("shift-tab", [16, 9]), ("tab", [9]), ("left", [37]), ("right", [39])):
+            driver.send(42, action, 0, 0)
+            driver.emit.assert_called_with([(k, 0) for k in chord] + [(k, 2) for k in reversed(chord)])
+        driver.emit.reset_mock()
         for system, window in ((96, 144), (144, 96)):
             driver.api.GetDpiForSystem.return_value = system
             driver.api.GetDpiForWindow.return_value = window
             with self.assertRaisesRegex(RuntimeError, "96 DPI"):
                 driver.send(42, "probe", 813, 603)
-        driver.emit.assert_called_once()
+        driver.emit.assert_not_called()
 
     def test_mac_points_and_click(self):
         driver = os_replay.Mac.__new__(os_replay.Mac)
@@ -92,6 +99,12 @@ class NativeInput(unittest.TestCase):
             driver.send(42, "f6", 0, 0)
         driver.q.CGEventSetFlags.assert_not_called()
         self.assertEqual(driver.q.CGEventPost.call_count, 4)
+        driver.q.CGEventCreateKeyboardEvent.return_value = event = Mock()
+        driver.q.kCGEventFlagMaskSecondaryFn = 4
+        for action, key, flags in (("shift-tab", 48, 2), ("tab", 48, 0), ("left", 123, 4), ("right", 124, 4)):
+            driver.send(42, action, 0, 0)
+            driver.q.CGEventCreateKeyboardEvent.assert_called_with(None, key, False)
+            driver.q.CGEventSetFlags.assert_called_with(event, flags)
 
     def test_wayland_mapping_and_click(self):
         evdev = Mock()
@@ -99,6 +112,10 @@ class NativeInput(unittest.TestCase):
         evdev.AbsInfo.side_effect = lambda *args: args
         with patch.dict(sys.modules, evdev=evdev):
             driver = os_replay.Wayland(1920, 1080)
+        self.assertEqual(driver.keys["shift-tab"], [e.KEY_LEFTSHIFT, e.KEY_TAB])
+        self.assertEqual(driver.keys["tab"], [e.KEY_TAB])
+        self.assertEqual(driver.keys["left"], [e.KEY_LEFT])
+        self.assertEqual(driver.keys["right"], [e.KEY_RIGHT])
         axes = evdev.UInput.call_args.args[0][e.EV_ABS]
         for (_, (_, low, high, *_)), extent in zip(axes, (1920, 1080), strict=True):
             for v in (0, 504, extent - 1):
@@ -194,8 +211,8 @@ class NativeInput(unittest.TestCase):
     def test_external_protocol(self):
         driver = Mock()
         rows = self.run_protocol(driver)
-        self.assertEqual(len(rows), 603)
-        self.assertEqual(driver.send.call_count, 504)
+        self.assertEqual(len(rows), 611)
+        self.assertEqual(driver.send.call_count, 512)
         self.assertEqual(driver.send.call_args_list[3].args, (42, "move", 1144, 423))
         self.assertEqual(driver.send.call_args_list[-1].args[1], "ctrl-w")
         driver.release.assert_not_called()
