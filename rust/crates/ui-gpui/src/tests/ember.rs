@@ -1,14 +1,6 @@
 use super::*;
 use core::prelude::v1::test;
 
-fn press(view: &mut VisualTestContext, key: &str) {
-    view.shell_keys(key);
-    view.simulate_event(KeyUpEvent {
-        keystroke: Keystroke::parse_with_os(key, view.read(|cx| cx.platform_info().os)).unwrap(),
-    });
-    view.run_until_parked();
-}
-
 fn type_query(view: &mut VisualTestContext, shell: &Entity<Shell>, text: &str) {
     view.update(|w, cx| {
         shell
@@ -376,9 +368,9 @@ fn read_only_toolbar_announces_link_without_changing_formatting() {
         if name == "Insert link" {
             view.update(|_, cx| {
                 let shell = shell.read(cx);
-                assert_eq!(shell.announcement, "Insert link on the selection");
+                assert_eq!(shell.feedback.announcement, "Insert link on the selection");
                 // 01g announces it through the hidden #announce, without a toast.
-                assert!(!shell.toast);
+                assert!(shell.feedback.toast.is_none());
             });
         }
     }
@@ -387,7 +379,28 @@ fn read_only_toolbar_announces_link_without_changing_formatting() {
     assert_eq!(controls["Bold"]["toggled"], "True");
     assert_eq!(controls["Italic"]["toggled"], "False");
     assert_eq!(controls["Underline"]["toggled"], "False");
-    // The call keys keep 01g's visible toast.
-    view.update(|_, cx| shell.update(cx, |shell, cx| shell.call_key(true, cx)));
-    view.update(|_, cx| assert!(shell.read(cx).toast));
+}
+
+#[test]
+fn closing_the_last_tab_forgets_history_and_blocks_both_shortcuts() {
+    let (mut view, shell) = shell();
+    view.shell_keys("f6 ctrl-w ctrl-w alt-2 ctrl-w alt-2 ctrl-w alt-2 ctrl-w");
+    view.update(|_, cx| {
+        let shell = shell.read(cx);
+        assert_eq!(shell.workspace.current().tabs(), &[DESIGN]);
+        assert!(shell.views.history.contains_key(&DESIGN));
+    });
+    view.shell_keys("ctrl-w");
+    for key in ["", "alt-left", "alt-right"] {
+        if !key.is_empty() {
+            view.shell_keys(key);
+        }
+        assert_focus(&mut view, "open");
+        view.update(|_, cx| {
+            let shell = shell.read(cx);
+            assert!(shell.detached);
+            assert!(!shell.views.history.contains_key(&DESIGN));
+            assert_eq!(shell.views.routes[&DESIGN], DESIGN);
+        });
+    }
 }

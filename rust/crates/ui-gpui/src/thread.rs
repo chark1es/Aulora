@@ -55,13 +55,18 @@ impl Shell {
         self.visit(route, false, false, false, w, cx);
         let target = self.workspace.current().active();
         if route == DESIGN {
-            let timeline = &self.views.timelines[&target];
+            let Some(timeline) = self.views.timelines.get(&target) else {
+                return;
+            };
             timeline
                 .list
                 .scroll_to_reveal_item(997 + usize::from(self.prepended));
             w.focus(&timeline.tick, cx);
         } else {
-            w.focus(&self.views.papers[&target].anchor, cx);
+            let Some(paper) = self.views.papers.get(&target) else {
+                return;
+            };
+            w.focus(&paper.anchor, cx);
         }
     }
     pub(super) fn connector(&self, w: &Window) -> impl IntoElement {

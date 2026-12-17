@@ -190,6 +190,13 @@ struct Views {
     collapsed: std::collections::HashSet<(Tab, &'static str)>,
     timelines: HashMap<Tab, chat::Timeline>,
 }
+#[derive(Default)]
+struct Feedback {
+    generation: u64,
+    announcement: &'static str,
+    repeating: bool,
+    toast: Option<(u64, &'static str)>,
+}
 pub struct Shell {
     workspace: Workspace,
     saved_ratio: f32,
@@ -209,8 +216,7 @@ pub struct Shell {
     call: bool,
     muted: bool,
     deafened: bool,
-    announcement: &'static str,
-    toast: bool,
+    feedback: Feedback,
     divider: FocusHandle,
     tick: thread::Endpoint,
     anchor: thread::Endpoint,
@@ -309,8 +315,7 @@ impl Shell {
             call: true,
             muted: false,
             deafened: false,
-            announcement: "",
-            toast: false,
+            feedback: Feedback::default(),
             input,
             divider: cx.focus_handle().tab_stop(true),
             tick: Default::default(),

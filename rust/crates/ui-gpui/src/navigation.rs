@@ -472,7 +472,7 @@ impl Shell {
     }
     pub(super) fn leave_call(&mut self, _: &ClickEvent, w: &mut Window, cx: &mut Context<Self>) {
         self.call = false;
-        self.announcement = "";
+        self.feedback.toast = None;
         w.focus(&self.target(self.workspace.current().active(), cx), cx);
         cx.notify()
     }

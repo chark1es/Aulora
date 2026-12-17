@@ -109,13 +109,17 @@ fn caret_and_selection_offsets() {
     }
 }
 
-fn live_label(snapshot: &serde_json::Value) -> &str {
+fn live_label<'a>(snapshot: &'a serde_json::Value, id: Option<&str>) -> &'a str {
     let nodes = snapshot["nodes"].as_object().unwrap();
     let live: Vec<_> = nodes
         .values()
-        .filter(|node| node["aria"]["role_description"] == "Polite")
+        .filter(|node| {
+            node["aria"]["role_description"] == "Polite" && node["aria"]["tooltip"].as_str() == id
+        })
         .collect();
     assert_eq!(live.len(), 1);
+    assert_eq!(live[0]["aria"]["role"], "Status");
+    assert!(live[0]["aria"]["on_action"].is_null());
     let label = live[0]["aria"]["label"].as_str().unwrap();
     assert_eq!(live[0]["aria"]["value"].as_str().unwrap_or_default(), label);
     label
@@ -137,7 +141,7 @@ fn reader_live_events() {
         }
         assert_focus(&mut view, "composer");
         let snapshot = tree(&mut view);
-        let label = live_label(&snapshot);
+        let label = live_label(&snapshot, Some("incoming"));
         if previous != label {
             changes.push(label.to_owned());
             previous = label.to_owned();
@@ -163,5 +167,57 @@ fn reader_live_events() {
     assert_eq!(
         row["label"],
         "Theo Park, June 2 · 23:30. Earlier trail notes."
+    );
+}
+
+fn advance(view: &mut VisualTestContext, seconds: u64) {
+    view.executor()
+        .advance_clock(std::time::Duration::from_secs(seconds));
+    view.run_until_parked();
+}
+
+#[test]
+fn repeated_link_announcements_clear_for_one_frame_and_expire_independently() {
+    let (mut view, _) = shell();
+    let message = "Insert link on the selection";
+    assert_eq!(live_label(&tree(&mut view), None), "");
+    view.shell_keys("f6 shift-tab shift-tab");
+    assert_focus(&mut view, "Insert link");
+    press(&mut view, "space");
+    assert_eq!(live_label(&tree(&mut view), None), message);
+    advance(&mut view, 1);
+    press(&mut view, "space");
+    assert_eq!(live_label(&tree(&mut view), None), "");
+    view.update(|w, cx| w.simulate_next_frame(cx));
+    view.run_until_parked();
+    assert_eq!(live_label(&tree(&mut view), None), message);
+    advance(&mut view, 2);
+    assert_eq!(live_label(&tree(&mut view), None), message);
+    advance(&mut view, 1);
+    assert_eq!(live_label(&tree(&mut view), None), "");
+    assert_focus(&mut view, "Insert link");
+}
+
+#[test]
+fn insert_link_keeps_the_call_toast_until_its_own_deadline() {
+    let (mut view, shell) = shell();
+    let toast = |v: &mut VisualTestContext| {
+        v.update(|_, cx| shell.read(cx).feedback.toast.map(|(_, message)| message))
+    };
+    view.shell_keys("f6 shift-tab shift-tab ctrl-shift-m");
+    assert_eq!(live_label(&tree(&mut view), None), "Microphone muted");
+    assert_eq!(toast(&mut view), Some("Microphone muted"));
+    advance(&mut view, 1);
+    press(&mut view, "space");
+    assert_eq!(
+        live_label(&tree(&mut view), None),
+        "Insert link on the selection"
+    );
+    assert_eq!(toast(&mut view), Some("Microphone muted"));
+    advance(&mut view, 2);
+    assert_eq!(toast(&mut view), None);
+    assert_eq!(
+        live_label(&tree(&mut view), None),
+        "Insert link on the selection"
     );
 }

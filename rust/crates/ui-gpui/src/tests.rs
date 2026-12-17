@@ -21,6 +21,7 @@ impl ShellKeys for VisualTestContext {
                     "alt-1" => "cmd-1",
                     "alt-2" => "cmd-2",
                     "alt-left" => "cmd-[",
+                    "alt-right" => "cmd-]",
                     other => other,
                 })
                 .collect::<Vec<_>>()
@@ -96,6 +97,14 @@ pub(super) fn shell() -> (VisualTestContext, Entity<Shell>) {
     view.run_until_parked();
     view.update(|w, cx| w.draw(cx).clear(cx));
     (view, entity)
+}
+
+fn press(view: &mut VisualTestContext, key: &str) {
+    view.shell_keys(key);
+    view.simulate_event(KeyUpEvent {
+        keystroke: Keystroke::parse_with_os(key, view.read(|cx| cx.platform_info().os)).unwrap(),
+    });
+    view.run_until_parked();
 }
 
 fn tree(view: &mut VisualTestContext) -> serde_json::Value {

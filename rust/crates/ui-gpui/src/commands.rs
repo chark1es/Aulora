@@ -68,7 +68,6 @@ impl Shell {
     }
     fn forget_tab(&mut self, tab: Tab) {
         self.mru.retain(|x| *x != tab);
-        self.views.history.remove(&tab);
         self.views.hidden.remove(&tab);
         self.views.editors.remove(&tab);
         self.openers.remove(&Menu::Compose(tab));
@@ -97,6 +96,7 @@ impl Shell {
         if let Node::Split { ratio, .. } = self.workspace.root() {
             self.saved_ratio = *ratio;
         }
+        self.views.history.remove(&tab);
         if !self.workspace.close(tab) {
             self.detached = true;
             return self.open_button.clone();
@@ -179,6 +179,9 @@ impl Shell {
         self.command(Command::Activate(tab), w, cx)
     }
     pub(super) fn history(&mut self, forward: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.detached {
+            return;
+        }
         let tab = self.workspace.current().active();
         let (back, next) = self.views.history.entry(tab).or_default();
         let (from, to) = if forward { (next, back) } else { (back, next) };

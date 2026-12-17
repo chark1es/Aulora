@@ -270,7 +270,7 @@ impl Shell {
             .child(self.connector(w))
             .children(resize_edges())
     }
-    fn application(&self, body: Div, w: &Window, cx: &Context<Self>) -> Control {
+    fn application(&self, body: Div, w: &mut Window, cx: &Context<Self>) -> Control {
         col()
             .id("aulora")
             .role(Role::Application)
@@ -298,7 +298,10 @@ impl Shell {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::end_resize))
             .child(self.background(body, w, cx))
             .when_some(self.popup.as_ref(), |x, p| x.child(self.overlay(p, w, cx)))
-            .when(!self.announcement.is_empty(), |x| x.child(self.toast()))
+            .child(self.live_region(w, cx))
+            .when_some(self.feedback.toast, |x, (_, message)| {
+                x.child(Self::toast(message))
+            })
     }
 }
 

@@ -21,16 +21,28 @@ impl Shell {
     // 01g draws a toast only for the call keys. Other messages, such as
     // Insert link, are announced without one (its `.sr-only` #announce).
     pub(crate) fn announce(&mut self, message: &'static str, toast: bool, cx: &mut Context<Self>) {
-        self.announcement = message;
-        self.toast = toast;
+        let feedback = &mut self.feedback;
+        feedback.generation += 1;
+        let generation = feedback.generation;
+        feedback.repeating = feedback.announcement == message;
+        feedback.announcement = message;
+        if toast {
+            feedback.toast = Some((generation, message));
+        }
         cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(std::time::Duration::from_secs(3))
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.announcement == message {
-                    this.announcement = "";
-                    cx.notify()
+                let feedback = &mut this.feedback;
+                if feedback.generation == generation {
+                    feedback.announcement = "";
+                    feedback.repeating = false;
+                    cx.notify();
+                }
+                if feedback.toast == Some((generation, message)) {
+                    feedback.toast = None;
+                    cx.notify();
                 }
             });
         })

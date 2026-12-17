@@ -351,19 +351,38 @@ impl Shell {
                 this.choose(item, e.modifiers(), w, cx)
             }))
     }
-    pub(crate) fn toast(&self) -> Control {
-        let live = div()
-            .id("call-toast")
-            .stable("call-toast")
+    pub(crate) fn live_region(&self, w: &mut Window, cx: &Context<Self>) -> Control {
+        // Render an empty frame before restoring identical text on the same node.
+        let message = if self.feedback.repeating {
+            let generation = self.feedback.generation;
+            cx.on_next_frame(w, move |this, _, cx| {
+                if this.feedback.generation == generation {
+                    this.feedback.repeating = false;
+                    cx.notify();
+                }
+            });
+            ""
+        } else {
+            self.feedback.announcement
+        };
+        div()
+            .id("announce")
             .role(Role::Status)
-            .aria_label(self.announcement)
-            .a11y_synthetic_children(|b| b.parent_node().set_live(accesskit::Live::Polite))
-            .absolute();
-        if !self.toast {
-            // An empty status node, like 01g's visually hidden #announce.
-            return live;
-        }
-        live.child(self.announcement)
+            .aria_label(message)
+            .when(!message.is_empty(), |x| x.aria_value(message))
+            .a11y_synthetic_children(|builder| {
+                let node = builder.parent_node();
+                node.set_live(accesskit::Live::Polite);
+                #[cfg(test)]
+                node.set_role_description(format!("{:?}", node.live().unwrap()));
+            })
+            .absolute()
+            .size(px(1.))
+    }
+    pub(crate) fn toast(message: &'static str) -> Div {
+        div()
+            .absolute()
+            .child(message)
             .whitespace_nowrap()
             .bottom(s(6))
             .right(s(6))
