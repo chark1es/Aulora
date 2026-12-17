@@ -258,7 +258,7 @@ impl Shell {
             .child(tiny("Last reply 10:22 AM").text_color(c(t::TEXT_MUTED)))
     }
     fn thread_tick(&self, tab: Tab) -> Control {
-        let anchor = self.anchor_focus.clone();
+        let shell = self.views.timelines[&tab].shell.clone();
         control("tick", "Go to comment in Q3 roadmap")
             .stable(self.views.timelines[&tab].tick_id.clone())
             .track_focus(&self.views.timelines[&tab].tick)
@@ -275,7 +275,9 @@ impl Shell {
                     .border_color(c(t::THREAD)),
             )
             .when(tab == DESIGN, |x| x.child(self.tick.marker()))
-            .on_click(move |_, w, cx| w.focus(&anchor, cx))
+            .on_click(move |_, w, cx| {
+                let _ = shell.update(cx, |shell, cx| shell.follow_thread(tab, w, cx));
+            })
     }
     fn message_body(&self, tab: Tab, msg: &Message) -> Div {
         let i = msg.id;

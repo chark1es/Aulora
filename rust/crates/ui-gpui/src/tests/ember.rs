@@ -1,6 +1,14 @@
 use super::*;
 use core::prelude::v1::test;
 
+fn press(view: &mut VisualTestContext, key: &str) {
+    view.shell_keys(key);
+    view.simulate_event(KeyUpEvent {
+        keystroke: Keystroke::parse_with_os(key, view.read(|cx| cx.platform_info().os)).unwrap(),
+    });
+    view.run_until_parked();
+}
+
 fn type_query(view: &mut VisualTestContext, shell: &Entity<Shell>, text: &str) {
     view.update(|w, cx| {
         shell
@@ -222,11 +230,51 @@ fn duplicate_roadmap_scrolls_only_the_focused_copy() {
     v.shell_keys("down");
     v.update(|w, cx| {
         let s = s.read(cx);
-        let (focus, scroll) = &s.views.papers[&s.workspace.current().active()];
-        assert!(focus.is_focused(w));
-        assert!(scroll.offset().y < px(0.));
-        assert_eq!(s.document_scroll.offset().y, px(0.));
+        let copy = &s.views.papers[&s.workspace.current().active()];
+        let original = &s.views.papers[&ROADMAP];
+        assert!(copy.focus.is_focused(w));
+        assert!(!original.focus.is_focused(w));
+        assert!(copy.scroll.offset().y < px(0.));
+        assert_eq!(original.scroll.offset().y, px(0.));
     });
+    let frame = tree(&mut v);
+    let nodes = manifest::controls(&frame);
+    for id in ["paper", "anchor"] {
+        assert!(nodes.contains_key(id));
+        assert!(nodes.contains_key(format!("{id}.view.11").as_str()));
+    }
+    v.shell_keys("tab");
+    assert_focus(&mut v, "anchor.view.11");
+    v.update(|w, cx| assert!(!s.read(cx).views.papers[&ROADMAP].anchor.is_focused(w)));
+    press(&mut v, "enter");
+    assert_focus(&mut v, "tick");
+    press(&mut v, "enter");
+    assert_focus(&mut v, "anchor.view.11");
+}
+
+#[test]
+fn thread_links_use_the_timeline_and_roadmap_in_the_same_leaf() {
+    let (mut v, s) = shell();
+    v.update(|w, cx| {
+        s.update(cx, |s, cx| {
+            s.show_other(CHAT, w, cx);
+            s.command(Command::Activate(ROADMAP), w, cx);
+            s.show_other(DRIVE, w, cx);
+        })
+    });
+    v.run_until_parked();
+    for (paper, anchor, tick) in [
+        (ROADMAP, "anchor", "tick.view.11"),
+        (Tab(12), "anchor.view.12", "tick"),
+    ] {
+        v.update(|w, cx| w.focus(&s.read(cx).views.papers[&paper].anchor.clone(), cx));
+        v.run_until_parked();
+        assert_focus(&mut v, anchor);
+        press(&mut v, "enter");
+        assert_focus(&mut v, tick);
+        press(&mut v, "space");
+        assert_focus(&mut v, anchor);
+    }
 }
 
 #[test]
@@ -280,12 +328,7 @@ fn directory_disclosures_preserve_focus_and_hide_only_their_group() {
         }
         assert_focus(&mut v, name);
         for (key, expanded) in [("enter", false), ("space", true)] {
-            v.shell_keys(key);
-            v.simulate_event(KeyUpEvent {
-                keystroke: Keystroke::parse_with_os(key, v.read(|cx| cx.platform_info().os))
-                    .unwrap(),
-            });
-            v.run_until_parked();
+            press(&mut v, key);
             assert_focus(&mut v, name);
             let frame = tree(&mut v);
             let controls = manifest::controls(&frame);

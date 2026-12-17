@@ -43,10 +43,8 @@ impl Shell {
                 .insert(tab, cx.focus_handle().tab_stop(true));
             self.prepare_editor(tab, route, cx);
         }
-        if route == ROADMAP && tab != ROADMAP {
-            self.views
-                .papers
-                .insert(tab, (cx.focus_handle().tab_stop(true), ScrollHandle::new()));
+        if route == ROADMAP {
+            self.views.papers.insert(tab, document::Paper::new(cx));
         }
         tab
     }
@@ -56,12 +54,7 @@ impl Shell {
         }
         match self.views.routes[&tab] {
             r if feature(r) == DESIGN && r != INBOX => self.editor(tab).focus_handle(cx),
-            ROADMAP => self
-                .views
-                .papers
-                .get(&tab)
-                .map_or(&self.paper, |p| &p.0)
-                .clone(),
+            ROADMAP => self.views.papers[&tab].focus.clone(),
             _ => self.views.previews[&tab].clone(),
         }
     }
@@ -97,7 +90,9 @@ impl Shell {
             self.views.timelines.remove(&tab);
         }
         self.views.toggles.remove(&tab);
-        self.views.papers.remove(&tab);
+        if tab != ROADMAP {
+            self.views.papers.remove(&tab);
+        }
         self.views.previews.remove(&tab);
         if tab.0 > 10 {
             self.views.tabs.remove(&tab);

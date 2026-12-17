@@ -345,7 +345,7 @@ fn scoped_shortcuts_and_reopen() {
         })
     });
     view.run_until_parked();
-    assert_focus(&mut view, "paper");
+    assert_focus(&mut view, "paper.view.11");
 }
 
 #[test]

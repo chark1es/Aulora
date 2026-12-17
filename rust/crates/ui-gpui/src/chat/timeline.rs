@@ -3,6 +3,7 @@ use super::*;
 pub(crate) struct Timeline {
     pub list: ListState,
     pub rows: Vec<Row>,
+    pub(super) shell: WeakEntity<Shell>,
     pub tick: FocusHandle,
     pub tick_id: SharedString,
 }
@@ -56,13 +57,14 @@ impl Row {
 }
 
 impl Timeline {
-    pub(crate) fn new(tab: Tab, messages: &[Message], cx: &App) -> Self {
+    pub(crate) fn new(tab: Tab, messages: &[Message], cx: &Context<Shell>) -> Self {
         let rows: Vec<_> = messages.iter().map(|m| Row::new(tab, m, cx)).collect();
         let list = ListState::new(0, ListAlignment::Bottom, px(120.));
         list.splice_focusable(0..0, rows.iter().map(|r| Some(r.focus.clone())));
         Self {
             list,
             rows,
+            shell: cx.weak_entity(),
             tick: cx.focus_handle().tab_stop(true),
             tick_id: view_id(tab, "tick"),
         }

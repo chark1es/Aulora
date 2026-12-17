@@ -1,4 +1,27 @@
 use super::*;
+
+pub(super) struct Paper {
+    pub focus: FocusHandle,
+    pub anchor: FocusHandle,
+    pub scroll: ScrollHandle,
+}
+impl Paper {
+    pub fn new(cx: &App) -> Self {
+        Self {
+            focus: cx.focus_handle().tab_stop(true),
+            anchor: cx.focus_handle().tab_stop(true),
+            scroll: ScrollHandle::new(),
+        }
+    }
+}
+fn view_id(tab: Tab, name: &'static str) -> SharedString {
+    if tab == ROADMAP {
+        name.into()
+    } else {
+        format!("{name}.view.{}", tab.0).into()
+    }
+}
+
 fn sub(text: &'static str) -> Control {
     heading(text)
         .id(text)
@@ -76,10 +99,10 @@ fn table() -> Control {
             .map(|(i, (name, owner, date, image))| milestone_row(i, name, owner, date, image)),
         )
 }
-fn task(done: bool, text: &'static str) -> Control {
+fn task(tab: Tab, done: bool, text: &'static str) -> Control {
     row()
         .id(text)
-        .stable(text)
+        .stable(view_id(tab, text))
         .role(Role::CheckBox)
         .aria_label(text)
         .aria_toggled(if done { Toggled::True } else { Toggled::False })
@@ -109,11 +132,11 @@ pub(super) fn disable(builder: &mut A11ySubtreeBuilder) {
         node.set_role_description("disabled");
     }
 }
-fn format_button(name: &'static str, glyph: &'static str) -> Control {
+fn format_button(tab: Tab, name: &'static str, glyph: &'static str) -> Control {
     let pressed = matches!(glyph, "bold" | "align");
     row()
         .id(name)
-        .stable(name)
+        .stable(view_id(tab, name))
         .role(if glyph == "lock" {
             Role::Status
         } else {
@@ -154,7 +177,7 @@ fn format_button(name: &'static str, glyph: &'static str) -> Control {
         .child(icon(glyph).when(pressed, |x| x.text_color(c(t::TEXT))))
         .when(glyph == "lock", |x| x.ml_auto().child(tiny(name)))
 }
-fn toolbar() -> Control {
+fn toolbar(tab: Tab) -> Control {
     row()
         .id("formatting")
         .role(Role::Toolbar)
@@ -184,14 +207,14 @@ fn toolbar() -> Control {
                 // 01g separates history, block style and inline formatting.
                 let rule = matches!(i, 2 | 3).then(|| rule_v().mx_1().into_any_element());
                 rule.into_iter()
-                    .chain([format_button(name, glyph).into_any_element()])
+                    .chain([format_button(tab, name, glyph).into_any_element()])
             }),
         )
 }
 fn rule_v() -> Div {
     div().flex_none().w(px(1.)).h(s(4)).bg(c(t::BORDER))
 }
-fn drive_header() -> Div {
+fn drive_header(tab: Tab) -> Div {
     row()
         .h(s(12))
         .flex_none()
@@ -205,9 +228,10 @@ fn drive_header() -> Div {
         .child("Planning")
         .child(spacer())
         .child(portraits(&["nina", "mira"], 6).mr_2())
-        .child(button("Comments", "comment"))
+        .child(button("Comments", "comment").stable(view_id(tab, "Comments")))
         .child(
             control("share", "Share")
+                .stable(view_id(tab, "share"))
                 .group("share")
                 .hover(|x| x.text_color(c(t::TEXT)))
                 .gap_2()
@@ -223,9 +247,10 @@ fn drive_header() -> Div {
                 )
                 .child("Share"),
         )
-        .child(button("Document options", "more"))
+        .child(button("Document options", "more").stable(view_id(tab, "Document options")))
 }
-fn introduction(shell: &Shell, focused: bool, text: &'static str) -> Div {
+fn introduction(shell: &Shell, tab: Tab, cx: &Context<Shell>, text: &'static str) -> Div {
+    let focused = shell.workspace.current().active() == tab;
     let phrase = "plan a route, save a map, and find their way back";
     let start = text.find(phrase).unwrap();
     let selection = text.find("without a signal").unwrap();
@@ -252,24 +277,16 @@ fn introduction(shell: &Shell, focused: bool, text: &'static str) -> Div {
         .child(paragraph)
         .child(
             control("anchor", "Go to Theo Park’s message at 10:25")
-                .track_focus(&shell.anchor_focus)
+                .stable(view_id(tab, "anchor"))
+                .track_focus(&shell.views.papers[&tab].anchor)
                 .absolute()
                 .left(-s(7))
                 .top_5()
                 .size(s(6))
                 .border_0()
                 .bg(c(t::HIGHLIGHT))
-                .child(shell.anchor.marker())
-                .on_click({
-                    let tick = shell.views.timelines[&DESIGN].tick.clone();
-                    let list = shell.views.timelines[&DESIGN].list.clone();
-                    let index = 997 + usize::from(shell.prepended);
-                    move |_, w, cx| {
-                        list.scroll_to_reveal_item(index);
-                        w.focus(&tick, cx);
-                        w.refresh()
-                    }
-                })
+                .when(tab == ROADMAP, |x| x.child(shell.anchor.marker()))
+                .on_click(cx.listener(move |shell, _, w, cx| shell.follow_thread(tab, w, cx)))
                 .child(icon("comment").text_color(c(t::INK))),
         )
 }
@@ -295,15 +312,15 @@ fn document_title() -> Control {
         .line_height(px(44.))
 }
 impl Shell {
-    fn paper(&self, tab: Tab) -> Control {
+    fn paper(&self, tab: Tab, cx: &Context<Self>) -> Control {
         let text = "This quarter, we’re taking Ridgeline off the grid. Hikers should be able to plan a route, save a map, and find their way back without a signal.";
         col()
             .id("paper")
-            .stable("paper")
+            .stable(view_id(tab, "paper"))
             .role(Role::Article)
             .aria_label("Q3 roadmap, read only")
             .aria_description(text)
-            .track_focus(self.views.papers.get(&tab).map_or(&self.paper, |p| &p.0))
+            .track_focus(&self.views.papers[&tab].focus)
             .flex_none()
             .w_full()
             .bg(c(t::PAPER))
@@ -324,44 +341,40 @@ impl Shell {
             .child(thread::fold(t::SURFACE_2, 4))
             .child(document_title())
             .child(byline())
-            .child(introduction(
-                self,
-                self.workspace.current().active() == tab,
-                text,
-            ))
+            .child(introduction(self, tab, cx, text))
             .child(sub("Launch milestones"))
             .child(table())
             .child(sub("Before the field trip"))
-            .child(task(true, "Confirm the test route with our trail guides"))
             .child(task(
+                tab,
+                true,
+                "Confirm the test route with our trail guides",
+            ))
+            .child(task(
+                tab,
                 false,
                 "Download the full map pack on both mobile platforms",
             ))
     }
-    pub(super) fn document(&self, tab: Tab) -> Div {
+    pub(super) fn document(&self, tab: Tab, cx: &Context<Self>) -> Div {
         col()
             .flex_1()
             .min_h_0()
             .bg(c(t::SURFACE_1))
             .text_color(c(t::TEXT_MUTED))
-            .child(drive_header())
-            .child(toolbar())
+            .child(drive_header(tab))
+            .child(toolbar(tab))
             .child(
                 col()
                     .flex_1()
                     .min_h_0()
                     .bg(c(t::SURFACE_2))
                     .id("page-scroll")
-                    .track_scroll(
-                        self.views
-                            .papers
-                            .get(&tab)
-                            .map_or(&self.document_scroll, |p| &p.1),
-                    )
+                    .track_scroll(&self.views.papers[&tab].scroll)
                     .overflow_y_scroll()
                     .px_5()
                     .pt_5()
-                    .child(self.paper(tab)),
+                    .child(self.paper(tab, cx)),
             )
             .child(
                 row()
@@ -372,9 +385,9 @@ impl Shell {
                     .child(icon("cloud").text_color(c(t::SECONDARY)))
                     .child(tiny("Saved"))
                     .child(spacer())
-                    .child(button("Zoom out", "minus"))
+                    .child(button("Zoom out", "minus").stable(view_id(tab, "Zoom out")))
                     .child(tiny("100%"))
-                    .child(button("Zoom in", "plus")),
+                    .child(button("Zoom in", "plus").stable(view_id(tab, "Zoom in"))),
             )
     }
 }

@@ -115,7 +115,7 @@ impl Step {
         let focus = [
             ("composer", shell.input.focus_handle(cx)),
             ("divider", shell.divider.clone()),
-            ("paper", shell.paper.clone()),
+            ("paper", shell.views.papers[&ROADMAP].focus.clone()),
             ("tab.1", shell.views.tabs[&BOARD].clone()),
             ("tab.0", shell.views.tabs[&DESIGN].clone()),
         ]

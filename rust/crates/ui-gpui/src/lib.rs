@@ -180,7 +180,7 @@ struct Views {
     routes: HashMap<Tab, Tab>,
     editors: HashMap<Tab, drafts::Editor>,
     drafts: HashMap<drafts::DraftKey, SharedString>,
-    papers: HashMap<Tab, (FocusHandle, ScrollHandle)>,
+    papers: HashMap<Tab, document::Paper>,
     history: HashMap<Tab, (Vec<Tab>, Vec<Tab>)>,
     next_id: u64,
     toggles: HashMap<Tab, FocusHandle>,
@@ -211,11 +211,8 @@ pub struct Shell {
     deafened: bool,
     announcement: &'static str,
     divider: FocusHandle,
-    paper: FocusHandle,
     tick: thread::Endpoint,
     anchor: thread::Endpoint,
-    anchor_focus: FocusHandle,
-    document_scroll: ScrollHandle,
     input: Entity<input::TextInput>,
     messages: Vec<chat::Message>,
     incoming: bool,
@@ -314,11 +311,8 @@ impl Shell {
             announcement: "",
             input,
             divider: cx.focus_handle().tab_stop(true),
-            paper: cx.focus_handle().tab_stop(true),
             tick: Default::default(),
             anchor: Default::default(),
-            anchor_focus: cx.focus_handle().tab_stop(true),
-            document_scroll: ScrollHandle::new(),
             messages,
             incoming: false,
             prepended: false,
@@ -356,18 +350,10 @@ impl Shell {
         }
     }
     fn scroll_document(&self, key: &str, w: &Window, cx: &mut Context<Self>) -> bool {
-        let scroll = if self.paper.is_focused(w) {
-            &self.document_scroll
-        } else if let Some((_, scroll)) = self
-            .views
-            .papers
-            .values()
-            .find(|(focus, _)| focus.is_focused(w))
-        {
-            scroll
-        } else {
+        let Some(paper) = self.views.papers.values().find(|p| p.focus.is_focused(w)) else {
             return false;
         };
+        let scroll = &paper.scroll;
         let distance = if key.starts_with("page") {
             scroll.bounds().size.height
         } else {

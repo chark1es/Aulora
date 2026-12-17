@@ -40,6 +40,30 @@ fn paint_endpoints(w: &mut Window, anchor: Bounds<Pixels>, tick: Bounds<Pixels>)
     ));
 }
 impl Shell {
+    // Prefer the linked view in this leaf, even when it is behind the source
+    // tab. The initial split has one endpoint in each leaf.
+    pub(super) fn follow_thread(&mut self, source: Tab, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(owner) = self.workspace.root().owner(source) else {
+            return;
+        };
+        self.workspace.focus(owner);
+        let route = if self.views.routes[&source] == ROADMAP {
+            DESIGN
+        } else {
+            ROADMAP
+        };
+        self.visit(route, false, false, false, w, cx);
+        let target = self.workspace.current().active();
+        if route == DESIGN {
+            let timeline = &self.views.timelines[&target];
+            timeline
+                .list
+                .scroll_to_reveal_item(997 + usize::from(self.prepended));
+            w.focus(&timeline.tick, cx);
+        } else {
+            w.focus(&self.views.papers[&target].anchor, cx);
+        }
+    }
     pub(super) fn connector(&self, w: &Window) -> impl IntoElement {
         let tick = self.tick.clone();
         let anchor = self.anchor.clone();
@@ -47,8 +71,8 @@ impl Shell {
         anchor.0.set(None);
         let visible =
             self.popup.is_none() && self.directory_overlay.is_none() && self.resizing.is_none();
-        let focused =
-            self.views.timelines[&DESIGN].tick.is_focused(w) || self.anchor_focus.is_focused(w);
+        let focused = self.views.timelines[&DESIGN].tick.is_focused(w)
+            || self.views.papers[&ROADMAP].anchor.is_focused(w);
         canvas(
             |_, _, _| (),
             move |_, _, w, _| {
