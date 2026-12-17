@@ -55,6 +55,12 @@ Ridgeline Studio with a 1,000-message Chat view and the read-only Q3 roadmap.
   server for this session. Calls, unread counts, sending, sharing and
   editing are synthetic fixtures. Feature previews carry no external data.
 
+**Owner decision · 17 December 2026.** The owner waived Checkpoint A
+(“Skip that step”) and authorized M0b to start now. M0a reference-hardware
+timing, screen-reader and IME evidence remains due at a later checkpoint.
+Keep the qualification tooling and inputs available. GPUI performance on
+reference hardware remains an open risk.
+
 ## Qualification status
 
 **Checkpoint A stays blocked.** No reference desktop, native reader or platform

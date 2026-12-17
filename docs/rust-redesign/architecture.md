@@ -26,6 +26,12 @@
 
 The release test is writing a reply during a call while scrolling a long document in another pane. Share commands, editor state, sync, tokens and behavior tests. Qualify rendering, focus, text input and accessibility on each platform as it enters the plan. Technical choices and estimates below are proposals unless covered by D1–D17.
 
+**Owner decision · 17 December 2026.** The owner waived Checkpoint A
+(“Skip that step”) and authorized M0b to start now. M0a reference-hardware
+timing, screen-reader and IME evidence remains due at a later checkpoint.
+Keep the qualification tooling and inputs available. GPUI performance on
+reference hardware remains an open risk.
+
 ## What “all Rust” covers
 
 Write Aulora views, callbacks, services, jobs, migrations and install/update logic in Rust. Keep platform declarations, SQL, signing metadata and assets separate. Generate reproducible bindings from Rust declarations with no product logic. Keep file editing and conflict resolution inside Aulora. Use the system browser for provider authorization and Google Picker.
