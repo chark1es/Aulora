@@ -9,7 +9,6 @@ import io
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 # Only the reviewed argument-list calls below start processes.
 import subprocess  # nosec B404
@@ -63,27 +62,59 @@ def remove_tree(path):
         print(f"Could not remove {path}: {error}", file=sys.stderr)
 
 
+STAGE_PREFIX = ".aulora-stage-"
+BACKUP_PREFIX = ".aulora-old-"
+LOCK_BUSY = "another qualification run holds target/qualification"
+
+
+@contextmanager
+def windows_lock(path, api, startup_info):
+    # Deny sharing until the last inherited handle closes. A byte-range
+    # lock would be released when the locking process dies.
+    try:
+        handle = api.CreateFile(str(path), api.GENERIC_WRITE, 0, api.NULL, 4, 0, api.NULL)  # OPEN_ALWAYS
+    except (BlockingIOError, PermissionError):
+        raise SystemExit(LOCK_BUSY) from None
+    try:
+        os.set_handle_inheritable(handle, True)
+        yield {"startupinfo": startup_info(lpAttributeList={"handle_list": [handle]})}
+    finally:
+        api.CloseHandle(handle)
+
+
+@contextmanager
+def posix_lock(path):
+    import fcntl
+
+    lock = path.open("a+b")
+    try:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except (BlockingIOError, PermissionError):
+            raise SystemExit(LOCK_BUSY) from None
+        yield {"pass_fds": (lock.fileno(),)}
+    finally:
+        # flock belongs to the shared open file description. LOCK_UN would
+        # also unlock surviving children, so release only our reference.
+        lock.close()
+
+
 @contextmanager
 def qualification_directory(root):
-    # A second process must never sweep a live staging tree. Closing the
-    # file (including on process exit) releases the OS lock.
     root.mkdir(parents=True, exist_ok=True)
-    with (root / ".lock").open("a+b") as lock:
-        if sys.platform == "win32":
-            import msvcrt
-            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-
+    lock_path = root / ".lock"
+    if sys.platform == "win32":
+        import _winapi
+        lock = windows_lock(lock_path, _winapi, subprocess.STARTUPINFO)
+    else:
+        lock = posix_lock(lock_path)
+    with lock as child_options:
         # Even a lone backup is disposable. Builds publish freshly verified
         # trees and --record fails closed if an installed tree is missing.
         for path in root.iterdir():
-            if not re.fullmatch(r"tmp[a-z0-9_]{8}|gpui\w*\.tmp[a-z0-9_]{8}\.old", path.name):
-                continue
-            if path.is_dir() and not path.is_symlink():
+            if path.name.startswith((STAGE_PREFIX, BACKUP_PREFIX)) and not path.is_symlink() and path.is_dir():
                 remove_tree(path)
-        yield
+        yield child_options
 
 
 def install_tree(staged, dest):
@@ -96,8 +127,9 @@ def install_tree(staged, dest):
     if exchange_trees(staged, dest):
         return
 
-    # Keep the backup outside staging in case rollback itself fails.
-    backup = dest.with_name(f"{dest.name}.{staged.parent.name}.old")
+    # If rollback fails, the backup survives until the next sweep.
+    # Each build prepares a fresh tree before publishing it.
+    backup = dest.with_name(f"{BACKUP_PREFIX}{dest.name}-{staged.parent.name}")
     dest.rename(backup)
     try:
         staged.replace(dest)
@@ -132,7 +164,7 @@ def extract(package, lock, root):
             has_file |= member.isfile()
         if not has_file:
             raise ValueError(f"empty archive for {stem}")
-        with tempfile.TemporaryDirectory(dir=root) as temp:
+        with tempfile.TemporaryDirectory(dir=root, prefix=STAGE_PREFIX) as temp:
             tar.extractall(temp, filter="data")
             install_tree(Path(temp) / stem, root / name)
 
@@ -207,15 +239,15 @@ def run():
         elif manifest.exists():
             parser.error("refusing to replace an existing build manifest")
         revision = source_revision()
-    with qualification_directory(root):
+    with qualification_directory(root) as child_options:
         if args.record:
             record_build(metadata, root, manifest, revision, args.record)
         else:
-            build(args, metadata, root, manifest, revision)
+            build(args, metadata, root, manifest, revision, child_options)
 
 
 def record_build(metadata, root, manifest, revision, directory):
-    with tempfile.TemporaryDirectory(dir=root) as tmp:
+    with tempfile.TemporaryDirectory(dir=root, prefix=STAGE_PREFIX) as tmp:
         names, _, _, hashes = prepare(metadata, Path(tmp), sys.platform, False)
         binary = root.parent / "release" / ("aulora-desktop.exe" if sys.platform == "win32" else "aulora-desktop")
         hashes["source_revision"] = revision
@@ -238,11 +270,11 @@ def smoke_failure(log):
     return RuntimeError("native hook smoke failed: " + log.decode(errors="replace"))
 
 
-def smoke_test(binary, platform):
+def smoke_test(binary, platform, child_options):
     try:
         # Native smoke runs the built binary with a fixed calibration flag and no shell.
         # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit, python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args
-        result = subprocess.run([binary, "--calibrate"], capture_output=True, timeout=60, check=True)  # nosec B603
+        result = subprocess.run([binary, "--calibrate"], capture_output=True, timeout=60, check=True, **child_options)  # nosec B603
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
         raise smoke_failure(error.stderr or b"") from error
     if not smoke_passed(result.stderr.decode(errors="replace"), platform):
@@ -250,10 +282,10 @@ def smoke_test(binary, platform):
     print("Native calibration hook reached frame 120")
 
 
-def build(args, metadata, root, manifest, revision):
+def build(args, metadata, root, manifest, revision, child_options):
     platform = args.target or sys.platform
     # Check all crates, patch anchors and digests before publishing any tree.
-    staged = Path(tempfile.mkdtemp(dir=root))
+    staged = Path(tempfile.mkdtemp(dir=root, prefix=STAGE_PREFIX))
     try:
         names, renderer, features, hashes = prepare(metadata, staged, platform, args.check)
         for name in names:
@@ -271,7 +303,7 @@ def build(args, metadata, root, manifest, revision):
         command += ["--target", args.target]
     # Cargo receives a JSON-encoded path, target and build flags as separate arguments.
     # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit, python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args
-    subprocess.run(command + features, check=True)  # nosec B603
+    subprocess.run(command + features, check=True, **child_options)  # nosec B603
     if not args.check:
         exe = "aulora-desktop.exe" if platform == "win32" or "windows" in platform else "aulora-desktop"
         profile = "debug" if args.smoke else "release"
@@ -284,7 +316,7 @@ def build(args, metadata, root, manifest, revision):
         record = json.dumps(hashes, indent=2, sort_keys=True) + "\n"
         print(record, end="")
         if args.smoke:
-            smoke_test(binary, platform)
+            smoke_test(binary, platform, child_options)
         else:
             shutil.copyfile(binary, root / binary.name)
             (root / "build.json").write_bytes(record.encode())
