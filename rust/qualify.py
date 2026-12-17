@@ -1,9 +1,11 @@
 """Build the pinned renderer with a submission hook, leaving Cargo's cache intact."""
 import argparse
+import ctypes
 import difflib
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -29,6 +31,40 @@ EXPECTED = {
 }
 
 
+def install_tree(staged, dest):
+    """Publish a validated directory from a temporary tree on the same volume."""
+    if not dest.exists():
+        staged.replace(dest)
+        return
+    if not dest.is_dir() or dest.is_symlink():
+        raise ValueError(f"unexpected renderer destination: {dest}")
+
+    # os.replace cannot overwrite a populated directory.
+    if sys.platform == "win32":
+        # Windows lacks directory exchange. Keep the backup outside staging
+        # so it survives cleanup even if the rollback itself fails.
+        backup = dest.with_name(f"{dest.name}.{staged.parent.name}.old")
+        dest.rename(backup)
+        try:
+            staged.replace(dest)
+        except BaseException:
+            backup.rename(dest)
+            raise
+        shutil.rmtree(backup)
+        return
+
+    # Exchange both names atomically, leaving the old tree in staging.
+    libc = ctypes.CDLL(None, use_errno=True)
+    if sys.platform == "darwin":
+        result = libc.renamex_np(os.fsencode(staged), os.fsencode(dest), 2)  # RENAME_SWAP
+    else:
+        # AT_FDCWD, RENAME_EXCHANGE
+        result = libc.renameat2(-100, os.fsencode(staged), -100, os.fsencode(dest), 2)
+    if result:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), dest)
+
+
 def extract(package, lock, root):
     name = package["name"]
     version = package["version"]
@@ -44,21 +80,19 @@ def extract(package, lock, root):
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
         # The data filter confines writes to temp, but the crate must stay
         # inside its own directory on both POSIX and Windows.
+        has_file = False
         for member in tar:
             parts = member.name.split("/")
             if (parts[0] != stem or len(parts) < 2 or not (member.isfile() or member.isdir())
                     or "\\" in member.name or ":" in member.name
                     or any(part in ("", ".", "..") for part in parts)):
                 raise ValueError(f"invalid archive layout for {stem}")
+            has_file |= member.isfile()
+        if not has_file:
+            raise ValueError(f"empty archive for {stem}")
         with tempfile.TemporaryDirectory(dir=root) as temp:
             tar.extractall(temp, filter="data")
-            unpacked = Path(temp) / stem
-            if not unpacked.is_dir():
-                raise ValueError(f"empty archive for {stem}")
-            dest = root / name
-            if dest.exists():
-                shutil.rmtree(dest)
-            unpacked.rename(dest)
+            install_tree(Path(temp) / stem, root / name)
 
 
 def tree_hash(root, names):
@@ -154,7 +188,13 @@ def smoke_test(binary, platform):
 
 def build(args, metadata, root, manifest, revision):
     platform = args.target or sys.platform
-    _, renderer, features, hashes = prepare(metadata, root, platform, args.check)
+    # Check all crates, patch anchors and digests before publishing any tree.
+    with tempfile.TemporaryDirectory(dir=root) as temp:
+        staged = Path(temp)
+        names, renderer, features, hashes = prepare(metadata, staged, platform, args.check)
+        for name in names:
+            install_tree(staged / name, root / name)
+        renderer = root / renderer.name
     print(json.dumps(hashes), flush=True)
     command = ["cargo", "check" if args.check else "build", "--locked",
                "-p", "aulora-desktop", "--config", "paths=" + json.dumps([str(renderer)])]

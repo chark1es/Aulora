@@ -777,9 +777,29 @@ class Provenance(unittest.TestCase):
                 with self.subTest(member=member.name), self.assertRaisesRegex(ValueError, "invalid archive"):
                     unpack(tarfile.TarInfo("test-1/ok"), member)
                 self.assertTrue(original.is_file())
-            with self.assertRaisesRegex(ValueError, "empty archive"):
-                unpack()
-            self.assertTrue(original.is_file())
+            directory = tarfile.TarInfo("test-1/src")
+            directory.type = tarfile.DIRTYPE
+            for members in ((), (directory,)):
+                with self.subTest(members=members), self.assertRaisesRegex(ValueError, "empty archive"):
+                    unpack(*members)
+                self.assertTrue(original.is_file())
+            unpack(directory, tarfile.TarInfo("test-1/src/new.rs"))
+            self.assertFalse(original.exists())
+            self.assertTrue((root / "test/src/new.rs").is_file())
+
+    def test_windows_install_failure_restores_previous_tree(self):
+        with tempfile.TemporaryDirectory() as d:
+            dest = Path(d) / "renderer"
+            dest.mkdir()
+            (dest / "lib.rs").write_bytes(b"original")
+            with tempfile.TemporaryDirectory(dir=d) as temp:
+                staged = Path(temp) / "renderer"
+                staged.mkdir()
+                with (patch.object(sys, "platform", "win32"),
+                      patch.object(Path, "replace", side_effect=PermissionError("busy")),
+                      self.assertRaisesRegex(PermissionError, "busy")):
+                    qualify.install_tree(staged, dest)
+            self.assertEqual((dest / "lib.rs").read_bytes(), b"original")
 
     def test_locked_archive(self):
         with tempfile.TemporaryDirectory() as d:
@@ -984,7 +1004,7 @@ class NativeInput(unittest.TestCase):
         driver.send.assert_called_once_with(42, "probe", 813, 603)
 
     def run_protocol(self, driver, fail=None, platform="linux", ready="ready,1,573,513,English (US)",
-                     output=None):
+                     output=None, trailing=()):
         rows = Path("evidence/m0a/wslg-anchored/focus.csv").read_text().splitlines()
         done = threading.Event()
 
@@ -999,6 +1019,7 @@ class NativeInput(unittest.TestCase):
                 fields = line.split(",")
                 fields[2] = str(1000 * int(fields[1]))
                 yield ",".join(fields) + ",true"
+            yield from trailing
 
         app = Mock(pid=42, stdout=observations())
         app.poll.return_value = None
@@ -1055,6 +1076,11 @@ class NativeInput(unittest.TestCase):
         self.assertEqual(rows[0]["probe_y"], "512.5")
         self.assertEqual([row["send_jitter_us"] for row in rows[1:4]], ["4000", "-4000", "0"])
         self.assertGreater(int(rows[1]["round_trip_us"]), 20_000_000)
+
+    def test_blank_line_is_not_eof(self):
+        for trailing in (("\n",), (" \r\n", "unexpected observation\n")):
+            with self.subTest(trailing=trailing), self.assertRaisesRegex(ValueError, "extra observations"):
+                self.run_protocol(Mock(), trailing=trailing)
 
     def test_failed_release_preserves_observations_and_send_error(self):
         driver = Mock()

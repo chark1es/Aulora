@@ -207,21 +207,24 @@ def check(row, step, sent_us):
 
 def replay(app, driver, origin):
     lines = queue.Queue()
+    eof = object()
 
     def read():
         try:
             for line in app.stdout:
                 lines.put((line.strip(), time.perf_counter_ns()))
         finally:
-            lines.put(("", 0))
+            lines.put((eof, 0))
 
     def receive(stage):
         try:
             line, timestamp = lines.get(timeout=5)
         except queue.Empty:
             raise ValueError(f"timed out waiting for {stage}") from None
-        if not line:
+        if line is eof:
             raise ValueError(f"app closed during {stage}")
+        if not line:
+            raise ValueError(f"blank line during {stage}")
         return line, timestamp
 
     threading.Thread(target=read, daemon=True).start()
@@ -296,7 +299,7 @@ def replay(app, driver, origin):
             extra, _ = lines.get(timeout=2)
         except queue.Empty:
             raise ValueError("missing end of app observation stream") from None
-        if status != 0 or extra:
+        if status != 0 or extra is not eof:
             raise ValueError("app failure or extra observations")
     finally:
         original = sys.exception()
