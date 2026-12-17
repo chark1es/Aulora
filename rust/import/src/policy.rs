@@ -3,6 +3,8 @@ use super::*;
 
 use std::collections::HashSet;
 
+const ADMINISTRATOR: u64 = 1 << 22;
+
 fn role_id(role: &V) -> Result<&str> {
     text(role, if role["key"].is_null() { "_id" } else { "key" })
 }
@@ -57,14 +59,15 @@ fn permissions(user: &V, resources: &V, channel: &V) -> Result<u64> {
         return Ok(u64::MAX);
     }
     let (held, mut bits) = grants(user, resources)?;
-    if bits & (1 << 22) != 0 {
+    if bits & ADMINISTRATOR != 0 {
         return Ok(u64::MAX);
     }
-    if let Some(category) = channel.get("categoryId") {
-        let parent = array(resources, "categories")?
+    if let Some(category) = channel.get("categoryId")
+        && resources.get("categories").is_some()
+        && let Some(parent) = array(resources, "categories")?
             .iter()
             .find(|r| r["_id"] == *category)
-            .context("category")?;
+    {
         bits = overwrite(user, &held, parent, bits)?;
     }
     if channel.is_null() {
@@ -114,7 +117,7 @@ fn scoped(user: &V, resources: &V, files: &V, case: &V, group: &str) -> Result<b
         return Ok(false);
     }
     let flag = if group == "override" { 4096 } else { 1 };
-    Ok(permissions(user, resources, channel)? & flag != 0)
+    Ok(permissions(user, resources, channel)? & (flag | ADMINISTRATOR) != 0)
 }
 
 pub async fn decisions(pool: &PgPool, users: &V, files: &V, cases: &V) -> Result<V> {
@@ -137,11 +140,61 @@ pub async fn decisions(pool: &PgPool, users: &V, files: &V, cases: &V) -> Result
 mod tests {
     use super::*;
     #[test]
+    fn administrator_from_each_override_scope_grants_send() -> Result<()> {
+        let user = json!({"uid":"u","member":true,"roles":["r"]});
+        let case = json!({"group":"override"});
+        for (kind, id) in [("role", "r"), ("member", "u")] {
+            for scope in ["categories", "channels"] {
+                let mut resources = json!({
+                    "roles":[{"key":"r","permissions":0}],
+                    "categories":[{"_id":"parent","overrides":[]}],
+                    "channels":[{"categoryId":"parent","overrides":[]}]
+                });
+                assert!(!allowed(&user, &resources, &V::Null, &case, 0)?);
+                resources[scope][0]["overrides"] = json!([{
+                    "targetType":kind,"targetId":id,"allow":ADMINISTRATOR,"deny":4096
+                }]);
+                assert!(allowed(&user, &resources, &V::Null, &case, 0)?);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn deleted_category_keeps_channel_overrides() -> Result<()> {
+        let user = json!({"uid":"u","roles":[]});
+        let channel = json!({"categoryId":"removed","overrides":[
+            {"targetType":"member","targetId":"u","allow":4,"deny":1}
+        ]});
+        let resources = json!({"roles":[{"key":"@everyone","permissions":1}]});
+        assert_eq!(permissions(&user, &resources, &channel)?, 4);
+        Ok(())
+    }
+
+    #[test]
     fn expiry_is_exclusive() -> Result<()> {
         let user = json!({"bans":[{"expiresAt":8000},{"expiresAt":9000}]});
         let case = json!({"group":"ban"});
         assert!(!allowed(&user, &V::Null, &V::Null, &case, 8999)?);
         assert!(allowed(&user, &V::Null, &V::Null, &case, 9000)?);
+        Ok(())
+    }
+
+    #[test]
+    fn download_requires_both_view_permission_and_no_active_ban() -> Result<()> {
+        let mut user = json!({"uid":"u","member":true,"roles":[],"bans":[{"expiresAt":10}]});
+        let resources = json!({
+            "roles":[{"key":"@everyone","permissions":1}],
+            "channels":[{"_id":"c","overrides":[
+                {"targetType":"member","targetId":"denied","allow":0,"deny":1}
+            ]}]
+        });
+        let files = json!({"file001":{"channelId":"c"}});
+        let case = json!({"group":"attachment","resource":0});
+        assert!(!allowed(&user, &resources, &files, &case, 9)?);
+        assert!(allowed(&user, &resources, &files, &case, 10)?);
+        user["uid"] = json!("denied");
+        assert!(!allowed(&user, &resources, &files, &case, 10)?);
         Ok(())
     }
 
