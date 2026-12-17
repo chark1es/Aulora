@@ -47,6 +47,14 @@ pub(super) enum Saving {
 }
 
 impl Connection {
+    fn stall_message(&self) -> &'static str {
+        if self.blocked {
+            STORAGE_BLOCKED
+        } else {
+            STORAGE_STALLED
+        }
+    }
+
     pub(super) fn delivery(&self, index: usize) -> Delivery {
         let Some((author, id)) = self.keys.get(index) else {
             return Delivery::Sent;
@@ -289,8 +297,7 @@ impl Shell {
         let link = live.link;
         let text = match link {
             Link::PurgeFailed => PURGE_FAILED,
-            Link::Online if live.blocked => STORAGE_BLOCKED,
-            Link::Online if live.stalled => STORAGE_STALLED,
+            Link::Online if live.stalled => live.stall_message(),
             _ if live.saving.is_some() && live.uncertain => RETRYING_SAVE,
             _ if live.saving.is_some() => "Saving…",
             Link::Online => "",

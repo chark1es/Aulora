@@ -34,10 +34,7 @@ fn overwrite(user: &V, held: &HashSet<&str>, resource: &V, mut bits: u64) -> Res
     Ok(bits)
 }
 
-fn permissions(user: &V, resources: &V, channel: &V) -> Result<u64> {
-    if user["owner"] == true {
-        return Ok(u64::MAX);
-    }
+fn grants<'a>(user: &'a V, resources: &'a V) -> Result<(HashSet<&'a str>, u64)> {
     let mut held = array(user, "roles")?
         .iter()
         .map(|id| id.as_str().context("role id"))
@@ -52,6 +49,14 @@ fn permissions(user: &V, resources: &V, channel: &V) -> Result<u64> {
             bits |= role["permissions"].as_u64().context("role bits")?;
         }
     }
+    Ok((held, bits))
+}
+
+fn permissions(user: &V, resources: &V, channel: &V) -> Result<u64> {
+    if user["owner"] == true {
+        return Ok(u64::MAX);
+    }
+    let (held, mut bits) = grants(user, resources)?;
     if bits & (1 << 22) != 0 {
         return Ok(u64::MAX);
     }

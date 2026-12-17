@@ -41,6 +41,18 @@ fn validate(data: &V) -> Result<()> {
     Ok(())
 }
 
+async fn membership(db: &mut PgConnection, row: &V) -> Result<()> {
+    if row["member"].as_bool().context("membership")? {
+        query("INSERT INTO members(name,workspace) VALUES ($1,'identity')")
+            .bind(text(row, "uid")?)
+            .execute(&mut *db)
+            .await?;
+    } else {
+        ensure!(array(row, "roles")?.is_empty() && !array(row, "bans")?.is_empty());
+    }
+    Ok(())
+}
+
 async fn account(db: &mut PgConnection, row: &V) -> Result<()> {
     let id = text(row, "id")?;
     let uid = text(row, "uid")?;
@@ -53,14 +65,7 @@ async fn account(db: &mut PgConnection, row: &V) -> Result<()> {
     };
     let roles: Vec<String> = serde_json::from_value(row["roles"].clone())?;
     let protection = protections::protection(row)?;
-    if row["member"].as_bool().context("membership")? {
-        query("INSERT INTO members(name,workspace) VALUES ($1,'identity')")
-            .bind(uid)
-            .execute(&mut *db)
-            .await?;
-    } else {
-        ensure!(roles.is_empty() && !array(row, "bans")?.is_empty());
-    }
+    membership(db, row).await?;
     query("INSERT INTO identities VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)")
         .bind(id)
         .bind(uid)

@@ -42,6 +42,16 @@ fn check_user(row: &V, source: &V, keys: &V, ms: u64) -> Result<V> {
     } else {
         ensure!(row["issuer"] == ISSUER && row["subject"] == source["credential"]["accountId"]);
     }
+    check_factor(row, source, keys, proof, ms)?;
+    let bans = check_bans(row, source)?;
+    Ok(
+        json!({"id":id,"email":row["email"],"owner":row["owner"],"issuer":row["issuer"],
+        "subject":row["subject"],"roles":row["roles"],"bans":bans,"member":row["member"],"totp":row["factor_state"]=="verified",
+        "recovery":row["factor"]["recovery"],"passwordVerified":!row["password_hash"].is_null()}),
+    )
+}
+
+fn check_factor(row: &V, source: &V, keys: &V, proof: &V, ms: u64) -> Result<()> {
     let factor = &row["factor"];
     let p = protections::protection(source)?;
     ensure!(row["factor_state"] == p.state && factor.is_null() == source["factor"].is_null());
@@ -58,12 +68,7 @@ fn check_user(row: &V, source: &V, keys: &V, ms: u64) -> Result<V> {
             crypto::factor(keys, proof, factor, ms)?;
         }
     }
-    let bans = check_bans(row, source)?;
-    Ok(
-        json!({"id":id,"email":row["email"],"owner":row["owner"],"issuer":row["issuer"],
-        "subject":row["subject"],"roles":row["roles"],"bans":bans,"member":row["member"],"totp":p.state=="verified",
-        "recovery":factor["recovery"],"passwordVerified":!row["password_hash"].is_null()}),
-    )
+    Ok(())
 }
 
 async fn check_recovery(pool: &PgPool, id: &str, keys: &V) -> Result<()> {
