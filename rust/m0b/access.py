@@ -22,10 +22,10 @@ async def policy_checks(cert, sql, token, sender):
         require(ready == {"type": "Ready", "cursor": 1000}, "bad resume boundary")
         await ws.send_json({"type": "Replay", "cursor": -1})
         require(await ws.receive_json(timeout=3) == {"type": "Invalid"}, "negative cursor")
-        sql("DELETE FROM grants WHERE member='theo' AND channel='design'")
+        sql("CALL revoke_access('theo','grant')")
         try:
             require(await ws.receive_json(timeout=3) == {"type": "Denied"}, "stale grant")
             await ws.send_json({"type": "Replay", "cursor": 999})
             require(await ws.receive_json(timeout=3) == {"type": "Denied"}, "revoked replay")
         finally:
-            sql("INSERT INTO grants VALUES ('theo','design')")
+            sql("UPDATE grants SET revoked_at=NULL WHERE member='theo' AND channel='design'")

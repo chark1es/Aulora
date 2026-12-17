@@ -1,10 +1,12 @@
 mod auth;
+mod delivery;
 mod socket;
 mod store;
 
 use aulora_protocol::{CONFIG, DISCOVERY, SYNC, config, discovery};
-pub use auth::{Session, finish_delivery};
+pub use auth::Session;
 use axum::{Json, Router, routing::get};
+pub use delivery::{Delivery, reclaim};
 use sqlx::{
     PgPool,
     migrate::{Migration, MigrationType, Migrator},
@@ -22,7 +24,17 @@ pub async fn migrate(pool: &PgPool) -> anyhow::Result<()> {
         false,
     );
     Migrator {
-        migrations: vec![migration].into(),
+        migrations: vec![
+            migration,
+            Migration::new(
+                2,
+                "revocation".into(),
+                MigrationType::Simple,
+                include_str!("../migrations/0002_revocation.sql").into(),
+                false,
+            ),
+        ]
+        .into(),
         ..Migrator::DEFAULT
     }
     .run(pool)

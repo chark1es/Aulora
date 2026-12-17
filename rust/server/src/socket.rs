@@ -128,14 +128,13 @@ impl Peer {
         }
     }
 
-    // The committed FK references fence policy changes until the send completes,
-    // including timeout and socket errors. Only this peer waits for its socket.
+    // The guard retries cleanup on failure or cancellation. A crash leaves a bounded lease.
     async fn deliver(&mut self, item: Reply) -> anyhow::Result<bool> {
         if item != Reply::Denied
-            && let Some(id) = self.user.begin_delivery(&self.state.pool).await?
+            && let Some(guard) = self.user.begin_delivery(&self.state.pool).await?
         {
-            let result = self.reply(item).await;
-            crate::finish_delivery(&self.state.pool, id).await?;
+            let result = guard.write(self.reply(item)).await;
+            guard.finish().await?;
             result?;
             return Ok(true);
         }

@@ -1,3 +1,4 @@
+use crate::delivery::{Delivery, INSTANCE};
 use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgPool};
 
@@ -13,6 +14,7 @@ const ACCESS: &str = "SELECT 1 FROM sessions s
     JOIN grants g ON g.member=m.name
     JOIN channels c ON c.id=g.channel AND c.workspace=m.workspace
     WHERE s.token_hash=$1 AND s.member=$2 AND g.channel='design'
+    AND s.revoked_at IS NULL AND m.revoked_at IS NULL AND g.revoked_at IS NULL
     AND s.expires>clock_timestamp() AND floor(extract(epoch FROM s.expires))::bigint=$3";
 
 impl Session {
@@ -20,7 +22,7 @@ impl Session {
         let token_hash = Sha256::digest(token).to_vec();
         let row = sqlx::query_as::<_, (String, i64)>(
             "SELECT member, floor(extract(epoch FROM expires))::bigint
-             FROM sessions WHERE token_hash=$1 AND expires>clock_timestamp()",
+             FROM sessions WHERE token_hash=$1 AND revoked_at IS NULL AND expires>clock_timestamp()",
         )
         .bind(&token_hash)
         .fetch_optional(pool)
@@ -49,29 +51,27 @@ impl Session {
             .is_some())
     }
 
-    pub async fn begin_delivery(&self, pool: &PgPool) -> Result<Option<i64>, sqlx::Error> {
+    pub async fn begin_delivery(&self, pool: &PgPool) -> Result<Option<Delivery>, sqlx::Error> {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
         let mut tx = pool.begin().await?;
         if !self.allowed(&mut tx, true).await? {
             return Ok(None);
         }
         let id = sqlx::query_scalar(
-            "INSERT INTO deliveries(token_hash,member,expires,workspace,channel)
-             SELECT token_hash,member,expires,workspace,'design'
+            "INSERT INTO deliveries(token_hash,member,expires,workspace,channel,instance_id)
+             SELECT token_hash,member,expires,workspace,'design',$2
              FROM sessions JOIN members ON member=name WHERE token_hash=$1
              RETURNING id",
         )
         .bind(&self.token_hash)
+        .bind(&*INSTANCE)
         .fetch_one(&mut *tx)
         .await?;
         tx.commit().await?;
-        Ok(Some(id))
+        Ok(Some(Delivery {
+            id,
+            pool: pool.clone(),
+            deadline,
+        }))
     }
-}
-
-pub async fn finish_delivery(pool: &PgPool, id: i64) -> Result<(), sqlx::Error> {
-    sqlx::query("DELETE FROM deliveries WHERE id=$1")
-        .bind(id)
-        .execute(pool)
-        .await?;
-    Ok(())
 }

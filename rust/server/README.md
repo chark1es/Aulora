@@ -24,8 +24,8 @@ python -B m0b/run.py --diagnostic --sender mira
 python -B m0b/provenance.py --verify
 ```
 
-Use a new database name and URL for every run. Discard pre-change synthetic
-databases and state directories. Migration 0001 now creates an empty schema.
+Use a new database name and URL for every run. Stop older server processes before
+applying migration 0002, which retires their outstanding writes.
 The recovery test quits a client offline, starts another with its outbox,
 checks the single committed operation, then disconnects, revokes the session
 and verifies denial and purge. Use `--sender theo` to reverse the diagnostic.
@@ -107,17 +107,34 @@ and outbox and stops the worker. Restart with a new session to reconnect.
   once per second for missed wakes and revocations. Initial and gap snapshots
   read 100 messages and the head together under read-only REPEATABLE READ.
   The explicitly sized 32-connection pool includes the listener.
-- Before writing a protected frame the server takes shared session, membership
-  and grant locks and a channel key-share lock. Revocation that wins first
-  denies delivery. Otherwise a committed delivery row references the exact
-  policy keys, including expiry and workspace. Foreign keys prevent a conflicting
-  change from committing until the two-second socket write finishes or fails
-  and the row is removed. No SQL transaction or connection spans that write.
-  Concurrent readers proceed independently. Delivery means handing the frame
-  to the socket. Bytes already in flight can arrive later.
-  Retry a conflicting revocation (SQLSTATE 23503) after the writer drains.
-  A process crash or failed cleanup leaves a blocking row. Stop the sole
-  synthetic server and discard the disposable database before a fresh run.
+## Delivery and revocation ordering
+
+Use a top-level `CALL revoke_access('theo','grant')`, or pass `'member'` for
+membership and `'session'` with a third bytea token digest for a single session.
+Keep the soft-revoked rows. Only regrant after the call returns successfully.
+
+1. A delivery takes shared locks on session, member and grant, checks expiry
+   and all three revocation markers, and commits a five-second lease before
+   writing. No database connection is held while the socket stalls. The
+   two-second write deadline starts **before** authorization. An already
+   authorized frame may therefore be written up to two seconds after ordinary
+   session expiry. Each poll checks the deadline, including after a late commit.
+2. The revoker updates the relevant marker. Its lock conflicts with the
+   shared locks. Earlier transactions finish publishing their leases or roll
+   back. Later checks see the marker and cannot start another delivery.
+   This first commit closes admission. It does not signal completion.
+3. The procedure waits for the finite set of live leases to drain, deletes
+   expired rows and returns. Only this final commit completes revocation.
+   A two-second policy lock timeout or eight-second drain deadline fails the
+   call explicitly. Retry the same call on failure. No new deliveries extend
+   the drain. Delivery means handing bytes to the socket. Previously handed-off
+   bytes can arrive later. Leases assume stable clocks and a running system
+   where a nonblocking socket poll completes within the three-second margin.
+4. A drop guard retries failed or cancelled cleanup. The server locks a
+   writable sibling file named `aulora-server.instance` for its lifetime.
+   Startup retires the previous random ID from that exclusive slot and only
+   expired leases from other instances. Crash recovery also works without a
+   restart because the revoker itself reclaims expired leases.
 
 ## Evidence and later benchmarks
 
