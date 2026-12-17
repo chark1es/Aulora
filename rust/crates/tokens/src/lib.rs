@@ -57,8 +57,15 @@ pub enum Weight {
 pub const fn space(units: u16) -> f32 {
     (units * 4) as f32
 }
-pub const SIDEBAR_WIDTH: f32 = space(58);
-pub const DRIVE_WIDTH: f32 = space(140);
+pub const DIRECTORY_WIDTH: f32 = space(56);
+pub const RAIL_WIDTH: f32 = space(16);
+pub const SERVER_WIDTH: f32 = space(14);
+pub const CONVERSATION_MIN: f32 = space(130);
+pub const DANGER: Color = Color(0xff8f80);
+pub const SCRIM_RGBA: u32 = 0x0b0c0eb3;
+pub const THREAD_INK: Color = Color(0xa95f37);
+pub const PANE_FOCUS: Color = ACCENT;
+pub const COPY_LINE: f32 = 22.;
 pub const STATUS_BORDER: f32 = 2.;
 
 #[cfg(test)]

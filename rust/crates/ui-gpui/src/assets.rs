@@ -63,6 +63,8 @@ pub fn icon(name: &str) -> Svg {
         "plus" => include_bytes!("../assets/plus.svg"),
         "wave" => include_bytes!("../assets/wave.svg"),
         "mic" => include_bytes!("../assets/mic.svg"),
+        "hangup" => include_bytes!("../assets/hangup.svg"),
+        "headphones" => include_bytes!("../assets/headphones.svg"),
         "settings" => include_bytes!("../assets/settings.svg"),
         "people" => include_bytes!("../assets/people.svg"),
         "pin" => include_bytes!("../assets/pin.svg"),
