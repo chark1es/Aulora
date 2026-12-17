@@ -1,4 +1,4 @@
-//! M0a desktop shell. No transport, authentication or document editing.
+//! M0a desktop shell. Optional synthetic M0b stream.
 mod assets;
 mod chat;
 mod commands;
@@ -220,6 +220,7 @@ pub struct Shell {
     tick: thread::Endpoint,
     anchor: thread::Endpoint,
     input: Entity<input::TextInput>,
+    live: Option<chat::Connection>,
     messages: Vec<chat::Message>,
     incoming: bool,
     prepended: bool,
@@ -294,7 +295,7 @@ impl Shell {
         let panes = Self::pane_handles(window, cx);
         let input = input::input(cx, "Message #design-review");
         window.focus(&input.focus_handle(cx), cx);
-        let messages = chat::fixture();
+        let live = chat::Connection::open(cx);
         let mut shell = Self {
             workspace: fixture::workspace(),
             saved_ratio: INITIAL_RATIO,
@@ -319,7 +320,8 @@ impl Shell {
             divider: cx.focus_handle().tab_stop(true),
             tick: Default::default(),
             anchor: Default::default(),
-            messages,
+            messages: live.as_ref().map_or_else(chat::fixture, |_| vec![]),
+            live,
             incoming: false,
             prepended: false,
             server_list: false,

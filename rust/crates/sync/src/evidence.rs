@@ -5,6 +5,7 @@ use std::time::Duration;
 use tokio_tungstenite::tungstenite::Message;
 
 pub async fn probes(endpoint: &Endpoint) -> Result<()> {
+    tokio::time::sleep(Duration::from_secs(2)).await;
     let mut ws = endpoint.socket("/probe").await?;
     let mut interval = tokio::time::interval(Duration::from_secs(1));
     for burst in 0..600 {

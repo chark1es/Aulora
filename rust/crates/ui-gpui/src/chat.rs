@@ -1,6 +1,8 @@
 use super::*;
 
 mod channel;
+mod live;
+pub(super) use live::Connection;
 
 pub(super) fn view_id(tab: Tab, name: &'static str) -> SharedString {
     if tab == DESIGN {
@@ -48,7 +50,7 @@ pub(super) struct Message {
     id: usize,
     author: usize,
     time: SharedString,
-    body: &'static str,
+    body: SharedString,
     attachment: bool,
     reactions: bool,
 }
@@ -61,7 +63,7 @@ pub(super) fn fixture() -> Vec<Message> {
             id: i,
             author: (seed >> 30) as usize,
             time: format!("June {} · {:02}:{:02}", 3 + i / 48, i % 48 / 2, i % 2 * 30).into(),
-            body: HISTORY[seed as usize % HISTORY.len()],
+            body: HISTORY[seed as usize % HISTORY.len()].into(),
             attachment: seed.is_multiple_of(23),
             reactions: seed.is_multiple_of(7),
         });
@@ -71,7 +73,7 @@ pub(super) fn fixture() -> Vec<Message> {
             id: 996 + author,
             author,
             time: time.into(),
-            body,
+            body: body.into(),
             attachment: author == 0,
             reactions: author == 0 || author == 3,
         });
@@ -181,7 +183,7 @@ impl Shell {
                     id: 1000,
                     author: 0,
                     time: "10:29 AM".into(),
-                    body: "Looks good!",
+                    body: "Looks good!".into(),
                     attachment: false,
                     reactions: false,
                 },
@@ -194,7 +196,7 @@ impl Shell {
                     id: 1001,
                     author: 1,
                     time: "June 2 · 23:30".into(),
-                    body: "Earlier trail notes.",
+                    body: "Earlier trail notes.".into(),
                     attachment: false,
                     reactions: false,
                 },
@@ -211,7 +213,7 @@ impl Shell {
         cx.notify();
     }
     fn message_text(msg: &Message) -> StyledText {
-        StyledText::new(msg.body).with_highlights(msg.body.match_indices("@Nina").map(
+        StyledText::new(msg.body.clone()).with_highlights(msg.body.match_indices("@Nina").map(
             |(start, name)| {
                 (
                     start..start + name.len(),
@@ -284,6 +286,9 @@ impl Shell {
         div()
             .text_size(fs(FontSize::Copy))
             .line_height(px(t::COPY_LINE))
+            .when_some(self.visible_marker(i), |x, marker| {
+                x.relative().child(marker)
+            })
             .when(i != 997, |x| x.child(Self::message_text(msg)))
             .when(i == 997, |x| {
                 x.child("The contour lines are much easier to read now.")

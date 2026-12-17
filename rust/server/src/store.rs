@@ -48,6 +48,9 @@ async fn write(pool: &PgPool, user: &Session, cmd: &Send) -> Result<Reply, Error
     }
     let seq = append(&mut tx, user, cmd).await?;
     tx.commit().await?;
+    if std::env::var_os("M0B_MEASURE").is_some() {
+        eprintln!("commit,{id},{seq}");
+    }
     Ok(Reply::Ack { id, seq })
 }
 

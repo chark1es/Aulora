@@ -343,8 +343,10 @@ impl Render for Shell {
         {
             self.directory_overlay = None;
         }
+        let marker = self.live.as_mut().and_then(|live| live.frame(w));
         let body = self.workspace_body(width, w, cx);
         self.application(body, w, cx)
+            .when_some(marker, |x, m| x.child(m))
             .when_some(sample, |x, sample| {
                 x.child(
                     canvas(|_, _, _| (), move |_, _, _, _| sample.finish())

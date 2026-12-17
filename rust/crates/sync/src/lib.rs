@@ -1,5 +1,6 @@
 //! Bounded synthetic client. The same worker drives the desktop and M0b workload.
 mod evidence;
+mod journal;
 mod network;
 use anyhow::{Result, bail, ensure};
 pub use aulora_protocol::Row;
@@ -39,6 +40,9 @@ impl Live {
     pub fn open() -> Option<Self> {
         let url = std::env::var("M0B_ORIGIN").ok()?;
         let endpoint = Arc::new(Endpoint::load(&url).expect("invalid synthetic endpoint"));
+        let journal =
+            journal::Journal::open(url, &endpoint.author).expect("synthetic state directory");
+        let outbox = journal.load().expect("invalid outbox");
         let measure = std::env::var_os("M0B_MEASURE").is_some();
         let (commands, rx) = mpsc::channel(32);
         let (tx, updates) = mpsc::channel(128);
@@ -66,7 +70,8 @@ impl Live {
                     rx,
                     tx,
                     cursor: None,
-                    outbox: BTreeMap::new(),
+                    outbox,
+                    journal,
                     measure,
                 }
                 .run()
@@ -101,6 +106,7 @@ struct Worker {
     tx: mpsc::Sender<Update>,
     cursor: Option<i64>,
     outbox: BTreeMap<String, Pending>,
+    journal: journal::Journal,
     measure: bool,
 }
 
@@ -108,6 +114,13 @@ async fn write(ws: &mut Socket, cmd: Command) -> Result<()> {
     let text = serde_json::to_string(&cmd)?;
     timeout(Duration::from_secs(3), ws.send(Message::Text(text.into()))).await??;
     Ok(())
+}
+
+async fn read(ws: &mut Socket) -> Result<Reply> {
+    let Some(Ok(Message::Text(text))) = ws.next().await else {
+        bail!("disconnected")
+    };
+    Ok(serde_json::from_str(&text)?)
 }
 
 impl Worker {
@@ -125,33 +138,40 @@ impl Worker {
 
     async fn session(&mut self) -> Result<()> {
         let mut ws = timeout(Duration::from_secs(8), self.endpoint.connect()).await??;
+
+        let Reply::Welcome { epoch, author } = read(&mut ws).await? else {
+            bail!("expected welcome")
+        };
+        ensure!(author == self.endpoint.author && epoch > 0);
+        write(
+            &mut ws,
+            Command::Subscribe {
+                cursor: self.cursor,
+            },
+        )
+        .await?;
+        self.process(ws, epoch).await
+    }
+
+    async fn process(&mut self, mut ws: Socket, epoch: i64) -> Result<()> {
         let mut tick = tokio::time::interval(Duration::from_millis(20));
-        let mut epoch = None;
         let mut ready = false;
         loop {
             tokio::select! {
-                msg=ws.next()=>{
-                    let Some(Ok(Message::Text(text)))=msg else {bail!("disconnected")};
-                    match serde_json::from_str(&text)?{
-                        Reply::Welcome{epoch:value,author}=>{
-                            ensure!(author==self.endpoint.author && epoch.is_none() && value>0);
-                            epoch=Some(value);
-                            write(&mut ws,Command::Subscribe{cursor:self.cursor}).await?;
-                        }
-                        Reply::Ready{cursor}=>{
-                            ensure!(epoch.is_some() && self.cursor==Some(cursor));
-                            ready=true;
-                            if self.measure{eprintln!("ready,{cursor}")}
-                        }
-                        Reply::Denied=>{
-                            self.tx.send(Update::Denied).await?;
-                            return Ok(())
-                        }
-                        msg=>self.receive(msg).await?,
+                msg=read(&mut ws)=>match msg? {
+                    Reply::Ready{cursor}=>{
+                        ensure!(self.cursor==Some(cursor));
+                        ready=true;
+                        if self.measure{eprintln!("ready,{cursor}")}
                     }
-                }
+                    Reply::Denied=>{
+                        self.tx.send(Update::Denied).await?;
+                        return Ok(())
+                    }
+                    msg=>self.receive(msg).await?,
+                },
                 Some((id,body))=self.rx.recv(), if ready && self.outbox.len()<32=>{
-                    self.enqueue(Send{id,body,epoch:epoch.unwrap()}).await?;
+                    self.enqueue(Send{id,body,epoch}).await?;
                 }
                 _=tick.tick(), if ready=>self.flush(&mut ws).await?,
                 _=self.tx.closed()=>return Ok(()),
@@ -174,6 +194,11 @@ impl Worker {
                 due: Instant::now(),
             },
         );
+        if self.journal.save(&self.outbox).is_err() {
+            self.outbox.remove(&row.id);
+            self.tx.send(Update::Failed).await?;
+            return Ok(());
+        }
         self.tx.send(Update::Insert(row)).await?;
         Ok(())
     }
@@ -214,9 +239,11 @@ impl Worker {
                     eprintln!("ack,{id},{seq}")
                 }
                 self.outbox.remove(&id);
+                self.journal.save(&self.outbox)?;
             }
             Reply::Conflict { id } | Reply::Expired { id } => {
                 self.outbox.remove(&id);
+                self.journal.save(&self.outbox)?;
                 self.tx.send(Update::Failed).await?;
             }
             _ => bail!("invalid response"),

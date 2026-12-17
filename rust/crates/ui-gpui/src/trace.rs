@@ -184,6 +184,28 @@ pub fn report_build_info(desktop_debug: bool) -> bool {
     false
 }
 
+// M0b tags ordinary live renders without running the M0a animation workload.
+pub(super) fn live_frame(w: &mut Window, id: usize) {
+    if id == 0 {
+        let capture = presentation::Presentation::new(w).expect("presentation unavailable");
+        CAPTURE.set(Some(capture));
+        eprintln!("window=1 surface_generation=1");
+    }
+    if FRAME.replace(Some(id)).is_some() {
+        eprintln!("capture-error,missing submission")
+    }
+    with_capture(|capture| {
+        capture.poll();
+        let before = aulora_sync::now();
+        let native = capture.elapsed_ns();
+        eprintln!("conversion,{id},{before},{native},{}", aulora_sync::now());
+    });
+}
+
+pub(super) fn poll_live() {
+    with_capture(|capture| capture.poll());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
