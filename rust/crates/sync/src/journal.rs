@@ -1,6 +1,6 @@
 //! Single writer per synthetic profile. No network or async waits under its mutex.
 use super::{Command, Row, Send, Update};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -31,6 +31,7 @@ pub struct Journal {
     entries: Vec<Entry>,
     denied: bool,
     lock: fs::File,
+    replace_pending: bool,
     sync_pending: bool,
     awaiting_save: bool,
     #[cfg(test)]
@@ -97,6 +98,7 @@ impl Journal {
             entries,
             denied,
             lock,
+            replace_pending: false,
             sync_pending: false,
             awaiting_save: false,
             #[cfg(test)]
@@ -189,6 +191,7 @@ impl Journal {
     fn publish(&mut self, next: Vec<Entry>) -> Result<()> {
         self.replace(Some(&next))?;
         self.entries = next;
+        self.replace_pending = false;
         self.sync_pending = true;
         Ok(())
     }
@@ -199,6 +202,11 @@ impl Journal {
     }
 
     fn finish_sync(&mut self) -> Result<()> {
+        if self.replace_pending {
+            self.replace(Some(&self.entries))?;
+            self.replace_pending = false;
+            self.sync_pending = true;
+        }
         if self.sync_pending {
             self.sync_directory()?;
             self.sync_pending = false;
@@ -293,29 +301,29 @@ impl Journal {
         Ok(commands)
     }
 
-    pub fn resolve(&mut self, id: &str, state: Option<State>) -> Result<bool> {
-        let mut next = self.entries.clone();
-        let Some(i) = next.iter().position(|e| e.cmd.id == id) else {
-            return Ok(false);
+    pub fn resolve(&mut self, id: &str, state: Option<State>) -> bool {
+        let Some(i) = self.entries.iter().position(|e| e.cmd.id == id) else {
+            return false;
         };
         if let Some(state) = state {
-            let from = next[i].state;
+            let from = self.entries[i].state;
             if !matches!(
                 (from, state),
                 (State::Queued, State::Checking | State::Failed)
                     | (State::Checking, State::Absent | State::Failed)
             ) {
-                return Ok(false);
+                return false;
             }
-            next[i].state = state;
-            next[i].due = Instant::now();
+            self.entries[i].state = state;
+            self.entries[i].due = Instant::now();
         } else {
-            next.remove(i);
+            self.entries.remove(i);
         }
-        self.publish(next)?;
-        // The rename took effect. Retry directory sync before the next send.
+        // Keep the server's decision in memory. On failure due() backs off
+        // and retries the journal replacement or sync before the next send.
+        self.replace_pending = true;
         let _ = self.finish_sync();
-        Ok(true)
+        true
     }
 
     fn mark_denied(&self) -> Result<()> {
@@ -332,7 +340,12 @@ impl Journal {
     }
 
     pub fn deny(&mut self) -> Result<()> {
+        self.purge().context(crate::PURGE_FAILED)
+    }
+
+    fn purge(&mut self) -> Result<()> {
         self.denied = true;
+        self.replace_pending = false;
         self.awaiting_save = false;
         self.sync_pending = false;
         self.entries.clear();
@@ -355,7 +368,7 @@ impl Journal {
 
     pub fn authorize(&mut self) -> Result<()> {
         if self.denied {
-            // Never resurrect a pre-revocation journal, even on reauthorization.
+            // Only a denial observed here or recovered from disk triggers this reset.
             self.save(Vec::new())?;
             self.lock.set_len(0)?;
             self.lock.sync_all()?;

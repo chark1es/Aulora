@@ -27,8 +27,10 @@ python -B m0b/provenance.py --verify --strict --local-capture mira
 Use a new database name and URL for every run. Stop older server processes before
 applying migration 0002, which retires their outstanding writes. Migration
 0003 changes the session foreign key and installs a drain trigger. Migration
-0004 skips the drain for renewals that leave the session active. Run
-session changes at PostgreSQL’s default READ COMMITTED isolation.
+0004 skips the drain when `NEW.expires >= OLD.expires AND NEW.expires > now()`.
+This includes extending an already-expired session into the future. No
+existing lease loses time, and earlier writes remain capped by the original
+expiry. Run session changes at PostgreSQL’s default READ COMMITTED isolation.
 The recovery test quits a client offline, starts another with its outbox,
 checks the single committed operation, then disconnects, revokes the session
 and verifies denial and purge. Use `--sender theo` to reverse the diagnostic.
@@ -83,34 +85,48 @@ If directory sync fails, the composer retains the draft, blocks duplicate
 submission and shows a storage retry notice. The writer retries independently
 of the connection, backing off from 100 ms to five seconds. Only a confirmed
 save clears the unchanged draft and releases the original ID for sending.
-The draft is in memory. Copy it before quitting if storage is still uncertain.
+If you quit while storage is uncertain, check the timeline after restart
+before resending. A normal quit usually preserves the renamed journal, so
+the client restores and sends the original operation.
 Offline operations bind the server epoch durably before their first send.
 Restart restores the same origin, body, state, ID and any bound epoch. Cursor and projection live in memory. A process restart
 loads a fresh tail. A transport reconnect resumes at the last applied sequence.
 The surrounding server switcher, channels and account UI remain fixtures.
 Your own messages show Waiting to send while there is no session and
-Sending… until an Ack or echo confirms them. A Conflict shows Not sent
+Sending… until an Ack or echo confirms them. If saving a server response
+fails, the client keeps receiving and retries storage with backoff before
+sending again. A Conflict shows Not sent
 with Try again under a new ID. Expired shows Checking history and issues
 Check by author and operation ID across the full history. Only Absent enables
-explicit retry with the **same** ID and a fresh epoch. Failed and checking
-states persist across restart and snapshot replacement. The line
+explicit retry with the **same** ID and a fresh epoch. Saved failure and
+checking states survive restart and snapshot replacement. The line
 above the composer shows Connecting…, Offline or a denial, and the composer
 stops sending after a denial. Offline devices cannot observe immediate
 revocation. A Denied frame or a sync handshake with the explicit
 `x-aulora-auth-reason: revoked` header clears the Design timeline, drafts in
-every tab and outbox. Under the exclusive profile lock the client replaces
+every tab and the in-memory outbox. Under the exclusive profile lock the client replaces
 the journal with a synced tombstone, then writes a separate denial marker.
 If replacement fails, it also attempts to truncate the old file. Restart blocks
-restoration on any marker, interrupted purge or malformed journal. Only a new
-authorized Ready can install an empty journal and clear the markers.
+restoration on any marker, interrupted purge or malformed journal. When
+the client remembers a denial or detects it on disk, the next authorized
+Ready installs an empty journal and clears the markers.
 
-**Accepted M0b storage limit.** If the filesystem refuses every write during
-revocation, tombstone replacement, denial marking and in-place truncation can
-all fail together. The original outbox can survive and be restored before
-authorization on a later launch. It contains only the user's own unsent
-messages, never other members' content. The running client still clears the
-view and blocks sending. It logs a purge failure as an error and shows
-“Couldn't clear local data”. With no writable storage it cannot persist that warning.
+**Accepted M0b storage limit.** If the filesystem refuses every write at
+revocation, tombstone creation, denial marking and in-place truncation can
+all fail together. The journal survives without a denial marker. The next
+launch opens with `denied=false` and restores the outbox before authorization.
+It contains only the user's own pending messages, including committed messages
+awaiting acknowledgement. It contains no other members' content.
+
+After a regrant with a new epoch, offline entries never bound to an epoch
+bind to the new one and send automatically. Uncommitted sends bound to the
+old epoch receive `Expired` and enter `Checking`. The server acknowledges
+already committed operations by their original IDs.
+
+The running client clears the view and blocks sending. If any purge or
+marker step fails, it logs an error and shows “Couldn't confirm local data
+was cleared”, even if the tombstone or fallback truncation succeeded.
+With no writable storage it cannot persist that warning.
 
 Session expiry or invalid credentials request sign-in and preserve operations.
 Restart with a fresh session for the same member and origin to resume with

@@ -384,7 +384,7 @@ fn purge_failure_still_denies_access_and_warns_about_local_data() {
     assert!(rig.read(|s| s.messages.is_empty() && s.live_denied()));
     assert_eq!(
         rig.read(|s| s.feedback.announcement),
-        "Couldn't clear local data"
+        "Couldn't confirm local data was cleared"
     );
     rig.push(Update::Online(true));
     assert_eq!(

@@ -12,8 +12,8 @@ fn restart_preserves_recovery_and_retries_atomically() -> Result<()> {
     drop(j);
     let mut j = open()?;
     assert_eq!(j.due(7)?.len(), 2);
-    j.resolve("expired", Some(State::Checking))?;
-    j.resolve("conflict", Some(State::Failed))?;
+    assert!(j.resolve("expired", Some(State::Checking)));
+    assert!(j.resolve("conflict", Some(State::Failed)));
     drop(j);
     let mut j = open()?;
     assert!(matches!(&j.due(8)?[..],[Command::Check(cmd)] if cmd.epoch==7));
@@ -30,7 +30,7 @@ fn check_retry(open: &impl Fn() -> Result<Journal>) -> Result<()> {
         j.enqueue("new".into(), "expired".into(), Some("expired"))
             .is_err()
     );
-    j.resolve("expired", Some(State::Absent))?;
+    assert!(j.resolve("expired", Some(State::Absent)));
     drop(j);
     let mut j = open()?;
     assert!(j.due(8)?.is_empty());
@@ -182,7 +182,10 @@ fn exclusive_tombstone_creation_preserves_an_interrupted_purge() -> Result<()> {
     j.enqueue("old".into(), "private draft".into(), None)?;
     let tmp = j.path.with_extension("purge");
     fs::write(&tmp, "interrupted")?;
-    assert!(j.deny().is_err());
+    assert_eq!(
+        j.deny().unwrap_err().to_string(),
+        "Couldn't confirm local data was cleared"
+    );
     assert_eq!(fs::read_to_string(tmp)?, "interrupted");
     assert!(j.path.with_extension("denied").try_exists()?);
     assert_eq!(fs::metadata(&j.path)?.len(), 0);
@@ -220,6 +223,8 @@ async fn unwritable_profile_reports_purge_failure_and_blocks_in_process() -> Res
     let open = || Journal::open(&dir, "https://fixture.test".into(), "mira");
     let mut j = open()?;
     j.enqueue("old".into(), "own draft".into(), None)?;
+    j.due(7)?;
+    j.enqueue("offline".into(), "another draft".into(), None)?;
     j.faults = vec![Fault::PurgeOpen, Fault::MarkerOpen, Fault::Truncate];
     let (mut worker, mut rx) = worker(j);
     worker.deny().await;
@@ -227,7 +232,14 @@ async fn unwritable_profile_reports_purge_failure_and_blocks_in_process() -> Res
     assert!(worker.outbox.lock().unwrap().restore("mira").is_empty());
     drop(worker);
     // No durable indication of revocation can survive this failure.
-    assert_eq!(open()?.entries[0].cmd.body, "own draft");
+    let mut j = open()?;
+    assert!(!j.denied);
+    j.authorize()?;
+    assert!(
+        matches!(&j.due(8)?[..], [Command::Send(old), Command::Send(offline)]
+        if old.epoch == 7 && old.body == "own draft" && offline.epoch == 8)
+    );
+    drop(j);
     fs::remove_dir_all(dir)?;
     Ok(())
 }
@@ -243,13 +255,14 @@ async fn expect_original_send(peer: &mut crate::Socket) -> Result<()> {
 }
 
 #[tokio::test]
-async fn directory_sync_failure_keeps_receiving_on_the_same_socket() -> Result<()> {
+async fn directory_sync_and_ack_rename_failures_keep_the_same_socket() -> Result<()> {
     use crate::{Message, Reply};
     use futures_util::{SinkExt, StreamExt};
     use tokio::time::timeout;
 
     let dir = profile();
-    let mut j = Journal::open(&dir, "https://fixture.test".into(), "mira")?;
+    let open = || Journal::open(&dir, "https://fixture.test".into(), "mira");
+    let mut j = open()?;
     j.enqueue("one".into(), "hello".into(), None)?;
     j.faults.push(Fault::DirectorySync); // Epoch binding will need a retry.
     let (mut worker, mut rx) = worker(j);
@@ -276,9 +289,39 @@ async fn directory_sync_failure_keeps_receiving_on_the_same_socket() -> Result<(
     assert!(matches!(update, Some(Update::Insert(row)) if row.id=="two"));
     outbox.lock().unwrap().faults.clear();
     expect_original_send(&mut peer).await?;
+    retry_ack_rename(&mut peer, &outbox, &mut rx).await?;
     drop(rx);
     task.await??;
     drop(outbox);
+    assert!(open()?.entries.is_empty());
     fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+async fn retry_ack_rename(
+    peer: &mut crate::Socket,
+    outbox: &crate::Outbox,
+    rx: &mut tokio::sync::mpsc::Receiver<Update>,
+) -> Result<()> {
+    use futures_util::SinkExt;
+    use tokio::time::timeout;
+
+    outbox.lock().unwrap().faults.push(Fault::Replace);
+    let ack = crate::Reply::Ack {
+        id: "one".into(),
+        seq: 1,
+    };
+    peer.send(crate::Message::Text(serde_json::to_string(&ack)?.into()))
+        .await?;
+    let update = timeout(Duration::from_secs(1), rx.recv()).await?;
+    assert!(matches!(update, Some(Update::Acknowledged(id)) if id == "one"));
+    assert!(outbox.lock().unwrap().replace_pending);
+    outbox.lock().unwrap().faults.clear();
+    timeout(Duration::from_secs(2), async {
+        while outbox.lock().unwrap().replace_pending {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
     Ok(())
 }

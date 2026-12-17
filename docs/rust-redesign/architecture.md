@@ -704,12 +704,21 @@ Earlier admissions may still write within their original deadline of at most
 two seconds. The procedure drains those deliveries before returning. Callers
 treat revocation as complete only on successful return.
 
-**Accepted M0b storage limit.** If the client filesystem refuses every write
-at revocation, tombstone replacement, denial marking and in-place truncation
-can all fail. A later launch may restore the original outbox before
-authorization. It holds only the user's own unsent messages, never other
-members' content. The current process logs a purge failure as an error and
-shows “Couldn't clear local data” while keeping access blocked.
+**Accepted M0b storage limit.** If the filesystem refuses every write at
+revocation, tombstone creation, denial marking and in-place truncation can
+all fail together. The journal survives without a denial marker. The next
+launch opens with `denied=false` and restores the outbox before authorization.
+It contains only the user's own pending messages, including committed messages
+awaiting acknowledgement. It contains no other members' content.
+
+After a regrant with a new epoch, offline entries never bound to an epoch
+bind to the new one and send automatically. Uncommitted sends bound to the
+old epoch receive `Expired` and enter `Checking`. The server acknowledges
+already committed operations by their original IDs.
+
+The running client clears the view and blocks sending. If any purge or
+marker step fails, it logs an error and shows “Couldn't confirm local data
+was cleared”, even if the tombstone or fallback truncation succeeded.
 
 ### Backend benchmark
 

@@ -26,6 +26,8 @@ pub fn now() -> u64 {
 pub use journal::State;
 type Outbox = Arc<Mutex<journal::Journal>>;
 
+pub const PURGE_FAILED: &str = "Couldn't confirm local data was cleared";
+
 pub enum Update {
     Saved(Row, Option<String>),
     SaveFailed,
@@ -245,10 +247,8 @@ impl Worker {
 
     async fn deny(&mut self) {
         self.cursor = None;
-        let update = if self.outbox.lock().unwrap().deny().is_err() {
-            eprintln!(
-                "ERROR: Couldn't clear local data after revocation. The outbox may survive restart."
-            );
+        let update = if let Err(error) = self.outbox.lock().unwrap().deny() {
+            eprintln!("ERROR: {error} after revocation.");
             Update::PurgeFailed
         } else {
             Update::Denied
@@ -312,7 +312,7 @@ impl Worker {
     }
 
     async fn status(&self, id: String, state: State) -> Result<()> {
-        if self.outbox.lock().unwrap().resolve(&id, Some(state))? {
+        if self.outbox.lock().unwrap().resolve(&id, Some(state)) {
             self.tx.send(Update::Status(id, state)).await?;
         }
         Ok(())
@@ -359,7 +359,7 @@ impl Worker {
         if self.measure {
             eprintln!("ack,{id},{seq}")
         }
-        self.outbox.lock().unwrap().resolve(&id, None)?;
+        self.outbox.lock().unwrap().resolve(&id, None);
         self.tx.send(Update::Acknowledged(id)).await?;
         Ok(())
     }

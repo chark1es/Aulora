@@ -1,6 +1,7 @@
 //! Live-mode send and connection states. 01g has no equivalents, so these
 //! reuse its muted status line, tiny type and danger token without new chrome.
 use super::*;
+use aulora_sync::PURGE_FAILED;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Link {
@@ -29,7 +30,6 @@ impl Link {
 }
 
 pub(super) const RETRYING_SAVE: &str = "Couldn’t confirm storage. Retrying save…";
-const PURGE_FAILED: &str = "Couldn't clear local data";
 const SIGN_IN: &str = "Sign in again to send queued messages";
 const NO_ACCESS: &str = "You don’t have access to this channel";
 const NOT_SENT: &str = "Message not sent. Use Try again on the message to resend it.";
