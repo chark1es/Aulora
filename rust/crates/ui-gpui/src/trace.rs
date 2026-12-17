@@ -37,7 +37,11 @@ impl Sample {
 }
 impl Trace {
     pub fn from_env() -> Option<Self> {
+        // Select the local calibration workload.
+        // nosemgrep: rust.lang.security.args.args
         let calibration = std::env::args().any(|s| s == "--calibrate");
+        // Enable local frame timing.
+        // nosemgrep: rust.lang.security.args.args
         (calibration || std::env::args().any(|s| s == "--trace")).then(|| Self {
             calibration,
             warmed: false,
@@ -48,6 +52,63 @@ impl Trace {
     }
     pub fn number(&self) -> usize {
         self.times.borrow().len()
+    }
+    fn begin_capture(&mut self, w: &mut Window) -> Option<Instant> {
+        if let Some(gpu) = w.gpu_specs() {
+            eprintln!(
+                "GPU {} / {} / {}",
+                gpu.device_name, gpu.driver_name, gpu.driver_info
+            );
+        }
+        eprintln!(
+            "viewport {:?}, scale {}",
+            w.viewport_size(),
+            w.scale_factor()
+        );
+        let Some(capture) = presentation::Presentation::new(w) else {
+            eprintln!("capture-error,presentation protocol or fixed refresh clock unavailable");
+            self.done = true;
+            w.remove_window();
+            return None;
+        };
+        // Start in the submission clock domain, before tagging this very
+        // render. Waiting for another animation callback would lose a slot.
+        let now = Instant::now();
+        eprintln!("capture-start,{}", capture.elapsed_ns());
+        CAPTURE.set(Some(capture));
+        eprintln!("window=1 surface_generation=1");
+        self.start = now;
+        self.warmed = true;
+        Some(now)
+    }
+    fn finish_capture(&mut self, seconds: u64, w: &mut Window) {
+        self.done = true;
+        CAPTURE.set(None);
+        let mut times = self.times.borrow_mut();
+        for (i, time) in times.iter().enumerate() {
+            eprintln!("render,{i},{time:.6}");
+        }
+        w.remove_window();
+        times.sort_by(f64::total_cmp);
+        if !times.is_empty() {
+            eprintln!(
+                "{seconds}s · {} app render samples · p95 {:.3} ms",
+                times.len(),
+                times[(95 * times.len()).div_ceil(100) - 1]
+            );
+        }
+    }
+    fn animate(elapsed: f32, list: &ListState, workspace: &mut Workspace, width: f32) {
+        // 30 sweeps of the 1,000 rows, with a simultaneous 6 second split oscillation.
+        let phase = 1. - ((elapsed % 10.) / 5. - 1.).abs();
+        list.scroll_to(ListOffset {
+            item_ix: ((1. - phase) * 999.) as usize,
+            offset_in_item: px(0.),
+        });
+        workspace.resize(
+            width * (0.5 + 0.12 * (elapsed * std::f32::consts::TAU / 6.).sin()),
+            width,
+        );
     }
     pub fn tick(
         &mut self,
@@ -61,31 +122,7 @@ impl Trace {
             return None;
         }
         if !self.warmed && now.duration_since(self.start).as_secs() >= 3 {
-            if let Some(gpu) = w.gpu_specs() {
-                eprintln!(
-                    "GPU {} / {} / {}",
-                    gpu.device_name, gpu.driver_name, gpu.driver_info
-                );
-            }
-            eprintln!(
-                "viewport {:?}, scale {}",
-                w.viewport_size(),
-                w.scale_factor()
-            );
-            let Some(capture) = presentation::Presentation::new(w) else {
-                eprintln!("capture-error,presentation protocol or fixed refresh clock unavailable");
-                self.done = true;
-                w.remove_window();
-                return None;
-            };
-            // Start in the submission clock domain, before tagging this very
-            // render. Waiting for another animation callback would lose a slot.
-            now = Instant::now();
-            eprintln!("capture-start,{}", capture.elapsed_ns());
-            CAPTURE.set(Some(capture));
-            eprintln!("window=1 surface_generation=1");
-            self.start = now;
-            self.warmed = true;
+            now = self.begin_capture(w)?;
         }
         if let Some(id) = FRAME.take() {
             eprintln!("capture-error,missing renderer hook or skipped submission,{id}");
@@ -107,34 +144,14 @@ impl Trace {
                 w.request_animation_frame();
                 return None;
             }
-            self.done = true;
-            CAPTURE.set(None);
-            let mut times = self.times.borrow_mut();
-            for (i, time) in times.iter().enumerate() {
-                eprintln!("render,{i},{time:.6}");
-            }
-            w.remove_window();
-            times.sort_by(f64::total_cmp);
-            if !times.is_empty() {
-                eprintln!(
-                    "{seconds}s · {} app render samples · p95 {:.3} ms",
-                    times.len(),
-                    times[(95 * times.len()).div_ceil(100) - 1]
-                );
-            }
+            self.finish_capture(seconds, w);
             return None;
         }
-        // 30 sweeps of the 1,000 rows, with a simultaneous 6 second split oscillation.
-        let phase = 1. - ((elapsed % 10.) / 5. - 1.).abs();
-        list.scroll_to(ListOffset {
-            item_ix: ((1. - phase) * 999.) as usize,
-            offset_in_item: px(0.),
-        });
-        workspace.resize(
-            width * (0.5 + 0.12 * (elapsed * std::f32::consts::TAU / 6.).sin()),
-            width,
-        );
+        Self::animate(elapsed, list, workspace, width);
         w.request_animation_frame();
+        self.sample(now)
+    }
+    fn sample(&self, now: Instant) -> Option<Sample> {
         if !self.warmed {
             return None;
         }

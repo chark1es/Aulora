@@ -181,13 +181,8 @@ impl Shell {
         self.rows.insert(index, handle);
         cx.notify();
     }
-    fn message(&self, index: usize, w: &Window, cx: &App) -> Control {
-        let msg = &self.messages[index];
-        let i = msg.id;
-        let (image, name) = PEOPLE[msg.author];
-        let handle = &self.rows[index];
-        let focused = handle.contains_focused(w, cx);
-        let body = StyledText::new(msg.body).with_highlights(msg.body.match_indices("@Nina").map(
+    fn message_text(msg: &Message) -> StyledText {
+        StyledText::new(msg.body).with_highlights(msg.body.match_indices("@Nina").map(
             |(start, name)| {
                 (
                     start..start + name.len(),
@@ -199,7 +194,69 @@ impl Shell {
                     },
                 )
             },
-        ));
+        ))
+    }
+    fn reactions(msg: &Message) -> Div {
+        let i = msg.id;
+        row()
+            .mt_1()
+            .gap_2()
+            .when(msg.attachment, |x| {
+                x.child(reaction(i, "heart", "6"))
+                    .child(reaction(i, "flame", "3"))
+            })
+            .when(!msg.attachment, |x| x.child(reaction(i, "eyes", "2")))
+            .child(button("Add reaction", "react").stable(format!("row.{i}.Add reaction")))
+    }
+    fn replies(i: usize) -> Control {
+        control("replies", "4 replies")
+            .stable(format!("row.{i}.replies"))
+            .hover(|x| x.bg(c(t::SURFACE_3)))
+            .justify_start()
+            .h(s(6))
+            .gap_2()
+            .child(portraits(&["theo", "nina", "eli"], 5))
+            .child(tiny("4 replies").text_color(c(t::ACCENT_TEXT)))
+            .child(tiny("Last reply at 10:22 AM").text_color(c(t::TEXT_MUTED)))
+            .child(icon("right"))
+    }
+    fn message_content(msg: &Message) -> Div {
+        let i = msg.id;
+        let (image, name) = PEOPLE[msg.author];
+        div()
+            .flex()
+            .px_5()
+            .py_3()
+            .gap_3()
+            .child(avatar(image, 9))
+            .child(
+                col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1()
+                    .child(
+                        row()
+                            .gap_2()
+                            .child(bold(name))
+                            .child(tiny(msg.time.clone()).text_color(c(t::TEXT_MUTED))),
+                    )
+                    .child(
+                        div()
+                            .text_size(fs(FontSize::Copy))
+                            .line_height(px(21.))
+                            .child(Self::message_text(msg)),
+                    )
+                    .when(msg.attachment, |x| x.child(attachment(i)))
+                    .when(msg.reactions, |x| x.child(Self::reactions(msg)))
+                    .when(msg.attachment, |x| x.child(Self::replies(i))),
+            )
+    }
+
+    fn message_row(&self, index: usize) -> Control {
+        let msg = &self.messages[index];
+        let i = msg.id;
+        let (_, name) = PEOPLE[msg.author];
+        let handle = &self.rows[index];
         let rows = self.timeline.clone();
         let prev = index.checked_sub(1).map(|n| self.rows[n].clone());
         let next = self.rows.get(index + 1).cloned();
@@ -226,148 +283,164 @@ impl Shell {
                 }
             })
             .when(i == 996 || i == 999, |x| x.child(rule(i == 999)))
-            .child(
-                div()
-                    .relative()
-                    .group("message")
-                    .hover(|x| x.bg(c(t::SURFACE_2)))
-                    .when(focused, |x| {
-                        x.bg(c(t::SURFACE_2)).shadow(vec![
-                            BoxShadow::new(px(0.), px(0.), c(t::FOCUS).into())
-                                .spread_radius(px(2.))
-                                .inset(),
-                        ])
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .px_5()
-                            .py_3()
-                            .gap_3()
-                            .child(avatar(image, 9))
-                            .child(
-                                col()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap_1()
-                                    .child(
-                                        row().gap_2().child(bold(name)).child(
-                                            tiny(msg.time.clone()).text_color(c(t::TEXT_MUTED)),
-                                        ),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(fs(FontSize::Copy))
-                                            .line_height(px(21.))
-                                            .child(body),
-                                    )
-                                    .when(msg.attachment, |x| x.child(attachment(i)))
-                                    .when(msg.reactions, |x| {
-                                        x.child(
-                                            row()
-                                                .mt_1()
-                                                .gap_2()
-                                                .when(msg.attachment, |x| {
-                                                    x.child(reaction(i, "heart", "6"))
-                                                        .child(reaction(i, "flame", "3"))
-                                                })
-                                                .when(!msg.attachment, |x| {
-                                                    x.child(reaction(i, "eyes", "2"))
-                                                })
-                                                .child(
-                                                    button("Add reaction", "react")
-                                                        .stable(format!("row.{i}.Add reaction")),
-                                                ),
-                                        )
-                                    })
-                                    .when(msg.attachment, |x| {
-                                        x.child(
-                                            control("replies", "4 replies")
-                                                .stable(format!("row.{i}.replies"))
-                                                .hover(|x| x.bg(c(t::SURFACE_3)))
-                                                .justify_start()
-                                                .h(s(6))
-                                                .gap_2()
-                                                .child(portraits(&["theo", "nina", "eli"], 5))
-                                                .child(
-                                                    tiny("4 replies").text_color(c(t::ACCENT_TEXT)),
-                                                )
-                                                .child(
-                                                    tiny("Last reply at 10:22 AM")
-                                                        .text_color(c(t::TEXT_MUTED)),
-                                                )
-                                                .child(icon("right")),
-                                        )
-                                    }),
-                            ),
-                    )
-                    .child(actions(i).when(!focused, |x| {
-                        x.opacity(0.).group_hover("message", |x| x.opacity(1.))
-                    })),
-            )
+    }
+    fn message(&self, index: usize, w: &Window, cx: &App) -> Control {
+        let msg = &self.messages[index];
+        let i = msg.id;
+        let handle = &self.rows[index];
+        let focused = handle.contains_focused(w, cx);
+        self.message_row(index).child(
+            div()
+                .relative()
+                .group("message")
+                .hover(|x| x.bg(c(t::SURFACE_2)))
+                .when(focused, |x| {
+                    x.bg(c(t::SURFACE_2)).shadow(vec![
+                        BoxShadow::new(px(0.), px(0.), c(t::FOCUS).into())
+                            .spread_radius(px(2.))
+                            .inset(),
+                    ])
+                })
+                .child(Self::message_content(msg))
+                .child(actions(i).when(!focused, |x| {
+                    x.opacity(0.).group_hover("message", |x| x.opacity(1.))
+                })),
+        )
     }
 
+    fn channel_header() -> Div {
+        row()
+            .h(s(14))
+            .flex_none()
+            .px_5()
+            .gap_2()
+            .text_color(c(t::TEXT_MUTED))
+            .border_b_1()
+            .border_color(c(t::BORDER))
+            .child(icon("hash").size(s(5)))
+            .child(channel_title("heading.design", "design-review").text_color(c(t::TEXT)))
+            .child(button("Channel details", "down"))
+            .child(spacer())
+            .child(
+                control("members", "12 members")
+                    .hover(|x| x.text_color(c(t::TEXT)))
+                    .gap_2()
+                    .child(icon("people"))
+                    .child("12"),
+            )
+            .child(button("Pinned messages", "pin"))
+            .child(button("Search messages", "search"))
+            .child(button("Channel actions", "more"))
+    }
+    fn call_banner() -> Div {
+        row()
+            .h(s(12))
+            .flex_none()
+            .mx_5()
+            .mt_3()
+            .mb_1()
+            .px_3()
+            .gap_3()
+            .rounded_lg()
+            .bg(c(t::CALL))
+            .text_color(c(t::SECONDARY_TEXT))
+            .child(icon("wave").size(s(5)).text_color(c(t::SECONDARY)))
+            .child(bold("Call in progress"))
+            .child(tiny("12:48"))
+            .child(spacer())
+            .child(portraits(&["mira", "theo", "nina"], 6))
+            .child(
+                control("join", "Join call")
+                    .hover(|x| x.bg(c(t::SECONDARY_TEXT)))
+                    .h(s(8))
+                    .px_3()
+                    .gap_2()
+                    .rounded_lg()
+                    .bg(c(t::SECONDARY))
+                    .text_color(c(t::RAIL))
+                    .child(icon("video").text_color(c(t::RAIL)))
+                    .child(bold("Join call")),
+            )
+    }
+    fn typing_status(&self) -> Div {
+        let announcement = "Mira Solen, Looks good!";
+        row()
+            .h(s(8))
+            .px_5()
+            .flex_none()
+            .gap_2()
+            .text_color(c(t::TEXT_MUTED))
+            .child(
+                div()
+                    .id("incoming")
+                    .stable("incoming")
+                    .role(Role::Status)
+                    // UIA and AT-SPI use the label, VoiceOver uses the value.
+                    .aria_label(if self.incoming { announcement } else { "" })
+                    .when(self.incoming, |x| x.aria_value(announcement))
+                    .a11y_synthetic_children(|builder| {
+                        let node = builder.parent_node();
+                        node.set_live(accesskit::Live::Polite);
+                        #[cfg(test)]
+                        {
+                            super::mirror_id(node);
+                            node.set_role_description(format!("{:?}", node.live().unwrap()));
+                        }
+                    })
+                    .absolute()
+                    .size(px(1.)),
+            )
+            .child(icon("more"))
+            .child(tiny("Mira is typing…"))
+    }
+    fn composer(&self, w: &Window, cx: &App) -> Control {
+        col()
+            .id("composer")
+            .flex_none()
+            .mx_5()
+            .mb_4()
+            .p_3()
+            .gap_3()
+            .bg(c(t::SURFACE_2))
+            .rounded(px(12.))
+            .border_2()
+            .border_color(c(t::CONTROL))
+            .when(self.input.focus_handle(cx).is_focused(w), |x| {
+                x.shadow(ring())
+            })
+            .child(self.input.clone())
+            .child(
+                row()
+                    .gap_2()
+                    .text_color(c(t::RAIL_TEXT))
+                    .child(button("Attach", "plus"))
+                    .child(div().w(px(1.)).h(s(4)).mx_2().bg(c(t::BORDER)))
+                    .child(button("Format", "type"))
+                    .child(button("Emoji", "smile"))
+                    .child(button("Mention", "at"))
+                    .child(spacer())
+                    .child(button("Voice message", "mic"))
+                    .child(
+                        control("Send", "Send")
+                            .h(s(7))
+                            .child(icon("send"))
+                            .hover(|x| x.bg(c(t::ACCENT_TEXT)).text_color(c(t::ON_ACCENT)))
+                            .w(s(9))
+                            .rounded_lg()
+                            .bg(c(t::ACCENT_SOFT))
+                            .border_color(c(t::CONTROL))
+                            .text_color(c(t::ACCENT_TEXT)),
+                    ),
+            )
+    }
     pub(super) fn chat(&self, w: &Window, cx: &Context<Self>) -> Div {
         let shell = cx.entity();
-        let announcement = "Mira Solen, Looks good!";
         col()
             .flex_1()
             .min_h_0()
             .bg(c(t::CHAT))
-            .child(
-                row()
-                    .h(s(14))
-                    .flex_none()
-                    .px_5()
-                    .gap_2()
-                    .text_color(c(t::TEXT_MUTED))
-                    .border_b_1()
-                    .border_color(c(t::BORDER))
-                    .child(icon("hash").size(s(5)))
-                    .child(channel_title("heading.design", "design-review").text_color(c(t::TEXT)))
-                    .child(button("Channel details", "down"))
-                    .child(spacer())
-                    .child(
-                        control("members", "12 members")
-                            .hover(|x| x.text_color(c(t::TEXT)))
-                            .gap_2()
-                            .child(icon("people"))
-                            .child("12"),
-                    )
-                    .child(button("Pinned messages", "pin"))
-                    .child(button("Search messages", "search"))
-                    .child(button("Channel actions", "more")),
-            )
-            .child(
-                row()
-                    .h(s(12))
-                    .flex_none()
-                    .mx_5()
-                    .mt_3()
-                    .mb_1()
-                    .px_3()
-                    .gap_3()
-                    .rounded_lg()
-                    .bg(c(t::CALL))
-                    .text_color(c(t::SECONDARY_TEXT))
-                    .child(icon("wave").size(s(5)).text_color(c(t::SECONDARY)))
-                    .child(bold("Call in progress"))
-                    .child(tiny("12:48"))
-                    .child(spacer())
-                    .child(portraits(&["mira", "theo", "nina"], 6))
-                    .child(
-                        control("join", "Join call")
-                            .hover(|x| x.bg(c(t::SECONDARY_TEXT)))
-                            .h(s(8))
-                            .px_3()
-                            .gap_2()
-                            .rounded_lg()
-                            .bg(c(t::SECONDARY))
-                            .text_color(c(t::RAIL))
-                            .child(icon("video").text_color(c(t::RAIL)))
-                            .child(bold("Join call")),
-                    ),
-            )
+            .child(Self::channel_header())
+            .child(Self::call_banner())
             .child(
                 col()
                     .id("timeline")
@@ -384,79 +457,8 @@ impl Shell {
                         .w_full(),
                     ),
             )
-            .child(
-                row()
-                    .h(s(8))
-                    .px_5()
-                    .flex_none()
-                    .gap_2()
-                    .text_color(c(t::TEXT_MUTED))
-                    .child(
-                        div()
-                            .id("incoming")
-                            .stable("incoming")
-                            .role(Role::Status)
-                            // UIA and AT-SPI use the label, VoiceOver uses the value.
-                            .aria_label(if self.incoming { announcement } else { "" })
-                            .when(self.incoming, |x| x.aria_value(announcement))
-                            .a11y_synthetic_children(|builder| {
-                                let node = builder.parent_node();
-                                node.set_live(accesskit::Live::Polite);
-                                #[cfg(test)]
-                                {
-                                    super::mirror_id(node);
-                                    node.set_role_description(format!(
-                                        "{:?}",
-                                        node.live().unwrap()
-                                    ));
-                                }
-                            })
-                            .absolute()
-                            .size(px(1.)),
-                    )
-                    .child(icon("more"))
-                    .child(tiny("Mira is typing…")),
-            )
-            .child(
-                col()
-                    .id("composer")
-                    .flex_none()
-                    .mx_5()
-                    .mb_4()
-                    .p_3()
-                    .gap_3()
-                    .bg(c(t::SURFACE_2))
-                    .rounded(px(12.))
-                    .border_2()
-                    .border_color(c(t::CONTROL))
-                    .when(self.input.focus_handle(cx).is_focused(w), |x| {
-                        x.shadow(ring())
-                    })
-                    .child(self.input.clone())
-                    .child(
-                        row()
-                            .gap_2()
-                            .text_color(c(t::RAIL_TEXT))
-                            .child(button("Attach", "plus"))
-                            .child(div().w(px(1.)).h(s(4)).mx_2().bg(c(t::BORDER)))
-                            .child(button("Format", "type"))
-                            .child(button("Emoji", "smile"))
-                            .child(button("Mention", "at"))
-                            .child(spacer())
-                            .child(button("Voice message", "mic"))
-                            .child(
-                                control("Send", "Send")
-                                    .h(s(7))
-                                    .child(icon("send"))
-                                    .hover(|x| x.bg(c(t::ACCENT_TEXT)).text_color(c(t::ON_ACCENT)))
-                                    .w(s(9))
-                                    .rounded_lg()
-                                    .bg(c(t::ACCENT_SOFT))
-                                    .border_color(c(t::CONTROL))
-                                    .text_color(c(t::ACCENT_TEXT)),
-                            ),
-                    ),
-            )
+            .child(self.typing_status())
+            .child(self.composer(w, cx))
     }
 }
 

@@ -118,9 +118,12 @@ impl Presentation {
         // SAFETY: the Wayland handles are borrowed from this live GPUI window.
         // This guest queue belongs only to its root Shell and never escapes
         // to a worker. GPUI owns the connection for the app's lifetime.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let backend = unsafe { Backend::from_foreign_display(display.display.as_ptr().cast()) };
         let conn = Connection::from_backend(backend);
         let id =
+            // SAFETY: The live GPUI Wayland window supplies a wl_surface on this thread.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             unsafe { ObjectId::from_ptr(WlSurface::interface(), window.surface.as_ptr().cast()) }
                 .ok()?;
         let surface = WlSurface::from_id(&conn, id).ok()?;

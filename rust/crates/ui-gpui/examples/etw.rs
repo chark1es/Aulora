@@ -34,6 +34,7 @@ fn main() {
 
     unsafe extern "system" fn record(event: *mut EVENT_RECORD) {
         // SAFETY: ProcessTrace lends the event and payload during this callback.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let event = unsafe { &*event };
         let h = &event.EventHeader;
         let (pid, tid, t) = (h.ProcessId, h.ThreadId, h.TimeStamp);
@@ -46,6 +47,7 @@ fn main() {
                 &[][..]
             } else {
                 // SAFETY: ProcessTrace lends UserDataLength bytes for this event.
+                // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
                 unsafe {
                     std::slice::from_raw_parts(
                         event.UserData.cast::<u8>(),
@@ -61,6 +63,8 @@ fn main() {
         }
     }
 
+    // Open a local trace by its terminated UTF-16 filename.
+    // nosemgrep: rust.lang.security.args-os.args-os
     let mut path: Vec<_> = std::env::args_os()
         .nth(1)
         .expect("usage: etw FILE.etl")

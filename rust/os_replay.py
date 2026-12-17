@@ -5,7 +5,8 @@ import ctypes as ct
 from collections import deque
 from pathlib import Path
 import queue
-import subprocess
+# Only the reviewed argument-list calls below start processes.
+import subprocess  # nosec B404
 import sys
 import threading
 import time
@@ -205,7 +206,7 @@ def check(row, step, sent_us):
         raise ValueError(f"timing deviation exceeds 8 ms in cycle {cycle} at {action}")
 
 
-def replay(app, driver, origin):
+def observation_stream(app):
     lines = queue.Queue()
     eof = object()
 
@@ -228,6 +229,10 @@ def replay(app, driver, origin):
         return line, timestamp
 
     threading.Thread(target=read, daemon=True).start()
+    return lines, eof, receive
+
+
+def preflight(app, driver, origin, receive):
     ready, _ = receive("preflight")
     kind, scale, x, y, layout = ready.split(",", 4)
     target = int(x), int(y)
@@ -250,35 +255,68 @@ def replay(app, driver, origin):
         raise ValueError("missing app observation header")
     print(header + ",sent_us,send_jitter_us,round_trip_us,layout,scale,probe_x,probe_y,input_source", flush=True)
     metadata = f"{layout},{scale},{x},{y},{input_source}"
-    pending = deque()
-    output = []
+    return header, metadata
 
-    def collect():
-        step, sent, interval = pending.popleft()
-        line, received = receive("app observation")
+
+def finish_stream(app, lines, eof):
+    status = app.wait(timeout=10)
+    try:
+        extra, _ = lines.get(timeout=2)
+    except queue.Empty:
+        raise ValueError("missing end of app observation stream") from None
+    if status != 0 or extra is not eof:
+        raise ValueError("app failure or extra observations")
+
+
+def release_pointer(driver, position):
+    original = sys.exception()
+    try:
+        if position is not None:
+            driver.release(*position)
+    except Exception as error:
+        if original is None:
+            raise
+        print(f"capture-error,pointer release failed: {error}", file=sys.stderr)
+
+
+class Observations:
+    def __init__(self, receive, header, metadata):
+        self.receive = receive
+        self.header = header
+        self.metadata = metadata
+        self.pending = deque()
+        self.output = []
+
+    def collect(self):
+        step, sent, interval = self.pending.popleft()
+        line, received = self.receive("app observation")
         latency = "" if sent is None else (received - sent) // 1000
         jitter = interval - step[1] * 1000
-        output.append(f"{line},{interval},{jitter},{latency},{metadata}")
+        self.output.append(f"{line},{interval},{jitter},{latency},{self.metadata}")
         if sent is not None and received < sent:
             raise ValueError("observation preceded injection")
-        check(dict(zip(header.split(","), next(csv.reader([line])), strict=True)), step, interval)
+        check(dict(zip(self.header.split(","), next(csv.reader([line])), strict=True)), step, interval)
         return received
 
+    def drain_available(self, lines):
+        # Only this thread consumes the queue, so collect cannot block here.
+        while self.pending and not lines.empty():
+            self.collect()
+
+
+def inject(app, driver, origin, lines, observations):
     steps = script()
-    pending.append((next(steps), None, 0))
+    observations.pending.append((next(steps), None, 0))
     held = False
     try:
-        due = last = collect()  # Initial focus is part of the handshake.
+        due = last = observations.collect()  # Initial focus is part of the handshake.
         for step in steps:
             _, delay, action, _, x, y = step
             due += delay * 1_000_000
             if action == "start":
-                pending.append((step, None, 0))
+                observations.pending.append((step, None, 0))
                 continue
-            # Drain available replies before sleeping. Only this thread consumes
-            # the queue, so collect cannot block after the empty check.
-            while pending and not lines.empty():
-                collect()
+            observations.drain_available(lines)
             if app.poll() is not None:
                 raise ValueError("app exited during replay")
             position = screen_point(origin, x, y)
@@ -288,31 +326,26 @@ def replay(app, driver, origin):
             time.sleep(max(0, due - time.perf_counter_ns()) / 1e9)
             now = time.perf_counter_ns()
             driver.send(app.pid, action, *position)
-            pending.append((step, now, (now - last) // 1000))
+            observations.pending.append((step, now, (now - last) // 1000))
             last = now
             if action in ("up", "board"):
                 held = False
-        while pending:
-            collect()
-        status = app.wait(timeout=10)
-        try:
-            extra, _ = lines.get(timeout=2)
-        except queue.Empty:
-            raise ValueError("missing end of app observation stream") from None
-        if status != 0 or extra is not eof:
-            raise ValueError("app failure or extra observations")
+        while observations.pending:
+            observations.collect()
     finally:
-        original = sys.exception()
-        try:
-            if held:
-                driver.release(*position)
-        except Exception as error:
-            if original is None:
-                raise
-            print(f"capture-error,pointer release failed: {error}", file=sys.stderr)
-        finally:
-            for row in output:
-                print(row)
+        release_pointer(driver, position if held else None)
+
+
+def replay(app, driver, origin):
+    lines, eof, receive = observation_stream(app)
+    header, metadata = preflight(app, driver, origin, receive)
+    observations = Observations(receive, header, metadata)
+    try:
+        inject(app, driver, origin, lines, observations)
+        finish_stream(app, lines, eof)
+    finally:
+        for row in observations.output:
+            print(row)
 
 
 def main():
@@ -329,7 +362,9 @@ def main():
         driver = Wayland(*args.screen)
     else:
         parser.error("requires Windows, macOS or Wayland with --screen WIDTH HEIGHT")
-    with subprocess.Popen([args.app.resolve(), "--focus-observe", "--focus-preflight"], stdout=subprocess.PIPE,
+    # The operator selects a local app. Only two fixed flags follow its resolved path.
+    # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit, python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args
+    with subprocess.Popen([args.app.resolve(), "--focus-observe", "--focus-preflight"], stdout=subprocess.PIPE,  # nosec B603
                           text=True, encoding="utf-8") as app:
         try:
             replay(app, driver, args.origin)

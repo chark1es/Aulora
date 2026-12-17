@@ -202,6 +202,7 @@ fn keyboard_input_source() -> Option<String> {
     }
     // SAFETY: Called on the app thread. Keep the copied source alive while
     // reading its borrowed CFString ID (bridged to NSString), as GPUI does.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     unsafe {
         let source = Retained::from_raw(TISCopyCurrentKeyboardInputSource())?;
         let id = TISGetInputSourceProperty(Retained::as_ptr(&source), kTISPropertyInputSourceID);
@@ -236,6 +237,8 @@ pub(super) fn listen(shell: Entity<Shell>, window: &Window, cx: &App) {
                     })
                     .detach();
                     let layout = cx.keyboard_layout().id().to_owned();
+                    // Request a pointer check before recording local observations.
+                    // nosemgrep: rust.lang.security.args.args
                     let probe = std::env::args().any(|s| s == "--focus-preflight").then(|| {
                         // Force motion even if the pointer was parked at the usual target.
                         let mut target = point(px(573.), px(513.));
@@ -270,6 +273,43 @@ pub(super) fn listen(shell: Entity<Shell>, window: &Window, cx: &App) {
         .detach();
 }
 
+impl Observer {
+    fn preflight(
+        &mut self,
+        action: &str,
+        position: Point<Pixels>,
+        w: &mut Window,
+        cx: &App,
+    ) -> Option<bool> {
+        if self.layout != cx.keyboard_layout().id() {
+            eprintln!("capture-error,keyboard layout changed during replay");
+            w.remove_window();
+            return None;
+        }
+        #[cfg(target_os = "macos")]
+        if !cx.is_test() && keyboard_input_source().as_deref() != Some(self.layout.as_str()) {
+            eprintln!("capture-error,active input source differs from keyboard layout");
+            w.remove_window();
+            return None;
+        }
+        if let Some(target) = self.probe {
+            if action != "probe" || !at_target(position, target) {
+                eprintln!(
+                    "capture-error,unexpected preflight event or pointer position {position:?}"
+                );
+                w.remove_window();
+                return None;
+            }
+            println!("probe,{},{}", position.x.as_f32(), position.y.as_f32());
+            println!("{HEADER}");
+            self.probe = None;
+            self.last = Instant::now();
+            return Some(true);
+        }
+        Some(false)
+    }
+}
+
 impl Shell {
     pub(super) fn record(
         &mut self,
@@ -281,29 +321,10 @@ impl Shell {
         let Some(observer) = &mut self.observer else {
             return;
         };
-        if observer.layout != cx.keyboard_layout().id() {
-            eprintln!("capture-error,keyboard layout changed during replay");
-            w.remove_window();
+        let Some(probed) = observer.preflight(action, position, w, cx) else {
             return;
-        }
-        #[cfg(target_os = "macos")]
-        if !cx.is_test() && keyboard_input_source().as_deref() != Some(observer.layout.as_str()) {
-            eprintln!("capture-error,active input source differs from keyboard layout");
-            w.remove_window();
-            return;
-        }
-        if let Some(target) = observer.probe {
-            if action != "probe" || !at_target(position, target) {
-                eprintln!(
-                    "capture-error,unexpected preflight event or pointer position {position:?}"
-                );
-                w.remove_window();
-                return;
-            }
-            println!("probe,{},{}", position.x.as_f32(), position.y.as_f32());
-            println!("{HEADER}");
-            observer.probe = None;
-            observer.last = Instant::now();
+        };
+        if probed {
             self.record("start", Point::default(), w, cx);
             return;
         }

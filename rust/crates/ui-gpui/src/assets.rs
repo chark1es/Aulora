@@ -19,6 +19,25 @@ pub fn fonts(cx: &App) {
         ])
         .expect("bundled Ember Loam fonts");
 }
+fn editing_icon(name: &str) -> &'static [u8] {
+    match name {
+        "type" => include_bytes!("../assets/type.svg"),
+        "send" => include_bytes!("../assets/send.svg"),
+        "comment" => include_bytes!("../assets/comment.svg"),
+        "undo" => include_bytes!("../assets/undo.svg"),
+        "redo" => include_bytes!("../assets/redo.svg"),
+        "bold" => include_bytes!("../assets/bold.svg"),
+        "italic" => include_bytes!("../assets/italic.svg"),
+        "under" => include_bytes!("../assets/under.svg"),
+        "link" => include_bytes!("../assets/link.svg"),
+        "list" => include_bytes!("../assets/list.svg"),
+        "align" => include_bytes!("../assets/align.svg"),
+        "pen" => include_bytes!("../assets/pen.svg"),
+        "check" => include_bytes!("../assets/check.svg"),
+        "cloud" => include_bytes!("../assets/cloud.svg"),
+        _ => panic!("unknown icon {name}"),
+    }
+}
 pub fn icon(name: &str) -> Svg {
     let bytes: &[u8] = match name {
         "side" => include_bytes!("../assets/side.svg"),
@@ -53,21 +72,7 @@ pub fn icon(name: &str) -> Svg {
         "react" => include_bytes!("../assets/react.svg"),
         "reply" => include_bytes!("../assets/reply.svg"),
         "at" => include_bytes!("../assets/at.svg"),
-        "type" => include_bytes!("../assets/type.svg"),
-        "send" => include_bytes!("../assets/send.svg"),
-        "comment" => include_bytes!("../assets/comment.svg"),
-        "undo" => include_bytes!("../assets/undo.svg"),
-        "redo" => include_bytes!("../assets/redo.svg"),
-        "bold" => include_bytes!("../assets/bold.svg"),
-        "italic" => include_bytes!("../assets/italic.svg"),
-        "under" => include_bytes!("../assets/under.svg"),
-        "link" => include_bytes!("../assets/link.svg"),
-        "list" => include_bytes!("../assets/list.svg"),
-        "align" => include_bytes!("../assets/align.svg"),
-        "pen" => include_bytes!("../assets/pen.svg"),
-        "check" => include_bytes!("../assets/check.svg"),
-        "cloud" => include_bytes!("../assets/cloud.svg"),
-        _ => panic!("unknown icon {name}"),
+        _ => editing_icon(name),
     };
     svg()
         .data(bytes)

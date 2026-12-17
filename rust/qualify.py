@@ -8,7 +8,8 @@ import json
 import os
 from pathlib import Path
 import shutil
-import subprocess
+# Only the reviewed argument-list calls below start processes.
+import subprocess  # nosec B404
 import sys
 import tarfile
 import tempfile
@@ -108,11 +109,13 @@ def tree_hash(root, names):
 
 
 def source_revision():
-    changes = subprocess.check_output(
+    # Git status uses fixed switches and pathspecs.
+    changes = subprocess.check_output(  # nosec B603, B607
         ["git", "status", "--porcelain", "--", ".", ":(exclude)evidence"])
     if changes:
         raise ValueError("commit Rust source changes before qualification")
-    return subprocess.check_output(["git", "rev-parse", "--verify", "HEAD^{commit}"], text=True).strip()
+    # Git resolves only the fixed HEAD commit expression.
+    return subprocess.check_output(["git", "rev-parse", "--verify", "HEAD^{commit}"], text=True).strip()  # nosec B603, B607
 
 
 def external_path(path, target):
@@ -148,7 +151,8 @@ def run():
     native_release = not (args.target or args.check or args.smoke)
     if native_release != bool(args.manifest):
         parser.error("--manifest PATH is required only for native release builds and --record")
-    metadata = json.loads(subprocess.check_output(
+    # Cargo metadata uses fixed arguments from the local toolchain.
+    metadata = json.loads(subprocess.check_output(  # nosec B603, B607
         ["cargo", "metadata", "--format-version=1", "--locked"]))
     root = Path(metadata["target_directory"]) / "qualification"
 
@@ -178,7 +182,9 @@ def run():
 
 
 def smoke_test(binary, platform):
-    result = subprocess.run([binary, "--calibrate"], capture_output=True, timeout=60, check=True)
+    # Native smoke runs the built binary with a fixed calibration flag and no shell.
+    # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit, python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args
+    result = subprocess.run([binary, "--calibrate"], capture_output=True, timeout=60, check=True)  # nosec B603
     log = result.stderr.decode(errors="replace")
     if ("capture-error" in log or "capture-start," not in log or "submit,120," not in log or "10s · " not in log
             or (platform != "win32" and "present," not in log)):
@@ -202,7 +208,9 @@ def build(args, metadata, root, manifest, revision):
         command += ["--release"]
     if args.target:
         command += ["--target", args.target]
-    subprocess.run(command + features, check=True)
+    # Cargo receives a JSON-encoded path, target and build flags as separate arguments.
+    # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit, python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args
+    subprocess.run(command + features, check=True)  # nosec B603
     if not args.check:
         exe = "aulora-desktop.exe" if platform == "win32" or "windows" in platform else "aulora-desktop"
         profile = "debug" if args.smoke else "release"
@@ -224,49 +232,24 @@ def build(args, metadata, root, manifest, revision):
                     output.write(record.encode())
 
 
-def prepare(metadata, root, platform, check):
-    lock = tomllib.loads(Path("Cargo.lock").read_text(encoding="utf-8"))
-    if "darwin" in platform:
-        names = ["gpui", "gpui_platform_apple"]  # sibling for the shader binding generator
-    elif "windows" in platform or platform == "win32":
-        names = ["gpui_renderer_d3d11"]
-    elif "linux" in platform:
-        names = ["gpui_renderer_wgpu"]
-    else:
-        raise ValueError("unsupported desktop")
-    for name in names:
-        package, = (p for p in metadata["packages"]
-                    if p["name"] == name and p["version"] == "0.3.0")
-        extract(package, lock, root)
-    renderer = root / names[-1]
-    pristine = tree_hash(root, names)
-    features = []
-    patch = hashlib.sha256()
+def enable_runtime_shaders(renderer, edit):
+    # GPUI gates its portable header generator on the build host.
+    # Cross-check real runtime shader sources without invoking xcrun.
+    build = renderer / "build.rs"
+    gate = '#[cfg(any(target_os = "macos", target_os = "ios"))]'
+    code = build.read_text(encoding="utf-8")
+    if code.count(gate) != 2:
+        raise RuntimeError("unexpected Apple build script")
+    edit(build, code.replace(gate, ""))
+    manifest = renderer / "Cargo.toml"
+    target = """target.'cfg(any(target_os = "macos", target_os = "ios"))'."""
+    edit(manifest, manifest.read_text(encoding="utf-8").replace(
+        target + "build-dependencies.", "build-dependencies."))
+    return ["--features", "gpui_platform/runtime_shaders"]
 
-    def edit(path, content):
-        original = path.read_text(encoding="utf-8")
-        name = path.relative_to(root).as_posix()
-        diff = difflib.unified_diff(original.splitlines(True), content.splitlines(True),
-                                    fromfile=name, tofile=name)
-        patch.update("".join(diff).encode())
-        path.write_bytes(content.encode())
 
-    cross = renderer.name == "gpui_platform_apple" and check and sys.platform != "darwin"
+def submission_hook(renderer):
     if renderer.name == "gpui_platform_apple":
-        if cross:
-            # GPUI gates its portable header generator on the build host.
-            # Cross-check real runtime shader sources without invoking xcrun.
-            build = renderer / "build.rs"
-            gate = '#[cfg(any(target_os = "macos", target_os = "ios"))]'
-            code = build.read_text(encoding="utf-8")
-            if code.count(gate) != 2:
-                raise RuntimeError("unexpected Apple build script")
-            edit(build, code.replace(gate, ""))
-            manifest = renderer / "Cargo.toml"
-            target = """target.'cfg(any(target_os = "macos", target_os = "ios"))'."""
-            edit(manifest, manifest.read_text(encoding="utf-8").replace(
-                target + "build-dependencies.", "build-dependencies."))
-            features = ["--features", "gpui_platform/runtime_shaders"]
         src = renderer / "src/metal_renderer.rs"
         anchor = "        if self.presents_with_transaction {"
         hook = """
@@ -301,6 +284,38 @@ def prepare(metadata, root, platform, check):
         unsafe extern "C" { fn aulora_wayland_submit(); }
         unsafe { aulora_wayland_submit(); }
 """ + anchor
+    return src, anchor, replacement
+
+
+def prepare(metadata, root, platform, check):
+    lock = tomllib.loads(Path("Cargo.lock").read_text(encoding="utf-8"))
+    if "darwin" in platform:
+        names = ["gpui", "gpui_platform_apple"]  # sibling for the shader binding generator
+    elif "windows" in platform or platform == "win32":
+        names = ["gpui_renderer_d3d11"]
+    elif "linux" in platform:
+        names = ["gpui_renderer_wgpu"]
+    else:
+        raise ValueError("unsupported desktop")
+    for name in names:
+        package, = (p for p in metadata["packages"]
+                    if p["name"] == name and p["version"] == "0.3.0")
+        extract(package, lock, root)
+    renderer = root / names[-1]
+    pristine = tree_hash(root, names)
+    patch = hashlib.sha256()
+
+    def edit(path, content):
+        original = path.read_text(encoding="utf-8")
+        name = path.relative_to(root).as_posix()
+        diff = difflib.unified_diff(original.splitlines(True), content.splitlines(True),
+                                    fromfile=name, tofile=name)
+        patch.update("".join(diff).encode())
+        path.write_bytes(content.encode())
+
+    cross = renderer.name == "gpui_platform_apple" and check and sys.platform != "darwin"
+    features = enable_runtime_shaders(renderer, edit) if cross else []
+    src, anchor, replacement = submission_hook(renderer)
     code = src.read_text(encoding="utf-8")
     if code.count(anchor) != 1:
         raise RuntimeError(f"ambiguous submission boundary in {src}")

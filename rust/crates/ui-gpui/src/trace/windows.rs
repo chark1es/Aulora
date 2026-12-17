@@ -18,6 +18,7 @@ use windows::{
 fn counter() -> Option<i64> {
     let mut ticks = 0;
     // SAFETY: QPC writes one i64.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     unsafe { QueryPerformanceCounter(&mut ticks).ok()? };
     Some(ticks)
 }
@@ -37,6 +38,7 @@ impl Presentation {
             ..Default::default()
         };
         // SAFETY: DWM requires a null HWND and a sized output structure.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         unsafe {
             QueryPerformanceFrequency(&mut frequency).ok()?;
             DwmGetCompositionTimingInfo(Default::default(), &mut timing).ok()?;
@@ -49,6 +51,7 @@ impl Presentation {
         let mut provider = REGHANDLE::default();
         let guid = GUID::from_u128(0xa0102026_7ea4_49e3_b77c_f015aaeb7091);
         // SAFETY: output handle lives until Drop. No callbacks registered.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         if unsafe { EventRegister(&guid, None, None, &mut provider) } != 0 {
             return None;
         }
@@ -60,6 +63,8 @@ impl Presentation {
             epoch,
             frequency,
             chain: None,
+            // Enable optional display statistics.
+            // nosemgrep: rust.lang.security.args.args
             cross_check: std::env::args().any(|s| s == "--dxgi-check"),
         })
     }
@@ -68,6 +73,7 @@ impl Presentation {
         // the local capture only. Phase 0 begins Present, 1/2 end it.
         let message = HSTRING::from(format!("frame={id} chain={raw:p} phase={phase}"));
         // SAFETY: message and the registered provider outlive this call.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         if unsafe { EventWriteString(self.provider, 4, 0, &message) } != 0 {
             eprintln!("capture-error,ETW marker,{id}");
         }
@@ -117,6 +123,7 @@ unsafe extern "C" fn aulora_present(raw: *mut c_void, phase: u32) {
         let Some(id) = super::FRAME.get() else {
             return;
         };
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let Some(chain) = (unsafe { IDXGISwapChain1::from_raw_borrowed(&raw) }) else {
             return;
         };

@@ -21,6 +21,8 @@ fn packages<'a>(file: &'a Value, table: &str) -> BTreeMap<(&'a str, &'a str, &'a
     result
 }
 fn main() {
+    // Only the license-drift command is accepted and paths are fixed.
+    // nosemgrep: rust.lang.security.args.args
     let args: Vec<_> = std::env::args().skip(1).collect();
     assert!(
         args.is_empty() || args == ["license-drift"],

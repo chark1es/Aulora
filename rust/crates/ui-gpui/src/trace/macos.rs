@@ -24,6 +24,7 @@ impl Presentation {
         };
         // SAFETY: GPUI owns the live NSView. Query its window and NSScreen
         // synchronously on the main thread (macOS 12+).
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         unsafe {
             let view = handle.ns_view.cast::<AnyObject>().as_ref();
             let window: *mut AnyObject = msg_send![view, window];
@@ -43,6 +44,7 @@ impl Presentation {
     }
     pub fn elapsed_ns(&self) -> u64 {
         // SAFETY: Core Animation's monotonic clock takes no arguments.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         ((unsafe { CACurrentMediaTime() } - self.epoch) * 1e9).round() as u64
     }
     pub fn poll(&mut self) {}
@@ -61,6 +63,8 @@ unsafe extern "C" fn aulora_drawable(drawable: *const c_void) {
         let epoch = capture.epoch;
         let period = capture.period;
         let handler = RcBlock::new(move |d: NonNull<Drawable>| {
+            // SAFETY: Metal lends this non-null drawable for the callback.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             let time = unsafe { d.as_ref() }.presentedTime();
             if time == 0. {
                 eprintln!("discard,{id}");

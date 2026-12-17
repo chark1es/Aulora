@@ -4,6 +4,7 @@ mod chat;
 mod document;
 mod fixture;
 mod input;
+mod layout;
 mod navigation;
 mod replay;
 #[cfg(test)]
@@ -155,14 +156,19 @@ impl Shell {
     pub fn open(window: &mut Window, cx: &mut App) -> Entity<Self> {
         window.set_window_title("Aulora · Ridgeline Studio");
         let shell = cx.new(|cx| Self::new(window, cx));
+        // Select local focus observation.
+        // nosemgrep: rust.lang.security.args.args
         if std::env::args().any(|s| s == "--focus-observe") {
             replay::listen(shell.clone(), window, cx);
+        // Select the scripted focus fixture.
+        // nosemgrep: rust.lang.security.args.args
         } else if std::env::args().any(|s| s == "--focus-replay") {
             replay::start(shell.clone(), window, cx);
         }
         shell
     }
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+
+    fn pane_handles(window: &mut Window, cx: &mut Context<Self>) -> HashMap<Pane, FocusHandle> {
         let mut panes = HashMap::new();
         for id in [CHAT, DRIVE] {
             let handle = cx.focus_handle();
@@ -173,35 +179,39 @@ impl Shell {
             .detach();
             panes.insert(id, handle);
         }
+        panes
+    }
+    fn tab_handles(window: &mut Window, cx: &mut Context<Self>) -> HashMap<Tab, FocusHandle> {
         let tab_ids = [DESIGN, BOARD, GENERAL, NOTES, ROADMAP, GUIDE];
+        tab_ids
+            .into_iter()
+            .map(|id| {
+                let handle = cx.focus_handle().tab_stop(true);
+                cx.on_focus(&handle, window, move |this, _, cx| {
+                    let pane = id.pane();
+                    if let Some(index) = this
+                        .workspace
+                        .root()
+                        .leaf(pane)
+                        .and_then(|leaf| leaf.tabs().iter().position(|tab| *tab == id))
+                    {
+                        this.strips[&pane].scroll_to_item(index);
+                        cx.notify()
+                    }
+                })
+                .detach();
+                (id, handle)
+            })
+            .collect()
+    }
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let panes = Self::pane_handles(window, cx);
         let strips: HashMap<_, _> = [CHAT, DRIVE]
             .into_iter()
             .map(|p| (p, ScrollHandle::new()))
             .collect();
-        let mut make_handles = || {
-            tab_ids
-                .into_iter()
-                .map(|id| {
-                    let handle = cx.focus_handle().tab_stop(true);
-                    cx.on_focus(&handle, window, move |this, _, cx| {
-                        let pane = id.pane();
-                        if let Some(index) = this
-                            .workspace
-                            .root()
-                            .leaf(pane)
-                            .and_then(|leaf| leaf.tabs().iter().position(|tab| *tab == id))
-                        {
-                            this.strips[&pane].scroll_to_item(index);
-                            cx.notify()
-                        }
-                    })
-                    .detach();
-                    (id, handle)
-                })
-                .collect()
-        };
-        let tabs = make_handles();
-        let closes = make_handles();
+        let tabs = Self::tab_handles(window, cx);
+        let closes = Self::tab_handles(window, cx);
         let input = input::input(cx, "Message #design-review");
         window.focus(&input.focus_handle(cx), cx);
         let messages = chat::fixture();
@@ -239,6 +249,20 @@ impl Shell {
         }
     }
 
+    fn activate(&mut self, tab: Tab) {
+        let id = tab.pane();
+        if self.workspace.root().leaf(id).is_none() {
+            self.workspace.split_leaf(
+                self.workspace.focused(),
+                id,
+                tab,
+                Axis::Horizontal,
+                self.saved_ratio,
+                id == CHAT,
+            );
+        }
+        self.workspace.activate(id, tab);
+    }
     fn command(&mut self, cmd: Command, w: &mut Window, cx: &mut Context<Self>) {
         if let Command::Close(tab) = cmd
             && let Node::Leaf(last) = self.workspace.root()
@@ -249,20 +273,7 @@ impl Shell {
         }
         match cmd {
             Command::Focus(id) => self.workspace.focus(id),
-            Command::Activate(tab) | Command::SelectTab(tab) => {
-                let id = tab.pane();
-                if self.workspace.root().leaf(id).is_none() {
-                    self.workspace.split_leaf(
-                        self.workspace.focused(),
-                        id,
-                        tab,
-                        Axis::Horizontal,
-                        self.saved_ratio,
-                        id == CHAT,
-                    );
-                }
-                self.workspace.activate(id, tab);
-            }
+            Command::Activate(tab) | Command::SelectTab(tab) => self.activate(tab),
             Command::Move(tab, boundary) => self.workspace.move_tab(tab, tab.pane(), boundary),
             Command::Close(tab) => {
                 if let Node::Split { ratio, .. } = self.workspace.root() {
@@ -317,6 +328,21 @@ impl Shell {
             self.resize(left + delta, w, cx)
         }
     }
+    fn scroll_document(&self, key: &str, cx: &mut Context<Self>) {
+        let distance = if key.starts_with("page") {
+            self.document_scroll.bounds().size.height
+        } else {
+            s(10)
+        };
+        let mut offset = self.document_scroll.offset();
+        offset.y += if key.ends_with("up") {
+            distance
+        } else {
+            -distance
+        };
+        self.document_scroll.set_offset(offset);
+        cx.notify();
+    }
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let mods = e.keystroke.modifiers;
         let key = e.keystroke.key.as_str();
@@ -325,11 +351,15 @@ impl Shell {
             "tab" if mods.shift => w.focus_prev(cx),
             "tab" => w.focus_next(cx),
             "f7" if self.input.focus_handle(cx).is_focused(w)
+                // Enable the local IME recording shortcut.
+                // nosemgrep: rust.lang.security.args.args
                 && std::env::args().any(|s| s == "--ime-replay") =>
             {
                 self.input
                     .update(cx, |field, cx| field.record_composition(w, cx))
             }
+            // Print a diagnostic for the active accessibility tree.
+            // nosemgrep: rust.lang.security.args.args
             "f10" if std::env::args().any(|s| s == "--reader") => {
                 if let Some(snapshot) = w.debug_a11y_tree_json().filter(|_| w.is_a11y_active()) {
                     println!("{snapshot}");
@@ -349,19 +379,7 @@ impl Shell {
                 self.command(Command::Close(leaf.active()), w, cx)
             }
             "up" | "down" | "pageup" | "pagedown" if self.paper.is_focused(w) => {
-                let distance = if key.starts_with("page") {
-                    self.document_scroll.bounds().size.height
-                } else {
-                    s(10)
-                };
-                let mut offset = self.document_scroll.offset();
-                offset.y += if key.ends_with("up") {
-                    distance
-                } else {
-                    -distance
-                };
-                self.document_scroll.set_offset(offset);
-                cx.notify();
+                self.scroll_document(key, cx)
             }
             "left" | "right" if self.divider.is_focused(w) => {
                 self.nudge(if key == "left" { -16. } else { 16. }, w, cx)
@@ -375,259 +393,4 @@ impl Shell {
         }
         cx.stop_propagation();
     }
-
-    fn divider(&self, left: f32, w: &Window, cx: &mut Context<Self>) -> Control {
-        let focused = self.divider.is_focused(w);
-        let width = self.width(w);
-        let percent = |x: f32| 100. * f64::from(x) / f64::from(width);
-        let entity = cx.weak_entity();
-        let mut bar = row()
-            .id("divider")
-            .stable("divider")
-            .track_focus(&self.divider)
-            .role(Role::Splitter)
-            .aria_label("Resize panes")
-            .aria_orientation(accesskit::Orientation::Vertical)
-            .aria_numeric_value(percent(left))
-            .aria_value(format!("{:.1}%", percent(left)))
-            .aria_numeric_value_step(percent(16.))
-            .aria_min_numeric_value(percent(MIN_PANE))
-            .aria_max_numeric_value(percent(width - MIN_PANE))
-            .on_a11y_action(AccessibleAction::SetValue, move |data, w, cx| {
-                let value = match data {
-                    Some(accesskit::ActionData::NumericValue(v)) => *v,
-                    Some(accesskit::ActionData::Value(v)) => {
-                        match v.trim_end_matches('%').parse() {
-                            Ok(v) => v,
-                            Err(_) => return,
-                        }
-                    }
-                    _ => return,
-                };
-                let _ = entity.update(cx, |this, cx| {
-                    this.resize(value as f32 * this.width(w) / 100., w, cx)
-                });
-            })
-            .absolute()
-            .left(px(left - 6.))
-            .top_0()
-            .w(s(3))
-            .h_full()
-            .justify_center()
-            .cursor_col_resize()
-            .occlude()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, w, cx| {
-                    this.resizing = true;
-                    w.focus(&this.divider, cx);
-                    this.record("down", event.position, w, cx);
-                    cx.notify();
-                }),
-            )
-            .group("divider")
-            .child(
-                div()
-                    .h_full()
-                    .w(px(if focused { 4. } else { 2. }))
-                    .bg(c(t::ACCENT)),
-            )
-            .when(!focused, |x| {
-                x.child(
-                    div()
-                        .absolute()
-                        .w(s(1))
-                        .h(s(10))
-                        .rounded_full()
-                        .group_hover("divider", |x| x.bg(c(t::ACCENT_TEXT))),
-                )
-            });
-        for (action, delta) in [
-            (AccessibleAction::Increment, 16.),
-            (AccessibleAction::Decrement, -16.),
-        ] {
-            let entity = cx.weak_entity();
-            bar = bar.on_a11y_action(action, move |_, w, cx| {
-                let _ = entity.update(cx, |this, cx| this.nudge(delta, w, cx));
-            });
-        }
-        bar
-    }
-    fn pane(&self, id: Pane, width: f32, w: &Window, cx: &Context<Self>) -> Control {
-        let leaf = self.workspace.root().leaf(id).unwrap();
-        let tab = leaf.active();
-        col()
-            .id(("pane", id.0 as usize))
-            .track_focus(&self.panes[&id])
-            .w(px(width))
-            .h_full()
-            .flex_none()
-            .overflow_hidden()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    this.workspace.focus(id);
-                    cx.notify()
-                }),
-            )
-            .child(self.strip(leaf, w, cx))
-            .child(match tab {
-                DESIGN => self.chat(w, cx),
-                ROADMAP => self.document(cx),
-                GENERAL => col()
-                    .flex_1()
-                    .p_5()
-                    .child(channel_title("heading.general", "general"))
-                    .child(spacer())
-                    .child(
-                        div()
-                            .p_3()
-                            .mb_4()
-                            .rounded_lg()
-                            .bg(c(t::SURFACE_2))
-                            .when(self.general.focus_handle(cx).is_focused(w), |x| {
-                                x.shadow(ring())
-                            })
-                            .child(self.general.clone()),
-                    ),
-                _ => col().flex_1().p_3().child(
-                    col()
-                        .id("preview")
-                        .stable(format!("preview.{}", tab.0))
-                        .track_focus(&self.previews[&tab])
-                        .role(Role::Article)
-                        .aria_label(navigation::title(tab))
-                        .focus(|x| x.shadow(ring()))
-                        .flex_1()
-                        .items_center()
-                        .justify_center()
-                        .gap_3()
-                        .child(heading(navigation::title(tab)))
-                        .child(
-                            label("Preview unavailable in this shell").text_color(c(t::TEXT_MUTED)),
-                        ),
-                ),
-            })
-    }
-}
-
-impl Render for Shell {
-    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let start = self.trace.as_ref().map(|_| std::time::Instant::now());
-        let width = self.width(w);
-        let sample = self.trace.as_mut().and_then(|trace| {
-            trace.tick(
-                start.unwrap(),
-                &mut self.workspace,
-                &self.timeline,
-                width,
-                w,
-            )
-        });
-        if let Some(trace) = &self.trace
-            && trace.calibration
-        {
-            return div()
-                .size_full()
-                .font_family(t::BODY)
-                .bg(white())
-                .text_color(black())
-                .text_size(px(80.))
-                .child(format!("Frame {}", trace.number()))
-                .when_some(sample, |x, sample| {
-                    x.child(
-                        canvas(|_, _, _| (), move |_, _, _, _| sample.finish())
-                            .absolute()
-                            .size(px(1.)),
-                    )
-                })
-                .into_any_element();
-        }
-        let split = self.workspace.split(width);
-        let mut body = row().relative().flex_1().min_w_0().h_full();
-        if let Some(left) = split {
-            body = body
-                .child(self.pane(CHAT, left, w, cx))
-                .child(self.pane(DRIVE, width - left, w, cx))
-                .child(self.divider(left, w, cx));
-        } else if let Node::Leaf(leaf) = self.workspace.root() {
-            body = body.child(self.pane(leaf.id, width, w, cx))
-        }
-        col()
-            .id("aulora")
-            .role(Role::Application)
-            .aria_label("Aulora")
-            .size_full()
-            .bg(c(t::BG))
-            .text_color(c(t::TEXT))
-            .font_family(t::BODY)
-            .text_size(fs(FontSize::Ui))
-            .line_height(px(20.))
-            .on_key_down(cx.listener(Self::key))
-            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, w, cx| {
-                if this.resizing && e.dragging() {
-                    this.resize(e.position.x.as_f32() - this.offset(), w, cx);
-                    this.record("move", e.position, w, cx);
-                } else if this.observer.is_some() && e.pressed_button.is_none() {
-                    this.record("probe", e.position, w, cx);
-                }
-            }))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::end_resize))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::end_resize))
-            .child(self.chrome(cx))
-            .child(
-                row()
-                    .flex_1()
-                    .min_h_0()
-                    .child(self.rail())
-                    .when(self.sidebar, |x| x.child(self.sidebar(cx)))
-                    .child(body),
-            )
-            .children(resize_edges())
-            .when_some(sample, |x, sample| {
-                x.child(
-                    canvas(|_, _, _| (), move |_, _, _, _| sample.finish())
-                        .absolute()
-                        .size(px(1.)),
-                )
-            })
-            .into_any_element()
-    }
-}
-
-// Client decorations on Linux leave initiation of native resize gestures to the client.
-fn resize_edges() -> impl IntoIterator<Item = Div> {
-    use ResizeEdge::*;
-    [
-        Top,
-        Bottom,
-        Left,
-        Right,
-        TopLeft,
-        TopRight,
-        BottomLeft,
-        BottomRight,
-    ]
-    .map(|edge| {
-        let horizontal = matches!(edge, Top | Bottom);
-        let vertical = matches!(edge, Left | Right);
-        div()
-            .absolute()
-            .size(s(1))
-            .when(horizontal, |x| x.w_full().cursor_row_resize())
-            .when(vertical, |x| x.h_full().cursor_col_resize())
-            .when(matches!(edge, Top | TopLeft | TopRight), |x| x.top_0())
-            .when(matches!(edge, Bottom | BottomLeft | BottomRight), |x| {
-                x.bottom_0()
-            })
-            .when(matches!(edge, Left | TopLeft | BottomLeft), |x| x.left_0())
-            .when(matches!(edge, Right | TopRight | BottomRight), |x| {
-                x.right_0()
-            })
-            .occlude()
-            .on_mouse_down(MouseButton::Left, move |_, w, cx| {
-                cx.stop_propagation();
-                w.start_window_resize(edge)
-            })
-    })
 }
