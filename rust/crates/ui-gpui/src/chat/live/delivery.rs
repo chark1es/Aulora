@@ -30,6 +30,11 @@ impl Link {
     }
 }
 
+pub(super) const STORAGE_STALLED: &str =
+    "Can’t save on this device. Queued messages will send when storage recovers.";
+pub(super) const STORAGE_BLOCKED: &str =
+    "Still can’t save on this device. Check storage; queued messages will send after.";
+pub(super) const STORAGE_RECOVERED: &str = "Storage recovered. Sending queued messages.";
 pub(super) const RETRYING_SAVE: &str = "Couldn’t confirm storage. Retrying save…";
 const SIGN_IN: &str = "Sign in again to send queued messages";
 const NO_ACCESS: &str = "You don’t have access to this channel";
@@ -220,7 +225,7 @@ impl Shell {
         let msg = &self.messages[index];
         let state = match live.delivery(index) {
             Delivery::Sent => "",
-            Delivery::Stalled => ", retrying save",
+            Delivery::Stalled => ", waiting for storage",
             Delivery::Sending => ", sending",
             Delivery::Waiting => ", waiting to send",
             Delivery::Checking => ", couldn’t confirm, checking history",
@@ -240,7 +245,7 @@ impl Shell {
         let muted = |text| Some(tiny(text).text_color(c(t::TEXT_MUTED)));
         match live.delivery(index) {
             Delivery::Sent => None,
-            Delivery::Stalled => muted(RETRYING_SAVE),
+            Delivery::Stalled => muted("Waiting for storage…"),
             Delivery::Sending => muted("Sending…"),
             Delivery::Waiting => muted("Waiting to send"),
             Delivery::Checking => muted("Couldn’t confirm · Checking history…"),
@@ -284,7 +289,8 @@ impl Shell {
         let link = live.link;
         let text = match link {
             Link::PurgeFailed => PURGE_FAILED,
-            Link::Online if live.stalled => RETRYING_SAVE,
+            Link::Online if live.blocked => STORAGE_BLOCKED,
+            Link::Online if live.stalled => STORAGE_STALLED,
             _ if live.saving.is_some() && live.uncertain => RETRYING_SAVE,
             _ if live.saving.is_some() => "Saving…",
             Link::Online => "",
@@ -300,6 +306,7 @@ impl Shell {
                 .flex_none()
                 .gap_2()
                 .text_color(c(t::TEXT_MUTED))
+                .when(text == STORAGE_BLOCKED, |x| x.text_color(c(t::DANGER)))
                 .when(link.denied(), |x| x.child(icon("lock")))
                 .child(tiny(text)),
         )

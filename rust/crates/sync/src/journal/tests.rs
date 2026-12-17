@@ -381,3 +381,21 @@ async fn expect_original_check(peer: &mut crate::Socket) -> Result<()> {
     assert!(matches!(cmd,Command::Check(c) if c.id=="one" && c.epoch==7));
     Ok(())
 }
+
+#[tokio::test]
+async fn transient_prepare_failure_stays_silent() -> Result<()> {
+    let dir = profile();
+    let mut journal = Journal::open(&dir, "https://fixture.test".into(), "mira")?;
+    journal.enqueue("one".into(), "hello".into(), None)?;
+    journal.authorize()?;
+    journal.faults.push(Fault::DirectorySync);
+    let (worker, mut rx) = worker(journal);
+    let mut failures = 0;
+    assert!(worker.prepare(7, &mut failures).await?.is_none());
+    worker.outbox.lock().unwrap().faults.clear();
+    assert!(worker.prepare(7, &mut failures).await?.is_some());
+    assert_eq!(failures, 0);
+    assert!(rx.try_recv().is_err());
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}

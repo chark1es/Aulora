@@ -198,6 +198,8 @@ fn screenshot_states() {
     send(&mut cx, "I’ll bring a spare battery for the field trip.");
     script.push(Update::Status(failed, State::Failed));
     capture(&mut cx, window, "delivery", &mut |_| {});
+    script.push(Update::StorageStalled(true));
+    capture(&mut cx, window, "stalled", &mut |_| {});
     script.push(Update::Online(false));
     capture(&mut cx, window, "offline", &mut |s| s.feedback.toast = None);
     script.push(Update::Denied);
@@ -402,12 +404,39 @@ fn stalled_queue_reports_storage_until_recovery() {
     rig.send("Still here");
     rig.push(Update::StorageStalled(true));
     assert_eq!(rig.state(0).0, Delivery::Stalled);
-    assert!(rig.state(0).1.contains("retrying save"));
+    assert!(rig.state(0).1.contains("waiting for storage"));
     assert_eq!(
         rig.read(|s| s.feedback.announcement),
-        delivery::RETRYING_SAVE
+        delivery::STORAGE_STALLED
     );
     rig.push(Update::StorageStalled(false));
     assert_eq!(rig.state(0).0, Delivery::Sending);
-    assert!(rig.read(|s| s.feedback.announcement.is_empty()));
+    assert_eq!(
+        rig.read(|s| s.feedback.announcement),
+        delivery::STORAGE_RECOVERED
+    );
+}
+
+#[test]
+fn escalation_belongs_only_to_the_current_stall() {
+    let mut rig = Rig::new();
+    rig.push(Update::Online(true));
+    rig.send("Queued");
+    rig.push(Update::StorageStalled(true));
+    let old = rig.read(|s| s.live.as_ref().unwrap().stall_epoch);
+    rig.push(Update::StorageStalled(false));
+    rig.push(Update::StorageStalled(true));
+    rig.shell
+        .update(&mut rig.cx, |s, cx| s.escalate_storage(old, cx));
+    assert!(!rig.read(|s| s.live.as_ref().unwrap().blocked));
+    rig.cx.run_until_parked();
+    rig.cx.executor().advance_clock(Duration::from_secs(10));
+    rig.cx.run_until_parked();
+    assert_eq!(
+        rig.read(|s| s.feedback.announcement),
+        delivery::STORAGE_BLOCKED
+    );
+    rig.push(Update::Online(true));
+    assert!(!rig.read(|s| s.live.as_ref().unwrap().blocked));
+    assert_eq!(rig.state(0).0, Delivery::Sending);
 }

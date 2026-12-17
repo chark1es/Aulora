@@ -17,6 +17,8 @@ pub(crate) struct Connection {
     saving: Option<delivery::Saving>,
     uncertain: bool,
     stalled: bool,
+    blocked: bool,
+    stall_epoch: u64,
 }
 
 impl Connection {
@@ -50,6 +52,8 @@ impl Connection {
             saving: None,
             uncertain: false,
             stalled: false,
+            blocked: false,
+            stall_epoch: 0,
         }
     }
     fn draft(&self, id: &str, index: usize) -> Option<State> {
@@ -144,7 +148,7 @@ impl Shell {
                 }
                 Update::StorageStalled(stalled) => self.storage_stalled(stalled, cx),
                 Update::Online(online) => {
-                    self.live.as_mut().unwrap().stalled = false;
+                    self.storage_stalled(false, cx);
                     self.set_link(if online { Link::Online } else { Link::Offline }, cx)
                 }
             }
@@ -153,20 +157,50 @@ impl Shell {
 
     fn storage_stalled(&mut self, stalled: bool, cx: &mut Context<Self>) {
         let live = self.live.as_mut().unwrap();
-        live.stalled = stalled;
-        if !stalled && !live.uncertain && self.feedback.announcement == delivery::RETRYING_SAVE {
-            self.feedback.announcement = "";
+        if live.stalled == stalled {
+            return;
         }
-        let pending: Vec<_> = live.pending.values().map(|&(index, _)| index).collect();
-        for index in pending {
+        live.stalled = stalled;
+        live.blocked = false;
+        live.stall_epoch += 1;
+        let epoch = live.stall_epoch;
+        let pending: Vec<_> = live
+            .pending
+            .values()
+            .filter(|(_, state)| matches!(state, State::Queued | State::Checking))
+            .map(|&(index, _)| index)
+            .collect();
+        for &index in &pending {
             self.relabel(index);
         }
         if stalled {
-            self.announce(delivery::RETRYING_SAVE, cx);
+            self.announce(delivery::STORAGE_STALLED, cx);
             self.feedback.toast = None;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_secs(10))
+                    .await;
+                let _ = this.update(cx, |s, cx| s.escalate_storage(epoch, cx));
+            })
+            .detach();
+        } else if !pending.is_empty() {
+            self.announce(delivery::STORAGE_RECOVERED, cx);
         }
         cx.notify();
     }
+
+    fn escalate_storage(&mut self, epoch: u64, cx: &mut Context<Self>) {
+        let Some(live) = self.live.as_mut() else {
+            return;
+        };
+        if live.link == Link::Online && live.stalled && live.stall_epoch == epoch {
+            live.blocked = true;
+            self.announce(delivery::STORAGE_BLOCKED, cx);
+            self.feedback.toast = None;
+            cx.notify();
+        }
+    }
+
     fn reset_live(&mut self, rows: Vec<aulora_sync::Row>, cx: &mut Context<Self>) {
         // Rebuild the tail while retaining each local draft and its recovery state.
         let waiting = self.pending_rows();

@@ -277,7 +277,7 @@ impl Worker {
     async fn process(&mut self, mut ws: Socket, epoch: i64) -> Result<()> {
         let mut tick = tokio::time::interval(Duration::from_millis(20));
         let mut ready = false;
-        let mut stalled = false;
+        let mut failures = 0;
         let mut retry = Duration::from_millis(100);
         loop {
             tokio::select! {
@@ -300,7 +300,7 @@ impl Worker {
                     msg=>self.receive(msg).await?,
                 },
                 _=tick.tick(), if ready=>{
-                    let Some(commands)=self.prepare(epoch,&mut stalled).await? else {
+                    let Some(commands)=self.prepare(epoch,&mut failures).await? else {
                         tick.reset_after(retry);
                         retry = (retry * 2).min(Duration::from_secs(5));
                         continue;
@@ -313,11 +313,16 @@ impl Worker {
         }
     }
 
-    async fn prepare(&self, epoch: i64, stalled: &mut bool) -> Result<Option<Vec<Command>>> {
+    async fn prepare(&self, epoch: i64, failures: &mut u8) -> Result<Option<Vec<Command>>> {
         let result = self.outbox.lock().unwrap().due(epoch);
-        if result.is_err() != *stalled {
-            *stalled = result.is_err();
-            self.tx.send(Update::StorageStalled(*stalled)).await?;
+        let stalled = *failures >= 2;
+        *failures = if result.is_err() {
+            failures.saturating_add(1)
+        } else {
+            0
+        };
+        if (*failures >= 2) != stalled {
+            self.tx.send(Update::StorageStalled(!stalled)).await?;
         }
         Ok(match result {
             Ok(commands) => Some(commands),
