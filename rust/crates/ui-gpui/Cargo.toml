@@ -34,3 +34,7 @@ objc2-metal = { version = "0.3", default-features = false, features = ["MTLDrawa
 [[example]]
 name = "summarize"
 test = true
+
+[[example]]
+name = "etw"
+test = true

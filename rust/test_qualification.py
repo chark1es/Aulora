@@ -9,12 +9,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from presentmon import CaptureError, app_records, record_kind
-from qualification_capture import Provenance, WindowsJoin
+from qualification_capture import NativeSmoke, Provenance, WindowsJoin
 from qualification_input import NativeInput
 from qualification_records import DIAGNOSTICS, record_cases
 
 # Keep every case discoverable with python -m unittest test_qualification.
-__all__ = ["NativeInput", "Provenance", "Reduction", "WindowsJoin"]
+__all__ = ["NativeInput", "NativeSmoke", "Provenance", "Reduction", "WindowsJoin"]
 
 
 @dataclass

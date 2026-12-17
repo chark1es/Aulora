@@ -203,6 +203,14 @@ class NativeInput(unittest.TestCase):
             with self.subTest(trailing=trailing), self.assertRaisesRegex(ValueError, "extra observations"):
                 self.run_protocol(Mock(), trailing=trailing)
 
+    def test_blank_line_during_observations(self):
+        app = Mock(stdout=["first\n", " \r\n", "next\n"])
+        _, _, receive = os_replay.observation_stream(app)
+        self.assertEqual(receive("app observation")[0], "first")
+        with self.assertRaisesRegex(ValueError, "blank line during app observation"):
+            receive("app observation")
+        self.assertEqual(receive("app observation")[0], "next")
+
     def test_failed_release_preserves_observations_and_send_error(self):
         driver = Mock()
         driver.release.side_effect = RuntimeError("release failure")

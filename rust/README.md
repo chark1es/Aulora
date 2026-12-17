@@ -213,6 +213,12 @@ Apple cross-check. On macOS the tree includes the sibling GPUI shader input.
 Stop on missing archives or changed hashes. Run `cargo fetch --locked` to
 populate an empty cache.
 
+Run one qualification command at a time per Cargo target directory. The
+command locks the directory during cleanup and use. After an interrupted
+install it removes stale staging trees and backups, even if the installed
+renderer is missing. Builds always verify fresh sources before installation,
+and recording fails if the installed renderer is missing or differs.
+
 Build once before the three runs. The native release build requires a
 clean Rust source tree (excluding evidence) and creates a new manifest
 outside `target/`. It binds the Git commit ID, executable SHA-256 and both
@@ -677,7 +683,9 @@ The Apple cross-check enables runtime shaders and the header generator in
 the disposable copy. Cargo warns about the altered path override. Native
 builds keep the original generator and require Xcode. Neither cross-check
 links or runs a native executable. Native CI uses `python qualify.py --smoke`
-for a debug build and a short hook exercise. Only release builds qualify.
+for a debug build and a short hook exercise. On headless macOS runners a
+discarded drawable also confirms the Metal callback ran. Only release
+builds qualify, with the same presentation timing requirements.
 
 ## Accessibility implementation
 

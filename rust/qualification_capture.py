@@ -1,3 +1,4 @@
+import errno
 import hashlib
 import io
 import json
@@ -5,7 +6,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -187,6 +188,40 @@ class WindowsJoin(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "^capture-error,"):
             join(self.log, [], self.pm)
 
+
+class NativeSmoke(unittest.TestCase):
+    def test_platform_feedback(self):
+        log = "capture-start,1\nsubmit,120,2\n10s · 121 app render samples\n"
+        for platform in ("linux", "darwin", "win32"):
+            with self.subTest(platform=platform):
+                self.assertEqual(qualify.smoke_passed(log, platform), platform == "win32")
+                self.assertEqual(qualify.smoke_passed(log + "discard,120\n", platform), platform != "linux")
+                self.assertTrue(qualify.smoke_passed(log + "present,120,3,0,4\n", platform))
+
+    def test_discard_still_requires_complete_capture(self):
+        log = "capture-start,1\nsubmit,120,2\ndiscard,120\n10s · 121 app render samples\n"
+        for marker in ("capture-start,", "submit,120,", "10s · "):
+            with self.subTest(marker=marker):
+                self.assertFalse(qualify.smoke_passed(log.replace(marker, ""), "darwin"))
+        self.assertFalse(qualify.smoke_passed(log + "capture-error,bad\n", "darwin"))
+
+    def test_failure_shows_log_ends(self):
+        head, tail = b"h" * 1024, b"t" * 2048
+        with patch.object(qualify.subprocess, "run") as run, self.assertRaises(RuntimeError) as failure:
+            run.return_value.stderr = head + b"omit" + tail
+            qualify.smoke_test("app", "darwin")
+        self.assertIn(head.decode(), str(failure.exception))
+        self.assertNotIn("omit", str(failure.exception))
+        self.assertTrue(str(failure.exception).endswith(tail.decode()))
+
+    def test_failed_process_keeps_stderr(self):
+        for error in (qualify.subprocess.TimeoutExpired("app", 60, stderr=b"timed out"),
+                      qualify.subprocess.CalledProcessError(1, "app", stderr=b"crashed")):
+            with (self.subTest(error=error), patch.object(qualify.subprocess, "run", side_effect=error),
+                  self.assertRaisesRegex(RuntimeError, error.stderr.decode())):
+                qualify.smoke_test("app", "darwin")
+
+
 class Provenance(unittest.TestCase):
     def test_archive_layout(self):
         with tempfile.TemporaryDirectory() as d:
@@ -224,6 +259,81 @@ class Provenance(unittest.TestCase):
             unpack(directory, tarfile.TarInfo("test-1/src/new.rs"))
             self.assertFalse(original.exists())
             self.assertTrue((root / "test/src/new.rs").is_file())
+
+    def test_exchange_fallback(self):
+        for platform, error in (("linux", errno.EINVAL), ("darwin", errno.ENOTSUP),
+                                ("linux", errno.ENOSYS), ("linux", errno.EXDEV), ("linux", None)):
+            with (self.subTest(platform=platform, error=error), tempfile.TemporaryDirectory() as d,
+                  patch.object(sys, "platform", platform), patch.object(qualify.ctypes, "CDLL") as libc,
+                  patch.object(qualify.ctypes, "get_errno", return_value=error)):
+                if error is None:
+                    libc.return_value = object()
+                else:
+                    libc.return_value.renameat2.return_value = -1
+                    libc.return_value.renamex_np.return_value = -1
+                root = Path(d)
+                dest = root / "renderer"
+                dest.mkdir()
+                (dest / "old").touch()
+                staged = root / "tmp12345678/renderer"
+                staged.mkdir(parents=True)
+                (staged / "new").touch()
+                qualify.install_tree(staged, dest)
+                self.assertEqual(list(dest.iterdir()), [dest / "new"])
+                self.assertFalse(list(root.glob("*.old")))
+
+    def test_exchange_permission_error_propagates(self):
+        with (patch.object(sys, "platform", "linux"), patch.object(qualify.ctypes, "CDLL") as libc,
+              patch.object(qualify.ctypes, "get_errno", return_value=errno.EACCES),
+              self.assertRaises(PermissionError)):
+            libc.return_value.renameat2.return_value = -1
+            qualify.exchange_trees(Path("staged"), Path("dest"))
+
+    def test_crashed_install_cleanup(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            dest = root / "gpui_renderer_wgpu"
+            backup = root / "gpui_renderer_wgpu.tmp12345678.old"
+            backup.mkdir()
+            (backup / "old").touch()
+            temp = root / "tmp12345678"
+            (temp / dest.name).mkdir(parents=True)
+            (root / "gpui").mkdir()
+            (root / "build.json").touch()
+            with qualify.qualification_directory(root):
+                self.assertFalse(backup.exists())
+                self.assertFalse(temp.exists())
+                self.assertTrue((root / "gpui").is_dir())
+                self.assertTrue((root / "build.json").is_file())
+                staged = root / "tmpabcdefgh" / dest.name
+                staged.mkdir(parents=True)
+                (staged / "new").touch()
+                qualify.install_tree(staged, dest)
+                self.assertTrue((dest / "new").is_file())
+
+    def test_locked_backup_after_install(self):
+        with tempfile.TemporaryDirectory() as d:
+            dest = Path(d) / "gpui"
+            dest.mkdir()
+            staged = Path(d) / "tmp12345678/gpui"
+            staged.mkdir(parents=True)
+            (staged / "new").touch()
+            errors = io.StringIO()
+            with (patch.object(sys, "platform", "win32"), redirect_stderr(errors),
+                  patch.object(qualify.shutil, "rmtree", side_effect=PermissionError("busy"))):
+                qualify.install_tree(staged, dest)
+            self.assertIn("busy", errors.getvalue())
+            self.assertTrue((dest / "new").is_file())
+
+    def test_concurrent_run_preserves_live_staging(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            with qualify.qualification_directory(root):
+                staged = root / "tmp12345678"
+                staged.mkdir()
+                with self.assertRaises(OSError), qualify.qualification_directory(root):
+                    self.fail("second run acquired the lock")
+                self.assertTrue(staged.is_dir())
 
     def test_windows_install_failure_restores_previous_tree(self):
         with tempfile.TemporaryDirectory() as d:

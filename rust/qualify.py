@@ -1,12 +1,15 @@
 """Build the pinned renderer with a submission hook, leaving Cargo's cache intact."""
 import argparse
+from contextlib import contextmanager
 import ctypes
 import difflib
+import errno
 import hashlib
 import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 # Only the reviewed argument-list calls below start processes.
 import subprocess  # nosec B404
@@ -32,6 +35,57 @@ EXPECTED = {
 }
 
 
+def exchange_trees(staged, dest):
+    """Return False only when directory exchange is unavailable."""
+    if sys.platform == "win32":
+        return False
+    libc = ctypes.CDLL(None, use_errno=True)
+    try:
+        if sys.platform == "darwin":
+            result = libc.renamex_np(os.fsencode(staged), os.fsencode(dest), 2)  # RENAME_SWAP
+        else:
+            # AT_FDCWD, RENAME_EXCHANGE
+            result = libc.renameat2(-100, os.fsencode(staged), -100, os.fsencode(dest), 2)
+    except AttributeError:
+        return False
+    if result == 0:
+        return True
+    error = ctypes.get_errno()
+    if error in (errno.EINVAL, errno.ENOTSUP, errno.ENOSYS, errno.EXDEV):
+        return False
+    raise OSError(error, os.strerror(error), dest)
+
+
+def remove_tree(path):
+    try:
+        shutil.rmtree(path)
+    except OSError as error:
+        print(f"Could not remove {path}: {error}", file=sys.stderr)
+
+
+@contextmanager
+def qualification_directory(root):
+    # A second process must never sweep a live staging tree. Closing the
+    # file (including on process exit) releases the OS lock.
+    root.mkdir(parents=True, exist_ok=True)
+    with (root / ".lock").open("a+b") as lock:
+        if sys.platform == "win32":
+            import msvcrt
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+        # Even a lone backup is disposable. Builds publish freshly verified
+        # trees and --record fails closed if an installed tree is missing.
+        for path in root.iterdir():
+            if not re.fullmatch(r"tmp[a-z0-9_]{8}|gpui\w*\.tmp[a-z0-9_]{8}\.old", path.name):
+                continue
+            if path.is_dir() and not path.is_symlink():
+                remove_tree(path)
+        yield
+
+
 def install_tree(staged, dest):
     """Publish a validated directory from a temporary tree on the same volume."""
     if not dest.exists():
@@ -39,31 +93,18 @@ def install_tree(staged, dest):
         return
     if not dest.is_dir() or dest.is_symlink():
         raise ValueError(f"unexpected renderer destination: {dest}")
-
-    # os.replace cannot overwrite a populated directory.
-    if sys.platform == "win32":
-        # Windows lacks directory exchange. Keep the backup outside staging
-        # so it survives cleanup even if the rollback itself fails.
-        backup = dest.with_name(f"{dest.name}.{staged.parent.name}.old")
-        dest.rename(backup)
-        try:
-            staged.replace(dest)
-        except BaseException:
-            backup.rename(dest)
-            raise
-        shutil.rmtree(backup)
+    if exchange_trees(staged, dest):
         return
 
-    # Exchange both names atomically, leaving the old tree in staging.
-    libc = ctypes.CDLL(None, use_errno=True)
-    if sys.platform == "darwin":
-        result = libc.renamex_np(os.fsencode(staged), os.fsencode(dest), 2)  # RENAME_SWAP
-    else:
-        # AT_FDCWD, RENAME_EXCHANGE
-        result = libc.renameat2(-100, os.fsencode(staged), -100, os.fsencode(dest), 2)
-    if result:
-        error = ctypes.get_errno()
-        raise OSError(error, os.strerror(error), dest)
+    # Keep the backup outside staging in case rollback itself fails.
+    backup = dest.with_name(f"{dest.name}.{staged.parent.name}.old")
+    dest.rename(backup)
+    try:
+        staged.replace(dest)
+    except BaseException:
+        backup.rename(dest)
+        raise
+    remove_tree(backup)
 
 
 def extract(package, lock, root):
@@ -166,41 +207,61 @@ def run():
         elif manifest.exists():
             parser.error("refusing to replace an existing build manifest")
         revision = source_revision()
-    root.mkdir(parents=True, exist_ok=True)
-    if args.record:
-        with tempfile.TemporaryDirectory(dir=root) as tmp:
-            names, _, _, hashes = prepare(metadata, Path(tmp), sys.platform, False)
-            binary = root.parent / "release" / ("aulora-desktop.exe" if sys.platform == "win32" else "aulora-desktop")
-            hashes["source_revision"] = revision
-            record = verify_record(root, Path(tmp), names, hashes, binary, manifest)
-        with (args.record / "build.json").open("xb") as output:
-            output.write(record.encode())
-        print(record, end="")
-        return
+    with qualification_directory(root):
+        if args.record:
+            record_build(metadata, root, manifest, revision, args.record)
+        else:
+            build(args, metadata, root, manifest, revision)
 
-    build(args, metadata, root, manifest, revision)
+
+def record_build(metadata, root, manifest, revision, directory):
+    with tempfile.TemporaryDirectory(dir=root) as tmp:
+        names, _, _, hashes = prepare(metadata, Path(tmp), sys.platform, False)
+        binary = root.parent / "release" / ("aulora-desktop.exe" if sys.platform == "win32" else "aulora-desktop")
+        hashes["source_revision"] = revision
+        record = verify_record(root, Path(tmp), names, hashes, binary, manifest)
+    with (directory / "build.json").open("xb") as output:
+        output.write(record.encode())
+    print(record, end="")
+
+
+def smoke_passed(log, platform):
+    # Headless Metal can discard every drawable while still firing the handler.
+    feedback = platform == "win32" or "present," in log or (platform == "darwin" and "discard," in log)
+    return feedback and "capture-error" not in log and all(
+        marker in log for marker in ("capture-start,", "submit,120,", "10s · "))
+
+
+def smoke_failure(log):
+    if len(log) > 3072:
+        log = log[:1024] + b"\n...\n" + log[-2048:]
+    return RuntimeError("native hook smoke failed: " + log.decode(errors="replace"))
 
 
 def smoke_test(binary, platform):
-    # Native smoke runs the built binary with a fixed calibration flag and no shell.
-    # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit, python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args
-    result = subprocess.run([binary, "--calibrate"], capture_output=True, timeout=60, check=True)  # nosec B603
-    log = result.stderr.decode(errors="replace")
-    if ("capture-error" in log or "capture-start," not in log or "submit,120," not in log or "10s · " not in log
-            or (platform != "win32" and "present," not in log)):
-        raise RuntimeError("native hook smoke failed: " + log[:1024])
+    try:
+        # Native smoke runs the built binary with a fixed calibration flag and no shell.
+        # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit, python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args
+        result = subprocess.run([binary, "--calibrate"], capture_output=True, timeout=60, check=True)  # nosec B603
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+        raise smoke_failure(error.stderr or b"") from error
+    if not smoke_passed(result.stderr.decode(errors="replace"), platform):
+        raise smoke_failure(result.stderr)
     print("Native calibration hook reached frame 120")
 
 
 def build(args, metadata, root, manifest, revision):
     platform = args.target or sys.platform
     # Check all crates, patch anchors and digests before publishing any tree.
-    with tempfile.TemporaryDirectory(dir=root) as temp:
-        staged = Path(temp)
+    staged = Path(tempfile.mkdtemp(dir=root))
+    try:
         names, renderer, features, hashes = prepare(metadata, staged, platform, args.check)
         for name in names:
             install_tree(staged / name, root / name)
         renderer = root / renderer.name
+    finally:
+        # Successful exchanges leave the old renderer inside staging.
+        remove_tree(staged)
     print(json.dumps(hashes), flush=True)
     command = ["cargo", "check" if args.check else "build", "--locked",
                "-p", "aulora-desktop", "--config", "paths=" + json.dumps([str(renderer)])]
