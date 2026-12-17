@@ -71,7 +71,8 @@ impl Connection {
         }
         // Xvfb has no compositor feedback. Encode this frame in the same swap
         // as the rows, then sample the visible root pixels independently.
-        let bits = 0xa50000 | self.frame;
+        let frame = self.frame;
+        let bits = 0xa50000 | frame;
         Some(
             row()
                 .absolute()
@@ -83,7 +84,15 @@ impl Connection {
                     } else {
                         white()
                     })
-                })),
+                }))
+                .child(
+                    canvas(
+                        |_, _, _| (),
+                        move |_, _, _, _| eprintln!("paint,{frame},{}", aulora_sync::now()),
+                    )
+                    .absolute()
+                    .size(px(1.)),
+                ),
         )
     }
 }

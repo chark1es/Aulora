@@ -84,6 +84,17 @@ fn screenshot() {
 }
 
 pub(super) fn shell() -> (VisualTestContext, Entity<Shell>) {
+    // Linux Xvfb diagnostics take the exclusive side of this lock. Keep the
+    // shared side for the test process so parallel tests can still overlap.
+    #[cfg(target_os = "linux")]
+    {
+        static SUITE: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
+        SUITE.get_or_init(|| {
+            let directory = std::fs::File::open(env!("CARGO_MANIFEST_DIR")).unwrap();
+            directory.lock_shared().unwrap();
+            directory
+        });
+    }
     let mut cx = TestAppContext::build_with_text_system(
         TestDispatcher::new(0),
         None,

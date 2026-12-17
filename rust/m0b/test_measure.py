@@ -1,4 +1,5 @@
 import io
+import sys
 import unittest
 
 from fixture import fixture
@@ -46,6 +47,41 @@ class Evidence(unittest.TestCase):
         log["discard"].clear()
         with self.assertRaises(ValueError):
             presentations(log, False)
+
+    @unittest.skipUnless(sys.platform == "linux", "Xvfb diagnostics only")
+    def test_diagnostic_excludes_gpui_suite_and_releases_on_exit(self):
+        import fcntl
+        import os
+        from pathlib import Path
+
+        from run import isolated_display
+
+        crate = Path(__file__).resolve().parents[1] / "crates/ui-gpui"
+        fd = os.open(crate, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+        with isolated_display(), self.assertRaises(BlockingIOError):
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+
+    def test_receiver_stages_use_presented_frame(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        from reduce import receiver_stages
+
+        log = {"delivery": [["id", "1", "100"]], "paint": [["6", "120"], ["7", "180"]]}
+        joins = {"id": (200, 0, "1", "1", "7")}
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            result = receiver_stages(log, joins, ["id"], out)
+            self.assertEqual(result["delivery_to_paint_p95_ms"], 0.00008)
+            self.assertEqual((out / "stages.csv").read_text(), "id,80,20\n")
+            log["paint"].pop()
+            with self.assertRaisesRegex(ValueError, "missing receiver paint"):
+                receiver_stages(log, joins, ["id"], out)
+            log["paint"].append(["7", "201"])
+            with self.assertRaisesRegex(ValueError, "clock order"):
+                receiver_stages(log, joins, ["id"], out)
 
     def test_first_ack_only(self):
         ids = fixture()
@@ -95,6 +131,7 @@ class Evidence(unittest.TestCase):
               patch("reduce.records", side_effect=[sender, receiver] * 3) as logs,
               patch("reduce.displays", return_value={"id": (42,)}) as joins,
               patch("reduce.write"),
+              patch("reduce.receiver_stages", return_value={}),
               patch("reduce.latency", side_effect=[200, 200.001, 300])):
             out = Path("run")
             self.assertEqual(reduce.report(out, False, "theo")["receiver"], "mira")

@@ -427,3 +427,29 @@ async fn awaiting_save_preserves_stall_until_confirmed() -> Result<()> {
     fs::remove_dir_all(dir)?;
     Ok(())
 }
+
+#[test]
+fn healthy_save_is_sendable_on_first_prepare() -> Result<()> {
+    use futures_util::FutureExt;
+
+    let dir = profile();
+    let mut journal = Journal::open(&dir, "https://fixture.test".into(), "mira")?;
+    journal.authorize()?;
+    assert!(matches!(
+        journal.enqueue("one".into(), "hello".into(), None)?,
+        Storage::Synced
+    ));
+    let (worker, mut rx) = worker(journal);
+    let mut failures = 0;
+    let first = worker
+        .prepare(7, &mut failures)
+        .now_or_never()
+        .expect("healthy preparation must not wait for backoff")?
+        .expect("synced send must be ready");
+    assert!(matches!(&first[..], [Command::Send(cmd)] if cmd.id == "one" && cmd.epoch == 7));
+    assert_eq!(failures, 0);
+    assert!(rx.try_recv().is_err());
+    drop(worker);
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}

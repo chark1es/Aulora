@@ -8,7 +8,7 @@ from fixture import fixture
 from proxy import require
 
 MS = 1_000_000
-TAGS = {"entry", "probe", "delivery", "insert", "ack", "visible", "screen", "conversion",
+TAGS = {"entry", "probe", "delivery", "insert", "ack", "visible", "paint", "screen", "conversion",
         "submit", "present", "discard", "ready", "disconnect", "capture-error"}
 
 
@@ -183,6 +183,25 @@ def direction(sender):
     return sender, "theo" if sender == "mira" else "mira"
 
 
+def receiver_stages(log, joins, ids, out):
+    # All three timestamps use the receiver's monotonic clock. Match the
+    # exact frame selected by displays(), even when a row spans many frames.
+    deliveries = unique(log["delivery"])
+    paints = unique(log["paint"])
+    rows = []
+    for key in ids:
+        _, arrival = deliveries[key]
+        screen, _, _, _, frame = joins[key]
+        require(frame in paints, "missing receiver paint")
+        paint = int(paints[frame][0])
+        require(int(arrival) <= paint <= screen, "receiver clock order")
+        rows.append((key, paint - int(arrival), screen - paint))
+    write(out / "stages.csv", rows)
+    rank = ceil(len(rows) * 0.95) - 1
+    return {"delivery_to_paint_p95_ms": sorted(row[1] for row in rows)[rank] / MS,
+            "paint_to_screen_p95_ms": sorted(row[2] for row in rows)[rank] / MS}
+
+
 def report(out, diagnostic, sender):
     names = direction(sender)
     ids = fixture()
@@ -195,5 +214,6 @@ def report(out, diagnostic, sender):
     require(all(row[2] != "0" for row in logs[1]["insert"]), "unexpected optimistic row")
     p95 = latency(ids, logs, joins, out, diagnostic)
     require(diagnostic or p95 <= 200, "reference latency exceeded 200 ms")
-    return {"sender": sender, "receiver": names[1], "deliveries_each": len(ids), "displays_each": len(joins), "duplicate_displays": 0,
+    stages = receiver_stages(logs[1], joins, ids, out) if diagnostic else {}
+    return {**stages, "sender": sender, "receiver": names[1], "deliveries_each": len(ids), "displays_each": len(joins), "duplicate_displays": 0,
             "p95_ms_including_error": p95, "diagnostic": diagnostic}

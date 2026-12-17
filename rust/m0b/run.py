@@ -7,7 +7,7 @@ import signal
 import subprocess
 import sys
 import tempfile
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from access import policy_checks
@@ -160,9 +160,25 @@ def native(binary, sender):
     subprocess.run([binary.resolve(strict=True)], env=env, check=True)
 
 
+@contextmanager
+def isolated_display():
+    # The Linux GPUI test process holds a shared lock on this same directory.
+    # Wait before touching any output or starting the diagnostic clocks.
+    import fcntl
+
+    directory = Path(__file__).resolve().parents[1] / "crates/ui-gpui"
+    descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(descriptor)
+
+
+@isolated_display()
 def diagnostic(output, sender):
     output.mkdir(parents=True, exist_ok=True)
-    for name in ("build.json", "report.json", "mira.csv", "theo.csv", "latency.csv"):
+    for name in ("build.json", "report.json", "mira.csv", "theo.csv", "latency.csv", "stages.csv"):
         (output / name).unlink(missing_ok=True)
     manifest = build_manifest(output)
     with tempfile.TemporaryDirectory() as directory, ExitStack() as resources:
