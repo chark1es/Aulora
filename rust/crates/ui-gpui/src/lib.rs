@@ -194,7 +194,7 @@ struct Feedback {
     generation: u64,
     announcement: &'static str,
     repeating: bool,
-    toast: Option<(u64, &'static str)>,
+    toast: Option<&'static str>,
 }
 pub struct Shell {
     workspace: Workspace,

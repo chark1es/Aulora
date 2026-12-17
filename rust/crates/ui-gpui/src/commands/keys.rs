@@ -16,17 +16,15 @@ impl Shell {
                 "Sound on"
             }
         };
-        self.announce(message, true, cx)
+        self.announce(message, cx)
     }
-    pub(crate) fn announce(&mut self, message: &'static str, toast: bool, cx: &mut Context<Self>) {
+    pub(crate) fn announce(&mut self, message: &'static str, cx: &mut Context<Self>) {
         let feedback = &mut self.feedback;
         feedback.generation += 1;
         let generation = feedback.generation;
         feedback.repeating = feedback.announcement == message;
         feedback.announcement = message;
-        if toast {
-            feedback.toast = Some((generation, message));
-        }
+        feedback.toast = Some(message);
         cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(std::time::Duration::from_secs(3))
@@ -36,9 +34,6 @@ impl Shell {
                 if feedback.generation == generation {
                     feedback.announcement = "";
                     feedback.repeating = false;
-                    cx.notify();
-                }
-                if feedback.toast == Some((generation, message)) {
                     feedback.toast = None;
                     cx.notify();
                 }

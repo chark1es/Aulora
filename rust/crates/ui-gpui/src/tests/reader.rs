@@ -181,7 +181,7 @@ fn repeated_announcements_clear_for_one_frame_and_expire_independently() {
     let (mut view, shell) = shell();
     let message = "Microphone muted";
     let announce = |view: &mut VisualTestContext| {
-        view.update(|_, cx| shell.update(cx, |s, cx| s.announce(message, true, cx)));
+        view.update(|_, cx| shell.update(cx, |s, cx| s.announce(message, cx)));
         view.run_until_parked();
     };
     assert_eq!(live_label(&tree(&mut view), None), "");
@@ -202,9 +202,7 @@ fn repeated_announcements_clear_for_one_frame_and_expire_independently() {
 #[test]
 fn insert_link_keeps_the_call_toast_until_its_own_deadline() {
     let (mut view, shell) = shell();
-    let toast = |v: &mut VisualTestContext| {
-        v.update(|_, cx| shell.read(cx).feedback.toast.map(|(_, message)| message))
-    };
+    let toast = |v: &mut VisualTestContext| v.update(|_, cx| shell.read(cx).feedback.toast);
     view.shell_keys("f6 shift-tab end left ctrl-shift-m");
     assert_eq!(live_label(&tree(&mut view), None), "Microphone muted");
     assert_eq!(toast(&mut view), Some("Microphone muted"));
