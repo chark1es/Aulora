@@ -1,4 +1,4 @@
-use crate::{network::Endpoint, now};
+use crate::{Outbox, Row, Update, network::Endpoint, now};
 use anyhow::Result;
 use futures_util::{SinkExt, StreamExt};
 use std::{fmt::Write, time::Duration};
@@ -37,7 +37,11 @@ pub async fn probes(endpoint: &Endpoint) -> Result<()> {
     Ok(())
 }
 
-pub async fn drive(commands: tokio::sync::mpsc::Sender<(String, String)>) -> Result<()> {
+pub async fn drive(
+    outbox: Outbox,
+    updates: tokio::sync::mpsc::Sender<Update>,
+    author: String,
+) -> Result<()> {
     let flag = std::env::var("M0B_START")?;
     while !std::path::Path::new(&flag).exists() {
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -46,7 +50,16 @@ pub async fn drive(commands: tokio::sync::mpsc::Sender<(String, String)>) -> Res
     for id in include_str!("../../../m0b/ids.txt").lines() {
         tick.tick().await;
         eprintln!("entry,{id},{}", now());
-        commands.try_send((id.into(), id.into()))?;
+        // The same durable boundary as Live::submit. Publish before the
+        // worker can flush this entry, even if a tick is already due.
+        let mut journal = outbox.lock().unwrap();
+        journal.enqueue(id.into(), id.into(), None)?;
+        updates.try_send(Update::Insert(Row {
+            seq: 0,
+            author: author.clone(),
+            id: id.into(),
+            body: id.into(),
+        }))?;
     }
     Ok(())
 }

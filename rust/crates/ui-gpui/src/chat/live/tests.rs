@@ -267,3 +267,20 @@ fn ack_without_echo_and_uncertain_drafts_survive_tail_replacement() {
         .update_in(&mut rig.cx, |s, w, cx| s.retry(&expired, DESIGN, w, cx));
     assert_eq!(rig.sent(), Some((expired, "Expired".into())));
 }
+
+#[test]
+fn conflict_keeps_draft_beside_different_history_payload() {
+    let mut rig = Rig::new();
+    rig.send("Draft");
+    let (id, _) = rig.sent().unwrap();
+    rig.push(Update::Status(id.clone(), State::Failed));
+    rig.push(Update::Reset(vec![aulora_sync::Row {
+        seq: 42,
+        author: "mira".into(),
+        id,
+        body: "Original".into(),
+    }]));
+    assert_eq!(rig.state(0).0, Delivery::Sent);
+    assert_eq!(rig.state(1).0, Delivery::Failed);
+    assert!(rig.state(1).1.ends_with("Draft"));
+}

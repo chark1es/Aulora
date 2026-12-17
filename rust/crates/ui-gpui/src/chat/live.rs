@@ -13,7 +13,7 @@ pub(crate) struct Connection {
     frame: usize,
     diagnostic: bool,
     link: Link,
-    pending: HashMap<String, State>,
+    pending: HashMap<String, (usize, State)>,
 }
 
 impl Connection {
@@ -46,10 +46,9 @@ impl Connection {
             pending: HashMap::new(),
         }
     }
-    fn index(&self, id: &str) -> Option<usize> {
-        self.keys
-            .iter()
-            .position(|k| k.0 == self.client.author && k.1 == id)
+    fn draft(&self, id: &str, index: usize) -> Option<State> {
+        let &(row, state) = self.pending.get(id)?;
+        (row == index).then_some(state)
     }
     pub(crate) fn frame(&mut self, w: &mut Window) -> Option<Div> {
         if !self.client.measure {
@@ -159,18 +158,26 @@ impl Shell {
         let live = self.live.as_mut().unwrap();
         let author = usize::from(row.author == "theo");
         let key = (row.author, row.id);
-        if let Some(index) = live.keys.iter().position(|k| *k == key) {
+        // A conflict can put a different body under the same author and ID.
+        // Keep the rejected draft distinct from that historical message.
+        if let Some(index) = live
+            .keys
+            .iter()
+            .zip(&self.messages)
+            .position(|(k, msg)| *k == key && msg.body.as_ref() == row.body)
+        {
             // The confirmed copy replaces the optimistic row in place.
-            if row.seq > 0 && key.0 == live.client.author && live.pending.remove(&key.1).is_some() {
+            if row.seq > 0 && live.draft(&key.1, index).is_some() {
+                live.pending.remove(&key.1);
                 self.relabel(index);
                 cx.notify();
             }
             return;
         }
-        if row.seq == 0 && key.0 == live.client.author {
-            live.pending.insert(key.1.clone(), State::Queued);
-        }
         let index = self.messages.len();
+        if row.seq == 0 && key.0 == live.client.author {
+            live.pending.insert(key.1.clone(), (index, State::Queued));
+        }
         if live.client.measure {
             eprintln!("insert,{},{index},{}", key.1, row.seq)
         }

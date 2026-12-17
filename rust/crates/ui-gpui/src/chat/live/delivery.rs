@@ -32,7 +32,7 @@ impl Connection {
         if *author != self.client.author {
             return Delivery::Sent;
         }
-        match self.pending.get(id) {
+        match self.draft(id, index) {
             None => Delivery::Sent,
             Some(State::Failed) => Delivery::Failed,
             Some(State::Checking) => Delivery::Checking,
@@ -83,12 +83,11 @@ impl Shell {
 
     pub(super) fn status_live(&mut self, id: &str, state: Option<State>, cx: &mut Context<Self>) {
         let live = self.live.as_mut().unwrap();
-        let Some(index) = live.index(id) else { return };
-        if !live.pending.contains_key(id) {
+        let Some(&(index, _)) = live.pending.get(id) else {
             return;
-        }
+        };
         if let Some(value) = state {
-            live.pending.insert(id.into(), value);
+            live.pending.insert(id.into(), (index, value));
         } else {
             live.pending.remove(id);
         }
@@ -103,10 +102,7 @@ impl Shell {
         let Some(live) = self.live.as_mut() else {
             return;
         };
-        let Some(index) = live.index(id) else {
-            return;
-        };
-        let Some(&state) = live.pending.get(id) else {
+        let Some(&(index, state)) = live.pending.get(id) else {
             return;
         };
         let Some(next) = live
@@ -116,7 +112,7 @@ impl Shell {
             return self.announce(BUSY, cx);
         };
         live.pending.remove(id);
-        live.pending.insert(next.clone(), State::Queued);
+        live.pending.insert(next.clone(), (index, State::Queued));
         live.keys[index].1 = next;
         self.relabel(index);
         // The button leaves with the failed state, so keep focus on its message.
@@ -131,11 +127,7 @@ impl Shell {
             live.link = before;
             return;
         }
-        let waiting: Vec<_> = live
-            .pending
-            .keys()
-            .filter_map(|id| live.index(id))
-            .collect();
+        let waiting: Vec<_> = live.pending.values().map(|&(index, _)| index).collect();
         for index in waiting {
             self.relabel(index);
         }
@@ -155,8 +147,8 @@ impl Shell {
         live.keys
             .iter()
             .zip(&self.messages)
-            .filter(|((author, _), _)| author == &live.client.author)
-            .filter_map(|((author, id), msg)| {
+            .enumerate()
+            .filter_map(|(index, ((author, id), msg))| {
                 Some((
                     aulora_sync::Row {
                         seq: 0,
@@ -164,7 +156,7 @@ impl Shell {
                         id: id.clone(),
                         body: msg.body.to_string(),
                     },
-                    *live.pending.get(id)?,
+                    live.draft(id, index)?,
                 ))
             })
             .collect()

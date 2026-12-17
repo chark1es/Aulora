@@ -57,20 +57,18 @@ impl Live {
         let outbox = Arc::new(Mutex::new(journal));
         let author = endpoint.author.clone();
         let measure = std::env::var_os("M0B_MEASURE").is_some();
-        let (commands, rx) = mpsc::channel(32);
         let (tx, updates) = mpsc::channel(128);
         for update in outbox.lock().unwrap().restore(&author) {
             tx.try_send(update).unwrap();
         }
         Worker {
             endpoint,
-            rx,
             tx,
             cursor: None,
             outbox: outbox.clone(),
             measure,
         }
-        .start(commands);
+        .start();
         Some(Self {
             destination: Destination::Durable(outbox),
             updates,
@@ -145,7 +143,6 @@ impl Script {
 
 struct Worker {
     endpoint: Arc<Endpoint>,
-    rx: mpsc::Receiver<(String, String)>,
     tx: mpsc::Sender<Update>,
     cursor: Option<i64>,
     outbox: Outbox,
@@ -166,7 +163,7 @@ async fn read(ws: &mut Socket) -> Result<Reply> {
 }
 
 impl Worker {
-    fn start(mut self, driver: mpsc::Sender<(String, String)>) {
+    fn start(mut self) {
         std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
@@ -180,8 +177,13 @@ impl Worker {
                         async move { evidence::probes(&probe).await.expect("probe failed") },
                     );
                     if std::env::var_os("M0B_START").is_some() {
+                        let outbox = self.outbox.clone();
+                        let updates = self.tx.clone();
+                        let author = self.endpoint.author.clone();
                         tokio::spawn(async move {
-                            evidence::drive(driver).await.expect("driver failed")
+                            evidence::drive(outbox, updates, author)
+                                .await
+                                .expect("driver failed")
                         });
                     }
                 }
@@ -251,10 +253,6 @@ impl Worker {
                     }
                     msg=>self.receive(msg).await?,
                 },
-                Some((id,body))=self.rx.recv()=>{
-                    self.outbox.lock().unwrap().enqueue(id.clone(),body.clone(),None)?;
-                    self.tx.send(Update::Insert(Row{seq:0,author:self.endpoint.author.clone(),id,body})).await?;
-                }
                 _=tick.tick(), if ready=>{
                     let commands = self.outbox.lock().unwrap().due(epoch)?;
                     for command in commands { write(&mut ws,command).await?; }
