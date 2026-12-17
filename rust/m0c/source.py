@@ -168,7 +168,7 @@ class Stack:
             "BETTER_AUTH_SECRET": self.keys["auth"],
             "AULORA_ENCRYPTION_KEY": self.keys["kek"],
             "SITE_URL": self.site,
-            "CONVEX_SITE_URL": self.site,
+            "CONVEX_SITE_URL": "http://127.0.0.1:3211",
             "OIDC_ISSUER": PROVIDER["issuer"],
             "OIDC_DISPLAY_NAME": PROVIDER["name"],
             "OIDC_CLIENT_ID": "identity",

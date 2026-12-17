@@ -29,6 +29,8 @@ def account(i):
         "moderator": 3 <= i <= 20,
         "private": 3 <= i <= 22,
     }
+    if i == 60:
+        user["unicodePassword"] = True
     if i > 60:
         user["subject"] = f"ridge-{i}"
     if i > 80:

@@ -117,17 +117,6 @@ export const resources = internalMutation({
   },
 });
 
-export const ban = internalMutation({
-  args: {
-    actorId: v.string(),
-    userId: v.string(),
-    reason: v.string(),
-    at: v.number(),
-    expiresAt: v.optional(v.number()),
-  },
-  handler: async (ctx, args) => ctx.db.insert("bans", args),
-});
-
 const payload = {
   version: v.string(),
   plain: v.string(),

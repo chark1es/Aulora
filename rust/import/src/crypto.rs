@@ -7,14 +7,16 @@ use base64::{
 use chacha20poly1305::{KeyInit, XChaCha20Poly1305, aead::Aead};
 use ring::{aead, hkdf, hmac};
 use subtle::ConstantTimeEq;
+use unicode_normalization::UnicodeNormalization;
 
 pub fn password(stored: &str, candidate: &str) -> Result<bool> {
     let (salt, hash) = stored.split_once(':').context("invalid credential")?;
-    ensure!(salt.len() == 32 && hash.len() == 128 && candidate.is_ascii());
+    ensure!(salt.len() == 32 && hash.len() == 128);
     let params = scrypt::Params::new(14, 16, 1, 64)
         .ok()
         .context("scrypt params")?;
     let mut derived = [0u8; 64];
+    let candidate: String = candidate.nfkc().collect();
     scrypt::scrypt(candidate.as_bytes(), salt.as_bytes(), &params, &mut derived)
         .ok()
         .context("scrypt length")?;

@@ -46,5 +46,29 @@ class FixtureTests(unittest.TestCase):
                 verify_run(report)
 
 
+
+
+class InventoryTests(unittest.TestCase):
+    def test_multiple_bans_without_membership(self):
+        from snapshot import AUTH, identities
+
+        bans = [{"_id": key, "userId": "b"} for key in ("old", "new")]
+        tables = {
+            AUTH + "user": [{"_id": "b", "email": "b@example.test"}],
+            AUTH + "account": [{"userId": "b"}],
+            AUTH + "twoFactor": [],
+            "server": [{"ownerId": "b", "ownerIds": ["b"]}],
+            "members": [],
+            "bans": bans,
+        }
+        row, = identities(tables, {"ids": {"test": "b"}})
+        self.assertEqual(row["bans"], bans[::-1])
+        self.assertFalse(row["member"])
+        self.assertEqual(row["roles"], [])
+        tables["bans"] = []
+        with self.assertRaises(ValueError):
+            list(identities(tables, {"ids": {"test": "b"}}))
+
+
 if __name__ == "__main__":
     unittest.main()

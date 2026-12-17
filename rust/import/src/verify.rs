@@ -1,10 +1,11 @@
 use super::*;
 
-const USERS: &str = "SELECT (to_jsonb(i) || jsonb_build_object('factor',to_jsonb(f),'ban',
-    CASE WHEN b.account IS NULL THEN NULL ELSE jsonb_build_object('actor',b.actor,
-    'reason',b.reason,'at',b.issued,'expiresAt',b.expires) END))::text
+const USERS: &str = "SELECT (to_jsonb(i) || jsonb_build_object('factor',to_jsonb(f),
+    'member', m.name IS NOT NULL, 'bans', COALESCE((SELECT jsonb_agg(jsonb_build_object(
+    '_id',b.source_id,'actorId',b.actor,'reason',b.reason,'at',b.issued,'expiresAt',b.expires)
+    ORDER BY b.source_id COLLATE \"C\") FROM bans b WHERE b.account=i.id),'[]')))::text
     FROM identities i LEFT JOIN factors f ON f.account=i.id
-    LEFT JOIN bans b ON b.account=i.id ORDER BY i.id";
+    LEFT JOIN members m ON m.name=i.uid ORDER BY i.id";
 
 async fn counts(pool: &PgPool, hash: &str) -> Result<V> {
     let complete: bool = query_scalar("SELECT digest=$1 AND cursor=250 FROM restore_checkpoint")
@@ -29,7 +30,7 @@ async fn counts(pool: &PgPool, hash: &str) -> Result<V> {
 
 fn check_user(row: &V, source: &V, keys: &V, ms: u64) -> Result<V> {
     let id = text(row, "id")?;
-    for name in ["id", "email", "owner", "uid", "roles"] {
+    for name in ["id", "email", "owner", "uid", "roles", "member"] {
         ensure!(row[name] == source[name], "identity mismatch")
     }
     let proof = &keys[id];
@@ -42,22 +43,25 @@ fn check_user(row: &V, source: &V, keys: &V, ms: u64) -> Result<V> {
         ensure!(row["issuer"] == ISSUER && row["subject"] == source["credential"]["accountId"]);
     }
     let factor = &row["factor"];
-    ensure!(source["enabled"] == !factor.is_null());
+    let p = protections::protection(source)?;
+    ensure!(row["factor_state"] == p.state && factor.is_null() == source["factor"].is_null());
     if !factor.is_null() {
-        crypto::factor(keys, proof, factor, ms)?;
+        ensure!(
+            factor["failures"] == p.failures && factor["locked_until"] == json!(p.locked_until)
+        );
+        ensure!(
+            factor["secret"] == source["factor"]["secret"]
+                && factor["backup_codes"] == source["factor"]["backupCodes"]
+        );
         ensure!(factor["recovery"] == "preserved");
-    }
-    let mut ban = row["ban"].clone();
-    if !ban.is_null() {
-        ensure!(ban["actor"] == source["ban"]["actorId"]);
-        ban.as_object_mut().unwrap().remove("actor");
-        for name in ["at", "expiresAt", "reason"] {
-            ensure!(ban[name] == source["ban"][name]);
+        if p.state == "verified" {
+            crypto::factor(keys, proof, factor, ms)?;
         }
     }
+    let bans = check_bans(row, source)?;
     Ok(
         json!({"id":id,"email":row["email"],"owner":row["owner"],"issuer":row["issuer"],
-        "subject":row["subject"],"roles":row["roles"],"ban":ban,"totp":!factor.is_null(),
+        "subject":row["subject"],"roles":row["roles"],"bans":bans,"member":row["member"],"totp":p.state=="verified",
         "recovery":factor["recovery"],"passwordVerified":!row["password_hash"].is_null()}),
     )
 }
@@ -116,10 +120,24 @@ async fn users(pool: &PgPool, data: &V, keys: &V, ms: u64) -> Result<(Vec<V>, V)
         let value: V = serde_json::from_str(row)?;
         comparisons.push(check_user(&value, &data["accounts"][index], keys, ms)?);
         let id = text(&value, "id")?.to_owned();
-        if !value["factor"].is_null() {
+        if value["factor_state"] == "verified" {
             check_recovery(pool, &id, keys).await?;
         }
         users[id] = value;
     }
     Ok((comparisons, users))
+}
+
+fn check_bans(row: &V, source: &V) -> Result<Vec<V>> {
+    let bans = array(row, "bans")?;
+    let expected = array(source, "bans")?;
+    ensure!(bans.len() == expected.len());
+    let mut results = vec![];
+    for (ban, original) in bans.iter().zip(expected) {
+        for name in ["_id", "actorId", "at", "expiresAt", "reason"] {
+            ensure!(ban[name] == original[name]);
+        }
+        results.push(json!({"at":ban["at"],"expiresAt":ban["expiresAt"],"reason":ban["reason"]}));
+    }
+    Ok(results)
 }

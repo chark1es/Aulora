@@ -42,6 +42,8 @@ def code(uri):
 def local(stack, user):
     url = stack.site + "/api/auth/"
     password = secrets.token_hex(20)
+    if user.get("unicodePassword"):
+        password += "Ｆéﬃ"
     result, headers = post(
         url + "sign-up/email",
         {"email": user["email"], "name": user["id"], "password": password},
@@ -49,6 +51,10 @@ def local(stack, user):
     proof = {"password": password}
     if user["totp"]:
         cookie = "; ".join(c.split(";")[0] for c in headers.get_all("set-cookie"))
+        if user["id"] == "user001":
+            req = Request(url + "convex/token", headers={"Cookie": cookie})
+            with urlopen(req, timeout=60) as response:
+                stack.owner_token = json.load(response)["token"]
         data, _ = post(
             url + "two-factor/enable",
             {"password": password},
@@ -121,10 +127,24 @@ def accounts(stack, fixture):
                 userId=uid,
                 roleNames=["moderator"],
             )
-        if "ban" in user:
-            call(stack, "ban", actorId=ids["user001"], userId=uid, **user["ban"])
-            call(stack, "members:attachRolesFromAuth", userId=uid)
     return ids
+
+
+def ban_members(stack, fixture, ids):
+    for user in fixture["accounts"]:
+        ban = user.get("ban")
+        if not ban:
+            continue
+        args = {"userId": ids[user["id"]], "reason": ban["reason"]}
+        if "expiresAt" in ban:
+            args["durationMs"] = ban["expiresAt"] - ban["at"]
+        result, _ = post(
+            stack.env["CONVEX_SELF_HOSTED_URL"] + "/api/mutation",
+            {"path": "members:ban", "args": args, "format": "json"},
+            Authorization="Bearer " + stack.owner_token,
+        )
+        if result["status"] != "success":
+            raise RuntimeError("owner ban failed")
 
 
 def seed(stack, fixture):
@@ -144,6 +164,7 @@ def seed(stack, fixture):
         readers=selected("private"),
         denied=list(ids.values())[22:42],
     )
+    ban_members(stack, fixture, ids)
     stack.digests = {}
     files = {}
     bodies = {}

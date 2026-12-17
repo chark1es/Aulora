@@ -57,17 +57,19 @@ def identities(tables, refs):
     credentials = index(tables[AUTH + "account"], "userId")
     factors = index(tables[AUTH + "twoFactor"], "userId")
     members = index(tables["members"], "userId")
-    bans = index(tables["bans"], "userId")
+    bans = {}
+    for ban in sorted(tables["bans"], key=lambda b: b["_id"]):
+        bans.setdefault(ban["userId"], []).append(ban)
     (server,) = tables["server"]
     check(
         users.keys()
         == credentials.keys()
-        == members.keys()
         == set(refs["ids"].values()),
         "identity join",
     )
     check(
-        factors.keys() <= users.keys() and bans.keys() <= users.keys(),
+        factors.keys() <= users.keys()
+        and members.keys() | bans.keys() == users.keys(),
         "orphan protection",
     )
     check(
@@ -83,9 +85,10 @@ def identities(tables, refs):
             "owner": uid in server["ownerIds"],
             "enabled": users[uid].get("twoFactorEnabled", False),
             "factor": factors.get(uid),
-            "roles": members[uid]["roleIds"],
+            "member": uid in members,
+            "roles": members[uid]["roleIds"] if uid in members else [],
             "credential": credentials[uid],
-            "ban": bans.get(uid),
+            "bans": bans.get(uid, []),
         }
 
 

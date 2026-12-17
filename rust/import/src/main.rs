@@ -1,6 +1,7 @@
 //! Isolated, fail-closed restore of the tagged Identity-100 logical export.
 mod crypto;
 mod policy;
+mod protections;
 mod verify;
 
 use anyhow::{Context, Result, ensure};
@@ -51,11 +52,16 @@ async fn account(db: &mut PgConnection, row: &V) -> Result<()> {
         _ => anyhow::bail!("unsupported credential"),
     };
     let roles: Vec<String> = serde_json::from_value(row["roles"].clone())?;
-    query("INSERT INTO members(name,workspace) VALUES ($1,'identity')")
-        .bind(uid)
-        .execute(&mut *db)
-        .await?;
-    query("INSERT INTO identities VALUES ($1,$2,$3,$4,$5,$6,$7,$8)")
+    let protection = protections::protection(row)?;
+    if row["member"].as_bool().context("membership")? {
+        query("INSERT INTO members(name,workspace) VALUES ($1,'identity')")
+            .bind(uid)
+            .execute(&mut *db)
+            .await?;
+    } else {
+        ensure!(roles.is_empty() && !array(row, "bans")?.is_empty());
+    }
+    query("INSERT INTO identities VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)")
         .bind(id)
         .bind(uid)
         .bind(text(row, "email")?)
@@ -64,45 +70,10 @@ async fn account(db: &mut PgConnection, row: &V) -> Result<()> {
         .bind(hash)
         .bind(issuer)
         .bind(subject)
+        .bind(protection.state)
         .execute(&mut *db)
         .await?;
-    protections(db, row, id, uid, hash.is_some()).await
-}
-
-async fn protections(
-    db: &mut PgConnection,
-    row: &V,
-    id: &str,
-    uid: &str,
-    local: bool,
-) -> Result<()> {
-    let factor = &row["factor"];
-    ensure!(row["enabled"] == !factor.is_null());
-    if !factor.is_null() {
-        ensure!(local && factor["verified"] == true && factor["userId"] == uid);
-        ensure!(factor["failedVerificationCount"] == 0 && factor["lockedUntil"].is_null());
-        query("INSERT INTO factors VALUES ($1,$2,$3,'preserved')")
-            .bind(id)
-            .bind(text(factor, "secret")?)
-            .bind(text(factor, "backupCodes")?)
-            .execute(&mut *db)
-            .await?;
-    }
-    let ban = &row["ban"];
-    if !ban.is_null() {
-        ensure!(ban["userId"] == uid);
-        query("INSERT INTO bans VALUES ($1,$2,$3,$4,$5)")
-            .bind(id)
-            .bind(text(ban, "actorId")?)
-            .bind(text(ban, "reason")?)
-            .bind(ban["at"].as_i64())
-            .bind(serde_json::from_value::<Option<i64>>(
-                ban["expiresAt"].clone(),
-            )?)
-            .execute(db)
-            .await?;
-    }
-    Ok(())
+    protections::store(db, row, protection).await
 }
 
 async fn record(db: &mut PgConnection, row: &V) -> Result<()> {

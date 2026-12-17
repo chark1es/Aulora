@@ -58,13 +58,17 @@ fn permissions(user: &V, resources: &V, channel: &V) -> Result<u64> {
 }
 
 fn allowed(user: &V, resources: &V, files: &V, case: &V, now: i64) -> Result<bool> {
-    let ban = &user["ban"];
-    let active = !ban.is_null() && ban["expiresAt"].as_i64().is_none_or(|e| e > now);
     let group = text(case, "group")?;
+    let active = || -> Result<bool> {
+        Ok(array(user, "bans")?
+            .iter()
+            .any(|ban| ban["expiresAt"].as_i64().is_none_or(|e| e > now)))
+    };
     if group == "ban" {
-        return Ok(!active);
+        return Ok(!active()?);
     }
-    if active {
+    // files:authorizeDownload checks bans separately before the membership gate.
+    if (group == "attachment" && active()?) || (user["member"] != true && user["owner"] != true) {
         return Ok(false);
     }
     if group == "role" {
@@ -118,7 +122,7 @@ mod tests {
     use super::*;
     #[test]
     fn expiry_is_exclusive() -> Result<()> {
-        let user = json!({"ban":{"expiresAt":9000}});
+        let user = json!({"bans":[{"expiresAt":8000},{"expiresAt":9000}]});
         let case = json!({"group":"ban"});
         assert!(!allowed(&user, &V::Null, &V::Null, &case, 8999)?);
         assert!(allowed(&user, &V::Null, &V::Null, &case, 9000)?);
