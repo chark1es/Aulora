@@ -16,10 +16,13 @@ impl Shell {
                 "Sound on"
             }
         };
-        self.announce(message, cx)
+        self.announce(message, true, cx)
     }
-    pub(crate) fn announce(&mut self, message: &'static str, cx: &mut Context<Self>) {
+    // 01g draws a toast only for the call keys. Other messages, such as
+    // Insert link, are announced without one (its `.sr-only` #announce).
+    pub(crate) fn announce(&mut self, message: &'static str, toast: bool, cx: &mut Context<Self>) {
         self.announcement = message;
+        self.toast = toast;
         cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(std::time::Duration::from_secs(3))

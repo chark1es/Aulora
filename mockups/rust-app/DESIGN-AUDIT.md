@@ -915,3 +915,36 @@ Input: `0e28e3bf..1d3f3f6b` (Astra's fixes after the first pass) at `1d3f3f6b`, 
 ## Checks for pass 2
 
 `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo test --workspace --locked` pass, as does the ignored offscreen screenshot test. `python3 -B -m unittest test_qualification` passes (96 tests). `bun run docs:check`, `python3 rust/qualify.py --check` and `python3 rust/baseline.py --verify` pass, and the D10 baseline is still `0bd1208d`. The 01g browser suite reports 519 of 519. All 28 inputs pinned in `rust/evidence/m0a/inputs.txt` hash-verify unchanged, so nothing was re-pinned, and `messages.sha256` and the generator are untouched. Lizard (1.26.1) finds no function over 50 NLOC. The only file over 500 lines is the pinned `examples/summarize.rs` (548), which this pass didn't change. The `gpui-01g-{initial,switcher,server-list}` captures and comparisons were regenerated.
+
+# Design-refiner pass 3 on the 01g GPUI shell
+
+Input: `28cde908..f9c266d7` at `f9c266d7`. That range adds seeded Back history, the read-only toolbar that disables only Redo, and separate focus targets for duplicated roadmap views. It is judged against the frozen `01g-ember-loam.html` and WCAG 2.2 AA. 01g was not edited. Every value comes from `rust/crates/tokens` and the 01g CSS. Glyph colors are the brightest pixel per control in the committed 1440 × 900 captures.
+
+## Changes in pass 3
+
+| Area | Change | Standard or rationale |
+|---|---|---|
+| Toolbar glyphs | Undo, Redo, the Paragraph chevron, Bold, Italic, Underline, Insert link, Bulleted list and the Read only lock use `TEXT_MUTED`, replacing `RAIL_TEXT`. Bold stays `TEXT` while pressed. Sampled Undo `#c4c4cc` → `#b0b1bb`, which is the 01g value. | 01g `.tools { color: var(--text-muted) }` with `currentColor` icons. |
+| Toolbar hover | The enabled buttons now switch their glyph to `TEXT` on hover, as well as the surface 3 fill. Before this, only the fill and the Paragraph label changed. Redo and the lock status have no hover. | 01g `button:hover { color: var(--text) }`. This is the pass 1 icon hover fix, applied to the buttons this range enabled. |
+| Back and Forward | When enabled, Back and Forward use `muted_button` (`TEXT_MUTED` ink with the shared surface 3 and `TEXT` hover), replacing `RAIL_TEXT`. Sampled Back `#adadb4` → `#9c9da6`, the same as disabled Forward, because in 01g they are both `#a2a3ac`. The difference shows on hover and in the disabled state. | 01g `.window { color: var(--text-muted) }`. |
+| Insert link announcement | The announcement is a polite status node with no visible toast. Only the call keys (Mute and Deafen) still draw the toast. Before this, Insert link drew the call toast in the bottom-right corner for 3 seconds. `Shell::announce` takes a `toast` flag, and the toolbar test checks both cases. | 01g announces Insert link through the visually hidden `#announce`. Its toast is only for Mute and Deafen. |
+| Function size | The toolbar glyph moved into `format_icon`, so `format_button` is 43 NLOC instead of 48. | Codacy and Lizard limits. |
+
+## Left unchanged in pass 3
+
+- **Back announcement.** 01g announces "Opened general" when Back navigates. GPUI moves focus to the composer, which screen readers announce, and it makes no navigation announcements anywhere. Adding one only for Back would make navigation inconsistent. EMBER-LOAM.md I-1 already says announcements need reader testing.
+- **Toolbar name.** The toolbar is named "Document formatting", where 01g says "Formatting". It is unchanged in this range, and its name is part of the pinned `controls.txt`.
+- **Paragraph popup.** In both 01g and GPUI it says it has a listbox popup but opens nothing and has no `aria-expanded`. GPUI matches 01g, so that stays.
+- **Drive header ink.** Comments and Document options still use `RAIL_TEXT` (sampled `#bbbbc3`, where 01g is `#b0b1bb`). This range changed only their IDs, so they belong to a later pass.
+- **Duplicated roadmap views.** Each view has its own paper, anchor, task, header, toolbar and zoom IDs. Its paper and anchor focus rings are the existing paper and control rings. Tab order runs from the paper to that view's anchor, and the thread link works in both directions within a leaf. Nothing needed to change. The tests cover this.
+- **Insert link wording.** "Insert link on the selection" matches 01g's message for a selection, and the fixture always has one.
+
+## Pass 3 proposals for the owner (01g frozen)
+
+- **Formatting in a read-only document.** 01g's document is in Editing mode, so its formatting buttons are live. The GPUI fixture marks the same document Read only, yet the formatting buttons are still enabled and focusable. Seven tab stops do nothing, Bold reads as pressed, and Insert link reports that a link will be added on the selection when nothing can change. That breaks the match between system and real world, and the visibility of system status. Matching 01g is correct for now. If the product will have read-only documents, consider one of two options. The first follows Google Docs Viewing mode: hide the formatting group and keep a "Read only" status with a "Request edit access" action. The second disables the group and keeps it reachable in a single-tab-stop toolbar (APG toolbar pattern), with a short reason such as "Read only. Ask the owner for edit access." This needs a read-only state in 01g. It is not implemented.
+- **Toolbar tab stops.** 01g puts every toolbar button in the Tab order. The APG toolbar pattern uses one tab stop with arrow keys inside, which would cut 7 to 8 stops from each document view. Changing it would change 01g and the pinned focus replay.
+- The pass 2 proposal for a distinct disabled ink, and the two pass 1 proposals (a 28px tab close target, and one word for Liv's idle status), are still open.
+
+## Checks for pass 3
+
+`cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo test --workspace --locked` pass, as does the ignored offscreen screenshot test. `python3 -B -m unittest test_qualification` passes (100 tests). `bun run docs:check`, `python3 rust/qualify.py --check` and `python3 rust/baseline.py --verify` pass, and the D10 baseline is still `0bd1208d`. The 01g browser suite reports 519 of 519. None of the 28 pinned inputs changed, so nothing was re-pinned. `inputs.txt` still points at `70b0c598`, and `messages.sha256` and the generator are untouched. `gpui.txt` was refreshed from the new build in a separate evidence-only commit, as the runbook requires after a shell change, and then `qualification_inputs.py --verify` passes. Lizard 1.26.1 finds no function over 50 NLOC. The only file over 500 lines is the pinned `examples/summarize.rs` (548), which this pass didn't change. The `gpui-01g-{initial,switcher,server-list}` captures and comparisons were regenerated. Each comparison half matches its source capture by raw-pixel hash.

@@ -141,6 +141,15 @@ fn paragraph_popup(builder: &mut A11ySubtreeBuilder) {
         node.set_role_description("listbox");
     }
 }
+// 01g `.tools` glyphs use currentColor: muted at rest, text when pressed or
+// hovered. GPUI SVGs keep their own color, so the glyph follows hover.
+fn format_icon(glyph: &'static str, pressed: bool) -> Svg {
+    icon(glyph)
+        .text_color(c(if pressed { t::TEXT } else { t::TEXT_MUTED }))
+        .when(!matches!(glyph, "lock" | "redo"), |x| {
+            x.group_hover("format", |x| x.text_color(c(t::TEXT)))
+        })
+}
 fn format_button(
     tab: Tab,
     name: &'static str,
@@ -153,10 +162,11 @@ fn format_button(
         "lock" => row().id(name).role(Role::Status).aria_label(name),
         "redo" => row().id(name).role(Role::Button).aria_label(name),
         _ => control(name, name)
+            .group("format")
             .hover(|x| x.bg(c(t::SURFACE_3)).text_color(c(t::TEXT)))
             .on_click(cx.listener(move |shell, _, _, cx| {
                 if glyph == "link" {
-                    shell.announce("Insert link on the selection", cx);
+                    shell.announce("Insert link on the selection", false, cx);
                 }
             })),
     };
@@ -182,7 +192,7 @@ fn format_button(
         .gap_1()
         .when(glyph == "down", |x| x.child(tiny(name)))
         .when(pressed, |x| x.bg(c(t::SURFACE_3)).text_color(c(t::TEXT)))
-        .child(icon(glyph).when(pressed, |x| x.text_color(c(t::TEXT))))
+        .child(format_icon(glyph, pressed))
         .when(glyph == "lock", |x| x.ml_auto().child(tiny(name)))
 }
 fn toolbar(tab: Tab, cx: &Context<Shell>) -> Control {

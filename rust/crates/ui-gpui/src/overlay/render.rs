@@ -352,13 +352,19 @@ impl Shell {
             }))
     }
     pub(crate) fn toast(&self) -> Control {
-        label(self.announcement)
+        let live = div()
             .id("call-toast")
             .stable("call-toast")
             .role(Role::Status)
             .aria_label(self.announcement)
             .a11y_synthetic_children(|b| b.parent_node().set_live(accesskit::Live::Polite))
-            .absolute()
+            .absolute();
+        if !self.toast {
+            // An empty status node, like 01g's visually hidden #announce.
+            return live;
+        }
+        live.child(self.announcement)
+            .whitespace_nowrap()
             .bottom(s(6))
             .right(s(6))
             .bg(c(t::SURFACE_3))

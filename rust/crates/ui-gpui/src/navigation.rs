@@ -216,7 +216,8 @@ impl Shell {
         if !self.detached
             && history.is_some_and(|(back, next)| !(if forward { next } else { back }).is_empty())
         {
-            button(name, glyph)
+            // 01g `.window { color: var(--text-muted) }`: same ink as disabled.
+            muted_button(name, glyph)
                 .on_click(cx.listener(move |this, _, w, cx| this.history(forward, w, cx)))
         } else {
             disabled_button(name.into(), name, glyph)

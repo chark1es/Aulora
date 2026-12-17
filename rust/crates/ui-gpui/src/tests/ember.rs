@@ -375,7 +375,10 @@ fn read_only_toolbar_announces_link_without_changing_formatting() {
         assert_focus(&mut view, name);
         if name == "Insert link" {
             view.update(|_, cx| {
-                assert_eq!(shell.read(cx).announcement, "Insert link on the selection")
+                let shell = shell.read(cx);
+                assert_eq!(shell.announcement, "Insert link on the selection");
+                // 01g announces it through the hidden #announce, without a toast.
+                assert!(!shell.toast);
             });
         }
     }
@@ -384,4 +387,7 @@ fn read_only_toolbar_announces_link_without_changing_formatting() {
     assert_eq!(controls["Bold"]["toggled"], "True");
     assert_eq!(controls["Italic"]["toggled"], "False");
     assert_eq!(controls["Underline"]["toggled"], "False");
+    // The call keys keep 01g's visible toast.
+    view.update(|_, cx| shell.update(cx, |shell, cx| shell.call_key(true, cx)));
+    view.update(|_, cx| assert!(shell.read(cx).toast));
 }
