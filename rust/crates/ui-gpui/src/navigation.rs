@@ -122,6 +122,8 @@ pub(super) fn monogram(name: &'static str) -> Div {
         .text_center()
         .line_height(s(6))
         .text_color(c(t::RAIL_TEXT))
+        // 01g `.monogram`: 700 in the display face.
+        .font_family(t::DISPLAY)
         .font_weight(weight(Weight::Bold))
 }
 pub(super) fn dot() -> Div {
@@ -279,7 +281,7 @@ impl Shell {
             .rounded(s(2))
             .bg(c(t::SURFACE_2))
             .text_color(c(t::RAIL_TEXT))
-            .child(bold(id))
+            .child(bold(id).font_family(t::DISPLAY))
             .when(i == self.server, |x| {
                 x.bg(c(t::SURFACE_3)).text_color(c(t::TEXT))
             })

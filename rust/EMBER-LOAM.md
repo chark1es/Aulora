@@ -29,13 +29,15 @@ captures put it over the title-bar switcher.
   space. The check, badge, separators, join row and footer sit at slightly
   different offsets. The panel extends about two pixels lower. The shadow
   and corner antialiasing differ.
-- **Palette and account.** The palette is 600 px wide at the reference
-  size and starts 72 px down, with 36 px options. Group headings, query
-  padding and the footer differ. The shell omits the inline Search hint,
-  option portraits, badges and keycap styling. The 288 px account panel
-  includes Eli's portrait, name and status action. Other rows omit device
-  names, some icons, separators and the Settings shortcut. The server-list
-  preference displays On or Off in place of a graphical switch.
+- **Palette and account.** The palette is 600 px wide, starts 72 px down
+  and centres beside the rail. Its 48 px query field, group headings,
+  36 px options and ruled footer use the reference insets. The shell omits
+  the inline Search hint, option icons, portraits, badges, meta text and
+  keycap styling, so the footer reads as one line. The 288 px account panel
+  includes Eli's portrait, name and status action at the reference inset.
+  Other rows omit status dots, device names, some icons, separators and the
+  Settings shortcut, so the panel is shorter. The server-list preference
+  displays On or Off in place of a graphical switch.
 - **Strips and directory.** Fixed tab widths shift some boundaries and the
   truncation point of the long Notes title. Theo's tab and DM portraits,
   online dots, directory disclosure arrows, plus buttons and counts have

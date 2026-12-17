@@ -9,14 +9,24 @@ impl Shell {
     ) -> Div {
         let key = (tab, name);
         let expanded = !self.views.collapsed.contains(&key);
+        // 01g `.group-head .listhead`: a full-width button with the shared
+        // surface 3 hover; the chevron follows the label's ink.
         let toggle = control(name, name)
             .stable(chat::view_id(tab, name))
             .aria_expanded(expanded)
+            .group("disclosure")
+            .flex_1()
+            .justify_start()
             .h_full()
             .gap_2()
             .px_2()
-            .hover(|x| x.text_color(c(t::TEXT)))
-            .child(icon(if expanded { "down" } else { "right" }).size(s(3)))
+            .hover(|x| x.bg(c(t::SURFACE_3)).text_color(c(t::TEXT)))
+            .child(
+                icon(if expanded { "down" } else { "right" })
+                    .size(s(3))
+                    .text_color(c(t::TEXT_MUTED))
+                    .group_hover("disclosure", |x| x.text_color(c(t::TEXT))),
+            )
             .child(tiny(name).font_weight(weight(Weight::Semibold)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if !this.views.collapsed.remove(&key) {
@@ -29,8 +39,7 @@ impl Shell {
             .mt_3()
             .text_color(c(t::TEXT_MUTED))
             .child(toggle)
-            .child(spacer())
-            .child(button(add, "plus").stable(chat::view_id(tab, add)))
+            .child(muted_button(add, "plus").stable(chat::view_id(tab, add)))
     }
     fn directory_item(&self, tab: Tab, route: Tab, active: Tab, cx: &Context<Self>) -> Control {
         let name = title(route);

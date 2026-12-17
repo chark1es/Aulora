@@ -880,3 +880,38 @@ Input: the M0a GPUI port at `53bcdc38` (`rust/crates/ui-gpui`), judged against t
 ## Checks
 
 `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo test --workspace --locked` pass, including the ignored offscreen screenshot test. `python3 -B -m unittest test_qualification` passes (94 tests). `bun run docs:check`, `python3 rust/qualify.py --check` and `(cd rust && python3 baseline.py --verify)` pass. The 01g browser suite reports 519 of 519. The `gpui-01g-{initial,switcher,server-list}` captures and comparisons were regenerated.
+
+# Design-refiner pass 2 on the 01g GPUI shell
+
+Input: `0e28e3bf..1d3f3f6b` (Astra's fixes after the first pass) at `1d3f3f6b`, judged against the frozen `01g-ember-loam.html` and against WCAG 2.2 AA. 01g was not edited. Every value below comes from `rust/crates/tokens` and the 01g CSS. Glyph colors were sampled from the committed 1440 × 900 captures, and the palette and account popover were captured temporarily for comparison (those captures are not committed).
+
+## Changes
+
+| Area | Change | Standard or rationale |
+|---|---|---|
+| Disabled buttons | Forward and Send now draw their glyph in `TEXT_MUTED` at full opacity, replacing 50% opacity. Sampled: Forward `#626368` → 01g `#a2a3ac`; Send `#75767c` → 01g `#b0b1bb`. They stay out of the tab order and keep AccessKit `disabled`. | 01g `button[disabled] { color: var(--text-muted) }`. The disabled state is the missing hover and the AccessKit state, not a fade. |
+| Channels and Direct messages disclosures | The toggle fills the row up to the plus button and gets the shared surface 3 hover with text ink. The chevron is `TEXT_MUTED`, replacing `RAIL_TEXT`, and turns to text on hover with the label. | 01g `.group-head .listhead { flex: 1 }` and `button:hover`. The pointer target becomes the full 32px row, not just the label. |
+| Group-head plus buttons | Browse or create channels and New message use `TEXT_MUTED` glyphs (sampled `#b0b0b7` → 01g `#90919a`) with the same surface 3 hover. New `muted_button` shares `ink_button` with `tinted_button`. | 01g `.group-head > button[aria-label] { color: var(--text-muted) }`. |
+| Palette | The panel has no padding. The query is a 48px field, inset 8px, on surface 1, with a 4px radius and a `CONTROL` border that becomes `FOCUS` plus a 1px ring while the query has focus. The list has 8px side and bottom padding. Options are 36px, with an 8px inset, a 12px gap, the 4px radius and medium weight, and get surface 3 on hover as well as when selected. Meta is regular and muted. Group headings are semibold, muted, padded 8/8/4, with line height 1.4 and 4px between groups. The footer is a 36px strip with a top rule and 16px insets. The palette centres over the area right of the 64px rail, not the whole window. | 01g `.palette`, `.palette-field`, `.palette [role="listbox"]`, `[role="option"]`, `[role="presentation"]` and `.palette-foot`. Before this, rows sat 4px low and drifted by about 2.6px per group, so Documents sat 12px low. Now every heading lines up within 2px. |
+| Popover shadow | Menus and the palette use 0 8px 24px `SHADOW_RGBA`, replacing the action strip's 0 4px 8px. | 01g `.popover` and `.palette` `box-shadow`. |
+| Account header | 16px horizontal inset (the popover's 4px plus `.who`'s 12px), replacing 12px. Eli Rowan is semibold, replacing bold. | 01g `.account .who` and `b { font-weight: 600 }`. The portrait now sits at the reference x. |
+| Call banner | "Mira" is semibold, replacing bold. | 01g `.call b { font-weight: 600 }`. This was there before the splits. |
+| Monograms | The title-bar, switcher and server-column monograms use Space Grotesk 700, replacing DM Sans 700. | 01g `.monogram { font: 700 var(--tiny) var(--display) }`. |
+| Function size | The palette option row moved into `Shell::option` so `options` stays under 50 NLOC. | Codacy and Lizard limits. |
+
+## Left alone, deliberately
+
+- **Back history.** 01g seeds Back with "general" (`histOf(...).back.push(...)`) and disables Back once that history is used up. GPUI starts with no Back history, so Back is enabled but does nothing until you navigate, and it never disables. Matching 01g changes navigation behaviour and the history tests, not styling, and the initial Back state is part of the pinned `controls.txt` and focus replay. The same `disabled_button` will apply once history drives it.
+- **Read-only document toolbar.** Undo, Redo and the formatting controls are all disabled in the fixture. 01g disables only Redo. EMBER-LOAM.md already records this as a fixture difference.
+- **Popover row content.** The account status dots, device meta, separators, Settings shortcut and graphical switch, and the palette's option icons, portraits, badges, meta text and keycaps, need richer menu `Item` data. EMBER-LOAM.md lists them. Geometry that doesn't depend on that content now matches.
+- **Disclosure collapse.** 01g draws both group heads as `aria-expanded="true"` and never collapses them. GPUI collapses each group per tab, which the 01g semantics allow. Collapse is not stored across restarts (open item 20).
+- **Comparison file sizes.** The regenerated comparisons are a pixel-exact `hstack` of the 01g browser shot and the new GPUI capture (checked by raw-pixel hash). They are about 20 KB larger than the last ones only because of PNG encoder settings.
+
+## Proposals for owner (01g frozen)
+
+- **A distinct disabled ink.** In 01g, a disabled title-bar button (`TEXT_MUTED`) has the same ink as an enabled one at rest, because header buttons are muted too. Forward is indistinguishable from Back until hovered. Consider `CONTROL` (`#878791`, 5.0:1 on `BG`) for `button[disabled]`, so the state shows at rest without a fade (Nielsen: visibility of system status). WCAG 1.4.3 and 1.4.11 exempt disabled controls, so the change is about clarity, not compliance. Not implemented, because it is a 01g change.
+- The two proposals from pass 1 (a 28px tab close target, and one word for Liv's idle status) are still open.
+
+## Checks
+
+`cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo test --workspace --locked` pass, as does the ignored offscreen screenshot test. `python3 -B -m unittest test_qualification` passes (96 tests). `bun run docs:check`, `python3 rust/qualify.py --check` and `python3 rust/baseline.py --verify` pass, and the D10 baseline is still `0bd1208d`. The 01g browser suite reports 519 of 519. All 28 inputs pinned in `rust/evidence/m0a/inputs.txt` hash-verify unchanged, so nothing was re-pinned, and `messages.sha256` and the generator are untouched. Lizard (1.26.1) finds no function over 50 NLOC. The only file over 500 lines is the pinned `examples/summarize.rs` (548), which this pass didn't change. The `gpui-01g-{initial,switcher,server-list}` captures and comparisons were regenerated.

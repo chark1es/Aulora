@@ -8,23 +8,52 @@ fn modal(b: &mut A11ySubtreeBuilder) {
         node.set_role_description("modal");
     }
 }
+// 01g `.account .who`: 12px inside the popover's 4px, so a 16px inset; `b`
+// is semibold.
 fn account_header(status: Control) -> Div {
     row()
-        .p_3()
+        .py_3()
+        .px_4()
         .gap_3()
         .border_b_1()
         .border_color(c(t::BORDER))
         .child(navigation::presence("eli", 10))
         .child(
-            col().child(bold("Eli Rowan")).child(
-                status
-                    .ml(-s(1))
-                    .px_1()
-                    .h(s(6))
-                    .text_size(fs(FontSize::Tiny))
-                    .text_color(c(t::TEXT_MUTED)),
-            ),
+            col()
+                .child(label("Eli Rowan").font_weight(weight(Weight::Semibold)))
+                .child(
+                    status
+                        .ml(-s(1))
+                        .px_1()
+                        .h(s(6))
+                        .text_size(fs(FontSize::Tiny))
+                        .text_color(c(t::TEXT_MUTED)),
+                ),
         )
+}
+// 01g `.palette [role="presentation"]`.
+fn group_heading(name: &'static str) -> Div {
+    tiny(name)
+        .line_height(relative(1.4))
+        .pt_2()
+        .px_2()
+        .pb_1()
+        .font_weight(weight(Weight::Semibold))
+        .text_color(c(t::TEXT_MUTED))
+}
+// 01g `.palette-foot`: a 36px ruled strip.
+fn palette_footer(text: &'static str) -> Div {
+    row()
+        .flex_none()
+        .h(s(9))
+        .px_4()
+        .border_t_1()
+        .border_color(c(t::BORDER))
+        .child(tiny(text).text_color(c(t::TEXT_MUTED)))
+}
+// 01g `.popover`: 0 8px 24px, deeper than the action strip's elevation.
+fn popover_shadow() -> Vec<BoxShadow> {
+    vec![BoxShadow::new(px(0.), s(2), rgba(t::SHADOW_RGBA).into()).blur_radius(s(6))]
 }
 impl Shell {
     fn menu_row(&self, p: &Popup, i: usize, item: Item, cx: &Context<Self>) -> Control {
@@ -150,7 +179,7 @@ impl Shell {
             .border_1()
             .border_color(c(t::BORDER))
             .bg(c(t::SURFACE_2))
-            .shadow(elevation());
+            .shadow(popover_shadow());
         if let Some(menu) = p.menu {
             return self.menu_panel(menu, panel, p, w, cx);
         }
@@ -217,6 +246,7 @@ impl Shell {
         row()
             .absolute()
             .inset_0()
+            .pl(px(t::RAIL_WIDTH))
             .justify_center()
             .items_start()
             .occlude()
@@ -236,22 +266,35 @@ impl Shell {
                     .aria_label(title)
                     .top(s(18))
                     .w(s(150))
-                    .max_w(w.viewport_size().width - s(8))
-                    .p_3()
-                    .gap_2()
+                    .max_w(w.viewport_size().width - s(24))
+                    .overflow_hidden()
                     .a11y_synthetic_children(modal)
-                    .child(
-                        row()
-                            .p_2()
-                            .gap_2()
-                            .border_1()
-                            .border_color(c(t::FOCUS))
-                            .child(icon("search"))
-                            .child(spacer().child(self.query.clone())),
-                    )
+                    .child(self.palette_field(w, cx))
                     .child(self.options(&items, p, w, cx))
-                    .child(tiny(footer).text_color(c(t::TEXT_MUTED))),
+                    .child(palette_footer(footer)),
             )
+    }
+    // 01g `.palette-field`: an 8px inset, 48px frame on surface 1 that rings
+    // while its input has focus.
+    fn palette_field(&self, w: &Window, cx: &App) -> Div {
+        let focused = self.query.focus_handle(cx).is_focused(w);
+        row()
+            .flex_none()
+            .h(s(12))
+            .m_2()
+            .px_3()
+            .gap_3()
+            .bg(c(t::SURFACE_1))
+            .border_1()
+            .border_color(c(if focused { t::FOCUS } else { t::CONTROL }))
+            .rounded(s(1))
+            .when(focused, |x| {
+                x.shadow(vec![
+                    BoxShadow::new(px(0.), px(0.), c(t::FOCUS).into()).spread_radius(px(1.)),
+                ])
+            })
+            .child(icon("search").text_color(c(t::TEXT_MUTED)))
+            .child(spacer().child(self.query.clone()))
     }
     fn options(&self, items: &[Item], p: &Popup, w: &Window, cx: &Context<Self>) -> Control {
         col()
@@ -260,35 +303,52 @@ impl Shell {
             .role(Role::ListBox)
             .aria_label("Results")
             .when(items.is_empty(), |x| {
-                x.child(tiny("Nothing matches. Search message text instead."))
+                x.child(
+                    label("Nothing matches. Search message text instead.")
+                        .p_2()
+                        .text_color(c(t::TEXT_MUTED)),
+                )
             })
             .max_h(w.viewport_size().height - s(60))
             .overflow_y_scroll()
+            .px_2()
+            .pb_2()
             .children(items.iter().copied().enumerate().map(|(i, item)| {
                 col()
                     .when(i == 0 || items[i - 1].group() != item.group(), |x| {
-                        x.child(tiny(item.group()).text_color(c(t::TEXT_MUTED)).px_3())
+                        x.when(i > 0, |x| x.mt_1())
+                            .child(group_heading(item.group()))
                     })
-                    .child(
-                        row()
-                            .id(("option", i))
-                            .stable(format!("option.{i}"))
-                            .role(Role::ListBoxOption)
-                            .aria_label(item.label)
-                            .aria_selected(i == p.index)
-                            .when(i == p.index, |x| {
-                                x.bg(c(t::SURFACE_3)).aria_active_descendant()
-                            })
-                            .h(s(9))
-                            .px_3()
-                            .child(item.label)
-                            .child(spacer())
-                            .child(tiny(item.shortcut()))
-                            .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-                            .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
-                                this.choose(item, e.modifiers(), w, cx)
-                            })),
-                    )
+                    .child(self.option(i, item, i == p.index, cx))
+            }))
+    }
+    // 01g `.palette [role="option"]`: 36px, 8px inset, surface 3 when hovered
+    // or selected; the meta is regular and muted.
+    fn option(&self, i: usize, item: Item, selected: bool, cx: &Context<Self>) -> Control {
+        row()
+            .id(("option", i))
+            .stable(format!("option.{i}"))
+            .role(Role::ListBoxOption)
+            .aria_label(item.label)
+            .aria_selected(selected)
+            .when(selected, |x| x.bg(c(t::SURFACE_3)).aria_active_descendant())
+            .cursor_pointer()
+            .hover(|x| x.bg(c(t::SURFACE_3)))
+            .h(s(9))
+            .px_2()
+            .gap_3()
+            .rounded(s(1))
+            .font_weight(weight(Weight::Medium))
+            .child(item.label)
+            .child(spacer())
+            .child(
+                tiny(item.shortcut())
+                    .font_weight(weight(Weight::Regular))
+                    .text_color(c(t::TEXT_MUTED)),
+            )
+            .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+            .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
+                this.choose(item, e.modifiers(), w, cx)
             }))
     }
     pub(crate) fn toast(&self) -> Control {

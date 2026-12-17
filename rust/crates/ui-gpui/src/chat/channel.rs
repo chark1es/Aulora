@@ -93,7 +93,11 @@ impl Shell {
             .text_color(c(t::SECONDARY_TEXT))
             .child(label("You’re in the call").font_weight(weight(Weight::Semibold)))
             .child("with")
-            .child(bold("Mira").text_color(c(t::TEXT)))
+            .child(
+                label("Mira")
+                    .font_weight(weight(Weight::Semibold))
+                    .text_color(c(t::TEXT)),
+            )
             .child(icon("wave").text_color(c(t::SECONDARY)))
             .child("and Theo")
             .child(label("12:48").ml_2())

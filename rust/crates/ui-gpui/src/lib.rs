@@ -123,18 +123,29 @@ fn disabled_button(stable: SharedString, id: &'static str, glyph: &str) -> Contr
         .aria_label(id)
         .a11y_synthetic_children(document::disable)
         .size(s(7))
+        .flex_none()
         .justify_center()
-        .opacity(0.5)
-        .child(icon(glyph))
+        // 01g `button[disabled]`: muted ink, no hover, no dimming.
+        .child(icon(glyph).text_color(c(t::TEXT_MUTED)))
 }
 fn tinted_button(id: &'static str, glyph: &str, hover: Color) -> Control {
+    ink_button(id, glyph, hover, t::RAIL_TEXT)
+}
+fn muted_button(id: &'static str, glyph: &str) -> Control {
+    ink_button(id, glyph, t::SURFACE_3, t::TEXT_MUTED)
+}
+fn ink_button(id: &'static str, glyph: &str, hover: Color, ink: Color) -> Control {
     // GPUI SVGs keep their own color, so the glyph follows hover explicitly,
     // as 01g's currentColor icons do.
     control(id, id)
         .group("icon-button")
         .hover(|x| x.bg(c(hover)).text_color(c(t::TEXT)))
         .size(s(7))
-        .child(icon(glyph).group_hover("icon-button", |x| x.text_color(c(t::TEXT))))
+        .child(
+            icon(glyph)
+                .text_color(c(ink))
+                .group_hover("icon-button", |x| x.text_color(c(t::TEXT))),
+        )
 }
 fn avatar(name: &str, units: u16) -> Img {
     art(name).size(s(units)).rounded_full()
