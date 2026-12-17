@@ -8,6 +8,7 @@ from pathlib import Path
 import random
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import unittest
@@ -749,6 +750,37 @@ class Reduction(unittest.TestCase):
 
 
 class Provenance(unittest.TestCase):
+    def test_archive_layout(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            archive = root / "cache/index/test-1.crate"
+            archive.parent.mkdir(parents=True)
+            package = {"name": "test", "version": "1", "source": "registry",
+                       "manifest_path": root / "src/index/test-1/Cargo.toml"}
+
+            def unpack(*members):
+                with tarfile.open(archive, "w:gz") as tar:
+                    for member in members:
+                        tar.addfile(member)
+                checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
+                qualify.extract(package, {"package": [dict(package, checksum=checksum)]}, root)
+
+            unpack(tarfile.TarInfo("test-1/src/lib.rs"))
+            original = root / "test/src/lib.rs"
+            self.assertTrue(original.is_file())
+            link = tarfile.TarInfo("test-1/link")
+            link.type = tarfile.SYMTYPE
+            link.linkname = "src/lib.rs"
+            for member in (tarfile.TarInfo("test-1/../other"), tarfile.TarInfo("test-1/src/../other"),
+                           tarfile.TarInfo(r"test-1/..\other"), tarfile.TarInfo("test-1/C:/other"),
+                           tarfile.TarInfo("/test-1/file"), tarfile.TarInfo("other/file"), link):
+                with self.subTest(member=member.name), self.assertRaisesRegex(ValueError, "invalid archive"):
+                    unpack(tarfile.TarInfo("test-1/ok"), member)
+                self.assertTrue(original.is_file())
+            with self.assertRaisesRegex(ValueError, "empty archive"):
+                unpack()
+            self.assertTrue(original.is_file())
+
     def test_locked_archive(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)

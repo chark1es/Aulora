@@ -46,6 +46,13 @@ fn main() {
     let metadata: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     let package_count = verify_packages(&inventory, &lock, &metadata);
     let component_count = verify_components(&inventory);
+    let asset_count = verify_assets(root, &inventory);
+    println!(
+        "{package_count} third-party packages, {component_count} component records, {asset_count} asset files. No drift."
+    );
+}
+
+fn verify_assets(root: &Path, inventory: &Value) -> usize {
     let assets = root.join("crates/ui-gpui/assets");
     let mut files = vec![];
     for dir in [assets.clone(), assets.join("fonts")] {
@@ -85,19 +92,14 @@ fn main() {
         hash.update(Sha256::digest(bytes));
     }
     assert_eq!(
-        text(&inventory, "assets_sha256"),
+        text(inventory, "assets_sha256"),
         hash.finalize()
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect::<String>(),
         "bundled assets changed"
     );
-    println!(
-        "{} third-party packages, {} component records, {} asset files. No drift.",
-        package_count,
-        component_count,
-        files.len()
-    );
+    files.len()
 }
 
 fn verify_components(inventory: &Value) -> usize {

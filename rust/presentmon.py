@@ -118,27 +118,20 @@ def app_records(lines):
     return output
 
 
-def _join(log, events, metrics, report):
-    lines = log.replace("\r\n", "\n").split("\n")
-    output = app_records(lines)
-    clock, = (s for s in lines if s.startswith("qpc,"))
-    pid, epoch, frequency, period = map(int, clock.split(",")[1:])
-    require(frequency > 0 and period > 0, "invalid clock")
-    submissions = [tuple(map(int, s.split(",")[1:])) for s in lines if s.startswith("submit,")]
-    require(submissions and [i for i, _ in submissions] == list(range(len(submissions))),
-            "missing or unordered submissions")
+def _etw_calls(events, pid, frequency, count):
     rows = list(csv.reader(events, strict=True))
     require(rows.pop() == ["complete", str(frequency)], "incomplete ETL or clock mismatch")
     calls = [(unsigned(tid, U32), unsigned(t), data)
              for process, tid, t, data in rows if unsigned(process, U32) == pid]
     markers = [t for _, t, data in calls if data != "start"]
-    require(len(markers) == 2 * len(submissions), "marker count")
+    require(len(markers) == 2 * count, "marker count")
     first, last = markers[0], markers[-1]
     calls = [row for row in calls if first <= row[1] <= last]
-    require(len(calls) == 3 * len(submissions), "extra or missing DXGI call")
-    # v1 omits TID. Each disjoint marker interval must contain exactly one
-    # same-thread DXGI start and one PM row. Allow one tick across sessions
-    # only inside that interval. Ties at a marker are ambiguous.
+    require(len(calls) == 3 * count, "extra or missing DXGI call")
+    return calls, markers
+
+
+def _presentmon_rows(metrics, pid, first, last):
     presents = []
     reader = csv.DictReader(metrics, strict=True)
     require(reader.fieldnames and len(set(reader.fieldnames)) == len(reader.fieldnames),
@@ -155,17 +148,38 @@ def _join(log, events, metrics, report):
             require(row["Dropped"] in ("0", "1") and re.fullmatch(NUMBER, row["msUntilDisplayed"]),
                     "malformed display outcome")
             presents.append((tick, row))
+    return presents
+
+
+def _report_gaps(report, markers, calls, presents):
+    # Report even a zero gap before rejecting the tie. Include dropped frames.
+    begins = markers[::2]
+    starts = [t for _, t, data in calls if data == "start"]
+    dxgi_gap = min(t - b for t, b in zip(starts, begins, strict=True))
+    pm_gap = min(t - b for (t, _), b in zip(presents, begins, strict=True))
+    skew = max(abs(t - start) for (t, _), start in zip(presents, starts, strict=True))
+    print(f"min_marker_to_dxgi_start_ticks={dxgi_gap} min_marker_to_presentmon_ticks={pm_gap} "
+          f"max_abs_presentmon_dxgi_ticks={skew}", file=report)
+
+
+def _join(log, events, metrics, report):
+    lines = log.replace("\r\n", "\n").split("\n")
+    output = app_records(lines)
+    clock, = (s for s in lines if s.startswith("qpc,"))
+    pid, epoch, frequency, period = map(int, clock.split(",")[1:])
+    require(frequency > 0 and period > 0, "invalid clock")
+    submissions = [tuple(map(int, s.split(",")[1:])) for s in lines if s.startswith("submit,")]
+    require(submissions and [i for i, _ in submissions] == list(range(len(submissions))),
+            "missing or unordered submissions")
+    calls, markers = _etw_calls(events, pid, frequency, len(submissions))
+    # v1 omits TID. Each disjoint marker interval must contain exactly one
+    # same-thread DXGI start and one PM row. Allow one tick across sessions
+    # only inside that interval. Ties at a marker are ambiguous.
+    presents = _presentmon_rows(metrics, pid, markers[0], markers[-1])
     require(len(presents) == len(submissions), "extra or missing PresentMon row")
 
-    # Report even a zero gap before rejecting the tie. Include dropped frames.
     if report is not None:
-        begins = markers[::2]
-        starts = [t for _, t, data in calls if data == "start"]
-        dxgi_gap = min(t - b for t, b in zip(starts, begins, strict=True))
-        pm_gap = min(t - b for (t, _), b in zip(presents, begins, strict=True))
-        skew = max(abs(t - start) for (t, _), start in zip(presents, starts, strict=True))
-        print(f"min_marker_to_dxgi_start_ticks={dxgi_gap} min_marker_to_presentmon_ticks={pm_gap} "
-              f"max_abs_presentmon_dxgi_ticks={skew}", file=report)
+        _report_gaps(report, markers, calls, presents)
 
     def ns(t):
         return (t - epoch) * 1_000_000_000 // frequency

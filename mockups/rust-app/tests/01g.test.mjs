@@ -4,10 +4,10 @@
 // the Rust team can point the same assertions at the app through its accessibility tree.
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 const FILE = resolve(process.argv[2] || join(here, "..", "01g-ember-loam.html"));
-const F = "file://" + FILE;
+const F = pathToFileURL(FILE).href;
 const { chromium } = await import(process.env.PLAYWRIGHT_CORE || "playwright-core");
 const browser = await chromium.launch(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {});
 const SHOT_DIR = process.env.SHOT_DIR || "";
@@ -32,7 +32,8 @@ let pass = 0, fail = 0;
 const ok = (name, v, detail) => {
   const good = v === true;
   good ? pass++ : fail++;
-  console.log((good ? "PASS " : "FAIL ") + name + (good ? "" : " -> " + JSON.stringify(detail === undefined ? v : detail)));
+  const suffix = good ? "" : ` -> ${JSON.stringify(detail === undefined ? v : detail)}`;
+  console.log(`${good ? "PASS" : "FAIL"} ${name}${suffix}`);
 };
 const ev = (f, a) => page.evaluate(f, a);
 const go = async (hash = "", q = "", { keepStorage = false } = {}) => {
@@ -64,10 +65,10 @@ const LONG = "Before we commit to offline maps on the July field trip, can we co
 const LONG_NAME = "Maximiliana Oyelaran-Vanderbijl de la Cruz Hernández (Field Ops)";
 const fx = {
   longLines: () => ev(([long, name]) => {
-    document.querySelectorAll(".message .body > p:first-of-type").forEach((p) => (p.textContent = long));
-    document.querySelectorAll(".message h2").forEach((h) => (h.textContent = name));
+    document.querySelectorAll(".message .body > p:first-of-type").forEach((p) => { p.textContent = long; });
+    document.querySelectorAll(".message h2").forEach((h) => { h.textContent = name; });
   }, [LONG, LONG_NAME]),
-  narrow: (px) => ev((w) => { document.querySelector("main").style.setProperty("--side-width", w + "px"); }, px),
+  narrow: (px) => ev((w) => { document.querySelector("main").style.setProperty("--side-width", `${w}px`); }, px),
   tallLog: (sel = ".pane:first-of-type .log") => ev((s) => {
     const log = document.querySelector(s);
     for (const where of ["afterbegin", "beforeend"]) {
@@ -95,7 +96,7 @@ const stripClear = (rowSel, i) => ev(([s, n]) => {
   const S = strip.getBoundingClientRect();
   const bad = [];
   const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
-  for (let t; (t = walker.nextNode()); ) {
+  for (let t = walker.nextNode(); t; t = walker.nextNode()) {
     if (!t.textContent.trim() || strip.contains(t.parentNode)) continue;
     const el = t.parentElement;
     const r = document.createRange();
@@ -514,7 +515,7 @@ await page.mouse.click(tg[0], tg[1]);
 ok("6 toggle reopens; it stays topmost at its own spot", await ev(([x, y]) => !document.getElementById("directory-2").hidden && document.elementFromPoint(x, y).closest(".toggle-list") === document.querySelector(".chat2 .toggle-list"), tg));
 ok("I the overlay never writes the preference", await ev(() => Object.keys(localStorage).filter((k) => k.startsWith("aulora.dir.")).length === 0));
 await go();
-const key = await ev(() => "aulora.dir." + document.querySelector(".pane:first-of-type .tab.current").dataset.tab);
+const key = await ev(() => `aulora.dir.${document.querySelector(".pane:first-of-type .tab.current").dataset.tab}`);
 ok("I default: preference open, nothing stored", await ev((k) => !document.getElementById("directory-1").hidden && localStorage.getItem(k) === null, key));
 await fx.narrow(760);
 await settle();
@@ -540,7 +541,7 @@ ok("A5 stored per-tab preference read on load", await ev(() => document.getEleme
 await page.keyboard.press("Control+k");
 await page.keyboard.type("general");
 await page.keyboard.press("Control+Enter");
-ok("I a new Chat tab copies its source tab's preference (closed)", await ev(() => localStorage.getItem("aulora.dir." + document.querySelector(".pane:first-of-type .tab.current").dataset.tab) === "0"));
+ok("I a new Chat tab copies its source tab's preference (closed)", await ev(() => localStorage.getItem(`aulora.dir.${document.querySelector(".pane:first-of-type .tab.current").dataset.tab}`) === "0"));
 await ev(() => localStorage.clear());
 await go("#server-list");
 ok("A5 left pane stays wide with server list", await ev(() => !document.getElementById("directory-1").hidden));
@@ -552,7 +553,7 @@ await page.click('.rail [data-feature="board"]');
 ok("7 Board: selects the existing non-current Launch board tab, no new tab", (await tabCount(".pane:first-of-type")) === L && (await curDest()) === "launch-board" && (await ev(() => document.querySelector('.rail [data-feature="board"]').getAttribute("aria-current") === "page")));
 await page.click('.rail [data-feature="drive"]');
 ok("7 Drive: focuses the open Drive tab in the other pane", await ev(() => document.activeElement.classList.contains("page") && document.querySelector(".drive").classList.contains("focused")));
-let R = await tabCount(".drive");
+const R = await tabCount(".drive");
 await page.click('.rail [data-feature="calendar"]');
 ok("7 Calendar: none open, so a new tab opens in the focused pane", (await tabCount(".drive")) === R + 1 && (await ev(() => document.querySelector(".drive .tab.current").dataset.feature === "calendar")));
 await page.click('.rail [data-feature="calendar"]');
@@ -606,7 +607,7 @@ await page.keyboard.press("Control+Enter"); // not a binding: no-op
 await page.keyboard.press("Control+Shift+K");
 await page.keyboard.type("launch");
 await page.keyboard.press("Control+Enter");
-await ev(() => document.querySelectorAll(".drive .tab").forEach((t) => delete t.dataset.used)); // no MRU history (restored session)
+await ev(() => document.querySelectorAll(".drive .tab").forEach((t) => { delete t.dataset.used; })); // no MRU history (restored session)
 await page.keyboard.press("Control+w");
 ok("D with no MRU history, Mod+W selects the left neighbour (Q3), not the right", (await curDest(".drive")) === "q3");
 await go();
@@ -960,7 +961,7 @@ for (const [n, f, b, min] of pairs) ok(`BRIEF contrast ${n} = ${cr(f, b)} ≥ ${
    01g: council decisions (a)–(d) and findings 1–8
    =================================================================================================== */
 const sendOn = (sel) => ev((s) => !document.querySelector(s).closest(".compose").querySelector('[aria-label="Send"]').disabled, sel);
-const valueOf = (sel) => ev((s) => document.querySelector(s).value, sel);
+const inputValue = (sel) => ev((s) => document.querySelector(s).value, sel);
 const toastText = () => ev(() => { const t = document.getElementById("toast"); return t.hidden ? null : t.textContent.trim(); });
 const pressedOf = (id) => ev((i) => document.getElementById(i).getAttribute("aria-pressed"), id);
 const clearAnnounce = () => ev(() => (document.getElementById("announce").textContent = ""));
@@ -1183,19 +1184,19 @@ ok("1 typing a draft enables Send", await sendOn("#composer"));
 await page.keyboard.press("Control+k");
 await page.keyboard.type("engineering");
 await page.keyboard.press("Enter");
-ok("1 in place to #engineering: the draft stays with design-review; empty composer, Send disabled", (await valueOf("#composer")) === "" && !(await sendOn("#composer")) && (await curDest()) === "engineering");
+ok("1 in place to #engineering: the draft stays with design-review; empty composer, Send disabled", (await inputValue("#composer")) === "" && !(await sendOn("#composer")) && (await curDest()) === "engineering");
 await page.keyboard.type("Ship the tile cache");
 await page.keyboard.press("Alt+ArrowLeft");
-ok("1 Back to design-review restores its draft, and Send is enabled with it", (await valueOf("#composer")) === "The legend needs a scale bar" && (await sendOn("#composer")));
+ok("1 Back to design-review restores its draft, and Send is enabled with it", (await inputValue("#composer")) === "The legend needs a scale bar" && (await sendOn("#composer")));
 await page.click('#directory-1 [data-dest="engineering"]');
-ok("1 a directory click to #engineering restores that conversation's own draft", (await valueOf("#composer")) === "Ship the tile cache" && (await sendOn("#composer")));
+ok("1 a directory click to #engineering restores that conversation's own draft", (await inputValue("#composer")) === "Ship the tile cache" && (await sendOn("#composer")));
 await go("#chat-split");
 await page.focus("#composer-theo");
 await page.keyboard.type("Tile pack at 60 MB?");
 await page.click('#directory-1 [data-dest="theo"]');
-ok("1 a second tab of Theo's DM shows the same draft (shared, like read state)", (await valueOf("#composer")) === "Tile pack at 60 MB?" && (await sendOn("#composer")) && (await active()).id === "composer");
+ok("1 a second tab of Theo's DM shows the same draft (shared, like read state)", (await inputValue("#composer")) === "Tile pack at 60 MB?" && (await sendOn("#composer")) && (await active()).id === "composer");
 await page.keyboard.type("!");
-ok("1 typing in one tab's composer updates the other tab's (one draft)", (await valueOf("#composer-theo")) === "Tile pack at 60 MB?!" && (await sendOn("#composer-theo")));
+ok("1 typing in one tab's composer updates the other tab's (one draft)", (await inputValue("#composer-theo")) === "Tile pack at 60 MB?!" && (await sendOn("#composer-theo")));
 const backL = await ev(() => !document.querySelector('header [aria-label="Back"]').disabled);
 await page.keyboard.press("F6");
 const backR = await ev(() => !document.querySelector('header [aria-label="Back"]').disabled);
@@ -1278,7 +1279,7 @@ await fx.tallLog();
 await settle();
 await ev((s) => { const row = document.querySelector(s), log = row.closest(".log"); log.scrollTop += row.getBoundingClientRect().top - log.getBoundingClientRect().top + 12; }, MIRA);
 await settle();
-await page.mouse.move(...(await ev((s) => { const r = document.querySelector(s + " .slip").getBoundingClientRect(); return [r.left + 20, r.top + 10]; }, MIRA)));
+await page.mouse.move(...(await ev((s) => { const r = document.querySelector(`${s} .slip`).getBoundingClientRect(); return [r.left + 20, r.top + 10]; }, MIRA)));
 await settle();
 ok("4 head row with its name line scrolled out: the strip flips below its last line, inside the viewport", await ev((s) => {
   const row = document.querySelector(s), st = row.querySelector(".actions").getBoundingClientRect(), log = row.closest(".log").getBoundingClientRect();
@@ -1288,7 +1289,7 @@ ok("4 head row with its name line scrolled out: the strip flips below its last l
 ok("4 …and clears every text of its row", (await stripClear(MIRA, 0)) === true);
 await go();
 await fx.tallLog();
-await ev(() => { const row = document.getElementById("offline-maps"), log = row.closest(".log"); log.style.flex = "none"; log.style.height = row.offsetHeight + 28 + "px"; });
+await ev(() => { const row = document.getElementById("offline-maps"), log = row.closest(".log"); log.style.flex = "none"; log.style.height = `${row.offsetHeight + 28}px`; });
 await settle();
 await ev(() => { const row = document.getElementById("offline-maps"), log = row.closest(".log"); log.scrollTop += row.getBoundingClientRect().top - log.getBoundingClientRect().top - 16; });
 await settle();
@@ -1300,7 +1301,7 @@ ok("4 neither above nor below fits: the strip sticks to the viewport's top-right
 }));
 const TALL = '.pane:first-of-type .message[aria-label^="Theo Park, 10:24"]';
 await go();
-await ev(([s, long]) => (document.querySelector(s + " p").textContent = Array(16).fill(long).join(" ")), [TALL, LONG]);
+await ev(([s, long]) => (document.querySelector(`${s} p`).textContent = Array(16).fill(long).join(" ")), [TALL, LONG]);
 await settle();
 ok("4 a message taller than the viewport gets a lane (decided by layout, before any hover)", await ev((s) => document.querySelector(s).classList.contains("lane"), TALL));
 await ev((s) => { const row = document.querySelector(s), log = row.closest(".log"); log.scrollTop += row.getBoundingClientRect().top - log.getBoundingClientRect().top + 160; }, TALL);
@@ -1471,7 +1472,7 @@ await page.focus(".drive .page");
 await page.keyboard.press("Control+f");
 await page.keyboard.type("field");
 fs = await findState(".drive");
-ok("7 in the document: a bar above the page viewport, its blocks searched", fs && fs.focus && fs.hits >= 2 && /^1 of \d+$/.test(fs.count) && (await ev(() => document.querySelector(".drive .findbar input").placeholder === "Find in document")), fs);
+ok("7 in the document: a bar above the page viewport, its blocks searched", fs?.focus && fs.hits >= 2 && /^1 of \d+$/.test(fs.count) && (await ev(() => document.querySelector(".drive .findbar input").placeholder === "Find in document")), fs);
 ok("7 a selection elsewhere doesn't capture Mod+K in the find field: it opens the palette", await (async () => { await page.keyboard.press("Control+k"); const o = await paletteOpen(); await page.keyboard.press("Escape"); return o; })());
 await page.keyboard.press("Escape");
 ok("7 Esc returns focus to the document", (await active()).cls.includes("page"));
@@ -1566,7 +1567,7 @@ ok("8 spec: no open item still asks for the three owner decisions", !/Decide bet
 ok("8 spec: Ctrl+E no longer cites a GTK Emacs theme as a grab", !/Ctrl\+E \(GTK Emacs/.test(spec));
 ok("8 spec: open items numbered 1…27 in order", (spec.slice(spec.lastIndexOf("Open items for Rust tests")).split("Mockup notes")[0].match(/^ {2,3}\d+\. /gm) || []).map((x) => +x.trim().slice(0, -1)).join() === Array.from({ length: 27 }, (_, i) => i + 1).join());
 ok("8 spec: the old row name is gone", !spec.includes("Open in the other pane        Ctrl+\\"));
-ok("8 spec: I-1 … I-16 in order", (spec.match(/^  I-(\d+) /gm) || []).map((s) => +s.trim().slice(2)).join() === Array.from({ length: 16 }, (_, i) => i + 1).join());
+ok("8 spec: I-1 … I-16 in order", (spec.match(/^ {2}I-(\d+) /gm) || []).map((s) => +s.trim().slice(2)).join() === Array.from({ length: 16 }, (_, i) => i + 1).join());
 
 /* ===== BRIEF numbers for the new surfaces ========================================================== */
 await go();

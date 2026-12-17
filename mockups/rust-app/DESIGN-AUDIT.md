@@ -275,7 +275,7 @@ The layout, palette, type, identity, feature rail, simple switcher, Chat tab and
   - A folded paper corner means "a document".
   - Stacked tiles means "other servers".
 
-## Change table
+## Change table (01d)
 
 Problem types are as in 01b → 01c: **Slop**, **Std**, **UX**, and now **Bug** for script or spec defects.
 
@@ -328,7 +328,7 @@ Problem types are as in 01b → 01c: **Slop**, **Std**, **UX**, and now **Bug** 
 
 ## BRIEF.md verification (01d)
 
-### Contrast (WCAG 2.2 AA, computed)
+### Contrast (01d, WCAG 2.2 AA, computed)
 
 Every 01c pair still holds. These are the new pairs:
 
@@ -354,13 +354,13 @@ Every 01c pair still holds. These are the new pairs:
 
 My first anchor hot ring used `thread` on `highlight` and measured 2.49, so I replaced it with `ink-muted`. The fold flap (`rule` on `paper`, 1.23) is decorative; the fold's shape is drawn by its cut, in the dark surface.
 
-### Font sizes: 6
+### Font sizes: 6 (01d)
 
 - The sizes are 12, 14, 15, 18, 20 and 36, all as tokens.
 - There are 35 `font-size` and `font:` declarations, and every one uses a token or `inherit`.
 - The copy line box (22px) is a named type metric, `--copy-line`, shared by the time gutter.
 
-### Weights
+### Weights (01d)
 
 - `font-weight` uses 400 ×3, 500 ×8, 600 ×20 and 700 ×2, plus 3 `font:` shorthands at 700.
 - Fonts load at static 400/500/600/700 (DM Sans) and 700 (Space Grotesk).
@@ -434,7 +434,7 @@ Screenshots are in `shots/`, rendered at 1440×900 in headless Chromium:
 | `01e-compose-menu.png` | `#compose-menu`: shared menu anchored to the + |
 | `01e-server-list.png` | `#server-list`: the elsewhere chip hides |
 
-## Change table
+## Change table (01e)
 
 | # | Item | Problem | Action | Result |
 |---|---|---|---|---|
@@ -460,7 +460,7 @@ Screenshots are in `shots/`, rendered at 1440×900 in headless Chromium:
 
 ## BRIEF.md verification (01e)
 
-### Contrast (WCAG 2.2 AA, computed)
+### Contrast (01e, WCAG 2.2 AA, computed)
 
 The 01d pairs hold. New or changed pairs:
 
@@ -473,39 +473,39 @@ The 01d pairs hold. New or changed pairs:
 | `control` on `rail` (ghost chip outline) | 5.14 | 3 |
 | `text-muted` on `rail` (ghost "NB") | 8.57 | 4.5 |
 
-### Font sizes: 6
+### Font sizes: 6 (01e)
 
 - 12, 14, 15, 18, 20 and 36, all as tokens.
 - 33 `font-size` declarations and 6 `font:` shorthands, each a token or `inherit`.
 
-### Weights
+### Weights (01e)
 
 - `font-weight`: 400 ×3, 500 ×8, 600 ×21, 700 ×2.
 - Static faces only, with `font-synthesis: none`.
 
-### 24px targets
+### 24px targets (01e)
 
 - Every visible button, input, checkbox, option and separator measures at least 24×24 in four states (default, `#chat-split`, `#chat-split-list`, `#server-list`).
 - Inputs were added to this check in this pass.
 
-### Browser-only effects
+### Browser-only effects (01e)
 
 - There are 0 `backdrop-filter`, `mix-blend`, `blur(`, `font-variation` or viewport-unit hits.
 - The one `filter:` match is the `.filter:has(…)` selector.
 - `clip-path` appears once, in `.sr-only`.
 - The menu anchor and thread path are set by script at runtime. There are 0 `style=` attributes in the source.
 
-### Tokens and spacing
+### Tokens and spacing (01e)
 
 - No raw hex appears outside `:root`.
 - New tokens: `thread-ink`, plus `status-border` now listed.
 - Literal px outside `:root` are 1px hairlines, 2px strokes, the 1440×900 overlay, and the tick's 3px thickened stroke. The rest appear only in comments.
 
-### Detector
+### Detector (01e)
 
 - `impeccable detect` reports 16 findings, the same set as 01d: 15 "cramped padding" on fixed-height chrome, and the pinned Space Grotesk.
 
-### Behaviour tests
+### Behaviour tests (01e)
 
 - Headless Chromium ran **109 checks: 109 pass, 0 fail, no page errors**, on three consecutive runs.
 - Items 2–8, 11, 14 and 15 have dedicated checks, and the 01d regressions are carried over.
@@ -545,7 +545,7 @@ Screenshots are in `shots/`, rendered at 1440×900 in headless Chromium. Every 0
 | `01f-fixture-long-grouped.png` | Fixture (full-width first lines): the lifted strip on a grouped row |
 | `01f-fixture-long-name.png` | Fixture (64-character name): the name is ellipsized before the docked strip |
 
-## Change table
+## Change table (01f)
 
 | # | Item | Council finding | Action | Result |
 |---|---|---|---|---|
@@ -565,7 +565,7 @@ I-1 Focus ownership · I-2 Mod+K and selection ownership · I-3 Links · I-4 Men
 
 ## BRIEF.md verification (01f)
 
-### Contrast (WCAG 2.2 AA, computed)
+### Contrast (01f, WCAG 2.2 AA, computed)
 
 The 01e pairs hold. These pairs are new:
 
@@ -577,38 +577,38 @@ The 01e pairs hold. These pairs are new:
 | `text` on `surface-2` (All tabs items) | 13.63 | 4.5 |
 | `control` on `chat` (thin scrollbar thumb) | 4.42 | 3 |
 
-### Font sizes: 6
+### Font sizes: 6 (01f)
 
 - The six are 12, 14, 15, 18, 20 and 36.
 - There are 34 `font-size` declarations and 6 `font:` shorthands, each a token or `inherit`.
 - Every text node's rendered size and weight were also checked in 11 states, including the empty pane.
 
-### Weights
+### Weights (01f)
 
 - `font-weight`: 400 ×4, 500 ×8, 600 ×22, 700 ×2.
 - Static faces only.
 
-### 24px targets
+### 24px targets (01f)
 
 - 0 visible targets are under 24×24 in 12 states: default, `#chat-split`, `#chat-split-list`, `#server-list`, `#single-pane`, `#doc-left`, `#new-tab`, `#palette`, `#account`, `#switcher`, All tabs open, and the empty pane.
 
-### Browser-only effects
+### Browser-only effects (01f)
 
 - There are 0 `backdrop-filter`, blend-mode, `filter:`, `blur(` or `font-variation` hits.
 - Scroll viewports use `scrollbar-width: thin` with token colours: a plain native scrollbar.
 - The thread clip is two rectangles.
 - There are 0 `style=` attributes in the source. Positions and clip rects are set by script at runtime.
 
-### Tokens
+### Tokens (01f)
 
 - No raw hex appears outside `:root`, in either the CSS or the script.
 - There are no new tokens.
 
-### Detector
+### Detector (01f)
 
 - `impeccable detect` reports 16 findings, identical to the 01e set (diffed): "cramped padding" on fixed-height chrome, and the pinned display face. Nothing is new.
 
-### Behaviour tests
+### Behaviour tests (01f)
 
 - Headless Chromium ran **293 checks: 293 pass, 0 fail, no page errors**, on three consecutive runs. The 01e suite had 109.
 - The 01e suite is carried over. It was updated where 01f changes a rule: Ctrl+Shift+U → Ctrl+Shift+L, in-place Enter, the `Alt+3 Alt+9` key labels, and per-tab storage keys.
@@ -623,7 +623,7 @@ The 01e pairs hold. These pairs are new:
   - synthetic IME, non-Latin and Option-layer key events
 - The script is `/tmp/aulora01f/test.mjs`, run as `node test.mjs <abs path to 01f>`.
 
-## Still open (honest read)
+## Still open in 01f (honest read)
 
 - **Tab content is still static.** In-place navigation now renames the drawn heading, the composer and the row selection, but the messages don't change. Closing the drawn tab leaves its content drawn under the next tab. The header says so.
 - **"Until the content is ready, focus waits on the tab button"** (I-6) can't be shown, because content loads instantly here.
@@ -695,7 +695,7 @@ The check script is now in the repo at `tests/01g.test.mjs`, with a one-line `te
 | 7 | **Find** | **I-16 Find** (new) covers scope, field, matches, movement and closing. Find matches use flat `surface-3` on chrome and `shade` on paper, plus a 2px underline on the current match. The I-15 Editor-local keys paragraph and a table line cover Mod+B/I/U, undo and redo, and zoom: they belong to the focused rich-text surface, not the app table. | **Pass.** 19 checks: Mod+F opens the bar above the log, focused and named; "maps" gives 1 of 2; Enter and Shift+Enter, F3 and Shift+F3, and the bar's buttons all wrap; Alt+Enter is ignored; Mod+F again selects the query; No matches; Esc clears and returns to the composer; the document's find; Ctrl+K from the find field opens the palette; Esc returns to the page; Mod+F is consumed while the palette is open; mac ⌘G and ⇧⌘G; Mod+F does nothing in an empty pane. |
 | 8 | **Wording** | I-4: "Close" is separate from "Dismiss" (three external events), and Space is part of a live type-ahead prefix. I-9: opening the overlay focuses its filter. I-6: server switch covers panes, tabs, focus, drafts and the call. I-12: "entirely inside". I-15/I-14: ⌘⌥←/→ is recorded as a deliberate difference from browsers. | **Pass.** 22 checks: 21 header assertions (each wording fix, each council decision, the renamed row, and I-1…I-16 in order) plus the type-ahead behaviour ("set a" → Set a status message, with the menu still open). |
 
-### Final I-rule list
+### Final I-rule list (01g)
 
 I-1 Focus ownership · I-2 Mod+K and selection ownership · I-3 Links · I-4 Menus · I-5 One composer menu · I-6 Palette · I-7 Tab keys · I-8 Rail click · I-9 Directory (Chat tabs) · I-10 Message actions · I-11 Tabs · I-12 Thread line · I-13 Composer hit area · I-14 Panes: split, show, resize, closing, pane focus · I-15 Keyboard dispatch · I-16 Find (plus the normative shortcut table, Never bound and Known OS grabs).
 
@@ -720,7 +720,7 @@ I-1 Focus ownership · I-2 Mod+K and selection ownership · I-3 Links · I-4 Men
 
 ## BRIEF.md verification (01g)
 
-### Contrast (WCAG 2.2 AA, computed)
+### Contrast (01g, WCAG 2.2 AA, computed)
 
 The 01e and 01f pairs hold. These pairs are new:
 
@@ -734,39 +734,39 @@ The 01e and 01f pairs hold. These pairs are new:
 | `text-muted` on `chat` (loading line) | 7.37 | 4.5 |
 | `text-muted` on `surface-3` (split tooltip kbd) | 5.73 | 4.5 |
 
-### Font sizes: 6
+### Font sizes: 6 (01g)
 
 - The six are still 12, 14, 15, 18, 20 and 36.
 - There are 35 `font-size` declarations (27 `--tiny`, 3 `--copy`, and one each of `--title`, `--sub` and `--ui`, plus 2 `inherit`) and 6 `font:` shorthands, all tokens.
 - Every text node's rendered size and weight are checked in 13 states, now including the find bar and the toast.
 
-### Weights
+### Weights (01g)
 
 - `font-weight`: 400 ×4, 500 ×8, 600 ×23, 700 ×2.
 - The one added weight is the toast's 600.
 - Static faces only.
 
-### 24px targets
+### 24px targets (01g)
 
 - 0 visible targets are under 24×24 in 14 states: the 12 states from 01f, plus the open find bar and the palette's Commands group.
 - The split button lost its 28px size once it gained a tooltip child. It is now sized explicitly.
 
-### Browser-only effects
+### Browser-only effects (01g)
 
 - There are 0 `backdrop-filter`, blend-mode, `filter:`, `blur(` or `font-variation` hits.
 - The only new transform is a 180° rotation of the "previous match" chevron.
 - There are 0 `style=` attributes in the source. Strip offsets, `--side-width` and clip rects are set by script at runtime.
 
-### Tokens
+### Tokens (01g)
 
 - No raw hex appears outside `:root`, in either the CSS or the script.
 - There are no new tokens.
 
-### Detector
+### Detector (01g)
 
 - `impeccable detect` reports 16 findings, identical to 01f (diffed): nothing new.
 
-### Behaviour tests
+### Behaviour tests (01g)
 
 - Headless Chromium ran **453 checks: 453 pass, 0 fail, no page errors**, on three consecutive runs. The 01f suite had 293.
 - The script is `tests/01g.test.mjs`.
@@ -776,7 +776,7 @@ The 01e and 01f pairs hold. These pairs are new:
   - The `#doc-left` connector checks moved into (c), because the docked directory now hides the connector.
 - The palette-modality loop also covers Ctrl+F and F3.
 
-## Still open (honest read)
+## Still open in 01g (honest read)
 
 - **Pane content is still one drawing per pane.** A new pane draws a conversation or a document. Board, GitHub, Calendar and Meetings show the loading state, because nothing in the mockup draws them. That is honest, but a reviewer clicking around will see "Opening Launch board…" stay up. For the same reason the mockup keeps one find query per pane, where the spec keeps one per tab.
 - **Stick is reachable but narrow.** With the lane threshold at "viewport minus one strip", Stick only happens when a row is within 28px of the viewport's height and crosses its top edge. The fixture has to shorten the log to show it. It is still the one allowed overlap, stated and tested.

@@ -42,14 +42,23 @@ def extract(package, lock, root):
         raise ValueError(f"{stem} archive differs from Cargo.lock")
     # Verify and unpack the same bytes. Never read the mutable registry/src tree.
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
-        if not all(m.name.startswith(stem + "/") and (m.isfile() or m.isdir()) for m in tar):
-            raise ValueError(f"invalid archive layout for {stem}")
+        # The data filter confines writes to temp, but the crate must stay
+        # inside its own directory on both POSIX and Windows.
+        for member in tar:
+            parts = member.name.split("/")
+            if (parts[0] != stem or len(parts) < 2 or not (member.isfile() or member.isdir())
+                    or "\\" in member.name or ":" in member.name
+                    or any(part in ("", ".", "..") for part in parts)):
+                raise ValueError(f"invalid archive layout for {stem}")
         with tempfile.TemporaryDirectory(dir=root) as temp:
             tar.extractall(temp, filter="data")
+            unpacked = Path(temp) / stem
+            if not unpacked.is_dir():
+                raise ValueError(f"empty archive for {stem}")
             dest = root / name
             if dest.exists():
                 shutil.rmtree(dest)
-            (Path(temp) / stem).rename(dest)
+            unpacked.rename(dest)
 
 
 def tree_hash(root, names):
@@ -105,13 +114,13 @@ def run():
     native_release = not (args.target or args.check or args.smoke)
     if native_release != bool(args.manifest):
         parser.error("--manifest PATH is required only for native release builds and --record")
-    platform = args.target or sys.platform
     metadata = json.loads(subprocess.check_output(
         ["cargo", "metadata", "--format-version=1", "--locked"]))
     root = Path(metadata["target_directory"]) / "qualification"
 
-    if args.record and (args.target or args.check or args.smoke):
+    if args.record and not native_release:
         parser.error("--record only applies to native release builds")
+    manifest = revision = None
     if native_release:
         manifest = external_path(args.manifest, root.parent)
         if args.record:
@@ -122,7 +131,7 @@ def run():
     root.mkdir(parents=True, exist_ok=True)
     if args.record:
         with tempfile.TemporaryDirectory(dir=root) as tmp:
-            names, _, _, hashes = prepare(metadata, Path(tmp), platform, False)
+            names, _, _, hashes = prepare(metadata, Path(tmp), sys.platform, False)
             binary = root.parent / "release" / ("aulora-desktop.exe" if sys.platform == "win32" else "aulora-desktop")
             hashes["source_revision"] = revision
             record = verify_record(root, Path(tmp), names, hashes, binary, manifest)
@@ -131,6 +140,20 @@ def run():
         print(record, end="")
         return
 
+    build(args, metadata, root, manifest, revision)
+
+
+def smoke_test(binary, platform):
+    result = subprocess.run([binary, "--calibrate"], capture_output=True, timeout=60, check=True)
+    log = result.stderr.decode(errors="replace")
+    if ("capture-error" in log or "capture-start," not in log or "submit,120," not in log or "10s · " not in log
+            or (platform != "win32" and "present," not in log)):
+        raise RuntimeError("native hook smoke failed: " + log[:1024])
+    print("Native calibration hook reached frame 120")
+
+
+def build(args, metadata, root, manifest, revision):
+    platform = args.target or sys.platform
     _, renderer, features, hashes = prepare(metadata, root, platform, args.check)
     print(json.dumps(hashes), flush=True)
     command = ["cargo", "check" if args.check else "build", "--locked",
@@ -145,23 +168,18 @@ def run():
         profile = "debug" if args.smoke else "release"
         binary = root.parent / (args.target or "") / profile / exe
         hashes["executable_sha256"] = hashlib.sha256(binary.read_bytes()).hexdigest()
-        if native_release:
+        if manifest is not None:
             if source_revision() != revision:
                 raise ValueError("source revision changed during build")
             hashes["source_revision"] = revision
         record = json.dumps(hashes, indent=2, sort_keys=True) + "\n"
         print(record, end="")
         if args.smoke:
-            result = subprocess.run([binary, "--calibrate"], capture_output=True, timeout=60, check=True)
-            log = result.stderr.decode(errors="replace")
-            if ("capture-error" in log or "capture-start," not in log or "submit,120," not in log or "10s · " not in log
-                    or (platform != "win32" and "present," not in log)):
-                raise RuntimeError("native hook smoke failed: " + log[:1024])
-            print("Native calibration hook reached frame 120")
+            smoke_test(binary, platform)
         else:
             shutil.copyfile(binary, root / binary.name)
             (root / "build.json").write_bytes(record.encode())
-            if native_release:
+            if manifest is not None:
                 with manifest.open("xb") as output:
                     output.write(record.encode())
 
