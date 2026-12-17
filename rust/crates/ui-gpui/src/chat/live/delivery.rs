@@ -26,6 +26,11 @@ const NO_ACCESS: &str = "You don’t have access to this channel";
 const NOT_SENT: &str = "Message not sent. Use Try again on the message to resend it.";
 const BUSY: &str = "Couldn’t save message. Check storage or clear pending messages.";
 
+pub(super) enum Saving {
+    Draft(Entity<input::TextInput>),
+    Retry,
+}
+
 impl Connection {
     pub(super) fn delivery(&self, index: usize) -> Delivery {
         let Some((author, id)) = self.keys.get(index) else {
@@ -66,21 +71,48 @@ impl Shell {
         if body.chars().count() > aulora_sync::MAX_BODY {
             return self.announce("Message is too long. Keep it to 4,000 characters.", cx);
         }
-        let Some(id) = live.client.submit(body.clone()) else {
+        if live.saving.is_some() {
+            return;
+        }
+        if live.client.submit(body).is_none() {
             return self.announce(BUSY, cx);
-        };
-        let author = live.client.author.clone();
-        field.update(cx, |f, cx| f.restore("".into(), cx));
-        // Show the message at once, even before the worker has a session.
-        self.insert_live(
-            aulora_sync::Row {
-                seq: 0,
-                author,
-                id,
-                body,
-            },
-            cx,
-        );
+        }
+        self.live.as_mut().unwrap().saving = Some(Saving::Draft(field));
+        cx.notify();
+    }
+
+    pub(super) fn save_failed(&mut self, cx: &mut Context<Self>) {
+        if self.live.as_mut().unwrap().saving.take().is_some() {
+            self.announce(BUSY, cx);
+        }
+    }
+
+    pub(super) fn saved(
+        &mut self,
+        row: aulora_sync::Row,
+        old: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let live = self.live.as_mut().unwrap();
+        match (live.saving.take(), old) {
+            (Some(Saving::Draft(field)), None) => {
+                field.update(cx, |f, cx| {
+                    if f.content.as_ref() == row.body {
+                        f.restore("".into(), cx);
+                    }
+                });
+                self.insert_live(row, cx);
+            }
+            (Some(Saving::Retry), Some(id)) => {
+                if let Some((index, _)) = live.pending.remove(&id) {
+                    live.pending.insert(row.id.clone(), (index, State::Queued));
+                    live.keys[index].1 = row.id;
+                    self.relabel(index);
+                }
+            }
+            _ => return,
+        }
+        cx.notify();
     }
 
     pub(super) fn status_live(&mut self, id: &str, state: Option<State>, cx: &mut Context<Self>) {
@@ -107,16 +139,17 @@ impl Shell {
         let Some(&(index, state)) = live.pending.get(id) else {
             return;
         };
-        let Some(next) = live
+        if live.saving.is_some() {
+            return;
+        }
+        if live
             .client
             .retry(self.messages[index].body.to_string(), id, state)
-        else {
+            .is_none()
+        {
             return self.announce(BUSY, cx);
-        };
-        live.pending.remove(id);
-        live.pending.insert(next.clone(), (index, State::Queued));
-        live.keys[index].1 = next;
-        self.relabel(index);
+        }
+        live.saving = Some(Saving::Retry);
         // The button leaves with the failed state, so keep focus on its message.
         w.focus(&self.views.timelines[&tab].rows[index].focus, cx);
         cx.notify();
@@ -229,8 +262,10 @@ impl Shell {
 
     /// Takes the fixture typing line's place: live mode has no typing signal.
     pub(in crate::chat) fn link_status(&self) -> Option<Div> {
-        let link = self.live.as_ref()?.link;
+        let live = self.live.as_ref()?;
+        let link = live.link;
         let text = match link {
+            _ if live.saving.is_some() => "Saving…",
             Link::Online => "",
             Link::Connecting => "Connecting…",
             Link::Offline => "Offline. Trying to reconnect…",

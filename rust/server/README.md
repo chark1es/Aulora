@@ -64,8 +64,9 @@ Launch `target/debug/aulora-desktop` twice with M0B_ORIGIN set to
 to a private directory and M0B_MEMBER set to `mira` or `theo`. Leave
 M0B_MEASURE unset. Use Enter or Send in Design. A third session with
 `observer` must get access denied. Use a fresh state directory per run.
-Submit writes up to 32 operations per account to an exclusive profile
-before optimistic insertion. It syncs the file, atomically renames it and
+Submit hands the operation to a bounded background writer and shows Saving…
+until storage completes. The writer persists up to 32 operations per account
+in an exclusive profile before optimistic insertion. It syncs the file, atomically renames it and
 syncs the directory on Unix. Storage errors leave the composer text intact.
 Offline operations bind the server epoch durably before their first send.
 Restart restores the same origin, body, state, ID and any bound epoch. Cursor and projection live in memory. A process restart

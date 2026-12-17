@@ -27,6 +27,7 @@ impl Rig {
             s.input
                 .update(cx, |f, cx| f.restore(body.to_owned().into(), cx));
             s.send_design(DESIGN, cx);
+            s.poll_live(cx);
         });
     }
     fn read<R>(&mut self, f: impl FnOnce(&Shell) -> R) -> R {
@@ -86,8 +87,10 @@ fn failed_send_offers_a_retry_under_a_new_operation() {
     rig.push(Update::Status(first.clone(), State::Failed));
     assert_eq!(rig.state(0).0, Delivery::Failed);
     assert!(rig.read(|s| s.feedback.announcement.starts_with("Message not sent")));
-    rig.shell
-        .update_in(&mut rig.cx, |s, w, cx| s.retry(&first, DESIGN, w, cx));
+    rig.shell.update_in(&mut rig.cx, |s, w, cx| {
+        s.retry(&first, DESIGN, w, cx);
+        s.poll_live(cx)
+    });
     let (second, body) = rig.sent().unwrap();
     assert_ne!(first, second);
     assert_eq!(body, "Lake loop tiles");
@@ -178,6 +181,7 @@ fn screenshot_states() {
                 s.poll_live(cx);
                 s.input.update(cx, |f, cx| f.restore(body.into(), cx));
                 s.send_design(DESIGN, cx);
+                s.poll_live(cx);
             })
             .unwrap();
     };
@@ -259,12 +263,16 @@ fn ack_without_echo_and_uncertain_drafts_survive_tail_replacement() {
     assert_eq!(rig.state(0).0, Delivery::Sent);
     assert_eq!(rig.state(1).0, Delivery::Checking);
     assert_eq!(rig.state(2).0, Delivery::Failed);
-    rig.shell
-        .update_in(&mut rig.cx, |s, w, cx| s.retry(&expired, DESIGN, w, cx));
+    rig.shell.update_in(&mut rig.cx, |s, w, cx| {
+        s.retry(&expired, DESIGN, w, cx);
+        s.poll_live(cx)
+    });
     assert!(rig.sent().is_none());
     rig.push(Update::Status(expired.clone(), State::Absent));
-    rig.shell
-        .update_in(&mut rig.cx, |s, w, cx| s.retry(&expired, DESIGN, w, cx));
+    rig.shell.update_in(&mut rig.cx, |s, w, cx| {
+        s.retry(&expired, DESIGN, w, cx);
+        s.poll_live(cx)
+    });
     assert_eq!(rig.sent(), Some((expired, "Expired".into())));
 }
 
@@ -312,4 +320,22 @@ fn denial_clears_design_drafts_and_preedit_across_tabs() {
             assert!(input.content.is_empty() && input.marked_range.is_none());
         }
     });
+}
+
+#[test]
+fn completion_precedes_insertion_and_preserves_new_edits() {
+    let mut rig = Rig::new();
+    rig.shell.update(&mut rig.cx, |s, cx| {
+        s.input.update(cx, |f, cx| f.restore("first".into(), cx));
+        s.send_design(DESIGN, cx);
+        s.send_design(DESIGN, cx);
+        assert!(s.messages.is_empty());
+        assert_eq!(s.input.read(cx).content, "first");
+        s.input.update(cx, |f, cx| f.restore("second".into(), cx));
+        s.poll_live(cx);
+        assert_eq!(s.messages.len(), 1);
+        assert_eq!(s.messages[0].body, "first");
+        assert_eq!(s.input.read(cx).content, "second");
+    });
+    assert!(rig.sent().is_some() && rig.sent().is_none());
 }

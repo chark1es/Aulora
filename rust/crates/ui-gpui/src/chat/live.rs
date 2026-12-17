@@ -14,6 +14,7 @@ pub(crate) struct Connection {
     diagnostic: bool,
     link: Link,
     pending: HashMap<String, (usize, State)>,
+    saving: Option<delivery::Saving>,
 }
 
 impl Connection {
@@ -44,6 +45,7 @@ impl Connection {
             diagnostic,
             link: Link::Connecting,
             pending: HashMap::new(),
+            saving: None,
         }
     }
     fn draft(&self, id: &str, index: usize) -> Option<State> {
@@ -113,12 +115,15 @@ impl Shell {
         trace::poll_live();
         while let Some(update) = self.live.as_mut().and_then(|l| l.client.next_update()) {
             match update {
+                Update::Saved(row, old) => self.saved(row, old, cx),
+                Update::SaveFailed => self.save_failed(cx),
                 Update::Reset(rows) => self.reset_live(rows, cx),
                 Update::Insert(row) => self.insert_live(row, cx),
                 Update::Status(id, state) => self.status_live(&id, Some(state), cx),
                 Update::Acknowledged(id) => self.status_live(&id, None, cx),
                 Update::SignInRequired => self.set_link(Link::SignInRequired, cx),
                 Update::Denied => {
+                    self.live.as_mut().unwrap().saving = None;
                     self.purge_design(cx);
                     self.clear_live(cx);
                     self.set_link(Link::Denied, cx);

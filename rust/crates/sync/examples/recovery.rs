@@ -2,6 +2,22 @@
 use aulora_sync::{Live, Update};
 use std::time::{Duration, Instant};
 
+fn offline_submit(live: &mut Live, body: &str) -> String {
+    let id = live.submit(body.into()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        match live.next_update() {
+            Some(Update::Saved(row, None)) => {
+                assert_eq!(id, row.id);
+                return id;
+            }
+            None => std::thread::sleep(Duration::from_millis(5)),
+            _ => panic!("unexpected offline update"),
+        }
+    }
+    panic!("offline save timeout")
+}
+
 fn main() {
     let mut live = Live::open().unwrap();
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -14,19 +30,12 @@ fn main() {
     while Instant::now() < deadline {
         match live.next_update() {
             Some(Update::Online(false)) if expected.is_none() => {
-                println!("{}", live.submit("offline".into()).unwrap());
+                println!("{}", offline_submit(&mut live, "offline"));
                 return;
             }
             Some(Update::Insert(row)) => {
                 assert_eq!(row.id, *expected.as_ref().unwrap());
-                if row.seq == 0 {
-                    restored = true;
-                } else {
-                    assert!(restored);
-                    assert!(!echo);
-                    assert_eq!(row.seq, 1);
-                    echo = true;
-                }
+                observe(row.seq, &mut restored, &mut echo);
             }
             Some(Update::Acknowledged(id)) => {
                 assert_eq!(id, *expected.as_ref().unwrap());
@@ -35,7 +44,7 @@ fn main() {
             }
             Some(Update::Online(false)) if ack && echo && !disconnected => {
                 disconnected = true;
-                live.submit("pending revocation".into()).unwrap();
+                offline_submit(&mut live, "pending revocation");
                 println!("offline");
             }
             Some(Update::SignInRequired) => {
@@ -56,4 +65,14 @@ fn main() {
         }
     }
     panic!("recovery timed out");
+}
+
+fn observe(seq: i64, restored: &mut bool, echo: &mut bool) {
+    if seq == 0 {
+        *restored = true;
+    } else {
+        assert!(*restored && !*echo);
+        assert_eq!(seq, 1);
+        *echo = true;
+    }
 }

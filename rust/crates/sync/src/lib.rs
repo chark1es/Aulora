@@ -2,6 +2,7 @@
 mod evidence;
 mod journal;
 mod network;
+mod writer;
 use anyhow::{Result, bail, ensure};
 use aulora_protocol::{Command, Reply, Send};
 pub use aulora_protocol::{MAX_BODY, Row};
@@ -26,6 +27,8 @@ pub use journal::State;
 type Outbox = Arc<Mutex<journal::Journal>>;
 
 pub enum Update {
+    Saved(Row, Option<String>),
+    SaveFailed,
     Reset(Vec<Row>),
     Insert(Row),
     Status(String, State),
@@ -37,12 +40,14 @@ pub enum Update {
 }
 
 enum Destination {
-    Durable(Outbox),
+    Durable(std::sync::mpsc::SyncSender<writer::Request>),
+    Denied,
     Script(mpsc::Sender<(String, String)>),
 }
 
 pub struct Live {
     destination: Destination,
+    completions: mpsc::Sender<Update>,
     updates: mpsc::Receiver<Update>,
     pub measure: bool,
     pub author: String,
@@ -64,20 +69,21 @@ impl Live {
         }
         Worker {
             endpoint,
-            tx,
+            tx: tx.clone(),
             cursor: None,
             outbox: outbox.clone(),
             measure,
         }
         .start();
         Some(Self {
-            destination: Destination::Durable(outbox),
+            destination: Destination::Durable(writer::start(outbox)),
+            completions: tx,
             updates,
             measure,
             author,
         })
     }
-    /// Queues a send and returns its operation ID, or None if it was refused.
+    /// Starts persistence. Only Saved confirms that the operation is queued.
     pub fn submit(&self, body: String) -> Option<String> {
         self.queue(body, None)
     }
@@ -93,18 +99,36 @@ impl Live {
             None | Some((_, State::Failed)) => format!("{:032x}", rand::random::<u128>()),
             _ => return None,
         };
+        let row = Row {
+            seq: 0,
+            id: id.clone(),
+            body,
+            author: self.author.clone(),
+        };
+        let replace = replace.map(|r| r.0.to_owned());
+        let completion = self.completions.clone().try_reserve_owned().ok()?;
         match &self.destination {
-            Destination::Durable(outbox) => outbox
-                .lock()
-                .ok()?
-                .enqueue(id.clone(), body, replace.map(|r| r.0))
+            Destination::Durable(writer) => writer
+                .try_send(writer::Request {
+                    row,
+                    replace,
+                    completion,
+                })
                 .ok()?,
-            Destination::Script(commands) => commands.try_send((id.clone(), body)).ok()?,
+            Destination::Script(commands) => {
+                commands.try_send((id.clone(), row.body.clone())).ok()?;
+                completion.send(Update::Saved(row, replace));
+            }
+            Destination::Denied => return None,
         }
         Some(id)
     }
     pub fn next_update(&mut self) -> Option<Update> {
-        self.updates.try_recv().ok()
+        let update = self.updates.try_recv().ok()?;
+        if matches!(update, Update::Denied) {
+            self.destination = Destination::Denied;
+        }
+        Some(update)
     }
     /// A client with no worker. Tests drive its updates and read its sends.
     pub fn scripted(author: &str) -> (Self, Script) {
@@ -112,6 +136,7 @@ impl Live {
         let (updates_tx, updates) = mpsc::channel(128);
         let live = Self {
             destination: Destination::Script(commands),
+            completions: updates_tx.clone(),
             updates,
             measure: false,
             author: author.into(),
