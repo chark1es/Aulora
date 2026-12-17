@@ -1,23 +1,46 @@
 Linux GPUI test window, 1440 x 900, 1x. Synthetic inputs only.
 cargo test --locked --workspace --all-targets -- --nocapture
+Inputs commit 6e375a151622db2124b141ab6fad11f3e13247d2
 
-initial: 115 controls, 100 tab stops
-scrolled: 118 controls, 103 tab stops
-general: 75 controls, 61 tab stops
-board: 63 controls, 50 tab stops
-notes: 63 controls, 50 tab stops
-roadmap: 105 controls, 90 tab stops
-guide: 88 controls, 85 tab stops
-reorder: 63 controls, 50 tab stops
-close: 113 controls, 98 tab stops
+initial: 114 controls, 96 tab stops
+servers: 118 controls, 100 tab stops
+scrolled: 112 controls, 94 tab stops
+general: 88 controls, 72 tab stops
+board: 60 controls, 46 tab stops
+notes: 60 controls, 46 tab stops
+roadmap: 114 controls, 96 tab stops
+guide: 97 controls, 90 tab stops
+reorder: 60 controls, 46 tab stops
+close: 112 controls, 94 tab stops
 
-803 manifest observations including repeated controls across states.
-687 focus stops. Zero tree, tab group or traversal mismatches.
-100/100 focus cycles and the three-step reorder/close tail matched.
-20/20 direct marked-text replacements matched.
+935 manifest observations across 10 workspace states, including repeated controls.
+780 tab stops. Zero tree, tab group or traversal mismatches.
+
+switcher: 121 controls, 7 popup nodes, trapped focus -
+elsewhere: 121 controls, 7 popup nodes, trapped focus -
+accountMenu: 125 controls, 11 popup nodes, trapped focus -
+composeMenu: 118 controls, 4 popup nodes, trapped focus -
+leftTabs: 119 controls, 5 popup nodes, trapped focus -
+rightTabs: 117 controls, 3 popup nodes, trapped focus -
+palette: 132 controls, 17 popup nodes, trapped focus query
+newTab: 129 controls, 14 popup nodes, trapped focus query
+tabCommands: 120 controls, 5 popup nodes, trapped focus query
+searchCommand: 119 controls, 4 popup nodes, trapped focus query
+linkCommand: 119 controls, 4 popup nodes, trapped focus query
+
+1340 observations across 11 popup states, including backgrounds and 81 popup nodes.
+All menu openers expanded individually. Menu traversal wrapped to the first item.
+All five modal dialogs hid the workspace subtree and kept focus in the expanded
+query field on Tab, Shift+Tab, F6 and Ctrl+Tab. All popup subtrees matched.
+
+603/603 focus observations matched across 100 cycles and the reorder/close tail.
+20/20 direct marked-text replacements matched. CRLF, CR and LF paste passed.
 Map caret and directed selections matched the text run through all eight steps.
 Scrolled Unicode draft passed UTF-16 hit-testing and scaled position checks.
-Enter and Space reached all scripted sidebar destinations.
+Enter and Space reached all scripted sidebar destinations. Both disclosures
+preserved focus and hid only their own group. Duplicate Chat views kept
+independent message focus, scroll positions and menu openers. Keyboard
+scrolling moved only the focused roadmap copy.
 One polite status change for F8. No change for F9 or repeated triggers.
 Inactive close overlay retained its 24 px target and closed the intended tab.
-No native reader, speech or platform IME results.
+No native reader, speech, presentation timing or platform IME results.
