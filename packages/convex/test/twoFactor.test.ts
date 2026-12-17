@@ -1,9 +1,10 @@
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
+import betterAuthTest from "@convex-dev/better-auth/test";
 import { symmetricEncrypt } from "better-auth/crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import { api, components } from "../convex/_generated/api";
-import legacyRows from "./fixtures/compat/v1.2.0/twoFactor.json";
+import legacyRows from "./fixtures/better-auth/v1.2.0/twoFactor.json";
 import { newTestWithAccounts } from "./helpers";
 
 const site = "https://chat.example.com";
@@ -77,6 +78,22 @@ async function enroll() {
   return { ...account, otp, backupCodes };
 }
 
+it("includes the lockout fields in both installed Better Auth schemas", async () => {
+  // The component deploys the compiled schema, while convex-test loads the source.
+  const config = import.meta.resolve("@convex-dev/better-auth/convex.config");
+  const deployed = await import(new URL("./schema.js", config).href);
+  const schemas = { compiled: deployed.default, source: betterAuthTest.schema };
+  for (const [name, schema] of Object.entries(schemas)) {
+    const fields = schema.tables.twoFactor.validator.fields;
+    for (const field of ["failedVerificationCount", "lockedUntil"]) {
+      expect(
+        fields,
+        `Missing twoFactor.${field} in the ${name} schema. Check patches/@convex-dev%2Fbetter-auth@0.12.5.patch against the installed version.`,
+      ).toHaveProperty(field);
+    }
+  }
+});
+
 it("counts failures across sign-ins, locks the account and accepts TOTP after expiry", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   const { post, row, otp, challenge } = await enroll();
@@ -127,7 +144,10 @@ it("consumes a backup code once and resets the failure count", async () => {
   expect(await replay.json()).toMatchObject({ code: "INVALID_BACKUP_CODE" });
 });
 
-it("verifies a legacy twoFactor row without either lockout field", async () => {
+it.each([
+  { state: "missing", fields: {} },
+  { state: "null", fields: { failedVerificationCount: null } },
+])("verifies a twoFactor row with a $state failure counter", async ({ fields }) => {
   const { t, ownerId, row, challenge, post } = await setup();
   const [legacy] = legacyRows;
   if (!legacy) throw new Error("Missing legacy fixture");
@@ -142,11 +162,19 @@ it("verifies a legacy twoFactor row without either lockout field", async () => {
       },
     });
     await ctx.runMutation(components.betterAuth.adapter.create, {
-      input: { model: "twoFactor", data: { ...legacy, userId: ownerId, secret, backupCodes } },
+      input: {
+        model: "twoFactor",
+        data: { ...legacy, ...fields, userId: ownerId, secret, backupCodes },
+      },
     });
   });
-  expect(await row()).not.toHaveProperty("failedVerificationCount");
-  expect(await row()).not.toHaveProperty("lockedUntil");
+  const stored = await row();
+  if ("failedVerificationCount" in fields) {
+    expect(stored).toHaveProperty("failedVerificationCount", null);
+  } else {
+    expect(stored).not.toHaveProperty("failedVerificationCount");
+  }
+  expect(stored).not.toHaveProperty("lockedUntil");
   const code = await createOTP(legacy.secret).totp();
   const verified = await post("two-factor/verify-totp", { code }, await challenge());
   expect(await verified.json()).toMatchObject({ token: expect.any(String) });
