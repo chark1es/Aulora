@@ -5,9 +5,11 @@
   "dropped": 100,
   "rows": 1000,
   "operations": 1000,
+  "sender": "mira",
+  "receiver": "theo",
   "deliveries_each": 1000,
   "displays_each": 1000,
   "duplicate_displays": 0,
-  "p95_ms_including_error": 153.374314,
+  "p95_ms_including_error": 137.781533,
   "diagnostic": true
 }

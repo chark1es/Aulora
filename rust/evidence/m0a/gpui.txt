@@ -1,6 +1,6 @@
 Linux GPUI test window, 1440 x 900, 1x. Synthetic inputs only.
 cargo test --locked --workspace --all-targets -- --nocapture
-Build commit b41682a53c0512e504a2ca8a1bac51b8ad6374e6
+Build commit ba2d62dc40130546fe12b957764ac9897330d19c
 Inputs commit e344a63ae98da152d20988230d78158a17551e49
 
 initial: 115 controls, 97 tab stops
@@ -62,3 +62,8 @@ its new deadline.
 One polite status change for F8. No change for F9 or repeated triggers.
 Inactive close overlay retained its 28 px target and closed the intended tab.
 No native reader, speech, presentation timing or platform IME results.
+
+The seven live Design GPUI cases passed. They cover echo reconciliation,
+retry after rejection, snapshot replacement, connection announcements,
+denial, acknowledgement outside the tail, uncertain sends and preservation
+of a conflicting draft beside historical content.

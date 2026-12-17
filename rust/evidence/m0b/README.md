@@ -1,22 +1,24 @@
 # M0b Linux diagnostic · 17 December 2026
 
-Build inputs 977eb4c7cd18b6ce6f69de07f9ae2365998137da.
-Rust 1.100.0 debug, PostgreSQL 17.11, Python 3.12, two 1440 × 900
-Xvfb screens on one Linux machine. See the [runbook](../../server/README.md)
-for data formats, replay instructions and reference requirements.
+Build commit ba2d62dc40130546fe12b957764ac9897330d19c with Rust 1.100.0 debug,
+PostgreSQL 17.11, Python 3.12 and two 1440 × 900 Xvfb screens on one Linux
+machine. The [manifest](build.json) records executable and evidence SHA-256
+digests. Run `python -B m0b/provenance.py --verify` from rust/ with full
+history. See the [runbook](../../server/README.md) for reproduction and
+reference requirements.
 
-The verified 1,000-command workload spanned 99.899446 seconds between
-first and last command entry. The [report](report.json) covers both
-subscribers. The separate post-run WSS check resumed from 999, rejected
-a negative cursor and denied an active subscriber and subsequent replay
-after grant removal.
+Mira sent 1,000 commands to Theo over 99.899339 seconds between the first
+and last entries. The proxy dropped 100 first acknowledgements. Each retry
+matched its original command. The [report](report.json) records 1,000 rows,
+1,000 unique deliveries and displays per subscriber, and six denials.
+No duplicate displays or unauthorized deliveries occurred. A separate WSS
+check resumed at 999, rejected a negative cursor and denied both live access
+and replay after grant removal.
 
-Each clock burst had eight samples. The slowest selected round trips
-were 0.133293 ms for Mira (108 bursts), 0.130534 ms for Theo (107) and
-0.153213 ms for the observer (110). Maximum combined error was 0.132572 ms.
-The Xvfb marker is sampled from the root screen every 4 ms. Receipt,
-render and socket timestamps alone cannot establish presentation.
-
-Earlier development runs with clock traffic sharing the proxy event loop
-exceeded the 1 ms limit and were rejected. This run uses the dedicated
-loopback clock responder. No reference desktop pair has been qualified.
+The slowest minimum round trips across eight-sample bursts were
+0.085916 ms (108 bursts) for Mira, 0.083521 ms (108 bursts) for Theo
+and 0.078087 ms (111 bursts) for the observer. Maximum combined sender
+and receiver error was 0.105918 ms. The 950th corrected latency including
+error was 137.781533 ms. The diagnostic samples root-screen markers every
+4 ms and uses a dedicated loopback clock responder. No reference desktop
+pair has been qualified.
