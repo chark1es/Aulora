@@ -1,4 +1,4 @@
-# Aulora desktop shell · M0a and M0b
+# Aulora Rust rebuild · M0a through M0c
 
 Run commands in `rust/`. Rustup selects Rust 1.100.0. The desktop uses
 [GPUI](https://docs.rs/gpui/0.3.0/gpui/) and
@@ -30,6 +30,12 @@ unset for every M0a run. The [server runbook](server/README.md) covers
 the opt-in synthetic composer, Linux harness, D11 and six-direction
 reference procedure. The [Linux diagnostics](evidence/m0b/README.md)
 use two Xvfb screens and cover both directions.
+
+## Identity-100 migration · M0c
+
+The [restore runbook](m0c/README.md) covers a disposable v1.9.1 snapshot,
+resumable Postgres import and policy comparisons. The [local diagnostic](evidence/m0c/README.md)
+includes the fixture, source and target digests, and checkpoint logs.
 
 ## Controls and scope
 
