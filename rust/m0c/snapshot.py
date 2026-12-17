@@ -1,0 +1,192 @@
+"""Inventory the native archive, bind fixture IDs, then ask the old server."""
+
+import json
+from base64 import b64encode
+from datetime import UTC, datetime
+from hashlib import sha256
+from zipfile import ZipFile
+
+from fixture import PROVIDER, canonical
+from seed import call, post
+from source import REV, TAG
+
+AUTH = "_components/betterAuth/"
+
+
+def check(test, reason):
+    if not test:
+        raise ValueError(reason)
+
+
+def number(value):
+    parsed = float(value)
+    return int(parsed) if parsed.is_integer() else parsed
+
+
+def inventory(archive):
+    tables = {}
+    objects = {}
+    for name in archive.namelist():
+        table, _, leaf = name.rpartition("/")
+        if leaf == "documents.jsonl":
+            tables[table] = [
+                json.loads(line, parse_float=number)
+                for line in archive.read(name).splitlines()
+            ]
+        elif table == "_storage" and leaf and leaf != "generated_schema.jsonl":
+            objects[leaf.split(".")[0]] = archive.read(name)
+    check(len(objects) == len(tables["_storage"]) == 50, "wrong file inventory")
+    for row in tables["_storage"]:
+        body = objects[row["_id"]]
+        check(
+            len(body) == row["size"]
+            and b64encode(sha256(body).digest()).decode() == row["sha256"],
+            "corrupt storage object",
+        )
+    return tables, objects
+
+
+def index(rows, field):
+    result = {row[field]: row for row in rows}
+    check(len(result) == len(rows), "duplicate " + field)
+    return result
+
+
+def identities(tables, refs):
+    users = index(tables[AUTH + "user"], "_id")
+    credentials = index(tables[AUTH + "account"], "userId")
+    factors = index(tables[AUTH + "twoFactor"], "userId")
+    members = index(tables["members"], "userId")
+    bans = index(tables["bans"], "userId")
+    (server,) = tables["server"]
+    check(
+        users.keys()
+        == credentials.keys()
+        == members.keys()
+        == set(refs["ids"].values()),
+        "identity join",
+    )
+    check(
+        factors.keys() <= users.keys() and bans.keys() <= users.keys(),
+        "orphan protection",
+    )
+    check(
+        server["ownerId"] in server["ownerIds"]
+        and set(server["ownerIds"]) <= users.keys(),
+        "owners",
+    )
+    for name, uid in refs["ids"].items():
+        yield {
+            "id": name,
+            "uid": uid,
+            "email": users[uid]["email"],
+            "owner": uid in server["ownerIds"],
+            "enabled": users[uid].get("twoFactorEnabled", False),
+            "factor": factors.get(uid),
+            "roles": members[uid]["roleIds"],
+            "credential": credentials[uid],
+            "ban": bans.get(uid),
+        }
+
+
+def records(tables, objects, refs):
+    for kind, table in (("bodies", "messages"), ("files", "files")):
+        rows = index(tables[table], "_id")
+        check(set(refs[kind].values()) == rows.keys(), "record inventory")
+        for name, rid in refs[kind].items():
+            row = rows[rid]
+            if kind == "files":
+                row["bytes"] = b64encode(objects.pop(row["storageId"])).decode()
+            yield {"id": name, "kind": kind, "data": row}
+    check(not objects, "unreferenced storage")
+
+
+def export(stack, refs, digest):
+    check(
+        json.loads((stack.path / "package.json").read_text())["version"] == "1.9.1",
+        "unsupported version",
+    )
+    archive = stack.path / "snapshot.zip"
+    stack.cli("export", "--include-file-storage", "--path", str(archive))
+    with ZipFile(archive) as zipped:
+        tables, objects = inventory(zipped)
+    counts = {key: len(value) for key, value in tables.items() if value}
+    check(counts[AUTH + "session"] > 0, "no source sessions")
+    manifest = {
+        "version": 1,
+        "tag": TAG,
+        "revision": REV,
+        "fixture": digest,
+        "provider": PROVIDER,
+        "snapshot": sha256(archive.read_bytes()).hexdigest(),
+        "counts": counts,
+        "externalObjects": 0,
+        "storage": "Convex local",
+        "component": "typed-lockout-fields",
+    }
+    policies = {
+        t: tables[t] for t in ("roles", "categories", "channels", "channelMembers")
+    }
+    data = {
+        "manifest": manifest,
+        "accounts": list(identities(tables, refs)),
+        "policy": policies,
+        "records": list(records(tables, objects, refs)),
+    }
+    payload = canonical(data)
+    (stack.path / "export.json").write_bytes(payload)
+    manifest = manifest | {"sha256": sha256(payload).hexdigest()}
+    (stack.path / "manifest.json").write_bytes(canonical(manifest))
+    return manifest
+
+
+def attachment(stack, uid, fid):
+    # Every (fileId,userId) pair is distinct. No synthetic query arguments.
+    token = "Convex " + stack.env["CONVEX_SELF_HOSTED_ADMIN_KEY"]
+    args = {
+        "path": "files:authorizeDownload",
+        "args": {"fileId": fid, "userId": uid},
+        "format": "json",
+    }
+    result, _ = post(
+        stack.env["CONVEX_SELF_HOSTED_URL"] + "/api/query", args, Authorization=token
+    )
+    if result["status"] == "error":
+        check(
+            "Not a channel member" in result["errorMessage"],
+            "unexpected download error",
+        )
+        return False
+    return result["value"] is not None
+
+
+def answers(stack, refs, fixture):
+    result = {}
+    last = None
+    for i, case in sorted(enumerate(fixture["cases"]), key=lambda pair: pair[1]["at"]):
+        uid = refs["ids"][f"user{case['user']:03}"]
+        at, group = case["at"], case["group"]
+        if last is not None and last != at:
+            stack.set_clock(
+                datetime.fromtimestamp(at / 1000, UTC).strftime("%Y-%m-%d %H:%M:%S")
+            )
+        last = at
+        if group == "attachment":
+            fid = list(refs["files"].values())[case["resource"]]
+            reply = {
+                "at": call(stack, "clock"),
+                "allow": attachment(stack, uid, fid),
+                "fresh": "distinct arguments",
+            }
+        else:
+            channel = refs["restricted" if group == "private" else "channel"]
+            reply = call(stack, "judge", userId=uid, group=group, channelId=channel)
+            reply["fresh"] = "mutation"
+        check(abs(reply["at"] - at) <= 2, "source clock drift")
+        result[i] = {
+            "case": case,
+            "source": int(reply["at"]),
+            "allow": reply["allow"],
+            "fresh": reply["fresh"],
+        }
+    return [result[i] for i in range(len(result))]

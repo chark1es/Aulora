@@ -1,0 +1,137 @@
+import base64
+import hmac
+import json
+import secrets
+from urllib.parse import parse_qs, urlparse
+from urllib.request import Request, urlopen
+
+from fixture import NOW, plaintext
+
+
+def post(url, data, **headers):
+    req = Request(
+        url, json.dumps(data).encode(), {"Content-Type": "application/json", **headers}
+    )
+    with urlopen(req, timeout=60) as response:
+        return json.load(response), response.headers
+
+
+def call(stack, function, kind="mutation", **args):
+    url = stack.env["CONVEX_SELF_HOSTED_URL"] + "/api/" + kind
+    path = function if ":" in function else "identity:" + function
+    token = "Convex " + stack.env["CONVEX_SELF_HOSTED_ADMIN_KEY"]
+    result, _ = post(
+        url, {"path": path, "args": args, "format": "json"}, Authorization=token
+    )
+    if result["status"] != "success":
+        raise RuntimeError("failed " + path)
+    return result["value"]
+
+
+def code(uri):
+    key = parse_qs(urlparse(uri).query)["secret"][0]
+    digest = hmac.digest(
+        base64.b32decode(key + "=" * (-len(key) % 8)),
+        (NOW // 30000).to_bytes(8),
+        "sha1",
+    )
+    offset = digest[-1] & 15
+    return f"{(int.from_bytes(digest[offset : offset + 4]) & 0x7FFFFFFF) % 1000000:06}"
+
+
+def local(stack, user):
+    url = stack.site + "/api/auth/"
+    password = secrets.token_hex(20)
+    result, headers = post(
+        url + "sign-up/email",
+        {"email": user["email"], "name": user["id"], "password": password},
+    )
+    proof = {"password": password}
+    if user["totp"]:
+        cookie = "; ".join(c.split(";")[0] for c in headers.get_all("set-cookie"))
+        data, _ = post(
+            url + "two-factor/enable",
+            {"password": password},
+            Origin=stack.site,
+            Cookie=cookie,
+        )
+        spent, unused = data["backupCodes"][:2]
+        post(
+            url + "two-factor/verify-backup-code",
+            {"code": spent},
+            Origin=stack.site,
+            Cookie=cookie,
+        )
+        otp = code(data["totpURI"])
+        post(
+            url + "two-factor/verify-totp",
+            {"code": otp},
+            Origin=stack.site,
+            Cookie=cookie,
+        )
+        proof.update(otp=otp, spent=spent, unused=unused)
+    stack.keys[user["id"]] = proof
+    return result["user"]["id"]
+
+
+def accounts(stack, fixture):
+    ids = {}
+    for user in fixture["accounts"]:
+        name = user["id"]
+        if "subject" in user:
+            uid = call(
+                stack,
+                "linked",
+                "action",
+                name=name,
+                email=user["email"],
+                subject=user["subject"],
+            )
+        else:
+            uid = local(stack, user)
+        ids[name] = uid
+        if user["moderator"]:
+            call(
+                stack,
+                "members:attachRolesFromAuth",
+                userId=uid,
+                roleNames=["moderator"],
+            )
+        if "ban" in user:
+            call(stack, "ban", actorId=ids["user001"], userId=uid, **user["ban"])
+            call(stack, "members:attachRolesFromAuth", userId=uid)
+    return ids
+
+
+def seed(stack, fixture):
+    if abs(call(stack, "clock") - NOW) > 2:
+        raise ValueError("wrong source clock")
+    call(stack, "initialize")
+    ids = accounts(stack, fixture)
+
+    def selected(flag):
+        return [ids[u["id"]] for u in fixture["accounts"] if u[flag]]
+
+    resource = call(
+        stack,
+        "resources",
+        owners=selected("owner"),
+        readers=selected("private"),
+        denied=list(ids.values())[22:42],
+    )
+    files = {}
+    bodies = {}
+    for kind, dest in (("file", files), ("body", bodies)):
+        for i, row in enumerate(fixture["files" if kind == "file" else "bodies"]):
+            args = {
+                "version": row["version"],
+                "plain": plaintext(row["id"]).decode(),
+                "authorId": ids["user003"],
+                "channelId": resource["restricted"],
+            }
+            if kind == "body":
+                args["attachmentIds"] = list(files.values())[i : i + 1]
+            dest[row["id"]] = call(
+                stack, kind, "action" if kind == "file" else "mutation", **args
+            )
+    return dict(ids=ids, files=files, bodies=bodies, **resource)

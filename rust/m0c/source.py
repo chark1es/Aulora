@@ -1,0 +1,164 @@
+"""Disposable tagged source. Only loopback ports are published."""
+
+import base64
+import glob
+import os
+import secrets
+import shutil
+import subprocess
+import time
+from contextlib import contextmanager
+from urllib.request import urlopen
+
+from fixture import CLOCK, HERE, PROVIDER
+
+ROOT = HERE.parents[1]
+TAG = "v1.9.1"
+REV = "2eac65994ff083c7218125af9ad9dea2b892b382"
+
+
+def dependencies(path):
+    # v1.9.1's Better Auth writes two lockout fields missing from its component.
+    # Extend only this disposable copy, using the plugin's actual field types.
+    modules = ROOT / "packages/convex/node_modules"
+    local = path / "node_modules"
+    local.mkdir()
+    for dep in modules.iterdir():
+        if dep.name != "@convex-dev":
+            (local / dep.name).symlink_to(dep)
+    dep = (modules / "@convex-dev/better-auth").resolve()
+    copy = local / "@convex-dev/better-auth"
+    shutil.copytree(dep, copy, symlinks=True)
+    (copy / "node_modules").symlink_to(dep.parents[1])
+    schema = copy / "dist/component/schema.js"
+    marker = "twoFactor: defineTable({"
+    if schema.read_text().count(marker) != 1:
+        raise ValueError("unexpected auth schema")
+    schema.write_text(
+        schema.read_text().replace(
+            marker,
+            marker
+            + """
+        failedVerificationCount: v.optional(v.number()),
+        lockedUntil: v.optional(v.union(v.null(), v.number())),""",
+        )
+    )
+
+
+def project(tmp):
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=ROOT)
+
+    if git("rev-parse", TAG + "^{}").decode().strip() != REV:
+        raise ValueError("unexpected source")
+    git("diff", "--exit-code", REV, "--", "packages/core", "bun.lock")
+    archive = git("archive", REV, "packages/convex")
+    subprocess.run(["tar", "xf", "-"], cwd=tmp, input=archive, check=True)
+    path = tmp / "packages/convex"
+    dependencies(path)
+    shutil.copy(HERE / "identity.ts", path / "convex/identity.ts")
+    return path
+
+
+class Stack:
+    def __init__(self, tmp):
+        self.path = project(tmp)
+        clock = tmp / "clock"
+        clock.mkdir()
+        library = (
+            os.environ.get("FAKETIME_LIB")
+            or glob.glob("/usr/lib/*/faketime/libfaketime.so.1")[0]
+        )
+        shutil.copy(library, clock)
+        self.clock = clock / "time"
+        self.clock.write_text("2026-12-16 11:59:00")
+        self.pg = secrets.token_hex(24)
+        self.env = {
+            "PATH": os.environ["PATH"],
+            "HOME": str(tmp),
+            "CLOCK_DIR": str(clock),
+            "PG_PASSWORD": self.pg,
+            "INSTANCE_SECRET": secrets.token_hex(32),
+        }
+        self.name = "identity" + secrets.token_hex(6)
+        self.keys = {
+            "auth": secrets.token_hex(32),
+            "kek": base64.b64encode(os.urandom(32)).decode(),
+        }
+
+    def compose(self, *args):
+        cmd = ["docker", "compose", "-p", self.name, "-f", HERE / "compose.yaml", *args]
+        return subprocess.check_output(
+            cmd, env=os.environ | self.env, text=True
+        ).strip()
+
+    def cli(self, *args):
+        result = subprocess.run(
+            ["node_modules/.bin/convex", *args],
+            env=self.env,
+            cwd=self.path,
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode:
+            raise RuntimeError(f"Convex {args[0]} failed")
+        return result.stdout
+
+    def start(self):
+        self.compose("up", "-d")
+
+        def address(service, port):
+            return self.compose("port", service, str(port))
+
+        self.db = f"postgres://postgres:{self.pg}@{address('pg', 5432)}/postgres"
+        url = "http://" + address("convex", 3210)
+        self.site = "http://" + address("convex", 3211)
+        for _ in range(60):
+            try:
+                with urlopen(url + "/version", timeout=2):
+                    break
+            except OSError:
+                time.sleep(1)
+        else:
+            raise RuntimeError("Convex unavailable")
+        key = self.compose(
+            "exec", "-T", "convex", "./generate_admin_key.sh"
+        ).splitlines()[-1]
+        self.env.update(CONVEX_SELF_HOSTED_URL=url, CONVEX_SELF_HOSTED_ADMIN_KEY=key)
+        self.deploy()
+        self.set_clock(CLOCK)
+
+    def set_clock(self, stamp):
+        pending = self.clock.with_suffix(".next")
+        pending.write_text(stamp.replace("T", " ").rstrip("Z"))
+        pending.replace(self.clock)
+        time.sleep(0.5)
+
+    def deploy(self):
+        env = {
+            "BETTER_AUTH_SECRET": self.keys["auth"],
+            "AULORA_ENCRYPTION_KEY": self.keys["kek"],
+            "SITE_URL": self.site,
+            "CONVEX_SITE_URL": self.site,
+            "OIDC_ISSUER": PROVIDER["issuer"],
+            "OIDC_DISPLAY_NAME": PROVIDER["name"],
+            "OIDC_CLIENT_ID": "identity",
+            "OIDC_DISCOVERY_URL": PROVIDER["issuer"]
+            + "/.well-known/openid-configuration",
+            "OIDC_CLIENT_SECRET": secrets.token_hex(32),
+        }
+        path = self.path / "settings"
+        path.write_text("".join(f"{k}={v}\n" for k, v in env.items()))
+        self.cli("env", "set", "--from-file", str(path))
+        self.cli("env", "set", "BOT_JWT_PUBLIC_JWK", " ")
+        self.cli("deploy", "--yes", "--typecheck", "disable", "--codegen", "disable")
+
+
+@contextmanager
+def source(tmp):
+    stack = Stack(tmp)
+    try:
+        stack.start()
+        yield stack
+    finally:
+        stack.compose("down", "-v", "--timeout", "2")
