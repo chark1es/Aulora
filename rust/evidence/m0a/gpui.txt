@@ -1,20 +1,21 @@
 Linux GPUI test window, 1440 x 900, 1x. Synthetic inputs only.
 cargo test --locked --workspace --all-targets -- --nocapture
-Inputs commit 6e375a151622db2124b141ab6fad11f3e13247d2
+Build commit 80fd86bd315e653802204868a2fc5ef34b973276
+Inputs commit 70b0c5980f4cc79e3db064b20948887fb0ba32f7
 
-initial: 114 controls, 96 tab stops
-servers: 118 controls, 100 tab stops
-scrolled: 112 controls, 94 tab stops
-general: 88 controls, 72 tab stops
-board: 60 controls, 46 tab stops
-notes: 60 controls, 46 tab stops
-roadmap: 114 controls, 96 tab stops
-guide: 97 controls, 90 tab stops
-reorder: 60 controls, 46 tab stops
-close: 112 controls, 94 tab stops
+initial: 114 controls, 103 tab stops
+servers: 118 controls, 107 tab stops
+scrolled: 112 controls, 101 tab stops
+general: 88 controls, 79 tab stops
+board: 60 controls, 52 tab stops
+notes: 60 controls, 52 tab stops
+roadmap: 114 controls, 102 tab stops
+guide: 97 controls, 89 tab stops
+reorder: 60 controls, 52 tab stops
+close: 112 controls, 101 tab stops
 
 935 manifest observations across 10 workspace states, including repeated controls.
-780 tab stops. Zero tree, tab group or traversal mismatches.
+838 tab stops. Zero tree, tab group or traversal mismatches.
 
 switcher: 121 controls, 7 popup nodes, trapped focus -
 elsewhere: 121 controls, 7 popup nodes, trapped focus -
@@ -40,7 +41,12 @@ Scrolled Unicode draft passed UTF-16 hit-testing and scaled position checks.
 Enter and Space reached all scripted sidebar destinations. Both disclosures
 preserved focus and hid only their own group. Duplicate Chat views kept
 independent message focus, scroll positions and menu openers. Keyboard
-scrolling moved only the focused roadmap copy.
+scrolling moved only the focused roadmap copy. Duplicate roadmaps had
+distinct control IDs and anchor focus. Both thread links followed their
+own pane's timeline and returned to the corresponding roadmap.
+Back reached general and disabled itself. Forward restored design-review.
+Tab skipped Redo. Space left formatting unchanged and Insert link announced
+the selection.
 One polite status change for F8. No change for F9 or repeated triggers.
 Inactive close overlay retained its 24 px target and closed the intended tab.
 No native reader, speech, presentation timing or platform IME results.
