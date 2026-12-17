@@ -237,6 +237,7 @@ impl Shell {
         let muted = |text| Some(tiny(text).text_color(c(t::TEXT_MUTED)));
         match live.delivery(index) {
             Delivery::Sent => None,
+            Delivery::Sending | Delivery::Checking if live.stalled => muted(RETRYING_SAVE),
             Delivery::Sending => muted("Sending…"),
             Delivery::Waiting => muted("Waiting to send"),
             Delivery::Checking => muted("Couldn’t confirm · Checking history…"),
@@ -280,6 +281,7 @@ impl Shell {
         let link = live.link;
         let text = match link {
             Link::PurgeFailed => PURGE_FAILED,
+            Link::Online if live.stalled => RETRYING_SAVE,
             _ if live.saving.is_some() && live.uncertain => RETRYING_SAVE,
             _ if live.saving.is_some() => "Saving…",
             Link::Online => "",

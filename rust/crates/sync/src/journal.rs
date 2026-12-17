@@ -322,7 +322,9 @@ impl Journal {
         // Keep the server's decision in memory. On failure due() backs off
         // and retries the journal replacement or sync before the next send.
         self.replace_pending = true;
-        let _ = self.finish_sync();
+        if let Err(error) = self.finish_sync() {
+            eprintln!("Could not persist outbox decision: {error:#}");
+        }
         true
     }
 

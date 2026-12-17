@@ -16,6 +16,7 @@ pub(crate) struct Connection {
     pending: HashMap<String, (usize, State)>,
     saving: Option<delivery::Saving>,
     uncertain: bool,
+    stalled: bool,
 }
 
 impl Connection {
@@ -48,6 +49,7 @@ impl Connection {
             pending: HashMap::new(),
             saving: None,
             uncertain: false,
+            stalled: false,
         }
     }
     fn draft(&self, id: &str, index: usize) -> Option<State> {
@@ -140,7 +142,16 @@ impl Shell {
                     };
                     self.set_link(link, cx);
                 }
+                Update::StorageStalled(stalled) => {
+                    self.live.as_mut().unwrap().stalled = stalled;
+                    if stalled {
+                        self.announce(delivery::RETRYING_SAVE, cx);
+                        self.feedback.toast = None;
+                    }
+                    cx.notify();
+                }
                 Update::Online(online) => {
+                    self.live.as_mut().unwrap().stalled = false;
                     self.set_link(if online { Link::Online } else { Link::Offline }, cx)
                 }
             }

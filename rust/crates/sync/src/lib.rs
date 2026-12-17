@@ -32,6 +32,7 @@ pub enum Update {
     Saved(Row, Option<String>),
     SaveFailed,
     SaveUncertain,
+    StorageStalled(bool),
     Reset(Vec<Row>),
     Insert(Row),
     Status(String, State),
@@ -248,7 +249,7 @@ impl Worker {
     async fn deny(&mut self) {
         self.cursor = None;
         let update = if let Err(error) = self.outbox.lock().unwrap().deny() {
-            eprintln!("ERROR: {error} after revocation.");
+            eprintln!("ERROR: {error:#} after revocation.");
             Update::PurgeFailed
         } else {
             Update::Denied
@@ -276,6 +277,7 @@ impl Worker {
     async fn process(&mut self, mut ws: Socket, epoch: i64) -> Result<()> {
         let mut tick = tokio::time::interval(Duration::from_millis(20));
         let mut ready = false;
+        let mut stalled = false;
         let mut retry = Duration::from_millis(100);
         loop {
             tokio::select! {
@@ -298,10 +300,19 @@ impl Worker {
                     msg=>self.receive(msg).await?,
                 },
                 _=tick.tick(), if ready=>{
-                    let Ok(commands) = self.outbox.lock().unwrap().due(epoch) else {
+                    let result = self.outbox.lock().unwrap().due(epoch);
+                    if result.is_err() != stalled {
+                        stalled = result.is_err();
+                        self.tx.send(Update::StorageStalled(stalled)).await?;
+                    }
+                    let commands = match result {
+                        Ok(commands) => commands,
+                        Err(error) => {
+                        eprintln!("Could not prepare outbox: {error:#}");
                         tick.reset_after(retry);
                         retry = (retry * 2).min(Duration::from_secs(5));
                         continue;
+                        }
                     };
                     retry = Duration::from_millis(100);
                     for command in commands { write(&mut ws,command).await?; }

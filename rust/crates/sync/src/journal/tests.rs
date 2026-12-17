@@ -278,6 +278,10 @@ async fn directory_sync_and_ack_rename_failures_keep_the_same_socket() -> Result
             .is_err()
     );
     assert!(outbox.lock().unwrap().sync_pending);
+    assert!(matches!(
+        rx.recv().await,
+        Some(Update::StorageStalled(true))
+    ));
     peer.send(frame(Reply::Event(Row {
         seq: 1,
         author: "theo".into(),
@@ -289,6 +293,10 @@ async fn directory_sync_and_ack_rename_failures_keep_the_same_socket() -> Result
     assert!(matches!(update, Some(Update::Insert(row)) if row.id=="two"));
     outbox.lock().unwrap().faults.clear();
     expect_original_send(&mut peer).await?;
+    assert!(matches!(
+        rx.recv().await,
+        Some(Update::StorageStalled(false))
+    ));
     retry_ack_rename(&mut peer, &outbox, &mut rx).await?;
     drop(rx);
     task.await??;
@@ -323,5 +331,47 @@ async fn retry_ack_rename(
         }
     })
     .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn pending_replace_blocks_check_until_durable() -> Result<()> {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio::time::timeout;
+
+    let dir = profile();
+    let mut journal = Journal::open(&dir, "https://fixture.test".into(), "mira")?;
+    journal.enqueue("one".into(), "hello".into(), None)?;
+    let (mut worker, mut rx) = worker(journal);
+    let outbox = worker.outbox.clone();
+    let (client, mut peer) = sockets().await?;
+    let task = tokio::spawn(async move { worker.process(client, 7).await });
+    let frame = |reply| crate::Message::Text(serde_json::to_string(&reply).unwrap().into());
+    peer.send(frame(crate::Reply::Ready { cursor: 0 })).await?;
+    expect_original_send(&mut peer).await?;
+    outbox.lock().unwrap().faults.push(Fault::Replace);
+    peer.send(frame(crate::Reply::Expired { id: "one".into() }))
+        .await?;
+    timeout(Duration::from_secs(2), async {
+        while !matches!(rx.recv().await, Some(Update::StorageStalled(true))) {}
+    })
+    .await?;
+    assert!(
+        timeout(Duration::from_millis(200), peer.next())
+            .await
+            .is_err()
+    );
+    assert!(outbox.lock().unwrap().replace_pending);
+    outbox.lock().unwrap().faults.clear();
+    let msg = timeout(Duration::from_secs(2), peer.next())
+        .await?
+        .unwrap()?;
+    let cmd: Command = serde_json::from_str(msg.to_text()?)?;
+    assert!(matches!(cmd,Command::Check(c) if c.id=="one" && c.epoch==7));
+    assert!(!outbox.lock().unwrap().replace_pending);
+    drop(rx);
+    task.await??;
+    drop(outbox);
+    fs::remove_dir_all(dir)?;
     Ok(())
 }
