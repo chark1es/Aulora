@@ -1,5 +1,5 @@
 {
-  "commit": "37a53ef1b745833ef8ae93ba6be598f9fe697494",
+  "commit": "b97a0c0326113aac344a75f70d719d3683bc89ff",
   "command": [
     "cargo",
     "build",
@@ -9,7 +9,7 @@
     "--message-format=json"
   ],
   "binaries": {
-    "aulora-desktop": "729390d9922c8b2ec50adca9ff3c11efb62eaeca823ff47194a08671fb11d452",
+    "aulora-desktop": "e8a1bc3cfbad37ddadf65c31a7a3d4c1b016c91fb521ba5fbc994f6f9210cf12",
     "aulora-server": "ed8fc64fc928a4fcd3e8cdad834a659315ae608c1829fc4658559aeece368752"
   },
   "compiler": "rustc 1.100.0 (0ef1bc386 2026-11-09)\nbinary: rustc\ncommit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a\ncommit-date: 2026-11-09\nhost: x86_64-unknown-linux-gnu\nrelease: 1.100.0\nLLVM version: 23.1.5\n"

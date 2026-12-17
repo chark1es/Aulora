@@ -1,6 +1,6 @@
 Linux GPUI test window, 1440 x 900, 1x. Synthetic inputs only.
 cargo test --locked --workspace --all-targets -- --nocapture
-Build commit 37a53ef1b745833ef8ae93ba6be598f9fe697494
+Build commit b97a0c0326113aac344a75f70d719d3683bc89ff
 Inputs commit e344a63ae98da152d20988230d78158a17551e49
 
 initial: 115 controls, 97 tab stops
@@ -70,5 +70,5 @@ of a conflicting draft beside historical content.
 They also cover draft and preedit clearing across tabs on denial, keeping
 drafts on expiry, and insertion only after a save without losing later edits.
 An uncertain save retains the draft and blocks a second send until Saved.
-The echo reconciles with the original operation ID. A failed purge clears the
-view, blocks sending and keeps the local data warning visible.
+The echo reconciles with the original operation ID. A purge error clears the
+view, blocks sending and announces “Couldn't confirm local data was cleared”.
