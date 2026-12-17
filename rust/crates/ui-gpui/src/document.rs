@@ -312,7 +312,7 @@ impl Shell {
             .pt_7()
             .pb_12()
             .child(art("valley").w_full().h(px(115.)).rounded(s(1)))
-            .child(thread::fold(t::SURFACE_2))
+            .child(thread::fold(t::SURFACE_2, 4))
             .child(document_title())
             .child(byline())
             .child(introduction(

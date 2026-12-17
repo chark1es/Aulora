@@ -124,7 +124,7 @@ fn attachment(i: usize) -> Control {
         )
         .child(spacer())
         .child(icon("download").mr_2().text_color(c(t::INK)))
-        .child(thread::fold(t::CHAT))
+        .child(thread::fold(t::CHAT, 3))
 }
 fn actions(i: usize) -> Div {
     row()

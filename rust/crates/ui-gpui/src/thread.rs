@@ -88,7 +88,7 @@ impl Shell {
     }
 }
 
-pub(super) fn fold(background: Color) -> impl IntoElement {
+pub(super) fn fold(background: Color, units: u16) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |bounds, _, w, _| {
@@ -109,6 +109,6 @@ pub(super) fn fold(background: Color) -> impl IntoElement {
     .absolute()
     .top_0()
     .right_0()
-    .w(s(4))
-    .h(s(8))
+    .w(s(units))
+    .h(s(units * 2))
 }

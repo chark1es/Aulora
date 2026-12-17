@@ -174,3 +174,30 @@ fn drafts_follow_conversation_and_server() {
     v.shell_keys("ctrl-shift-1");
     assert_eq!(value(&mut v), "maps");
 }
+
+#[test]
+fn palette_reveals_folded_tabs_and_wraps() {
+    let (mut view, shell) = shell();
+    view.update(|w, cx| shell.update(cx, |s, cx| s.resize(400., w, cx)));
+    view.run_until_parked();
+    view.update(|w, cx| assert!(!shell.read(cx).tabs[&NOTES].is_rendered(w)));
+    for (query, expected) in [("previous", "tab.3"), ("next", "tab.0")] {
+        view.shell_keys("ctrl-k");
+        type_query(&mut view, &shell, query);
+        view.shell_keys("enter");
+        assert_focus(&mut view, expected);
+        view.update(|w, cx| assert!(w.focused(cx).unwrap().is_rendered(w)));
+    }
+}
+
+#[test]
+fn menu_shortcuts_and_typeahead() {
+    let (mut view, _) = shell();
+    view.simulate_click(point(px(32.), px(866.)), Modifiers::default());
+    view.shell_keys("s");
+    assert_focus(&mut view, "menu.6");
+    view.shell_keys("s");
+    assert_focus(&mut view, "menu.7");
+    view.shell_keys("ctrl-tab");
+    assert_focus(&mut view, "tab.1");
+}
