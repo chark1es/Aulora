@@ -74,8 +74,9 @@ WSLg diagnostics use Debian 13 under WSLg 1.0.79, Weston Wayland at 60 Hz,
 16,666,666 ns and zero sequence numbers. These results measure Weston,
 with no physical scanout evidence.
 
-The historical [anchored rerun](evidence/m0a/wslg-anchored/) starts at slot zero,
-recovers six empty slots around the calibration pause and records **7,089
+The historical [anchored rerun](evidence/m0a/wslg-anchored/trace.txt) starts
+at slot zero, recovers six empty slots around the
+[calibration pause](evidence/m0a/wslg-anchored/cal.txt) and records **7,089
 misses in 18,000 slots** with render p95 13.373757 ms. All 603 live focus
 observations matched. The requested 16 ms steps took 16.230–85.281 ms.
 Compilation and tests overlapped the trace. All presentation flags were zero.
@@ -703,6 +704,7 @@ inspection of the actual binaries and bundled native libraries. Maintain the
 non-crate records by hand and keep planned components out of distributions.
 
 The SVGs come from [Ember Loam](../mockups/rust-app/01-ember-loam.html).
-Static DM Sans and Space Grotesk faces from Google Fonts are bundled under
-[their OFL licenses](crates/ui-gpui/assets/fonts/). The composer adapts GPUI's
+Static [DM Sans](crates/ui-gpui/assets/fonts/dmsans-OFL.txt) and
+[Space Grotesk](crates/ui-gpui/assets/fonts/spacegrotesk-OFL.txt) faces from
+Google Fonts are bundled under their OFL licenses. The composer adapts GPUI's
 Apache-2.0 input example. See [the upstream notice](crates/ui-gpui/GPUI-LICENSE-APACHE).
