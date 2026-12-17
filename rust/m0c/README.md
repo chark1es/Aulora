@@ -34,7 +34,23 @@ The local and CI diagnostic cannot qualify Checkpoint B.
 The harness checks the pinned Identity-100 fixture and exact table sizes.
 The research importer checks the tagged export layout against its inventory
 and derives the restore cursor from the account and record arrays. The
-verification probes still use Identity-100. Use a fresh isolated database. The harness generates its own secrets, selects the
+verification probes still use Identity-100. Before writing, the importer
+checks counts for every exported collection, including credentials, owners,
+factors, bans, memberships, role links, channel memberships, category and
+channel overrides, messages, files and embedded storage objects. The native
+inventory also describes source-only tables such as sessions and audit logs.
+Those rows stay behind. Counts detect truncation against the original
+inventory. They cannot authenticate a rewritten inventory.
+
+A real export still needs a reader for the actual source version and revision,
+a mapping for the deployment’s identity provider and a transfer and
+verification path for external objects. The importer requires the pinned
+`v1.9.1` tag and revision, the Ridgeline test IdP and `externalObjects == 0`.
+`snapshot.export` uses fixture references to identify accounts, records and
+channel placement. A production exporter must discover those links from the
+source data and replace the fixture-specific verification probes.
+
+Use a fresh isolated database. The harness generates its own secrets, selects the
 tag by peeled commit and deploys the archived Convex project with a private
 fixture module. The Git checkout and installed dependencies stay unchanged.
 

@@ -105,6 +105,14 @@ def records(tables, objects, refs):
     check(not objects, "unreferenced storage")
 
 
+def inventory_counts(tables):
+    counts = {key: len(value) for key, value in tables.items() if value}
+    counts["server.ownerIds"] = len(tables["server"][0]["ownerIds"])
+    for name in ("categories", "channels"):
+        counts[name + ".overrides"] = sum(len(row["overrides"]) for row in tables[name])
+    return counts
+
+
 def export(stack, refs, digest):
     check(
         json.loads((stack.path / "package.json").read_text())["version"] == "1.9.1",
@@ -114,7 +122,7 @@ def export(stack, refs, digest):
     stack.cli("export", "--include-file-storage", "--path", str(archive))
     with ZipFile(archive) as zipped:
         tables, objects = inventory(zipped)
-    counts = {key: len(value) for key, value in tables.items() if value}
+    counts = inventory_counts(tables)
     check(counts[AUTH + "session"] > 0, "no source sessions")
     manifest = {
         "version": 1,

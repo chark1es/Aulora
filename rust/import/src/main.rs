@@ -2,6 +2,8 @@
 mod crypto;
 mod policy;
 mod protections;
+#[cfg(test)]
+mod tests;
 mod verify;
 
 use anyhow::{Context, Result, ensure};
@@ -39,6 +41,44 @@ fn total(data: &V) -> Result<i32> {
     Ok((array(data, "accounts")?.len() + array(data, "records")?.len()).try_into()?)
 }
 
+fn nested(rows: &[V], field: &str) -> Result<usize> {
+    rows.iter()
+        .try_fold(0, |sum, row| Ok(sum + array(row, field)?.len()))
+}
+
+fn identities(counts: &V, rows: &[V]) -> Result<()> {
+    check_count(counts, "_components/betterAuth/user", rows.len())?;
+    let objects = |key: &str| rows.iter().filter(|row| row[key].is_object()).count();
+    let flags = |key: &str| rows.iter().filter(|row| row[key] == true).count();
+    check_count(
+        counts,
+        "_components/betterAuth/account",
+        objects("credential"),
+    )?;
+    check_count(
+        counts,
+        "_components/betterAuth/twoFactor",
+        objects("factor"),
+    )?;
+    check_count(counts, "server.ownerIds", flags("owner"))?;
+    check_count(counts, "members", flags("member"))?;
+    check_count(counts, "memberRoles", nested(rows, "roles")?)?;
+    check_count(counts, "bans", nested(rows, "bans")?)
+}
+
+fn records(counts: &V, rows: &[V]) -> Result<()> {
+    let bodies = rows.iter().filter(|r| r["kind"] == "bodies").count();
+    let files = rows.iter().filter(|r| r["kind"] == "files").count();
+    ensure!(bodies + files == rows.len(), "unknown record kind");
+    check_count(counts, "messages", bodies)?;
+    check_count(counts, "files", files)?;
+    let stored = rows
+        .iter()
+        .filter(|r| r["kind"] == "files" && r["data"]["bytes"].is_string())
+        .count();
+    check_count(counts, "_storage", stored)
+}
+
 fn validate(data: &V) -> Result<()> {
     let m = &data["manifest"];
     ensure!(
@@ -49,19 +89,18 @@ fn validate(data: &V) -> Result<()> {
     ensure!(m["provider"] == json!({"name":"Ridgeline","issuer":ISSUER}));
     let counts = &m["counts"];
     ensure!(counts.is_object());
-    check_count(
-        counts,
-        "_components/betterAuth/user",
-        array(data, "accounts")?.len(),
-    )?;
-    let records = array(data, "records")?;
-    let bodies = records.iter().filter(|r| r["kind"] == "bodies").count();
-    let files = records.iter().filter(|r| r["kind"] == "files").count();
-    ensure!(bodies + files == records.len(), "unknown record kind");
-    check_count(counts, "messages", bodies)?;
-    check_count(counts, "files", files)?;
+    identities(counts, array(data, "accounts")?)?;
+    records(counts, array(data, "records")?)?;
     for kind in POLICY {
-        check_count(counts, kind, array(&data["policy"], kind)?.len())?;
+        let rows = array(&data["policy"], kind)?;
+        check_count(counts, kind, rows.len())?;
+        if matches!(kind, "categories" | "channels") {
+            check_count(
+                counts,
+                &format!("{kind}.overrides"),
+                nested(rows, "overrides")?,
+            )?;
+        }
     }
     ensure!(m["externalObjects"] == 0);
     Ok(())
@@ -187,6 +226,7 @@ async fn restore(pool: &PgPool, hash: &str, data: &V, stop: i32, dir: &Path) -> 
             first = false;
         }
         if pos >= stop {
+            tx.commit().await?;
             return Ok(());
         }
         let end = (pos + 10).min(stop);
@@ -223,16 +263,21 @@ async fn main() -> Result<()> {
     let bytes = fs::read("export.json")?;
     let hash = digest(&bytes);
     println!("{}", json!({"input":hash,"mode":mode}));
-    let mut manifest: V = serde_json::from_slice(&fs::read("manifest.json")?)?;
+    let manifest = serde_json::from_slice(&fs::read("manifest.json")?)?;
+    let data = checked_payload(&bytes, &hash, manifest)?;
+    execute(&mode, &dir, &data, &hash).await
+}
+
+fn checked_payload(bytes: &[u8], hash: &str, mut manifest: V) -> Result<V> {
     ensure!(manifest["sha256"] == hash, "input digest mismatch");
-    let data: V = serde_json::from_slice(&bytes)?;
+    let data: V = serde_json::from_slice(bytes)?;
     manifest
         .as_object_mut()
         .context("manifest")?
         .remove("sha256");
     ensure!(manifest == data["manifest"], "inconsistent manifest");
     validate(&data)?;
-    execute(&mode, &dir, &data, &hash).await
+    Ok(data)
 }
 
 async fn execute(mode: &str, dir: &Path, data: &V, hash: &str) -> Result<()> {
@@ -255,26 +300,4 @@ async fn execute(mode: &str, dir: &Path, data: &V, hash: &str) -> Result<()> {
         end
     };
     restore(&pool, hash, data, stop, dir).await
-}
-
-#[test]
-fn inventory_follows_export_sizes() -> Result<()> {
-    let mut data = json!({
-        "manifest": {
-            "version": 1, "tag": "v1.9.1", "revision": "2eac65994ff083c7218125af9ad9dea2b892b382",
-            "provider": {"name":"Ridgeline","issuer":ISSUER}, "externalObjects": 0,
-            "counts": {"roles": 1, "channels": 1, "_components/betterAuth/user": 1}
-        },
-        "policy": {"roles":[{"_id":"r"}],"channels":[{"_id":"c"}],"categories":[],"channelMembers":[]},
-        "accounts": [{"id":"a"}], "records": []
-    });
-    validate(&data)?;
-    assert_eq!(total(&data)?, 1);
-    data["policy"]["roles"] = json!([]);
-    assert!(validate(&data).is_err());
-    data["manifest"]["counts"]["roles"] = json!(0);
-    validate(&data)?;
-    data["policy"]["roles"] = V::Null;
-    assert!(validate(&data).is_err());
-    Ok(())
 }
