@@ -85,7 +85,7 @@ jobs:
         env:
           DATABASE_URL: postgres://postgres:fixture@127.0.0.1:55432/postgres
         run: |
-          docker run -d --name m0b-pg -p 127.0.0.1:55432:5432 -e POSTGRES_PASSWORD=fixture postgres:17.11
+          docker run -d --name m0b-pg -p 127.0.0.1:55432:5432 -e POSTGRES_PASSWORD=fixture postgres:17.11@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f
           trap 'docker rm -f m0b-pg' EXIT
           python -m pip install -r m0b/requirements.txt
           for _ in {1..30}; do
@@ -172,7 +172,7 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: |
           sudo apt-get update
-          sudo apt-get install -y libfaketime
+          sudo apt-get install -y libfaketime=0.9.10-2.1
           rustup toolchain install 1.100.0 --profile minimal
       - name: Seed tagged Convex, interrupt at 50, resume and compare Identity-100
         working-directory: rust
@@ -180,3 +180,8 @@ jobs:
           python3 -B -m unittest discover -s m0c
           python3 -B m0c/run.py --verify
           python3 -B m0c/run.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: m0c-identity-diagnostic
+          path: rust/target/m0c/diagnostic/
+          if-no-files-found: error
