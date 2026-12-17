@@ -5,13 +5,22 @@
   "dropped": 100,
   "rows": 1000,
   "operations": 1000,
-  "delivery_to_paint_p95_ms": 39.721067,
-  "paint_to_screen_p95_ms": 26.640981,
+  "contention": {
+    "contended": false,
+    "ui_wait_limit_percent": 10,
+    "ui_wait_peak_percent": 1.6919242452799268,
+    "ui_wait_ns": 51650671,
+    "sampled_ns": 101018492785,
+    "load1_peak": 3.53,
+    "cpu_count": 14
+  },
+  "delivery_to_paint_p95_ms": 37.875089,
+  "paint_to_screen_p95_ms": 26.503881,
   "sender": "theo",
   "receiver": "mira",
   "deliveries_each": 1000,
   "displays_each": 1000,
   "duplicate_displays": 0,
-  "p95_ms_including_error": 85.157958,
+  "p95_ms_including_error": 97.685919,
   "diagnostic": true
 }

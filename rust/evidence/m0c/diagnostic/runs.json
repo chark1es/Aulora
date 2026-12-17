@@ -2223,7 +2223,7 @@
       }
     ],
     "build": {
-      "binary": "fe32f0259956248ca319dcbc311134aba723562b6649ded11c851e53336735e5",
+      "binary": "8d0ad6c0a78471912e64d15535ed5ea2ab0257cd15072efd5c36e7a646442799",
       "command": [
         "cargo",
         "build",
@@ -2232,7 +2232,7 @@
         "-p",
         "aulora-import"
       ],
-      "commit": "014660fe391c0cd9313c0f0248b43b71f89daa9b",
+      "commit": "f16ebbc4aa1ef4a785e3968bd99d0d8c3f1a8570",
       "compiler": "rustc 1.100.0 (0ef1bc386 2026-11-09)\nbinary: rustc\ncommit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a\ncommit-date: 2026-11-09\nhost: x86_64-unknown-linux-gnu\nrelease: 1.100.0\nLLVM version: 23.1.5\n",
       "kernel": "6.18.58.1-microsoft-standard-WSL2",
       "platform": "Linux"
@@ -2273,8 +2273,8 @@
         "name": "Ridgeline"
       },
       "revision": "2eac65994ff083c7218125af9ad9dea2b892b382",
-      "sha256": "819f15d57b72ada4d76f47f66d5092bd09abc665a05c5dbe2cef8370376cb731",
-      "snapshot": "8e66d6bb58426d82ea6468ffd10ea99ac1c2e3de031934108adf8546b2db66f3",
+      "sha256": "0b3b2531b7f6ce7c530b58b58447f3e0c08fdb333386bb9a8acf44245c6274bd",
+      "snapshot": "e35d287810122be4c8e5247b4f5bce36ff64b8ef779041c5c915f7cb853b06b4",
       "storage": "Convex local",
       "tag": "v1.9.1",
       "version": 1
@@ -2284,7 +2284,7 @@
     "logs": [
       [
         {
-          "input": "819f15d57b72ada4d76f47f66d5092bd09abc665a05c5dbe2cef8370376cb731",
+          "input": "0b3b2531b7f6ce7c530b58b58447f3e0c08fdb333386bb9a8acf44245c6274bd",
           "mode": "interrupt"
         },
         {
@@ -2308,7 +2308,7 @@
       ],
       [
         {
-          "input": "819f15d57b72ada4d76f47f66d5092bd09abc665a05c5dbe2cef8370376cb731",
+          "input": "0b3b2531b7f6ce7c530b58b58447f3e0c08fdb333386bb9a8acf44245c6274bd",
           "mode": "resume"
         },
         {
@@ -2377,7 +2377,7 @@
       ],
       [
         {
-          "input": "819f15d57b72ada4d76f47f66d5092bd09abc665a05c5dbe2cef8370376cb731",
+          "input": "0b3b2531b7f6ce7c530b58b58447f3e0c08fdb333386bb9a8acf44245c6274bd",
           "mode": "resume"
         },
         {
@@ -2386,7 +2386,7 @@
       ],
       [
         {
-          "input": "819f15d57b72ada4d76f47f66d5092bd09abc665a05c5dbe2cef8370376cb731",
+          "input": "0b3b2531b7f6ce7c530b58b58447f3e0c08fdb333386bb9a8acf44245c6274bd",
           "mode": "verify"
         }
       ]
@@ -2397,7 +2397,7 @@
         "error": "input digest mismatch",
         "events": [
           {
-            "input": "1ffa7e7713c7224253478cc4a784444a60c4c22aca4925b179d9e95613f77814",
+            "input": "c6b2aa834ac6d98c28ed85fa50481fc17dcff7405d8e39eca7494a566c1f803d",
             "mode": "resume"
           }
         ]
@@ -2407,7 +2407,7 @@
         "error": "changed export",
         "events": [
           {
-            "input": "1ffa7e7713c7224253478cc4a784444a60c4c22aca4925b179d9e95613f77814",
+            "input": "c6b2aa834ac6d98c28ed85fa50481fc17dcff7405d8e39eca7494a566c1f803d",
             "mode": "resume"
           }
         ]

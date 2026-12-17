@@ -1,6 +1,6 @@
 # M0b Linux diagnostics · 17 December 2026
 
-Build commit 014660fe391c0cd9313c0f0248b43b71f89daa9b used Rust 1.100.0
+Build commit f16ebbc4aa1ef4a785e3968bd99d0d8c3f1a8570 used Rust 1.100.0
 debug, PostgreSQL 17.11, Python 3.12 and two 1440 × 900 Xvfb screens on
 one Linux machine. Each direction used a fresh database and profiles.
 Remote paint includes clock uncertainty and root-screen sampling at
@@ -9,25 +9,28 @@ still requires the reference pairs.
 
 | Diagnostic report | First to last send | Shortest to longest interval | Maximum combined error | Remote paint p95 |
 | --- | ---: | ---: | ---: | ---: |
-| [Mira → Theo](mira/report.json) | 99.899596 s | 98.239–101.728 ms | 0.075195 ms | 86.608975 ms |
-| [Theo → Mira](theo/report.json) | 99.900217 s | 99.005–100.984 ms | 0.110871 ms | 85.157958 ms |
+| [Mira → Theo](mira/report.json) | 99.900129 s | 98.998–101.044 ms | 0.085194 ms | 82.698714 ms |
+| [Theo → Mira](theo/report.json) | 99.900913 s | 99.054–101.029 ms | 0.109683 ms | 97.685919 ms |
 
-The receiver logs a GPUI paint callback on the frame marker. Each row in
-the linked traces gives the operation ID and two durations in nanoseconds,
-using the receiver's clock and the first sampled frame containing that ID.
-The end-to-end metric still ends at the sampled screen transition.
-All 2,000 remote samples were within 200 ms, including clock error.
+The receiver logs a GPUI paint callback on the frame marker. Each trace
+joins delivery to the first sampled frame containing that ID and includes
+the [CPU measurements](../../server/README.md#receiver-cpu-contention)
+for the interval containing delivery. Wait totals count each interval once.
+The end-to-end metric ends at the sampled screen transition.
+Neither run exceeded the 10% UI run-queue wait limit in any one-second
+sample. All 2,000 remote samples were within 200 ms, including clock error.
 
-| Receiver trace | Delivery to paint p95 | Paint to screen p95 |
-| --- | ---: | ---: |
-| [Theo](mira/stages.csv) | 36.574 ms | 24.528 ms |
-| [Mira](theo/stages.csv) | 39.721 ms | 26.641 ms |
+| Receiver trace | Delivery to paint p95 | Paint to screen p95 | Total UI wait | Peak wait | Peak load / CPUs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [Theo](mira/stages.csv) | 38.657 ms | 26.824 ms | 48.362 ms | 0.915% | 4.24 / 14 |
+| [Mira](theo/stages.csv) | 37.875 ms | 26.504 ms | 51.651 ms | 1.692% | 3.53 / 14 |
 
 ## Superseded runs and diagnosis
 
 The previous isolated captures on `cf93fca5` measured 92.358135 ms from
-Mira to Theo and 79.034526 ms from Theo to Mira. This pair repeats the
-same procedure after the uncertain-save fix.
+Mira to Theo and 79.034526 ms from Theo to Mira. The next pair on
+`014660fe` measured 86.608975 ms and 85.157958 ms after the uncertain-save
+fix. Neither pair included scheduler samples.
 
 Two earlier Mira → Theo runs used `0998fa8e`. The first
 measured **419.962106 ms** and the repeat archived in `6cf5ed99` measured
@@ -39,7 +42,7 @@ The first run was available locally for analysis. Only the repeat is in Git.
 | First run | 8.293 ms | 36.931 ms | 29.675 ms | 366.350 ms |
 | Repeat | 23.394 ms | 57.819 ms | 36.536 ms | 384.111 ms |
 | `cf93fca5` | 17.284 ms | 24.703 ms | 9.769 ms | 60.310 ms |
-| Current | 13.180 ms | 21.008 ms | 9.247 ms | 58.241 ms |
+| `014660fe` | 13.180 ms | 21.008 ms | 9.247 ms | 58.241 ms |
 
 These are independent percentiles. The proxy timestamps the first Ack
 after commit. The server trace records sequence numbers without commit
@@ -97,8 +100,8 @@ cursor and denied live access and replay after grant revocation.
 
 | Sender | Mira | Theo | Observer |
 | --- | ---: | ---: | ---: |
-| Mira | 0.068423 ms (108 bursts) | 0.064768 ms (107 bursts) | 0.093482 ms (110 bursts) |
-| Theo | 0.078281 ms (108 bursts) | 0.079452 ms (107 bursts) | 0.115994 ms (110 bursts) |
+| Mira | 0.060139 ms (108 bursts) | 0.081087 ms (108 bursts) | 0.139518 ms (110 bursts) |
+| Theo | 0.064782 ms (108 bursts) | 0.082210 ms (107 bursts) | 0.075128 ms (110 bursts) |
 
 The [Mira manifest](mira/build.json) and [Theo manifest](theo/build.json)
 bind the sanitized evidence to the same Cargo executable digests. Run
