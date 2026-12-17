@@ -1108,3 +1108,13 @@ notices = "Package license and notices"
 obligations = "Test-only schema extension. Retain notices and identify modifications."
 review = "reviewed"
 included = false
+
+[[component]]
+name = "jose"
+source = "https://www.npmjs.com/package/jose/v/6.2.13"
+version = "6.2.13"
+license = "MIT"
+notices = "LICENSE.md"
+obligations = "Existing 1.x fixture dependency only. Preserve copyright and license."
+review = "reviewed"
+included = false
