@@ -11,11 +11,10 @@ from pathlib import Path
 from presentmon import CaptureError, app_records, record_kind
 from qualification_capture import NativeSmoke, Provenance, WindowsJoin
 from qualification_input import NativeInput
-from qualification_process_tests import BuildProcesses
 from qualification_records import DIAGNOSTICS, record_cases
 
 # Keep every case discoverable with python -m unittest test_qualification.
-__all__ = ["BuildProcesses", "NativeInput", "NativeSmoke", "Provenance", "Reduction", "WindowsJoin"]
+__all__ = ["NativeInput", "NativeSmoke", "Provenance", "Reduction", "WindowsJoin"]
 
 
 @dataclass

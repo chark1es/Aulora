@@ -205,33 +205,48 @@ reduce=target/debug/examples/summarize$ext
 
 [qualify.py](qualify.py) verifies the SHA-256 of each instrumentation
 `.crate` in Cargo's registry cache against [Cargo.lock](Cargo.lock). It
-extracts those bytes under `target/qualification/` and uses Cargo's
-command-local path override. The script pins the pristine tree digest
-(sorted relative UTF-8 names, NUL and binary SHA-256 per file in package
-order) and unified patch digest for each renderer, including the separate
-Apple cross-check. On macOS the tree includes the sibling GPUI shader input.
-Stop on missing archives or changed hashes. Run `cargo fetch --locked` to
-populate an empty cache.
+extracts those bytes into staging under `target/qualification/`. It pins
+the pristine and patched tree digests (sorted relative UTF-8 names, NUL and
+binary SHA-256 per file in package order) and unified patch digest for each
+renderer, including the separate Apple cross-check. Stop on missing archives
+or changed hashes. Run `cargo fetch --locked` to populate an empty cache.
 
-Run one qualification command at a time per Cargo target directory. The
-command locks the directory during cleanup and use. After an interrupted
-install it removes stale staging trees and backups, even if the installed
-renderer is missing. Builds always verify fresh sources before installation,
-and recording fails if the installed renderer is missing or differs.
-On Linux and macOS, wait for any reported previous build process group
-to finish before retrying. On Windows, exiting Python closes a job that
-terminates the build tree. Daemons can explicitly request breakaway.
-You can manually delete pre-`0ae81c78` leftovers (`tmpXXXXXXXX`, `gpui*.tmpXXXXXXXX.old`) in `target/qualification`.
+The script publishes the complete tree by atomic rename to
+`target/qualification/<renderer>-<patched-sha256>/`. Cargo's command-local
+path override points to the renderer package inside that directory. On
+macOS the same tree includes the sibling `gpui/` shader input. A matching
+tree is verified and reused. A mismatch stops the build. The script never
+changes a published tree or automatically removes one, so a compiler that
+outlives Python can continue reading the same files.
+
+Python holds a non-inherited lock while sweeping stale `.aulora-stage-` and
+`.aulora-old-` directories, staging and publishing. It releases the lock
+before starting Cargo. Run one qualification command at a time per target
+directory because release builds share executable and build record paths.
+
+**Run `"$py" qualify.py --prune` only when no build or recording is in
+progress and all surviving compilers have finished.** The lock cannot
+detect readers. Pruning keeps the trees pinned by this checkout and the
+one in `target/qualification/build.json`. Add `--manifest "$manifest"` to
+also keep the tree from a separate owner manifest. Other published versions
+are deleted only if their contents match their names. Symlinks and
+unverified directories are left alone. Under the same idle conditions,
+you can manually remove legacy fixed directories (`gpui`,
+`gpui_platform_apple`, `gpui_renderer_d3d11` and
+`gpui_renderer_wgpu`), `.build-pgid` and old `tmpXXXXXXXX` or
+`gpui*.tmpXXXXXXXX.old` leftovers. Rebuild before recording with the new layout.
 
 Build once before the three runs. The native release build requires a
 clean Rust source tree (excluding evidence) and creates a new manifest
-outside `target/`. It binds the Git commit ID, executable SHA-256 and both
-renderer digests. Have the owner retain a separate read-only copy immediately
+outside `target/`. It binds the Git commit ID, executable SHA-256, pristine
+and patch digests, full `patched_sha256` and `renderer_path` relative to
+`target/qualification/`. Have the owner retain a separate read-only copy immediately
 after building. Use a fresh manifest name for any rebuild and retain the old
 one. Keep HEAD fixed until all three runs have finished.
 
 Each `--record` repeats verification, extraction and patching in a fresh
-directory. It compares the patched trees, hashes the release executable and
+directory. It rejects a missing or changed published tree at the exact path
+in the manifest without republishing it. It hashes the release executable and
 its saved copy, and checks the hashes and current commit against both the
 local build record and the retained manifest. Compare each run's `build.json`
 to the owner's copy before acceptance. This detects local drift, including
@@ -684,12 +699,14 @@ python3 qualify.py --check --target aarch64-apple-darwin
 ```
 
 The Apple cross-check enables runtime shaders and the header generator in
-the disposable copy. Cargo warns about the altered path override. Native
+the staged Apple tree. Cargo warns about the altered path override. Native
 builds keep the original generator and require Xcode. Neither cross-check
 links or runs a native executable. Native CI uses `python qualify.py --smoke`
 twice for a debug build and a short hook exercise. Linux CI sets
 `AULORA_X11_SMOKE=1` under Xvfb to check debug submissions without Wayland
-presentation feedback. On headless macOS runners a discarded drawable also
+presentation feedback. Only the exact value `1` enables this debug path.
+The smoke check accepts the X11 banner only when it set that value for the
+Linux child. On headless macOS runners a discarded drawable also
 confirms the Metal callback ran. Only release
 builds qualify, with the same presentation timing requirements.
 

@@ -1,4 +1,3 @@
-import errno
 import hashlib
 import io
 import json
@@ -200,8 +199,25 @@ class NativeSmoke(unittest.TestCase):
                 self.assertTrue(qualify.smoke_passed(log + "present,120,3,0,4\n", platform))
                 if platform != "win32":
                     x11 = "X11 debug submission smoke only\n" + log
-                    self.assertEqual(qualify.smoke_passed(x11, platform), platform == "linux")
-                    self.assertFalse(qualify.smoke_passed(x11.replace("submit,120,", ""), platform))
+                    self.assertFalse(qualify.smoke_passed(x11, platform))
+                    self.assertEqual(qualify.smoke_passed(x11, platform, x11=True), platform == "linux")
+                    self.assertFalse(qualify.smoke_passed(x11.replace("submit,120,", ""), platform, x11=True))
+
+    def test_x11_requires_child_opt_in(self):
+        log = "X11 debug submission smoke only\ncapture-start,1\nsubmit,120,2\n10s · 121 app render samples\n"
+        for value in (None, "0", "true", "1"):
+            with (self.subTest(value=value), patch.dict(os.environ, clear=True),
+                  patch.object(qualify, "run_native") as run, redirect_stdout(io.StringIO())):
+                if value is not None:
+                    os.environ["AULORA_X11_SMOKE"] = value
+                run.return_value.stderr = log.encode()
+                if value == "1":
+                    qualify.smoke_test("app", "linux")
+                    self.assertEqual(run.call_args.kwargs["env"]["AULORA_X11_SMOKE"], "1")
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "smoke failed"):
+                        qualify.smoke_test("app", "linux")
+                    self.assertNotIn("AULORA_X11_SMOKE", run.call_args.kwargs["env"])
 
     def test_discard_still_requires_complete_capture(self):
         log = "capture-start,1\nsubmit,120,2\ndiscard,120\n10s · 121 app render samples\n"
@@ -212,10 +228,10 @@ class NativeSmoke(unittest.TestCase):
 
     def test_failure_shows_log_ends(self):
         head, tail = b"h" * 1024, b"t" * 2048
-        with patch.object(qualify, "run_build") as run, self.assertRaises(RuntimeError) as failure:
-            run.return_value = head + b"omit" + tail
-            qualify.smoke_test("app", "darwin", Path("root"))
-        run.assert_called_once_with(Path("root"), ["app", "--calibrate"], capture_output=True, timeout=60)
+        with patch.object(qualify, "run_native") as run, self.assertRaises(RuntimeError) as failure:
+            run.return_value.stderr = head + b"omit" + tail
+            qualify.smoke_test("app", "darwin")
+        self.assertEqual(run.call_args.args, (["app", "--calibrate"],))
         self.assertIn(head.decode(), str(failure.exception))
         self.assertNotIn("omit", str(failure.exception))
         self.assertTrue(str(failure.exception).endswith(tail.decode()))
@@ -223,12 +239,76 @@ class NativeSmoke(unittest.TestCase):
     def test_failed_process_keeps_stderr(self):
         for error in (qualify.subprocess.TimeoutExpired("app", 60, stderr=b"timed out"),
                       qualify.subprocess.CalledProcessError(1, "app", stderr=b"crashed")):
-            with (self.subTest(error=error), patch.object(qualify, "run_build", side_effect=error),
+            with (self.subTest(error=error), patch.object(qualify, "run_native", side_effect=error),
                   self.assertRaisesRegex(RuntimeError, error.stderr.decode())):
-                qualify.smoke_test("app", "darwin", Path("root"))
+                qualify.smoke_test("app", "darwin")
+
+
+def publish_fixture(root, data):
+    name = "gpui_renderer_wgpu"
+    with qualify.qualification_directory(root), tempfile.TemporaryDirectory(dir=root, prefix=qualify.STAGE_PREFIX) as tmp:
+        staged = Path(tmp) / "tree"
+        (staged / name).mkdir(parents=True)
+        (staged / name / "lib.rs").write_bytes(data)
+        return qualify.publish_tree(root, staged, [name], qualify.tree_hash(staged, [name]))
 
 
 class Provenance(unittest.TestCase):
+    def test_reuse_and_tampering(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            renderer = publish_fixture(root, b"original")
+            source = renderer / "lib.rs"
+            before = source.stat()
+            self.assertEqual(publish_fixture(root, b"original"), renderer)
+            self.assertTrue(os.path.samestat(before, source.stat()))
+            self.assertFalse(list(root.glob(".aulora-stage-*")))
+            source.write_bytes(b"tampered")
+            with self.assertRaisesRegex(ValueError, "tree changed"):
+                publish_fixture(root, b"original")
+            self.assertEqual(source.read_bytes(), b"tampered")
+
+    def test_reader_survives_new_publication(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            first = publish_fixture(root, b"first")
+            with (first / "lib.rs").open("rb") as reader:
+                second = publish_fixture(root, b"second")
+                self.assertNotEqual(first, second)
+                self.assertEqual(reader.read(), b"first")
+                self.assertEqual((first / "lib.rs").read_bytes(), b"first")
+                self.assertEqual((second / "lib.rs").read_bytes(), b"second")
+            with qualify.qualification_directory(root):
+                self.assertTrue(first.exists())
+                qualify.prune(root, None)
+                self.assertFalse(first.exists())
+
+    def test_prune_keeps_checkout_and_manifests(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d) / "qualification"
+            obsolete = publish_fixture(root, b"obsolete")
+            local = publish_fixture(root, b"local")
+            owner = publish_fixture(root, b"owner")
+            manifest = Path(d) / "owner.json"
+            for path, renderer in ((root / "build.json", local), (manifest, owner)):
+                path.write_text(json.dumps({"renderer_path": renderer.relative_to(root).as_posix()}))
+            current = publish_fixture(root, b"checkout")
+            digest = qualify.tree_hash(current.parent, [current.name])
+            lookalike = root / ("gpui_renderer_wgpu-" + "b" * 64)
+            keep = [lookalike, root / "gpui", root / ("other-" + "b" * 64),
+                    root / (obsolete.parent.name + "-old"), root / ("gpui_renderer_wgpu-" + "a" * 63)]
+            for path in keep:
+                path.mkdir()
+            with (redirect_stderr(io.StringIO()) as warnings,
+                  patch.dict(qualify.EXPECTED, {current.name: ("original", "patch", digest)}),
+                  patch.object(sys, "argv", ["qualify.py", "--prune", "--manifest", str(manifest)]),
+                  patch.object(qualify.subprocess, "check_output", return_value=json.dumps({"target_directory": d}))):
+                qualify.run()
+            self.assertIn(str(lookalike), warnings.getvalue())
+            self.assertFalse(obsolete.exists())
+            for path in [local, owner, current, *keep]:
+                self.assertTrue(path.is_dir(), path)
+
     def test_archive_layout(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
@@ -262,46 +342,6 @@ class Provenance(unittest.TestCase):
                 with self.subTest(members=members), self.assertRaisesRegex(ValueError, "empty archive"):
                     unpack(*members)
                 self.assertTrue(original.is_file())
-            unpack(directory, tarfile.TarInfo("test-1/src/new.rs"))
-            self.assertFalse(original.exists())
-            self.assertTrue((root / "test/src/new.rs").is_file())
-
-    def test_exchange_fallback(self):
-        for platform, error in (("linux", errno.EINVAL), ("darwin", errno.ENOTSUP),
-                                ("linux", errno.ENOSYS), ("linux", errno.EXDEV), ("linux", None)):
-            with (self.subTest(platform=platform, error=error), tempfile.TemporaryDirectory() as d,
-                  patch.object(sys, "platform", platform), patch.object(qualify.ctypes, "CDLL") as libc,
-                  patch.object(qualify.ctypes, "get_errno", return_value=error)):
-                if error is None:
-                    libc.return_value = object()
-                else:
-                    libc.return_value.renameat2.return_value = -1
-                    libc.return_value.renamex_np.return_value = -1
-                root = Path(d)
-                dest = root / "renderer"
-                dest.mkdir()
-                (dest / "old").touch()
-                staged = root / ".aulora-stage-test/renderer"
-                staged.mkdir(parents=True)
-                (staged / "new").touch()
-                qualify.install_tree(staged, dest)
-                if error is not None:
-                    if platform == "darwin":
-                        libc.return_value.renamex_np.assert_called_once_with(os.fsencode(staged), os.fsencode(dest), 2)
-                        libc.return_value.renameat2.assert_not_called()
-                    else:
-                        libc.return_value.renameat2.assert_called_once_with(
-                            -100, os.fsencode(staged), -100, os.fsencode(dest), 2)
-                        libc.return_value.renamex_np.assert_not_called()
-                self.assertEqual(list(dest.iterdir()), [dest / "new"])
-                self.assertFalse(list(root.glob(".aulora-old-*")))
-
-    def test_exchange_permission_error_propagates(self):
-        with (patch.object(sys, "platform", "linux"), patch.object(qualify.ctypes, "CDLL") as libc,
-              patch.object(qualify.ctypes, "get_errno", return_value=errno.EACCES),
-              self.assertRaises(PermissionError)):
-            libc.return_value.renameat2.return_value = -1
-            qualify.exchange_trees(Path("staged"), Path("dest"))
 
     def test_crashed_install_cleanup(self):
         with tempfile.TemporaryDirectory() as d:
@@ -319,24 +359,6 @@ class Provenance(unittest.TestCase):
                 self.assertFalse(temp.exists())
                 self.assertTrue((root / "gpui").is_dir())
                 self.assertTrue((root / "build.json").is_file())
-                staged = root / ".aulora-stage-new" / dest.name
-                staged.mkdir(parents=True)
-                (staged / "new").touch()
-                qualify.install_tree(staged, dest)
-                self.assertTrue((dest / "new").is_file())
-
-    def test_crash_after_exchange_preserves_installed_tree(self):
-        with tempfile.TemporaryDirectory() as d:
-            root = Path(d)
-            name = "gpui_renderer_wgpu"
-            staging = root / ".aulora-stage-12345678"
-            for base, data in ((root, b"patched"), (staging, b"old")):
-                (base / name / "src").mkdir(parents=True)
-                (base / name / "src/lib.rs").write_bytes(data)
-            before = qualify.tree_hash(root, [name])
-            with qualify.qualification_directory(root):
-                self.assertFalse(staging.exists())
-                self.assertEqual(qualify.tree_hash(root, [name]), before)
 
     def test_sweep_skips_files_and_unrelated_directories(self):
         with tempfile.TemporaryDirectory() as d:
@@ -360,7 +382,8 @@ class Provenance(unittest.TestCase):
             root = Path(d)
             dest = root / "gpui"
             dest.mkdir()
-            links = [root / ".aulora-stage-link1234", root / ".aulora-old-link1234"]
+            links = [root / ".aulora-stage-link1234", root / ".aulora-old-link1234",
+                     root / ("gpui_renderer_wgpu-" + "a" * 64)]
             for link in links:
                 try:
                     link.symlink_to(dest, target_is_directory=True)
@@ -370,21 +393,8 @@ class Provenance(unittest.TestCase):
                     raise
             with patch.object(qualify, "remove_tree") as remove, qualify.qualification_directory(root):
                 remove.assert_not_called()
-
-    def test_locked_backup_after_install(self):
-        with tempfile.TemporaryDirectory() as d:
-            dest = Path(d) / "gpui"
-            dest.mkdir()
-            staged = Path(d) / ".aulora-stage-test/gpui"
-            staged.mkdir(parents=True)
-            (staged / "new").touch()
-            errors = io.StringIO()
-            with (patch.object(sys, "platform", "win32"), redirect_stderr(errors),
-                  patch.object(qualify.shutil, "rmtree", side_effect=PermissionError("busy"))):
-                qualify.install_tree(staged, dest)
-            self.assertIn("busy", errors.getvalue())
-            self.assertEqual(len(list(Path(d).glob(".aulora-old-*"))), 1)
-            self.assertTrue((dest / "new").is_file())
+                qualify.prune(root, None)
+                self.assertTrue(all(link.is_symlink() for link in links))
 
     def test_concurrent_run_preserves_live_staging(self):
         with tempfile.TemporaryDirectory() as d:
@@ -416,20 +426,6 @@ class Provenance(unittest.TestCase):
                 self.assertIs(raised.exception, error)
         api.CloseHandle.assert_called_once_with(42)
 
-    def test_windows_install_failure_restores_previous_tree(self):
-        with tempfile.TemporaryDirectory() as d:
-            dest = Path(d) / "renderer"
-            dest.mkdir()
-            (dest / "lib.rs").write_bytes(b"original")
-            with tempfile.TemporaryDirectory(dir=d) as temp:
-                staged = Path(temp) / "renderer"
-                staged.mkdir()
-                with (patch.object(sys, "platform", "win32"),
-                      patch.object(Path, "replace", side_effect=PermissionError("busy")),
-                      self.assertRaisesRegex(PermissionError, "busy")):
-                    qualify.install_tree(staged, dest)
-            self.assertEqual((dest / "lib.rs").read_bytes(), b"original")
-
     def test_locked_archive(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
@@ -444,15 +440,14 @@ class Provenance(unittest.TestCase):
     def test_record_checks_all_inputs(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d) / "target/qualification"
-            fresh = root / "fresh"
             binary = root / "release/app"
             binary.parent.mkdir(parents=True)
-            for base in (root, fresh):
-                (base / "renderer").mkdir(parents=True)
-                (base / "renderer/lib.rs").write_bytes(b"patched")
+            renderer = publish_fixture(root, b"patched")
             binary.write_bytes(b"exe")
             (root / "app").write_bytes(b"exe")
-            hashes = dict(pristine_sha256="original", patch_sha256="patch", source_revision="a" * 40)
+            hashes = {"pristine_sha256": "original", "patch_sha256": "patch", "source_revision": "a" * 40,
+                      "renderer_path": renderer.relative_to(root).as_posix(),
+                      "patched_sha256": qualify.tree_hash(renderer.parent, [renderer.name])}
             record = dict(hashes, executable_sha256=hashlib.sha256(b"exe").hexdigest())
 
             manifest = Path(d) / "owner.json"
@@ -460,7 +455,7 @@ class Provenance(unittest.TestCase):
 
             def verify(expected):
                 (root / "build.json").write_text(json.dumps(expected))
-                return qualify.verify_record(root, fresh, ["renderer"], hashes.copy(), binary, manifest)
+                return qualify.verify_record(root, [renderer.name], hashes.copy(), binary, manifest)
 
             self.assertEqual(json.loads(verify(record)), record)
             for field in record:
@@ -477,7 +472,8 @@ class Provenance(unittest.TestCase):
             (root / "app").write_bytes(b"exe")
             with self.assertRaisesRegex(ValueError, "manifest"):
                 verify(dict(record, source_revision=hashes["source_revision"]))
-            (root / "renderer/lib.rs").write_bytes(b"changed")
+            hashes["source_revision"] = record["source_revision"]
+            (renderer / "lib.rs").write_bytes(b"changed")
             with self.assertRaisesRegex(ValueError, "tree changed"):
                 verify(record)
 
@@ -492,26 +488,44 @@ class Provenance(unittest.TestCase):
             binary.write_bytes(b"release")
 
             def prepare(metadata, root, platform, check):
-                renderer = root / "renderer"
-                renderer.mkdir()
-                (renderer / "lib.rs").write_bytes(b"patched")
-                return ["renderer"], renderer, [], dict(pristine_sha256="original", patch_sha256="patch")
+                name = "gpui_renderer_wgpu"
+                (root / name).mkdir()
+                (root / name / "lib.rs").write_bytes(b"patched")
+                digest = qualify.tree_hash(root, [name])
+                return [name], [], {"pristine_sha256": "original", "patch_sha256": "patch",
+                                    "patched_sha256": digest, "renderer_path": f"{name}-{digest}/{name}"}
+
+            root = target / "qualification"
+
+            def check_unlocked(command):
+                with qualify.qualification_directory(root):
+                    self.assertEqual(command[0], "cargo")
 
             argv = ["qualify.py", "--manifest", str(manifest)]
             with (patch.object(sys, "argv", argv), redirect_stdout(io.StringIO()),
                   patch.object(qualify, "source_revision", return_value="a" * 40) as revision,
                   patch.object(qualify, "prepare", side_effect=prepare),
                   patch.object(qualify.subprocess, "check_output", return_value=json.dumps({"target_directory": str(target)})),
-                  patch.object(qualify, "run_build") as cargo):
+                  patch.object(qualify, "run_native", side_effect=check_unlocked) as cargo):
                 qualify.run()
-                self.assertEqual(cargo.call_args.args[0], target / "qualification")
-                self.assertEqual(json.loads(manifest.read_bytes())["source_revision"], "a" * 40)
+                record = json.loads(manifest.read_bytes())
+                renderer = root / record["renderer_path"]
+                self.assertIn("paths=" + json.dumps([str(renderer)]), cargo.call_args.args[0])
+                self.assertEqual(record["source_revision"], "a" * 40)
                 argv.extend(["--record", str(run)])
                 qualify.run()
                 self.assertEqual((run / "build.json").read_bytes(), manifest.read_bytes())
                 revision.return_value = "b" * 40
                 with self.assertRaisesRegex(ValueError, "build.json"):
                     qualify.run()
+                revision.return_value = "a" * 40
+                (renderer / "lib.rs").write_bytes(b"altered")
+                with self.assertRaisesRegex(ValueError, "tree changed"):
+                    qualify.run()
+                renderer.parent.rename(root / "unreferenced")
+                with self.assertRaisesRegex(ValueError, "missing"):
+                    qualify.run()
+                self.assertFalse(renderer.exists())
 
     def test_manifest_location(self):
         target = Path("target")

@@ -23,9 +23,14 @@ pub enum Presentation {
 }
 
 #[cfg(debug_assertions)]
+fn x11_smoke_enabled(value: Option<&std::ffi::OsStr>) -> bool {
+    value == Some(std::ffi::OsStr::new("1"))
+}
+
+#[cfg(debug_assertions)]
 impl Presentation {
     pub fn new(w: &gpui::Window) -> Option<Self> {
-        if std::env::var_os("AULORA_X11_SMOKE").is_some()
+        if x11_smoke_enabled(std::env::var_os("AULORA_X11_SMOKE").as_deref())
             && matches!(
                 w.display_handle().ok()?.as_raw(),
                 RawDisplayHandle::Xlib(_) | RawDisplayHandle::Xcb(_)
@@ -221,4 +226,14 @@ extern "C" fn aulora_wayland_submit() {
             capture.request(id);
         }
     });
+}
+
+#[cfg(all(test, debug_assertions))]
+#[test]
+fn x11_smoke_requires_explicit_opt_in() {
+    assert!(x11_smoke_enabled(Some("1".as_ref())));
+    assert!(!x11_smoke_enabled(None));
+    for value in ["", "0", "true", "01", "1 "] {
+        assert!(!x11_smoke_enabled(Some(value.as_ref())));
+    }
 }
