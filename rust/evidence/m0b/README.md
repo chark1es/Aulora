@@ -1,6 +1,6 @@
 # M0b Linux diagnostics · 17 December 2026
 
-Build commit 32e61da01a67ec360594ca88e0750d4b4cf6cba2 used Rust 1.100.0
+Build commit fd9297d3b710053c3460e9a1a0f63fd0d2b8cdc8 used Rust 1.100.0
 debug, PostgreSQL 17.11, Python 3.12 and two 1440 × 900 Xvfb screens on
 one Linux machine. Each direction used a fresh database and profiles.
 The figures below include clock uncertainty and root-screen sampling
@@ -8,8 +8,8 @@ at four-millisecond intervals. Neither run qualifies a reference pair.
 
 | Diagnostic report | First to last send | Shortest to longest interval | Maximum combined error | Remote paint p95 |
 | --- | ---: | ---: | ---: | ---: |
-| [Mira → Theo](mira/report.json) | 99.900602 s | 99.032–100.973 ms | 0.090026 ms | 85.804177 ms |
-| [Theo → Mira](theo/report.json) | 99.899981 s | 98.937–101.339 ms | 0.081533 ms | 90.453442 ms |
+| [Mira → Theo](mira/report.json) | 99.899913 s | 99.036–101.422 ms | 0.086692 ms | 100.295929 ms |
+| [Theo → Mira](theo/report.json) | 99.900188 s | 98.979–100.995 ms | 0.061783 ms | 102.526453 ms |
 
 The earlier Mira → Theo run on 03211b69 overlapped qualification tests
 and reportedly reached 212.17 ms, above the 200 ms reference target.
@@ -28,8 +28,8 @@ cursor and denied live access and replay after grant revocation.
 
 | Sender | Mira | Theo | Observer |
 | --- | ---: | ---: | ---: |
-| Mira | 0.070383 ms (108 bursts) | 0.091123 ms (107 bursts) | 0.182527 ms (110 bursts) |
-| Theo | 0.073505 ms (108 bursts) | 0.109084 ms (107 bursts) | 0.337054 ms (110 bursts) |
+| Mira | 0.061339 ms (108 bursts) | 0.088148 ms (108 bursts) | 0.129034 ms (110 bursts) |
+| Theo | 0.061040 ms (108 bursts) | 0.063375 ms (107 bursts) | 0.079872 ms (110 bursts) |
 
 The [Mira manifest](mira/build.json) and [Theo manifest](theo/build.json)
 bind the sanitized evidence to the same Cargo executable digests. Run
