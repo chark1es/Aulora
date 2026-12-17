@@ -4,7 +4,7 @@
 
 The software renderer took 715 ms from delivery to the first visible frame
 for one message. In a controlled CPU load window, remote paint p95 reached
-289 ms. Before M3, repeat the [M0b measurements](../docs/rust-redesign/architecture.md#open-m0b-product-risk--rendering-under-cpu-load)
+289 ms. Before M3, repeat the [M0b measurements](../docs/rust-redesign/architecture.md#open-m0b-product-risk-from-rendering-under-cpu-load)
 on reference hardware with and without background load. Evaluate coalescing
 message inserts per frame, raising render priority and using GPU rendering
 on real hardware in place of the software renderer.

@@ -722,7 +722,7 @@ The running client clears the view and blocks sending. If any purge or
 marker step fails, it logs an error and shows “Couldn't confirm local data
 was cleared”, even if the tombstone or fallback truncation succeeded.
 
-### Open M0b product risk · rendering under CPU load
+### Open M0b product risk from rendering under CPU load
 
 The [software-rendered receiver](../../rust/evidence/m0b/README.md#superseded-runs-and-diagnosis)
 took 715 ms from delivery to the first visible frame for one message.
