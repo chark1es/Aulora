@@ -1,7 +1,7 @@
 # Identity-100 Linux diagnostic
 
 The [run](diagnostic/runs.json) used release build
-`5c673593305852430ba36d582f9ba3d8d5b71c9c` on WSL2 and Docker Desktop.
+`014660fe391c0cd9313c0f0248b43b71f89daa9b` on WSL2 and Docker Desktop.
 This is a single local diagnostic. The three reference Linux + Host runs
 for Checkpoint B are outstanding. See the [runbook](../../m0c/README.md)
 for the tagged source, test-only Better Auth schema extension, local issuer,
@@ -15,10 +15,10 @@ relied on a disposable schema extension for `failedVerificationCount` and
 acceptance of that limitation as well as the reference evidence.
 
 The [canonical fixture](fixture.json) has SHA-256
-`3f43383aa75bbdc8b862b107657ae7f738105f00c8bcd55e45b7a1ea5d721ac3`.
+`c60a3beea5c741bcc1f8c5dbade14d0f673893fd8c5629cd954d501726dd4394`.
 The native Convex snapshot included 60 sessions. The logical export and
 all accepted importer inputs matched SHA-256
-`60e2408d5f1d8a5db726ac19e412dae03ebb65e36e31c35a981ef50ed0fef1b1`.
+`819f15d57b72ada4d76f47f66d5092bd09abc665a05c5dbe2cef8370376cb731`.
 A changed email failed the digest check. Updating the manifest digest
 as well failed at the durable checkpoint with `changed export`. Both
 attempts left the cursor and identity count at 50. Resume started at 50.
@@ -29,7 +29,7 @@ A repeated resume wrote no rows.
 | Local password checks | 60/60 |
 | Ridgeline issuer and subject | 40/40 |
 | Owner assignments | 2/2 |
-| Bans including reason and expiry | 20/20 |
+| Ban rows including reason and expiry | 21/21 |
 | Restored factors with both envelopes decrypted | 11/11 |
 | Fixed-clock TOTP and preserved recovery | 10/10 |
 | Body digests by key version | 50/50 and 50/50 |
@@ -42,17 +42,31 @@ denials. Both evaluators used the same measured timestamps. There were
 zero duplicate rows, rejected rows or target sessions.
 
 The 60 password checks include a Unicode signup through the tagged API.
-Of 100 identities, 78 had memberships and 22 did not. A kick, a pruned
-temporary ban and a signup without invite redemption account for the
-three unbanned non-members. The 20 bans included ten permanent and ten
-temporary bans. One banned account had stale membership grants. The
-snapshot contained 23 audit events and 20 private readers.
+Of 100 identities, 77 had memberships and 23 did not. The snapshot
+contained 24 audit events, 94 member-role links and 21 private channel
+memberships. Ten permanent and ten one-hour bans were active at export.
+The owner issued two additional one-second bans. Both expired before
+export. The source pruned 059’s row and retained 057’s. The importer
+preserved 057’s row and both evaluators treated it as inactive.
 
-The ten verified factors included one legacy null flag and one lockout
-with five failures and its original deadline. The pending factor stayed
-inactive and retained all ten backup codes. The other 89 identities had
-no factor.
+The report marks 009’s legacy null verification flag as `source_legacy`.
+Postgres recorded a verified factor. User 010 retained five failures and
+the original lock deadline. The pending factor stayed inactive and kept
+all ten backup codes. The other 89 identities had no factor.
 
-The banned member passed the role, override and private gates and failed
-the ban and download checks. Download denials comprised 18 private
-non-readers, one active ban and one public ViewChannel denial.
+The 20 successful downloads covered 19 public files and one private file.
+Reader 021 had no explicit roles and relied on implicit `@everyone` to
+view the private channel and download file 021. Reader 023 failed both
+checks on the same channel because its ViewChannel denial applied even
+after deletion of the parent category.
+
+All four unbanned non-members failed the public download membership check.
+They included 057, kicked user 058, 059 and invite-only signup 060.
+An explicit SendMessages grant could not give 060 access either.
+The other download denials covered 13 private non-readers, two ViewChannel
+denials (023 and 043) and one active ban (081).
+
+The fixture manually restored stale moderator and private memberships
+for 081 after the ban. The v1.9.1 ban path cannot produce this synthetic
+state. It isolates the download ban check. User 081 passed the role,
+override and private checks and failed the ban and download checks.
