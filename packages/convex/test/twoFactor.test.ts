@@ -144,10 +144,7 @@ it("consumes a backup code once and resets the failure count", async () => {
   expect(await replay.json()).toMatchObject({ code: "INVALID_BACKUP_CODE" });
 });
 
-it.each([
-  { state: "missing", fields: {} },
-  { state: "null", fields: { failedVerificationCount: null } },
-])("verifies a twoFactor row with a $state failure counter", async ({ fields }) => {
+async function setupLegacyRow(fields: { failedVerificationCount?: null }) {
   const { t, ownerId, row, challenge, post } = await setup();
   const [legacy] = legacyRows;
   if (!legacy) throw new Error("Missing legacy fixture");
@@ -175,8 +172,39 @@ it.each([
     expect(stored).not.toHaveProperty("failedVerificationCount");
   }
   expect(stored).not.toHaveProperty("lockedUntil");
-  const code = await createOTP(legacy.secret).totp();
-  const verified = await post("two-factor/verify-totp", { code }, await challenge());
-  expect(await verified.json()).toMatchObject({ token: expect.any(String) });
-  expect(await row()).toMatchObject({ failedVerificationCount: 0, lockedUntil: null });
-});
+  return { row, post, cookie: await challenge(), otp: createOTP(legacy.secret) };
+}
+
+const legacyCounters = [
+  { state: "missing", fields: {} },
+  { state: "null", fields: { failedVerificationCount: null } },
+];
+
+it.each(legacyCounters)(
+  "verifies a twoFactor row with a $state failure counter",
+  async ({ fields }) => {
+    const { row, post, cookie, otp } = await setupLegacyRow(fields);
+    const verified = await post("two-factor/verify-totp", { code: await otp.totp() }, cookie);
+    expect(await verified.json()).toMatchObject({ token: expect.any(String) });
+    expect(await row()).toMatchObject({ failedVerificationCount: 0, lockedUntil: null });
+  },
+);
+
+it.each(legacyCounters)(
+  "counts and resets a TOTP failure with a $state counter",
+  async ({ fields }) => {
+    const { row, post, cookie, otp } = await setupLegacyRow(fields);
+    const path = "two-factor/verify-totp";
+    const failed = await post(path, { code: "invalid" }, cookie);
+    expect(failed.status).toBe(401);
+    expect(await failed.json()).toMatchObject({ code: "INVALID_CODE" });
+    const afterFailure = await row();
+    expect(afterFailure).toMatchObject({ failedVerificationCount: 1 });
+    expect(afterFailure.lockedUntil).toBeOneOf([undefined, null]);
+
+    const verified = await post(path, { code: await otp.totp() }, cookie);
+    expect(verified.status).toBe(200);
+    expect(await verified.json()).toMatchObject({ token: expect.any(String) });
+    expect(await row()).toMatchObject({ failedVerificationCount: 0, lockedUntil: null });
+  },
+);
