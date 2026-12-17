@@ -159,6 +159,8 @@ class Provenance(unittest.TestCase):
             root = Path(d)
             dest = root / "gpui_renderer_wgpu"
             backup = root / ".aulora-old-a0_b1234"
+            target = root / ".aulora-target-a0_b1234"
+            target.mkdir()
             backup.mkdir()
             (backup / "old").touch()
             temp = root / ".aulora-stage-a0_b1234"
@@ -166,6 +168,7 @@ class Provenance(unittest.TestCase):
             (root / "gpui").mkdir()
             (root / "build.json").touch()
             with qualify.qualification_directory(root):
+                self.assertFalse(target.exists())
                 self.assertFalse(backup.exists())
                 self.assertFalse(temp.exists())
                 self.assertTrue((root / "gpui").is_dir())
@@ -178,7 +181,7 @@ class Provenance(unittest.TestCase):
             for path in files:
                 path.write_bytes(b"keep")
             unrelated = [root / name for name in (
-                "tmp12345678", "gpui.tmp12345678.old", ".aulora-stage-notes",
+                "tmp12345678", ".aulora-target-12345678-extra", "gpui.tmp12345678.old", ".aulora-stage-notes",
                 ".aulora-old-123456789", ".aulora-stage-1234567A", ".aulora-old-1234-678")]
             for path in unrelated:
                 path.mkdir()
@@ -221,7 +224,7 @@ class Provenance(unittest.TestCase):
             root = Path(d)
             dest = root / "gpui"
             dest.mkdir()
-            links = [root / ".aulora-stage-link1234", root / ".aulora-old-link1234",
+            links = [root / ".aulora-target-link1234", root / ".aulora-stage-link1234", root / ".aulora-old-link1234",
                      root / ("gpui_renderer_wgpu-" + "a" * 64)]
             for link in links:
                 link_directory(link, dest)

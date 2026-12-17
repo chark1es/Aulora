@@ -8,6 +8,8 @@ const ARCHIVE: &str = "frame,render_ms,submit_ns,present_ns,seq,period_ns,refres
 
 const ANCHORED: &str = "frame,render_ms,submit_ns,present_ns,seq,period_ns,refresh_index,duration_s,frames,window,generation,clock_id,output,flags";
 
+const WITHOUT_BUILD: &str = "frame,render_ms,submit_ns,present_ns,seq,period_ns,refresh_index,duration_s,frames,window,generation,clock_id,output,flags,capture_start_ns,wp_version";
+
 const HEADER: &str = "frame,render_ms,submit_ns,present_ns,seq,period_ns,refresh_index,duration_s,frames,window,generation,clock_id,output,flags,capture_start_ns,wp_version,debug_assertions";
 const MAX_LEAD_PERIODS: u64 = 4;
 
@@ -102,6 +104,7 @@ enum Format {
     #[default]
     Raw,
     Current,
+    WithoutBuild,
     Legacy,
     Archived,
     Anchored,
@@ -515,6 +518,10 @@ fn main() {
     for (index, line) in io::stdin().lock().lines().enumerate() {
         let line = line.unwrap();
         capture.read(&mut grid, index, &line);
+    }
+    if capture.format == Format::WithoutBuild && !allow_diagnostic {
+        eprintln!("capture-error,legacy CSV has no build report (requires --diagnostic)");
+        std::process::exit(1);
     }
     if required_seconds == Some(300) && capture.debug_assertions != Some(false) {
         eprintln!("capture-error,qualification requires build,debug_assertions=0");

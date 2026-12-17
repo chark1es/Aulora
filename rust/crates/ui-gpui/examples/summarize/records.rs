@@ -172,11 +172,12 @@ impl Capture {
             self.format = Format::Legacy;
             self.seconds = Some(300);
             eprintln!("Legacy diagnostic only. Assuming target rate and no submission timestamps.");
-        } else if matches!(line, HEADER | ARCHIVE | ANCHORED) {
+        } else if matches!(line, HEADER | ARCHIVE | ANCHORED | WITHOUT_BUILD) {
             assert_eq!(index, 0, "unexpected CSV header");
             self.format = match line {
                 ARCHIVE => Format::Archived,
                 ANCHORED => Format::Anchored,
+                WITHOUT_BUILD => Format::WithoutBuild,
                 _ => Format::Current,
             };
         } else {
@@ -184,21 +185,25 @@ impl Capture {
         }
     }
 
+    fn capture_error(&mut self, line: &str) {
+        // Only the two producer diagnostics are recoverable in diagnostic mode.
+        if [
+            "capture-error,Wayland missing output,",
+            "capture-error,Wayland missing vsync or hardware flags,",
+        ]
+        .iter()
+        .any(|p| line.strip_prefix(p).and_then(integer::<usize>).is_some())
+        {
+            self.metadata_error = true;
+            return;
+        }
+        eprintln!("{line}");
+        std::process::exit(1);
+    }
+
     fn raw(&mut self, grid: &mut Grid, line: &str) {
         if line.starts_with("capture-error") {
-            // Only the two producer diagnostics are recoverable in diagnostic mode.
-            if [
-                "capture-error,Wayland missing output,",
-                "capture-error,Wayland missing vsync or hardware flags,",
-            ]
-            .iter()
-            .any(|p| line.strip_prefix(p).and_then(integer::<usize>).is_some())
-            {
-                self.metadata_error = true;
-                return;
-            }
-            eprintln!("{line}");
-            std::process::exit(1);
+            return self.capture_error(line);
         }
         match parse_record(line) {
             Some(Record::Diagnostic | Record::Qpc | Record::Dxgi) => {}
@@ -237,22 +242,35 @@ impl Capture {
             None => panic!("malformed trace record or mixed CSV"),
         }
     }
+
+    fn build_report(&mut self, value: &str) {
+        let debug = match value {
+            "0" => Some(false),
+            "1" => Some(true),
+            "" => None,
+            _ => panic!("invalid debug_assertions"),
+        };
+        assert!(
+            self.render.is_empty() || self.debug_assertions == debug,
+            "inconsistent debug_assertions"
+        );
+        self.debug_assertions = debug;
+    }
+
     fn metadata(&mut self, grid: &mut Grid, id: usize, metadata: &[&str]) {
         let metadata = if self.format == Format::Current {
-            let [.., start, wp, debug] = metadata else {
+            let [rest @ .., debug] = metadata else {
                 panic!("invalid metadata")
             };
-            let debug = match *debug {
-                "0" => Some(false),
-                "1" => Some(true),
-                "" => None,
-                _ => panic!("invalid debug_assertions"),
+            self.build_report(debug);
+            rest
+        } else {
+            metadata
+        };
+        let metadata = if matches!(self.format, Format::Current | Format::WithoutBuild) {
+            let [rest @ .., start, wp] = metadata else {
+                panic!("invalid metadata")
             };
-            assert!(
-                self.render.is_empty() || self.debug_assertions == debug,
-                "inconsistent debug_assertions"
-            );
-            self.debug_assertions = debug;
             let ns = number(start);
             assert_eq!(*grid.start.get_or_insert(ns), ns);
             let v = (!wp.is_empty()).then(|| integer(wp).unwrap());
@@ -261,7 +279,7 @@ impl Capture {
                 "inconsistent Wayland version"
             );
             self.version = v;
-            &metadata[..metadata.len() - 3]
+            rest
         } else {
             metadata
         };

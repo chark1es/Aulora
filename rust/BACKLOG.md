@@ -29,6 +29,7 @@ The owner made this decision on 16 December 2026.
 
 #### Import and qualification checks
 
+- Log-to-binary binding is procedural: summarize cannot prove a log came from qualify.py --capture (Opus).
 - **Prune versus orphaned compilers.** Operators must wait for compilers from all commits to exit and protect trees needed by retained older manifests before pruning.
 - **No fsync before publish.** After power loss, verification rejects a truncated tree and the operator must delete it by hand before rebuilding.
 - (DeepSeek) `presentmon.py` checks `tid` and ETW timestamps only for the app’s PID.

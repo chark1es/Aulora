@@ -230,16 +230,20 @@ through cleanup, staging, publication, Cargo and the final writes.
 execution. A concurrent qualification command, including `--prune`, exits
 if the lock is busy.
 
-Cargo must report exactly one `aulora-desktop` binary artifact. The script
-copies and hashes the executable at the reported path, including any
-configured target triple. It repeats the same build and requires a fresh
-artifact at the same path with the same hash before publishing the copy.
+Each native release qualification is a full rebuild. While holding the lock,
+the script creates a unique empty directory under `target/qualification/`
+for both Cargo outputs and intermediate files. Cargo must report exactly one
+`aulora-desktop` binary inside it, including any configured target triple.
+The script copies the executable, compares both SHA-256 hashes and removes
+the isolated directory. The next locked run sweeps leftovers from interrupted builds.
 
-Keep debug assertions disabled. The native build and `--record` query the
+The script disables compiler wrappers and forces debug assertions off for
+the release profile and wildcard package override. A named package override
+can still take precedence, so every Cargo artifact must report
+`debug_assertions=false`. The native build and `--record` also query the
 copy with `--build-info` and require exactly `build,debug_assertions=0`.
 The desktop reports 1 if either the executable or the GPUI capture crate
-has assertions enabled. The script also checks common environment overrides
-early, including both `debug-assertions` and `debug_assertions` in Rust flags.
+has assertions enabled.
 
 **Run `"$py" qualify.py --prune` only when no build or recording is in
 progress and all surviving compilers have finished.** The lock cannot
@@ -265,8 +269,9 @@ Each `--record` and `--capture` repeats verification, extraction and patching
 in a fresh directory. Both reject a missing or changed published tree
 without republishing it. They compare the saved executable hash, source
 digests and current commit with both the local record and the retained
-manifest. Each launch rechecks the saved copy's hash immediately before
-execution. Cargo's shared output can change independently after publication.
+manifest. Each launch copies the executable into a fresh private directory,
+checks that copy against the expected hash, runs it and removes the directory.
+This assumes no other process locates and modifies the private copy during launch.
 
 Compare each run's `build.json` to the owner's copy before acceptance.
 The separate manifest detects replacement of the executable and local
@@ -473,7 +478,8 @@ Select exactly one reducer mode. `--calibration` requires a ten-second run.
 `--qualify` requires a 300-second run with exactly one
 `build,debug_assertions=0` record. Every CSV row must preserve the same
 zero in the `debug_assertions` column. A missing or enabled assertion
-report fails qualification. For qualification, retain both stderr
+report fails qualification. Use `--diagnostic` for older 16-column CSVs
+that end in `wp_version` and lack a build report. For qualification, retain both stderr
 summaries and require exactly one `qualification-passed,300s` line in each.
 A successful calibration exits zero without that line.
 

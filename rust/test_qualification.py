@@ -111,6 +111,18 @@ class Reduction(unittest.TestCase):
             mixed = saved.replace(",0\n", f",{value}\n", 1)
             self.assertNotEqual(self.qualify(mixed).returncode, 0)
 
+    def test_legacy_csv_without_build_report(self):
+        current = self.qualify(self.fixture(count=18_001, seconds=300)).stdout
+        legacy = "".join(line.rsplit(",", 1)[0] + "\n" for line in current.splitlines())
+        diagnostic = self.reduce(legacy, "--diagnostic")
+        self.assertEqual(diagnostic.returncode, 2, diagnostic.stderr)
+        self.assertIn("DIAGNOSTIC ONLY", diagnostic.stderr)
+        self.assertEqual(diagnostic.stdout, current.replace(",0\n", ",\n"))
+        for data in (legacy, diagnostic.stdout):
+            rejected = self.qualify(data)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertIn("build", rejected.stderr)
+
     def test_capture_duration(self):
         for count in (594, 720, 780):
             run = self.calibrate(self.fixture(count=count))

@@ -102,7 +102,7 @@ def qualification_directory(root):
     with lock:
         # TemporaryDirectory and mkdtemp append eight random characters.
         for path in root.iterdir():
-            if (re.fullmatch(r"\.aulora-(?:stage|old)-[a-z0-9_]{8}", path.name)
+            if (re.fullmatch(r"\.aulora-(?:stage|old|target)-[a-z0-9_]{8}", path.name)
                     and real_directory(path)):
                 remove_tree(path)
         yield
@@ -222,9 +222,12 @@ def executable_hash(path):
 
 
 def run_saved(saved, digest, flags, **options):
-    if executable_hash(saved) != digest:
-        raise ValueError("instrumented binary changed")
-    return run_native([saved, *flags], **options)
+    with tempfile.TemporaryDirectory(dir=saved.parent, prefix=STAGE_PREFIX) as tmp:
+        private = Path(tmp) / saved.name
+        shutil.copy(saved, private)
+        if executable_hash(private) != digest:
+            raise ValueError("instrumented binary changed")
+        return run_native([private, *flags], **options)
 
 
 def check_build_info(saved, digest):
@@ -269,6 +272,24 @@ def run():
         run_in_workspace(parser, args)
 
 
+RELEASE_CONFIG = [
+    "--config", "profile.release.debug-assertions=false",
+    "--config", 'profile.release.package."*".debug-assertions=false',
+    "--config", 'build.rustc-wrapper=""',
+    "--config", 'build.rustc-workspace-wrapper=""',
+]
+
+
+def release_environment():
+    env = os.environ.copy()
+    env.pop("RUSTC_WRAPPER", None)
+    env.pop("RUSTC_WORKSPACE_WRAPPER", None)
+    for key in list(env):
+        if key.startswith("CARGO_PROFILE_RELEASE_PACKAGE_") and key.endswith("_DEBUG_ASSERTIONS"):
+            del env[key]
+    return env
+
+
 def check_release_environment():
     profile = "CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS"
     if os.environ.get(profile, "").strip().lower() == "true":
@@ -294,7 +315,8 @@ def run_in_workspace(parser, args):
         check_release_environment()
     # Cargo metadata uses fixed arguments from the local toolchain.
     metadata = json.loads(subprocess.check_output(  # nosec B603, B607
-        ["cargo", "metadata", "--format-version=1", "--locked"]))
+        ["cargo", "metadata", "--format-version=1", "--locked", *(RELEASE_CONFIG if native_release else [])],
+        env=release_environment() if native_release else None))
     root = Path(metadata["target_directory"]) / "qualification"
 
     # Keep shared outputs locked through the last write. If Python dies during
@@ -391,7 +413,10 @@ def build(args, metadata, root, manifest, revision):
         return
     command += ["--message-format=json-render-diagnostics", *features]
     with tempfile.TemporaryDirectory(dir=root, prefix=STAGE_PREFIX) as tmp:
-        saved, digest = copy_artifact(command, Path(tmp))
+        if manifest is not None:
+            saved, digest = copy_release(command, Path(tmp))
+        else:
+            saved, digest = copy_artifact(command, Path(tmp))
         hashes["executable_sha256"] = digest
         if args.smoke:
             print(json.dumps(hashes, indent=2, sort_keys=True))
@@ -403,31 +428,43 @@ def build(args, metadata, root, manifest, revision):
     save_build(root, hashes, manifest, revision)
 
 
-def cargo_artifact(command):
-    output = run_native(command, stdout=subprocess.PIPE).stdout
+def cargo_artifact(command, *, native_release=False):
+    env = release_environment() if native_release else None
+    output = run_native(command, stdout=subprocess.PIPE, env=env).stdout
     artifacts = []
     for line in output.splitlines():
         message = json.loads(line)
         if message["reason"] != "compiler-artifact":
             continue
         target = message["target"]
+        if native_release and message.get("profile", {}).get("debug_assertions") is not False:
+            raise ValueError(f"expected debug_assertions=false for {target['name']}")
         if target["name"] == "aulora-desktop" and target["kind"] == ["bin"]:
             artifacts.append(message)
     if len(artifacts) != 1 or not artifacts[0].get("executable"):
         raise ValueError("expected exactly one aulora-desktop executable from Cargo")
-    return Path(artifacts[0]["executable"]), artifacts[0].get("fresh") is True
+    return Path(artifacts[0]["executable"])
 
 
-def copy_artifact(command, staging):
-    binary, _ = cargo_artifact(command)
+def copy_release(command, staging):
+    # Cargo can cache intermediate outputs separately from the final binaries.
+    target = Path(tempfile.mkdtemp(dir=staging.parent, prefix=".aulora-target-"))
+    try:
+        options = ["--target-dir", str(target), "--config", "build.build-dir=" + json.dumps(str(target))]
+        return copy_artifact(command + RELEASE_CONFIG + options, staging, target)
+    finally:
+        remove_tree(target)
+
+
+def copy_artifact(command, staging, target=None):
+    binary = cargo_artifact(command, native_release=target is not None)
+    if target is not None and not binary.resolve(strict=True).is_relative_to(target.resolve()):
+        raise ValueError("Cargo executable outside isolated target directory")
     saved = staging / binary.name
     shutil.copy(binary, saved)
     digest = executable_hash(saved)
-    # An orphaned Cargo can replace the shared output before or during the
-    # copy. Require the same build to be fresh and still match our bytes.
-    current, fresh = cargo_artifact(command)
-    if not fresh or current != binary or executable_hash(current) != digest:
-        raise ValueError("instrumented binary changed or rebuilt during qualification")
+    if executable_hash(binary) != digest:
+        raise ValueError("instrumented binary changed during copy")
     return saved, digest
 
 
