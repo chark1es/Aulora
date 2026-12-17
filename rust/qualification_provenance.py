@@ -122,7 +122,7 @@ class Provenance(unittest.TestCase):
             with (redirect_stderr(io.StringIO()) as warnings,
                   patch.dict(qualify.EXPECTED, {current.name: ("original", "patch", digest)}),
                   patch.object(sys, "argv", ["qualify.py", "--prune", "--manifest", str(manifest)]),
-                  patch.object(qualify.subprocess, "check_output", return_value=json.dumps({"target_directory": d}))):
+                  patch.object(qualify, "run_cargo", return_value=Mock(stdout=json.dumps({"target_directory": d})))):
                 qualify.run()
             self.assertIn(str(lookalike), warnings.getvalue())
             self.assertFalse(obsolete.exists())
@@ -211,7 +211,7 @@ class Provenance(unittest.TestCase):
             link_directory(target / "qualification", outside)
             metadata = json.dumps({"target_directory": str(target)})
             with (patch.object(sys, "argv", ["qualify.py", "--prune"]),
-                  patch.object(qualify.subprocess, "check_output", return_value=metadata),
+                  patch.object(qualify, "run_cargo", return_value=Mock(stdout=metadata)),
                   self.assertRaisesRegex(ValueError, "linked qualification directory")):
                 qualify.run()
             self.assertTrue(stage.is_dir())

@@ -9,6 +9,7 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+import qualify
 from presentmon import CaptureError, app_records, record_kind
 from qualification_build import CargoArtifacts, NativeRelease
 from qualification_capture import NativeSmoke, WindowsJoin
@@ -219,11 +220,11 @@ class Reduction(unittest.TestCase):
             except CaptureError:
                 kind = "malformed"
             corpus.append(f"{kind}\t{line}\n")
-        # The local Cargo command is fixed and reads synthetic records on stdin.
-        run = subprocess.run(  # nosec B603, B607
-            ["cargo", "test", "--locked", "-p", "aulora-ui-gpui", "--example", "summarize",
+        toolchain = qualify.pinned_toolchain(qualify.run_native)
+        run = qualify.run_cargo(
+            [toolchain.cargo, "test", "--locked", "-p", "aulora-ui-gpui", "--example", "summarize",
              "--", "--ignored", "--exact", "tests::shared_records"],
-            input="".join(corpus).encode(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            check=False, input="".join(corpus).encode(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.assertEqual(run.returncode, 0, run.stdout.decode(errors="replace"))
         self.assertIn(b"1 passed", run.stdout)
 

@@ -238,12 +238,15 @@ for both Cargo outputs and intermediate files. Cargo must report exactly one
 The script copies the executable, compares both SHA-256 hashes and removes
 the isolated directory. The next locked run sweeps leftovers from interrupted builds.
 
-For native releases, the script resolves `rustc` through rustup, checks its
-release against [rust-toolchain.toml](rust-toolchain.toml) and passes the
-absolute compiler path to Cargo. It clears compiler and bootstrap overrides,
-disables compiler wrappers and forces debug assertions off for
-the release profile and wildcard package override. A named package override
-can still take precedence, so every Cargo artifact must report
+Every qualification command uses rustup to resolve Cargo and rustc and
+checks both releases against [rust-toolchain.toml](rust-toolchain.toml).
+The script invokes Cargo by absolute path, sets `RUSTUP_TOOLCHAIN` to the
+pin and clears `__CARGO_*` and `RUSTC_BOOTSTRAP` from the child environment.
+
+For native releases, the script passes the absolute rustc path to Cargo.
+It clears compiler overrides, disables compiler wrappers and forces debug
+assertions off for the release profile and wildcard package override. A named
+package override can still take precedence, so every Cargo artifact must report
 `debug_assertions=false`. The native build and `--record` also query the
 copy with `--build-info` and require exactly `build,debug_assertions=0`.
 The desktop reports 1 if either the executable or the GPUI capture crate
@@ -263,18 +266,19 @@ you can manually remove legacy fixed directories (`gpui`,
 
 Build once before the three runs. The native release build requires a
 clean Rust source tree (excluding evidence) and creates a new manifest
-outside `target/`. It binds the Git commit ID, rustc version line, executable SHA-256, pristine
-and patch digests, full `patched_sha256` and `renderer_path` relative to
-`target/qualification/`. Have the owner retain a separate read-only copy immediately
-after building. Use a fresh manifest name for any rebuild and retain the old
-one. Keep HEAD fixed until all three runs have finished.
+outside `target/`. It binds the Git commit ID, Cargo and rustc version lines,
+executable SHA-256, pristine and patch digests, full `patched_sha256` and
+`renderer_path` relative to `target/qualification/`. Have the owner retain a
+separate read-only copy immediately after building. Use a fresh manifest
+name for any rebuild and retain the old one. Keep HEAD fixed until all three runs have finished.
 
 Each `--record` and `--capture` repeats verification, extraction and patching
 in a fresh directory. Both reject a missing or changed published tree
 without republishing it. They compare the saved executable hash, source
-digests, rustc version and current commit with both the local record and the retained
-manifest. Each launch copies the executable into a fresh private directory,
-checks that copy against the expected hash, runs it and removes the directory.
+digests, Cargo and rustc versions and current commit with both the local
+record and the retained manifest. Each launch copies the executable into a
+fresh private directory, checks that copy against the expected hash, runs it
+and removes the directory.
 If cleanup fails, the script warns and retries on the next locked run.
 This assumes no other process locates and modifies the private copy during launch.
 

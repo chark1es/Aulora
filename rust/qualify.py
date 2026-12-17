@@ -17,9 +17,9 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from qualification_compiler import (
+    cargo_environment,
     check_release_environment,
-    pinned_rustc,
-    release_environment,
+    pinned_toolchain,
 )
 
 # SHA-256 of the pristine tree, unified diff and published tree, respectively.
@@ -85,6 +85,10 @@ def run_native(command, *, check=True, **options):
     # Fixed tool and calibration arguments are always passed without a shell.
     # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit, python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args
     return subprocess.run(command, check=check, **options)  # nosec B603
+
+
+def run_cargo(command, *, native_release=False, **options):
+    return run_native(command, env=cargo_environment(native_release=native_release), **options)
 
 
 def real_directory(path):
@@ -303,11 +307,10 @@ def run_in_workspace(parser, args):
         parser.error("--record and --capture only apply to native release builds")
     if native_release:
         check_release_environment()
-    compiler = pinned_rustc(run_native) if native_release else None
-    # Cargo metadata uses fixed arguments from the local toolchain.
-    metadata = json.loads(subprocess.check_output(  # nosec B603, B607
-        ["cargo", "metadata", "--format-version=1", "--locked", *(compiler.config if compiler else [])],
-        env=release_environment() if native_release else None))
+    toolchain = pinned_toolchain(run_native)
+    metadata = json.loads(run_cargo(
+        [toolchain.cargo, "metadata", "--format-version=1", "--locked", *(toolchain.config if native_release else [])],
+        native_release=native_release, stdout=subprocess.PIPE).stdout)
     root = Path(metadata["target_directory"]) / "qualification"
 
     # Keep shared outputs locked through the last write. If Python dies during
@@ -316,29 +319,29 @@ def run_in_workspace(parser, args):
         if args.prune:
             prune(root, args.manifest)
         elif native_release:
-            qualify_release(parser, args, metadata, root, compiler)
+            qualify_release(parser, args, metadata, root, toolchain)
         else:
-            build(args, metadata, root, None, None)
+            build(args, metadata, root, None, toolchain)
 
 
-def qualify_release(parser, args, metadata, root, compiler):
+def qualify_release(parser, args, metadata, root, toolchain):
     manifest = external_path(args.manifest, root.parent)
     if args.record or args.capture:
         directory = external_path(args.record, root.parent) if args.record else None
-        use_release(metadata, root, manifest, directory, args.capture, compiler.version)
+        use_release(metadata, root, manifest, directory, args.capture, toolchain.versions)
         return
     if manifest.exists():
         parser.error("refusing to replace an existing build manifest")
-    build(args, metadata, root, manifest, compiler)
+    build(args, metadata, root, manifest, toolchain)
 
 
-def use_release(metadata, root, manifest, directory, capture, version):
+def use_release(metadata, root, manifest, directory, capture, versions):
     revision = source_revision()
     with tempfile.TemporaryDirectory(dir=root, prefix=STAGE_PREFIX) as tmp:
         names, _, hashes = prepare(metadata, Path(tmp), sys.platform, False)
     binary = root / ("aulora-desktop.exe" if sys.platform == "win32" else "aulora-desktop")
     hashes["source_revision"] = revision
-    hashes["rustc_version"] = version
+    hashes.update(versions)
     record = verify_record(root, names, hashes, binary, manifest)
     digest = hashes["executable_sha256"]
     if capture:
@@ -385,7 +388,7 @@ def smoke_test(binary, platform, digest):
     print("Native calibration hook reached frame 120")
 
 
-def build(args, metadata, root, manifest, compiler):
+def build(args, metadata, root, manifest, toolchain):
     revision = source_revision() if manifest is not None else None
     platform = args.target or sys.platform
     # Check all crates, patch anchors and digests before publishing any tree.
@@ -395,20 +398,20 @@ def build(args, metadata, root, manifest, compiler):
         names, features, hashes = prepare(metadata, staged, platform, args.check)
         renderer = publish_tree(root, staged, names, hashes["patched_sha256"])
     print(json.dumps(hashes), flush=True)
-    command = ["cargo", "check" if args.check else "build", "--locked",
+    command = [toolchain.cargo, "check" if args.check else "build", "--locked",
                "-p", "aulora-desktop", "--config", "paths=" + json.dumps([str(renderer)])]
     if not args.check and not args.smoke:
         command += ["--release"]
     if args.target:
         command += ["--target", args.target]
     if args.check:
-        run_native(command + features)
+        run_cargo(command + features)
         return
     command += ["--message-format=json-render-diagnostics", *features]
     with executable_directory(root) as tmp:
         if manifest is not None:
-            hashes["rustc_version"] = compiler.version
-            saved, digest = copy_release(command, tmp, compiler)
+            hashes.update(toolchain.versions)
+            saved, digest = copy_release(command, tmp, toolchain)
         else:
             saved, digest = copy_artifact(command, tmp)
         hashes["executable_sha256"] = digest
@@ -423,8 +426,7 @@ def build(args, metadata, root, manifest, compiler):
 
 
 def cargo_artifact(command, *, native_release=False):
-    env = release_environment() if native_release else None
-    output = run_native(command, stdout=subprocess.PIPE, env=env).stdout
+    output = run_cargo(command, native_release=native_release, stdout=subprocess.PIPE).stdout
     artifacts = []
     for line in output.splitlines():
         message = json.loads(line)
@@ -440,12 +442,12 @@ def cargo_artifact(command, *, native_release=False):
     return Path(artifacts[0]["executable"])
 
 
-def copy_release(command, staging, compiler):
+def copy_release(command, staging, toolchain):
     # Cargo can cache intermediate outputs separately from the final binaries.
     target = Path(tempfile.mkdtemp(dir=staging.parent, prefix=".aulora-target-"))
     try:
         options = ["--target-dir", str(target), "--config", "build.build-dir=" + json.dumps(str(target))]
-        return copy_artifact(command + compiler.config + options, staging, target)
+        return copy_artifact(command + toolchain.config + options, staging, target)
     finally:
         remove_tree(target)
 

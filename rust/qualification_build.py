@@ -11,10 +11,10 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import qualify
-from qualification_compiler import ReleaseCompiler
+from qualification_compiler import Toolchain, pinned_tool, toolchain_pin
 
 
-def cargo_fixture(root):
+def cargo_fixture(root, cargo):
     (root / "src").mkdir()
     (root / "src/main.rs").write_text("fn main() { gpui::run() }")
     (root / "dep/src").mkdir(parents=True)
@@ -25,11 +25,11 @@ def cargo_fixture(root):
     manifest = root / "Cargo.toml"
     manifest.write_text(package.replace("gpui", "aulora-desktop") +
                         '[dependencies]\ngpui={path="dep"}\n[profile.release]\ndebug-assertions=true\n')
-    return ["cargo", "build", "--offline", "--release", "--message-format=json",
+    return [cargo, "build", "--offline", "--release", "--message-format=json",
             "--manifest-path", str(manifest)]
 
 
-def selective_shim(root, compiler):
+def selective_shim(root, toolchain):
     source = root / "shim.rs"
     source.write_text("""
 fn main() {
@@ -43,7 +43,7 @@ fn main() {
 }
 """)
     shim = root / ("shim.exe" if sys.platform == "win32" else "shim")
-    qualify.run_native([compiler.path, source, "-o", shim])
+    qualify.run_native([toolchain.rustc, source, "-o", shim])
     return str(shim)
 
 
@@ -55,13 +55,35 @@ def artifact(binary, kind="bin", debug=False):
 
 
 class CargoArtifacts(unittest.TestCase):
-    def test_wrong_or_missing_compiler_release(self):
-        path = str(Path.cwd() / "rustc")
-        for report in ("", "rustc 1.0.0\nrelease: 1.0.0", "rustc 1.100.0 (test)\nrelease: 1.99.0"):
-            with (self.subTest(report=report),
-                  patch.object(qualify, "run_native", side_effect=[Mock(stdout=path), Mock(stdout=report)]),
-                  self.assertRaisesRegex(ValueError, "expected pinned rustc")):
-                qualify.pinned_rustc(qualify.run_native)
+    def test_wrong_or_missing_tool_release(self):
+        for name in ("rustc", "cargo"):
+            path = str(Path.cwd() / name)
+            for report in ("", f"{name} 1.0.0 (test)\nrelease: {toolchain_pin()}",
+                           f"{name} {toolchain_pin()} (test)\nrelease: 1.99.0"):
+                run = Mock(side_effect=[Mock(stdout=path, returncode=0), Mock(stdout=report)])
+                with self.subTest(report=report, name=name), self.assertRaisesRegex(ValueError, f"expected pinned {name}"):
+                    pinned_tool(run, name)
+
+    def test_missing_rustup_or_toolchain(self):
+        with self.assertRaisesRegex(SystemExit, "rustup is required"):
+            qualify.pinned_toolchain(Mock(side_effect=FileNotFoundError))
+        with self.assertRaisesRegex(SystemExit, f"rustup toolchain install {toolchain_pin()}"):
+            qualify.pinned_toolchain(Mock(return_value=Mock(returncode=1)))
+
+    def test_cargo_ignores_toolchain_override(self):
+        run = qualify.run_native
+        installed = run(["rustup", "toolchain", "list"], capture_output=True, text=True).stdout.splitlines()
+        alternatives = (line.split()[0] for line in sorted(installed) if not line.startswith(toolchain_pin()))
+        other = next(alternatives, "missing")
+        with patch.dict(os.environ, RUSTUP_TOOLCHAIN=other, __CARGO_TEST_OTHER="test"):
+            toolchain = qualify.pinned_toolchain(run)
+            expected = run(["rustup", "which", "cargo", "--toolchain", toolchain_pin()],
+                           capture_output=True, encoding="utf-8")
+            self.assertEqual(toolchain.cargo, expected.stdout.strip())
+            for release in (False, True):
+                env = qualify.cargo_environment(native_release=release)
+                self.assertEqual(env["RUSTUP_TOOLCHAIN"], toolchain_pin())
+                self.assertNotIn("__CARGO_TEST_OTHER", env)
 
     def test_requires_one_bin_executable(self):
         valid = artifact("app")
@@ -86,28 +108,47 @@ class CargoArtifacts(unittest.TestCase):
             binary.write_bytes(b"stale")
             with (patch.object(qualify, "run_native", return_value=Mock(stdout=artifact(binary))),
                   self.assertRaisesRegex(ValueError, "outside isolated")):
-                qualify.copy_release(["cargo", "build"], stage, ReleaseCompiler("rustc", "test"))
+                qualify.copy_release(["cargo", "build"], stage, Toolchain("rustc", "test", "cargo", "test"))
             self.assertEqual(set(Path(d).iterdir()), {stage, binary})
+
+    def test_cargo_rejects_unstable_profile_rustflags(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d).resolve()
+            stage = root / "stage"
+            stage.mkdir()
+            (root / "config.toml").write_text(
+                '[unstable]\nprofile-rustflags=true\n'
+                '[profile.release.package.gpui]\nrustflags=["-Cdebug-assertions=on"]\n')
+            capture = partial(qualify.run_native, stderr=qualify.subprocess.PIPE)
+            toolchain = qualify.pinned_toolchain(qualify.run_native)
+            command = cargo_fixture(root, toolchain.cargo)
+            for key, value in (("RUSTC_BOOTSTRAP", "1"), ("__CARGO_TEST_CHANNEL_OVERRIDE_DO_NOT_USE_THIS", "nightly")):
+                with (self.subTest(key=key), patch.dict(os.environ, {key: value}, CARGO_HOME=str(root)),
+                      patch.object(qualify, "run_native", capture),
+                      self.assertRaises(qualify.subprocess.CalledProcessError) as failure):
+                    self.assertNotIn(key, qualify.cargo_environment(native_release=True))
+                    qualify.copy_release(command, stage, toolchain)
+                self.assertIn(b"profile-rustflags", failure.exception.stderr)
 
     def test_cargo_overrides_and_wrappers(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d).resolve()
             stage = root / "stage"
             stage.mkdir()
-            command = cargo_fixture(root)
+            toolchain = qualify.pinned_toolchain(qualify.run_native)
+            command = cargo_fixture(root, toolchain.cargo)
             config = root / "config.toml"
             settings = ('[profile.release.package."*"]\ndebug-assertions=true\n'
                         '[build]\nrustc-wrapper="missing-wrapper"\nrustc-workspace-wrapper="missing-wrapper"\n'
                         f'build-dir={json.dumps(str(root / "shared"))}\n')
-            compiler = qualify.pinned_rustc(qualify.run_native)
-            shim = selective_shim(root, compiler)
+            shim = selective_shim(root, toolchain)
             env = {"CARGO_HOME": str(root), "RUSTC_WRAPPER": "missing-wrapper",
                    "RUSTC_WORKSPACE_WRAPPER": "missing-wrapper",
                    "CARGO_BUILD_RUSTC_WRAPPER": "missing-wrapper",
                    "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER": "missing-wrapper",
                    "CARGO_PROFILE_RELEASE_PACKAGE_GPUI_DEBUG_ASSERTIONS": "true"}
-            with patch.dict(os.environ, env, REAL_RUSTC=compiler.path):
-                self.assertEqual(set(qualify.release_environment()).intersection(env), {"CARGO_HOME"})
+            with patch.dict(os.environ, env, REAL_RUSTC=toolchain.rustc):
+                self.assertEqual(set(qualify.cargo_environment(native_release=True)).intersection(env), {"CARGO_HOME"})
                 for overrides, extra in (
                     ({"RUSTC": shim}, ""),
                     ({"CARGO_BUILD_RUSTC": shim}, ""),
@@ -115,31 +156,23 @@ class CargoArtifacts(unittest.TestCase):
                 ):
                     with self.subTest(overrides=overrides), patch.dict(os.environ, overrides):
                         config.write_text(settings + extra)
-                        self.assertTrue(qualify.release_environment().keys().isdisjoint(overrides))
-                        saved, digest = qualify.copy_release(command, stage, compiler)
+                        self.assertTrue(qualify.cargo_environment(native_release=True).keys().isdisjoint(overrides))
+                        saved, digest = qualify.copy_release(command, stage, toolchain)
                         qualify.check_build_info(saved, digest)
                         self.assertFalse((root / "shared").exists())
-                config.write_text(settings + '[unstable]\nprofile-rustflags=true\n'
-                                  '[profile.release.package.gpui]\nrustflags=["-Cdebug-assertions=on"]\n')
-                capture = partial(qualify.run_native, stderr=qualify.subprocess.PIPE)
-                with (patch.dict(os.environ, RUSTC_BOOTSTRAP="1"), patch.object(qualify, "run_native", capture),
-                      self.assertRaises(qualify.subprocess.CalledProcessError) as failure):
-                    self.assertNotIn("RUSTC_BOOTSTRAP", qualify.release_environment())
-                    qualify.copy_release(command, stage, compiler)
-                self.assertIn(b"profile-rustflags", failure.exception.stderr)
                 config.write_text(settings + '[profile.release.package.gpui]\ndebug-assertions=true\n')
                 with self.assertRaisesRegex(ValueError, "debug_assertions=false for gpui"):
-                    qualify.copy_release(command, stage, compiler)
+                    qualify.copy_release(command, stage, toolchain)
                 config.write_text(settings)
-                self.check_host_flags(command, stage, compiler)
+                self.check_host_flags(command, stage, toolchain)
 
-    def check_host_flags(self, command, stage, compiler):
-        host = qualify.run_native([compiler.path, "--print", "host-tuple"], capture_output=True, text=True)
+    def check_host_flags(self, command, stage, toolchain):
+        host = qualify.run_native([toolchain.rustc, "--print", "host-tuple"], capture_output=True, text=True)
         key = "CARGO_TARGET_" + host.stdout.strip().upper().replace("-", "_") + "_RUSTFLAGS"
         with patch.dict(os.environ, {key: "-Cdebug-assertions=on"}):
             with self.assertRaisesRegex(ValueError, key):
                 qualify.check_release_environment()
-            saved, digest = qualify.copy_release(command, stage, compiler)
+            saved, digest = qualify.copy_release(command, stage, toolchain)
             with self.assertRaisesRegex(ValueError, "debug_assertions=0"):
                 qualify.check_build_info(saved, digest)
 
@@ -179,12 +212,18 @@ class NativeRelease(unittest.TestCase):
         self.enterContext(redirect_stdout(io.StringIO()))
         self.revision = self.enterContext(patch.object(qualify, "source_revision", return_value="a" * 40))
         self.enterContext(patch.object(qualify, "prepare", side_effect=prepare))
-        self.compiler = ReleaseCompiler(str(directory / "pinned rustc"), "rustc 1.100.0 (test)")
-        self.enterContext(patch.object(qualify, "pinned_rustc", return_value=self.compiler))
-        self.metadata = self.enterContext(patch.object(qualify.subprocess, "check_output",
-                                                       return_value=json.dumps({"target_directory": str(target)})))
+        self.toolchain = Toolchain(str(directory / "pinned rustc"), "rustc 1.100.0 (test)",
+                                   str(directory / "pinned cargo"), "cargo 1.100.0 (test)")
+        self.enterContext(patch.object(qualify, "pinned_toolchain", return_value=self.toolchain))
+        self.metadata = Mock(return_value=Mock(stdout=json.dumps({"target_directory": str(target)})))
+        self.native = Mock(side_effect=self.launch)
         self.enterContext(patch.object(Path, "open", checked_open))
-        self.native = self.enterContext(patch.object(qualify, "run_native", side_effect=self.launch))
+        self.enterContext(patch.object(qualify, "run_native", self.dispatch))
+
+    def dispatch(self, command, **options):
+        if command[:2] == [self.toolchain.cargo, "metadata"]:
+            return self.metadata(command, **options)
+        return self.native(command, **options)
 
     def check_locked(self):
         with self.assertRaisesRegex(SystemExit, qualify.LOCK_BUSY), qualify.qualification_directory(self.root):
@@ -192,7 +231,7 @@ class NativeRelease(unittest.TestCase):
 
     def launch(self, command, **options):
         self.check_locked()
-        if command[0] == "cargo":
+        if command[0] == self.toolchain.cargo:
             self.assertIn("--message-format=json-render-diagnostics", command)
             target = Path(command[command.index("--target-dir") + 1])
             self.assertEqual(target.parent, self.root)
@@ -216,6 +255,16 @@ class NativeRelease(unittest.TestCase):
         with patch.object(sys, "argv", ["qualify.py", "--manifest", str(self.manifest), *args]):
             qualify.run()
 
+    def test_check_uses_pinned_cargo(self):
+        self.native.side_effect = None
+        with (patch.object(sys, "argv", ["qualify.py", "--check"]),
+              patch.dict(os.environ, RUSTUP_TOOLCHAIN="nightly", __CARGO_TEST_OTHER="test")):
+            qualify.run()
+        for call, action in ((self.metadata.call_args, "metadata"), (self.native.call_args, "check")):
+            self.assertEqual(call.args[0][:2], [self.toolchain.cargo, action])
+            self.assertEqual(call.kwargs["env"]["RUSTUP_TOOLCHAIN"], toolchain_pin())
+            self.assertNotIn("__CARGO_TEST_OTHER", call.kwargs["env"])
+
     def test_copy_mismatch(self):
         with (patch.object(qualify.shutil, "copyfile", side_effect=lambda src, dst, **kw: dst.write_bytes(b"short")),
               self.assertRaisesRegex(ValueError, "binary changed")):
@@ -230,8 +279,10 @@ class NativeRelease(unittest.TestCase):
         renderer = self.root / record["renderer_path"]
         build, info = self.native.call_args_list
         for command in (self.metadata.call_args.args[0], build.args[0]):
-            self.assertIn("build.rustc=" + json.dumps(self.compiler.path, ensure_ascii=False), command)
-        self.assertEqual(record["rustc_version"], self.compiler.version)
+            self.assertEqual(command[0], self.toolchain.cargo)
+            self.assertIn("build.rustc=" + json.dumps(self.toolchain.rustc, ensure_ascii=False), command)
+        self.assertEqual(record["cargo_version"], self.toolchain.cargo_version)
+        self.assertEqual(record["rustc_version"], self.toolchain.rustc_version)
         self.assertIn("paths=" + json.dumps([str(renderer)]), build.args[0])
         self.assertFalse(self.targets[0].exists())
         self.assertFalse(info.args[0][0].parent.exists())
@@ -270,12 +321,14 @@ class NativeRelease(unittest.TestCase):
         with qualify.qualification_directory(self.root):
             self.assertFalse(list(self.root.glob(qualify.STAGE_PREFIX + "*")))
 
-    def test_record_rejects_changed_compiler_version(self):
+    def test_record_rejects_changed_tool_versions(self):
         self.invoke()
-        changed = self.compiler._replace(version="rustc 1.100.0 (different build)")
-        with patch.object(qualify, "pinned_rustc", return_value=changed), self.assertRaisesRegex(ValueError, "build.json"):
-            self.invoke("--record", str(self.run_dir))
-        self.assertFalse((self.run_dir / "build.json").exists())
+        for name in ("rustc_version", "cargo_version"):
+            changed = self.toolchain._replace(**{name: "different build"})
+            with (self.subTest(name=name), patch.object(qualify, "pinned_toolchain", return_value=changed),
+                  self.assertRaisesRegex(ValueError, "build.json")):
+                self.invoke("--record", str(self.run_dir))
+            self.assertFalse((self.run_dir / "build.json").exists())
 
     def test_swap_after_hash_does_not_change_launch(self):
         self.invoke()
