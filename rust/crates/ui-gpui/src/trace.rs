@@ -51,7 +51,7 @@ impl Trace {
     }
     pub fn tick(
         &mut self,
-        now: Instant,
+        mut now: Instant,
         workspace: &mut Workspace,
         list: &ListState,
         width: f32,
@@ -78,16 +78,20 @@ impl Trace {
                 w.remove_window();
                 return None;
             };
+            // Start in the submission clock domain, before tagging this very
+            // render. Waiting for another animation callback would lose a slot.
+            now = Instant::now();
+            eprintln!("capture-start,{}", capture.elapsed_ns());
             CAPTURE.set(Some(capture));
             eprintln!("window=1 surface_generation=1");
-            self.start = Instant::now();
+            self.start = now;
             self.warmed = true;
-            w.request_animation_frame();
-            return None;
         }
         if let Some(id) = FRAME.take() {
             eprintln!("capture-error,missing renderer hook or skipped submission,{id}");
-            eprintln!("Build with python3 qualify.py and run the release executable directly.");
+            eprintln!(
+                "Build with python3 qualify.py --manifest PATH and run the release executable directly."
+            );
             CAPTURE.set(None);
             self.done = true;
             w.remove_window();
@@ -96,7 +100,7 @@ impl Trace {
         with_capture(|capture| capture.poll());
         let seconds = if self.calibration { 10 } else { 300 };
         let elapsed = (now - self.start).as_secs_f32();
-        // Keep animating past the first displayed frame + schedule. The
+        // Keep animating past the scheduled end. The
         // reducer verifies actual coverage before accepting a trace.
         if elapsed >= (seconds + 2) as f32 {
             if elapsed < (seconds + 3) as f32 {

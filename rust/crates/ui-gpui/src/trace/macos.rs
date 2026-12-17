@@ -41,6 +41,10 @@ impl Presentation {
             })
         }
     }
+    pub fn elapsed_ns(&self) -> u64 {
+        // SAFETY: Core Animation's monotonic clock takes no arguments.
+        ((unsafe { CACurrentMediaTime() } - self.epoch) * 1e9).round() as u64
+    }
     pub fn poll(&mut self) {}
 }
 
@@ -67,7 +71,7 @@ unsafe extern "C" fn aulora_drawable(drawable: *const c_void) {
         });
         unsafe {
             (*drawable.cast::<Drawable>()).addPresentedHandler(RcBlock::as_ptr(&handler));
-            let ns = ((CACurrentMediaTime() - epoch) * 1e9).round() as u64;
+            let ns = capture.elapsed_ns();
             eprintln!("submit,{id},{ns}");
         }
     });

@@ -2,11 +2,94 @@
 import argparse
 import difflib
 import hashlib
+import io
 import json
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tarfile
+import tempfile
+import tomllib
+
+# SHA-256 of unmodified trees and unified diffs, respectively.
+EXPECTED = {
+    "gpui_platform_apple": (
+        "d0e4a5f65b5621e767343b9e37ae59c28c8445f0497021c80fcfd0c31ca6a6d9",
+        "b1296b94531a02fd27c07de848ed012f98a3750c5f5e541a8a9ba7c90a67d945"),
+    "gpui_platform_apple-cross": (
+        "d0e4a5f65b5621e767343b9e37ae59c28c8445f0497021c80fcfd0c31ca6a6d9",
+        "435e8881b702a62234e4dc18e3f0dcb62fbeb3cb4a41864f56253bc89894f584"),
+    "gpui_renderer_d3d11": (
+        "1be88427f24d3558dd32a022ed9913ff7d01edde81edd4bb88e0267f70f80613",
+        "df3e5635650411b98afc173880d4cf3f092f043fd865fd8982b77311f66ac326"),
+    "gpui_renderer_wgpu": (
+        "c8ba384ef0db19f92fe8fd2ba5bad878cf9d8f195c9b095922c9a5f3046f2680",
+        "3e5d9013f6d5997ebce5abd524ff1217424560d60648fa54daea2be6f3bb59b6"),
+}
+
+
+def extract(package, lock, root):
+    name = package["name"]
+    version = package["version"]
+    entry, = (p for p in lock["package"] if p["name"] == name
+              and p["version"] == version and p["source"] == package["source"])
+    source = Path(package["manifest_path"]).parent
+    stem = f"{name}-{version}"
+    archive = source.parents[2] / "cache" / source.parent.name / (stem + ".crate")
+    data = archive.read_bytes()
+    if hashlib.sha256(data).hexdigest() != entry["checksum"]:
+        raise ValueError(f"{stem} archive differs from Cargo.lock")
+    # Verify and unpack the same bytes. Never read the mutable registry/src tree.
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
+        if not all(m.name.startswith(stem + "/") and (m.isfile() or m.isdir()) for m in tar):
+            raise ValueError(f"invalid archive layout for {stem}")
+        with tempfile.TemporaryDirectory(dir=root) as temp:
+            tar.extractall(temp, filter="data")
+            dest = root / name
+            if dest.exists():
+                shutil.rmtree(dest)
+            (Path(temp) / stem).rename(dest)
+
+
+def tree_hash(root, names):
+    digest = hashlib.sha256()
+    for name in names:
+        for path in sorted((root / name).rglob("*"), key=lambda p: p.as_posix()):
+            if path.is_symlink():
+                raise ValueError("unexpected link in renderer tree")
+            if path.is_file():
+                digest.update(path.relative_to(root).as_posix().encode() + b"\0")
+                digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
+def source_revision():
+    changes = subprocess.check_output(
+        ["git", "status", "--porcelain", "--", ".", ":(exclude)evidence"])
+    if changes:
+        raise ValueError("commit Rust source changes before qualification")
+    return subprocess.check_output(["git", "rev-parse", "--verify", "HEAD^{commit}"], text=True).strip()
+
+
+def external_path(path, target):
+    path = path.resolve()
+    if path.is_relative_to(target.resolve()):
+        raise ValueError("retain the build manifest and run evidence outside target/")
+    return path
+
+
+def verify_record(root, fresh, names, hashes, binary, manifest):
+    if tree_hash(root, names) != tree_hash(fresh, names):
+        raise ValueError("patched renderer tree changed")
+    hashes["executable_sha256"] = hashlib.sha256(binary.read_bytes()).hexdigest()
+    if hashes["executable_sha256"] != hashlib.sha256((root / binary.name).read_bytes()).hexdigest():
+        raise ValueError("instrumented binary changed")
+    if hashes != json.loads((root / "build.json").read_bytes()):
+        raise ValueError("build.json differs from recomputed hashes")
+    if hashes != json.loads(manifest.read_bytes()):
+        raise ValueError("owner's build manifest differs from executable or source revision")
+    return json.dumps(hashes, indent=2, sort_keys=True) + "\n"
 
 
 def run():
@@ -15,28 +98,91 @@ def run():
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--smoke", action="store_true", help="native debug build and hook exercise")
     parser.add_argument("--record", type=Path, help="verify binary and save build hashes in a run directory")
+    parser.add_argument("--manifest", type=Path, help="owner-retained native release manifest outside target/")
     args = parser.parse_args()
     if args.smoke and (args.target or args.check):
         parser.error("smoke requires a native build")
+    native_release = not (args.target or args.check or args.smoke)
+    if native_release != bool(args.manifest):
+        parser.error("--manifest PATH is required only for native release builds and --record")
     platform = args.target or sys.platform
     metadata = json.loads(subprocess.check_output(
         ["cargo", "metadata", "--format-version=1", "--locked"]))
     root = Path(metadata["target_directory"]) / "qualification"
 
+    if args.record and (args.target or args.check or args.smoke):
+        parser.error("--record only applies to native release builds")
+    if native_release:
+        manifest = external_path(args.manifest, root.parent)
+        if args.record:
+            external_path(args.record, root.parent)
+        elif manifest.exists():
+            parser.error("refusing to replace an existing build manifest")
+        revision = source_revision()
+    root.mkdir(parents=True, exist_ok=True)
     if args.record:
-        if args.target or args.check or args.smoke:
-            parser.error("--record only applies to native release builds")
-        binary = root.parent / "release" / ("aulora-desktop.exe" if sys.platform == "win32" else "aulora-desktop")
-        record = (root / "build.json").read_bytes()
-        if json.loads(record)["executable_sha256"] != hashlib.sha256(binary.read_bytes()).hexdigest():
-            sys.exit("instrumented binary changed")
+        with tempfile.TemporaryDirectory(dir=root) as tmp:
+            names, _, _, hashes = prepare(metadata, Path(tmp), platform, False)
+            binary = root.parent / "release" / ("aulora-desktop.exe" if sys.platform == "win32" else "aulora-desktop")
+            hashes["source_revision"] = revision
+            record = verify_record(root, Path(tmp), names, hashes, binary, manifest)
         with (args.record / "build.json").open("xb") as output:
-            output.write(record)
-        print(record.decode(), end="")
+            output.write(record.encode())
+        print(record, end="")
         return
 
+    _, renderer, features, hashes = prepare(metadata, root, platform, args.check)
+    print(json.dumps(hashes), flush=True)
+    command = ["cargo", "check" if args.check else "build", "--locked",
+               "-p", "aulora-desktop", "--config", "paths=" + json.dumps([str(renderer)])]
+    if not args.check and not args.smoke:
+        command += ["--release"]
+    if args.target:
+        command += ["--target", args.target]
+    subprocess.run(command + features, check=True)
+    if not args.check:
+        exe = "aulora-desktop.exe" if platform == "win32" or "windows" in platform else "aulora-desktop"
+        profile = "debug" if args.smoke else "release"
+        binary = root.parent / (args.target or "") / profile / exe
+        hashes["executable_sha256"] = hashlib.sha256(binary.read_bytes()).hexdigest()
+        if native_release:
+            if source_revision() != revision:
+                raise ValueError("source revision changed during build")
+            hashes["source_revision"] = revision
+        record = json.dumps(hashes, indent=2, sort_keys=True) + "\n"
+        print(record, end="")
+        if args.smoke:
+            result = subprocess.run([binary, "--calibrate"], capture_output=True, timeout=60, check=True)
+            log = result.stderr.decode(errors="replace")
+            if ("capture-error" in log or "capture-start," not in log or "submit,120," not in log or "10s · " not in log
+                    or (platform != "win32" and "present," not in log)):
+                raise RuntimeError("native hook smoke failed: " + log[:1024])
+            print("Native calibration hook reached frame 120")
+        else:
+            shutil.copyfile(binary, root / binary.name)
+            (root / "build.json").write_bytes(record.encode())
+            if native_release:
+                with manifest.open("xb") as output:
+                    output.write(record.encode())
+
+
+def prepare(metadata, root, platform, check):
+    lock = tomllib.loads(Path("Cargo.lock").read_text(encoding="utf-8"))
+    if "darwin" in platform:
+        names = ["gpui", "gpui_platform_apple"]  # sibling for the shader binding generator
+    elif "windows" in platform or platform == "win32":
+        names = ["gpui_renderer_d3d11"]
+    elif "linux" in platform:
+        names = ["gpui_renderer_wgpu"]
+    else:
+        raise ValueError("unsupported desktop")
+    for name in names:
+        package, = (p for p in metadata["packages"]
+                    if p["name"] == name and p["version"] == "0.3.0")
+        extract(package, lock, root)
+    renderer = root / names[-1]
+    pristine = tree_hash(root, names)
     features = []
-    pristine = hashlib.sha256()
     patch = hashlib.sha256()
 
     def edit(path, content):
@@ -47,24 +193,9 @@ def run():
         patch.update("".join(diff).encode())
         path.write_bytes(content.encode())
 
-    def copy(name):
-        package, = (p for p in metadata["packages"]
-                    if p["name"] == name and p["version"] == "0.3.0")
-        source = Path(package["manifest_path"]).parent
-        dest = root / name
-        if dest.exists():
-            shutil.rmtree(dest)
-        shutil.copytree(source, dest)
-        for path in sorted(dest.rglob("*"), key=lambda p: p.as_posix()):
-            if path.is_file() and path.name != ".cargo-ok":
-                pristine.update(path.relative_to(root).as_posix().encode() + b"\0")
-                pristine.update(hashlib.sha256(path.read_bytes()).digest())
-        return dest
-
-    if "darwin" in platform:
-        copy("gpui")  # sibling for the Apple shader binding generator
-        renderer = copy("gpui_platform_apple")
-        if args.check and sys.platform != "darwin":
+    cross = renderer.name == "gpui_platform_apple" and check and sys.platform != "darwin"
+    if renderer.name == "gpui_platform_apple":
+        if cross:
             # GPUI gates its portable header generator on the build host.
             # Cross-check real runtime shader sources without invoking xcrun.
             build = renderer / "build.rs"
@@ -86,8 +217,7 @@ def run():
         unsafe { aulora_drawable(std::ptr::from_ref(tracked).cast()); }
 """
         replacement = hook + anchor
-    elif "windows" in platform or platform == "win32":
-        renderer = copy("gpui_renderer_d3d11")
+    elif renderer.name == "gpui_renderer_d3d11":
         src = renderer / "src/directx_renderer.rs"
         anchor = """        let result = unsafe {
             self.resources
@@ -106,45 +236,22 @@ def run():
             aulora_present(raw, if result.0 == 0 { 1 } else { 2 });
             result
         };"""
-    elif "linux" in platform:
-        renderer = copy("gpui_renderer_wgpu")
+    else:
         src = renderer / "src/wgpu_renderer.rs"
         anchor = "        core.resources.queue.present(frame);"
         replacement = """
         unsafe extern "C" { fn aulora_wayland_submit(); }
         unsafe { aulora_wayland_submit(); }
 """ + anchor
-    else:
-        parser.error("unsupported desktop")
     code = src.read_text(encoding="utf-8")
     if code.count(anchor) != 1:
         raise RuntimeError(f"ambiguous submission boundary in {src}")
     edit(src, code.replace(anchor, replacement))
-    hashes = {"pristine_sha256": pristine.hexdigest(), "patch_sha256": patch.hexdigest()}
-    print(json.dumps(hashes), flush=True)
-    command = ["cargo", "check" if args.check else "build", "--locked",
-               "-p", "aulora-desktop", "--config", "paths=" + json.dumps([str(renderer)])]
-    if not args.check and not args.smoke:
-        command += ["--release"]
-    if args.target:
-        command += ["--target", args.target]
-    subprocess.run(command + features, check=True)
-    if not args.check:
-        exe = "aulora-desktop.exe" if platform == "win32" or "windows" in platform else "aulora-desktop"
-        profile = "debug" if args.smoke else "release"
-        binary = root.parent / (args.target or "") / profile / exe
-        hashes["executable_sha256"] = hashlib.sha256(binary.read_bytes()).hexdigest()
-        record = json.dumps(hashes, indent=2) + "\n"
-        print(record, end="")
-        if args.smoke:
-            result = subprocess.run([binary, "--calibrate"], capture_output=True, timeout=60, check=True)
-            log = result.stderr.decode(errors="replace")
-            if ("capture-error" in log or "submit,120," not in log or "10s · " not in log
-                    or (platform != "win32" and "present," not in log)):
-                raise RuntimeError("native hook smoke failed: " + log[:1024])
-            print("Native calibration hook reached frame 120")
-        else:
-            (root / "build.json").write_bytes(record.encode())
+    hashes = {"pristine_sha256": pristine, "patch_sha256": patch.hexdigest()}
+    key = renderer.name + ("-cross" if cross else "")
+    if (pristine, patch.hexdigest()) != EXPECTED[key]:
+        raise ValueError(f"unexpected renderer or patch digest for {key}")
+    return names, renderer, features, hashes
 
 
 if __name__ == "__main__":

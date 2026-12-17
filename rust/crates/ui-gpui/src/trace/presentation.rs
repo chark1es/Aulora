@@ -23,6 +23,7 @@ struct Events {
     clock: Option<ClockId>,
     epoch: u64,
     output: Option<u32>,
+    identified: std::collections::HashSet<usize>,
 }
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Events {
     fn event(
@@ -69,6 +70,9 @@ impl Dispatch<feedback::WpPresentationFeedback, usize> for Events {
                 if *state.output.get_or_insert(output) != output {
                     eprintln!("capture-error,Wayland output changed,{id}");
                 }
+                if output != 0 {
+                    state.identified.insert(*id);
+                }
                 eprintln!("output,{id},{output}");
             }
             feedback::Event::Presented {
@@ -82,6 +86,12 @@ impl Dispatch<feedback::WpPresentationFeedback, usize> for Events {
                 ..
             } => {
                 let bits: u32 = flags.into();
+                if bits & 7 != 7 {
+                    eprintln!("capture-error,Wayland missing vsync or hardware flags,{id}");
+                }
+                if !state.identified.remove(id) {
+                    eprintln!("capture-error,Wayland missing output,{id}");
+                }
                 eprintln!("flags,{id},{bits}");
                 let sec = (u64::from(tv_sec_hi) << 32) | u64::from(tv_sec_lo);
                 let seq = (u64::from(seq_hi) << 32) | u64::from(seq_lo);
@@ -115,9 +125,9 @@ impl Presentation {
                 .ok()?;
         let surface = WlSurface::from_id(&conn, id).ok()?;
         let (globals, mut queue) = registry_queue_init::<Events>(&conn).ok()?;
-        let Ok(protocol) = globals.bind::<wp::WpPresentation, _, _>(&queue.handle(), 1..=2, ())
+        let Ok(protocol) = globals.bind::<wp::WpPresentation, _, _>(&queue.handle(), 2..=2, ())
         else {
-            eprintln!("capture-error,wp_presentation unavailable");
+            eprintln!("capture-error,wp_presentation v2 required");
             return None;
         };
         eprintln!("wp_presentation version {}", protocol.version());
@@ -136,19 +146,17 @@ impl Presentation {
             events,
         })
     }
+    pub fn elapsed_ns(&self) -> u64 {
+        let now = clock_gettime(self.events.clock.unwrap());
+        now.tv_sec as u64 * 1_000_000_000 + now.tv_nsec as u64 - self.events.epoch
+    }
     pub fn poll(&mut self) {
         if let Err(err) = self.queue.dispatch_pending(&mut self.events) {
             eprintln!("capture-error,presentation queue,{err}");
         }
     }
     pub fn request(&self, id: usize) {
-        let Some(clock) = self.events.clock else {
-            eprintln!("capture-error,Wayland clock unavailable,{id}");
-            return;
-        };
-        let now = clock_gettime(clock);
-        let ns = now.tv_sec as u64 * 1_000_000_000 + now.tv_nsec as u64;
-        eprintln!("submit,{id},{}", ns - self.events.epoch);
+        eprintln!("submit,{id},{}", self.elapsed_ns());
         self.protocol
             .feedback(&self.surface, &self.queue.handle(), id);
     }

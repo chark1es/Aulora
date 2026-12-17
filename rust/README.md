@@ -53,6 +53,14 @@ IME pass has been recorded. Both D10 digests match the working tree. The baselin
 still needs a committed architecture and a verified commit ID. Cross-checking Rust types cannot establish what a compositor presented
 or what a reader spoke.
 
+### Threat model
+
+Qualification assumes an honest operator following the runbook on their own
+hardware. The importers and reducer check record format, completeness and
+consistency. Retained evidence is editable text and the build manifest is
+unsigned. Deliberate evidence editing, including padding a run with plausible
+render samples and rewriting its summary, is outside this threat model.
+
 ### Diagnostic evidence only
 
 The [GPUI tests](evidence/m0a/gpui.txt) exercise the synthetic focus, reader
@@ -66,12 +74,21 @@ WSLg diagnostics use Debian 13 under WSLg 1.0.79, Weston Wayland at 60 Hz,
 16,666,666 ns and zero sequence numbers. These results measure Weston,
 with no physical scanout evidence.
 
-The [anchored rerun](evidence/m0a/wslg-anchored/) starts at slot zero,
+The historical [anchored rerun](evidence/m0a/wslg-anchored/) starts at slot zero,
 recovers six empty slots around the calibration pause and records **7,089
 misses in 18,000 slots** with render p95 13.373757 ms. All 603 live focus
 observations matched. The requested 16 ms steps took 16.230–85.281 ms.
 Compilation and tests overlapped the trace. All presentation flags were zero.
-These software estimates cannot qualify the desktop.
+These software estimates cannot qualify the desktop. The current reducer
+rejects both anchored CSVs during the refresh drift and phase check, even
+in diagnostic mode.
+
+The [WSLg v2 check](evidence/m0a/wslg-v2-check.txt)
+stopped at `capture-error,wp_presentation v2 required` and the reducer
+returned failure. This session offers v1, so no new frame timings or flags
+were available. The GPUI integration replay matched all 603 observations.
+Its 200 scheduled 16 ms steps took 16.153–17.436 ms. Native input delivery
+remains unverified.
 
 The earlier 2026-12-16 [submission-hook diagnostic](evidence/m0a/wslg-submission.csv)
 recorded 15,860 app frames, render p95 7.528606 ms, 2,141/18,000 misses,
@@ -88,7 +105,8 @@ The [previous run](evidence/m0a/wslg.csv) recorded 16,465 frames, p95
 6.869 ms, 1,537 misses and a longest gap of four. The
 [development run](evidence/m0a/wslg-development.csv) overlapped compilation
 and recorded 8,354 frames, p95 5.242 ms and 9,647 misses. Use the reducer
-with 60 Hz to verify their archived indices. Legacy mode cannot qualify a run.
+with `--diagnostic 60 0.01` to verify their archived indices. Legacy mode
+cannot qualify a run.
 
 ## Reference-hardware qualification runbook
 
@@ -140,7 +158,7 @@ and [evidence requirements](../docs/rust-redesign/architecture.md#reproducible-e
   Chinese Pinyin and Traditional Chinese input and Microsoft Korean IME.
   Use elevated Git Bash for the byte-oriented capture commands below.
 - **Native Linux** — Use GNOME on Wayland (Mutter), hardware Vulkan,
-  `wp_presentation` and an active AT-SPI bus. On Debian 13 install the build
+  `wp_presentation` v2 and an active AT-SPI bus. On Debian 13 install the build
   dependencies above and run
 
   ```sh
@@ -158,14 +176,14 @@ and [evidence requirements](../docs/rust-redesign/architecture.md#reproducible-e
   screen reading for the reader case and launch Orca and Accerciser.
   Reject X11, XWayland, WSLg and software rendering for qualification.
 
-Install rustup, Python 3 and cargo-deny 0.22.3 everywhere. Install Noto CJK
+Install rustup, Python 3.12+ and cargo-deny 0.22.3 everywhere. Install Noto CJK
 fonts where needed and confirm the corpus displays without missing glyphs.
 
 ### 3. Build and prepare the run
 
 Use Bash on macOS and Linux or elevated Git Bash on Windows. On Windows put
 [PresentMon-2.4.1-x64.exe](https://github.com/GameTechDev/PresentMon/releases/tag/v2.4.1)
-on PATH. Use Python 3.10+. Run the workspace checks above first.
+on PATH. Run the workspace checks above first.
 
 ```sh
 set -euo pipefail
@@ -177,30 +195,49 @@ case "$(uname -s)" in
 esac
 cargo build --locked -p aulora-ui-gpui --examples
 "$py" -B -m unittest test_qualification
-"$py" qualify.py
+mkdir -p "evidence/m0a/$os"
+manifest="evidence/m0a/$os/build-$(git rev-parse HEAD).json"
+"$py" qualify.py --manifest "$manifest"
 app=target/release/aulora-desktop$ext
 reduce=target/debug/examples/summarize$ext
 ```
 
-[qualify.py](qualify.py) replaces disposable copies under
-`target/qualification/` and applies Cargo's command-local path override.
-It prints SHA-256 for the pristine tree (sorted relative UTF-8 filenames,
-NUL and binary SHA-256 per file, excluding Cargo's .cargo-ok), the UTF-8
-unified patch and the executable. Keep the original registry untouched.
-Do not rebuild the app during a run. Recheck the hashes across all three
-runs and retain each build record.
+[qualify.py](qualify.py) verifies the SHA-256 of each instrumentation
+`.crate` in Cargo's registry cache against [Cargo.lock](Cargo.lock). It
+extracts those bytes under `target/qualification/` and uses Cargo's
+command-local path override. The script pins the pristine tree digest
+(sorted relative UTF-8 names, NUL and binary SHA-256 per file in package
+order) and unified patch digest for each renderer, including the separate
+Apple cross-check. On macOS the tree includes the sibling GPUI shader input.
+Stop on missing archives or changed hashes. Run `cargo fetch --locked` to
+populate an empty cache.
 
-For each desktop repeat sections 3–5 with `n=1`, `n=2`, then `n=3`.
+Build once before the three runs. The native release build requires a
+clean Rust source tree (excluding evidence) and creates a new manifest
+outside `target/`. It binds the Git commit ID, executable SHA-256 and both
+renderer digests. Have the owner retain a separate read-only copy immediately
+after building. Use a fresh manifest name for any rebuild and retain the old
+one. Keep HEAD fixed until all three runs have finished.
+
+Each `--record` repeats verification, extraction and patching in a fresh
+directory. It compares the patched trees, hashes the release executable and
+its saved copy, and checks the hashes and current commit against both the
+local build record and the retained manifest. Compare each run's `build.json`
+to the owner's copy before acceptance. This detects local drift, including
+replacement of both executables and the local record. The manifest is
+unsigned. Someone able to replace the owner's copy too can defeat this check.
+
+For each desktop repeat the run setup below and sections 4–5 with `n=1`, `n=2`, then `n=3`.
 Start each run in a new directory. Keep raw captures in ignored target storage.
 
 ```sh
 n=1
 run=evidence/m0a/$os/run-$n
 raw=target/$os-$n
-mkdir -p "evidence/m0a/$os"
 mkdir "$run" "$raw"
 "$py" baseline.py --verify
-"$py" qualify.py --record "$run"
+"$py" qualify.py --manifest "$manifest" --record "$run"
+cmp "$manifest" "$run/build.json"
 git rev-parse HEAD > "$run/commit.txt"
 cp crates/ui-gpui/fixtures/messages.sha256 "$run/"
 ```
@@ -211,6 +248,35 @@ seconds. Capture continues two seconds beyond the requested duration and
 drains callbacks for one second. The window closes automatically.
 
 ### 4. Calibrate, then measure
+
+Time synchronization matters for capture only on Linux, where it can slew
+`CLOCK_MONOTONIC` during a run. Before each capture, especially after boot
+or resume, let synchronization settle. With chrony run
+[`chronyc waitsync 60 0.001 10`](https://chrony-project.org/doc/4.6/chronyc.html#waitsync)
+and then [`chronyc tracking`](https://chrony-project.org/doc/4.6/chronyc.html#tracking).
+Run `chronyc tracking` again **immediately after each capture**, including
+the separate Wayland debug calibration. Save both readings in the evidence.
+Check all three fields manually before starting and again after capture.
+Require a successful wait, absolute `System time` (remaining correction)
+≤ 1 ms, `Skew` ≤ 10 ppm and absolute `Frequency` ≤ 100 ppm (fast or slow).
+If any reading is missing or exceeds its limit, let synchronization settle
+and repeat the run. `qualify.py` does not enforce these thresholds.
+
+`waitsync` checks the remaining correction and the estimated frequency error
+bound (`Skew`). The frequency correction itself contributes to drift against
+the raw clock. The 100 ppm limit leaves room within the clock 4 tail allowance
+of 500 ppm. With another Linux time service, check the equivalent values.
+A large slew can exceed that allowance or the clock 1 refresh drift limit.
+Chrony's [default maximum slew rate](https://chrony-project.org/doc/4.6/chrony.conf.html#maxslewrate)
+is about 83,333 ppm.
+
+The following checks are optional because time synchronization does not slew
+[QPC](https://learn.microsoft.com/en-us/windows/win32/sysinfo/acquiring-high-resolution-time-stamps)
+or [`CACurrentMediaTime`](https://developer.apple.com/documentation/quartzcore/cacurrentmediatime%28%29).
+On Windows check [`w32tm /query /status`](https://learn.microsoft.com/en-us/windows-server/networking/windows-time-service/windows-time-service-tools-and-settings)
+in Command Prompt for a recent successful sync. On macOS check
+[automatic date and time](https://support.apple.com/guide/mac-help/set-the-date-and-time-automatically-mchlp2996/mac)
+in System Settings → General → Date & Time.
 
 First run the platform block and the common reduction with `mode=calibrate`.
 Review the calibration before repeating **both** blocks with `mode=trace`.
@@ -225,8 +291,20 @@ mode=calibrate
 
 #### macOS and native Linux
 
+On Linux with chrony, keep just the three fields below to avoid recording
+time server identities. With another service, substitute equivalent checks.
+
 ```sh
+record_tracking() {
+  LC_ALL=C chronyc tracking | grep -E '^(System time|Frequency|Skew) +:' | tee "$run/$1-clock-$2.txt"
+}
+if [ "$os" = linux-wayland ]; then
+  chronyc waitsync 60 0.001 10
+  record_tracking "$mode" before
+fi
+# Check the limits before continuing.
 "$app" --"$mode" 2>"$raw/$mode.log"
+if [ "$os" = linux-wayland ]; then record_tracking "$mode" after; fi
 grep -E '^(viewport |wp_presentation version |presentation clock )' "$raw/$mode.log" > "$run/$mode-display.txt"
 ```
 
@@ -239,11 +317,17 @@ grep -E '^(viewport |wp_presentation version |presentation clock )' "$raw/$mode.
   precedes the corresponding buffer commit on the same surface. Record the
   output ID, advertised clock, period, sequence and discards. The flags column
   is a bit mask with vsync 1, hw_clock 2, hw_completion 4 and zero_copy 8.
-  Missing output identification or any missing bit among the first three
-  makes the result diagnostic only. Keep raw protocol logs local.
+  The hook binds exactly v2. It emits `capture-error` on v1, a missing or
+  changed output, or a displayed frame missing vsync, hw_clock or
+  hw_completion. A reported period alone cannot rule out adaptive refresh.
+  Keep raw protocol logs local.
 
 ```sh
+chronyc waitsync 60 0.001 10
+record_tracking wayland-debug before
+# Check the limits before continuing.
 WAYLAND_DEBUG=client "$app" --calibrate 2>"$raw/wayland-debug.log"
+record_tracking wayland-debug after
 grep -E 'wp_presentation|wl_surface.*commit' "$raw/wayland-debug.log" > "$raw/commits.log"
 ```
 
@@ -273,76 +357,282 @@ logman stop AuloraM0a -ets
 trap - EXIT
 cat "$prefix.pm.log"
 target/debug/examples/etw.exe "$prefix.etl" > "$prefix.etw.csv"
-"$py" presentmon.py "$prefix.app.log" "$prefix.etw.csv" "$prefix.pm.csv" > "$prefix.log"
+"$py" presentmon.py "$prefix.app.log" "$prefix.etw.csv" "$prefix.pm.csv" \
+  > "$prefix.log" 2> "$prefix-margins.txt" || { cat "$prefix-margins.txt" >&2; exit 1; }
+tee "$run/$mode-margins.txt" < "$prefix-margins.txt"
 grep '^viewport ' "$prefix.app.log" > "$run/$mode-display.txt"
 ```
 
 The [exporter](crates/ui-gpui/examples/etw.rs) checks ETL loss and retains
 raw QPC ticks. [The importer](presentmon.py) matches each PresentMon
-QPCTime to exactly one DXGI start on the marker PID and TID between phases
-0 and 1. It checks swap-chain identity and call order, adds msUntilDisplayed
-to the start time and preserves Dropped as a terminal discard. A missing,
-duplicated, reordered or ambiguous call fails the join. The importer emits
-only numeric frame records and the summary. Keep all ETLs, private CSVs,
-addresses and process identities under target. For an optional separate
+QPCTime to exactly one DXGI start on the marker PID and TID. Both timestamps
+must lie strictly between phases 0 and 1 of the same disjoint interval and
+differ by at most one QPC tick. It checks swap-chain identity and call order,
+adds msUntilDisplayed to the PresentMon time and preserves Dropped as a
+terminal discard. A missing, duplicated, reordered or ambiguous call fails
+the join. Malformed application records also fail the join, even alongside
+valid rows. The importer writes only `capture-start,<ns>`, numeric frame
+records and the app summary to stdout.
+
+For both calibration and qualification, check all three values on stderr.
+They are available only after the marker, DXGI start and PresentMon counts
+match the submissions. Early count failures print no margins.
+`min_marker_to_dxgi_start_ticks` and `min_marker_to_presentmon_ticks`
+measure raw QPC ticks from phase 0 to the DXGI start and to QPCTime,
+respectively. `max_abs_presentmon_dxgi_ticks` is the largest absolute
+difference between QPCTime and the DXGI start. All three include drops.
+A difference above one tick fails the join and identifies the frame and gap.
+
+**Record all three values from the first native Windows capture** and keep
+them with each successful capture. Report either minimum of 0 or 1 tick
+even if the join subsequently fails. A zero minimum fails the join.
+The fixture's 6-tick and 5-tick minima and 1-tick maximum use synthetic
+markers and DXGI starts.
+
+Keep all ETLs, private CSVs, addresses and
+process identities under target. For an optional separate
 cross-check use `"$app" --calibrate --dxgi-check 2>"$raw/dxgi.log"`.
 DwmFlush can perturb timing. Sparse DXGI counts cannot identify frame IDs.
+
+The [CSV test fixture](crates/ui-gpui/fixtures/presentmon-2.4.1.csv)
+comes from the official 2.4.1 x64 console run with
+`--etl_file test_case_2.etl --v1_metrics --qpc_time --output_stdout --no_console_stats`
+on [the upstream ETL](https://github.com/GameTechDev/PresentMon/blob/v2.4.1/Tests/Gold/test_case_2.etl).
+It retains the header, the first three DXGI rows and the first drop on that
+chain. The executable name, PID and address are synthetic. QPC values share
+a constant offset of −8,086,500,000 ticks. The test pairs these rows with
+synthetic markers. Live application correlation still requires Windows.
 
 #### Common reduction and acceptance
 
 ```sh
-"$reduce" 60 0.01 < "$raw/$mode.log" > "$raw/$mode.csv" 2> "$raw/$mode-summary.txt"
+case "$mode" in
+  calibrate) reduction=--calibration ;;
+  trace) reduction=--qualify ;;
+  *) exit 1 ;;
+esac
+"$reduce" "$reduction" 60 0.01 < "$raw/$mode.log" > "$raw/$mode.csv" 2> "$raw/$mode-summary.txt"
 cat "$raw/$mode-summary.txt"
-if grep -q 'DIAGNOSTIC ONLY' "$raw/$mode-summary.txt"; then exit 1; fi
-"$reduce" 60 0.01 < "$raw/$mode.csv" > "$raw/replayed.csv"
+"$reduce" "$reduction" 60 0.01 < "$raw/$mode.csv" > "$raw/replayed.csv" 2> "$raw/$mode-replay.txt"
 cmp "$raw/$mode.csv" "$raw/replayed.csv"
-cp "$raw/$mode.csv" "$raw/$mode-summary.txt" "$run/"
+if [ "$mode" = trace ]; then
+  for summary in "$raw/$mode-summary.txt" "$raw/$mode-replay.txt"; do
+    test "$(grep -Fxc 'qualification-passed,300s' "$summary")" = 1
+  done
+fi
+cp "$raw/$mode.csv" "$raw/$mode-summary.txt" "$raw/$mode-replay.txt" "$run/"
 ```
 
-[Reduction](crates/ui-gpui/examples/summarize.rs) anchors slot zero to the
-first displayed ID. It checks one submission and one terminal result per
-render, including discards (blank presentation fields). Sequence differences
-identify refreshes. Without sequences it adds each rounded inter-display
-interval to the previous slot. It fits a period to the first and last
-displayed refresh and requires ≤0.1% drift and ≤¼ period maximum residual.
-These are instrumentation checks. Compare the phase and period with the
-platform trace. Software-only Wayland diagnostics instead round elapsed time
-from the first presentation against the nominal period. The reducer checks
-coverage past the final slot and evaluates exactly 600 or 18,000 slots.
-Duplicates count once. Retain the extra rows for replay. Use the reducer's
-active-frame p95, excluding the coverage tail, for the gate.
+Select exactly one reducer mode. `--calibration` requires a ten-second run.
+`--qualify` requires a 300-second run. For qualification, retain both stderr
+summaries and require exactly one `qualification-passed,300s` line in each.
+A successful calibration exits zero without that line.
 
-The numbered calibration deliberately pauses for 100 ms at ID 120. Verify
-the multi-refresh gap after 119. Preserve a sanitized cross-check report in
+[Reduction](crates/ui-gpui/examples/summarize.rs) starts at
+`capture-start`, in nanoseconds on the same relative clock as submit and
+display. The first tagged render begins immediately after warm-up. The first
+display must arrive within four periods (about 66.7 ms at 60 Hz). Every
+complete period before it counts as an empty slot. A late first display
+fails even if the rest of the trace is perfect.
+
+The reducer prints two nearest-rank percentiles for current captures and
+CSV replays. **Gate p95** uses all renders submitted in the half-open window
+`capture_start_ns ≤ submit_ns < capture_start_ns + duration_s × 1,000,000,000`.
+This includes lead-in frames and discards, even if feedback arrives later.
+Submissions exactly at the scheduled end or later belong to the coverage
+tail. **App p95** uses every tagged render, including that tail. Only gate
+p95 determines whether the five-minute run meets the render time limit.
+
+Use either one raw log or one CSV. Both importers split raw records at LF
+or CRLF. For reserved prefixes and summary detection only, trim whitespace,
+collapse each interior run to one ASCII space and map only ASCII `A–Z` to
+`a–z`. Whitespace is Unicode White_Space plus U+001C–U+001F, exactly
+U+0009–000D, U+001C–0020, U+0085, U+00A0, U+1680, U+2000–200A, U+2028,
+U+2029, U+202F, U+205F and U+3000. Leave all other characters unchanged.
+
+Both importers reserve the prefixes `capture-error`, `capture-start`, `qpc`,
+`dxgi`, `render`, `submit`, `present` (including `presentation clock`),
+`wp_presentation`, `flags`, `output`, `discard` and `frame,`. The original
+line must match the complete record grammar. Ignore unrelated diagnostics.
+The Windows app log must contain no terminal feedback or Wayland metadata.
+The join supplies the feedback. Reject numeric frame rows with four or more
+comma-separated fields outside CSV mode. A replay CSV must start with its
+header and contain only frame rows after it.
+
+Check numeric spelling before conversion in raw records, replay CSVs and
+the fields used by the Windows join. Unsigned integers match
+`0|[1-9][0-9]*`. Milliseconds accept that integer form or
+`[0-9]+\.[0-9]+`. Signs, exponents, underscores, leading or trailing dots
+and non-ASCII digits are invalid. Swap-chain addresses use the producer's
+`0x` prefix and up to 16 hexadecimal digits, including any zero padding.
+
+A line is summary-like if the normalized text contains `app render samples`
+anywhere or starts with `10s`, `10 s`, `300s` or `300 s` followed by a space,
+`·` or end of line. Reject it unless the **original** line matches
+`(10|300)s · <count> app render samples · p95 <milliseconds> ms` in full,
+with an unsigned count that fits `usize` and a finite `f64` p95.
+
+- A raw log must contain exactly one complete summary in the form
+  `300s · 18001 app render samples · p95 1.000 ms`. The duration must match
+  the mode (10s or 300s), the unsigned integer count must match the frames,
+  and the app rounds its unsigned decimal p95 to three decimal places.
+  In milliseconds, the reducer requires
+  `abs(reported_p95 - app_p95) ≤ 0.0005 + f64::EPSILON × app_p95`,
+  where `app_p95` is recomputed from all tagged samples. The gate uses
+  full recorded precision without this rounding tolerance.
+- Frame IDs must be contiguous from zero. Each frame must have exactly one
+  finite, positive render duration, one submission and one terminal result
+  (presented or discarded). Submission times increase strictly in ID order.
+  A presentation cannot precede its submission.
+- For current captures and CSV replays, each render must fit within the
+  interval from the previous submission to its own, including discards.
+  Frame zero uses the presentation clock epoch (relative time zero) because
+  its timer starts after that epoch but just before reading `capture-start`.
+  A scheduling pause between those reads counts toward the first render.
+  For an interval of `d` milliseconds, require `render_ms ≤ d + 0.5` for
+  timer tolerance. For Wayland clock 4, add `1 + d / 2000` milliseconds
+  for the remaining clock correction and 500 ppm of drift between the
+  render and submission clocks.
+- Submissions start at or after capture start. The final submission must
+  reach the scheduled end. It and every presentation must arrive by the end
+  of the one-second callback drain, three seconds past the scheduled end.
+  The penultimate submission must arrive by the end of the two-second tail.
+  For Wayland clock 4 only, extend that penultimate cutoff by two target
+  periods (rounded up to whole nanoseconds) plus 500 ppm of the interval
+  from capture start through the tail (6 ms for calibration or 151 ms for
+  qualification). This allows for drift between CLOCK_MONOTONIC_RAW and
+  CLOCK_MONOTONIC. The drain deadline stays fixed.
+
+The reducer applies **no submission cadence caps**. Paint times vary,
+queued frames can submit in bursts, and stalls can shift the next repaint.
+Counting submissions over a window or the whole run can reject these honest
+captures and cannot reliably detect deliberate padding. The [threat model](#threat-model)
+excludes that case. Presentation feedback determines which refreshes were missed.
+
+Discards have blank presentation fields. Each reported refresh rate must
+fall within the requested tolerance, and each period must be within 1 ns
+of the first. Presentation times and slot indices cannot go backwards.
+Sequence differences identify refreshes. Without sequences the reducer
+accumulates rounded inter-display intervals. It fits the period between
+the first and last displayed refresh
+and checks ≤0.1% drift and ≤¼ period maximum residual. Compare phase and
+period with the platform trace. Check coverage past the last slot and
+evaluate the target rate times the scheduled duration, rounded to the
+nearest whole slot (600 or 18,000 slots at 60 Hz). Multiple presentations
+in one slot count once. Retain all rows for replay, including the start
+timestamp and Wayland protocol version.
+
+Calibration and qualification reject historical formats. Wayland requires
+protocol v2, clock 1 or 4, a single nonzero output ID for displayed frames
+and all three flags (vsync, hw_clock and hw_completion) on each display.
+For investigation only, use `"$reduce" --diagnostic 60 0.01`.
+Diagnostic mode never emits the pass line. A completed diagnostic exits 2
+even when it reports threshold failures. Invalid input can stop reduction
+earlier with another nonzero status. Clock drift and residual checks still
+apply to the current format. A v1 compositor cannot supply a capture
+through the v2 hook.
+
+The numbered calibration deliberately pauses for 100 ms at ID 120. Frames
+119 and 120 must both display, at least 90 ms and three slots apart. Frame
+120 must take at least 99 ms to render. Preserve a sanitized cross-check report in
 `$run/cross-check.txt`. Stop on missing feedback, capture errors, trace loss,
 a failed clock check, absent pause or ambiguity. Escalate within the
 architecture's 0.5–1 week instrumentation budget. Retain failures.
 
-Every five-minute run needs nearest-rank **render p95 ≤16.7 ms**, **≤90
-misses in 18,000 refreshes and no consecutive misses**. Render time spans
+For every five-minute trace and CSV replay the reducer exits nonzero for
+**gate p95 above 16.7 ms**, **more than 90 misses during
+the five minutes**, or **two or more consecutive empty slots after first display**.
+Lead-in misses count toward the 90 and are reported separately. The longest
+gap excludes them and includes any trailing misses. The four-period startup
+limit also applies to the ten-second calibration, whose deliberate pause is
+exempt from the five-minute performance gates. Render time spans
 GPUI shell render entry through layout and final canvas paint. Each run must
 pass independently, with both license checks and unchanged D10 inputs.
 The owner decides Checkpoint A.
 
 ### 5. Replay the interaction cases
 
-Use only synthetic inputs. On Mac hold **Fn** for F6 through F10, including
-F8, F9 and F10, or enable “Use F1, F2, etc. keys as standard function keys”.
+Use the [focus fixture](crates/ui-gpui/fixtures/trace.txt) on an isolated
+single-display desktop. Disable global shortcuts that intercept the test
+chords and record any changes. Keep the 1440 × 900 content area foreground
+and unobscured. Do not type or move the mouse during injection. Measure the
+**content origin** from the primary display's upper left in logical pixels
+(points on macOS). Set `left` and `top` to those integers. For example, a
+centered borderless content area on 1920 × 1080 at 1× starts at 240,90.
+Verify the position before each run, including compositor decorations.
+
+[The external driver](os_replay.py) starts the app in `--focus-observe`
+mode with `--focus-preflight`. Select a US keyboard layout before launch
+and leave it active. GPUI reports the app's layout ID and scale. The driver
+rejects unknown or unsupported values before injection. It then moves the
+unpressed pointer to content point (573, 513), or (605, 513) if already
+there. The app must report the target within 0.5 logical pixels per axis
+before the first cycle. On `capture-error`, check origin, scale, layout and
+input access. The CSV retains the observed preflight point, layout and scale.
+Choose the matching command.
+
+- **Windows** uses SendInput with the foreground process ID checked before
+  each action. Use US `00000409` and 100% scaling. The driver checks 96 DPI
+  for both the system and target window before each send and normalizes
+  physical pixel centers on the primary display. Use the same desktop and
+  privilege level for driver and app.
+- **macOS** uses CGEventPost. Install `pyobjc-framework-Quartz` and
+  `pyobjc-framework-Cocoa` into the Python environment and grant Accessibility
+  access to the driver host. Select U.S. or ABC (`com.apple.keylayout.US`
+  or `com.apple.keylayout.ABC`) at 2×. Disable input methods such as Japanese
+  or Pinyin. The app reads the active input source separately from GPUI's
+  base layout. Require matching `input_source` and `layout` IDs in the CSV.
+  A missing or different source fails preflight or stops replay at the
+  next observation. Use standard function keys. For physical
+  F6–F10 use Fn if required by the keyboard settings. Ctrl+W maps to Cmd+W.
+- **Native Wayland** uses python-evdev and uinput. Install `python3-evdev`
+  and use a test account already authorized for `/dev/uinput`. Supply the
+  actual single-output dimensions at 1× as `width` and `height`. Select
+  the XKB layout `English (US)`. The compositor must accept the virtual
+  keyboard and absolute mouse on the active seat. Wayland offers no global
+  foreground PID check to this client.
+  The app checks window activation and stops on layout changes.
 
 ```sh
-"$app" --focus-replay > "$run/focus.csv"
-awk -F, 'NR>1 && $12!="true" {bad=1} END {exit (bad || NR!=604)}' "$run/focus.csv"
+case "$os" in
+  windows) python os_replay.py "$app" --origin "$left" "$top" ;;
+  macos) python3 os_replay.py "$app" --origin "$left" "$top" ;;
+  linux-wayland) python3 os_replay.py "$app" --origin "$left" "$top" --screen "$width" "$height" ;;
+esac > "$run/focus-os.csv"
+awk -F, 'NR>1 && ($12!="true" || $13!="true") {bad=1} END {exit (bad || NR!=604)}' "$run/focus-os.csv"
+```
+
+Require all 603 observations across 100 cycles and the tail. Check focus,
+the alternating 584/616 widths, tab order and surviving active ID. Pointer
+coordinates and pane widths allow ±0.5 logical pixels. Action, focus and tab
+checks are exact. Sends follow cumulative deadlines from the initial focus
+observation. A separate reader timestamps replies. Both sender (`sent_us`)
+and handler (`actual_us`) intervals must be within ±8 ms of the fixture delay,
+including 16 ms drag steps. `send_jitter_us` is the signed sender interval
+error. `round_trip_us` measures send to receipt of the observation and has
+no separate gate. Zero-delay start rows sample state without injection and
+leave the round trip blank. Retain failed and partial captures.
+The separate `"$app" --focus-replay > "$raw/focus-gpui.csv"`
+integration test dispatches inside GPUI and cannot establish native delivery.
+
+If the desktop blocks injection (Windows integrity or desktop isolation,
+macOS event-posting restrictions, or no usable uinput seat on Wayland),
+record the exact reason and **require a separate physical-input run**.
+WSLg here has a root-only uinput device and cannot qualify. Run
+`"$app" --focus-observe > "$run/focus-physical.csv"` and follow the fixture
+with a physical keyboard and mouse, including each pointer coordinate,
+the full 100 cycles and tail. Keep a separate recording of native delivery
+and the observed intervals. The app closes after the last observation.
+Document any deviation and leave timed qualification open if the bounds
+cannot be met. Exercise physical F7 and F10 during the separate IME and
+reader cases even after an automated pass. Record intercepted keys as failures.
+
+```sh
 "$app" --ime-replay > "$raw/ime.tsv"
 awk -F '\t' '$1!=NR || $6!="true" {bad=1} END {exit (bad || NR!=20)}' "$raw/ime.tsv"
 cp "$raw/ime.tsv" "$run/"
 ```
 
-- Leave the live window alone for [focus replay](crates/ui-gpui/fixtures/trace.txt).
-  After two seconds the in-app driver dispatches keyboard and mouse events
-  via GPUI, using logical content coordinates. It schedules 16 ms pointer
-  steps, records observed microseconds and verifies every focus stop,
-  584/616 widths, tab order and surviving active ID. Inspect timing deviations.
-  Require 100 complete cycles and the three-step tail.
 - During the IME launch, compose [the 20 strings](crates/ui-gpui/fixtures/ime.txt)
   in order in Design. Use Japanese for rows 1–7, simplified Pinyin 8–9 and
   12–13, traditional 10–11 and Korean 14–20. Use native preedit and candidate

@@ -148,13 +148,16 @@ pub struct Shell {
     sidebar: bool,
     resizing: bool,
     trace: Option<trace::Trace>,
+    observer: Option<replay::Observer>,
 }
 
 impl Shell {
     pub fn open(window: &mut Window, cx: &mut App) -> Entity<Self> {
         window.set_window_title("Aulora · Ridgeline Studio");
         let shell = cx.new(|cx| Self::new(window, cx));
-        if std::env::args().any(|s| s == "--focus-replay") {
+        if std::env::args().any(|s| s == "--focus-observe") {
+            replay::listen(shell.clone(), window, cx);
+        } else if std::env::args().any(|s| s == "--focus-replay") {
             replay::start(shell.clone(), window, cx);
         }
         shell
@@ -232,6 +235,7 @@ impl Shell {
             sidebar: true,
             resizing: false,
             trace: trace::Trace::from_env(),
+            observer: None,
         }
     }
 
@@ -302,6 +306,12 @@ impl Shell {
         self.workspace.resize(left, self.width(w));
         cx.notify()
     }
+    fn end_resize(&mut self, event: &MouseUpEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.resizing {
+            self.resizing = false;
+            self.record("up", event.position, w, cx);
+        }
+    }
     fn nudge(&mut self, delta: f32, w: &Window, cx: &mut Context<Self>) {
         if let Some(left) = self.workspace.split(self.width(w)) {
             self.resize(left + delta, w, cx)
@@ -358,6 +368,11 @@ impl Shell {
             }
             _ => return,
         }
+        match key {
+            "f6" => self.record("f6", Point::default(), w, cx),
+            "w" => self.record("ctrl-w", Point::default(), w, cx),
+            _ => {}
+        }
         cx.stop_propagation();
     }
 
@@ -403,9 +418,10 @@ impl Shell {
             .occlude()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, w, cx| {
+                cx.listener(|this, event: &MouseDownEvent, w, cx| {
                     this.resizing = true;
                     w.focus(&this.divider, cx);
+                    this.record("down", event.position, w, cx);
                     cx.notify();
                 }),
             )
@@ -550,17 +566,14 @@ impl Render for Shell {
             .on_key_down(cx.listener(Self::key))
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, w, cx| {
                 if this.resizing && e.dragging() {
-                    this.resize(e.position.x.as_f32() - this.offset(), w, cx)
+                    this.resize(e.position.x.as_f32() - this.offset(), w, cx);
+                    this.record("move", e.position, w, cx);
+                } else if this.observer.is_some() && e.pressed_button.is_none() {
+                    this.record("probe", e.position, w, cx);
                 }
             }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, _, _| this.resizing = false),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|this, _, _, _| this.resizing = false),
-            )
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::end_resize))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::end_resize))
             .child(self.chrome(cx))
             .child(
                 row()

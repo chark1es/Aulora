@@ -75,6 +75,9 @@ impl Presentation {
     fn ns(&self, ticks: i64) -> i128 {
         i128::from(ticks - self.epoch) * 1_000_000_000 / i128::from(self.frequency)
     }
+    pub fn elapsed_ns(&self) -> u64 {
+        self.ns(counter().expect("capture-error,QPC unavailable")) as u64
+    }
     pub fn poll(&mut self) {
         if !self.cross_check {
             return;

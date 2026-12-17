@@ -1,0 +1,17 @@
+2026-12-16 WSLg diagnostic, uncommitted changes on a754f62be211d76f925a5e4fe300b05b5743ca01
+1440 × 900 at 1×, Mesa 25.0.7-2+deb13u1 llvmpipe (LLVM 19.1.7)
+Release binary SHA-256 6051c51d929e263d4e862760057ed82dfee6e8445133d7c4f84afbdc92490981
+
+--calibrate
+WAYLAND_DEBUG confirmed wp_presentation v1. Capture stopped before tagging.
+capture-error,wp_presentation v2 required
+summarize 60 0.01 exited 1. No fresh scanout, flag or timing evidence.
+Archived wslg-anchored/cal.csv also failed default reduction. With --diagnostic
+its maximum residual of 15,755,026 ns exceeded one quarter of the period.
+
+--focus-replay
+603/603 GPUI observations matched, zero deviations over 8 ms.
+The 200 scheduled 16 ms steps took 16.153–17.436 ms.
+--focus-observe emitted the initial composer observation at width 584.
+No OS input injected. /dev/uinput was accessible only to root.
+No reference-hardware, physical-input, reader or IME pass.

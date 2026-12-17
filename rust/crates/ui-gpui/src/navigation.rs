@@ -464,6 +464,9 @@ impl Shell {
                         i + 2
                     };
                     this.command(Command::Move(tab, at), w, cx);
+                    if key == "left" {
+                        this.record("alt-shift-left", Point::default(), w, cx);
+                    }
                     cx.stop_propagation();
                 }
             }))
@@ -544,9 +547,16 @@ impl Shell {
                                     .child(
                                         label(name).truncate().when(!active, |x| x.max_w(px(82.))),
                                     )
-                                    .on_click(cx.listener(move |this, _, w, cx| {
-                                        this.command(Command::SelectTab(tab), w, cx)
-                                    }))
+                                    .on_click(cx.listener(
+                                        move |this, event: &ClickEvent, w, cx| {
+                                            this.command(Command::SelectTab(tab), w, cx);
+                                            if tab == BOARD
+                                                && let Some(pos) = event.mouse_position()
+                                            {
+                                                this.record("board", pos, w, cx);
+                                            }
+                                        },
+                                    ))
                                     .on_drag(tab, |id, _, _, cx| cx.new(|_| Drag(*id))),
                             )
                             .child(
