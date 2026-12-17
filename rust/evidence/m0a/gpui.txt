@@ -1,7 +1,7 @@
 Linux GPUI test window, 1440 x 900, 1x. Synthetic inputs only.
 cargo test --locked --workspace --all-targets -- --nocapture
-Build commit 7216d88dfde6856466b77de0232dafdb6ea5708e
-Inputs commit 70b0c5980f4cc79e3db064b20948887fb0ba32f7
+Build commit 01b86be2289c313c0cf0c369b5f663c82cdf770d
+Inputs commit 6a508e9c7bac36211e6ea5e01dcf665b0f9e1ef3
 
 initial: 114 controls, 103 tab stops
 servers: 118 controls, 107 tab stops
@@ -45,8 +45,11 @@ scrolling moved only the focused roadmap copy. Duplicate roadmaps had
 distinct control IDs and anchor focus. Both thread links followed their
 own pane's timeline and returned to the corresponding roadmap.
 Back reached general and disabled itself. Forward restored design-review.
-Tab skipped Redo. Space left formatting unchanged and Insert link announced
-the selection without the call toast, which Mute still shows.
+Closing the last tab cleared its history. Back and Forward left focus on Open.
+Tab skipped Redo. Space left formatting unchanged. Insert link updated an
+initially empty polite status without a toast. Repeating it cleared the status
+for one frame and restored the same label and value for the new timeout.
+Mute's toast stayed visible after Insert link and expired on its own schedule.
 One polite status change for F8. No change for F9 or repeated triggers.
 Inactive close overlay retained its 24 px target and closed the intended tab.
 No native reader, speech, presentation timing or platform IME results.
