@@ -27,7 +27,10 @@ It starts axum on loopback port 38124, generates a temporary certificate for
 127.0.0.1, and runs the TLS proxy on port 38443. It starts two real desktops
 on separate 1440 × 900 Xvfb screens. For existing dedicated Xvfb servers set
 `M0B_DISPLAYS=:121,:122`. The observer stays connected throughout. Linux CI
-runs the same test against a Postgres container.
+runs the same test against a Postgres container. After measurement a fresh
+WSS connection resumes at 999 and validates delivery of row 1,000. The
+harness temporarily removes Theo's grant to check live revocation and
+replay denial, then restores it in the disposable database.
 
 ## Manual composer
 
@@ -83,7 +86,11 @@ post-commit Ack for every tenth ID and forwards all subscription events.
 The sender records command entry before queuing. Both desktops record
 the first insertion, each delivery and the visible IDs for each frame.
 A binary marker on the Xvfb root screen identifies the presented frame.
-The diagnostic includes the screen sampling delay. The native reducer uses
+The diagnostic includes the screen sampling delay. For Xvfb only, desktop
+probe packets go to a separate Host process on loopback UDP port 38444.
+The fixed eight-byte request returns Host monotonic nanoseconds. This keeps
+scheduling of proxy work out of clock measurements. Observer and reference
+desktop probes use the WSS clock endpoint in the same Host timebase. The native reducer uses
 compositor feedback and excludes discarded frames.
 
 Review `target/m0b/` before copying sanitized files to evidence. All times

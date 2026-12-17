@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import signal
 import subprocess
+import sys
 import tempfile
 from contextlib import ExitStack
 
@@ -102,6 +103,7 @@ async def run(tmp, stack, out):
                     "-addext", "basicConstraints=critical,CA:FALSE",
                     "-keyout", key, "-out", cert], check=True, stderr=subprocess.DEVNULL)
     require(sql("SELECT to_regclass('messages') IS NULL") == ["t"], "use a fresh database")
+    launch(stack, [sys.executable, "-B", "m0b/local_clock.py"])
     commits = stack.enter_context((tmp / "server").open("wb"))
     launch(stack, ["target/debug/aulora-server"], stderr=commits, env=dict(os.environ,M0B_MEASURE="1"))
     await wait_for(lambda: sql("SELECT to_regclass('messages') IS NULL") == ["f"], 10)

@@ -13,6 +13,9 @@ pub async fn probes(endpoint: &Endpoint) -> Result<()> {
         2550
     };
     tokio::time::sleep(Duration::from_millis(phase)).await;
+    if std::env::var_os("M0B_XVFB").is_some() {
+        return tokio::task::spawn_blocking(loopback).await?;
+    }
     let mut ws = endpoint.socket("/probe").await?;
     let mut interval = tokio::time::interval(Duration::from_secs(1));
     for burst in 0..600 {
@@ -44,6 +47,32 @@ pub async fn drive(commands: tokio::sync::mpsc::Sender<(String, String)>) -> Res
         tick.tick().await;
         eprintln!("entry,{id},{}", now());
         commands.try_send((id.into(), id.into()))?;
+    }
+    Ok(())
+}
+
+// Local diagnostic only. The separate Host process returns the same monotonic
+// nanoseconds as the proxy. No credentials or application frames use this socket.
+fn loopback() -> Result<()> {
+    let socket = std::net::UdpSocket::bind(("127.0.0.1", 0))?;
+    socket.connect(("127.0.0.1", 38444))?;
+    socket.set_read_timeout(Some(Duration::from_secs(1)))?;
+    let mut deadline = std::time::Instant::now();
+    for burst in 0..600 {
+        std::thread::sleep(deadline.saturating_duration_since(std::time::Instant::now()));
+        let mut batch = String::new();
+        for sample in 0..8 {
+            let mut bytes = [0; 8];
+            let start = now();
+            socket.send(b"clock-v1")?;
+            let size = socket.recv(&mut bytes)?;
+            let end = now();
+            anyhow::ensure!(size == 8);
+            let host = u64::from_be_bytes(bytes);
+            writeln!(batch, "probe,{burst},{sample},{start},{host},{end}")?;
+        }
+        eprint!("{batch}");
+        deadline += Duration::from_secs(1);
     }
     Ok(())
 }
