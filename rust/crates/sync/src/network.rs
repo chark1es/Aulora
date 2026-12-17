@@ -59,7 +59,12 @@ impl Endpoint {
         })
     }
     async fn check(&self, path: &str, expected: serde_json::Value) -> Result<()> {
-        let mut response = self.http.get(self.origin.join(path)?).send().await?;
+        let mut response = self
+            .http
+            .get(self.origin.join(path)?)
+            .send()
+            .await?
+            .error_for_status()?;
         ensure!(response.status() == 200);
         let mut data = Vec::new();
         while let Some(chunk) = response.chunk().await? {
@@ -107,4 +112,14 @@ fn only_https_origins() {
         assert!(origin(url).is_err());
     }
     assert!(origin("https://localhost:38443").is_ok());
+}
+
+pub fn denied(error: &anyhow::Error) -> bool {
+    use tokio_tungstenite::tungstenite::Error;
+    matches!(error.downcast_ref::<Error>(), Some(Error::Http(response))
+        if matches!(response.status().as_u16(),401|403))
+        || error
+            .downcast_ref::<reqwest::Error>()
+            .and_then(|err| err.status())
+            .is_some_and(|status| matches!(status.as_u16(), 401 | 403))
 }

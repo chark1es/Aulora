@@ -90,6 +90,8 @@ jobs:
           done
           M0B_TEST_DATABASE_URL="$DATABASE_URL" cargo test --locked -p aulora-server
           python -B -m unittest discover -s m0b
+          docker exec m0b-pg createdb -U postgres recovery
+          DATABASE_URL="${DATABASE_URL%/*}/recovery" python -B m0b/recovery.py
           python -B m0b/run.py
       - name: Reduce synthetic calibration and test PresentMon joins
         run: python -B -m unittest test_qualification

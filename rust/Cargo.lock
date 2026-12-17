@@ -538,6 +538,7 @@ dependencies = [
  "rand 0.9.5",
  "reqwest",
  "rustls",
+ "serde",
  "serde_json",
  "tokio",
  "tokio-tungstenite",

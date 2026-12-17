@@ -44,7 +44,10 @@ def launch(stack, args, **options):
 
 def desktop(stack, tmp, name, index, token):
     env = dict(os.environ, M0B_ORIGIN=ORIGIN, M0B_MEMBER=name, M0B_TOKEN=token, M0B_CA=str(tmp / "cert.pem"),
-               M0B_STATE=str(tmp), M0B_MEASURE="1", M0B_XVFB="1", M0B_START=str(tmp / "start"), LP_NUM_THREADS="2")
+               M0B_STATE=str(tmp), M0B_MEASURE="1", M0B_XVFB="1", LP_NUM_THREADS="2")
+    env.pop("M0B_START", None)
+    if index == 0:
+        env["M0B_START"] = str(tmp / "start")
     env.pop("WAYLAND_DISPLAY", None)
     args = ["dbus-run-session", "--", "target/debug/aulora-desktop"]
     if "M0B_DISPLAYS" in env:
@@ -93,19 +96,23 @@ def check_commits(path, ids, proxy, out):
     write(out / "commits.csv", (r.split(",") for r in commits))
 
 
-async def run(tmp, stack, out):
-    ids = fixture()
+async def provision(tmp, stack):
     cert, key = tmp / "cert.pem", tmp / "key.pem"
     subprocess.run(["openssl", "req", "-newkey", "rsa:2048", "-nodes", "-x509", "-days", "1",
                     "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1",
                     "-addext", "basicConstraints=critical,CA:FALSE",
                     "-keyout", key, "-out", cert], check=True, stderr=subprocess.DEVNULL)
     require(sql("SELECT to_regclass('messages') IS NULL") == ["t"], "use a fresh database")
-    launch(stack, [sys.executable, "-B", "m0b/local_clock.py"])
     commits = stack.enter_context((tmp / "server").open("wb"))
     server = launch(stack, ["target/debug/aulora-server"], stderr=commits, env=dict(os.environ,M0B_MEASURE="1"))
     await ready(server)
-    tokens = seed()
+    return cert, key, seed()
+
+
+async def run(tmp, stack, out):
+    ids = fixture()
+    cert, key, tokens = await provision(tmp, stack)
+    launch(stack, [sys.executable, "-B", "m0b/local_clock.py"])
     log = stack.enter_context((out / "proxy.csv").open("w"))
     async with ingress(ids, log, cert, key) as proxy:
         paths = [desktop(stack, tmp, name, i, tokens[name]) for i, name in enumerate(("mira", "theo"))]

@@ -37,6 +37,15 @@ async fn exercise(db: &PgPool) -> anyhow::Result<()> {
         .await?
         .unwrap();
     subscribers(db, &user).await?;
+    roll_epoch(db, user, observer, &token).await
+}
+
+async fn roll_epoch(
+    db: &PgPool,
+    user: Session,
+    observer: Session,
+    token: &str,
+) -> anyhow::Result<()> {
     let mut cmd = Send {
         id: "test".into(),
         body: "hello".into(),
@@ -56,7 +65,7 @@ async fn exercise(db: &PgPool) -> anyhow::Result<()> {
     sqlx::query("UPDATE sessions SET expires=expires-interval '1 hour' WHERE member='mira'")
         .execute(db)
         .await?;
-    let user = Session::authenticate(db, &token).await?.unwrap();
+    let user = Session::authenticate(db, token).await?.unwrap();
     assert_ne!(user.epoch, cmd.epoch);
     assert_eq!(send(db, &user, &cmd).await?, one);
     assert_eq!(check(db, &user, cmd.clone()).await?, one);

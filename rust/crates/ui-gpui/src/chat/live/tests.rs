@@ -83,7 +83,7 @@ fn failed_send_offers_a_retry_under_a_new_operation() {
     rig.push(Update::Online(true));
     rig.send("Lake loop tiles");
     let (first, _) = rig.sent().unwrap();
-    rig.push(Update::Failed(first.clone()));
+    rig.push(Update::Status(first.clone(), State::Failed));
     assert_eq!(rig.state(0).0, Delivery::Failed);
     assert!(rig.read(|s| s.feedback.announcement.starts_with("Message not sent")));
     rig.shell
@@ -192,7 +192,7 @@ fn screenshot_states() {
     send(&mut cx, "Does the offline pack fit on older phones?");
     let (failed, _) = script.sent().unwrap();
     send(&mut cx, "I’ll bring a spare battery for the field trip.");
-    script.push(Update::Failed(failed));
+    script.push(Update::Status(failed, State::Failed));
     capture(&mut cx, window, "delivery", &mut |_| {});
     script.push(Update::Online(false));
     capture(&mut cx, window, "offline", &mut |s| s.feedback.toast = None);
@@ -241,4 +241,29 @@ fn capture(
         .unwrap()
         .save(format!("../../target/gpui-m0b-{state}.png"))
         .unwrap();
+}
+
+#[test]
+fn ack_without_echo_and_uncertain_drafts_survive_tail_replacement() {
+    let mut rig = Rig::new();
+    rig.send("Outside the tail");
+    let (id, _) = rig.sent().unwrap();
+    rig.send("Expired");
+    let (expired, _) = rig.sent().unwrap();
+    rig.send("Rejected");
+    let (failed, _) = rig.sent().unwrap();
+    rig.push(Update::Status(expired.clone(), State::Checking));
+    rig.push(Update::Status(failed, State::Failed));
+    rig.push(Update::Reset(vec![]));
+    rig.push(Update::Acknowledged(id));
+    assert_eq!(rig.state(0).0, Delivery::Sent);
+    assert_eq!(rig.state(1).0, Delivery::Checking);
+    assert_eq!(rig.state(2).0, Delivery::Failed);
+    rig.shell
+        .update_in(&mut rig.cx, |s, w, cx| s.retry(&expired, DESIGN, w, cx));
+    assert!(rig.sent().is_none());
+    rig.push(Update::Status(expired.clone(), State::Absent));
+    rig.shell
+        .update_in(&mut rig.cx, |s, w, cx| s.retry(&expired, DESIGN, w, cx));
+    assert_eq!(rig.sent(), Some((expired, "Expired".into())));
 }

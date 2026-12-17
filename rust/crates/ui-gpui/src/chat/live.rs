@@ -1,6 +1,6 @@
 use super::*;
-use aulora_sync::{Live, Update};
-use std::{collections::HashSet, time::Duration};
+use aulora_sync::{Live, State, Update};
+use std::{collections::HashMap, time::Duration};
 
 mod delivery;
 #[cfg(test)]
@@ -13,8 +13,7 @@ pub(crate) struct Connection {
     frame: usize,
     diagnostic: bool,
     link: Link,
-    pending: HashSet<String>,
-    failed: HashSet<String>,
+    pending: HashMap<String, State>,
 }
 
 impl Connection {
@@ -44,12 +43,13 @@ impl Connection {
             frame: 0,
             diagnostic,
             link: Link::Connecting,
-            pending: HashSet::new(),
-            failed: HashSet::new(),
+            pending: HashMap::new(),
         }
     }
     fn index(&self, id: &str) -> Option<usize> {
-        self.keys.iter().position(|k| k.1 == id)
+        self.keys
+            .iter()
+            .position(|k| k.0 == self.client.author && k.1 == id)
     }
     pub(crate) fn frame(&mut self, w: &mut Window) -> Option<Div> {
         if !self.client.measure {
@@ -116,7 +116,8 @@ impl Shell {
             match update {
                 Update::Reset(rows) => self.reset_live(rows, cx),
                 Update::Insert(row) => self.insert_live(row, cx),
-                Update::Failed(id) => self.fail_live(&id, cx),
+                Update::Status(id, state) => self.status_live(&id, Some(state), cx),
+                Update::Acknowledged(id) => self.status_live(&id, None, cx),
                 Update::Denied => {
                     self.clear_live(cx);
                     self.set_link(Link::Denied, cx);
@@ -129,11 +130,16 @@ impl Shell {
     }
 
     fn reset_live(&mut self, rows: Vec<aulora_sync::Row>, cx: &mut Context<Self>) {
-        // Sends still waiting for the worker keep their place after the snapshot.
+        // Rebuild the tail while retaining each local draft and its recovery state.
         let waiting = self.pending_rows();
         self.clear_live(cx);
-        for row in rows.into_iter().chain(waiting) {
-            self.insert_live(row, cx)
+        for row in rows {
+            self.insert_live(row, cx);
+        }
+        for (row, state) in waiting {
+            let id = row.id.clone();
+            self.insert_live(row, cx);
+            self.status_live(&id, Some(state), cx);
         }
     }
 
@@ -141,7 +147,7 @@ impl Shell {
         let live = self.live.as_mut().unwrap();
         live.keys.clear();
         live.pending.clear();
-        live.failed.clear();
+
         self.messages.clear();
         for (&tab, view) in &mut self.views.timelines {
             *view = Timeline::new(tab, &[], cx);
@@ -155,14 +161,14 @@ impl Shell {
         let key = (row.author, row.id);
         if let Some(index) = live.keys.iter().position(|k| *k == key) {
             // The confirmed copy replaces the optimistic row in place.
-            if row.seq > 0 && live.pending.remove(&key.1) {
+            if row.seq > 0 && key.0 == live.client.author && live.pending.remove(&key.1).is_some() {
                 self.relabel(index);
                 cx.notify();
             }
             return;
         }
         if row.seq == 0 && key.0 == live.client.author {
-            live.pending.insert(key.1.clone());
+            live.pending.insert(key.1.clone(), State::Queued);
         }
         let index = self.messages.len();
         if live.client.measure {

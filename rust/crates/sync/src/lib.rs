@@ -8,8 +8,7 @@ pub use aulora_protocol::{MAX_BODY, Row};
 use futures_util::{SinkExt, StreamExt};
 use network::{Endpoint, Socket};
 use std::{
-    collections::BTreeMap,
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
 use tokio::{
@@ -23,18 +22,26 @@ pub fn now() -> u64 {
     START.get_or_init(Instant::now).elapsed().as_nanos() as u64
 }
 
+pub use journal::State;
+type Outbox = Arc<Mutex<journal::Journal>>;
+
 pub enum Update {
     Reset(Vec<Row>),
     Insert(Row),
-    /// The server refused this operation ID, or it could not be saved.
-    Failed(String),
+    Status(String, State),
+    Acknowledged(String),
     Denied,
     /// True once a session is ready; false while the worker reconnects.
     Online(bool),
 }
 
+enum Destination {
+    Durable(Outbox),
+    Script(mpsc::Sender<(String, String)>),
+}
+
 pub struct Live {
-    commands: mpsc::Sender<(String, String)>,
+    destination: Destination,
     updates: mpsc::Receiver<Update>,
     pub measure: bool,
     pub author: String,
@@ -44,26 +51,28 @@ impl Live {
     pub fn open() -> Option<Self> {
         let url = std::env::var("M0B_ORIGIN").ok()?;
         let endpoint = Arc::new(Endpoint::load(&url).expect("invalid synthetic endpoint"));
-        let journal =
-            journal::Journal::open(url, &endpoint.author).expect("synthetic state directory");
-        let outbox = journal.load().expect("invalid outbox");
+        let dir = std::env::var_os("M0B_STATE").expect("private M0B_STATE required");
+        let journal = journal::Journal::open(std::path::Path::new(&dir), url, &endpoint.author)
+            .expect("synthetic state directory");
+        let outbox = Arc::new(Mutex::new(journal));
         let author = endpoint.author.clone();
         let measure = std::env::var_os("M0B_MEASURE").is_some();
         let (commands, rx) = mpsc::channel(32);
         let (tx, updates) = mpsc::channel(128);
-        let driver = commands.clone();
+        for update in outbox.lock().unwrap().restore(&author) {
+            tx.try_send(update).unwrap();
+        }
         Worker {
             endpoint,
             rx,
             tx,
             cursor: None,
-            outbox,
-            journal,
+            outbox: outbox.clone(),
             measure,
         }
-        .start(driver);
+        .start(commands);
         Some(Self {
-            commands,
+            destination: Destination::Durable(outbox),
             updates,
             measure,
             author,
@@ -71,11 +80,28 @@ impl Live {
     }
     /// Queues a send and returns its operation ID, or None if it was refused.
     pub fn submit(&self, body: String) -> Option<String> {
+        self.queue(body, None)
+    }
+    pub fn retry(&self, body: String, id: &str, state: State) -> Option<String> {
+        self.queue(body, Some((id, state)))
+    }
+    fn queue(&self, body: String, replace: Option<(&str, State)>) -> Option<String> {
         if body.trim().is_empty() || body.chars().count() > MAX_BODY || body.contains('\0') {
             return None;
         }
-        let id = format!("{:032x}", rand::random::<u128>());
-        self.commands.try_send((id.clone(), body)).ok()?;
+        let id = match replace {
+            Some((old, State::Absent)) => old.to_owned(),
+            None | Some((_, State::Failed)) => format!("{:032x}", rand::random::<u128>()),
+            _ => return None,
+        };
+        match &self.destination {
+            Destination::Durable(outbox) => outbox
+                .lock()
+                .ok()?
+                .enqueue(id.clone(), body, replace.map(|r| r.0))
+                .ok()?,
+            Destination::Script(commands) => commands.try_send((id.clone(), body)).ok()?,
+        }
         Some(id)
     }
     pub fn next_update(&mut self) -> Option<Update> {
@@ -86,7 +112,7 @@ impl Live {
         let (commands, sent) = mpsc::channel(32);
         let (updates_tx, updates) = mpsc::channel(128);
         let live = Self {
-            commands,
+            destination: Destination::Script(commands),
             updates,
             measure: false,
             author: author.into(),
@@ -117,17 +143,12 @@ impl Script {
     }
 }
 
-struct Pending {
-    cmd: Send,
-    due: Instant,
-}
 struct Worker {
     endpoint: Arc<Endpoint>,
     rx: mpsc::Receiver<(String, String)>,
     tx: mpsc::Sender<Update>,
     cursor: Option<i64>,
-    outbox: BTreeMap<String, Pending>,
-    journal: journal::Journal,
+    outbox: Outbox,
     measure: bool,
 }
 
@@ -158,7 +179,7 @@ impl Worker {
                     tokio::spawn(
                         async move { evidence::probes(&probe).await.expect("probe failed") },
                     );
-                    if self.endpoint.author == "mira" {
+                    if std::env::var_os("M0B_START").is_some() {
                         tokio::spawn(async move {
                             evidence::drive(driver).await.expect("driver failed")
                         });
@@ -171,8 +192,13 @@ impl Worker {
 
     async fn run(&mut self) {
         while !self.tx.is_closed() {
-            if self.session().await.is_ok() {
-                break;
+            match self.session().await {
+                Ok(()) => break,
+                Err(err) if network::denied(&err) => {
+                    self.deny().await;
+                    break;
+                }
+                Err(_) => (),
             }
             if self.measure {
                 eprintln!("disconnect")
@@ -180,6 +206,14 @@ impl Worker {
             let _ = self.tx.send(Update::Online(false)).await;
             sleep(Duration::from_millis(rand::random_range(250..750))).await;
         }
+    }
+
+    async fn deny(&mut self) {
+        self.cursor = None;
+        if self.outbox.lock().unwrap().deny().is_err() {
+            eprintln!("failed to purge local M0b outbox");
+        }
+        let _ = self.tx.send(Update::Denied).await;
     }
 
     async fn session(&mut self) -> Result<()> {
@@ -212,52 +246,27 @@ impl Worker {
                         self.tx.send(Update::Online(true)).await?;
                     }
                     Reply::Denied=>{
-                        self.tx.send(Update::Denied).await?;
+                        self.deny().await;
                         return Ok(())
                     }
                     msg=>self.receive(msg).await?,
                 },
-                Some((id,body))=self.rx.recv(), if ready && self.outbox.len()<32=>{
-                    self.enqueue(Send{id,body,epoch}).await?;
+                Some((id,body))=self.rx.recv()=>{
+                    self.outbox.lock().unwrap().enqueue(id.clone(),body.clone(),None)?;
+                    self.tx.send(Update::Insert(Row{seq:0,author:self.endpoint.author.clone(),id,body})).await?;
                 }
-                _=tick.tick(), if ready=>self.flush(&mut ws).await?,
+                _=tick.tick(), if ready=>{
+                    let commands = self.outbox.lock().unwrap().due(epoch)?;
+                    for command in commands { write(&mut ws,command).await?; }
+                }
                 _=self.tx.closed()=>return Ok(()),
             }
         }
     }
 
-    async fn enqueue(&mut self, cmd: Send) -> Result<()> {
-        ensure!(cmd.valid() && !self.outbox.contains_key(&cmd.id));
-        let row = self.pending_row(&cmd);
-        self.outbox.insert(
-            cmd.id.clone(),
-            Pending {
-                cmd,
-                due: Instant::now(),
-            },
-        );
-        if self.journal.save(&self.outbox).is_err() {
-            self.outbox.remove(&row.id);
-            self.tx.send(Update::Failed(row.id)).await?;
-            return Ok(());
-        }
-        self.tx.send(Update::Insert(row)).await?;
-        Ok(())
-    }
-
-    fn pending_row(&self, cmd: &Send) -> Row {
-        Row {
-            seq: 0,
-            author: self.endpoint.author.clone(),
-            id: cmd.id.clone(),
-            body: cmd.body.clone(),
-        }
-    }
-
-    async fn flush(&mut self, ws: &mut Socket) -> Result<()> {
-        for pending in self.outbox.values_mut().filter(|p| p.due <= Instant::now()) {
-            write(ws, Command::Send(pending.cmd.clone())).await?;
-            pending.due = Instant::now() + Duration::from_millis(rand::random_range(600..800));
+    async fn status(&self, id: String, state: State) -> Result<()> {
+        if self.outbox.lock().unwrap().resolve(&id, Some(state))? {
+            self.tx.send(Update::Status(id, state)).await?;
         }
         Ok(())
     }
@@ -267,43 +276,44 @@ impl Worker {
             Reply::Snapshot { head, rows } => {
                 ensure!(rows.len() <= 100 && head >= 0);
                 self.tx.send(Update::Reset(rows)).await?;
-                // Keep saved operations visible as pending until acknowledged.
-                for pending in self.outbox.values() {
-                    let row = self.pending_row(&pending.cmd);
-                    self.tx.send(Update::Insert(row)).await?;
-                }
                 self.cursor = Some(head);
             }
             Reply::Event(row) => {
-                let cursor = self.cursor.unwrap_or_default();
-                if row.seq <= cursor {
-                    return Ok(());
-                }
-                if row.seq != cursor + 1 {
-                    self.cursor = None;
-                    bail!("gap")
-                }
-                let seq = row.seq;
-                if self.measure {
-                    eprintln!("delivery,{},{seq},{}", row.id, now())
-                }
-                self.tx.send(Update::Insert(row)).await?;
-                self.cursor = Some(seq);
+                self.event(row).await?;
             }
             Reply::Ack { id, seq } => {
-                if self.measure {
-                    eprintln!("ack,{id},{seq}")
-                }
-                self.outbox.remove(&id);
-                self.journal.save(&self.outbox)?;
+                self.ack(id, seq).await?;
             }
-            Reply::Conflict { id } | Reply::Expired { id } => {
-                self.outbox.remove(&id);
-                self.journal.save(&self.outbox)?;
-                self.tx.send(Update::Failed(id)).await?;
-            }
+            Reply::Conflict { id } => self.status(id, State::Failed).await?,
+            Reply::Expired { id } => self.status(id, State::Checking).await?,
+            Reply::Absent { id } => self.status(id, State::Absent).await?,
             _ => bail!("invalid response"),
         }
+        Ok(())
+    }
+    async fn event(&mut self, row: Row) -> Result<()> {
+        let cursor = self.cursor.unwrap_or_default();
+        if row.seq <= cursor {
+            return Ok(());
+        }
+        if row.seq != cursor + 1 {
+            self.cursor = None;
+            bail!("gap")
+        }
+        let seq = row.seq;
+        if self.measure {
+            eprintln!("delivery,{},{seq},{}", row.id, now())
+        }
+        self.tx.send(Update::Insert(row)).await?;
+        self.cursor = Some(seq);
+        Ok(())
+    }
+    async fn ack(&self, id: String, seq: i64) -> Result<()> {
+        if self.measure {
+            eprintln!("ack,{id},{seq}")
+        }
+        self.outbox.lock().unwrap().resolve(&id, None)?;
+        self.tx.send(Update::Acknowledged(id)).await?;
         Ok(())
     }
 }

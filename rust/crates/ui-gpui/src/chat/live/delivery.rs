@@ -16,25 +16,29 @@ pub(super) enum Delivery {
     Sending,
     Waiting,
     Failed,
+    Checking,
+    Absent,
 }
 
 const NO_ACCESS: &str = "You don’t have access to this channel";
 const NOT_SENT: &str = "Message not sent. Use Try again on the message to resend it.";
-const BUSY: &str = "Message not sent. Too many messages are waiting to send.";
+const BUSY: &str = "Couldn’t save message. Check storage or clear pending messages.";
 
 impl Connection {
     pub(super) fn delivery(&self, index: usize) -> Delivery {
-        let Some((_, id)) = self.keys.get(index) else {
+        let Some((author, id)) = self.keys.get(index) else {
             return Delivery::Sent;
         };
-        if self.failed.contains(id) {
-            Delivery::Failed
-        } else if !self.pending.contains(id) {
-            Delivery::Sent
-        } else if self.link == Link::Online {
-            Delivery::Sending
-        } else {
-            Delivery::Waiting
+        if *author != self.client.author {
+            return Delivery::Sent;
+        }
+        match self.pending.get(id) {
+            None => Delivery::Sent,
+            Some(State::Failed) => Delivery::Failed,
+            Some(State::Checking) => Delivery::Checking,
+            Some(State::Absent) => Delivery::Absent,
+            Some(State::Queued) if self.link == Link::Online => Delivery::Sending,
+            Some(State::Queued) => Delivery::Waiting,
         }
     }
 }
@@ -77,14 +81,22 @@ impl Shell {
         );
     }
 
-    pub(super) fn fail_live(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub(super) fn status_live(&mut self, id: &str, state: Option<State>, cx: &mut Context<Self>) {
         let live = self.live.as_mut().unwrap();
-        live.pending.remove(id);
-        if let Some(index) = live.index(id) {
-            live.failed.insert(id.into());
-            self.relabel(index);
+        let Some(index) = live.index(id) else { return };
+        if !live.pending.contains_key(id) {
+            return;
         }
-        self.announce(NOT_SENT, cx);
+        if let Some(value) = state {
+            live.pending.insert(id.into(), value);
+        } else {
+            live.pending.remove(id);
+        }
+        self.relabel(index);
+        if state == Some(State::Failed) {
+            self.announce(NOT_SENT, cx);
+        }
+        cx.notify();
     }
 
     pub(super) fn retry(&mut self, id: &str, tab: Tab, w: &mut Window, cx: &mut Context<Self>) {
@@ -94,12 +106,17 @@ impl Shell {
         let Some(index) = live.index(id) else {
             return;
         };
-        // A rejected ID is final, so resend the same text as a new operation.
-        let Some(next) = live.client.submit(self.messages[index].body.to_string()) else {
+        let Some(&state) = live.pending.get(id) else {
+            return;
+        };
+        let Some(next) = live
+            .client
+            .retry(self.messages[index].body.to_string(), id, state)
+        else {
             return self.announce(BUSY, cx);
         };
-        live.failed.remove(id);
-        live.pending.insert(next.clone());
+        live.pending.remove(id);
+        live.pending.insert(next.clone(), State::Queued);
         live.keys[index].1 = next;
         self.relabel(index);
         // The button leaves with the failed state, so keep focus on its message.
@@ -116,7 +133,7 @@ impl Shell {
         }
         let waiting: Vec<_> = live
             .pending
-            .iter()
+            .keys()
             .filter_map(|id| live.index(id))
             .collect();
         for index in waiting {
@@ -133,17 +150,22 @@ impl Shell {
         }
     }
 
-    pub(super) fn pending_rows(&self) -> Vec<aulora_sync::Row> {
+    pub(super) fn pending_rows(&self) -> Vec<(aulora_sync::Row, State)> {
         let live = self.live.as_ref().unwrap();
         live.keys
             .iter()
             .zip(&self.messages)
-            .filter(|((_, id), _)| live.pending.contains(id))
-            .map(|((author, id), msg)| aulora_sync::Row {
-                seq: 0,
-                author: author.clone(),
-                id: id.clone(),
-                body: msg.body.to_string(),
+            .filter(|((author, _), _)| author == &live.client.author)
+            .filter_map(|((author, id), msg)| {
+                Some((
+                    aulora_sync::Row {
+                        seq: 0,
+                        author: author.clone(),
+                        id: id.clone(),
+                        body: msg.body.to_string(),
+                    },
+                    *live.pending.get(id)?,
+                ))
             })
             .collect()
     }
@@ -156,6 +178,8 @@ impl Shell {
             Delivery::Sent => "",
             Delivery::Sending => ", sending",
             Delivery::Waiting => ", waiting to send",
+            Delivery::Checking => ", couldn’t confirm, checking history",
+            Delivery::Absent => ", not found in history, try again",
             Delivery::Failed => ", not sent",
         };
         let label: SharedString = format!("{}{state}. {}", PEOPLE[msg.author].1, msg.body).into();
@@ -173,10 +197,18 @@ impl Shell {
             Delivery::Sent => None,
             Delivery::Sending => muted("Sending…"),
             Delivery::Waiting => muted("Waiting to send"),
-            Delivery::Failed => Some(
+            Delivery::Checking => muted("Couldn’t confirm · Checking history…"),
+            Delivery::Absent | Delivery::Failed => Some(
                 row()
                     .gap_2()
-                    .child(tiny("Not sent").text_color(c(t::DANGER)))
+                    .child(
+                        tiny(if live.delivery(index) == Delivery::Absent {
+                            "Not found in history"
+                        } else {
+                            "Not sent"
+                        })
+                        .text_color(c(t::DANGER)),
+                    )
                     .child(self.retry_button(tab, index)),
             ),
         }
