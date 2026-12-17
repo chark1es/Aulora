@@ -23,6 +23,7 @@ pub fn protection(row: &V) -> Result<Protection> {
     };
     let failures = factor
         .get("failedVerificationCount")
+        .filter(|n| !n.is_null())
         .map(|n| n.as_i64().context("failure count"))
         .transpose()?
         .unwrap_or(0);
@@ -103,6 +104,17 @@ mod tests {
         let row = json!({"enabled":null,"factor":{"verified":true}});
         assert_eq!(protection(&row)?.state, "verified");
         assert_eq!(protection(&json!({}))?.state, "disabled");
+        Ok(())
+    }
+
+    #[test]
+    fn nullable_failures_default_to_zero() -> Result<()> {
+        let mut row = json!({"factor":{"failedVerificationCount":null}});
+        assert_eq!(protection(&row)?.failures, 0);
+        for invalid in [json!(-1), json!("0"), json!(false)] {
+            row["factor"]["failedVerificationCount"] = invalid;
+            assert!(protection(&row).is_err());
+        }
         Ok(())
     }
 

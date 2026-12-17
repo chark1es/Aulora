@@ -44,11 +44,23 @@ fn check_user(row: &V, source: &V, keys: &V, ms: u64) -> Result<V> {
     }
     check_factor(row, source, keys, proof, ms)?;
     let bans = check_bans(row, source)?;
-    Ok(
-        json!({"id":id,"email":row["email"],"owner":row["owner"],"issuer":row["issuer"],
-        "subject":row["subject"],"roles":row["roles"],"bans":bans,"member":row["member"],"totp":row["factor_state"]=="verified",
-        "recovery":row["factor"]["recovery"],"passwordVerified":!row["password_hash"].is_null()}),
-    )
+    Ok(json!({
+        "id":id,
+        "email":row["email"],
+        "owner":row["owner"],
+        "issuer":row["issuer"],
+        "subject":row["subject"],
+        "roles":row["roles"],
+        "bans":bans,
+        "member":row["member"],
+        "totp":row["factor_state"]=="verified",
+        "legacy":!source["factor"].is_null() && source["factor"]["verified"].is_null(),
+        "factorState":row["factor_state"],
+        "failures":row["factor"]["failures"],
+        "lockedUntil":row["factor"]["locked_until"],
+        "recovery":row["factor"]["recovery"],
+        "passwordVerified":!row["password_hash"].is_null()
+    }))
 }
 
 fn check_factor(row: &V, source: &V, keys: &V, proof: &V, ms: u64) -> Result<()> {
@@ -64,9 +76,7 @@ fn check_factor(row: &V, source: &V, keys: &V, proof: &V, ms: u64) -> Result<()>
                 && factor["backup_codes"] == source["factor"]["backupCodes"]
         );
         ensure!(factor["recovery"] == "preserved");
-        if p.state == "verified" {
-            crypto::factor(keys, proof, factor, ms)?;
-        }
+        crypto::factor(keys, proof, factor, ms)?;
     }
     Ok(())
 }

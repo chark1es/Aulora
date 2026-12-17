@@ -48,7 +48,7 @@ async fn membership(db: &mut PgConnection, row: &V) -> Result<()> {
             .execute(&mut *db)
             .await?;
     } else {
-        ensure!(array(row, "roles")?.is_empty() && !array(row, "bans")?.is_empty());
+        ensure!(array(row, "roles")?.is_empty());
     }
     Ok(())
 }

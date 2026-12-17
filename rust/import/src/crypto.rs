@@ -50,7 +50,11 @@ pub fn factor(keys: &V, proof: &V, row: &V, ms: u64) -> Result<()> {
     );
     let bytes = open_factor(auth, text(row, "backup_codes")?)?;
     let codes: Vec<String> = serde_json::from_slice(&bytes)?;
-    ensure!(codes.len() == 9 && !codes.iter().any(|c| c == &proof["spent"]));
+    if let Some(spent) = proof.get("spent") {
+        ensure!(codes.len() == 9 && !codes.iter().any(|c| c == spent));
+    } else {
+        ensure!(codes.len() == 10 && proof["pending"] == true);
+    }
     ensure!(codes.iter().any(|c| c == &proof["unused"]));
     Ok(())
 }
