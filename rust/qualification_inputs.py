@@ -36,6 +36,7 @@ INPUTS = (
     "crates/ui-gpui/src/trace/windows.rs",
     "crates/ui-gpui/examples/etw.rs",
     "crates/ui-gpui/examples/summarize.rs",
+    "crates/ui-gpui/examples/summarize/outcome.rs",
     "crates/ui-gpui/examples/summarize/records.rs",
     "crates/ui-gpui/examples/summarize/tests.rs",
 )
