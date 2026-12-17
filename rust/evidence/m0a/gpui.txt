@@ -1,7 +1,7 @@
 Linux GPUI test window, 1440 x 900, 1x. Synthetic inputs only.
 cargo test --locked --workspace --all-targets -- --nocapture
-Build commit e338bfba0fff9c14e60ba4c00c0c5ad3cb58b814
-Inputs commit 46047dd0eeffe5498d8e56f0e36b31d6067423b0
+Build commit 408a8519327cd10609da6e74ff4725175acc42f5
+Inputs commit 7bd7dcf1a0edd50fe0408f8e9322a339bc8292e2
 
 initial: 115 controls, 97 tab stops
 servers: 119 controls, 101 tab stops
@@ -49,8 +49,9 @@ own pane's timeline and returned to the corresponding roadmap.
 Back reached general and disabled itself. Forward restored design-review.
 Closing the last tab cleared its history. Back and Forward left focus on Open.
 DM rows exposed presence once in the accessible name, with no description.
-Mira, Theo and Nina were Online. Liv was Away. Theo's unread count followed
-his status.
+Mira, Theo and Nina were Online. Liv was Away. Theo's accessible name listed
+Online before the unread count. The account button was named
+"Eli Rowan, Online. Account and status".
 Each horizontal Formatting toolbar had one Tab stop and remembered its own
 last focus. Left and Right wrapped through all eight disabled buttons.
 Home and End reached Undo and Bulleted list. Each button and the toolbar

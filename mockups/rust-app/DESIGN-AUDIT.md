@@ -976,12 +976,16 @@ Input: `fc2bcdd5..af38d8bd` at `af38d8bd`. This range applies the five owner-app
 
 ## Presence wording approved and applied on 17 December 2026
 
-The owner approved using the accessible name alone for direct-message presence. Both 01g directories and GPUI use “Mira Solen, Online”, “Theo Park, Online, 1 direct message”, “Nina Vale, Online” and “Liv Chen, Away”. When Theo’s unread count clears in 01g, the name becomes “Theo Park, Online”. The browser checks and GPUI manifest reject a duplicate description.
+The owner approved using the accessible name alone for direct-message presence. Both 01g directories and GPUI use “Mira Solen, Online”, “Theo Park, Online, 1 direct message”, “Nina Vale, Online” and “Liv Chen, Away”. When Theo’s unread count clears in 01g, the name becomes “Theo Park, Online”. The browser checks and GPUI manifest reject a duplicate description. Both versions name the account button “Eli Rowan, Online. Account and status”, matching the status menu.
 
 ## Read-only roadmap follow-up
 
-Only an editable document with selected text can claim Ctrl+K for Insert link. The browser checks cover Jump from the read-only document and its toolbar. Both checklist items expose their original checked states, skip Tab and ignore clicks and Space, matching GPUI.
+Only an editable document with selected text can claim Ctrl+K for Insert link. The browser tests check for selected text before each Ctrl+K press and confirm that Jump opens from both the read-only toolbar and the document. The two checklist items expose their original checked states, skip Tab and ignore clicks and Space, matching GPUI.
 
 ## Checks for the amendment pass
 
-`cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo test --workspace --locked` pass, as does the ignored offscreen screenshot test. `python3 -B -m unittest test_qualification` passes (101 tests). `bun run docs:check`, `python3 rust/qualify.py --check` and `python3 rust/baseline.py --verify` pass, and D10 is still `0bd1208d`. The 01g browser suite reports 539 of 539, which is 538 plus the new Redo check. No pinned input changed, so nothing was re-pinned. `inputs.txt` still points at `d98c826f`, and `messages.sha256` and the generator are untouched. `gpui.txt` was refreshed in a separate evidence-only commit, after which `qualification_inputs.py --verify` passes. `directory.rs` stays at 194 lines, and no function changed length. The `gpui-01g-{initial,switcher,server-list}` captures and comparisons were regenerated, and each comparison matches an `hstack` of its two sources by raw-pixel hash. The 01g browser captures did not change visually, so they were not regenerated.
+The 01g browser suite passed 550 of 550 checks in three consecutive runs. Rust formatting, Clippy with warnings denied, workspace tests and all 101 Python qualification tests passed. The offscreen test reproduced all three committed GPUI captures byte for byte. Both Xvfb smoke runs reached frame 120.
+
+The controls, focus sequence and reader protocol changed. `inputs.txt` now pins all 29 inputs to `7bd7dcf1`. The GPUI report records build `408a8519` against that pin. D10 remains at `0bd1208d`. The generator, `messages.sha256`, IME corpus, replay trace and assets are unchanged. `directory.rs` has 193 lines.
+
+`bun run docs:check`, `python3 rust/qualify.py --check`, `python3 rust/baseline.py --verify` and `python3 rust/qualification_inputs.py --verify` passed.
