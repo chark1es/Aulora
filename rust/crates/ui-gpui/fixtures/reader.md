@@ -30,16 +30,17 @@ object navigation with NVDA+Numpad 2/4/6/8, or Orca flat review on the
 desktop keypad with 4/6 and Accerciser's tree view.
 
 Restart before each state. Begin with the initial state. For scrolled, focus
-message 996 and press Up three times. For General, Board, Notes, Roadmap and
-Guide, activate the matching tab. For reorder, activate Launch board then
-press Alt+Shift+Left. For close, follow reorder with Ctrl+W (Cmd+W on Mac).
-Use the selected tab names in the manifest and the labelled Servers, Sections,
-Channels or directory, Chat tabs and Drive tabs lists. Confirm the position
-and total in each list, level-one channel headings, popup semantics on Normal
-text and no pressed state on Undo, Redo, Link or Read only.
+message 996 and press Up three times. For General choose general in the Chat
+directory. For Board, Notes, Roadmap and Guide activate the matching tab.
+For reorder, activate Launch board then press Alt+Shift+Left. For close,
+follow reorder with Ctrl+W (Cmd+W on Mac). For servers, open the account
+menu and toggle Show server list. Inspect the Servers and Features tab lists,
+Left pane tabs and Right pane tabs, the Conversations navigation and the
+selected destination. Check positions, list totals, level-one headings and
+the disabled Paragraph popup. Undo and Redo have no pressed state.
 
-For each state, start on the divider. Press Tab for each F entry in order and
-Shift+Tab to return. Navigate static and disabled nodes in object order with
+For each of these states, start on the divider. Press Tab for each F entry
+in order and Shift+Tab to return. Navigate static and disabled nodes in object order with
 the reader's next-object command. Compare the spoken name, role, state and
 available action for every row of the expanded manifest. Accept “checked”
 for a checked box and “pressed” for a toggled button, with the corresponding
@@ -49,8 +50,8 @@ vertical splitter. Stop on any missing node, wrong action or unexplained
 speech. A disabled action must do nothing. A visual fixture with no click
 action must never claim to activate.
 
-- Test Enter and Space separately, resetting between actions. Sidebar activation
-  changes the destination once. Design and General focus the corresponding draft,
+- Test Enter and Space separately, resetting between actions. Feature and directory
+  activation changes the destination once. Design and General focus the draft,
   Drive and Q3 roadmap focus the paper, Board, Notes and Guide focus their preview.
   Activating a tab selects it once and focuses the tab. Reordering preserves
   selection and focuses the moved tab. Closing focuses the surviving active tab.
@@ -73,6 +74,26 @@ action must never claim to activate.
 | Shift+Right | 2 | 2 | empty | a deselected |
 | Shift+Right | 2 | 3 | p | p selected |
 | Left | 2 | 2 | empty | selection cleared |
+
+### Menus and palette
+
+Inspect the initial tree plus each popup group in the manifest. Open the
+title-bar server switcher, the other-servers chip (same switcher group),
+Eli Rowan's account menu, Add to message and All tabs in each pane. Check
+the opener changes to expanded and returns to collapsed after Escape.
+Check the menu name and the checked item. Up and Down wrap, Home and End
+reach the boundaries, and Escape returns to the opener. In the switcher,
+press N to select North Bay. Enter switches to it. Fixture entries such
+as Upload a file only dismiss the menu.
+
+Use Ctrl+K for palette and Ctrl+T for newTab (Cmd on Mac). Check the named
+modal dialog, query field, Results list, selected option and focus trap.
+For tabCommands, searchCommand and linkCommand open Jump and type `tab`,
+`search` and `link` respectively. Verify Next tab and Previous tab by
+pressing Enter on each in separate runs from design-review. Expect Launch
+board and Field trip itinerary and packing list respectively. Search messages
+focuses title-bar search. Insert link only returns focus in this fixture.
+Check Escape and the return target on each restart.
 
 ### Live events
 

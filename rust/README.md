@@ -25,33 +25,42 @@ cargo xtask license-drift
 
 ## Controls and scope
 
-- Tab and Shift+Tab traverse controls. Enter or Space activates a focused
-  button with an action. F6 switches between pane contents. Sidebar navigation
-  focuses the local chat draft, document or placeholder for the selected view.
-- Drop on the left edge indicated by the marker to insert before a tab. Drop
-  on the plus target to append. Alt+Shift+Left/Right works on the tab or its
-  close target. It leaves composer shortcuts alone. Use the 24 px close
-  target or Ctrl+W (Cmd+W on macOS) to close a tab. Closing the last tab in
-  a split collapses that pane. Closing the final window tab exits.
-- Drag the divider or focus it and press Left/Right for 16 px steps. The
-  1112 px window minimum reserves 296 px for navigation and 408 px per pane.
-  Smaller allocations keep the minimum pane widths and clip overflow. The
-  divider locks at 50% there. Widening or reopening restores the desired ratio.
+The [01g comparison and coverage notes](EMBER-LOAM.md) track the frozen design,
+the native test cases and the remaining platform work. The shell starts on
+Ridgeline Studio with a 1,000-message Chat view and the read-only Q3 roadmap.
+
+- Use the title-bar switcher to change servers. Open Eli Rowan's account menu
+  and choose **Show server list** to toggle the optional column. The feature
+  rail stays visible. Channels and direct messages belong to a Chat tab.
+- Tab and Shift+Tab traverse controls. Enter or Space activates an actionable
+  button. F6 and Shift+F6 cycle panes. On macOS, Cmd+Option+Left/Right moves
+  to the adjacent pane. Mod below means Cmd on macOS and Ctrl elsewhere.
+- Mod+K opens Jump and Mod+T opens New tab. Type to narrow the list, use
+  Up/Down, Enter to open or Escape to return. Shift+Enter targets the other
+  pane. Ctrl+Tab and Ctrl+Shift+Tab cycle logical tabs. The same commands
+  appear for a matching Jump query, including `tab`.
+- Drop before a tab or on the plus target to append. Drop on a pane edge
+  to split. On a tab or its close button use Alt+Shift+Left/Right to reorder
+  or Alt+Shift+Up/Down to split before or after the pane. The
+  [workspace](crates/workspace/src/lib.rs) allows four leaves. Mod+W closes
+  a tab. Closing a pane's last tab removes that split. Closing the last
+  tab in the window leaves an empty pane with an open button.
+- Drag a divider or focus it and use Left/Right for 16 px steps and Home/End
+  for the limits. The directory docks when Chat has 224 px for it and at
+  least 520 px left for the conversation. Use Toggle conversations to open
+  an overlay below that width.
 - Wheel over either pane. Use Up/Down on messages and Up/Down or Page Up/Down
-  on paper. Design and General have independent single-line drafts. The
-  roadmap is read only. Other tab bodies are placeholders. Calls, search,
-  sending, server changes, sharing and reactions are visual fixtures.
-- The [workspace model](crates/workspace/src/lib.rs) supports four leaves.
-  Each tab ID identifies a view. Callers can associate multiple IDs with one
-  document and keep independent view state. The Ridgeline UI renders two
-  leaves and limits drag gestures to the current strip.
+  on the seeded paper. Local text drafts follow a conversation within a
+  server for this session. Calls, unread counts, sending, sharing and
+  editing are synthetic fixtures. Feature previews carry no external data.
 
 ## Qualification status
 
 **Checkpoint A stays blocked.** No reference desktop, native reader or platform
-IME pass has been recorded. Both D10 digests match the working tree. The baseline
-still needs a committed architecture and a verified commit ID. Cross-checking Rust types cannot establish what a compositor presented
-or what a reader spoke.
+IME pass has been recorded. The committed D10 baseline is verified separately
+from each build. The native runs still need a clean checkout of the exact
+port revision and its own build manifest. Cross-checking Rust types cannot
+establish what a compositor presented or what a reader spoke.
 
 ### Threat model
 
@@ -119,7 +128,8 @@ and [evidence requirements](../docs/rust-redesign/architecture.md#reproducible-e
 
 1. Commit the architecture, [D10 table](../docs/rust-redesign/architecture.md#d10-pace-rule),
    generator, fixture digest, manifest and scripts before qualification.
-   Use a clean checkout. Run the first command once on the frozen commit,
+   Use a clean checkout. The first command has already run once for D10.
+   For every subsequent build skip `--freeze`,
    retain [baseline.txt](evidence/m0a/baseline.txt) in Git and run the second
    command before every run and again at Checkpoint A. On Windows substitute
    python for python3.
@@ -667,7 +677,7 @@ awk -F, 'NR>1 && ($12!="true" || $13!="true") {bad=1} END {exit (bad || NR!=604)
 ```
 
 Require all 603 observations across 100 cycles and the tail. Check focus,
-the alternating 584/616 widths, tab order and surviving active ID. Pointer
+the alternating 808/840 widths, tab order and surviving active ID. Pointer
 coordinates and pane widths allow ±0.5 logical pixels. Action, focus and tab
 checks are exact. Sends follow cumulative deadlines from the initial focus
 observation. A separate reader timestamps replies. Both sender (`sent_us`)
@@ -714,7 +724,7 @@ cp "$raw/ime.tsv" "$run/"
   and discrepancies in the corresponding state directory.
 
 ```sh
-for state in initial scrolled general board notes roadmap guide reorder close caret live enter space; do
+for state in initial scrolled general board notes roadmap guide reorder close servers switcher elsewhere accountMenu composeMenu leftTabs rightTabs palette newTab tabCommands searchCommand linkCommand caret live enter space; do
   dest="$run/reader/$state"
   mkdir -p "$run/reader"
   mkdir "$dest"
@@ -759,7 +769,7 @@ description. Native dumps require separate platform inspection. The composer
 uses a synthetic AccessKit TextRun with scaled character geometry, directed
 selection and SetTextSelection. It is a single-line left-to-right fixture.
 The optional `cargo test --locked -p aulora-ui-gpui screenshot -- --ignored`
-needs a wgpu adapter and writes `target/m0a-offscreen.png`.
+needs a wgpu adapter and writes `target/gpui-01g-{initial,switcher,server-list}.png`.
 
 ## Assets and notices
 
@@ -772,7 +782,8 @@ entries. Policy checking covers published metadata. Packaging still requires
 inspection of the actual binaries and bundled native libraries. Maintain the
 non-crate records by hand and keep planned components out of distributions.
 
-The SVGs come from [Ember Loam](../mockups/rust-app/01-ember-loam.html).
+The SVGs come from [Ember Loam](../mockups/rust-app/01-ember-loam.html) and
+[01g](../mockups/rust-app/01g-ember-loam.html).
 Static [DM Sans](crates/ui-gpui/assets/fonts/dmsans-OFL.txt) and
 [Space Grotesk](crates/ui-gpui/assets/fonts/spacegrotesk-OFL.txt) faces from
 Google Fonts are bundled under their OFL licenses. The composer adapts GPUI's
