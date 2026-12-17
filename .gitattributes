@@ -6,6 +6,8 @@
 install.sh text eol=lf
 
 # Rust tests embed fixtures verbatim and compare them with LF output.
+rust/*.py text eol=lf
+rust/crates/ui-gpui/**/*.rs text eol=lf
 rust/crates/*/fixtures/** text eol=lf
 rust/evidence/** text eol=lf
 rust/licenses/inventory.toml text eol=lf

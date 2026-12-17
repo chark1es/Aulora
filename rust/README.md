@@ -74,8 +74,10 @@ render samples and rewriting its summary, is outside this threat model.
 
 The [GPUI tests](evidence/m0a/gpui.txt) exercise the synthetic focus, reader
 and input protocols. [D11 results](evidence/m0a/licenses.txt) cover the lock,
-inventory and assets. The [existing screenshot](../mockups/rust-app/shots/m0a-gpui-shell.png)
-is from an earlier WSLg XWayland release window.
+inventory and assets. The headless GPUI captures show the
+[initial layout](../mockups/rust-app/shots/gpui-01g-initial.png),
+[server switcher](../mockups/rust-app/shots/gpui-01g-switcher.png) and
+[server column](../mockups/rust-app/shots/gpui-01g-server-list.png).
 
 WSLg diagnostics use Debian 13 under WSLg 1.0.79, Weston Wayland at 60 Hz,
 1440 × 900 logical pixels at 1× and Mesa 25.0.7-2+deb13u1 llvmpipe (LLVM
@@ -126,25 +128,28 @@ and [evidence requirements](../docs/rust-redesign/architecture.md#reproducible-e
 
 ### 1. Freeze the inputs before measuring
 
-1. Commit the architecture, [D10 table](../docs/rust-redesign/architecture.md#d10-pace-rule),
-   generator, fixture digest, manifest and scripts before qualification.
-   Use a clean checkout. The first command has already run once for D10.
-   For every subsequent build skip `--freeze`,
-   retain [baseline.txt](evidence/m0a/baseline.txt) in Git and run the second
-   command before every run and again at Checkpoint A. On Windows substitute
-   python for python3.
+1. Use a clean checkout with the full Git history. The [D10 freeze](evidence/m0a/baseline.txt)
+   at `0bd1208d` covers only the mapping and the 19 week cells, including both
+   M9 alternatives. Keep that record unchanged. Before every run and at
+   Checkpoint A verify both D10 and the separate [qualification inputs](evidence/m0a/inputs.txt).
+   On Windows use python for python3.
 
    ```sh
-   python3 baseline.py --freeze
    python3 baseline.py --verify
+   python3 qualification_inputs.py --verify
    ```
 
-   [baseline.py](baseline.py) records HEAD, the exact mapping with separator,
-   and 19 LF-terminated week cells including both M9 alternatives. It checks
-   both SHA-256 digests against the values in the committed architecture,
-   the recorded ancestor and the working tree. An uncommitted draft cannot
-   pass verification. The [generator](crates/ui-gpui/src/chat.rs) uses seed
-   `0xA0102026`, 996 history rows and four fixed messages.
+   The [generator](crates/ui-gpui/src/chat.rs) uses seed `0xA0102026`, 996
+   history rows and four fixed messages. The inputs record pins the generator,
+   fixtures, IME corpus, replay, instrumentation, reducer and Python scripts.
+   To establish an approved pin before qualification, commit the inputs first,
+   then run `python3 qualification_inputs.py --draft > evidence/m0a/inputs.txt`
+   and commit that record separately. The verifier checks each SHA-256 and
+   requires byte identity with the recorded ancestor and a committed record.
+   A later build can therefore include the record itself. Keep the actual
+   build revision in `build.json` and the inputs revision in each run's
+   `commit.txt`. Build, record, capture and native focus replay check the
+   inputs. Record and both capture paths reject a missing or different run pin.
 2. Use one primary display, fixed **60 Hz**, default text size, no adaptive
    refresh. Use an external display if necessary. Verify **1440 × 900 logical points at scale 2**
    on macOS and 1440 × 900 logical pixels at scale 1 on Windows and Linux.
@@ -306,9 +311,9 @@ run=evidence/m0a/$os/run-$n
 raw=target/$os-$n
 mkdir "$run" "$raw"
 "$py" baseline.py --verify
+"$py" qualification_inputs.py --verify | tr -d '\r' > "$run/commit.txt"
 "$py" qualify.py --manifest "$manifest" --record "$run"
 cmp "$manifest" "$run/build.json"
-git rev-parse HEAD > "$run/commit.txt"
 cp crates/ui-gpui/fixtures/messages.sha256 "$run/"
 ```
 
@@ -373,7 +378,7 @@ if [ "$os" = linux-wayland ]; then
   record_tracking "$mode" before
 fi
 # Check the limits before continuing.
-"$py" qualify.py --manifest "$manifest" --capture "$mode" 2>"$raw/$mode.log"
+"$py" qualify.py --manifest "$manifest" --run "$run" --capture "$mode" 2>"$raw/$mode.log"
 if [ "$os" = linux-wayland ]; then record_tracking "$mode" after; fi
 grep -E '^(viewport |wp_presentation version |presentation clock )' "$raw/$mode.log" > "$run/$mode-display.txt"
 ```
@@ -396,7 +401,7 @@ grep -E '^(viewport |wp_presentation version |presentation clock )' "$raw/$mode.
 chronyc waitsync 60 0.001 10
 record_tracking wayland-debug before
 # Check the limits before continuing.
-WAYLAND_DEBUG=client "$py" qualify.py --manifest "$manifest" --capture calibrate 2>"$raw/wayland-debug.log"
+WAYLAND_DEBUG=client "$py" qualify.py --manifest "$manifest" --run "$run" --capture calibrate 2>"$raw/wayland-debug.log"
 record_tracking wayland-debug after
 grep -E 'wp_presentation|wl_surface.*commit' "$raw/wayland-debug.log" > "$raw/commits.log"
 ```
@@ -421,7 +426,7 @@ PresentMon-2.4.1-x64.exe --process_name aulora-desktop.exe --v1_metrics --qpc_ti
 pm=$!
 sleep 2
 kill -0 "$pm"
-"$py" qualify.py --manifest "$manifest" --capture "$mode" 2>"$prefix.app.log"
+"$py" qualify.py --manifest "$manifest" --run "$run" --capture "$mode" 2>"$prefix.app.log"
 wait "$pm"
 logman stop AuloraM0a -ets
 trap - EXIT
@@ -461,7 +466,7 @@ markers and DXGI starts.
 
 Keep all ETLs, private CSVs, addresses and
 process identities under target. For an optional separate
-cross-check use `"$py" qualify.py --manifest "$manifest" --capture dxgi-check 2>"$raw/dxgi.log"`.
+cross-check use `"$py" qualify.py --manifest "$manifest" --run "$run" --capture dxgi-check 2>"$raw/dxgi.log"`.
 DwmFlush can perturb timing. Sparse DXGI counts cannot identify frame IDs.
 
 The [CSV test fixture](crates/ui-gpui/fixtures/presentmon-2.4.1.csv)
@@ -669,9 +674,9 @@ Choose the matching command.
 
 ```sh
 case "$os" in
-  windows) python os_replay.py "$app" --origin "$left" "$top" ;;
-  macos) python3 os_replay.py "$app" --origin "$left" "$top" ;;
-  linux-wayland) python3 os_replay.py "$app" --origin "$left" "$top" --screen "$width" "$height" ;;
+  windows) python os_replay.py "$app" --run "$run" --origin "$left" "$top" ;;
+  macos) python3 os_replay.py "$app" --run "$run" --origin "$left" "$top" ;;
+  linux-wayland) python3 os_replay.py "$app" --run "$run" --origin "$left" "$top" --screen "$width" "$height" ;;
 esac > "$run/focus-os.csv"
 awk -F, 'NR>1 && ($12!="true" || $13!="true") {bad=1} END {exit (bad || NR!=604)}' "$run/focus-os.csv"
 ```

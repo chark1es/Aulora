@@ -7,7 +7,8 @@ import subprocess  # nosec B404
 import sys
 
 DOC = "docs/rust-redesign/architecture.md"
-RECORD = Path("evidence/m0a/baseline.txt")
+ROOT = Path(__file__).resolve().parent
+RECORD = ROOT / Path("evidence/m0a/baseline.txt")
 
 
 def inputs(doc):
@@ -39,17 +40,17 @@ def inputs(doc):
 def git(*args):
     # Git receives fixed commands and validated or Git-derived revisions as separate arguments.
     # nosemgrep: python_exec_rule-subprocess-call-array
-    return subprocess.check_output(["git", *args]).decode()  # nosec B603, B607
+    return subprocess.check_output(["git", *args], cwd=ROOT).decode()  # nosec B603, B607
 
 
 def main(mode):
-    local = inputs((Path("..") / DOC).read_text(encoding="utf-8"))
+    local = inputs((ROOT.parent / DOC).read_text(encoding="utf-8"))
     if mode == "--draft":
         print("commit=UNCOMMITTED (blocked)\n" + local, end="")
         return
     head = git("rev-parse", "HEAD").strip()
     # Git checks a fixed documentation path at the resolved HEAD.
-    if subprocess.run(["git", "cat-file", "-e", head + ":" + DOC], stderr=subprocess.DEVNULL).returncode:  # nosec B603, B607
+    if subprocess.run(["git", "cat-file", "-e", head + ":" + DOC], cwd=ROOT, stderr=subprocess.DEVNULL).returncode:  # nosec B603, B607
         sys.exit("D10 architecture is absent from HEAD. Qualification blocked.")
     frozen = inputs(git("show", head + ":" + DOC))
     if frozen != local:
@@ -65,7 +66,7 @@ def main(mode):
             sys.exit("missing baseline commit")
         sha = commit[1]
         # Git compares a validated 40-hex revision and the resolved HEAD.
-        subprocess.run(["git", "merge-base", "--is-ancestor", sha, head], check=True)  # nosec B603, B607
+        subprocess.run(["git", "merge-base", "--is-ancestor", sha, head], cwd=ROOT, check=True)  # nosec B603, B607
         if inputs(git("show", sha + ":" + DOC)) != frozen or old != f"commit={sha}\n" + frozen:
             sys.exit("D10 baseline changed")
     else:

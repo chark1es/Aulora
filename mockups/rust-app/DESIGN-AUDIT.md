@@ -879,4 +879,4 @@ Input: the M0a GPUI port at `53bcdc38` (`rust/crates/ui-gpui`), judged against t
 
 ## Checks
 
-`cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -D warnings` and `cargo test --workspace --locked` pass, including the ignored offscreen screenshot test. `python3 -B -m unittest test_qualification` passes (94 tests). `bun run docs:check`, `python3 rust/qualify.py --check` and `python3 rust/baseline.py --verify` pass. The 01g browser suite reports 519 of 519. The `gpui-01g-{initial,switcher,server-list}` captures and comparisons were regenerated.
+`cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo test --workspace --locked` pass, including the ignored offscreen screenshot test. `python3 -B -m unittest test_qualification` passes (94 tests). `bun run docs:check`, `python3 rust/qualify.py --check` and `(cd rust && python3 baseline.py --verify)` pass. The 01g browser suite reports 519 of 519. The `gpui-01g-{initial,switcher,server-list}` captures and comparisons were regenerated.

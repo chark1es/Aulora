@@ -16,6 +16,7 @@ import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
+from qualification_inputs import verify_inputs, verify_run
 from qualification_compiler import (
     cargo_environment,
     check_release_environment,
@@ -283,8 +284,13 @@ def run():
     action.add_argument("--capture", choices=("trace", "calibrate", "dxgi-check"),
                         help="verify and launch the saved native executable")
     action.add_argument("--record", type=Path, help="verify binary and save build hashes in a run directory")
+    parser.add_argument("--run", type=Path, help="recorded run directory for --capture")
     parser.add_argument("--manifest", type=Path, help="owner-retained native release manifest outside target/")
     args = parser.parse_args()
+    if bool(args.run) != bool(args.capture):
+        parser.error("--capture requires --run PATH and only --capture accepts it")
+    if args.run:
+        args.run = args.run.absolute()
     if args.manifest:
         args.manifest = args.manifest.absolute()
     if args.record:
@@ -326,8 +332,10 @@ def run_in_workspace(parser, args):
 
 def qualify_release(parser, args, metadata, root, toolchain):
     manifest = external_path(args.manifest, root.parent)
+    commit = verify_inputs()
     if args.record or args.capture:
-        directory = external_path(args.record, root.parent) if args.record else None
+        directory = external_path(args.record or args.run, root.parent)
+        verify_run(directory, commit)
         use_release(metadata, root, manifest, directory, args.capture, toolchain.versions)
         return
     if manifest.exists():
@@ -345,6 +353,8 @@ def use_release(metadata, root, manifest, directory, capture, versions):
     record = verify_record(root, names, hashes, binary, manifest)
     digest = hashes["executable_sha256"]
     if capture:
+        if (directory / "build.json").read_bytes() != record.encode():
+            raise ValueError("run build.json differs from verified build")
         # PresentMon stops on process exit. Only launch the measured process
         # here, after --record has probed the same manifest-bound bytes.
         flags = ["--calibrate", "--dxgi-check"] if capture == "dxgi-check" else ["--" + capture]

@@ -193,6 +193,8 @@ class NativeRelease(unittest.TestCase):
         self.root = target / "qualification"
         self.run_dir = directory / "run"
         self.run_dir.mkdir()
+        self.enterContext(patch.object(qualify, "verify_inputs", return_value="b" * 40))
+        (self.run_dir / "commit.txt").write_bytes(b"b" * 40 + b"\n")
         self.manifest = directory / "owner.json"
         exe = "aulora-desktop.exe" if sys.platform == "win32" else "aulora-desktop"
         self.targets = []
@@ -294,7 +296,7 @@ class NativeRelease(unittest.TestCase):
         self.assertEqual(self.writes, [self.root / "build.json", self.manifest, self.run_dir / "build.json"])
         for mode in ("calibrate", "trace"):
             self.native.reset_mock()
-            self.invoke("--capture", mode)
+            self.invoke("--run", str(self.run_dir), "--capture", mode)
             self.native.assert_called_once()
             private, flag = self.native.call_args.args[0]
             self.assertEqual(flag, "--" + mode)
@@ -330,8 +332,24 @@ class NativeRelease(unittest.TestCase):
                 self.invoke("--record", str(self.run_dir))
             self.assertFalse((self.run_dir / "build.json").exists())
 
+    def test_record_and_capture_require_pinned_commit(self):
+        self.invoke()
+        path = self.run_dir / "commit.txt"
+        good = path.read_bytes()
+        path.unlink()
+        with self.assertRaisesRegex(ValueError, "inputs commit"):
+            self.invoke("--record", str(self.run_dir))
+        path.write_bytes(good)
+        self.invoke("--record", str(self.run_dir))
+        path.write_bytes(b"a" * 40 + b"\n")
+        self.native.reset_mock()
+        with self.assertRaisesRegex(ValueError, "inputs commit"):
+            self.invoke("--run", str(self.run_dir), "--capture", "trace")
+        self.native.assert_not_called()
+
     def test_swap_after_hash_does_not_change_launch(self):
         self.invoke()
+        self.invoke("--record", str(self.run_dir))
         launch = self.launch
 
         def swap(command, **options):
@@ -339,7 +357,7 @@ class NativeRelease(unittest.TestCase):
             return launch(command, **options)
 
         self.native.side_effect = swap
-        self.invoke("--capture", "trace")
+        self.invoke("--run", str(self.run_dir), "--capture", "trace")
         self.assertEqual(self.saved.read_bytes(), b"swapped")
 
     def test_record_rejects_debug_or_missing_build_report(self):
@@ -352,6 +370,7 @@ class NativeRelease(unittest.TestCase):
 
     def test_capture_rechecks_copy_immediately_before_launch(self):
         self.invoke()
+        self.invoke("--record", str(self.run_dir))
         verify = qualify.verify_record
 
         def replace(*args):
@@ -362,7 +381,7 @@ class NativeRelease(unittest.TestCase):
         self.native.reset_mock()
         with (patch.object(qualify, "verify_record", side_effect=replace),
               self.assertRaisesRegex(ValueError, "binary changed")):
-            self.invoke("--capture", "trace")
+            self.invoke("--run", str(self.run_dir), "--capture", "trace")
         self.native.assert_not_called()
 
     def test_record_rejects_changed_revision_or_tree(self):

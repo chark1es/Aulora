@@ -4,7 +4,6 @@ import sys
 import threading
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
-from pathlib import Path
 from unittest.mock import Mock, call, patch
 
 import os_replay
@@ -126,23 +125,27 @@ class NativeInput(unittest.TestCase):
 
     def run_protocol(self, driver, fail=None, platform="linux", ready="ready,1,573,513,English (US)",
                      output=None, trailing=()):
-        rows = Path("evidence/m0a/wslg-anchored/focus.csv").read_text().splitlines()
         done = threading.Event()
 
         def observations():
             yield ready
             yield "probe,573.25,512.5"
-            yield rows[0] + ",timing_ok"
-            for i, line in enumerate(rows[1:]):
+            yield "cycle,delay_ms,actual_us,action,x,y,expected,focus,left,tabs,active,ok,timing_ok"
+            left = 808
+            tabs = "0/1/2/3"
+            for i, (cycle, delay, action, expected, x, y) in enumerate(os_replay.script()):
                 # Withhold all timed observations until the last injection.
                 if i == 1 and not done.wait(timeout=2):
                     return
-                fields = line.split(",")
-                # Translate the archived diagnostic geometry for this synthetic protocol test.
-                fields[4] = {"0": "0", "880": "872", "912": "904", "518": "264"}[fields[4]]
-                fields[8] = {"584": "808", "616": "840"}[fields[8]]
-                fields[2] = str(1000 * int(fields[1]))
-                yield ",".join(fields) + ",true"
+                if action == "move":
+                    left = x - 64
+                elif action == "alt-shift-left":
+                    tabs = "1/0/2/3"
+                elif action == "ctrl-w":
+                    tabs = "0/2/3"
+                active = int(expected == "tab.1")
+                yield (f"{cycle},{delay},{delay * 1000},{action},{x},{y},{expected},{expected},"
+                       f"{left},{tabs},{active},true,true")
             yield from trailing
 
         app = Mock(pid=42, stdout=observations())

@@ -10,6 +10,7 @@ import subprocess  # nosec B404
 import sys
 import threading
 import time
+from qualification_inputs import verify_inputs, verify_run
 
 
 def script():
@@ -351,9 +352,11 @@ def replay(app, driver, origin):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("app", type=Path)
+    parser.add_argument("--run", type=Path, required=True)
     parser.add_argument("--origin", type=int, nargs=2, required=True, metavar=("LEFT", "TOP"))
     parser.add_argument("--screen", type=int, nargs=2, metavar=("WIDTH", "HEIGHT"))
     args = parser.parse_args()
+    verify_run(args.run, verify_inputs())
     if sys.platform == "win32":
         driver = Windows()
     elif sys.platform == "darwin":
