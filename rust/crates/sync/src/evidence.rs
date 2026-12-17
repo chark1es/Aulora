@@ -5,16 +5,20 @@ use std::{fmt::Write, time::Duration};
 use tokio_tungstenite::tungstenite::Message;
 
 pub async fn probes(endpoint: &Endpoint) -> Result<()> {
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    // Keep desktop bursts apart on the shared Host. Samples within a burst
+    // run back-to-back so timer scheduling cannot dominate the round trip.
+    let phase = if endpoint.author == "mira" {
+        2200
+    } else {
+        2550
+    };
+    tokio::time::sleep(Duration::from_millis(phase)).await;
     let mut ws = endpoint.socket("/probe").await?;
     let mut interval = tokio::time::interval(Duration::from_secs(1));
     for burst in 0..600 {
         interval.tick().await;
         let mut batch = String::new();
         for sample in 0..8 {
-            if sample > 0 {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
             let start = now();
             ws.send(Message::Text("clock".into())).await?;
             let result = ws

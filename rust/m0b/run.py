@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 from contextlib import ExitStack
 
+from access import policy_checks
 from observer import observe
 
 from fixture import fixture
@@ -112,6 +113,7 @@ async def run(tmp, stack, out):
         check_commits(tmp / "server", ids, proxy, out)
         counts.update(verify_database(ids, proxy, out))
         counts.update(report(out, True))
+        await policy_checks(cert, sql)
         summary = json.dumps(counts, indent=2)
         (out / "report.json").write_text(summary + "\n")
         print(summary)

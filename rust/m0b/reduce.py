@@ -77,6 +77,7 @@ def presentations(log, diagnostic):
     discarded = unique(log["discard"])
     presented = unique(log["present"])
     conversions = unique(log["conversion"])
+    require(list(submits) == [str(i) for i in range(len(submits))], "missing submission")
     require(submits.keys() == conversions.keys() == discarded.keys() | presented.keys()
             and not discarded.keys() & presented.keys(), "missing or ambiguous presentation")
     times = {}
@@ -89,11 +90,13 @@ def presentations(log, diagnostic):
 
 def displays(log, ids, diagnostic):
     times = presentations(log, diagnostic)
+    submitted = {row[0] for row in log["submit"]}
     seen = defaultdict(set)
     joins = {}
     for window, generation, frame, key in log["visible"]:
         token = window, generation, frame
         require((window, generation) == ("1", "1"), "wrong surface")
+        require(diagnostic or frame in submitted, "visibility without submission")
         require(key not in seen[token], "duplicate visible row")
         seen[token].add(key)
         if token in times:
@@ -112,6 +115,8 @@ def latency(ids, logs, joins, out):
     entries = unique(sender["entry"])
     require(list(entries) == ids and int(entries[ids[0]][0]) >= left[4][0], "bad send order")
     require(Counter(row[0] for row in sender["ack"]) == Counter(ids), "missing ack")
+    first = correct(left, int(entries[ids[0]][0]))[0]
+    require(first >= right[4][0] + right[4][1], "receiver calibration incomplete")
     rows = []
     for key in ids:
         start, a = correct(left, int(entries[key][0]))
