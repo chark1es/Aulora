@@ -1,6 +1,6 @@
 # M0b Linux diagnostics · 17 December 2026
 
-Build commit 03211b69064bbe4cdba10bd119609f7e254a9569 used Rust 1.100.0
+Build commit 9c8416ade135fa3f5d5c94ca7d05c6e3eeadc35b used Rust 1.100.0
 debug, PostgreSQL 17.11, Python 3.12 and two 1440 × 900 Xvfb screens on
 one Linux machine. Each direction used a fresh database and profiles.
 The figures below include clock uncertainty and root-screen sampling
@@ -8,15 +8,17 @@ at four-millisecond intervals. Neither run qualifies a reference pair.
 
 | Diagnostic report | First to last send | Shortest to longest interval | Maximum combined error | Remote paint p95 |
 | --- | ---: | ---: | ---: | ---: |
-| [Mira → Theo](mira/report.json) | 99.899894 s | 97.643–102.203 ms | 0.076941 ms | 78.991574 ms |
-| [Theo → Mira](theo/report.json) | 99.899900 s | 91.406–108.177 ms | 0.104310 ms | 112.444772 ms |
+| [Mira → Theo](mira/report.json) | 99.900108 s | 98.660–100.983 ms | 0.083807 ms | 87.528052 ms |
+| [Theo → Mira](theo/report.json) | 99.900208 s | 98.137–101.572 ms | 0.133084 ms | 93.844153 ms |
 
 The reverse direction remains the latency risk in this pair. Its
-112.44 ms result supersedes the earlier Theo → Mira 197.34 ms capture
-from before the final changes. A separate Mira → Theo run on this build
-overlapped local qualification tests and reached 212.167501 ms p95,
-above the 200 ms reference target. The table uses the repeat without
-concurrent checks. These runs do not isolate the cause of the difference.
+93.84 ms result supersedes the earlier Theo → Mira 197.34 ms capture
+from before the final changes. On the preceding build (03211b69), a
+Mira → Theo run that overlapped qualification tests reached 212.17 ms,
+above the 200 ms reference target. An isolated repeat measured 78.99 ms.
+These runs do not isolate the cause of the difference. Both directions
+in the table were measured without concurrent checks after the Windows
+journal fix.
 
 In each direction the proxy dropped 100 first acknowledgements and
 verified every retry against its original command. The 1,100 attempts
@@ -26,8 +28,8 @@ After each capture, a fresh connection resumed at 999, rejected a negative
 cursor and denied live access and replay after grant revocation.
 
 The slowest burst minima for Mira, Theo and the observer were respectively
-0.062028, 0.066632 and 0.201809 ms with Mira sending, and 0.088341,
-0.102640 and 0.140423 ms with Theo sending. Each run recorded 108, 107
+0.077698, 0.058249 and 0.065211 ms with Mira sending, and 0.108917,
+0.086439 and 0.159336 ms with Theo sending. Each run recorded 108, 107
 and 110 bursts respectively.
 
 The [Mira manifest](mira/build.json) and [Theo manifest](theo/build.json)

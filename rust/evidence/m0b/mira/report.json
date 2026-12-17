@@ -10,6 +10,6 @@
   "deliveries_each": 1000,
   "displays_each": 1000,
   "duplicate_displays": 0,
-  "p95_ms_including_error": 78.991574,
+  "p95_ms_including_error": 87.528052,
   "diagnostic": true
 }
