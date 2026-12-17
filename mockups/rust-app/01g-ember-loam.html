@@ -2,7 +2,7 @@
 <!--
 FROZEN reference design · 16 December 2026 · changes need owner approval
 Amended 16 December 2026 with owner approval: items 3, 13, 25 decided; tray behaviour completed
-Amended 17 December 2026 with owner approval: tab close target, Away status, disabled ink, read-only formatting, toolbar roving focus
+Amended 17 December 2026 with owner approval: tab close target, Away status, disabled ink, read-only formatting, toolbar roving focus, read-only Mod+K and checklist, DM presence in accessible names
 
 Variation 01g: Ember Loam (reference design for the Rust GUI: the last interaction-spec pass)
 Character: A dark studio desk with sheets of warm paper on it. Ember marks only the pane that owns the
@@ -88,8 +88,8 @@ anything a mockup can't show is listed under "Open items for Rust tests" and bec
        document selection. Pane keys and per-pane focus memory are in I-14.
 
   I-2  Mod+K and selection ownership. Mod+K opens the jump palette from everywhere, including the
-       composer, with one exception. It inserts a link instead when keyboard focus is inside a Notes or
-       Drive document view, or on that view's own toolbar, and that view's selection is non-empty. "That
+       composer, with one exception. It inserts a link when focus is inside an editable Notes or Drive
+       document or on its own toolbar, and that view's selection is non-empty. "That
        view" is the document view in the focused pane. Its selection is the view's own selection model:
        one per view, kept while focus moves to its toolbar. It is never a window-wide selection, so a
        selection in another pane's document never captures Mod+K. Mod+Shift+K opens the palette from
@@ -99,7 +99,7 @@ anything a mockup can't show is listed under "Open items for Rust tests" and bec
 
   I-3  Links. Mod+Shift+L inserts a link in every rich-text surface: composers, message edit, and Notes
        and Drive documents. With a selection, the selection becomes the link text. Without one, the link
-       field opens at the caret. Mod+K is a document-only alias, active only with a selection (I-2).
+       field opens at the caret. Mod+K aliases Insert link only with an editable document selection (I-2).
        Pasting a URL over selected text in any rich-text surface links that text. Plain-text fields
        (search, filters, the palette, find) bind none of these, so the key goes to the field. Insert link
        never depends on its key: it is the document toolbar's link button and a palette command (I-6).
@@ -489,7 +489,7 @@ anything a mockup can't show is listed under "Open items for Rust tests" and bec
             Comma key types "w": Close tab keeps it, Settings loses it), and physical-key bindings
             keep it over character-matched editor keys (Czech "+" sits on Digit1: rail feature 1 keeps
             it, the zoom-in alias loses it). The one declared overlap is I-2's Mod+K alias, which is
-            scoped to a document selection.
+            scoped to an editable document selection.
          c. A default that lands on a reserved chord or loses a collision is dropped for that layout.
             The command stays reachable by pointer and from the palette, and its labels, tooltips,
             menu key equivalents and aria-keyshortcuts show no shortcut.
@@ -563,11 +563,11 @@ anything a mockup can't show is listed under "Open items for Rust tests" and bec
   Shortcut table (normative defaults from the command registry; labels and aria-keyshortcuts render
   per platform and layout from it; ?mac forces macOS rendering). Each entry is the exact modifier set.
     Action                        Windows / Linux                 macOS                  Scope
-    Jump palette                  Ctrl+K                          ⌘K                     everywhere but a doc selection (I-2)
+    Jump palette                  Ctrl+K                          ⌘K                     everywhere but an editable doc selection (I-2)
     Jump palette, always          Ctrl+Shift+K                    ⇧⌘K                    everywhere
     New-tab palette               Ctrl+T                          ⌘T                     everywhere (I-6)
     Insert link                   Ctrl+Shift+L                    ⇧⌘L                    rich-text surfaces (I-3); Edit menu on macOS
-    Insert link, alias            Ctrl+K                          ⌘K                     doc view with a selection (I-2)
+    Insert link, alias            Ctrl+K                          ⌘K                     editable doc view with a selection (I-2)
     Search this server            Ctrl+Shift+F, Ctrl+E (Windows)  ⇧⌘F                    everywhere
     Find in conversation/doc      Ctrl+F                          ⌘F                     focused pane's content (I-16)
     Find next / previous          F3 / Shift+F3                   ⌘G / ⇧⌘G               while the find bar is open (I-16)
@@ -2361,7 +2361,10 @@ Rust notes:
         border-radius: var(--radius-s);
         cursor: pointer;
       }
-      .check:hover {
+      .check[aria-disabled="true"] {
+        cursor: default;
+      }
+      .check:not([aria-disabled="true"]):hover {
         background: var(--shade);
       }
       .check:focus-visible {
@@ -3535,13 +3538,13 @@ Rust notes:
               <button aria-label="New message"><svg aria-hidden="true" class="i"><use href="#i-plus" /></svg></button>
             </div>
             <ul>
-              <li><button data-dest="mira" class="navrow" aria-label="Mira Solen, online">
+              <li><button data-dest="mira" class="navrow" aria-label="Mira Solen, Online">
                 <span class="person"><svg aria-hidden="true" class="picture"><use href="#mira" /></svg><span class="status" aria-hidden="true"></span></span>Mira Solen
               </button></li>
-              <li><button data-dest="theo" class="navrow unread theo-row" id="row-theo" aria-label="Theo Park, online, 1 direct message">
+              <li><button data-dest="theo" class="navrow unread theo-row" id="row-theo" aria-label="Theo Park, Online, 1 direct message">
                 <span class="person"><svg aria-hidden="true" class="picture"><use href="#theo" /></svg><span class="status" aria-hidden="true"></span></span>Theo Park<span class="badge theo-badge" aria-hidden="true">1</span>
               </button></li>
-              <li><button data-dest="nina" class="navrow" aria-label="Nina Vale, online">
+              <li><button data-dest="nina" class="navrow" aria-label="Nina Vale, Online">
                 <span class="person"><svg aria-hidden="true" class="picture"><use href="#nina" /></svg><span class="status" aria-hidden="true"></span></span>Nina Vale
               </button></li>
               <li><button data-dest="liv" class="navrow" aria-label="Liv Chen, Away">
@@ -3849,9 +3852,9 @@ Rust notes:
               <button aria-label="New message"><svg aria-hidden="true" class="i"><use href="#i-plus" /></svg></button>
             </div>
             <ul>
-              <li><button data-dest="mira" class="navrow" aria-label="Mira Solen, online"><span class="person"><svg aria-hidden="true" class="picture"><use href="#mira" /></svg><span class="status" aria-hidden="true"></span></span>Mira Solen</button></li>
-              <li><button data-dest="theo" class="navrow theo-row" aria-current="page" aria-label="Theo Park, online, 1 direct message"><span class="person"><svg aria-hidden="true" class="picture"><use href="#theo" /></svg><span class="status" aria-hidden="true"></span></span>Theo Park<span class="badge theo-badge" aria-hidden="true">1</span></button></li>
-              <li><button data-dest="nina" class="navrow" aria-label="Nina Vale, online"><span class="person"><svg aria-hidden="true" class="picture"><use href="#nina" /></svg><span class="status" aria-hidden="true"></span></span>Nina Vale</button></li>
+              <li><button data-dest="mira" class="navrow" aria-label="Mira Solen, Online"><span class="person"><svg aria-hidden="true" class="picture"><use href="#mira" /></svg><span class="status" aria-hidden="true"></span></span>Mira Solen</button></li>
+              <li><button data-dest="theo" class="navrow theo-row" aria-current="page" aria-label="Theo Park, Online, 1 direct message"><span class="person"><svg aria-hidden="true" class="picture"><use href="#theo" /></svg><span class="status" aria-hidden="true"></span></span>Theo Park<span class="badge theo-badge" aria-hidden="true">1</span></button></li>
+              <li><button data-dest="nina" class="navrow" aria-label="Nina Vale, Online"><span class="person"><svg aria-hidden="true" class="picture"><use href="#nina" /></svg><span class="status" aria-hidden="true"></span></span>Nina Vale</button></li>
               <li><button data-dest="liv" class="navrow" aria-label="Liv Chen, Away"><span class="person"><svg aria-hidden="true" class="picture"><use href="#liv" /></svg><span class="status away" aria-hidden="true"></span></span>Liv Chen<span class="end">Away</span></button></li>
             </ul>
           </nav>
@@ -3992,7 +3995,7 @@ Rust notes:
       </button>
     </div>
 
-    <!-- Palette (#palette, #new-tab): Mod+K everywhere except a doc selection (I-2), Mod+Shift+K anywhere,
+    <!-- Palette (#palette, #new-tab): Mod+K everywhere except an editable doc selection (I-2), Mod+Shift+K anywhere,
          Mod+T or + for the new-tab mode. Modal: it owns keyboard dispatch while open (I-6, I-15). -->
     <div class="scrim" id="palette-scrim" hidden>
       <div class="popover palette" role="dialog" aria-modal="true" aria-label="Jump to">
@@ -4174,7 +4177,6 @@ Rust notes:
         // The toolbar's link button: Mod+Shift+L everywhere, Mod+K as the selection alias (I-3).
         $('.tools:not([data-readonly]) [aria-label="Insert link"]')?.setAttribute("aria-keyshortcuts", [...KEYS.link, ...KEYS.palette].map(keyAria).join(" "));
       }
-      renderKeys();
       if (!params.get("layout") && navigator.keyboard && navigator.keyboard.getLayoutMap) {
         navigator.keyboard.getLayoutMap().then((map) => {
           const read = {};
@@ -5264,7 +5266,6 @@ Rust notes:
         for (const button of $$("button", bar)) {
           button.setAttribute("aria-disabled", "true");
           button.setAttribute("aria-description", reason);
-          button.removeAttribute("aria-keyshortcuts");
         }
       }
       $$(".tools").forEach((bar) => {
@@ -5318,7 +5319,7 @@ Rust notes:
         $$(".theo-badge").forEach((b) => (b.hidden = theoRead));
         $$(".theo-row").forEach((r) => {
           r.classList.toggle("unread", !theoRead);
-          r.setAttribute("aria-label", theoRead ? "Theo Park, online" : "Theo Park, online, 1 direct message");
+          r.setAttribute("aria-label", theoRead ? "Theo Park, Online" : "Theo Park, Online, 1 direct message");
         });
         const opt = $(".theo-opt");
         if (theoRead) opt.dataset.gone = "1";
@@ -5509,6 +5510,11 @@ Rust notes:
 
       /* Checklist, call toggles ---------------------------------------------------------------------- */
       $$('.check[role="checkbox"]').forEach((c) => {
+        if (c.closest("[data-readonly]")) {
+          c.setAttribute("aria-disabled", "true");
+          c.removeAttribute("tabindex");
+          return;
+        }
         const flip = () => c.setAttribute("aria-checked", String(c.getAttribute("aria-checked") !== "true"));
         c.addEventListener("click", flip);
         c.addEventListener("keydown", (e) => {
@@ -5777,7 +5783,7 @@ Rust notes:
         } else if (hit(e, "palette")) {
           take();
           const doc = docViewOf(e.target);
-          if (doc && doc.closest(".pane") === focusedPane() && docHasSelection(doc)) insertLink(doc);
+          if (doc && !doc.hasAttribute("data-readonly") && doc.closest(".pane") === focusedPane() && docHasSelection(doc)) insertLink(doc);
           else openPalette("jump");
         } else if (hit(e, "link")) {
           const surface = richSurface(e.target);

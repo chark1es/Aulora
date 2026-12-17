@@ -868,7 +868,7 @@ Input: the M0a GPUI port at `53bcdc38` (`rust/crates/ui-gpui`), judged against t
 - **Add reaction on Nina's row.** 01g has none there. Removing it takes a tab stop out of the 603-step focus replay. That fixture change belongs with the reader pass, not a styling pass.
 - **Directory group headers.** In 01g they are disclosure buttons (`aria-expanded`). GPUI draws them as static text. Making them work adds collapse state and two tab stops. This is recorded as a gap in EMBER-LOAM.md.
 - **Accessible names that only differ in wording.** For example, "Channel actions" vs "More channel actions", "Search messages" vs "Find in conversation", and "Toggle conversations" vs "Hide conversation list". The GPUI names are accurate: Search messages really focuses title-bar search, because Find is deferred (I-16). They are also stable element IDs used by the tests and the replay.
-- **DM presence.** Status is the AccessKit description, and the manifest checks that state. Theo's name also includes "online", which is redundant but matches 01g.
+- **DM presence.** This pass used the AccessKit description and repeated the status in Theo’s name. The approved presence amendment below supersedes that behavior.
 - **The focus ring's gap.** It is painted in surface 1, not left transparent. A GPUI box shadow can't leave a transparent gap. On chat and rail backgrounds the difference is a 2px band one step darker.
 - **Glyph metrics.** Hinting, font widths, missing `letter-spacing: -0.02em` on headings, raster artwork and the read-only toolbar state all stay. EMBER-LOAM.md already lists these as renderer or fixture differences.
 
@@ -958,7 +958,7 @@ Input: `fc2bcdd5..af38d8bd` at `af38d8bd`. This range applies the five owner-app
 | Tab close target | Both draw a 28 × 28 px button (`--s7`, `s(7)`) with a 4 px inset inside the reserved 32 px slot. The × stays 12 px. | Meets WCAG 2.5.8 without the spacing exception. |
 | Away status | Both show Away and name the row “Liv Chen, Away”. The crescent uses `#f5c565` from `--away` and `AWAY`. GPUI drew the visible Away in tiny type, smaller than the 01g label. Fixed below. | — |
 | Disabled ink | `CONTROL` (`#878791`) gives 5.0:1 on BG, 4.63:1 on the surface 1 toolbar, 4.42:1 on Chat and 4.14:1 on surface 2. Enabled muted ink is 7.73:1 on surface 1, and the two inks differ by 1.67:1. Disabled controls get no hover fill, no pressed fill and no ink change, but keep the focus ring. | WCAG 1.4.3 and 1.4.11 exempt disabled controls. Even so, the Paragraph text passes 4.5:1 and every glyph passes 3:1. |
-| Read-only formatting | Both disable all eight controls (`aria-disabled`, AccessKit `disabled`), keep them focusable and give the toolbar and each button the description “Read only. Editing isn't available for this document.” 01g also sets the toolbar `title`, so pointer users get the reason as a native tooltip on any button. GPUI draws no tooltips anywhere in the shell, and the visible lock and Read only status give the same information. Insert link, Ctrl+K and Ctrl+Shift+L stay silent in both. | APG: disabled toolbar items stay focusable. |
+| Read-only formatting | Both disable all eight controls (`aria-disabled`, AccessKit `disabled`), keep them focusable and give the toolbar and each button the description “Read only. Editing isn't available for this document.” 01g also sets the toolbar `title`, so pointer users get the reason as a native tooltip on any button. GPUI draws no tooltips anywhere in the shell, and the visible lock and Read only status give the same information. In Read only, Ctrl+K opens Jump from the paper or toolbar even with selected text. Insert link and Ctrl+Shift+L stay silent. | APG: disabled toolbar items stay focusable. |
 | Roving focus | Both use `aria-orientation="horizontal"` and one Tab stop. Left and Right wrap, Home and End jump to the ends, and modified keys pass through. Re-entry restores the last enabled item in Editing (01g only) or the last visited item in Read only. Both start at Undo. | Matches the APG toolbar pattern. Wrapping and remembered focus are both optional behaviors that the pattern recommends. |
 
 ## Changes in the amendment pass
@@ -966,18 +966,21 @@ Input: `fc2bcdd5..af38d8bd` at `af38d8bd`. This range applies the five owner-app
 | Area | Change | Standard or rationale |
 |---|---|---|
 | Liv's Away label in GPUI | `label("Away")` replaces `tiny("Away")`, so the word takes the row's body size, weight 500 and `RAIL_TEXT`, which the 01g `.end` span inherits from `.navrow`. | Fidelity with amendment 2. The approved 01g text inherits the row font and is not tiny. |
-| Redo shortcuts in Editing | `renderKeys` now skips only controls inside a read-only `.tools`, not every `aria-disabled` control. In Editing, Redo keeps `aria-keyshortcuts` (Ctrl+Y and Ctrl+Shift+Z), as it did before the amendment and as disabled Forward and Send still do. Read only still removes every formatting shortcut, and Insert link's Ctrl+K alias follows the same rule. A browser check covers Editing. | This regression came from amendment 4. I-15 has every label and `aria-keyshortcuts` read from the registry, and the shortcut stays the same while the command is unavailable. |
+| Redo shortcuts in Editing | `renderKeys` now skips only controls inside a read-only `.tools`, not every `aria-disabled` control. In Editing, Redo keeps `aria-keyshortcuts` (Ctrl+Y and Ctrl+Shift+Z), as it did before the amendment and as disabled Forward and Send still do. The toolbar sets `data-readonly` before the first `renderKeys` call, so the registry skips all formatting shortcuts, including the Ctrl+K alias. A browser check covers Editing. | This regression came from amendment 4. I-15 has every label and `aria-keyshortcuts` read from the registry, and the shortcut stays the same while the command is unavailable. |
 
 ## Left unchanged in the amendment pass
 
-- **Away announced twice in GPUI.** GPUI names the row “Liv Chen, Away” and also sets the description to Away, so a screen reader may say Away twice. Theo's row already follows this pattern (“Theo Park, online, 1 direct message” plus an online description). `gpui.txt` records it as intended, and `controls.txt` (a pinned input) encodes it. 01g uses only the name. See the proposal below.
 - **Bold in Read only.** Bold is still exposed as pressed but drawn without the pressed fill, as the approved amendment's CSS and GPUI both specify. No information is hidden from assistive technology, so WCAG 1.3.1 is met.
 - **Repeated reason.** A reader hears the read-only reason on the toolbar and again on each button. The reason reaches the user wherever they land, and the approved amendment requires both.
 - **Re-entry after Redo in Editing.** Returning focus to the last enabled item instead of Redo is a deliberate amendment choice. APG allows either.
 
-## Proposal for the owner: presence wording in GPUI accessible names
+## Presence wording approved and applied on 17 December 2026
 
-Choose one channel for presence on direct-message rows. Either name each row as 01g does (“Nina Vale, online”) with no description, or name it only “Liv Chen” and keep the description. Today GPUI repeats the status for Liv and Theo and puts it only in the description for Mira and Nina. This changes the pinned `controls.txt`, so it needs a re-pin and was not done.
+The owner approved using the accessible name alone for direct-message presence. Both 01g directories and GPUI use “Mira Solen, Online”, “Theo Park, Online, 1 direct message”, “Nina Vale, Online” and “Liv Chen, Away”. When Theo’s unread count clears in 01g, the name becomes “Theo Park, Online”. The browser checks and GPUI manifest reject a duplicate description.
+
+## Read-only roadmap follow-up
+
+Only an editable document with selected text can claim Ctrl+K for Insert link. The browser checks cover Jump from the read-only document and its toolbar. Both checklist items expose their original checked states, skip Tab and ignore clicks and Space, matching GPUI.
 
 ## Checks for the amendment pass
 
