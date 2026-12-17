@@ -193,6 +193,8 @@ class NativeSmoke(unittest.TestCase):
             "RUSTFLAGS": "-C debug-assertions=yes",
             "CARGO_ENCODED_RUSTFLAGS": "-C\x1fdebug-assertions",
             "CARGO_BUILD_RUSTFLAGS": "-Cdebug_assertions=yes",
+            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS": "-Cdebug-assertions=on",
+            "CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS": "-C debug_assertions=on",
         }
         for key, value in overrides.items():
             for extra in ([], ["--record", "run"]):

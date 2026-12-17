@@ -177,7 +177,7 @@ and [evidence requirements](../docs/rust-redesign/architecture.md#reproducible-e
   screen reading for the reader case and launch Orca and Accerciser.
   Reject X11, XWayland, WSLg and software rendering for qualification.
 
-Install rustup, Python 3.12+ and cargo-deny 0.22.3 everywhere. Install Noto CJK
+Install rustup, Python 3.12+ (3.12.4+ on Windows) and cargo-deny 0.22.3. Install Noto CJK
 fonts where needed and confirm the corpus displays without missing glyphs.
 
 ### 3. Build and prepare the run
@@ -221,9 +221,10 @@ tree is verified and reused. A mismatch stops the build. The script never
 changes a published tree or automatically removes one, so a compiler that
 outlives Python can continue reading the same files.
 
-`qualify.py` requires Python 3.12 or newer for junction detection. It refuses
-symlinks and junctions at the Cargo target directory or its `qualification/`
-child before cleanup. If your target directory is linked, set
+`qualify.py` requires Python 3.12 or newer for junction detection. Windows
+requires 3.12.4 or newer so private launch directories honor mode `0700`.
+The script refuses symlinks and junctions at the Cargo target directory
+or its `qualification/` child before cleanup. If your target directory is linked, set
 `CARGO_TARGET_DIR` to its real path. Python holds a non-inherited lock
 through cleanup, staging, publication, Cargo and the final writes.
 `--record` and `--capture` hold the same lock through verification and
@@ -237,7 +238,10 @@ for both Cargo outputs and intermediate files. Cargo must report exactly one
 The script copies the executable, compares both SHA-256 hashes and removes
 the isolated directory. The next locked run sweeps leftovers from interrupted builds.
 
-The script disables compiler wrappers and forces debug assertions off for
+For native releases, the script resolves `rustc` through rustup, checks its
+release against [rust-toolchain.toml](rust-toolchain.toml) and passes the
+absolute compiler path to Cargo. It clears compiler and bootstrap overrides,
+disables compiler wrappers and forces debug assertions off for
 the release profile and wildcard package override. A named package override
 can still take precedence, so every Cargo artifact must report
 `debug_assertions=false`. The native build and `--record` also query the
@@ -259,7 +263,7 @@ you can manually remove legacy fixed directories (`gpui`,
 
 Build once before the three runs. The native release build requires a
 clean Rust source tree (excluding evidence) and creates a new manifest
-outside `target/`. It binds the Git commit ID, executable SHA-256, pristine
+outside `target/`. It binds the Git commit ID, rustc version line, executable SHA-256, pristine
 and patch digests, full `patched_sha256` and `renderer_path` relative to
 `target/qualification/`. Have the owner retain a separate read-only copy immediately
 after building. Use a fresh manifest name for any rebuild and retain the old
@@ -268,9 +272,10 @@ one. Keep HEAD fixed until all three runs have finished.
 Each `--record` and `--capture` repeats verification, extraction and patching
 in a fresh directory. Both reject a missing or changed published tree
 without republishing it. They compare the saved executable hash, source
-digests and current commit with both the local record and the retained
+digests, rustc version and current commit with both the local record and the retained
 manifest. Each launch copies the executable into a fresh private directory,
 checks that copy against the expected hash, runs it and removes the directory.
+If cleanup fails, the script warns and retries on the next locked run.
 This assumes no other process locates and modifies the private copy during launch.
 
 Compare each run's `build.json` to the owner's copy before acceptance.

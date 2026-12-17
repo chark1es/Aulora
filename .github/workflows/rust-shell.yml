@@ -74,7 +74,7 @@ jobs:
       - run: cargo test --workspace --all-targets --locked
       - uses: actions/setup-python@v6
         with:
-          python-version: "3.12"
+          python-version: ">=3.12.4 <3.13"
       - name: Reduce synthetic calibration and test PresentMon joins
         run: python -B -m unittest test_qualification
       - name: Build and exercise the instrumented desktop twice

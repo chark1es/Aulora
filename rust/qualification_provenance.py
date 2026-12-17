@@ -35,6 +35,15 @@ class Provenance(unittest.TestCase):
     def test_minimum_python_version(self):
         with patch.object(sys, "version_info", (3, 11)), self.assertRaisesRegex(SystemExit, "Python 3.12"):
             qualify.run()
+        with (patch.object(sys, "platform", "win32"), patch.object(sys, "version_info", (3, 12, 3)),
+              self.assertRaisesRegex(SystemExit, "Python 3.12.4")):
+            qualify.run()
+        for platform, version in (("win32", (3, 12, 4)), ("linux", (3, 12, 0))):
+            with (self.subTest(platform=platform), patch.object(sys, "platform", platform),
+                  patch.object(sys, "version_info", version), patch.object(sys, "argv", ["qualify.py", "--check"]),
+                  patch.object(qualify, "run_in_workspace") as run):
+                qualify.run()
+                run.assert_called_once()
 
     def test_reuse_and_tampering(self):
         with tempfile.TemporaryDirectory() as d:

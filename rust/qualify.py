@@ -16,6 +16,12 @@ import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
+from qualification_compiler import (
+    check_release_environment,
+    pinned_rustc,
+    release_environment,
+)
+
 # SHA-256 of the pristine tree, unified diff and published tree, respectively.
 EXPECTED = {
     "gpui_platform_apple": (
@@ -41,7 +47,7 @@ def remove_tree(path):
     try:
         shutil.rmtree(path)
     except OSError as error:
-        print(f"Could not remove {path}: {error}", file=sys.stderr)
+        print(f"Warning: could not remove {path}: {error}", file=sys.stderr)
 
 
 STAGE_PREFIX = ".aulora-stage-"
@@ -221,9 +227,19 @@ def executable_hash(path):
         return hashlib.file_digest(binary, "sha256").hexdigest()
 
 
+@contextmanager
+def executable_directory(parent):
+    tmp = Path(tempfile.mkdtemp(dir=parent, prefix=STAGE_PREFIX))
+    try:
+        yield tmp
+    finally:
+        # Windows may still hold the executable open. Retry on the next locked sweep.
+        remove_tree(tmp)
+
+
 def run_saved(saved, digest, flags, **options):
-    with tempfile.TemporaryDirectory(dir=saved.parent, prefix=STAGE_PREFIX) as tmp:
-        private = Path(tmp) / saved.name
+    with executable_directory(saved.parent) as tmp:
+        private = tmp / saved.name
         shutil.copy(saved, private)
         if executable_hash(private) != digest:
             raise ValueError("instrumented binary changed")
@@ -249,8 +265,9 @@ def verify_record(root, names, hashes, binary, manifest):
 
 
 def run():
-    if sys.version_info < (3, 12):
-        raise SystemExit("qualify.py requires Python 3.12 or newer")
+    minimum = (3, 12, 4) if sys.platform == "win32" else (3, 12)
+    if sys.version_info < minimum:
+        raise SystemExit(f"qualify.py requires Python {'.'.join(map(str, minimum))} or newer")
     from contextlib import chdir
 
     parser = argparse.ArgumentParser()
@@ -272,33 +289,6 @@ def run():
         run_in_workspace(parser, args)
 
 
-RELEASE_CONFIG = [
-    "--config", "profile.release.debug-assertions=false",
-    "--config", 'profile.release.package."*".debug-assertions=false',
-    "--config", 'build.rustc-wrapper=""',
-    "--config", 'build.rustc-workspace-wrapper=""',
-]
-
-
-def release_environment():
-    env = os.environ.copy()
-    env.pop("RUSTC_WRAPPER", None)
-    env.pop("RUSTC_WORKSPACE_WRAPPER", None)
-    for key in list(env):
-        if key.startswith("CARGO_PROFILE_RELEASE_PACKAGE_") and key.endswith("_DEBUG_ASSERTIONS"):
-            del env[key]
-    return env
-
-
-def check_release_environment():
-    profile = "CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS"
-    if os.environ.get(profile, "").strip().lower() == "true":
-        raise ValueError(f"unset {profile} for native release qualification")
-    for key in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_RUSTFLAGS"):
-        if re.search("debug[-_]assertions", os.environ.get(key, "")):
-            raise ValueError(f"remove debug-assertions from {key} for native release qualification")
-
-
 def run_in_workspace(parser, args):
     if args.smoke and (args.target or args.check):
         parser.error("smoke requires a native build")
@@ -313,9 +303,10 @@ def run_in_workspace(parser, args):
         parser.error("--record and --capture only apply to native release builds")
     if native_release:
         check_release_environment()
+    compiler = pinned_rustc(run_native) if native_release else None
     # Cargo metadata uses fixed arguments from the local toolchain.
     metadata = json.loads(subprocess.check_output(  # nosec B603, B607
-        ["cargo", "metadata", "--format-version=1", "--locked", *(RELEASE_CONFIG if native_release else [])],
+        ["cargo", "metadata", "--format-version=1", "--locked", *(compiler.config if compiler else [])],
         env=release_environment() if native_release else None))
     root = Path(metadata["target_directory"]) / "qualification"
 
@@ -325,28 +316,29 @@ def run_in_workspace(parser, args):
         if args.prune:
             prune(root, args.manifest)
         elif native_release:
-            qualify_release(parser, args, metadata, root)
+            qualify_release(parser, args, metadata, root, compiler)
         else:
             build(args, metadata, root, None, None)
 
 
-def qualify_release(parser, args, metadata, root):
+def qualify_release(parser, args, metadata, root, compiler):
     manifest = external_path(args.manifest, root.parent)
     if args.record or args.capture:
         directory = external_path(args.record, root.parent) if args.record else None
-        use_release(metadata, root, manifest, directory, args.capture)
+        use_release(metadata, root, manifest, directory, args.capture, compiler.version)
         return
     if manifest.exists():
         parser.error("refusing to replace an existing build manifest")
-    build(args, metadata, root, manifest, source_revision())
+    build(args, metadata, root, manifest, compiler)
 
 
-def use_release(metadata, root, manifest, directory, capture):
+def use_release(metadata, root, manifest, directory, capture, version):
     revision = source_revision()
     with tempfile.TemporaryDirectory(dir=root, prefix=STAGE_PREFIX) as tmp:
         names, _, hashes = prepare(metadata, Path(tmp), sys.platform, False)
     binary = root / ("aulora-desktop.exe" if sys.platform == "win32" else "aulora-desktop")
     hashes["source_revision"] = revision
+    hashes["rustc_version"] = version
     record = verify_record(root, names, hashes, binary, manifest)
     digest = hashes["executable_sha256"]
     if capture:
@@ -393,7 +385,8 @@ def smoke_test(binary, platform, digest):
     print("Native calibration hook reached frame 120")
 
 
-def build(args, metadata, root, manifest, revision):
+def build(args, metadata, root, manifest, compiler):
+    revision = source_revision() if manifest is not None else None
     platform = args.target or sys.platform
     # Check all crates, patch anchors and digests before publishing any tree.
     with tempfile.TemporaryDirectory(dir=root, prefix=STAGE_PREFIX) as tmp:
@@ -412,11 +405,12 @@ def build(args, metadata, root, manifest, revision):
         run_native(command + features)
         return
     command += ["--message-format=json-render-diagnostics", *features]
-    with tempfile.TemporaryDirectory(dir=root, prefix=STAGE_PREFIX) as tmp:
+    with executable_directory(root) as tmp:
         if manifest is not None:
-            saved, digest = copy_release(command, Path(tmp))
+            hashes["rustc_version"] = compiler.version
+            saved, digest = copy_release(command, tmp, compiler)
         else:
-            saved, digest = copy_artifact(command, Path(tmp))
+            saved, digest = copy_artifact(command, tmp)
         hashes["executable_sha256"] = digest
         if args.smoke:
             print(json.dumps(hashes, indent=2, sort_keys=True))
@@ -446,12 +440,12 @@ def cargo_artifact(command, *, native_release=False):
     return Path(artifacts[0]["executable"])
 
 
-def copy_release(command, staging):
+def copy_release(command, staging, compiler):
     # Cargo can cache intermediate outputs separately from the final binaries.
     target = Path(tempfile.mkdtemp(dir=staging.parent, prefix=".aulora-target-"))
     try:
         options = ["--target-dir", str(target), "--config", "build.build-dir=" + json.dumps(str(target))]
-        return copy_artifact(command + RELEASE_CONFIG + options, staging, target)
+        return copy_artifact(command + compiler.config + options, staging, target)
     finally:
         remove_tree(target)
 
