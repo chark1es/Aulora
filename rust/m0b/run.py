@@ -120,13 +120,15 @@ async def run(tmp, stack, out):
 if __name__ == "__main__":
     output = Path("target/m0b")
     output.mkdir(exist_ok=True)
+    for name in ("report.json", "mira.csv", "theo.csv", "latency.csv"):
+        (output / name).unlink(missing_ok=True)
     with tempfile.TemporaryDirectory() as directory, ExitStack() as resources:
         try:
             asyncio.run(run(Path(directory), resources, output))
         except Exception:
             for member in ("mira", "theo"):
                 raw = Path(directory) / member
-                if raw.exists():
+                if raw.exists() and not (output / f"{member}.csv").exists():
                     sanitize(raw, output)
-                    print(raw.read_text()[:900])
+                    print(f"Failed capture saved for {member}")
             raise

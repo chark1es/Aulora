@@ -23,6 +23,8 @@ class Observer:
             await asyncio.sleep(max(0, deadline - time.monotonic()))
             batch = []
             for sample in range(8):
+                if sample:
+                    await asyncio.sleep(.005)
                 start = time.monotonic_ns()
                 await self.clock.send_str("clock")
                 host = int(await self.clock.receive_str(timeout=1))

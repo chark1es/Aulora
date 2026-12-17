@@ -1,7 +1,7 @@
 use crate::{network::Endpoint, now};
 use anyhow::Result;
 use futures_util::{SinkExt, StreamExt};
-use std::time::Duration;
+use std::{fmt::Write, time::Duration};
 use tokio_tungstenite::tungstenite::Message;
 
 pub async fn probes(endpoint: &Endpoint) -> Result<()> {
@@ -10,7 +10,11 @@ pub async fn probes(endpoint: &Endpoint) -> Result<()> {
     let mut interval = tokio::time::interval(Duration::from_secs(1));
     for burst in 0..600 {
         interval.tick().await;
+        let mut batch = String::new();
         for sample in 0..8 {
+            if sample > 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
             let start = now();
             ws.send(Message::Text("clock".into())).await?;
             let result = ws
@@ -19,8 +23,9 @@ pub async fn probes(endpoint: &Endpoint) -> Result<()> {
                 .unwrap_or_else(|| Err(tokio_tungstenite::tungstenite::Error::ConnectionClosed))?;
             let end = now();
             let host = result.to_text()?.parse::<u64>()?;
-            eprintln!("probe,{burst},{sample},{start},{host},{end}");
+            writeln!(batch, "probe,{burst},{sample},{start},{host},{end}")?;
         }
+        eprint!("{batch}");
     }
     Ok(())
 }
