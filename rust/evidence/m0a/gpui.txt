@@ -1,40 +1,42 @@
 Linux GPUI test window, 1440 x 900, 1x. Synthetic inputs only.
 cargo test --locked --workspace --all-targets -- --nocapture
-Build commit 01b86be2289c313c0cf0c369b5f663c82cdf770d
-Inputs commit 6a508e9c7bac36211e6ea5e01dcf665b0f9e1ef3
+Build commit 2e643530a69e63037d267e1c09e62dd784a1b231
+Inputs commit d98c826feff2e17a1bed58f4fc57f77e60127798
 
-initial: 114 controls, 103 tab stops
-servers: 118 controls, 107 tab stops
-scrolled: 112 controls, 101 tab stops
-general: 88 controls, 79 tab stops
-board: 60 controls, 52 tab stops
-notes: 60 controls, 52 tab stops
-roadmap: 114 controls, 102 tab stops
+initial: 115 controls, 97 tab stops
+servers: 119 controls, 101 tab stops
+scrolled: 113 controls, 95 tab stops
+general: 89 controls, 73 tab stops
+board: 61 controls, 46 tab stops
+notes: 61 controls, 46 tab stops
+roadmap: 115 controls, 96 tab stops
 guide: 97 controls, 89 tab stops
-reorder: 60 controls, 52 tab stops
-close: 112 controls, 101 tab stops
+reorder: 61 controls, 46 tab stops
+close: 113 controls, 95 tab stops
 
-935 manifest observations across 10 workspace states, including repeated controls.
-838 tab stops. Zero tree, tab group or traversal mismatches.
+944 manifest observations across 10 workspace states, including repeated controls.
+784 tab stops. Zero tree, tab group or traversal mismatches.
 
-switcher: 121 controls, 7 popup nodes, trapped focus -
-elsewhere: 121 controls, 7 popup nodes, trapped focus -
-accountMenu: 125 controls, 11 popup nodes, trapped focus -
-composeMenu: 118 controls, 4 popup nodes, trapped focus -
-leftTabs: 119 controls, 5 popup nodes, trapped focus -
-rightTabs: 117 controls, 3 popup nodes, trapped focus -
-palette: 132 controls, 17 popup nodes, trapped focus query
-newTab: 129 controls, 14 popup nodes, trapped focus query
-tabCommands: 120 controls, 5 popup nodes, trapped focus query
-searchCommand: 119 controls, 4 popup nodes, trapped focus query
-linkCommand: 119 controls, 4 popup nodes, trapped focus query
+switcher: 122 controls, 7 popup nodes, trapped focus -
+elsewhere: 122 controls, 7 popup nodes, trapped focus -
+accountMenu: 126 controls, 11 popup nodes, trapped focus -
+composeMenu: 119 controls, 4 popup nodes, trapped focus -
+leftTabs: 120 controls, 5 popup nodes, trapped focus -
+rightTabs: 118 controls, 3 popup nodes, trapped focus -
+palette: 133 controls, 17 popup nodes, trapped focus query
+newTab: 130 controls, 14 popup nodes, trapped focus query
+tabCommands: 121 controls, 5 popup nodes, trapped focus query
+searchCommand: 120 controls, 4 popup nodes, trapped focus query
+linkCommand: 120 controls, 4 popup nodes, trapped focus query
 
-1340 observations across 11 popup states, including backgrounds and 81 popup nodes.
+1351 observations across 11 popup states, including backgrounds and 81 popup nodes.
 All menu openers expanded individually. Menu traversal wrapped to the first item.
 All five modal dialogs hid the workspace subtree and kept focus in the expanded
 query field on Tab, Shift+Tab, F6 and Ctrl+Tab. All popup subtrees matched.
 
-603/603 focus observations matched across 100 cycles and the reorder/close tail.
+611/611 focus observations matched across 100 cycles and the toolbar,
+reorder and close steps. The synthetic test supplies fixture delays.
+The observer test checks handler coverage, not native timing.
 20/20 direct marked-text replacements matched. CRLF, CR and LF paste passed.
 Map caret and directed selections matched the text run through all eight steps.
 Scrolled Unicode draft passed UTF-16 hit-testing and scaled position checks.
@@ -46,10 +48,14 @@ distinct control IDs and anchor focus. Both thread links followed their
 own pane's timeline and returned to the corresponding roadmap.
 Back reached general and disabled itself. Forward restored design-review.
 Closing the last tab cleared its history. Back and Forward left focus on Open.
-Tab skipped Redo. Space left formatting unchanged. Insert link updated an
-initially empty polite status without a toast. Repeating it cleared the status
-for one frame and restored the same label and value for the new timeout.
-Mute's toast stayed visible after Insert link and expired on its own schedule.
+Liv Chen's accessible name and presence description both included Away.
+Each horizontal Formatting toolbar had one Tab stop and remembered its own
+last focus. Left and Right wrapped through all eight disabled buttons.
+Home and End reached Undo and Bulleted list. Each button and the toolbar
+described the read-only restriction. Enter and Space left formatting and
+the live region unchanged. Insert link did not interrupt Mute's toast.
+A repeated synthetic announcement cleared for one frame and expired on
+its new deadline.
 One polite status change for F8. No change for F9 or repeated triggers.
-Inactive close overlay retained its 24 px target and closed the intended tab.
+Inactive close overlay retained its 28 px target and closed the intended tab.
 No native reader, speech, presentation timing or platform IME results.
