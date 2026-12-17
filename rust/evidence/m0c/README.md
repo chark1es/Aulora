@@ -1,7 +1,7 @@
 # Identity-100 Linux diagnostic
 
 The [run](diagnostic/runs.json) used release build
-`f16ebbc4aa1ef4a785e3968bd99d0d8c3f1a8570` on WSL2 and Docker Desktop.
+`ab0bbed69e6ff9e2f6247960d3231b5674d9a3a0` on WSL2 and Docker Desktop.
 This is a single local diagnostic. The three reference Linux + Host runs
 for Checkpoint B are outstanding. See the [runbook](../../m0c/README.md)
 for the tagged source, test-only Better Auth schema extension, local issuer,
@@ -18,7 +18,7 @@ The [canonical fixture](fixture.json) has SHA-256
 `c60a3beea5c741bcc1f8c5dbade14d0f673893fd8c5629cd954d501726dd4394`.
 The native Convex snapshot included 60 sessions. The logical export and
 all accepted importer inputs matched SHA-256
-`0b3b2531b7f6ce7c530b58b58447f3e0c08fdb333386bb9a8acf44245c6274bd`.
+`5a34a8de46b219ae5e105ca0514ac885e6ed22e9a0f02ecee8d3a588f2f38b76`.
 A changed email failed the digest check. Updating the manifest digest
 as well failed at the durable checkpoint with `changed export`. Both
 attempts left the cursor and identity count at 50. Resume started at 50.
@@ -44,7 +44,9 @@ zero duplicate rows, rejected rows or target sessions.
 The 60 password checks include a Unicode signup through the tagged API.
 Of 100 identities, 77 had memberships and 23 did not. The snapshot
 contained 24 audit events, 94 member-role links and 21 private channel
-memberships. Ten permanent and ten one-hour bans were active at export.
+memberships. The manifest also counts 23 category overrides, 27 channel
+overrides and two owner assignments. Ten permanent and ten one-hour bans
+were active at export.
 The owner issued two additional one-second bans. Both expired before
 export. The source pruned 059’s row and retained 057’s. The importer
 preserved 057’s row and both evaluators treated it as inactive.

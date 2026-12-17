@@ -1,22 +1,22 @@
 {
-  "commit": "f16ebbc4aa1ef4a785e3968bd99d0d8c3f1a8570",
+  "commit": "ab0bbed69e6ff9e2f6247960d3231b5674d9a3a0",
   "binaries": {
-    "aulora-desktop": "db41e83f1e05616e0df9cdd2b768432962f5ecab839f753c46659d2be12eb9d0",
+    "aulora-desktop": "3f7d3fb5430ece9f530833c696ce677c9c56a372773177ec3baa13adfac1a38a",
     "aulora-server": "6fc88188ff6f9049ff70e209e8ce5a61e2347d09a0bc0f00de64ec4807576c46"
   },
   "evidence": {
     "commits.csv": "6319d35f429a4129bf97548d5922b352081164876112124d6bcbe7951d208810",
     "database.csv": "a3d5db93eccd93b07e4e2cd8752fec9d36cc97a8735e022e0666889640ccd0aa",
-    "latency.csv": "3c7c4c5e28c8256cd0fab2e8ed964f424be9d3486882e726fc263615907b37bd",
-    "mira-display.csv": "6f93c3b3dfe2455850f9e5e8188a222b17c955b5dd1a6663b6653a49712d8ca2",
-    "mira.csv": "ad3924e829f17b0e35db975f7a28ec3e9b892a82562e91381818fa152262d374",
-    "observer-probes.csv": "b5fd940ecb14e64e4ff40fe72f8789d346fd80a9e45cf71fbd30615c8dc1d9cb",
-    "observer.csv": "50a744df69983233590cf853c2785705474594a8a9c22417f649d29030511f32",
-    "proxy.csv": "83df5af29c2989e979289ce03e356d93474e1c287cee4de203e8ff229fe86546",
-    "stages.csv": "4c6f4046d59eea0ceca67cb1bd6eac9f5071b111965360d4171aa76f21d34bb8",
-    "theo-display.csv": "0db11f90441e84b533b52f80b6348847a1c04ef16099455327ed87ac90f60f12",
-    "theo.csv": "bee4ae2f1451dad1e416b86fa302217ab0e8b3936d527bbd4fd59a478a883a44",
-    "report.json": "8c00a92529e2c89eba421da450c36ac5b1fc6ae138fbcf438d59b69cec3d7051"
+    "latency.csv": "95840c2ffe95432d71dd143e41dc28667f08ffaf96e8b230e6f1924339aefb4f",
+    "mira-display.csv": "22c18a5c001eee8f3cd6b5c7410ab33d77c6497ba42e43a9595fd96674b54c49",
+    "mira.csv": "746a649a81c8c9a22b0f1e7d30eac1eec617ea8c621ea4c0747b50eba0e4a1fc",
+    "observer-probes.csv": "6ef1e12be88ae50013271f3230cdbd3b2970cd518775db57243972b81decfa7e",
+    "observer.csv": "2a2cf7610a36a7dd6d83b57096a5a294c3a7214c33b931bdeea0ef7a39dc9e73",
+    "proxy.csv": "2a09161667001f81b433ed6e374aed66a375daf6351efb5043f6f11486e313a6",
+    "stages.csv": "32e67019f2cec6ba698b29a30fdc4834935e46dbe78d558c3fe9ad832103e9cb",
+    "theo-display.csv": "7bf6ddbb37e6269c22fca25d2ce4af4df3d1d529bed3a806ba59c59155c87691",
+    "theo.csv": "90e705e7ac899ea55247d0396189654fcb70677fa338e4e9eb271403d8e52216",
+    "report.json": "a5cbee403db34888bee4d53be025690603374689a5f5a22bf9e3373ffee2f0d3"
   },
-  "manifest_sha256": "f4ce5d0939346b6c9cfca4b0bd10014a03cc7e2a94bd4c6da0be444285408bcc"
+  "manifest_sha256": "7186c040ec901af7ee17f606e6214cac521c5f45081de8c6c52aa7281aeb6580"
 }
