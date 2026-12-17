@@ -885,7 +885,7 @@ Input: the M0a GPUI port at `53bcdc38` (`rust/crates/ui-gpui`), judged against t
 
 Input: `0e28e3bf..1d3f3f6b` (Astra's fixes after the first pass) at `1d3f3f6b`, judged against the frozen `01g-ember-loam.html` and against WCAG 2.2 AA. 01g was not edited. Every value below comes from `rust/crates/tokens` and the 01g CSS. Glyph colors were sampled from the committed 1440 × 900 captures, and the palette and account popover were captured temporarily for comparison (those captures are not committed).
 
-## Changes
+## Changes in pass 2
 
 | Area | Change | Standard or rationale |
 |---|---|---|
@@ -899,7 +899,7 @@ Input: `0e28e3bf..1d3f3f6b` (Astra's fixes after the first pass) at `1d3f3f6b`, 
 | Monograms | The title-bar, switcher and server-column monograms use Space Grotesk 700, replacing DM Sans 700. | 01g `.monogram { font: 700 var(--tiny) var(--display) }`. |
 | Function size | The palette option row moved into `Shell::option` so `options` stays under 50 NLOC. | Codacy and Lizard limits. |
 
-## Left alone, deliberately
+## Left unchanged in pass 2
 
 - **Back history.** 01g seeds Back with "general" (`histOf(...).back.push(...)`) and disables Back once that history is used up. GPUI starts with no Back history, so Back is enabled but does nothing until you navigate, and it never disables. Matching 01g changes navigation behaviour and the history tests, not styling, and the initial Back state is part of the pinned `controls.txt` and focus replay. The same `disabled_button` will apply once history drives it.
 - **Read-only document toolbar.** Undo, Redo and the formatting controls are all disabled in the fixture. 01g disables only Redo. EMBER-LOAM.md already records this as a fixture difference.
@@ -907,11 +907,11 @@ Input: `0e28e3bf..1d3f3f6b` (Astra's fixes after the first pass) at `1d3f3f6b`, 
 - **Disclosure collapse.** 01g draws both group heads as `aria-expanded="true"` and never collapses them. GPUI collapses each group per tab, which the 01g semantics allow. Collapse is not stored across restarts (open item 20).
 - **Comparison file sizes.** The regenerated comparisons are a pixel-exact `hstack` of the 01g browser shot and the new GPUI capture (checked by raw-pixel hash). They are about 20 KB larger than the last ones only because of PNG encoder settings.
 
-## Proposals for owner (01g frozen)
+## Pass 2 proposals for the owner (01g frozen)
 
 - **A distinct disabled ink.** In 01g, a disabled title-bar button (`TEXT_MUTED`) has the same ink as an enabled one at rest, because header buttons are muted too. Forward is indistinguishable from Back until hovered. Consider `CONTROL` (`#878791`, 5.0:1 on `BG`) for `button[disabled]`, so the state shows at rest without a fade (Nielsen: visibility of system status). WCAG 1.4.3 and 1.4.11 exempt disabled controls, so the change is about clarity, not compliance. Not implemented, because it is a 01g change.
 - The two proposals from pass 1 (a 28px tab close target, and one word for Liv's idle status) are still open.
 
-## Checks
+## Checks for pass 2
 
 `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo test --workspace --locked` pass, as does the ignored offscreen screenshot test. `python3 -B -m unittest test_qualification` passes (96 tests). `bun run docs:check`, `python3 rust/qualify.py --check` and `python3 rust/baseline.py --verify` pass, and the D10 baseline is still `0bd1208d`. The 01g browser suite reports 519 of 519. All 28 inputs pinned in `rust/evidence/m0a/inputs.txt` hash-verify unchanged, so nothing was re-pinned, and `messages.sha256` and the generator are untouched. Lizard (1.26.1) finds no function over 50 NLOC. The only file over 500 lines is the pinned `examples/summarize.rs` (548), which this pass didn't change. The `gpui-01g-{initial,switcher,server-list}` captures and comparisons were regenerated.
