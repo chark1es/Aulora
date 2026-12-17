@@ -11,6 +11,8 @@ ok("I-11 tab close targets are 28px in a 32px slot with a 12px glyph", await ev(
   [...document.querySelectorAll(".tab .close")].filter((b) => b.offsetParent).every((b) =>
     b.offsetWidth === 28 && b.offsetHeight === 28 && getComputedStyle(b).marginRight === "4px" &&
     b.querySelector(".i").getBoundingClientRect().width === 12)));
+ok("The account button names Eli’s status as Online", await ev(() =>
+  document.querySelector("button.user").ariaLabel === "Eli Rowan, Online. Account and status"));
 ok("Both DM directories expose presence once in each row name", await ev(() => {
   const names = ["Mira Solen, Online", "Theo Park, Online, 1 direct message", "Nina Vale, Online", "Liv Chen, Away"];
   const rows = [...document.querySelectorAll(".navrow:has(.status)")];
@@ -70,6 +72,7 @@ ok("Read-only toolbar remembers Insert link", (await active()).label === "Insert
 
 for (const target of [".tools [data-cmd=link]", "[data-doc]"]) {
   await page.focus(target);
+  ok(`Read-only ${target} has selected text before Ctrl+K`, await ev(() => document.querySelector("[data-doc] .sel") !== null));
   await press("Control+k");
   ok(`I-2 Ctrl+K opens Jump from read-only ${target} with selected text`, await paletteOpen());
   await press("Escape");

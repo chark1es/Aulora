@@ -56,7 +56,7 @@ shift-tab · Close Launch board
 shift-tab · Launch board
 shift-tab · Close design-review
 shift-tab · design-review
-shift-tab · Eli Rowan, online. Account and status
+shift-tab · Eli Rowan, Online. Account and status
 shift-tab · Leave call
 shift-tab · Deafen
 shift-tab · Mute

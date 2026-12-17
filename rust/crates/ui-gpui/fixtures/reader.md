@@ -43,7 +43,8 @@ a fresh launch, Back opens general, disables itself and enables Forward.
 Forward returns to design-review. Back is unavailable on the other seeded
 tabs. Check each direct-message row for presence in the accessible name
 alone. Mira Solen, Theo Park and Nina Vale are Online. Liv Chen is Away.
-Theo’s unread count follows Online. Confirm each status is spoken once.
+Confirm each status is spoken once. For Theo, listen for Online before
+the unread count.
 Nina’s Eyes reaction leads directly to React. Only Mira has an Add
 reaction stop.
 

@@ -425,7 +425,7 @@ impl Shell {
             .when(self.call, |x| x.child(self.calls(cx)))
             .child(
                 self.opener(
-                    control("account", "Eli Rowan, online. Account and status"),
+                    control("account", "Eli Rowan, Online. Account and status"),
                     Menu::Account,
                     cx,
                 )

@@ -18,7 +18,8 @@ captures put it over the title-bar switcher.
 - The 32 px close slot contains a 28 × 28 px target with a 4 px inset.
   The × stays 12 px. Liv Chen’s visible and accessible status is Away.
   Both directories put presence only in the accessible name. Mira, Theo
-  and Nina are Online. Theo’s unread count follows his status.
+  and Nina are Online. Theo’s accessible name lists Online before the
+  unread count. Eli Rowan’s account button also uses Online.
   The `AWAY` token retains the amber crescent’s `#f5c565` fill.
 - Enabled history buttons use muted ink. Disabled history buttons, empty
   Send and unavailable formatting buttons use `CONTROL` (`#878791`).

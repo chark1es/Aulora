@@ -73,7 +73,7 @@ return|Button|FC|-|Return to the call in #design-review, 12 minutes 48 seconds
 Mute|Button|FC|off
 Deafen|Button|FC|off
 Leave call|Button|FC|-
-account|Button|FC|collapsed|Eli Rowan, online. Account and status
+account|Button|FC|collapsed|Eli Rowan, Online. Account and status
 [channels]
 filter|TextInput|FS|empty|Find a conversation
 For you|Button|FC|$active.inbox|For you, 4 items addressed to you
