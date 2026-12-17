@@ -13,7 +13,7 @@ from pathlib import Path
 from access import policy_checks
 from fixture import fixture
 from observer import observe
-from provenance import record
+from provenance import BINARIES, build_manifest, record
 from proxy import ORIGIN, ingress, require
 from reduce import TAGS, calibrate, direction, records, report, samples, write
 from seed import ready, seed, sql
@@ -48,7 +48,7 @@ def desktop(stack, tmp, name, index, token):
     if index == 0:
         env["M0B_START"] = str(tmp / "start")
     env.pop("WAYLAND_DISPLAY", None)
-    args = ["dbus-run-session", "--", "target/debug/aulora-desktop"]
+    args = ["dbus-run-session", "--", BINARIES["aulora-desktop"]]
     if "M0B_DISPLAYS" in env:
         env["DISPLAY"] = env["M0B_DISPLAYS"].split(",")[index]
     else:
@@ -103,12 +103,12 @@ async def provision(tmp, stack):
                     "-keyout", key, "-out", cert], check=True, stderr=subprocess.DEVNULL)
     require(sql("SELECT to_regclass('messages') IS NULL") == ["t"], "use a fresh database")
     commits = stack.enter_context((tmp / "server").open("wb"))
-    server = launch(stack, ["target/debug/aulora-server"], stderr=commits, env=dict(os.environ,M0B_MEASURE="1"))
+    server = launch(stack, [BINARIES["aulora-server"]], stderr=commits, env=dict(os.environ,M0B_MEASURE="1"))
     await ready(server)
     return cert, key, seed()
 
 
-async def run(tmp, stack, out, sender):
+async def run(tmp, stack, out, sender, manifest):
     ids = fixture()
     cert, key, tokens = await provision(tmp, stack)
     launch(stack, [sys.executable, "-B", "m0b/local_clock.py"])
@@ -123,12 +123,22 @@ async def run(tmp, stack, out, sender):
         await policy_checks(cert, sql, tokens["theo"], sender)
         summary = json.dumps(counts, indent=2)
         (out / "report.json").write_text(summary + "\n")
-        record(out)
+        record(out, manifest)
         print(summary)
 
 
-def reference(out, sender):
-    (out / "report.json").unlink(missing_ok=True)
+def reference(forward, reverse, sender):
+    require(forward.resolve() != reverse.resolve(), "two independent captures required")
+    for out in (forward, reverse):
+        (out / "report.json").unlink(missing_ok=True)
+    pair = [reduce_run(out, name) for out, name in zip((forward, reverse), direction(sender))]
+    for out, counts in zip((forward, reverse), pair):
+        summary = json.dumps(counts, indent=2)
+        (out / "report.json").write_text(summary + "\n")
+        print(summary)
+
+
+def reduce_run(out, sender):
     counts = json.loads((out / "host.json").read_text())
     require(counts == {"attempts": 1100, "dropped": 100, "rows": 1000, "operations": 1000},
             "incomplete Host capture")
@@ -136,9 +146,7 @@ def reference(out, sender):
         sanitize(out / name, out)
     counts.update(report(out, False, sender))
     counts.update(denials=6, unauthorized_deliveries=0)
-    summary = json.dumps(counts, indent=2)
-    (out / "report.json").write_text(summary + "\n")
-    print(summary)
+    return counts
 
 
 def native(binary, sender):
@@ -156,9 +164,10 @@ def diagnostic(output, sender):
     output.mkdir(parents=True, exist_ok=True)
     for name in ("build.json", "report.json", "mira.csv", "theo.csv", "latency.csv"):
         (output / name).unlink(missing_ok=True)
+    manifest = build_manifest(output)
     with tempfile.TemporaryDirectory() as directory, ExitStack() as resources:
         try:
-            asyncio.run(run(Path(directory), resources, output, sender))
+            asyncio.run(run(Path(directory), resources, output, sender, manifest))
         except Exception:
             for member in ("mira", "theo"):
                 raw = Path(directory) / member
@@ -170,7 +179,7 @@ def diagnostic(output, sender):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--reference", type=Path, metavar="RUN")
+    mode.add_argument("--reference", type=Path, nargs=2, metavar=("FORWARD", "REVERSE"))
     mode.add_argument("--native", type=Path, metavar="INSTRUMENTED_DESKTOP")
     mode.add_argument("--diagnostic", action="store_true", help="local Xvfb only (default)")
     parser.add_argument("--sender", choices=["mira", "theo"], default="mira")
@@ -178,6 +187,6 @@ if __name__ == "__main__":
     if args.native:
         native(args.native, args.sender)
     elif args.reference:
-        reference(args.reference, args.sender)
+        reference(*args.reference, args.sender)
     else:
-        diagnostic(Path("target/m0b"), args.sender)
+        diagnostic(Path("target/m0b") / args.sender, args.sender)

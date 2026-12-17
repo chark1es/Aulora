@@ -28,8 +28,8 @@ cargo xtask license-drift
 The shell defaults to the unchanged offline fixture. Leave `M0B_ORIGIN`
 unset for every M0a run. The [server runbook](server/README.md) covers
 the opt-in synthetic composer, Linux harness, D11 and six-direction
-reference procedure. The [Linux result](evidence/m0b/report.json)
-uses two Xvfb screens and is diagnostic only.
+reference procedure. The [Linux diagnostics](evidence/m0b/README.md)
+use two Xvfb screens and cover both directions.
 
 ## Controls and scope
 

@@ -103,3 +103,50 @@ class Evidence(unittest.TestCase):
             with self.assertRaises(ValueError):
                 reduce.report(out, False, "mira")
             self.assertTrue(reduce.report(out, True, "mira")["diagnostic"])
+
+    def test_workload_rejects_slow_or_bunched_sends(self):
+        from reduce import MS, cadence
+
+        times = [i * 100 * MS for i in range(1000)]
+        cadence(times)
+        for step in (101, 200):
+            with self.assertRaisesRegex(ValueError, "duration"):
+                cadence([i * step * MS for i in range(1000)])
+        times[500] += 30 * MS
+        with self.assertRaisesRegex(ValueError, "cadence"):
+            cadence(times)
+
+    def test_strict_requires_both_directions(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import call, patch
+
+        from run import reference
+
+        with TemporaryDirectory() as tmp:
+            a, b = Path(tmp) / "a", Path(tmp) / "b"
+            for path in (a, b):
+                path.mkdir()
+                (path / "report.json").touch()
+            with (patch("run.reduce_run", side_effect=[{}, ValueError("slow")]) as gate,
+                  self.assertRaisesRegex(ValueError, "slow")):
+                reference(a, b, "mira")
+            self.assertEqual(gate.call_args_list, [call(a, "mira"), call(b, "theo")])
+            self.assertFalse(any(Path(tmp).glob("*/report.json")))
+            with self.assertRaises(ValueError):
+                reference(a, a, "theo")
+
+    def test_manifest_and_clean_worktree(self):
+        from unittest.mock import patch
+
+        import provenance
+
+        with patch("provenance.git", return_value=" M file"), self.assertRaisesRegex(ValueError, "dirty"):
+            provenance.record(None)
+        binaries = {name: "a" * 64 for name in provenance.BINARIES}
+        build = {"commit": "c" * 40, "binaries": binaries}
+        manifest = dict(build, command=provenance.BUILD, compiler="rustc 1.100.0")
+        provenance.check_manifest(build, manifest)
+        tampered = dict(build, binaries=dict(binaries, **{"aulora-desktop": "b" * 64}))
+        with self.assertRaisesRegex(ValueError, "manifest"):
+            provenance.check_manifest(tampered, manifest)

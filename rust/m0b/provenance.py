@@ -1,4 +1,4 @@
-"""Tie the diagnostic to its build and refuse stale or edited evidence."""
+"""Bind both diagnostic captures to the locked Cargo build and its executables."""
 import json
 import re
 import subprocess
@@ -10,14 +10,26 @@ ROOT = Path(__file__).resolve().parents[1]
 REPORT = "evidence/m0b"
 INPUTS = (".cargo", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml",
           "apps", "crates", "licenses", "m0b", "server")
+BINARIES = {name: ROOT / "target/debug" / name for name in ("aulora-desktop", "aulora-server")}
+BUILD = ["cargo", "build", "--workspace", "--all-targets", "--locked", "--message-format=json"]
 
 
 def git(*args):
     return subprocess.check_output(["git", *args], cwd=ROOT).decode().strip()
 
 
+def clean_revision():
+    if git("status", "--porcelain", "--untracked-files=all"):
+        raise ValueError("dirty worktree, commit or remove changes before recording")
+    return git("rev-parse", "HEAD")
+
+
 def digest(path):
-    return sha256(path.read_bytes()).hexdigest()
+    with path.open("rb") as stream:
+        result = sha256()
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            result.update(chunk)
+        return result.hexdigest()
 
 
 def evidence(out):
@@ -25,17 +37,60 @@ def evidence(out):
         "report.json": digest(out / "report.json")}
 
 
-def record(out):
-    build = {"commit": git("rev-parse", "HEAD"),
-             "binaries": {name: digest(ROOT / "target/debug" / name)
-                          for name in ("aulora-desktop", "aulora-server")},
-             "evidence": evidence(out)}
+def executables():
+    return {name: digest(path) for name, path in BINARIES.items()}
+
+
+def build_manifest(out):
+    revision = clean_revision()
+    artifacts = subprocess.check_output(BUILD, cwd=ROOT, text=True)
+    emitted = {Path(item["executable"]) for item in map(json.loads, artifacts.splitlines())
+               if item.get("executable") and item["target"]["kind"] == ["bin"]}
+    if not emitted.issuperset(BINARIES.values()):
+        raise ValueError("unexpected Cargo executable paths")
+    manifest = {"commit": revision, "command": BUILD, "binaries": executables(),
+                "compiler": subprocess.check_output(["rustc", "-Vv"], cwd=ROOT, text=True)}
+    (out / "cargo.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    return manifest
+
+
+def record(out, manifest=None):
+    revision = clean_revision()
+    actual = executables()
+    if not manifest or manifest["commit"] != revision or actual != manifest["binaries"]:
+        raise ValueError("build changed during capture")
+    build = {"commit": revision, "binaries": actual, "evidence": evidence(out),
+             "manifest_sha256": digest(out / "cargo.json")}
     (out / "build.json").write_text(json.dumps(build, indent=2) + "\n")
 
 
+def check_manifest(build, manifest):
+    binaries = build["binaries"]
+    if (set(binaries) != set(BINARIES)
+            or not all(re.fullmatch("[0-9a-f]{64}", value) for value in binaries.values())
+            or manifest["binaries"] != binaries or manifest["command"] != BUILD
+            or manifest["commit"] != build["commit"] or not manifest["compiler"].startswith("rustc ")):
+        raise ValueError("diagnostic executable manifest mismatch")
+
+
+def verify_run(sender):
+    out = ROOT / REPORT / sender
+    build = json.loads(git("show", f"HEAD:rust/{REPORT}/{sender}/build.json"))
+    manifest = json.loads((out / "cargo.json").read_text())
+    check_manifest(build, manifest)
+    if digest(out / "cargo.json") != build["manifest_sha256"] or evidence(out) != build["evidence"]:
+        raise ValueError("diagnostic evidence digest mismatch")
+    report = json.loads((out / "report.json").read_text())
+    if report["sender"] != sender or report["diagnostic"] is not True:
+        raise ValueError("wrong diagnostic direction or classification")
+    return manifest
+
+
 def verify():
-    build = json.loads(git("show", f"HEAD:rust/{REPORT}/build.json"))
-    revision = build["commit"]
+    manifest = verify_run("mira")
+    if manifest != verify_run("theo"):
+        raise ValueError("directions used different builds")
+    revision = manifest["commit"]
     if not re.fullmatch("[0-9a-f]{40}", revision):
         raise ValueError("invalid build commit")
     git("merge-base", "--is-ancestor", revision, "HEAD")
@@ -44,8 +99,6 @@ def verify():
                 or git("diff", "--name-only", base, "HEAD", "--", *paths)
                 or git("ls-files", "--others", "--exclude-standard", "--", *paths)):
             raise ValueError(f"stale M0b evidence since {base}")
-    if build["evidence"] != evidence(ROOT / REPORT):
-        raise ValueError("diagnostic evidence digest mismatch")
     print(revision)
 
 

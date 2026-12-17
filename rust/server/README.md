@@ -29,8 +29,11 @@ applying migration 0002, which retires their outstanding writes.
 The recovery test quits a client offline, starts another with its outbox,
 checks the single committed operation, then disconnects, revokes the session
 and verifies denial and purge. Use `--sender theo` to reverse the diagnostic.
-The provenance check verifies the committed diagnostic against its build
-ancestor and checks the evidence digests. Use a full Git checkout.
+Use a clean, full Git checkout. Diagnostics run the locked Cargo build and
+hash its reported executables before launch and again after capture. The
+provenance check verifies both directions against the recorded Cargo build
+manifest, build ancestor and evidence digests. It does not require identical
+debug binary paths across machines.
 
 The test uses a random schema
 and removes it on success. The harness refuses a database containing messages.
@@ -159,7 +162,7 @@ scheduling of proxy work out of clock measurements. Observer and reference
 desktop probes use the WSS clock endpoint in the same Host timebase. The native reducer uses
 compositor feedback and excludes discarded frames.
 
-Review `target/m0b/` before copying sanitized files to evidence. All times
+Review `target/m0b/mira/` and `target/m0b/theo/` before copying sanitized files to evidence. All times
 are nanoseconds except the reported milliseconds. The proxy trace gives
 event, ID, attempt or sequence and Host time. The commit log records ID
 and sequence after SQL commit. Database rows give ID, body and sequence.
@@ -219,7 +222,11 @@ details. Keep unsanitized input outside the checkout.
    between bursts. On Windows use the [PresentMon procedure](../README.md#windows)
    and append only resulting present and discard lines to the raw app log.
 5. Gather both full logs as `RUN/mira` and `RUN/theo`, the observer CSVs
-   and Host output. Run `python -B m0b/run.py --reference RUN --sender mira`. Review only
+   and Host output. Repeat for the opposite direction in a fresh directory.
+   Run `python -B m0b/run.py --reference FORWARD REVERSE --sender mira`
+   with the first run’s sender. Both must pass before either report is
+   published. Each run requires 999 intervals of 100 ±20 ms between entries
+   and a first-to-last duration of 99.9 ±0.1 s. Review only
    the sanitized CSVs and JSON for check-in. Native frame IDs start at zero.
    Each conversion brackets the M0a platform clock with the probe clock.
    Observer request and reply timestamps must be bracketed by uninterrupted

@@ -50,6 +50,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("step", choices=["host", "manual", "observer", "calibrate", "reduce"])
     parser.add_argument("out", type=Path)
+    parser.add_argument("--reverse", type=Path)
     parser.add_argument("--sender", choices=["mira", "theo"], default="mira")
     args = parser.parse_args()
     out = args.out
@@ -64,7 +65,8 @@ def main():
         calibrate(*logs)
         print("Desktop clocks ready")
     else:
-        reference(out, args.sender)
+        require(args.reverse, "supply the opposite capture with --reverse")
+        reference(out, args.reverse, args.sender)
 
 
 if __name__ == "__main__":

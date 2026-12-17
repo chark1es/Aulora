@@ -109,7 +109,14 @@ def displays(log, ids, diagnostic):
     return joins
 
 
-def latency(ids, logs, joins, out):
+def cadence(times):
+    require(len(times) == 1000, "expected 1,000 sends")
+    require(abs(times[-1] - times[0] - 999 * 100 * MS) <= 100 * MS, "wrong workload duration")
+    require(all(abs(b - a - 100 * MS) <= 20 * MS for a, b in pairwise(times)),
+            "wrong send cadence")
+
+
+def latency(ids, logs, joins, out, diagnostic):
     sender, receiver = logs
     left, right = calibrate(sender, receiver)
     entries = unique(sender["entry"])
@@ -117,6 +124,8 @@ def latency(ids, logs, joins, out):
     require(Counter(row[0] for row in sender["ack"]) == Counter(ids), "missing ack")
     start_times = [int(entries[key][0]) for key in ids]
     require(all(a < b for a, b in pairwise(start_times)), "unordered entries")
+    if not diagnostic:
+        cadence(start_times)
     first, first_error = correct(left, start_times[0])
     last, last_error = correct(left, start_times[-1])
     validate_observer(out, (first, first_error), (last, last_error))
@@ -184,7 +193,7 @@ def report(out, diagnostic, sender):
     require(not logs[1]["entry"] and not logs[1]["ack"], "receiver sent commands")
     require(all(row[2] == "0" for row in logs[0]["insert"]), "missing optimistic row")
     require(all(row[2] != "0" for row in logs[1]["insert"]), "unexpected optimistic row")
-    p95 = latency(ids, logs, joins, out)
+    p95 = latency(ids, logs, joins, out, diagnostic)
     require(diagnostic or p95 <= 200, "reference latency exceeded 200 ms")
     return {"sender": sender, "receiver": names[1], "deliveries_each": len(ids), "displays_each": len(joins), "duplicate_displays": 0,
             "p95_ms_including_error": p95, "diagnostic": diagnostic}
