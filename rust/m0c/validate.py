@@ -10,11 +10,11 @@ from source import REV, TAG
 BUILD = ["cargo", "build", "--locked", "--release", "-p", "aulora-import"]
 
 COUNTS = {
-    "bans": 20,
+    "bans": 21,
     "bodies": 100,
     "files": 50,
     "identities": 100,
-    "members": 78,
+    "members": 77,
     "local": 60,
     "linked": 40,
     "owners": 2,
@@ -49,7 +49,7 @@ def expected_user(user, times):
         "roles": roles,
         "totp": user["totp"],
         "passwordVerified": local,
-        "legacy": user.get("legacy", False),
+        "source_legacy": user.get("legacy", False),
         "factorState": state,
         "failures": user.get("failures", 0) if state != "disabled" else None,
         "lockedUntil": user.get("lockedUntil"),
@@ -74,10 +74,10 @@ def validate_export(manifest, digest):
         "wrong fixture",
     )
     expected = {
-        "bans": 20,
-        "members": 78,
-        "auditLog": 23,
-        "memberRoles": 96,
+        "bans": 21,
+        "members": 77,
+        "auditLog": 24,
+        "memberRoles": 94,
         "messages": 100,
         "files": 50,
         "_storage": 50,
@@ -85,7 +85,7 @@ def validate_export(manifest, digest):
         AUTH + "account": 100,
         AUTH + "twoFactor": 11,
         AUTH + "session": 60,
-        "channelMembers": 20,
+        "channelMembers": 21,
         "roles": 3,
         "categories": 1,
         "channels": 2,
@@ -138,6 +138,8 @@ def validate_policy(report, fixture):
     ):
         check(old["case"] == case and type(old["allow"]) is bool, "wrong case")
         check(abs(old["source"] - case["at"]) <= 2, "source time mismatch")
+        if case["group"] == "attachment":
+            check(old["allow"] == ("denial" not in case), "wrong download outcome")
         method = "distinct arguments" if case["group"] == "attachment" else "mutation"
         check(old["fresh"] == method, "missing fresh invocation")
         check(new == {"at": old["source"], "allow": old["allow"]}, "policy mismatch")
@@ -179,7 +181,7 @@ def verify_run(report):
         target["clock"] == NOW and target["counts"] == COUNTS, "wrong clock or counts"
     )
     check(
-        len(report["sourceBanTimes"]) == 20
+        len(report["sourceBanTimes"]) == COUNTS["bans"]
         and target["accounts"] == [expected_user(u, report["sourceBanTimes"]) for u in fixture["accounts"]],
         "account mismatch",
     )

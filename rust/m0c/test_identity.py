@@ -39,6 +39,46 @@ class FixtureTests(unittest.TestCase):
             self.assertEqual(row["allow"], "denial" not in row["case"])
         self.assertIn((43, 1), pairs)
 
+    def test_membership_and_deleted_category_overrides(self):
+        fixture, _ = verified()
+        path = HERE.parent / "evidence/m0c/diagnostic/runs.json"
+        report = json.loads(path.read_text())[0]
+        users = {u["id"]: u for u in report["target"]["accounts"]}
+        decisions = {
+            (r["case"]["group"], r["case"]["user"]): r["allow"]
+            for r in report["answers"] if r["case"]["group"] != "attachment"
+        }
+        downloads = {
+            (r["case"]["user"], fixture["files"][r["case"]["resource"]]["channel"]):
+                (r["allow"], r["case"].get("denial"))
+            for r in report["answers"] if r["case"]["group"] == "attachment"
+        }
+        for actor in range(57, 61):
+            self.assertFalse(users[f"user{actor:03}"]["member"])
+            self.assertEqual(downloads[actor, "channel"], (False, "Not a member of this workspace"))
+        self.assertFalse(decisions["override", 60])
+        self.assertEqual(users["user021"]["roles"], [])
+        self.assertTrue(decisions["private", 21])
+        self.assertEqual(downloads[21, "restricted"], (True, None))
+        self.assertTrue(fixture["accounts"][22]["private"])
+        self.assertFalse(decisions["private", 23])
+        self.assertEqual(downloads[23, "restricted"], (False, "Missing permission"))
+
+    def test_unpruned_ban_is_preserved_and_inactive(self):
+        path = HERE.parent / "evidence/m0c/diagnostic/runs.json"
+        report = json.loads(path.read_text())[0]
+        target = report["target"]
+        users = {u["id"]: u for u in target["accounts"]}
+        ban, = users["user057"]["bans"]
+        self.assertEqual(report["sourceBanTimes"]["user057"], [ban["at"]])
+        self.assertLess(ban["expiresAt"], target["clock"])
+        self.assertEqual(ban["expiresAt"] - ban["at"], 1000)
+        self.assertEqual(users["user059"]["bans"], [])
+        answers = [r["allow"] for r in report["answers"]
+                   if r["case"]["user"] == 57 and r["case"]["group"] == "ban"]
+        self.assertEqual(answers, [True])
+        verify_run(report)
+
     def test_duplicate_account_rejected(self):
         with self.assertRaises(ValueError):
             index([{"id": "a"}, {"id": "a"}], "id")

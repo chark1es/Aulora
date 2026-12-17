@@ -145,6 +145,9 @@ const roleAdmin = {
 export const resources = internalMutation({
   args: {
     implicit: v.string(),
+    moderator: v.string(),
+    privateDeny: v.string(),
+    nonmember: v.string(),
     readers: v.array(v.string()),
     denied: v.array(v.string()),
     removed: v.array(v.string()),
@@ -152,11 +155,13 @@ export const resources = internalMutation({
     categoryAdmin: v.string(),
     channelAdmin: v.string(),
   },
-  handler: async (ctx, { implicit, readers, denied, removed, noView, categoryAdmin, channelAdmin }) => {
+  handler: async (ctx, args) => {
+    const { implicit, readers, denied, removed, noView, categoryAdmin, channelAdmin } = args;
     const member = await ctx.db.query("members")
       .withIndex("by_user", (q) => q.eq("userId", implicit)).unique();
-    if (!member) throw Error("missing moderator");
-    await ctx.db.patch(member._id, { roleIds: ["moderator"] });
+    if (!member) throw Error("missing implicit reader");
+    await ctx.db.patch(member._id, { roleIds: [] });
+    await syncMemberRoles(ctx, implicit, [], member.joinedAt);
     const categoryId = await ctx.db.insert("categories", {
       name: "Category",
       position: 0,
@@ -173,7 +178,8 @@ export const resources = internalMutation({
       archived: false,
       overrides: [
         override(readers[0], 0n, 4096n),
-        override(implicit, 0n, Permission.SendMessages),
+        override(args.moderator, 0n, Permission.SendMessages),
+        override(args.nonmember, Permission.SendMessages, 0n),
         override(channelAdmin, Permission.Administrator, 0n),
         override(noView, 0n, Permission.ViewChannel),
         ...denied.map((id) => override(id, 0n, 4096n)),
@@ -186,7 +192,10 @@ export const resources = internalMutation({
       private: true,
       categoryId: deleted,
       archived: false,
-      overrides: [{ ...roleAdmin, deny: Permission.ViewChannel }],
+      overrides: [
+        { ...roleAdmin, deny: Permission.ViewChannel },
+        override(args.privateDeny, 0n, Permission.ViewChannel),
+      ],
     });
     for (const userId of [...readers, ...removed])
       await ctx.db.insert("channelMembers", {

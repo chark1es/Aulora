@@ -54,7 +54,7 @@ fn check_user(row: &V, source: &V, keys: &V, ms: u64) -> Result<V> {
         "bans":bans,
         "member":row["member"],
         "totp":row["factor_state"]=="verified",
-        "legacy":!source["factor"].is_null() && source["factor"]["verified"].is_null(),
+        "source_legacy":!source["factor"].is_null() && source["factor"]["verified"].is_null(),
         "factorState":row["factor_state"],
         "failures":row["factor"]["failures"],
         "lockedUntil":row["factor"]["locked_until"],

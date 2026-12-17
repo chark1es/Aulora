@@ -126,6 +126,9 @@ def signups(stack, users):
     call(stack, "owners", owners=[ids[u["id"]] for u in users if u["owner"]])
     expired, = [ids[u["id"]] for u in users if u.get("nonmember") == "expired"]
     owner_mutation(stack, "members:ban", userId=expired, durationMs=1000)
+    for user in users:
+        if user.get("ban", {}).get("at", NOW) < NOW:
+            issue_ban(stack, ids[user["id"]], user["ban"])
     stack.set_clock(CLOCK)
     stack.reset = int(call(stack, "clock"))
     if abs(stack.reset - NOW) > 2:
@@ -154,18 +157,22 @@ def accounts(stack, users):
     return {u["id"]: ids[u["id"]] for u in users}
 
 
+def issue_ban(stack, uid, ban):
+    args = {"userId": uid, "reason": ban["reason"]}
+    if "expiresAt" in ban:
+        args["durationMs"] = ban["expiresAt"] - ban["at"]
+    owner_mutation(stack, "members:ban", **args)
+
+
 def remove_members(stack, users, ids, channel):
     for user in users:
         uid = ids[user["id"]]
         if user.get("nonmember") == "kick":
             owner_mutation(stack, "members:kick", userId=uid)
         ban = user.get("ban")
-        if not ban:
+        if not ban or ban["at"] < NOW:
             continue
-        args = {"userId": uid, "reason": ban["reason"]}
-        if "expiresAt" in ban:
-            args["durationMs"] = ban["expiresAt"] - ban["at"]
-        owner_mutation(stack, "members:ban", **args)
+        issue_ban(stack, uid, ban)
         if user.get("staleMembership"):
             call(stack, "staleMembership", userId=uid, channelId=channel)
 
@@ -180,8 +187,11 @@ def seed(stack, fixture):
         readers=[ids[u["id"]] for u in users if u["private"] and "ban" not in u],
         denied=[ids[f"user{i:03}"] for i in range(23, 43)],
         implicit=next(ids[u["id"]] for u in users if u["implicitEveryone"]),
-        removed=[ids[u["id"]] for u in users if "ban" in u],
+        removed=[ids[u["id"]] for u in users if u.get("ban", {}).get("at") == NOW],
         noView=ids["user043"],
+        moderator=ids["user004"],
+        privateDeny=ids["user023"],
+        nonmember=ids["user060"],
         categoryAdmin=ids["user021"],
         channelAdmin=ids["user022"],
     )

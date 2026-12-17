@@ -114,9 +114,14 @@ async fn initialize(db: &mut PgConnection, data: &V, hash: &str) -> Result<()> {
     query("INSERT INTO workspaces VALUES ('identity')")
         .execute(&mut *db)
         .await?;
-    for kind in ["roles", "categories", "channels", "channelMembers"] {
+    for (kind, expected) in [
+        ("roles", 3),
+        ("categories", 1),
+        ("channels", 2),
+        ("channelMembers", 21),
+    ] {
         let rows = array(&data["policy"], kind)?;
-        ensure!(rows.len() <= 20);
+        ensure!(rows.len() == expected, "unexpected {kind} count");
         for row in rows {
             let id = text(row, "_id")?;
             if kind == "channels" {
