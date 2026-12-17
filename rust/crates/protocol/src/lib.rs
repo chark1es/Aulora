@@ -41,6 +41,7 @@ impl Send {
 #[serde(tag = "type", deny_unknown_fields)]
 pub enum Command {
     Send(Send),
+    Check(Send),
     Subscribe { cursor: Option<i64> },
     Replay { cursor: i64 },
 }
@@ -64,6 +65,7 @@ pub enum Reply {
     Ack { id: String, seq: i64 },
     Conflict { id: String },
     Expired { id: String },
+    Absent { id: String },
     Invalid,
     Denied,
 }

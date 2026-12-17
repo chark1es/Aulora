@@ -523,6 +523,7 @@ dependencies = [
  "axum",
  "rand 0.9.5",
  "serde_json",
+ "sha2 0.10.9",
  "sqlx",
  "tokio",
 ]

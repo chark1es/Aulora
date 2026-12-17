@@ -82,6 +82,7 @@ impl Peer {
     async fn command(&mut self, text: &str) -> anyhow::Result<()> {
         let reply = match serde_json::from_str(text) {
             Ok(Command::Send(cmd)) => store::send(&self.state.pool, &self.user, &cmd).await?,
+            Ok(Command::Check(cmd)) => store::check(&self.state.pool, &self.user, cmd).await?,
             Ok(Command::Subscribe { cursor }) if cursor.is_none_or(|c| c >= 0) => {
                 self.cursor = self.drain(cursor).await?;
                 return self.ready(self.cursor).await;
@@ -127,16 +128,19 @@ impl Peer {
         }
     }
 
-    // Serialize the final access check and bounded socket write with policy mutations.
+    // The committed FK references fence policy changes until the send completes,
+    // including timeout and socket errors. Only this peer waits for its socket.
     async fn deliver(&mut self, item: Reply) -> anyhow::Result<bool> {
-        let mut tx = self.state.pool.begin().await?;
-        if item == Reply::Denied || !self.user.allowed(&mut tx, true).await? {
-            self.cursor = None;
-            self.reply(Reply::Denied).await?;
-            return Ok(false);
+        if item != Reply::Denied
+            && let Some(id) = self.user.begin_delivery(&self.state.pool).await?
+        {
+            let result = self.reply(item).await;
+            crate::finish_delivery(&self.state.pool, id).await?;
+            result?;
+            return Ok(true);
         }
-        self.reply(item).await?;
-        tx.commit().await?;
-        Ok(true)
+        self.cursor = None;
+        self.reply(Reply::Denied).await?;
+        Ok(false)
     }
 }

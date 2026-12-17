@@ -14,6 +14,7 @@ use tokio_tungstenite::{
 pub type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 pub struct Endpoint {
     origin: Url,
+    token: String,
     http: Client,
     tls: Arc<ClientConfig>,
     pub author: String,
@@ -51,6 +52,7 @@ impl Endpoint {
             .build()?;
         Ok(Self {
             origin,
+            token: std::env::var("M0B_TOKEN")?,
             http,
             tls: Arc::new(tls),
             author,
@@ -78,10 +80,8 @@ impl Endpoint {
             .set_scheme("wss")
             .map_err(|_| anyhow::anyhow!("bad scheme"))?;
         let mut req = target.as_str().into_client_request()?;
-        req.headers_mut().insert(
-            "Authorization",
-            format!("Bearer fixture-{}", self.author).parse()?,
-        );
+        req.headers_mut()
+            .insert("Authorization", format!("Bearer {}", self.token).parse()?);
         let config = WebSocketConfig::default()
             .max_message_size(Some(MAX_FRAME))
             .max_frame_size(Some(MAX_FRAME))

@@ -3,7 +3,7 @@ CREATE TABLE members (
     name text PRIMARY KEY, workspace text NOT NULL REFERENCES workspaces
 );
 CREATE TABLE sessions (
-    token text PRIMARY KEY, member text NOT NULL REFERENCES members,
+    token_hash bytea PRIMARY KEY CHECK (octet_length(token_hash)=32), member text NOT NULL REFERENCES members,
     expires timestamptz NOT NULL DEFAULT now() + interval '14 days'
 );
 CREATE TABLE channels (
@@ -27,9 +27,18 @@ CREATE TABLE messages (
     operation text NOT NULL, body text NOT NULL, UNIQUE (author, operation)
 );
 CREATE TABLE events (seq bigint PRIMARY KEY REFERENCES messages);
-INSERT INTO workspaces VALUES ('synthetic');
-INSERT INTO members VALUES ('mira','synthetic'), ('theo','synthetic'), ('observer','synthetic');
-INSERT INTO sessions(token, member) SELECT 'fixture-' || name, name FROM members;
-INSERT INTO channels VALUES ('design','synthetic');
-INSERT INTO grants VALUES ('mira','design'),('theo','design');
-INSERT INTO streams(channel) VALUES ('design');
+
+-- An in-flight write pins exactly the policy values it was authorized under.
+-- No pooled connection or transaction survives across the socket write.
+ALTER TABLE sessions ADD UNIQUE (token_hash, member, expires);
+ALTER TABLE members ADD UNIQUE (name, workspace);
+ALTER TABLE channels ADD UNIQUE (id, workspace);
+CREATE TABLE deliveries (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    token_hash bytea NOT NULL, member text NOT NULL, expires timestamptz NOT NULL,
+    workspace text NOT NULL, channel text NOT NULL,
+    FOREIGN KEY (token_hash, member, expires) REFERENCES sessions(token_hash, member, expires),
+    FOREIGN KEY (member, workspace) REFERENCES members(name, workspace),
+    FOREIGN KEY (channel, workspace) REFERENCES channels(id, workspace),
+    FOREIGN KEY (member, channel) REFERENCES grants(member, channel)
+);

@@ -3,14 +3,14 @@ mod socket;
 mod store;
 
 use aulora_protocol::{CONFIG, DISCOVERY, SYNC, config, discovery};
-pub use auth::Session;
+pub use auth::{Session, finish_delivery};
 use axum::{Json, Router, routing::get};
 use sqlx::{
     PgPool,
     migrate::{Migration, MigrationType, Migrator},
     postgres::PgListener,
 };
-pub use store::{page, send};
+pub use store::{check, page, send};
 use tokio::sync::watch;
 
 pub async fn migrate(pool: &PgPool) -> anyhow::Result<()> {
@@ -50,6 +50,7 @@ pub async fn app(pool: PgPool) -> anyhow::Result<Router> {
         }
     });
     Ok(Router::new()
+        .route("/health", get(async || "ready"))
         .route(DISCOVERY, get(async || Json(discovery())))
         .route(CONFIG, get(async || Json(config())))
         .route(SYNC, get(socket::upgrade))

@@ -6,8 +6,8 @@ import aiohttp
 from proxy import ORIGIN, require
 
 
-async def policy_checks(cert, sql):
-    headers = {"Authorization": "Bearer fixture-theo"}
+async def policy_checks(cert, sql, token):
+    headers = {"Authorization": f"Bearer {token}"}
     tls = ssl.create_default_context(cafile=str(cert))
     async with aiohttp.ClientSession(headers=headers) as client:
         async with client.ws_connect(ORIGIN + "/v2/sync", ssl=tls) as ws:

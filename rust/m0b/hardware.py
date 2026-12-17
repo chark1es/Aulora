@@ -9,6 +9,7 @@ from fixture import fixture
 from observer import observe
 from proxy import ingress, require
 from reduce import calibrate, records, report, samples
+from seed import ready
 from run import check_commits, sanitize, verify_database
 
 
@@ -17,6 +18,7 @@ async def pause(message):
 
 
 async def host(out, manual):
+    await ready()
     ids = fixture()
     with (out / "proxy.csv").open("w") as log:
         async with ingress(ids, log, os.environ["M0B_CERT"], os.environ["M0B_KEY"],
@@ -32,7 +34,7 @@ async def host(out, manual):
 
 
 async def observer(out):
-    async with observe(os.environ["M0B_ORIGIN"], os.environ["M0B_CA"]) as peer:
+    async with observe(os.environ["M0B_ORIGIN"], os.environ["M0B_CA"], os.environ["M0B_TOKEN"]) as peer:
         await peer.denied("before")
         while len(peer.probes) < 40:
             await asyncio.sleep(.1)

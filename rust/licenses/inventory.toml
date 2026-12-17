@@ -950,8 +950,8 @@ included = false
 
 [[component]]
 name = "aiohttp"
-source = "https://pypi.org/project/aiohttp/3.13.3/"
-version = "3.13.3"
+source = "https://pypi.org/project/aiohttp/3.14.5/"
+version = "3.14.5"
 license = "Apache-2.0"
 notices = "Wheel dist-info/licenses including any vendored licenses"
 obligations = "Test only. Preserve license texts and attribution if redistributed."

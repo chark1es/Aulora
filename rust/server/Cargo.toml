@@ -12,3 +12,4 @@ anyhow = "1"
 rand = "0.9"
 axum = { version = "0.8", features = ["ws"] }
 sqlx = { version = "0.8", default-features = false, features = ["postgres", "runtime-tokio", "migrate"] }
+sha2 = "0.10"

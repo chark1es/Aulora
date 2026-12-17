@@ -1,5 +1,5 @@
 use aulora_protocol::{Reply, Send};
-use aulora_server::{Session, migrate, page, send};
+use aulora_server::{Session, check, finish_delivery, migrate, page, send};
 use sqlx::PgPool;
 
 #[tokio::test]
@@ -28,10 +28,15 @@ async fn private_stream() -> anyhow::Result<()> {
 async fn exercise(db: &PgPool) -> anyhow::Result<()> {
     migrate(db).await?;
     assert!(Session::authenticate(db, "unknown").await?.is_none());
-    let user = Session::authenticate(db, "fixture-mira").await?.unwrap();
-    let observer = Session::authenticate(db, "fixture-observer")
+    sqlx::raw_sql(include_str!("../../m0b/seed.sql"))
+        .execute(db)
+        .await?;
+    let token = session(db, "mira").await?;
+    let user = Session::authenticate(db, &token).await?.unwrap();
+    let observer = Session::authenticate(db, &session(db, "observer").await?)
         .await?
         .unwrap();
+    subscribers(db, &user).await?;
     let mut cmd = Send {
         id: "test".into(),
         body: "hello".into(),
@@ -48,6 +53,13 @@ async fn exercise(db: &PgPool) -> anyhow::Result<()> {
         }
     );
     denied(db, &observer, &cmd).await?;
+    sqlx::query("UPDATE sessions SET expires=expires-interval '1 hour' WHERE member='mira'")
+        .execute(db)
+        .await?;
+    let user = Session::authenticate(db, &token).await?.unwrap();
+    assert_ne!(user.epoch, cmd.epoch);
+    assert_eq!(send(db, &user, &cmd).await?, one);
+    assert_eq!(check(db, &user, cmd.clone()).await?, one);
     reject_changes(db, &user, &mut cmd).await?;
     replay(db, &user, cmd).await
 }
@@ -55,7 +67,11 @@ async fn exercise(db: &PgPool) -> anyhow::Result<()> {
 async fn reject_changes(db: &PgPool, user: &Session, cmd: &mut Send) -> anyhow::Result<()> {
     cmd.body = "changed".into();
     assert!(matches!(send(db, user, cmd).await?, Reply::Conflict { .. }));
-    cmd.epoch -= 1;
+    cmd.id = "never-sent".into();
+    assert!(matches!(
+        check(db, user, cmd.clone()).await?,
+        Reply::Absent { .. }
+    ));
     assert!(matches!(send(db, user, cmd).await?, Reply::Expired { .. }));
     cmd.body = "   ".into();
     assert_eq!(send(db, user, cmd).await?, Reply::Invalid);
@@ -88,5 +104,44 @@ async fn denied(db: &PgPool, user: &Session, cmd: &Send) -> anyhow::Result<()> {
     assert_eq!(page(db, user, None).await?, [Reply::Denied]);
     assert_eq!(page(db, user, Some(0)).await?, [Reply::Denied]);
     assert_eq!(send(db, user, cmd).await?, Reply::Denied);
+    Ok(())
+}
+
+async fn session(db: &PgPool, member: &str) -> anyhow::Result<String> {
+    use sha2::{Digest, Sha256};
+    let token = format!("{:064x}", rand::random::<u128>());
+    sqlx::query("INSERT INTO sessions(token_hash,member) VALUES ($1,$2)")
+        .bind(Sha256::digest(&token).to_vec())
+        .bind(member)
+        .execute(db)
+        .await?;
+    Ok(token)
+}
+
+async fn subscribers(db: &PgPool, user: &Session) -> anyhow::Result<()> {
+    // Hold a delivery open as if its socket were stalled. More peers than
+    // pool slots must still be able to authorize and finish their writes.
+    let slow = user.begin_delivery(db).await?.unwrap();
+    let mut peers = tokio::task::JoinSet::new();
+    for _ in 0..32 {
+        let db = db.clone();
+        let user = user.clone();
+        peers.spawn(async move {
+            let id = user.begin_delivery(&db).await?.unwrap();
+            finish_delivery(&db, id).await
+        });
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while let Some(done) = peers.join_next().await {
+            done.unwrap().unwrap();
+        }
+    })
+    .await?;
+    let err = sqlx::query("DELETE FROM grants WHERE member='mira'")
+        .execute(db)
+        .await
+        .unwrap_err();
+    assert!(err.as_database_error().unwrap().is_foreign_key_violation());
+    finish_delivery(db, slow).await?;
     Ok(())
 }

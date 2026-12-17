@@ -52,9 +52,9 @@ class Observer:
 
 
 @asynccontextmanager
-async def observe(origin, cert):
+async def observe(origin, cert, token):
     tls = ssl.create_default_context(cafile=str(cert))
-    headers = {"Authorization": "Bearer fixture-observer"}
+    headers = {"Authorization": f"Bearer {token}"}
     async with aiohttp.ClientSession(headers=headers) as client:
         async with client.ws_connect(origin + "/v2/sync", ssl=tls) as ws, \
                    client.ws_connect(origin + "/probe", ssl=tls) as clock:

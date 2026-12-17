@@ -5,7 +5,7 @@ import ssl
 import time
 from contextlib import asynccontextmanager
 
-from aiohttp import ClientSession, web
+from aiohttp import ClientSession, WSServerHandshakeError, web
 
 UPSTREAM = "http://127.0.0.1:38124"
 ORIGIN = "https://127.0.0.1:38443"
@@ -34,7 +34,11 @@ class Proxy:
 
     async def sync(self, request):
         headers = {"Authorization": request.headers.get("Authorization", "")}
-        async with self.session.ws_connect(UPSTREAM + "/v2/sync", headers=headers) as server:
+        try:
+            upstream = await self.session.ws_connect(UPSTREAM + "/v2/sync", headers=headers)
+        except WSServerHandshakeError as error:
+            return web.Response(status=error.status if error.status in (401, 403) else 502)
+        async with upstream as server:
             socket = web.WebSocketResponse(max_msg_size=32768)
             await socket.prepare(request)
             tasks = [asyncio.create_task(self.forward(socket, server, True)),

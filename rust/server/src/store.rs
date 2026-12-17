@@ -37,14 +37,14 @@ async fn write(pool: &PgPool, user: &Session, cmd: &Send) -> Result<Reply, Error
     if !user.allowed(&mut tx, true).await? {
         return Ok(Reply::Denied);
     }
-    if cmd.epoch != user.epoch {
-        return Ok(Reply::Expired { id });
-    }
     if body != cmd.body || epoch != cmd.epoch {
         return Ok(Reply::Conflict { id });
     }
     if let Some(seq) = previous {
         return Ok(Reply::Ack { id, seq });
+    }
+    if cmd.epoch != user.epoch {
+        return Ok(Reply::Expired { id });
     }
     let seq = append(&mut tx, user, cmd).await?;
     tx.commit().await?;
@@ -129,4 +129,28 @@ pub async fn page(pool: &PgPool, user: &Session, cursor: Option<i64>) -> Result<
         head,
         rows: tail.into_iter().rev().map(row).collect(),
     }])
+}
+
+// Check durable history, including rows outside the snapshot and receipt horizon.
+pub async fn check(pool: &PgPool, user: &Session, cmd: Send) -> Result<Reply, Error> {
+    if !cmd.valid() {
+        return Ok(Reply::Invalid);
+    }
+    let mut tx = pool.begin().await?;
+    if !user.allowed(&mut tx, true).await? {
+        return Ok(Reply::Denied);
+    }
+    let id = cmd.id;
+    let found = sqlx::query_as::<_, (i64, String)>(
+        "SELECT seq,body FROM messages WHERE author=$1 AND operation=$2",
+    )
+    .bind(&user.author)
+    .bind(&id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    Ok(match found {
+        None => Reply::Absent { id },
+        Some((seq, body)) if body == cmd.body => Reply::Ack { id, seq },
+        Some(_) => Reply::Conflict { id },
+    })
 }

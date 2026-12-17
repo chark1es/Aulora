@@ -17,9 +17,7 @@ from proxy import ingress, require, ORIGIN
 from reduce import TAGS, records, calibrate, report, write, samples
 
 
-def sql(query):
-    return subprocess.check_output(["psql", "-d", os.environ["DATABASE_URL"], "-XAt", "-v", "ON_ERROR_STOP=1", "-c", query],
-                                   text=True).splitlines()
+from seed import ready, seed, sql
 
 
 def verify_database(ids, proxy, out):
@@ -44,8 +42,8 @@ def launch(stack, args, **options):
     return process
 
 
-def desktop(stack, tmp, name, index):
-    env = dict(os.environ, M0B_ORIGIN=ORIGIN, M0B_MEMBER=name, M0B_CA=str(tmp / "cert.pem"),
+def desktop(stack, tmp, name, index, token):
+    env = dict(os.environ, M0B_ORIGIN=ORIGIN, M0B_MEMBER=name, M0B_TOKEN=token, M0B_CA=str(tmp / "cert.pem"),
                M0B_STATE=str(tmp), M0B_MEASURE="1", M0B_XVFB="1", M0B_START=str(tmp / "start"), LP_NUM_THREADS="2")
     env.pop("WAYLAND_DISPLAY", None)
     args = ["dbus-run-session", "--", "target/debug/aulora-desktop"]
@@ -105,17 +103,18 @@ async def run(tmp, stack, out):
     require(sql("SELECT to_regclass('messages') IS NULL") == ["t"], "use a fresh database")
     launch(stack, [sys.executable, "-B", "m0b/local_clock.py"])
     commits = stack.enter_context((tmp / "server").open("wb"))
-    launch(stack, ["target/debug/aulora-server"], stderr=commits, env=dict(os.environ,M0B_MEASURE="1"))
-    await wait_for(lambda: sql("SELECT to_regclass('messages') IS NULL") == ["f"], 10)
+    server = launch(stack, ["target/debug/aulora-server"], stderr=commits, env=dict(os.environ,M0B_MEASURE="1"))
+    await ready(server)
+    tokens = seed()
     log = stack.enter_context((out / "proxy.csv").open("w"))
     async with ingress(ids, log, cert, key) as proxy:
-        paths = [desktop(stack, tmp, name, i) for i, name in enumerate(("mira", "theo"))]
-        async with observe(ORIGIN, cert) as observer:
+        paths = [desktop(stack, tmp, name, i, tokens[name]) for i, name in enumerate(("mira", "theo"))]
+        async with observe(ORIGIN, cert, tokens["observer"]) as observer:
             counts = await exercise(paths, tmp, proxy, observer, out)
         check_commits(tmp / "server", ids, proxy, out)
         counts.update(verify_database(ids, proxy, out))
         counts.update(report(out, True))
-        await policy_checks(cert, sql)
+        await policy_checks(cert, sql, tokens["theo"])
         summary = json.dumps(counts, indent=2)
         (out / "report.json").write_text(summary + "\n")
         print(summary)
