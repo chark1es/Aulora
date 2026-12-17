@@ -122,6 +122,7 @@ fn verify_components(inventory: &Value) -> usize {
     }
     for name in [
         "DM Sans",
+        "ring native crypto",
         "Space Grotesk",
         "Ember Loam",
         "GPUI input example",
@@ -185,8 +186,8 @@ mod tests {
     #[test]
     fn required_components() {
         let mut inventory: Value = toml::from_str(include_str!("../inventory.toml")).unwrap();
-        assert_eq!(verify_components(&inventory), 16);
-        for i in 0..16 {
+        assert_eq!(verify_components(&inventory), 17);
+        for i in 0..17 {
             let record = inventory["component"].as_array_mut().unwrap().remove(i);
             assert!(std::panic::catch_unwind(|| verify_components(&inventory)).is_err());
             inventory["component"]

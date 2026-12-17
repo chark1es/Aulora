@@ -1,0 +1,226 @@
+//! Bounded synthetic client. The same worker drives the desktop and M0b workload.
+mod evidence;
+mod network;
+use anyhow::{Result, bail, ensure};
+pub use aulora_protocol::Row;
+use aulora_protocol::{Command, Reply, Send};
+use futures_util::{SinkExt, StreamExt};
+use network::{Endpoint, Socket};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, OnceLock},
+    time::{Duration, Instant},
+};
+use tokio::{
+    sync::mpsc,
+    time::{sleep, timeout},
+};
+use tokio_tungstenite::tungstenite::Message;
+
+pub fn now() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_nanos() as u64
+}
+
+pub enum Update {
+    Reset(Vec<Row>),
+    Insert(Row),
+    Failed,
+    Denied,
+}
+
+pub struct Live {
+    commands: mpsc::Sender<(String, String)>,
+    updates: mpsc::Receiver<Update>,
+    pub measure: bool,
+}
+
+impl Live {
+    pub fn open() -> Option<Self> {
+        let url = std::env::var("M0B_ORIGIN").ok()?;
+        let endpoint = Arc::new(Endpoint::load(&url).expect("invalid synthetic endpoint"));
+        let measure = std::env::var_os("M0B_MEASURE").is_some();
+        let (commands, rx) = mpsc::channel(32);
+        let (tx, updates) = mpsc::channel(128);
+        let driver = commands.clone();
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async move {
+                if measure {
+                    let probe = endpoint.clone();
+                    tokio::spawn(
+                        async move { evidence::probes(&probe).await.expect("probe failed") },
+                    );
+                    if endpoint.author == "mira" {
+                        tokio::spawn(async move {
+                            evidence::drive(driver).await.expect("driver failed")
+                        });
+                    }
+                }
+                Worker {
+                    endpoint,
+                    rx,
+                    tx,
+                    cursor: None,
+                    outbox: BTreeMap::new(),
+                    measure,
+                }
+                .run()
+                .await;
+            });
+        });
+        Some(Self {
+            commands,
+            updates,
+            measure,
+        })
+    }
+    pub fn submit(&self, body: String) -> bool {
+        if body.trim().is_empty() || body.chars().count() > 4000 || body.contains('\0') {
+            return false;
+        }
+        let id = format!("{:032x}", rand::random::<u128>());
+        self.commands.try_send((id, body)).is_ok()
+    }
+    pub fn next_update(&mut self) -> Option<Update> {
+        self.updates.try_recv().ok()
+    }
+}
+
+struct Pending {
+    cmd: Send,
+    due: Instant,
+}
+struct Worker {
+    endpoint: Arc<Endpoint>,
+    rx: mpsc::Receiver<(String, String)>,
+    tx: mpsc::Sender<Update>,
+    cursor: Option<i64>,
+    outbox: BTreeMap<String, Pending>,
+    measure: bool,
+}
+
+async fn write(ws: &mut Socket, cmd: Command) -> Result<()> {
+    let text = serde_json::to_string(&cmd)?;
+    timeout(Duration::from_secs(3), ws.send(Message::Text(text.into()))).await??;
+    Ok(())
+}
+
+impl Worker {
+    async fn run(&mut self) {
+        while !self.tx.is_closed() {
+            if self.session().await.is_ok() {
+                break;
+            }
+            if self.measure {
+                eprintln!("disconnect")
+            }
+            sleep(Duration::from_millis(rand::random_range(250..750))).await;
+        }
+    }
+
+    async fn session(&mut self) -> Result<()> {
+        let mut ws = timeout(Duration::from_secs(8), self.endpoint.connect()).await??;
+        let mut tick = tokio::time::interval(Duration::from_millis(20));
+        let mut epoch = None;
+        let mut ready = false;
+        loop {
+            tokio::select! {
+                msg=ws.next()=>{
+                    let Some(Ok(Message::Text(text)))=msg else {bail!("disconnected")};
+                    match serde_json::from_str(&text)?{
+                        Reply::Welcome{epoch:value,author}=>{
+                            ensure!(author==self.endpoint.author && epoch.is_none() && value>0);
+                            epoch=Some(value);
+                            write(&mut ws,Command::Subscribe{cursor:self.cursor}).await?;
+                        }
+                        Reply::Ready{cursor}=>{
+                            ensure!(epoch.is_some() && self.cursor==Some(cursor));
+                            ready=true;
+                            if self.measure{eprintln!("ready,{cursor}")}
+                        }
+                        Reply::Denied=>{
+                            self.tx.send(Update::Denied).await?;
+                            return Ok(())
+                        }
+                        msg=>self.receive(msg).await?,
+                    }
+                }
+                Some((id,body))=self.rx.recv(), if ready && self.outbox.len()<32=>{
+                    self.enqueue(Send{id,body,epoch:epoch.unwrap()}).await?;
+                }
+                _=tick.tick(), if ready=>self.flush(&mut ws).await?,
+                _=self.tx.closed()=>return Ok(()),
+            }
+        }
+    }
+
+    async fn enqueue(&mut self, cmd: Send) -> Result<()> {
+        ensure!(cmd.valid() && !self.outbox.contains_key(&cmd.id));
+        let row = Row {
+            seq: 0,
+            author: self.endpoint.author.clone(),
+            id: cmd.id.clone(),
+            body: cmd.body.clone(),
+        };
+        self.outbox.insert(
+            cmd.id.clone(),
+            Pending {
+                cmd,
+                due: Instant::now(),
+            },
+        );
+        self.tx.send(Update::Insert(row)).await?;
+        Ok(())
+    }
+
+    async fn flush(&mut self, ws: &mut Socket) -> Result<()> {
+        for pending in self.outbox.values_mut().filter(|p| p.due <= Instant::now()) {
+            write(ws, Command::Send(pending.cmd.clone())).await?;
+            pending.due = Instant::now() + Duration::from_millis(rand::random_range(600..800));
+        }
+        Ok(())
+    }
+
+    async fn receive(&mut self, msg: Reply) -> Result<()> {
+        match msg {
+            Reply::Snapshot { head, rows } => {
+                ensure!(rows.len() <= 100 && head >= 0);
+                self.tx.send(Update::Reset(rows)).await?;
+                self.cursor = Some(head);
+            }
+            Reply::Event(row) => {
+                let cursor = self.cursor.unwrap_or_default();
+                if row.seq <= cursor {
+                    return Ok(());
+                }
+                if row.seq != cursor + 1 {
+                    self.cursor = None;
+                    bail!("gap")
+                }
+                let seq = row.seq;
+                if self.measure {
+                    eprintln!("delivery,{},{seq},{}", row.id, now())
+                }
+                self.tx.send(Update::Insert(row)).await?;
+                self.cursor = Some(seq);
+            }
+            Reply::Ack { id, seq } => {
+                if self.measure {
+                    eprintln!("ack,{id},{seq}")
+                }
+                self.outbox.remove(&id);
+            }
+            Reply::Conflict { id } | Reply::Expired { id } => {
+                self.outbox.remove(&id);
+                self.tx.send(Update::Failed).await?;
+            }
+            _ => bail!("invalid response"),
+        }
+        Ok(())
+    }
+}
