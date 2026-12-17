@@ -1,0 +1,19 @@
+[package]
+name = "aulora-import"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+aulora-server = { path = "../server" }
+anyhow = "1"
+serde_json = "1"
+tokio.workspace = true
+sqlx = { version = "0.8", default-features = false, features = ["postgres", "runtime-tokio", "migrate"] }
+ring = "0.17"
+sha2 = "0.10"
+hex = "0.4"
+base64 = "0.22"
+scrypt = { version = "0.11", default-features = false }
+chacha20poly1305 = "0.10"
+subtle = "2"

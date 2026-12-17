@@ -120,10 +120,32 @@ fn verify_components(inventory: &Value) -> usize {
         assert_eq!(text(c, "review"), "reviewed", "{name}");
         let _ = text(c, "license");
     }
+    require_reviewed(&components);
+    for requirement in include_str!("../../m0b/requirements.txt").lines() {
+        let (name, version) = requirement.split_once("==").unwrap();
+        assert_eq!(text(components[name], "review"), "reviewed");
+        assert_eq!(text(components[name], "version"), version);
+    }
+    for name in ["PDFium", "LibreOffice", "LiveKit"] {
+        let record = components
+            .get(name)
+            .unwrap_or_else(|| panic!("missing {name}"));
+        assert_eq!(text(record, "review"), "planned", "{name}");
+        assert_eq!(record["included"].as_bool(), Some(false), "{name}");
+    }
+    components.len()
+}
+
+fn require_reviewed(components: &BTreeMap<&str, &Value>) {
     for name in [
         "DM Sans",
         "ring native crypto",
         "PostgreSQL",
+        "libfaketime",
+        "Convex backend",
+        "Convex CLI",
+        "Convex Better Auth component",
+        "Better Auth",
         "Space Grotesk",
         "Ember Loam",
         "GPUI input example",
@@ -139,19 +161,6 @@ fn verify_components(inventory: &Value) -> usize {
     ] {
         assert_eq!(text(components[name], "review"), "reviewed");
     }
-    for requirement in include_str!("../../m0b/requirements.txt").lines() {
-        let (name, version) = requirement.split_once("==").unwrap();
-        assert_eq!(text(components[name], "review"), "reviewed");
-        assert_eq!(text(components[name], "version"), version);
-    }
-    for name in ["PDFium", "LibreOffice", "LiveKit"] {
-        let record = components
-            .get(name)
-            .unwrap_or_else(|| panic!("missing {name}"));
-        assert_eq!(text(record, "review"), "planned", "{name}");
-        assert_eq!(record["included"].as_bool(), Some(false), "{name}");
-    }
-    components.len()
 }
 
 fn verify_packages(inventory: &Value, lock: &Value, metadata: &serde_json::Value) -> usize {
@@ -192,8 +201,8 @@ mod tests {
     #[test]
     fn required_components() {
         let mut inventory: Value = toml::from_str(include_str!("../inventory.toml")).unwrap();
-        assert_eq!(verify_components(&inventory), 28);
-        for i in 0..28 {
+        assert_eq!(verify_components(&inventory), 33);
+        for i in 0..33 {
             let record = inventory["component"].as_array_mut().unwrap().remove(i);
             assert!(std::panic::catch_unwind(|| verify_components(&inventory)).is_err());
             inventory["component"]

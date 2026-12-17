@@ -11,6 +11,7 @@ crates = [
   { name = "accesskit_windows", version = "0.34.0", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "106c2b961215864d1c2e703ee63269c25c4e80a577ffb2c1017b9c17dcdf83a1", license = "MIT OR Apache-2.0", notices = "Cargo.toml and upstream license text", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "addr2line", version = "0.27.1", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "e567177890eb1617b1f774005b66b26b2377afd138a2ca37aae7d8f0c81429d4", license = "Apache-2.0 OR MIT", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "adler2", version = "2.0.1", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa", license = "0BSD OR MIT OR Apache-2.0", notices = "LICENSE-0BSD, LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
+  { name = "aead", version = "0.5.2", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "d122413f284cf2d62fb1b7db97e02edb8cda96d769b16e443a4f6195e35662b0", license = "MIT OR Apache-2.0", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "aes", version = "0.9.4", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "fc0fc36d7440d015b45468ba08a21e80e056ebbd014c611c6298bb7503e04bd1", license = "MIT OR Apache-2.0", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "ahash", version = "0.8.17", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "ee2b2e91eb5db869ce567ad25f44ac14e1e3d1017d9866214b4314c108909860", license = "MIT OR Apache-2.0", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "aho-corasick", version = "1.1.5", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "c982642fa9e8606056828ee9a8505737230110bb1099153c79efe865c59d12ba", license = "Unlicense OR MIT", notices = "COPYING, LICENSE-MIT, UNLICENSE", obligations = "Retain license and attribution", review = "policy-checked" },
@@ -89,10 +90,13 @@ crates = [
   { name = "cfg-if", version = "1.0.5", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600", license = "MIT OR Apache-2.0", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "cfg_aliases", version = "0.2.2", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527", license = "MIT", notices = "LICENSE, NOTICES.md", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "chacha20", version = "0.10.2", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "65c35e4b699c7e15ccbe7ee35c005e4fc0a278d22238a2857e6ce2dadeda1b06", license = "MIT OR Apache-2.0", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
+  { name = "chacha20", version = "0.9.1", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "c3613f74bd2eac03dad61bd53dbe620703d4371614fe0bc3b9f04dd36fe4e818", license = "Apache-2.0 OR MIT", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
+  { name = "chacha20poly1305", version = "0.10.1", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "10cd79432192d1c0f4e1a0fef9527696cc039165d729fb41b3f4f4f354c2dc35", license = "Apache-2.0 OR MIT", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "ciborium", version = "0.2.2", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "42e69ffd6f0917f5c029256a24d0161db17cea3997d185db0d35926308770f0e", license = "Apache-2.0", notices = "LICENSE", obligations = "Include Apache license, change notices and applicable NOTICE", review = "policy-checked" },
   { name = "ciborium-io", version = "0.2.2", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "05afea1e0a06c9be33d539b876f1ce3692f4afea2cb41f740e7743225ed1c757", license = "Apache-2.0", notices = "LICENSE", obligations = "Include Apache license, change notices and applicable NOTICE", review = "policy-checked" },
   { name = "ciborium-ll", version = "0.2.2", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "57663b653d948a338bfb3eeba9bb2fd5fcfaecb9e199e87e1eda4d9e8b240fd9", license = "Apache-2.0", notices = "LICENSE", obligations = "Include Apache license, change notices and applicable NOTICE", review = "policy-checked" },
   { name = "cipher", version = "0.5.2", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "e8cf2a2c93cd704877c0858356ed03480ff301ee950b43f1cbe4573b088bfa6c", license = "MIT OR Apache-2.0", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
+  { name = "cipher", version = "0.4.4", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "773f3b9af64447d2ce9850330c473515014aa235e6a783b02db81ff39e4a3dad", license = "MIT OR Apache-2.0", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "clap", version = "4.6.10", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "50066ca966813ca8957ee15361752f19424a8ff620dbe9c8993d9f99d99b04b3", license = "MIT OR Apache-2.0", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "clap_builder", version = "4.6.10", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "a0ed97c96ef4efb3cc84e09fa388df4463e7cc3224ec38d7b1d9e45749333590", license = "MIT OR Apache-2.0", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "clap_lex", version = "1.1.2", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79", license = "MIT OR Apache-2.0", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
@@ -281,6 +285,7 @@ crates = [
   { name = "imgref", version = "1.12.3", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "6e44b0a4eaa4c82f441d50a963f2d5f05a787240aeee097597033e72accfd22f", license = "CC0-1.0 OR Apache-2.0", notices = "LICENSE-APACHE, LICENSE-CC0", obligations = "Include Apache license, change notices and applicable NOTICE", review = "policy-checked" },
   { name = "indexmap", version = "2.15.0", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "79f7d9f3c5adb32b20c91a75e49ba642d67cf8a0c3df7432e685f2bfefa14b78", license = "Apache-2.0 OR MIT", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "inout", version = "0.2.6", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "3a580c13f0ffc335ef42dd3f6b1a41b726051c5e1656d9a3aa6fddb3c5dfbbf9", license = "MIT OR Apache-2.0", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
+  { name = "inout", version = "0.1.4", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "879f10e63c20629ecabbb64a8010319738c66a5cd0c29b02d63d272b03751d01", license = "MIT OR Apache-2.0", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "interpolate_name", version = "0.2.4", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "c34819042dc3d3971c46c2190835914dfbe0c3c13f61449b2997f4e9722dfa60", license = "MIT", notices = "LICENSE", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "inventory", version = "0.3.26", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "2f6a34cdc93c0207f6866c9d06c997c5d1dba66f39aac2866d351f5911f67da1", license = "MIT OR Apache-2.0", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "ipnet", version = "2.12.3", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "007d6e6b91097094791302ccc6cd0588e0700ddac5c6829035bcd71eff4dc433", license = "MIT OR Apache-2.0", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
@@ -389,6 +394,7 @@ crates = [
   { name = "once_cell", version = "1.21.4", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50", license = "MIT OR Apache-2.0", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "oo7", version = "0.7.3", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "3ec8290d90d67eebc9b4cbd26536f222c52a4ef99c449ee4d462057e70af2fc8", license = "MIT", notices = "LICENSE", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "oorandom", version = "11.1.5", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "d6790f58c7ff633d8771f42965289203411a5e5c68388703c06e14f24770b41e", license = "MIT", notices = "LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
+  { name = "opaque-debug", version = "0.3.1", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381", license = "MIT OR Apache-2.0", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "open", version = "5.4.5", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "8d8c8b8e725ad26404d6896eb2f064294a0a7b4f1d9120210d85544684c4ca95", license = "MIT", notices = "LICENSE.md", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "option-ext", version = "0.2.0", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d", license = "MPL-2.0", notices = "LICENSE.txt", obligations = "Retain notices and provide covered source and changes under MPL-2.0", review = "policy-checked" },
   { name = "ordered-float", version = "5.5.1", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "7f59006ce1e204c30956638535b74d317bca99477b9356dfaec54c37f6f600ab", license = "MIT", notices = "LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
@@ -403,6 +409,7 @@ crates = [
   { name = "pathfinder_geometry", version = "0.5.1", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "0b7b7e7b4ea703700ce73ebf128e1450eb69c3a8329199ffbfb9b2a0418e5ad3", license = "MIT/Apache-2.0", notices = "Cargo.toml and upstream license text", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "pathfinder_simd", version = "0.5.7", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "866282e66a5609f51217181eecb81cf4f2bf78c79d41b662f9cf711e0fcb60ff", license = "MIT OR Apache-2.0", notices = "Cargo.toml and upstream license text", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "pbkdf2", version = "0.13.0", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "112d82ceb8c5bf524d9af484d4e4970c9fd5a0cc15ba14ad93dccd28873b0629", license = "MIT OR Apache-2.0", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
+  { name = "pbkdf2", version = "0.12.2", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "f8ed6a7761f76e3b9f92dfb0a60a6a6477c61024b775147ff0973a02653abaf2", license = "MIT OR Apache-2.0", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "pem-rfc7468", version = "0.7.0", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "88b39c9bfcfc231068454382784bb460aae594343fb030d46e9f50a645418412", license = "Apache-2.0 OR MIT", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "percent-encoding", version = "2.3.2", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220", license = "MIT OR Apache-2.0", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "perf-event-data", version = "0.1.8", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "575828d9d7d205188048eb1508560607a03d21eafdbba47b8cade1736c1c28e1", license = "MIT OR Apache-2.0", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
@@ -428,6 +435,7 @@ crates = [
   { name = "polling", version = "3.12.0", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "7ef68681b8567f8908e84dbaf3e0ca8d6200671d9c4b6b791b6ced20341465bb", license = "Apache-2.0 OR MIT", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "pollster", version = "0.2.5", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "5da3b0203fd7ee5720aa0b5e790b591aa5d3f41c3ed2c34a3a393382198af2f7", license = "Apache-2.0/MIT", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "pollster", version = "0.4.0", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "2f3a9f18d041e6d0e102a0a46750538147e5e8992d3b4873aaafee2520b00ce3", license = "Apache-2.0/MIT", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
+  { name = "poly1305", version = "0.8.0", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "8159bd90725d2df49889a078b54f4f79e87f1f8a8444194cdca81d38f5393abf", license = "Apache-2.0 OR MIT", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "polycool", version = "0.4.0", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "50596ddc09eb5ad5f75cacd40209568e66df71baf86e1499a0e99c4cff12a5a6", license = "MIT OR Apache-2.0", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "portable-atomic", version = "1.15.0", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "05c8b63e8d9609db387f0324918f81d68fe27748f084ef092fb35954d0539a85", license = "Apache-2.0 OR MIT", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "portable-atomic-util", version = "0.2.8", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "10ab3eb7f3becc3a1cbc4f2c6f20267996cfc1a6467a873763411b136a122715", license = "Apache-2.0 OR MIT", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
@@ -500,11 +508,13 @@ crates = [
   { name = "rustversion", version = "1.0.23", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f", license = "MIT OR Apache-2.0", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "rusty-fork", version = "0.3.1", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "cc6bf79ff24e648f6da1f8d1f011e9cac26491b619e6b9280f2b47f1774e6ee2", license = "MIT/Apache-2.0", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "ryu", version = "1.0.23", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f", license = "Apache-2.0 OR BSL-1.0", notices = "LICENSE-APACHE, LICENSE-BOOST", obligations = "Include Apache license, change notices and applicable NOTICE", review = "policy-checked" },
+  { name = "salsa20", version = "0.10.2", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "97a22f5af31f73a954c10289c93e8a50cc23d971e80ee446f1f6f7137a088213", license = "MIT OR Apache-2.0", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "same-file", version = "1.0.6", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "93fc1dc3aaa9bfed95e02e6eadabb4baf7e3078b0bd1b4d7b6b0b68378900502", license = "Unlicense/MIT", notices = "COPYING, LICENSE-MIT, UNLICENSE", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "schemars", version = "1.2.3", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "ab508826f74a77ca9d5aba6ff19b522583ee3eaf28a19384ff3d0e5835fadf6e", license = "MIT", notices = "LICENSE", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "schemars_derive", version = "1.2.3", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "e1c3a92094fa7d61aa124645844facb6b554dfc797136d0f5fd1f890e2bffc69", license = "MIT", notices = "LICENSE", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "scoped-tls", version = "1.0.1", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "e1cf6437eb19a8f4a6cc0f7dca544973b0b78843adbfeb3683d1a94a0024a294", license = "MIT/Apache-2.0", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "scopeguard", version = "1.2.0", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49", license = "MIT OR Apache-2.0", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
+  { name = "scrypt", version = "0.11.0", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "0516a385866c09368f0b5bcd1caff3366aace790fcd46e2bb032697bb172fd1f", license = "MIT OR Apache-2.0", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "seahash", version = "4.1.0", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "1c107b6f4780854c8b126e228ea8869f4d7b71260f962fefb57b996b8959ba6b", license = "MIT", notices = "Cargo.toml and upstream license text", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "self_cell", version = "1.3.0", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "2ab42ca02749e120097e328d91d415325bdf43b1c72c4c8badf37375fe40a813", license = "Apache-2.0 OR GPL-2.0-only", notices = "LICENSE-APACHE, LICENSE-GPLv2", obligations = "Include Apache license, change notices and applicable NOTICE", review = "policy-checked" },
   { name = "semver", version = "1.0.28", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd", license = "MIT OR Apache-2.0", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
@@ -621,6 +631,7 @@ crates = [
   { name = "unicode-segmentation", version = "1.14.0", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "8d309bcbf7a8c8c9b320728bfe9b8c49c0f177e26fd5bff47528db4cb7df8ddc", license = "MIT OR Apache-2.0", notices = "COPYRIGHT, LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "unicode-vo", version = "0.1.0", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "b1d386ff53b415b7fe27b50bb44679e2cc4660272694b7b6f3326d8480823a94", license = "MIT/Apache-2.0", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "unicode-width", version = "0.2.3", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557", license = "MIT OR Apache-2.0", notices = "COPYRIGHT, LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
+  { name = "universal-hash", version = "0.5.1", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "fc1de2c688dc15305988b563c3854064043356019f97a4b46276fe734c4f07ea", license = "MIT OR Apache-2.0", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "untrusted", version = "0.9.0", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1", license = "ISC", notices = "LICENSE.txt", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "url", version = "2.5.9", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "f00cd2407bb42c0ef17be88d4cf020f5cceffd121665bac9b8b9493a369b3b1a", license = "MIT OR Apache-2.0", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "usvg", version = "0.49.0", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "d09b73ee83641d390ad7ffd9000f347b16eb128e437675b6ff277ea5c7fcf22c", license = "Apache-2.0 OR MIT", notices = "LICENSE-APACHE, LICENSE-MIT", obligations = "Retain license and attribution", review = "policy-checked" },
@@ -1045,5 +1056,55 @@ version = "17.11"
 license = "PostgreSQL"
 notices = "COPYRIGHT and distribution-specific third-party notices"
 obligations = "External test service. Retain copyright and permission notice."
+review = "reviewed"
+included = false
+
+[[component]]
+name = "libfaketime"
+source = "https://github.com/wolfcw/libfaketime"
+version = "0.9.10"
+license = "GPL-2.0-only"
+notices = "COPYING"
+obligations = "External clock for disposable tests only. Do not distribute a combined image."
+review = "reviewed"
+included = false
+
+[[component]]
+name = "Convex backend"
+source = "https://github.com/get-convex/convex-backend"
+version = "sha256:b756b06641d15a55b5ec0692897ce5ad3715ddccfd02e1e213621e9e764255c8"
+license = "FSL-1.1-Apache-2.0"
+notices = "LICENSE.md and third party notices"
+obligations = "External 1.x test service only. No redistribution."
+review = "reviewed"
+included = false
+
+[[component]]
+name = "Better Auth"
+source = "https://github.com/better-auth/better-auth"
+version = "1.6.33"
+license = "MIT"
+notices = "LICENSE"
+obligations = "Existing 1.x test dependency only. Preserve copyright and license."
+review = "reviewed"
+included = false
+
+[[component]]
+name = "Convex CLI"
+source = "https://www.npmjs.com/package/convex/v/1.48.0"
+version = "1.48.0"
+license = "Apache-2.0"
+notices = "Package license and notices"
+obligations = "Existing 1.x fixture tool only. Retain notices if redistributed."
+review = "reviewed"
+included = false
+
+[[component]]
+name = "Convex Better Auth component"
+source = "https://www.npmjs.com/package/@convex-dev/better-auth/v/0.12.5"
+version = "0.12.5"
+license = "Apache-2.0"
+notices = "Package license and notices"
+obligations = "Test-only schema extension. Retain notices and identify modifications."
 review = "reviewed"
 included = false
