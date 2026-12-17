@@ -3,7 +3,7 @@ shift-tab · More actions
 shift-tab · Reply
 shift-tab · React
 shift-tab · Add reaction
-shift-tab · eyes, 2
+shift-tab · Eyes, 2
 shift-tab · Nina Vale, 10:28 AM. Done! July 12 gives us six days to test before we head out.
 shift-tab · More actions
 shift-tab · Reply
@@ -19,8 +19,8 @@ shift-tab · Reply
 shift-tab · React
 shift-tab · 4 replies
 shift-tab · Add reaction
-shift-tab · flame, 3
-shift-tab · heart, 6
+shift-tab · Flame, 3
+shift-tab · Heart, 6, including you
 shift-tab · Download Ridgeline field guide.pdf
 shift-tab · Mira Solen, 10:14 AM. The new field guide is ready! I used the cover palette for the maps.
 shift-tab · Leave call
@@ -35,10 +35,10 @@ shift-tab · Nina Vale
 shift-tab · Theo Park, online, 1 direct message
 shift-tab · Mira Solen
 shift-tab · New direct message
-shift-tab · studio-leads
+shift-tab · studio-leads, private
 shift-tab · product
 shift-tab · engineering, 2 mentions
-shift-tab · design-review
+shift-tab · design-review, call in progress
 shift-tab · announcements
 shift-tab · general, unread
 shift-tab · Add channel

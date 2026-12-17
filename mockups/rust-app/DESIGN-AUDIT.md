@@ -835,3 +835,48 @@ The open items are now 27: old item 25 was split, so 25 covers Find in conversat
 These rules follow from the decisions but were not spelled out in them, so the owner should confirm them: Leave call from the tray leaves Aulora in the tray; Cancel is the confirmation dialog's default button; and Find in a feature view searches only the view's current items. The tray follow-up adds three more for confirmation: the rule is read when the window closes, not at startup; the tray menu outside a call shows only Show Aulora and Quit; and if the tray disappears while the window is closed, the window reopens so Aulora is never running invisibly.
 
 Headless Chromium ran **519 checks: 519 pass, 0 fail, no page errors** on three consecutive runs. That is 476 before, plus 11 palette checks and 12 spec checks for the first amendment, then 20 spec checks for the tray follow-up (19 tray rules and one check that neither tray question is still open). Five existing checks were updated to match the new text: the I-14 Window wording, the tray menu order, the I-15 step 3 wording, the amendment line and the open-item numbering (now 1…27).
+
+# Design-refiner pass on the 01g GPUI shell
+
+Input: the M0a GPUI port at `53bcdc38` (`rust/crates/ui-gpui`), judged against the frozen `01g-ember-loam.html` and against WCAG 2.2, Apple HIG, Fluent 2, Nielsen's heuristics and desktop conventions. 01g was not edited. Every value below comes from `rust/crates/tokens` and the 01g CSS. No new colors, sizes or weights were added.
+
+## Changes
+
+| Area | Change | Standard or rationale |
+|---|---|---|
+| Focus rings | `control()` and the paper sheet use `focus_visible`. A message row draws its inset ring only for keyboard focus. The row's surface 2 still follows focus within. | 01g `:focus-visible`, WCAG 2.4.7. Clicking no longer leaves a ring behind, as on macOS and Fluent. Keyboard focus still shows one. |
+| Icon hover | Icon buttons, tab close buttons, the server add button and Share now switch their glyph to `TEXT` on hover. GPUI SVGs keep their own color and don't inherit it, so before this the background changed but the glyph didn't. | 01g `button:hover { color: var(--text) }` with `currentColor` icons. Nielsen: visibility of system status. |
+| Action strip | Hover is surface 2 on the surface 3 strip, which was previously invisible. Buttons are square. Only the leading bottom corner is rounded, or both leading corners on the lifted strip. | 01g `.actions` and `.actions button:hover`. |
+| Reactions | Unpressed pills have no fill. The pressed pill has a `TEXT_MUTED` border and `TEXT`. Pills use semibold `RAIL_TEXT`, a 4px gap and the 8px radius. Hover is surface 3 with text, replacing an accent border 01g doesn't use. | 01g `.reactions .pill`. |
+| Reaction names | "Heart, 6, including you", "Flame, 3" and "Eyes, 2" replace the lowercase asset IDs ("heart, 6"). | 01g labels. WCAG 4.1.2 (name, role, value): the names read as words and say that the reaction is the user's own. |
+| Directory names | "design-review, call in progress" (while the call is on) and "studio-leads, private". The wave and lock were the only cues before. | WCAG 1.1.1 and 1.3.1. Matches the 01g labels. |
+| Directory rows | 12px icon gap. Medium base weight. Channel, @ and lock glyphs are 16px `TEXT_MUTED`, replacing 20px `RAIL_TEXT`. Group plus buttons are 28px. | 01g `.navrow`, `.navrow > .i` and the icon-button size rule. |
+| Channel header | Padding is 16px at the start and 12px at the end, with an 8px gap. The list toggle is a 28px button, muted when the list is collapsed and in text color when it's expanded. The trailing tools are one group with a 4px gap. The member count is a 12px pill with a 4px gap. It previously had a −8px margin that pushed the pin icon into the "12". | 01g `.panehead`, `.tools-end`, `.members` and `.toggle-list[aria-expanded]`. |
+| Call banner | Adds the 1px bottom border and a hover on Leave call. | 01g `.call` and the button hover. |
+| Timeline rhythm | Date rule: 16px above, 4px below and a 16px line box. The New rule is semibold and no longer takes 24px. Names and the time gutter use 20px line boxes. The slip is 12px below the copy. Replies are 28px high with an 8px leading outset. | 01g `.date`, `.new`, `.message h2`, `.gutter`, `.slip` and `.replies`. Mira's block now sits within 4px of the mockup instead of 3–8px off. |
+| Weights and copy | Names and the slip title are semibold (01g `h2`, `b` = 600), replacing bold. The slip meta now reads "PDF, 4.8 MB". | 01g base type and slip markup. |
+| Composer | 16px leading padding. The tool row has a −4px outset. The placeholder now starts at x = 329, as in 01g, instead of 325. | 01g `.compose` and `.compose .row`. |
+| Tabs | Inactive hover is surface 1 with text, replacing surface 3. The base weight is medium. The current tab in an unfocused pane uses `RAIL_TEXT`. The current tab covers the strip's bottom rule, so it joins its pane. | 01g `.tab`, `.tab.current` and `.tab:not(.current):hover`. |
+| Server column | 40px buttons around 36px monograms with an 8px gap. The current monogram uses text color. The add button is 40px with a 20px plus. The old note about an outlined add tile was wrong: 01g has none. | 01g `.server-list`. |
+| Drive header and toolbar | The crumb chevron is 12px and muted. Viewers overlap by 4px with a 2px surface 1 cutout, plus an 8px end margin. Share is muted, gets text color on hover and uses the 4px radius, replacing an invented accent-soft hover and the 8px radius. The pressed toolbar button uses `TEXT`, replacing `ACCENT_TEXT`. Paragraph is a 28px menu with 8px padding. Two rules now separate history, block style and inline formatting. | 01g `.crumbs`, `.viewers`, `.share`, `.tools` and `.rule-v`. |
+| Fixtures | `controls.txt` and `focus.txt` carry the five new names. The screenshot pointer moved from y = 513 to 525 so it stays on Theo's follow-up line, which is what EMBER-LOAM.md describes, after the rhythm changes moved that line down. | Keeps the manifest, the focus replay and the hover connector capture in step. No tab stop was added or removed. |
+
+## Left alone, deliberately
+
+- **Theo's line copy.** It reads "Can we test the offline maps…", where 01g has "…test offline maps…". The text is part of the seeded message fixture pinned by `messages.sha256`, which is copied into qualification evidence runs. Changing it would invalidate existing evidence.
+- **Theo's two lines in one row.** 01g has a head row and a grouped row. GPUI has one seeded row, so hover shades both lines. Splitting it changes the virtual list, the focus fixture and the row count.
+- **Add reaction on Nina's row.** 01g has none there. Removing it takes a tab stop out of the 603-step focus replay. That fixture change belongs with the reader pass, not a styling pass.
+- **Directory group headers.** In 01g they are disclosure buttons (`aria-expanded`). GPUI draws them as static text. Making them work adds collapse state and two tab stops. This is recorded as a gap in EMBER-LOAM.md.
+- **Accessible names that only differ in wording.** For example, "Channel actions" vs "More channel actions", "Search messages" vs "Find in conversation", and "Toggle conversations" vs "Hide conversation list". The GPUI names are accurate: Search messages really focuses title-bar search, because Find is deferred (I-16). They are also stable element IDs used by the tests and the replay.
+- **DM presence.** Status is the AccessKit description, and the manifest checks that state. Theo's name also includes "online", which is redundant but matches 01g.
+- **The focus ring's gap.** It is painted in surface 1, not left transparent. A GPUI box shadow can't leave a transparent gap. On chat and rail backgrounds the difference is a 2px band one step darker.
+- **Glyph metrics.** Hinting, font widths, missing `letter-spacing: -0.02em` on headings, raster artwork and the read-only toolbar state all stay. EMBER-LOAM.md already lists these as renderer or fixture differences.
+
+## Proposals for owner (01g frozen)
+
+- **Tab close target.** The 24px close button meets WCAG 2.5.8 exactly. Fluent and HIG desktop tab closes sit closer to 28px. Consider a 28px hit area inside the existing 32px slot. This is a 01g change, so it was not implemented.
+- **Direct-message status wording.** 01g calls Liv "away" in her label, while the token and visual are `IDLE`. One word should be used everywhere.
+
+## Checks
+
+`cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -D warnings` and `cargo test --workspace --locked` pass, including the ignored offscreen screenshot test. `python3 -B -m unittest test_qualification` passes (94 tests). `bun run docs:check`, `python3 rust/qualify.py --check` and `python3 rust/baseline.py --verify` pass. The 01g browser suite reports 519 of 519. The `gpui-01g-{initial,switcher,server-list}` captures and comparisons were regenerated.

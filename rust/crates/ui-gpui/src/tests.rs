@@ -65,7 +65,7 @@ fn screenshot() {
             cx.update_window(window.into(), |_, w, cx| {
                 w.simulate_mouse_move(
                     if state == "initial" {
-                        point(px(573.), px(513.))
+                        point(px(573.), px(525.))
                     } else {
                         point(px(180.), px(24.))
                     },

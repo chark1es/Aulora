@@ -145,15 +145,13 @@ fn format_button(name: &'static str, glyph: &'static str) -> Control {
         })
         .h(s(7))
         .min_w(s(7))
-        .when(glyph == "down", |x| x.mx_3())
+        .when(glyph == "down", |x| x.px_2())
         .justify_center()
         .rounded(s(1))
         .gap_1()
         .when(glyph == "down", |x| x.child(tiny(name)))
-        .when(pressed, |x| {
-            x.bg(c(t::SURFACE_3)).text_color(c(t::ACCENT_TEXT))
-        })
-        .child(icon(glyph))
+        .when(pressed, |x| x.bg(c(t::SURFACE_3)).text_color(c(t::TEXT)))
+        .child(icon(glyph).when(pressed, |x| x.text_color(c(t::TEXT))))
         .when(glyph == "lock", |x| x.ml_auto().child(tiny(name)))
 }
 fn toolbar() -> Control {
@@ -180,8 +178,18 @@ fn toolbar() -> Control {
                 ("List", "list"),
                 ("Read only", "lock"),
             ]
-            .map(|(name, glyph)| format_button(name, glyph)),
+            .into_iter()
+            .enumerate()
+            .flat_map(|(i, (name, glyph))| {
+                // 01g separates history, block style and inline formatting.
+                let rule = matches!(i, 2 | 3).then(|| rule_v().mx_1().into_any_element());
+                rule.into_iter()
+                    .chain([format_button(name, glyph).into_any_element()])
+            }),
         )
+}
+fn rule_v() -> Div {
+    div().flex_none().w(px(1.)).h(s(4)).bg(c(t::BORDER))
 }
 fn drive_header() -> Div {
     row()
@@ -193,26 +201,27 @@ fn drive_header() -> Div {
         .border_b_1()
         .border_color(c(t::BORDER))
         .child("Drive")
-        .child(icon("right"))
+        .child(icon("right").size(s(3)).text_color(c(t::TEXT_MUTED)))
         .child("Planning")
         .child(spacer())
-        .child(portraits(&["nina", "mira"], 6))
+        .child(portraits(&["nina", "mira"], 6).mr_2())
         .child(button("Comments", "comment"))
         .child(
             control("share", "Share")
-                .hover(|x| x.bg(c(t::ACCENT_SOFT)).text_color(c(t::ACCENT_TEXT)))
+                .group("share")
+                .hover(|x| x.text_color(c(t::TEXT)))
                 .gap_2()
                 .px_3()
                 .h(s(8))
                 .bg(c(t::SURFACE_3))
-                .rounded_lg()
-                .text_color(c(t::TEXT))
-                .child(icon("lock"))
+                .text_color(c(t::TEXT_MUTED))
+                .font_weight(weight(Weight::Semibold))
                 .child(
-                    label("Share")
-                        .font_weight(weight(Weight::Semibold))
-                        .text_color(c(t::TEXT_MUTED)),
-                ),
+                    icon("lock")
+                        .text_color(c(t::TEXT_MUTED))
+                        .group_hover("share", |x| x.text_color(c(t::TEXT))),
+                )
+                .child("Share"),
         )
         .child(button("Document options", "more"))
 }
@@ -301,7 +310,7 @@ impl Shell {
             .text_color(c(t::INK))
             .shadow(elevation())
             .rounded(s(1))
-            .focus(|x| {
+            .focus_visible(|x| {
                 x.shadow(vec![
                     BoxShadow::new(px(0.), px(0.), c(t::PAPER_FOCUS).into())
                         .spread_radius(px(4.))

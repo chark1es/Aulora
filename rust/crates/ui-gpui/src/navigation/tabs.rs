@@ -66,8 +66,14 @@ impl Shell {
         .pl_3()
         .gap_2()
         .text_size(fs(FontSize::Tiny))
-        .when(active, |x| x.font_weight(weight(Weight::Semibold)))
-        .when(active && focused, |x| x.text_color(c(t::TEXT)))
+        .font_weight(weight(if active {
+            Weight::Semibold
+        } else {
+            Weight::Medium
+        }))
+        .when(active, |x| {
+            x.text_color(c(if focused { t::TEXT } else { t::RAIL_TEXT }))
+        })
         .when(route == THEO, |x| x.child(presence("theo", 4)))
         .when(route != THEO, |x| {
             x.child(icon(if feature(route) == DESIGN {
@@ -93,13 +99,18 @@ impl Shell {
             .stable(format!("close.{}", tab.0))
             .debug_selector(|| format!("close.{}", tab.0))
             .track_focus(&self.closes[&tab])
+            .group("icon-button")
             .hover(|x| x.opacity(1.).bg(c(t::SURFACE_3)).text_color(c(t::TEXT)))
             .when(
                 !active && !self.tabs[&tab].is_focused(w) && !self.closes[&tab].is_focused(w),
                 |x| x.opacity(0.).group_hover("tab", |x| x.opacity(1.)),
             )
             .size(s(6))
-            .child(icon("x").size(s(3)))
+            .child(
+                icon("x")
+                    .size(s(3))
+                    .group_hover("icon-button", |x| x.text_color(c(t::TEXT))),
+            )
             .on_click(cx.listener(move |this, _, w, cx| this.command(Command::Close(tab), w, cx)))
     }
     fn tab(&self, leaf: &Leaf, index: usize, tab: Tab, w: &Window, cx: &Context<Self>) -> Control {
@@ -113,13 +124,17 @@ impl Shell {
             .h_full()
             .flex_none()
             .w(px(tab_width(self.routes[&tab])))
+            // 01g .tab.current covers the strip's bottom rule, joining the pane.
+            .when(active, |x| x.self_start().h(s(10)))
             .pr_2()
             .border_r_1()
             .border_color(c(t::BORDER))
             .when(active, |x| {
                 x.bg(c(if focused { t::CHAT } else { t::SURFACE_1 }))
             })
-            .when(!active, |x| x.hover(|x| x.bg(c(t::SURFACE_3))))
+            .when(!active, |x| {
+                x.hover(|x| x.bg(c(t::SURFACE_1)).text_color(c(t::TEXT)))
+            })
             .drag_over::<Tab>(|x, _, _, _| x.border_l_2().border_color(c(t::ACCENT)))
             .on_drop(cx.listener(move |this, source: &Tab, w, cx| {
                 this.command(Command::Move(*source, pane, index), w, cx)

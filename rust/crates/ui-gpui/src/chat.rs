@@ -72,32 +72,44 @@ fn rule(new: bool) -> Div {
             .bg(c(if new { t::ACCENT } else { t::BORDER }))
     };
     row()
-        .h(if new { s(6) } else { s(8) })
-        .when(!new, |x| x.mt_2())
+        .h(s(4))
+        .when(!new, |x| x.mt_4().mb_1())
         .px_6()
         .gap_3()
         .text_color(c(if new { t::ACCENT } else { t::TEXT_MUTED }))
         .child(line())
-        .child(tiny(if new { "New" } else { "Today, June 24" }))
+        .child(
+            tiny(if new { "New" } else { "Today, June 24" })
+                .when(new, |x| x.font_weight(weight(Weight::Semibold))),
+        )
         .when(!new, |x| x.child(line()))
 }
 fn reaction(i: usize, name: &'static str, count: &'static str) -> Control {
-    control(name, format!("{name}, {count}"))
+    let pressed = name == "heart";
+    let spoken = match name {
+        "heart" => "Heart, 6, including you",
+        "flame" => "Flame, 3",
+        _ => "Eyes, 2",
+    };
+    control(name, spoken)
         .stable(format!("row.{i}.{name}"))
-        .aria_toggled(if name == "heart" {
+        .aria_toggled(if pressed {
             Toggled::True
         } else {
             Toggled::False
         })
-        .hover(|x| x.border_color(c(t::ACCENT)))
+        .hover(|x| x.bg(c(t::SURFACE_3)).text_color(c(t::TEXT)))
         .h(s(7))
-        .rounded_lg()
+        .rounded(s(2))
         .px_2()
-        .gap_2()
+        .gap_1()
         .border_color(c(t::BORDER))
-        .bg(c(t::SURFACE_2))
-        .when(name == "heart", |x| {
-            x.bg(c(t::SURFACE_3)).border_color(c(t::CONTROL))
+        .text_color(c(t::RAIL_TEXT))
+        .font_weight(weight(Weight::Semibold))
+        .when(pressed, |x| {
+            x.bg(c(t::SURFACE_3))
+                .border_color(c(t::TEXT_MUTED))
+                .text_color(c(t::TEXT))
         })
         .child(art(name).size(s(4)))
         .child(tiny(count))
@@ -109,7 +121,7 @@ fn attachment(i: usize) -> Control {
         .h(s(16))
         .w_full()
         .max_w(px(344.))
-        .mt_1()
+        .mt_2()
         .px_2()
         .gap_3()
         .rounded(s(1))
@@ -119,8 +131,8 @@ fn attachment(i: usize) -> Control {
         .child(art("valley").w(s(10)).h(s(12)).rounded(s(1)))
         .child(
             col()
-                .child(bold("Ridgeline field guide.pdf"))
-                .child(tiny("PDF · 4.8 MB").text_color(c(t::INK_MUTED))),
+                .child(label("Ridgeline field guide.pdf").font_weight(weight(Weight::Semibold)))
+                .child(tiny("PDF, 4.8 MB").text_color(c(t::INK_MUTED))),
         )
         .child(spacer())
         .child(icon("download").mr_2().text_color(c(t::INK)))
@@ -133,10 +145,17 @@ fn actions(i: usize) -> Div {
         .when(i != 997, |x| x.top_0())
         .when(i == 997, |x| x.bottom(s(8)))
         .bg(c(t::SURFACE_3))
-        .rounded(s(1))
-        .child(button("React", "react").stable(format!("row.{i}.React")))
-        .child(button("Reply", "reply").stable(format!("row.{i}.Reply")))
-        .child(button("More actions", "more").stable(format!("row.{i}.More actions")))
+        .when(i != 997, |x| x.rounded_bl(s(1)))
+        .when(i == 997, |x| x.rounded_l(s(1)))
+        .child(strip_button(i, "React", "react"))
+        .child(strip_button(i, "Reply", "reply"))
+        .child(strip_button(i, "More actions", "more"))
+}
+fn strip_button(i: usize, name: &'static str, glyph: &str) -> Control {
+    // The strip is surface 3, so the generic surface 3 hover would vanish.
+    tinted_button(name, glyph, t::SURFACE_2)
+        .stable(format!("row.{i}.{name}"))
+        .rounded_none()
 }
 
 impl Shell {
@@ -210,12 +229,19 @@ impl Shell {
         control("replies", "4 replies")
             .stable(format!("row.{i}.replies"))
             .mt_1()
+            .ml(-s(2))
+            .px_2()
             .hover(|x| x.bg(c(t::SURFACE_3)))
             .justify_start()
-            .h(s(6))
+            .h(s(7))
             .gap_2()
+            .text_color(c(t::TEXT))
             .child(tiny("4 replies").font_weight(weight(Weight::Semibold)))
-            .child(tiny("from Theo, Nina and Liv").text_color(c(t::RAIL_TEXT)))
+            .child(
+                tiny("from Theo, Nina and Liv")
+                    .font_weight(weight(Weight::Medium))
+                    .text_color(c(t::RAIL_TEXT)),
+            )
             .child(tiny("Last reply 10:22 AM").text_color(c(t::TEXT_MUTED)))
     }
     fn thread_tick(&self) -> Control {
@@ -254,6 +280,7 @@ impl Shell {
                 })
                 .w(s(6))
                 .flex_none()
+                .line_height(s(5))
                 .text_right()
                 .text_color(c(t::TEXT_MUTED)),
             )
@@ -263,7 +290,13 @@ impl Shell {
                     .flex_1()
                     .min_w_0()
                     .gap_1()
-                    .child(row().gap_2().child(bold(name)))
+                    .child(
+                        row().gap_2().child(
+                            label(name)
+                                .line_height(s(5))
+                                .font_weight(weight(Weight::Semibold)),
+                        ),
+                    )
                     .child(
                         div()
                             .text_size(fs(FontSize::Copy))
@@ -331,13 +364,15 @@ impl Shell {
         let i = msg.id;
         let handle = &self.rows[index];
         let focused = handle.contains_focused(w, cx);
+        let ring = handle.is_focused(w) && w.last_input_was_keyboard();
         self.message_row(index).child(
             div()
                 .relative()
                 .group("message")
                 .hover(|x| x.bg(c(t::SURFACE_2)))
-                .when(focused, |x| {
-                    x.bg(c(t::SURFACE_2)).shadow(vec![
+                .when(focused, |x| x.bg(c(t::SURFACE_2)))
+                .when(ring, |x| {
+                    x.shadow(vec![
                         BoxShadow::new(px(0.), px(0.), c(t::FOCUS).into())
                             .spread_radius(px(2.))
                             .inset(),
@@ -361,16 +396,18 @@ impl Shell {
         row()
             .h(s(12))
             .flex_none()
-            .px_3()
-            .gap_1()
+            .pl_4()
+            .pr_3()
+            .gap_2()
             .text_color(c(t::TEXT_MUTED))
             .border_b_1()
             .border_color(c(t::BORDER))
             .child(
                 control("Toggle conversations", "Toggle conversations")
-                    .size(s(9))
-                    .mr_1()
-                    .child(icon("side").size(s(5)).text_color(c(t::TEXT)))
+                    .size(s(7))
+                    .hover(|x| x.bg(c(t::SURFACE_3)).text_color(c(t::TEXT)))
+                    .when(visible, |x| x.text_color(c(t::TEXT)))
+                    .child(icon("side").size(s(5)))
                     .track_focus(&self.toggles[&tab])
                     .aria_expanded(visible)
                     .on_click(cx.listener(move |this, _, w, cx| {
@@ -400,22 +437,26 @@ impl Shell {
                 .text_color(c(t::TEXT)),
             )
             .child(button("Channel details", "down"))
-            .child(spacer())
             .child(
-                control("members", "12 members")
-                    .mr(-s(2))
-                    .hover(|x| x.text_color(c(t::TEXT)))
-                    .gap_2()
-                    .child(icon("people"))
-                    .child("12"),
+                row()
+                    .ml_auto()
+                    .gap_1()
+                    .child(
+                        control("members", "12 members")
+                            .hover(|x| x.bg(c(t::SURFACE_3)).text_color(c(t::TEXT)))
+                            .h(s(7))
+                            .px_2()
+                            .gap_1()
+                            .text_size(fs(FontSize::Tiny))
+                            .child(icon("people"))
+                            .child("12"),
+                    )
+                    .child(button("Pinned messages", "pin"))
+                    .child(button("Search messages", "search").on_click(
+                        cx.listener(|this, _, w, cx| w.focus(&this.search.focus_handle(cx), cx)),
+                    ))
+                    .child(button("Channel actions", "more")),
             )
-            .child(button("Pinned messages", "pin"))
-            .child(
-                button("Search messages", "search").on_click(
-                    cx.listener(|this, _, w, cx| w.focus(&this.search.focus_handle(cx), cx)),
-                ),
-            )
-            .child(button("Channel actions", "more"))
     }
     fn call_banner(cx: &Context<Self>) -> Div {
         row()
@@ -425,6 +466,8 @@ impl Shell {
             .pr_3()
             .gap_1()
             .bg(c(t::CALL))
+            .border_b_1()
+            .border_color(c(t::BORDER))
             .text_color(c(t::SECONDARY_TEXT))
             .child(label("You’re in the call").font_weight(weight(Weight::Semibold)))
             .child("with")
@@ -435,6 +478,7 @@ impl Shell {
             .child(spacer())
             .child(
                 control("leave", "Leave call")
+                    .hover(|x| x.bg(c(t::SURFACE_3)).text_color(c(t::TEXT)))
                     .font_weight(weight(Weight::Semibold))
                     .h(s(7))
                     .px_3()
@@ -482,7 +526,8 @@ impl Shell {
             .flex_none()
             .mx_6()
             .mb_4()
-            .px_3()
+            .pl_4()
+            .pr_3()
             .py_2()
             .gap_2()
             .bg(c(t::SURFACE_2))
@@ -498,6 +543,7 @@ impl Shell {
             .child(input.clone())
             .child(
                 row()
+                    .ml(-s(1))
                     .gap_1()
                     .text_color(c(t::RAIL_TEXT))
                     .child(self.opener(button("Add to message", "plus"), Menu::Compose, cx))

@@ -262,34 +262,53 @@ impl Shell {
             .flex_none()
             .pt_3()
             .items_center()
-            .gap_3()
+            .gap_2()
             .bg(c(t::RAIL))
             .border_r_1()
             .border_color(c(t::BORDER))
             .children(SERVERS.into_iter().enumerate().map(|(i, (id, name))| {
+                // 01g: a 40px button around a 36px monogram.
+                let tile = row()
+                    .relative()
+                    .justify_center()
+                    .size(s(9))
+                    .rounded(s(2))
+                    .bg(c(t::SURFACE_2))
+                    .text_color(c(t::RAIL_TEXT))
+                    .child(bold(id))
+                    .when(i == self.server, |x| {
+                        x.bg(c(t::SURFACE_3)).text_color(c(t::TEXT))
+                    })
+                    .when(i == 1, |x| {
+                        x.child(badge("2").absolute().right(-s(2)).top(-s(2)))
+                    })
+                    .when(i == 2, |x| x.child(dot().absolute().right_0().top_0()));
                 control(id, name)
                     .relative()
                     .role(Role::Tab)
                     .aria_selected(i == self.server)
                     .aria_position_in_set(i + 1)
                     .aria_size_of_set(4)
-                    .size(s(9))
+                    .size(s(10))
                     .rounded(s(2))
-                    .bg(c(t::SURFACE_2))
-                    .text_color(c(t::RAIL_TEXT))
-                    .child(bold(id))
-                    .when(i == self.server, |x| x.bg(c(t::SURFACE_3)).child(notch()))
-                    .when(i == 1, |x| {
-                        x.aria_label("North Bay, 2 mentions")
-                            .child(badge("2").absolute().right(-s(2)).top(-s(2)))
-                    })
-                    .when(i == 2, |x| {
-                        x.aria_label("Open Trail, unread")
-                            .child(dot().absolute().right_0().top_0())
-                    })
+                    .child(tile)
+                    .when(i == self.server, |x| x.child(notch()))
+                    .when(i == 1, |x| x.aria_label("North Bay, 2 mentions"))
+                    .when(i == 2, |x| x.aria_label("Open Trail, unread"))
                     .on_click(cx.listener(move |this, _, w, cx| this.switch_server(i, w, cx)))
             }))
-            .child(button("Join or create a server", "plus"))
+            .child(
+                control("Join or create a server", "Join or create a server")
+                    .group("icon-button")
+                    .hover(|x| x.bg(c(t::SURFACE_3)))
+                    .size(s(10))
+                    .rounded(s(2))
+                    .child(
+                        icon("plus")
+                            .size(s(5))
+                            .group_hover("icon-button", |x| x.text_color(c(t::TEXT))),
+                    ),
+            )
     }
     fn tile(&self, i: usize, route: Tab, cx: &Context<Self>) -> Control {
         let current =

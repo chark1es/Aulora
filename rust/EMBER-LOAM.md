@@ -24,8 +24,7 @@ captures put it over the title-bar switcher.
   shift by a few pixels. The switcher has a squarer hover background. The
   rail notches, badge offsets, meeting time, waveform and call control
   spacing differ slightly. Presence dots sit farther inside the portraits.
-  The optional server column shifts the server monograms and badges slightly
-  and uses a plain plus instead of the outlined add tile.
+  In the optional server column the badges sit slightly differently.
 - **Switcher.** The selected row has an inset focus ring and less vertical
   space. The check, badge, separators, join row and footer sit at slightly
   different offsets. The panel extends about two pixels lower. The shadow
@@ -33,7 +32,8 @@ captures put it over the title-bar switcher.
 - **Strips and directory.** Fixed tab widths shift some boundaries and the
   truncation point of the long Notes title. Theo's tab and DM portraits,
   online dots, directory disclosure arrows, plus buttons and counts have
-  different insets. The divider's one-pixel stroke sits to the left of the
+  different insets. The Channels and Direct messages headers are static text,
+  not 01g's disclosure buttons. The divider's one-pixel stroke sits to the left of the
   browser stroke. The channel title, members and call timer have different
   gaps. Audio and typing indicators are static.
 - **Timeline.** The date, avatars, row baselines, replies, New rule and
@@ -45,7 +45,7 @@ captures put it over the title-bar switcher.
   and divider crossing. The empty focused composer shows a caret, with
   different placeholder inset and ring thickness.
 - **Roadmap.** The header portraits, Share button and comments move left.
-  Formatting controls have different gaps and no separator rules. The
+  Formatting controls have slightly different gaps. The
   read-only fixture shows a lock and Read only in place of Editing. It omits
   Nina's live cursor, name tag and date highlight. The cover height, fold,
   byline, paragraph wrap, highlighted phrase and selection edges differ.

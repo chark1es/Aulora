@@ -9,7 +9,7 @@ fn group(name: &'static str, id: &'static str) -> Div {
         .child(icon("down").size(s(3)))
         .child(tiny(name).font_weight(weight(Weight::Semibold)))
         .child(spacer())
-        .child(button(id, "plus").size(s(6)))
+        .child(button(id, "plus"))
 }
 impl Shell {
     fn directory_item(&self, route: Tab, active: Tab, cx: &Context<Self>) -> Control {
@@ -19,6 +19,8 @@ impl Shell {
             GENERAL => "general, unread",
             Tab(12) => "engineering, 2 mentions",
             THEO => "Theo Park, online, 1 direct message",
+            DESIGN if self.call => "design-review, call in progress",
+            Tab(14) => "studio-leads, private",
             _ => name,
         };
         let item = control(name, text)
@@ -26,8 +28,9 @@ impl Shell {
             .w_full()
             .justify_start()
             .h(s(8))
-            .gap_2()
+            .gap_3()
             .px_2()
+            .font_weight(weight(Weight::Medium))
             .hover(|x| x.bg(c(t::SURFACE_2)))
             .when(route == active, selected_item)
             .when(matches!(route, GENERAL | THEO | INBOX | Tab(12)), |x| {
@@ -59,7 +62,7 @@ impl Shell {
                     Tab(14) => "lock",
                     _ => "hash",
                 })
-                .size(s(5)),
+                .text_color(c(t::TEXT_MUTED)),
             )
         })
         .child(name)

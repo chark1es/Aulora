@@ -100,7 +100,7 @@ fn control(id: &'static str, name: impl Into<SharedString>) -> Control {
         .flex_none()
         .border_1()
         .border_color(transparent_black())
-        .focus(|x| x.shadow(ring()))
+        .focus_visible(|x| x.shadow(ring()))
 }
 fn ring() -> Vec<BoxShadow> {
     [(4., t::FOCUS), (2., t::SURFACE_1)]
@@ -113,21 +113,29 @@ fn elevation() -> Vec<BoxShadow> {
     vec![BoxShadow::new(px(0.), px(4.), rgba(t::SHADOW_RGBA).into()).blur_radius(px(8.))]
 }
 fn button(id: &'static str, glyph: &str) -> Control {
+    tinted_button(id, glyph, t::SURFACE_3)
+}
+fn tinted_button(id: &'static str, glyph: &str, hover: Color) -> Control {
+    // GPUI SVGs keep their own color, so the glyph follows hover explicitly,
+    // as 01g's currentColor icons do.
     control(id, id)
-        .hover(|x| x.bg(c(t::SURFACE_3)).text_color(c(t::TEXT)))
+        .group("icon-button")
+        .hover(|x| x.bg(c(hover)).text_color(c(t::TEXT)))
         .size(s(7))
-        .child(icon(glyph))
+        .child(icon(glyph).group_hover("icon-button", |x| x.text_color(c(t::TEXT))))
 }
 fn avatar(name: &str, units: u16) -> Img {
     art(name).size(s(units)).rounded_full()
 }
 fn portraits(names: &[&str], units: u16) -> Div {
-    row().pl(s(2)).children(names.iter().map(|n| {
+    // 01g .viewers: a 2px surface 1 cutout and a 4px overlap.
+    row().pl(s(1)).children(names.iter().map(|n| {
         div()
-            .ml(-s(2))
+            .ml(-s(1))
             .rounded_full()
-            .border_1()
-            .border_color(c(t::CHAT))
+            .shadow(vec![
+                BoxShadow::new(px(0.), px(0.), c(t::SURFACE_1).into()).spread_radius(px(2.)),
+            ])
             .child(avatar(n, units))
     }))
 }
