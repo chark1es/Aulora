@@ -101,7 +101,7 @@ impl Shell {
         })
         .child(name)
         .child(spacer())
-        .when(image == "liv", |x| x.child(tiny("Away")))
+        .when(image == "liv", |x| x.child(label("Away")))
         .when(route == GENERAL, |x| x.child(dot()))
         .when(route == DESIGN && call, |x| {
             x.child(icon("wave").text_color(c(t::SECONDARY)))

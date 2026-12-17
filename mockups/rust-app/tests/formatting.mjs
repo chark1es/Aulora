@@ -18,6 +18,8 @@ ok("Liv's directory rows show and name Away with the amber crescent", await ev((
 ok("Disabled Forward, Send and Redo differ from enabled Back at rest", await ev((ink) =>
   ["Forward", "Send", "Redo"].every((name) => getComputedStyle(document.querySelector(`button[aria-label="${name}"]`)).color === ink) &&
   getComputedStyle(document.querySelector('button[aria-label="Back"]')).color === "rgb(176, 177, 187)", disabledInk));
+ok("Disabled Redo keeps its shortcuts in Editing, like disabled Forward", await ev(() =>
+  ["Forward", "Redo"].every((name) => document.querySelector(`button[aria-label="${name}"]`).hasAttribute("aria-keyshortcuts"))));
 await page.focus('[aria-label="More document actions"]');
 await press("Tab");
 ok("Formatting starts on Undo with one stop", (await active()).label === "Undo" && await stop());

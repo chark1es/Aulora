@@ -4161,7 +4161,8 @@ Rust notes:
       };
       function renderKeys() {
         $$("[data-cmd], [data-keys]").forEach((el) => {
-          if (el.getAttribute("aria-disabled") === "true") return;
+          // A read-only toolbar advertises no shortcuts. Redo, unavailable in Editing, keeps its own like Forward.
+          if (el.closest(".tools[data-readonly]")) return;
           const specs = specsOf(el);
           if (el.tagName === "KBD") return showKbd(el, specs);
           if (specs.length) el.setAttribute("aria-keyshortcuts", specs.map(keyAria).join(" "));
@@ -4171,7 +4172,7 @@ Rust notes:
           });
         });
         // The toolbar's link button: Mod+Shift+L everywhere, Mod+K as the selection alias (I-3).
-        $('.tools [aria-label="Insert link"]:not([aria-disabled="true"])')?.setAttribute("aria-keyshortcuts", [...KEYS.link, ...KEYS.palette].map(keyAria).join(" "));
+        $('.tools:not([data-readonly]) [aria-label="Insert link"]')?.setAttribute("aria-keyshortcuts", [...KEYS.link, ...KEYS.palette].map(keyAria).join(" "));
       }
       renderKeys();
       if (!params.get("layout") && navigator.keyboard && navigator.keyboard.getLayoutMap) {
@@ -5251,6 +5252,7 @@ Rust notes:
       function readOnlyFormatting(bar, doc) {
         const reason = "Read only. Editing isn't available for this document.";
         doc.setAttribute("data-readonly", "");
+        bar.setAttribute("data-readonly", "");
         doc.setAttribute("aria-label", "Q3 roadmap document, read only");
         bar.title = reason;
         bar.setAttribute("aria-description", reason);

@@ -946,3 +946,39 @@ Input: `28cde908..f9c266d7` at `f9c266d7`. That range adds seeded Back history, 
 ## Checks for pass 3
 
 `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo test --workspace --locked` pass, as does the ignored offscreen screenshot test. `python3 -B -m unittest test_qualification` passes (100 tests). `bun run docs:check`, `python3 rust/qualify.py --check` and `python3 rust/baseline.py --verify` pass, and the D10 baseline is still `0bd1208d`. The 01g browser suite reports 519 of 519. None of the 28 pinned inputs changed, so nothing was re-pinned. `inputs.txt` still points at `70b0c598`, and `messages.sha256` and the generator are untouched. `gpui.txt` was refreshed from the new build in a separate evidence-only commit, as the runbook requires after a shell change, and then `qualification_inputs.py --verify` passes. Lizard 1.26.1 finds no function over 50 NLOC. The only file over 500 lines is the pinned `examples/summarize.rs` (548), which this pass didn't change. The `gpui-01g-{initial,switcher,server-list}` captures and comparisons were regenerated. Each comparison half matches its source capture by raw-pixel hash.
+
+# Design-refiner pass on the 01g amendments
+
+Input: `fc2bcdd5..af38d8bd` at `af38d8bd`. This range applies the five owner-approved amendments to `01g-ember-loam.html` and the GPUI shell. The pass reviews only those amendments and any regressions they caused. It checks the mockup and GPUI against each other and against WCAG 2.2 AA and the WAI-ARIA APG toolbar pattern. Colors come from `rust/crates/tokens` and the 01g CSS. Glyph sizes were compared on crops of the committed 1440 × 900 captures.
+
+## Amendment review
+
+| Amendment | 01g and GPUI | Standard |
+|---|---|---|
+| Tab close target | Both draw a 28 × 28 px button (`--s7`, `s(7)`) with a 4 px inset inside the reserved 32 px slot. The × stays 12 px. | Meets WCAG 2.5.8 without the spacing exception. |
+| Away status | Both show Away and name the row “Liv Chen, Away”. The crescent uses `#f5c565` from `--away` and `AWAY`. GPUI drew the visible Away in tiny type, smaller than the 01g label. Fixed below. | — |
+| Disabled ink | `CONTROL` (`#878791`) gives 5.0:1 on BG, 4.63:1 on the surface 1 toolbar, 4.42:1 on Chat and 4.14:1 on surface 2. Enabled muted ink is 7.73:1 on surface 1, and the two inks differ by 1.67:1. Disabled controls get no hover fill, no pressed fill and no ink change, but keep the focus ring. | WCAG 1.4.3 and 1.4.11 exempt disabled controls. Even so, the Paragraph text passes 4.5:1 and every glyph passes 3:1. |
+| Read-only formatting | Both disable all eight controls (`aria-disabled`, AccessKit `disabled`), keep them focusable and give the toolbar and each button the description “Read only. Editing isn't available for this document.” 01g also sets the toolbar `title`, so pointer users get the reason as a native tooltip on any button. GPUI draws no tooltips anywhere in the shell, and the visible lock and Read only status give the same information. Insert link, Ctrl+K and Ctrl+Shift+L stay silent in both. | APG: disabled toolbar items stay focusable. |
+| Roving focus | Both use `aria-orientation="horizontal"` and one Tab stop. Left and Right wrap, Home and End jump to the ends, and modified keys pass through. Re-entry restores the last enabled item in Editing (01g only) or the last visited item in Read only. Both start at Undo. | Matches the APG toolbar pattern. Wrapping and remembered focus are both optional behaviors that the pattern recommends. |
+
+## Changes in the amendment pass
+
+| Area | Change | Standard or rationale |
+|---|---|---|
+| Liv's Away label in GPUI | `label("Away")` replaces `tiny("Away")`, so the word takes the row's body size, weight 500 and `RAIL_TEXT`, which the 01g `.end` span inherits from `.navrow`. | Fidelity with amendment 2. The approved 01g text inherits the row font and is not tiny. |
+| Redo shortcuts in Editing | `renderKeys` now skips only controls inside a read-only `.tools`, not every `aria-disabled` control. In Editing, Redo keeps `aria-keyshortcuts` (Ctrl+Y and Ctrl+Shift+Z), as it did before the amendment and as disabled Forward and Send still do. Read only still removes every formatting shortcut, and Insert link's Ctrl+K alias follows the same rule. A browser check covers Editing. | This regression came from amendment 4. I-15 has every label and `aria-keyshortcuts` read from the registry, and the shortcut stays the same while the command is unavailable. |
+
+## Left unchanged in the amendment pass
+
+- **Away announced twice in GPUI.** GPUI names the row “Liv Chen, Away” and also sets the description to Away, so a screen reader may say Away twice. Theo's row already follows this pattern (“Theo Park, online, 1 direct message” plus an online description). `gpui.txt` records it as intended, and `controls.txt` (a pinned input) encodes it. 01g uses only the name. See the proposal below.
+- **Bold in Read only.** Bold is still exposed as pressed but drawn without the pressed fill, as the approved amendment's CSS and GPUI both specify. No information is hidden from assistive technology, so WCAG 1.3.1 is met.
+- **Repeated reason.** A reader hears the read-only reason on the toolbar and again on each button. The reason reaches the user wherever they land, and the approved amendment requires both.
+- **Re-entry after Redo in Editing.** Returning focus to the last enabled item instead of Redo is a deliberate amendment choice. APG allows either.
+
+## Proposal for the owner: presence wording in GPUI accessible names
+
+Choose one channel for presence on direct-message rows. Either name each row as 01g does (“Nina Vale, online”) with no description, or name it only “Liv Chen” and keep the description. Today GPUI repeats the status for Liv and Theo and puts it only in the description for Mira and Nina. This changes the pinned `controls.txt`, so it needs a re-pin and was not done.
+
+## Checks for the amendment pass
+
+`cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo test --workspace --locked` pass, as does the ignored offscreen screenshot test. `python3 -B -m unittest test_qualification` passes (101 tests). `bun run docs:check`, `python3 rust/qualify.py --check` and `python3 rust/baseline.py --verify` pass, and D10 is still `0bd1208d`. The 01g browser suite reports 539 of 539, which is 538 plus the new Redo check. No pinned input changed, so nothing was re-pinned. `inputs.txt` still points at `d98c826f`, and `messages.sha256` and the generator are untouched. `gpui.txt` was refreshed in a separate evidence-only commit, after which `qualification_inputs.py --verify` passes. `directory.rs` stays at 194 lines, and no function changed length. The `gpui-01g-{initial,switcher,server-list}` captures and comparisons were regenerated, and each comparison matches an `hstack` of its two sources by raw-pixel hash. The 01g browser captures did not change visually, so they were not regenerated.
