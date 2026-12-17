@@ -27,6 +27,7 @@ INPUTS = [
         ".cargo",
         "import",
         "m0c",
+        "evidence/m0c/fixture.json",
         "server",
         "crates/protocol",
     )
@@ -52,7 +53,7 @@ def provenance():
     }
 
 
-def run_import(stack, mode, *, mismatch=False):
+def run_import(stack, mode, *, rejection=None):
     result = subprocess.run(
         [BINARY, mode],
         cwd=stack.path,
@@ -62,14 +63,48 @@ def run_import(stack, mode, *, mismatch=False):
         check=False,
     )
     entries = [json.loads(line) for line in result.stdout.splitlines()]
-    if mismatch:
+    if rejection:
         check(
-            result.returncode and "input digest mismatch" in result.stderr,
+            result.returncode and rejection in result.stderr,
             "accepted changed input",
         )
     elif result.returncode:
         raise ValueError(f"{mode} failed after {len(entries)} log entries")
     return entries
+
+
+def checkpoint(stack):
+    state = stack.compose(
+        "exec", "-T", "pg", "psql", "-U", "postgres", "-d", "postgres", "-Atc",
+        "SELECT cursor, (SELECT count(*) FROM identities) FROM restore_checkpoint",
+    )
+    check(state == "50|50", "interruption was not durable")
+    return int(state.split("|")[0])
+
+
+def tamper(stack):
+    checkpoint(stack)
+    payload = stack.path / "export.json"
+    manifest = stack.path / "manifest.json"
+    original = payload.read_bytes()
+    metadata = manifest.read_bytes()
+    changed = json.loads(original)
+    changed["accounts"][0]["email"] = "changed@example.test"
+    data = canonical(changed)
+    digest = sha256(data).hexdigest()
+    rejected = []
+    try:
+        payload.write_bytes(data)
+        for error in ("input digest mismatch", "changed export"):
+            if error == "changed export":
+                manifest.write_bytes(canonical(json.loads(metadata) | {"sha256": digest}))
+            entries = run_import(stack, "resume", rejection=error)
+            check(entries == [{"input": digest, "mode": "resume"}], "wrong rejected input")
+            rejected.append({"events": entries, "error": error, "cursor": checkpoint(stack)})
+    finally:
+        payload.write_bytes(original)
+        manifest.write_bytes(metadata)
+    return rejected
 
 
 def exercise(stack, fixture, oracle):
@@ -79,26 +114,7 @@ def exercise(stack, fixture, oracle):
     cases = [row["case"] | {"at": row["source"]} for row in oracle]
     (path / "cases.json").write_bytes(canonical({"clock": NOW, "cases": cases}))
     interrupted = run_import(stack, "interrupt")
-    count = stack.compose(
-        "exec",
-        "-T",
-        "pg",
-        "psql",
-        "-U",
-        "postgres",
-        "-d",
-        "postgres",
-        "-Atc",
-        "SELECT count(*) FROM identities",
-    )
-    check(count == "50", "interruption was not durable")
-    payload = path / "export.json"
-    original = payload.read_bytes()
-    try:
-        payload.write_bytes(original + b" ")
-        mismatch = run_import(stack, "resume", mismatch=True)
-    finally:
-        payload.write_bytes(original)
+    rejected = tamper(stack)
     logs = [
         interrupted,
         run_import(stack, "resume"),
@@ -107,8 +123,8 @@ def exercise(stack, fixture, oracle):
     ]
     return {
         "logs": logs,
-        "rejectedInput": mismatch,
-        "interrupted": int(count),
+        "rejectedInput": rejected,
+        "interrupted": 50,
         "rejects": json.loads((path / "rejects.json").read_text()),
         "target": json.loads((path / "verified.json").read_text()),
         "sourceDigests": [
@@ -127,6 +143,7 @@ def capture(build, reference):
         report = exercise(stack, fixture, oracle)
         report.update(
             export=manifest,
+            sourceBanTimes=stack.ban_times,
             answers=oracle,
             build=build,
             hardware=reference.evidence if reference else None,

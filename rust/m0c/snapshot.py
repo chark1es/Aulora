@@ -98,6 +98,7 @@ def records(tables, objects, refs):
         check(set(refs[kind].values()) == rows.keys(), "record inventory")
         for name, rid in refs[kind].items():
             row = rows[rid]
+            check(row["channelId"] == refs["placement"][name], "wrong channel")
             if kind == "files":
                 row["bytes"] = b64encode(objects.pop(row["storageId"])).decode()
             yield {"id": name, "kind": kind, "data": row}
@@ -135,6 +136,10 @@ def export(stack, refs, digest):
         "accounts": list(identities(tables, refs)),
         "policy": policies,
         "records": list(records(tables, objects, refs)),
+    }
+    stack.ban_times = {
+        row["id"]: [ban["at"] for ban in row["bans"]]
+        for row in data["accounts"] if row["bans"]
     }
     payload = canonical(data)
     (stack.path / "export.json").write_bytes(payload)

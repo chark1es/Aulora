@@ -167,6 +167,7 @@ def seed(stack, fixture):
     )
     ban_members(stack, fixture, ids)
     stack.digests = {}
+    placement = {}
     files = {}
     bodies = {}
     for kind, dest in (("file", files), ("body", bodies)):
@@ -184,6 +185,7 @@ def seed(stack, fixture):
             )
             if result["digest"] != row["digest"]:
                 raise ValueError("source digest mismatch")
+            placement[row["id"]] = args["channelId"]
             dest[row["id"]] = result["id"]
             stack.digests[row["id"]] = result["digest"]
-    return dict(ids=ids, files=files, bodies=bodies, **resource)
+    return dict(ids=ids, files=files, bodies=bodies, placement=placement, **resource)

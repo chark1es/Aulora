@@ -22,11 +22,14 @@ COUNTS = {
 }
 
 
-def expected_user(user):
+def expected_user(user, times):
     local = "subject" not in user
     ban = user.get("ban")
     if ban:
-        ban = {"expiresAt": None} | ban
+        (issued,) = times[user["id"]]
+        check(abs(issued - ban["at"]) <= 2, "unexpected ban time")
+        duration = ban.get("expiresAt", ban["at"]) - ban["at"]
+        ban = ban | {"at": issued, "expiresAt": issued + duration if duration else None}
     roles = [] if ban or user["implicitEveryone"] else ["@everyone"]
     roles.extend(role for role in ("moderator", "administrator") if user[role])
     return {
@@ -44,6 +47,10 @@ def expected_user(user):
     }
 
 
+def valid_digest(value):
+    return isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value)
+
+
 def validate_export(manifest, digest):
     check(
         manifest["tag"] == TAG
@@ -59,6 +66,8 @@ def validate_export(manifest, digest):
     expected = {
         "bans": 20,
         "members": 80,
+        "auditLog": 20,
+        "memberRoles": 98,
         "messages": 100,
         "files": 50,
         "_storage": 50,
@@ -73,7 +82,7 @@ def validate_export(manifest, digest):
     }
     check(expected.items() <= manifest["counts"].items(), "wrong inventory")
     for field in ("sha256", "snapshot"):
-        check(re.fullmatch("[0-9a-f]{64}", manifest[field]), "invalid digest")
+        check(valid_digest(manifest.get(field)), "invalid digest")
 
 
 def validate_import(report):
@@ -82,10 +91,18 @@ def validate_import(report):
         report["interrupted"] == 50 and report["rejects"] == [],
         "unexpected import results",
     )
+    rejected = report.get("rejectedInput")
+    check(isinstance(rejected, list) and len(rejected) == 2, "missing negative probes")
+    events = rejected[0].get("events")
+    check(isinstance(events, list) and len(events) == 1, "wrong rejection log")
+    changed = events[0].get("input")
+    check(valid_digest(changed) and changed != digest, "wrong rejected digest")
     check(
-        report["rejectedInput"][0]["input"] != digest
-        and len(report["rejectedInput"]) == 1,
-        "changed input was not rejected",
+        rejected == [
+            {"events": [{"input": changed, "mode": "resume"}], "cursor": 50, "error": error}
+            for error in ("input digest mismatch", "changed export")
+        ],
+        "changed input was not rejected at both gates",
     )
 
     def log(mode, start, end):
@@ -122,13 +139,22 @@ def verify_run(report):
     fixture, digest = verified()
     validate_export(report["export"], digest)
     validate_import(report)
-    check(abs(report["clocks"]["reset"] - NOW) <= 2, "wrong seed time")
+    check(valid_digest(report.get("build", {}).get("binary")), "invalid binary digest")
+    clocks = report.get("clocks", {})
+    check(
+        clocks.get("source") == "libfaketime"
+        and clocks.get("target") == "injected milliseconds"
+        and type(clocks.get("reset")) is int
+        and abs(clocks["reset"] - NOW) <= 2,
+        "wrong clocks",
+    )
     target = report["target"]
     check(
         target["clock"] == NOW and target["counts"] == COUNTS, "wrong clock or counts"
     )
     check(
-        target["accounts"] == [expected_user(u) for u in fixture["accounts"]],
+        len(report["sourceBanTimes"]) == 20
+        and target["accounts"] == [expected_user(u, report["sourceBanTimes"]) for u in fixture["accounts"]],
         "account mismatch",
     )
     check(

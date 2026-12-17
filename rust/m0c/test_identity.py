@@ -18,6 +18,13 @@ class FixtureTests(unittest.TestCase):
         self.assertEqual(sum(r["version"] == "1" for r in fixture["bodies"]), 50)
         self.assertEqual(len(fixture["cases"]), 200)
 
+    def test_real_signup_unicode_password_verified_by_importer(self):
+        fixture, _ = verified()
+        user, = [u for u in fixture["accounts"] if u.get("unicodePassword")]
+        report = json.loads((HERE.parent / "evidence/m0c/diagnostic/runs.json").read_text())[0]
+        restored = {u["id"]: u for u in report["target"]["accounts"]}
+        self.assertTrue(restored[user["id"]]["passwordVerified"])
+
     def test_duplicate_account_rejected(self):
         with self.assertRaises(ValueError):
             index([{"id": "a"}, {"id": "a"}], "id")
@@ -45,7 +52,28 @@ class FixtureTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify_run(report)
 
+    def test_required_provenance(self):
+        path = HERE.parent / "evidence/m0c/diagnostic/runs.json"
+        for section, field in (("build", "binary"), ("clocks", "source"), ("clocks", "target")):
+            report = json.loads(path.read_text())[0]
+            del report[section][field]
+            with self.assertRaises(ValueError):
+                verify_run(report)
+            report[section][field] = "invalid"
+            with self.assertRaises(ValueError):
+                verify_run(report)
 
+    def test_changed_input_probes(self):
+        path = HERE.parent / "evidence/m0c/diagnostic/runs.json"
+        report = json.loads(path.read_text())[0]
+        report["rejectedInput"][1]["cursor"] = 60
+        with self.assertRaises(ValueError):
+            verify_run(report)
+        report["rejectedInput"][1]["cursor"] = 50
+        for probe in report["rejectedInput"]:
+            probe["events"][0]["input"] = "bad"
+        with self.assertRaises(ValueError):
+            verify_run(report)
 
 
 class InventoryTests(unittest.TestCase):

@@ -62,7 +62,6 @@ def cases():
         ("role", 1),
         ("override", 3),
         ("private", 3),
-
     ):
         for n in range(40):
             actor = start + n if n < 38 else 81 + n - 38
@@ -94,7 +93,10 @@ def generate():
 
 def verified():
     data = generate()
-    digest = sha256(canonical(data)).hexdigest()
+    payload = canonical(data)
+    if (HERE.parent / "evidence/m0c/fixture.json").read_bytes() != payload:
+        raise ValueError("archive fixture mismatch")
+    digest = sha256(payload).hexdigest()
     if digest != (HERE / "fixture.sha256").read_text().strip():
         raise ValueError("fixture digest mismatch")
     return data, digest
