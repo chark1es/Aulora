@@ -142,14 +142,7 @@ impl Shell {
                     };
                     self.set_link(link, cx);
                 }
-                Update::StorageStalled(stalled) => {
-                    self.live.as_mut().unwrap().stalled = stalled;
-                    if stalled {
-                        self.announce(delivery::RETRYING_SAVE, cx);
-                        self.feedback.toast = None;
-                    }
-                    cx.notify();
-                }
+                Update::StorageStalled(stalled) => self.storage_stalled(stalled, cx),
                 Update::Online(online) => {
                     self.live.as_mut().unwrap().stalled = false;
                     self.set_link(if online { Link::Online } else { Link::Offline }, cx)
@@ -158,6 +151,18 @@ impl Shell {
         }
     }
 
+    fn storage_stalled(&mut self, stalled: bool, cx: &mut Context<Self>) {
+        let live = self.live.as_mut().unwrap();
+        live.stalled = stalled;
+        if !stalled && !live.uncertain && self.feedback.announcement == delivery::RETRYING_SAVE {
+            self.feedback.announcement = "";
+        }
+        if stalled {
+            self.announce(delivery::RETRYING_SAVE, cx);
+            self.feedback.toast = None;
+        }
+        cx.notify();
+    }
     fn reset_live(&mut self, rows: Vec<aulora_sync::Row>, cx: &mut Context<Self>) {
         // Rebuild the tail while retaining each local draft and its recovery state.
         let waiting = self.pending_rows();

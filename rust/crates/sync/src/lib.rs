@@ -300,19 +300,10 @@ impl Worker {
                     msg=>self.receive(msg).await?,
                 },
                 _=tick.tick(), if ready=>{
-                    let result = self.outbox.lock().unwrap().due(epoch);
-                    if result.is_err() != stalled {
-                        stalled = result.is_err();
-                        self.tx.send(Update::StorageStalled(stalled)).await?;
-                    }
-                    let commands = match result {
-                        Ok(commands) => commands,
-                        Err(error) => {
-                        eprintln!("Could not prepare outbox: {error:#}");
+                    let Some(commands)=self.prepare(epoch,&mut stalled).await? else {
                         tick.reset_after(retry);
                         retry = (retry * 2).min(Duration::from_secs(5));
                         continue;
-                        }
                     };
                     retry = Duration::from_millis(100);
                     for command in commands { write(&mut ws,command).await?; }
@@ -320,6 +311,21 @@ impl Worker {
                 _=self.tx.closed()=>return Ok(()),
             }
         }
+    }
+
+    async fn prepare(&self, epoch: i64, stalled: &mut bool) -> Result<Option<Vec<Command>>> {
+        let result = self.outbox.lock().unwrap().due(epoch);
+        if result.is_err() != *stalled {
+            *stalled = result.is_err();
+            self.tx.send(Update::StorageStalled(*stalled)).await?;
+        }
+        Ok(match result {
+            Ok(commands) => Some(commands),
+            Err(error) => {
+                eprintln!("Could not prepare outbox: {error:#}");
+                None
+            }
+        })
     }
 
     async fn status(&self, id: String, state: State) -> Result<()> {
