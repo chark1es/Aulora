@@ -27,6 +27,8 @@ def expected_user(user):
     ban = user.get("ban")
     if ban:
         ban = {"expiresAt": None} | ban
+    roles = [] if ban or user["implicitEveryone"] else ["@everyone"]
+    roles.extend(role for role in ("moderator", "administrator") if user[role])
     return {
         "id": user["id"],
         "email": user["email"],
@@ -35,7 +37,7 @@ def expected_user(user):
         "member": not ban,
         "issuer": None if local else PROVIDER["issuer"],
         "subject": user.get("subject"),
-        "roles": [] if ban else ["@everyone"] + (["moderator"] if user["moderator"] else []),
+        "roles": roles,
         "totp": user["totp"],
         "passwordVerified": local,
         "recovery": "preserved" if user["totp"] else None,
@@ -65,7 +67,7 @@ def validate_export(manifest, digest):
         AUTH + "twoFactor": 10,
         AUTH + "session": 60,
         "channelMembers": 20,
-        "roles": 2,
+        "roles": 3,
         "categories": 1,
         "channels": 2,
     }

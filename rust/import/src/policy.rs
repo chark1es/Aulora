@@ -1,13 +1,13 @@
 //! The five Identity-100 decision paths over restored Postgres state.
 use super::*;
 
-fn holds(user: &V, key: &V) -> bool {
-    user["roles"]
-        .as_array()
-        .is_some_and(|roles| roles.contains(key))
+use std::collections::HashSet;
+
+fn role_id(role: &V) -> Result<&str> {
+    text(role, if role["key"].is_null() { "_id" } else { "key" })
 }
 
-fn overwrite(user: &V, resource: &V, mut bits: u64) -> Result<u64> {
+fn overwrite(user: &V, held: &HashSet<&str>, resource: &V, mut bits: u64) -> Result<u64> {
     for kind in ["role", "member"] {
         for op in ["deny", "allow"] {
             for entry in array(resource, "overrides")? {
@@ -16,7 +16,7 @@ fn overwrite(user: &V, resource: &V, mut bits: u64) -> Result<u64> {
                     continue;
                 }
                 let applies = if kind == "role" {
-                    holds(user, id)
+                    held.contains(id.as_str().context("override role")?)
                 } else {
                     user["uid"] == *id
                 };
@@ -38,23 +38,34 @@ fn permissions(user: &V, resources: &V, channel: &V) -> Result<u64> {
     if user["owner"] == true {
         return Ok(u64::MAX);
     }
+    let mut held = array(user, "roles")?
+        .iter()
+        .map(|id| id.as_str().context("role id"))
+        .collect::<Result<HashSet<_>>>()?;
     let mut bits = 0;
     for role in array(resources, "roles")? {
-        if holds(user, &role["key"]) {
+        let id = role_id(role)?;
+        if id == "@everyone" {
+            held.insert(id);
+        }
+        if held.contains(id) {
             bits |= role["permissions"].as_u64().context("role bits")?;
         }
+    }
+    if bits & (1 << 22) != 0 {
+        return Ok(u64::MAX);
     }
     if let Some(category) = channel.get("categoryId") {
         let parent = array(resources, "categories")?
             .iter()
             .find(|r| r["_id"] == *category)
             .context("category")?;
-        bits = overwrite(user, parent, bits)?;
+        bits = overwrite(user, &held, parent, bits)?;
     }
     if channel.is_null() {
         return Ok(bits);
     }
-    overwrite(user, channel, bits)
+    overwrite(user, &held, channel, bits)
 }
 
 fn allowed(user: &V, resources: &V, files: &V, case: &V, now: i64) -> Result<bool> {
@@ -126,6 +137,38 @@ mod tests {
         let case = json!({"group":"ban"});
         assert!(!allowed(&user, &V::Null, &V::Null, &case, 8999)?);
         assert!(allowed(&user, &V::Null, &V::Null, &case, 9000)?);
+        Ok(())
+    }
+
+    #[test]
+    fn workspace_grants_are_independent_of_ban_evaluation() -> Result<()> {
+        let user = json!({"member":true,"roles":["id"],"bans":[{}]});
+        let resources = json!({"roles":[{"_id":"id","permissions":4194304}]});
+        assert!(allowed(
+            &user,
+            &resources,
+            &V::Null,
+            &json!({"group":"role"}),
+            0
+        )?);
+        assert!(!allowed(
+            &user,
+            &resources,
+            &V::Null,
+            &json!({"group":"ban"}),
+            0
+        )?);
+        Ok(())
+    }
+
+    #[test]
+    fn everyone_overrides_apply_only_when_defined() -> Result<()> {
+        let user = json!({"roles":[]});
+        let channel =
+            json!({"overrides":[{"targetType":"role","targetId":"@everyone","allow":4,"deny":0}]});
+        assert_eq!(permissions(&user, &json!({"roles":[]}), &channel)?, 0);
+        let resources = json!({"roles":[{"key":"@everyone","permissions":1}]});
+        assert_eq!(permissions(&user, &resources, &channel)?, 5);
         Ok(())
     }
 }

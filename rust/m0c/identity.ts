@@ -36,6 +36,13 @@ export const initialize = internalMutation({
         mentionable: false,
       });
     }
+    await ctx.db.insert("roles", {
+      name: "administrator",
+      permissions: Permission.Administrator,
+      position: 2,
+      hoisted: false,
+      mentionable: false,
+    });
     return Date.now();
   },
 });
@@ -82,22 +89,31 @@ const override = (targetId: string, allow: bigint, deny: bigint) => ({
 });
 
 export const resources = internalMutation({
-  args: { owners: v.array(v.string()), readers: v.array(v.string()), denied: v.array(v.string()) },
-  handler: async (ctx, { owners, readers, denied }) => {
+  args: { implicit: v.string(), owners: v.array(v.string()), readers: v.array(v.string()), denied: v.array(v.string()) },
+  handler: async (ctx, { implicit, owners, readers, denied }) => {
+    const member = await ctx.db.query("members")
+      .withIndex("by_user", (q) => q.eq("userId", implicit)).unique();
+    if (!member) throw Error("missing moderator");
+    await ctx.db.patch(member._id, { roleIds: ["moderator"] });
     const server = await ctx.db.query("server").unique();
     if (!server) throw Error("missing workspace");
     await ctx.db.patch(server._id, { ownerId: owners[0], ownerIds: owners });
     const categoryId = await ctx.db.insert("categories", {
       name: "Category",
       position: 0,
-      overrides: [...readers.slice(0, 10), ...denied].map((id) => override(id, 4096n, 0n)),
+      overrides: [
+        { targetType: "role", targetId: "moderator", allow: 4096n, deny: 0n },
+        { targetType: "role", targetId: "@everyone", allow: 0n, deny: 4096n },
+        ...denied.map((id) => override(id, 4096n, 0n)),
+      ],
     });
     const channel = await ctx.db.insert("channels", {
       kind: "text",
       categoryId,
       archived: false,
       overrides: [
-        ...readers.slice(10).map((id) => override(id, 4096n, 0n)),
+        override(readers[0], 0n, 4096n),
+        ...readers.slice(18).map((id) => override(id, 4096n, 0n)),
         ...denied.map((id) => override(id, 0n, 4096n)),
       ],
     });
@@ -212,18 +228,18 @@ export const judge = internalMutation({
   handler: async (ctx, { userId, group, channelId }) => {
     const at = Date.now();
     if (group === "ban") return { at, allow: !(await pruneExpiredBans(ctx, userId)) };
-    if (group === "role") {
-      const bits = workspacePermissions(await loadPermissionContext(ctx, userId));
-      return { at, allow: (bits & Permission.ManageRoles) !== 0n };
-    }
     try {
+      if (group === "role") {
+        const bits = workspacePermissions(await loadPermissionContext(ctx, userId));
+        return { at, allow: (bits & Permission.ManageRoles) !== 0n };
+      }
       const bit = group === "override" ? Permission.SendMessages : Permission.ViewChannel;
       await requireChannelAccessForUser(ctx, userId, channelId, bit);
       return { at, allow: true };
     } catch (error) {
       if (
         !(error instanceof ConvexError) ||
-        !["Not a channel member", "Missing permission"].includes(error.data)
+        !["Not a channel member", "Missing permission", "Not a member of this workspace"].includes(error.data)
       )
         throw error;
       return { at, allow: false };

@@ -120,12 +120,12 @@ def accounts(stack, fixture):
         else:
             uid = local(stack, user)
         ids[name] = uid
-        if user["moderator"]:
+        if user["moderator"] or user["administrator"]:
             call(
                 stack,
                 "members:attachRolesFromAuth",
                 userId=uid,
-                roleNames=["moderator"],
+                roleNames=["moderator" if user["moderator"] else "administrator"],
             )
     return ids
 
@@ -163,6 +163,7 @@ def seed(stack, fixture):
         owners=selected("owner"),
         readers=selected("private"),
         denied=list(ids.values())[22:42],
+        implicit=selected("implicitEveryone")[0],
     )
     ban_members(stack, fixture, ids)
     stack.digests = {}
@@ -174,7 +175,7 @@ def seed(stack, fixture):
                 "version": row["version"],
                 "plain": plaintext(row["id"]).decode(),
                 "authorId": ids["user003"],
-                "channelId": resource["restricted"],
+                "channelId": resource[row["channel"]],
             }
             if kind == "body":
                 args["attachmentIds"] = list(files.values())[i : i + 1]

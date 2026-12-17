@@ -26,7 +26,9 @@ def account(i):
         "email": f"{name}@example.test",
         "owner": i <= 2,
         "totp": i <= 10,
-        "moderator": 3 <= i <= 20,
+        "moderator": 4 <= i <= 20,
+        "administrator": i == 3,
+        "implicitEveryone": i == 4,
         "private": 3 <= i <= 22,
     }
     if i == 60:
@@ -51,6 +53,7 @@ def records(kind, count):
             "id": name,
             "version": str(1 if i <= count // 2 else 2),
             "digest": sha256(plaintext(name)).hexdigest(),
+            "channel": "channel" if i <= 20 else "restricted",
         }
 
 
@@ -59,10 +62,14 @@ def cases():
         ("role", 1),
         ("override", 3),
         ("private", 3),
-        ("attachment", 3),
+
     ):
         for n in range(40):
-            yield {"group": group, "user": start + n, "at": NOW, "resource": n % 20}
+            actor = start + n if n < 38 else 81 + n - 38
+            yield {"group": group, "user": actor, "at": NOW, "resource": n % 20}
+    for n in range(20):
+        for resource in (n, n + 20):
+            yield {"group": "attachment", "user": 23 + n, "at": NOW, "resource": resource}
     for i in range(10):
         for user, at in (
             (81 + i, NOW),

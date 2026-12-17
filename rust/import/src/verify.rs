@@ -109,6 +109,11 @@ pub async fn run(pool: &PgPool, data: &V, hash: &str) -> Result<()> {
 }
 
 async fn users(pool: &PgPool, data: &V, keys: &V, ms: u64) -> Result<(Vec<V>, V)> {
+    let admin: String = query_scalar(
+        "SELECT id FROM resource_policy WHERE kind='roles' AND data->>'name'='administrator'",
+    )
+    .fetch_one(pool)
+    .await?;
     let mut comparisons = vec![];
     let mut users = json!({});
     for (index, row) in query_scalar::<_, String>(USERS)
@@ -118,7 +123,14 @@ async fn users(pool: &PgPool, data: &V, keys: &V, ms: u64) -> Result<(Vec<V>, V)
         .enumerate()
     {
         let value: V = serde_json::from_str(row)?;
-        comparisons.push(check_user(&value, &data["accounts"][index], keys, ms)?);
+        let mut comparison = check_user(&value, &data["accounts"][index], keys, ms)?;
+        // Keep the generated document ID for policy checks, report a stable fixture name.
+        for role in comparison["roles"].as_array_mut().context("roles")? {
+            if *role == admin {
+                *role = json!("administrator");
+            }
+        }
+        comparisons.push(comparison);
         let id = text(&value, "id")?.to_owned();
         if value["factor_state"] == "verified" {
             check_recovery(pool, &id, keys).await?;
