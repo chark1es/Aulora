@@ -35,7 +35,10 @@ pub struct Journal {
 
 fn private_file(path: &Path, exclusive: bool) -> Result<fs::File> {
     let mut opts = fs::OpenOptions::new();
-    opts.write(true).create(true).create_new(exclusive);
+    opts.read(true)
+        .write(true)
+        .create(true)
+        .create_new(exclusive);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -68,9 +71,11 @@ impl Journal {
             fs::remove_file(tmp)?;
         }
         // The exclusive profile lock doubles as a durable revocation marker.
-        let denied = lock.metadata()?.len() != 0;
+        let length = lock.metadata()?.len();
+        let denied = length != 0;
         if denied {
-            ensure!(fs::read(path.with_extension("lock"))? == origin.as_bytes());
+            // Windows enforces the lock even against another handle in this process.
+            ensure!(length == origin.len() as u64 && std::io::read_to_string(&lock)? == origin);
         }
         let entries = if !denied && path.try_exists()? {
             Self::load(&path, &origin)?
