@@ -697,7 +697,25 @@ and socket write could resume after lease expiry and send a stale frame.
 Revisit recipient-side fencing at M2, for example by tagging frames with
 the authorization epoch and rejecting obsolete epochs at the receiver.
 
+**Accepted M0b revocation boundary.** No content frame is written after
+`revoke_access` returns successfully, subject to the scheduler bound above.
+The first commit sets `revoked_at` and closes admission to new deliveries.
+Earlier admissions may still write within their original deadline of at most
+two seconds. The procedure drains those deliveries before returning. Callers
+treat revocation as complete only on successful return.
+
+**Accepted M0b storage limit.** If the client filesystem refuses every write
+at revocation, tombstone replacement, denial marking and in-place truncation
+can all fail. A later launch may restore the original outbox before
+authorization. It holds only the user's own unsent messages, never other
+members' content. The current process logs a purge failure as an error and
+shows “Couldn't clear local data” while keeping access blocked.
+
 ### Backend benchmark
+
+At M2 measure p95 and p99 time from calling `revoke_access` to successful
+return under sustained `FOR SHARE` admission load. Record individual lock
+waits, retries, drain time and failed calls separately.
 
 At M2 and M5 compare [Postgres NOTIFY](https://www.postgresql.org/docs/current/sql-notify.html) per write, coalesced wakeups and polling with identical hot-channel and many-stream loads. Record hardware, dataset, clients, message and heartbeat rates, fan-out, rows and bytes, queue usage, lock waits, retries, p95/p99 commit and delivery latency, CPU and memory. Include slow listeners and reconnect storms. Stop if contention stalls unrelated streams or backlog fails to drain. Retain durable replay in every variant.
 

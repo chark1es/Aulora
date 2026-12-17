@@ -40,6 +40,13 @@ pub async fn migrate(pool: &PgPool) -> anyhow::Result<()> {
                 include_str!("../migrations/0003_session_fence.sql").into(),
                 false,
             ),
+            Migration::new(
+                4,
+                "session renewal".into(),
+                MigrationType::Simple,
+                include_str!("../migrations/0004_session_renewal.sql").into(),
+                false,
+            ),
         ]
         .into(),
         ..Migrator::DEFAULT

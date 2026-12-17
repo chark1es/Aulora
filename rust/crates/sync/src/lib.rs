@@ -29,13 +29,14 @@ type Outbox = Arc<Mutex<journal::Journal>>;
 pub enum Update {
     Saved(Row, Option<String>),
     SaveFailed,
-    SaveUncertain(Row, Option<String>),
+    SaveUncertain,
     Reset(Vec<Row>),
     Insert(Row),
     Status(String, State),
     Acknowledged(String),
     SignInRequired,
     Denied,
+    PurgeFailed,
     /// True once a session is ready; false while the worker reconnects.
     Online(bool),
 }
@@ -69,13 +70,12 @@ impl Live {
             tx.try_send(update).unwrap();
         }
         Worker {
-            endpoint,
             tx: tx.clone(),
             cursor: None,
             outbox: outbox.clone(),
             measure,
         }
-        .start();
+        .start(endpoint);
         Some(Self {
             destination: Destination::Durable(writer::start(outbox)),
             completions: tx,
@@ -84,7 +84,7 @@ impl Live {
             author,
         })
     }
-    /// Starts persistence. Saved and SaveUncertain both retain the operation ID.
+    /// Starts persistence. Only Saved confirms durability, including after SaveUncertain.
     pub fn submit(&self, body: String) -> Option<String> {
         self.queue(body, None)
     }
@@ -113,6 +113,7 @@ impl Live {
                 .try_send(writer::Request {
                     row,
                     replace,
+                    notice: self.completions.clone().try_reserve_owned().ok()?,
                     completion,
                 })
                 .ok()?,
@@ -126,7 +127,7 @@ impl Live {
     }
     pub fn next_update(&mut self) -> Option<Update> {
         let update = self.updates.try_recv().ok()?;
-        if matches!(update, Update::Denied) {
+        if matches!(update, Update::Denied | Update::PurgeFailed) {
             self.destination = Destination::Denied;
         }
         Some(update)
@@ -169,7 +170,6 @@ impl Script {
 }
 
 struct Worker {
-    endpoint: Arc<Endpoint>,
     tx: mpsc::Sender<Update>,
     cursor: Option<i64>,
     outbox: Outbox,
@@ -190,7 +190,7 @@ async fn read(ws: &mut Socket) -> Result<Reply> {
 }
 
 impl Worker {
-    fn start(mut self) {
+    fn start(mut self, endpoint: Arc<Endpoint>) {
         std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
@@ -199,14 +199,14 @@ impl Worker {
                 .unwrap();
             runtime.block_on(async move {
                 if self.measure {
-                    let probe = self.endpoint.clone();
+                    let probe = endpoint.clone();
                     tokio::spawn(
                         async move { evidence::probes(&probe).await.expect("probe failed") },
                     );
                     if std::env::var_os("M0B_START").is_some() {
                         let outbox = self.outbox.clone();
                         let updates = self.tx.clone();
-                        let author = self.endpoint.author.clone();
+                        let author = endpoint.author.clone();
                         tokio::spawn(async move {
                             evidence::drive(outbox, updates, author)
                                 .await
@@ -214,14 +214,14 @@ impl Worker {
                         });
                     }
                 }
-                self.run().await;
+                self.run(&endpoint).await;
             });
         });
     }
 
-    async fn run(&mut self) {
+    async fn run(&mut self, endpoint: &Endpoint) {
         while !self.tx.is_closed() {
-            match self.session().await {
+            match self.session(endpoint).await {
                 Ok(()) => break,
                 Err(err) => match network::auth_failure(&err) {
                     Some(Update::Denied) => {
@@ -245,19 +245,24 @@ impl Worker {
 
     async fn deny(&mut self) {
         self.cursor = None;
-        if self.outbox.lock().unwrap().deny().is_err() {
-            eprintln!("failed to purge local M0b outbox");
-        }
-        let _ = self.tx.send(Update::Denied).await;
+        let update = if self.outbox.lock().unwrap().deny().is_err() {
+            eprintln!(
+                "ERROR: Couldn't clear local data after revocation. The outbox may survive restart."
+            );
+            Update::PurgeFailed
+        } else {
+            Update::Denied
+        };
+        let _ = self.tx.send(update).await;
     }
 
-    async fn session(&mut self) -> Result<()> {
-        let mut ws = timeout(Duration::from_secs(8), self.endpoint.connect()).await??;
+    async fn session(&mut self, endpoint: &Endpoint) -> Result<()> {
+        let mut ws = timeout(Duration::from_secs(8), endpoint.connect()).await??;
 
         let Reply::Welcome { epoch, author } = read(&mut ws).await? else {
             bail!("expected welcome")
         };
-        ensure!(author == self.endpoint.author && epoch > 0);
+        ensure!(author == endpoint.author && epoch > 0);
         write(
             &mut ws,
             Command::Subscribe {
@@ -271,6 +276,7 @@ impl Worker {
     async fn process(&mut self, mut ws: Socket, epoch: i64) -> Result<()> {
         let mut tick = tokio::time::interval(Duration::from_millis(20));
         let mut ready = false;
+        let mut retry = Duration::from_millis(100);
         loop {
             tokio::select! {
                 msg=read(&mut ws)=>match msg? {
@@ -292,7 +298,12 @@ impl Worker {
                     msg=>self.receive(msg).await?,
                 },
                 _=tick.tick(), if ready=>{
-                    let commands = self.outbox.lock().unwrap().due(epoch)?;
+                    let Ok(commands) = self.outbox.lock().unwrap().due(epoch) else {
+                        tick.reset_after(retry);
+                        retry = (retry * 2).min(Duration::from_secs(5));
+                        continue;
+                    };
+                    retry = Duration::from_millis(100);
                     for command in commands { write(&mut ws,command).await?; }
                 }
                 _=self.tx.closed()=>return Ok(()),

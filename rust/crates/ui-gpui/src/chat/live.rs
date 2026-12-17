@@ -15,6 +15,7 @@ pub(crate) struct Connection {
     link: Link,
     pending: HashMap<String, (usize, State)>,
     saving: Option<delivery::Saving>,
+    uncertain: bool,
 }
 
 impl Connection {
@@ -46,6 +47,7 @@ impl Connection {
             link: Link::Connecting,
             pending: HashMap::new(),
             saving: None,
+            uncertain: false,
         }
     }
     fn draft(&self, id: &str, index: usize) -> Option<State> {
@@ -116,9 +118,10 @@ impl Shell {
         while let Some(update) = self.live.as_mut().and_then(|l| l.client.next_update()) {
             match update {
                 Update::Saved(row, old) => self.saved(row, old, cx),
-                Update::SaveUncertain(row, old) => {
-                    self.saved(row, old, cx);
-                    self.announce("Couldn’t confirm storage. Retrying the same message.", cx);
+                Update::SaveUncertain => {
+                    self.live.as_mut().unwrap().uncertain = true;
+                    self.announce(delivery::RETRYING_SAVE, cx);
+                    self.feedback.toast = None; // The composer already shows this status.
                 }
                 Update::SaveFailed => self.save_failed(cx),
                 Update::Reset(rows) => self.reset_live(rows, cx),
@@ -126,11 +129,16 @@ impl Shell {
                 Update::Status(id, state) => self.status_live(&id, Some(state), cx),
                 Update::Acknowledged(id) => self.status_live(&id, None, cx),
                 Update::SignInRequired => self.set_link(Link::SignInRequired, cx),
-                Update::Denied => {
+                Update::Denied | Update::PurgeFailed => {
                     self.live.as_mut().unwrap().saving = None;
                     self.purge_design(cx);
                     self.clear_live(cx);
-                    self.set_link(Link::Denied, cx);
+                    let link = if matches!(update, Update::PurgeFailed) {
+                        Link::PurgeFailed
+                    } else {
+                        Link::Denied
+                    };
+                    self.set_link(link, cx);
                 }
                 Update::Online(online) => {
                     self.set_link(if online { Link::Online } else { Link::Offline }, cx)

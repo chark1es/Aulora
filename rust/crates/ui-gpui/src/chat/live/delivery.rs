@@ -8,6 +8,7 @@ pub(crate) enum Link {
     Online,
     Offline,
     Denied,
+    PurgeFailed,
     SignInRequired,
 }
 
@@ -21,6 +22,14 @@ pub(super) enum Delivery {
     Absent,
 }
 
+impl Link {
+    fn denied(self) -> bool {
+        matches!(self, Self::Denied | Self::PurgeFailed)
+    }
+}
+
+pub(super) const RETRYING_SAVE: &str = "Couldn’t confirm storage. Retrying save…";
+const PURGE_FAILED: &str = "Couldn't clear local data";
 const SIGN_IN: &str = "Sign in again to send queued messages";
 const NO_ACCESS: &str = "You don’t have access to this channel";
 const NOT_SENT: &str = "Message not sent. Use Try again on the message to resend it.";
@@ -52,7 +61,7 @@ impl Connection {
 
 impl Shell {
     pub(crate) fn live_denied(&self) -> bool {
-        self.live.as_ref().is_some_and(|l| l.link == Link::Denied)
+        self.live.as_ref().is_some_and(|l| l.link.denied())
     }
 
     pub(in crate::chat) fn send_design(&mut self, tab: Tab, cx: &mut Context<Self>) {
@@ -65,7 +74,7 @@ impl Shell {
         let Some(live) = self.live.as_ref() else {
             return;
         };
-        if live.link == Link::Denied {
+        if live.link.denied() {
             return self.announce(NO_ACCESS, cx);
         }
         if body.chars().count() > aulora_sync::MAX_BODY {
@@ -94,6 +103,10 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let live = self.live.as_mut().unwrap();
+        live.uncertain = false;
+        if self.feedback.announcement == RETRYING_SAVE {
+            self.feedback.announcement = "";
+        }
         match (live.saving.take(), old) {
             (Some(Saving::Draft(field)), None) => {
                 field.update(cx, |f, cx| {
@@ -158,7 +171,7 @@ impl Shell {
     pub(super) fn set_link(&mut self, link: Link, cx: &mut Context<Self>) {
         let live = self.live.as_mut().unwrap();
         let before = std::mem::replace(&mut live.link, link);
-        if before == link || before == Link::Denied {
+        if before == link || before.denied() {
             live.link = before;
             return;
         }
@@ -168,6 +181,7 @@ impl Shell {
         }
         match (before, link) {
             (_, Link::SignInRequired) => self.announce(SIGN_IN, cx),
+            (_, Link::PurgeFailed) => self.announce(PURGE_FAILED, cx),
             (_, Link::Denied) => self.announce(NO_ACCESS, cx),
             (Link::Online, Link::Offline) => self.announce(
                 "Connection lost. Messages will send when you reconnect.",
@@ -265,6 +279,8 @@ impl Shell {
         let live = self.live.as_ref()?;
         let link = live.link;
         let text = match link {
+            Link::PurgeFailed => PURGE_FAILED,
+            _ if live.saving.is_some() && live.uncertain => RETRYING_SAVE,
             _ if live.saving.is_some() => "Saving…",
             Link::Online => "",
             Link::Connecting => "Connecting…",
@@ -279,7 +295,7 @@ impl Shell {
                 .flex_none()
                 .gap_2()
                 .text_color(c(t::TEXT_MUTED))
-                .when(link == Link::Denied, |x| x.child(icon("lock")))
+                .when(link.denied(), |x| x.child(icon("lock")))
                 .child(tiny(text)),
         )
     }

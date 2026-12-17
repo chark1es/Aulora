@@ -341,14 +341,25 @@ fn completion_precedes_insertion_and_preserves_new_edits() {
 }
 
 #[test]
-fn uncertain_save_consumes_draft_without_offering_a_second_send() {
+fn uncertain_save_keeps_draft_and_blocks_duplicate_until_saved() {
     let mut rig = Rig::new();
     rig.shell.update(&mut rig.cx, |s, cx| {
         let field = s.editor(DESIGN).clone();
         field.update(cx, |f, cx| f.restore("One copy".into(), cx));
         s.live.as_mut().unwrap().saving = Some(delivery::Saving::Draft(field));
     });
-    rig.push(Update::SaveUncertain(
+    rig.push(Update::Online(true));
+    rig.push(Update::SaveUncertain);
+    assert_eq!(rig.draft(), "One copy");
+    assert!(rig.read(|s| s.messages.is_empty()));
+    assert_eq!(
+        rig.read(|s| s.feedback.announcement),
+        delivery::RETRYING_SAVE
+    );
+    rig.shell
+        .update(&mut rig.cx, |s, cx| s.send_design(DESIGN, cx));
+    assert!(rig.sent().is_none());
+    rig.push(Update::Saved(
         aulora_sync::Row {
             seq: 0,
             id: "same".into(),
@@ -358,10 +369,28 @@ fn uncertain_save_consumes_draft_without_offering_a_second_send() {
         None,
     ));
     assert!(rig.draft().is_empty());
-    assert_eq!(rig.state(0).0, Delivery::Waiting);
-    rig.shell
-        .update(&mut rig.cx, |s, cx| s.send_design(DESIGN, cx));
-    assert!(rig.sent().is_none());
+    assert_eq!(rig.state(0).0, Delivery::Sending);
+    assert!(rig.read(|s| s.feedback.announcement.is_empty()));
     rig.confirm(1, "same".into(), "One copy");
     assert_eq!(rig.read(|s| s.messages.len()), 1);
+}
+
+#[test]
+fn purge_failure_still_denies_access_and_warns_about_local_data() {
+    let mut rig = Rig::new();
+    rig.send("Before");
+    rig.sent().unwrap();
+    rig.push(Update::PurgeFailed);
+    assert!(rig.read(|s| s.messages.is_empty() && s.live_denied()));
+    assert_eq!(
+        rig.read(|s| s.feedback.announcement),
+        "Couldn't clear local data"
+    );
+    rig.push(Update::Online(true));
+    assert_eq!(
+        rig.read(|s| s.live.as_ref().unwrap().link),
+        Link::PurgeFailed
+    );
+    rig.send("After");
+    assert!(rig.sent().is_none());
 }

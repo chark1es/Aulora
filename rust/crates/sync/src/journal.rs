@@ -32,8 +32,9 @@ pub struct Journal {
     denied: bool,
     lock: fs::File,
     sync_pending: bool,
+    awaiting_save: bool,
     #[cfg(test)]
-    fault: Option<Fault>,
+    faults: Vec<Fault>,
 }
 
 pub enum Storage {
@@ -44,7 +45,11 @@ pub enum Storage {
 #[cfg(test)]
 #[derive(Clone, Copy, PartialEq)]
 enum Fault {
+    PurgeOpen,
+    PurgeWrite,
+    PurgeSync,
     Replace,
+    Truncate,
     MarkerOpen,
     MarkerWrite,
     MarkerSync,
@@ -93,8 +98,9 @@ impl Journal {
             denied,
             lock,
             sync_pending: false,
+            awaiting_save: false,
             #[cfg(test)]
-            fault: None,
+            faults: vec![],
         })
     }
 
@@ -141,7 +147,7 @@ impl Journal {
 
     #[cfg(test)]
     fn inject(&self, step: Fault) -> Result<()> {
-        ensure!(self.fault != Some(step), "injected storage failure");
+        ensure!(!self.faults.contains(&step), "injected storage failure");
         Ok(())
     }
 
@@ -157,9 +163,15 @@ impl Journal {
         let tmp = self
             .path
             .with_extension(if entries.is_some() { "tmp" } else { "purge" });
+        #[cfg(test)]
+        self.inject(Fault::PurgeOpen)?;
         let mut file = private_file(&tmp, true)?;
         let result = (|| -> Result<()> {
+            #[cfg(test)]
+            self.inject(Fault::PurgeWrite)?;
             file.write_all(&serde_json::to_vec(&(&self.origin, entries))?)?;
+            #[cfg(test)]
+            self.inject(Fault::PurgeSync)?;
             file.sync_all()?;
             drop(file);
             #[cfg(test)]
@@ -223,8 +235,18 @@ impl Journal {
         Ok(if self.finish_sync().is_ok() {
             Storage::Synced
         } else {
+            self.awaiting_save = true;
             Storage::Uncertain
         })
+    }
+
+    pub fn confirm_save(&mut self) -> Result<bool> {
+        if self.denied {
+            return Ok(false);
+        }
+        self.finish_sync()?;
+        self.awaiting_save = false;
+        Ok(true)
     }
 
     pub fn restore(&self, author: &str) -> Vec<Update> {
@@ -244,6 +266,10 @@ impl Journal {
     }
 
     pub fn due(&mut self, epoch: i64) -> Result<Vec<Command>> {
+        // The writer must post Saved before a tick can transmit the operation.
+        if self.awaiting_save {
+            return Ok(Vec::new());
+        }
         self.finish_sync()?;
         if self.entries.iter().any(|e| e.cmd.epoch == 0) {
             let mut next = self.entries.clone();
@@ -286,7 +312,9 @@ impl Journal {
         } else {
             next.remove(i);
         }
-        self.save(next)?;
+        self.publish(next)?;
+        // The rename took effect. Retry directory sync before the next send.
+        let _ = self.finish_sync();
         Ok(true)
     }
 
@@ -305,11 +333,15 @@ impl Journal {
 
     pub fn deny(&mut self) -> Result<()> {
         self.denied = true;
+        self.awaiting_save = false;
+        self.sync_pending = false;
         self.entries.clear();
         let purge = self.replace(None).and_then(|()| self.sync_directory());
         let marker = self.mark_denied();
         if purge.is_err() {
             // Even if creating files fails, the old inode may still be writable.
+            #[cfg(test)]
+            self.inject(Fault::Truncate)?;
             if let Ok(file) = fs::File::options()
                 .write(true)
                 .truncate(true)

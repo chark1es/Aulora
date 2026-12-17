@@ -37,6 +37,7 @@ async fn exercise(db: &PgPool) -> anyhow::Result<()> {
         .await?
         .unwrap();
     cancellation(db, &user).await?;
+    renewal(db).await?;
     session_changes(db).await?;
     natural_expiry(db).await?;
     subscribers(db, &user).await?;
@@ -288,6 +289,29 @@ async fn cancellation(db: &PgPool, user: &Session) -> anyhow::Result<()> {
         .fetch_one(db)
         .await?
     );
+    Ok(())
+}
+
+async fn renewal(db: &PgPool) -> anyhow::Result<()> {
+    let token = session(db, "theo").await?;
+    let user = Session::authenticate(db, &token).await?.unwrap();
+    let earlier = user.begin_delivery(db).await?.unwrap();
+    // Neither the renewal nor a fresh admission should wait for this lease.
+    let later = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        sqlx::query("UPDATE sessions SET expires=expires+interval '1 day' WHERE member='theo'")
+            .execute(db)
+            .await?;
+        let renewed = Session::authenticate(db, &token).await?.unwrap();
+        assert!(renewed.epoch > user.epoch);
+        renewed.begin_delivery(db).await
+    })
+    .await??
+    .unwrap();
+    earlier.finish().await?;
+    later.finish().await?;
+    sqlx::query("DELETE FROM sessions WHERE member='theo'")
+        .execute(db)
+        .await?;
     Ok(())
 }
 

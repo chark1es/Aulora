@@ -26,7 +26,8 @@ python -B m0b/provenance.py --verify --strict --local-capture mira
 
 Use a new database name and URL for every run. Stop older server processes before
 applying migration 0002, which retires their outstanding writes. Migration
-0003 changes the session foreign key and installs a drain trigger. Run
+0003 changes the session foreign key and installs a drain trigger. Migration
+0004 skips the drain for renewals that leave the session active. Run
 session changes at PostgreSQL’s default READ COMMITTED isolation.
 The recovery test quits a client offline, starts another with its outbox,
 checks the single committed operation, then disconnects, revokes the session
@@ -78,8 +79,11 @@ Submit hands the operation to a bounded background writer and shows Saving…
 until storage completes. The writer persists up to 32 operations per account
 in an exclusive profile before optimistic insertion. It syncs the file, atomically renames it and
 syncs the directory on Unix. Errors before rename leave the draft intact.
-An uncertain directory sync clears the submitted draft and announces the
-uncertainty. The worker retries storage before sending with the same ID.
+If directory sync fails, the composer retains the draft, blocks duplicate
+submission and shows a storage retry notice. The writer retries independently
+of the connection, backing off from 100 ms to five seconds. Only a confirmed
+save clears the unchanged draft and releases the original ID for sending.
+The draft is in memory. Copy it before quitting if storage is still uncertain.
 Offline operations bind the server epoch durably before their first send.
 Restart restores the same origin, body, state, ID and any bound epoch. Cursor and projection live in memory. A process restart
 loads a fresh tail. A transport reconnect resumes at the last applied sequence.
@@ -96,9 +100,18 @@ revocation. A Denied frame or a sync handshake with the explicit
 `x-aulora-auth-reason: revoked` header clears the Design timeline, drafts in
 every tab and outbox. Under the exclusive profile lock the client replaces
 the journal with a synced tombstone, then writes a separate denial marker.
-On failure it still attempts both and scrubs the old file. Restart blocks
+If replacement fails, it also attempts to truncate the old file. Restart blocks
 restoration on any marker, interrupted purge or malformed journal. Only a new
 authorized Ready can install an empty journal and clear the markers.
+
+**Accepted M0b storage limit.** If the filesystem refuses every write during
+revocation, tombstone replacement, denial marking and in-place truncation can
+all fail together. The original outbox can survive and be restored before
+authorization on a later launch. It contains only the user's own unsent
+messages, never other members' content. The running client still clears the
+view and blocks sending. It logs a purge failure as an error and shows
+“Couldn't clear local data”. With no writable storage it cannot persist that warning.
+
 Session expiry or invalid credentials request sign-in and preserve operations.
 Restart with a fresh session for the same member and origin to resume with
 the same IDs. Unclassified HTTP failures, including ingress and discovery
@@ -133,7 +146,15 @@ errors, follow the normal reconnect path.
 
 Use a top-level `CALL revoke_access('theo','grant')`, or pass `'member'` for
 membership and `'session'` with a third bytea token digest for a single session.
-Keep the soft-revoked rows. Only regrant after the call returns successfully.
+Keep the soft-revoked rows. Treat revocation as complete and allow regrant
+only when the call returns successfully.
+
+**Completion guarantee.** No content frame is written after `revoke_access`
+returns successfully, subject to the scheduler assumption below. The first
+commit sets `revoked_at` and closes admission. No new delivery is admitted
+after that commit. Previously admitted deliveries may still finish within
+their original write deadline (at most two seconds). The procedure drains
+them before returning.
 
 1. The guarantee covers Snapshot, Event and Ready. Ack, Conflict, Expired
    and Absent carry no message content and may be sent after revocation.
@@ -144,11 +165,15 @@ Keep the soft-revoked rows. Only regrant after the call returns successfully.
    connection stays open for a stalled write. Each socket poll checks the
    deadline immediately after serialization or on resumption.
 2. Updating the revocation marker conflicts with the shared locks. Earlier
-   transactions publish leases or roll back. The first commit closes
-   admission. A two-second lock timeout triggers up to two retries after
-   50 and 100 ms. A session expiry update or deletion holds the session row
-   lock through the drain and takes effect at commit. The trigger also
-   removes expired leases left by interrupted writers.
+   transactions publish leases or roll back. During admission closure,
+   `lock_timeout` limits each lock wait to two seconds. A timeout permits
+   up to two retries after 50 and 100 ms. Multiple waits can occur in one
+   attempt, so there is no two-second bound on total elapsed time.
+   Shortening a session, setting its expiry at or before `now()`, or deleting
+   it holds the row lock through the drain and takes effect at commit. The
+   trigger removes expired leases left by interrupted writers. Expire sessions
+   individually or in small batches. Each row has its own eight-second drain
+   and one timeout can abort the whole statement.
 3. Revocation completes only after live leases drain and expired rows are
    removed. On an admission failure or eight-second drain timeout retry
    the call. Delivery means handing bytes to the socket. Previously handed-off
@@ -193,6 +218,8 @@ wrong IDs, bad retries and unauthorized deliveries fail the run.
 
 This single-stream NOTIFY-per-write run supplies the replay, retry, fan-out
 and latency baseline for [M2 and M5](../../docs/rust-redesign/architecture.md#backend-benchmark).
+At M2 measure end-to-end revocation latency under sustained `FOR SHARE`
+admission load, including lock waits, retries and drain time.
 Those benchmarks still need coalescing and polling variants, hot and many-stream
 loads, slow listeners, reconnect storms and backlog drain checks. Record the
 host, data, rates, heartbeats, clients, bytes, queues, lock waits, CPU, memory

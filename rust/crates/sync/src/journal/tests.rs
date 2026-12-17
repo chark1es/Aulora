@@ -55,6 +55,9 @@ fn profile() -> PathBuf {
 #[test]
 fn failed_purge_cannot_restore_revoked_content() -> Result<()> {
     for step in [
+        Fault::PurgeOpen,
+        Fault::PurgeWrite,
+        Fault::PurgeSync,
         Fault::Replace,
         Fault::MarkerOpen,
         Fault::MarkerWrite,
@@ -65,7 +68,7 @@ fn failed_purge_cannot_restore_revoked_content() -> Result<()> {
         let open = || Journal::open(&dir, "https://fixture.test".into(), "mira");
         let mut j = open()?;
         j.enqueue("old".into(), "private draft".into(), None)?;
-        j.fault = Some(step);
+        j.faults.push(step);
         assert!(j.deny().is_err());
         assert!(!fs::read_to_string(&j.path)?.contains("private draft"));
         drop(j);
@@ -110,10 +113,10 @@ async fn renamed_but_unsynced_send_keeps_one_id() -> Result<()> {
     let dir = profile();
     let open = || Journal::open(&dir, "https://fixture.test".into(), "mira");
     let mut j = open()?;
-    j.fault = Some(Fault::DirectorySync);
+    j.faults.push(Fault::DirectorySync);
     let outbox = Outbox::new(std::sync::Mutex::new(j));
     let writer = writer::start(outbox.clone());
-    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    let (tx, mut rx) = tokio::sync::mpsc::channel(2);
     let row = Row {
         seq: 0,
         author: "mira".into(),
@@ -124,15 +127,22 @@ async fn renamed_but_unsynced_send_keeps_one_id() -> Result<()> {
         .send(writer::Request {
             row,
             replace: None,
+            notice: tx.clone().reserve_owned().await.unwrap(),
             completion: tx.reserve_owned().await.unwrap(),
         })
         .unwrap();
-    assert!(matches!(rx.recv().await, Some(Update::SaveUncertain(row,None)) if row.id=="original"));
+    assert!(matches!(rx.recv().await, Some(Update::SaveUncertain)));
     drop(writer);
     {
         let mut j = outbox.lock().unwrap();
-        assert!(j.due(1).is_err());
-        j.fault = None;
+        assert!(j.due(1)?.is_empty());
+        j.faults.clear();
+        assert!(j.due(1)?.is_empty());
+    }
+    let saved = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await?;
+    assert!(matches!(saved, Some(Update::Saved(row,None)) if row.id=="original"));
+    {
+        let mut j = outbox.lock().unwrap();
         assert!(matches!(&j.due(1)?[..],[Command::Send(cmd)] if cmd.id=="original"));
     }
     while std::sync::Arc::strong_count(&outbox) > 1 {
@@ -142,6 +152,133 @@ async fn renamed_but_unsynced_send_keeps_one_id() -> Result<()> {
     assert!(
         matches!(&open()?.due(2)?[..],[Command::Send(cmd)] if cmd.id=="original" && cmd.epoch==1)
     );
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn truncation_alone_blocks_restoration_when_neither_file_can_be_created() -> Result<()> {
+    let dir = profile();
+    let open = || Journal::open(&dir, "https://fixture.test".into(), "mira");
+    let mut j = open()?;
+    j.enqueue("old".into(), "private draft".into(), None)?;
+    j.faults = vec![Fault::PurgeOpen, Fault::MarkerOpen];
+    assert!(j.deny().is_err());
+    assert!(!j.path.with_extension("purge").try_exists()?);
+    assert!(!j.path.with_extension("denied").try_exists()?);
+    assert_eq!(fs::metadata(&j.path)?.len(), 0);
+    drop(j);
+    let j = open()?;
+    assert!(j.denied && j.entries.is_empty());
+    drop(j);
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn exclusive_tombstone_creation_preserves_an_interrupted_purge() -> Result<()> {
+    let dir = profile();
+    let mut j = Journal::open(&dir, "https://fixture.test".into(), "mira")?;
+    j.enqueue("old".into(), "private draft".into(), None)?;
+    let tmp = j.path.with_extension("purge");
+    fs::write(&tmp, "interrupted")?;
+    assert!(j.deny().is_err());
+    assert_eq!(fs::read_to_string(tmp)?, "interrupted");
+    assert!(j.path.with_extension("denied").try_exists()?);
+    assert_eq!(fs::metadata(&j.path)?.len(), 0);
+    drop(j);
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+async fn sockets() -> Result<(crate::Socket, crate::Socket)> {
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio_tungstenite::{MaybeTlsStream, tungstenite::protocol::Role};
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let client = TcpStream::connect(listener.local_addr()?).await?;
+    let (server, _) = listener.accept().await?;
+    Ok((
+        crate::Socket::from_raw_socket(MaybeTlsStream::Plain(client), Role::Client, None).await,
+        crate::Socket::from_raw_socket(MaybeTlsStream::Plain(server), Role::Server, None).await,
+    ))
+}
+
+fn worker(journal: Journal) -> (crate::Worker, tokio::sync::mpsc::Receiver<Update>) {
+    let (tx, rx) = tokio::sync::mpsc::channel(8);
+    let worker = crate::Worker {
+        tx,
+        outbox: crate::Outbox::new(std::sync::Mutex::new(journal)),
+        cursor: Some(0),
+        measure: false,
+    };
+    (worker, rx)
+}
+
+#[tokio::test]
+async fn unwritable_profile_reports_purge_failure_and_blocks_in_process() -> Result<()> {
+    let dir = profile();
+    let open = || Journal::open(&dir, "https://fixture.test".into(), "mira");
+    let mut j = open()?;
+    j.enqueue("old".into(), "own draft".into(), None)?;
+    j.faults = vec![Fault::PurgeOpen, Fault::MarkerOpen, Fault::Truncate];
+    let (mut worker, mut rx) = worker(j);
+    worker.deny().await;
+    assert!(matches!(rx.recv().await, Some(Update::PurgeFailed)));
+    assert!(worker.outbox.lock().unwrap().restore("mira").is_empty());
+    drop(worker);
+    // No durable indication of revocation can survive this failure.
+    assert_eq!(open()?.entries[0].cmd.body, "own draft");
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+async fn expect_original_send(peer: &mut crate::Socket) -> Result<()> {
+    use futures_util::StreamExt;
+    let sent = tokio::time::timeout(Duration::from_secs(2), peer.next())
+        .await?
+        .unwrap()?;
+    let command: Command = serde_json::from_str(sent.to_text()?)?;
+    assert!(matches!(command, Command::Send(cmd) if cmd.id=="one" && cmd.epoch==7));
+    Ok(())
+}
+
+#[tokio::test]
+async fn directory_sync_failure_keeps_receiving_on_the_same_socket() -> Result<()> {
+    use crate::{Message, Reply};
+    use futures_util::{SinkExt, StreamExt};
+    use tokio::time::timeout;
+
+    let dir = profile();
+    let mut j = Journal::open(&dir, "https://fixture.test".into(), "mira")?;
+    j.enqueue("one".into(), "hello".into(), None)?;
+    j.faults.push(Fault::DirectorySync); // Epoch binding will need a retry.
+    let (mut worker, mut rx) = worker(j);
+    let outbox = worker.outbox.clone();
+    let (client, mut peer) = sockets().await?;
+    let task = tokio::spawn(async move { worker.process(client, 7).await });
+    let frame = |reply| Message::Text(serde_json::to_string(&reply).unwrap().into());
+    peer.send(frame(Reply::Ready { cursor: 0 })).await?;
+    assert!(matches!(rx.recv().await, Some(Update::Online(true))));
+    assert!(
+        timeout(Duration::from_millis(200), peer.next())
+            .await
+            .is_err()
+    );
+    assert!(outbox.lock().unwrap().sync_pending);
+    peer.send(frame(Reply::Event(Row {
+        seq: 1,
+        author: "theo".into(),
+        id: "two".into(),
+        body: "hi".into(),
+    })))
+    .await?;
+    let update = timeout(Duration::from_secs(1), rx.recv()).await?;
+    assert!(matches!(update, Some(Update::Insert(row)) if row.id=="two"));
+    outbox.lock().unwrap().faults.clear();
+    expect_original_send(&mut peer).await?;
+    drop(rx);
+    task.await??;
+    drop(outbox);
     fs::remove_dir_all(dir)?;
     Ok(())
 }
