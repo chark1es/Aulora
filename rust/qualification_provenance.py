@@ -42,7 +42,7 @@ class Provenance(unittest.TestCase):
             fixture = root / "controls.txt"
             fixture.write_bytes(b"initial\n")
             with (patch.object(qualification_inputs, "ROOT", root),
-                  patch.object(qualification_inputs, "paths", return_value=["controls.txt"]),
+                  patch.object(qualification_inputs, "INPUTS", ("controls.txt",)),
                   patch.object(qualification_inputs, "git") as git):
                 git.return_value = "initial\n"
                 record = qualification_inputs.manifest(commit)
@@ -57,6 +57,51 @@ class Provenance(unittest.TestCase):
                 fixture.write_bytes(b"initial\r\n")
                 with self.assertRaisesRegex(ValueError, "controls.txt"):
                     qualification_inputs.verify_inputs()
+
+    def test_untracked_helpers_are_outside_the_pin(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("helper.py", "crates/ui-gpui/examples/extra.rs", "crates/ui-gpui/src/trace/local.rs"):
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            for name in qualification_inputs.INPUTS:
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            with (patch.object(qualification_inputs, "ROOT", root),
+                  patch.object(qualification_inputs, "git", return_value="")):
+                record = qualification_inputs.manifest("a" * 40)
+                self.assertEqual(len(record.splitlines()), len(qualification_inputs.INPUTS) + 1)
+                self.assertNotIn("helper.py", record)
+                self.assertNotIn("extra.rs", record)
+                self.assertNotIn("local.rs", record)
+
+    def test_missing_working_input_is_named(self):
+        with (tempfile.TemporaryDirectory() as directory,
+              patch.object(qualification_inputs, "ROOT", Path(directory)),
+              patch.object(qualification_inputs, "git", return_value=""),
+              self.assertRaisesRegex(ValueError, "missing qualification input: .*controls.txt")):
+            qualification_inputs.manifest("a" * 40)
+
+    def test_pin_path_changes_are_reported(self):
+        with (patch.object(qualification_inputs, "INPUTS", ("controls.txt",)),
+              patch.object(qualification_inputs, "git", return_value="commit=old\nhash  extra.txt\n"),
+              self.assertRaisesRegex(ValueError, "Missing: .*controls.txt.*Extra: .*extra.txt")):
+            qualification_inputs.verify_inputs()
+
+    def test_gpui_report_tracks_build_sources_and_inputs(self):
+        build, inputs = "a" * 40, "b" * 40
+        report = f"Build commit {build}\nInputs commit {inputs}\n".encode()
+        with (patch.object(qualification_inputs, "working_bytes", return_value=report),
+              patch.object(qualification_inputs, "git", return_value="") as git):
+            qualification_inputs.verify_gpui(inputs)
+            git.assert_called_with("diff", "--name-only", build, "--", *qualification_inputs.BUILD_PATHS)
+            git.return_value = "rust/crates/ui-gpui/src/document.rs\n"
+            with self.assertRaisesRegex(ValueError, "stale gpui.txt.*document.rs"):
+                qualification_inputs.verify_gpui(inputs)
+            with self.assertRaisesRegex(ValueError, "stale gpui.txt.*inputs commit"):
+                qualification_inputs.verify_gpui("c" * 40)
 
     def test_minimum_python_version(self):
         with patch.object(sys, "version_info", (3, 11)), self.assertRaisesRegex(SystemExit, "Python 3.12"):

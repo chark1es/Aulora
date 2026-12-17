@@ -143,6 +143,10 @@ and [evidence requirements](../docs/rust-redesign/architecture.md#reproducible-e
    The [generator](crates/ui-gpui/src/chat.rs) uses seed `0xA0102026`, 996
    history rows and four fixed messages. The inputs record pins the generator,
    fixtures, IME corpus, replay, instrumentation, reducer and Python scripts.
+   The reviewed list is `INPUTS` in [qualification_inputs.py](qualification_inputs.py).
+   Re-pin when a listed file changes or when adding, renaming or removing a
+   qualification input. Update the list in the same change. An unrelated
+   helper outside the list requires no re-pin.
    To establish an approved pin before qualification, commit the inputs first,
    then run `python3 qualification_inputs.py --draft > evidence/m0a/inputs.txt`
    and commit that record separately. The verifier checks each SHA-256 and
@@ -151,6 +155,16 @@ and [evidence requirements](../docs/rust-redesign/architecture.md#reproducible-e
    build revision in `build.json` and the inputs revision in each run's
    `commit.txt`. Build, record, capture and native focus replay check the
    inputs. Record and both capture paths reject a missing or different run pin.
+
+   After committing the pin, run
+   `cargo test --locked --workspace --all-targets -- --nocapture` and refresh
+   [gpui.txt](evidence/m0a/gpui.txt) from the results. Record the full
+   `git rev-parse HEAD` as `Build commit` and the pin as `Inputs commit`.
+   The command-line `--verify` also flags a stale GPUI report when the pin
+   changes or the tracked Cargo configuration, toolchain, lockfile, apps,
+   crates or license workspace differ from that build. Evidence-only commits
+   leave the report current. Re-run the GPUI checks after a shell change even
+   when it does not require a new pin.
 2. Use one primary display, fixed **60 Hz**, default text size, no adaptive
    refresh. Use an external display if necessary. Verify **1440 × 900 logical points at scale 2**
    on macOS and 1440 × 900 logical pixels at scale 1 on Windows and Linux.

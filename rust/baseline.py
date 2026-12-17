@@ -39,9 +39,12 @@ def inputs(doc):
 
 
 def git(*args):
-    # Git receives fixed commands and validated or Git-derived revisions as separate arguments.
-    # nosemgrep: python_exec_rule-subprocess-call-array
-    return subprocess.check_output(["git", *args], cwd=ROOT).decode()  # nosec B603, B607
+    try:
+        # Git receives fixed commands and validated or Git-derived revisions as separate arguments.
+        # nosemgrep: python_exec_rule-subprocess-call-array
+        return subprocess.check_output(["git", *args], cwd=ROOT).decode()  # nosec B603, B607
+    except subprocess.CalledProcessError as error:
+        raise ValueError(f"git {' '.join(args)} failed. Check the file and Git history") from error
 
 
 def main(mode):
