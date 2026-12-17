@@ -63,7 +63,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libfontconfig-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwayland-dev
+          sudo apt-get install -y build-essential pkg-config libfontconfig-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwayland-dev xvfb xauth mesa-vulkan-drivers dbus-daemon
       - run: rustup toolchain install 1.100.0 --profile minimal --component clippy,rustfmt
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -77,9 +77,16 @@ jobs:
           python-version: "3.x"
       - name: Reduce synthetic calibration and test PresentMon joins
         run: python -B -m unittest test_qualification
-      - name: Build and exercise the instrumented desktop
-        if: runner.os != 'Linux'
-        run: python qualify.py --smoke
+      - name: Build and exercise the instrumented desktop twice
+        shell: bash
+        run: |
+          runner=()
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            export AULORA_X11_SMOKE=1
+            runner=(xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session --)
+          fi
+          "${runner[@]}" python qualify.py --smoke
+          "${runner[@]}" python qualify.py --smoke
       - name: Check Wayland submission hook
         if: runner.os == 'Linux'
         run: python qualify.py --check

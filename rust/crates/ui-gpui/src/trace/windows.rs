@@ -124,6 +124,7 @@ unsafe extern "C" fn aulora_present(raw: *mut c_void, phase: u32) {
         let Some(id) = super::FRAME.get() else {
             return;
         };
+        // SAFETY: The renderer lends this live IDXGISwapChain1 for the duration of the Present callback.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let Some(chain) = (unsafe { IDXGISwapChain1::from_raw_borrowed(&raw) }) else {
             return;

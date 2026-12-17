@@ -12,7 +12,50 @@ use wayland_protocols::wp::presentation_time::client::{
     wp_presentation as wp, wp_presentation_feedback as feedback,
 };
 
-pub struct Presentation {
+#[cfg(not(debug_assertions))]
+pub type Presentation = Wayland;
+
+// Xvfb exercises the debug submission hook without Wayland feedback.
+#[cfg(debug_assertions)]
+pub enum Presentation {
+    Wayland(Box<Wayland>),
+    X11(std::time::Instant),
+}
+
+#[cfg(debug_assertions)]
+impl Presentation {
+    pub fn new(w: &gpui::Window) -> Option<Self> {
+        if std::env::var_os("AULORA_X11_SMOKE").is_some()
+            && matches!(
+                w.display_handle().ok()?.as_raw(),
+                RawDisplayHandle::Xlib(_) | RawDisplayHandle::Xcb(_)
+            )
+        {
+            eprintln!("X11 debug submission smoke only");
+            return Some(Self::X11(std::time::Instant::now()));
+        }
+        Wayland::new(w).map(Box::new).map(Self::Wayland)
+    }
+    pub fn elapsed_ns(&self) -> u64 {
+        match self {
+            Self::Wayland(w) => w.elapsed_ns(),
+            Self::X11(start) => start.elapsed().as_nanos() as u64,
+        }
+    }
+    pub fn poll(&mut self) {
+        if let Self::Wayland(w) = self {
+            w.poll()
+        }
+    }
+    pub fn request(&self, id: usize) {
+        match self {
+            Self::Wayland(w) => w.request(id),
+            Self::X11(_) => eprintln!("submit,{id},{}", self.elapsed_ns()),
+        }
+    }
+}
+
+pub struct Wayland {
     queue: EventQueue<Events>,
     protocol: wp::WpPresentation,
     surface: WlSurface,
@@ -106,7 +149,7 @@ impl Dispatch<feedback::WpPresentationFeedback, usize> for Events {
         }
     }
 }
-impl Presentation {
+impl Wayland {
     pub fn new(w: &gpui::Window) -> Option<Self> {
         let RawDisplayHandle::Wayland(display) = w.display_handle().ok()?.as_raw() else {
             return None;
@@ -164,7 +207,7 @@ impl Presentation {
             .feedback(&self.surface, &self.queue.handle(), id);
     }
 }
-impl Drop for Presentation {
+impl Drop for Wayland {
     fn drop(&mut self) {
         self.protocol.destroy();
     }

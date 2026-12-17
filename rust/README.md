@@ -218,6 +218,10 @@ command locks the directory during cleanup and use. After an interrupted
 install it removes stale staging trees and backups, even if the installed
 renderer is missing. Builds always verify fresh sources before installation,
 and recording fails if the installed renderer is missing or differs.
+On Linux and macOS, wait for any reported previous build process group
+to finish before retrying. On Windows, exiting Python closes a job that
+terminates the build tree. Daemons can explicitly request breakaway.
+You can manually delete pre-`0ae81c78` leftovers (`tmpXXXXXXXX`, `gpui*.tmpXXXXXXXX.old`) in `target/qualification`.
 
 Build once before the three runs. The native release build requires a
 clean Rust source tree (excluding evidence) and creates a new manifest
@@ -683,8 +687,10 @@ The Apple cross-check enables runtime shaders and the header generator in
 the disposable copy. Cargo warns about the altered path override. Native
 builds keep the original generator and require Xcode. Neither cross-check
 links or runs a native executable. Native CI uses `python qualify.py --smoke`
-for a debug build and a short hook exercise. On headless macOS runners a
-discarded drawable also confirms the Metal callback ran. Only release
+twice for a debug build and a short hook exercise. Linux CI sets
+`AULORA_X11_SMOKE=1` under Xvfb to check debug submissions without Wayland
+presentation feedback. On headless macOS runners a discarded drawable also
+confirms the Metal callback ran. Only release
 builds qualify, with the same presentation timing requirements.
 
 ## Accessibility implementation

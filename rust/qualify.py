@@ -1,6 +1,6 @@
 """Build the pinned renderer with a submission hook, leaving Cargo's cache intact."""
 import argparse
-from contextlib import contextmanager
+from contextlib import chdir, contextmanager
 import ctypes
 import difflib
 import errno
@@ -9,7 +9,9 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
+import signal
 # Only the reviewed argument-list calls below start processes.
 import subprocess  # nosec B404
 import sys
@@ -68,16 +70,16 @@ LOCK_BUSY = "another qualification run holds target/qualification"
 
 
 @contextmanager
-def windows_lock(path, api, startup_info):
-    # Deny sharing until the last inherited handle closes. A byte-range
-    # lock would be released when the locking process dies.
+def windows_lock(path, api):
+    # Null security attributes keep the exclusive handle in this process.
     try:
         handle = api.CreateFile(str(path), api.GENERIC_WRITE, 0, api.NULL, 4, 0, api.NULL)  # OPEN_ALWAYS
-    except (BlockingIOError, PermissionError):
-        raise SystemExit(LOCK_BUSY) from None
+    except OSError as error:
+        if getattr(error, "winerror", None) in (32, 33):
+            raise SystemExit(LOCK_BUSY) from None
+        raise
     try:
-        os.set_handle_inheritable(handle, True)
-        yield {"startupinfo": startup_info(lpAttributeList={"handle_list": [handle]})}
+        yield
     finally:
         api.CloseHandle(handle)
 
@@ -86,17 +88,105 @@ def windows_lock(path, api, startup_info):
 def posix_lock(path):
     import fcntl
 
-    lock = path.open("a+b")
-    try:
+    with path.open("a+b") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except (BlockingIOError, PermissionError):
+        except BlockingIOError:
             raise SystemExit(LOCK_BUSY) from None
-        yield {"pass_fds": (lock.fileno(),)}
-    finally:
-        # flock belongs to the shared open file description. LOCK_UN would
-        # also unlock surviving children, so release only our reference.
-        lock.close()
+        yield
+
+
+def run_native(command, *, check=True, **options):
+    # Fixed tool and calibration arguments are always passed without a shell.
+    # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit, python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args
+    return subprocess.run(command, check=check, **options)  # nosec B603
+
+
+def linux_group_members(pgid):
+    # Field 22 is the start tick since boot. Split after the final ')' since
+    # the executable name may itself contain spaces or parentheses.
+    proc = Path("/proc")
+    boot = (proc / "sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
+    members = {}
+    for process in proc.iterdir():
+        if not process.name.isdecimal():
+            continue
+        pid = int(process.name)
+        try:
+            if os.getpgid(pid) != pgid:
+                continue
+            fields = (process / "stat").read_bytes().rsplit(b")", 1)[1].split()
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        if int(fields[2]) == pgid and fields[0] not in (b"Z", b"X"):
+            members[pid] = f"{boot}:{int(fields[19])}"
+    return members
+
+
+def group_members(pgid):
+    if sys.platform == "linux":
+        return linux_group_members(pgid)
+    # Include processes without a terminal. Fix the timezone and locale so
+    # the same leader always has the same identity across invocations.
+    result = run_native(["/bin/ps", "-axww", "-o", "pid=,pgid=,stat=,lstart="],
+                        env={"LC_ALL": "C", "TZ": "UTC0"}, capture_output=True)
+    members = {}
+    for row in result.stdout.decode("ascii").splitlines():
+        if not row.strip():
+            continue
+        pid, group, state, started = row.split(None, 3)
+        if int(group) == pgid and not state.startswith("Z"):
+            members[int(pid)] = started
+    return members
+
+
+def check_previous_build(record):
+    try:
+        pgid, started = json.loads(record.read_bytes())
+    except FileNotFoundError:
+        return
+    members = group_members(pgid)
+    # The leader can exit before rustc. A *different* live leader proves
+    # reuse, since the kernel reserves the PGID while any member survives.
+    if members and members.get(pgid, started) == started:
+        raise SystemExit(f"previous build is still running (pgid {pgid})")
+    record.unlink()
+
+
+def publish_group(record, pgid):
+    started = group_members(pgid)[pgid]
+    with tempfile.TemporaryDirectory(dir=record.parent, prefix=STAGE_PREFIX) as temp:
+        pending = Path(temp) / record.name
+        pending.write_text(json.dumps([pgid, started]), encoding="ascii")
+        pending.replace(record)
+
+
+def run_build(root, command, *, capture_output=False, timeout=None):
+    """Run under the directory lock and return captured stderr, if requested."""
+    if sys.platform == "win32":
+        from qualification_job import join_build_job
+        join_build_job()
+        return run_native(command, capture_output=capture_output, timeout=timeout).stderr
+
+    record = root / ".build-pgid"
+    launcher = [sys.executable, "-B", Path(__file__).with_name("qualification_child.py")]
+    output = subprocess.PIPE if capture_output else None
+    # The session leader waits on stdin. A parent killed before publication
+    # closes the pipe without authorizing any access to the renderer.
+    # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit, python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args
+    with subprocess.Popen(launcher + command, start_new_session=True, stdin=subprocess.PIPE,  # nosec B603
+                          stdout=output, stderr=output) as child:
+        try:
+            publish_group(record, child.pid)
+            stdout, stderr = child.communicate(b"1", timeout=timeout)
+        except BaseException:
+            if child.poll() is None:
+                os.killpg(child.pid, signal.SIGKILL)
+            raise
+    check_previous_build(record)
+    if child.returncode:
+        raise subprocess.CalledProcessError(child.returncode, command, stdout, stderr)
+    return stderr
 
 
 @contextmanager
@@ -105,16 +195,18 @@ def qualification_directory(root):
     lock_path = root / ".lock"
     if sys.platform == "win32":
         import _winapi
-        lock = windows_lock(lock_path, _winapi, subprocess.STARTUPINFO)
+        lock = windows_lock(lock_path, _winapi)
     else:
         lock = posix_lock(lock_path)
-    with lock as child_options:
-        # Even a lone backup is disposable. Builds publish freshly verified
-        # trees and --record fails closed if an installed tree is missing.
+    with lock:
+        if sys.platform != "win32":
+            check_previous_build(root / ".build-pgid")
+        # TemporaryDirectory and mkdtemp append eight random characters.
         for path in root.iterdir():
-            if path.name.startswith((STAGE_PREFIX, BACKUP_PREFIX)) and not path.is_symlink() and path.is_dir():
+            if (re.fullmatch(r"\.aulora-(?:stage|old)-[a-z0-9_]{8}", path.name)
+                    and not path.is_symlink() and path.is_dir()):
                 remove_tree(path)
-        yield child_options
+        yield
 
 
 def install_tree(staged, dest):
@@ -129,14 +221,16 @@ def install_tree(staged, dest):
 
     # If rollback fails, the backup survives until the next sweep.
     # Each build prepares a fresh tree before publishing it.
-    backup = dest.with_name(f"{BACKUP_PREFIX}{dest.name}-{staged.parent.name}")
+    directory = Path(tempfile.mkdtemp(dir=dest.parent, prefix=BACKUP_PREFIX))
+    backup = directory / dest.name
     dest.rename(backup)
     try:
         staged.replace(dest)
     except BaseException:
         backup.rename(dest)
+        directory.rmdir()
         raise
-    remove_tree(backup)
+    remove_tree(directory)
 
 
 def extract(package, lock, root):
@@ -219,6 +313,15 @@ def run():
     parser.add_argument("--record", type=Path, help="verify binary and save build hashes in a run directory")
     parser.add_argument("--manifest", type=Path, help="owner-retained native release manifest outside target/")
     args = parser.parse_args()
+    if args.manifest:
+        args.manifest = args.manifest.absolute()
+    if args.record:
+        args.record = args.record.absolute()
+    with chdir(Path(__file__).parent):
+        run_in_workspace(parser, args)
+
+
+def run_in_workspace(parser, args):
     if args.smoke and (args.target or args.check):
         parser.error("smoke requires a native build")
     native_release = not (args.target or args.check or args.smoke)
@@ -239,11 +342,11 @@ def run():
         elif manifest.exists():
             parser.error("refusing to replace an existing build manifest")
         revision = source_revision()
-    with qualification_directory(root) as child_options:
+    with qualification_directory(root):
         if args.record:
             record_build(metadata, root, manifest, revision, args.record)
         else:
-            build(args, metadata, root, manifest, revision, child_options)
+            build(args, metadata, root, manifest, revision)
 
 
 def record_build(metadata, root, manifest, revision, directory):
@@ -259,7 +362,9 @@ def record_build(metadata, root, manifest, revision, directory):
 
 def smoke_passed(log, platform):
     # Headless Metal can discard every drawable while still firing the handler.
-    feedback = platform == "win32" or "present," in log or (platform == "darwin" and "discard," in log)
+    feedback = (platform == "win32" or "present," in log
+                or (platform == "darwin" and "discard," in log)
+                or (platform == "linux" and "X11 debug submission smoke only" in log))
     return feedback and "capture-error" not in log and all(
         marker in log for marker in ("capture-start,", "submit,120,", "10s · "))
 
@@ -270,19 +375,17 @@ def smoke_failure(log):
     return RuntimeError("native hook smoke failed: " + log.decode(errors="replace"))
 
 
-def smoke_test(binary, platform, child_options):
+def smoke_test(binary, platform, root):
     try:
-        # Native smoke runs the built binary with a fixed calibration flag and no shell.
-        # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit, python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args
-        result = subprocess.run([binary, "--calibrate"], capture_output=True, timeout=60, check=True, **child_options)  # nosec B603
+        stderr = run_build(root, [binary, "--calibrate"], capture_output=True, timeout=60)
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
         raise smoke_failure(error.stderr or b"") from error
-    if not smoke_passed(result.stderr.decode(errors="replace"), platform):
-        raise smoke_failure(result.stderr)
+    if not smoke_passed(stderr.decode(errors="replace"), platform):
+        raise smoke_failure(stderr)
     print("Native calibration hook reached frame 120")
 
 
-def build(args, metadata, root, manifest, revision, child_options):
+def build(args, metadata, root, manifest, revision):
     platform = args.target or sys.platform
     # Check all crates, patch anchors and digests before publishing any tree.
     staged = Path(tempfile.mkdtemp(dir=root, prefix=STAGE_PREFIX))
@@ -301,9 +404,7 @@ def build(args, metadata, root, manifest, revision, child_options):
         command += ["--release"]
     if args.target:
         command += ["--target", args.target]
-    # Cargo receives a JSON-encoded path, target and build flags as separate arguments.
-    # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit, python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args
-    subprocess.run(command + features, check=True, **child_options)  # nosec B603
+    run_build(root, command + features)
     if not args.check:
         exe = "aulora-desktop.exe" if platform == "win32" or "windows" in platform else "aulora-desktop"
         profile = "debug" if args.smoke else "release"
@@ -316,7 +417,7 @@ def build(args, metadata, root, manifest, revision, child_options):
         record = json.dumps(hashes, indent=2, sort_keys=True) + "\n"
         print(record, end="")
         if args.smoke:
-            smoke_test(binary, platform, child_options)
+            smoke_test(binary, platform, root)
         else:
             shutil.copyfile(binary, root / binary.name)
             (root / "build.json").write_bytes(record.encode())
@@ -421,4 +522,7 @@ def prepare(metadata, root, platform, check):
 
 
 if __name__ == "__main__":
+    if sys.platform == "win32":
+        from qualification_job import join_build_job
+        join_build_job()
     run()

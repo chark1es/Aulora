@@ -6,7 +6,6 @@ import os
 import sys
 import tarfile
 import tempfile
-import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -199,6 +198,10 @@ class NativeSmoke(unittest.TestCase):
                 self.assertEqual(qualify.smoke_passed(log, platform), platform == "win32")
                 self.assertEqual(qualify.smoke_passed(log + "discard,120\n", platform), platform != "linux")
                 self.assertTrue(qualify.smoke_passed(log + "present,120,3,0,4\n", platform))
+                if platform != "win32":
+                    x11 = "X11 debug submission smoke only\n" + log
+                    self.assertEqual(qualify.smoke_passed(x11, platform), platform == "linux")
+                    self.assertFalse(qualify.smoke_passed(x11.replace("submit,120,", ""), platform))
 
     def test_discard_still_requires_complete_capture(self):
         log = "capture-start,1\nsubmit,120,2\ndiscard,120\n10s · 121 app render samples\n"
@@ -209,10 +212,10 @@ class NativeSmoke(unittest.TestCase):
 
     def test_failure_shows_log_ends(self):
         head, tail = b"h" * 1024, b"t" * 2048
-        with patch.object(qualify.subprocess, "run") as run, self.assertRaises(RuntimeError) as failure:
-            run.return_value.stderr = head + b"omit" + tail
-            qualify.smoke_test("app", "darwin", {"pass_fds": (42,)})
-        self.assertEqual(run.call_args.kwargs["pass_fds"], (42,))
+        with patch.object(qualify, "run_build") as run, self.assertRaises(RuntimeError) as failure:
+            run.return_value = head + b"omit" + tail
+            qualify.smoke_test("app", "darwin", Path("root"))
+        run.assert_called_once_with(Path("root"), ["app", "--calibrate"], capture_output=True, timeout=60)
         self.assertIn(head.decode(), str(failure.exception))
         self.assertNotIn("omit", str(failure.exception))
         self.assertTrue(str(failure.exception).endswith(tail.decode()))
@@ -220,17 +223,9 @@ class NativeSmoke(unittest.TestCase):
     def test_failed_process_keeps_stderr(self):
         for error in (qualify.subprocess.TimeoutExpired("app", 60, stderr=b"timed out"),
                       qualify.subprocess.CalledProcessError(1, "app", stderr=b"crashed")):
-            with (self.subTest(error=error), patch.object(qualify.subprocess, "run", side_effect=error),
+            with (self.subTest(error=error), patch.object(qualify, "run_build", side_effect=error),
                   self.assertRaisesRegex(RuntimeError, error.stderr.decode())):
-                qualify.smoke_test("app", "darwin", {})
-
-
-def run_lock_parent():
-    # The grandchild signals readiness and waits for EOF from the test.
-    with qualify.qualification_directory(Path(sys.argv[1])) as child_options:
-        qualify.subprocess.run(
-            [sys.executable, "-B", "-c", "import sys; print('ready', flush=True); sys.stdin.read()"],
-            stdin=sys.stdin, stdout=sys.stdout, check=True, **child_options)
+                qualify.smoke_test("app", "darwin", Path("root"))
 
 
 class Provenance(unittest.TestCase):
@@ -312,10 +307,10 @@ class Provenance(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             dest = root / "gpui_renderer_wgpu"
-            backup = root / ".aulora-old-gpui_renderer_wgpu-test"
+            backup = root / ".aulora-old-a0_b1234"
             backup.mkdir()
             (backup / "old").touch()
-            temp = root / ".aulora-stage-test"
+            temp = root / ".aulora-stage-a0_b1234"
             (temp / dest.name).mkdir(parents=True)
             (root / "gpui").mkdir()
             (root / "build.json").touch()
@@ -334,7 +329,7 @@ class Provenance(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             name = "gpui_renderer_wgpu"
-            staging = root / ".aulora-stage-interrupted"
+            staging = root / ".aulora-stage-12345678"
             for base, data in ((root, b"patched"), (staging, b"old")):
                 (base / name / "src").mkdir(parents=True)
                 (base / name / "src/lib.rs").write_bytes(data)
@@ -346,13 +341,17 @@ class Provenance(unittest.TestCase):
     def test_sweep_skips_files_and_unrelated_directories(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
-            files = [root / ".aulora-stage-file", root / ".aulora-old-file"]
+            files = [root / ".aulora-stage-file1234", root / ".aulora-old-file1234"]
             for path in files:
                 path.write_bytes(b"keep")
-            unrelated = root / "tmp12345678"
-            unrelated.mkdir()
+            unrelated = [root / name for name in (
+                "tmp12345678", "gpui.tmp12345678.old", ".aulora-stage-notes",
+                ".aulora-old-123456789", ".aulora-stage-1234567A", ".aulora-old-1234-678")]
+            for path in unrelated:
+                path.mkdir()
             with qualify.qualification_directory(root):
-                self.assertTrue(unrelated.is_dir())
+                for path in unrelated:
+                    self.assertTrue(path.is_dir(), path)
                 for path in files:
                     self.assertEqual(path.read_bytes(), b"keep")
 
@@ -361,7 +360,7 @@ class Provenance(unittest.TestCase):
             root = Path(d)
             dest = root / "gpui"
             dest.mkdir()
-            links = [root / ".aulora-stage-link", root / ".aulora-old-link"]
+            links = [root / ".aulora-stage-link1234", root / ".aulora-old-link1234"]
             for link in links:
                 try:
                     link.symlink_to(dest, target_is_directory=True)
@@ -391,59 +390,31 @@ class Provenance(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             with qualify.qualification_directory(root):
-                staged = root / ".aulora-stage-test"
+                staged = root / ".aulora-stage-a0_b1234"
                 staged.mkdir()
                 with self.assertRaisesRegex(SystemExit, qualify.LOCK_BUSY), qualify.qualification_directory(root):
                     self.fail("second run acquired the lock")
                 self.assertTrue(staged.is_dir())
 
-    def test_lock_outlives_killed_parent(self):
-        with tempfile.TemporaryDirectory() as d:
-            root = Path(d)
-            command = [sys.executable, "-B", "-c", "import qualification_capture as q; q.run_lock_parent()", d]
-            pipe = qualify.subprocess.PIPE
-            with qualify.subprocess.Popen(command, stdin=pipe, stdout=pipe) as parent:
-                try:
-                    self.assertEqual(parent.stdout.readline().strip(), b"ready")
-                    parent.kill()
-                    parent.wait(timeout=10)
-                    with self.assertRaisesRegex(SystemExit, qualify.LOCK_BUSY), qualify.qualification_directory(root):
-                        self.fail("second run acquired the child's lock")
-                finally:
-                    # Close stdin to release the child, then drain stdout to EOF.
-                    parent.communicate(timeout=10)
-
-            # The OS can close stdout just before closing the lock handle.
-            deadline = time.monotonic() + 5
-            while True:
-                try:
-                    with qualify.qualification_directory(root):
-                        return
-                except SystemExit:
-                    if time.monotonic() >= deadline:
-                        self.fail("lock still held after child exit")
-
-    def test_windows_lock_inheritance_and_release(self):
+    def test_windows_exclusive_lock(self):
         api = Mock()
         api.CreateFile.return_value = 42
-        with (tempfile.TemporaryDirectory() as d, patch.object(sys, "platform", "win32"),
-              patch.dict(sys.modules, {"_winapi": api}),
-              patch.object(os, "set_handle_inheritable", create=True) as inherit,
-              patch.object(qualify.subprocess, "STARTUPINFO", create=True) as startup):
-            root = Path(d)
-            with (self.assertRaisesRegex(PermissionError, "build failed"),
-                  qualify.qualification_directory(root) as options):
-                api.CreateFile.assert_called_once_with(
-                    str(root / ".lock"), api.GENERIC_WRITE, 0, api.NULL, 4, 0, api.NULL)
-                inherit.assert_called_once_with(42, True)
-                startup.assert_called_once_with(lpAttributeList={"handle_list": [42]})
-                self.assertEqual(options, {"startupinfo": startup.return_value})
-                raise PermissionError("build failed")
-            api.CloseHandle.assert_called_once_with(42)
-            api.CreateFile.side_effect = PermissionError()
-            with self.assertRaisesRegex(SystemExit, qualify.LOCK_BUSY), qualify.qualification_directory(root):
-                self.fail("second run acquired the lock")
-            api.CloseHandle.assert_called_once_with(42)
+        with self.assertRaisesRegex(PermissionError, "build failed"), qualify.windows_lock("lock", api):
+            api.CreateFile.assert_called_once_with("lock", api.GENERIC_WRITE, 0, api.NULL, 4, 0, api.NULL)
+            raise PermissionError("build failed")
+        api.CloseHandle.assert_called_once_with(42)
+        for code in (32, 33, 5, 3, None):
+            error = PermissionError("access denied") if code == 5 else OSError("open failed")
+            error.winerror = code
+            api.CreateFile.side_effect = error
+            expected = SystemExit if code in (32, 33) else type(error)
+            with self.subTest(code=code), self.assertRaises(expected) as raised, qualify.windows_lock("lock", api):
+                self.fail("unexpected lock acquisition")
+            if expected is SystemExit:
+                self.assertEqual(str(raised.exception), qualify.LOCK_BUSY)
+            else:
+                self.assertIs(raised.exception, error)
+        api.CloseHandle.assert_called_once_with(42)
 
     def test_windows_install_failure_restores_previous_tree(self):
         with tempfile.TemporaryDirectory() as d:
@@ -531,9 +502,9 @@ class Provenance(unittest.TestCase):
                   patch.object(qualify, "source_revision", return_value="a" * 40) as revision,
                   patch.object(qualify, "prepare", side_effect=prepare),
                   patch.object(qualify.subprocess, "check_output", return_value=json.dumps({"target_directory": str(target)})),
-                  patch.object(qualify.subprocess, "run") as cargo):
+                  patch.object(qualify, "run_build") as cargo):
                 qualify.run()
-                self.assertIn("startupinfo" if sys.platform == "win32" else "pass_fds", cargo.call_args.kwargs)
+                self.assertEqual(cargo.call_args.args[0], target / "qualification")
                 self.assertEqual(json.loads(manifest.read_bytes())["source_revision"], "a" * 40)
                 argv.extend(["--record", str(run)])
                 qualify.run()
