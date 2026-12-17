@@ -9,6 +9,8 @@ from source import REV, TAG
 
 BUILD = ["cargo", "build", "--locked", "--release", "-p", "aulora-import"]
 
+POLICY_COUNTS = {"roles": 3, "categories": 1, "channels": 2, "channelMembers": 21}
+
 COUNTS = {
     "bans": 21,
     "bodies": 100,
@@ -85,14 +87,21 @@ def validate_export(manifest, digest):
         AUTH + "account": 100,
         AUTH + "twoFactor": 11,
         AUTH + "session": 60,
-        "channelMembers": 21,
-        "roles": 3,
-        "categories": 1,
-        "channels": 2,
+        **POLICY_COUNTS,
     }
     check(expected.items() <= manifest["counts"].items(), "wrong inventory")
     for field in ("sha256", "snapshot"):
         check(valid_digest(manifest.get(field)), "invalid digest")
+
+
+def validate_payload(data, digest):
+    manifest = data["manifest"]
+    check(manifest["fixture"] == digest, "wrong fixture")
+    for kind, size in POLICY_COUNTS.items():
+        rows = data["policy"].get(kind)
+        check(isinstance(rows, list) and len(rows) == size, "wrong fixture inventory for " + kind)
+    check(len(data["accounts"]) == COUNTS["identities"], "wrong account count")
+    check(len(data["records"]) == COUNTS["bodies"] + COUNTS["files"], "wrong record count")
 
 
 def validate_import(report):

@@ -79,6 +79,18 @@ class FixtureTests(unittest.TestCase):
         self.assertEqual(answers, [True])
         verify_run(report)
 
+    def test_truncated_policy_rejected_even_with_intact_manifest(self):
+        from validate import POLICY_COUNTS, validate_payload
+
+        policy = {kind: [{}] * count for kind, count in POLICY_COUNTS.items()}
+        data = {"manifest": {"fixture": "fixture", "counts": POLICY_COUNTS},
+                "accounts": [{}] * 100, "records": [{}] * 150, "policy": policy}
+        validate_payload(data, "fixture")
+        for kind, rows in policy.items():
+            truncated = policy | {kind: rows[:-1]}
+            with self.subTest(kind=kind), self.assertRaisesRegex(ValueError, kind):
+                validate_payload(data | {"policy": truncated}, "fixture")
+
     def test_duplicate_account_rejected(self):
         with self.assertRaises(ValueError):
             index([{"id": "a"}, {"id": "a"}], "id")

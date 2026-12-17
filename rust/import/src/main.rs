@@ -11,7 +11,7 @@ use sqlx::{PgConnection, PgPool, Postgres, Transaction, query, query_scalar};
 use std::{env, fs, path::Path};
 
 const ISSUER: &str = "https://oidc.example.test";
-const FIXTURE: &str = include_str!("../../m0c/fixture.sha256");
+const POLICY: [&str; 4] = ["roles", "categories", "channels", "channelMembers"];
 
 fn text<'a>(row: &'a V, name: &str) -> Result<&'a str> {
     row[name].as_str().context("missing string")
@@ -25,6 +25,20 @@ fn digest(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
+fn check_count(counts: &V, table: &str, actual: usize) -> Result<()> {
+    // Empty tables are omitted from the snapshot inventory.
+    let expected = counts.get(table).map_or(Some(0), V::as_u64);
+    ensure!(
+        expected == Some(actual as u64),
+        "inventory mismatch for {table}"
+    );
+    Ok(())
+}
+
+fn total(data: &V) -> Result<i32> {
+    Ok((array(data, "accounts")?.len() + array(data, "records")?.len()).try_into()?)
+}
+
 fn validate(data: &V) -> Result<()> {
     let m = &data["manifest"];
     ensure!(
@@ -32,11 +46,23 @@ fn validate(data: &V) -> Result<()> {
             && m["tag"] == "v1.9.1"
             && m["revision"] == "2eac65994ff083c7218125af9ad9dea2b892b382"
     );
-    ensure!(
-        m["fixture"] == FIXTURE.trim()
-            && m["provider"] == json!({"name":"Ridgeline","issuer":ISSUER})
-    );
-    ensure!(array(data, "accounts")?.len() == 100 && array(data, "records")?.len() == 150);
+    ensure!(m["provider"] == json!({"name":"Ridgeline","issuer":ISSUER}));
+    let counts = &m["counts"];
+    ensure!(counts.is_object());
+    check_count(
+        counts,
+        "_components/betterAuth/user",
+        array(data, "accounts")?.len(),
+    )?;
+    let records = array(data, "records")?;
+    let bodies = records.iter().filter(|r| r["kind"] == "bodies").count();
+    let files = records.iter().filter(|r| r["kind"] == "files").count();
+    ensure!(bodies + files == records.len(), "unknown record kind");
+    check_count(counts, "messages", bodies)?;
+    check_count(counts, "files", files)?;
+    for kind in POLICY {
+        check_count(counts, kind, array(&data["policy"], kind)?.len())?;
+    }
     ensure!(m["externalObjects"] == 0);
     Ok(())
 }
@@ -114,15 +140,8 @@ async fn initialize(db: &mut PgConnection, data: &V, hash: &str) -> Result<()> {
     query("INSERT INTO workspaces VALUES ('identity')")
         .execute(&mut *db)
         .await?;
-    for (kind, expected) in [
-        ("roles", 3),
-        ("categories", 1),
-        ("channels", 2),
-        ("channelMembers", 21),
-    ] {
-        let rows = array(&data["policy"], kind)?;
-        ensure!(rows.len() == expected, "unexpected {kind} count");
-        for row in rows {
+    for kind in POLICY {
+        for row in array(&data["policy"], kind)? {
             let id = text(row, "_id")?;
             if kind == "channels" {
                 query("INSERT INTO channels VALUES($1,'identity')")
@@ -158,6 +177,7 @@ async fn checkpoint(tx: &mut Transaction<'_, Postgres>, hash: &str, data: &V) ->
 }
 
 async fn restore(pool: &PgPool, hash: &str, data: &V, stop: i32, dir: &Path) -> Result<()> {
+    let accounts = array(data, "accounts")?;
     let mut first = true;
     loop {
         let mut tx = pool.begin().await?;
@@ -171,10 +191,10 @@ async fn restore(pool: &PgPool, hash: &str, data: &V, stop: i32, dir: &Path) -> 
         }
         let end = (pos + 10).min(stop);
         for i in pos..end {
-            let result = if i < 100 {
-                account(&mut tx, &data["accounts"][i as usize]).await
+            let result = if let Some(row) = accounts.get(i as usize) {
+                account(&mut tx, row).await
             } else {
-                record(&mut tx, &data["records"][(i - 100) as usize]).await
+                record(&mut tx, &data["records"][i as usize - accounts.len()]).await
             };
             if result.is_err() {
                 fs::write(
@@ -203,9 +223,14 @@ async fn main() -> Result<()> {
     let bytes = fs::read("export.json")?;
     let hash = digest(&bytes);
     println!("{}", json!({"input":hash,"mode":mode}));
-    let manifest: V = serde_json::from_slice(&fs::read("manifest.json")?)?;
+    let mut manifest: V = serde_json::from_slice(&fs::read("manifest.json")?)?;
     ensure!(manifest["sha256"] == hash, "input digest mismatch");
     let data: V = serde_json::from_slice(&bytes)?;
+    manifest
+        .as_object_mut()
+        .context("manifest")?
+        .remove("sha256");
+    ensure!(manifest == data["manifest"], "inconsistent manifest");
     validate(&data)?;
     execute(&mode, &dir, &data, &hash).await
 }
@@ -223,12 +248,33 @@ async fn execute(mode: &str, dir: &Path, data: &V, hash: &str) -> Result<()> {
     if !dir.join("rejects.json").exists() {
         fs::write("rejects.json", "[]")?;
     }
-    restore(
-        &pool,
-        hash,
-        data,
-        if mode == "interrupt" { 50 } else { 250 },
-        dir,
-    )
-    .await
+    let end = total(data)?;
+    let stop = if mode == "interrupt" {
+        end.min(50)
+    } else {
+        end
+    };
+    restore(&pool, hash, data, stop, dir).await
+}
+
+#[test]
+fn inventory_follows_export_sizes() -> Result<()> {
+    let mut data = json!({
+        "manifest": {
+            "version": 1, "tag": "v1.9.1", "revision": "2eac65994ff083c7218125af9ad9dea2b892b382",
+            "provider": {"name":"Ridgeline","issuer":ISSUER}, "externalObjects": 0,
+            "counts": {"roles": 1, "channels": 1, "_components/betterAuth/user": 1}
+        },
+        "policy": {"roles":[{"_id":"r"}],"channels":[{"_id":"c"}],"categories":[],"channelMembers":[]},
+        "accounts": [{"id":"a"}], "records": []
+    });
+    validate(&data)?;
+    assert_eq!(total(&data)?, 1);
+    data["policy"]["roles"] = json!([]);
+    assert!(validate(&data).is_err());
+    data["manifest"]["counts"]["roles"] = json!(0);
+    validate(&data)?;
+    data["policy"]["roles"] = V::Null;
+    assert!(validate(&data).is_err());
+    Ok(())
 }

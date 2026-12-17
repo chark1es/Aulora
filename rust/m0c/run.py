@@ -13,7 +13,7 @@ from reference import Reference
 from seed import seed
 from snapshot import answers, check, export
 from source import ROOT, source
-from validate import BUILD, verify_run
+from validate import BUILD, validate_payload, verify_run
 
 RUST = HERE.parent
 BINARY = RUST / "target/release/aulora-import"
@@ -138,6 +138,7 @@ def capture(build, reference):
     with tempfile.TemporaryDirectory() as tmp, source(Path(tmp), reference) as stack:
         refs = seed(stack, fixture)
         manifest = export(stack, refs, digest)
+        validate_payload(json.loads((stack.path / "export.json").read_bytes()), digest)
         oracle = answers(stack, refs, fixture)
         report = exercise(stack, fixture, oracle)
         report.update(

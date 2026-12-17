@@ -31,8 +31,10 @@ The local and CI diagnostic cannot qualify Checkpoint B.
 
 ## Scope and source compatibility
 
-This research importer accepts only the pinned Identity-100 layout. Use a
-fresh isolated database. The harness generates its own secrets, selects the
+The harness checks the pinned Identity-100 fixture and exact table sizes.
+The research importer checks the tagged export layout against its inventory
+and derives the restore cursor from the account and record arrays. The
+verification probes still use Identity-100. Use a fresh isolated database. The harness generates its own secrets, selects the
 tag by peeled commit and deploys the archived Convex project with a private
 fixture module. The Git checkout and installed dependencies stay unchanged.
 

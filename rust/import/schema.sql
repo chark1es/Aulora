@@ -2,7 +2,7 @@
 CREATE TABLE IF NOT EXISTS restore_checkpoint (
     singleton boolean PRIMARY KEY CHECK(singleton),
     digest text NOT NULL,
-    cursor integer NOT NULL CHECK(cursor BETWEEN 0 AND 250)
+    cursor integer NOT NULL CHECK(cursor >= 0)
 );
 CREATE TABLE IF NOT EXISTS identities (
     id text PRIMARY KEY,

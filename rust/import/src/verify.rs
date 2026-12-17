@@ -7,9 +7,10 @@ const USERS: &str = "SELECT (to_jsonb(i) || jsonb_build_object('factor',to_jsonb
     FROM identities i LEFT JOIN factors f ON f.account=i.id
     LEFT JOIN members m ON m.name=i.uid ORDER BY i.id";
 
-async fn counts(pool: &PgPool, hash: &str) -> Result<V> {
-    let complete: bool = query_scalar("SELECT digest=$1 AND cursor=250 FROM restore_checkpoint")
+async fn counts(pool: &PgPool, hash: &str, expected: i32) -> Result<V> {
+    let complete: bool = query_scalar("SELECT digest=$1 AND cursor=$2 FROM restore_checkpoint")
         .bind(hash)
+        .bind(expected)
         .fetch_one(pool)
         .await?;
     ensure!(complete);
@@ -111,7 +112,7 @@ async fn records(pool: &PgPool, keys: &V) -> Result<(V, V)> {
 }
 
 pub async fn run(pool: &PgPool, data: &V, hash: &str) -> Result<()> {
-    let counts = counts(pool, hash).await?;
+    let counts = counts(pool, hash, total(data)?).await?;
     let keys: V = serde_json::from_slice(&fs::read("keys.json")?)?;
     let cases: V = serde_json::from_slice(&fs::read("cases.json")?)?;
     let ms = cases["clock"].as_u64().context("clock")?;
