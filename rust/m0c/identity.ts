@@ -3,11 +3,13 @@
 import { Permission } from "@aulora/core";
 import { ConvexError, v } from "convex/values";
 import { jwtVerify } from "jose";
-import { internal } from "./_generated/api";
+import { components, internal } from "./_generated/api";
 import { internalAction, internalMutation } from "./_generated/server";
 import { createAuth } from "./auth";
 import { pruneExpiredBans } from "./lib/bans";
 import { requireChannelAccessForUser } from "./lib/channels";
+import { adjustMemberCount } from "./lib/memberCount";
+import { syncMemberRoles } from "./lib/memberRoles";
 import { loadPermissionContext, workspacePermissions } from "./lib/permissions";
 import { openBytes, openString, sealBytes, sealString } from "./lib/sse";
 
@@ -88,27 +90,79 @@ const override = (targetId: string, allow: bigint, deny: bigint) => ({
   deny,
 });
 
+export const owners = internalMutation({
+  args: { owners: v.array(v.string()) },
+  handler: async (ctx, { owners }) => {
+    const server = await ctx.db.query("server").unique();
+    if (!server) throw Error("missing workspace");
+    await ctx.db.patch(server._id, { ownerId: owners[0], ownerIds: owners });
+  },
+});
+
+export const prune = internalMutation({
+  args: { userId: v.string() },
+  handler: async (ctx, { userId }) => {
+    const prior = await ctx.db.query("bans")
+      .withIndex("by_user", (q) => q.eq("userId", userId)).unique();
+    if (!prior || await pruneExpiredBans(ctx, userId) || await ctx.db.get(prior._id))
+      throw Error("temporary ban was not pruned");
+  },
+});
+
+// Simulate stale grants on a banned identity to isolate the download ban gate.
+export const staleMembership = internalMutation({
+  args: { userId: v.string(), channelId: v.id("channels") },
+  handler: async (ctx, { userId, channelId }) => {
+    if (!(await pruneExpiredBans(ctx, userId))) throw Error("expected an active ban");
+    const roleIds = ["@everyone", "moderator"];
+    const joinedAt = Date.now();
+    await ctx.db.insert("members", { userId, roleIds, joinedAt });
+    await adjustMemberCount(ctx, 1);
+    await syncMemberRoles(ctx, userId, roleIds, joinedAt);
+    await ctx.db.insert("channelMembers", { channelId, userId, joinedAt });
+  },
+});
+
+export const factorShape = internalMutation({
+  args: { userId: v.string(), update: v.union(
+    v.object({ verified: v.null() }),
+    v.object({ failedVerificationCount: v.number(), lockedUntil: v.number() }),
+  ) },
+  handler: async (ctx, { userId, update }) => {
+    await ctx.runMutation(components.betterAuth.adapter.updateOne, {
+      input: { model: "twoFactor", where: [{ field: "userId", value: userId }], update },
+    });
+  },
+});
+
+const roleAdmin = {
+  targetType: "role" as const,
+  targetId: "moderator",
+  allow: Permission.Administrator,
+  deny: 0n,
+};
+
 export const resources = internalMutation({
   args: {
     implicit: v.string(),
-    owners: v.array(v.string()),
     readers: v.array(v.string()),
     denied: v.array(v.string()),
     removed: v.array(v.string()),
+    noView: v.string(),
+    categoryAdmin: v.string(),
+    channelAdmin: v.string(),
   },
-  handler: async (ctx, { implicit, owners, readers, denied, removed }) => {
+  handler: async (ctx, { implicit, readers, denied, removed, noView, categoryAdmin, channelAdmin }) => {
     const member = await ctx.db.query("members")
       .withIndex("by_user", (q) => q.eq("userId", implicit)).unique();
     if (!member) throw Error("missing moderator");
     await ctx.db.patch(member._id, { roleIds: ["moderator"] });
-    const server = await ctx.db.query("server").unique();
-    if (!server) throw Error("missing workspace");
-    await ctx.db.patch(server._id, { ownerId: owners[0], ownerIds: owners });
     const categoryId = await ctx.db.insert("categories", {
       name: "Category",
       position: 0,
       overrides: [
-        { targetType: "role", targetId: "moderator", allow: 4096n, deny: 0n },
+        { ...roleAdmin, allow: roleAdmin.allow | Permission.SendMessages },
+        override(categoryAdmin, Permission.Administrator, 0n),
         { targetType: "role", targetId: "@everyone", allow: 0n, deny: 4096n },
         ...denied.map((id) => override(id, 4096n, 0n)),
       ],
@@ -119,15 +173,20 @@ export const resources = internalMutation({
       archived: false,
       overrides: [
         override(readers[0], 0n, 4096n),
-        ...readers.slice(18).map((id) => override(id, 4096n, 0n)),
+        override(implicit, 0n, Permission.SendMessages),
+        override(channelAdmin, Permission.Administrator, 0n),
+        override(noView, 0n, Permission.ViewChannel),
         ...denied.map((id) => override(id, 0n, 4096n)),
       ],
     });
+    const deleted = await ctx.db.insert("categories", { name: "Removed", position: 1, overrides: [] });
+    await ctx.db.delete(deleted);
     const restricted = await ctx.db.insert("channels", {
       kind: "text",
       private: true,
+      categoryId: deleted,
       archived: false,
-      overrides: [],
+      overrides: [{ ...roleAdmin, deny: Permission.ViewChannel }],
     });
     for (const userId of [...readers, ...removed])
       await ctx.db.insert("channelMembers", {

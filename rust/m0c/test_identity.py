@@ -25,6 +25,20 @@ class FixtureTests(unittest.TestCase):
         restored = {u["id"]: u for u in report["target"]["accounts"]}
         self.assertTrue(restored[user["id"]]["passwordVerified"])
 
+    def test_download_gates_and_stale_membership(self):
+        path = HERE.parent / "evidence/m0c/diagnostic/runs.json"
+        answers = json.loads(path.read_text())[0]["answers"]
+        banned = {r["case"]["group"]: r["allow"] for r in answers if r["case"]["user"] == 81}
+        self.assertEqual(banned, {
+            "role": True, "override": True, "private": True, "ban": False, "attachment": False,
+        })
+        downloads = [r for r in answers if r["case"]["group"] == "attachment"]
+        pairs = {(r["case"]["user"], r["case"]["resource"]) for r in downloads}
+        self.assertEqual(len(pairs), 40)
+        for row in downloads:
+            self.assertEqual(row["allow"], "denial" not in row["case"])
+        self.assertIn((43, 1), pairs)
+
     def test_duplicate_account_rejected(self):
         with self.assertRaises(ValueError):
             index([{"id": "a"}, {"id": "a"}], "id")
@@ -54,7 +68,9 @@ class FixtureTests(unittest.TestCase):
 
     def test_required_provenance(self):
         path = HERE.parent / "evidence/m0c/diagnostic/runs.json"
-        for section, field in (("build", "binary"), ("clocks", "source"), ("clocks", "target")):
+        fields = ["binary", "command", "platform", "compiler", "commit", "kernel"]
+        cases = [("build", key) for key in fields]
+        for section, field in cases + [("clocks", "source"), ("clocks", "target")]:
             report = json.loads(path.read_text())[0]
             del report[section][field]
             with self.assertRaises(ValueError):
@@ -94,6 +110,10 @@ class InventoryTests(unittest.TestCase):
         self.assertFalse(row["member"])
         self.assertEqual(row["roles"], [])
         tables["bans"] = []
+        row, = identities(tables, {"ids": {"test": "b"}})
+        self.assertFalse(row["member"])
+        self.assertEqual(row["bans"], [])
+        tables["members"] = [{"userId": "missing"}]
         with self.assertRaises(ValueError):
             list(identities(tables, {"ids": {"test": "b"}}))
 

@@ -11,7 +11,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from urllib.request import urlopen
 
-from fixture import CLOCK, HERE, PROVIDER
+from fixture import HERE, NOW, PROVIDER
 
 ROOT = HERE.parents[1]
 TAG = "v1.9.1"
@@ -135,7 +135,8 @@ class Stack:
         ).splitlines()[-1]
         self.env.update(CONVEX_SELF_HOSTED_URL=url, CONVEX_SELF_HOSTED_ADMIN_KEY=key)
         self.deploy()
-        self.set_clock(CLOCK)
+        # Start two seconds early to exercise a genuine expiry before export.
+        self.set_clock(datetime.fromtimestamp(NOW / 1000 - 2, UTC).strftime("%Y-%m-%d %H:%M:%S"))
 
     def set_clock(self, stamp):
         from seed import call

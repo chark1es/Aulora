@@ -46,9 +46,17 @@ limits and lockouts. The manifest identifies the extension. Checkpoint B
 requires a fixed 1.x bridge or explicit owner acceptance of this limitation,
 in addition to the reference runs.
 
-The HTTP fixture enrolls ten accounts with signup cookies and spends one
-backup code per account before TOTP. User 060 signs up with a Unicode
-password that changes under NFKC. Rust normalizes it before scrypt.
+The HTTP fixture completes ten enrollments with signup cookies and spends one
+backup code per account before TOTP. An eleventh stops after enablement.
+The fixture uses the typed component adapter to set a legacy null verification
+flag on 009 and five failures with a five-minute lock on 010. Rust decrypts
+both envelopes for all eleven rows and compares the fixed-clock code and
+unused backup code. The pending row keeps all ten codes and stays inactive.
+Recovery probes for the ten verified rows run in rolled-back transactions.
+These are offline integrity checks and do not grant access during a lockout.
+
+User 060 signs up with a Unicode password that changes under NFKC. Rust
+normalizes it before scrypt.
 Ridgeline signs short-lived synthetic ID tokens locally. An internal action
 checks the issuer, audience, signature and claims and provisions profiles via
 Better Auth's OAuth adapter. Browser discovery and redirects are outside this
@@ -81,24 +89,43 @@ effect. The launch server and final 1.x bridge remain later work.
   Better Auth, an absent or null verification flag on an existing row
   means verified. Explicit false preserves the sealed enrollment as pending
   and inactive. An enabled account with a pending or absent factor requires
-  recovery. No factor and no enabled flag means disabled. Missing failure
+  recovery. No factor and no enabled flag means disabled. Missing or null failure
   counts default to zero and missing lock deadlines to null. Existing
   counters and deadlines survive the restore.
 - The owner's Better Auth JWT calls the public `members:ban` mutation.
-  The archive contains 100 identities, 80 memberships and 20 audit events.
+  The archive contains 100 identities, 78 memberships and 23 audit events.
+  Three non-members have no ban. The owner kicks 058, bans 059 for one
+  second at 11:59:58 UTC, and switches to invite-only signup before 060
+  registers. The fixture calls the tagged
+  prune function at the verification clock and checks that 059’s ban is gone.
+  User 060 never redeems an invite.
   The importer keeps every ban by document ID, including optional reasons
   and expiries. Any unexpired or permanent row makes the ban active.
   It compares each actor, timestamp, reason and expiry with the snapshot.
   Reported issue times allow the same two milliseconds of source clock
-  drift as the oracle. Temporary bans must last exactly one hour.
+  drift as the oracle. Retained temporary bans must last exactly one hour.
 - The oracle exercises implicit everyone membership, a keyless Administrator
   role, competing role masks, member overrides and removed members.
-  The download query checks bans directly. Other non-ban cases use the
-  tagged workspace membership and permission gates. For each of 20 actors
-  the download pair covers a public and a private channel.
+  Both member and role overrides grant Administrator at category and
+  channel scope. The private channel refers to a deleted category.
+  After the real ban mutation removes 081, the fixture recreates stale
+  moderator and private memberships for this one banned account. Tagged
+  role, override and private checks allow 081. Both the ban check and
+  `files:authorizeDownload` deny 081. The other download denials cover
+  18 private non-readers and a public ViewChannel denial for 043.
+  The fixture checks the precise reason for each of the 20 denials.
 - At cursor 50 the harness changes an email. The original manifest rejects
   the new digest. With a matching replacement manifest the database rejects
   the changed export. Both probes must leave 50 identities and cursor 50.
   Verification also compares the archived fixture byte for byte with the
   generator and checks clock sources and SHA-256 fields. The binary digest
   identifies the local build. An archive alone cannot reproduce that binary.
+
+## M2 decisions
+
+- Decide how to handle an enabled account with only a `verified: false`
+  enrollment. Better Auth 1.6.33 can still complete 2FA using a backup
+  code. M0c preserves the row and marks the account `recovery_required`.
+- Decide which record takes precedence after a non-atomic disable leaves
+  a verified row on an account with the enabled flag off. M0c treats the
+  row as an active factor.

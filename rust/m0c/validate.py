@@ -7,16 +7,18 @@ from fixture import NOW, PROVIDER, verified
 from snapshot import AUTH, check
 from source import REV, TAG
 
+BUILD = ["cargo", "build", "--locked", "--release", "-p", "aulora-import"]
+
 COUNTS = {
     "bans": 20,
     "bodies": 100,
     "files": 50,
     "identities": 100,
-    "members": 80,
+    "members": 78,
     "local": 60,
     "linked": 40,
     "owners": 2,
-    "factors": 10,
+    "factors": 11,
     "sessions": 0,
     "duplicates": 0,
 }
@@ -30,20 +32,28 @@ def expected_user(user, times):
         check(abs(issued - ban["at"]) <= 2, "unexpected ban time")
         duration = ban.get("expiresAt", ban["at"]) - ban["at"]
         ban = ban | {"at": issued, "expiresAt": issued + duration if duration else None}
-    roles = [] if ban or user["implicitEveryone"] else ["@everyone"]
+    member = user.get("staleMembership", False) or not (ban or user.get("nonmember"))
+    roles = [] if not member or user["implicitEveryone"] else ["@everyone"]
+    state = "verified" if user["totp"] else "disabled"
+    if user.get("pending"):
+        state = "pending"
     roles.extend(role for role in ("moderator", "administrator") if user[role])
     return {
         "id": user["id"],
         "email": user["email"],
         "owner": user["owner"],
         "bans": [ban] if ban else [],
-        "member": not ban,
+        "member": member,
         "issuer": None if local else PROVIDER["issuer"],
         "subject": user.get("subject"),
         "roles": roles,
         "totp": user["totp"],
         "passwordVerified": local,
-        "recovery": "preserved" if user["totp"] else None,
+        "legacy": user.get("legacy", False),
+        "factorState": state,
+        "failures": user.get("failures", 0) if state != "disabled" else None,
+        "lockedUntil": user.get("lockedUntil"),
+        "recovery": "preserved" if state != "disabled" else None,
     }
 
 
@@ -65,15 +75,15 @@ def validate_export(manifest, digest):
     )
     expected = {
         "bans": 20,
-        "members": 80,
-        "auditLog": 20,
-        "memberRoles": 98,
+        "members": 78,
+        "auditLog": 23,
+        "memberRoles": 96,
         "messages": 100,
         "files": 50,
         "_storage": 50,
         AUTH + "user": 100,
         AUTH + "account": 100,
-        AUTH + "twoFactor": 10,
+        AUTH + "twoFactor": 11,
         AUTH + "session": 60,
         "channelMembers": 20,
         "roles": 3,
@@ -135,11 +145,27 @@ def validate_policy(report, fixture):
     check(len(groups) == 10 and set(groups.values()) == {20}, "unbalanced decisions")
 
 
+def validate_build(build):
+    check(isinstance(build, dict), "missing build")
+    check(valid_digest(build.get("binary")), "invalid binary digest")
+    check(build.get("command") == BUILD, "wrong command")
+    check(build.get("platform") == "Linux", "wrong platform")
+    for key, pattern in (
+        ("kernel", r"[0-9]+[.][0-9]+[.][0-9]+[-+.a-zA-Z0-9_]*"),
+        ("commit", r"[0-9a-f]{40}"),
+        ("compiler", (r"rustc 1[.]100[.]0 [^\n]+\nbinary: rustc\ncommit-hash: [0-9a-f]{40}\n"
+                     r"commit-date: [0-9-]+\nhost: [^\n]+-linux-[^\n]+\nrelease: 1[.]100[.]0\n"
+                     r"LLVM version: [^\n]+\n")),
+    ):
+        value = build.get(key)
+        check(isinstance(value, str) and re.fullmatch(pattern, value), "invalid " + key)
+
+
 def verify_run(report):
     fixture, digest = verified()
     validate_export(report["export"], digest)
     validate_import(report)
-    check(valid_digest(report.get("build", {}).get("binary")), "invalid binary digest")
+    validate_build(report.get("build"))
     clocks = report.get("clocks", {})
     check(
         clocks.get("source") == "libfaketime"

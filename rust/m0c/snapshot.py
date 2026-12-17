@@ -69,7 +69,7 @@ def identities(tables, refs):
     )
     check(
         factors.keys() <= users.keys()
-        and members.keys() | bans.keys() == users.keys(),
+        and members.keys() | bans.keys() <= users.keys(),
         "orphan protection",
     )
     check(
@@ -137,7 +137,7 @@ def export(stack, refs, digest):
         "policy": policies,
         "records": list(records(tables, objects, refs)),
     }
-    removed = {row["uid"] for row in data["accounts"] if row["bans"]}
+    removed = {row["uid"] for row in data["accounts"] if row["bans"] and not row["member"]}
     check(all(m["userId"] not in removed for m in policies["channelMembers"]), "ban did not detach")
     stack.ban_times = {
         row["id"]: [ban["at"] for ban in row["bans"]]
@@ -150,7 +150,7 @@ def export(stack, refs, digest):
     return manifest
 
 
-def attachment(stack, uid, fid):
+def attachment(stack, uid, fid, denial):
     # Every (fileId,userId) pair is distinct. No synthetic query arguments.
     token = "Convex " + stack.env["CONVEX_SELF_HOSTED_ADMIN_KEY"]
     args = {
@@ -161,13 +161,14 @@ def attachment(stack, uid, fid):
     result, _ = post(
         stack.env["CONVEX_SELF_HOSTED_URL"] + "/api/query", args, Authorization=token
     )
-    if result["status"] == "error":
+    if denial:
         check(
-            "Not a channel member" in result["errorMessage"],
+            result["status"] == "error" and denial in result["errorMessage"],
             "unexpected download error",
         )
         return False
-    return result["value"] is not None
+    check(result["status"] == "success" and result["value"], "download failed")
+    return True
 
 
 def answers(stack, refs, fixture):
@@ -185,7 +186,7 @@ def answers(stack, refs, fixture):
             fid = list(refs["files"].values())[case["resource"]]
             reply = {
                 "at": call(stack, "clock"),
-                "allow": attachment(stack, uid, fid),
+                "allow": attachment(stack, uid, fid, case.get("denial")),
                 "fresh": "distinct arguments",
             }
         else:

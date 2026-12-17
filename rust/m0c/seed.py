@@ -5,7 +5,7 @@ import secrets
 from urllib.parse import parse_qs, urlparse
 from urllib.request import Request, urlopen
 
-from fixture import NOW, PROVIDER, canonical, plaintext
+from fixture import CLOCK, NOW, PROVIDER, canonical, plaintext
 
 
 def post(url, data, **headers):
@@ -48,36 +48,36 @@ def local(stack, user):
         url + "sign-up/email",
         {"email": user["email"], "name": user["id"], "password": password},
     )
-    proof = {"password": password}
-    if user["totp"]:
-        cookie = "; ".join(c.split(";")[0] for c in headers.get_all("set-cookie"))
-        if user["id"] == "user001":
-            req = Request(url + "convex/token", headers={"Cookie": cookie})
-            with urlopen(req, timeout=60) as response:
-                stack.owner_token = json.load(response)["token"]
-        data, _ = post(
-            url + "two-factor/enable",
-            {"password": password},
-            Origin=stack.site,
-            Cookie=cookie,
-        )
-        spent, unused = data["backupCodes"][:2]
-        post(
-            url + "two-factor/verify-backup-code",
-            {"code": spent},
-            Origin=stack.site,
-            Cookie=cookie,
-        )
-        otp = code(data["totpURI"])
-        post(
-            url + "two-factor/verify-totp",
-            {"code": otp},
-            Origin=stack.site,
-            Cookie=cookie,
-        )
-        proof.update(otp=otp, spent=spent, unused=unused)
-    stack.keys[user["id"]] = proof
-    return result["user"]["id"]
+    cookie = "; ".join(c.split(";")[0] for c in headers.get_all("set-cookie"))
+    if user["id"] == "user001":
+        req = Request(url + "convex/token", headers={"Cookie": cookie})
+        with urlopen(req, timeout=60) as response:
+            stack.owner_token = json.load(response)["token"]
+    stack.keys[user["id"]] = {"password": password}
+    return result["user"]["id"], cookie
+
+
+def enroll(stack, user, uid, cookie):
+    def submit(endpoint, **data):
+        url = stack.site + "/api/auth/two-factor/" + endpoint
+        return post(url, data, Origin=stack.site, Cookie=cookie)[0]
+
+    proof = stack.keys[user["id"]]
+    data = submit("enable", password=proof["password"])
+    spent, unused = data["backupCodes"][:2]
+    proof.update(otp=code(data["totpURI"]), unused=unused)
+    if user.get("pending"):
+        proof["pending"] = True
+        return
+    submit("verify-backup-code", code=spent)
+    submit("verify-totp", code=proof["otp"])
+    proof["spent"] = spent
+    if user.get("legacy"):
+        call(stack, "factorShape", userId=uid, update={"verified": None})
+    if "failures" in user:
+        call(stack, "factorShape", userId=uid, update={
+            "failedVerificationCount": user["failures"], "lockedUntil": user["lockedUntil"]
+        })
 
 
 def ridgeline(user, secret):
@@ -106,67 +106,90 @@ def ridgeline(user, secret):
     return (body + b"." + encode(hmac.digest(secret.encode(), body, "sha256"))).decode()
 
 
-def accounts(stack, fixture):
+def owner_mutation(stack, path, **args):
+    result, _ = post(
+        stack.env["CONVEX_SELF_HOSTED_URL"] + "/api/mutation",
+        {"path": path, "args": args, "format": "json"},
+        Authorization="Bearer " + stack.owner_token,
+    )
+    if result["status"] != "success":
+        raise RuntimeError("owner mutation failed " + path)
+
+
+def signups(stack, users):
     ids = {}
-    for user in fixture["accounts"]:
+    cookies = {}
+    for user in users:
         name = user["id"]
-        if "subject" in user:
-            uid = call(
-                stack,
-                "linked",
-                "action",
-                token=ridgeline(user, stack.oidc_secret),
-            )
-        else:
-            uid = local(stack, user)
-        ids[name] = uid
-        if user["moderator"] or user["administrator"]:
-            call(
-                stack,
-                "members:attachRolesFromAuth",
-                userId=uid,
-                roleNames=["moderator" if user["moderator"] else "administrator"],
-            )
-    return ids
-
-
-def ban_members(stack, fixture, ids):
-    for user in fixture["accounts"]:
-        ban = user.get("ban")
-        if not ban:
-            continue
-        args = {"userId": ids[user["id"]], "reason": ban["reason"]}
-        if "expiresAt" in ban:
-            args["durationMs"] = ban["expiresAt"] - ban["at"]
-        result, _ = post(
-            stack.env["CONVEX_SELF_HOSTED_URL"] + "/api/mutation",
-            {"path": "members:ban", "args": args, "format": "json"},
-            Authorization="Bearer " + stack.owner_token,
-        )
-        if result["status"] != "success":
-            raise RuntimeError("owner ban failed")
-
-
-def seed(stack, fixture):
+        if "subject" not in user and user.get("nonmember") != "invite":
+            ids[name], cookies[name] = local(stack, user)
+    call(stack, "owners", owners=[ids[u["id"]] for u in users if u["owner"]])
+    expired, = [ids[u["id"]] for u in users if u.get("nonmember") == "expired"]
+    owner_mutation(stack, "members:ban", userId=expired, durationMs=1000)
+    stack.set_clock(CLOCK)
     stack.reset = int(call(stack, "clock"))
     if abs(stack.reset - NOW) > 2:
         raise ValueError("wrong source clock")
+    call(stack, "prune", userId=expired)
+    return ids, cookies
+
+
+def accounts(stack, users):
+    ids, cookies = signups(stack, users)
+    for user in users:
+        name = user["id"]
+        if "subject" in user:
+            token = ridgeline(user, stack.oidc_secret)
+            ids[name] = call(stack, "linked", "action", token=token)
+        if user["totp"] or user.get("pending"):
+            enroll(stack, user, ids[name], cookies[name])
+        if user["moderator"] or user["administrator"]:
+            call(
+                stack, "members:attachRolesFromAuth", userId=ids[name],
+                roleNames=["moderator" if user["moderator"] else "administrator"],
+            )
+    owner_mutation(stack, "server:updateSettings", inviteOnly=True)
+    invited, = [u for u in users if u.get("nonmember") == "invite"]
+    ids[invited["id"]], _ = local(stack, invited)
+    return {u["id"]: ids[u["id"]] for u in users}
+
+
+def remove_members(stack, users, ids, channel):
+    for user in users:
+        uid = ids[user["id"]]
+        if user.get("nonmember") == "kick":
+            owner_mutation(stack, "members:kick", userId=uid)
+        ban = user.get("ban")
+        if not ban:
+            continue
+        args = {"userId": uid, "reason": ban["reason"]}
+        if "expiresAt" in ban:
+            args["durationMs"] = ban["expiresAt"] - ban["at"]
+        owner_mutation(stack, "members:ban", **args)
+        if user.get("staleMembership"):
+            call(stack, "staleMembership", userId=uid, channelId=channel)
+
+
+def seed(stack, fixture):
     call(stack, "initialize")
-    ids = accounts(stack, fixture)
-
-    def selected(flag):
-        return [ids[u["id"]] for u in fixture["accounts"] if u[flag]]
-
+    users = fixture["accounts"]
+    ids = accounts(stack, users)
     resource = call(
         stack,
         "resources",
-        owners=selected("owner"),
-        readers=selected("private"),
-        denied=list(ids.values())[22:42],
-        implicit=selected("implicitEveryone")[0],
-        removed=[ids[u["id"]] for u in fixture["accounts"] if "ban" in u],
+        readers=[ids[u["id"]] for u in users if u["private"] and "ban" not in u],
+        denied=[ids[f"user{i:03}"] for i in range(23, 43)],
+        implicit=next(ids[u["id"]] for u in users if u["implicitEveryone"]),
+        removed=[ids[u["id"]] for u in users if "ban" in u],
+        noView=ids["user043"],
+        categoryAdmin=ids["user021"],
+        channelAdmin=ids["user022"],
     )
-    ban_members(stack, fixture, ids)
+    remove_members(stack, users, ids, resource["restricted"])
+    return records(stack, fixture, ids, resource)
+
+
+def records(stack, fixture, ids, resource):
     stack.digests = {}
     placement = {}
     files = {}

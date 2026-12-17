@@ -13,11 +13,10 @@ from reference import Reference
 from seed import seed
 from snapshot import answers, check, export
 from source import ROOT, source
-from validate import verify_run
+from validate import BUILD, verify_run
 
 RUST = HERE.parent
 BINARY = RUST / "target/release/aulora-import"
-BUILD = ["cargo", "build", "--locked", "--release", "-p", "aulora-import"]
 INPUTS = [
     "rust/" + part
     for part in (
@@ -166,12 +165,7 @@ def verify_bundle(bundle, strict):
     for report in bundle:
         verify_run(report)
         build = report["build"]
-        check(build == bundle[0]["build"] and build["command"] == BUILD, "wrong build")
-        check(
-            build["platform"] == "Linux"
-            and build["compiler"].startswith("rustc 1.100.0 "),
-            "wrong platform",
-        )
+        check(build == bundle[0]["build"], "different builds")
         if strict:
             Reference.validate(report["hardware"])
         else:
