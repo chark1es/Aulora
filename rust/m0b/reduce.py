@@ -190,7 +190,7 @@ def receiver_stages(log, joins, ids, out, diagnostic=True):
         return {}
     first = min(int(row[2]) for row in log["delivery"])
     last = max(join[0] for join in joins.values())
-    windows = intervals(log.get("scheduler", []), first, last)
+    windows = intervals(log.get("scheduler", []), first, last, diagnostic)
     metrics = {"contention": summary(windows, strict=not diagnostic)}
     if not diagnostic:
         return metrics

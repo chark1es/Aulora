@@ -9,7 +9,8 @@ LIMIT_PERCENT = 10
 
 class Sample(NamedTuple):
     time: int
-    wait: int
+    receiver: dict
+    xvfb: dict
     load: float
     cpus: int
 
@@ -17,27 +18,62 @@ class Sample(NamedTuple):
 class Interval(NamedTuple):
     start: int
     duration: int
-    wait: int
+    receiver_max: int
+    receiver_total: int
+    xvfb_max: int
+    xvfb_total: int
     load: float
     cpus: int
 
     @property
     def contended(self):
-        return self.wait * 100 > self.duration * LIMIT_PERCENT
+        return max(self.receiver_max, self.xvfb_max) * 100 > self.duration * LIMIT_PERCENT
 
 
-def intervals(rows, first, last):
-    samples = [Sample(int(t), int(w), float(load), int(cpus)) for t, w, load, cpus in rows]
+def counters(field):
+    result = {}
+    for item in field.split():
+        tid, wait = map(int, item.split(":"))
+        if tid <= 0 or tid in result or wait < 0:
+            raise ValueError("invalid scheduler counter")
+        result[tid] = wait
+    if not result:
+        raise ValueError("missing scheduler counters")
+    return result
+
+
+def sample(row, diagnostic):
+    time, receiver, server, load, cpus = row
+    value = Sample(int(time), counters(receiver), counters(server) if diagnostic else {},
+                   float(load), int(cpus))
+    if not diagnostic and server != "-":
+        raise ValueError("unexpected Xvfb counters")
+    if not isfinite(value.load) or value.load < 0 or value.cpus <= 0:
+        raise ValueError("invalid scheduler sample")
+    return value
+
+
+def delta(before, after):
+    # A thread first seen in this interval starts with zero lifetime wait.
+    waits = [value - before.get(tid, 0) for tid, value in after.items()]
+    if min(waits, default=0) < 0:
+        raise ValueError("scheduler counter regressed")
+    return max(waits, default=0), sum(waits)
+
+
+def intervals(rows, first, last, diagnostic=True):
+    samples = [sample(row, diagnostic) for row in rows]
     if not samples or not samples[0].time <= first < last <= samples[-1].time:
         raise ValueError("missing scheduler coverage")
     windows = []
     for a, b in pairwise(samples):
         elapsed = b.time - a.time
-        if not (0 < elapsed <= 2_000_000_000 and 0 <= a.wait <= b.wait
-                and a.cpus == b.cpus > 0 and isfinite(b.load) and b.load >= 0):
-            raise ValueError("invalid scheduler sample")
+        if not 0 < elapsed <= 1_000_000_000 or a.cpus != b.cpus:
+            raise ValueError("instrumentation not ready, invalid scheduler interval")
+        window = Interval(a.time, elapsed, *delta(a.receiver, b.receiver),
+                          *delta(a.xvfb, b.xvfb), b.load, b.cpus)
         if a.time < last and b.time > first:
-            windows.append(Interval(a.time, elapsed, b.wait - a.wait, b.load, b.cpus))
+            windows.append(window)
     return windows
 
 
@@ -50,12 +86,14 @@ def stage(windows, arrival):
 def summary(windows, strict):
     contended = any(w.contended for w in windows)
     if contended and strict:
-        raise ValueError("contended receiver UI thread, stop competing CPU workloads and rerun")
+        raise ValueError("contended receiver or Xvfb thread, stop competing CPU workloads and rerun")
     return {
         "contended": contended,
-        "ui_wait_limit_percent": LIMIT_PERCENT,
-        "ui_wait_peak_percent": max(w.wait * 100 / w.duration for w in windows),
-        "ui_wait_ns": sum(w.wait for w in windows),
+        "thread_wait_limit_percent": LIMIT_PERCENT,
+        "receiver_peak_percent": max(w.receiver_max * 100 / w.duration for w in windows),
+        "xvfb_peak_percent": max(w.xvfb_max * 100 / w.duration for w in windows),
+        "thread_wait_max_ns": max(max(w.receiver_max, w.xvfb_max) for w in windows),
+        "total_wait_ns": sum(w.receiver_total + w.xvfb_total for w in windows),
         "sampled_ns": sum(w.duration for w in windows),
         "load1_peak": max(w.load for w in windows),
         "cpu_count": windows[0].cpus,
