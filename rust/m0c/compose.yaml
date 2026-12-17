@@ -11,7 +11,7 @@ services:
       retries: 60
   convex:
     image: ghcr.io/get-convex/convex-backend@sha256:b756b06641d15a55b5ec0692897ce5ad3715ddccfd02e1e213621e9e764255c8
-    entrypoint: ["/bin/sh", "-ec", "cp /clock/time /tmp/identity-clock && exec ./run_backend.sh"]
+    entrypoint: ["/bin/sh", "-ec", "cp /clock/time /tmp/identity-clock && LD_PRELOAD=/clock/libfaketime.so.1 exec ./run_backend.sh"]
     depends_on:
       pg:
         condition: service_healthy
@@ -23,7 +23,6 @@ services:
       CONVEX_SITE_ORIGIN: http://127.0.0.1:3211
       DISABLE_BEACON: "1"
       DO_NOT_REQUIRE_SSL: "1"
-      LD_PRELOAD: /clock/libfaketime.so.1
       FAKETIME_TIMESTAMP_FILE: /tmp/identity-clock
       FAKETIME_DONT_FAKE_MONOTONIC: "1"
       FAKETIME_NO_CACHE: "1"
