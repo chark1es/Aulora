@@ -9,7 +9,7 @@ warning[license-not-encountered]: license was not encountered
 licenses ok
 
 cargo xtask license-drift
-684 third-party packages, 16 component records, 68 asset files. No drift.
-065738847f836c024b1fb7bc9a23cddd7f1d50192cffb168a0fa7f1c33fc3c48  Cargo.lock
+777 third-party packages, 28 component records, 68 asset files. No drift.
+ff92caa0147f6fde626544c047440f3aa30a7de53ba81a570c1838daed49156a  Cargo.lock
 1f7df5c050fe4830a36c51b306123c5037a1338e18e361493a923b1649b22465  deny.toml
-3998cfbc0ac198167ccdbe04f28e402d3278024a372fbb78d647001fdefdf8b6  licenses/inventory.toml
+ca928816d05fa80edd5541f73a016a080340b41c592449992556511ba24fbe4f  licenses/inventory.toml

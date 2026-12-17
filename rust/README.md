@@ -1,4 +1,4 @@
-# Aulora desktop shell · M0a
+# Aulora desktop shell · M0a and M0b
 
 Run commands in `rust/`. Rustup selects Rust 1.100.0. The desktop uses
 [GPUI](https://docs.rs/gpui/0.3.0/gpui/) and
@@ -22,6 +22,14 @@ cargo install --locked cargo-deny --version 0.22.3
 cargo deny check licenses
 cargo xtask license-drift
 ```
+
+## Private Design stream · M0b
+
+The shell defaults to the unchanged offline fixture. Leave `M0B_ORIGIN`
+unset for every M0a run. The [server runbook](server/README.md) covers
+the opt-in synthetic composer, Linux harness, D11 and six-direction
+reference procedure. The [Linux result](evidence/m0b/report.json)
+uses two Xvfb screens and is diagnostic only.
 
 ## Controls and scope
 
@@ -63,7 +71,7 @@ reference hardware remains an open risk.
 
 ## Qualification status
 
-**Checkpoint A stays blocked.** No reference desktop, native reader or platform
+**M0a qualification remains open.** No reference desktop, native reader or platform
 IME pass has been recorded. The committed D10 baseline is verified separately
 from each build. The native runs still need a clean checkout of the exact
 port revision and its own build manifest. Cross-checking Rust types cannot
@@ -649,7 +657,7 @@ limit also applies to the ten-second calibration, whose deliberate pause is
 exempt from the five-minute performance gates. Render time spans
 GPUI shell render entry through layout and final canvas paint. Each run must
 pass independently, with both license checks and unchanged D10 inputs.
-The owner decides Checkpoint A.
+The owner deferred review of these results on 17 December 2026.
 
 ### 5. Replay the interaction cases
 
