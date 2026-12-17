@@ -78,7 +78,9 @@ def verify_inputs():
 
 
 def verify_gpui(inputs):
-    report = working_bytes(GPUI).decode()
+    report = git("show", f"HEAD:rust/{GPUI}")
+    if working_bytes(GPUI) != report.encode():
+        raise ValueError("stale gpui.txt: working copy differs from HEAD")
     builds = re.findall(r"^Build commit ([0-9a-f]{40})$", report, re.MULTILINE)
     if len(builds) != 1 or f"Inputs commit {inputs}" not in report.splitlines():
         raise ValueError("stale gpui.txt: expected one build revision and the current inputs commit")
@@ -88,6 +90,7 @@ def verify_gpui(inputs):
     except ValueError as error:
         raise ValueError(f"stale gpui.txt: cannot verify build ancestor {build}") from error
     changed = git("diff", "--name-only", build, "--", *BUILD_PATHS).splitlines()
+    changed.extend(git("ls-files", "--others", "--exclude-standard", "--", *BUILD_PATHS).splitlines())
     if changed:
         raise ValueError(f"stale gpui.txt: build inputs changed since {build}: {', '.join(changed)}")
 

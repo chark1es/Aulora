@@ -160,11 +160,12 @@ and [evidence requirements](../docs/rust-redesign/architecture.md#reproducible-e
    `cargo test --locked --workspace --all-targets -- --nocapture` and refresh
    [gpui.txt](evidence/m0a/gpui.txt) from the results. Record the full
    `git rev-parse HEAD` as `Build commit` and the pin as `Inputs commit`.
-   The command-line `--verify` also flags a stale GPUI report when the pin
-   changes or the tracked Cargo configuration, toolchain, lockfile, apps,
-   crates or license workspace differ from that build. Evidence-only commits
-   leave the report current. Re-run the GPUI checks after a shell change even
-   when it does not require a new pin.
+   The command-line `--verify` checks the GPUI report at HEAD and requires
+   an identical working copy. The report goes stale if the input pin changes
+   or if the Cargo configuration, toolchain, lockfile, apps, crates or license
+   workspace differ from the build. This includes untracked files unless Git
+   ignores them. Evidence-only commits leave the report current. Re-run the
+   GPUI checks after a shell change even when it does not require a new pin.
 2. Use one primary display, fixed **60 Hz**, default text size, no adaptive
    refresh. Use an external display if necessary. Verify **1440 × 900 logical points at scale 2**
    on macOS and 1440 × 900 logical pixels at scale 1 on Windows and Linux.

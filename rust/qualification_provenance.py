@@ -10,8 +10,8 @@ from contextlib import redirect_stderr
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-import qualify
 import qualification_inputs
+import qualify
 
 
 def publish_fixture(root, data):
@@ -92,16 +92,31 @@ class Provenance(unittest.TestCase):
 
     def test_gpui_report_tracks_build_sources_and_inputs(self):
         build, inputs = "a" * 40, "b" * 40
-        report = f"Build commit {build}\nInputs commit {inputs}\n".encode()
-        with (patch.object(qualification_inputs, "working_bytes", return_value=report),
-              patch.object(qualification_inputs, "git", return_value="") as git):
+        report = f"Build commit {build}\nInputs commit {inputs}\n"
+        with (patch.object(qualification_inputs, "working_bytes", return_value=report.encode()),
+              patch.object(qualification_inputs, "git") as git):
+            git.side_effect = [report, "", "", ""]
             qualification_inputs.verify_gpui(inputs)
-            git.assert_called_with("diff", "--name-only", build, "--", *qualification_inputs.BUILD_PATHS)
-            git.return_value = "rust/crates/ui-gpui/src/document.rs\n"
-            with self.assertRaisesRegex(ValueError, "stale gpui.txt.*document.rs"):
-                qualification_inputs.verify_gpui(inputs)
+            git.assert_any_call("diff", "--name-only", build, "--", *qualification_inputs.BUILD_PATHS)
+            git.assert_called_with("ls-files", "--others", "--exclude-standard", "--", *qualification_inputs.BUILD_PATHS)
+            for tracked, untracked in [("rust/crates/ui-gpui/src/document.rs", ""), ("", "apps/new.rs")]:
+                git.side_effect = [report, "", tracked, untracked]
+                with self.subTest(path=tracked or untracked):
+                    with self.assertRaisesRegex(ValueError, "stale gpui.txt") as error:
+                        qualification_inputs.verify_gpui(inputs)
+                    self.assertIn(tracked or untracked, str(error.exception))
+            git.side_effect = [report]
             with self.assertRaisesRegex(ValueError, "stale gpui.txt.*inputs commit"):
                 qualification_inputs.verify_gpui("c" * 40)
+
+    def test_gpui_report_must_match_head_even_when_working_copy_looks_current(self):
+        inputs = "b" * 40
+        report = f"Build commit {'a' * 40}\nInputs commit {inputs}\n"
+        with (patch.object(qualification_inputs, "working_bytes", return_value=report.encode()),
+              patch.object(qualification_inputs, "git", return_value=report + "committed notes\n") as git):
+            with self.assertRaisesRegex(ValueError, "stale gpui.txt.*HEAD"):
+                qualification_inputs.verify_gpui(inputs)
+            git.assert_called_once_with("show", "HEAD:rust/evidence/m0a/gpui.txt")
 
     def test_minimum_python_version(self):
         with patch.object(sys, "version_info", (3, 11)), self.assertRaisesRegex(SystemExit, "Python 3.12"):
