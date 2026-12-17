@@ -7,6 +7,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
@@ -161,7 +162,7 @@ def native(binary, sender):
 
 
 @contextmanager
-def isolated_display():
+def isolated_display(timeout=180):
     # The Linux GPUI test process holds a shared lock on this same directory.
     # Wait before touching any output or starting the diagnostic clocks.
     import fcntl
@@ -169,7 +170,18 @@ def isolated_display():
     directory = Path(__file__).resolve().parents[1] / "crates/ui-gpui"
     descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError as error:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(
+                        f"GPUI lock timed out after {timeout}s. Stop aulora-ui-gpui tests "
+                        "or another m0b/run.py in this checkout."
+                    ) from error
+                time.sleep(.1)
         yield
     finally:
         os.close(descriptor)

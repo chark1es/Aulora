@@ -83,17 +83,40 @@ fn screenshot() {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn shared_display() -> std::io::Result<std::fs::File> {
+    use std::time::{Duration, Instant};
+
+    let directory = std::fs::File::open(env!("CARGO_MANIFEST_DIR"))?;
+    let deadline = Instant::now() + Duration::from_secs(180);
+    loop {
+        match directory.try_lock_shared() {
+            Ok(()) => return Ok(directory),
+            Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "GPUI lock timed out after 180s. Stop m0b/run.py in this checkout.",
+                ));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
 pub(super) fn shell() -> (VisualTestContext, Entity<Shell>) {
     // Linux Xvfb diagnostics take the exclusive side of this lock. Keep the
     // shared side for the test process so parallel tests can still overlap.
     #[cfg(target_os = "linux")]
     {
-        static SUITE: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
-        SUITE.get_or_init(|| {
-            let directory = std::fs::File::open(env!("CARGO_MANIFEST_DIR")).unwrap();
-            directory.lock_shared().unwrap();
-            directory
-        });
+        static SUITE: std::sync::OnceLock<std::io::Result<std::fs::File>> =
+            std::sync::OnceLock::new();
+        SUITE
+            .get_or_init(shared_display)
+            .as_ref()
+            .expect("GPUI test directory lock");
     }
     let mut cx = TestAppContext::build_with_text_system(
         TestDispatcher::new(0),

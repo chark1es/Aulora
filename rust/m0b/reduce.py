@@ -4,12 +4,13 @@ from collections import Counter, defaultdict
 from itertools import pairwise
 from math import ceil
 
+from contention import intervals, stage, summary
 from fixture import fixture
 from proxy import require
 
 MS = 1_000_000
 TAGS = {"entry", "probe", "delivery", "insert", "ack", "visible", "paint", "screen", "conversion",
-        "submit", "present", "discard", "ready", "disconnect", "capture-error"}
+        "scheduler", "scheduler-unavailable", "submit", "present", "discard", "ready", "disconnect", "capture-error"}
 
 
 def records(path):
@@ -183,7 +184,16 @@ def direction(sender):
     return sender, "theo" if sender == "mira" else "mira"
 
 
-def receiver_stages(log, joins, ids, out):
+def receiver_stages(log, joins, ids, out, diagnostic=True):
+    if not diagnostic and log.get("scheduler-unavailable") in ([["macos"]], [["windows"]]):
+        require(not log.get("scheduler"), "conflicting scheduler evidence")
+        return {}
+    first = min(int(row[2]) for row in log["delivery"])
+    last = max(join[0] for join in joins.values())
+    windows = intervals(log.get("scheduler", []), first, last)
+    metrics = {"contention": summary(windows, strict=not diagnostic)}
+    if not diagnostic:
+        return metrics
     # All three timestamps use the receiver's monotonic clock. Match the
     # exact frame selected by displays(), even when a row spans many frames.
     deliveries = unique(log["delivery"])
@@ -195,10 +205,10 @@ def receiver_stages(log, joins, ids, out):
         require(frame in paints, "missing receiver paint")
         paint = int(paints[frame][0])
         require(int(arrival) <= paint <= screen, "receiver clock order")
-        rows.append((key, paint - int(arrival), screen - paint))
+        rows.append((key, paint - int(arrival), screen - paint, *stage(windows, int(arrival))))
     write(out / "stages.csv", rows)
     rank = ceil(len(rows) * 0.95) - 1
-    return {"delivery_to_paint_p95_ms": sorted(row[1] for row in rows)[rank] / MS,
+    return {**metrics, "delivery_to_paint_p95_ms": sorted(row[1] for row in rows)[rank] / MS,
             "paint_to_screen_p95_ms": sorted(row[2] for row in rows)[rank] / MS}
 
 
@@ -214,6 +224,6 @@ def report(out, diagnostic, sender):
     require(all(row[2] != "0" for row in logs[1]["insert"]), "unexpected optimistic row")
     p95 = latency(ids, logs, joins, out, diagnostic)
     require(diagnostic or p95 <= 200, "reference latency exceeded 200 ms")
-    stages = receiver_stages(logs[1], joins, ids, out) if diagnostic else {}
+    stages = receiver_stages(logs[1], joins, ids, out, diagnostic)
     return {**stages, "sender": sender, "receiver": names[1], "deliveries_each": len(ids), "displays_each": len(joins), "duplicate_displays": 0,
             "p95_ms_including_error": p95, "diagnostic": diagnostic}

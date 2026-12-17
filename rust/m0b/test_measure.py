@@ -62,6 +62,8 @@ class Evidence(unittest.TestCase):
         with isolated_display(), self.assertRaises(BlockingIOError):
             fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
         fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        with self.assertRaisesRegex(TimeoutError, "Stop aulora-ui-gpui"), isolated_display(timeout=0):
+            self.fail("shared lock ignored")
 
     def test_receiver_stages_use_presented_frame(self):
         from pathlib import Path
@@ -69,13 +71,14 @@ class Evidence(unittest.TestCase):
 
         from reduce import receiver_stages
 
-        log = {"delivery": [["id", "1", "100"]], "paint": [["6", "120"], ["7", "180"]]}
+        log = {"delivery": [["id", "1", "100"]], "scheduler": [[0, 10, 2, 4], [200, 30, 3, 4]],
+               "paint": [["6", "120"], ["7", "180"]]}
         joins = {"id": (200, 0, "1", "1", "7")}
         with TemporaryDirectory() as tmp:
             out = Path(tmp)
             result = receiver_stages(log, joins, ["id"], out)
             self.assertEqual(result["delivery_to_paint_p95_ms"], 0.00008)
-            self.assertEqual((out / "stages.csv").read_text(), "id,80,20\n")
+            self.assertEqual((out / "stages.csv").read_text(), "id,80,20,0,200,20,3.0,4,0\n")
             log["paint"].pop()
             with self.assertRaisesRegex(ValueError, "missing receiver paint"):
                 receiver_stages(log, joins, ["id"], out)

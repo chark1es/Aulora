@@ -473,9 +473,9 @@ async fn confirmed_save_sends_on_normal_tick() -> Result<()> {
     let ready = serde_json::to_string(&crate::Reply::Ready { cursor: 0 })?;
     peer.send(crate::Message::Text(ready.into())).await?;
     assert!(matches!(rx.recv().await, Some(Update::Online(true))));
-    // Span several ticks and the first 100 ms retry deadline without sending.
+    // An erroneous exponential backoff would poll at 0, 100, 300 and 700 ms.
     assert!(
-        timeout(Duration::from_millis(150), peer.next())
+        timeout(Duration::from_millis(350), peer.next())
             .await
             .is_err()
     );
@@ -484,8 +484,8 @@ async fn confirmed_save_sends_on_normal_tick() -> Result<()> {
         journal.faults.clear();
         assert!(journal.confirm_save()?);
     }
-    // Allow scheduling jitter around the 20 ms tick, well below the next retry.
-    timeout(Duration::from_millis(60), expect_original_send(&mut peer)).await??;
+    // Allow jitter around the 20 ms tick, before that 700 ms poll or a 600 ms resend.
+    timeout(Duration::from_millis(250), expect_original_send(&mut peer)).await??;
     drop(rx);
     task.await??;
     drop(outbox);

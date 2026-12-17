@@ -56,6 +56,35 @@ WSS connection resumes at 999 and validates delivery of row 1,000. The
 harness temporarily removes Theo's grant to check live revocation and
 replay denial, then restores it in the disposable database.
 
+### Receiver CPU contention
+
+Linux captures resolve `/proc/thread-self` on the GPUI receiver thread.
+Once per second a separate sampler reads the second field of that thread’s
+`/proc/<pid>/task/<tid>/schedstat`, the host one-minute load average and
+the number of online logical CPUs (counted at startup). Use a kernel with
+scheduler statistics enabled. Keep sampling through the first sample after
+the last displayed message. Missing coverage or gaps over two seconds fail
+reduction. Windows and macOS reference receivers explicitly log that Linux
+scheduler statistics are unavailable.
+
+For each interval overlapping first delivery through last display, divide
+the increase in runnable wait by elapsed time. **Over 10% in any interval**
+means the UI lost roughly a full 100 ms send period in one second. This
+catches short stalls even when the whole-run average is low. Host load
+provides context because it can include I/O waits and activity on other
+cores. Diagnostics retain the run with `contention.contended` set to true.
+Strict provenance recomputes the signal and rejects contention, as does
+reference reduction. Stop competing workloads, including tests in other
+checkouts, before repeating. The same-checkout GPUI test and Xvfb locks
+time out after 180 seconds.
+
+The report gives total UI wait and sampled duration in nanoseconds, peak
+wait percentage, threshold, peak one-minute load and CPU count. Each
+`stages.csv` row contains the ID, delivery-to-paint and paint-to-screen
+durations, then the sampling interval containing delivery. Its fields are
+start, duration, UI wait (all times in nanoseconds), ending load, CPU count
+and a 0/1 contention flag. Several deliveries can share an interval.
+
 ## Manual composer
 
 Start `target/debug/aulora-server` with a fresh DATABASE_URL. In a second

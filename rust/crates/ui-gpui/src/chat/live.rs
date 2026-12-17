@@ -3,6 +3,8 @@ use aulora_sync::{Live, State, Update};
 use std::{collections::HashMap, time::Duration};
 
 mod delivery;
+#[cfg(target_os = "linux")]
+mod scheduler;
 #[cfg(test)]
 mod tests;
 pub(super) use delivery::Link;
@@ -27,6 +29,12 @@ impl Connection {
     }
     fn start(client: Live, cx: &mut Context<Shell>) -> Self {
         let diagnostic = client.measure && std::env::var_os("M0B_XVFB").is_some();
+        if client.measure && std::env::var_os("M0B_START").is_none() {
+            #[cfg(target_os = "linux")]
+            scheduler::start();
+            #[cfg(not(target_os = "linux"))]
+            eprintln!("scheduler-unavailable,{}", std::env::consts::OS);
+        }
         #[cfg(target_os = "linux")]
         if diagnostic {
             std::thread::spawn(read_screen);

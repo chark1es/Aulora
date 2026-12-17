@@ -6,6 +6,8 @@ import subprocess
 from hashlib import sha256
 from pathlib import Path
 
+from contention import verify_contention
+
 ROOT = Path(__file__).resolve().parents[1]
 REPORT = "evidence/m0b"
 INPUTS = (".cargo", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml",
@@ -73,7 +75,7 @@ def check_manifest(build, manifest):
         raise ValueError("diagnostic executable manifest mismatch")
 
 
-def verify_run(sender, local=False):
+def verify_run(sender, local=False, strict=False):
     out = ROOT / ("target/m0b" if local else REPORT) / sender
     source = ((out / "build.json").read_text() if local
               else git("show", f"HEAD:rust/{REPORT}/{sender}/build.json"))
@@ -87,6 +89,8 @@ def verify_run(sender, local=False):
     report = json.loads((out / "report.json").read_text())
     if report["sender"] != sender or report["diagnostic"] is not True:
         raise ValueError("wrong diagnostic direction or classification")
+    receiver = "theo" if sender == "mira" else "mira"
+    verify_contention(out, receiver, report, strict)
     return manifest
 
 
@@ -101,8 +105,8 @@ def verify_executables(expected, strict=False):
 
 
 def verify(strict=False, local_capture=None):
-    manifest = verify_run("mira")
-    if manifest != verify_run("theo"):
+    manifest = verify_run("mira", strict=strict)
+    if manifest != verify_run("theo", strict=strict):
         raise ValueError("directions used different builds")
     revision = manifest["commit"]
     if not re.fullmatch("[0-9a-f]{40}", revision):
@@ -115,7 +119,7 @@ def verify(strict=False, local_capture=None):
             raise ValueError(f"stale M0b evidence since {base}")
     if local_capture:
         # A different build host cannot reproduce path-dependent debug binaries.
-        manifest = verify_run(local_capture, local=True)
+        manifest = verify_run(local_capture, local=True, strict=strict)
     verify_executables(manifest["binaries"], strict)
     print(f"archived build {revision}, verified executables for {manifest['commit']}")
 

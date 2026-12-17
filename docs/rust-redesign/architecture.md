@@ -722,6 +722,19 @@ The running client clears the view and blocks sending. If any purge or
 marker step fails, it logs an error and shows “Couldn't confirm local data
 was cleared”, even if the tombstone or fallback truncation succeeded.
 
+### Open M0b product risk · rendering under CPU load
+
+The [software-rendered receiver](../../rust/evidence/m0b/README.md#superseded-runs-and-diagnosis)
+took 715 ms from delivery to the first visible frame for one message.
+In a separate controlled CPU contention test, send-to-remote-paint p95
+rose from 78 ms to 289 ms during contention and returned to 80 ms afterward.
+Users running other applications may see a backlog even when delivery is prompt.
+
+Before M3, measure both stages on reference hardware at idle and with
+reproducible background CPU load. Compare GPU and software rendering,
+coalescing message inserts into one frame and raising render priority.
+Report the loaded window separately from the full run and the idle baseline.
+
 ### Backend benchmark
 
 At M2 measure p95 and p99 time from calling `revoke_access` to successful
