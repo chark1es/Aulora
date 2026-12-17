@@ -1,13 +1,15 @@
 // Installed only in the disposable archive of the tag. Admin-only test fixture.
-import { internalAction, internalMutation } from "./_generated/server";
-import { internal } from "./_generated/api";
-import { v, ConvexError } from "convex/values";
+
 import { Permission } from "@aulora/core";
+import { ConvexError, v } from "convex/values";
+import { jwtVerify } from "jose";
+import { internal } from "./_generated/api";
+import { internalAction, internalMutation } from "./_generated/server";
 import { createAuth } from "./auth";
-import { sealBytes, sealString } from "./lib/sse";
+import { pruneExpiredBans } from "./lib/bans";
 import { requireChannelAccessForUser } from "./lib/channels";
 import { loadPermissionContext, workspacePermissions } from "./lib/permissions";
-import { pruneExpiredBans } from "./lib/bans";
+import { openBytes, openString, sealBytes, sealString } from "./lib/sse";
 
 export const clock = internalMutation({ args: {}, handler: async () => Date.now() });
 
@@ -40,8 +42,29 @@ export const initialize = internalMutation({
 
 // Supply the deterministic profile at Better Auth's OAuth adapter boundary.
 export const linked = internalAction({
-  args: { name: v.string(), email: v.string(), subject: v.string() },
-  handler: async (ctx, { name, email, subject }) => {
+  args: { token: v.string() },
+  handler: async (ctx, { token }) => {
+    const secret = process.env.OIDC_CLIENT_SECRET;
+    if (
+      !secret ||
+      process.env.OIDC_DISPLAY_NAME !== "Ridgeline" ||
+      process.env.OIDC_ISSUER !== "https://oidc.example.test"
+    )
+      throw Error("invalid provider");
+    const { payload } = await jwtVerify(token, new TextEncoder().encode(secret), {
+      algorithms: ["HS256"],
+      issuer: process.env.OIDC_ISSUER,
+      audience: "identity",
+      requiredClaims: ["sub", "iat", "exp"],
+    });
+    const { name, email, sub: subject } = payload;
+    if (
+      payload.email_verified !== true ||
+      typeof name !== "string" ||
+      typeof email !== "string" ||
+      !subject
+    )
+      throw Error("invalid profile");
     const { internalAdapter } = await createAuth(ctx).$context;
     const { user } = await internalAdapter.createOAuthUser(
       { name, email, emailVerified: true },
@@ -111,10 +134,17 @@ const payload = {
   channelId: v.id("channels"),
   authorId: v.string(),
 };
+async function sha(bytes: Uint8Array<ArrayBuffer>) {
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  return Array.from(hash, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 function options(version: string) {
+  const { AULORA_ENCRYPTION_KEY } = process.env;
+  if (!AULORA_ENCRYPTION_KEY) throw Error("missing fixture key");
   return {
     env: {
-      AULORA_ENCRYPTION_KEY: process.env.AULORA_ENCRYPTION_KEY,
+      AULORA_ENCRYPTION_KEY,
       AULORA_ENCRYPTION_KEY_VERSION: version,
     },
   };
@@ -132,7 +162,7 @@ export const file = internalAction({
     );
     const storageId = await ctx.storage.store(new Blob([sealed]));
     await ctx.storage.delete(sealedStorageId);
-    return ctx.runMutation(internal.identity.insertFile, {
+    const id = await ctx.runMutation(internal.identity.insertFile, {
       storageId,
       sealedStorageId,
       channelId,
@@ -140,6 +170,14 @@ export const file = internalAction({
       sizeBytes: bytes.length,
       keyVersion: version,
     });
+    const stored = await ctx.storage.get(storageId);
+    if (!stored) throw Error("missing object");
+    const restored = await openBytes(
+      { scope: "file.bytes", recordId: sealedStorageId },
+      new Uint8Array(await stored.arrayBuffer()),
+      options(version),
+    );
+    return { id, digest: await sha(restored) };
   },
 });
 
@@ -163,13 +201,19 @@ export const body = internalMutation({
       plain,
       options(version),
     );
-    return ctx.db.insert("messages", {
+    const id = await ctx.db.insert("messages", {
       authorId,
       channelId,
       ciphertext,
       attachmentIds,
       mentionUserIds: [],
     });
+    const restored = await openString(
+      { scope: "message", recordId: channelId },
+      ciphertext,
+      options(version),
+    );
+    return { id, digest: await sha(new TextEncoder().encode(restored)) };
   },
 });
 

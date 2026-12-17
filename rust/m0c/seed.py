@@ -5,7 +5,7 @@ import secrets
 from urllib.parse import parse_qs, urlparse
 from urllib.request import Request, urlopen
 
-from fixture import NOW, plaintext
+from fixture import NOW, PROVIDER, canonical, plaintext
 
 
 def post(url, data, **headers):
@@ -74,6 +74,32 @@ def local(stack, user):
     return result["user"]["id"]
 
 
+def ridgeline(user, secret):
+    """Local synthetic issuer. Sign a short-lived, audience-bound OIDC ID token."""
+
+    def encode(data):
+        return base64.urlsafe_b64encode(data).rstrip(b"=")
+
+    now = NOW // 1000
+    header = encode(canonical({"alg": "HS256", "typ": "JWT"}))
+    claims = encode(
+        canonical(
+            {
+                "iss": PROVIDER["issuer"],
+                "sub": user["subject"],
+                "aud": "identity",
+                "iat": now,
+                "exp": now + 60,
+                "email_verified": True,
+                "email": user["email"],
+                "name": user["id"],
+            }
+        )
+    )
+    body = header + b"." + claims
+    return (body + b"." + encode(hmac.digest(secret.encode(), body, "sha256"))).decode()
+
+
 def accounts(stack, fixture):
     ids = {}
     for user in fixture["accounts"]:
@@ -83,9 +109,7 @@ def accounts(stack, fixture):
                 stack,
                 "linked",
                 "action",
-                name=name,
-                email=user["email"],
-                subject=user["subject"],
+                token=ridgeline(user, stack.oidc_secret),
             )
         else:
             uid = local(stack, user)
@@ -104,7 +128,8 @@ def accounts(stack, fixture):
 
 
 def seed(stack, fixture):
-    if abs(call(stack, "clock") - NOW) > 2:
+    stack.reset = int(call(stack, "clock"))
+    if abs(stack.reset - NOW) > 2:
         raise ValueError("wrong source clock")
     call(stack, "initialize")
     ids = accounts(stack, fixture)
@@ -119,6 +144,7 @@ def seed(stack, fixture):
         readers=selected("private"),
         denied=list(ids.values())[22:42],
     )
+    stack.digests = {}
     files = {}
     bodies = {}
     for kind, dest in (("file", files), ("body", bodies)):
@@ -131,7 +157,11 @@ def seed(stack, fixture):
             }
             if kind == "body":
                 args["attachmentIds"] = list(files.values())[i : i + 1]
-            dest[row["id"]] = call(
+            result = call(
                 stack, kind, "action" if kind == "file" else "mutation", **args
             )
+            if result["digest"] != row["digest"]:
+                raise ValueError("source digest mismatch")
+            dest[row["id"]] = result["id"]
+            stack.digests[row["id"]] = result["digest"]
     return dict(ids=ids, files=files, bodies=bodies, **resource)

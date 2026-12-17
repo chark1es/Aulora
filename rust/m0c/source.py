@@ -61,7 +61,8 @@ def project(tmp):
 
 
 class Stack:
-    def __init__(self, tmp):
+    def __init__(self, tmp, reference):
+        self.reference = reference
         self.path = project(tmp)
         clock = tmp / "clock"
         clock.mkdir()
@@ -81,6 +82,7 @@ class Stack:
             "INSTANCE_SECRET": secrets.token_hex(32),
         }
         self.name = "identity" + secrets.token_hex(6)
+        self.oidc_secret = secrets.token_hex(32)
         self.keys = {
             "auth": secrets.token_hex(32),
             "kek": base64.b64encode(os.urandom(32)).decode(),
@@ -97,6 +99,7 @@ class Stack:
             ["node_modules/.bin/convex", *args],
             env=self.env,
             cwd=self.path,
+            check=False,
             capture_output=True,
             text=True,
         )
@@ -105,14 +108,19 @@ class Stack:
         return result.stdout
 
     def start(self):
+        if self.reference:
+            self.reference.prepare(self)
         self.compose("up", "-d")
 
         def address(service, port):
             return self.compose("port", service, str(port))
 
-        self.db = f"postgres://postgres:{self.pg}@{address('pg', 5432)}/postgres"
+        pg = address("pg", 5432)
+        self.db = f"postgres://postgres:{self.pg}@{pg}/postgres"
         url = "http://" + address("convex", 3210)
         self.site = "http://" + address("convex", 3211)
+        if self.reference:
+            self.reference.forward([pg, url[7:], self.site[7:]])
         for _ in range(60):
             try:
                 with urlopen(url + "/version", timeout=2):
@@ -132,6 +140,8 @@ class Stack:
         pending = self.clock.with_suffix(".next")
         pending.write_text(stamp.replace("T", " ").rstrip("Z"))
         pending.replace(self.clock)
+        if self.reference:
+            self.reference.set_clock(self.clock.read_text())
         time.sleep(0.5)
 
     def deploy(self):
@@ -145,7 +155,7 @@ class Stack:
             "OIDC_CLIENT_ID": "identity",
             "OIDC_DISCOVERY_URL": PROVIDER["issuer"]
             + "/.well-known/openid-configuration",
-            "OIDC_CLIENT_SECRET": secrets.token_hex(32),
+            "OIDC_CLIENT_SECRET": self.oidc_secret,
         }
         path = self.path / "settings"
         path.write_text("".join(f"{k}={v}\n" for k, v in env.items()))
@@ -155,10 +165,14 @@ class Stack:
 
 
 @contextmanager
-def source(tmp):
-    stack = Stack(tmp)
+def source(tmp, reference):
+    stack = Stack(tmp, reference)
     try:
         stack.start()
         yield stack
     finally:
-        stack.compose("down", "-v", "--timeout", "2")
+        try:
+            stack.compose("down", "-v", "--timeout", "2")
+        finally:
+            if reference and hasattr(reference, "directory"):
+                reference.close()

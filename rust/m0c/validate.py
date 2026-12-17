@@ -1,0 +1,140 @@
+"""Reconcile the sanitized report independently of the import process."""
+
+import re
+from collections import Counter
+
+from fixture import NOW, PROVIDER, verified
+from snapshot import AUTH, check
+from source import REV, TAG
+
+COUNTS = {
+    "bans": 20,
+    "bodies": 100,
+    "files": 50,
+    "identities": 100,
+    "members": 100,
+    "local": 60,
+    "linked": 40,
+    "owners": 2,
+    "factors": 10,
+    "sessions": 0,
+    "duplicates": 0,
+}
+
+
+def expected_user(user):
+    local = "subject" not in user
+    ban = user.get("ban")
+    if ban:
+        ban = {"expiresAt": None} | ban
+    return {
+        "id": user["id"],
+        "email": user["email"],
+        "owner": user["owner"],
+        "ban": ban,
+        "issuer": None if local else PROVIDER["issuer"],
+        "subject": user.get("subject"),
+        "roles": ["@everyone"] + (["moderator"] if user["moderator"] else []),
+        "totp": user["totp"],
+        "passwordVerified": local,
+        "recovery": "preserved" if user["totp"] else None,
+    }
+
+
+def validate_export(manifest, digest):
+    check(
+        manifest["tag"] == TAG
+        and manifest["revision"] == REV
+        and manifest["version"] == 1,
+        "wrong version",
+    )
+    check(manifest["component"] == "typed-lockout-fields", "wrong schema")
+    check(
+        manifest["fixture"] == digest and manifest["provider"] == PROVIDER,
+        "wrong fixture",
+    )
+    expected = {
+        "bans": 20,
+        "members": 100,
+        "messages": 100,
+        "files": 50,
+        "_storage": 50,
+        AUTH + "user": 100,
+        AUTH + "account": 100,
+        AUTH + "twoFactor": 10,
+        AUTH + "session": 60,
+        "channelMembers": 20,
+        "roles": 2,
+        "categories": 1,
+        "channels": 2,
+    }
+    check(expected.items() <= manifest["counts"].items(), "wrong inventory")
+    for field in ("sha256", "snapshot"):
+        check(re.fullmatch("[0-9a-f]{64}", manifest[field]), "invalid digest")
+
+
+def validate_import(report):
+    digest = report["export"]["sha256"]
+    check(
+        report["interrupted"] == 50 and report["rejects"] == [],
+        "unexpected import results",
+    )
+    check(
+        report["rejectedInput"][0]["input"] != digest
+        and len(report["rejectedInput"]) == 1,
+        "changed input was not rejected",
+    )
+
+    def log(mode, start, end):
+        events = [{"input": digest, "mode": mode}, {"start": start}]
+        return events + [{"committed": n} for n in range(start + 10, end + 1, 10)]
+
+    check(
+        report["logs"]
+        == [
+            log("interrupt", 0, 50),
+            log("resume", 50, 250),
+            log("resume", 250, 250),
+            [{"input": digest, "mode": "verify"}],
+        ],
+        "digest or checkpoint mismatch",
+    )
+
+
+def validate_policy(report, fixture):
+    groups = Counter()
+    for old, new, case in zip(
+        report["answers"], report["target"]["policy"], fixture["cases"], strict=True
+    ):
+        check(old["case"] == case and type(old["allow"]) is bool, "wrong case")
+        check(abs(old["source"] - case["at"]) <= 2, "source time mismatch")
+        method = "distinct arguments" if case["group"] == "attachment" else "mutation"
+        check(old["fresh"] == method, "missing fresh invocation")
+        check(new == {"at": old["source"], "allow": old["allow"]}, "policy mismatch")
+        groups[case["group"], old["allow"]] += 1
+    check(len(groups) == 10 and set(groups.values()) == {20}, "unbalanced decisions")
+
+
+def verify_run(report):
+    fixture, digest = verified()
+    validate_export(report["export"], digest)
+    validate_import(report)
+    check(abs(report["clocks"]["reset"] - NOW) <= 2, "wrong seed time")
+    target = report["target"]
+    check(
+        target["clock"] == NOW and target["counts"] == COUNTS, "wrong clock or counts"
+    )
+    check(
+        target["accounts"] == [expected_user(u) for u in fixture["accounts"]],
+        "account mismatch",
+    )
+    check(
+        report["sourceDigests"] == fixture["bodies"] + fixture["files"],
+        "wrong source digests",
+    )
+    expected = {
+        r["id"]: {"digest": r["digest"], "version": r["version"]}
+        for r in report["sourceDigests"]
+    }
+    check(target["digests"] == expected, "plaintext or version mismatch")
+    validate_policy(report, fixture)
