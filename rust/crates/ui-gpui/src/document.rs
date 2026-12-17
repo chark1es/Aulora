@@ -132,6 +132,15 @@ pub(super) fn disable(builder: &mut A11ySubtreeBuilder) {
         node.set_role_description("disabled");
     }
 }
+fn paragraph_popup(builder: &mut A11ySubtreeBuilder) {
+    let node = builder.parent_node();
+    node.set_has_popup(accesskit::HasPopup::Listbox);
+    #[cfg(test)]
+    if node.has_popup() == Some(accesskit::HasPopup::Listbox) {
+        mirror_id(node);
+        node.set_role_description("listbox");
+    }
+}
 fn format_button(
     tab: Tab,
     name: &'static str,
@@ -163,15 +172,7 @@ fn format_button(
             })
         })
         .when(glyph == "down", |x| {
-            x.a11y_synthetic_children(|builder| {
-                let node = builder.parent_node();
-                node.set_has_popup(accesskit::HasPopup::Listbox);
-                #[cfg(test)]
-                if node.has_popup() == Some(accesskit::HasPopup::Listbox) {
-                    mirror_id(node);
-                    node.set_role_description("listbox");
-                }
-            })
+            x.a11y_synthetic_children(paragraph_popup)
         })
         .h(s(7))
         .min_w(s(7))

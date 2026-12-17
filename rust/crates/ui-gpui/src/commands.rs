@@ -66,19 +66,7 @@ impl Shell {
             self.memory.insert(p, h);
         }
     }
-    fn close_tab(&mut self, tab: Tab, w: &Window, cx: &App) -> FocusHandle {
-        let owner = self.workspace.root().owner(tab).unwrap();
-        let old = self.workspace.root().leaf(owner).unwrap();
-        let index = old.tabs().iter().position(|x| *x == tab).unwrap();
-        let active = old.active() == tab;
-        let strip = self.focused_tab(w).is_some();
-        if let Node::Split { ratio, .. } = self.workspace.root() {
-            self.saved_ratio = *ratio;
-        }
-        if !self.workspace.close(tab) {
-            self.detached = true;
-            return self.open_button.clone();
-        }
+    fn forget_tab(&mut self, tab: Tab) {
         self.mru.retain(|x| *x != tab);
         self.views.history.remove(&tab);
         self.views.hidden.remove(&tab);
@@ -99,6 +87,21 @@ impl Shell {
             self.views.closes.remove(&tab);
             self.views.routes.remove(&tab);
         }
+    }
+    fn close_tab(&mut self, tab: Tab, w: &Window, cx: &App) -> FocusHandle {
+        let owner = self.workspace.root().owner(tab).unwrap();
+        let old = self.workspace.root().leaf(owner).unwrap();
+        let index = old.tabs().iter().position(|x| *x == tab).unwrap();
+        let active = old.active() == tab;
+        let strip = self.focused_tab(w).is_some();
+        if let Node::Split { ratio, .. } = self.workspace.root() {
+            self.saved_ratio = *ratio;
+        }
+        if !self.workspace.close(tab) {
+            self.detached = true;
+            return self.open_button.clone();
+        }
+        self.forget_tab(tab);
         self.memory.remove(&owner);
         let leaf = self.workspace.current();
         if leaf.id != owner {
