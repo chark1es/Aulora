@@ -1,17 +1,27 @@
 use super::*;
 use aulora_sync::{Live, Update};
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
+
+mod delivery;
+#[cfg(test)]
+mod tests;
+pub(super) use delivery::Link;
 
 pub(crate) struct Connection {
     client: Live,
     keys: Vec<(String, String)>,
     frame: usize,
     diagnostic: bool,
+    link: Link,
+    pending: HashSet<String>,
+    failed: HashSet<String>,
 }
 
 impl Connection {
     pub(crate) fn open(cx: &mut Context<Shell>) -> Option<Self> {
-        let client = Live::open()?;
+        Live::open().map(|client| Self::start(client, cx))
+    }
+    fn start(client: Live, cx: &mut Context<Shell>) -> Self {
         let diagnostic = client.measure && std::env::var_os("M0B_XVFB").is_some();
         #[cfg(target_os = "linux")]
         if diagnostic {
@@ -28,12 +38,18 @@ impl Connection {
             }
         })
         .detach();
-        Some(Self {
+        Self {
             client,
             keys: vec![],
             frame: 0,
             diagnostic,
-        })
+            link: Link::Connecting,
+            pending: HashSet::new(),
+            failed: HashSet::new(),
+        }
+    }
+    fn index(&self, id: &str) -> Option<usize> {
+        self.keys.iter().position(|k| k.1 == id)
     }
     pub(crate) fn frame(&mut self, w: &mut Window) -> Option<Div> {
         if !self.client.measure {
@@ -94,47 +110,38 @@ fn read_screen() {
 }
 
 impl Shell {
-    pub(super) fn send_design(&mut self, tab: Tab, cx: &mut Context<Self>) {
-        let field = self.editor(tab).clone();
-        let input = field.read(cx);
-        if input.marked_range.is_some() || input.content.trim().is_empty() {
-            return;
-        }
-        if self
-            .live
-            .as_ref()
-            .is_some_and(|l| l.client.submit(input.content.to_string()))
-        {
-            field.update(cx, |f, cx| f.restore("".into(), cx));
-        } else {
-            self.announce("Message could not be queued", cx);
-        }
-    }
-
     fn poll_live(&mut self, cx: &mut Context<Self>) {
         trace::poll_live();
         while let Some(update) = self.live.as_mut().and_then(|l| l.client.next_update()) {
             match update {
-                Update::Reset(rows) => {
-                    self.clear_live(cx);
-                    for row in rows {
-                        self.insert_live(row, cx)
-                    }
-                }
+                Update::Reset(rows) => self.reset_live(rows, cx),
                 Update::Insert(row) => self.insert_live(row, cx),
-                Update::Failed => {
-                    self.announce("Message rejected. Check the session or operation ID.", cx)
-                }
+                Update::Failed(id) => self.fail_live(&id, cx),
                 Update::Denied => {
                     self.clear_live(cx);
-                    self.announce("Access denied", cx);
+                    self.set_link(Link::Denied, cx);
+                }
+                Update::Online(online) => {
+                    self.set_link(if online { Link::Online } else { Link::Offline }, cx)
                 }
             }
         }
     }
 
+    fn reset_live(&mut self, rows: Vec<aulora_sync::Row>, cx: &mut Context<Self>) {
+        // Sends still waiting for the worker keep their place after the snapshot.
+        let waiting = self.pending_rows();
+        self.clear_live(cx);
+        for row in rows.into_iter().chain(waiting) {
+            self.insert_live(row, cx)
+        }
+    }
+
     fn clear_live(&mut self, cx: &mut Context<Self>) {
-        self.live.as_mut().unwrap().keys.clear();
+        let live = self.live.as_mut().unwrap();
+        live.keys.clear();
+        live.pending.clear();
+        live.failed.clear();
         self.messages.clear();
         for (&tab, view) in &mut self.views.timelines {
             *view = Timeline::new(tab, &[], cx);
@@ -146,8 +153,16 @@ impl Shell {
         let live = self.live.as_mut().unwrap();
         let author = usize::from(row.author == "theo");
         let key = (row.author, row.id);
-        if live.keys.contains(&key) {
+        if let Some(index) = live.keys.iter().position(|k| *k == key) {
+            // The confirmed copy replaces the optimistic row in place.
+            if row.seq > 0 && live.pending.remove(&key.1) {
+                self.relabel(index);
+                cx.notify();
+            }
             return;
+        }
+        if row.seq == 0 && key.0 == live.client.author {
+            live.pending.insert(key.1.clone());
         }
         let index = self.messages.len();
         if live.client.measure {
@@ -157,7 +172,8 @@ impl Shell {
         let msg = Message {
             id: index + 2000,
             author,
-            time: "Live ".into(),
+            // M0b rows carry no timestamp, so the gutter stays empty.
+            time: "".into(),
             body: row.body.into(),
             attachment: false,
             reactions: false,
@@ -167,6 +183,7 @@ impl Shell {
             view.list.scroll_to_end();
         }
         self.messages.push(msg);
+        self.relabel(index);
         cx.notify();
     }
 

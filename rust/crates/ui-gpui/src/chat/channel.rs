@@ -195,14 +195,18 @@ impl Shell {
             .child(button("Emoji", "smile").stable(view_id(tab, "Emoji")))
             .child(button("Mention", "at").stable(view_id(tab, "Mention")))
             .child(spacer())
-            .child(if input.read(cx).content.trim().is_empty() {
-                disabled_button(view_id(tab, "Send"), "Send", "send")
-            } else {
-                button("Send", "send").stable(view_id(tab, "Send")).when(
-                    self.live.is_some() && self.views.routes[&tab] == DESIGN,
-                    |x| x.on_click(cx.listener(move |this, _, _, cx| this.send_design(tab, cx))),
-                )
-            })
+            .child(
+                if input.read(cx).content.trim().is_empty() || self.live_denied() {
+                    disabled_button(view_id(tab, "Send"), "Send", "send")
+                } else {
+                    button("Send", "send").stable(view_id(tab, "Send")).when(
+                        self.live.is_some() && self.views.routes[&tab] == DESIGN,
+                        |x| {
+                            x.on_click(cx.listener(move |this, _, _, cx| this.send_design(tab, cx)))
+                        },
+                    )
+                },
+            )
     }
     pub(crate) fn chat(&self, tab: Tab, dock: bool, w: &Window, cx: &Context<Self>) -> Div {
         let shell = cx.entity();
@@ -237,7 +241,10 @@ impl Shell {
                         .w_full(),
                     ),
             )
-            .child(self.typing_status(tab))
+            .child(
+                self.link_status()
+                    .unwrap_or_else(|| self.typing_status(tab)),
+            )
             .child(self.composer(tab, w, cx))
     }
 }

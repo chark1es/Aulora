@@ -51,6 +51,11 @@ insertion, restores them for the same origin and retries with the original
 epoch, body and ID. Cursor and projection live in memory. A process restart
 loads a fresh tail. A transport reconnect resumes at the last applied sequence.
 The surrounding server switcher, channels and account UI remain fixtures.
+Your own messages show Waiting to send while there is no session and
+Sending… until the server echoes them. A rejected operation shows Not sent
+with Try again, which resends the text under a new operation ID. The line
+above the composer shows Connecting…, Offline or a denial, and the composer
+stops sending after a denial.
 
 ## Protocol and persistence
 

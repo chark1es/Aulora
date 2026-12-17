@@ -989,3 +989,53 @@ The 01g browser suite passed 550 of 550 checks in three consecutive runs. Rust f
 The controls, focus sequence and reader protocol changed. `inputs.txt` now pins all 29 inputs to `7bd7dcf1`. The GPUI report records build `408a8519` against that pin. D10 remains at `0bd1208d`. The generator, `messages.sha256`, IME corpus, replay trace and assets are unchanged. `directory.rs` has 193 lines.
 
 `bun run docs:check`, `python3 rust/qualify.py --check`, `python3 rust/baseline.py --verify` and `python3 rust/qualification_inputs.py --verify` passed.
+
+# Design-refiner pass on M0b live mode
+
+Input: `977ffd22..00c7b5ff` at `00c7b5ff`. This pass covers only the user-facing states that M0b added in live mode, where `M0B_ORIGIN` is set. Offline fixture mode is unchanged, and the offscreen test reproduces the three committed `gpui-01g-*` captures byte for byte. 01g defines none of these states. Its nearest patterns are the muted typing line above the composer, the polite `#announce` region with its toast, and per-message metadata beside the author name. The new states reuse those patterns with `TEXT_MUTED`, `DANGER` and `ACCENT_TEXT` from `rust/crates/tokens`, and they add no new chrome. They were also checked against WCAG 2.2 AA, Apple HIG and Fluent sending and failure patterns, and Nielsen heuristics 1 (visibility of system status) and 9 (help users recover from errors).
+
+## M0b live states as found
+
+| State | Before this pass | Problem |
+|---|---|---|
+| Sending | The optimistic row looked the same as a confirmed one. | Status was invisible (heuristic 1). |
+| Queued before a session | Send cleared the composer, but no row appeared until the worker connected. | The message seemed to vanish. |
+| Confirmed copy | It was deduplicated, but the row had no state to clear. | — |
+| Rejected | A toast said "Message rejected. Check the session or operation ID." The row stayed and looked sent. | System jargon, no named message and no recovery (heuristic 9). |
+| Connection | Nothing. The fixture line "Mira is typing…" stayed on screen in live mode. | False status, and no offline or reconnect signal. |
+| Denied | "Access denied" toast, then an empty timeline. Send stayed enabled, and sends went nowhere. | No lasting explanation, and the composer still accepted messages. |
+| Gutter | Every live row showed "Live" where 01g shows a time. | M0b rows have no timestamp, so the text was a placeholder. |
+| Snapshot after a gap | `Reset` cleared optimistic rows that were still waiting. | Unsent messages disappeared until acknowledged. |
+
+## Changes in the M0b live pass
+
+| Area | Change | Standard or rationale |
+|---|---|---|
+| Per-message state | Tiny muted "Sending…" or "Waiting to send" sits beside the author name. A rejected message shows "Not sent" in `DANGER` and a "Try again" button. Confirmed messages show nothing. | HIG Messages ("Not Delivered" on the message) and Fluent/Teams ("Sending", "Failed to send" per message). 01g puts message metadata on the name line. |
+| Try again | Resends the same text under a new operation ID, because a rejected ID is final. The row keeps its place and moves to Sending. Focus moves to the message because the button leaves. The target is 24 px tall inside the 20 px name line. | Heuristic 9. WCAG 2.5.8 target size and 2.4.3 focus order. |
+| Immediate row | Send inserts the row at once, before the worker has a session. The worker's echo and the confirmed event reconcile it in place. Rows still waiting survive a snapshot, and saved outbox operations reappear after the snapshot on restart. | Heuristic 1. No reordering or loss on reconnect. |
+| Connection line | In live mode, "Connecting…", "Offline. Trying to reconnect…" or a lock icon with "You don't have access to this channel" replaces the fixture typing line. It is empty when online, and its height is fixed, so nothing moves. | Heuristic 1. It reuses 01g's status-line slot and type. |
+| Announcements | The polite region and toast say "Connection lost. Messages will send when you reconnect.", "Back online", "Message not sent. Use Try again on the message to resend it." and "You don't have access to this channel". They announce on transitions only, never on each retry, and never on the first connection. Too long and queue full each get their own message. | WCAG 4.1.3 status messages. The errors name the problem and the recovery. |
+| Accessible names | A live row is named "Mira Solen, sending. …", "…, waiting to send. …" or "…, not sent. …". A confirmed row is named "Mira Solen. …". | WCAG 1.3.1 and 4.1.2. List navigation reads the state with the text. |
+| Denied composer | Send is disabled, and Enter announces the denial instead of queuing. | Error prevention (heuristic 5). |
+| Gutter | Live rows leave the gutter empty instead of showing "Live". | M0b rows have no timestamp to show. |
+| Tokens | Contrast tests now cover `DANGER` and `ACCENT_TEXT` on surface 3, the hovered or focused message fill. | WCAG 1.4.3. |
+
+`chat.rs` is a pinned qualification input, and the name-line hook lives there. The one-call change returns nothing in fixture mode. The inputs were re-pinned in a separate commit after this one, as `rust/README.md` requires. `gpui.txt` was then refreshed in an evidence-only commit.
+
+## Left unchanged in the M0b live pass
+
+- **Fixture chrome in live mode.** The call banner, member count, channel list and hover action strip (React, Reply, More actions) are still fixtures. The runbook says the surrounding UI remains fixtures, and this pass covers only the states M0b added.
+- **No timestamps.** The protocol row has no time. The local receive time would be wrong for snapshot rows, so nothing was invented.
+- **No text dimming on pending rows.** Many clients fade pending text, but that would drop body copy below 4.5:1. The label beside the name carries the state instead.
+- **Measurement path.** The `insert`, `visible` and `screen` diagnostics and the Xvfb frame marker are unchanged. A confirmed copy still logs nothing, so the M0b reducer's one-insert-per-ID rule holds.
+
+## Owner proposals from the M0b live pass
+
+1. **Discard for a failed message.** Try again is the only recovery. Removing the row would need a timeline splice and renumbered stable IDs, so a "Delete" next to Try again is left for a later milestone.
+2. **Read-only composer after a denial.** The composer stays visible but no longer sends. Fluent and Slack replace it with a notice such as "You can't post in this channel". 01g should define that state before GPUI draws it.
+3. **Add the states to 01g.** If the owner adopts these states, 01g should add a sending row, a failed row and an offline line so the reference stays the source of truth.
+
+## Checks for the M0b live pass
+
+`cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo test --workspace --locked` pass. The server integration test ran against a disposable Postgres 17.11 container. Five new live-state tests drive a scripted client. They cover the optimistic row and its reconciliation, a failure followed by Try again, a snapshot that keeps waiting messages, connection announcements, and a denial that blocks sending. `python3 -B -m unittest test_qualification` passes (101 tests). `bun run docs:check` and `python3 rust/baseline.py --verify` pass, and D10 is still `0bd1208d`. The 01g browser suite reports 550 of 550. Measured function sizes stay under 50 NLOC, and no changed file exceeds 500 lines. The offscreen test wrote `shots/gpui-m0b-{connecting,delivery,offline,denied}.png` from a scripted connection.

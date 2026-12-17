@@ -331,11 +331,14 @@ impl Shell {
                     .min_w_0()
                     .gap_1()
                     .child(
-                        row().gap_2().child(
-                            label(name)
-                                .line_height(s(5))
-                                .font_weight(weight(Weight::Semibold)),
-                        ),
+                        row()
+                            .gap_2()
+                            .child(
+                                label(name)
+                                    .line_height(s(5))
+                                    .font_weight(weight(Weight::Semibold)),
+                            )
+                            .children(self.live_status(tab, msg)),
                     )
                     .child(self.message_body(tab, msg))
                     .when(msg.attachment, |x| x.child(attachment(info)))

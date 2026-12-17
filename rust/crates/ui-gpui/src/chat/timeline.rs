@@ -40,7 +40,7 @@ impl Row {
         let timestamp = if (996..=1000).contains(&msg.id) {
             &msg.time[..5]
         } else {
-            &msg.time[msg.time.len() - 5..]
+            &msg.time[msg.time.len().saturating_sub(5)..]
         };
         Self {
             focus: cx.focus_handle().tab_stop(true),

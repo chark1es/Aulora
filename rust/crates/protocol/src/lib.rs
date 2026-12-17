@@ -5,6 +5,8 @@ pub const DISCOVERY: &str = "/.well-known/aulora-v2.json";
 pub const CONFIG: &str = "/v2/config";
 pub const SYNC: &str = "/v2/sync";
 pub const MAX_FRAME: usize = 2_500_000;
+/// Longest message body in characters.
+pub const MAX_BODY: usize = 4000;
 
 pub fn discovery() -> serde_json::Value {
     serde_json::json!({"apiVersion":2,"syncPath":SYNC,"configPath":CONFIG})
@@ -30,7 +32,7 @@ impl Send {
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-')
             && !self.body.trim().is_empty()
             && !self.body.contains('\0')
-            && self.body.chars().count() <= 4000
+            && self.body.chars().count() <= MAX_BODY
             && self.epoch > 0
     }
 }

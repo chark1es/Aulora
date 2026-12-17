@@ -109,6 +109,9 @@ mod tests {
             (TEXT_MUTED, SURFACE_3),
             (ACCENT_TEXT, ACCENT_SOFT),
             (RAIL_TEXT, SURFACE_3),
+            // Live-mode send states on a hovered or focused message.
+            (DANGER, SURFACE_3),
+            (ACCENT_TEXT, SURFACE_3),
         ] {
             assert!((luminance(lighter) + 0.05) / (luminance(darker) + 0.05) >= 4.5);
         }

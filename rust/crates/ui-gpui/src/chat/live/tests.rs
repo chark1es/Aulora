@@ -1,0 +1,244 @@
+use super::delivery::Delivery;
+use super::*;
+use core::prelude::v1::test;
+
+struct Rig {
+    cx: VisualTestContext,
+    shell: Entity<Shell>,
+    script: aulora_sync::Script,
+}
+
+impl Rig {
+    fn new() -> Self {
+        let (mut cx, shell) = crate::tests::shell();
+        let (client, script) = Live::scripted("mira");
+        shell.update(&mut cx, |s, cx| {
+            s.live = Some(Connection::start(client, cx));
+            s.clear_live(cx);
+        });
+        Self { cx, shell, script }
+    }
+    fn push(&mut self, update: Update) {
+        self.script.push(update);
+        self.shell.update(&mut self.cx, |s, cx| s.poll_live(cx));
+    }
+    fn send(&mut self, body: &str) {
+        self.shell.update(&mut self.cx, |s, cx| {
+            s.input
+                .update(cx, |f, cx| f.restore(body.to_owned().into(), cx));
+            s.send_design(DESIGN, cx);
+        });
+    }
+    fn read<R>(&mut self, f: impl FnOnce(&Shell) -> R) -> R {
+        self.shell.read_with(&self.cx, |s, _| f(s))
+    }
+    fn sent(&mut self) -> Option<(String, String)> {
+        self.script.sent()
+    }
+    fn draft(&mut self) -> SharedString {
+        let shell = self.shell.clone();
+        self.cx
+            .read(|cx| shell.read(cx).editor(DESIGN).read(cx).content.clone())
+    }
+    fn state(&mut self, index: usize) -> (Delivery, SharedString) {
+        self.read(|s| {
+            let state = s.live.as_ref().unwrap().delivery(index);
+            (state, s.views.timelines[&DESIGN].rows[index].label.clone())
+        })
+    }
+    fn confirm(&mut self, seq: i64, id: String, body: &str) {
+        self.push(Update::Insert(aulora_sync::Row {
+            seq,
+            author: "mira".into(),
+            id,
+            body: body.into(),
+        }));
+    }
+}
+
+#[test]
+fn optimistic_row_reconciles_with_its_confirmed_copy() {
+    let mut rig = Rig::new();
+    rig.send("Trail map ready");
+    let (id, body) = rig.sent().unwrap();
+    assert_eq!(body, "Trail map ready");
+    assert!(rig.draft().is_empty());
+    let waiting = rig.state(0);
+    assert_eq!(waiting.0, Delivery::Waiting);
+    assert_eq!(&*waiting.1, "Mira Solen, waiting to send. Trail map ready");
+    rig.push(Update::Online(true));
+    assert_eq!(rig.state(0).0, Delivery::Sending);
+    rig.confirm(1, id.clone(), "Trail map ready");
+    assert_eq!(
+        rig.state(0),
+        (Delivery::Sent, "Mira Solen. Trail map ready".into())
+    );
+    rig.confirm(1, id, "Trail map ready");
+    assert_eq!(rig.read(|s| s.messages.len()), 1);
+}
+
+#[test]
+fn failed_send_offers_a_retry_under_a_new_operation() {
+    let mut rig = Rig::new();
+    rig.push(Update::Online(true));
+    rig.send("Lake loop tiles");
+    let (first, _) = rig.sent().unwrap();
+    rig.push(Update::Failed(first.clone()));
+    assert_eq!(rig.state(0).0, Delivery::Failed);
+    assert!(rig.read(|s| s.feedback.announcement.starts_with("Message not sent")));
+    rig.shell
+        .update_in(&mut rig.cx, |s, w, cx| s.retry(&first, DESIGN, w, cx));
+    let (second, body) = rig.sent().unwrap();
+    assert_ne!(first, second);
+    assert_eq!(body, "Lake loop tiles");
+    assert_eq!(rig.state(0).0, Delivery::Sending);
+    rig.confirm(4, second, "Lake loop tiles");
+    assert_eq!(rig.state(0).0, Delivery::Sent);
+}
+
+#[test]
+fn snapshot_keeps_unsent_messages_after_confirmed_rows() {
+    let mut rig = Rig::new();
+    rig.send("Queued note");
+    let (id, _) = rig.sent().unwrap();
+    rig.push(Update::Reset(vec![aulora_sync::Row {
+        seq: 7,
+        author: "theo".into(),
+        id: "theo-7".into(),
+        body: "Earlier".into(),
+    }]));
+    let keys = rig.read(|s| s.live.as_ref().unwrap().keys.clone());
+    assert_eq!(keys[1], ("mira".into(), id));
+    assert_eq!(rig.state(1).0, Delivery::Waiting);
+}
+
+#[test]
+fn connection_changes_are_shown_and_announced() {
+    let mut rig = Rig::new();
+    let status = |s: &Shell| s.live.as_ref().unwrap().link;
+    assert_eq!(rig.read(status), Link::Connecting);
+    rig.push(Update::Online(true));
+    rig.push(Update::Online(false));
+    assert_eq!(rig.read(status), Link::Offline);
+    assert!(rig.read(|s| s.feedback.announcement.starts_with("Connection lost")));
+    rig.push(Update::Online(true));
+    assert_eq!(rig.read(|s| s.feedback.announcement), "Back online");
+}
+
+#[test]
+fn denied_access_clears_the_stream_and_blocks_sending() {
+    let mut rig = Rig::new();
+    rig.push(Update::Online(true));
+    rig.send("Before");
+    rig.sent().unwrap();
+    rig.push(Update::Denied);
+    assert!(rig.read(|s| s.messages.is_empty() && s.live_denied()));
+    rig.push(Update::Online(true));
+    assert!(rig.read(|s| s.live_denied()));
+    rig.send("After");
+    assert!(rig.sent().is_none());
+    assert_eq!(
+        rig.read(|s| s.feedback.announcement),
+        "You don’t have access to this channel"
+    );
+}
+
+fn row(seq: i64, author: &str, body: &str) -> aulora_sync::Row {
+    aulora_sync::Row {
+        seq,
+        author: author.into(),
+        id: format!("{author}-{seq}"),
+        body: body.into(),
+    }
+}
+
+#[test]
+#[ignore = "Requires a wgpu adapter. Writes live-mode state captures to target/."]
+fn screenshot_states() {
+    let (mut cx, window) = headless();
+    let (client, mut script) = Live::scripted("mira");
+    window
+        .update(&mut cx, |s, _, cx| {
+            s.live = Some(Connection::start(client, cx));
+            s.clear_live(cx);
+        })
+        .unwrap();
+    let history = [
+        row(
+            1,
+            "theo",
+            "Uploaded the lake loop tiles to the shared drive.",
+        ),
+        row(2, "mira", "Thanks. I’ll check them against the July route."),
+        row(3, "theo", "Contours are cleaner at zoom 14 now."),
+    ];
+    let send = |cx: &mut HeadlessAppContext, body: &'static str| {
+        window
+            .update(cx, |s, _, cx| {
+                s.poll_live(cx);
+                s.input.update(cx, |f, cx| f.restore(body.into(), cx));
+                s.send_design(DESIGN, cx);
+            })
+            .unwrap();
+    };
+    send(&mut cx, "Route notes are in the itinerary.");
+    let (queued, body) = script.sent().unwrap();
+    capture(&mut cx, window, "connecting", &mut |_| {});
+    script.push(Update::Online(true));
+    script.push(Update::Reset(history.to_vec()));
+    let mut confirmed = row(4, "mira", &body);
+    confirmed.id = queued;
+    script.push(Update::Insert(confirmed));
+    send(&mut cx, "Does the offline pack fit on older phones?");
+    let (failed, _) = script.sent().unwrap();
+    send(&mut cx, "I’ll bring a spare battery for the field trip.");
+    script.push(Update::Failed(failed));
+    capture(&mut cx, window, "delivery", &mut |_| {});
+    script.push(Update::Online(false));
+    capture(&mut cx, window, "offline", &mut |s| s.feedback.toast = None);
+    script.push(Update::Denied);
+    capture(&mut cx, window, "denied", &mut |_| {});
+}
+
+fn headless() -> (HeadlessAppContext, WindowHandle<Shell>) {
+    use gpui_renderer_wgpu::{CosmicTextSystem, WgpuHeadlessRenderer};
+    use std::sync::Arc;
+    let mut cx = HeadlessAppContext::with_platform(
+        Arc::new(CosmicTextSystem::new(t::BODY)),
+        Arc::new(()),
+        || Ok(Some(Box::new(WgpuHeadlessRenderer::new()?))),
+    );
+    cx.update(crate::init);
+    let window = cx
+        .open_window(size(px(1440.), px(900.)), Shell::open)
+        .unwrap();
+    cx.simulate_window_scale_factor_change(window.into(), 1.);
+    (cx, window)
+}
+
+fn capture(
+    cx: &mut HeadlessAppContext,
+    window: WindowHandle<Shell>,
+    state: &str,
+    tweak: &mut dyn FnMut(&mut Shell),
+) {
+    window
+        .update(cx, |s, _, cx| {
+            s.poll_live(cx);
+            tweak(s);
+            cx.notify()
+        })
+        .unwrap();
+    for _ in 0..5 {
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, w, cx| {
+            w.simulate_mouse_move(point(px(1400.), px(880.)), cx);
+            w.draw(cx).clear(cx);
+        })
+        .unwrap();
+    }
+    cx.capture_screenshot(window.into())
+        .unwrap()
+        .save(format!("../../target/gpui-m0b-{state}.png"))
+        .unwrap();
+}
