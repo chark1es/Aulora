@@ -394,3 +394,20 @@ fn purge_failure_still_denies_access_and_warns_about_local_data() {
     rig.send("After");
     assert!(rig.sent().is_none());
 }
+
+#[test]
+fn stalled_queue_reports_storage_until_recovery() {
+    let mut rig = Rig::new();
+    rig.push(Update::Online(true));
+    rig.send("Still here");
+    rig.push(Update::StorageStalled(true));
+    assert_eq!(rig.state(0).0, Delivery::Stalled);
+    assert!(rig.state(0).1.contains("retrying save"));
+    assert_eq!(
+        rig.read(|s| s.feedback.announcement),
+        delivery::RETRYING_SAVE
+    );
+    rig.push(Update::StorageStalled(false));
+    assert_eq!(rig.state(0).0, Delivery::Sending);
+    assert!(rig.read(|s| s.feedback.announcement.is_empty()));
+}

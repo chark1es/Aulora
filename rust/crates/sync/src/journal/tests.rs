@@ -363,15 +363,21 @@ async fn pending_replace_blocks_check_until_durable() -> Result<()> {
     );
     assert!(outbox.lock().unwrap().replace_pending);
     outbox.lock().unwrap().faults.clear();
-    let msg = timeout(Duration::from_secs(2), peer.next())
-        .await?
-        .unwrap()?;
-    let cmd: Command = serde_json::from_str(msg.to_text()?)?;
-    assert!(matches!(cmd,Command::Check(c) if c.id=="one" && c.epoch==7));
+    expect_original_check(&mut peer).await?;
     assert!(!outbox.lock().unwrap().replace_pending);
     drop(rx);
     task.await??;
     drop(outbox);
     fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+async fn expect_original_check(peer: &mut crate::Socket) -> Result<()> {
+    use futures_util::StreamExt;
+    let msg = tokio::time::timeout(Duration::from_secs(2), peer.next())
+        .await?
+        .unwrap()?;
+    let cmd: Command = serde_json::from_str(msg.to_text()?)?;
+    assert!(matches!(cmd,Command::Check(c) if c.id=="one" && c.epoch==7));
     Ok(())
 }

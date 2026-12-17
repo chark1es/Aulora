@@ -157,6 +157,10 @@ impl Shell {
         if !stalled && !live.uncertain && self.feedback.announcement == delivery::RETRYING_SAVE {
             self.feedback.announcement = "";
         }
+        let pending: Vec<_> = live.pending.values().map(|&(index, _)| index).collect();
+        for index in pending {
+            self.relabel(index);
+        }
         if stalled {
             self.announce(delivery::RETRYING_SAVE, cx);
             self.feedback.toast = None;

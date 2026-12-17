@@ -17,6 +17,7 @@ pub(crate) enum Link {
 pub(super) enum Delivery {
     Sent,
     Sending,
+    Stalled,
     Waiting,
     Failed,
     Checking,
@@ -51,6 +52,7 @@ impl Connection {
         match self.draft(id, index) {
             None => Delivery::Sent,
             Some(State::Failed) => Delivery::Failed,
+            Some(State::Queued | State::Checking) if self.stalled => Delivery::Stalled,
             Some(State::Checking) => Delivery::Checking,
             Some(State::Absent) => Delivery::Absent,
             Some(State::Queued) if self.link == Link::Online => Delivery::Sending,
@@ -218,6 +220,7 @@ impl Shell {
         let msg = &self.messages[index];
         let state = match live.delivery(index) {
             Delivery::Sent => "",
+            Delivery::Stalled => ", retrying save",
             Delivery::Sending => ", sending",
             Delivery::Waiting => ", waiting to send",
             Delivery::Checking => ", couldn’t confirm, checking history",
@@ -237,7 +240,7 @@ impl Shell {
         let muted = |text| Some(tiny(text).text_color(c(t::TEXT_MUTED)));
         match live.delivery(index) {
             Delivery::Sent => None,
-            Delivery::Sending | Delivery::Checking if live.stalled => muted(RETRYING_SAVE),
+            Delivery::Stalled => muted(RETRYING_SAVE),
             Delivery::Sending => muted("Sending…"),
             Delivery::Waiting => muted("Waiting to send"),
             Delivery::Checking => muted("Couldn’t confirm · Checking history…"),
