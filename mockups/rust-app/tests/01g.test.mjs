@@ -4,6 +4,7 @@
 // the Rust team can point the same assertions at the app through its accessibility tree.
 import { browser, errs, fail, ok, pass } from "./harness.mjs";
 
+await import("./formatting.mjs");
 await import("./focus.mjs");
 await import("./tabs.mjs");
 await import("./layout.mjs");

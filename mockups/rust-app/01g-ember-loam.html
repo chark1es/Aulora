@@ -2,6 +2,7 @@
 <!--
 FROZEN reference design · 16 December 2026 · changes need owner approval
 Amended 16 December 2026 with owner approval: items 3, 13, 25 decided; tray behaviour completed
+Amended 17 December 2026 with owner approval: tab close target, Away status, disabled ink, read-only formatting, toolbar roving focus
 
 Variation 01g: Ember Loam (reference design for the Rust GUI: the last interaction-spec pass)
 Character: A dark studio desk with sheets of warm paper on it. Ember marks only the pane that owns the
@@ -299,7 +300,7 @@ anything a mockup can't show is listed under "Open items for Rust tests" and bec
        Below or Stick. A separator (the New line, a date) always ends a group: the message after it
        renders as a head row, with avatar and name.
 
-  I-11 Tabs. Every non-current tab reserves the 24px close slot (32px with its 8px inset) at all times, so
+  I-11 Tabs. Every non-current tab reserves the 28px close target (32px with its 4px inset) at all times, so
        showing × on hover or focus never overlaps the title and never reflows the strip. The pip or count
        sits in that slot and gives way to × on hover or focus. Tabs that don't fit fold into All tabs from
        the end of the strip. The current tab is always drawn: a folded tab that becomes current takes the
@@ -761,7 +762,7 @@ Hash states: #switcher, #palette, #chat-split, #account, #focus-right, #chat-spl
   #server-list, #new-tab (the new-tab palette), #single-pane (one live pane) and #doc-left (the document
   pane on the left, its anchors in the right margin; the docked directory between the viewports, so the
   thread shows its endpoint emphasis without a connector). 01g adds no hash states. Add ?mac (or ?win,
-  ?linux, ?layout=de|fr) to any state. The default state alone shows the pointer resting on Theo's
+  ?linux, ?layout=de|fr, ?readonly for the read-only roadmap) to any state. The default state alone shows the pointer resting on Theo's
   grouped line (.hovered); the first real pointer or focus event clears it.
 
 Type: DM Sans (UI) and Space Grotesk (headings), both SIL OFL 1.1, static weights 400/500/600/700.
@@ -781,7 +782,7 @@ Palette:
     border → #3b3c42, text → #f7f6f4, text-muted → #b0b1bb.
   • Accent: accent → #ff9b68, accent-text → #ffc39e, accent-soft → #49332a, on-accent → #271a13.
   • Status: secondary → #75dfb8, secondary-text → #a1eacc, success → #67d5aa, danger → #ff8f80,
-    idle → #f5c565.
+    away → #f5c565.
   • Shell: rail → #141517, rail-text → #c4c4cc, chat → #222326, control → #878791,
     shadow → #090a0c52, scrim → #0b0c0eb3.
   • Document: highlight → #ffebad, selection → #caebdf, paper → #f5f1e8, ink → #23292d,
@@ -791,7 +792,7 @@ Palette:
     status-cutout → the surface under the avatar (set per context), status-border → 2px.
 
 Proposed tokens: danger, scrim, pane-focus, focus, thread, thread-ink, control, shadow, highlight,
-  selection, paper, ink, ink-muted, rule, shade, editor, call, idle, status-cutout, status-border,
+  selection, paper, ink, ink-muted, rule, shade, editor, call, away, status-cutout, status-border,
   row-bg, copy-line, and the radius-s/radius-m pair.
 
 Rust notes:
@@ -862,7 +863,7 @@ Rust notes:
         --shade: #eae7de;
         --editor: #206453;
         --call: #213730;
-        --idle: #f5c565;
+        --away: #f5c565;
         --thread: #c18a6c;
         --thread-ink: #a95f37;
         --focus: var(--accent);
@@ -988,11 +989,11 @@ Rust notes:
         background: var(--surface-3);
         color: var(--text);
       }
-      button[disabled] {
+      button:is([disabled], [aria-disabled="true"]) {
         cursor: default;
-        color: var(--text-muted);
+        color: var(--control);
       }
-      button[disabled]:hover {
+      button:is([disabled], [aria-disabled="true"]):hover {
         background: none;
       }
       :focus-visible {
@@ -1108,7 +1109,7 @@ Rust notes:
         background: var(--success);
       }
       .status.away {
-        background: var(--idle);
+        background: var(--away);
       }
       .status.away::after {
         content: "";
@@ -1509,10 +1510,10 @@ Rust notes:
         color: var(--text);
         --status-cutout: var(--surface-1);
       }
-      /* Every non-current tab keeps the close slot (24px + 8px inset) reserved, so × never overlaps the
+      /* Every non-current tab keeps the close slot (28px + 4px inset) reserved, so × never overlaps the
          title and hover never reflows the strip (I-11). */
       .tab:not(.current) {
-        padding-right: calc(var(--s6) + var(--s2));
+        padding-right: var(--s8);
       }
       .tab.current {
         margin-bottom: -1px;
@@ -1579,9 +1580,9 @@ Rust notes:
         visibility: hidden;
       }
       .tab .close {
-        width: var(--s6);
-        height: var(--s6);
-        margin-right: var(--s2);
+        width: var(--s7);
+        height: var(--s7);
+        margin-right: var(--s1);
         color: var(--text-muted);
       }
       .tab .close .i {
@@ -2187,7 +2188,7 @@ Rust notes:
         padding: 0 var(--s2);
         gap: var(--s1);
       }
-      .tools button[aria-pressed="true"] {
+      .tools button[aria-pressed="true"]:not([aria-disabled="true"]) {
         background: var(--surface-3);
         color: var(--text);
       }
@@ -3543,8 +3544,8 @@ Rust notes:
               <li><button data-dest="nina" class="navrow" aria-label="Nina Vale, online">
                 <span class="person"><svg aria-hidden="true" class="picture"><use href="#nina" /></svg><span class="status" aria-hidden="true"></span></span>Nina Vale
               </button></li>
-              <li><button data-dest="liv" class="navrow" aria-label="Liv Chen, away">
-                <span class="person"><svg aria-hidden="true" class="picture"><use href="#liv" /></svg><span class="status away" aria-hidden="true"></span></span>Liv Chen
+              <li><button data-dest="liv" class="navrow" aria-label="Liv Chen, Away">
+                <span class="person"><svg aria-hidden="true" class="picture"><use href="#liv" /></svg><span class="status away" aria-hidden="true"></span></span>Liv Chen<span class="end">Away</span>
               </button></li>
             </ul>
           </nav>
@@ -3720,9 +3721,9 @@ Rust notes:
             <button aria-label="More document actions"><svg aria-hidden="true" class="i"><use href="#i-more" /></svg></button>
           </div>
         </div>
-        <div class="tools" role="toolbar" aria-label="Formatting">
+        <div class="tools" role="toolbar" aria-orientation="horizontal" aria-label="Formatting">
           <button aria-label="Undo" data-cmd="undo"><svg aria-hidden="true" class="i"><use href="#i-undo" /></svg></button>
-          <button aria-label="Redo" data-cmd="redo" disabled><svg aria-hidden="true" class="i"><use href="#i-redo" /></svg></button>
+          <button aria-label="Redo" data-cmd="redo" aria-disabled="true"><svg aria-hidden="true" class="i"><use href="#i-redo" /></svg></button>
           <span class="rule-v"></span>
           <button class="menu" aria-haspopup="listbox">Paragraph<svg aria-hidden="true" class="i"><use href="#i-down" /></svg></button>
           <span class="rule-v"></span>
@@ -3851,7 +3852,7 @@ Rust notes:
               <li><button data-dest="mira" class="navrow" aria-label="Mira Solen, online"><span class="person"><svg aria-hidden="true" class="picture"><use href="#mira" /></svg><span class="status" aria-hidden="true"></span></span>Mira Solen</button></li>
               <li><button data-dest="theo" class="navrow theo-row" aria-current="page" aria-label="Theo Park, online, 1 direct message"><span class="person"><svg aria-hidden="true" class="picture"><use href="#theo" /></svg><span class="status" aria-hidden="true"></span></span>Theo Park<span class="badge theo-badge" aria-hidden="true">1</span></button></li>
               <li><button data-dest="nina" class="navrow" aria-label="Nina Vale, online"><span class="person"><svg aria-hidden="true" class="picture"><use href="#nina" /></svg><span class="status" aria-hidden="true"></span></span>Nina Vale</button></li>
-              <li><button data-dest="liv" class="navrow" aria-label="Liv Chen, away"><span class="person"><svg aria-hidden="true" class="picture"><use href="#liv" /></svg><span class="status away" aria-hidden="true"></span></span>Liv Chen</button></li>
+              <li><button data-dest="liv" class="navrow" aria-label="Liv Chen, Away"><span class="person"><svg aria-hidden="true" class="picture"><use href="#liv" /></svg><span class="status away" aria-hidden="true"></span></span>Liv Chen<span class="end">Away</span></button></li>
             </ul>
           </nav>
           <section class="conversation" aria-label="Theo Park">
@@ -4160,6 +4161,7 @@ Rust notes:
       };
       function renderKeys() {
         $$("[data-cmd], [data-keys]").forEach((el) => {
+          if (el.getAttribute("aria-disabled") === "true") return;
           const specs = specsOf(el);
           if (el.tagName === "KBD") return showKbd(el, specs);
           if (specs.length) el.setAttribute("aria-keyshortcuts", specs.map(keyAria).join(" "));
@@ -4169,7 +4171,7 @@ Rust notes:
           });
         });
         // The toolbar's link button: Mod+Shift+L everywhere, Mod+K as the selection alias (I-3).
-        $('.tools [aria-label="Insert link"]').setAttribute("aria-keyshortcuts", [...KEYS.link, ...KEYS.palette].map(keyAria).join(" "));
+        $('.tools [aria-label="Insert link"]:not([aria-disabled="true"])')?.setAttribute("aria-keyshortcuts", [...KEYS.link, ...KEYS.palette].map(keyAria).join(" "));
       }
       renderKeys();
       if (!params.get("layout") && navigator.keyboard && navigator.keyboard.getLayoutMap) {
@@ -5231,6 +5233,7 @@ Rust notes:
       );
       $$("[data-rich]").forEach((surface) =>
         surface.addEventListener("paste", (e) => {
+          if (surface.hasAttribute("data-readonly")) return;
           const url = ((e.clipboardData && e.clipboardData.getData("text")) || "").trim();
           if (!/^https?:\/\/\S+$/.test(url)) return;
           const text = surface.tagName === "INPUT" ? surface.value.slice(surface.selectionStart, surface.selectionEnd) : String(getSelection());
@@ -5241,10 +5244,54 @@ Rust notes:
       );
       const richSurface = (el) => (el && el.closest && el.closest("[data-rich]")) || docViewOf(el);
       function insertLink(surface) {
+        if (surface.hasAttribute("data-readonly")) return;
         const sel = surface.tagName === "INPUT" ? surface.selectionStart !== surface.selectionEnd : docHasSelection(surface);
         announce(sel ? "Insert link on the selection" : "Insert link at the caret");
       }
-      $$('.tools [aria-label="Insert link"]').forEach((b) => b.addEventListener("click", () => insertLink(docViewOf(b))));
+      function readOnlyFormatting(bar, doc) {
+        const reason = "Read only. Editing isn't available for this document.";
+        doc.setAttribute("data-readonly", "");
+        doc.setAttribute("aria-label", "Q3 roadmap document, read only");
+        bar.title = reason;
+        bar.setAttribute("aria-description", reason);
+        const status = document.createElement("span");
+        status.className = "row end";
+        status.setAttribute("role", "status");
+        status.append($(".share .i", bar.closest(".pane")).cloneNode(true), "Read only");
+        $(".end", bar).replaceWith(status);
+        for (const button of $$("button", bar)) {
+          button.setAttribute("aria-disabled", "true");
+          button.setAttribute("aria-description", reason);
+          button.removeAttribute("aria-keyshortcuts");
+        }
+      }
+      $$(".tools").forEach((bar) => {
+        const doc = docViewOf(bar);
+        if (params.has("readonly")) readOnlyFormatting(bar, doc);
+        const items = $$("button", bar);
+        const enabled = (item) => item.getAttribute("aria-disabled") !== "true";
+        const select = (item) => items.forEach((b) => (b.tabIndex = b === item ? 0 : -1));
+        let entry = items.find(enabled) || items[0];
+        select(entry);
+        bar.addEventListener("focusin", ({ target }) => {
+          if (enabled(target) || doc.hasAttribute("data-readonly")) entry = target;
+          select(target);
+        });
+        bar.addEventListener("focusout", () => select(entry));
+        bar.addEventListener("keydown", (e) => {
+          if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+          const i = items.indexOf(e.target);
+          const last = items.length - 1;
+          const next = { ArrowLeft: i ? i - 1 : last, ArrowRight: i === last ? 0 : i + 1, Home: 0, End: last };
+          if (!Object.hasOwn(next, e.key)) return;
+          e.preventDefault();
+          items[next[e.key]].focus();
+        });
+        bar.addEventListener("click", (e) => {
+          const button = e.target.closest("button");
+          if (button && enabled(button) && button.dataset.cmd === "link") insertLink(doc);
+        });
+      });
 
       /* Read state and counts: visible, not covered by the palette, window focused ---------------------- */
       let split = false, theoRead = false;
