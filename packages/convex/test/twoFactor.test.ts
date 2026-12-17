@@ -1,0 +1,154 @@
+import { base32 } from "@better-auth/utils/base32";
+import { createOTP } from "@better-auth/utils/otp";
+import { symmetricEncrypt } from "better-auth/crypto";
+import { afterEach, expect, it, vi } from "vitest";
+import { api, components } from "../convex/_generated/api";
+import legacyRows from "./fixtures/compat/v1.2.0/twoFactor.json";
+import { newTestWithAccounts } from "./helpers";
+
+const site = "https://chat.example.com";
+const key = "synthetic-test-secret-for-two-factor-only";
+const credentials = { email: "owner@example.com", password: "synthetic-test-password" };
+let nextIp = 1;
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+});
+
+function cookies(response: Response) {
+  return response.headers
+    .getSetCookie()
+    .map((value) => value.split(";")[0])
+    .join("; ");
+}
+
+async function setup() {
+  vi.stubEnv("SITE_URL", site);
+  vi.stubEnv("CONVEX_SITE_URL", site);
+  vi.stubEnv("BETTER_AUTH_SECRET", key);
+  vi.stubEnv("SETUP_TOKEN", "test-setup");
+  const t = newTestWithAccounts();
+  const { ownerId } = await t.action(api.setup.initialize, {
+    name: "Test",
+    token: "test-setup",
+    ...credentials,
+  });
+  const ip = `192.0.2.${nextIp++}`;
+  function post(path: string, body: object, cookie = "") {
+    return t.fetch(`/api/auth/${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: site, "x-forwarded-for": ip, cookie },
+      body: JSON.stringify(body),
+    });
+  }
+  async function challenge() {
+    const response = await post("sign-in/email", credentials);
+    expect(await response.json()).toMatchObject({ twoFactorRedirect: true });
+    return cookies(response);
+  }
+  const row = () =>
+    t.run((ctx) =>
+      ctx.runQuery(components.betterAuth.adapter.findOne, {
+        model: "twoFactor",
+        where: [{ field: "userId", value: ownerId }],
+      }),
+    );
+  return { t, ownerId, post, challenge, row };
+}
+
+async function enroll() {
+  const account = await setup();
+  const { post, row } = account;
+  const session = cookies(await post("sign-in/email", credentials));
+  const enabled = await post("two-factor/enable", { password: credentials.password }, session);
+  expect(enabled.status).toBe(200);
+  const { totpURI, backupCodes } = (await enabled.json()) as {
+    totpURI: string;
+    backupCodes: string[];
+  };
+  const secret = new URL(totpURI).searchParams.get("secret");
+  if (!secret) throw new Error("Missing TOTP secret");
+  const otp = createOTP(new TextDecoder().decode(base32.decode(secret)));
+  expect(await row()).toMatchObject({ failedVerificationCount: 0, verified: false });
+  const verified = await post("two-factor/verify-totp", { code: await otp.totp() }, session);
+  expect(verified.status).toBe(200);
+  expect(await row()).toMatchObject({ verified: true });
+  return { ...account, otp, backupCodes };
+}
+
+it("counts failures across sign-ins, locks the account and accepts TOTP after expiry", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const { post, row, otp, challenge } = await enroll();
+  // Better Auth permits five attempts per challenge and ten per account.
+  for (let batch = 0; batch < 2; batch++) {
+    const cookie = await challenge();
+    for (let attempt = 1; attempt <= 5; attempt++) {
+      // Stay outside the separate ten-second HTTP rate limit window.
+      vi.setSystemTime(Date.now() + 11_000);
+      const failed = await post("two-factor/verify-totp", { code: "invalid" }, cookie);
+      expect(await failed.json()).toMatchObject({ code: "INVALID_CODE" });
+      expect(await row()).toMatchObject({ failedVerificationCount: batch * 5 + attempt });
+    }
+  }
+  const expiry = Date.now() + 15 * 60_000;
+  expect(await row()).toMatchObject({ lockedUntil: expiry });
+  const locked = await post(
+    "two-factor/verify-totp",
+    { code: await otp.totp() },
+    await challenge(),
+  );
+  expect(locked.status).toBe(429);
+  expect(await locked.json()).toMatchObject({ code: "ACCOUNT_TEMPORARILY_LOCKED" });
+
+  vi.setSystemTime(expiry + 1);
+  const cookie = await challenge();
+  // A success would reset the counter on its own. Check expiry independently.
+  const retry = await post("two-factor/verify-totp", { code: "invalid" }, cookie);
+  expect(retry.status).toBe(401);
+  expect(await row()).toMatchObject({ failedVerificationCount: 1, lockedUntil: null });
+  const unlocked = await post("two-factor/verify-totp", { code: await otp.totp() }, cookie);
+  expect(await unlocked.json()).toMatchObject({ token: expect.any(String) });
+  expect(await row()).toMatchObject({ failedVerificationCount: 0, lockedUntil: null });
+});
+
+it("consumes a backup code once and resets the failure count", async () => {
+  const { post, row, challenge, backupCodes } = await enroll();
+  const cookie = await challenge();
+  const path = "two-factor/verify-backup-code";
+  const body = { code: backupCodes[0] };
+  const failed = await post(path, { code: "invalid" }, cookie);
+  expect(failed.status).toBe(401);
+  expect(await row()).toMatchObject({ failedVerificationCount: 1 });
+  const verified = await post(path, body, cookie);
+  expect(await verified.json()).toMatchObject({ token: expect.any(String) });
+  expect(await row()).toMatchObject({ failedVerificationCount: 0, lockedUntil: null });
+  const replay = await post(path, body, await challenge());
+  expect(await replay.json()).toMatchObject({ code: "INVALID_BACKUP_CODE" });
+});
+
+it("verifies a legacy twoFactor row without either lockout field", async () => {
+  const { t, ownerId, row, challenge, post } = await setup();
+  const [legacy] = legacyRows;
+  if (!legacy) throw new Error("Missing legacy fixture");
+  const secret = await symmetricEncrypt({ key, data: legacy.secret });
+  const backupCodes = await symmetricEncrypt({ key, data: legacy.backupCodes });
+  await t.run(async (ctx) => {
+    await ctx.runMutation(components.betterAuth.adapter.updateOne, {
+      input: {
+        model: "user",
+        where: [{ field: "_id", value: ownerId }],
+        update: { twoFactorEnabled: true },
+      },
+    });
+    await ctx.runMutation(components.betterAuth.adapter.create, {
+      input: { model: "twoFactor", data: { ...legacy, userId: ownerId, secret, backupCodes } },
+    });
+  });
+  expect(await row()).not.toHaveProperty("failedVerificationCount");
+  expect(await row()).not.toHaveProperty("lockedUntil");
+  const code = await createOTP(legacy.secret).totp();
+  const verified = await post("two-factor/verify-totp", { code }, await challenge());
+  expect(await verified.json()).toMatchObject({ token: expect.any(String) });
+  expect(await row()).toMatchObject({ failedVerificationCount: 0, lockedUntil: null });
+});

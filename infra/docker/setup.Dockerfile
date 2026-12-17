@@ -16,6 +16,7 @@ FROM ghcr.io/convex/convex-backend@sha256:b756b06641d15a55b5ec0692897ce5ad3715dd
 FROM oven/bun:1.4.4 AS manifests
 WORKDIR /src
 COPY package.json bun.lock ./
+COPY patches ./patches
 COPY apps/web/package.json apps/web/
 COPY apps/docs/package.json apps/docs/
 COPY packages ./packages
