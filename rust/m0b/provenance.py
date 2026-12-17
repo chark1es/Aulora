@@ -1,8 +1,8 @@
 """Bind both diagnostic captures to the locked Cargo build and its executables."""
+import argparse
 import json
 import re
 import subprocess
-import sys
 from hashlib import sha256
 from pathlib import Path
 
@@ -73,9 +73,13 @@ def check_manifest(build, manifest):
         raise ValueError("diagnostic executable manifest mismatch")
 
 
-def verify_run(sender):
-    out = ROOT / REPORT / sender
-    build = json.loads(git("show", f"HEAD:rust/{REPORT}/{sender}/build.json"))
+def verify_run(sender, local=False):
+    out = ROOT / ("target/m0b" if local else REPORT) / sender
+    source = ((out / "build.json").read_text() if local
+              else git("show", f"HEAD:rust/{REPORT}/{sender}/build.json"))
+    build = json.loads(source)
+    if local and build["commit"] != clean_revision():
+        raise ValueError("local diagnostic from another revision")
     manifest = json.loads((out / "cargo.json").read_text())
     check_manifest(build, manifest)
     if digest(out / "cargo.json") != build["manifest_sha256"] or evidence(out) != build["evidence"]:
@@ -86,7 +90,17 @@ def verify_run(sender):
     return manifest
 
 
-def verify():
+def verify_executables(expected, strict=False):
+    missing = [name for name, path in BINARIES.items() if not path.is_file()]
+    if missing:
+        if strict:
+            raise ValueError(f"missing diagnostic executables: {missing}")
+        subprocess.run(BUILD, cwd=ROOT, stdout=subprocess.DEVNULL, check=True)
+    if executables() != expected:
+        raise ValueError("diagnostic executable digest mismatch")
+
+
+def verify(strict=False, local_capture=None):
     manifest = verify_run("mira")
     if manifest != verify_run("theo"):
         raise ValueError("directions used different builds")
@@ -99,10 +113,18 @@ def verify():
                 or git("diff", "--name-only", base, "HEAD", "--", *paths)
                 or git("ls-files", "--others", "--exclude-standard", "--", *paths)):
             raise ValueError(f"stale M0b evidence since {base}")
-    print(revision)
+    if local_capture:
+        # A different build host cannot reproduce path-dependent debug binaries.
+        manifest = verify_run(local_capture, local=True)
+    verify_executables(manifest["binaries"], strict)
+    print(f"archived build {revision}, verified executables for {manifest['commit']}")
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] != ["--verify"]:
-        sys.exit("usage: python m0b/provenance.py --verify")
-    verify()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--verify", action="store_true", required=True)
+    parser.add_argument("--strict", action="store_true", help="fail instead of building missing executables")
+    parser.add_argument("--local-capture", choices=("mira", "theo"),
+                        help="compare executables against a fresh diagnostic on this build host")
+    options = parser.parse_args()
+    verify(options.strict, options.local_capture)

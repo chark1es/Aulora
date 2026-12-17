@@ -150,3 +150,25 @@ class Evidence(unittest.TestCase):
         tampered = dict(build, binaries=dict(binaries, **{"aulora-desktop": "b" * 64}))
         with self.assertRaisesRegex(ValueError, "manifest"):
             provenance.check_manifest(tampered, manifest)
+
+    def test_verify_hashes_executables_and_rejects_missing_in_strict_mode(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+
+        import provenance
+
+        with TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "desktop"
+            with patch.object(provenance, "BINARIES", {"desktop": binary}):
+                binary.write_bytes(b"original")
+                expected = provenance.executables()
+                provenance.verify_executables(expected, strict=True)
+                binary.write_bytes(b"changed")
+                with self.assertRaisesRegex(ValueError, "digest mismatch"):
+                    provenance.verify_executables(expected)
+                binary.unlink()
+                with self.assertRaisesRegex(ValueError, "missing"):
+                    provenance.verify_executables(expected, strict=True)
+                with patch("provenance.subprocess.run", side_effect=lambda *a, **kw: binary.write_bytes(b"original")):
+                    provenance.verify_executables(expected)

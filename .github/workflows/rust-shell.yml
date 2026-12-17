@@ -96,7 +96,6 @@ jobs:
           python -B -m unittest discover -s m0b
           docker exec m0b-pg createdb -U postgres recovery
           DATABASE_URL="${DATABASE_URL%/*}/recovery" python -B m0b/recovery.py
-          python -B m0b/provenance.py --verify
           # Verify both X servers before either desktop starts calibration.
           XAUTHORITY=$(mktemp "$RUNNER_TEMP/m0b.XXXXXXXX")
           export XAUTHORITY
@@ -123,6 +122,7 @@ jobs:
             done
             exit 1
           }
+          python -B m0b/provenance.py --verify --strict --local-capture mira
       - name: Reduce synthetic calibration and test PresentMon joins
         run: python -B -m unittest test_qualification
       - name: Build and exercise the instrumented desktop twice

@@ -21,7 +21,7 @@ createdb aulora_m0b
 export DATABASE_URL=postgres:///aulora_m0b
 M0B_TEST_DATABASE_URL="$DATABASE_URL" cargo test --locked -p aulora-server
 python -B m0b/run.py --diagnostic --sender mira
-python -B m0b/provenance.py --verify
+python -B m0b/provenance.py --verify --strict --local-capture mira
 ```
 
 Use a new database name and URL for every run. Stop older server processes before
@@ -34,8 +34,13 @@ and verifies denial and purge. Use `--sender theo` to reverse the diagnostic.
 Use a clean, full Git checkout. Diagnostics run the locked Cargo build and
 hash its reported executables before launch and again after capture. The
 provenance check verifies both directions against the recorded Cargo build
-manifest, build ancestor and evidence digests. It does not require identical
-debug binary paths across machines.
+manifest, build ancestor and evidence digests. On the capture host, run
+`python -B m0b/provenance.py --verify` to hash both executables against
+the committed digests. Missing binaries trigger a locked build unless
+`--strict` is set, which fails immediately. Debug binaries depend on build
+paths. On other hosts, including CI, `--local-capture mira` checks both
+archives and compares the executable hashes to the fresh local capture at
+HEAD. It does not establish binary identity with the capture host.
 
 The test uses a random schema
 and removes it on success. The harness refuses a database containing messages.
