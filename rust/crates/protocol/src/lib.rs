@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 
 pub const DISCOVERY: &str = "/.well-known/aulora-v2.json";
 pub const CONFIG: &str = "/v2/config";
+pub const AUTH_REASON: &str = "x-aulora-auth-reason";
 pub const SYNC: &str = "/v2/sync";
 pub const MAX_FRAME: usize = 2_500_000;
 /// Longest message body in characters.
@@ -67,5 +68,6 @@ pub enum Reply {
     Expired { id: String },
     Absent { id: String },
     Invalid,
+    SignInRequired,
     Denied,
 }

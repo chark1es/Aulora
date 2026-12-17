@@ -12,9 +12,18 @@ use tokio_tungstenite::{
 };
 
 pub type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+struct Credential(reqwest::header::HeaderValue);
+
+fn session_credential() -> Result<Credential> {
+    let value = std::env::var("M0B_TOKEN")?;
+    let mut header = reqwest::header::HeaderValue::from_str(&format!("Bearer {value}"))?;
+    header.set_sensitive(true);
+    Ok(Credential(header))
+}
+
 pub struct Endpoint {
     origin: Url,
-    token: String,
+    credential: Credential,
     http: Client,
     tls: Arc<ClientConfig>,
     pub author: String,
@@ -52,7 +61,7 @@ impl Endpoint {
             .build()?;
         Ok(Self {
             origin,
-            token: std::env::var("M0B_TOKEN")?,
+            credential: session_credential()?,
             http,
             tls: Arc::new(tls),
             author,
@@ -86,7 +95,7 @@ impl Endpoint {
             .map_err(|_| anyhow::anyhow!("bad scheme"))?;
         let mut req = target.as_str().into_client_request()?;
         req.headers_mut()
-            .insert("Authorization", format!("Bearer {}", self.token).parse()?);
+            .insert("Authorization", self.credential.0.clone());
         let config = WebSocketConfig::default()
             .max_message_size(Some(MAX_FRAME))
             .max_frame_size(Some(MAX_FRAME))
@@ -114,12 +123,43 @@ fn only_https_origins() {
     assert!(origin("https://localhost:38443").is_ok());
 }
 
-pub fn denied(error: &anyhow::Error) -> bool {
+pub fn auth_failure(error: &anyhow::Error) -> Option<super::Update> {
     use tokio_tungstenite::tungstenite::Error;
-    matches!(error.downcast_ref::<Error>(), Some(Error::Http(response))
-        if matches!(response.status().as_u16(),401|403))
-        || error
-            .downcast_ref::<reqwest::Error>()
-            .and_then(|err| err.status())
-            .is_some_and(|status| matches!(status.as_u16(), 401 | 403))
+    let Error::Http(response) = error.downcast_ref::<Error>()? else {
+        return None;
+    };
+    if !matches!(response.status().as_u16(), 401 | 403) {
+        return None;
+    }
+    match response
+        .headers()
+        .get(aulora_protocol::AUTH_REASON)?
+        .to_str()
+        .ok()?
+    {
+        "revoked" => Some(super::Update::Denied),
+        "expired" | "invalid" => Some(super::Update::SignInRequired),
+        _ => None,
+    }
+}
+
+#[test]
+fn only_explicit_revocation_purges() {
+    use tokio_tungstenite::tungstenite::{Error, http::Response};
+    for code in [401, 403] {
+        let failure = |reason: &str| {
+            let response = Response::builder()
+                .status(code)
+                .header(aulora_protocol::AUTH_REASON, reason)
+                .body(None)
+                .unwrap();
+            auth_failure(&Error::Http(Box::new(response)).into())
+        };
+        assert!(failure("").is_none());
+        assert!(matches!(
+            failure("expired"),
+            Some(super::Update::SignInRequired)
+        ));
+        assert!(matches!(failure("revoked"), Some(super::Update::Denied)));
+    }
 }

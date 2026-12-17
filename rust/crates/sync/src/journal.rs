@@ -30,7 +30,7 @@ pub struct Journal {
     origin: String,
     entries: Vec<Entry>,
     denied: bool,
-    _lock: fs::File,
+    lock: fs::File,
 }
 
 fn private_file(path: &Path, exclusive: bool) -> Result<fs::File> {
@@ -67,7 +67,12 @@ impl Journal {
         if tmp.try_exists()? {
             fs::remove_file(tmp)?;
         }
-        let entries = if path.try_exists()? {
+        // The exclusive profile lock doubles as a durable revocation marker.
+        let denied = lock.metadata()?.len() != 0;
+        if denied {
+            ensure!(fs::read(path.with_extension("lock"))? == origin.as_bytes());
+        }
+        let entries = if !denied && path.try_exists()? {
             Self::load(&path, &origin)?
         } else {
             Vec::new()
@@ -76,8 +81,8 @@ impl Journal {
             path,
             origin,
             entries,
-            denied: false,
-            _lock: lock,
+            denied,
+            lock,
         })
     }
 
@@ -209,7 +214,24 @@ impl Journal {
     pub fn deny(&mut self) -> Result<()> {
         self.denied = true;
         self.entries.clear();
+        use std::io::Seek;
+        self.lock.rewind()?;
+        self.lock.write_all(self.origin.as_bytes())?;
+        self.lock.sync_all()?;
+        #[cfg(unix)]
+        fs::File::open(self.path.parent().unwrap())?.sync_all()?;
         self.save(Vec::new())
+    }
+
+    pub fn authorize(&mut self) -> Result<()> {
+        if self.denied {
+            // Never resurrect a pre-revocation journal, even on reauthorization.
+            self.save(Vec::new())?;
+            self.lock.set_len(0)?;
+            self.lock.sync_all()?;
+            self.denied = false;
+        }
+        Ok(())
     }
 }
 
@@ -259,5 +281,30 @@ fn check_retry(open: &impl Fn() -> Result<Journal>) -> Result<()> {
     j.deny()?;
     drop(j);
     assert!(open()?.entries.is_empty());
+    Ok(())
+}
+
+#[test]
+fn failed_purge_cannot_restore_revoked_content() -> Result<()> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target")
+        .join(format!("failed-purge-{:032x}", rand::random::<u128>()));
+    let open = || Journal::open(&dir, "https://fixture.test".into(), "mira");
+    let mut j = open()?;
+    j.enqueue("old".into(), "private draft".into(), None)?;
+    let old = fs::read(&j.path)?;
+    // Force exclusive creation of the replacement journal to fail.
+    private_file(&j.path.with_extension("tmp"), true)?;
+    assert!(j.deny().is_err());
+    assert_eq!(fs::read(&j.path)?, old);
+    drop(j);
+    let mut j = open()?;
+    assert!(j.restore("mira").is_empty() && j.due(1)?.is_empty());
+    assert!(j.enqueue("blocked".into(), "body".into(), None).is_err());
+    j.authorize()?;
+    assert!(j.due(2)?.is_empty());
+    drop(j);
+    assert!(open()?.entries.is_empty());
+    fs::remove_dir_all(dir)?;
     Ok(())
 }

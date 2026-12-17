@@ -37,7 +37,10 @@ class Proxy:
         try:
             upstream = await self.session.ws_connect(UPSTREAM + "/v2/sync", headers=headers)
         except WSServerHandshakeError as error:
-            return web.Response(status=error.status if error.status in (401, 403) else 502)
+            reason = error.headers.get("x-aulora-auth-reason")
+            headers = {"x-aulora-auth-reason": reason} if reason else {}
+            return web.Response(status=error.status if error.status in (401, 403) else 502,
+                                headers=headers)
         async with upstream as server:
             socket = web.WebSocketResponse(max_msg_size=32768)
             await socket.prepare(request)

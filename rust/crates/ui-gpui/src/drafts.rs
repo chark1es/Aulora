@@ -64,12 +64,32 @@ impl Shell {
             },
         );
     }
+    pub(super) fn purge_design(&mut self, cx: &mut Context<Self>) {
+        // The synthetic Design stream is shared by all fixture server views.
+        self.views.drafts.retain(|(_, route), _| *route != DESIGN);
+        for field in self
+            .views
+            .editors
+            .values()
+            .filter(|e| e.draft.1 == DESIGN)
+            .map(|e| &e.field)
+            .chain(std::iter::once(&self.input))
+        {
+            field.update(cx, |f, cx| {
+                f.marked_range = None;
+                f.restore("".into(), cx);
+            });
+        }
+    }
     fn sync_draft(
         &mut self,
         field: Entity<input::TextInput>,
         draft: DraftKey,
         cx: &mut Context<Self>,
     ) {
+        if draft.1 == DESIGN && self.live_denied() {
+            return;
+        }
         let input = field.read(cx);
         if input.marked_range.is_some() || self.views.drafts.get(&draft) == Some(&input.content) {
             return;

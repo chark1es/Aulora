@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 fn main() {
     let mut live = Live::open().unwrap();
     let deadline = Instant::now() + Duration::from_secs(20);
-    let expected = std::env::args().nth(1);
+    let expected = std::env::var("M0B_EXPECTED_OPERATION").ok();
     let mut restored = false;
     let mut ack = false;
     let mut echo = false;
@@ -37,6 +37,11 @@ fn main() {
                 disconnected = true;
                 live.submit("pending revocation".into()).unwrap();
                 println!("offline");
+            }
+            Some(Update::SignInRequired) => {
+                assert!(restored && !ack && !echo);
+                println!("sign-in");
+                return;
             }
             Some(Update::Denied) => {
                 assert!(disconnected);

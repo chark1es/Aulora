@@ -12,8 +12,8 @@ from run import provision
 from seed import sql
 
 
-async def client(env, *args):
-    return await asyncio.create_subprocess_exec("target/debug/examples/recovery", *args,
+async def client(env):
+    return await asyncio.create_subprocess_exec("target/debug/examples/recovery",
                                                 env=env, stdout=asyncio.subprocess.PIPE)
 
 
@@ -24,8 +24,15 @@ async def recovery(tmp, stack):
     first = await client(env)
     operation = (await first.stdout.readline()).decode().strip()
     require(await first.wait() == 0 and operation, "offline submit failed")
+    env["M0B_EXPECTED_OPERATION"] = operation
+    sql("UPDATE sessions SET expires=now()-interval '1 minute' WHERE member='mira'")
     async with ingress([], None, cert, key, manual=True):
-        second = await client(env, operation)
+        expired = await client(env)
+        require(await expired.stdout.readline() == b"sign-in\n" and await expired.wait() == 0,
+                "expired credentials did not request sign-in")
+        require(operation in (tmp / "mira.json").read_text(), "expiry purged pending operation")
+        sql("UPDATE sessions SET expires=now()+interval '1 day' WHERE member='mira'")
+        second = await client(env)
         require(await second.stdout.readline() == b"delivered\n", "missing echo or ack")
     require(await second.stdout.readline() == b"offline\n", "did not disconnect")
     require(sql("SELECT operation, body FROM messages") == [f"{operation}|offline"], "bad recovery")

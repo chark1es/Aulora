@@ -30,6 +30,7 @@ pub enum Update {
     Insert(Row),
     Status(String, State),
     Acknowledged(String),
+    SignInRequired,
     Denied,
     /// True once a session is ready; false while the worker reconnects.
     Online(bool),
@@ -196,11 +197,17 @@ impl Worker {
         while !self.tx.is_closed() {
             match self.session().await {
                 Ok(()) => break,
-                Err(err) if network::denied(&err) => {
-                    self.deny().await;
-                    break;
-                }
-                Err(_) => (),
+                Err(err) => match network::auth_failure(&err) {
+                    Some(Update::Denied) => {
+                        self.deny().await;
+                        break;
+                    }
+                    Some(Update::SignInRequired) => {
+                        let _ = self.tx.send(Update::SignInRequired).await;
+                        break;
+                    }
+                    _ => (),
+                },
             }
             if self.measure {
                 eprintln!("disconnect")
@@ -243,9 +250,14 @@ impl Worker {
                 msg=read(&mut ws)=>match msg? {
                     Reply::Ready{cursor}=>{
                         ensure!(self.cursor==Some(cursor));
+                        self.outbox.lock().unwrap().authorize()?;
                         ready=true;
                         if self.measure{eprintln!("ready,{cursor}")}
                         self.tx.send(Update::Online(true)).await?;
+                    }
+                    Reply::SignInRequired=>{
+                        self.tx.send(Update::SignInRequired).await?;
+                        return Ok(())
                     }
                     Reply::Denied=>{
                         self.deny().await;

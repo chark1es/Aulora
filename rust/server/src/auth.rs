@@ -18,20 +18,52 @@ const ACCESS: &str = "SELECT 1 FROM sessions s
     AND s.expires>clock_timestamp() AND floor(extract(epoch FROM s.expires))::bigint=$3";
 
 impl Session {
-    pub async fn authenticate(pool: &PgPool, token: &str) -> Result<Option<Self>, sqlx::Error> {
-        let token_hash = Sha256::digest(token).to_vec();
-        let row = sqlx::query_as::<_, (String, i64)>(
-            "SELECT member, floor(extract(epoch FROM expires))::bigint
-             FROM sessions WHERE token_hash=$1 AND revoked_at IS NULL AND expires>clock_timestamp()",
+    pub async fn authenticate(
+        pool: &PgPool,
+        token: &str,
+    ) -> Result<Result<Self, &'static str>, sqlx::Error> {
+        Self::lookup(pool, Sha256::digest(token).to_vec()).await
+    }
+
+    async fn lookup(
+        pool: &PgPool,
+        token_hash: Vec<u8>,
+    ) -> Result<Result<Self, &'static str>, sqlx::Error> {
+        let row = sqlx::query_as::<_, (String, i64, bool, bool)>(
+            "SELECT s.member, floor(extract(epoch FROM expires))::bigint,
+             s.revoked_at IS NOT NULL OR m.revoked_at IS NOT NULL OR g.revoked_at IS NOT NULL,
+             expires <= clock_timestamp()
+             FROM sessions s JOIN members m ON s.member=m.name
+             LEFT JOIN grants g ON g.member=m.name AND g.channel='design'
+             WHERE token_hash=$1",
         )
         .bind(&token_hash)
         .fetch_optional(pool)
         .await?;
-        Ok(row.map(|(author, epoch)| Self {
-            author,
-            token_hash,
-            epoch,
-        }))
+        Ok(match row {
+            None => Err("invalid"),
+            Some((_, _, true, _)) => Err("revoked"),
+            Some((_, _, _, true)) => Err("expired"),
+            Some((author, epoch, _, _)) => Ok(Self {
+                author,
+                token_hash,
+                epoch,
+            }),
+        })
+    }
+
+    pub(super) async fn rejection(
+        &self,
+        pool: &PgPool,
+    ) -> Result<aulora_protocol::Reply, sqlx::Error> {
+        use aulora_protocol::Reply;
+        Ok(match Self::lookup(pool, self.token_hash.clone()).await? {
+            Err("revoked") => Reply::Denied,
+            Ok(current) if current.epoch == self.epoch && current.author == self.author => {
+                Reply::Denied
+            }
+            _ => Reply::SignInRequired,
+        })
     }
 
     pub async fn allowed(&self, db: &mut PgConnection, lock: bool) -> Result<bool, sqlx::Error> {

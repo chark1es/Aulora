@@ -6,25 +6,33 @@ use axum::{
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
     http::{HeaderMap, StatusCode},
-    response::Response,
+    response::{IntoResponse, Response},
 };
 use tokio::time::{Duration, timeout};
+
+fn unauthorized(reason: &'static str) -> Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        [(aulora_protocol::AUTH_REASON, reason)],
+    )
+        .into_response()
+}
 
 pub(super) async fn upgrade(
     AppState(state): AppState<State>,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
-) -> Result<Response, StatusCode> {
+) -> Result<Response, Response> {
     let token = headers
         .get("authorization")
         .and_then(|h| h.to_str().ok())
         .and_then(|s| s.strip_prefix("Bearer "))
         .filter(|s| s.len() <= 64)
-        .ok_or(StatusCode::UNAUTHORIZED)?;
+        .ok_or_else(|| unauthorized("invalid"))?;
     let user = Session::authenticate(&state.pool, token)
         .await
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-        .ok_or(StatusCode::UNAUTHORIZED)?;
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())?
+        .map_err(unauthorized)?;
     Ok(ws
         .max_message_size(32768)
         .max_frame_size(32768)
@@ -50,6 +58,11 @@ struct Peer {
 
 impl Peer {
     async fn reply(&mut self, msg: Reply) -> anyhow::Result<()> {
+        let msg = if msg == Reply::Denied {
+            self.user.rejection(&self.state.pool).await?
+        } else {
+            msg
+        };
         let text = serde_json::to_string(&msg)?;
         timeout(
             Duration::from_secs(2),

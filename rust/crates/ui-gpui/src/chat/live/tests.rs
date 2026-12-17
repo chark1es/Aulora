@@ -284,3 +284,32 @@ fn conflict_keeps_draft_beside_different_history_payload() {
     assert_eq!(rig.state(1).0, Delivery::Failed);
     assert!(rig.state(1).1.ends_with("Draft"));
 }
+
+#[test]
+fn denial_clears_design_drafts_and_preedit_across_tabs() {
+    let mut rig = Rig::new();
+    let other = Tab(95);
+    rig.shell.update(&mut rig.cx, |s, cx| {
+        s.prepare_editor(DESIGN, DESIGN, cx);
+        s.prepare_editor(other, DESIGN, cx);
+        s.editor(DESIGN)
+            .update(cx, |f, cx| f.restore("private".into(), cx));
+        s.views.drafts.insert((s.server, THEO), "keep".into());
+    });
+    rig.shell.update(&mut rig.cx, |s, cx| {
+        assert_eq!(s.editor(other).read(cx).content, "private");
+        s.editor(other)
+            .update(cx, |f, _| f.marked_range = Some(0..1));
+    });
+    rig.push(Update::SignInRequired);
+    assert_eq!(rig.draft(), "private");
+    rig.push(Update::Denied);
+    rig.shell.update(&mut rig.cx, |s, cx| {
+        assert!(!s.views.drafts.contains_key(&(s.server, DESIGN)));
+        assert_eq!(s.views.drafts[&(s.server, THEO)], "keep");
+        for tab in [DESIGN, other] {
+            let input = s.editor(tab).read(cx);
+            assert!(input.content.is_empty() && input.marked_range.is_none());
+        }
+    });
+}

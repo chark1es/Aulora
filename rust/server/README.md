@@ -79,8 +79,15 @@ explicit retry with the **same** ID and a fresh epoch. Failed and checking
 states persist across restart and snapshot replacement. The line
 above the composer shows Connecting…, Offline or a denial, and the composer
 stops sending after a denial. Offline devices cannot observe immediate
-revocation. Denied or an HTTP 401/403 on reconnect clears the timeline
-and outbox and stops the worker. Restart with a new session to reconnect.
+revocation. A Denied frame or a sync handshake with the explicit
+`x-aulora-auth-reason: revoked` header clears the Design timeline, drafts in
+every tab and outbox. The profile lock records and syncs a revocation marker
+before journal replacement. Restart skips marked journals and only a new
+authorized Ready can replace them with an empty journal and clear the marker.
+Session expiry or invalid credentials request sign-in and preserve operations.
+Restart with a fresh session for the same member and origin to resume with
+the same IDs. Unclassified HTTP failures, including ingress and discovery
+errors, follow the normal reconnect path.
 
 ## Protocol and persistence
 

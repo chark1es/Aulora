@@ -8,6 +8,7 @@ pub(crate) enum Link {
     Online,
     Offline,
     Denied,
+    SignInRequired,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -20,6 +21,7 @@ pub(super) enum Delivery {
     Absent,
 }
 
+const SIGN_IN: &str = "Sign in again to send queued messages";
 const NO_ACCESS: &str = "You don’t have access to this channel";
 const NOT_SENT: &str = "Message not sent. Use Try again on the message to resend it.";
 const BUSY: &str = "Couldn’t save message. Check storage or clear pending messages.";
@@ -44,7 +46,7 @@ impl Connection {
 }
 
 impl Shell {
-    pub(in crate::chat) fn live_denied(&self) -> bool {
+    pub(crate) fn live_denied(&self) -> bool {
         self.live.as_ref().is_some_and(|l| l.link == Link::Denied)
     }
 
@@ -132,6 +134,7 @@ impl Shell {
             self.relabel(index);
         }
         match (before, link) {
+            (_, Link::SignInRequired) => self.announce(SIGN_IN, cx),
             (_, Link::Denied) => self.announce(NO_ACCESS, cx),
             (Link::Online, Link::Offline) => self.announce(
                 "Connection lost. Messages will send when you reconnect.",
@@ -232,6 +235,7 @@ impl Shell {
             Link::Connecting => "Connecting…",
             Link::Offline => "Offline. Trying to reconnect…",
             Link::Denied => NO_ACCESS,
+            Link::SignInRequired => SIGN_IN,
         };
         Some(
             row()

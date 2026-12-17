@@ -27,7 +27,7 @@ async fn private_stream() -> anyhow::Result<()> {
 
 async fn exercise(db: &PgPool) -> anyhow::Result<()> {
     migrate(db).await?;
-    assert!(Session::authenticate(db, "unknown").await?.is_none());
+    assert!(Session::authenticate(db, "unknown").await?.is_err());
     sqlx::raw_sql(include_str!("../../m0b/seed.sql"))
         .execute(db)
         .await?;

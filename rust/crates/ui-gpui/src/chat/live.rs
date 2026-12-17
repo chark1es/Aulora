@@ -117,7 +117,9 @@ impl Shell {
                 Update::Insert(row) => self.insert_live(row, cx),
                 Update::Status(id, state) => self.status_live(&id, Some(state), cx),
                 Update::Acknowledged(id) => self.status_live(&id, None, cx),
+                Update::SignInRequired => self.set_link(Link::SignInRequired, cx),
                 Update::Denied => {
+                    self.purge_design(cx);
                     self.clear_live(cx);
                     self.set_link(Link::Denied, cx);
                 }
