@@ -1,11 +1,10 @@
 """Third desktop, authenticated but outside the private channel."""
 import asyncio
-from contextlib import asynccontextmanager
 import ssl
 import time
+from contextlib import asynccontextmanager
 
 import aiohttp
-
 from proxy import require
 from reduce import samples, write
 
@@ -31,17 +30,22 @@ class Observer:
             deadline += 1
 
     async def denied(self, phase):
+        # A complete initial burst must precede the very first denial.
+        async with asyncio.timeout(5):
+            while not self.probes:
+                await asyncio.sleep(.01)
         for kind in ("Subscribe", "Replay"):
+            start = time.monotonic_ns()
             await self.ws.send_json({"type": kind, "cursor": 0})
             reply = await self.ws.receive_json(timeout=3)
             require(reply == {"type": "Denied"}, "unauthorized delivery")
-            self.log.append((phase, kind, 0, reply["type"], time.monotonic_ns()))
+            self.log.append((phase, kind, 0, reply["type"], start, time.monotonic_ns()))
 
     async def finish(self, out):
         await asyncio.sleep(2)
         try:
             await self.ws.receive(timeout=.1)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             pass
         else:
             raise ValueError("observer received unsolicited data")
@@ -55,14 +59,16 @@ class Observer:
 async def observe(origin, cert, token):
     tls = ssl.create_default_context(cafile=str(cert))
     headers = {"Authorization": f"Bearer {token}"}
-    async with aiohttp.ClientSession(headers=headers) as client:
-        async with client.ws_connect(origin + "/v2/sync", ssl=tls) as ws, \
-                   client.ws_connect(origin + "/probe", ssl=tls) as clock:
-            require((await ws.receive_json(timeout=3))["author"] == "observer", "not observer")
-            observer = Observer(ws, clock)
-            async with asyncio.TaskGroup() as tasks:
-                probe = tasks.create_task(observer.probe())
-                try:
-                    yield observer
-                finally:
-                    probe.cancel()
+    async with (
+        aiohttp.ClientSession(headers=headers) as client,
+        client.ws_connect(origin + "/v2/sync", ssl=tls) as ws,
+        client.ws_connect(origin + "/probe", ssl=tls) as clock,
+    ):
+        require((await ws.receive_json(timeout=3))["author"] == "observer", "not observer")
+        observer = Observer(ws, clock)
+        async with asyncio.TaskGroup() as tasks:
+            probe = tasks.create_task(observer.probe())
+            try:
+                yield observer
+            finally:
+                probe.cancel()

@@ -1,22 +1,21 @@
 """Run from rust/ against a fresh disposable database."""
+import argparse
 import asyncio
 import json
 import os
-from pathlib import Path
 import signal
 import subprocess
 import sys
 import tempfile
 from contextlib import ExitStack
+from pathlib import Path
 
 from access import policy_checks
-from observer import observe
-
 from fixture import fixture
-from proxy import ingress, require, ORIGIN
-from reduce import TAGS, records, calibrate, report, write, samples
-
-
+from observer import observe
+from provenance import record
+from proxy import ORIGIN, ingress, require
+from reduce import TAGS, calibrate, direction, records, report, samples, write
 from seed import ready, seed, sql
 
 
@@ -98,7 +97,7 @@ def check_commits(path, ids, proxy, out):
 
 async def provision(tmp, stack):
     cert, key = tmp / "cert.pem", tmp / "key.pem"
-    subprocess.run(["openssl", "req", "-newkey", "rsa:2048", "-nodes", "-x509", "-days", "1",
+    await asyncio.to_thread(subprocess.run, ["openssl", "req", "-newkey", "rsa:2048", "-nodes", "-x509", "-days", "1",
                     "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1",
                     "-addext", "basicConstraints=critical,CA:FALSE",
                     "-keyout", key, "-out", cert], check=True, stderr=subprocess.DEVNULL)
@@ -109,32 +108,57 @@ async def provision(tmp, stack):
     return cert, key, seed()
 
 
-async def run(tmp, stack, out):
+async def run(tmp, stack, out, sender):
     ids = fixture()
     cert, key, tokens = await provision(tmp, stack)
     launch(stack, [sys.executable, "-B", "m0b/local_clock.py"])
     log = stack.enter_context((out / "proxy.csv").open("w"))
     async with ingress(ids, log, cert, key) as proxy:
-        paths = [desktop(stack, tmp, name, i, tokens[name]) for i, name in enumerate(("mira", "theo"))]
+        paths = [desktop(stack, tmp, name, i, tokens[name]) for i, name in enumerate(direction(sender))]
         async with observe(ORIGIN, cert, tokens["observer"]) as observer:
             counts = await exercise(paths, tmp, proxy, observer, out)
         check_commits(tmp / "server", ids, proxy, out)
         counts.update(verify_database(ids, proxy, out))
-        counts.update(report(out, True))
-        await policy_checks(cert, sql, tokens["theo"])
+        counts.update(report(out, True, sender))
+        await policy_checks(cert, sql, tokens["theo"], sender)
         summary = json.dumps(counts, indent=2)
         (out / "report.json").write_text(summary + "\n")
+        record(out)
         print(summary)
 
 
-if __name__ == "__main__":
-    output = Path("target/m0b")
-    output.mkdir(exist_ok=True)
-    for name in ("report.json", "mira.csv", "theo.csv", "latency.csv"):
+def reference(out, sender):
+    (out / "report.json").unlink(missing_ok=True)
+    counts = json.loads((out / "host.json").read_text())
+    require(counts == {"attempts": 1100, "dropped": 100, "rows": 1000, "operations": 1000},
+            "incomplete Host capture")
+    for name in direction(sender):
+        sanitize(out / name, out)
+    counts.update(report(out, False, sender))
+    counts.update(denials=6, unauthorized_deliveries=0)
+    summary = json.dumps(counts, indent=2)
+    (out / "report.json").write_text(summary + "\n")
+    print(summary)
+
+
+def native(binary, sender):
+    env = dict(os.environ, M0B_MEASURE="1")
+    env.pop("M0B_XVFB", None)
+    require(env["M0B_MEMBER"] in direction(sender), "wrong subscriber")
+    if env["M0B_MEMBER"] == sender:
+        require(not Path(env["M0B_START"]).exists(), "stale start flag")
+    else:
+        env.pop("M0B_START", None)
+    subprocess.run([binary.resolve(strict=True)], env=env, check=True)
+
+
+def diagnostic(output, sender):
+    output.mkdir(parents=True, exist_ok=True)
+    for name in ("build.json", "report.json", "mira.csv", "theo.csv", "latency.csv"):
         (output / name).unlink(missing_ok=True)
     with tempfile.TemporaryDirectory() as directory, ExitStack() as resources:
         try:
-            asyncio.run(run(Path(directory), resources, output))
+            asyncio.run(run(Path(directory), resources, output, sender))
         except Exception:
             for member in ("mira", "theo"):
                 raw = Path(directory) / member
@@ -142,3 +166,18 @@ if __name__ == "__main__":
                     sanitize(raw, output)
                     print(f"Failed capture saved for {member}")
             raise
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--reference", type=Path, metavar="RUN")
+    mode.add_argument("--native", type=Path, metavar="INSTRUMENTED_DESKTOP")
+    mode.add_argument("--diagnostic", action="store_true", help="local Xvfb only (default)")
+    parser.add_argument("--sender", choices=["mira", "theo"], default="mira")
+    args = parser.parse_args()
+    if args.native:
+        native(args.native, args.sender)
+    elif args.reference:
+        reference(args.reference, args.sender)
+    else:
+        diagnostic(Path("target/m0b"), args.sender)

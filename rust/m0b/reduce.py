@@ -4,8 +4,8 @@ from collections import Counter, defaultdict
 from itertools import pairwise
 from math import ceil
 
-from proxy import require
 from fixture import fixture
+from proxy import require
 
 MS = 1_000_000
 TAGS = {"entry", "probe", "delivery", "insert", "ack", "visible", "screen", "conversion",
@@ -115,7 +115,11 @@ def latency(ids, logs, joins, out):
     entries = unique(sender["entry"])
     require(list(entries) == ids and int(entries[ids[0]][0]) >= left[4][0], "bad send order")
     require(Counter(row[0] for row in sender["ack"]) == Counter(ids), "missing ack")
-    first = correct(left, int(entries[ids[0]][0]))[0]
+    start_times = [int(entries[key][0]) for key in ids]
+    require(all(a < b for a, b in pairwise(start_times)), "unordered entries")
+    first, first_error = correct(left, start_times[0])
+    last, last_error = correct(left, start_times[-1])
+    validate_observer(out, (first, first_error), (last, last_error))
     require(first >= right[4][0] + right[4][1], "receiver calibration incomplete")
     rows = []
     for key in ids:
@@ -133,15 +137,54 @@ def write(path, rows):
     path.write_bytes("".join(",".join(map(str, row)) + "\n" for row in rows).encode())
 
 
-def report(out, diagnostic):
+def validate_observer(out, first, last):
+    probes = (out / "observer-probes.csv").read_text().splitlines()
+    clock = samples([line.split(",") for line in probes])
+    rows = [line.split(",") for line in (out / "observer.csv").read_text().splitlines()]
+    proxy = [line.split(",") for line in (out / "proxy.csv").read_text().splitlines()]
+    attempts = [int(time) for tag, _, _, time in proxy if tag == "attempt"]
+    require(len(attempts) == 1100 and attempts == sorted(attempts), "missing proxy attempts")
+    check_denials(clock, rows, first, last, attempts[-1])
+
+
+def check_denials(clock, rows, first, last, drained):
+    expected = [[stage, kind, "0", "Denied"] for stage in ("before", "during", "after")
+                for kind in ("Subscribe", "Replay")]
+    require([row[:-2] for row in rows] == expected, "observer evidence")
+    begin, a = first
+    end, b = last
+    require(clock[4][0] + clock[4][1] < begin - a, "observer calibration incomplete")
+    previous = -1
+    for phase, _, _, _, sent, received in rows:
+        require(previous < int(sent) < int(received), "observer order")
+        previous = int(received)
+        start, left = correct(clock, int(sent))
+        stop, right = correct(clock, previous)
+        require(start < stop and max(left, right) + max(a, b) <= 5 * MS, "observer clock")
+        if phase == "before":
+            require(stop + right < begin - a, "late pre-run denial")
+        elif phase == "during":
+            require(begin + a < start - left and stop + right < end - b, "outside send window")
+        else:
+            require(start - left > max(end + b, drained), "early post-run denial")
+
+
+def direction(sender):
+    require(sender in ("mira", "theo"), "invalid sender")
+    return sender, "theo" if sender == "mira" else "mira"
+
+
+def report(out, diagnostic, sender):
+    names = direction(sender)
     ids = fixture()
-    logs = [records(out / f"{name}.csv") for name in ("mira", "theo")]
-    for name, log in zip(("mira", "theo"), logs):
+    logs = [records(out / f"{name}.csv") for name in names]
+    for name, log in zip(names, logs):
         joins = displays(log, ids, diagnostic)
         write(out / f"{name}-display.csv", [(key, *joins[key]) for key in ids])
+    require(not logs[1]["entry"] and not logs[1]["ack"], "receiver sent commands")
     require(all(row[2] == "0" for row in logs[0]["insert"]), "missing optimistic row")
     require(all(row[2] != "0" for row in logs[1]["insert"]), "unexpected optimistic row")
     p95 = latency(ids, logs, joins, out)
     require(diagnostic or p95 <= 200, "reference latency exceeded 200 ms")
-    return {"deliveries_each": len(ids), "displays_each": len(joins), "duplicate_displays": 0,
+    return {"sender": sender, "receiver": names[1], "deliveries_each": len(ids), "displays_each": len(joins), "duplicate_displays": 0,
             "p95_ms_including_error": p95, "diagnostic": diagnostic}

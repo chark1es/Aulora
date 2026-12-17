@@ -1,13 +1,12 @@
 """Provision only disposable M0b databases. Never print bearer credentials."""
 import asyncio
-from hashlib import sha256
 import os
-from pathlib import Path
 import secrets
 import subprocess
+from hashlib import sha256
+from pathlib import Path
 
 import aiohttp
-
 from proxy import UPSTREAM, require
 
 

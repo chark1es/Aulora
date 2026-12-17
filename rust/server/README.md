@@ -1,7 +1,7 @@
 # Private Design stream · M0b
 
-Use only synthetic messages on an isolated test network. These public fixture
-sessions let anyone with access impersonate a member. Keep the database,
+Use only synthetic messages on an isolated test network. Keep per-run
+bearer tokens, the database,
 outbox, generated TLS key, raw logs and profiling data outside Git. The
 installation, sessions and messages are disposable. There is no production
 login, OIDC, second factor, message encryption or encrypted device store here.
@@ -14,14 +14,25 @@ For Linux diagnostics install Xvfb, xauth, dbus-daemon and mesa-vulkan-drivers.
 python -m pip install -r m0b/requirements.txt
 python -B m0b/fixture.py
 python -B -m unittest discover -s m0b
-cargo build --workspace --locked
+cargo build --workspace --all-targets --locked
+createdb aulora_recovery
+DATABASE_URL=postgres:///aulora_recovery python -B m0b/recovery.py
 createdb aulora_m0b
 export DATABASE_URL=postgres:///aulora_m0b
 M0B_TEST_DATABASE_URL="$DATABASE_URL" cargo test --locked -p aulora-server
-python -B m0b/run.py
+python -B m0b/run.py --diagnostic --sender mira
+python -B m0b/provenance.py --verify
 ```
 
-Use a new database name and URL for every run. The test uses a random schema
+Use a new database name and URL for every run. Discard pre-change synthetic
+databases and state directories. Migration 0001 now creates an empty schema.
+The recovery test quits a client offline, starts another with its outbox,
+checks the single committed operation, then disconnects, revokes the session
+and verifies denial and purge. Use `--sender theo` to reverse the diagnostic.
+The provenance check verifies the committed diagnostic against its build
+ancestor and checks the evidence digests. Use a full Git checkout.
+
+The test uses a random schema
 and removes it on success. The harness refuses a database containing messages.
 It starts axum on loopback port 38124, generates a temporary certificate for
 127.0.0.1, and runs the TLS proxy on port 38443. It starts two real desktops
@@ -34,7 +45,14 @@ replay denial, then restores it in the disposable database.
 
 ## Manual composer
 
-Start `target/debug/aulora-server` with a fresh DATABASE_URL. For the
+Start `target/debug/aulora-server` with a fresh DATABASE_URL. In a second
+shell with the same database, set M0B_STATE to a new directory outside Git
+and run `python -B m0b/seed.py`. This waits for /health, populates the fixture
+and puts a separate random bearer token in each member file. Give each client
+only its own token via M0B_TOKEN, using a private transfer and no shell tracing.
+For example, locally use `export M0B_TOKEN="$(cat "$M0B_STATE/mira")"`.
+Use separate private client directories with owner-only access (0700 on Unix,
+owner-only ACL on Windows). For the
 [test proxy](../m0b/proxy.py) set M0B_BIND to 127.0.0.1, M0B_CERT and
 M0B_KEY to the paths of a temporary certificate and key. Use an IP SAN
 matching the address and a leaf certificate signed by the test CA.
@@ -46,28 +64,36 @@ Launch `target/debug/aulora-desktop` twice with M0B_ORIGIN set to
 to a private directory and M0B_MEMBER set to `mira` or `theo`. Leave
 M0B_MEASURE unset. Use Enter or Send in Design. A third session with
 `observer` must get access denied. Use a fresh state directory per run.
-The worker saves up to 32 pending operations per account before optimistic
-insertion, restores them for the same origin and retries with the original
-epoch, body and ID. Cursor and projection live in memory. A process restart
+Submit writes up to 32 operations per account to an exclusive profile
+before optimistic insertion. It syncs the file, atomically renames it and
+syncs the directory on Unix. Storage errors leave the composer text intact.
+Offline operations bind the server epoch durably before their first send.
+Restart restores the same origin, body, state, ID and any bound epoch. Cursor and projection live in memory. A process restart
 loads a fresh tail. A transport reconnect resumes at the last applied sequence.
 The surrounding server switcher, channels and account UI remain fixtures.
 Your own messages show Waiting to send while there is no session and
-Sending… until the server echoes them. A rejected operation shows Not sent
-with Try again, which resends the text under a new operation ID. The line
+Sending… until an Ack or echo confirms them. A Conflict shows Not sent
+with Try again under a new ID. Expired shows Checking history and issues
+Check by author and operation ID across the full history. Only Absent enables
+explicit retry with the **same** ID and a fresh epoch. Failed and checking
+states persist across restart and snapshot replacement. The line
 above the composer shows Connecting…, Offline or a denial, and the composer
-stops sending after a denial.
+stops sending after a denial. Offline devices cannot observe immediate
+revocation. Denied or an HTTP 401/403 on reconnect clears the timeline
+and outbox and stops the worker. Restart with a new session to reconnect.
 
 ## Protocol and persistence
 
 - SQLx migrates before the listener binds. One workspace has three members
   and one private stream. Only Mira and Theo have grants. The synthetic
-  session adapter accepts Bearer `fixture-<member>`. It checks sessions
+  session adapter hashes the bearer with SHA-256. Only that digest lives in
+  the database. The adapter checks sessions
   at upgrade and rechecks expiry, membership and grant during use.
 - [Protocol](../crates/protocol/src/lib.rs) and [client](../crates/sync/src/network.rs)
   require the v2 well-known document and config on one HTTPS origin.
   Redirects are disabled. TLS terminates at ingress. WSS /v2/sync exchanges
   tagged JSON with a Welcome, Subscribe or Replay, Snapshot or Event, Ready,
-  Send and Ack. Retry epoch is the server-issued session deadline, at most
+  Send, Check, Absent and Ack. Retry epoch is the server-issued session deadline, at most
   14 days. Commands are limited to 32 KiB, IDs to 64 ASCII letters, digits
   or hyphens and nonblank text to 4,000 characters.
 - [Writes](src/store.rs) claim the author and ID receipt, lock session,
@@ -75,13 +101,23 @@ stops sending after a denial.
   event, receipt and wake commit together. Deadlocks and serialization errors
   restart the transaction with bounded jitter. Receipts remain indefinitely.
   A retry reauthorizes and compares the full payload before returning the
-  original sequence. Reusing an ID with changed content fails.
+  original sequence even after epoch rollover. Reusing an ID with changed content fails.
 - A shared LISTEN connection feeds a coalescing watch channel. Notifications
   carry no content. Sockets drain indexed events after the cursor and check
   once per second for missed wakes and revocations. Initial and gap snapshots
   read 100 messages and the head together under read-only REPEATABLE READ.
-  Each outbound delivery rechecks access under policy locks with a two-second
-  write deadline. The client clears its timeline on denial.
+  The explicitly sized 32-connection pool includes the listener.
+- Before writing a protected frame the server takes shared session, membership
+  and grant locks and a channel key-share lock. Revocation that wins first
+  denies delivery. Otherwise a committed delivery row references the exact
+  policy keys, including expiry and workspace. Foreign keys prevent a conflicting
+  change from committing until the two-second socket write finishes or fails
+  and the row is removed. No SQL transaction or connection spans that write.
+  Concurrent readers proceed independently. Delivery means handing the frame
+  to the socket. Bytes already in flight can arrive later.
+  Retry a conflicting revocation (SQLSTATE 23503) after the writer drains.
+  A process crash or failed cleanup leaves a blocking row. Stop the sole
+  synthetic server and discard the disposable database before a fresh run.
 
 ## Evidence and later benchmarks
 
@@ -135,6 +171,8 @@ details. Keep unsanitized input outside the checkout.
 2. On Host set DATABASE_URL and M0B_MEASURE=1. Run
    `target/debug/aulora-server 2>RUN/server.log`. Set M0B_BIND to the
    isolated LAN interface and configure M0B_CERT and M0B_KEY as above.
+   Provision the database with `m0b/seed.py` as in Manual composer. Set
+   M0B_TOKEN on each of the three desktops for its individual member.
    Run `python -B m0b/hardware.py host RUN`. Use only test certificates,
    keep the private key on Host and provision its public CA to the desktops.
 3. On each desktop set M0B_ORIGIN to the same HTTPS Host origin including
@@ -142,8 +180,10 @@ details. Keep unsanitized input outside the checkout.
    `python -B m0b/hardware.py observer RUN` on the third machine. It probes
    Host and holds the denied WSS connection open. Wait for its calibration
    prompt. On the two GPUI desktops set M0B_STATE, M0B_MEASURE=1 and
-   M0B_MEMBER to `mira` for sender and `theo` for receiver. Leave M0B_XVFB
-   unset. Set M0B_START on the sender to a file that does not exist yet.
+   M0B_MEMBER to `mira` on one and `theo` on the other. Set M0B_START
+   on the sender to a file that does not exist yet. Launch both with
+   `python -B m0b/run.py --native "$app" --sender mira` using the qualified
+   executable. For the reverse run use `--sender theo` on both and at reduction.
    Capture stderr as `mira` or `theo`. On Windows start M0a ETW capture first.
 4. Once each has five complete probe bursts and `ready,0`, copy both logs
    into a temporary directory and run `python -B m0b/hardware.py calibrate DIR`.
@@ -154,10 +194,12 @@ details. Keep unsanitized input outside the checkout.
    between bursts. On Windows use the [PresentMon procedure](../README.md#windows)
    and append only resulting present and discard lines to the raw app log.
 5. Gather both full logs as `RUN/mira` and `RUN/theo`, the observer CSVs
-   and Host output. Run `python -B m0b/hardware.py reduce RUN`. Review only
+   and Host output. Run `python -B m0b/run.py --reference RUN --sender mira`. Review only
    the sanitized CSVs and JSON for check-in. Native frame IDs start at zero.
    Each conversion brackets the M0a platform clock with the probe clock.
-   Reject missing and ambiguous joins. A discarded frame never counts.
+   Observer request and reply timestamps must be bracketed by uninterrupted
+   probes and fit before, during and after the sends including uncertainty.
+   Both final denials must follow the last retry. Reject missing and ambiguous joins. A discarded frame never counts.
 6. For eight probes per second require a minimum RTT ≤1 ms in each burst.
    Use Host minus the local midpoint, interpolate between bracketing minima
    and add the larger half-RTT plus absolute offset change for each clock.

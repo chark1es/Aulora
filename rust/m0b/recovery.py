@@ -1,12 +1,12 @@
 """Quit offline, restore in another process, then revoke while disconnected."""
 import asyncio
-from contextlib import ExitStack
 import json
 import os
-from pathlib import Path
 import tempfile
+from contextlib import ExitStack
+from pathlib import Path
 
-from proxy import ingress, ORIGIN, require
+from proxy import ORIGIN, ingress, require
 from run import provision
 from seed import sql
 

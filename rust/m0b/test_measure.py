@@ -60,3 +60,46 @@ class Evidence(unittest.TestCase):
         self.assertFalse(proxy.drop(ack))
         with self.assertRaises(ValueError):
             proxy.attempt(frame)
+
+    def test_observer_clock_brackets_denials_and_retries(self):
+        from reduce import check_denials
+        second = 10**9
+        clock_data = [(n * second, 50, 10) for n in range(12)]
+        rows = [[stage, kind, "0", "Denied", n * second, n * second + 1000]
+                for n, (stage, kind) in zip((1, 2, 5, 6, 9, 10),
+                    ((stage, kind) for stage in ("before", "during", "after")
+                     for kind in ("Subscribe", "Replay")))]
+
+        def check(data, probes=clock_data, retry=8 * second):
+            check_denials(probes, data, (4.5 * second, 20), (7 * second, 20), retry)
+
+        check(rows)
+        with self.assertRaises(ValueError):
+            check(rows, clock_data[:-2])
+        with self.assertRaises(ValueError):
+            check(rows, retry=10 * second)
+        for index, time in ((1, 4.6), (2, 3), (3, 7.2), (4, 6.5)):
+            changed = [row.copy() for row in rows]
+            changed[index][-2:] = [int(time * second), int(time * second) + 1]
+            with self.assertRaises(ValueError):
+                check(changed)
+
+    def test_reference_direction_and_strict_gate(self):
+        from pathlib import Path
+        from unittest.mock import patch
+
+        import reduce
+        sender = {"insert": [["id", "1", "0"]]}
+        receiver = {"entry": [], "ack": [], "insert": [["id", "1", "1"]]}
+        with (patch("reduce.fixture", return_value=["id"]),
+              patch("reduce.records", side_effect=[sender, receiver] * 3) as logs,
+              patch("reduce.displays", return_value={"id": (42,)}) as joins,
+              patch("reduce.write"),
+              patch("reduce.latency", side_effect=[200, 200.001, 300])):
+            out = Path("run")
+            self.assertEqual(reduce.report(out, False, "theo")["receiver"], "mira")
+            self.assertEqual(logs.call_args_list[0].args[0], out / "theo.csv")
+            self.assertFalse(joins.call_args.args[-1])
+            with self.assertRaises(ValueError):
+                reduce.report(out, False, "mira")
+            self.assertTrue(reduce.report(out, True, "mira")["diagnostic"])

@@ -1,7 +1,7 @@
 """Generate or verify the frozen private-stream workload."""
+import sys
 from hashlib import sha256
 from pathlib import Path
-import sys
 
 PATH = Path(__file__).with_name("ids.txt")
 DIGEST = "a11a3e21d7ed05e06334cdc3afcfe9c5a1f4928f2e21b1b87064523a0f1855dc"
