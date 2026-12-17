@@ -190,6 +190,20 @@ class WindowsJoin(unittest.TestCase):
 
 
 class NativeSmoke(unittest.TestCase):
+    def test_release_rejects_debug_assertions(self):
+        overrides = {
+            "CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS": "true",
+            "RUSTFLAGS": "-C debug-assertions=yes",
+            "CARGO_ENCODED_RUSTFLAGS": "-C\x1fdebug-assertions",
+            "CARGO_BUILD_RUSTFLAGS": "-Cdebug-assertions=no",
+        }
+        for key, value in overrides.items():
+            for extra in ([], ["--record", "run"]):
+                argv = ["qualify.py", "--manifest", "owner.json", *extra]
+                with (self.subTest(key=key, extra=extra), patch.object(sys, "argv", argv),
+                      patch.dict(os.environ, {key: value}, clear=True), self.assertRaisesRegex(ValueError, key)):
+                    qualify.run()
+
     def test_platform_feedback(self):
         log = "capture-start,1\nsubmit,120,2\n10s · 121 app render samples\n"
         for platform in ("linux", "darwin", "win32"):
@@ -253,20 +267,62 @@ def publish_fixture(root, data):
         return qualify.publish_tree(root, staged, [name], qualify.tree_hash(staged, [name]))
 
 
+def link_directory(link, dest):
+    try:
+        link.symlink_to(dest, target_is_directory=True)
+    except OSError as error:
+        if getattr(error, "winerror", None) == 1314:
+            raise unittest.SkipTest("Windows symlink privilege unavailable") from error
+        raise
+
+
 class Provenance(unittest.TestCase):
+    def test_minimum_python_version(self):
+        with patch.object(sys, "version_info", (3, 11)), self.assertRaisesRegex(SystemExit, "Python 3.12"):
+            qualify.run()
+
     def test_reuse_and_tampering(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             renderer = publish_fixture(root, b"original")
             source = renderer / "lib.rs"
-            before = source.stat()
-            self.assertEqual(publish_fixture(root, b"original"), renderer)
-            self.assertTrue(os.path.samestat(before, source.stat()))
+            before = renderer.parent.stat()
+            file_before = source.stat()
+            with source.open("rb") as reader:
+                self.assertEqual(publish_fixture(root, b"original"), renderer)
+                self.assertTrue(os.path.samestat(before, renderer.parent.stat()))
+                self.assertTrue(os.path.samestat(file_before, source.stat()))
+                self.assertEqual(reader.read(), b"original")
+                self.assertEqual(source.read_bytes(), b"original")
             self.assertFalse(list(root.glob(".aulora-stage-*")))
             source.write_bytes(b"tampered")
             with self.assertRaisesRegex(ValueError, "tree changed"):
                 publish_fixture(root, b"original")
             self.assertEqual(source.read_bytes(), b"tampered")
+
+    def test_publish_preserves_empty_destination(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            dest = publish_fixture(root, b"patched").parent
+            dest.rename(root / "original")
+            dest.mkdir()
+            before = dest.stat()
+            with self.assertRaisesRegex(ValueError, "unexpected renderer tree"):
+                publish_fixture(root, b"patched")
+            self.assertTrue(os.path.samestat(before, dest.stat()))
+            self.assertFalse(list(dest.iterdir()))
+
+    def test_publish_preserves_linked_destination(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            dest = publish_fixture(root, b"patched").parent
+            original = dest.rename(root / "original")
+            link_directory(dest, original)
+            with self.assertRaisesRegex(ValueError, "unexpected renderer tree"):
+                publish_fixture(root, b"patched")
+            self.assertTrue(dest.is_symlink())
+            self.assertTrue(dest.samefile(original))
+            self.assertEqual((original / "gpui_renderer_wgpu/lib.rs").read_bytes(), b"patched")
 
     def test_reader_survives_new_publication(self):
         with tempfile.TemporaryDirectory() as d:
@@ -377,6 +433,34 @@ class Provenance(unittest.TestCase):
                 for path in files:
                     self.assertEqual(path.read_bytes(), b"keep")
 
+    def test_linked_root_refused_before_cleanup_or_prune(self):
+        with tempfile.TemporaryDirectory() as d:
+            target = Path(d) / "target"
+            target.mkdir()
+            outside = Path(d) / "outside"
+            renderer = publish_fixture(outside, b"keep")
+            stage = outside / ".aulora-stage-a0_b1234"
+            stage.mkdir()
+            link_directory(target / "qualification", outside)
+            metadata = json.dumps({"target_directory": str(target)})
+            with (patch.object(sys, "argv", ["qualify.py", "--prune"]),
+                  patch.object(qualify.subprocess, "check_output", return_value=metadata),
+                  self.assertRaisesRegex(ValueError, "linked qualification directory")):
+                qualify.run()
+            self.assertTrue(stage.is_dir())
+            self.assertTrue(renderer.is_dir())
+
+    def test_linked_target_refused_before_creating_root(self):
+        with tempfile.TemporaryDirectory() as d:
+            outside = Path(d) / "outside"
+            outside.mkdir()
+            target = Path(d) / "target"
+            link_directory(target, outside)
+            with (self.assertRaisesRegex(ValueError, "linked qualification directory"),
+                  qualify.qualification_directory(target / "qualification")):
+                self.fail("accepted a linked target")
+            self.assertFalse(list(outside.iterdir()))
+
     def test_sweep_skips_directory_symlinks(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
@@ -385,12 +469,7 @@ class Provenance(unittest.TestCase):
             links = [root / ".aulora-stage-link1234", root / ".aulora-old-link1234",
                      root / ("gpui_renderer_wgpu-" + "a" * 64)]
             for link in links:
-                try:
-                    link.symlink_to(dest, target_is_directory=True)
-                except OSError as error:
-                    if getattr(error, "winerror", None) == 1314:
-                        self.skipTest("Windows symlink privilege unavailable")
-                    raise
+                link_directory(link, dest)
             with patch.object(qualify, "remove_tree") as remove, qualify.qualification_directory(root):
                 remove.assert_not_called()
                 qualify.prune(root, None)
@@ -477,6 +556,19 @@ class Provenance(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "tree changed"):
                 verify(record)
 
+    def test_copy_mismatch_prevents_build_records(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d) / "qualification"
+            root.mkdir()
+            binary = Path(d) / "app"
+            binary.write_bytes(b"release")
+            manifest = Path(d) / "owner.json"
+            with (patch.object(qualify.shutil, "copyfile", side_effect=lambda src, dst: dst.write_bytes(b"short")),
+                  self.assertRaisesRegex(ValueError, "binary changed")):
+                qualify.save_build(root, binary, {}, manifest, "a" * 40)
+            self.assertFalse(manifest.exists())
+            self.assertFalse((root / "build.json").exists())
+
     def test_native_build_and_record(self):
         with tempfile.TemporaryDirectory() as d:
             target = Path(d) / "target"
@@ -497,24 +589,36 @@ class Provenance(unittest.TestCase):
 
             root = target / "qualification"
 
-            def check_unlocked(command):
-                with qualify.qualification_directory(root):
-                    self.assertEqual(command[0], "cargo")
+            def check_locked():
+                with self.assertRaisesRegex(SystemExit, qualify.LOCK_BUSY), qualify.qualification_directory(root):
+                    self.fail("second run acquired the lock")
+
+            open_path = Path.open
+            writes = []
+
+            def checked_open(path, mode="r", *args, **kwargs):
+                if path.suffix == ".json" and mode in ("wb", "xb"):
+                    check_locked()
+                    writes.append(path)
+                return open_path(path, mode, *args, **kwargs)
 
             argv = ["qualify.py", "--manifest", str(manifest)]
             with (patch.object(sys, "argv", argv), redirect_stdout(io.StringIO()),
                   patch.object(qualify, "source_revision", return_value="a" * 40) as revision,
                   patch.object(qualify, "prepare", side_effect=prepare),
                   patch.object(qualify.subprocess, "check_output", return_value=json.dumps({"target_directory": str(target)})),
-                  patch.object(qualify, "run_native", side_effect=check_unlocked) as cargo):
+                  patch.object(Path, "open", checked_open),
+                  patch.object(qualify, "run_native", side_effect=lambda command: check_locked()) as cargo):
                 qualify.run()
                 record = json.loads(manifest.read_bytes())
                 renderer = root / record["renderer_path"]
                 self.assertIn("paths=" + json.dumps([str(renderer)]), cargo.call_args.args[0])
                 self.assertEqual(record["source_revision"], "a" * 40)
+                self.assertEqual(record["executable_sha256"], hashlib.sha256(b"release").hexdigest())
                 argv.extend(["--record", str(run)])
                 qualify.run()
                 self.assertEqual((run / "build.json").read_bytes(), manifest.read_bytes())
+                self.assertEqual(writes, [root / "build.json", manifest.resolve(), run.resolve() / "build.json"])
                 revision.return_value = "b" * 40
                 with self.assertRaisesRegex(ValueError, "build.json"):
                     qualify.run()

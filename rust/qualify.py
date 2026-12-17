@@ -13,8 +13,7 @@ import subprocess  # nosec B404
 import sys
 import tarfile
 import tempfile
-import tomllib
-from contextlib import chdir, contextmanager
+from contextlib import contextmanager
 from pathlib import Path
 
 # SHA-256 of the pristine tree, unified diff and published tree, respectively.
@@ -88,7 +87,11 @@ def real_directory(path):
 
 @contextmanager
 def qualification_directory(root):
-    root.mkdir(parents=True, exist_ok=True)
+    # The qualification root is a direct child of Cargo's target directory.
+    for path in (root.parent, root):
+        path.mkdir(parents=True, exist_ok=True)
+        if not real_directory(path):
+            raise ValueError(f"linked qualification directory: {path}")
     lock_path = root / ".lock"
     if sys.platform == "win32":
         import _winapi
@@ -212,13 +215,18 @@ def external_path(path, target):
     return path
 
 
+def verified_executable_hash(binary, saved):
+    digest = hashlib.sha256(saved.read_bytes()).hexdigest()
+    if digest != hashlib.sha256(binary.read_bytes()).hexdigest():
+        raise ValueError("instrumented binary changed")
+    return digest
+
+
 def verify_record(root, names, hashes, binary, manifest):
     # Derive the path from fresh, pinned sources. Never follow a path supplied
     # by the manifest. Both records must agree with the entire derived record.
     verify_tree((root / hashes["renderer_path"]).parent, names, hashes["patched_sha256"])
-    hashes["executable_sha256"] = hashlib.sha256(binary.read_bytes()).hexdigest()
-    if hashes["executable_sha256"] != hashlib.sha256((root / binary.name).read_bytes()).hexdigest():
-        raise ValueError("instrumented binary changed")
+    hashes["executable_sha256"] = verified_executable_hash(binary, root / binary.name)
     if hashes != json.loads((root / "build.json").read_bytes()):
         raise ValueError("build.json differs from recomputed hashes")
     if hashes != json.loads(manifest.read_bytes()):
@@ -227,6 +235,10 @@ def verify_record(root, names, hashes, binary, manifest):
 
 
 def run():
+    if sys.version_info < (3, 12):
+        raise SystemExit("qualify.py requires Python 3.12 or newer")
+    from contextlib import chdir
+
     parser = argparse.ArgumentParser()
     parser.add_argument("--target")
     parser.add_argument("--check", action="store_true")
@@ -243,6 +255,15 @@ def run():
         run_in_workspace(parser, args)
 
 
+def check_release_environment():
+    profile = "CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS"
+    if os.environ.get(profile, "").strip().lower() == "true":
+        raise ValueError(f"unset {profile} for native release qualification")
+    for key in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_RUSTFLAGS"):
+        if "debug-assertions" in os.environ.get(key, ""):
+            raise ValueError(f"remove debug-assertions from {key} for native release qualification")
+
+
 def run_in_workspace(parser, args):
     if args.smoke and (args.target or args.check):
         parser.error("smoke requires a native build")
@@ -251,33 +272,39 @@ def run_in_workspace(parser, args):
     native_release = not (args.target or args.check or args.smoke or args.prune)
     if not args.prune and native_release != bool(args.manifest):
         parser.error("--manifest PATH is required only for native release builds and --record, optional for --prune")
+    if args.record and not native_release:
+        parser.error("--record only applies to native release builds")
+    if native_release:
+        check_release_environment()
     # Cargo metadata uses fixed arguments from the local toolchain.
     metadata = json.loads(subprocess.check_output(  # nosec B603, B607
         ["cargo", "metadata", "--format-version=1", "--locked"]))
     root = Path(metadata["target_directory"]) / "qualification"
 
-    if args.prune:
-        with qualification_directory(root):
+    # Keep shared outputs locked through the last write. If Python dies during
+    # compilation, orphaned Cargo inherits no lock and cannot issue a manifest.
+    with qualification_directory(root):
+        if args.prune:
             prune(root, args.manifest)
-        return
-    if args.record and not native_release:
-        parser.error("--record only applies to native release builds")
-    manifest = revision = None
-    if native_release:
-        manifest = external_path(args.manifest, root.parent)
-        if args.record:
-            external_path(args.record, root.parent)
-        elif manifest.exists():
-            parser.error("refusing to replace an existing build manifest")
-        revision = source_revision()
+        elif native_release:
+            qualify_release(parser, args, metadata, root)
+        else:
+            build(args, metadata, root, None, None)
+
+
+def qualify_release(parser, args, metadata, root):
+    manifest = external_path(args.manifest, root.parent)
     if args.record:
-        record_build(metadata, root, manifest, revision, args.record)
-    else:
-        build(args, metadata, root, manifest, revision)
+        directory = external_path(args.record, root.parent)
+        record_build(metadata, root, manifest, source_revision(), directory)
+        return
+    if manifest.exists():
+        parser.error("refusing to replace an existing build manifest")
+    build(args, metadata, root, manifest, source_revision())
 
 
 def record_build(metadata, root, manifest, revision, directory):
-    with qualification_directory(root), tempfile.TemporaryDirectory(dir=root, prefix=STAGE_PREFIX) as tmp:
+    with tempfile.TemporaryDirectory(dir=root, prefix=STAGE_PREFIX) as tmp:
         names, _, hashes = prepare(metadata, Path(tmp), sys.platform, False)
     binary = root.parent / "release" / ("aulora-desktop.exe" if sys.platform == "win32" else "aulora-desktop")
     hashes["source_revision"] = revision
@@ -322,7 +349,7 @@ def smoke_test(binary, platform):
 def build(args, metadata, root, manifest, revision):
     platform = args.target or sys.platform
     # Check all crates, patch anchors and digests before publishing any tree.
-    with qualification_directory(root), tempfile.TemporaryDirectory(dir=root, prefix=STAGE_PREFIX) as tmp:
+    with tempfile.TemporaryDirectory(dir=root, prefix=STAGE_PREFIX) as tmp:
         staged = Path(tmp) / "tree"
         staged.mkdir()
         names, features, hashes = prepare(metadata, staged, platform, args.check)
@@ -335,25 +362,33 @@ def build(args, metadata, root, manifest, revision):
     if args.target:
         command += ["--target", args.target]
     run_native(command + features)
-    if not args.check:
-        exe = "aulora-desktop.exe" if platform == "win32" or "windows" in platform else "aulora-desktop"
-        profile = "debug" if args.smoke else "release"
-        binary = root.parent / (args.target or "") / profile / exe
+    if args.check:
+        return
+    exe = "aulora-desktop.exe" if platform == "win32" or "windows" in platform else "aulora-desktop"
+    profile = "debug" if args.smoke else "release"
+    binary = root.parent / (args.target or "") / profile / exe
+    if args.smoke:
         hashes["executable_sha256"] = hashlib.sha256(binary.read_bytes()).hexdigest()
-        if manifest is not None:
-            if source_revision() != revision:
-                raise ValueError("source revision changed during build")
-            hashes["source_revision"] = revision
-        record = json.dumps(hashes, indent=2, sort_keys=True) + "\n"
-        print(record, end="")
-        if args.smoke:
-            smoke_test(binary, platform)
-        else:
-            shutil.copyfile(binary, root / binary.name)
-            (root / "build.json").write_bytes(record.encode())
-            if manifest is not None:
-                with manifest.open("xb") as output:
-                    output.write(record.encode())
+        print(json.dumps(hashes, indent=2, sort_keys=True))
+        smoke_test(binary, platform)
+        return
+    save_build(root, binary, hashes, manifest, revision)
+
+
+def save_build(root, binary, hashes, manifest, revision):
+    saved = root / binary.name
+    shutil.copyfile(binary, saved)
+    hashes["executable_sha256"] = verified_executable_hash(binary, saved)
+    if manifest is not None:
+        if source_revision() != revision:
+            raise ValueError("source revision changed during build")
+        hashes["source_revision"] = revision
+    record = json.dumps(hashes, indent=2, sort_keys=True) + "\n"
+    (root / "build.json").write_bytes(record.encode())
+    if manifest is not None:
+        with manifest.open("xb") as output:
+            output.write(record.encode())
+    print(record, end="")
 
 
 def enable_runtime_shaders(renderer, edit):
@@ -412,6 +447,8 @@ def submission_hook(renderer):
 
 
 def prepare(metadata, root, platform, check):
+    import tomllib
+
     lock = tomllib.loads(Path("Cargo.lock").read_text(encoding="utf-8"))
     if "darwin" in platform:
         names = ["gpui", "gpui_platform_apple"]  # sibling for the shader binding generator

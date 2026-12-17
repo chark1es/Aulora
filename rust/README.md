@@ -219,10 +219,18 @@ tree is verified and reused. A mismatch stops the build. The script never
 changes a published tree or automatically removes one, so a compiler that
 outlives Python can continue reading the same files.
 
-Python holds a non-inherited lock while sweeping stale `.aulora-stage-` and
-`.aulora-old-` directories, staging and publishing. It releases the lock
-before starting Cargo. Run one qualification command at a time per target
-directory because release builds share executable and build record paths.
+`qualify.py` requires Python 3.12 or newer for junction detection. It refuses
+symlinks and junctions at the Cargo target directory or its `qualification/`
+child before cleanup. Python holds a non-inherited lock from cleanup through
+staging, publication, Cargo and the final output writes. It hashes the saved
+executable and compares it with Cargo's output before writing either record.
+`--record` holds the same lock through verification and output. A concurrent
+qualification command, including `--prune`, exits if the lock is busy.
+
+Keep debug assertions disabled for native release builds and `--record`.
+Both reject `CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true` and any
+`debug-assertions` flag in `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS` or
+`CARGO_BUILD_RUSTFLAGS`.
 
 **Run `"$py" qualify.py --prune` only when no build or recording is in
 progress and all surviving compilers have finished.** The lock cannot
