@@ -39,3 +39,10 @@ The owner made this decision on 16 December 2026.
 - (DeepSeek) `qualify.py --record` skips the `source_revision()` recheck after `prepare()`.
 - (DeepSeek) `presentmon.py` can print margins before per-frame interval and
   ordering checks fail.
+
+### Qualification tooling
+
+- (Astra) (DeepSeek) (Opus) `--check`, `--smoke`, `cargo metadata` and the `Reduction` test honor `RUSTC`, wrappers and `rustc` on `PATH`. Native release builds strip overrides and set `build.rustc` to the absolute pinned path, so evidence is unaffected.
+- (Opus) CI installs only Rust 1.100.0, so `test_cargo_ignores_toolchain_override` never exercises a second toolchain. The absolute path pins the compiler and the Cargo-level `profile-rustflags` test checks that protection.
+- (DeepSeek) `build.json` has no schema version, so older manifests get a generic “differs” error. Verification still rejects them and binds each manifest to its revision.
+- (Astra) (Opus) A writer racing the pre-launch hash check and execution would have to guess a fresh path inside a private `0700` directory. Such interference falls outside the honest-operator model.
