@@ -1,6 +1,6 @@
 //! Reserve the completion slot before accepting a write. Publish the result
 //! under the journal lock, so an echo or ack cannot overtake a queued row.
-use crate::{Outbox, Row, Update};
+use crate::{Outbox, Row, Update, journal::Storage};
 use std::sync::mpsc::{SyncSender, sync_channel};
 use tokio::sync::mpsc::OwnedPermit;
 
@@ -21,10 +21,10 @@ pub fn start(outbox: Outbox) -> SyncSender<Request> {
         {
             let mut journal = outbox.lock().unwrap();
             let result = journal.enqueue(row.id.clone(), row.body.clone(), replace.as_deref());
-            completion.send(if result.is_ok() {
-                Update::Saved(row, replace)
-            } else {
-                Update::SaveFailed
+            completion.send(match result {
+                Ok(Storage::Synced) => Update::Saved(row, replace),
+                Ok(Storage::Uncertain) => Update::SaveUncertain(row, replace),
+                Err(_) => Update::SaveFailed,
             });
         }
     });

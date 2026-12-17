@@ -29,6 +29,7 @@ type Outbox = Arc<Mutex<journal::Journal>>;
 pub enum Update {
     Saved(Row, Option<String>),
     SaveFailed,
+    SaveUncertain(Row, Option<String>),
     Reset(Vec<Row>),
     Insert(Row),
     Status(String, State),
@@ -83,7 +84,7 @@ impl Live {
             author,
         })
     }
-    /// Starts persistence. Only Saved confirms that the operation is queued.
+    /// Starts persistence. Saved and SaveUncertain both retain the operation ID.
     pub fn submit(&self, body: String) -> Option<String> {
         self.queue(body, None)
     }

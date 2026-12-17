@@ -116,6 +116,10 @@ impl Shell {
         while let Some(update) = self.live.as_mut().and_then(|l| l.client.next_update()) {
             match update {
                 Update::Saved(row, old) => self.saved(row, old, cx),
+                Update::SaveUncertain(row, old) => {
+                    self.saved(row, old, cx);
+                    self.announce("Couldn’t confirm storage. Retrying the same message.", cx);
+                }
                 Update::SaveFailed => self.save_failed(cx),
                 Update::Reset(rows) => self.reset_live(rows, cx),
                 Update::Insert(row) => self.insert_live(row, cx),

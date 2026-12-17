@@ -53,7 +53,10 @@ pub async fn drive(
         // The same durable boundary as Live::submit. Publish before the
         // worker can flush this entry, even if a tick is already due.
         let mut journal = outbox.lock().unwrap();
-        journal.enqueue(id.into(), id.into(), None)?;
+        anyhow::ensure!(matches!(
+            journal.enqueue(id.into(), id.into(), None)?,
+            crate::journal::Storage::Synced
+        ));
         updates.try_send(Update::Insert(Row {
             seq: 0,
             author: author.clone(),

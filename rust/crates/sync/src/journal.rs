@@ -31,6 +31,24 @@ pub struct Journal {
     entries: Vec<Entry>,
     denied: bool,
     lock: fs::File,
+    sync_pending: bool,
+    #[cfg(test)]
+    fault: Option<Fault>,
+}
+
+pub enum Storage {
+    Synced,
+    Uncertain,
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq)]
+enum Fault {
+    Replace,
+    MarkerOpen,
+    MarkerWrite,
+    MarkerSync,
+    DirectorySync,
 }
 
 fn private_file(path: &Path, exclusive: bool) -> Result<fs::File> {
@@ -49,6 +67,38 @@ fn private_file(path: &Path, exclusive: bool) -> Result<fs::File> {
 
 impl Journal {
     pub fn open(dir: &Path, origin: String, member: &str) -> Result<Self> {
+        Self::prepare_directory(dir)?;
+        let path = dir.join(format!("{member}.json"));
+        let lock = private_file(&path.with_extension("lock"), false)?;
+        lock.try_lock()?;
+        let tmp = path.with_extension("tmp");
+        if tmp.try_exists()? {
+            fs::remove_file(tmp)?;
+        }
+        // A nonempty legacy lock, even a partial one, also means denied.
+        let blocked = lock.metadata()?.len() != 0
+            || path.with_extension("denied").try_exists()?
+            || path.with_extension("purge").try_exists()?;
+        let restored = if path.try_exists()? {
+            Self::load(&path, &origin, blocked)?
+        } else {
+            (!blocked).then(Vec::new)
+        };
+        let denied = restored.is_none();
+        let entries = restored.unwrap_or_default();
+        Ok(Self {
+            path,
+            origin,
+            entries,
+            denied,
+            lock,
+            sync_pending: false,
+            #[cfg(test)]
+            fault: None,
+        })
+    }
+
+    fn prepare_directory(dir: &Path) -> Result<()> {
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
         {
@@ -63,38 +113,21 @@ impl Journal {
         }
         #[cfg(not(unix))]
         builder.recursive(true).create(dir)?;
-        let path = dir.join(format!("{member}.json"));
-        let lock = private_file(&path.with_extension("lock"), false)?;
-        lock.try_lock()?;
-        let tmp = path.with_extension("tmp");
-        if tmp.try_exists()? {
-            fs::remove_file(tmp)?;
-        }
-        // The exclusive profile lock doubles as a durable revocation marker.
-        let length = lock.metadata()?.len();
-        let denied = length != 0;
-        if denied {
-            // Windows enforces the lock even against another handle in this process.
-            ensure!(length == origin.len() as u64 && std::io::read_to_string(&lock)? == origin);
-        }
-        let entries = if !denied && path.try_exists()? {
-            Self::load(&path, &origin)?
-        } else {
-            Vec::new()
-        };
-        Ok(Self {
-            path,
-            origin,
-            entries,
-            denied,
-            lock,
-        })
+        Ok(())
     }
 
-    fn load(path: &Path, origin: &str) -> Result<Vec<Entry>> {
+    fn load(path: &Path, origin: &str, blocked: bool) -> Result<Option<Vec<Entry>>> {
         ensure!(fs::metadata(path)?.len() < 1_000_000);
-        let (saved, entries): (String, Vec<Entry>) = serde_json::from_slice(&fs::read(path)?)?;
-        ensure!(saved == origin && entries.len() <= 32);
+        let data = fs::read(path)?;
+        let Ok((saved, entries)) = serde_json::from_slice::<(String, Option<Vec<Entry>>)>(&data)
+        else {
+            return Ok(None);
+        };
+        ensure!(saved == origin);
+        let Some(entries) = entries.filter(|_| !blocked) else {
+            return Ok(None);
+        };
+        ensure!(entries.len() <= 32);
         let mut ids = std::collections::HashSet::new();
         for entry in &entries {
             let mut cmd = entry.cmd.clone();
@@ -103,30 +136,65 @@ impl Journal {
             }
             ensure!(cmd.valid() && ids.insert(cmd.id));
         }
-        Ok(entries)
+        Ok(Some(entries))
     }
 
-    fn save(&mut self, next: Vec<Entry>) -> Result<()> {
-        let tmp = self.path.with_extension("tmp");
-        let mut file = private_file(&tmp, true)?;
-        let result = (|| -> Result<()> {
-            file.write_all(&serde_json::to_vec(&(&self.origin, &next))?)?;
-            file.sync_all()?;
-            drop(file);
-            fs::rename(&tmp, &self.path)?;
-            Ok(())
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(tmp);
-        }
-        result?;
-        self.entries = next;
+    #[cfg(test)]
+    fn inject(&self, step: Fault) -> Result<()> {
+        ensure!(self.fault != Some(step), "injected storage failure");
+        Ok(())
+    }
+
+    fn sync_directory(&self) -> Result<()> {
+        #[cfg(test)]
+        self.inject(Fault::DirectorySync)?;
         #[cfg(unix)]
         fs::File::open(self.path.parent().unwrap())?.sync_all()?;
         Ok(())
     }
 
-    pub fn enqueue(&mut self, id: String, body: String, replace: Option<&str>) -> Result<()> {
+    fn replace(&self, entries: Option<&[Entry]>) -> Result<()> {
+        let tmp = self
+            .path
+            .with_extension(if entries.is_some() { "tmp" } else { "purge" });
+        let mut file = private_file(&tmp, true)?;
+        let result = (|| -> Result<()> {
+            file.write_all(&serde_json::to_vec(&(&self.origin, entries))?)?;
+            file.sync_all()?;
+            drop(file);
+            #[cfg(test)]
+            self.inject(Fault::Replace)?;
+            fs::rename(&tmp, &self.path)?;
+            Ok(())
+        })();
+        // Retain an interrupted purge as independent evidence of denial.
+        if result.is_err() && entries.is_some() {
+            let _ = fs::remove_file(tmp);
+        }
+        result
+    }
+
+    fn publish(&mut self, next: Vec<Entry>) -> Result<()> {
+        self.replace(Some(&next))?;
+        self.entries = next;
+        self.sync_pending = true;
+        Ok(())
+    }
+
+    fn save(&mut self, next: Vec<Entry>) -> Result<()> {
+        self.publish(next)?;
+        self.finish_sync()
+    }
+
+    fn finish_sync(&mut self) -> Result<()> {
+        if self.sync_pending {
+            self.sync_directory()?;
+            self.sync_pending = false;
+        }
+        Ok(())
+    }
+
+    pub fn enqueue(&mut self, id: String, body: String, replace: Option<&str>) -> Result<Storage> {
         ensure!(!self.denied);
         let mut next = self.entries.clone();
         if let Some(old) = replace {
@@ -151,7 +219,12 @@ impl Journal {
             state: State::Queued,
             due: Instant::now(),
         });
-        self.save(next)
+        self.publish(next)?;
+        Ok(if self.finish_sync().is_ok() {
+            Storage::Synced
+        } else {
+            Storage::Uncertain
+        })
     }
 
     pub fn restore(&self, author: &str) -> Vec<Update> {
@@ -171,6 +244,7 @@ impl Journal {
     }
 
     pub fn due(&mut self, epoch: i64) -> Result<Vec<Command>> {
+        self.finish_sync()?;
         if self.entries.iter().any(|e| e.cmd.epoch == 0) {
             let mut next = self.entries.clone();
             for e in &mut next {
@@ -216,16 +290,35 @@ impl Journal {
         Ok(true)
     }
 
+    fn mark_denied(&self) -> Result<()> {
+        #[cfg(test)]
+        self.inject(Fault::MarkerOpen)?;
+        let mut marker = private_file(&self.path.with_extension("denied"), false)?;
+        #[cfg(test)]
+        self.inject(Fault::MarkerWrite)?;
+        marker.write_all(self.origin.as_bytes())?;
+        #[cfg(test)]
+        self.inject(Fault::MarkerSync)?;
+        marker.sync_all()?;
+        self.sync_directory()
+    }
+
     pub fn deny(&mut self) -> Result<()> {
         self.denied = true;
         self.entries.clear();
-        use std::io::Seek;
-        self.lock.rewind()?;
-        self.lock.write_all(self.origin.as_bytes())?;
-        self.lock.sync_all()?;
-        #[cfg(unix)]
-        fs::File::open(self.path.parent().unwrap())?.sync_all()?;
-        self.save(Vec::new())
+        let purge = self.replace(None).and_then(|()| self.sync_directory());
+        let marker = self.mark_denied();
+        if purge.is_err() {
+            // Even if creating files fails, the old inode may still be writable.
+            if let Ok(file) = fs::File::options()
+                .write(true)
+                .truncate(true)
+                .open(&self.path)
+            {
+                file.sync_all()?;
+            }
+        }
+        purge.and(marker)
     }
 
     pub fn authorize(&mut self) -> Result<()> {
@@ -234,82 +327,18 @@ impl Journal {
             self.save(Vec::new())?;
             self.lock.set_len(0)?;
             self.lock.sync_all()?;
+            for extension in ["purge", "denied"] {
+                let path = self.path.with_extension(extension);
+                if path.try_exists()? {
+                    fs::remove_file(path)?;
+                }
+            }
+            self.sync_directory()?;
             self.denied = false;
         }
         Ok(())
     }
 }
 
-#[test]
-fn restart_preserves_recovery_and_retries_atomically() -> Result<()> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target")
-        .join(format!("journal-{:032x}", rand::random::<u128>()));
-    let open = || Journal::open(&dir, "https://fixture.test".into(), "mira");
-    let mut j = open()?;
-    for id in ["expired", "conflict"] {
-        j.enqueue(id.into(), id.into(), None)?;
-    }
-    assert!(open().is_err());
-    drop(j);
-    let mut j = open()?;
-    assert_eq!(j.due(7)?.len(), 2);
-    j.resolve("expired", Some(State::Checking))?;
-    j.resolve("conflict", Some(State::Failed))?;
-    drop(j);
-    let mut j = open()?;
-    assert!(matches!(&j.due(8)?[..],[Command::Check(cmd)] if cmd.epoch==7));
-    drop(j);
-    check_retry(&open)?;
-    assert!(Journal::open(&dir, "https://other.test".into(), "mira").is_err());
-    fs::remove_dir_all(dir)?;
-    Ok(())
-}
-
 #[cfg(test)]
-fn check_retry(open: &impl Fn() -> Result<Journal>) -> Result<()> {
-    let mut j = open()?;
-    assert!(
-        j.enqueue("new".into(), "expired".into(), Some("expired"))
-            .is_err()
-    );
-    j.resolve("expired", Some(State::Absent))?;
-    drop(j);
-    let mut j = open()?;
-    assert!(j.due(8)?.is_empty());
-    j.enqueue("expired".into(), "expired".into(), Some("expired"))?;
-    j.enqueue("new".into(), "conflict".into(), Some("conflict"))?;
-    drop(j);
-    let mut j = open()?;
-    assert!(matches!(&j.due(8)?[..],[Command::Send(a),Command::Send(b)]
-        if a.id=="expired" && a.epoch==8 && b.id=="new"));
-    j.deny()?;
-    drop(j);
-    assert!(open()?.entries.is_empty());
-    Ok(())
-}
-
-#[test]
-fn failed_purge_cannot_restore_revoked_content() -> Result<()> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target")
-        .join(format!("failed-purge-{:032x}", rand::random::<u128>()));
-    let open = || Journal::open(&dir, "https://fixture.test".into(), "mira");
-    let mut j = open()?;
-    j.enqueue("old".into(), "private draft".into(), None)?;
-    let old = fs::read(&j.path)?;
-    // Force exclusive creation of the replacement journal to fail.
-    private_file(&j.path.with_extension("tmp"), true)?;
-    assert!(j.deny().is_err());
-    assert_eq!(fs::read(&j.path)?, old);
-    drop(j);
-    let mut j = open()?;
-    assert!(j.restore("mira").is_empty() && j.due(1)?.is_empty());
-    assert!(j.enqueue("blocked".into(), "body".into(), None).is_err());
-    j.authorize()?;
-    assert!(j.due(2)?.is_empty());
-    drop(j);
-    assert!(open()?.entries.is_empty());
-    fs::remove_dir_all(dir)?;
-    Ok(())
-}
+mod tests;

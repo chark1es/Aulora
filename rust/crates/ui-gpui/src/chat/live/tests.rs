@@ -339,3 +339,29 @@ fn completion_precedes_insertion_and_preserves_new_edits() {
     });
     assert!(rig.sent().is_some() && rig.sent().is_none());
 }
+
+#[test]
+fn uncertain_save_consumes_draft_without_offering_a_second_send() {
+    let mut rig = Rig::new();
+    rig.shell.update(&mut rig.cx, |s, cx| {
+        let field = s.editor(DESIGN).clone();
+        field.update(cx, |f, cx| f.restore("One copy".into(), cx));
+        s.live.as_mut().unwrap().saving = Some(delivery::Saving::Draft(field));
+    });
+    rig.push(Update::SaveUncertain(
+        aulora_sync::Row {
+            seq: 0,
+            id: "same".into(),
+            author: "mira".into(),
+            body: "One copy".into(),
+        },
+        None,
+    ));
+    assert!(rig.draft().is_empty());
+    assert_eq!(rig.state(0).0, Delivery::Waiting);
+    rig.shell
+        .update(&mut rig.cx, |s, cx| s.send_design(DESIGN, cx));
+    assert!(rig.sent().is_none());
+    rig.confirm(1, "same".into(), "One copy");
+    assert_eq!(rig.read(|s| s.messages.len()), 1);
+}

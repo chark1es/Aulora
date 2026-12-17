@@ -1,7 +1,6 @@
 """Quit offline, restore in another process, then revoke while disconnected."""
 import asyncio
 import json
-from hashlib import sha256
 import os
 import tempfile
 from contextlib import ExitStack
@@ -36,11 +35,14 @@ async def recovery(tmp, stack):
         require(await second.stdout.readline() == b"delivered\n", "missing echo or ack")
     require(await second.stdout.readline() == b"offline\n", "did not disconnect")
     require(sql("SELECT operation, body FROM messages") == [f"{operation}|offline"], "bad recovery")
-    digest = sha256(tokens["mira"].encode()).hexdigest()
-    sql(f"CALL revoke_access('mira','session',decode('{digest}','hex'))")
+    sql("""DO $$ DECLARE credential bytea;
+           BEGIN
+             SELECT token_hash INTO STRICT credential FROM sessions WHERE member='mira';
+             CALL revoke_access('mira','session',credential);
+           END $$""")
     async with ingress([], None, cert, key, manual=True):
         require(await second.wait() == 0, "revoked handshake did not stop worker")
-    require(json.loads((tmp / "mira.json").read_text()) == [ORIGIN, []], "outbox survived denial")
+    require(json.loads((tmp / "mira.json").read_text()) == [ORIGIN, None], "outbox survived denial")
 
 
 if __name__ == "__main__":
