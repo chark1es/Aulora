@@ -1,18 +1,19 @@
 """Freeze or independently recheck both D10 inputs from Git."""
-from hashlib import sha256
-from pathlib import Path
 import re
+
 # Only the reviewed argument-list calls below start processes.
 import subprocess  # nosec B404
 import sys
+from hashlib import sha256
+from pathlib import Path
 
 DOC = "docs/rust-redesign/architecture.md"
 ROOT = Path(__file__).resolve().parent
-RECORD = ROOT / Path("evidence/m0a/baseline.txt")
+RECORD = ROOT / "evidence/m0a/baseline.txt"
 
 
 def inputs(doc):
-    mapping = re.search(r"^\| Work row \| Frozen shares and multipliers \|\n(?:\|[^\n]+\n)+", doc, re.M)[0]
+    mapping = re.search(r"^\| Work row \| Frozen shares and multipliers \|\n(?:\|[^\n]+\n)+", doc, re.MULTILINE)[0]
     packages = doc.split("| Package and deliverable |", 1)[1].split("\n\n", 1)[0]
     milestones = doc.split("### Milestones through release", 1)[1].split("\n\n", 2)[1]
     weeks = []
@@ -50,7 +51,7 @@ def main(mode):
         return
     head = git("rev-parse", "HEAD").strip()
     # Git checks a fixed documentation path at the resolved HEAD.
-    if subprocess.run(["git", "cat-file", "-e", head + ":" + DOC], cwd=ROOT, stderr=subprocess.DEVNULL).returncode:  # nosec B603, B607
+    if subprocess.run(["git", "cat-file", "-e", head + ":" + DOC], cwd=ROOT, check=False, stderr=subprocess.DEVNULL).returncode:  # nosec B603, B607
         sys.exit("D10 architecture is absent from HEAD. Qualification blocked.")
     frozen = inputs(git("show", head + ":" + DOC))
     if frozen != local:

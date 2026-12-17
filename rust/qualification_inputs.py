@@ -1,8 +1,8 @@
 """Bind native M0a runs to reviewed fixtures independently of the build SHA."""
-from hashlib import sha256
-from pathlib import Path
 import re
 import sys
+from hashlib import sha256
+from pathlib import Path
 
 from baseline import git
 

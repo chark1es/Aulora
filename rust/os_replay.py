@@ -2,14 +2,16 @@
 import argparse
 import csv
 import ctypes as ct
-from collections import deque
-from pathlib import Path
 import queue
+
 # Only the reviewed argument-list calls below start processes.
 import subprocess  # nosec B404
 import sys
 import threading
 import time
+from collections import deque
+from pathlib import Path
+
 from qualification_inputs import verify_inputs, verify_run
 
 
@@ -153,7 +155,8 @@ class Mac:
 
 class Wayland:
     def __init__(self, width, height):
-        from evdev import AbsInfo, UInput, ecodes as e
+        from evdev import AbsInfo, UInput
+        from evdev import ecodes as e
         self.e = e
         self.keys = {"f6": [e.KEY_F6], "alt-shift-left": [e.KEY_LEFTALT, e.KEY_LEFTSHIFT, e.KEY_LEFT],
                      "ctrl-w": [e.KEY_LEFTCTRL, e.KEY_W]}

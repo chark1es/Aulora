@@ -16,12 +16,12 @@ import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
-from qualification_inputs import verify_inputs, verify_run
 from qualification_compiler import (
     cargo_environment,
     check_release_environment,
     pinned_toolchain,
 )
+from qualification_inputs import verify_inputs, verify_run
 
 # SHA-256 of the pristine tree, unified diff and published tree, respectively.
 EXPECTED = {

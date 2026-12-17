@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import qualify
+import qualification_inputs
 
 
 def publish_fixture(root, data):
@@ -32,6 +33,31 @@ def link_directory(link, dest):
 
 
 class Provenance(unittest.TestCase):
+    def test_inputs_are_bound_to_git_and_working_bytes(self):
+        commit = "b" * 40
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            pin = root / qualification_inputs.PIN
+            pin.parent.mkdir(parents=True)
+            fixture = root / "controls.txt"
+            fixture.write_bytes(b"initial\n")
+            with (patch.object(qualification_inputs, "ROOT", root),
+                  patch.object(qualification_inputs, "paths", return_value=["controls.txt"]),
+                  patch.object(qualification_inputs, "git") as git):
+                git.return_value = "initial\n"
+                record = qualification_inputs.manifest(commit)
+                git.assert_called_once_with("show", f"{commit}:rust/controls.txt")
+                pin.write_bytes(record.encode())
+                git.side_effect = [record, "initial\n", "", record, record, "initial\n"]
+                self.assertEqual(qualification_inputs.verify_inputs(), commit)
+                pin.write_bytes(record.replace(commit, "c" * 40).encode())
+                with self.assertRaisesRegex(ValueError, "inputs.txt"):
+                    qualification_inputs.verify_inputs()
+                pin.write_bytes(record.encode())
+                fixture.write_bytes(b"initial\r\n")
+                with self.assertRaisesRegex(ValueError, "controls.txt"):
+                    qualification_inputs.verify_inputs()
+
     def test_minimum_python_version(self):
         with patch.object(sys, "version_info", (3, 11)), self.assertRaisesRegex(SystemExit, "Python 3.12"):
             qualify.run()
