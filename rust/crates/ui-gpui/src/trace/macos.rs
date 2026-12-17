@@ -73,10 +73,10 @@ unsafe extern "C" fn aulora_drawable(drawable: *const c_void) {
                 eprintln!("present,{id},{ns},0,{period}");
             }
         });
-        unsafe {
-            (*drawable.cast::<Drawable>()).addPresentedHandler(RcBlock::as_ptr(&handler));
-            let ns = capture.elapsed_ns();
-            eprintln!("submit,{id},{ns}");
-        }
+        // SAFETY: Metal copies the live block for presentation feedback while the renderer lends the drawable.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        unsafe { (*drawable.cast::<Drawable>()).addPresentedHandler(RcBlock::as_ptr(&handler)) };
+        let ns = capture.elapsed_ns();
+        eprintln!("submit,{id},{ns}");
     });
 }

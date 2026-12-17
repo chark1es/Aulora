@@ -81,22 +81,25 @@ fn main() {
         },
         ..Default::default()
     };
-    // SAFETY: path, callback and log remain valid through CloseTrace.
-    unsafe {
+    // SAFETY: ETW reads the trace synchronously with a live path, callback and log through CloseTrace.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let events_lost = unsafe {
         let handle = OpenTraceW(&mut log);
         assert_ne!(handle.Value, u64::MAX, "OpenTraceW failed");
         let result = ProcessTrace(&[handle], None, None);
         CloseTrace(handle).ok().unwrap();
         result.ok().unwrap();
-        let header = log.LogfileHeader;
-        assert_eq!(header.ReservedFlags & 3, 1, "ETL clock must be QPC");
-        assert_eq!(
-            header.BuffersLost | header.Anonymous2.Anonymous.EventsLost | log.EventsLost,
-            0,
-            "ETL loss"
-        );
-        println!("complete,{}", header.PerfFreq);
-    }
+        // The completed ETL header exposes the loss counter through its union.
+        log.LogfileHeader.Anonymous2.Anonymous.EventsLost
+    };
+    let header = log.LogfileHeader;
+    assert_eq!(header.ReservedFlags & 3, 1, "ETL clock must be QPC");
+    assert_eq!(
+        header.BuffersLost | events_lost | log.EventsLost,
+        0,
+        "ETL loss"
+    );
+    println!("complete,{}", header.PerfFreq);
 }
 
 #[test]

@@ -92,12 +92,12 @@ impl Presentation {
             return;
         };
         let mut stats = DXGI_FRAME_STATISTICS::default();
-        // SAFETY: the retained swap chain belongs to this renderer thread.
-        unsafe {
-            if let Err(e) = DwmFlush().and_then(|()| chain.GetFrameStatistics(&mut stats)) {
-                eprintln!("capture-error,DXGI cross-check,{e}");
-                return;
-            }
+        // SAFETY: DXGI polls the retained chain on its renderer thread with live output storage after DWM flush.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        let result = unsafe { DwmFlush().and_then(|()| chain.GetFrameStatistics(&mut stats)) };
+        if let Err(e) = result {
+            eprintln!("capture-error,DXGI cross-check,{e}");
+            return;
         }
         eprintln!(
             "dxgi,{},{},{}",
@@ -108,7 +108,8 @@ impl Presentation {
 
 impl Drop for Presentation {
     fn drop(&mut self) {
-        // SAFETY: this instance owns the registration.
+        // SAFETY: ETW requires unregistering the provider, and this instance owns the handle until drop.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         unsafe {
             EventUnregister(self.provider);
         }
