@@ -1,0 +1,21 @@
+{
+  "commit": "03211b69064bbe4cdba10bd119609f7e254a9569",
+  "binaries": {
+    "aulora-desktop": "cfd473fe021ef82103becf9169cf79ba110a109cb7dc6dd67a2bfdcc8503209a",
+    "aulora-server": "1c33b6cf5cf71cd2ff62285b90779b24e5a5adcc5be1f135755eeca69a589202"
+  },
+  "evidence": {
+    "commits.csv": "6319d35f429a4129bf97548d5922b352081164876112124d6bcbe7951d208810",
+    "database.csv": "a3d5db93eccd93b07e4e2cd8752fec9d36cc97a8735e022e0666889640ccd0aa",
+    "latency.csv": "cd766c973f38c3c4d4bb21dd1d8db40f8cdd2b92b739d11c10df9969269f3c13",
+    "mira-display.csv": "119bcae737482c62af3d4c3bb7ac565743410deb7f3d5ab0f7cc791e5dc35fb6",
+    "mira.csv": "cebbb6cf6dd32255b9882c0f619a18ac7707769dbe594e2df27a2fa5b438f346",
+    "observer-probes.csv": "aa400895dae47c0e5bcdf54e87ed8069f0b0055506f80c21b67a08b02262f77e",
+    "observer.csv": "5c6123fd9e86a3d837886afd9687ad1e4617255047721f5e9700870baa730db1",
+    "proxy.csv": "bf5d9a1d3185ec21b76a4fbdfa5f08acf658822830b7a2cf1e80957242580277",
+    "theo-display.csv": "57538420f045db3d1a3c0db7716a3c90216ed041e824d0b6a8f1a8a443cbb49e",
+    "theo.csv": "9026d7dc06e768bb8b9632aabde74d8a9fc6c8e4842a181e607dd305947d4552",
+    "report.json": "4a490494d00915ce43f8de1e30021e02e557665a549485f7ef4ffb6b36f38365"
+  },
+  "manifest_sha256": "54927045bf6a4ca7df388071ea12231c0370493bd6566eb18d8bc5966ffc4fa0"
+}
