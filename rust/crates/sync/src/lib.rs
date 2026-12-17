@@ -315,9 +315,9 @@ impl Worker {
 
     async fn prepare(&self, epoch: i64, failures: &mut u8) -> Result<Option<Vec<Command>>> {
         let result = self.outbox.lock().unwrap().due(epoch);
-        // The writer still owns an uncertain save. Keep the debounce intact.
+        // The writer retries uncertain saves. Keep polling at 20 ms without clearing a stall.
         if matches!(result, Ok(None)) {
-            return Ok(None);
+            return Ok(Some(Vec::new()));
         }
         let stalled = *failures >= 2;
         *failures = if result.is_err() {

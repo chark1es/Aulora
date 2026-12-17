@@ -413,7 +413,7 @@ async fn awaiting_save_preserves_stall_until_confirmed() -> Result<()> {
     ));
     let (worker, mut rx) = worker(journal);
     let mut failures = 2;
-    assert!(worker.prepare(7, &mut failures).await?.is_none());
+    assert!(worker.prepare(7, &mut failures).await?.unwrap().is_empty());
     assert_eq!(failures, 2);
     assert!(rx.try_recv().is_err());
     {
@@ -450,6 +450,45 @@ fn healthy_save_is_sendable_on_first_prepare() -> Result<()> {
     assert_eq!(failures, 0);
     assert!(rx.try_recv().is_err());
     drop(worker);
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn confirmed_save_sends_on_normal_tick() -> Result<()> {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio::time::timeout;
+
+    let dir = profile();
+    let mut journal = Journal::open(&dir, "https://fixture.test".into(), "mira")?;
+    journal.faults.push(Fault::DirectorySync);
+    assert!(matches!(
+        journal.enqueue("one".into(), "hello".into(), None)?,
+        Storage::Uncertain
+    ));
+    let (mut worker, mut rx) = worker(journal);
+    let outbox = worker.outbox.clone();
+    let (client, mut peer) = sockets().await?;
+    let task = tokio::spawn(async move { worker.process(client, 7).await });
+    let ready = serde_json::to_string(&crate::Reply::Ready { cursor: 0 })?;
+    peer.send(crate::Message::Text(ready.into())).await?;
+    assert!(matches!(rx.recv().await, Some(Update::Online(true))));
+    // Span several ticks and the first 100 ms retry deadline without sending.
+    assert!(
+        timeout(Duration::from_millis(150), peer.next())
+            .await
+            .is_err()
+    );
+    {
+        let mut journal = outbox.lock().unwrap();
+        journal.faults.clear();
+        assert!(journal.confirm_save()?);
+    }
+    // Allow scheduling jitter around the 20 ms tick, well below the next retry.
+    timeout(Duration::from_millis(60), expect_original_send(&mut peer)).await??;
+    drop(rx);
+    task.await??;
+    drop(outbox);
     fs::remove_dir_all(dir)?;
     Ok(())
 }
