@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 const MANIFEST: &str = include_str!("../../fixtures/controls.txt");
 fn expand(group: &str, lines: &mut Vec<String>) {
     let (group, row) = group.split_once('.').unwrap_or((group, ""));
-    let heading = format!("[{group}]");
+    let heading = format!("\n[{group}]\n");
     let body = MANIFEST.split_once(&heading).unwrap().1;
     for line in body.trim().lines().take_while(|l| !l.starts_with('[')) {
         if let Some(names) = line.strip_prefix('+') {
@@ -30,7 +30,7 @@ fn visit<'a>(nodes: &'a serde_json::Value, id: &str, order: &mut Vec<&'a str>) {
         visit(nodes, child.as_str().unwrap(), order);
     }
 }
-fn controls(tree: &Value) -> BTreeMap<&str, &Value> {
+pub(super) fn controls(tree: &Value) -> BTreeMap<&str, &Value> {
     let mut actual = BTreeMap::new();
     for node in tree["nodes"].as_object().unwrap().values() {
         let a = &node["aria"];
@@ -41,7 +41,22 @@ fn controls(tree: &Value) -> BTreeMap<&str, &Value> {
                 a["on_action"].is_null()
                     && !matches!(
                         a["role"].as_str(),
-                        Some("Button" | "Tab" | "CheckBox" | "Splitter" | "TextInput" | "ListItem")
+                        Some(
+                            "Button"
+                                | "Tab"
+                                | "CheckBox"
+                                | "Splitter"
+                                | "TextInput"
+                                | "ListItem"
+                                | "EditableComboBox"
+                                | "Dialog"
+                                | "Menu"
+                                | "ListBox"
+                                | "ListBoxOption"
+                                | "MenuItem"
+                                | "MenuItemRadio"
+                                | "MenuItemCheckBox"
+                        )
                     ),
                 "unidentified control {a}"
             );
@@ -99,6 +114,8 @@ fn actual_state(a: &Value, role: &str) -> String {
     match a["role_description"].as_str() {
         Some("disabled") => states.push("disabled"),
         Some("disabled-popup") => states.push("disabled-popup"),
+        Some("hidden") => states.push("hidden"),
+        Some("modal") => states.push("modal"),
         Some("Polite") => states.push("polite"),
         _ => {}
     }
@@ -166,7 +183,7 @@ fn check_control(actual: &mut BTreeMap<&str, &Value>, line: &str, parts: &[&str]
     }
 }
 
-pub(super) fn check_manifest(view: &mut VisualTestContext, state: &str, shell: &Entity<Shell>) {
+fn background(state: &str) -> (Vec<&'static str>, Vec<String>) {
     let spec = MANIFEST
         .lines()
         .find_map(|line| line.strip_prefix(&format!("@{state} ")))
@@ -176,6 +193,9 @@ pub(super) fn check_manifest(view: &mut VisualTestContext, state: &str, shell: &
     for group in &parts[4..] {
         expand(group, &mut expected);
     }
+    (parts, expected)
+}
+fn check_tree(view: &mut VisualTestContext, state: &str, parts: &[&str], expected: &[String]) {
     let tree = tree(view);
     check_tab_groups(&tree["nodes"]);
     let mut order = Vec::new();
@@ -186,10 +206,14 @@ pub(super) fn check_manifest(view: &mut VisualTestContext, state: &str, shell: &
         .collect();
     assert_eq!(order, expected_order, "{state} control order");
     let mut actual = controls(&tree);
-    for line in &expected {
-        check_control(&mut actual, line, &parts, state);
+    for line in expected {
+        check_control(&mut actual, line, parts, state);
     }
     assert!(actual.is_empty(), "{state} extra {:?}", actual.keys());
+}
+pub(super) fn check_manifest(view: &mut VisualTestContext, state: &str, shell: &Entity<Shell>) {
+    let (parts, expected) = background(state);
+    check_tree(view, state, &parts, &expected);
     // Follow the manifest, including entries whose Focus action might
     // erroneously be missing or whose GPUI tab stop might be disabled.
     view.update(|w, cx| w.focus(&shell.read(cx).divider.clone(), cx));
@@ -251,28 +275,79 @@ fn check_tab_groups(nodes: &serde_json::Value) {
     );
 }
 
-fn check_popup(v: &mut VisualTestContext, state: &str) {
-    let mut expected = Vec::new();
-    expand(state, &mut expected);
+fn check_subtree(v: &mut VisualTestContext, expected: &[String]) {
     let tree = tree(v);
-    let mut actual = controls(&tree);
-    actual.retain(|id, _| id.starts_with("menu.") || id.starts_with("option.") || *id == "query");
-    for line in &expected {
-        check_control(&mut actual, line, &[], state)
+    let nodes = &tree["nodes"];
+    let ids: Vec<_> = expected
+        .iter()
+        .map(|line| line.split('|').next().unwrap())
+        .collect();
+    let (root, _) = nodes
+        .as_object()
+        .unwrap()
+        .iter()
+        .find(|(_, n)| n["aria"]["tooltip"] == ids[0])
+        .unwrap();
+    let mut actual = Vec::new();
+    visit(nodes, root, &mut actual);
+    assert_eq!(actual, ids, "{} descendants", ids[0]);
+}
+fn check_popup(v: &mut VisualTestContext, state: &str) -> Vec<String> {
+    let spec = MANIFEST
+        .lines()
+        .find_map(|line| line.strip_prefix(&format!("!{state} ")))
+        .unwrap();
+    let fields: Vec<_> = spec.split_whitespace().collect();
+    let [base, opener, trap] = fields[..] else {
+        panic!("invalid popup {state}")
+    };
+    let (parts, mut expected) = background(base);
+    if opener != "-" {
+        let prefix = format!("{}|Button|FC|", opener.replace('_', " "));
+        let line = expected
+            .iter_mut()
+            .find(|line| line.starts_with(&prefix))
+            .unwrap();
+        assert!(line.contains("|collapsed"));
+        *line = line.replace("|collapsed", "|expanded");
     }
-    assert!(actual.is_empty(), "{state} extra {:?}", actual.keys());
+    if trap != "-" {
+        let mut hidden = vec![];
+        expand("inert", &mut hidden);
+        hidden.append(&mut expected);
+        expected = hidden;
+    }
+    let start = expected.len();
+    expand(state, &mut expected);
+    check_tree(v, state, &parts, &expected);
+    check_subtree(v, &expected[start..]);
+    if trap != "-" {
+        check_subtree(v, &expected[..start]);
+        check_subtree(v, &expected[start + 2..]);
+        for key in ["tab", "shift-tab", "f6", "ctrl-tab"] {
+            v.shell_keys(key);
+            assert_focus(v, trap);
+        }
+        check_tree(v, state, &parts, &expected);
+    }
+    eprintln!(
+        "{state}: {} controls, {} popup nodes, trapped focus {trap}",
+        expected.len(),
+        expected.len() - start
+    );
+    expected.split_off(start)
 }
 #[test]
 fn popovers_and_modal_commands() {
-    let (mut v, s) = shell();
     for (menu, state) in [
         (Menu::Servers, "switcher"),
-        (Menu::Elsewhere, "switcher"),
+        (Menu::Elsewhere, "elsewhere"),
         (Menu::Account, "accountMenu"),
-        (Menu::Compose, "composeMenu"),
+        (Menu::Compose(DESIGN), "composeMenu"),
         (Menu::Tabs(CHAT), "leftTabs"),
         (Menu::Tabs(DRIVE), "rightTabs"),
     ] {
+        let (mut v, s) = shell();
         v.update(|w, cx| {
             s.update(cx, |s, cx| {
                 if let Menu::Tabs(p) = menu {
@@ -282,10 +357,8 @@ fn popovers_and_modal_commands() {
             })
         });
         v.run_until_parked();
-        check_popup(&mut v, state);
-        let mut items = Vec::new();
-        expand(state, &mut items);
-        for item in items {
+        let items = check_popup(&mut v, state);
+        for item in items.iter().skip(1) {
             assert_focus(&mut v, item.split('|').next().unwrap());
             v.shell_keys("down");
         }
@@ -299,6 +372,7 @@ fn popovers_and_modal_commands() {
         ("ctrl-k s e a r c h", "searchCommand"),
         ("ctrl-k l i n k", "linkCommand"),
     ] {
+        let (mut v, _shell) = shell();
         v.shell_keys(keys);
         assert_focus(&mut v, "query");
         check_popup(&mut v, state);

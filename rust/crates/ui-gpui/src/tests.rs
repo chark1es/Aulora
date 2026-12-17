@@ -221,7 +221,7 @@ fn inactive_close_reserves_space_without_reflow() {
     assert_eq!(close.size, size(px(24.), px(24.)));
     assert!(close.left() >= tab.right());
     let next = view.debug_bounds("tab.2").unwrap();
-    view.update(|w, cx| w.focus(&shell.read(cx).closes[&BOARD].clone(), cx));
+    view.update(|w, cx| w.focus(&shell.read(cx).views.closes[&BOARD].clone(), cx));
     view.run_until_parked();
     assert_focus(&mut view, "close.1");
     assert_eq!(view.debug_bounds("tab.2"), Some(next));
@@ -235,20 +235,40 @@ fn virtualized_message_focus() {
     let (mut view, shell) = shell();
     view.update(|w, cx| {
         let shell = shell.read(cx);
-        assert_eq!(shell.timeline.item_count(), 1000);
-        w.focus(&shell.rows[996].clone(), cx);
+        assert_eq!(shell.views.timelines[&DESIGN].list.item_count(), 1000);
+        w.focus(&shell.views.timelines[&DESIGN].rows[996].focus.clone(), cx);
     });
     view.shell_keys("up up up");
     view.update(|w, cx| {
         let shell = shell.read(cx);
-        assert!(shell.rows[993].is_focused(w));
-        assert!(shell.timeline.logical_scroll_top().item_ix <= 993);
+        assert!(shell.views.timelines[&DESIGN].rows[993].focus.is_focused(w));
+        assert!(
+            shell.views.timelines[&DESIGN]
+                .list
+                .logical_scroll_top()
+                .item_ix
+                <= 993
+        );
     });
 }
 
 mod manifest;
 use manifest::check_manifest;
 
+fn select_destination(view: &mut VisualTestContext, shell: &Entity<Shell>, tab: Option<Tab>) {
+    if let Some(tab) = tab {
+        view.update(|w, cx| {
+            shell.update(cx, |shell, cx| {
+                if tab == GENERAL {
+                    shell.navigate(GENERAL, w, cx)
+                } else {
+                    shell.command(Command::SelectTab(tab), w, cx)
+                }
+            })
+        });
+        view.run_until_parked();
+    }
+}
 #[test]
 fn scripted_manifest() {
     for (state, tab) in [
@@ -264,18 +284,7 @@ fn scripted_manifest() {
         ("close", Some(BOARD)),
     ] {
         let (mut view, shell) = shell();
-        if let Some(tab) = tab {
-            view.update(|w, cx| {
-                shell.update(cx, |shell, cx| {
-                    if tab == GENERAL {
-                        shell.navigate(GENERAL, w, cx)
-                    } else {
-                        shell.command(Command::SelectTab(tab), w, cx)
-                    }
-                })
-            });
-            view.run_until_parked();
-        }
+        select_destination(&mut view, &shell, tab);
         match state {
             "servers" => view.update(|_, cx| {
                 shell.update(cx, |s, cx| {
@@ -284,7 +293,14 @@ fn scripted_manifest() {
                 })
             }),
             "scrolled" => {
-                view.update(|w, cx| w.focus(&shell.read(cx).rows[996].clone(), cx));
+                view.update(|w, cx| {
+                    w.focus(
+                        &shell.read(cx).views.timelines[&DESIGN].rows[996]
+                            .focus
+                            .clone(),
+                        cx,
+                    )
+                });
                 view.shell_keys("up up up");
                 assert_focus(&mut view, "row.993");
             }
@@ -310,7 +326,7 @@ fn scoped_shortcuts_and_reopen() {
             shell.read(cx).workspace.current().tabs(),
             [DESIGN, BOARD, THEO, NOTES]
         );
-        w.focus(&shell.read(cx).closes[&BOARD].clone(), cx);
+        w.focus(&shell.read(cx).views.closes[&BOARD].clone(), cx);
     });
     view.shell_keys("alt-shift-right");
     assert_focus(&mut view, "tab.1");
@@ -372,7 +388,7 @@ fn feature_and_directory_destinations() {
             assert_focus(&mut view, destination);
             view.update(|_, cx| {
                 assert_eq!(
-                    shell.read(cx).routes[&shell.read(cx).workspace.current().active()],
+                    shell.read(cx).views.routes[&shell.read(cx).workspace.current().active()],
                     tab
                 )
             });
@@ -380,169 +396,5 @@ fn feature_and_directory_destinations() {
     }
 }
 
-fn check_table(table: &serde_json::Value, nodes: &serde_json::Map<String, serde_json::Value>) {
-    assert_eq!(table["aria"]["row_count"], 4);
-    assert_eq!(table["aria"]["column_count"], 3);
-    let rows = table["children"].as_array().unwrap();
-    assert_eq!(rows.len(), 4);
-    for (i, id) in rows.iter().enumerate() {
-        let row = &nodes[id.as_str().unwrap()];
-        assert_eq!(row["aria"]["role"], "Row");
-        assert_eq!(row["aria"]["row_index"], i);
-        let cells = row["children"].as_array().unwrap();
-        assert_eq!(cells.len(), 3);
-        for (j, id) in cells.iter().enumerate() {
-            let cell = &nodes[id.as_str().unwrap()]["aria"];
-            assert_eq!(cell["role"], if i == 0 { "ColumnHeader" } else { "Cell" });
-            assert_eq!(cell["column_index"], j);
-            assert_eq!(cell["row_index"], i);
-        }
-    }
-}
-#[test]
-fn document_structure_and_timeline() {
-    let (mut view, _) = shell();
-    let tree = tree(&mut view);
-    let nodes = tree["nodes"].as_object().unwrap();
-    let role = |r: &str| {
-        nodes
-            .values()
-            .filter(|n| n["aria"]["role"] == r)
-            .cloned()
-            .collect::<Vec<_>>()
-    };
-    let tables = role("Table");
-    assert_eq!(tables.len(), 1);
-    let table = &tables[0];
-    check_table(table, nodes);
-    let headings = role("Heading");
-    assert_eq!(headings.len(), 4);
-    for heading in headings {
-        let a = &heading["aria"];
-        assert_eq!(
-            a["level"],
-            if a["label"] == "Q3 roadmap" || a["label"] == "design-review" {
-                1
-            } else {
-                2
-            }
-        );
-    }
-    let lists = role("List");
-    assert_eq!(lists.len(), 1);
-    let children = lists[0]["children"].as_array().unwrap();
-    assert_eq!(children.len(), 4);
-    for (i, child) in children.iter().enumerate() {
-        let a = &nodes[child.as_str().unwrap()]["aria"];
-        assert_eq!(a["role"], "ListItem");
-        assert_eq!(a["position_in_set"], 997 + i);
-        assert_eq!(a["size_of_set"], 1000);
-    }
-}
-
-#[test]
-fn caret_and_selection_offsets() {
-    let (mut view, shell) = shell();
-    let input = view.update(|w, cx| {
-        let input = shell.read(cx).input.clone();
-        input.update(cx, |field, cx| {
-            field.replace_text_in_range(None, "Map", w, cx)
-        });
-        input
-    });
-    for (key, range, reversed) in [
-        ("home", 0..0, false),
-        ("right", 1..1, false),
-        ("shift-right", 1..2, false),
-        ("right", 2..2, false),
-        ("shift-left", 1..2, true),
-        ("shift-right", 2..2, false),
-        ("shift-right", 2..3, false),
-        ("left", 2..2, false),
-    ] {
-        view.shell_keys(key);
-        let snapshot = tree(&mut view);
-        let nodes = &snapshot["nodes"];
-        let composer = &nodes[snapshot["gpui_focus"].as_str().unwrap()];
-        let run = &nodes[composer["children"][0].as_str().unwrap()]["aria"];
-        assert_eq!(run["role"], "TextRun");
-        assert_eq!(run["value"], "Map");
-        let (anchor, focus) = if reversed {
-            (range.end, range.start)
-        } else {
-            (range.start, range.end)
-        };
-        assert_eq!(
-            composer["aria"]["role_description"],
-            format!("{anchor}:{focus}"),
-            "{key}"
-        );
-        view.update(|w, cx| {
-            input.update(cx, |field, cx| {
-                let selection = field.selected_text_range(false, w, cx).unwrap();
-                assert_eq!(selection.range, range, "{key}");
-                if !range.is_empty() {
-                    assert_eq!(selection.reversed, reversed, "{key}");
-                }
-            })
-        });
-    }
-}
-
-fn live_label(snapshot: &serde_json::Value) -> &str {
-    let nodes = snapshot["nodes"].as_object().unwrap();
-    let live: Vec<_> = nodes
-        .values()
-        .filter(|node| node["aria"]["role_description"] == "Polite")
-        .collect();
-    assert_eq!(live.len(), 1);
-    let label = live[0]["aria"]["label"].as_str().unwrap();
-    assert_eq!(live[0]["aria"]["value"].as_str().unwrap_or_default(), label);
-    label
-}
-#[test]
-fn reader_live_events() {
-    let (mut view, shell) = shell();
-    let mut changes = vec![];
-    let mut previous = String::new();
-    for (key, count) in [
-        ("", 1000),
-        ("f8", 1001),
-        ("f8", 1001),
-        ("f9", 1002),
-        ("f9", 1002),
-    ] {
-        if !key.is_empty() {
-            view.shell_keys(key);
-        }
-        assert_focus(&mut view, "composer");
-        let snapshot = tree(&mut view);
-        let label = live_label(&snapshot);
-        if previous != label {
-            changes.push(label.to_owned());
-            previous = label.to_owned();
-        }
-        view.update(|_, cx| {
-            let shell = shell.read(cx);
-            assert_eq!(shell.timeline.item_count(), count);
-            assert_eq!(shell.messages.len(), count);
-        });
-    }
-    assert_eq!(changes, ["Mira Solen, Looks good!"]);
-    view.update(|w, cx| {
-        let shell = shell.read(cx);
-        shell.timeline.scroll_to_reveal_item(0);
-        w.focus(&shell.rows[0].clone(), cx);
-        w.refresh();
-    });
-    view.run_until_parked();
-    assert_focus(&mut view, "row.1001");
-    let snapshot = tree(&mut view);
-    let row = &snapshot["nodes"][snapshot["gpui_focus"].as_str().unwrap()]["aria"];
-    assert_eq!(row["position_in_set"], 1);
-    assert_eq!(
-        row["label"],
-        "Theo Park, June 2 · 23:30. Earlier trail notes."
-    );
-}
 mod ember;
+mod reader;

@@ -37,7 +37,9 @@ follow reorder with Ctrl+W (Cmd+W on Mac). For servers, open the account
 menu and toggle Show server list. Inspect the Servers and Features tab lists,
 Left pane tabs and Right pane tabs, the Conversations navigation and the
 selected destination. Check positions, list totals, level-one headings and
-the disabled Paragraph popup. Undo and Redo have no pressed state.
+the disabled Paragraph popup. Undo and Redo have no pressed state. In the
+initial view Forward and Send are disabled and skipped by Tab. Nina’s Eyes
+reaction leads directly to React. Only Mira has an Add reaction stop.
 
 For each of these states, start on the divider. Press Tab for each F entry
 in order and Shift+Tab to return. Navigate static and disabled nodes in object order with
@@ -50,6 +52,9 @@ vertical splitter. Stop on any missing node, wrong action or unexplained
 speech. A disabled action must do nothing. A visual fixture with no click
 action must never claim to activate.
 
+- Focus Channels, press Enter and confirm it announces collapsed. Its rows
+  leave traversal while Direct messages remains expanded. Press Space to
+  restore the rows. Repeat on Direct messages. Focus stays on each button.
 - Test Enter and Space separately, resetting between actions. Feature and directory
   activation changes the destination once. Design and General focus the draft,
   Drive and Q3 roadmap focus the paper, Board, Notes and Guide focus their preview.
@@ -77,8 +82,11 @@ action must never claim to activate.
 
 ### Menus and palette
 
-Inspect the initial tree plus each popup group in the manifest. Open the
-title-bar server switcher, the other-servers chip (same switcher group),
+Read each `!` line as the popup name, background state, expanded button
+and trapped focus target. Decode underscores in the button name as spaces.
+Inspect the full declared background and popup in each state. Right All
+tabs uses the Roadmap background with the right pane focused. Open the
+title-bar server switcher, the other-servers chip (elsewhere),
 Eli Rowan's account menu, Add to message and All tabs in each pane. Check
 the opener changes to expanded and returns to collapsed after Escape.
 Check the menu name and the checked item. Up and Down wrap, Home and End
@@ -87,7 +95,10 @@ press N to select North Bay. Enter switches to it. Fixture entries such
 as Upload a file only dismiss the menu.
 
 Use Ctrl+K for palette and Ctrl+T for newTab (Cmd on Mac). Check the named
-modal dialog, query field, Results list, selected option and focus trap.
+modal dialog, expanded combobox, Results list and selected option. The GPUI
+dump keeps the background under a hidden Workspace group. Readers must skip
+that subtree. Tab, Shift+Tab, F6 and Ctrl+Tab must all leave focus in the
+query field and the selected option unchanged.
 For tabCommands, searchCommand and linkCommand open Jump and type `tab`,
 `search` and `link` respectively. Verify Next tab and Previous tab by
 pressing Enter on each in separate runs from design-review. Expect Launch

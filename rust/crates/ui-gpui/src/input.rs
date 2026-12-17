@@ -48,7 +48,7 @@ pub(super) struct TextInput {
     focus_handle: FocusHandle,
     pub(super) content: SharedString,
     pub(super) placeholder: SharedString,
-    pub(super) id: &'static str,
+    pub(super) id: SharedString,
     selected_range: Range<usize>,
     selection_reversed: bool,
     pub(super) marked_range: Option<Range<usize>>,
@@ -167,7 +167,12 @@ impl TextInput {
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            self.replace_text_in_range(None, &text.replace("\n", " "), window, cx);
+            self.replace_text_in_range(
+                None,
+                &text.replace("\r\n", " ").replace(['\r', '\n'], " "),
+                window,
+                cx,
+            );
         }
     }
 
@@ -341,7 +346,7 @@ pub(super) fn input(cx: &mut App, placeholder: &'static str) -> Entity<TextInput
         focus_handle: cx.focus_handle().tab_stop(true),
         content: "".into(),
         placeholder: placeholder.into(),
-        id: "composer",
+        id: "composer".into(),
         selected_range: 0..0,
         selection_reversed: false,
         marked_range: None,
@@ -380,7 +385,7 @@ pub(super) fn field(
     placeholder: &'static str,
 ) -> Entity<TextInput> {
     let field = input(cx, placeholder);
-    field.update(cx, |this, _| this.id = id);
+    field.update(cx, |this, _| this.id = id.into());
     field
 }
 impl TextInput {

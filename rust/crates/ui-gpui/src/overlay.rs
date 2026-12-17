@@ -8,7 +8,7 @@ pub(super) enum Menu {
     Elsewhere,
     Account,
     Tabs(Pane),
-    Compose,
+    Compose(Tab),
 }
 #[derive(Clone, Copy)]
 enum Action {
@@ -66,12 +66,36 @@ pub(super) struct Popup {
     prefix: String,
     last: Instant,
 }
+impl Popup {
+    fn type_ahead(&mut self, key: &str, prefix: bool, items: &[Item]) {
+        let n = items.len();
+        if !prefix || self.prefix == key {
+            self.prefix.clear()
+        }
+        self.prefix.push_str(if key == "space" { " " } else { key });
+        self.last = Instant::now();
+        if let Some(i) = (1..=n)
+            .map(|offset| (self.index + offset) % n)
+            .find(|i| items[*i].label.to_lowercase().starts_with(&self.prefix))
+        {
+            self.index = i
+        }
+    }
+}
+fn dismiss_key(key: &str, m: Modifiers) -> bool {
+    matches!(key, "f6" | "tab")
+        || (m != Modifiers::default()
+            && !matches!(
+                key,
+                "escape" | "enter" | "space" | "up" | "down" | "home" | "end"
+            ))
+}
 fn menu_name(menu: Menu) -> &'static str {
     match menu {
-        Menu::Servers | Menu::Elsewhere => "Switch server",
+        Menu::Servers | Menu::Elsewhere => "Servers",
         Menu::Account => "Account",
         Menu::Tabs(_) => "All tabs",
-        Menu::Compose => "Add to message",
+        Menu::Compose(_) => "Add to message",
     }
 }
 impl Shell {
@@ -97,6 +121,32 @@ impl Shell {
                 }
             }))
     }
+    fn account_items() -> Vec<Item> {
+        use self::Action::*;
+        [
+            "Set a status message",
+            "Online",
+            "Away",
+            "Do not disturb",
+            "Invisible",
+            "Microphone",
+            "Speaker",
+            "Show server list",
+            "Settings",
+            "Sign out",
+        ]
+        .map(|n| {
+            Item::new(
+                n,
+                if n == "Show server list" {
+                    Setting
+                } else {
+                    Fixture
+                },
+            )
+        })
+        .into()
+    }
     fn menu_items(&self, menu: Menu) -> Vec<Item> {
         use self::Action::*;
         match menu {
@@ -109,30 +159,8 @@ impl Shell {
                     Item::new("Jump to any server or conversation", Jump),
                 ])
                 .collect(),
-            Menu::Account => [
-                "Set a status message",
-                "Online",
-                "Away",
-                "Do not disturb",
-                "Invisible",
-                "Microphone",
-                "Speaker",
-                "Show server list",
-                "Settings",
-                "Sign out",
-            ]
-            .map(|n| {
-                Item::new(
-                    n,
-                    if n == "Show server list" {
-                        Setting
-                    } else {
-                        Fixture
-                    },
-                )
-            })
-            .into(),
-            Menu::Compose => [
+            Menu::Account => Self::account_items(),
+            Menu::Compose(_) => [
                 "Upload a file",
                 "Share from Drive",
                 "Record a voice message",
@@ -146,7 +174,7 @@ impl Shell {
                 .unwrap()
                 .tabs()
                 .iter()
-                .map(|t| Item::new(title(self.routes[t]), Tab(*t)))
+                .map(|t| Item::new(title(self.views.routes[t]), Tab(*t)))
                 .collect(),
         }
     }
@@ -216,7 +244,7 @@ impl Shell {
                 let l = self.workspace.root().leaf(p).unwrap();
                 l.tabs().iter().position(|t| *t == l.active()).unwrap()
             }
-            Menu::Compose => 0,
+            Menu::Compose(_) => 0,
         };
         let index = last.map_or(selected, |last| if last { count - 1 } else { 0 });
         let handles: Vec<_> = (0..count).map(|_| cx.focus_handle()).collect();
@@ -246,7 +274,12 @@ impl Shell {
             } else {
                 f.reset(w, cx)
             }
-            f.placeholder = if new { "Open in new tab" } else { "Jump to" }.into()
+            f.placeholder = if new {
+                "Open a conversation or document in a new tab"
+            } else {
+                "Jump to a conversation, document or server"
+            }
+            .into()
         });
         self.popup = Some(Popup {
             menu: None,
@@ -269,7 +302,7 @@ impl Shell {
             return;
         }
         let new = p.new || primary(m);
-        let compose = p.menu == Some(Menu::Compose);
+        let compose = matches!(p.menu, Some(Menu::Compose(_)));
         self.dismiss(w, cx);
         match item.action {
             Action::Jump => self.palette(false, w, cx),
@@ -288,6 +321,13 @@ impl Shell {
             _ => {}
         }
     }
+    fn popup_items(&self, cx: &App) -> Vec<Item> {
+        if let Some(menu) = self.menu() {
+            self.menu_items(menu)
+        } else {
+            self.results(self.popup.as_ref().unwrap().new, cx)
+        }
+    }
     pub(super) fn popup_key(
         &mut self,
         key: &str,
@@ -296,21 +336,17 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> bool {
         let menu = self.menu();
-        let items = if let Some(menu) = menu {
-            self.menu_items(menu)
-        } else {
-            self.results(self.popup.as_ref().unwrap().new, cx)
-        };
+        if menu.is_some() && dismiss_key(key, m) {
+            self.dismiss(w, cx);
+            return false;
+        }
+        let items = self.popup_items(cx);
         let p = self.popup.as_mut().unwrap();
         let n = items.len().max(1);
         let plain = m == Modifiers::default();
         let prefix = p.last.elapsed() < Duration::from_millis(500) && !p.prefix.is_empty();
         match key {
             "escape" if plain => self.dismiss(w, cx),
-            "tab" if menu.is_some() && (plain || m == Modifiers::shift()) => {
-                self.dismiss(w, cx);
-                return false;
-            }
             "down" | "up" if plain => {
                 p.index = (p.index + if key == "down" { 1 } else { n - 1 }) % n
             }
@@ -329,31 +365,7 @@ impl Shell {
                 }
             }
             _ if menu.is_some() && plain && (key.len() == 1 || key == "space") => {
-                if !prefix || p.prefix == key {
-                    p.prefix.clear()
-                }
-                p.prefix.push_str(if key == "space" { " " } else { key });
-                p.last = Instant::now();
-                if let Some(i) = (1..=n)
-                    .map(|offset| (p.index + offset) % n)
-                    .find(|i| items[*i].label.to_lowercase().starts_with(&p.prefix))
-                {
-                    p.index = i
-                }
-            }
-            "f6" if menu.is_some() => {
-                self.dismiss(w, cx);
-                return false;
-            }
-            _ if menu.is_some()
-                && !plain
-                && !matches!(
-                    key,
-                    "escape" | "enter" | "space" | "up" | "down" | "home" | "end"
-                ) =>
-            {
-                self.dismiss(w, cx);
-                return false;
+                p.type_ahead(key, prefix, &items);
             }
             _ => {}
         }

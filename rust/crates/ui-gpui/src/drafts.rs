@@ -8,15 +8,13 @@ pub(super) struct Editor {
     _subscription: Subscription,
 }
 impl Shell {
-    pub(super) fn prepare_editor(&mut self, tab: Tab, route: Tab, cx: &mut Context<Self>) {
-        if feature(route) != DESIGN || route == INBOX {
-            return;
-        }
-        let draft = (self.server, route);
-        if self.editors.get(&tab).is_some_and(|e| e.draft == draft) {
-            return;
-        }
-        let field = if tab == DESIGN && route == DESIGN {
+    fn editor_field(
+        &self,
+        tab: Tab,
+        route: Tab,
+        cx: &mut Context<Self>,
+    ) -> Entity<input::TextInput> {
+        if tab == DESIGN && route == DESIGN {
             self.input.clone()
         } else {
             let field = input::input(cx, "Message");
@@ -26,31 +24,38 @@ impl Shell {
                 "Message #"
             };
             field.update(cx, |f, _| {
+                f.id = chat::view_id(tab, "composer");
                 f.placeholder = format!("{prefix}{}", navigation::title(route)).into()
             });
             field
-        };
-        let value = self.drafts.get(&draft).cloned().unwrap_or_default();
+        }
+    }
+    pub(super) fn prepare_editor(&mut self, tab: Tab, route: Tab, cx: &mut Context<Self>) {
+        if feature(route) != DESIGN || route == INBOX {
+            return;
+        }
+        if route == DESIGN {
+            self.views
+                .timelines
+                .entry(tab)
+                .or_insert_with(|| chat::Timeline::new(tab, &self.messages, cx));
+        }
+        let draft = (self.server, route);
+        if self
+            .views
+            .editors
+            .get(&tab)
+            .is_some_and(|e| e.draft == draft)
+        {
+            return;
+        }
+        let field = self.editor_field(tab, route, cx);
+        let value = self.views.drafts.get(&draft).cloned().unwrap_or_default();
         field.update(cx, |f, cx| f.restore(value, cx));
         let subscription = cx.observe(&field, move |this, field, cx| {
-            let input = field.read(cx);
-            if input.marked_range.is_some() || this.drafts.get(&draft) == Some(&input.content) {
-                return;
-            }
-            let value = input.content.clone();
-            this.drafts.insert(draft, value.clone());
-            for editor in this
-                .editors
-                .values()
-                .filter(|e| e.draft == draft && e.field != field)
-            {
-                editor
-                    .field
-                    .update(cx, |f, cx| f.restore(value.clone(), cx));
-            }
-            cx.notify()
+            this.sync_draft(field, draft, cx)
         });
-        self.editors.insert(
+        self.views.editors.insert(
             tab,
             Editor {
                 draft,
@@ -59,7 +64,34 @@ impl Shell {
             },
         );
     }
+    fn sync_draft(
+        &mut self,
+        field: Entity<input::TextInput>,
+        draft: DraftKey,
+        cx: &mut Context<Self>,
+    ) {
+        let input = field.read(cx);
+        if input.marked_range.is_some() || self.views.drafts.get(&draft) == Some(&input.content) {
+            return;
+        }
+        let value = input.content.clone();
+        self.views.drafts.insert(draft, value.clone());
+        for editor in self
+            .views
+            .editors
+            .values()
+            .filter(|e| e.draft == draft && e.field != field)
+        {
+            editor
+                .field
+                .update(cx, |f, cx| f.restore(value.clone(), cx));
+        }
+        cx.notify()
+    }
     pub(super) fn editor(&self, tab: Tab) -> &Entity<input::TextInput> {
-        self.editors.get(&tab).map_or(&self.input, |e| &e.field)
+        self.views
+            .editors
+            .get(&tab)
+            .map_or(&self.input, |e| &e.field)
     }
 }

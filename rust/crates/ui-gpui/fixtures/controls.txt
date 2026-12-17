@@ -17,13 +17,31 @@
 @close Chat design-review 0 4 chrome sections focusedLeft remainingTabs channels chatHead today composer right driveTabs paper end
 @servers Chat design-review 0 4 serverChrome servers sections focusedLeft chatTabs channels chatHead today composer right driveTabs paper serverEnd
 
+# !popup background expanded-opener trapped-focus. A dash means none.
+# Menus change just the named opener in the declared background. Keyboard
+# palettes have no button opener. The combobox is expanded in the dialog.
+# A trapped dialog wraps the entire declared background in [inert].
+!switcher initial server -
+!elsewhere initial elsewhere -
+!accountMenu initial account -
+!composeMenu initial Add_to_message -
+!leftTabs initial strip.0.down -
+!rightTabs roadmap strip.1.down -
+!palette initial - query
+!newTab initial - query
+!tabCommands initial - query
+!searchCommand initial - query
+!linkCommand initial - query
+
+[inert]
+background|Group|-|hidden|Workspace
 [chrome]
 elsewhere|Button|FC|collapsed|Other servers: North Bay, 2 mentions. Open Trail, unread
 +serverChrome
 [serverChrome]
 server|Button|FC|collapsed|Ridgeline Studio, switch server
 Back|Button|FC|-
-Forward|Button|FC|-
+Forward|Button|-|disabled
 search|TextInput|FS|empty|Search Ridgeline Studio
 Minimize|Button|FC|-
 Maximize or restore|Button|FC|-
@@ -50,14 +68,16 @@ account|Button|FC|collapsed|Eli Rowan, online. Account and status
 [channels]
 filter|TextInput|FS|empty|Find a conversation
 For you|Button|FC|$active.inbox|For you, 4 items addressed to you
-Add channel|Button|F|-
+Channels|Button|FC|expanded
+Browse or create channels|Button|F|-
 general|Button|FC|$active.general|general, unread
 announcements|Button|FC|unselected
 design-review|Button|FC|$active.design-review|design-review, call in progress
 engineering|Button|FC|unselected|engineering, 2 mentions
 product|Button|FC|unselected
 studio-leads|Button|FC|unselected|studio-leads, private
-New direct message|Button|F|-
+Direct messages|Button|FC|expanded
+New message|Button|F|-
 Mira Solen|Button|FC|unselected-online
 Theo Park|Button|FC|unselected-online|Theo Park, online, 1 direct message
 Nina Vale|Button|FC|unselected-online
@@ -97,6 +117,7 @@ Toggle conversations|Button|FC|expanded
 heading.design|Heading|-|level1|design-review
 +details
 leave|Button|FC|-|Leave call
+timeline|List|-|-|Design messages
 [details]
 Channel details|Button|F|-
 members|Button|F|-|12 members
@@ -110,7 +131,6 @@ row.998|ListItem|F|-|Eli Rowan, 10:26 AM. Yes, let’s move the beta up a week. 
 +actions.998
 row.999|ListItem|F|-|Nina Vale, 10:28 AM. Done! July 12 gives us six days to test before we head out.
 row.999.eyes|Button|F|off|Eyes, 2
-row.999.Add reaction|Button|F|-|Add reaction
 +actions.999
 [history]
 row.993|ListItem|F|-|Theo Park, June 23 · 16:30. Can we make one more pass at the trailhead signs?
@@ -144,7 +164,7 @@ Add to message|Button|FC|collapsed
 Format|Button|F|-
 Emoji|Button|F|-
 Mention|Button|F|-
-Send|Button|F|-
+Send|Button|-|disabled
 [driveTabs]
 tab.4|Tab|FC|$drive.4|Q3 roadmap
 close.4|Button|FC|-|Close Q3 roadmap
@@ -190,14 +210,18 @@ right|Group|A|-|Right pane
 left|Group|A|-|Left pane, focused
 [focusedRight]
 right|Group|A|-|Right pane, focused
+[elsewhere]
++switcher
 [switcher]
+menu|Menu|-|-|Servers
 menu.0|MenuItemRadio|FC|on|Ridgeline Studio
-menu.1|MenuItemRadio|FC|off|North Bay
-menu.2|MenuItemRadio|FC|off|Open Trail
+menu.1|MenuItemRadio|FC|off|North Bay, 2 mentions
+menu.2|MenuItemRadio|FC|off|Open Trail, unread
 menu.3|MenuItemRadio|FC|off|Fieldwork
 menu.4|MenuItem|FC|-|Join or create a server
 menu.5|MenuItem|FC|-|Jump to any server or conversation
 [accountMenu]
+menu|Menu|-|-|Account
 menu.0|MenuItem|FC|-|Set a status message
 menu.1|MenuItemRadio|FC|on|Online
 menu.2|MenuItemRadio|FC|off|Away
@@ -209,25 +233,32 @@ menu.7|MenuItemCheckBox|FC|off|Show server list
 menu.8|MenuItem|FC|-|Settings
 menu.9|MenuItem|FC|-|Sign out
 [composeMenu]
+menu|Menu|-|-|Add to message
 menu.0|MenuItem|FC|-|Upload a file
 menu.1|MenuItem|FC|-|Share from Drive
 menu.2|MenuItem|FC|-|Record a voice message
 [leftTabs]
+menu|Menu|-|-|All tabs
 menu.0|MenuItemRadio|FC|on|design-review
 menu.1|MenuItemRadio|FC|off|Launch board
 menu.2|MenuItemRadio|FC|off|Theo Park
 menu.3|MenuItemRadio|FC|off|Field trip itinerary and packing list
 [rightTabs]
+menu|Menu|-|-|All tabs
 menu.0|MenuItemRadio|FC|on|Q3 roadmap
 menu.1|MenuItemRadio|FC|off|Ridgeline field guide.pdf
 [palette]
-query|TextInput|FS|empty|Jump to
+palette|Dialog|-|modal|Jump to
+query|EditableComboBox|FS|expanded-empty|Jump to a conversation, document or server
+results|ListBox|-|-|Results
 +destinations
 option.11|ListBoxOption|C|unselected|North Bay
 option.12|ListBoxOption|C|unselected|Open Trail
 option.13|ListBoxOption|C|unselected|Fieldwork
 [newTab]
-query|TextInput|FS|empty|Open in new tab
+palette|Dialog|-|modal|Open in new tab
+query|EditableComboBox|FS|expanded-empty|Open a conversation or document in a new tab
+results|ListBox|-|-|Results
 +destinations
 [destinations]
 option.0|ListBoxOption|C|selected|engineering
@@ -242,12 +273,18 @@ option.8|ListBoxOption|C|unselected|Q3 roadmap
 option.9|ListBoxOption|C|unselected|Field trip itinerary and packing list
 option.10|ListBoxOption|C|unselected|Launch board
 [tabCommands]
-query|TextInput|FS|tab|Jump to
+palette|Dialog|-|modal|Jump to
+query|EditableComboBox|FS|expanded-tab|Jump to a conversation, document or server
+results|ListBox|-|-|Results
 option.0|ListBoxOption|C|selected|Next tab
 option.1|ListBoxOption|C|unselected|Previous tab
 [searchCommand]
-query|TextInput|FS|search|Jump to
+palette|Dialog|-|modal|Jump to
+query|EditableComboBox|FS|expanded-search|Jump to a conversation, document or server
+results|ListBox|-|-|Results
 option.0|ListBoxOption|C|selected|Search messages
 [linkCommand]
-query|TextInput|FS|link|Jump to
+palette|Dialog|-|modal|Jump to
+query|EditableComboBox|FS|expanded-link|Jump to a conversation, document or server
+results|ListBox|-|-|Results
 option.0|ListBoxOption|C|selected|Insert link

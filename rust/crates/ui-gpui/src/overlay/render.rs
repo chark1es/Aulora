@@ -1,10 +1,41 @@
 use super::*;
+fn modal(b: &mut A11ySubtreeBuilder) {
+    let node = b.parent_node();
+    node.set_modal();
+    #[cfg(test)]
+    if node.is_modal() {
+        mirror_id(node);
+        node.set_role_description("modal");
+    }
+}
+fn account_header(status: Control) -> Div {
+    row()
+        .p_3()
+        .gap_3()
+        .border_b_1()
+        .border_color(c(t::BORDER))
+        .child(navigation::presence("eli", 10))
+        .child(
+            col().child(bold("Eli Rowan")).child(
+                status
+                    .ml(-s(1))
+                    .px_1()
+                    .h(s(6))
+                    .text_size(fs(FontSize::Tiny))
+                    .text_color(c(t::TEXT_MUTED)),
+            ),
+        )
+}
 impl Shell {
     fn menu_row(&self, p: &Popup, i: usize, item: Item, cx: &Context<Self>) -> Control {
         let id = item.label;
-        let mut row = row()
+        let row = row()
             .id(("menu-item", i))
-            .aria_label(id)
+            .aria_label(match item.action {
+                Action::Server(1) => "North Bay, 2 mentions",
+                Action::Server(2) => "Open Trail, unread",
+                _ => id,
+            })
             .flex_none()
             .cursor_pointer()
             .rounded(s(2))
@@ -27,6 +58,9 @@ impl Shell {
             .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
                 this.choose(item, e.modifiers(), w, cx)
             }));
+        self.menu_content(row, p, i, item)
+    }
+    fn menu_content(&self, mut row: Control, p: &Popup, i: usize, item: Item) -> Control {
         let checked = match item.action {
             Action::Server(j) => {
                 row = row.child(monogram(SERVERS[j].0));
@@ -43,7 +77,14 @@ impl Shell {
             _ if p.menu == Some(Menu::Account) && (1..=4).contains(&i) => Some(i == 1),
             _ => None,
         };
-        row.when(id == "Join or create a server", |x| {
+        self.menu_label(row, item, checked)
+    }
+    fn menu_label(&self, row: Control, item: Item, checked: Option<bool>) -> Control {
+        let id = item.label;
+        row.when(id == "Set a status message", |x| {
+            x.gap_1().child(icon("pen").size(s(3)))
+        })
+        .when(id == "Join or create a server", |x| {
             x.child(icon("plus").size(s(5)))
         })
         .when(matches!(item.action, Action::Jump), |x| {
@@ -123,14 +164,14 @@ impl Shell {
                     .top(s(12))
                     .left(if self.server_list { s(3) } else { s(13) })
             }
-            Menu::Account => panel.left(px(left)).bottom(s(4)),
+            Menu::Account => panel.left(px(left) + s(2)).bottom(s(3)),
             Menu::Tabs(pane) => panel.top(s(22)).left(px(self.pane_start(pane, w)
                 + self.pane_width(pane, w)
                 - t::space(70))),
-            Menu::Compose => {
-                let p = self.workspace.focused();
+            Menu::Compose(tab) => {
+                let p = self.workspace.root().owner(tab).unwrap();
                 let dock = self.pane_width(p, w) >= t::DIRECTORY_WIDTH + t::CONVERSATION_MIN
-                    && !self.hidden.contains(&self.workspace.current().active());
+                    && !self.views.hidden.contains(&tab);
                 let x = self.pane_start(p, w)
                     + t::space(9)
                     + if dock { t::DIRECTORY_WIDTH } else { 0. };
@@ -142,7 +183,8 @@ impl Shell {
         div().absolute().inset_0().child(
             panel
                 .id("menu")
-                .w(s(68))
+                .stable("menu")
+                .w(if menu == Menu::Account { s(72) } else { s(68) })
                 .max_h(w.viewport_size().height - s(24))
                 .overflow_y_scroll()
                 .py_1()
@@ -153,7 +195,14 @@ impl Shell {
                     self.menu_items(menu)
                         .into_iter()
                         .enumerate()
-                        .map(|(i, item)| self.menu_row(p, i, item, cx)),
+                        .map(|(i, item)| {
+                            let entry = self.menu_row(p, i, item, cx);
+                            if menu == Menu::Account && i == 0 {
+                                account_header(entry).into_any_element()
+                            } else {
+                                entry.into_any_element()
+                            }
+                        }),
                 ),
         )
     }
@@ -182,13 +231,15 @@ impl Shell {
             .child(
                 panel
                     .id("palette")
+                    .stable("palette")
                     .role(Role::Dialog)
                     .aria_label(title)
-                    .top(s(24))
-                    .w(s(140))
+                    .top(s(18))
+                    .w(s(150))
+                    .max_w(w.viewport_size().width - s(8))
                     .p_3()
                     .gap_2()
-                    .a11y_synthetic_children(|b| b.parent_node().set_modal())
+                    .a11y_synthetic_children(modal)
                     .child(
                         row()
                             .p_2()
@@ -205,6 +256,7 @@ impl Shell {
     fn options(&self, items: &[Item], p: &Popup, w: &Window, cx: &Context<Self>) -> Control {
         col()
             .id("results")
+            .stable("results")
             .role(Role::ListBox)
             .aria_label("Results")
             .when(items.is_empty(), |x| {
@@ -227,7 +279,7 @@ impl Shell {
                             .when(i == p.index, |x| {
                                 x.bg(c(t::SURFACE_3)).aria_active_descendant()
                             })
-                            .h(s(8))
+                            .h(s(9))
                             .px_3()
                             .child(item.label)
                             .child(spacer())

@@ -56,7 +56,7 @@ pub(super) fn badge(count: &'static str) -> Div {
         .text_center()
         .rounded_full()
 }
-fn presence(name: &str, units: u16) -> Div {
+pub(super) fn presence(name: &str, units: u16) -> Div {
     let dot = div()
         .absolute()
         .bottom_0()
@@ -158,33 +158,66 @@ fn search(field: &Entity<input::TextInput>, cx: &Context<Shell>) -> Div {
         .on_mouse_down(MouseButton::Left, move |_, w, cx| w.focus(&handle, cx))
 }
 impl Shell {
-    pub(super) fn chrome(&self, cx: &Context<Self>) -> Div {
+    fn server_switch(&self, cx: &Context<Self>) -> Control {
         let (abbr, name) = SERVERS[self.server];
-        let switch = self
-            .opener(
-                control(
-                    "server",
-                    [
-                        "Ridgeline Studio, switch server",
-                        "North Bay, switch server",
-                        "Open Trail, switch server",
-                        "Fieldwork, switch server",
-                    ][self.server],
-                ),
-                Menu::Servers,
-                cx,
-            )
-            .gap_2()
-            .h(s(8))
-            .px_1()
-            .child(monogram(abbr))
-            .child(label(name).font_weight(weight(Weight::Semibold)))
-            .child(icon("down").when(self.menu() == Some(Menu::Servers), |x| {
-                x.with_transformation(Transformation::rotate(radians(std::f32::consts::PI)))
-            }))
-            .when(self.menu() == Some(Menu::Servers), |x| {
-                x.bg(c(t::SURFACE_2))
-            });
+        self.opener(
+            control(
+                "server",
+                [
+                    "Ridgeline Studio, switch server",
+                    "North Bay, switch server",
+                    "Open Trail, switch server",
+                    "Fieldwork, switch server",
+                ][self.server],
+            ),
+            Menu::Servers,
+            cx,
+        )
+        .gap_2()
+        .h(s(8))
+        .px_1()
+        .child(monogram(abbr))
+        .child(label(name).font_weight(weight(Weight::Semibold)))
+        .child(icon("down").when(self.menu() == Some(Menu::Servers), |x| {
+            x.with_transformation(Transformation::rotate(radians(std::f32::consts::PI)))
+        }))
+        .when(self.menu() == Some(Menu::Servers), |x| {
+            x.bg(c(t::SURFACE_2))
+        })
+    }
+    fn elsewhere(&self, cx: &Context<Self>) -> Control {
+        self.opener(
+            control(
+                "elsewhere",
+                "Other servers: North Bay, 2 mentions. Open Trail, unread",
+            ),
+            Menu::Elsewhere,
+            cx,
+        )
+        .gap_1()
+        .px_1()
+        .child(
+            monogram("NB")
+                .border_1()
+                .border_color(c(t::CONTROL))
+                .bg(c(t::BG)),
+        )
+        .child(badge("2"))
+    }
+    fn forward_button(&self, cx: &Context<Self>) -> Control {
+        if self
+            .views
+            .history
+            .get(&self.workspace.current().active())
+            .is_some_and(|(_, next)| !next.is_empty())
+        {
+            button("Forward", "right")
+                .on_click(cx.listener(|this, _, w, cx| this.history(true, w, cx)))
+        } else {
+            disabled_button("Forward".into(), "Forward", "right")
+        }
+    }
+    pub(super) fn chrome(&self, cx: &Context<Self>) -> Div {
         row()
             .h(s(12))
             .flex_none()
@@ -199,38 +232,14 @@ impl Shell {
                     .overflow_hidden()
                     .gap_1()
                     .child(art("aulora").size(s(6)).mr_2())
-                    .when(!self.server_list, |x| {
-                        x.child(
-                            self.opener(
-                                control(
-                                    "elsewhere",
-                                    "Other servers: North Bay, 2 mentions. Open Trail, unread",
-                                ),
-                                Menu::Elsewhere,
-                                cx,
-                            )
-                            .gap_1()
-                            .px_1()
-                            .child(
-                                monogram("NB")
-                                    .border_1()
-                                    .border_color(c(t::CONTROL))
-                                    .bg(c(t::BG)),
-                            )
-                            .child(badge("2")),
-                        )
-                    })
-                    .child(switch.text_color(c(t::TEXT)))
+                    .when(!self.server_list, |x| x.child(self.elsewhere(cx)))
+                    .child(self.server_switch(cx).text_color(c(t::TEXT)))
                     .child(drag())
                     .child(
                         button("Back", "left")
                             .on_click(cx.listener(|this, _, w, cx| this.history(false, w, cx))),
                     )
-                    .child(
-                        button("Forward", "right")
-                            .mr_4()
-                            .on_click(cx.listener(|this, _, w, cx| this.history(true, w, cx))),
-                    ),
+                    .child(self.forward_button(cx).mr_4()),
             )
             .child(search(&self.search, cx))
             .child(
@@ -255,6 +264,43 @@ impl Shell {
                     ),
             )
     }
+    fn server_tile(
+        &self,
+        i: usize,
+        id: &'static str,
+        name: &'static str,
+        cx: &Context<Self>,
+    ) -> Control {
+        // 01g: a 40px button around a 36px monogram.
+        let tile = row()
+            .relative()
+            .justify_center()
+            .size(s(9))
+            .rounded(s(2))
+            .bg(c(t::SURFACE_2))
+            .text_color(c(t::RAIL_TEXT))
+            .child(bold(id))
+            .when(i == self.server, |x| {
+                x.bg(c(t::SURFACE_3)).text_color(c(t::TEXT))
+            })
+            .when(i == 1, |x| {
+                x.child(badge("2").absolute().right(-s(2)).top(-s(2)))
+            })
+            .when(i == 2, |x| x.child(dot().absolute().right_0().top_0()));
+        control(id, name)
+            .relative()
+            .role(Role::Tab)
+            .aria_selected(i == self.server)
+            .aria_position_in_set(i + 1)
+            .aria_size_of_set(4)
+            .size(s(10))
+            .rounded(s(2))
+            .child(tile)
+            .when(i == self.server, |x| x.child(notch()))
+            .when(i == 1, |x| x.aria_label("North Bay, 2 mentions"))
+            .when(i == 2, |x| x.aria_label("Open Trail, unread"))
+            .on_click(cx.listener(move |this, _, w, cx| this.switch_server(i, w, cx)))
+    }
     pub(super) fn servers(&self, cx: &Context<Self>) -> Control {
         tab_group("servers", "Servers")
             .w(px(t::SERVER_WIDTH))
@@ -266,37 +312,12 @@ impl Shell {
             .bg(c(t::RAIL))
             .border_r_1()
             .border_color(c(t::BORDER))
-            .children(SERVERS.into_iter().enumerate().map(|(i, (id, name))| {
-                // 01g: a 40px button around a 36px monogram.
-                let tile = row()
-                    .relative()
-                    .justify_center()
-                    .size(s(9))
-                    .rounded(s(2))
-                    .bg(c(t::SURFACE_2))
-                    .text_color(c(t::RAIL_TEXT))
-                    .child(bold(id))
-                    .when(i == self.server, |x| {
-                        x.bg(c(t::SURFACE_3)).text_color(c(t::TEXT))
-                    })
-                    .when(i == 1, |x| {
-                        x.child(badge("2").absolute().right(-s(2)).top(-s(2)))
-                    })
-                    .when(i == 2, |x| x.child(dot().absolute().right_0().top_0()));
-                control(id, name)
-                    .relative()
-                    .role(Role::Tab)
-                    .aria_selected(i == self.server)
-                    .aria_position_in_set(i + 1)
-                    .aria_size_of_set(4)
-                    .size(s(10))
-                    .rounded(s(2))
-                    .child(tile)
-                    .when(i == self.server, |x| x.child(notch()))
-                    .when(i == 1, |x| x.aria_label("North Bay, 2 mentions"))
-                    .when(i == 2, |x| x.aria_label("Open Trail, unread"))
-                    .on_click(cx.listener(move |this, _, w, cx| this.switch_server(i, w, cx)))
-            }))
+            .children(
+                SERVERS
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (id, name))| self.server_tile(i, id, name, cx)),
+            )
             .child(
                 control("Join or create a server", "Join or create a server")
                     .group("icon-button")
@@ -310,9 +331,7 @@ impl Shell {
                     ),
             )
     }
-    fn tile(&self, i: usize, route: Tab, cx: &Context<Self>) -> Control {
-        let current =
-            !self.detached && feature(self.routes[&self.workspace.current().active()]) == route;
+    fn feature_button(i: usize, route: Tab) -> Control {
         let name = [
             "Chat & Calls",
             "Meetings",
@@ -331,50 +350,55 @@ impl Shell {
                 _ => name,
             },
         )
-        .role(Role::Tab)
-        .aria_selected(current)
-        .aria_size_of_set(7)
-        .aria_position_in_set(i + 1)
-        .relative()
-        .flex_col()
-        .size(s(11))
-        .rounded(s(2))
-        .hover(|x| x.bg(c(t::SURFACE_2)))
-        .when(current, |x| x.bg(c(t::SURFACE_3)).child(notch()))
-        .child(
-            icon(glyph(route))
-                .size(s(5))
-                .when(current, |x| x.text_color(c(t::TEXT))),
-        )
-        .when(route == MEETINGS, |x| {
-            x.child(
-                tiny("11:00")
-                    .font_weight(weight(Weight::Bold))
-                    .line_height(s(4)),
+    }
+    fn tile(&self, i: usize, route: Tab, cx: &Context<Self>) -> Control {
+        let current = !self.detached
+            && feature(self.views.routes[&self.workspace.current().active()]) == route;
+        Self::feature_button(i, route)
+            .role(Role::Tab)
+            .aria_selected(current)
+            .aria_size_of_set(7)
+            .aria_position_in_set(i + 1)
+            .relative()
+            .flex_col()
+            .size(s(11))
+            .rounded(s(2))
+            .hover(|x| x.bg(c(t::SURFACE_2)))
+            .when(current, |x| x.bg(c(t::SURFACE_3)).child(notch()))
+            .child(
+                icon(glyph(route))
+                    .size(s(5))
+                    .when(current, |x| x.text_color(c(t::TEXT))),
             )
-        })
-        .when(matches!(route, DESIGN | GITHUB), |x| {
-            x.child(
-                badge(if route == DESIGN { "4" } else { "2" })
-                    .absolute()
-                    .right(-s(1))
-                    .top(-s(1)),
+            .when(route == MEETINGS, |x| {
+                x.child(
+                    tiny("11:00")
+                        .font_weight(weight(Weight::Bold))
+                        .line_height(s(4)),
+                )
+            })
+            .when(matches!(route, DESIGN | GITHUB), |x| {
+                x.child(
+                    badge(if route == DESIGN { "4" } else { "2" })
+                        .absolute()
+                        .right(-s(1))
+                        .top(-s(1)),
+                )
+            })
+            .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
+                this.visit(
+                    route,
+                    true,
+                    commands::primary(e.modifiers()),
+                    e.modifiers().shift,
+                    w,
+                    cx,
+                )
+            }))
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(move |this, _, w, cx| this.visit(route, true, true, false, w, cx)),
             )
-        })
-        .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
-            this.visit(
-                route,
-                true,
-                commands::primary(e.modifiers()),
-                e.modifiers().shift,
-                w,
-                cx,
-            )
-        }))
-        .on_mouse_down(
-            MouseButton::Middle,
-            cx.listener(move |this, _, w, cx| this.visit(route, true, true, false, w, cx)),
-        )
     }
     pub(super) fn rail(&self, cx: &Context<Self>) -> Div {
         col()

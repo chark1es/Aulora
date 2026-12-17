@@ -115,6 +115,18 @@ fn elevation() -> Vec<BoxShadow> {
 fn button(id: &'static str, glyph: &str) -> Control {
     tinted_button(id, glyph, t::SURFACE_3)
 }
+fn disabled_button(stable: SharedString, id: &'static str, glyph: &str) -> Control {
+    row()
+        .id(id)
+        .stable(stable)
+        .role(Role::Button)
+        .aria_label(id)
+        .a11y_synthetic_children(document::disable)
+        .size(s(7))
+        .justify_center()
+        .opacity(0.5)
+        .child(icon(glyph))
+}
 fn tinted_button(id: &'static str, glyph: &str, hover: Color) -> Control {
     // GPUI SVGs keep their own color, so the glyph follows hover explicitly,
     // as 01g's currentColor icons do.
@@ -150,10 +162,8 @@ struct Session {
     memory: HashMap<Pane, FocusHandle>,
     empty: bool,
 }
-pub struct Shell {
-    workspace: Workspace,
-    saved_ratio: f32,
-    panes: HashMap<Pane, FocusHandle>,
+#[derive(Default)]
+struct Views {
     tabs: HashMap<Tab, FocusHandle>,
     closes: HashMap<Tab, FocusHandle>,
     routes: HashMap<Tab, Tab>,
@@ -162,6 +172,17 @@ pub struct Shell {
     papers: HashMap<Tab, (FocusHandle, ScrollHandle)>,
     history: HashMap<Tab, (Vec<Tab>, Vec<Tab>)>,
     next_id: u64,
+    toggles: HashMap<Tab, FocusHandle>,
+    previews: HashMap<Tab, FocusHandle>,
+    hidden: std::collections::HashSet<Tab>,
+    filters: HashMap<Tab, Entity<input::TextInput>>,
+    collapsed: std::collections::HashSet<(Tab, &'static str)>,
+    timelines: HashMap<Tab, chat::Timeline>,
+}
+pub struct Shell {
+    workspace: Workspace,
+    saved_ratio: f32,
+    panes: HashMap<Pane, FocusHandle>,
     memory: HashMap<Pane, FocusHandle>,
     mru: Vec<Tab>,
     detached: bool,
@@ -169,11 +190,10 @@ pub struct Shell {
     popup: Option<Popup>,
     query: Entity<input::TextInput>,
     search: Entity<input::TextInput>,
-    filter: Entity<input::TextInput>,
+    views: Views,
     openers: HashMap<Menu, FocusHandle>,
     server: usize,
     sessions: HashMap<usize, Session>,
-    hidden: std::collections::HashSet<Tab>,
     directory_overlay: Option<Tab>,
     call: bool,
     muted: bool,
@@ -183,17 +203,12 @@ pub struct Shell {
     paper: FocusHandle,
     tick: thread::Endpoint,
     anchor: thread::Endpoint,
-    tick_focus: FocusHandle,
     anchor_focus: FocusHandle,
     document_scroll: ScrollHandle,
     input: Entity<input::TextInput>,
-    toggles: HashMap<Tab, FocusHandle>,
-    previews: HashMap<Tab, FocusHandle>,
-    timeline: ListState,
     messages: Vec<chat::Message>,
     incoming: bool,
     prepended: bool,
-    rows: Vec<FocusHandle>,
     server_list: bool,
     resizing: Option<splits::Split>,
     nested: [FocusHandle; 6],
@@ -230,17 +245,21 @@ impl Shell {
         }
         panes
     }
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let panes = Self::pane_handles(window, cx);
-        let input = input::input(cx, "Message #design-review");
-        window.focus(&input.focus_handle(cx), cx);
-        let messages = chat::fixture();
-        let rows: Vec<_> = messages
-            .iter()
-            .map(|_| cx.focus_handle().tab_stop(true))
-            .collect();
-        let timeline = ListState::new(0, ListAlignment::Bottom, px(120.));
-        timeline.splice_focusable(0..0, rows.iter().cloned().map(Some));
+    fn menu_handles(cx: &App) -> HashMap<Menu, FocusHandle> {
+        [
+            Menu::Servers,
+            Menu::Elsewhere,
+            Menu::Account,
+            Menu::Tabs(CHAT),
+            Menu::Tabs(DRIVE),
+            Menu::Tabs(Pane(2)),
+            Menu::Tabs(Pane(3)),
+        ]
+        .into_iter()
+        .map(|m| (m, cx.focus_handle().tab_stop(true)))
+        .collect()
+    }
+    fn observe_popups(window: &mut Window, cx: &mut Context<Self>) -> Entity<input::TextInput> {
         let query = input::field(cx, "query", "Jump to");
         cx.observe(&query, |this, _, cx| {
             if let Some(popup) = &mut this.popup {
@@ -255,64 +274,43 @@ impl Shell {
             }
         })
         .detach();
-        let filter = input::field(cx, "filter", "Find a conversation");
-        cx.observe(&filter, |_, _, cx| cx.notify()).detach();
+        query
+    }
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let panes = Self::pane_handles(window, cx);
+        let input = input::input(cx, "Message #design-review");
+        window.focus(&input.focus_handle(cx), cx);
+        let messages = chat::fixture();
         let mut shell = Self {
             workspace: fixture::workspace(),
             saved_ratio: INITIAL_RATIO,
             panes,
-            tabs: HashMap::new(),
-            closes: HashMap::new(),
-            previews: HashMap::new(),
-            routes: HashMap::new(),
-            editors: HashMap::new(),
-            papers: HashMap::new(),
-            history: HashMap::new(),
-            next_id: 0,
             memory: HashMap::new(),
             mru: vec![DESIGN, ROADMAP],
             detached: false,
             open_button: cx.focus_handle().tab_stop(true),
             popup: None,
-            query,
+            query: Self::observe_popups(window, cx),
             search: input::field(cx, "search", "Search Ridgeline Studio"),
-            filter,
-            openers: [
-                Menu::Servers,
-                Menu::Elsewhere,
-                Menu::Account,
-                Menu::Tabs(CHAT),
-                Menu::Tabs(DRIVE),
-                Menu::Tabs(Pane(2)),
-                Menu::Tabs(Pane(3)),
-                Menu::Compose,
-            ]
-            .into_iter()
-            .map(|m| (m, cx.focus_handle().tab_stop(true)))
-            .collect(),
+            views: Views::default(),
+            openers: Self::menu_handles(cx),
             server: 0,
             sessions: HashMap::new(),
-            hidden: Default::default(),
             directory_overlay: None,
             call: true,
             muted: false,
             deafened: false,
             announcement: "",
             input,
-            toggles: HashMap::new(),
-            drafts: HashMap::new(),
             divider: cx.focus_handle().tab_stop(true),
             paper: cx.focus_handle().tab_stop(true),
             tick: Default::default(),
             anchor: Default::default(),
-            tick_focus: cx.focus_handle().tab_stop(true),
             anchor_focus: cx.focus_handle().tab_stop(true),
             document_scroll: ScrollHandle::new(),
-            timeline,
             messages,
             incoming: false,
             prepended: false,
-            rows,
             server_list: false,
             resizing: None,
             nested: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
@@ -346,20 +344,33 @@ impl Shell {
             self.record("up", event.position, w, cx);
         }
     }
-    fn scroll_document(&self, key: &str, cx: &mut Context<Self>) {
+    fn scroll_document(&self, key: &str, w: &Window, cx: &mut Context<Self>) -> bool {
+        let scroll = if self.paper.is_focused(w) {
+            &self.document_scroll
+        } else if let Some((_, scroll)) = self
+            .views
+            .papers
+            .values()
+            .find(|(focus, _)| focus.is_focused(w))
+        {
+            scroll
+        } else {
+            return false;
+        };
         let distance = if key.starts_with("page") {
-            self.document_scroll.bounds().size.height
+            scroll.bounds().size.height
         } else {
             s(10)
         };
-        let mut offset = self.document_scroll.offset();
+        let mut offset = scroll.offset();
         offset.y += if key.ends_with("up") {
             distance
         } else {
             -distance
         };
-        self.document_scroll.set_offset(offset);
+        scroll.set_offset(offset);
         cx.notify();
+        true
     }
     fn diagnostic(&mut self, key: &str, w: &mut Window, cx: &mut Context<Self>) -> bool {
         match key {

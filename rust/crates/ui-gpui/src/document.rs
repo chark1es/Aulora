@@ -99,7 +99,7 @@ fn task(done: bool, text: &'static str) -> Control {
         )
         .child(text)
 }
-fn disable(builder: &mut A11ySubtreeBuilder) {
+pub(super) fn disable(builder: &mut A11ySubtreeBuilder) {
     let node = builder.parent_node();
     node.set_disabled();
     // GPUI's debug JSON omits AccessKit's disabled flag.
@@ -261,8 +261,8 @@ fn introduction(shell: &Shell, focused: bool, text: &'static str) -> Div {
                 .bg(c(t::HIGHLIGHT))
                 .child(shell.anchor.marker())
                 .on_click({
-                    let tick = shell.tick_focus.clone();
-                    let list = shell.timeline.clone();
+                    let tick = shell.views.timelines[&DESIGN].tick.clone();
+                    let list = shell.views.timelines[&DESIGN].list.clone();
                     let index = 997 + usize::from(shell.prepended);
                     move |_, w, cx| {
                         list.scroll_to_reveal_item(index);
@@ -303,7 +303,7 @@ impl Shell {
             .role(Role::Article)
             .aria_label("Q3 roadmap, read only")
             .aria_description(text)
-            .track_focus(self.papers.get(&tab).map_or(&self.paper, |p| &p.0))
+            .track_focus(self.views.papers.get(&tab).map_or(&self.paper, |p| &p.0))
             .flex_none()
             .w_full()
             .bg(c(t::PAPER))
@@ -353,7 +353,8 @@ impl Shell {
                     .bg(c(t::SURFACE_2))
                     .id("page-scroll")
                     .track_scroll(
-                        self.papers
+                        self.views
+                            .papers
                             .get(&tab)
                             .map_or(&self.document_scroll, |p| &p.1),
                     )

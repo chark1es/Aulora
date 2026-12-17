@@ -21,6 +21,24 @@ impl Endpoint {
         .inset_0()
     }
 }
+fn paint_endpoints(w: &mut Window, anchor: Bounds<Pixels>, tick: Bounds<Pixels>) {
+    w.paint_quad(quad(
+        anchor,
+        s(1),
+        transparent_black(),
+        px(2.),
+        c(t::THREAD_INK),
+        BorderStyle::Solid,
+    ));
+    w.paint_quad(quad(
+        tick.inset(s(2)),
+        s(1),
+        transparent_black(),
+        px(3.),
+        c(t::THREAD),
+        BorderStyle::Solid,
+    ));
+}
 impl Shell {
     pub(super) fn connector(&self, w: &Window) -> impl IntoElement {
         let tick = self.tick.clone();
@@ -29,7 +47,8 @@ impl Shell {
         anchor.0.set(None);
         let visible =
             self.popup.is_none() && self.directory_overlay.is_none() && self.resizing.is_none();
-        let focused = self.tick_focus.is_focused(w) || self.anchor_focus.is_focused(w);
+        let focused =
+            self.views.timelines[&DESIGN].tick.is_focused(w) || self.anchor_focus.is_focused(w);
         canvas(
             |_, _, _| (),
             move |_, _, w, _| {
@@ -43,22 +62,7 @@ impl Shell {
                 if !visible || !(focused || hovered || anchor.contains(&mouse)) {
                     return;
                 }
-                w.paint_quad(quad(
-                    anchor,
-                    s(1),
-                    transparent_black(),
-                    px(2.),
-                    c(t::THREAD_INK),
-                    BorderStyle::Solid,
-                ));
-                w.paint_quad(quad(
-                    tick.inset(s(2)),
-                    s(1),
-                    transparent_black(),
-                    px(3.),
-                    c(t::THREAD),
-                    BorderStyle::Solid,
-                ));
+                paint_endpoints(w, anchor, tick);
                 if (page.left() - log.right()).abs() > px(1.) {
                     return;
                 }
@@ -92,18 +96,9 @@ pub(super) fn fold(background: Color, units: u16) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |bounds, _, w, _| {
-            let a = bounds.origin;
-            let b = bounds.bottom_right();
-            for (corner, color) in [
-                (bounds.top_right(), background),
-                (bounds.bottom_left(), t::RULE),
-            ] {
-                let mut path = PathBuilder::fill();
-                path.add_polygon(&[a, corner, b], true);
-                if let Ok(path) = path.build() {
-                    w.paint_path(path, c(color))
-                }
-            }
+            let [top, bottom] = fold_paths(bounds);
+            w.paint_path(top, c(background));
+            w.paint_path(bottom, c(t::RULE));
         },
     )
     .absolute()
@@ -111,4 +106,28 @@ pub(super) fn fold(background: Color, units: u16) -> impl IntoElement {
     .right_0()
     .w(s(units))
     .h(s(units * 2))
+}
+
+// GPUI paths use absolute logical coordinates. Keep a bounded cache for
+// stationary folds, including several attachments in the same viewport.
+fn fold_paths(bounds: Bounds<Pixels>) -> [Path; 2] {
+    type Entry = (Bounds<Pixels>, [Path; 2]);
+    thread_local! {
+        static FOLDS: std::cell::RefCell<std::collections::VecDeque<Entry>> = Default::default();
+    }
+    FOLDS.with_borrow_mut(|cache| {
+        if let Some((_, paths)) = cache.iter().find(|(key, _)| *key == bounds) {
+            return paths.clone();
+        }
+        let paths = [bounds.top_right(), bounds.bottom_left()].map(|corner| {
+            let mut path = PathBuilder::fill();
+            path.add_polygon(&[bounds.origin, corner, bounds.bottom_right()], true);
+            path.build().expect("finite paper fold")
+        });
+        if cache.len() == 16 {
+            cache.pop_front();
+        }
+        cache.push_back((bounds, paths.clone()));
+        paths
+    })
 }

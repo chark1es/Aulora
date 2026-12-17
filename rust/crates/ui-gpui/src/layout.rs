@@ -1,10 +1,8 @@
 use super::*;
 
 impl Shell {
-    fn divider_control(&self, split: splits::Split, cx: &Context<Self>) -> Control {
-        let splits::Split {
-            width, left, index, ..
-        } = split;
+    fn divider_range(split: splits::Split) -> (f64, f64, f64, f64) {
+        let splits::Split { width, left, .. } = split;
         let percent = |x: f32| 100. * f64::from(x) / f64::from(width);
         let min = percent(split.min).ceil();
         let max = percent(split.max).floor();
@@ -15,6 +13,13 @@ impl Shell {
             (min, max)
         };
         let current = percent(left).round().clamp(min, max);
+        (min, max, current, percent(16.))
+    }
+    fn divider_control(&self, split: splits::Split, cx: &Context<Self>) -> Control {
+        let splits::Split {
+            width, left, index, ..
+        } = split;
+        let (min, max, current, step) = Self::divider_range(split);
         let entity = cx.weak_entity();
         row()
             .id(("divider", index))
@@ -35,7 +40,7 @@ impl Shell {
             .aria_orientation(accesskit::Orientation::Vertical)
             .aria_numeric_value(current)
             .aria_value(format!("Left pane {current}%, {left:.0} pixels"))
-            .aria_numeric_value_step(percent(16.))
+            .aria_numeric_value_step(step)
             .aria_min_numeric_value(min)
             .aria_max_numeric_value(max)
             .on_a11y_action(AccessibleAction::SetValue, move |data, _, cx| {
@@ -142,7 +147,7 @@ impl Shell {
             )
     }
     fn tab_content(&self, tab: Tab, width: f32, w: &Window, cx: &Context<Self>) -> Div {
-        let route = self.routes[&tab];
+        let route = self.views.routes[&tab];
         if self.detached {
             return col()
                 .flex_1()
@@ -164,7 +169,7 @@ impl Shell {
         if feature(route) == DESIGN {
             let dock = width >= t::DIRECTORY_WIDTH + t::CONVERSATION_MIN;
             let overlay = !dock && self.directory_overlay == Some(tab);
-            let visible = dock && !self.hidden.contains(&tab);
+            let visible = dock && !self.views.hidden.contains(&tab);
             return row()
                 .relative()
                 .flex_1()
@@ -191,12 +196,12 @@ impl Shell {
         self.preview(tab)
     }
     pub(super) fn preview(&self, tab: Tab) -> Div {
-        let name = navigation::title(self.routes[&tab]);
+        let name = navigation::title(self.views.routes[&tab]);
         col().flex_1().p_3().child(
             col()
                 .id("preview")
                 .stable(format!("preview.{}", tab.0))
-                .track_focus(&self.previews[&tab])
+                .track_focus(&self.views.previews[&tab])
                 .role(Role::Article)
                 .aria_label(name)
                 .focus(|x| x.shadow(ring()))
@@ -233,6 +238,38 @@ impl Shell {
         }
         body
     }
+    fn background(&self, body: Div, w: &Window, cx: &Context<Self>) -> Control {
+        col()
+            .id("workspace")
+            .size_full()
+            .when(self.popup.is_some() && self.menu().is_none(), |x| {
+                // Keep the rendered background available for focus restoration,
+                // but remove it from platform reader navigation during a dialog.
+                x.stable("background")
+                    .role(Role::Group)
+                    .aria_label("Workspace")
+                    .a11y_synthetic_children(|b| {
+                        let node = b.parent_node();
+                        node.set_hidden();
+                        #[cfg(test)]
+                        if node.is_hidden() {
+                            mirror_id(node);
+                            node.set_role_description("hidden");
+                        }
+                    })
+            })
+            .child(self.chrome(cx))
+            .child(
+                row()
+                    .flex_1()
+                    .min_h_0()
+                    .when(self.server_list, |x| x.child(self.servers(cx)))
+                    .child(self.rail(cx))
+                    .child(body),
+            )
+            .child(self.connector(w))
+            .children(resize_edges())
+    }
     fn application(&self, body: Div, w: &Window, cx: &Context<Self>) -> Control {
         col()
             .id("aulora")
@@ -259,17 +296,7 @@ impl Shell {
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::end_resize))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::end_resize))
-            .child(self.chrome(cx))
-            .child(
-                row()
-                    .flex_1()
-                    .min_h_0()
-                    .when(self.server_list, |x| x.child(self.servers(cx)))
-                    .child(self.rail(cx))
-                    .child(body),
-            )
-            .child(self.connector(w))
-            .children(resize_edges())
+            .child(self.background(body, w, cx))
             .when_some(self.popup.as_ref(), |x, p| x.child(self.overlay(p, w, cx)))
             .when(!self.announcement.is_empty(), |x| x.child(self.toast()))
     }
@@ -283,7 +310,7 @@ impl Render for Shell {
             trace.tick(
                 start.unwrap(),
                 &mut self.workspace,
-                &self.timeline,
+                &self.views.timelines[&DESIGN].list,
                 width,
                 w,
             )

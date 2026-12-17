@@ -116,8 +116,8 @@ impl Step {
             ("composer", shell.input.focus_handle(cx)),
             ("divider", shell.divider.clone()),
             ("paper", shell.paper.clone()),
-            ("tab.1", shell.tabs[&BOARD].clone()),
-            ("tab.0", shell.tabs[&DESIGN].clone()),
+            ("tab.1", shell.views.tabs[&BOARD].clone()),
+            ("tab.0", shell.views.tabs[&DESIGN].clone()),
         ]
         .into_iter()
         .find(|(_, h)| h.is_focused(w))

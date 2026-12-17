@@ -2,7 +2,6 @@ shift-tab · Message #design-review
 shift-tab · More actions
 shift-tab · Reply
 shift-tab · React
-shift-tab · Add reaction
 shift-tab · Eyes, 2
 shift-tab · Nina Vale, 10:28 AM. Done! July 12 gives us six days to test before we head out.
 shift-tab · More actions
@@ -34,14 +33,16 @@ shift-tab · Liv Chen
 shift-tab · Nina Vale
 shift-tab · Theo Park, online, 1 direct message
 shift-tab · Mira Solen
-shift-tab · New direct message
+shift-tab · New message
+shift-tab · Direct messages
 shift-tab · studio-leads, private
 shift-tab · product
 shift-tab · engineering, 2 mentions
 shift-tab · design-review, call in progress
 shift-tab · announcements
 shift-tab · general, unread
-shift-tab · Add channel
+shift-tab · Browse or create channels
+shift-tab · Channels
 shift-tab · For you, 4 items addressed to you
 shift-tab · Find a conversation
 shift-tab · All tabs
@@ -71,7 +72,6 @@ shift-tab · Close window
 shift-tab · Maximize or restore
 shift-tab · Minimize
 shift-tab · Search Ridgeline Studio
-shift-tab · Forward
 shift-tab · Back
 shift-tab · Ridgeline Studio, switch server
 shift-tab · Other servers: North Bay, 2 mentions. Open Trail, unread
@@ -81,7 +81,6 @@ tab · Add to message
 tab · Format
 tab · Emoji
 tab · Mention
-tab · Send
 tab · Q3 roadmap
 tab · Close Q3 roadmap
 tab · Ridgeline field guide.pdf

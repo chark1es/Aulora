@@ -48,7 +48,8 @@ Ridgeline Studio with a 1,000-message Chat view and the read-only Q3 roadmap.
 - Drag a divider or focus it and use Left/Right for 16 px steps and Home/End
   for the limits. The directory docks when Chat has 224 px for it and at
   least 520 px left for the conversation. Use Toggle conversations to open
-  an overlay below that width.
+  an overlay below that width. Activate Channels or Direct messages to
+  collapse or restore that group in the current tab.
 - Wheel over either pane. Use Up/Down on messages and Up/Down or Page Up/Down
   on the seeded paper. Local text drafts follow a conversation within a
   server for this session. Calls, unread counts, sending, sharing and
@@ -768,7 +769,7 @@ builds qualify, with the same presentation timing requirements.
 The [manifest](crates/ui-gpui/fixtures/controls.txt) defines expected IDs,
 roles, names, actions, states and order independently of the emitted tree.
 The [tests](crates/ui-gpui/src/tests.rs) also check parent lists and positions.
-GPUI 0.3's debug JSON omits author IDs, disabled, popup, live and text
+GPUI 0.3's debug JSON omits author IDs, disabled, popup, hidden, modal, live and text
 selection properties. Test-only mirrors expose these via tooltip and role
 description. Native dumps require separate platform inspection. The composer
 uses a synthetic AccessKit TextRun with scaled character geometry, directed

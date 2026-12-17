@@ -29,17 +29,23 @@ captures put it over the title-bar switcher.
   space. The check, badge, separators, join row and footer sit at slightly
   different offsets. The panel extends about two pixels lower. The shadow
   and corner antialiasing differ.
+- **Palette and account.** The palette is 600 px wide at the reference
+  size and starts 72 px down, with 36 px options. Group headings, query
+  padding and the footer differ. The shell omits the inline Search hint,
+  option portraits, badges and keycap styling. The 288 px account panel
+  includes Eli's portrait, name and status action. Other rows omit device
+  names, some icons, separators and the Settings shortcut. The server-list
+  preference displays On or Off in place of a graphical switch.
 - **Strips and directory.** Fixed tab widths shift some boundaries and the
   truncation point of the long Notes title. Theo's tab and DM portraits,
   online dots, directory disclosure arrows, plus buttons and counts have
-  different insets. The Channels and Direct messages headers are static text,
-  not 01g's disclosure buttons. The divider's one-pixel stroke sits to the left of the
+  different insets. The divider's one-pixel stroke sits to the left of the
   browser stroke. The channel title, members and call timer have different
   gaps. Audio and typing indicators are static.
 - **Timeline.** The date, avatars, row baselines, replies, New rule and
   reaction chips differ by several pixels. The PDF slip has a different
   corner radius and download inset. The mention has square highlighting.
-  Nina's eyes reaction also exposes Add reaction. One seeded row represents
+  One seeded row represents
   both of Theo's lines, so hover shades both. The action strip sits slightly
   higher and the connector has a slightly different bend, endpoint rings
   and divider crossing. The empty focused composer shows a caret, with
@@ -69,11 +75,11 @@ All state here is synthetic. A reader pass, a physical IME pass and the
 | I-2 | Jump shortcuts and focus return from a field, tab or menu. | Selection ownership and link routing require an editable document. |
 | I-3 | The Insert link result returns focus. | Link editing and validation require rich text. The composer is a single-line input. |
 | I-4 | Server, account, composer and tab menus with checked states, wrapping arrows, Home, End, type-ahead, Escape and window deactivation. | Status, devices, settings, sign-out and joining servers are fixture entries. Real OS transitions and pointer dismissal still need platform tests. |
-| I-5 | One Add to message menu, with focus return. | Upload, Drive sharing and recording require media and transport. Duplicate composers still share the opener handle. |
+| I-5 | One Add to message menu, with focus return. | Upload, Drive sharing and recording require media and transport. |
 | I-6 | Jump and New tab, groups, filtering, modal keyboard routing, mode switches, search transition, tab reuse and creation, history and committed text drafts. | Asynchronous loading, read tracking, search results, rich drafts and durable state need product data and storage. The shell does in-place navigation within Chat. |
 | I-7 | Tab cycling, platform alternatives, visible numbers and final logical tab. | Layout-specific scancodes and remapping need the native shortcut registry. |
 | I-8 | Feature selection follows focus and looks through folded tabs. Modified and middle clicks can create views. | The server has fixture destinations and no durable last-used feature history. |
-| I-9 | Chat owns its directory, filter, visibility preference, overlay and 520 px conversation boundary. | Filter state is shared, and restart persistence and the full narrow overlay focus matrix need per-view storage and testing. |
+| I-9 | Chat owns its directory, filter, visibility preference, overlay and 520 px conversation boundary. | Filter and disclosure state are local to each tab. Restart persistence and the full narrow overlay focus matrix remain open. |
 | I-10 | Three actions per seeded row, hover and focus reveal, virtual scrolling. | Dynamic lane placement at clipped edges needs variable media and font tests. Actions have no transport. |
 | I-11 | Reserved close slots, All tabs, folded active tab reveal and logical cycling. | Rebound accessible shortcuts require a registry. Focus after closing beside folded tabs needs more edge cases. |
 | I-12 | GPU path between painted adjacent endpoints, clipping and hover or focus rings. | Only the seeded Chat-to-Drive direction is wired. The connector hides during drag and any popup. Reversed or missing views and partial occlusion need a general anchor resolver. |
@@ -98,7 +104,7 @@ and feature Find remain in force.
 | 12 | Rebinding, conflict reporting and persistence require Settings and the registry. |
 | 13 | Next tab and Previous tab appear on matching Jump queries only. Tests cover the focused tab, wrap, folded reveal and an empty pane. Labels use platform defaults until remapping exists. |
 | 14 | Tests cover repeated letters, menu shortcuts and switching modes. Return after asynchronous removal of an opener needs real loading. |
-| 15–17 | Content swaps synchronously. Committed text is shared by server and conversation in memory. Document views have separate scroll handles. Late loads, durable attachments, pending comments, live edits and independent selections need storage and editors. Duplicate Chat views share the seeded timeline. |
+| 15–17 | Content swaps synchronously. Committed text is shared by server and conversation in memory. Document views have separate scroll handles. Late loads, durable attachments, pending comments, live edits and independent selections need storage and editors. Duplicate Chat views share messages and keep separate timelines, focus targets and menu openers. |
 | 18 | Server sessions retain their workspaces, ratios, history and focus memory in process. Restart and native focus restoration remain unqualified. |
 | 19 | Tests cover close, reorder, strip origin and menu traversal. Closing beside a folded neighbour and platform focus after All tabs need additional coverage. |
 | 20 | Tests cover 519, 520 and 521 px of remaining conversation width. The preference is in memory. Restart and the complete origin matrix need durable settings. |

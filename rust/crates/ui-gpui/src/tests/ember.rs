@@ -14,7 +14,7 @@ fn type_query(view: &mut VisualTestContext, shell: &Entity<Shell>, text: &str) {
 #[test]
 fn palette_cycles_from_focused_button_and_obeys_modality() {
     let (mut v, s) = shell();
-    v.update(|w, cx| w.focus(&s.read(cx).tabs[&BOARD].clone(), cx));
+    v.update(|w, cx| w.focus(&s.read(cx).views.tabs[&BOARD].clone(), cx));
     v.shell_keys("ctrl-k");
     assert_focus(&mut v, "query");
     v.shell_keys("n e x t");
@@ -114,7 +114,7 @@ fn show_and_close_preserve_both_stacks() {
     v.update(|_, cx| {
         let s = s.read(cx);
         assert_eq!(s.workspace.current().tabs().len(), 3);
-        assert_eq!(s.routes[&s.workspace.current().active()], DESIGN);
+        assert_eq!(s.views.routes[&s.workspace.current().active()], DESIGN);
         assert_eq!(s.workspace.root().leaf(CHAT).unwrap().tabs().len(), 4);
     });
     v.shell_keys("ctrl-w ctrl-w ctrl-w");
@@ -180,7 +180,7 @@ fn palette_reveals_folded_tabs_and_wraps() {
     let (mut view, shell) = shell();
     view.update(|w, cx| shell.update(cx, |s, cx| s.resize(400., w, cx)));
     view.run_until_parked();
-    view.update(|w, cx| assert!(!shell.read(cx).tabs[&NOTES].is_rendered(w)));
+    view.update(|w, cx| assert!(!shell.read(cx).views.tabs[&NOTES].is_rendered(w)));
     for (query, expected) in [("previous", "tab.3"), ("next", "tab.0")] {
         view.shell_keys("ctrl-k");
         type_query(&mut view, &shell, query);
@@ -200,4 +200,98 @@ fn menu_shortcuts_and_typeahead() {
     assert_focus(&mut view, "menu.7");
     view.shell_keys("ctrl-tab");
     assert_focus(&mut view, "tab.1");
+}
+
+#[test]
+fn clipboard_line_endings_are_single_spaces() {
+    let (mut v, s) = shell();
+    v.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string("a\r\nあ\rb\nc".into())));
+    v.shell_keys(if cfg!(target_os = "macos") {
+        "cmd-v"
+    } else {
+        "ctrl-v"
+    });
+    v.update(|_, cx| assert_eq!(s.read(cx).input.read(cx).content, "a あ b c"));
+}
+
+#[test]
+fn duplicate_roadmap_scrolls_only_the_focused_copy() {
+    let (mut v, s) = shell();
+    v.update(|w, cx| s.update(cx, |s, cx| s.show_other(DRIVE, w, cx)));
+    v.run_until_parked();
+    v.shell_keys("down");
+    v.update(|w, cx| {
+        let s = s.read(cx);
+        let (focus, scroll) = &s.views.papers[&s.workspace.current().active()];
+        assert!(focus.is_focused(w));
+        assert!(scroll.offset().y < px(0.));
+        assert_eq!(s.document_scroll.offset().y, px(0.));
+    });
+}
+
+#[test]
+fn duplicate_chat_has_independent_rows_and_menu_focus() {
+    let (mut v, s) = shell();
+    v.update(|w, cx| s.update(cx, |s, cx| s.show_other(CHAT, w, cx)));
+    v.run_until_parked();
+    let frame = tree(&mut v);
+    let nodes = manifest::controls(&frame);
+    for id in ["timeline", "composer", "Add to message"] {
+        assert!(nodes.contains_key(id));
+        assert!(nodes.contains_key(format!("{id}.view.11").as_str()));
+    }
+    v.shell_keys("tab down");
+    assert_focus(&mut v, "menu.0");
+    let frame = tree(&mut v);
+    let nodes = manifest::controls(&frame);
+    assert_eq!(nodes["Add to message"]["expanded"], false);
+    assert_eq!(nodes["Add to message.view.11"]["expanded"], true);
+    v.shell_keys("escape");
+    assert_focus(&mut v, "Add to message.view.11");
+    v.update(|w, cx| {
+        w.focus(
+            &s.read(cx).views.timelines[&Tab(11)].rows[996].focus.clone(),
+            cx,
+        )
+    });
+    v.shell_keys("up up up");
+    assert_focus(&mut v, "view.11.row.993");
+    v.update(|_, cx| {
+        let timelines = &s.read(cx).views.timelines;
+        assert!(timelines[&Tab(11)].list.logical_scroll_top().item_ix <= 993);
+        assert!(timelines[&DESIGN].list.logical_scroll_top().item_ix > 993);
+    });
+}
+
+#[test]
+fn directory_disclosures_preserve_focus_and_hide_only_their_group() {
+    for (name, child, other) in [
+        ("Channels", "general", "Mira Solen"),
+        ("Direct messages", "Mira Solen", "general"),
+    ] {
+        let (mut v, s) = shell();
+        v.update(|w, cx| w.focus(&s.read(cx).divider.clone(), cx));
+        for _ in 0..60 {
+            v.shell_keys("tab");
+            let frame = tree(&mut v);
+            if frame["nodes"][frame["gpui_focus"].as_str().unwrap()]["aria"]["tooltip"] == name {
+                break;
+            }
+        }
+        assert_focus(&mut v, name);
+        for (key, expanded) in [("enter", false), ("space", true)] {
+            v.shell_keys(key);
+            v.simulate_event(KeyUpEvent {
+                keystroke: Keystroke::parse_with_os(key, v.read(|cx| cx.platform_info().os))
+                    .unwrap(),
+            });
+            v.run_until_parked();
+            assert_focus(&mut v, name);
+            let frame = tree(&mut v);
+            let controls = manifest::controls(&frame);
+            assert_eq!(controls[name]["expanded"], expanded);
+            assert_eq!(controls.contains_key(child), expanded);
+            assert!(controls.contains_key(other));
+        }
+    }
 }

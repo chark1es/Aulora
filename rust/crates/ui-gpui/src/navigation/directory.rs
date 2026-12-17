@@ -1,18 +1,38 @@
 use super::*;
-fn group(name: &'static str, id: &'static str) -> Div {
-    row()
-        .h(s(8))
-        .mt_3()
-        .pl_2()
-        .gap_2()
-        .text_color(c(t::TEXT_MUTED))
-        .child(icon("down").size(s(3)))
-        .child(tiny(name).font_weight(weight(Weight::Semibold)))
-        .child(spacer())
-        .child(button(id, "plus"))
-}
 impl Shell {
-    fn directory_item(&self, route: Tab, active: Tab, cx: &Context<Self>) -> Control {
+    fn disclosure(
+        &self,
+        tab: Tab,
+        name: &'static str,
+        add: &'static str,
+        cx: &Context<Self>,
+    ) -> Div {
+        let key = (tab, name);
+        let expanded = !self.views.collapsed.contains(&key);
+        let toggle = control(name, name)
+            .stable(chat::view_id(tab, name))
+            .aria_expanded(expanded)
+            .h_full()
+            .gap_2()
+            .px_2()
+            .hover(|x| x.text_color(c(t::TEXT)))
+            .child(icon(if expanded { "down" } else { "right" }).size(s(3)))
+            .child(tiny(name).font_weight(weight(Weight::Semibold)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !this.views.collapsed.remove(&key) {
+                    this.views.collapsed.insert(key);
+                }
+                cx.notify()
+            }));
+        row()
+            .h(s(8))
+            .mt_3()
+            .text_color(c(t::TEXT_MUTED))
+            .child(toggle)
+            .child(spacer())
+            .child(button(add, "plus").stable(chat::view_id(tab, add)))
+    }
+    fn directory_item(&self, tab: Tab, route: Tab, active: Tab, cx: &Context<Self>) -> Control {
         let name = title(route);
         let text = match route {
             INBOX => "For you, 4 items addressed to you",
@@ -24,6 +44,7 @@ impl Shell {
             _ => name,
         };
         let item = control(name, text)
+            .stable(chat::view_id(tab, name))
             .aria_selected(route == active)
             .w_full()
             .justify_start()
@@ -44,6 +65,9 @@ impl Shell {
                     this.navigate(route, w, cx)
                 }
             }));
+        Self::decorate_item(item, route, name, self.call)
+    }
+    fn decorate_item(item: Control, route: Tab, name: &'static str, call: bool) -> Control {
         let image = match route {
             THEO => "theo",
             Tab(15) => "mira",
@@ -68,7 +92,7 @@ impl Shell {
         .child(name)
         .child(spacer())
         .when(route == GENERAL, |x| x.child(dot()))
-        .when(route == DESIGN && self.call, |x| {
+        .when(route == DESIGN && call, |x| {
             x.child(icon("wave").text_color(c(t::SECONDARY)))
         })
         .when(matches!(route, INBOX | THEO | Tab(12)), |x| {
@@ -84,15 +108,38 @@ impl Shell {
             )
         })
     }
+    fn directory_filter(&self, tab: Tab, w: &Window, cx: &App) -> Div {
+        div()
+            .h(s(12))
+            .p_2()
+            .border_b_1()
+            .border_color(c(t::BORDER))
+            .child(
+                row()
+                    .h(s(8))
+                    .px_2()
+                    .gap_2()
+                    .bg(c(t::BG))
+                    .border_1()
+                    .border_color(c(t::CONTROL))
+                    .rounded(s(1))
+                    .when(
+                        self.views.filters[&tab].focus_handle(cx).is_focused(w),
+                        |x| x.shadow(ring()),
+                    )
+                    .child(icon("search"))
+                    .child(spacer().child(self.views.filters[&tab].clone())),
+            )
+    }
     pub(crate) fn directory(&self, tab: Tab, w: &Window, cx: &Context<Self>) -> Control {
-        let query = self.filter.read(cx).content.to_lowercase();
+        let query = self.views.filters[&tab].read(cx).content.to_lowercase();
         let items = |routes: &[Tab]| {
             col().children(
                 routes
                     .iter()
                     .copied()
                     .filter(|r| query.is_empty() || title(*r).to_lowercase().contains(&query))
-                    .map(|r| self.directory_item(r, self.routes[&tab], cx)),
+                    .map(|r| self.directory_item(tab, r, self.views.routes[&tab], cx)),
             )
         };
         col()
@@ -104,28 +151,7 @@ impl Shell {
             .w(px(t::DIRECTORY_WIDTH))
             .bg(c(t::SURFACE_1))
             .text_color(c(t::RAIL_TEXT))
-            .child(
-                div()
-                    .h(s(12))
-                    .p_2()
-                    .border_b_1()
-                    .border_color(c(t::BORDER))
-                    .child(
-                        row()
-                            .h(s(8))
-                            .px_2()
-                            .gap_2()
-                            .bg(c(t::BG))
-                            .border_1()
-                            .border_color(c(t::CONTROL))
-                            .rounded(s(1))
-                            .when(self.filter.focus_handle(cx).is_focused(w), |x| {
-                                x.shadow(ring())
-                            })
-                            .child(icon("search"))
-                            .child(spacer().child(self.filter.clone())),
-                    ),
-            )
+            .child(self.directory_filter(tab, w, cx))
             .child(
                 col()
                     .id("conversations")
@@ -133,17 +159,25 @@ impl Shell {
                     .px_2()
                     .pt_4()
                     .child(items(&[INBOX]))
-                    .child(group("Channels", "Add channel"))
-                    .child(items(&[
-                        GENERAL,
-                        Tab(11),
-                        DESIGN,
-                        Tab(12),
-                        Tab(13),
-                        Tab(14),
-                    ]))
-                    .child(group("Direct messages", "New direct message").mt_4())
-                    .child(items(&[Tab(15), THEO, Tab(16), Tab(17)])),
+                    .child(self.disclosure(tab, "Channels", "Browse or create channels", cx))
+                    .when(!self.views.collapsed.contains(&(tab, "Channels")), |x| {
+                        x.child(items(&[
+                            GENERAL,
+                            Tab(11),
+                            DESIGN,
+                            Tab(12),
+                            Tab(13),
+                            Tab(14),
+                        ]))
+                    })
+                    .child(
+                        self.disclosure(tab, "Direct messages", "New message", cx)
+                            .mt_4(),
+                    )
+                    .when(
+                        !self.views.collapsed.contains(&(tab, "Direct messages")),
+                        |x| x.child(items(&[Tab(15), THEO, Tab(16), Tab(17)])),
+                    ),
             )
     }
 }

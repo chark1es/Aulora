@@ -278,8 +278,11 @@ impl TextInput {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .id("composer-input")
-            .stable(self.id)
+            .stable(self.id.clone())
             .role(gpui::Role::TextInput)
+            .when(self.id == "query", |x| {
+                x.role(gpui::Role::EditableComboBox).aria_expanded(true)
+            })
             .aria_label(self.placeholder.clone())
             .aria_placeholder(self.placeholder.clone())
             .aria_value(self.content.clone())
@@ -366,7 +369,7 @@ impl Render for TextInput {
             .w_full()
             .h(px(24.))
             .line_height(px(22.))
-            .text_size(super::super::fs(if self.id == "composer" {
+            .text_size(super::super::fs(if self.id.starts_with("composer") {
                 super::super::FontSize::Copy
             } else {
                 super::super::FontSize::Ui
