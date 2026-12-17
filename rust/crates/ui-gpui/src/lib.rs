@@ -3,6 +3,7 @@ mod assets;
 mod chat;
 mod commands;
 mod document;
+mod drafts;
 mod fixture;
 mod input;
 mod layout;
@@ -10,6 +11,7 @@ mod navigation;
 mod overlay;
 use overlay::{Menu, Popup};
 mod replay;
+mod splits;
 #[cfg(test)]
 mod tests;
 mod thread;
@@ -19,7 +21,7 @@ pub use trace::report_build_info;
 
 use assets::{art, icon};
 use aulora_tokens::{self as t, Color, Size as FontSize, Weight};
-use aulora_workspace::{Axis, LeafId as Pane, MIN_PANE, Node, TabId as Tab, Workspace};
+use aulora_workspace::{Axis, LeafId as Pane, Node, TabId as Tab, Workspace};
 use fixture::*;
 use gpui::{prelude::*, *};
 use std::collections::HashMap;
@@ -134,6 +136,12 @@ pub fn init(cx: &mut App) {
     assets::fonts(cx);
     input::bind(cx);
 }
+struct Session {
+    workspace: Workspace,
+    ratio: f32,
+    memory: HashMap<Pane, FocusHandle>,
+    empty: bool,
+}
 pub struct Shell {
     workspace: Workspace,
     saved_ratio: f32,
@@ -141,7 +149,8 @@ pub struct Shell {
     tabs: HashMap<Tab, FocusHandle>,
     closes: HashMap<Tab, FocusHandle>,
     routes: HashMap<Tab, Tab>,
-    editors: HashMap<Tab, Entity<input::TextInput>>,
+    editors: HashMap<Tab, drafts::Editor>,
+    drafts: HashMap<drafts::DraftKey, SharedString>,
     papers: HashMap<Tab, (FocusHandle, ScrollHandle)>,
     history: HashMap<Tab, (Vec<Tab>, Vec<Tab>)>,
     next_id: u64,
@@ -155,7 +164,7 @@ pub struct Shell {
     filter: Entity<input::TextInput>,
     openers: HashMap<Menu, FocusHandle>,
     server: usize,
-    sessions: HashMap<usize, (Workspace, f32)>,
+    sessions: HashMap<usize, Session>,
     hidden: std::collections::HashSet<Tab>,
     directory_overlay: Option<Tab>,
     call: bool,
@@ -170,7 +179,7 @@ pub struct Shell {
     anchor_focus: FocusHandle,
     document_scroll: ScrollHandle,
     input: Entity<input::TextInput>,
-    general: Entity<input::TextInput>,
+    toggles: HashMap<Tab, FocusHandle>,
     previews: HashMap<Tab, FocusHandle>,
     timeline: ListState,
     messages: Vec<chat::Message>,
@@ -178,7 +187,8 @@ pub struct Shell {
     prepended: bool,
     rows: Vec<FocusHandle>,
     server_list: bool,
-    resizing: bool,
+    resizing: Option<splits::Split>,
+    nested: [FocusHandle; 6],
     trace: Option<trace::Trace>,
     observer: Option<replay::Observer>,
 }
@@ -201,7 +211,7 @@ impl Shell {
 
     fn pane_handles(window: &mut Window, cx: &mut Context<Self>) -> HashMap<Pane, FocusHandle> {
         let mut panes = HashMap::new();
-        for id in [CHAT, DRIVE] {
+        for id in [CHAT, DRIVE, Pane(2), Pane(3)] {
             let handle = cx.focus_handle();
             cx.on_focus_in(&handle, window, move |this, _, cx| {
                 this.workspace.focus(id);
@@ -265,6 +275,8 @@ impl Shell {
                 Menu::Account,
                 Menu::Tabs(CHAT),
                 Menu::Tabs(DRIVE),
+                Menu::Tabs(Pane(2)),
+                Menu::Tabs(Pane(3)),
                 Menu::Compose,
             ]
             .into_iter()
@@ -279,7 +291,8 @@ impl Shell {
             deafened: false,
             announcement: "",
             input,
-            general: input::input(cx, "Message #general"),
+            toggles: HashMap::new(),
+            drafts: HashMap::new(),
             divider: cx.focus_handle().tab_stop(true),
             paper: cx.focus_handle().tab_stop(true),
             tick: Default::default(),
@@ -293,7 +306,8 @@ impl Shell {
             prepended: false,
             rows,
             server_list: false,
-            resizing: false,
+            resizing: None,
+            nested: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             trace: trace::Trace::from_env(),
             observer: None,
         };
@@ -313,19 +327,15 @@ impl Shell {
     fn width(&self, w: &Window) -> f32 {
         (w.viewport_size().width.as_f32() - self.offset()).max(1.)
     }
+    #[cfg(test)]
     fn resize(&mut self, left: f32, w: &Window, cx: &mut Context<Self>) {
         self.workspace.resize(left, self.width(w));
         cx.notify()
     }
     fn end_resize(&mut self, event: &MouseUpEvent, w: &mut Window, cx: &mut Context<Self>) {
-        if self.resizing {
-            self.resizing = false;
+        if self.resizing.take().is_some() {
+            cx.notify();
             self.record("up", event.position, w, cx);
-        }
-    }
-    fn nudge(&mut self, delta: f32, w: &Window, cx: &mut Context<Self>) {
-        if let Some(left) = self.workspace.split(self.width(w)) {
-            self.resize(left + delta, w, cx)
         }
     }
     fn scroll_document(&self, key: &str, cx: &mut Context<Self>) {

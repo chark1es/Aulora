@@ -101,7 +101,7 @@ leave|Button|FC|-|Leave call
 Channel details|Button|F|-
 members|Button|F|-|12 members
 Pinned messages|Button|F|-
-Search messages|Button|F|-
+Search messages|Button|FC|-
 Channel actions|Button|F|-
 [today]
 +mira
@@ -181,7 +181,7 @@ preview.5|Article|F|-|Ridgeline field guide.pdf
 [end]
 divider|Splitter|FV|Left pane 59%, 808 pixels|Resize panes
 [serverEnd]
-divider|Splitter|FV|Left pane 59%, 775 pixels|Resize panes
+divider|Splitter|FV|Left pane 58%, 760 pixels|Resize panes
 [left]
 left|Group|A|-|Left pane
 [right]
@@ -190,3 +190,64 @@ right|Group|A|-|Right pane
 left|Group|A|-|Left pane, focused
 [focusedRight]
 right|Group|A|-|Right pane, focused
+[switcher]
+menu.0|MenuItemRadio|FC|on|Ridgeline Studio
+menu.1|MenuItemRadio|FC|off|North Bay
+menu.2|MenuItemRadio|FC|off|Open Trail
+menu.3|MenuItemRadio|FC|off|Fieldwork
+menu.4|MenuItem|FC|-|Join or create a server
+menu.5|MenuItem|FC|-|Jump to any server or conversation
+[accountMenu]
+menu.0|MenuItem|FC|-|Set a status message
+menu.1|MenuItemRadio|FC|on|Online
+menu.2|MenuItemRadio|FC|off|Away
+menu.3|MenuItemRadio|FC|off|Do not disturb
+menu.4|MenuItemRadio|FC|off|Invisible
+menu.5|MenuItem|FC|-|Microphone
+menu.6|MenuItem|FC|-|Speaker
+menu.7|MenuItemCheckBox|FC|off|Show server list
+menu.8|MenuItem|FC|-|Settings
+menu.9|MenuItem|FC|-|Sign out
+[composeMenu]
+menu.0|MenuItem|FC|-|Upload a file
+menu.1|MenuItem|FC|-|Share from Drive
+menu.2|MenuItem|FC|-|Record a voice message
+[leftTabs]
+menu.0|MenuItemRadio|FC|on|design-review
+menu.1|MenuItemRadio|FC|off|Launch board
+menu.2|MenuItemRadio|FC|off|Theo Park
+menu.3|MenuItemRadio|FC|off|Field trip itinerary and packing list
+[rightTabs]
+menu.0|MenuItemRadio|FC|on|Q3 roadmap
+menu.1|MenuItemRadio|FC|off|Ridgeline field guide.pdf
+[palette]
+query|TextInput|FS|empty|Jump to
++destinations
+option.11|ListBoxOption|C|unselected|North Bay
+option.12|ListBoxOption|C|unselected|Open Trail
+option.13|ListBoxOption|C|unselected|Fieldwork
+[newTab]
+query|TextInput|FS|empty|Open in new tab
++destinations
+[destinations]
+option.0|ListBoxOption|C|selected|engineering
+option.1|ListBoxOption|C|unselected|Theo Park
+option.2|ListBoxOption|C|unselected|Mira’s reply to your thread
+option.3|ListBoxOption|C|unselected|Reactions to your message
+option.4|ListBoxOption|C|unselected|Review requests on offline-tiles
+option.5|ListBoxOption|C|unselected|general
+option.6|ListBoxOption|C|unselected|design-review
+option.7|ListBoxOption|C|unselected|Nina Vale
+option.8|ListBoxOption|C|unselected|Q3 roadmap
+option.9|ListBoxOption|C|unselected|Field trip itinerary and packing list
+option.10|ListBoxOption|C|unselected|Launch board
+[tabCommands]
+query|TextInput|FS|tab|Jump to
+option.0|ListBoxOption|C|selected|Next tab
+option.1|ListBoxOption|C|unselected|Previous tab
+[searchCommand]
+query|TextInput|FS|search|Jump to
+option.0|ListBoxOption|C|selected|Search messages
+[linkCommand]
+query|TextInput|FS|link|Jump to
+option.0|ListBoxOption|C|selected|Insert link

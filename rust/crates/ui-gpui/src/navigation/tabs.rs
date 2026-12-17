@@ -10,7 +10,7 @@ impl Shell {
     ) {
         let key = e.keystroke.key.as_str();
         if !commands::exact(e.keystroke.modifiers, false, true, true, false)
-            || !matches!(key, "left" | "right")
+            || !matches!(key, "left" | "right" | "up" | "down")
         {
             return;
         }
@@ -21,6 +21,11 @@ impl Shell {
             .enumerate()
             .find(|(_, t)| self.tabs[t].is_focused(w) || self.closes[t].is_focused(w))
         {
+            if matches!(key, "up" | "down") {
+                self.split_tab(tab, pane, key == "up", w, cx);
+                cx.stop_propagation();
+                return;
+            }
             let at = if key == "left" {
                 i.saturating_sub(1)
             } else {
@@ -149,11 +154,14 @@ impl Shell {
             .on_key_down(
                 cx.listener(move |this, e: &KeyDownEvent, w, cx| this.reorder_tab(pane, e, w, cx)),
             )
-            .aria_label(if pane == CHAT {
-                "Left pane tabs"
-            } else {
-                "Right pane tabs"
-            })
+            .aria_label(
+                [
+                    "Left pane tabs",
+                    "Right pane tabs",
+                    "Pane 3 tabs",
+                    "Pane 4 tabs",
+                ][pane.0 as usize],
+            )
             .h(s(10))
             .flex_none()
             .relative()
@@ -169,7 +177,14 @@ impl Shell {
             })
             .child(
                 button("New tab", "plus")
-                    .stable(format!("strip.{}.plus", pane.0))
+                    .stable(
+                        [
+                            "strip.0.plus",
+                            "strip.1.plus",
+                            "strip.2.plus",
+                            "strip.3.plus",
+                        ][pane.0 as usize],
+                    )
                     .on_click(cx.listener(move |this, _, w, cx| {
                         this.workspace.focus(pane);
                         this.palette(true, w, cx)
@@ -180,19 +195,38 @@ impl Shell {
                     })),
             )
             .child(spacer())
-            .child(
-                button("Show in the other pane", "split")
-                    .stable(format!("strip.{}.split", pane.0))
-                    .on_click(cx.listener(move |this, _, w, cx| this.show_other(pane, w, cx))),
-            )
-            .child(
-                self.opener(
-                    button("All tabs", "down").stable(format!("strip.{}.down", pane.0)),
-                    Menu::Tabs(pane),
-                    cx,
-                )
-                .mr_2(),
-            )
+            .when(!self.detached, |strip| {
+                strip
+                    .child(
+                        button("Show in the other pane", "split")
+                            .stable(
+                                [
+                                    "strip.0.split",
+                                    "strip.1.split",
+                                    "strip.2.split",
+                                    "strip.3.split",
+                                ][pane.0 as usize],
+                            )
+                            .on_click(
+                                cx.listener(move |this, _, w, cx| this.show_other(pane, w, cx)),
+                            ),
+                    )
+                    .child(
+                        self.opener(
+                            button("All tabs", "down").stable(
+                                [
+                                    "strip.0.down",
+                                    "strip.1.down",
+                                    "strip.2.down",
+                                    "strip.3.down",
+                                ][pane.0 as usize],
+                            ),
+                            Menu::Tabs(pane),
+                            cx,
+                        )
+                        .mr_2(),
+                    )
+            })
             .when(focused, |x| {
                 x.child(
                     div()

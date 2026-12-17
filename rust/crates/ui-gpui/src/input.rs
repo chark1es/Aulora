@@ -383,3 +383,16 @@ pub(super) fn field(
     field.update(cx, |this, _| this.id = id);
     field
 }
+impl TextInput {
+    pub(super) fn restore(&mut self, value: SharedString, cx: &mut Context<Self>) {
+        if self.content == value || self.marked_range.is_some() {
+            return;
+        }
+        self.content = value;
+        let end = self.content.len();
+        self.selected_range = end..end;
+        self.selection_reversed = false;
+        self.last_layout = None;
+        cx.notify()
+    }
+}

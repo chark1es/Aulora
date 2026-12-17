@@ -3,13 +3,13 @@ fn group(name: &'static str, id: &'static str) -> Div {
     row()
         .h(s(8))
         .mt_3()
-        .px_2()
+        .pl_2()
         .gap_2()
         .text_color(c(t::TEXT_MUTED))
         .child(icon("down").size(s(3)))
         .child(tiny(name).font_weight(weight(Weight::Semibold)))
         .child(spacer())
-        .child(button(id, "plus"))
+        .child(button(id, "plus").size(s(6)))
 }
 impl Shell {
     fn directory_item(&self, route: Tab, active: Tab, cx: &Context<Self>) -> Control {
@@ -69,13 +69,16 @@ impl Shell {
             x.child(icon("wave").text_color(c(t::SECONDARY)))
         })
         .when(matches!(route, INBOX | THEO | Tab(12)), |x| {
-            x.child(badge(if route == INBOX {
-                "4"
-            } else if route == THEO {
-                "1"
-            } else {
-                "2"
-            }))
+            x.child(
+                badge(if route == INBOX {
+                    "4"
+                } else if route == THEO {
+                    "1"
+                } else {
+                    "2"
+                })
+                .mr(-s(1)),
+            )
         })
     }
     pub(crate) fn directory(&self, tab: Tab, w: &Window, cx: &Context<Self>) -> Control {
@@ -136,7 +139,7 @@ impl Shell {
                         Tab(13),
                         Tab(14),
                     ]))
-                    .child(group("Direct messages", "New direct message"))
+                    .child(group("Direct messages", "New direct message").mt_4())
                     .child(items(&[Tab(15), THEO, Tab(16), Tab(17)])),
             )
     }

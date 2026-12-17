@@ -2,8 +2,9 @@
 //! recycled row, clipped anchor or changed layout cannot leave a stale line.
 use super::*;
 use std::{cell::Cell, rc::Rc};
+type PaintedBounds = (Bounds<Pixels>, Bounds<Pixels>);
 #[derive(Default, Clone)]
-pub(super) struct Endpoint(Rc<Cell<Option<(Bounds<Pixels>, Bounds<Pixels>)>>>);
+pub(super) struct Endpoint(Rc<Cell<Option<PaintedBounds>>>);
 impl Endpoint {
     pub fn marker(&self) -> impl IntoElement {
         let state = self.0.clone();
@@ -26,7 +27,8 @@ impl Shell {
         let anchor = self.anchor.clone();
         tick.0.set(None);
         anchor.0.set(None);
-        let visible = self.popup.is_none() && self.directory_overlay.is_none() && !self.resizing;
+        let visible =
+            self.popup.is_none() && self.directory_overlay.is_none() && self.resizing.is_none();
         let focused = self.tick_focus.is_focused(w) || self.anchor_focus.is_focused(w);
         canvas(
             |_, _, _| (),

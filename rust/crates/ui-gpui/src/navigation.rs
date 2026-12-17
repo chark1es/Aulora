@@ -62,6 +62,7 @@ fn presence(name: &str, units: u16) -> Div {
         .bottom_0()
         .right_0()
         .size(s(3))
+        .when(units == 4, |x| x.size(s(2)).right(-s(1)))
         .rounded_full()
         .border(px(t::STATUS_BORDER))
         .border_color(c(t::SURFACE_1));
@@ -147,7 +148,7 @@ fn search(field: &Entity<input::TextInput>, cx: &Context<Shell>) -> Div {
         .bg(c(t::SURFACE_1))
         .px_2()
         .gap_2()
-        .child(icon("search"))
+        .child(icon("search").ml_1())
         .child(spacer().min_w_0().child(field.clone()))
         .child(tiny(if cfg!(target_os = "macos") {
             "⇧⌘F"
@@ -161,7 +162,15 @@ impl Shell {
         let (abbr, name) = SERVERS[self.server];
         let switch = self
             .opener(
-                control("server", format!("{name}, switch server")),
+                control(
+                    "server",
+                    [
+                        "Ridgeline Studio, switch server",
+                        "North Bay, switch server",
+                        "Open Trail, switch server",
+                        "Fieldwork, switch server",
+                    ][self.server],
+                ),
                 Menu::Servers,
                 cx,
             )
@@ -170,7 +179,9 @@ impl Shell {
             .px_1()
             .child(monogram(abbr))
             .child(label(name).font_weight(weight(Weight::Semibold)))
-            .child(icon("down"))
+            .child(icon("down").when(self.menu() == Some(Menu::Servers), |x| {
+                x.with_transformation(Transformation::rotate(radians(std::f32::consts::PI)))
+            }))
             .when(self.menu() == Some(Menu::Servers), |x| {
                 x.bg(c(t::SURFACE_2))
             });
@@ -217,7 +228,7 @@ impl Shell {
                     )
                     .child(
                         button("Forward", "right")
-                            .mr_3()
+                            .mr_4()
                             .on_click(cx.listener(|this, _, w, cx| this.history(true, w, cx))),
                     ),
             )
@@ -265,6 +276,7 @@ impl Shell {
                     .size(s(9))
                     .rounded(s(2))
                     .bg(c(t::SURFACE_2))
+                    .text_color(c(t::RAIL_TEXT))
                     .child(bold(id))
                     .when(i == self.server, |x| x.bg(c(t::SURFACE_3)).child(notch()))
                     .when(i == 1, |x| {

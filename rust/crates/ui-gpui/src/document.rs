@@ -143,8 +143,9 @@ fn format_button(name: &'static str, glyph: &'static str) -> Control {
                 }
             })
         })
-        .h(s(6))
-        .min_w(s(6))
+        .h(s(7))
+        .min_w(s(7))
+        .when(glyph == "down", |x| x.mx_3())
         .justify_center()
         .rounded(s(1))
         .gap_1()
@@ -186,7 +187,8 @@ fn drive_header() -> Div {
     row()
         .h(s(12))
         .flex_none()
-        .px_5()
+        .pl_5()
+        .pr_3()
         .gap_2()
         .border_b_1()
         .border_color(c(t::BORDER))
@@ -206,7 +208,11 @@ fn drive_header() -> Div {
                 .rounded_lg()
                 .text_color(c(t::TEXT))
                 .child(icon("lock"))
-                .child(bold("Share")),
+                .child(
+                    label("Share")
+                        .font_weight(weight(Weight::Semibold))
+                        .text_color(c(t::TEXT_MUTED)),
+                ),
         )
         .child(button("Document options", "more"))
 }
@@ -295,8 +301,6 @@ impl Shell {
             .text_color(c(t::INK))
             .shadow(elevation())
             .rounded(s(1))
-            .border_2()
-            .border_color(c(t::PAPER))
             .focus(|x| {
                 x.shadow(vec![
                     BoxShadow::new(px(0.), px(0.), c(t::PAPER_FOCUS).into())
@@ -304,8 +308,8 @@ impl Shell {
                         .inset(),
                 ])
             })
-            .px(px(30.))
-            .pt(px(26.))
+            .px_8()
+            .pt_7()
             .pb_12()
             .child(art("valley").w_full().h(px(115.)).rounded(s(1)))
             .child(thread::fold(t::SURFACE_2))

@@ -1,16 +1,35 @@
 use super::*;
 
 impl Shell {
-    fn divider_control(&self, left: f32, w: &Window, cx: &Context<Self>) -> Control {
-        let width = self.width(w);
+    fn divider_control(&self, split: splits::Split, cx: &Context<Self>) -> Control {
+        let splits::Split {
+            width, left, index, ..
+        } = split;
         let percent = |x: f32| 100. * f64::from(x) / f64::from(width);
-        let min = percent(MIN_PANE.min(width * 0.5)).ceil().min(50.);
-        let current = percent(left).round().clamp(min, 100. - min);
+        let min = percent(split.min).ceil();
+        let max = percent(split.max).floor();
+        let (min, max) = if min > max {
+            let lock = percent(left).round();
+            (lock, lock)
+        } else {
+            (min, max)
+        };
+        let current = percent(left).round().clamp(min, max);
         let entity = cx.weak_entity();
         row()
-            .id("divider")
-            .stable("divider")
-            .track_focus(&self.divider)
+            .id(("divider", index))
+            .stable(
+                [
+                    "divider",
+                    "divider.1",
+                    "divider.2",
+                    "divider.3",
+                    "divider.4",
+                    "divider.5",
+                    "divider.6",
+                ][index],
+            )
+            .track_focus(self.split_handle(index))
             .role(Role::Splitter)
             .aria_label("Resize panes")
             .aria_orientation(accesskit::Orientation::Vertical)
@@ -18,8 +37,8 @@ impl Shell {
             .aria_value(format!("Left pane {current}%, {left:.0} pixels"))
             .aria_numeric_value_step(percent(16.))
             .aria_min_numeric_value(min)
-            .aria_max_numeric_value(100. - min)
-            .on_a11y_action(AccessibleAction::SetValue, move |data, w, cx| {
+            .aria_max_numeric_value(max)
+            .on_a11y_action(AccessibleAction::SetValue, move |data, _, cx| {
                 let value = match data {
                     Some(accesskit::ActionData::NumericValue(v)) => *v,
                     Some(accesskit::ActionData::Value(v)) => {
@@ -31,16 +50,17 @@ impl Shell {
                     _ => return,
                 };
                 let _ = entity.update(cx, |this, cx| {
-                    this.resize(value as f32 * this.width(w) / 100., w, cx)
+                    split.resize(&mut this.workspace, value as f32 * width / 100.);
+                    cx.notify()
                 });
             })
     }
-    fn divider(&self, left: f32, w: &Window, cx: &mut Context<Self>) -> Control {
-        let focused = self.divider.is_focused(w);
+    fn divider(&self, split: splits::Split, w: &Window, cx: &mut Context<Self>) -> Control {
+        let focused = self.split_handle(split.index).is_focused(w);
         let mut bar = self
-            .divider_control(left, w, cx)
+            .divider_control(split, cx)
             .absolute()
-            .left(px(left - 12.))
+            .left(px(split.x + split.left - 12.))
             .top_0()
             .w(s(6))
             .h_full()
@@ -49,10 +69,10 @@ impl Shell {
             .occlude()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, w, cx| {
+                cx.listener(move |this, event: &MouseDownEvent, w, cx| {
                     this.remember(w, cx);
-                    this.resizing = true;
-                    w.focus(&this.divider, cx);
+                    this.resizing = Some(split);
+                    w.focus(this.split_handle(split.index), cx);
                     this.record("down", event.position, w, cx);
                     cx.notify();
                 }),
@@ -64,15 +84,21 @@ impl Shell {
                     .w(px(1.))
                     .bg(c(t::BORDER))
                     .group_hover("divider", |x| x.w(s(1)).bg(c(t::CONTROL)))
-                    .when(focused || self.resizing, |x| x.w(s(1)).bg(c(t::CONTROL))),
+                    .when(
+                        focused || self.resizing.is_some_and(|s| s.index == split.index),
+                        |x| x.w(s(1)).bg(c(t::CONTROL)),
+                    ),
             );
         for (action, delta) in [
             (AccessibleAction::Increment, 16.),
             (AccessibleAction::Decrement, -16.),
         ] {
             let entity = cx.weak_entity();
-            bar = bar.on_a11y_action(action, move |_, w, cx| {
-                let _ = entity.update(cx, |this, cx| this.nudge(delta, w, cx));
+            bar = bar.on_a11y_action(action, move |_, _, cx| {
+                let _ = entity.update(cx, |this, cx| {
+                    split.resize(&mut this.workspace, split.left + delta);
+                    cx.notify()
+                });
             });
         }
         bar
@@ -83,13 +109,17 @@ impl Shell {
         col()
             .id(("pane", id.0 as usize))
             .track_focus(&self.panes[&id])
-            .stable(if id == CHAT { "left" } else { "right" })
+            .stable(["left", "right", "pane.2", "pane.3"][id.0 as usize])
             .role(Role::Group)
-            .aria_label(match (id == CHAT, self.workspace.focused() == id) {
-                (true, true) => "Left pane, focused",
-                (true, false) => "Left pane",
-                (false, true) => "Right pane, focused",
-                _ => "Right pane",
+            .aria_label(if self.workspace.focused() == id {
+                [
+                    "Left pane, focused",
+                    "Right pane, focused",
+                    "Pane 3, focused",
+                    "Pane 4, focused",
+                ][id.0 as usize]
+            } else {
+                ["Left pane", "Right pane", "Pane 3", "Pane 4"][id.0 as usize]
             })
             .w(px(width))
             .h_full()
@@ -102,6 +132,14 @@ impl Shell {
             }))
             .child(self.strip(leaf, width, w, cx))
             .child(self.tab_content(tab, width, w, cx))
+            .when(
+                cx.has_active_drag()
+                    && self.columns(self.width(w)).count < aulora_workspace::MAX_LEAVES,
+                |x| {
+                    x.child(self.drop_zone(id, true, cx))
+                        .child(self.drop_zone(id, false, cx))
+                },
+            )
     }
     fn tab_content(&self, tab: Tab, width: f32, w: &Window, cx: &Context<Self>) -> Div {
         let route = self.routes[&tab];
@@ -172,29 +210,29 @@ impl Shell {
     }
     pub(super) fn pane_width(&self, p: Pane, w: &Window) -> f32 {
         let width = self.width(w);
-        if width < 640. {
+        let columns = self.columns(width);
+        if columns.collapsed(width) {
             return width;
         }
-        self.workspace
-            .split(width)
-            .map_or(width, |left| if p == CHAT { left } else { width - left })
+        columns
+            .iter()
+            .find(|(id, _)| *id == p)
+            .map_or(width, |(_, size)| size)
     }
     fn workspace_body(&self, width: f32, w: &Window, cx: &mut Context<Self>) -> Div {
-        let split = self.workspace.split(width);
+        let columns = self.columns(width);
         let mut body = row().relative().flex_1().min_w_0().h_full();
-        if width < 640. {
-            body = body.child(self.pane(self.workspace.focused(), width, w, cx))
-        } else if let Some(left) = split {
-            body = body
-                .child(self.pane(CHAT, left, w, cx))
-                .child(self.pane(DRIVE, width - left, w, cx))
-                .child(self.divider(left, w, cx));
-        } else if let Node::Leaf(leaf) = self.workspace.root() {
-            body = body.child(self.pane(leaf.id, width, w, cx))
+        if columns.collapsed(width) {
+            return body.child(self.pane(self.workspace.focused(), width, w, cx));
+        }
+        for (id, size) in columns.iter() {
+            body = body.child(self.pane(id, size, w, cx));
+        }
+        for split in columns.splits.into_iter().flatten() {
+            body = body.child(self.divider(split, w, cx));
         }
         body
     }
-
     fn application(&self, body: Div, w: &Window, cx: &Context<Self>) -> Control {
         col()
             .id("aulora")
@@ -208,8 +246,12 @@ impl Shell {
             .line_height(px(20.))
             .on_key_down(cx.listener(Self::key))
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, w, cx| {
-                if this.resizing && e.dragging() {
-                    this.resize(e.position.x.as_f32() - this.offset(), w, cx);
+                if let Some(split) = this.resizing
+                    && e.dragging()
+                {
+                    let left = e.position.x.as_f32() - this.offset() - split.x;
+                    split.resize(&mut this.workspace, left);
+                    cx.notify();
                     this.record("move", e.position, w, cx);
                 } else if this.observer.is_some() && e.pressed_button.is_none() {
                     this.record("probe", e.position, w, cx);
@@ -264,6 +306,12 @@ impl Render for Shell {
                     )
                 })
                 .into_any_element();
+        }
+        if let Some(tab) = self.directory_overlay
+            && let Some(p) = self.workspace.root().owner(tab)
+            && self.pane_width(p, w) >= t::DIRECTORY_WIDTH + t::CONVERSATION_MIN
+        {
+            self.directory_overlay = None;
         }
         let body = self.workspace_body(width, w, cx);
         self.application(body, w, cx)

@@ -3,6 +3,35 @@ use core::prelude::v1::test;
 use gpui_renderer_wgpu::{CosmicTextSystem, WgpuHeadlessRenderer};
 use std::sync::Arc;
 
+trait ShellKeys {
+    fn shell_keys(&mut self, sequence: &str);
+}
+impl ShellKeys for VisualTestContext {
+    fn shell_keys(&mut self, sequence: &str) {
+        if cfg!(target_os = "macos") {
+            let keys = sequence
+                .split_whitespace()
+                .map(|key| match key {
+                    "ctrl-k" => "cmd-k",
+                    "ctrl-t" => "cmd-t",
+                    "ctrl-w" => "cmd-w",
+                    "ctrl-shift-m" => "cmd-shift-m",
+                    "ctrl-shift-1" => "ctrl-cmd-1",
+                    "ctrl-shift-2" => "ctrl-cmd-2",
+                    "alt-1" => "cmd-1",
+                    "alt-2" => "cmd-2",
+                    "alt-left" => "cmd-[",
+                    other => other,
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            self.simulate_keystrokes(&keys)
+        } else {
+            self.simulate_keystrokes(sequence)
+        }
+    }
+}
+
 #[test]
 #[ignore = "Requires a wgpu adapter. Writes an offscreen diagnostic."]
 fn screenshot() {
@@ -137,7 +166,7 @@ fn keyboard_sequence() {
             if name == "Resize panes" {
                 break;
             }
-            view.simulate_keystrokes(key);
+            view.shell_keys(key);
         }
     }
     assert_eq!(sequence, include_str!("../fixtures/focus.txt"));
@@ -154,7 +183,7 @@ fn tab_interactions() {
     view.update(|w, cx| board.dispatch(w, cx));
     view.run_until_parked();
     assert_eq!(active(&mut view), BOARD);
-    view.simulate_keystrokes("alt-shift-left");
+    view.shell_keys("alt-shift-left");
     view.update(|_, cx| assert_eq!(shell.read(cx).workspace.current().tabs()[0], BOARD));
     view.simulate_mouse_down(at(110.), MouseButton::Left, Modifiers::default());
     for x in [120., 210., 300., 390., 416.] {
@@ -178,7 +207,7 @@ fn tab_interactions() {
     assert_focus(&mut view, "tab.1");
     view.simulate_click(at(416.), Modifiers::default());
     assert_eq!(active(&mut view), THEO);
-    view.simulate_keystrokes("ctrl-w");
+    view.shell_keys("ctrl-w");
     assert_eq!(active(&mut view), BOARD);
     assert_focus(&mut view, "tab.1");
 }
@@ -209,7 +238,7 @@ fn virtualized_message_focus() {
         assert_eq!(shell.timeline.item_count(), 1000);
         w.focus(&shell.rows[996].clone(), cx);
     });
-    view.simulate_keystrokes("up up up");
+    view.shell_keys("up up up");
     view.update(|w, cx| {
         let shell = shell.read(cx);
         assert!(shell.rows[993].is_focused(w));
@@ -256,11 +285,11 @@ fn scripted_manifest() {
             }),
             "scrolled" => {
                 view.update(|w, cx| w.focus(&shell.read(cx).rows[996].clone(), cx));
-                view.simulate_keystrokes("up up up");
+                view.shell_keys("up up up");
                 assert_focus(&mut view, "row.993");
             }
-            "reorder" => view.simulate_keystrokes("alt-shift-left"),
-            "close" => view.simulate_keystrokes("alt-shift-left ctrl-w"),
+            "reorder" => view.shell_keys("alt-shift-left"),
+            "close" => view.shell_keys("alt-shift-left ctrl-w"),
             _ => {}
         }
         view.update(|w, cx| {
@@ -274,7 +303,7 @@ fn scripted_manifest() {
 #[test]
 fn scoped_shortcuts_and_reopen() {
     let (mut view, shell) = shell();
-    view.simulate_keystrokes("alt-shift-right");
+    view.shell_keys("alt-shift-right");
     assert_focus(&mut view, "composer");
     view.update(|w, cx| {
         assert_eq!(
@@ -283,7 +312,7 @@ fn scoped_shortcuts_and_reopen() {
         );
         w.focus(&shell.read(cx).closes[&BOARD].clone(), cx);
     });
-    view.simulate_keystrokes("alt-shift-right");
+    view.shell_keys("alt-shift-right");
     assert_focus(&mut view, "tab.1");
     view.update(|w, cx| {
         shell.update(cx, |shell, cx| {
@@ -325,14 +354,14 @@ fn feature_and_directory_destinations() {
             });
             view.run_until_parked();
             for _ in 0..56 {
-                view.simulate_keystrokes("tab");
+                view.shell_keys("tab");
                 let t = tree(&mut view);
                 if t["nodes"][t["gpui_focus"].as_str().unwrap()]["aria"]["tooltip"] == name {
                     break;
                 }
             }
             assert_focus(&mut view, name);
-            view.simulate_keystrokes(activation);
+            view.shell_keys(activation);
             view.simulate_event(KeyUpEvent {
                 keystroke: Keystroke::parse_with_os(
                     activation,
@@ -431,7 +460,7 @@ fn caret_and_selection_offsets() {
         ("shift-right", 2..3, false),
         ("left", 2..2, false),
     ] {
-        view.simulate_keystrokes(key);
+        view.shell_keys(key);
         let snapshot = tree(&mut view);
         let nodes = &snapshot["nodes"];
         let composer = &nodes[snapshot["gpui_focus"].as_str().unwrap()];
@@ -484,7 +513,7 @@ fn reader_live_events() {
         ("f9", 1002),
     ] {
         if !key.is_empty() {
-            view.simulate_keystrokes(key);
+            view.shell_keys(key);
         }
         assert_focus(&mut view, "composer");
         let snapshot = tree(&mut view);

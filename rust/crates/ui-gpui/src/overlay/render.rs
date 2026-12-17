@@ -2,9 +2,21 @@ use super::*;
 impl Shell {
     fn menu_row(&self, p: &Popup, i: usize, item: Item, cx: &Context<Self>) -> Control {
         let id = item.label;
-        let mut row = control(id, id)
+        let mut row = row()
+            .id(("menu-item", i))
+            .aria_label(id)
+            .flex_none()
+            .cursor_pointer()
+            .rounded(s(2))
             .stable(format!("menu.{i}"))
             .track_focus(&p.handles[i])
+            .focus(|x| {
+                x.shadow(vec![
+                    BoxShadow::new(px(0.), px(0.), c(t::FOCUS).into())
+                        .spread_radius(px(2.))
+                        .inset(),
+                ])
+            })
             .role(Role::MenuItem)
             .w_full()
             .h(s(10))
@@ -31,8 +43,12 @@ impl Shell {
             _ if p.menu == Some(Menu::Account) && (1..=4).contains(&i) => Some(i == 1),
             _ => None,
         };
-        row.when(matches!(item.action, Action::Jump), |x| {
+        row.when(id == "Join or create a server", |x| {
+            x.child(icon("plus").size(s(5)))
+        })
+        .when(matches!(item.action, Action::Jump), |x| {
             x.text_size(fs(FontSize::Tiny))
+                .justify_between()
                 .gap_1()
                 .text_color(c(t::TEXT_MUTED))
                 .child(id)
@@ -48,7 +64,9 @@ impl Shell {
         .when_some(checked, |x, v| {
             x.role(Role::MenuItemRadio)
                 .aria_toggled(v.into())
-                .when(v, |x| x.child(icon("check")))
+                .when(v, |x| {
+                    x.font_weight(weight(Weight::Semibold)).child(icon("check"))
+                })
         })
         .when(matches!(item.action, Action::Server(1)), |x| {
             x.child(navigation::badge("2"))
@@ -61,8 +79,27 @@ impl Shell {
         })
         .when(
             matches!(item.action, Action::Jump) || id == "Join or create a server",
-            |x| x.mt_1().h(s(11)).border_t_1().border_color(c(t::BORDER)),
+            |x| {
+                x.mt_1()
+                    .h(s(11))
+                    .rounded_none()
+                    .border_t_1()
+                    .border_color(c(t::BORDER))
+            },
         )
+    }
+    fn pane_start(&self, p: Pane, w: &Window) -> f32 {
+        let columns = self.columns(self.width(w));
+        let mut x = self.offset();
+        if !columns.collapsed(self.width(w)) {
+            for (pane, width) in columns.iter() {
+                if pane == p {
+                    break;
+                }
+                x += width
+            }
+        }
+        x
     }
     pub(crate) fn overlay(&self, p: &Popup, w: &Window, cx: &Context<Self>) -> Div {
         let panel = col()
@@ -74,47 +111,53 @@ impl Shell {
             .bg(c(t::SURFACE_2))
             .shadow(elevation());
         if let Some(menu) = p.menu {
-            let left = self.offset();
-            let panel = match menu {
-                Menu::Servers | Menu::Elsewhere => {
-                    panel
-                        .top(s(12))
-                        .left(if self.server_list { s(3) } else { s(13) })
-                }
-                Menu::Account => panel.left(px(left)).bottom(s(4)),
-                Menu::Compose => panel
-                    .left(px(left
-                        + 24.
-                        + if self.pane_width(CHAT, w) >= 744. {
-                            224.
-                        } else {
-                            0.
-                        }))
-                    .bottom(s(25)),
-                Menu::Tabs(pane) => panel.top(s(22)).left(px(if pane == CHAT {
-                    left + self.pane_width(CHAT, w)
-                } else {
-                    w.viewport_size().width.as_f32()
-                } - 280.)),
-            };
-            return div().absolute().inset_0().child(
-                panel
-                    .id("menu")
-                    .w(s(68))
-                    .max_h(w.viewport_size().height - s(24))
-                    .overflow_y_scroll()
-                    .py_1()
-                    .role(Role::Menu)
-                    .aria_label(menu_name(menu))
-                    .on_mouse_down_out(cx.listener(|this, _, w, cx| this.dismiss(w, cx)))
-                    .children(
-                        self.menu_items(menu)
-                            .into_iter()
-                            .enumerate()
-                            .map(|(i, item)| self.menu_row(p, i, item, cx)),
-                    ),
-            );
+            return self.menu_panel(menu, panel, p, w, cx);
         }
+        self.palette_panel(panel, p, w, cx)
+    }
+    fn menu_panel(&self, menu: Menu, panel: Div, p: &Popup, w: &Window, cx: &Context<Self>) -> Div {
+        let left = self.offset();
+        let panel = match menu {
+            Menu::Servers | Menu::Elsewhere => {
+                panel
+                    .top(s(12))
+                    .left(if self.server_list { s(3) } else { s(13) })
+            }
+            Menu::Account => panel.left(px(left)).bottom(s(4)),
+            Menu::Tabs(pane) => panel.top(s(22)).left(px(self.pane_start(pane, w)
+                + self.pane_width(pane, w)
+                - t::space(70))),
+            Menu::Compose => {
+                let p = self.workspace.focused();
+                let dock = self.pane_width(p, w) >= t::DIRECTORY_WIDTH + t::CONVERSATION_MIN
+                    && !self.hidden.contains(&self.workspace.current().active());
+                let x = self.pane_start(p, w)
+                    + t::space(9)
+                    + if dock { t::DIRECTORY_WIDTH } else { 0. };
+                panel
+                    .left(px(x.min(w.viewport_size().width.as_f32() - t::space(68))))
+                    .bottom(s(25))
+            }
+        };
+        div().absolute().inset_0().child(
+            panel
+                .id("menu")
+                .w(s(68))
+                .max_h(w.viewport_size().height - s(24))
+                .overflow_y_scroll()
+                .py_1()
+                .role(Role::Menu)
+                .aria_label(menu_name(menu))
+                .on_mouse_down_out(cx.listener(|this, _, w, cx| this.dismiss(w, cx)))
+                .children(
+                    self.menu_items(menu)
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, item)| self.menu_row(p, i, item, cx)),
+                ),
+        )
+    }
+    fn palette_panel(&self, panel: Div, p: &Popup, w: &Window, cx: &Context<Self>) -> Div {
         let items = self.results(p.new, cx);
         let title = if p.new { "Open in new tab" } else { "Jump to" };
         let footer = if p.new {
@@ -155,65 +198,46 @@ impl Shell {
                             .child(icon("search"))
                             .child(spacer().child(self.query.clone())),
                     )
-                    .child(
-                        col()
-                            .id("results")
-                            .role(Role::ListBox)
-                            .aria_label("Results")
-                            .max_h(w.viewport_size().height - s(60))
-                            .overflow_y_scroll()
-                            .children(items.iter().copied().enumerate().map(|(i, item)| {
-                                let command = matches!(
-                                    item.action,
-                                    Action::Cycle(_) | Action::Search | Action::Link
-                                );
-                                let hint = match item.action {
-                                    Action::Cycle(true) => "Ctrl+Shift+Tab",
-                                    Action::Cycle(false) => "Ctrl+Tab",
-                                    Action::Search => "Ctrl+Shift+F",
-                                    Action::Link => "Ctrl+Shift+L",
-                                    _ => "",
-                                };
-                                col()
-                                    .when(
-                                        command
-                                            && (i == 0
-                                                || !matches!(
-                                                    items[i - 1].action,
-                                                    Action::Cycle(_)
-                                                        | Action::Search
-                                                        | Action::Link
-                                                )),
-                                        |x| x.child(tiny("Commands")),
-                                    )
-                                    .child(
-                                        row()
-                                            .id(("option", i))
-                                            .stable(format!("option.{i}"))
-                                            .role(Role::ListBoxOption)
-                                            .aria_label(item.label)
-                                            .aria_selected(i == p.index)
-                                            .when(i == p.index, |x| {
-                                                x.bg(c(t::SURFACE_3)).aria_active_descendant()
-                                            })
-                                            .h(s(8))
-                                            .px_3()
-                                            .child(item.label)
-                                            .child(spacer())
-                                            .child(tiny(hint))
-                                            .on_mouse_down(MouseButton::Left, |_, w, _| {
-                                                w.prevent_default()
-                                            })
-                                            .on_click(cx.listener(
-                                                move |this, e: &ClickEvent, w, cx| {
-                                                    this.choose(item, e.modifiers(), w, cx)
-                                                },
-                                            )),
-                                    )
-                            })),
-                    )
+                    .child(self.options(&items, p, w, cx))
                     .child(tiny(footer).text_color(c(t::TEXT_MUTED))),
             )
+    }
+    fn options(&self, items: &[Item], p: &Popup, w: &Window, cx: &Context<Self>) -> Control {
+        col()
+            .id("results")
+            .role(Role::ListBox)
+            .aria_label("Results")
+            .when(items.is_empty(), |x| {
+                x.child(tiny("Nothing matches. Search message text instead."))
+            })
+            .max_h(w.viewport_size().height - s(60))
+            .overflow_y_scroll()
+            .children(items.iter().copied().enumerate().map(|(i, item)| {
+                col()
+                    .when(i == 0 || items[i - 1].group() != item.group(), |x| {
+                        x.child(tiny(item.group()).text_color(c(t::TEXT_MUTED)).px_3())
+                    })
+                    .child(
+                        row()
+                            .id(("option", i))
+                            .stable(format!("option.{i}"))
+                            .role(Role::ListBoxOption)
+                            .aria_label(item.label)
+                            .aria_selected(i == p.index)
+                            .when(i == p.index, |x| {
+                                x.bg(c(t::SURFACE_3)).aria_active_descendant()
+                            })
+                            .h(s(8))
+                            .px_3()
+                            .child(item.label)
+                            .child(spacer())
+                            .child(tiny(item.shortcut()))
+                            .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+                            .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
+                                this.choose(item, e.modifiers(), w, cx)
+                            })),
+                    )
+            }))
     }
     pub(crate) fn toast(&self) -> Control {
         label(self.announcement)

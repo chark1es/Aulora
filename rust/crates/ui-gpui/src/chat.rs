@@ -72,7 +72,8 @@ fn rule(new: bool) -> Div {
             .bg(c(if new { t::ACCENT } else { t::BORDER }))
     };
     row()
-        .h(s(8))
+        .h(if new { s(6) } else { s(8) })
+        .when(!new, |x| x.mt_2())
         .px_6()
         .gap_3()
         .text_color(c(if new { t::ACCENT } else { t::TEXT_MUTED }))
@@ -112,7 +113,7 @@ fn attachment(i: usize) -> Control {
         .px_2()
         .gap_3()
         .rounded(s(1))
-        .border_color(c(t::BORDER))
+        .border_0()
         .bg(c(t::PAPER))
         .text_color(c(t::INK))
         .child(art("valley").w(s(10)).h(s(12)).rounded(s(1)))
@@ -122,7 +123,7 @@ fn attachment(i: usize) -> Control {
                 .child(tiny("PDF · 4.8 MB").text_color(c(t::INK_MUTED))),
         )
         .child(spacer())
-        .child(icon("download").text_color(c(t::INK)))
+        .child(icon("download").mr_2().text_color(c(t::INK)))
         .child(thread::fold(t::CHAT))
 }
 fn actions(i: usize) -> Div {
@@ -366,7 +367,11 @@ impl Shell {
             .border_b_1()
             .border_color(c(t::BORDER))
             .child(
-                button("Toggle conversations", "side")
+                control("Toggle conversations", "Toggle conversations")
+                    .size(s(9))
+                    .mr_1()
+                    .child(icon("side").size(s(5)).text_color(c(t::TEXT)))
+                    .track_focus(&self.toggles[&tab])
                     .aria_expanded(visible)
                     .on_click(cx.listener(move |this, _, w, cx| {
                         if dock {
@@ -398,13 +403,18 @@ impl Shell {
             .child(spacer())
             .child(
                 control("members", "12 members")
+                    .mr(-s(2))
                     .hover(|x| x.text_color(c(t::TEXT)))
                     .gap_2()
                     .child(icon("people"))
                     .child("12"),
             )
             .child(button("Pinned messages", "pin"))
-            .child(button("Search messages", "search"))
+            .child(
+                button("Search messages", "search").on_click(
+                    cx.listener(|this, _, w, cx| w.focus(&this.search.focus_handle(cx), cx)),
+                ),
+            )
             .child(button("Channel actions", "more"))
     }
     fn call_banner(cx: &Context<Self>) -> Div {
@@ -425,6 +435,7 @@ impl Shell {
             .child(spacer())
             .child(
                 control("leave", "Leave call")
+                    .font_weight(weight(Weight::Semibold))
                     .h(s(7))
                     .px_3()
                     .border_color(c(t::SECONDARY))
@@ -506,7 +517,7 @@ impl Shell {
             .min_h_0()
             .bg(c(t::CHAT))
             .child(self.channel_header(tab, dock, cx));
-        if route == GENERAL {
+        if route != DESIGN && route != INBOX {
             return chat.child(spacer()).child(self.composer(tab, w, cx));
         }
         if route != DESIGN {

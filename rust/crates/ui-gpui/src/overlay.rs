@@ -31,6 +31,31 @@ impl Item {
     fn new(label: &'static str, action: Action) -> Self {
         Self { label, action }
     }
+    fn group(self) -> &'static str {
+        match self.action {
+            Action::Server(_) => "Servers",
+            Action::Route(GITHUB) => "GitHub",
+            Action::Route(ROADMAP | NOTES | BOARD) => "Documents",
+            Action::Route(GENERAL | Tab(16)) => "Recent",
+            Action::Route(DESIGN) if self.label == "design-review" => "Recent",
+            Action::Route(_) => "For you",
+            _ => "Commands",
+        }
+    }
+    fn shortcut(self) -> &'static str {
+        let mac = cfg!(target_os = "macos");
+        match self.action {
+            Action::Cycle(true) if mac => "⌃⇧Tab",
+            Action::Cycle(false) if mac => "⌃Tab",
+            Action::Cycle(true) => "Ctrl+Shift+Tab",
+            Action::Cycle(false) => "Ctrl+Tab",
+            Action::Search if mac => "⇧⌘F",
+            Action::Search => "Ctrl+Shift+F",
+            Action::Link if mac => "⇧⌘L",
+            Action::Link => "Ctrl+Shift+L",
+            _ => "",
+        }
+    }
 }
 pub(super) struct Popup {
     menu: Option<Menu>,
@@ -128,27 +153,27 @@ impl Shell {
     fn results(&self, new: bool, cx: &App) -> Vec<Item> {
         let q = self.query.read(cx).content.to_lowercase();
         let mut items = vec![];
-        for route in [
-            Tab(12),
-            THEO,
-            INBOX,
-            DESIGN,
-            GENERAL,
-            ROADMAP,
-            GUIDE,
-            BOARD,
-            NOTES,
-            MEETINGS,
-            GITHUB,
-            CALENDAR,
+        for (label, route) in [
+            ("engineering", Tab(12)),
+            ("Theo Park", THEO),
+            ("Mira’s reply to your thread", DESIGN),
+            ("Reactions to your message", DESIGN),
+            ("Review requests on offline-tiles", GITHUB),
+            ("general", GENERAL),
+            ("design-review", DESIGN),
+            ("Nina Vale", Tab(16)),
+            ("Q3 roadmap", ROADMAP),
+            ("Field trip itinerary and packing list", NOTES),
+            ("Launch board", BOARD),
         ] {
-            items.push(Item::new(title(route), Action::Route(route)))
+            items.push(Item::new(label, Action::Route(route)))
         }
         if !new {
             items.extend(
                 SERVERS
                     .iter()
                     .enumerate()
+                    .filter(|(i, _)| *i != self.server)
                     .map(|(i, (_, n))| Item::new(n, Action::Server(i))),
             );
             if !q.is_empty() {
@@ -165,7 +190,11 @@ impl Shell {
     }
     pub(super) fn dismiss(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(p) = self.popup.take() {
-            w.focus(&p.origin, cx);
+            if p.origin.is_rendered(w) {
+                w.focus(&p.origin, cx)
+            } else {
+                w.focus(&self.target(self.workspace.current().active(), cx), cx)
+            }
             cx.notify()
         }
     }
@@ -176,6 +205,9 @@ impl Shell {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Menu::Tabs(pane) = menu {
+            self.workspace.focus(pane)
+        }
         let count = self.menu_items(menu).len();
         let selected = match menu {
             Menu::Account => 1,
@@ -308,6 +340,10 @@ impl Shell {
                 {
                     p.index = i
                 }
+            }
+            "f6" if menu.is_some() => {
+                self.dismiss(w, cx);
+                return false;
             }
             _ if menu.is_some()
                 && !plain

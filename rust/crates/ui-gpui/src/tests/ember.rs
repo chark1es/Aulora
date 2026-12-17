@@ -15,21 +15,21 @@ fn type_query(view: &mut VisualTestContext, shell: &Entity<Shell>, text: &str) {
 fn palette_cycles_from_focused_button_and_obeys_modality() {
     let (mut v, s) = shell();
     v.update(|w, cx| w.focus(&s.read(cx).tabs[&BOARD].clone(), cx));
-    v.simulate_keystrokes("ctrl-k");
+    v.shell_keys("ctrl-k");
     assert_focus(&mut v, "query");
-    v.simulate_keystrokes("n e x t");
-    v.simulate_keystrokes("ctrl-w ctrl-tab f6 tab alt-enter");
+    v.shell_keys("n e x t");
+    v.shell_keys("ctrl-w ctrl-tab f6 tab alt-enter");
     assert_focus(&mut v, "query");
     v.update(|_, cx| assert_eq!(s.read(cx).workspace.current().active(), DESIGN));
-    v.simulate_keystrokes("enter");
+    v.shell_keys("enter");
     assert_focus(&mut v, "tab.2");
-    v.simulate_keystrokes("ctrl-t");
+    v.shell_keys("ctrl-t");
     type_query(&mut v, &s, "previous");
-    v.simulate_keystrokes("enter");
+    v.shell_keys("enter");
     assert_focus(&mut v, "query");
-    v.simulate_keystrokes("ctrl-k enter");
+    v.shell_keys("ctrl-k enter");
     assert_focus(&mut v, "tab.1");
-    v.simulate_keystrokes("ctrl-shift-tab ctrl-shift-tab");
+    v.shell_keys("ctrl-shift-tab ctrl-shift-tab");
     assert_focus(&mut v, "tab.3");
 }
 #[test]
@@ -37,17 +37,17 @@ fn switcher_and_account() {
     let (mut v, s) = shell();
     v.simulate_click(point(px(180.), px(24.)), Modifiers::default());
     assert_focus(&mut v, "menu.0");
-    v.simulate_keystrokes("up");
+    v.shell_keys("up");
     assert_focus(&mut v, "menu.5");
-    v.simulate_keystrokes("home n");
+    v.shell_keys("home n");
     assert_focus(&mut v, "menu.1");
-    v.simulate_keystrokes("enter");
+    v.shell_keys("enter");
     v.update(|_, cx| assert_eq!(s.read(cx).server, 1));
-    v.simulate_keystrokes("ctrl-shift-1");
+    v.shell_keys("ctrl-shift-1");
     assert_focus(&mut v, "composer");
     v.simulate_click(point(px(32.), px(866.)), Modifiers::default());
     assert_focus(&mut v, "menu.1");
-    v.simulate_keystrokes("end up up enter");
+    v.shell_keys("end up up enter");
     v.update(|_, cx| assert!(s.read(cx).server_list));
     assert_focus(&mut v, "account");
 }
@@ -56,7 +56,7 @@ fn preedit_precedes_commands() {
     let (mut v, s) = shell();
     for palette in [false, true] {
         if palette {
-            v.simulate_keystrokes("ctrl-k")
+            v.shell_keys("ctrl-k")
         }
         let field = v.update(|_, cx| {
             if palette {
@@ -70,7 +70,7 @@ fn preedit_precedes_commands() {
                 f.replace_and_mark_text_in_range(None, "仮", None, w, cx)
             })
         });
-        v.simulate_keystrokes("ctrl-shift-m f6 ctrl-w escape enter");
+        v.shell_keys("ctrl-shift-m f6 ctrl-w escape enter");
         assert_focus(&mut v, if palette { "query" } else { "composer" });
         v.update(|w, cx| {
             assert!(!s.read(cx).muted);
@@ -89,7 +89,7 @@ fn divider_and_directory_limits() {
         ("end", 976.),
         ("left", 960.),
     ] {
-        v.simulate_keystrokes(key);
+        v.shell_keys(key);
         v.update(|w, cx| assert_eq!(s.read(cx).pane_width(CHAT, w), width));
     }
     for (width, visible) in [(743., false), (744., true), (745., true)] {
@@ -117,16 +117,60 @@ fn show_and_close_preserve_both_stacks() {
         assert_eq!(s.routes[&s.workspace.current().active()], DESIGN);
         assert_eq!(s.workspace.root().leaf(CHAT).unwrap().tabs().len(), 4);
     });
-    v.simulate_keystrokes("ctrl-w ctrl-w ctrl-w");
+    v.shell_keys("ctrl-w ctrl-w ctrl-w");
     v.update(|_, cx| assert_eq!(s.read(cx).workspace.focused(), CHAT));
-    v.simulate_keystrokes("ctrl-w ctrl-w ctrl-w ctrl-w");
+    v.shell_keys("ctrl-w ctrl-w ctrl-w ctrl-w");
     assert_focus(&mut v, "open");
-    v.simulate_keystrokes("ctrl-k");
+    v.shell_keys("ctrl-k");
     type_query(&mut v, &s, "next");
-    v.simulate_keystrokes("enter");
+    v.shell_keys("enter");
     assert_focus(&mut v, "open");
-    v.simulate_keystrokes("ctrl-t");
+    v.shell_keys("ctrl-t");
     type_query(&mut v, &s, "roadmap");
-    v.simulate_keystrokes("shift-enter");
+    v.shell_keys("shift-enter");
     v.update(|_, cx| assert!(matches!(s.read(cx).workspace.root(), Node::Leaf(_))));
+}
+
+#[test]
+fn four_leaf_limit_and_collapse() {
+    let (mut v, s) = shell();
+    v.shell_keys("alt-2 alt-shift-down");
+    v.update(|w, cx| assert_eq!(s.read(cx).columns(s.read(cx).width(w)).count, 3));
+    v.shell_keys("shift-f6 alt-2 alt-shift-down");
+    v.update(|w, cx| assert_eq!(s.read(cx).columns(s.read(cx).width(w)).count, 4));
+    v.shell_keys("shift-f6 alt-1 alt-shift-down");
+    v.update(|w, cx| assert_eq!(s.read(cx).columns(s.read(cx).width(w)).count, 4));
+    v.shell_keys("f6 ctrl-w");
+    v.update(|w, cx| assert_eq!(s.read(cx).columns(s.read(cx).width(w)).count, 3));
+}
+#[test]
+fn drafts_follow_conversation_and_server() {
+    let (mut v, s) = shell();
+    v.shell_keys("m a p");
+    let value = |v: &mut VisualTestContext| {
+        v.update(|_, cx| {
+            let shell = s.read(cx);
+            shell
+                .editor(shell.workspace.current().active())
+                .read(cx)
+                .content
+                .clone()
+        })
+    };
+    v.update(|w, cx| s.update(cx, |s, cx| s.show_other(CHAT, w, cx)));
+    v.run_until_parked();
+    assert_eq!(value(&mut v), "map");
+    v.shell_keys("s f6");
+    assert_eq!(value(&mut v), "maps");
+    v.update(|w, cx| s.update(cx, |s, cx| s.navigate(GENERAL, w, cx)));
+    v.run_until_parked();
+    assert_eq!(value(&mut v), "");
+    v.shell_keys("alt-left");
+    assert_eq!(value(&mut v), "maps");
+    v.shell_keys("ctrl-shift-2");
+    v.update(|w, cx| s.update(cx, |s, cx| s.navigate(DESIGN, w, cx)));
+    v.run_until_parked();
+    assert_eq!(value(&mut v), "");
+    v.shell_keys("ctrl-shift-1");
+    assert_eq!(value(&mut v), "maps");
 }

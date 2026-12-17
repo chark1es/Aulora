@@ -151,7 +151,14 @@ fn check_control(actual: &mut BTreeMap<&str, &Value>, line: &str, parts: &[&str]
     assert_eq!(actual_state, expected_state, "{state} {id}");
     if role == "Splitter" {
         let value = a["numeric_value"].as_f64().unwrap();
-        assert!((value - 59.).abs() < 0.001);
+        let (min, expected) = if state == "servers" {
+            (31., 58.)
+        } else {
+            (30., 59.)
+        };
+        assert_eq!(value, expected);
+        assert_eq!(a["min_numeric_value"], min);
+        assert_eq!(a["max_numeric_value"], 100. - min);
         assert!(
             a["min_numeric_value"].as_f64().unwrap() <= value
                 && value <= a["max_numeric_value"].as_f64().unwrap()
@@ -192,7 +199,7 @@ pub(super) fn check_manifest(view: &mut VisualTestContext, state: &str, shell: &
         let mut fields = line.split('|');
         let id = fields.next().unwrap();
         if fields.nth(1).unwrap().contains('F') {
-            view.simulate_keystrokes("tab");
+            view.shell_keys("tab");
             assert_focus(view, id);
             stops += 1;
         }
@@ -242,4 +249,59 @@ fn check_tab_groups(nodes: &serde_json::Value) {
             .filter(|node| node["aria"]["role"] == "Tab")
             .count()
     );
+}
+
+fn check_popup(v: &mut VisualTestContext, state: &str) {
+    let mut expected = Vec::new();
+    expand(state, &mut expected);
+    let tree = tree(v);
+    let mut actual = controls(&tree);
+    actual.retain(|id, _| id.starts_with("menu.") || id.starts_with("option.") || *id == "query");
+    for line in &expected {
+        check_control(&mut actual, line, &[], state)
+    }
+    assert!(actual.is_empty(), "{state} extra {:?}", actual.keys());
+}
+#[test]
+fn popovers_and_modal_commands() {
+    let (mut v, s) = shell();
+    for (menu, state) in [
+        (Menu::Servers, "switcher"),
+        (Menu::Elsewhere, "switcher"),
+        (Menu::Account, "accountMenu"),
+        (Menu::Compose, "composeMenu"),
+        (Menu::Tabs(CHAT), "leftTabs"),
+        (Menu::Tabs(DRIVE), "rightTabs"),
+    ] {
+        v.update(|w, cx| {
+            s.update(cx, |s, cx| {
+                if let Menu::Tabs(p) = menu {
+                    s.workspace.focus(p)
+                }
+                s.open_menu(menu, Some(false), w, cx)
+            })
+        });
+        v.run_until_parked();
+        check_popup(&mut v, state);
+        let mut items = Vec::new();
+        expand(state, &mut items);
+        for item in items {
+            assert_focus(&mut v, item.split('|').next().unwrap());
+            v.shell_keys("down");
+        }
+        assert_focus(&mut v, "menu.0");
+        v.shell_keys("escape");
+    }
+    for (keys, state) in [
+        ("ctrl-k", "palette"),
+        ("ctrl-t", "newTab"),
+        ("ctrl-k t a b", "tabCommands"),
+        ("ctrl-k s e a r c h", "searchCommand"),
+        ("ctrl-k l i n k", "linkCommand"),
+    ] {
+        v.shell_keys(keys);
+        assert_focus(&mut v, "query");
+        check_popup(&mut v, state);
+        v.shell_keys("escape");
+    }
 }

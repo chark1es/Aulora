@@ -25,27 +25,22 @@ impl Shell {
         self.closes.insert(tab, cx.focus_handle().tab_stop(true));
         self.previews.insert(tab, cx.focus_handle().tab_stop(true));
         self.routes.insert(tab, route);
+        if feature(route) == DESIGN {
+            self.toggles.insert(tab, cx.focus_handle().tab_stop(true));
+            self.prepare_editor(tab, route, cx);
+        }
         if route == ROADMAP && tab != ROADMAP {
             self.papers
                 .insert(tab, (cx.focus_handle().tab_stop(true), ScrollHandle::new()));
         }
         tab
     }
-    pub(super) fn editor(&self, tab: Tab) -> &Entity<input::TextInput> {
-        self.editors
-            .get(&tab)
-            .unwrap_or(if self.routes[&tab] == GENERAL {
-                &self.general
-            } else {
-                &self.input
-            })
-    }
     pub(super) fn target(&self, tab: Tab, cx: &App) -> FocusHandle {
         if self.detached {
             return self.open_button.clone();
         }
         match self.routes[&tab] {
-            DESIGN | GENERAL => self.editor(tab).focus_handle(cx),
+            r if feature(r) == DESIGN && r != INBOX => self.editor(tab).focus_handle(cx),
             ROADMAP => self.papers.get(&tab).map_or(&self.paper, |p| &p.0).clone(),
             _ => self.previews[&tab].clone(),
         }
@@ -72,6 +67,17 @@ impl Shell {
             return self.open_button.clone();
         }
         self.mru.retain(|x| *x != tab);
+        self.history.remove(&tab);
+        self.hidden.remove(&tab);
+        self.editors.remove(&tab);
+        self.toggles.remove(&tab);
+        self.papers.remove(&tab);
+        self.previews.remove(&tab);
+        if tab.0 > 10 {
+            self.tabs.remove(&tab);
+            self.closes.remove(&tab);
+            self.routes.remove(&tab);
+        }
         self.memory.remove(&owner);
         let leaf = self.workspace.current();
         if leaf.id != owner {
@@ -100,7 +106,7 @@ impl Shell {
         self.directory_overlay = None;
         let target = match cmd {
             Command::Focus(id) => {
-                if self.workspace.root().leaf(id).is_none() {
+                if id == self.workspace.focused() || self.workspace.root().leaf(id).is_none() {
                     return;
                 }
                 self.remember(w, cx);
@@ -108,6 +114,10 @@ impl Shell {
                 self.restore(cx)
             }
             Command::Move(tab, pane, at) => {
+                if let Some(from) = self.workspace.root().owner(tab) {
+                    self.memory.remove(&from);
+                }
+                self.memory.remove(&pane);
                 self.workspace.move_tab(tab, pane, at);
                 self.tabs[&tab].clone()
             }
@@ -139,6 +149,7 @@ impl Shell {
             let history = self.history.entry(tab).or_default();
             history.0.push(old);
             history.1.clear();
+            self.prepare_editor(tab, route, cx);
             self.routes.insert(tab, route);
         }
         self.command(Command::Activate(tab), w, cx)
@@ -149,6 +160,7 @@ impl Shell {
         let (from, to) = if forward { (next, back) } else { (back, next) };
         if let Some(route) = from.pop() {
             to.push(self.routes[&tab]);
+            self.prepare_editor(tab, route, cx);
             self.routes.insert(tab, route);
             self.command(Command::Activate(tab), w, cx)
         }
@@ -178,8 +190,13 @@ impl Shell {
     ) {
         let from = self.workspace.focused();
         let origin = self.workspace.current().active();
+        let columns = self.columns(self.width(w));
         let to = if across && !self.detached {
-            other(from)
+            if columns.count == 1 {
+                other(from)
+            } else {
+                columns.adjacent(from, false, true)
+            }
         } else {
             from
         };
@@ -188,7 +205,9 @@ impl Shell {
                 if across {
                     None
                 } else {
-                    self.matching(other(to), route, rail)
+                    columns
+                        .iter()
+                        .find_map(|(p, _)| self.matching(p, route, rail))
                 }
             });
             if let Some(tab) = found {
@@ -205,17 +224,6 @@ impl Shell {
         let tab = self.allocate(route, cx);
         if self.hidden.contains(&origin) {
             self.hidden.insert(tab);
-        }
-        if matches!(route, DESIGN | GENERAL) {
-            let editor = input::input(
-                cx,
-                if route == DESIGN {
-                    "Message #design-review"
-                } else {
-                    "Message #general"
-                },
-            );
-            self.editors.insert(tab, editor);
         }
         if self.detached {
             self.workspace = Workspace::new(from, tab);
@@ -253,21 +261,29 @@ impl Shell {
         if self.server == index {
             return;
         }
-        let (workspace, ratio) = self.sessions.remove(&index).unwrap_or_else(|| {
+        self.remember(w, cx);
+        let next = self.sessions.remove(&index).unwrap_or_else(|| {
             let inbox = self.allocate(INBOX, cx);
-            (Workspace::new(CHAT, inbox), INITIAL_RATIO)
+            Session {
+                workspace: Workspace::new(CHAT, inbox),
+                ratio: INITIAL_RATIO,
+                memory: HashMap::new(),
+                empty: false,
+            }
         });
         self.sessions.insert(
             self.server,
-            (
-                std::mem::replace(&mut self.workspace, workspace),
-                self.saved_ratio,
-            ),
+            Session {
+                workspace: std::mem::replace(&mut self.workspace, next.workspace),
+                ratio: self.saved_ratio,
+                memory: std::mem::replace(&mut self.memory, next.memory),
+                empty: self.detached,
+            },
         );
         self.server = index;
-        self.saved_ratio = ratio;
-        self.memory.clear();
-        self.detached = false;
+        self.saved_ratio = next.ratio;
+        self.detached = next.empty;
+        self.directory_overlay = None;
         let name = SERVERS[index].1;
         w.set_window_title(&format!("Aulora · {name}"));
         for (field, title) in [
@@ -279,7 +295,8 @@ impl Shell {
                 f.placeholder = title.into();
             });
         }
-        self.command(Command::Activate(self.workspace.current().active()), w, cx);
+        w.focus(&self.restore(cx), cx);
+        cx.notify();
     }
     fn focused_tab(&self, w: &Window) -> Option<Tab> {
         self.workspace
@@ -357,7 +374,6 @@ impl Shell {
         true
     }
     fn global(&mut self, key: &str, m: Modifiers, w: &mut Window, cx: &mut Context<Self>) -> bool {
-        let mac = cfg!(target_os = "macos");
         let plain = m == Modifiers::default();
         if self.call && modified(m, true) && matches!(key, "m" | "d") {
             self.call_key(key == "m", cx);
@@ -395,6 +411,17 @@ impl Shell {
         if let Ok(n @ 1..=9) = key.parse() {
             return self.digit(n - 1, m, w, cx);
         }
+        self.workspace_key(key, m, w, cx)
+    }
+    fn workspace_key(
+        &mut self,
+        key: &str,
+        m: Modifiers,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let mac = cfg!(target_os = "macos");
+        let plain = m == Modifiers::default();
         match key {
             "tab" if exact(m, true, false, m.shift, false) => self.cycle(m.shift, w, cx),
             "pageup" | "pagedown" if !mac && modified(m, false) => {
@@ -406,12 +433,27 @@ impl Shell {
                 self.history(key == "right", w, cx)
             }
             "left" | "right" if mac && exact(m, false, true, false, true) => self.command(
-                Command::Focus(if key == "left" { CHAT } else { DRIVE }),
+                Command::Focus(self.columns(self.width(w)).adjacent(
+                    self.workspace.focused(),
+                    key == "left",
+                    false,
+                )),
                 w,
                 cx,
             ),
-            "f6" if plain || m == Modifiers::shift() => {
-                self.command(Command::Focus(other(self.workspace.focused())), w, cx);
+            "f6" if plain
+                || m == Modifiers::shift()
+                || mac && m.function && !m.control && !m.alt && !m.platform =>
+            {
+                self.command(
+                    Command::Focus(self.columns(self.width(w)).adjacent(
+                        self.workspace.focused(),
+                        m.shift,
+                        true,
+                    )),
+                    w,
+                    cx,
+                );
                 self.record("f6", Point::default(), w, cx)
             }
             "w" if modified(m, false) && !self.detached => {
@@ -452,17 +494,13 @@ impl Shell {
         }
         match key {
             "escape" if self.directory_overlay.take().is_some() => {
-                w.focus(&self.target(self.workspace.current().active(), cx), cx);
+                w.focus(&self.toggles[&self.workspace.current().active()], cx);
                 cx.notify()
             }
             "up" | "down" | "pageup" | "pagedown" if self.paper.is_focused(w) => {
                 self.scroll_document(key, cx)
             }
-            "left" | "right" | "home" | "end" if self.divider.is_focused(w) => match key {
-                "home" => self.resize(0., w, cx),
-                "end" => self.resize(self.width(w), w, cx),
-                _ => self.nudge(if key == "left" { -16. } else { 16. }, w, cx),
-            },
+            _ if self.split_key(key, w, cx) => {}
             _ if self.diagnostic(key, w, cx) => {}
             _ => return,
         }
