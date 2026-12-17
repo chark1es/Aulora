@@ -1,4 +1,4 @@
-# Aulora feature audit for a Rust rebuild · revision 15
+# Aulora feature audit for a Rust rebuild · revision 16
 
 Source baseline `2eac6599`. This is a static audit of shipped surfaces, public operations and deployment tools. It does not certify live installs, provider access, load, media quality or device delivery. Development previews, historical reports and experiments are excluded. The [architecture](architecture.md) defines delivery and release gates. Verdicts below are proposals unless covered by D1–D17.
 
@@ -6,7 +6,7 @@ Source baseline `2eac6599`. This is a static audit of shipped surfaces, public o
 
 | Decision | Commitment |
 | --- | --- |
-| D1 · Design | Follow [01 Ember Loam](../../mockups/rust-app/01-ember-loam.html). |
+| D1 · Design | Ember Loam. **Owner amendment · 16 December 2026.** Use an icon rail for features, a simplified title-bar server switcher and a separate Chat tab view. Hide the server list by default and offer “Show server list” in the account menu. The frozen reference is [01g Ember Loam](../../mockups/rust-app/01g-ember-loam.html). |
 | D2 · Platforms | Build GPUI desktop on macOS, Windows and Linux first, then Rust-authored UIKit via objc2 on iOS. Commit to Android only if the generated JNI bridge passes its spike. Web follows later. |
 | D3 · Backend | Build Rust axum and Postgres alongside desktop from milestone 0. Replace Convex in one coordinated breaking release. |
 | D4 · Desktop documents | **Amended by D15 and D16.** Limit Drive access to selected or app-created files and push ordinary changes in place. The first Rust desktop release requires Google Picker, in-place Docs, Sheets and Slides editing, Aulora DOCX, XLSX and PPTX editing, PDF annotation and export, and two-way Drive sync for linked Office files and PDFs. |
@@ -24,9 +24,9 @@ Source baseline `2eac6599`. This is a static audit of shipped surfaces, public o
 | D16 · In-place Drive push | Push to the linked ID. Drain changes and verify head and checksum again before the final chunk. A competing Drive edit can still lose its place as head. Establish the upload, inspect its interval and commit the verified upload as the common pair. Continue sync with later changes. Start a new unresolved branch for each push’s captures off its pre-check base. Notify the editor and reachable Drive authors, with an audited fallback. Record missing or unverifiable history as a gap. Only pre-push divergence freezes the pair for delivery of one conflicted copy. |
 | D17 · Drive revision deletion | Aulora may permanently delete an old Drive revision only if Aulora pinned it, the job record proves pin ownership, the verified bytes are stored in Aulora’s revision log and the conflict branch is resolved. Never unpin any revision. Never delete anyone else's or any unattributed pin. Before linking, disclose the pin slot and storage cost and that Drive users lose that one old version from Drive history while Aulora keeps it. |
 
-**Scope of revision 15.** This plan governs M0a–M0c (desktop shell, server round trip and import). Checkpoints A and B are independent of the [Drive sync entry gate](architecture.md#drive-sync-entry-gate). After B, M0e may proceed independently. M0d and M0f each require B and council acceptance of the gate. M0g follows Checkpoint C.
+**Scope of revision 16.** This plan governs M0a–M0c (desktop shell, server round trip and import). Checkpoints A and B are independent of the [Drive sync entry gate](architecture.md#drive-sync-entry-gate). After B, M0e may proceed independently. M0d and M0f each require B and council acceptance of the gate. M0g follows Checkpoint C.
 
-**Keep one workspace per server.** Switch installations from the server rail. Use one persistent sidebar for Chat & Calls, Meetings, Board, Notes, GitHub, Calendar and Drive. Keep the server rail, search, active call and settings accessible across sections. Preserve operator switches and permissions when promoting addons. Start Meetings from Scheduled, guests and transcripts. Start GitHub from the Board browser. Calendar and Drive need new provider connections.
+**Keep one workspace per server.** Switch installations in the title bar. Use the icon rail for Chat, Meetings, Board, Notes, GitHub, Calendar and Drive. Each Chat tab has its own directory. Keep search, active call controls and settings accessible across features. Preserve operator switches and permissions when promoting addons. Start Meetings from Scheduled, guests and transcripts. Start GitHub from the Board browser. Calendar and Drive need new provider connections.
 
 **178 audited capabilities** · 63 Port as-is · 88 Port and improve · 18 Merge into a new section · 6 Cut · 3 Open
 
@@ -338,7 +338,7 @@ New work below is excluded from current-feature counts. The [delivery breakdown]
 
 | Destination | Existing starting point and missing behavior | OAuth and server implications |
 | --- | --- | --- |
-| Server rail and persistent sidebar | Keep workspace identity, section visibility, badges, search, settings and call dock stable across all seven sections. Provide an accessible compact server rail on phones. | No new OAuth for navigation. Advertise section availability, operator configuration and account connection state separately. Check permissions again on open and on live changes. |
+| Feature rail and server switcher | Select the feature of the focused pane’s current tab. Keep workspace identity, badges, search, settings and call controls accessible across all seven features. Hide the desktop server list by default. Provide an accessible compact server rail on phones. | No new OAuth for navigation. Advertise section availability, operator configuration and account connection state separately. Check permissions again on open and on live changes. |
 | Chat & Calls | Combine DMs, channels, thread inbox, active rooms and ringing. Let a user keep reading while a meeting uses the same media controls. | No provider OAuth. Route each command to a workspace, conversation and call generation. Define behavior for an incoming call while already connected. |
 | Meetings | Reuse H01–H11 for agenda, lobby and follow-up. Add missing host controls to mute others, remove participants and lock entry with audited authorization. Include browser guest calls in the web release gate. Add an explicit link between a meeting, its sessions, permitted transcripts and notes. Decide reminders, attendance, recurrence and RSVPs. | Local meetings need no OAuth. Use Calendar consent only for external synchronization. Persist stable meeting/occurrence IDs, idempotent jobs and meeting-to-call associations. Never infer transcript access from attendance or send guest secrets to calendars by default. |
 | Board and Notes | Promote both addons, open cards and notes independently and link them to chats or meetings. Keep personal member notes private. | No OAuth for local objects. Store typed references, check access at render time, avoid leaking private titles and handle deleted targets. GitHub and Drive references follow their own grants. |
