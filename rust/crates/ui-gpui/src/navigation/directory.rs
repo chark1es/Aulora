@@ -47,7 +47,9 @@ impl Shell {
             INBOX => "For you, 4 items addressed to you",
             GENERAL => "general, unread",
             Tab(12) => "engineering, 2 mentions",
-            THEO => "Theo Park, online, 1 direct message",
+            Tab(15) => "Mira Solen, Online",
+            THEO => "Theo Park, Online, 1 direct message",
+            Tab(16) => "Nina Vale, Online",
             Tab(17) => "Liv Chen, Away",
             DESIGN if self.call => "design-review, call in progress",
             Tab(14) => "studio-leads, private",
@@ -85,39 +87,36 @@ impl Shell {
             Tab(17) => "liv",
             _ => "",
         };
-        item.when(!image.is_empty(), |x| {
-            x.aria_description(if image == "liv" { "Away" } else { "online" })
-                .child(presence(image, 5))
-        })
-        .when(image.is_empty(), |x| {
-            x.child(
-                icon(match route {
-                    INBOX => "at",
-                    Tab(14) => "lock",
-                    _ => "hash",
-                })
-                .text_color(c(t::TEXT_MUTED)),
-            )
-        })
-        .child(name)
-        .child(spacer())
-        .when(image == "liv", |x| x.child(label("Away")))
-        .when(route == GENERAL, |x| x.child(dot()))
-        .when(route == DESIGN && call, |x| {
-            x.child(icon("wave").text_color(c(t::SECONDARY)))
-        })
-        .when(matches!(route, INBOX | THEO | Tab(12)), |x| {
-            x.child(
-                badge(if route == INBOX {
-                    "4"
-                } else if route == THEO {
-                    "1"
-                } else {
-                    "2"
-                })
-                .mr(-s(1)),
-            )
-        })
+        item.when(!image.is_empty(), |x| x.child(presence(image, 5)))
+            .when(image.is_empty(), |x| {
+                x.child(
+                    icon(match route {
+                        INBOX => "at",
+                        Tab(14) => "lock",
+                        _ => "hash",
+                    })
+                    .text_color(c(t::TEXT_MUTED)),
+                )
+            })
+            .child(name)
+            .child(spacer())
+            .when(image == "liv", |x| x.child(label("Away")))
+            .when(route == GENERAL, |x| x.child(dot()))
+            .when(route == DESIGN && call, |x| {
+                x.child(icon("wave").text_color(c(t::SECONDARY)))
+            })
+            .when(matches!(route, INBOX | THEO | Tab(12)), |x| {
+                x.child(
+                    badge(if route == INBOX {
+                        "4"
+                    } else if route == THEO {
+                        "1"
+                    } else {
+                        "2"
+                    })
+                    .mr(-s(1)),
+                )
+            })
     }
     fn directory_filter(&self, tab: Tab, w: &Window, cx: &App) -> Div {
         div()

@@ -139,9 +139,6 @@ fn actual_state(a: &Value, role: &str) -> String {
     if let Some(v) = a["value"].as_str() {
         states.push(if v.is_empty() { "empty" } else { v });
     }
-    if let Some(v @ ("online" | "Away" | "offline")) = a["description"].as_str() {
-        states.push(v);
-    }
     if states.is_empty() {
         "-".to_string()
     } else {
@@ -162,6 +159,9 @@ fn check_control(actual: &mut BTreeMap<&str, &Value>, line: &str, parts: &[&str]
         "{state} {id}"
     );
     assert_eq!(a["role"], role, "{state} {id}");
+    if matches!(id, "Mira Solen" | "Theo Park" | "Nina Vale" | "Liv Chen") {
+        assert!(a["description"].is_null(), "{state} {id} repeats presence");
+    }
     check_actions(a, actions, state, id);
     let expected_state = expected_state(description, parts);
     let actual_state = actual_state(a, role);

@@ -17,6 +17,8 @@ captures put it over the title-bar switcher.
 
 - The 32 px close slot contains a 28 × 28 px target with a 4 px inset.
   The × stays 12 px. Liv Chen’s visible and accessible status is Away.
+  Both directories put presence only in the accessible name. Mira, Theo
+  and Nina are Online. Theo’s unread count follows his status.
   The `AWAY` token retains the amber crescent’s `#f5c565` fill.
 - Enabled history buttons use muted ink. Disabled history buttons, empty
   Send and unavailable formatting buttons use `CONTROL` (`#878791`).
@@ -24,12 +26,15 @@ captures put it over the title-bar switcher.
   the shell’s Read only state. Undo, Redo and the other six formatting
   buttons expose disabled state and no activation. The group and each button
   explain “Read only. Editing isn't available for this document.”
-  Insert link makes no announcement.
+  Insert link makes no announcement. Mod+K opens Jump from the paper
+  and toolbar even with selected text. Both tasks are disabled and skip Tab.
 - Formatting has one Tab stop per view. Left and Right wrap through the
   controls, including disabled buttons. Home and End reach the edges.
-  Tab returns to the last enabled item in Editing or the last visited
-  button in Read only, starting at Undo. Message actions and the composer
-  retain separate stops because neither has a toolbar role in 01g.
+  In Read only, Tab returns to the last visited button, starting at Undo.
+  GPUI supports read-only documents. Only 01g offers Editing.
+  A future Rust Editing mode must implement and test re-entry that skips
+  disabled Redo and restores the last enabled item. Message actions and the
+  composer retain separate stops because neither has a toolbar role in 01g.
 
 ## Visible differences
 

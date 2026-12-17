@@ -30,9 +30,9 @@ shift-tab · 12 members
 shift-tab · Channel details
 shift-tab · Toggle conversations
 shift-tab · Liv Chen, Away
-shift-tab · Nina Vale
-shift-tab · Theo Park, online, 1 direct message
-shift-tab · Mira Solen
+shift-tab · Nina Vale, Online
+shift-tab · Theo Park, Online, 1 direct message
+shift-tab · Mira Solen, Online
 shift-tab · New message
 shift-tab · Direct messages
 shift-tab · studio-leads, private

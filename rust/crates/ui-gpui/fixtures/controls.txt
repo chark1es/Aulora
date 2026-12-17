@@ -87,10 +87,10 @@ product|Button|FC|unselected
 studio-leads|Button|FC|unselected|studio-leads, private
 Direct messages|Button|FC|expanded
 New message|Button|F|-
-Mira Solen|Button|FC|unselected-online
-Theo Park|Button|FC|unselected-online|Theo Park, online, 1 direct message
-Nina Vale|Button|FC|unselected-online
-Liv Chen|Button|FC|unselected-Away|Liv Chen, Away
+Mira Solen|Button|FC|unselected|Mira Solen, Online
+Theo Park|Button|FC|unselected|Theo Park, Online, 1 direct message
+Nina Vale|Button|FC|unselected|Nina Vale, Online
+Liv Chen|Button|FC|unselected|Liv Chen, Away
 [generalTabs]
 tab.0|Tab|FC|selected|general
 close.0|Button|FC|-|Close general
