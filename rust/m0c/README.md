@@ -87,33 +87,41 @@ effect. The launch server and final 1.x bridge remain later work.
 
 - A verified factor stays active even if the account flag is false. As in
   Better Auth, an absent or null verification flag on an existing row
-  means verified. Explicit false preserves the sealed enrollment as pending
+  means verified. The report’s `source_legacy` field describes this source
+  flag. The restored `factorState` comes from Postgres.
+  Explicit false preserves the sealed enrollment as pending
   and inactive. An enabled account with a pending or absent factor requires
   recovery. No factor and no enabled flag means disabled. Missing or null failure
   counts default to zero and missing lock deadlines to null. Existing
   counters and deadlines survive the restore.
 - The owner's Better Auth JWT calls the public `members:ban` mutation.
-  The archive contains 100 identities, 78 memberships and 23 audit events.
-  Three non-members have no ban. The owner kicks 058, bans 059 for one
-  second at 11:59:58 UTC, and switches to invite-only signup before 060
-  registers. The fixture calls the tagged
-  prune function at the verification clock and checks that 059’s ban is gone.
-  User 060 never redeems an invite.
-  The importer keeps every ban by document ID, including optional reasons
+  The archive contains 100 identities, 77 memberships and 24 audit events.
+  The owner bans 057 and 059 for one second at 11:59:58 UTC. At noon
+  the fixture prunes only 059’s row. It exports 057’s expired row intact
+  and checks that both evaluators treat it as inactive. The owner kicks 058
+  and switches to invite-only signup before 060 registers without redeeming
+  an invite.
+  All four non-members fail the public download membership check. An
+  explicit channel grant to send messages also fails for 060.
+  The importer keeps all 21 bans by document ID, including optional reasons
   and expiries. Any unexpired or permanent row makes the ban active.
   It compares each actor, timestamp, reason and expiry with the snapshot.
   Reported issue times allow the same two milliseconds of source clock
-  drift as the oracle. Retained temporary bans must last exactly one hour.
-- The oracle exercises implicit everyone membership, a keyless Administrator
-  role, competing role masks, member overrides and removed members.
-  Both member and role overrides grant Administrator at category and
-  channel scope. The private channel refers to a deleted category.
-  After the real ban mutation removes 081, the fixture recreates stale
-  moderator and private memberships for this one banned account. Tagged
-  role, override and private checks allow 081. Both the ban check and
-  `files:authorizeDownload` deny 081. The other download denials cover
-  18 private non-readers and a public ViewChannel denial for 043.
-  The fixture checks the precise reason for each of the 20 denials.
+  drift as the oracle. The ten active temporary bans last one hour each.
+- The oracle exercises a keyless Administrator role, competing role masks,
+  member overrides and removed members. Both member and role overrides
+  grant Administrator at category and channel scope. The private channel
+  refers to a deleted category. Reader 021 has no explicit roles and
+  relies on implicit `@everyone` for ViewChannel. Reader 023 has a channel
+  denial that still applies without the parent. They get opposite results
+  for both private access and download of file 021.
+- After the real ban mutation removes 081, the fixture inserts stale
+  moderator and private memberships. This synthetic state isolates the
+  download ban gate. The v1.9.1 ban path cannot produce it. Tagged role,
+  override and private checks allow 081. Both the ban check and
+  `files:authorizeDownload` deny 081. The fixture checks all 20 download
+  denials by reason, including 13 private non-readers, four non-members,
+  the active ban and ViewChannel denials for 023 and 043.
 - At cursor 50 the harness changes an email. The original manifest rejects
   the new digest. With a matching replacement manifest the database rejects
   the changed export. Both probes must leave 50 identities and cursor 50.
