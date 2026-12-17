@@ -182,7 +182,9 @@ def answers(stack, refs, fixture):
             channel = refs["restricted" if group == "private" else "channel"]
             reply = call(stack, "judge", userId=uid, group=group, channelId=channel)
             reply["fresh"] = "mutation"
-        check(abs(reply["at"] - at) <= 2, "source clock drift")
+        check(
+            abs(reply["at"] - at) <= 2, f"source clock drift {i}: {reply['at']} vs {at}"
+        )
         result[i] = {
             "case": case,
             "source": int(reply["at"]),

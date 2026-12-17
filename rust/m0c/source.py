@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import time
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from urllib.request import urlopen
 
 from fixture import CLOCK, HERE, PROVIDER
@@ -137,12 +138,30 @@ class Stack:
         self.set_clock(CLOCK)
 
     def set_clock(self, stamp):
-        pending = self.clock.with_suffix(".next")
-        pending.write_text(stamp.replace("T", " ").rstrip("Z"))
-        pending.replace(self.clock)
-        if self.reference:
-            self.reference.set_clock(self.clock.read_text())
-        time.sleep(0.5)
+        from seed import call
+
+        value = stamp.replace("T", " ").rstrip("Z")
+        # Keep changes atomic and on the guest filesystem. Docker Desktop
+        # can delay visibility of a host-side bind mount replacement.
+        self.compose(
+            "exec",
+            "-T",
+            "convex",
+            "sh",
+            "-ec",
+            'echo "$1" > /tmp/next-clock && mv /tmp/next-clock /tmp/identity-clock',
+            "sh",
+            value,
+        )
+        expected = int(
+            datetime.fromisoformat(value).replace(tzinfo=UTC).timestamp() * 1000
+        )
+        for _ in range(30):
+            current = int(call(self, "clock"))
+            if abs(current - expected) <= 2:
+                return
+            time.sleep(0.1)
+        raise ValueError(f"clock reset failed {current} vs {expected}")
 
     def deploy(self):
         env = {
