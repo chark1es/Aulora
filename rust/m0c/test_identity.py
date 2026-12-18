@@ -104,6 +104,8 @@ class FixtureTests(unittest.TestCase):
             ("target", "accounts"),
             ("target", "digests"),
             ("target", "policy"),
+            ("target", "recordArrays"),
+            ("export", "recordArrays"),
             ("export", "tag"),
         ]:
             report = json.loads(path.read_text())[0]

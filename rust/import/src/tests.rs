@@ -1,7 +1,7 @@
 use super::*;
 
 fn export() -> V {
-    json!({
+    let mut data = json!({
         "manifest": {
             "version": 1, "tag": "v1.9.1", "revision": "2eac65994ff083c7218125af9ad9dea2b892b382",
             "provider": {"name":"Ridgeline","issuer":ISSUER}, "externalObjects": 0,
@@ -10,6 +10,9 @@ fn export() -> V {
                 "_components/betterAuth/twoFactor":1, "members":1, "memberRoles":1,
                 "bans":1, "server.ownerIds":1, "roles":1, "channels":1, "categories":1,
                 "channels.overrides":1, "categories.overrides":1, "channelMembers":1,
+                "messages.attachmentIds":1, "messages.mentionUserIds":1,
+                "messages.broadcastDirectUserIds":1, "messages.mentionChannelIds":1,
+                "messages.mentionCategoryIds":1, "messages.replyParticipantIds":1,
                 "messages":1, "files":1, "_storage":1
             }
         },
@@ -19,8 +22,22 @@ fn export() -> V {
             "categories":[{"_id":"g","overrides":[{}]}]
         },
         "accounts":[{"owner":true,"member":true,"credential":{},"factor":{},"roles":["r"],"bans":[{}]}],
-        "records":[{"kind":"bodies"},{"kind":"files","data":{"bytes":"YQ=="}}]
-    })
+        "records":[
+            {"id":"body","kind":"bodies","data":{
+                "_id":"m","attachmentIds":["f"],"mentionUserIds":["u"],
+                "broadcastDirectUserIds":["u"],"mentionChannelIds":["c"],
+                "mentionCategoryIds":["g"],"replyParticipantIds":["u"]
+            }},
+            {"id":"file","kind":"files","data":{"_id":"f","bytes":"YQ=="}}
+        ]
+    });
+    pin_arrays(&mut data);
+    data
+}
+
+fn pin_arrays(data: &mut V) {
+    let rows = data["records"].as_array().unwrap();
+    data["manifest"]["recordArrays"] = json!(collections::inventory(rows).unwrap());
 }
 
 fn rehashed(data: &V) -> Result<V> {
@@ -85,6 +102,7 @@ fn empty_export() -> V {
         "roles":[], "channels":[{"_id":"c","overrides":[]}], "categories":[], "channelMembers":[]
     });
     data["manifest"]["counts"] = json!({"channels":1,"roles":0});
+    pin_arrays(&mut data);
     data
 }
 
@@ -133,5 +151,68 @@ async fn empty_restore_commits_policy_and_resumes() -> Result<()> {
     query(&format!("DROP SCHEMA {schema} CASCADE"))
         .execute(&admin)
         .await?;
+    Ok(())
+}
+
+#[test]
+fn rehashed_message_array_truncations_fail() {
+    for field in [
+        "attachmentIds",
+        "mentionUserIds",
+        "broadcastDirectUserIds",
+        "mentionChannelIds",
+        "mentionCategoryIds",
+        "replyParticipantIds",
+    ] {
+        let mut data = export();
+        data["records"][0]["data"][field] = json!([]);
+        assert_eq!(
+            rehashed(&data).unwrap_err().to_string(),
+            format!("inventory mismatch for messages.{field}")
+        );
+        data["records"][0]["data"]
+            .as_object_mut()
+            .unwrap()
+            .remove(field);
+        assert!(rehashed(&data).is_err());
+    }
+}
+
+#[test]
+fn equal_counts_cannot_move_an_attachment() -> Result<()> {
+    let mut data = export();
+    let second = json!({"id":"other","kind":"bodies","data":{
+        "_id":"m2","attachmentIds":[],"mentionUserIds":[]
+    }});
+    data["records"].as_array_mut().unwrap().push(second);
+    data["manifest"]["counts"]["messages"] = json!(2);
+    pin_arrays(&mut data);
+    rehashed(&data)?;
+    data["records"][0]["data"]["attachmentIds"] = json!([]);
+    data["records"][2]["data"]["attachmentIds"] = json!(["f"]);
+    assert_eq!(
+        rehashed(&data).unwrap_err().to_string(),
+        "record array mismatch"
+    );
+    data["records"][2]["data"]["attachmentIds"] = json!(["missing"]);
+    assert_eq!(
+        rehashed(&data).unwrap_err().to_string(),
+        "unknown attachment"
+    );
+    Ok(())
+}
+
+#[test]
+fn optional_arrays_may_be_absent_but_must_match_the_source() -> Result<()> {
+    let mut data = export();
+    let row = data["records"][0]["data"].as_object_mut().unwrap();
+    row.remove("replyParticipantIds");
+    data["manifest"]["counts"]["messages.replyParticipantIds"] = json!(0);
+    pin_arrays(&mut data);
+    rehashed(&data)?;
+    for value in [json!([]), V::Null, json!([42])] {
+        data["records"][0]["data"]["replyParticipantIds"] = value;
+        assert!(rehashed(&data).is_err());
+    }
     Ok(())
 }

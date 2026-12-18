@@ -94,21 +94,24 @@ async fn check_recovery(pool: &PgPool, id: &str, keys: &V) -> Result<()> {
     Ok(())
 }
 
-async fn records(pool: &PgPool, keys: &V) -> Result<(V, V)> {
+async fn records(pool: &PgPool, keys: &V) -> Result<(V, V, String)> {
     let mut files = json!({});
     let mut results = json!({});
-    let rows: Vec<(String, String)> =
-        sqlx::query_as("SELECT id,envelope::text FROM sealed_records ORDER BY id")
+    let mut restored = Vec::new();
+    let rows: Vec<(String, String, String, String)> =
+        sqlx::query_as("SELECT id,source_id,kind,envelope::text FROM sealed_records ORDER BY id")
             .fetch_all(pool)
             .await?;
-    for (id, row) in rows {
+    for (id, source, kind, row) in rows {
         let item: V = serde_json::from_str(&row)?;
         results[&id] = crypto::open(keys, &item)?;
-        if id.starts_with("file") {
+        ensure!(item["_id"] == source, "wrong restored source ID");
+        restored.push(json!({"id":id, "kind":kind, "data":item}));
+        if kind == "files" {
             files[id] = item;
         }
     }
-    Ok((results, files))
+    Ok((results, files, collections::inventory(&restored)?))
 }
 
 pub async fn run(pool: &PgPool, data: &V, hash: &str) -> Result<()> {
@@ -117,9 +120,13 @@ pub async fn run(pool: &PgPool, data: &V, hash: &str) -> Result<()> {
     let cases: V = serde_json::from_slice(&fs::read("cases.json")?)?;
     let ms = cases["clock"].as_u64().context("clock")?;
     let (comparisons, users) = users(pool, data, &keys, ms).await?;
-    let (digests, files) = records(pool, &keys).await?;
+    let (digests, files, arrays) = records(pool, &keys).await?;
+    ensure!(
+        arrays == data["manifest"]["recordArrays"],
+        "restored record array mismatch"
+    );
     let policy = policy::decisions(pool, &users, &files, &cases).await?;
-    let report = json!({"counts":counts,"accounts":comparisons,"digests":digests,"policy":policy,"clock":ms});
+    let report = json!({"recordArrays":arrays,"counts":counts,"accounts":comparisons,"digests":digests,"policy":policy,"clock":ms});
     fs::write("verified.json", serde_json::to_vec(&report)?)?;
     Ok(())
 }

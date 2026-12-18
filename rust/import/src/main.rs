@@ -1,4 +1,5 @@
 //! Isolated, fail-closed restore of the tagged Identity-100 logical export.
+mod collections;
 mod crypto;
 mod policy;
 mod protections;
@@ -90,7 +91,9 @@ fn validate(data: &V) -> Result<()> {
     let counts = &m["counts"];
     ensure!(counts.is_object());
     identities(counts, array(data, "accounts")?)?;
-    records(counts, array(data, "records")?)?;
+    let rows = array(data, "records")?;
+    records(counts, rows)?;
+    collections::validate(m, rows)?;
     for kind in POLICY {
         let rows = array(&data["policy"], kind)?;
         check_count(counts, kind, rows.len())?;

@@ -105,11 +105,29 @@ def records(tables, objects, refs):
     check(not objects, "unreferenced storage")
 
 
+MESSAGE_ARRAYS = (
+    "attachmentIds", "mentionUserIds", "broadcastDirectUserIds",
+    "mentionChannelIds", "mentionCategoryIds", "replyParticipantIds",
+)
+
+
+def record_inventory(tables, refs):
+    inventory = {}
+    for kind, table in (("bodies", "messages"), ("files", "files")):
+        rows = index(tables[table], "_id")
+        for name, rid in refs[kind].items():
+            fields = {key: value for key, value in rows[rid].items() if isinstance(value, list)}
+            inventory[name] = [kind, rid, fields]
+    return sha256(canonical(inventory)).hexdigest()
+
+
 def inventory_counts(tables):
     counts = {key: len(value) for key, value in tables.items() if value}
     counts["server.ownerIds"] = len(tables["server"][0]["ownerIds"])
     for name in ("categories", "channels"):
         counts[name + ".overrides"] = sum(len(row["overrides"]) for row in tables[name])
+    for name in MESSAGE_ARRAYS:
+        counts["messages." + name] = sum(len(row.get(name, [])) for row in tables["messages"])
     return counts
 
 
@@ -132,6 +150,7 @@ def export(stack, refs, digest):
         "provider": PROVIDER,
         "snapshot": sha256(archive.read_bytes()).hexdigest(),
         "counts": counts,
+        "recordArrays": record_inventory(tables, refs),
         "externalObjects": 0,
         "storage": "Convex local",
         "component": "typed-lockout-fields",

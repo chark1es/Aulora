@@ -42,6 +42,17 @@ inventory also describes source-only tables such as sessions and audit logs.
 Those rows stay behind. Counts detect truncation against the original
 inventory. They cannot authenticate a rewritten inventory.
 
+The tagged messages include required `attachmentIds` and `mentionUserIds`
+and optional `broadcastDirectUserIds`, `mentionChannelIds`,
+`mentionCategoryIds` and `replyParticipantIds`. Files have no array fields.
+The manifest counts each field and hashes a canonical map from logical
+record IDs to kind, native ID and ordered arrays. An omitted optional field
+differs from an empty list. The importer checks string IDs, resolves every
+attachment against exported files and rejects unexpected arrays. It checks
+the map before writing and reconstructs it from Postgres during verification.
+Moving a file to a different message changes the digest even when counts
+and decrypted bytes match.
+
 A real export still needs a reader for the actual source version and revision,
 a mapping for the deployment’s identity provider and a transfer and
 verification path for external objects. The importer requires the pinned

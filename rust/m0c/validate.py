@@ -4,7 +4,7 @@ import re
 from collections import Counter
 
 from fixture import NOW, PROVIDER, verified
-from snapshot import AUTH, check
+from snapshot import AUTH, MESSAGE_ARRAYS, check
 from source import REV, TAG
 
 BUILD = ["cargo", "build", "--locked", "--release", "-p", "aulora-import"]
@@ -84,6 +84,7 @@ def validate_export(manifest, digest):
         "categories.overrides": 23,
         "channels.overrides": 27,
         "messages": 100,
+        **{"messages." + field: 50 if field == "attachmentIds" else 0 for field in MESSAGE_ARRAYS},
         "files": 50,
         "_storage": 50,
         AUTH + "user": 100,
@@ -93,7 +94,7 @@ def validate_export(manifest, digest):
         **POLICY_COUNTS,
     }
     check(expected.items() <= manifest["counts"].items(), "wrong inventory")
-    for field in ("sha256", "snapshot"):
+    for field in ("sha256", "snapshot", "recordArrays"):
         check(valid_digest(manifest.get(field)), "invalid digest")
 
 
@@ -205,5 +206,6 @@ def verify_run(report):
         r["id"]: {"digest": r["digest"], "version": r["version"]}
         for r in report["sourceDigests"]
     }
+    check(target["recordArrays"] == report["export"]["recordArrays"], "record array mismatch")
     check(target["digests"] == expected, "plaintext or version mismatch")
     validate_policy(report, fixture)
