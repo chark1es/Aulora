@@ -1,7 +1,7 @@
 Linux GPUI test window, 1440 x 900, 1x. Synthetic inputs only.
 cargo test --locked --workspace --all-targets -- --nocapture
-Build commit db764514e6d8c6c9a056dac208b2b4d788d0cc6f
-Inputs commit e4d04c09dc18ff5752dad95698cb3cd76d391e07
+Build commit 1c8459dbb8eeadd16477cf6154dee685cf4bea62
+Inputs commit ea5376282182dc594f07d5fc0d62111eec1517dc
 
 initial: 115 controls, 97 tab stops
 servers: 119 controls, 101 tab stops
@@ -63,7 +63,7 @@ One polite status change for F8. No change for F9 or repeated triggers.
 Inactive close overlay retained its 28 px target and closed the intended tab.
 No native reader, speech, presentation timing or platform IME results.
 
-The eighteen live Design GPUI cases passed. They cover echo reconciliation,
+The 27 scripted live Design GPUI cases passed. They cover echo reconciliation,
 retry after rejection, snapshot replacement, connection announcements,
 denial, acknowledgement outside the tail, uncertain sends and preservation
 of a conflicting draft beside historical content.
@@ -84,6 +84,23 @@ count, kept the New line, and the next arrival followed the tail. After
 reading, a new unread run moved the New line to its first message. The
 count reads "1 new message" and caps at "99+ new messages". Five incoming
 messages and one local echo produced one polite five-message update.
-The separate ignored screenshot tests passed. All three offline PNGs and
-the five earlier live captures matched their checked-in bytes. The unread
-and divider captures were re-recorded for the graphite jump label.
+Two Design tabs shared the unread count and New divider. Reading from
+either view cleared the count. Leaving the last visible view removed the
+divider. Hidden tabs and other servers did not advance the read position.
+The polite status exposed matching label and value for arrivals, including
+a message sent by the same author on a different device.
+
+An overlapping snapshot retained the anchor, focus, divider and pending
+announcement. A gap resumed at the first available message and announced
+24 new rows. Resizing the split and prepending history preserved the same
+message at a 9 px offset. A visible or keyboard-focused last message
+followed arrivals even with unmeasured history. Send and manual retry
+revealed the queued message. Retry preserved focus on the moved row.
+
+In a separate faults.py run with PostgreSQL 17.11, Theo committed C while
+Mira retried A after B. Both the server and the GPUI sender ordered the
+messages B, C, A. The retry kept keyboard focus after confirmation.
+The two ignored screenshot tests passed separately. The three offline
+PNGs matched their checked-in bytes. Of the seven live captures, only
+the divider changed. The queued local message now follows all three
+incoming messages.
