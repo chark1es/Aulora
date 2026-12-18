@@ -194,7 +194,7 @@ async fn write(
 
 const READ_LIMIT: Duration = Duration::from_secs(8);
 
-fn refresh_deadline(ready: bool, msg: &Option<Reply>, outbox: &Outbox) -> bool {
+fn refresh_deadline(worker: &Worker, ready: bool, msg: &Option<Reply>) -> bool {
     if !ready {
         return matches!(
             msg,
@@ -202,7 +202,13 @@ fn refresh_deadline(ready: bool, msg: &Option<Reply>, outbox: &Outbox) -> bool {
         );
     }
     // An ingress may answer Ping itself while the upstream is stalled.
-    msg.is_some() || !outbox.lock().unwrap().awaiting_reply()
+    match msg {
+        None => !worker.outbox.lock().unwrap().awaiting_reply(),
+        Some(Reply::Event(row)) => Some(row.seq) > worker.cursor,
+        Some(Reply::Snapshot { head, .. }) => Some(*head) > worker.cursor,
+        Some(Reply::Ready { .. }) => false,
+        Some(_) => true,
+    }
 }
 
 async fn read(
@@ -321,7 +327,7 @@ impl Worker {
                     }
                     msg=read(&mut ws)=>{
                         let msg = msg?;
-                        if refresh_deadline(ready, &msg, &self.outbox) {
+                        if refresh_deadline(self, ready, &msg) {
                             deadline = tokio::time::Instant::now() + READ_LIMIT;
                             pinged = false;
                         }
@@ -363,7 +369,7 @@ impl Worker {
     async fn handle(&mut self, msg: Reply, ready: &mut bool) -> Result<bool> {
         match msg {
             Reply::Ready { cursor } => {
-                ensure!(self.cursor == Some(cursor));
+                ensure!(!*ready && self.cursor == Some(cursor));
                 self.outbox.lock().unwrap().authorize()?;
                 *ready = true;
                 if self.measure {

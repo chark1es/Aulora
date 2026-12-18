@@ -220,6 +220,7 @@ impl Journal {
         ensure!(!self.denied);
         let mut next = self.entries.clone();
         let mut position = next.len();
+        let mut retry_at = None;
         if let Some(old) = replace {
             let index = next
                 .iter()
@@ -232,8 +233,12 @@ impl Journal {
                         )
                 })
                 .ok_or_else(|| anyhow::anyhow!("invalid retry"))?;
-            next.remove(index);
-            position = if old == id { index } else { next.len() };
+            let prior = next.remove(index);
+            position = next.len();
+            if old == id {
+                position = index;
+                retry_at = prior.retry_at;
+            }
         }
         ensure!(next.len() < 32 && !next.iter().any(|e| e.cmd.id == id));
         // Zero is local only. Bind a server epoch durably before first transmission.
@@ -243,7 +248,7 @@ impl Journal {
             Entry {
                 cmd,
                 state: State::Queued,
-                retry_at: None,
+                retry_at,
                 sent_here: false,
             },
         );
@@ -353,7 +358,9 @@ impl Journal {
             }
             self.entries[i].state = state;
             self.entries[i].sent_here = false;
-            self.entries[i].retry_at = None;
+            if state != State::Absent {
+                self.entries[i].retry_at = None;
+            }
         } else {
             self.entries.remove(i);
         }
