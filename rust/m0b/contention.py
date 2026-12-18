@@ -99,30 +99,37 @@ def stage(windows, arrival):
 
 
 def summary(windows, strict):
-    contended = any(w.contended for w in windows)
+    failures = sum(w.contended for w in windows)
+    warnings = sum(w.warned for w in windows)
     total = sum(w.receiver_total + w.xvfb_total for w in windows)
     if strict and not total:
         raise ValueError("instrumentation not ready, no runnable wait recorded")
-    if contended and strict:
+    if failures and strict:
         raise ValueError("contended receiver or display path, stop competing CPU workloads and rerun")
     return {
-        "contended": contended,
-        "warned": not contended and any(w.warned for w in windows),
+        "contended": failures > 0,
+        "warned": not failures and warnings > 0,
         "instrumentation_ready": total > 0,
         "intervals": len(windows),
-        "contended_intervals": sum(w.contended for w in windows),
-        "warning_intervals": sum(w.warned for w in windows),
+        "contended_intervals": failures,
+        "warning_intervals": warnings,
         "thread_wait_limit_percent": THREAD_LIMIT,
         "path_wait_limit_percent": PATH_LIMIT,
         "path_warning_percent": PATH_WARNING,
         "path_peak_percent": max(w.path_percent for w in windows),
-        "receiver_peak_percent": max(w.receiver_max * 100 / w.duration for w in windows),
-        "xvfb_peak_percent": max(w.xvfb_max * 100 / w.duration for w in windows),
-        "thread_wait_max_ns": max(max(w.receiver_max, w.xvfb_max) for w in windows),
+        **wait_peaks(windows),
         "total_wait_ns": total,
         "sampled_ns": sum(w.duration for w in windows),
         "load1_peak": max(w.load for w in windows),
         "cpu_count": windows[0].cpus,
+    }
+
+
+def wait_peaks(windows):
+    return {
+        "receiver_peak_percent": max(w.receiver_max * 100 / w.duration for w in windows),
+        "xvfb_peak_percent": max(w.xvfb_max * 100 / w.duration for w in windows),
+        "thread_wait_max_ns": max(max(w.receiver_max, w.xvfb_max) for w in windows),
     }
 
 
