@@ -45,7 +45,7 @@ class Contention(unittest.TestCase):
         self.check_capture(5, False)
 
     def test_contended_over_threshold(self):
-        self.check_capture(6, True)
+        self.check_capture(7, True)
 
     def test_only_non_linux_reference_can_omit_schedstat(self):
         log = {"delivery": [["id", "1", "125"]]}
@@ -94,12 +94,11 @@ class Contention(unittest.TestCase):
         worst = Interval(9014608133, 750710538, 55168304, 191827827, 71359688, 71359688, 4.51, 14)
         report = summary([first, worst], False)
         self.assertAlmostEqual(report["path_peak_percent"], 35.058455, places=6)
-        self.assertEqual(report["contended_intervals"], 2)
-        with self.assertRaisesRegex(ValueError, "contended"):
-            summary([first], True)
+        self.assertEqual(report["contended_intervals"], 1)
+        self.assertTrue(summary([first], True)["warned"])
 
     def test_warning_and_thread_only_failure(self):
-        for wait, warned, contended in [(4, False, False), (5, True, False), (6, False, True)]:
+        for wait, warned, contended in [(3, False, False), (4, True, False), (7, False, True)]:
             rows = [[0, "1:9:0", "-", 0, 4], [100, f"1:9:{wait}", "-", 0, 4]]
             report = summary(intervals(rows, 1, 99, diagnostic=False), False)
             self.assertEqual((report["warned"], report["contended"]), (warned, contended))

@@ -48,7 +48,7 @@ fn check_retry(open: &impl Fn() -> Result<Journal>) -> Result<()> {
     Ok(())
 }
 
-fn profile() -> PathBuf {
+pub(super) fn profile() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target")
         .join(format!("journal-{:032x}", rand::random::<u128>()))

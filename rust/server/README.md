@@ -74,21 +74,37 @@ lifetime wait. The shorter period reduces exposure to exits, but misses
 wait after the final observation, workers born and gone between samples
 and potentially reuse within one clock tick. Reads are sequential.
 
-For every interval overlapping first delivery through last display, divide
-the sum of all receiver and Xvfb wait deltas by elapsed time. **Above 10%
-aggregate or above 5% on any thread flags contention.** At 5% aggregate
-or higher, intervals below both failure limits warn. Repeat warned and
-flagged diagnostics on a quieter host. Strict provenance recomputes the
-signal and rejects flagged runs, as does reference reduction. Same-checkout
-GPUI tests and Xvfb captures have a 180-second lock timeout.
+The screening budget uses a 60 Hz frame period (16.67 ms) as a unit.
+Over the nominal 500 ms sample, one thread runnable but unscheduled
+for one frame period warns (1/30 of elapsed time) and two periods flag
+contention (2/30). Scale both to actual elapsed time. These are sensitivity
+budgets, not measured latency breakpoints. Parallel waits across workers
+can overlap, so the aggregate remains descriptive and has no cutoff.
+No sampled thread is assumed to be on the critical path.
 
-Delivery, raster and display can wait in sequence. The aggregate captures
-distributed delay, though parallel waits can overlap. It is a conservative
-screen, not a latency attribution. In the archived Theo → Mira run at
-`5779f62d`, (191827827 + 71359688) / 750710538 = 35.06%, and 24 intervals
-exceeded 10%. Even the first delivery reached 11.96% with no thread above
-4.85%. The 5% thread limit catches a single stage consuming half the path
-budget. The warning starts at the same fraction to surface smaller bursts.
+Local diagnostics, including CI executable checks, record both severities.
+Strict verification of the committed pair and reference reduction reject
+contention. Same-checkout GPUI tests and captures use a 180-second lock.
+
+### Trial registration and backend traces
+
+Run at least three trials in each direction on the final build, continuing
+until each has a complete capture with working instrumentation and no
+warnings or flags. Retain the **first** such capture regardless of latency.
+Count every failed or interrupted attempt. Report completion counts and
+every completed p95 in attempt order. The harness creates a numbered
+directory under `target/m0b/<commit>/<sender>` before each build and prints
+the running selection. Keep sanitized CSV files from failures. Never copy
+raw stderr, database logs, profiles or tokens into the archive.
+
+For the backend investigation use a dedicated Docker postgres:17.11
+container with `-c log_min_duration_statement=10 -c log_checkpoints=on
+-c log_lock_waits=on` and set M0B_PG_CONTAINER to its ID. The diagnostic
+records server stderr arrival and commit times, database slow statements,
+checkpoint and lock events, pg_stat_activity and sampled CPU and runnable
+wait counters for server threads and Postgres processes. The backend clock
+rows pair Host monotonic and Unix nanoseconds. The server timestamps mark
+log receipt. Short-lived tasks and sub-sample waits can escape sampling.
 
 The report includes peak path and per-process thread percentages, interval
 counts by severity, maximum thread wait, total wait, sampled duration,
@@ -133,6 +149,17 @@ the client restores and sends the original operation.
 Offline operations bind the server epoch durably before their first send.
 Restart restores the same origin, body, state, ID and any bound epoch. Cursor and projection live in memory. A process restart
 loads a fresh tail. A transport reconnect resumes at the last applied sequence.
+On Ready, the worker immediately replays outstanding operations in journal
+order. New entries send immediately and retries share one 600–800 ms
+deadline. Welcome, Ready and session inactivity each have an eight-second
+limit. Idle sessions ping halfway through. A Pong cannot extend a pending
+operation by itself. Run `python -B m0b/faults.py` on a fresh database to
+exercise all three stalls and an interrupted batch.
+
+M2 should add a durable per-author, per-device sequence to detect gaps
+across overlapping connections. This requires a server policy for device
+resets, abandoned operations and multiple devices. M0b keeps Send unchanged
+and orders retries from one journal. It cannot impose a global author order.
 The surrounding server switcher, channels and account UI remain fixtures.
 Your own messages show Waiting to send while there is no session and
 Sending… until an Ack or echo confirms them. If saving a server response

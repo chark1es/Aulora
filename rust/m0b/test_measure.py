@@ -97,8 +97,13 @@ class Evidence(unittest.TestCase):
             proxy.attempt(dict(frame, epoch=43))
         proxy.attempt(frame)
         self.assertFalse(proxy.drop(ack))
-        with self.assertRaises(ValueError):
-            proxy.attempt(frame)
+        proxy.attempt(frame)
+        self.assertEqual(len(proxy.attempts[ids[9]]), 3)
+        self.assertIn("reject,-,changed retry", proxy.log.getvalue())
+        retry = {"id": ids[0], "body": ids[0], "epoch": 42}
+        proxy.attempt(retry)
+        proxy.attempt(retry)
+        self.assertEqual(len(proxy.attempts[ids[0]]), 2)
 
     def test_observer_clock_brackets_denials_and_retries(self):
         from reduce import check_denials

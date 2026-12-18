@@ -6,6 +6,7 @@ import subprocess
 from hashlib import sha256
 from pathlib import Path
 
+from attempts import attempts, series
 from contention import verify_contention
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -76,7 +77,7 @@ def check_manifest(build, manifest):
 
 
 def verify_run(sender, local=False, strict=False):
-    out = ROOT / ("target/m0b" if local else REPORT) / sender
+    out = attempts(series(clean_revision(), sender))[-1] if local else ROOT / REPORT / sender
     source = ((out / "build.json").read_text() if local
               else git("show", f"HEAD:rust/{REPORT}/{sender}/build.json"))
     build = json.loads(source)
@@ -119,7 +120,7 @@ def verify(strict=False, local_capture=None):
             raise ValueError(f"stale M0b evidence since {base}")
     if local_capture:
         # A different build host cannot reproduce path-dependent debug binaries.
-        manifest = verify_run(local_capture, local=True, strict=strict)
+        manifest = verify_run(local_capture, local=True, strict=False)
     verify_executables(manifest["binaries"], strict)
     print(f"archived build {revision}, verified executables for {manifest['commit']}")
 

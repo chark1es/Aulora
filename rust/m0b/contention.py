@@ -4,9 +4,9 @@ from itertools import pairwise
 from math import isfinite
 from typing import NamedTuple
 
-THREAD_LIMIT = 5
-PATH_LIMIT = 10
-PATH_WARNING = 5
+# One and two 60 Hz frame periods per nominal half-second sample.
+THREAD_WARNING = 100 / 30
+THREAD_LIMIT = 2 * THREAD_WARNING
 
 
 class Sample(NamedTuple):
@@ -33,12 +33,11 @@ class Interval(NamedTuple):
 
     @property
     def contended(self):
-        peak = max(self.receiver_max, self.xvfb_max)
-        return peak * 100 > self.duration * THREAD_LIMIT or self.path_percent > PATH_LIMIT
+        return max(self.receiver_max, self.xvfb_max) * 30 >= 2 * self.duration
 
     @property
     def warned(self):
-        return self.path_percent >= PATH_WARNING and not self.contended
+        return max(self.receiver_max, self.xvfb_max) * 30 >= self.duration and not self.contended
 
 
 def counters(field):
@@ -114,8 +113,7 @@ def summary(windows, strict):
         "contended_intervals": failures,
         "warning_intervals": warnings,
         "thread_wait_limit_percent": THREAD_LIMIT,
-        "path_wait_limit_percent": PATH_LIMIT,
-        "path_warning_percent": PATH_WARNING,
+        "thread_warning_percent": THREAD_WARNING,
         "path_peak_percent": max(w.path_percent for w in windows),
         **wait_peaks(windows),
         "total_wait_ns": total,

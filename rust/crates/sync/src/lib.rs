@@ -185,11 +185,22 @@ async fn write(ws: &mut Socket, cmd: Command) -> Result<()> {
     Ok(())
 }
 
-async fn read(ws: &mut Socket) -> Result<Reply> {
-    let Some(Ok(Message::Text(text))) = ws.next().await else {
-        bail!("disconnected")
-    };
-    Ok(serde_json::from_str(&text)?)
+const READ_LIMIT: Duration = Duration::from_secs(8);
+
+fn refresh_deadline(ready: bool, msg: &Option<Reply>, outbox: &Outbox) -> bool {
+    if !ready {
+        return matches!(msg, Some(Reply::Ready { .. }));
+    }
+    // An ingress may answer Ping itself while the upstream is stalled.
+    msg.is_some() || !outbox.lock().unwrap().awaiting_reply()
+}
+
+async fn read(ws: &mut Socket) -> Result<Option<Reply>> {
+    match ws.next().await {
+        Some(Ok(Message::Text(text))) => Ok(Some(serde_json::from_str(&text)?)),
+        Some(Ok(Message::Pong(_))) => Ok(None),
+        _ => bail!("disconnected"),
+    }
 }
 
 impl Worker {
@@ -211,9 +222,10 @@ impl Worker {
                         let updates = self.tx.clone();
                         let author = endpoint.author.clone();
                         tokio::spawn(async move {
-                            evidence::drive(outbox, updates, author)
-                                .await
-                                .expect("driver failed")
+                            if let Err(error) = evidence::drive(outbox, updates, author).await {
+                                eprintln!("driver-error,{error:#}");
+                                std::process::exit(1);
+                            }
                         });
                     }
                 }
@@ -260,7 +272,8 @@ impl Worker {
     async fn session(&mut self, endpoint: &Endpoint) -> Result<()> {
         let mut ws = timeout(Duration::from_secs(8), endpoint.connect()).await??;
 
-        let Reply::Welcome { epoch, author } = read(&mut ws).await? else {
+        let Some(Reply::Welcome { epoch, author }) = timeout(READ_LIMIT, read(&mut ws)).await??
+        else {
             bail!("expected welcome")
         };
         ensure!(author == endpoint.author && epoch > 0);
@@ -276,28 +289,27 @@ impl Worker {
 
     async fn process(&mut self, mut ws: Socket, epoch: i64) -> Result<()> {
         let mut tick = tokio::time::interval(Duration::from_millis(20));
+        // The absolute deadline survives cancellation of read() by outbox ticks.
+        let mut deadline = tokio::time::Instant::now() + READ_LIMIT;
+        let mut pinged = false;
         let mut ready = false;
         let mut failures = 0;
         let mut retry = Duration::from_millis(100);
         loop {
             tokio::select! {
-                msg=read(&mut ws)=>match msg? {
-                    Reply::Ready{cursor}=>{
-                        ensure!(self.cursor==Some(cursor));
-                        self.outbox.lock().unwrap().authorize()?;
-                        ready=true;
-                        if self.measure{eprintln!("ready,{cursor}")}
-                        self.tx.send(Update::Online(true)).await?;
+                _=tokio::time::sleep_until(deadline)=>bail!("session read timed out"),
+                _=tokio::time::sleep_until(deadline - READ_LIMIT / 2), if ready && !pinged=>{
+                    timeout(Duration::from_secs(3), ws.send(Message::Ping(Default::default()))).await??;
+                    pinged = true;
+                }
+                msg=read(&mut ws)=>{
+                    let msg = msg?;
+                    if refresh_deadline(ready, &msg, &self.outbox) {
+                        deadline = tokio::time::Instant::now() + READ_LIMIT;
+                        pinged = false;
                     }
-                    Reply::SignInRequired=>{
-                        self.tx.send(Update::SignInRequired).await?;
-                        return Ok(())
-                    }
-                    Reply::Denied=>{
-                        self.deny().await;
-                        return Ok(())
-                    }
-                    msg=>self.receive(msg).await?,
+                    let Some(msg) = msg else {continue};
+                    if !self.handle(msg, &mut ready).await? {return Ok(())}
                 },
                 _=tick.tick(), if ready=>{
                     let Some(commands)=self.prepare(epoch,&mut failures).await? else {
@@ -311,6 +323,30 @@ impl Worker {
                 _=self.tx.closed()=>return Ok(()),
             }
         }
+    }
+
+    async fn handle(&mut self, msg: Reply, ready: &mut bool) -> Result<bool> {
+        match msg {
+            Reply::Ready { cursor } => {
+                ensure!(self.cursor == Some(cursor));
+                self.outbox.lock().unwrap().authorize()?;
+                *ready = true;
+                if self.measure {
+                    eprintln!("ready,{cursor}")
+                }
+                self.tx.send(Update::Online(true)).await?;
+            }
+            Reply::SignInRequired => {
+                self.tx.send(Update::SignInRequired).await?;
+                return Ok(false);
+            }
+            Reply::Denied => {
+                self.deny().await;
+                return Ok(false);
+            }
+            msg => self.receive(msg).await?,
+        }
+        Ok(true)
     }
 
     async fn prepare(&self, epoch: i64, failures: &mut u8) -> Result<Option<Vec<Command>>> {
@@ -382,10 +418,12 @@ impl Worker {
         Ok(())
     }
     async fn ack(&self, id: String, seq: i64) -> Result<()> {
+        if !self.outbox.lock().unwrap().resolve(&id, None) {
+            return Ok(());
+        }
         if self.measure {
             eprintln!("ack,{id},{seq}")
         }
-        self.outbox.lock().unwrap().resolve(&id, None);
         self.tx.send(Update::Acknowledged(id)).await?;
         Ok(())
     }

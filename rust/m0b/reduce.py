@@ -9,7 +9,7 @@ from fixture import fixture
 from proxy import require
 
 MS = 1_000_000
-TAGS = {"entry", "probe", "delivery", "insert", "ack", "visible", "paint", "screen", "conversion",
+TAGS = {"driver-error", "entry", "probe", "delivery", "insert", "ack", "visible", "paint", "screen", "conversion",
         "scheduler", "scheduler-unavailable", "submit", "present", "discard", "ready", "disconnect", "capture-error"}
 
 
@@ -19,7 +19,7 @@ def records(path):
         tag, *data = line.split(",")
         if tag in TAGS:
             result[tag].append(data)
-    require(not result["capture-error"] and not result["disconnect"], "trace interrupted")
+    require(not result["driver-error"] and not result["capture-error"] and not result["disconnect"], "trace interrupted")
     return result
 
 
@@ -106,6 +106,7 @@ def displays(log, ids, diagnostic):
     for name in ("delivery", "insert"):
         require(Counter(row[0] for row in log[name]) == Counter(ids), f"bad {name}")
     require(joins.keys() == set(ids), f"missing presentations {len(set(ids)-joins.keys())}")
+    require([row[0] for row in log["delivery"]] == ids, "operation order")
     require([int(row[1]) for row in log["delivery"]] == list(range(1, 1001)), "stream order")
     return joins
 
@@ -153,7 +154,7 @@ def validate_observer(out, first, last):
     rows = [line.split(",") for line in (out / "observer.csv").read_text().splitlines()]
     proxy = [line.split(",") for line in (out / "proxy.csv").read_text().splitlines()]
     attempts = [int(time) for tag, _, _, time in proxy if tag == "attempt"]
-    require(len(attempts) == 1100 and attempts == sorted(attempts), "missing proxy attempts")
+    require(len(attempts) >= 1100 and attempts == sorted(attempts), "missing proxy attempts")
     check_denials(clock, rows, first, last, attempts[-1])
 
 

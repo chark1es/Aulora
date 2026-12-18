@@ -1,0 +1,41 @@
+"""Append-only local trial sequence. Selection never looks at latency."""
+import json
+from pathlib import Path
+
+
+def series(revision, sender):
+    return Path("target/m0b") / revision / sender
+
+
+def attempts(root):
+    return sorted((p for p in root.glob("*") if p.name.isdecimal()), key=lambda p: int(p.name))
+
+
+def fresh(root):
+    root.mkdir(parents=True, exist_ok=True)
+    previous = attempts(root)
+    out = root / str(int(previous[-1].name) + 1 if previous else 1)
+    out.mkdir(mode=0o700)
+    return out
+
+
+def describe(out):
+    row = {"attempt": int(out.name), "complete": (out / "build.json").is_file()}
+    if row["complete"]:
+        report = json.loads((out / "report.json").read_text())
+        signal = report["contention"]
+        row.update(p95=report["p95_ms_including_error"], warned=signal["warned"],
+                   contended=signal["contended"], ready=signal["instrumentation_ready"])
+    else:
+        failure = out / "failure.txt"
+        row.update(failure=failure.read_text().strip() if failure.exists() else "interrupted")
+    return row
+
+
+def selection(root):
+    rows = list(map(describe, attempts(root)))
+    completed = [r for r in rows if r["complete"]]
+    clean = [r for r in completed if r["ready"] and not r["warned"] and not r["contended"]]
+    return {"retained": clean[0]["attempt"] if clean else None, "attempts": rows,
+            "completed": len(completed), "total": len(rows),
+            "p95_ms": [r["p95"] for r in completed]}

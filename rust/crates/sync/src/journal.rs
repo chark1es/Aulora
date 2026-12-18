@@ -21,14 +21,15 @@ pub enum State {
 struct Entry {
     cmd: Send,
     state: State,
-    #[serde(skip, default = "Instant::now")]
-    due: Instant,
+    #[serde(skip)]
+    sent: bool,
 }
 
 pub struct Journal {
     path: PathBuf,
     origin: String,
     entries: Vec<Entry>,
+    retry: Option<Instant>,
     denied: bool,
     lock: fs::File,
     replace_pending: bool,
@@ -97,6 +98,7 @@ impl Journal {
             origin,
             entries,
             denied,
+            retry: None,
             lock,
             replace_pending: false,
             sync_pending: false,
@@ -237,7 +239,7 @@ impl Journal {
         next.push(Entry {
             cmd,
             state: State::Queued,
-            due: Instant::now(),
+            sent: false,
         });
         self.publish(next)?;
         Ok(if self.finish_sync().is_ok() {
@@ -273,6 +275,10 @@ impl Journal {
             .collect()
     }
 
+    pub fn awaiting_reply(&self) -> bool {
+        self.entries.iter().any(|entry| entry.sent)
+    }
+
     pub fn due(&mut self, epoch: i64) -> Result<Option<Vec<Command>>> {
         // The writer must post Saved before a tick can transmit the operation.
         if self.awaiting_save {
@@ -288,17 +294,26 @@ impl Journal {
             }
             self.save(next)?;
         }
-        let now = Instant::now();
+        Ok(Some(self.batch(Instant::now())))
+    }
+
+    // New operations leave immediately. All outstanding retries share one
+    // deadline, so a later operation cannot overtake an earlier retry.
+    fn batch(&mut self, now: Instant) -> Vec<Command> {
+        let resend = self.retry.is_none_or(|deadline| now >= deadline);
         let mut commands = Vec::new();
-        for e in self.entries.iter_mut().filter(|e| e.due <= now) {
+        for e in self.entries.iter_mut().filter(|e| resend || !e.sent) {
             commands.push(match e.state {
                 State::Queued => Command::Send(e.cmd.clone()),
                 State::Checking => Command::Check(e.cmd.clone()),
                 _ => continue,
             });
-            e.due = now + Duration::from_millis(rand::random_range(600..800));
+            e.sent = true;
         }
-        Ok(Some(commands))
+        if resend && !commands.is_empty() {
+            self.retry = Some(now + Duration::from_millis(rand::random_range(600..800)));
+        }
+        commands
     }
 
     pub fn resolve(&mut self, id: &str, state: Option<State>) -> bool {
@@ -315,12 +330,15 @@ impl Journal {
                 return false;
             }
             self.entries[i].state = state;
-            self.entries[i].due = Instant::now();
+            self.entries[i].sent = false;
         } else {
             self.entries.remove(i);
         }
         // Keep the server's decision in memory. On failure due() backs off
         // and retries the journal replacement or sync before the next send.
+        if !self.awaiting_reply() {
+            self.retry = None;
+        }
         self.replace_pending = true;
         if let Err(error) = self.finish_sync() {
             eprintln!("Could not persist outbox decision: {error:#}");
@@ -369,6 +387,7 @@ impl Journal {
     }
 
     pub fn authorize(&mut self) -> Result<()> {
+        self.retry = None;
         if self.denied {
             // Only a denial observed here or recovered from disk triggers this reset.
             self.save(Vec::new())?;
@@ -387,5 +406,7 @@ impl Journal {
     }
 }
 
+#[cfg(test)]
+mod order;
 #[cfg(test)]
 mod tests;

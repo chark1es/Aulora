@@ -96,6 +96,8 @@ jobs:
           python -B -m unittest discover -s m0b
           docker exec m0b-pg createdb -U postgres recovery
           DATABASE_URL="${DATABASE_URL%/*}/recovery" python -B m0b/recovery.py
+          docker exec m0b-pg createdb -U postgres faults
+          DATABASE_URL="${DATABASE_URL%/*}/faults" python -B m0b/faults.py
           # Verify both X servers before either desktop starts calibration.
           XAUTHORITY=$(mktemp "$RUNNER_TEMP/m0b.XXXXXXXX")
           export XAUTHORITY
@@ -118,7 +120,7 @@ jobs:
           done
           M0B_DISPLAYS=:121,:122 python -B m0b/run.py --diagnostic || {
             for member in mira theo; do
-              grep -E '^(ready|disconnect|probe|capture-error),' "target/m0b/$member/$member.csv" | tail -5 || true
+              grep -E '^(ready|disconnect|probe|capture-error),' target/m0b/*/mira/*/"$member.csv" | tail -5 || true
             done
             exit 1
           }

@@ -12,9 +12,11 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from access import policy_checks
+from attempts import fresh, selection, series
+from backend import monitoring
 from fixture import fixture
 from observer import observe
-from provenance import BINARIES, build_manifest, record
+from provenance import BINARIES, build_manifest, clean_revision, record
 from proxy import ORIGIN, ingress, require
 from reduce import TAGS, calibrate, direction, records, report, samples, write
 from seed import ready, seed, sql
@@ -60,9 +62,11 @@ def desktop(stack, tmp, name, index, token):
     return path
 
 
-async def wait_for(predicate, seconds):
+async def wait_for(predicate, seconds, sender):
     async with asyncio.timeout(seconds):
         while not predicate():
+            if "driver-error," in sender.read_text():
+                raise RuntimeError("workload driver failed, see sender trace")
             await asyncio.sleep(.2)
 
 
@@ -74,14 +78,14 @@ def sanitize(path, out):
 async def exercise(paths, tmp, proxy, observer, out):
     await observer.denied("before")
     await wait_for(lambda: all("ready,0" in p.read_text() and "probe,4,7," in p.read_text()
-                               for p in paths), 25)
+                               for p in paths), 25, paths[0])
     samples(observer.probes)
     calibrate(*map(records, paths))
     (tmp / "start").touch()
-    await wait_for(lambda: len(proxy.committed) >= 500, 65)
+    await wait_for(lambda: len(proxy.committed) >= 500, 65, paths[0])
     await observer.denied("during")
     await wait_for(lambda: all(p.read_text().count("delivery,") >= 1000 for p in paths)
-                   and paths[0].read_text().count("ack,") >= 1000, 70)
+                   and paths[0].read_text().count("ack,") >= 1000, 70, paths[0])
     await observer.denied("after")
     await observer.finish(out)
     for path in paths:
@@ -96,13 +100,17 @@ def check_commits(path, ids, proxy, out):
     write(out / "commits.csv", (r.split(",") for r in commits))
 
 
-async def provision(tmp, stack):
+async def provision(tmp, stack, diagnostic=False):
     cert, key = tmp / "cert.pem", tmp / "key.pem"
     await asyncio.to_thread(subprocess.run, ["openssl", "req", "-newkey", "rsa:2048", "-nodes", "-x509", "-days", "1",
                     "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1",
                     "-addext", "basicConstraints=critical,CA:FALSE",
                     "-keyout", key, "-out", cert], check=True, stderr=subprocess.DEVNULL)
     require(sql("SELECT to_regclass('messages') IS NULL") == ["t"], "use a fresh database")
+    if diagnostic:
+        server = await asyncio.create_subprocess_exec(
+            BINARIES["aulora-server"], stderr=asyncio.subprocess.PIPE, env=dict(os.environ, M0B_MEASURE="1"))
+        return cert, key, server
     commits = stack.enter_context((tmp / "server").open("wb"))
     server = launch(stack, [BINARIES["aulora-server"]], stderr=commits, env=dict(os.environ,M0B_MEASURE="1"))
     await ready(server)
@@ -110,21 +118,37 @@ async def provision(tmp, stack):
 
 
 async def run(tmp, stack, out, sender, manifest):
+    cert, key, server = await provision(tmp, stack, diagnostic=True)
+    try:
+        async with monitoring(server, tmp, out):
+            await ready(server)
+            await capture(tmp, stack, out, sender, cert, key)
+    finally:
+        if server.returncode is None:
+            server.terminate()
+        await server.wait()
+    record(out, manifest)
+
+
+async def capture(tmp, stack, out, sender, cert, key):
     ids = fixture()
-    cert, key, tokens = await provision(tmp, stack)
+    tokens = seed()
     launch(stack, [sys.executable, "-B", "m0b/local_clock.py"])
     log = stack.enter_context((out / "proxy.csv").open("w"))
     async with ingress(ids, log, cert, key) as proxy:
         paths = [desktop(stack, tmp, name, i, tokens[name]) for i, name in enumerate(direction(sender))]
         async with observe(ORIGIN, cert, tokens["observer"]) as observer:
-            counts = await exercise(paths, tmp, proxy, observer, out)
+            try:
+                counts = await exercise(paths, tmp, proxy, observer, out)
+            finally:
+                write(out / "observer.csv", observer.log)
+                write(out / "observer-probes.csv", observer.probes)
         check_commits(tmp / "server", ids, proxy, out)
         counts.update(verify_database(ids, proxy, out))
         counts.update(report(out, True, sender))
         await policy_checks(cert, sql, tokens["theo"], sender)
         summary = json.dumps(counts, indent=2)
         (out / "report.json").write_text(summary + "\n")
-        record(out, manifest)
         print(summary)
 
 
@@ -188,21 +212,27 @@ def isolated_display(timeout=180):
 
 
 @isolated_display()
-def diagnostic(output, sender):
-    output.mkdir(parents=True, exist_ok=True)
-    for name in ("build.json", "report.json", "mira.csv", "theo.csv", "latency.csv", "stages.csv"):
-        (output / name).unlink(missing_ok=True)
-    manifest = build_manifest(output)
-    with tempfile.TemporaryDirectory() as directory, ExitStack() as resources:
-        try:
-            asyncio.run(run(Path(directory), resources, output, sender, manifest))
-        except Exception:
-            for member in ("mira", "theo"):
-                raw = Path(directory) / member
-                if raw.exists() and not (output / f"{member}.csv").exists():
-                    sanitize(raw, output)
-                    print(f"Failed capture saved for {member}")
-            raise
+def diagnostic(sender):
+    root = series(clean_revision(), sender)
+    output = fresh(root)
+    print(f"Attempt directory {output}", flush=True)
+    try:
+        manifest = build_manifest(output)
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as resources:
+            try:
+                asyncio.run(run(Path(directory), resources, output, sender, manifest))
+            except Exception:
+                for member in ("mira", "theo"):
+                    raw = Path(directory) / member
+                    if raw.exists():
+                        sanitize(raw, output)
+                raise
+    except Exception as error:
+        (output / "failure.txt").write_text(type(error).__name__ + "\n")
+        raise
+    finally:
+        print(json.dumps(selection(root)))
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
@@ -217,4 +247,4 @@ if __name__ == "__main__":
     elif args.reference:
         reference(*args.reference, args.sender)
     else:
-        diagnostic(Path("target/m0b") / args.sender, args.sender)
+        diagnostic(args.sender)
