@@ -1,19 +1,12 @@
 # M0b Linux diagnostics · 17–18 December 2026
 
-## Display startup on 18 December
-
-On build [`1c8459db`](xvfb/1c8459db/1/cargo.json), the first registered
-Mira attempt [failed at startup](xvfb/1c8459db/1/failure.txt). Xvfb
-reported that display 267 was already active. Two orphaned Xvfb processes
-from the previous checkout revision still held displays 267 and 268.
-No gate sample, send or latency observation occurred. Both displays were
-released before restarting the series on the GPUI evidence commit.
-An earlier all-targets test process ended with SIGTERM before registration.
-The complete rerun passed.
+The [latest registered series](live-reading.md) covers build `da2906fa`.
+Mira completed 3/4 and retained trial 4. Theo completed 16/18 with no
+clean run. The [ledger](attempts.json) records all 22 attempts on this build.
 
 ## Full admission window on 18 December
 
-Build [`0a6990d2`](current.txt) used the [recorded inputs](inputs.txt),
+Build `0a6990d2` used the previous inputs,
 PostgreSQL 17.11 and two 1440 × 1800 Xvfb displays. The
 [gate](../../m0b/README.md) sampled CPUs 0 and 1 and the one-minute host
 load every five seconds. Available capacity was 14 CPUs, with a load
