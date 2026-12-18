@@ -91,9 +91,47 @@ fn burst_keeps_anchor_and_focus_until_keyboard_jump() {
             .unwrap(),
     });
     rig.cx.run_until_parked();
-    assert_eq!(rig.read(position), (54, px(0.), None, 0));
+    assert_eq!(rig.read(position), (54, px(0.), Some(2024), 0));
     rig.push(Update::Insert(row(55, "theo", "Following")));
-    assert_eq!(rig.read(position), (55, px(0.), None, 0));
+    assert_eq!(rig.read(position), (55, px(0.), Some(2024), 0));
+}
+
+#[test]
+fn new_line_outlives_reading_and_moves_with_the_next_run() {
+    let mut rig = Rig::new();
+    rig.push(Update::Reset(history()));
+    let scroll_up = |rig: &mut Rig| {
+        rig.shell.update(&mut rig.cx, |s, cx| {
+            s.views.timelines[&DESIGN].list.scroll_to(ListOffset {
+                item_ix: 4,
+                offset_in_item: px(0.),
+            });
+            cx.notify();
+        });
+        rig.cx.run_until_parked();
+    };
+    scroll_up(&mut rig);
+    rig.push(Update::Insert(row(25, "theo", "First run")));
+    rig.push(Update::Insert(row(26, "theo", "First run")));
+    assert_eq!(rig.read(position), (4, px(0.), Some(2024), 2));
+    rig.shell.update(&mut rig.cx, |s, cx| {
+        s.views.timelines[&DESIGN].list.scroll_to_end();
+        cx.notify();
+    });
+    rig.cx.run_until_parked();
+    rig.shell.update(&mut rig.cx, |s, cx| s.poll_live(cx));
+    let (_, _, first, count) = rig.read(position);
+    assert_eq!((first, count), (Some(2024), 0));
+    scroll_up(&mut rig);
+    rig.push(Update::Insert(row(27, "theo", "Second run")));
+    assert_eq!(rig.read(position), (4, px(0.), Some(2026), 1));
+}
+
+#[test]
+fn count_reads_as_words_and_caps_like_a_badge() {
+    assert_eq!(arrivals::count_text(1), "1 new message");
+    assert_eq!(arrivals::count_text(99), "99 new messages");
+    assert_eq!(arrivals::count_text(100), "99+ new messages");
 }
 
 #[test]

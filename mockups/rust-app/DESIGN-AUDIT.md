@@ -1040,3 +1040,52 @@ Input: `977ffd22..00c7b5ff` at `00c7b5ff`. This pass covers only the user-facing
 ## Checks for the M0b live pass
 
 `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo test --workspace --locked` pass. The server integration test ran against a disposable Postgres 17.11 container. Five new live-state tests drive a scripted client. They cover the optimistic row and its reconciliation, a failure followed by Try again, a snapshot that keeps waiting messages, connection announcements, and a denial that blocks sending. `python3 -B -m unittest test_qualification` passes (101 tests). `bun run docs:check` and `python3 rust/baseline.py --verify` pass, and D10 is still `0bd1208d`. The 01g browser suite reports 550 of 550. Measured function sizes stay under 50 NLOC, and no changed file exceeds 500 lines. The offscreen test wrote `shots/gpui-m0b-{connecting,delivery,stalled,offline,denied}.png` from a scripted connection.
+
+# Design-refiner pass on live unread and jump-to-latest
+
+This pass reviews the live reading behaviour added in `4d87af2b..10316454`: a preserved reading position, the unread count, the New line, the jump-to-latest control, coalesced announcements, rows that never take focus, and manual retries at the tail. It checks them against 01g, Apple HIG, Fluent, Slack/Discord-class chat, WCAG 2.2 AA and Nielsen's heuristics. See [the unread state](shots/gpui-m0b-unread.png) and [the New line](shots/gpui-m0b-divider.png).
+
+## What 01g defines for unread and jump
+
+- **The New line.** `.new` is a 1px `--accent` rule with a semibold tiny "New" label in `--accent` at the right end. It ends a message group. GPUI's live divider calls the same `rule(true)` that draws the fixture's New line, so it matches 01g and adds no new drawing code. It sits above the first unseen message.
+- **The read rule.** "The New line is drawn on first view in either pane, and stays until that conversation is left."
+- **The Ember rule.** Ember is for focus and for things addressed to you, plus the New line. Plain unread is graphite, the text color.
+- **No jump control.** 01g has none. The closest patterns are the typing line (tiny, muted, in the row above the composer) and the elsewhere chip (a low-key chip that keeps a number beside its label).
+
+## Changes in the live unread pass
+
+| Area | Change | Basis |
+|---|---|---|
+| Jump control color | The "N new messages ⌄" label is `TEXT` (graphite) instead of `ACCENT_TEXT`. Hover changes only the fill, from surface 2 to surface 3. | 01g's Ember rule: these are other people's ordinary messages, not mentions. Ember now marks only the New line and focus here. `TEXT` on surface 2 and surface 3 passes 4.5:1, and the token tests cover the surface-3 pair. |
+| New line persistence | Reading, by scrolling to the bottom or using the jump control, clears the count but no longer removes the New line. It stays until the conversation is reset or left. A new unread run, which starts after the previous one was read, moves the line to its first message. | 01g read rule. Slack and Teams keep the "New messages" line after a jump, so the reader can see where the run began (heuristic 6, recognition over recall). Removing it also shifted content under a reader who had just caught up. |
+| Count cap | The label and announcement say "1 new message", "N new messages" up to 99, then "99+ new messages". | Badge convention in Slack, Discord, Teams and iOS. It keeps the status-row control a stable width. The visible text starts the accessible name ("99+ new messages. Jump to latest"), which meets WCAG 2.5.3, Label in Name. |
+
+Only `chat/live/arrivals.rs` and its tests changed. `chat.rs`, the qualification inputs and the fixture drawing are untouched. The three `gpui-01g-*` screenshots and the other five M0b screenshots were re-captured and are byte-identical. `gpui-m0b-unread.png` and `gpui-m0b-divider.png` were re-captured for the graphite label.
+
+## Left unchanged in the live unread pass
+
+- **Placement.** The control sits right-aligned in the fixed 32 px status row above the composer, aligned to the composer's 24 px inset. It is part of the layout, not floating, so it never covers the composer or the last message, and showing it moves nothing. This works where a floating pill over the timeline (Discord, Teams) would cover the last line.
+- **Name, role and keyboard.** It is a button named "N new messages. Jump to latest", drawn with 01g's shared control focus ring (4 px Ember, 2 px surface gap). It comes just before the composer in the tab order, so Shift+Tab from the composer reaches it. Enter or a click scrolls to the end and returns focus to the composer, which matches Slack. It is 24 px tall, which meets WCAG 2.5.8, and wider than that.
+- **Announcements.** "N new messages" is spoken once per one-second batch in a polite status region. Your own messages are never counted or announced. A burst is one announcement, never one per row, which meets WCAG 4.1.3 without chatter. Wording names the count only, because the region speaks for the conversation in view.
+- **When the count clears.** The count clears when the reader reaches the bottom by any means, because the 8 ms poll checks the pinned position, or when they use the control. Arrivals while pinned follow the tail and are never counted.
+- **Focus.** Live rows never take focus, and a manual retry moves its existing focus handle to the tail. Both are correct and unchanged.
+- **Divider placement on jump.** The line sits above the first unseen message and stays put when the reader jumps or scrolls down, as above.
+
+## Owner proposals from the live unread pass
+
+1. **Separator semantics for the New line.** 01g gives `.new` `role="separator"` and the name "New messages". GPUI's shared `rule()` has neither, in the fixture or in live mode, and it lives in the pinned `chat.rs`. A future pass could add the role and name, or prefix the first unseen row's name with "New messages." so list navigation reads it. Either needs a re-pin.
+2. **An Ember count when the run mentions you.** If a run includes an @mention, the 01g Ember rule would allow an Ember count badge beside the label. M0b has no mention data, so this waits for it.
+3. **Add the control to 01g.** If the owner adopts it, 01g should draw the jump control in the typing row, with its graphite style and 99+ cap, so the reference stays the source of truth.
+4. **Window focus in the read rule.** 01g marks a conversation read only while the window has OS focus and nothing modal covers it. The live count clears on position alone. Applying the full read rule needs window-activation state, which M0b doesn't model yet.
+
+## Checks for the live unread pass
+
+These pass: `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked` with the ignored offscreen screenshot tests, `python3 -B -m unittest test_qualification` (101 tests), `bun run docs:check` and `python3 rust/baseline.py --verify`. D10 is still `0bd1208d`.
+
+There are two new live tests. One checks that the New line outlives reading and moves with the next unread run. The other checks the count wording and the 99+ cap. The burst test now expects the New line to stay after the keyboard jump. Lizard 1.26.1 finds no function over 50 NLOC in the changed files, and both changed files are under 200 lines.
+
+None of the qualification inputs changed, so nothing was re-pinned and `inputs.txt` still points at `e4d04c09`. The shell build changed, so `gpui.txt` was refreshed in a separate evidence-only commit, after which `qualification_inputs.py --verify` passes.
+
+The M0b evidence is bound to `0a6990d2`, and `crates/` is an M0b input tree, so `m0b/provenance.py --verify` reports it as stale until the Xvfb and supplemental M0b evidence is recorded again on this build.
+
+The 01g browser suite reported 546 of 550 in two runs on a loaded host (load average 15 to 23). The same four pointer-timing checks failed both times: 11, the resting-pointer stand-in, and 16, three thread-line hover checks. This pass didn't change `01g-ember-loam.html` or its tests.

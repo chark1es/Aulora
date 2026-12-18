@@ -13,9 +13,13 @@ pub(super) struct Batch {
     timer: Option<Task<()>>,
 }
 
-fn count_text(count: usize) -> String {
-    let noun = if count == 1 { "message" } else { "messages" };
-    format!("{count} new {noun}")
+// Capped like a count badge so a long absence never widens the status row.
+pub(super) fn count_text(count: usize) -> String {
+    match count {
+        1 => "1 new message".into(),
+        2..=99 => format!("{count} new messages"),
+        _ => "99+ new messages".into(),
+    }
 }
 
 impl Timeline {
@@ -24,8 +28,10 @@ impl Timeline {
             || self.list.is_scrolled_to_end() == Some(true)
     }
 
+    // Reading clears the count only. 01g keeps the New line until the
+    // conversation is left, so the reader can still find where the run began.
     fn read_latest(&mut self) {
-        self.unseen = Unseen::default();
+        self.unseen.count = 0;
         self.list.scroll_to_end();
     }
 }
@@ -33,7 +39,7 @@ impl Timeline {
 impl Shell {
     pub(super) fn read_tail(&mut self, cx: &mut Context<Self>) {
         for view in self.views.timelines.values_mut() {
-            if view.unseen.first.is_some() && view.pinned() {
+            if view.unseen.count > 0 && view.pinned() {
                 view.read_latest();
                 cx.notify();
             }
@@ -49,7 +55,10 @@ impl Shell {
         }
         for view in self.views.timelines.values_mut() {
             if !view.pinned() {
-                view.unseen.first.get_or_insert(self.messages[before].id);
+                // A new unread run starts once the previous one was read.
+                if view.unseen.count == 0 {
+                    view.unseen.first = Some(self.messages[before].id);
+                }
                 view.unseen.count += 1;
             }
         }
@@ -101,8 +110,10 @@ impl Shell {
                 .px_2()
                 .gap_1()
                 .bg(c(t::SURFACE_2))
-                .text_color(c(t::ACCENT_TEXT))
-                .hover(|x| x.bg(c(t::SURFACE_3)).text_color(c(t::TEXT)))
+                // Graphite: 01g keeps Ember for focus and for-you items, and
+                // these are plain unread messages.
+                .text_color(c(t::TEXT))
+                .hover(|x| x.bg(c(t::SURFACE_3)))
                 .child(tiny(text).font_weight(weight(Weight::Semibold)))
                 .child(icon("down"))
                 .on_click(cx.listener(move |shell, _, w, cx| {
