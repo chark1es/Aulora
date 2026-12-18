@@ -49,14 +49,10 @@ fn history_blocks_until_same_id_retry_and_conflict_resend_is_new() -> Result<()>
     assert!(matches!(&batch[..], [Command::Check(c)] if c.id=="old"));
     j.sent(&batch[0], Instant::now());
     assert!(j.due(2)?.unwrap().is_empty());
-    assert!(j.resolve("old", Some(State::Absent)));
-    assert!(j.due(2)?.unwrap().is_empty());
-    j.enqueue("old".into(), "old".into(), Some("old"))?;
+    assert!(j.resolve("old", Some(State::Queued)));
+
     j.enqueue("again".into(), "failed".into(), Some("failed"))?;
-    j.due(2)?;
-    let at = j.entries[0].retry_at.unwrap();
-    assert!(j.batch(2, at - Duration::from_nanos(1)).is_empty());
-    assert_eq!(ids(&j.batch(2, at)), ["old", "new", "again"]);
+    assert_eq!(ids(&j.due(2)?.unwrap()), ["old", "new", "again"]);
     Ok(())
 }
 
@@ -193,5 +189,86 @@ async fn deadline_after_partial_ack_replays_only_the_unresolved_suffix() -> Resu
     journal.authorize()?;
     let later = Instant::now() + Duration::from_secs(1);
     assert_eq!(ids(&journal.batch(1, later)), ["second", "third"]);
+    Ok(())
+}
+
+fn incoming(seq: i64) -> crate::Message {
+    frame(crate::Reply::Event(Row {
+        seq,
+        id: "other".into(),
+        author: "theo".into(),
+        body: "hi".into(),
+    }))
+}
+
+#[tokio::test(start_paused = true)]
+async fn advancing_events_cannot_hide_a_missing_check_reply() -> Result<()> {
+    let mut journal = queue(&["old", "new"])?;
+    journal.due(1)?;
+    assert!(journal.resolve("old", Some(State::Checking)));
+    let (mut worker, mut rx) = tests::worker(journal);
+    let (client, mut peer) = pair().await;
+    peer.send(frame(crate::Reply::Ready { cursor: 0 })).await?;
+    let task = tokio::spawn(async move { worker.process(client, 2).await });
+    assert!(matches!(rx.recv().await, Some(Update::Online(true))));
+    let wire = peer.next().await.unwrap()?;
+    let command: Command = serde_json::from_str(wire.to_text()?)?;
+    assert!(matches!(command, Command::Check(send) if send.id == "old"));
+    let start = Clock::now();
+    for seq in 1..=7 {
+        sleep(Duration::from_secs(1)).await;
+        peer.send(incoming(seq)).await?;
+        assert!(matches!(rx.recv().await, Some(Update::Insert(row)) if row.seq == seq));
+    }
+    assert!(task.await?.is_err());
+    assert_eq!(start.elapsed(), crate::READ_LIMIT);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn unknown_acks_and_duplicate_catch_up_events_do_not_count() -> Result<()> {
+    for ready in [false, true] {
+        let (mut worker, mut rx) = tests::worker(queue(&[])?);
+        let (client, mut peer) = pair().await;
+        let task = tokio::spawn(async move { worker.process(client, 1).await });
+        if ready {
+            peer.send(frame(crate::Reply::Ready { cursor: 0 })).await?;
+            assert!(matches!(rx.recv().await, Some(Update::Online(true))));
+        }
+        let start = Clock::now();
+        sleep(Duration::from_secs(6)).await;
+        let ack = frame(crate::Reply::Ack {
+            id: "unknown".into(),
+            seq: 1,
+        });
+        peer.send(if ready { ack } else { incoming(0) }).await?;
+        assert!(task.await?.is_err());
+        assert_eq!(start.elapsed(), crate::READ_LIMIT);
+    }
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn matching_ack_can_wait_for_ui_capacity_past_old_limit() -> Result<()> {
+    let (mut worker, mut rx) = tests::worker(queue(&["one"])?);
+    let tx = worker.tx.clone();
+    let (client, mut peer) = pair().await;
+    peer.send(frame(crate::Reply::Ready { cursor: 0 })).await?;
+    let task = tokio::spawn(async move { worker.process(client, 1).await });
+    assert!(matches!(rx.recv().await, Some(Update::Online(true))));
+    peer.next().await.unwrap()?;
+    let permits = tx.reserve_many(tx.max_capacity()).await?;
+    sleep(crate::READ_LIMIT - Duration::from_millis(10)).await;
+    peer.send(frame(crate::Reply::Ack {
+        id: "one".into(),
+        seq: 1,
+    }))
+    .await?;
+    sleep(Duration::from_millis(20)).await;
+    drop(permits);
+    assert!(!task.is_finished());
+    assert!(matches!(rx.recv().await, Some(Update::Acknowledged(id)) if id == "one"));
+    drop(rx);
+    task.await??;
     Ok(())
 }

@@ -13,8 +13,9 @@ use std::{
 pub enum State {
     Queued,
     Failed,
+    // Recheck decisions saved by clients that required a manual retry.
+    #[serde(alias = "Absent")]
     Checking,
-    Absent,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -219,39 +220,24 @@ impl Journal {
     pub fn enqueue(&mut self, id: String, body: String, replace: Option<&str>) -> Result<Storage> {
         ensure!(!self.denied);
         let mut next = self.entries.clone();
-        let mut position = next.len();
-        let mut retry_at = None;
         if let Some(old) = replace {
             let index = next
                 .iter()
                 .position(|e| {
-                    e.cmd.id == old
-                        && e.cmd.body == body
-                        && matches!(
-                            (e.state, old == id),
-                            (State::Failed, false) | (State::Absent, true)
-                        )
+                    e.cmd.id == old && e.cmd.body == body && e.state == State::Failed && old != id
                 })
                 .ok_or_else(|| anyhow::anyhow!("invalid retry"))?;
-            let prior = next.remove(index);
-            position = next.len();
-            if old == id {
-                position = index;
-                retry_at = prior.retry_at;
-            }
+            next.remove(index);
         }
         ensure!(next.len() < 32 && !next.iter().any(|e| e.cmd.id == id));
         // Zero is local only. Bind a server epoch durably before first transmission.
         let cmd = Send { id, body, epoch: 0 };
-        next.insert(
-            position,
-            Entry {
-                cmd,
-                state: State::Queued,
-                retry_at,
-                sent_here: false,
-            },
-        );
+        next.push(Entry {
+            cmd,
+            state: State::Queued,
+            retry_at: None,
+            sent_here: false,
+        });
         self.publish(next)?;
         Ok(if self.finish_sync().is_ok() {
             Storage::Synced
@@ -284,10 +270,6 @@ impl Journal {
                 [Update::Insert(row), Update::Status(id, e.state)]
             })
             .collect()
-    }
-
-    pub fn awaiting_reply(&self) -> bool {
-        self.entries.iter().any(|entry| entry.sent_here)
     }
 
     pub fn due(&mut self, epoch: i64) -> Result<Option<Vec<Command>>> {
@@ -352,14 +334,15 @@ impl Journal {
             if !matches!(
                 (from, state),
                 (State::Queued, State::Checking | State::Failed)
-                    | (State::Checking, State::Absent | State::Failed)
+                    | (State::Checking, State::Queued | State::Failed)
             ) {
                 return false;
             }
             self.entries[i].state = state;
             self.entries[i].sent_here = false;
-            if state != State::Absent {
-                self.entries[i].retry_at = None;
+            self.entries[i].retry_at = None;
+            if state == State::Queued {
+                self.entries[i].cmd.epoch = 0;
             }
         } else {
             self.entries.remove(i);

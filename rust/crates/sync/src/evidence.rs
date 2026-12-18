@@ -43,26 +43,36 @@ pub async fn drive(
     author: String,
 ) -> Result<()> {
     let flag = std::env::var("M0B_START")?;
-    while !std::path::Path::new(&flag).exists() {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    tokio::task::spawn_blocking(move || {
+        while !std::path::Path::new(&flag).exists() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    })
+    .await?;
     let mut tick = tokio::time::interval(Duration::from_millis(100));
     for id in include_str!("../../../m0b/ids.txt").lines() {
         tick.tick().await;
         eprintln!("entry,{id},{}", now());
         // The same durable boundary as Live::submit. Publish before the
         // worker can flush this entry, even if a tick is already due.
-        let mut journal = outbox.lock().unwrap();
-        anyhow::ensure!(matches!(
-            journal.enqueue(id.into(), id.into(), None)?,
-            crate::journal::Storage::Synced
-        ));
-        updates.try_send(Update::Insert(Row {
-            seq: 0,
-            author: author.clone(),
-            id: id.into(),
-            body: id.into(),
-        }))?;
+        let outbox = outbox.clone();
+        let updates = updates.clone();
+        let author = author.clone();
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            let mut journal = outbox.lock().unwrap();
+            anyhow::ensure!(matches!(
+                journal.enqueue(id.into(), id.into(), None)?,
+                crate::journal::Storage::Synced
+            ));
+            updates.try_send(Update::Insert(Row {
+                seq: 0,
+                author,
+                id: id.into(),
+                body: id.into(),
+            }))?;
+            Ok(())
+        })
+        .await??;
     }
     Ok(())
 }

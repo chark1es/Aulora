@@ -33,21 +33,25 @@ fn main() {
 }
 
 fn epoch_change(mut live: Live) {
-    let mut checking = false;
-    let mut retried = false;
-    loop {
+    let mut checking = Vec::new();
+    let mut retried = Vec::new();
+    let mut submitted = Vec::new();
+    let mut acks = Vec::new();
+    while acks.len() < 5 {
         match live.next_update() {
-            Some(Update::Status(id, State::Checking)) if id == "older" => checking = true,
-            Some(Update::Status(id, State::Absent)) => {
-                assert!(checking && id == "older");
-                assert_eq!(live.retry(id.clone(), &id, State::Absent), Some(id));
-                retried = true;
+            Some(Update::Online(true)) if submitted.is_empty() => {
+                for body in ["new-a", "new-b"] {
+                    submitted.push(live.submit(body.into()).unwrap());
+                }
             }
-            Some(Update::Acknowledged(id)) if id == "newer" => {
-                assert!(retried);
-                return;
-            }
+            Some(Update::Status(id, State::Checking)) => checking.push(id),
+            Some(Update::Status(id, State::Queued)) if checking.contains(&id) => retried.push(id),
+            Some(Update::Acknowledged(id)) => acks.push(id),
             _ => std::thread::sleep(Duration::from_millis(1)),
         }
     }
+    assert_eq!(checking, ["old-a", "old-b", "old-c"]);
+    assert_eq!(retried, checking);
+    checking.extend(submitted);
+    assert_eq!(acks, checking);
 }

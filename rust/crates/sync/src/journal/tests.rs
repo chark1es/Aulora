@@ -30,11 +30,12 @@ fn check_retry(open: &impl Fn() -> Result<Journal>) -> Result<()> {
         j.enqueue("new".into(), "expired".into(), Some("expired"))
             .is_err()
     );
-    assert!(j.resolve("expired", Some(State::Absent)));
+    assert!(j.resolve("expired", Some(State::Queued)));
     drop(j);
     let mut j = open()?;
-    assert!(j.due(8)?.unwrap().is_empty());
-    j.enqueue("expired".into(), "expired".into(), Some("expired"))?;
+    assert!(
+        matches!(&j.due(8)?.unwrap()[..], [Command::Send(cmd)] if cmd.id=="expired" && cmd.epoch==8)
+    );
     j.enqueue("new".into(), "conflict".into(), Some("conflict"))?;
     drop(j);
     let mut j = open()?;
@@ -214,6 +215,7 @@ pub(super) fn worker(journal: Journal) -> (crate::Worker, tokio::sync::mpsc::Rec
         tx,
         outbox: crate::Outbox::new(std::sync::Mutex::new(journal)),
         cursor: Some(0),
+        storage: Default::default(),
         measure: false,
     };
     (worker, rx)
@@ -426,10 +428,8 @@ async fn awaiting_save_preserves_stall_until_confirmed() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn healthy_save_is_sendable_on_first_prepare() -> Result<()> {
-    use futures_util::FutureExt;
-
+#[tokio::test]
+async fn healthy_save_is_sendable_on_first_prepare() -> Result<()> {
     let dir = profile();
     let mut journal = Journal::open(&dir, "https://fixture.test".into(), "mira")?;
     journal.authorize()?;
@@ -441,8 +441,7 @@ fn healthy_save_is_sendable_on_first_prepare() -> Result<()> {
     let mut failures = 0;
     let first = worker
         .prepare(7, &mut failures)
-        .now_or_never()
-        .expect("healthy preparation must not wait for backoff")?
+        .await?
         .expect("synced send must be ready");
     assert!(matches!(&first[..], [Command::Send(cmd)] if cmd.id == "one" && cmd.epoch == 7));
     assert_eq!(failures, 0);

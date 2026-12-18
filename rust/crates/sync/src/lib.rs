@@ -2,6 +2,7 @@
 mod evidence;
 mod journal;
 mod network;
+mod session;
 mod writer;
 use anyhow::{Result, bail, ensure};
 use aulora_protocol::{Command, Reply, Send};
@@ -79,6 +80,7 @@ impl Live {
         Worker {
             tx: tx.clone(),
             cursor: None,
+            storage: Default::default(),
             outbox: outbox.clone(),
             measure,
         }
@@ -103,7 +105,6 @@ impl Live {
             return None;
         }
         let id = match replace {
-            Some((old, State::Absent)) => old.to_owned(),
             None | Some((_, State::Failed)) => format!("{:032x}", rand::random::<u128>()),
             _ => return None,
         };
@@ -179,6 +180,7 @@ impl Script {
 struct Worker {
     tx: mpsc::Sender<Update>,
     cursor: Option<i64>,
+    storage: Arc<tokio::sync::Mutex<()>>,
     outbox: Outbox,
     measure: bool,
 }
@@ -193,23 +195,6 @@ async fn write(
 }
 
 const READ_LIMIT: Duration = Duration::from_secs(8);
-
-fn refresh_deadline(worker: &Worker, ready: bool, msg: &Option<Reply>) -> bool {
-    if !ready {
-        return matches!(
-            msg,
-            Some(Reply::Ready { .. } | Reply::Snapshot { .. } | Reply::Event(_))
-        );
-    }
-    // An ingress may answer Ping itself while the upstream is stalled.
-    match msg {
-        None => !worker.outbox.lock().unwrap().awaiting_reply(),
-        Some(Reply::Event(row)) => Some(row.seq) > worker.cursor,
-        Some(Reply::Snapshot { head, .. }) => Some(*head) > worker.cursor,
-        Some(Reply::Ready { .. }) => false,
-        Some(_) => true,
-    }
-}
 
 async fn read(
     ws: &mut WebSocketStream<impl AsyncRead + AsyncWrite + Unpin>,
@@ -276,9 +261,25 @@ impl Worker {
         }
     }
 
+    // Hold this slot until the blocking job exits, even if the socket times out.
+    // A reconnect must never authorize or replay ahead of an earlier decision.
+    async fn journal<T: std::marker::Send + 'static>(
+        &self,
+        job: impl FnOnce(&mut journal::Journal) -> T + std::marker::Send + 'static,
+    ) -> T {
+        let slot = self.storage.clone().lock_owned().await;
+        let outbox = self.outbox.clone();
+        tokio::task::spawn_blocking(move || {
+            let _slot = slot;
+            job(&mut outbox.lock().unwrap())
+        })
+        .await
+        .expect("journal task failed")
+    }
+
     async fn deny(&mut self) {
         self.cursor = None;
-        let update = if let Err(error) = self.outbox.lock().unwrap().deny() {
+        let update = if let Err(error) = self.journal(journal::Journal::deny).await {
             eprintln!("ERROR: {error:#} after revocation.");
             Update::PurgeFailed
         } else {
@@ -305,93 +306,8 @@ impl Worker {
         self.process(ws, epoch).await
     }
 
-    async fn process<S: AsyncRead + AsyncWrite + Unpin>(
-        &mut self,
-        mut ws: WebSocketStream<S>,
-        epoch: i64,
-    ) -> Result<()> {
-        let mut tick = tokio::time::interval(Duration::from_millis(20));
-        // The absolute deadline survives cancellation of read() by outbox ticks.
-        let mut deadline = tokio::time::Instant::now() + READ_LIMIT;
-        let (mut pinged, mut ready) = (false, false);
-        let mut failures = 0;
-        let mut retry = Duration::from_millis(100);
-        loop {
-            let limit = deadline;
-            ensure!(tokio::time::Instant::now() < limit, "session timed out");
-            let work = async {
-                tokio::select! {
-                    _=tokio::time::sleep_until(deadline - READ_LIMIT / 2), if ready && !pinged=>{
-                        timeout(Duration::from_secs(3), ws.send(Message::Ping(Default::default()))).await??;
-                        pinged = true;
-                    }
-                    msg=read(&mut ws)=>{
-                        let msg = msg?;
-                        if refresh_deadline(self, ready, &msg) {
-                            deadline = tokio::time::Instant::now() + READ_LIMIT;
-                            pinged = false;
-                        }
-                        if let Some(msg) = msg {
-                            return self.handle(msg, &mut ready).await;
-                        }
-                    },
-                    _=tick.tick(), if ready=>{
-                        let Some(commands)=self.prepare(epoch,&mut failures).await? else {
-                            tick.reset_after(retry);
-                            retry = (retry * 2).min(Duration::from_secs(5));
-                            return Ok(true);
-                        };
-                        retry = Duration::from_millis(100);
-                        self.send_batch(&mut ws, commands).await?;
-                    }
-                    _=self.tx.closed()=>return Ok(false),
-                }
-                Ok(true)
-            };
-            if !tokio::time::timeout_at(limit, work).await?? {
-                return Ok(());
-            }
-        }
-    }
-
-    async fn send_batch(
-        &self,
-        ws: &mut WebSocketStream<impl AsyncRead + AsyncWrite + Unpin>,
-        commands: Vec<Command>,
-    ) -> Result<()> {
-        for command in commands {
-            write(ws, &command).await?;
-            self.outbox.lock().unwrap().sent(&command, Instant::now());
-        }
-        Ok(())
-    }
-
-    async fn handle(&mut self, msg: Reply, ready: &mut bool) -> Result<bool> {
-        match msg {
-            Reply::Ready { cursor } => {
-                ensure!(!*ready && self.cursor == Some(cursor));
-                self.outbox.lock().unwrap().authorize()?;
-                *ready = true;
-                if self.measure {
-                    eprintln!("ready,{cursor}")
-                }
-                self.tx.send(Update::Online(true)).await?;
-            }
-            Reply::SignInRequired => {
-                self.tx.send(Update::SignInRequired).await?;
-                return Ok(false);
-            }
-            Reply::Denied => {
-                self.deny().await;
-                return Ok(false);
-            }
-            msg => self.receive(msg).await?,
-        }
-        Ok(true)
-    }
-
     async fn prepare(&self, epoch: i64, failures: &mut u8) -> Result<Option<Vec<Command>>> {
-        let result = self.outbox.lock().unwrap().due(epoch);
+        let result = self.journal(move |j| j.due(epoch)).await;
         // The writer retries uncertain saves. Keep polling at 20 ms without clearing a stall.
         if matches!(result, Ok(None)) {
             return Ok(Some(Vec::new()));
@@ -414,33 +330,26 @@ impl Worker {
         })
     }
 
-    async fn status(&self, id: String, state: State) -> Result<()> {
-        if self.outbox.lock().unwrap().resolve(&id, Some(state)) {
-            self.tx.send(Update::Status(id, state)).await?;
-        }
+    async fn resolve(&self, id: String, state: Option<State>, seq: Option<i64>) -> Result<()> {
+        // Reserve before mutating. Once dispatched the job owns both the
+        // decision and its notification, even if the session is cancelled.
+        let permit = self.tx.clone().reserve_owned().await?;
+        let measure = self.measure;
+        self.journal(move |j| {
+            if j.resolve(&id, state) {
+                if measure && let Some(seq) = seq {
+                    eprintln!("ack,{id},{seq}")
+                }
+                permit.send(match state {
+                    Some(state) => Update::Status(id, state),
+                    None => Update::Acknowledged(id),
+                });
+            }
+        })
+        .await;
         Ok(())
     }
 
-    async fn receive(&mut self, msg: Reply) -> Result<()> {
-        match msg {
-            Reply::Snapshot { head, rows } => {
-                ensure!(rows.len() <= 100 && head >= 0);
-                self.tx.send(Update::Reset(rows)).await?;
-                self.cursor = Some(head);
-            }
-            Reply::Event(row) => {
-                self.event(row).await?;
-            }
-            Reply::Ack { id, seq } => {
-                self.ack(id, seq).await?;
-            }
-            Reply::Conflict { id } => self.status(id, State::Failed).await?,
-            Reply::Expired { id } => self.status(id, State::Checking).await?,
-            Reply::Absent { id } => self.status(id, State::Absent).await?,
-            _ => bail!("invalid response"),
-        }
-        Ok(())
-    }
     async fn event(&mut self, row: Row) -> Result<()> {
         let cursor = self.cursor.unwrap_or_default();
         if row.seq <= cursor {
@@ -456,16 +365,6 @@ impl Worker {
         }
         self.tx.send(Update::Insert(row)).await?;
         self.cursor = Some(seq);
-        Ok(())
-    }
-    async fn ack(&self, id: String, seq: i64) -> Result<()> {
-        if !self.outbox.lock().unwrap().resolve(&id, None) {
-            return Ok(());
-        }
-        if self.measure {
-            eprintln!("ack,{id},{seq}")
-        }
-        self.tx.send(Update::Acknowledged(id)).await?;
         Ok(())
     }
 }

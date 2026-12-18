@@ -170,13 +170,14 @@ Restart restores the same origin, body, state, ID and any bound epoch. Cursor an
 loads a fresh tail. A transport reconnect resumes at the last applied sequence.
 The [sync journal](../crates/sync/README.md) preserves enqueue order for
 one author on one profile. It pipelines current-epoch sends on the ordered
-connection. Old epochs, Checking and Absent block successors until resolved.
+connection. Old epochs and Checking block successors until resolved.
 Conflict is terminal. A new-ID resend joins the tail as a new message.
 Each write starts its own 600–800 ms retry timer, including across reconnect.
-Welcome and session inactivity have eight-second limits. The latter covers
-a whole batch. Snapshot and Event frames extend it during catch-up.
-Idle sessions ping halfway through. A Pong cannot extend a pending
-operation by itself. Run `python -B m0b/faults.py` on a fresh database to
+Welcome, session inactivity and each outstanding Send or Check have
+eight-second limits. During catch-up only cursor advances extend the
+wait for Ready. After Ready only a cursor advance, a matching reply or
+an idle Pong extends the session deadline. Pong counts only when no reply
+is awaited. Retries never extend the original operation deadline. Run `python -B m0b/faults.py` on a fresh database to
 exercise all three stalls, an interrupted batch and epoch recovery.
 
 M2 should add a durable per-author, per-device sequence to detect gaps
@@ -189,8 +190,8 @@ Sending… until an Ack or echo confirms them. If saving a server response
 fails, the client keeps receiving and retries storage with backoff before
 sending again. A Conflict shows Not sent
 with Try again under a new ID. Expired shows Checking history and issues
-Check by author and operation ID across the full history. Only Absent enables
-explicit retry with the **same** ID and a fresh epoch. Saved failure and
+Check by author and operation ID across the full history. Absent automatically retries
+with the **same** ID and body in place under the current epoch. Saved failure and
 checking states survive restart and snapshot replacement. The line
 above the composer shows Connecting…, Offline or a denial, and the composer
 stops sending after a denial. Offline devices cannot observe immediate

@@ -694,9 +694,12 @@ The [sync journal](../../rust/crates/sync/README.md) preserves enqueue
 order for one author's successful sends from one locked profile. It
 pipelines current-epoch operations on the ordered socket. An unconfirmed
 save, stale epoch, history check or Absent decision fences successors until
-resolved. An explicit Absent retry retains its ID and position. A Conflict
+resolved. An automatic Absent retry retains its ID and position. A Conflict
 ends that operation. A new-ID resend is a new message at the tail.
 Independent profiles and devices have no shared enqueue sequence.
+Each outstanding Send or Check must receive a matching reply within eight
+seconds of its first write on the socket, even during active replay.
+Pong extends the session deadline only after Ready when no reply is awaited.
 
 ### M0b delivery lease assumption
 

@@ -270,12 +270,16 @@ fn ack_without_echo_and_uncertain_drafts_survive_tail_replacement() {
         s.poll_live(cx)
     });
     assert!(rig.sent().is_none());
-    rig.push(Update::Status(expired.clone(), State::Absent));
+    rig.push(Update::Status(expired.clone(), State::Queued));
     rig.shell.update_in(&mut rig.cx, |s, w, cx| {
         s.retry(&expired, DESIGN, w, cx);
         s.poll_live(cx)
     });
-    assert_eq!(rig.sent(), Some((expired, "Expired".into())));
+    assert!(rig.sent().is_none());
+    assert!(matches!(
+        rig.state(1).0,
+        Delivery::Sending | Delivery::Waiting
+    ));
 }
 
 #[test]

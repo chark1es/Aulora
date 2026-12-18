@@ -103,14 +103,14 @@ async def test_resume(tmp, stack):
 
 
 async def epoch_change(tmp, stack, env, cert, key):
-    entries = [{"cmd": {"id": name, "body": name, "epoch": epoch}, "state": "Queued"}
-               for name, epoch in (("older", 1), ("newer", 0))]
+    entries = [{"cmd": {"id": name, "body": name, "epoch": 1}, "state": "Queued"}
+               for name in ("old-a", "old-b", "old-c")]
     (tmp / "mira.json").write_text(json.dumps([ORIGIN, entries]))
     async with ingress([], None, cert, key, manual=True):
         client = launch(stack, ["target/debug/examples/resume"], env=env | {"M0B_RESUME_CASE": "epoch"})
         require(await asyncio.to_thread(client.wait, timeout=12) == 0, "epoch recovery failed")
-    rows = sql("SELECT seq, operation FROM messages WHERE seq > 8 ORDER BY seq")
-    require(rows == ["9|older", "10|newer"], "epoch change reordered the journal")
+    rows = sql("SELECT seq, body FROM messages WHERE seq > 8 ORDER BY seq")
+    require(rows == ["9|old-a", "10|old-b", "11|old-c", "12|new-a", "13|new-b"], "epoch change reordered the journal")
 
 
 if __name__ == "__main__":

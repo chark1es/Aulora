@@ -21,7 +21,6 @@ pub(super) enum Delivery {
     Waiting,
     Failed,
     Checking,
-    Absent,
 }
 
 impl Link {
@@ -67,7 +66,6 @@ impl Connection {
             Some(State::Failed) => Delivery::Failed,
             Some(State::Queued | State::Checking) if self.stalled => Delivery::Stalled,
             Some(State::Checking) => Delivery::Checking,
-            Some(State::Absent) => Delivery::Absent,
             Some(State::Queued) if self.link == Link::Online => Delivery::Sending,
             Some(State::Queued) => Delivery::Waiting,
         }
@@ -240,7 +238,6 @@ impl Shell {
             Delivery::Sending => ", sending",
             Delivery::Waiting => ", waiting to send",
             Delivery::Checking => ", couldn’t confirm, checking history",
-            Delivery::Absent => ", not found in history, try again",
             Delivery::Failed => ", not sent",
         };
         let label: SharedString = format!("{}{state}. {}", PEOPLE[msg.author].1, msg.body).into();
@@ -260,17 +257,10 @@ impl Shell {
             Delivery::Sending => muted("Sending…"),
             Delivery::Waiting => muted("Waiting to send"),
             Delivery::Checking => muted("Couldn’t confirm · Checking history…"),
-            Delivery::Absent | Delivery::Failed => Some(
+            Delivery::Failed => Some(
                 row()
                     .gap_2()
-                    .child(
-                        tiny(if live.delivery(index) == Delivery::Absent {
-                            "Not found in history"
-                        } else {
-                            "Not sent"
-                        })
-                        .text_color(c(t::DANGER)),
-                    )
+                    .child(tiny("Not sent").text_color(c(t::DANGER)))
                     .child(self.retry_button(tab, index)),
             ),
         }
