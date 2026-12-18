@@ -5,7 +5,11 @@ durable enqueue order. The server processes commands serially on each
 socket. Current-epoch sends can pipeline even when an earlier Ack is lost.
 On reconnect the worker replays the outstanding prefix before new work.
 Each completed write starts its own 600–800 ms retry timer. An Ack removes
-only its operation. Restart restores order and resets socket timers.
+only its operation. Both Send and Check acknowledgements pass the original
+sequence to the UI. The UI places the row immediately in server order.
+Only events and snapshots advance the subscription cursor, so an earlier
+event can still arrive between two confirmed sends. Restart restores order
+and resets socket timers.
 
 An uncertain save blocks transmission until confirmed. An old-epoch send
 blocks later sends even before Expired arrives. Checking then waits for

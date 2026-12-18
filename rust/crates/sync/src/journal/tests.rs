@@ -12,8 +12,8 @@ fn restart_preserves_recovery_and_retries_atomically() -> Result<()> {
     drop(j);
     let mut j = open()?;
     assert_eq!(j.due(7)?.unwrap().len(), 2);
-    assert!(j.resolve("expired", Some(State::Checking)).is_some());
-    assert!(j.resolve("conflict", Some(State::Failed)).is_some());
+    assert!(j.resolve("expired", Err(State::Checking)).is_some());
+    assert!(j.resolve("conflict", Err(State::Failed)).is_some());
     drop(j);
     let mut j = open()?;
     assert!(matches!(&j.due(8)?.unwrap()[..],[Command::Check(cmd)] if cmd.epoch==7));
@@ -30,7 +30,7 @@ fn check_retry(open: &impl Fn() -> Result<Journal>) -> Result<()> {
         j.enqueue("new".into(), "expired".into(), Some("expired"))
             .is_err()
     );
-    assert!(j.resolve("expired", Some(State::Queued)).is_some());
+    assert!(j.resolve("expired", Err(State::Queued)).is_some());
     drop(j);
     let mut j = open()?;
     assert_eq!(j.entries[0].retries, 1);
@@ -327,7 +327,7 @@ async fn retry_ack_rename(
     peer.send(crate::Message::Text(serde_json::to_string(&ack)?.into()))
         .await?;
     let update = timeout(Duration::from_secs(1), rx.recv()).await?;
-    assert!(matches!(update, Some(Update::Acknowledged(id)) if id == "one"));
+    assert!(matches!(update, Some(Update::Acknowledged(id, 1)) if id == "one"));
     assert!(outbox.lock().unwrap().replace_pending);
     outbox.lock().unwrap().faults.clear();
     timeout(Duration::from_secs(2), async {

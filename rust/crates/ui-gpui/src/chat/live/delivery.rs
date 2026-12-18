@@ -147,14 +147,14 @@ impl Shell {
         self.relabel(tail);
     }
 
-    pub(super) fn status_live(&mut self, id: &str, state: Option<State>, cx: &mut Context<Self>) {
+    pub(super) fn status_live(&mut self, id: &str, state: State, cx: &mut Context<Self>) {
         let live = self.live.as_mut().unwrap();
         let Some((index, _)) = live.draft(id) else {
             return;
         };
-        live.entries[index].state = state;
+        live.entries[index].state = Some(state);
         self.relabel(index);
-        if state == Some(State::Failed) {
+        if state == State::Failed {
             self.announce(NOT_SENT, cx);
         }
         cx.notify();

@@ -24,7 +24,7 @@ fn main() {
                 assert_eq!(row.seq, displayed.len() as i64 + 1);
                 displayed.push(row.id);
             }
-            Some(Update::Acknowledged(id)) => acks.push(id),
+            Some(Update::Acknowledged(id, _)) => acks.push(id),
             _ => std::thread::sleep(Duration::from_millis(1)),
         }
     }
@@ -46,7 +46,7 @@ fn epoch_change(mut live: Live) {
             }
             Some(Update::Status(id, State::Checking)) => checking.push(id),
             Some(Update::Status(id, State::Queued)) if checking.contains(&id) => retried.push(id),
-            Some(Update::Acknowledged(id)) => acks.push(id),
+            Some(Update::Acknowledged(id, _)) => acks.push(id),
             _ => std::thread::sleep(Duration::from_millis(1)),
         }
     }

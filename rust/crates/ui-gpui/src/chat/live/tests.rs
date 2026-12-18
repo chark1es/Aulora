@@ -27,6 +27,11 @@ impl Rig {
         self.script.push(update);
         self.shell.update(&mut self.cx, |s, cx| s.poll_live(cx));
     }
+    fn paint(&mut self) {
+        self.cx.run_until_parked();
+        self.cx.update(|w, cx| w.draw(cx).clear(cx));
+        self.shell.update(&mut self.cx, |s, cx| s.poll_live(cx));
+    }
     fn send(&mut self, body: &str) {
         self.shell.update(&mut self.cx, |s, cx| {
             s.input
@@ -276,7 +281,7 @@ fn ack_without_echo_and_uncertain_drafts_survive_tail_replacement() {
     rig.push(Update::Status(expired.clone(), State::Checking));
     rig.push(Update::Status(failed, State::Failed));
     rig.push(Update::Reset(vec![]));
-    rig.push(Update::Acknowledged(id));
+    rig.push(Update::Acknowledged(id, 1));
     assert_eq!(rig.state(0).0, Delivery::Sent);
     assert_eq!(rig.state(1).0, Delivery::Checking);
     assert_eq!(rig.state(2).0, Delivery::Failed);

@@ -164,10 +164,10 @@ impl Worker {
                 Ok(())
             }
             Reply::Event(row) => self.event(row).await,
-            Reply::Ack { id, seq } => self.resolve(id, None, Some(seq)).await,
-            Reply::Conflict { id } => self.resolve(id, Some(State::Failed), None).await,
-            Reply::Expired { id } => self.resolve(id, Some(State::Checking), None).await,
-            Reply::Absent { id } => self.resolve(id, Some(State::Queued), None).await,
+            Reply::Ack { id, seq } => self.resolve(id, Ok(seq)).await,
+            Reply::Conflict { id } => self.resolve(id, Err(State::Failed)).await,
+            Reply::Expired { id } => self.resolve(id, Err(State::Checking)).await,
+            Reply::Absent { id } => self.resolve(id, Err(State::Queued)).await,
             _ => bail!("invalid response"),
         }
     }

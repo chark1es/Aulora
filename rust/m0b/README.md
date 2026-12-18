@@ -3,6 +3,20 @@
 Use the [runbook](../server/README.md#trial-registration-and-backend-traces)
 for fresh databases and synthetic fixtures. Run commands from `rust/`.
 
+## Reproducing the executables
+
+In a full clone on the same host, run
+`python -B m0b/provenance.py --build --verify --strict`. Capture and
+rebuild both disable incremental compilation and use Cargo's encoded
+Rust flags to remap the absolute Rust workspace to `/aulora/rust`.
+The Linux desktop also embeds 64 compile-time random bytes from
+`zed-xim` via `ahash`. Only diagnostic builds set `CONST_RANDOM_SEED` to
+`aulora-m0b-diagnostic-v1`. Runtime entropy and production builds are
+unchanged. Strict verification compares both complete executable hashes.
+Without `--build`, strict mode requires those executables to exist.
+Use the same compiler, native libraries and build tools. A normal Cargo
+build can replace these files with a different build profile.
+
 ## Quiet-host admission
 
 With `--quiet-host`, after the locked build, sample busy tick fractions on

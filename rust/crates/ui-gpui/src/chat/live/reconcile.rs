@@ -1,5 +1,5 @@
-//! Committed rows form a sequence-ordered prefix. Acknowledgement clears
-//! delivery state, but the operation stays local until its echo supplies seq.
+//! Committed rows form a sequence-ordered prefix. Only subscription
+//! events and snapshots advance head. An Ack can race ahead of either.
 use super::*;
 use aulora_sync::Row;
 use std::collections::HashSet;
@@ -93,6 +93,26 @@ impl Shell {
         }
     }
 
+    pub(super) fn acknowledge(&mut self, id: &str, seq: i64, cx: &mut Context<Self>) {
+        let live = self.live.as_ref().unwrap();
+        let Some((old, _)) = live.draft(id) else {
+            return; // The echo already placed it.
+        };
+        let index = live.position(seq);
+        let pinned = self.pinned_tabs();
+        self.confirm_live(old, index, seq);
+        self.relabel(index);
+        self.follow(&pinned);
+        cx.notify();
+    }
+
+    fn confirm_live(&mut self, old: usize, index: usize, seq: i64) {
+        let entry = &mut self.live.as_mut().unwrap().entries[old];
+        entry.seq = seq;
+        entry.state = None;
+        self.move_live(old, index);
+    }
+
     pub(super) fn arrival(&mut self, row: Row, cx: &mut Context<Self>) {
         let pinned = self.pinned_tabs();
         self.apply_row(row, &pinned, cx);
@@ -101,7 +121,12 @@ impl Shell {
 
     fn apply_row(&mut self, row: Row, pinned: &[Tab], cx: &mut Context<Self>) {
         let live = self.live.as_mut().unwrap();
-        let index = live.position(row.seq);
+        let seq = row.seq;
+        let fresh = seq > live.head.unwrap_or_default();
+        if fresh {
+            live.head = Some(seq);
+        }
+        let index = live.position(seq);
         if row.seq > 0 && live.entries.get(index).is_some_and(|e| e.seq == row.seq) {
             return;
         }
@@ -109,18 +134,11 @@ impl Shell {
         let existing = live.entries.iter().zip(&self.messages).rposition(|(e, m)| {
             e.author == row.author && e.id == row.id && m.body.as_ref() == row.body
         });
-        let seq = row.seq;
-        let fresh = seq > live.head.unwrap_or_default();
-        if fresh {
-            live.head = Some(seq);
-        }
         if let Some(old) = existing {
             if seq == 0 || live.entries[old].seq != 0 {
                 return;
             }
-            live.entries[old].seq = seq;
-            live.entries[old].state = None;
-            self.move_live(old, index);
+            self.confirm_live(old, index, seq);
         } else {
             self.insert_live(row, index, cx);
             if fresh {

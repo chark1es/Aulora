@@ -76,10 +76,11 @@ fn inactive_servers_and_hidden_tabs_cannot_read_the_visible_stream() {
         s.navigate(DESIGN, w, cx);
     });
     rig.push(Update::Insert(row(26, "theo", "After switch")));
+    rig.paint();
     rig.shell.update_in(&mut rig.cx, |s, w, cx| {
         assert!(s.reading().unwrap().unread.is_empty());
         s.switch_server(0, w, cx);
-        assert_eq!(position(s), (3, px(9.), None, 2));
+        assert_eq!(position(s), (3, px(9.), Some(2024), 2));
     });
 }
 
@@ -196,6 +197,7 @@ fn keyboard_on_last_row_follows_arrivals_with_unmeasured_history() {
         assert_eq!(view.list.is_scrolled_to_end(), None);
     });
     rig.push(Update::Insert(row(25, "theo", "Follow")));
+    rig.paint();
     assert_eq!(rig.read(position), (25, px(0.), None, 0));
 }
 
@@ -211,6 +213,7 @@ fn visible_last_row_follows_even_after_focus_returns_to_composer() {
         assert_eq!(list.item_is_below_viewport(23), Some(false));
     });
     rig.push(Update::Insert(row(25, "theo", "Visible")));
+    rig.paint();
     assert_eq!(rig.read(position), (25, px(0.), None, 0));
 }
 
@@ -222,7 +225,8 @@ fn confirmation_moves_across_local_rows_without_changing_read_anchor() {
     let (a, _) = rig.sent().unwrap();
     rig.send("B");
     let (b, _) = rig.sent().unwrap();
-    rig.push(Update::Acknowledged(b.clone()));
+    rig.push(Update::Acknowledged(b.clone(), 26));
+    assert_eq!(position_for_tail(&mut rig), ["B", "A"]);
     rig.scroll(DESIGN, 6);
     rig.push(Update::Insert(row(25, "theo", "C")));
     rig.confirm(26, b, "B");
@@ -240,4 +244,135 @@ fn position_for_tail(rig: &mut Rig) -> Vec<String> {
             .map(|m| m.body.to_string())
             .collect()
     })
+}
+
+#[test]
+fn hidden_arrivals_keep_the_first_unseen_row_across_reconnect_until_leave() {
+    let mut rig = Rig::new();
+    rig.push(Update::Reset(history()));
+    rig.scroll(DESIGN, 3);
+    rig.shell
+        .update_in(&mut rig.cx, |s, w, cx| s.navigate(GENERAL, w, cx));
+    let away = row(25, "theo", "While away");
+    rig.push(Update::Insert(away.clone()));
+    rig.paint();
+    let mut snapshot = history();
+    snapshot.extend([away, row(26, "theo", "While reconnecting")]);
+    rig.push(Update::Reset(snapshot));
+    rig.paint();
+    rig.shell
+        .update_in(&mut rig.cx, |s, w, cx| s.navigate(DESIGN, w, cx));
+    rig.paint();
+    assert_eq!(rig.read(position), (3, px(9.), Some(2024), 2));
+    rig.shell
+        .update_in(&mut rig.cx, |s, w, cx| s.navigate(GENERAL, w, cx));
+    rig.paint();
+    assert_eq!(rig.read(position).2, None);
+}
+
+#[test]
+fn collapsed_pinned_duplicate_cannot_read_or_hold_the_divider() {
+    let mut rig = Rig::new();
+    rig.push(Update::Reset(history()));
+    rig.shell.update_in(&mut rig.cx, |s, w, cx| {
+        s.show_other(CHAT, w, cx);
+        s.command(Command::Activate(DESIGN), w, cx);
+    });
+    rig.cx.simulate_resize(size(px(560.), px(900.)));
+    rig.scroll(DESIGN, 3);
+    rig.push(Update::Insert(row(25, "theo", "Hidden duplicate")));
+    rig.paint();
+    assert_eq!(rig.read(position), (3, px(9.), Some(2024), 1));
+    rig.shell
+        .update_in(&mut rig.cx, |s, w, cx| s.navigate(GENERAL, w, cx));
+    rig.paint();
+    assert_eq!(rig.read(position).2, None);
+    assert_eq!(rig.read(position).3, 1);
+}
+
+#[test]
+fn ack_before_disconnect_is_pruned_with_the_rest_of_history() {
+    let mut rig = Rig::new();
+    rig.push(Update::Reset(history()));
+    rig.send("Already committed");
+    let (id, _) = rig.sent().unwrap();
+    rig.push(Update::Acknowledged(id, 25));
+    assert_eq!(rig.read(|s| s.live.as_ref().unwrap().entries[24].seq), 25);
+    rig.push(Update::Online(false));
+    rig.push(Update::Reset(
+        (26..126).map(|seq| row(seq, "theo", "Later")).collect(),
+    ));
+    assert_eq!(rig.read(|s| s.messages.len()), 100);
+    assert_eq!(rig.read(|s| s.messages[99].body.to_string()), "Later");
+}
+
+#[test]
+fn history_check_outside_snapshot_places_restored_operation_before_newer_rows() {
+    let mut rig = Rig::new();
+    rig.send("Restored");
+    let (id, _) = rig.sent().unwrap();
+    rig.push(Update::Status(id.clone(), State::Checking));
+    let snapshot: Vec<_> = (50..150).map(|seq| row(seq, "theo", "Later")).collect();
+    rig.push(Update::Reset(snapshot.clone()));
+    rig.push(Update::Acknowledged(id, 12));
+    assert_eq!(
+        rig.state(0),
+        (Delivery::Sent, "Mira Solen. Restored".into())
+    );
+    assert_eq!(rig.read(|s| s.live.as_ref().unwrap().entries[0].seq), 12);
+    rig.push(Update::Reset(snapshot));
+    assert_eq!(rig.read(|s| s.messages.len()), 100);
+}
+
+#[test]
+fn pending_and_failed_backlog_requires_a_visible_paint_before_reading() {
+    let mut rig = Rig::new();
+    rig.push(Update::Reset(history()));
+    for n in 0..30 {
+        rig.send(&format!("Waiting {n}"));
+        let (id, _) = rig.sent().unwrap();
+        if n % 2 == 0 {
+            rig.push(Update::Status(id, State::Failed));
+        }
+    }
+    rig.paint();
+    rig.push(Update::Insert(row(25, "theo", "Above the backlog")));
+    rig.paint();
+    assert_eq!(rig.read(position), (55, px(0.), Some(2054), 1));
+    rig.shell.update(&mut rig.cx, |s, cx| {
+        assert!(s.latest(DESIGN, cx).is_some());
+        s.jump(DESIGN);
+        cx.notify();
+    });
+    rig.paint();
+    assert_eq!(rig.read(position), (24, px(0.), Some(2054), 0));
+}
+
+#[test]
+fn one_pixel_of_last_row_does_not_pin_or_mark_read() {
+    let mut rig = Rig::new();
+    rig.push(Update::Reset(history()));
+    rig.scroll(DESIGN, 14);
+    rig.shell.update(&mut rig.cx, |s, cx| {
+        let list = &s.views.timelines[&DESIGN].list;
+        let last = list.bounds_for_item(23).unwrap();
+        let offset = px(9.) + last.top() - list.viewport_bounds().bottom() + px(1.);
+        list.scroll_to(ListOffset {
+            item_ix: 14,
+            offset_in_item: offset,
+        });
+        cx.notify();
+    });
+    rig.paint();
+    rig.read(|s| {
+        let list = &s.views.timelines[&DESIGN].list;
+        assert_eq!(
+            list.viewport_bounds().bottom() - list.bounds_for_item(23).unwrap().top(),
+            px(1.)
+        );
+    });
+    let before = rig.read(position);
+    rig.push(Update::Insert(row(25, "theo", "Stay put")));
+    rig.paint();
+    assert_eq!(rig.read(position), (before.0, before.1, Some(2024), 1));
 }

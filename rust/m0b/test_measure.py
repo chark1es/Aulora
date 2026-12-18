@@ -192,6 +192,18 @@ class Evidence(unittest.TestCase):
               self.assertRaisesRegex(ValueError, "no complete local capture for mira")):
             provenance.verify_run("mira", local=True)
 
+    def test_capture_and_rebuild_remap_the_checkout_as_one_argument(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        import provenance
+
+        with patch("provenance.ROOT", Path("/other checkout/rust")):
+            env = provenance.build_environment()
+        self.assertEqual(env["CARGO_INCREMENTAL"], "0")
+        self.assertEqual(env["CONST_RANDOM_SEED"], "aulora-m0b-diagnostic-v1")
+        self.assertEqual(env["CARGO_ENCODED_RUSTFLAGS"],
+                         "--remap-path-prefix=/other checkout/rust=/aulora/rust")
+
     def test_manifest_and_clean_worktree(self):
         from unittest.mock import patch
 

@@ -100,6 +100,7 @@ fn burst_keeps_anchor_and_focus_until_keyboard_jump() {
     rig.cx.run_until_parked();
     assert_eq!(rig.read(position), (54, px(0.), Some(2024), 0));
     rig.push(Update::Insert(row(55, "theo", "Following")));
+    rig.paint();
     assert_eq!(rig.read(position), (55, px(0.), Some(2024), 0));
 }
 

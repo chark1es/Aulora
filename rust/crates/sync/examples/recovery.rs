@@ -37,7 +37,7 @@ fn main() {
                 assert_eq!(row.id, *expected.as_ref().unwrap());
                 observe(row.seq, &mut restored, &mut echo);
             }
-            Some(Update::Acknowledged(id)) => {
+            Some(Update::Acknowledged(id, _)) => {
                 assert_eq!(id, *expected.as_ref().unwrap());
                 assert!(!ack);
                 ack = true;

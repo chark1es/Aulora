@@ -26,7 +26,7 @@ fn retries_age_from_each_write_and_reconnect_waits_for_the_prefix() -> Result<()
     for (i, command) in batch.iter().enumerate() {
         j.sent(command, start + Duration::from_millis(i as u64 * 500));
     }
-    assert!(j.resolve("a", None).is_some());
+    assert!(j.resolve("a", Ok(1)).is_some());
     let deadline = j.entries[0].retry_at.unwrap();
     assert!(j.batch(1, start + Duration::from_millis(599)).is_empty());
     assert_eq!(ids(&j.batch(1, deadline)), ["z"]);
@@ -42,14 +42,14 @@ fn history_blocks_until_same_id_retry_and_conflict_resend_is_new() -> Result<()>
     let mut j = queue(&["failed", "old"])?;
     j.due(1)?;
     j.enqueue("new".into(), "new".into(), None)?;
-    assert!(j.resolve("failed", Some(State::Failed)).is_some());
+    assert!(j.resolve("failed", Err(State::Failed)).is_some());
     assert_eq!(ids(&j.due(2)?.unwrap()), ["old"]);
-    assert!(j.resolve("old", Some(State::Checking)).is_some());
+    assert!(j.resolve("old", Err(State::Checking)).is_some());
     let batch = j.due(2)?.unwrap();
     assert!(matches!(&batch[..], [Command::Check(c)] if c.id=="old"));
     j.sent(&batch[0], Instant::now());
     assert!(j.due(2)?.unwrap().is_empty());
-    assert!(j.resolve("old", Some(State::Queued)).is_some());
+    assert!(j.resolve("old", Err(State::Queued)).is_some());
 
     j.enqueue("again".into(), "failed".into(), Some("failed"))?;
     assert!(j.due(2)?.unwrap().is_empty());
@@ -57,6 +57,19 @@ fn history_blocks_until_same_id_retry_and_conflict_resend_is_new() -> Result<()>
         ids(&j.batch(2, j.entries[0].retry_at.unwrap())),
         ["old", "new", "again"]
     );
+    Ok(())
+}
+
+#[test]
+fn history_ack_reports_original_sequence_and_releases_the_queue() -> Result<()> {
+    let mut journal = queue(&["old", "new"])?;
+    journal.due(1)?;
+    journal.resolve("old", Err(State::Checking));
+    let batch = journal.due(2)?.unwrap();
+    assert!(matches!(&batch[..], [Command::Check(c)] if c.id == "old"));
+    let update = journal.resolve("old", Ok(37));
+    assert!(matches!(update, Some(Update::Acknowledged(id, 37)) if id == "old"));
+    assert_eq!(ids(&journal.due(2)?.unwrap()), ["new"]);
     Ok(())
 }
 
@@ -192,7 +205,7 @@ async fn deadline_after_partial_ack_replays_only_the_unresolved_suffix() -> Resu
         seq: 1,
     }))
     .await?;
-    assert!(matches!(rx.recv().await, Some(Update::Acknowledged(_))));
+    assert!(matches!(rx.recv().await, Some(Update::Acknowledged(_, 1))));
     assert_eq!(sent.elapsed(), Duration::from_secs(2));
     hold_clock.abort();
     sleep(Duration::from_secs(3)).await;
@@ -220,7 +233,7 @@ fn incoming(seq: i64) -> crate::Message {
 async fn advancing_events_cannot_hide_a_missing_check_reply() -> Result<()> {
     let mut journal = queue(&["old", "new"])?;
     journal.due(1)?;
-    assert!(journal.resolve("old", Some(State::Checking)).is_some());
+    assert!(journal.resolve("old", Err(State::Checking)).is_some());
     let (mut worker, mut rx) = tests::worker(journal);
     let (client, mut peer) = pair().await;
     peer.send(frame(crate::Reply::Ready { cursor: 0 })).await?;
@@ -282,7 +295,7 @@ async fn matching_ack_can_wait_for_ui_capacity_past_old_limit() -> Result<()> {
     sleep(Duration::from_millis(20)).await;
     drop(permits);
     assert!(!task.is_finished());
-    assert!(matches!(rx.recv().await, Some(Update::Acknowledged(id)) if id == "one"));
+    assert!(matches!(rx.recv().await, Some(Update::Acknowledged(id, 1)) if id == "one"));
     drop(rx);
     task.await??;
     Ok(())

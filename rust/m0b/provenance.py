@@ -2,6 +2,7 @@
 import argparse
 import json
 import math
+import os
 import re
 import subprocess
 from hashlib import sha256
@@ -17,7 +18,8 @@ REPORT = "evidence/m0b"
 INPUTS = (".cargo", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml",
           "apps", "crates", "licenses", "m0b", "server")
 BINARIES = {name: ROOT / "target/debug" / name for name in ("aulora-desktop", "aulora-server")}
-BUILD = ["cargo", "build", "--workspace", "--all-targets", "--locked", "--message-format=json"]
+BUILD_ARGS = ["build", "--workspace", "--all-targets", "--locked", "--message-format=json"]
+BUILD = ["cargo", *BUILD_ARGS]
 
 
 def git(*args):
@@ -47,9 +49,23 @@ def executables():
     return {name: digest(path) for name, path in BINARIES.items()}
 
 
+def build_environment():
+    # Cargo's encoded form also supports checkout paths containing spaces.
+    # zed-xim uses ahash's compile-time random constants. Fix only the
+    # diagnostic build seed. Runtime randomness is independent.
+    return os.environ | {"CARGO_INCREMENTAL": "0",
+                         "CONST_RANDOM_SEED": "aulora-m0b-diagnostic-v1",
+                         "CARGO_ENCODED_RUSTFLAGS": f"--remap-path-prefix={ROOT}=/aulora/rust"}
+
+
+def build_executables():
+    return subprocess.run(["cargo", *BUILD_ARGS], cwd=ROOT, env=build_environment(),
+                          stdout=subprocess.PIPE, text=True, check=True)
+
+
 def build_manifest(out):
     revision = clean_revision()
-    artifacts = subprocess.check_output(BUILD, cwd=ROOT, text=True)
+    artifacts = build_executables().stdout
     emitted = {Path(item["executable"]) for item in map(json.loads, artifacts.splitlines())
                if item.get("executable") and item["target"]["kind"] == ["bin"]}
     if not emitted.issuperset(BINARIES.values()):
@@ -113,7 +129,7 @@ def verify_executables(expected, strict=False):
     if missing:
         if strict:
             raise ValueError(f"missing diagnostic executables: {missing}")
-        subprocess.run(BUILD, cwd=ROOT, stdout=subprocess.DEVNULL, check=True)
+        build_executables()
     if executables() != expected:
         raise ValueError("diagnostic executable digest mismatch")
 
@@ -384,7 +400,7 @@ def verify(strict=False, local_capture=None, require_retained=False):
     if require_retained and paired != revision:
         raise ValueError("no qualifying pair for the current build")
     if local_capture:
-        # A different build host cannot reproduce path-dependent debug binaries.
+        # A different host may use a different native toolchain or system libraries.
         manifest = verify_run(local_capture, local=True, strict=False)
     verify_executables(manifest["binaries"], strict)
     print(f"archived build {revision}, verified executables for {manifest['commit']}")
@@ -393,6 +409,8 @@ def verify(strict=False, local_capture=None, require_retained=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--verify", action="store_true", required=True)
+    parser.add_argument("--build", action="store_true",
+                        help="run the path-remapped locked build before verification")
     parser.add_argument("--strict", action="store_true", help="require full history and existing executables")
     parser.add_argument("--require-retained", action="store_true",
                         help="require a qualifying pair for the current build")
@@ -400,6 +418,8 @@ if __name__ == "__main__":
                         help="compare executables against a fresh diagnostic on this build host")
     options = parser.parse_args()
     try:
+        if options.build:
+            build_executables()
         verify(options.strict, options.local_capture, options.require_retained)
     except ValueError as error:
         parser.error(str(error))

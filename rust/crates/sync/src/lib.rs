@@ -41,7 +41,7 @@ pub enum Update {
     Reset(Vec<Row>),
     Insert(Row),
     Status(String, State),
-    Acknowledged(String),
+    Acknowledged(String, i64),
     SignInRequired,
     Denied,
     PurgeFailed,
@@ -330,14 +330,14 @@ impl Worker {
         })
     }
 
-    async fn resolve(&self, id: String, state: Option<State>, seq: Option<i64>) -> Result<()> {
+    async fn resolve(&self, id: String, decision: Result<i64, State>) -> Result<()> {
         // Reserve before mutating. Once dispatched the job owns both the
         // decision and its notification, even if the session is cancelled.
         let permit = self.tx.clone().reserve_owned().await?;
         let measure = self.measure;
         self.journal(move |j| {
-            if let Some(update) = j.resolve(&id, state) {
-                if measure && let Some(seq) = seq {
+            if let Some(update) = j.resolve(&id, decision) {
+                if measure && let Ok(seq) = decision {
                     eprintln!("ack,{id},{seq}")
                 }
                 permit.send(update);

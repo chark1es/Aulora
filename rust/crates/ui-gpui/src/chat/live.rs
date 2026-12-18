@@ -17,6 +17,7 @@ pub(crate) struct Connection {
     next_id: usize,
     head: Option<i64>,
     reads: HashMap<drafts::DraftKey, arrivals::Reading>,
+    collapsed: bool,
     frame: usize,
     diagnostic: bool,
     link: Link,
@@ -61,6 +62,7 @@ impl Connection {
             next_id: 2000,
             head: None,
             reads: HashMap::new(),
+            collapsed: false,
             frame: 0,
             diagnostic,
             link: Link::Connecting,
@@ -158,8 +160,8 @@ impl Shell {
                 Update::SaveFailed => self.save_failed(cx),
                 Update::Reset(rows) => self.reset_live(rows, cx),
                 Update::Insert(row) => self.arrival(row, cx),
-                Update::Status(id, state) => self.status_live(&id, Some(state), cx),
-                Update::Acknowledged(id) => self.status_live(&id, None, cx),
+                Update::Status(id, state) => self.status_live(&id, state, cx),
+                Update::Acknowledged(id, seq) => self.acknowledge(&id, seq, cx),
                 Update::SignInRequired => self.set_link(Link::SignInRequired, cx),
                 Update::Denied | Update::PurgeFailed => {
                     self.live.as_mut().unwrap().saving = None;
@@ -239,15 +241,26 @@ impl Shell {
     }
 
     pub(super) fn visible_marker(&self, index: usize) -> Option<impl IntoElement + use<>> {
-        let live = self.live.as_ref().filter(|l| l.client.measure)?;
-        let frame = live.frame - usize::from(!live.diagnostic);
-        let id = live.entries.get(index)?.id.clone();
+        let live = self.live.as_ref()?;
+        let entry = live.entries.get(index)?;
+        let seq = entry.seq;
+        let paint = self.reading()?.watch(seq);
+        if !live.client.measure && paint.is_none() {
+            return None;
+        }
+        let frame = live.frame.saturating_sub(usize::from(!live.diagnostic));
+        let id = live.client.measure.then(|| entry.id.clone());
         Some(
             canvas(
                 |_, _, _| (),
                 move |bounds, _, w, _| {
                     if w.content_mask().bounds.intersects(&bounds) {
-                        eprintln!("visible,1,1,{frame},{id}");
+                        if let Some(paint) = paint {
+                            paint.borrow_mut().insert(seq);
+                        }
+                        if let Some(id) = id {
+                            eprintln!("visible,1,1,{frame},{id}");
+                        }
                     }
                 },
             )

@@ -357,22 +357,25 @@ impl Journal {
         }
     }
 
-    pub fn resolve(&mut self, id: &str, state: Option<State>) -> Option<Update> {
+    pub fn resolve(&mut self, id: &str, decision: Result<i64, State>) -> Option<Update> {
         let i = self.entries.iter().position(|e| e.cmd.id == id)?;
-        let update = if let Some(state) = state {
-            let entry = &mut self.entries[i];
-            if !matches!(
-                (entry.state, state),
-                (State::Queued, State::Checking | State::Failed)
-                    | (State::Checking, State::Queued | State::Failed)
-            ) {
-                return None;
+        let update = match decision {
+            Ok(seq) => {
+                self.entries.remove(i);
+                Update::Acknowledged(id.into(), seq)
             }
-            entry.transition(state);
-            Update::Status(id.into(), entry.state)
-        } else {
-            self.entries.remove(i);
-            Update::Acknowledged(id.into())
+            Err(state) => {
+                let entry = &mut self.entries[i];
+                if !matches!(
+                    (entry.state, state),
+                    (State::Queued, State::Checking | State::Failed)
+                        | (State::Checking, State::Queued | State::Failed)
+                ) {
+                    return None;
+                }
+                entry.transition(state);
+                Update::Status(id.into(), entry.state)
+            }
         };
         // Keep the server's decision in memory. On failure due() backs off
         // and retries the journal replacement or sync before the next send.
