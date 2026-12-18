@@ -142,6 +142,30 @@ async fn catch_up_outlasts_initial_deadline() -> Result<()> {
 }
 
 #[tokio::test(start_paused = true)]
+async fn only_advancing_events_extend_the_ready_session() -> Result<()> {
+    let (mut worker, mut rx) = tests::worker(queue(&[])?);
+    let (client, mut peer) = pair().await;
+    peer.send(frame(crate::Reply::Ready { cursor: 0 })).await?;
+    let task = tokio::spawn(async move { worker.process(client, 1).await });
+    assert!(matches!(rx.recv().await, Some(Update::Online(true))));
+    let event = frame(crate::Reply::Event(Row {
+        seq: 1,
+        id: "incoming".into(),
+        author: "theo".into(),
+        body: "hi".into(),
+    }));
+    sleep(Duration::from_secs(6)).await;
+    peer.send(event.clone()).await?;
+    assert!(matches!(rx.recv().await, Some(Update::Insert(_))));
+    let advanced = Clock::now();
+    sleep(Duration::from_secs(6)).await;
+    peer.send(event).await?;
+    assert!(task.await?.is_err());
+    assert_eq!(advanced.elapsed(), crate::READ_LIMIT);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
 async fn deadline_after_partial_ack_replays_only_the_unresolved_suffix() -> Result<()> {
     let (mut worker, mut rx) = tests::worker(queue(&["first", "second", "third"])?);
     let outbox = worker.outbox.clone();
