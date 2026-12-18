@@ -1,8 +1,39 @@
 # M0b Linux diagnostics · 17–18 December 2026
 
-## Current best-case, quiet-host diagnostics
+## Current diagnostics on the pinned client CPUs
 
-Build [`c8d02385`](current.txt) completed **0 of 3 in each direction**.
+Build [`e2301698`](current.txt) ran on WSL2 with Docker Desktop, PostgreSQL 17.11
+and two private Xvfb displays. The [gate](../../m0b/quiet.py) sums busy
+fractions on CPUs 0 and 1 from the same CPU tick counters. The limit
+remained 1.2 busy CPUs over five seconds within 160 seconds. The
+[ledger](attempts.json) records all attempts in each direction.
+
+| Sender | Trial | Gate samples | Minimum busy CPUs | Gate seconds | Remote p95 and outcome |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Mira | [1](supplemental/e2301698/mira/1/gate.json) | 14 | 1.069 | 70.03 | 309.198309 ms, contended |
+| Mira | [2](supplemental/e2301698/mira/2/gate.json) | 1 | 1.002 | 5.00 | 206.309403 ms, contended |
+| Mira | [3](supplemental/e2301698/mira/3/gate.json) | 1 | 0.666 | 5.00 | 197.368710 ms, contended |
+| Theo | [1](supplemental/e2301698/theo/1/gate.json) | 12 | 0.870 | 60.02 | 190.826023 ms, contended |
+| Theo | [2](supplemental/e2301698/theo/2/gate.json) | 2 | 1.125 | 10.00 | 264.969053 ms, contended |
+| Theo | [3](supplemental/e2301698/theo/3/gate.json) | 3 | 1.142 | 15.00 | 304.315379 ms, contended |
+
+- **Mira** completed 3/3 with a median p95 of 206.309403 ms and no qualifying trial.
+- **Theo** completed 3/3 with a median p95 of 264.969053 ms and no qualifying trial.
+
+All six trials passed the gate. Each delivered and displayed 1,000
+messages per client without duplicates, with 1,100 attempts including
+100 deliberately dropped acknowledgements. All six exceeded the
+receiver or display contention budget. No pair qualified. We stopped
+after three trials each way on this shared host. The earlier retained
+pair below remains historical. Each trial directory includes a report,
+build manifest and compressed CSV traces.
+
+These diagnostics require a dedicated or quiet runner for meaningful
+latency comparisons. They do not qualify Checkpoint B.
+
+## Previous whole-host gate
+
+Build `c8d02385` completed **0 of 3 in each direction**.
 All six attempts timed out before sending any messages. Neither direction
 has a median p95 or a retained result. The [ledger](attempts.json) records
 every attempt, including three preliminary timeouts. No trials were discarded.
@@ -25,7 +56,7 @@ span 177.89 s from creation to last write. Only this historical timeout
 uses filesystem evidence. The corrected recorder saves both the last
 sample time and elapsed time when the loop exits. No threshold changed.
 
-The harness stops when another five-second sample would exceed the budget.
+The previous harness stopped when another five-second sample would exceed the budget.
 Host stalls delayed some reads and writes well beyond 160 seconds. One
 estimate even exceeded the machine's 14 logical CPUs because the CPU
 counters and elapsed time were read separately. Treat these as gate
