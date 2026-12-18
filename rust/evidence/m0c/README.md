@@ -1,7 +1,7 @@
 # Identity-100 Linux diagnostic
 
 The [run](diagnostic/runs.json) used release build
-`2b8d61de6cf1fef2572911cfe77bc8860b0da8fc` on WSL2 and Docker Desktop.
+`f2b66c39df04a46df2b96cb894263dc3904bc419` on WSL2 and Docker Desktop.
 This is a single local diagnostic. The three reference Linux + Host runs
 for Checkpoint B are outstanding. See the [runbook](../../m0c/README.md)
 for the tagged source, test-only Better Auth schema extension, local issuer,
@@ -18,7 +18,7 @@ The [canonical fixture](fixture.json) has SHA-256
 `91e8a3c6b016b6701ede5614461608fe5cf08aded479d0e78ab25d3c2c1a6fb4`.
 The native Convex snapshot included 60 sessions. The logical export and
 all accepted importer inputs matched SHA-256
-`ccf905c72de758831d571148182edef4343623cda5ace71ef6e749c4c5db21ad`.
+`147b884133c0f1acca1ec3e66369614597d83e45ccfdf06dd450c7cc76e8498d`.
 A changed email failed the digest check. Updating the manifest digest
 as well failed at the durable checkpoint with `changed export`. Both
 attempts left the cursor and identity count at 50. Resume started at 50.
