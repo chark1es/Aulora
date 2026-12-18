@@ -12,6 +12,7 @@ rust/crates/*/fixtures/** text eol=lf
 rust/evidence/** text eol=lf
 rust/evidence/m0b/supplemental/**/traces.zip binary
 rust/evidence/m0b/overload/*.zip binary
+rust/evidence/m0b/xvfb/**/traces.zip binary
 rust/licenses/inventory.toml text eol=lf
 
 # Bundled third-party assets are hashed by the Rust license inventory;
