@@ -1,10 +1,65 @@
-# M0b Linux diagnostics · 17 December 2026
+# M0b Linux diagnostics · 17–18 December 2026
+
+## Current best-case, quiet-host diagnostics
+
+Build [`c8d02385`](current.txt) completed **0 of 3 in each direction**.
+All six attempts timed out before sending any messages. Neither direction
+has a median p95 or a retained result. The [ledger](attempts.json) records
+every attempt, including three preliminary timeouts. No trials were discarded.
+
+The [registered procedure](../../server/README.md#trial-registration-and-backend-traces)
+requires a five-second sample at or below 1.2 busy CPUs within 160 seconds.
+The [harness](../../m0b/quiet.py) starts two Xvfb displays in private mount
+namespaces and pins Docker and psql clients to CPUs 0 and 1. Docker uses
+GOMAXPROCS=1. The gate runs after the locked build. Each link below gives
+all samples, elapsed time and configuration. The minimum is the lowest
+recorded CPU estimate. Build `311bb211` stopped after one preliminary Mira
+attempt. The reverse trial was skipped. Build `3650b9c8` stopped after one
+attempt each way to correct the timeout recorder. We skipped the remaining
+two trials per direction on that build and restarted both series.
+
+For Mira on `3650b9c8`, 117.86 s is the time of the final sample.
+A delay while saving it left the timeout duration unrecorded.
+The [original file timestamps](supplemental/3650b9c8/mira/1/window.json)
+span 177.89 s from creation to last write. Only this historical timeout
+uses filesystem evidence. The corrected recorder saves both the last
+sample time and elapsed time when the loop exits. No threshold changed.
+
+The harness stops when another five-second sample would exceed the budget.
+Host stalls delayed some reads and writes well beyond 160 seconds. One
+estimate even exceeded the machine's 14 logical CPUs because the CPU
+counters and elapsed time were read separately. Treat these as gate
+diagnostics only. No late sample admitted a trial.
+
+| Build | Direction | Attempt | Samples | Minimum busy CPUs | Elapsed (s) | Outcome |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| `311bb211` | Mira → Theo | [1](supplemental/311bb211/mira/1/gate.json) | 31 | 11.745 | 155.38 | Gate timeout |
+| `3650b9c8` | Mira → Theo | [1](supplemental/3650b9c8/mira/1/gate.json) | 16 | 9.681 | 117.86 | Gate timeout |
+| `3650b9c8` | Theo → Mira | [1](supplemental/3650b9c8/theo/1/gate.json) | 31 | 12.736 | 155.13 | Gate timeout |
+| `c8d02385` | Mira → Theo | [1](supplemental/c8d02385/mira/1/gate.json) | 13 | 7.155 | 330.93 | Gate timeout |
+| `c8d02385` | Mira → Theo | [2](supplemental/c8d02385/mira/2/gate.json) | 10 | 11.116 | 800.32 | Gate timeout |
+| `c8d02385` | Mira → Theo | [3](supplemental/c8d02385/mira/3/gate.json) | 31 | 11.484 | 155.11 | Gate timeout |
+| `c8d02385` | Theo → Mira | [1](supplemental/c8d02385/theo/1/gate.json) | 11 | 9.922 | 1709.04 | Gate timeout |
+| `c8d02385` | Theo → Mira | [2](supplemental/c8d02385/theo/2/gate.json) | 31 | 10.761 | 155.10 | Gate timeout |
+| `c8d02385` | Theo → Mira | [3](supplemental/c8d02385/theo/3/gate.json) | 31 | 10.447 | 155.39 | Gate timeout |
+
+## Historical best-case, quiet-host diagnostics
+
+The retained captures below are historical. Across **all** completed
+trials at `92449f9e`, the median remote p95 was **107.326653 ms** for
+Mira → Theo and **107.869635 ms** for Theo → Mira. The first clean
+captures measured 91.472427 ms and 111.101155 ms respectively. The
+contention gate and first-clean selection rule changed together in
+`10b4e6c8`. That preliminary series had median p95 values of 111.739092
+and 142.337122 ms respectively. The extra-retry exclusion followed in
+`92449f9e`, and the external quiet-host screen started at trial 7.
+These changes prevent attributing differences to any one of them.
 
 Build `92449f9eab01c4d72235c5b5a33a6fa7b825bc29` used Rust 1.100.0 debug, Docker Desktop,
 PostgreSQL 17.11, Python 3.12 and two 1440 × 900 Xvfb screens on one
 Linux machine. These local diagnostics do not qualify Checkpoint B.
 
-## Registered trials
+### Historical registered trials
 
 The [selection rule](../../server/README.md#trial-registration-and-backend-traces)
 and [implementation](../../m0b/attempts.py) predate the final series.
