@@ -62,36 +62,33 @@ class Archives(unittest.TestCase):
 
 
 class Gate(unittest.TestCase):
-    def test_timeout_records_time_after_a_stalled_sample_write(self):
+    def test_only_pinned_cpu_tick_fractions_count(self):
         from unittest.mock import patch
+        from quiet import busy_cpus, cpu_ticks
 
+        rows = """cpu 123456 0 0 0
+cpu0 250 0 0 250 0 0 0 0 200 0
+cpu1 350 0 0 100 50 0 0 0 0 0
+cpu2 500 0 0 0 0 0 0 0 0 0"""
+        with patch("quiet.Path.read_text", return_value=rows):
+            self.assertEqual(busy_cpus([(0, 0), (0, 0)], cpu_ticks()), 1.2)
+
+    def test_timeout_waits_out_remaining_budget(self):
+        from unittest.mock import patch
         from provenance import verify_gate
         from quiet import quiet_window
 
         with TemporaryDirectory() as tmp:
             out = Path(tmp)
-            with (patch("quiet.time.monotonic", side_effect=[0, 0, 0, 5, 5, 180, 180]),
-                  patch("quiet.time.sleep"), patch("quiet.busy_ticks", side_effect=[0, 1000]),
-                  patch("quiet.os.sysconf", return_value=100)):
+            with (patch("quiet.time.monotonic", side_effect=[0, 0, 5, 156, 156, 160]),
+                  patch("quiet.time.sleep") as sleep,
+                  patch("quiet.cpu_ticks", side_effect=[[(0, 0)] * 2, [(500, 0)] * 2])):
                 with self.assertRaises(TimeoutError):
                     quiet_window(out)
+                sleep.assert_called_with(4)
             gate = json.loads((out / "gate.json").read_text())
-            self.assertEqual((gate["sampled"], gate["elapsed"]), (5, 180))
+            self.assertEqual((gate["sampled"], gate["elapsed"]), (5, 160))
             verify_gate(out, {"complete": False, "failure": "TimeoutError"})
-
-    def test_filesystem_times_cannot_qualify_a_current_timeout(self):
-        from provenance import verify_gate
-        from quiet import SETUP
-
-        with TemporaryDirectory() as tmp:
-            out = Path(tmp)
-            row = {"complete": False, "failure": "TimeoutError", "window": "historical"}
-            (out / "gate.json").write_text(json.dumps(SETUP | {"samples": [2], "elapsed": 5}))
-            window = {"created_ns": 0, "last_write_ns": 170_000_000_000}
-            (out / "window.json").write_text(json.dumps(window))
-            verify_gate(out, row, current=False)
-            with self.assertRaises(ValueError):
-                verify_gate(out, row)
 
     def test_timeout_requires_full_window_and_no_quiet_sample(self):
         from provenance import verify_gate
@@ -100,14 +97,36 @@ class Gate(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             out = Path(tmp)
             row = {"complete": False, "failure": "TimeoutError"}
-            for samples in ([1.21] * 31, [1.2] + [2] * 30, [2]):
-                gate = SETUP | {"samples": samples, "elapsed": len(samples) * 5.01}
+            for samples, elapsed in (([1.21] * 31, 159.99), ([1.2, 2], 160), ([2, 1.1], 10),
+                                     ([2, 1.1], 160), ([2.01], 160), ([2], 5)):
+                gate = SETUP | {"samples": samples, "elapsed": elapsed}
                 (out / "gate.json").write_text(json.dumps(gate))
-                if min(samples) > 1.2 and len(samples) == 31:
+                with self.subTest(gate=gate), self.assertRaises(ValueError):
                     verify_gate(out, row)
-                else:
-                    with self.assertRaises(ValueError):
-                        verify_gate(out, row)
+
+    def test_timeout_after_admission_requires_bound_backend_trace(self):
+        from zipfile import ZipFile
+        from provenance import archived_digest, verify_gate
+        from quiet import SETUP
+
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            row = {"complete": False, "failure": "TimeoutError"}
+            gate = SETUP | {"samples": [2, 1.2], "elapsed": 10}
+            (out / "gate.json").write_text(json.dumps(gate))
+            with ZipFile(out / "traces.zip", "w") as archive:
+                archive.writestr("backend.csv", "123,clock,456\n")
+            manifest = out / "traces.json"
+            manifest.write_text(json.dumps(archived_digest(out)))
+            verify_gate(out, row)
+            manifest.write_text("{}")
+            with self.assertRaisesRegex(ValueError, "digest"):
+                verify_gate(out, row)
+            with ZipFile(out / "traces.zip", "w") as archive:
+                archive.writestr("backend.csv", "")
+            manifest.write_text(json.dumps(archived_digest(out)))
+            with self.assertRaisesRegex(ValueError, "clock"):
+                verify_gate(out, row)
 
     def test_quiet_host_pins_both_clients(self):
         from unittest.mock import patch

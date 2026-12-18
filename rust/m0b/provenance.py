@@ -140,35 +140,62 @@ def verify_trial(out, revision, sender, current):
     return manifest
 
 
-def verify_gate(out, row, current=True):
-    gate = json.loads((out / "gate.json").read_text())
+def verify_admission_traces(out):
+    archive = out / "traces.zip"
+    manifest = out / "traces.json"
+    if not archive.is_file() or not manifest.is_file():
+        raise ValueError("missing post-admission traces")
+    if archived_digest(out) != json.loads(manifest.read_text()):
+        raise ValueError("failed trial digest mismatch")
+    with ZipFile(archive) as traces:
+        if "backend.csv" not in traces.namelist() or not re.search(
+                rb"^\d+,clock,\d+$", traces.read("backend.csv"), re.MULTILINE):
+            raise ValueError("missing backend clock trace")
+
+
+def validate_samples(gate, row):
     samples = gate["samples"]
     elapsed = gate["elapsed"]
     sampled = gate.get("sampled", elapsed)
-    if (not SETUP.items() <= gate.items() or not samples
-            or not all(math.isfinite(value) and value >= 0 for value in samples)
+    cpu_count = len(SETUP["client_cpus"].split(","))
+    if (not SETUP.items() <= gate.items() or not samples or "window" in row
+            or not all(type(v) in (float, int) and 0 <= v <= cpu_count
+                       for v in samples)
             or not math.isfinite(elapsed) or not len(samples) * SETUP["sample_seconds"] <= sampled <= elapsed):
         raise ValueError("invalid gate samples")
     limit = SETUP["limit_busy_cpus"]
     if any(value <= limit for value in samples[:-1]):
         raise ValueError("skipped quiet window")
-    if "window" in row:
-        # The old recorder stopped its clock before writing the last sample.
-        # Only a historical failure may supply independent filesystem times.
-        if current or row.get("failure") != "TimeoutError" or min(samples) <= limit:
-            raise ValueError("unexpected historical gate timestamps")
-        window = json.loads((out / "window.json").read_text())
-        elapsed = (window["last_write_ns"] - window["created_ns"]) / 1e9
-        if elapsed < SETUP["timeout_seconds"]:
-            raise ValueError("short historical gate window")
-    if samples[-1] > limit or sampled > SETUP["timeout_seconds"]:
-        if (row.get("failure") != "TimeoutError"
-                or elapsed + SETUP["sample_seconds"] < SETUP["timeout_seconds"]):
-            raise ValueError("invalid quiet-host timeout")
+    return samples[-1], elapsed
+
+
+def verify_gate(out, row):
+    final, elapsed = validate_samples(json.loads((out / "gate.json").read_text()), row)
+    if final > SETUP["limit_busy_cpus"]:
+        verify_timeout(out, row, elapsed)
+    elif elapsed > SETUP["timeout_seconds"]:
+        raise ValueError("late admission")
     elif row["complete"]:
         build = json.loads((out / "build.json").read_text())
-        if build["environment"]["busy_cpus"] != samples[-1]:
+        if build["environment"]["busy_cpus"] != final:
             raise ValueError("wrong quiet-host reading")
+    else:
+        verify_admission_traces(out)
+
+
+def verify_timeout(out, row, elapsed):
+    if (row["complete"] or row.get("failure") != "TimeoutError"
+            or elapsed < SETUP["timeout_seconds"]
+            or any((out / name).exists() for name in ("traces.zip", "traces.json"))):
+        raise ValueError("invalid quiet-host timeout")
+
+
+def historical_timeout(revision, sender, row):
+    # The old whole-host sampler could exit up to one sample early.
+    # Preserve only the exact failures and hashed files already on record.
+    archived = json.loads(git("show", "692e472f:rust/evidence/m0b/attempts.json"))
+    original = archived.get(revision, {}).get(sender, {}).get("attempts", [])
+    return row.get("failure") == "TimeoutError" and row in original
 
 
 def check_archive(out, row, revision, sender, current, supplemental):
@@ -176,6 +203,8 @@ def check_archive(out, row, revision, sender, current, supplemental):
         if supplemental and not (out / "traces.zip").is_file():
             raise ValueError("missing supplemental archive")
         verify_trial(out, revision, sender, current)
+    elif "gate" in row:
+        return  # Gate verification already checked any post-admission traces.
     elif (out / "traces.zip").exists():
         if archived_digest(out) != json.loads((out / "traces.json").read_text()):
             raise ValueError("failed trial digest mismatch")
@@ -207,7 +236,8 @@ def verify_series(root, revision, sender, ledger, current, paired=False):
             raise ValueError("missing trial")
         row = describe(out, number)
         if current or "gate" in row:
-            verify_gate(out, row, current)
+            if current or not historical_timeout(revision, sender, row):
+                verify_gate(out, row)
             cargo = json.loads((out / "cargo.json").read_text())
             check_manifest({"commit": revision, "binaries": cargo["binaries"]}, cargo)
             if manifest and cargo != manifest:
@@ -258,7 +288,7 @@ def verify_ledger(root, current, paired):
     return verify_directions(root, ledger, current, paired)
 
 
-def verify(strict=False, local_capture=None):
+def verify(strict=False, local_capture=None, require_retained=False):
     manifest = verify_run("mira", strict=strict)
     if manifest != verify_run("theo", strict=strict):
         raise ValueError("directions used different builds")
@@ -277,6 +307,8 @@ def verify(strict=False, local_capture=None):
         if git("diff", "--name-only", "e3666bbf", "--", *paths):
             raise ValueError("historical pair changed")
     manifest = verify_ledger(ROOT / REPORT, revision, paired)
+    if require_retained and paired != revision:
+        raise ValueError("no qualifying pair for the current build")
     if local_capture:
         # A different build host cannot reproduce path-dependent debug binaries.
         manifest = verify_run(local_capture, local=True, strict=False)
@@ -288,7 +320,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--verify", action="store_true", required=True)
     parser.add_argument("--strict", action="store_true", help="fail instead of building missing executables")
+    parser.add_argument("--require-retained", action="store_true",
+                        help="require a qualifying pair for the current build")
     parser.add_argument("--local-capture", choices=("mira", "theo"),
                         help="compare executables against a fresh diagnostic on this build host")
     options = parser.parse_args()
-    verify(options.strict, options.local_capture)
+    verify(options.strict, options.local_capture, options.require_retained)

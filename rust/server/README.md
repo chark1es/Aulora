@@ -105,6 +105,12 @@ on PATH. Leave displays 267 and 268 free. Each Xvfb uses a private mount
 namespace and socket directory. Docker and psql run on CPUs 0 and 1 with
 GOMAXPROCS=1 for Docker. The [gate](../m0b/quiet.py) requires at most 1.2
 busy CPUs across a five-second sample within 160 seconds after building.
+Only CPUs 0 and 1, the pair used for the pinned clients, count. Sum the
+busy fraction on each CPU using its own busy and total tick deltas from
+`/proc/stat`. Monotonic time schedules samples and limits admission.
+The gate cannot establish isolation of the desktops, server or Docker VM.
+Use a dedicated or quiet runner for meaningful results. Keep checking
+receiver and display contention throughout each run.
 Record gate timeouts as failures. Report the median completed p95 alongside
 the retained first clean result. The contention gate and first-clean
 selection rule changed together in `10b4e6c8`. Commit `92449f9e` added
@@ -114,7 +120,12 @@ on timeout. If all three trials in a direction time out at the gate,
 stop and report no completed median or retained value for that direction.
 Keep historical captures separate from the current series. Strict
 provenance checks the build, gate records and archives even if no pair
-qualified. A timeout supplies no latency measurement.
+qualified. Add `--require-retained` to `m0b/provenance.py --verify --strict`
+when the job must fail unless this build has a qualifying pair.
+A gate timeout records at least 160 seconds with only busy samples.
+A failure after admission needs a qualifying final sample and archived,
+digest-checked traces including the backend clock. A timeout supplies
+no latency measurement.
 
 For the backend investigation use a dedicated Docker postgres:17.11
 container with `-c log_min_duration_statement=10 -c log_checkpoints=on

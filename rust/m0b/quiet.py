@@ -7,33 +7,56 @@ import time
 from pathlib import Path
 
 SETUP = {"sample_seconds": 5, "limit_busy_cpus": 1.2, "timeout_seconds": 160,
-         "client_cpus": "0,1", "docker_gomaxprocs": 1, "xvfb": "private mount namespace"}
+         "client_cpus": "0,1", "sampler": "client CPU tick fractions",
+         "docker_gomaxprocs": 1, "xvfb": "private mount namespace"}
 
 
-def busy_ticks():
-    values = Path("/proc/stat").read_text().splitlines()[0].split()
-    # Guest time is already in user/nice. Idle and iowait aren't executing.
-    return sum(int(values[i]) for i in (1, 2, 3, 6, 7, 8))
+def cpu_ticks():
+    # Derive both numerator and denominator from each CPU's own row.
+    # guest and guest_nice are already included in user and nice.
+    names = ["cpu" + cpu for cpu in SETUP["client_cpus"].split(",")]
+    rows = {}
+    for line in Path("/proc/stat").read_text().splitlines():
+        name, *values = line.split()
+        if name in names:
+            ticks = list(map(int, values[:8]))
+            idle = ticks[3] + ticks[4]
+            rows[name] = (sum(ticks) - idle, idle)
+    return [rows[name] for name in names]
+
+
+def busy_cpus(before, after):
+    busy = 0.0
+    for (a, idle_a), (b, idle_b) in zip(before, after, strict=True):
+        # Linux iowait accounting can go backwards. Never credit negative idle.
+        active = b - a
+        total = active + max(0, idle_b - idle_a)
+        if active < 0 or total <= 0:
+            raise ValueError("invalid CPU tick delta")
+        busy += active / total
+    return busy
 
 
 def quiet_window(out):
     samples = []
     start = time.monotonic()
+    deadline = start + SETUP["timeout_seconds"]
     sampled = 0
-    while time.monotonic() - start + SETUP["sample_seconds"] <= SETUP["timeout_seconds"]:
-        before = busy_ticks()
-        stamp = time.monotonic()
+    while time.monotonic() + SETUP["sample_seconds"] <= deadline:
+        before = cpu_ticks()
         time.sleep(SETUP["sample_seconds"])
-        busy = (busy_ticks() - before) / os.sysconf("SC_CLK_TCK") / (time.monotonic() - stamp)
-        print(f"Host busy CPUs {busy}", flush=True)
+        busy = busy_cpus(before, cpu_ticks())
+        end = time.monotonic()
+        if end > deadline:
+            break
+        sampled = end - start
         samples.append(busy)
-        sampled = time.monotonic() - start
+        print(f"Client CPUs busy {busy}", flush=True)
         gate = SETUP | {"samples": samples, "elapsed": sampled}
         (out / "gate.json").write_text(json.dumps(gate, indent=2) + "\n")
-        if busy <= SETUP["limit_busy_cpus"] and gate["elapsed"] <= SETUP["timeout_seconds"]:
+        if busy <= SETUP["limit_busy_cpus"]:
             return SETUP | {"busy_cpus": busy}
-    # A descheduled writer can cross the deadline after the final sample.
-    # Keep that sample's timestamp separate from the actual timeout.
+    time.sleep(max(0, deadline - time.monotonic()))
     gate = SETUP | {"samples": samples, "sampled": sampled, "elapsed": time.monotonic() - start}
     (out / "gate.json").write_text(json.dumps(gate, indent=2) + "\n")
     raise TimeoutError("quiet-host gate")
