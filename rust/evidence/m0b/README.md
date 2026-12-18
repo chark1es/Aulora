@@ -1,36 +1,103 @@
 # M0b Linux diagnostics · 17 December 2026
 
-Build commit 2a2ec627e187bcf017bd879fbecff8424d7e98bd used Rust 1.100.0
-debug, PostgreSQL 17.11, Python 3.12 and two 1440 × 900 Xvfb screens on
-one Linux machine. Each direction used a fresh database and profiles.
-Remote paint includes clock uncertainty and root-screen sampling at
-four-millisecond intervals. Both runs are local diagnostics. Checkpoint B
-still requires the reference pairs.
+Build `92449f9eab01c4d72235c5b5a33a6fa7b825bc29` used Rust 1.100.0 debug, Docker Desktop,
+PostgreSQL 17.11, Python 3.12 and two 1440 × 900 Xvfb screens on one
+Linux machine. These local diagnostics do not qualify Checkpoint B.
 
-| Diagnostic report | First to last send | Shortest to longest interval | Maximum combined error | Remote paint p95 |
-| --- | ---: | ---: | ---: | ---: |
-| [Mira → Theo](mira/report.json) | 99.899273 s | 99.007–101.362 ms | 0.081019 ms | 101.472950 ms |
-| [Theo → Mira](theo/report.json) | 99.899910 s | 98.958–100.991 ms | 0.074132 ms | 76.907465 ms |
+## Registered trials
 
-Each trace joins delivery to the GPUI paint callback on the first frame
-observed with that ID, then to the sampled screen transition. Wait totals
-count intervals once. All 2,000 remote samples in the retained pair were
-within 200 ms including clock uncertainty.
+The [selection rule](../../server/README.md#trial-registration-and-backend-traces)
+and [implementation](../../m0b/attempts.py) predate the final series.
+Select the first complete run in each direction with working instrumentation,
+no warnings or flags and exactly 1,100 attempts. Count every failure.
+The [ledger](attempts.json) includes the full distribution. Each excluded trial in the new series has a
+`traces.zip` containing its sanitized CSV files. SHA-256 in `build.json`
+covers the uncompressed files. We checked every member after compression.
+Remote paint includes clock uncertainty and four-millisecond screen sampling.
 
-| Receiver trace | Delivery to paint p95 | Paint to screen p95 | Total wait | Intervals |
-| --- | ---: | ---: | ---: | ---: |
-| [Theo](mira/stages.csv) | 37.180 ms | 25.549 ms | 237.799 ms | 200 |
-| [Mira](theo/stages.csv) | 37.284 ms | 24.764 ms | 216.030 ms | 200 |
+- **Mira → Theo** completed 7/7 (100.0%). Retained trial 7. Completed p95 values in order were 163.807540, 130.770441, 113.396589, 107.326653, 99.013309, 98.096845, 91.472427 ms.
+- **Theo → Mira** completed 9/9 (100.0%). Retained trial 9. Completed p95 values in order were 139.918086, 124.505729, 112.620447, 103.624727, 107.869635, 93.460627, 86.395511, 92.606484, 111.101155 ms.
 
-## All attempts with the new gate
+| Direction | Trial | Commands | Remote p95 (ms) | Peak thread wait (ms) | Largest commit gap (ms) | Result |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Mira → Theo | [1](supplemental/92449f9e/mira/1/report.json) | 1102 | 163.807540 | 98.882 | 124.849 | Contended + extra retry |
+| Mira → Theo | [2](supplemental/92449f9e/mira/2/report.json) | 1100 | 130.770441 | 42.606 | 111.716 | Contended |
+| Mira → Theo | [3](supplemental/92449f9e/mira/3/report.json) | 1100 | 113.396589 | 33.213 | 117.883 | Warning |
+| Mira → Theo | [4](supplemental/92449f9e/mira/4/report.json) | 1101 | 107.326653 | 105.222 | 116.178 | Contended + extra retry |
+| Mira → Theo | [5](supplemental/92449f9e/mira/5/report.json) | 1100 | 99.013309 | 29.558 | 116.298 | Warning |
+| Mira → Theo | [6](supplemental/92449f9e/mira/6/report.json) | 1100 | 98.096845 | 18.971 | 163.065 | Warning |
+| Mira → Theo | [7](mira/report.json) | 1100 | 91.472427 | 6.814 | 111.066 | Retained |
+| Theo → Mira | [1](supplemental/92449f9e/theo/1/report.json) | 1101 | 139.918086 | 58.910 | 142.680 | Contended + extra retry |
+| Theo → Mira | [2](supplemental/92449f9e/theo/2/report.json) | 1100 | 124.505729 | 118.221 | 137.787 | Contended |
+| Theo → Mira | [3](supplemental/92449f9e/theo/3/report.json) | 1100 | 112.620447 | 106.418 | 128.612 | Contended |
+| Theo → Mira | [4](supplemental/92449f9e/theo/4/report.json) | 1100 | 103.624727 | 22.401 | 117.625 | Warning |
+| Theo → Mira | [5](supplemental/92449f9e/theo/5/report.json) | 1100 | 107.869635 | 58.698 | 117.417 | Contended |
+| Theo → Mira | [6](supplemental/92449f9e/theo/6/report.json) | 1100 | 93.460627 | 19.858 | 106.312 | Warning |
+| Theo → Mira | [7](supplemental/92449f9e/theo/7/report.json) | 1100 | 86.395511 | 42.251 | 113.712 | Contended |
+| Theo → Mira | [8](supplemental/92449f9e/theo/8/report.json) | 1100 | 92.606484 | 52.943 | 124.850 | Contended |
+| Theo → Mira | [9](theo/report.json) | 1100 | 111.101155 | 12.986 | 153.257 | Retained |
+
+| Retained trace | Send span | Send intervals | Max combined error | Delivery to paint p95 | Paint to screen p95 | Over 200 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [Mira → Theo](mira/stages.csv) | 99.900266 s | 98.976–101.129 ms | 0.100119 ms | 38.824 ms | 21.350 ms | 0 |
+| [Theo → Mira](theo/stages.csv) | 99.899901 s | 89.309–109.173 ms | 0.104575 ms | 50.169 ms | 27.713 ms | 20 |
+
+## Stall investigation
+
+The [interrupted Theo → Mira capture](supplemental/interrupted/) at
+`2a2ec627` contains only the build manifest and three traces produced by
+that attempt. The old directory also held unrelated observer, commit,
+database and display files left by an earlier attempt. We excluded them.
+The last Ack before the gap was for ID 192. Delivery stalled, the sender
+filled its 32-entry outbox and the proxy rejected legitimate retries.
+When traffic resumed, sequence 194 went to ID 218. Neither the original
+server nor database logs survived. The proxy and retry bugs explain the
+failed recovery, but the initial stall remains unexplained.
+
+The preliminary series and trials 1–3 used PRoot to supply xkbcomp
+to Xvfb. From trial 4 each Xvfb ran directly with the same xkbcomp in
+a private mount namespace. From trial 7 the harness waited for a quieter
+host (at most 1.2 busy CPUs averaged over five seconds, with a 160-second
+limit). Docker and psql clients were limited to logical CPUs 0 and 1
+and the Docker CLI used GOMAXPROCS=1. Desktops, Xvfb and the application
+server kept their default affinity. Host activity changed during the
+series, so comparisons between these groups cannot isolate a cause.
+
+None of the 16 complete final trials reproduced a 10.6-second stall.
+The longest adjacent gaps were 163.065 ms for server commit lines,
+163.041 ms for first committed Acks and 202.936 ms for receiver deliveries.
+Postgres logged five checkpoint starts, no lock waits and a maximum
+statement duration of 73.949 ms at a 10 ms logging threshold. Activity
+samples included WAL synchronization and checkpoint write delays.
+The traces cover 54,128 server thread and 30,645 Postgres process
+observations. No non-commit server stderr appeared. These short local
+runs cannot establish a population rate or assign the original pause to
+Docker Desktop, Postgres or the server.
+
+The retained reverse run has 20 [samples over 200 ms](theo/latency.csv),
+IDs 69–85 and 185–187. ID 72 took 468.852 ms including uncertainty.
+Its [receiver stages](theo/stages.csv) account for 279.995 ms from
+delivery to paint and 96.878 ms from paint to screen. Peak per-thread
+wait in the arrival interval was only 5.938 ms. Passing the scheduler
+screen does not bound individual display latency.
+
+Three preliminary runs at `10b4e6c8` preceded the process launcher
+cleanup and the explicit extra-retry exclusion. They are outside selection.
+
+| Direction | Trial | Commands | Remote p95 (ms) | Peak thread wait (ms) | Largest commit gap (ms) | Result |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Mira → Theo | [1](supplemental/10b4e6c8/mira/1/report.json) | 1100 | 93.249834 | 31.461 | 111.274 | Warning |
+| Mira → Theo | [2](supplemental/10b4e6c8/mira/2/report.json) | 1101 | 130.228349 | 66.964 | 120.765 | Contended + extra retry |
+| Theo → Mira | [1](supplemental/10b4e6c8/theo/1/report.json) | 1101 | 142.337122 | 59.116 | 186.086 | Contended + extra retry |
+
+## Historical trials under the superseded aggregate gate
 
 The [Linux sampler](../../server/README.md#receiver-cpu-contention) now
 uses 500 ms sleeps. Each path peak is the largest sum of receiver and Xvfb
 thread waits divided by elapsed time in the same interval. The individual
 peaks can occur at different times. We repeated warnings (aggregate ≥5%)
 and failures (aggregate >10% or any thread >5%) with a fresh database.
-The table includes excluded attempts. Only retained runs supply the traces
-above. The first pair ran at `738425de`. We repeated both directions
+The table includes excluded attempts. The previous pair is archived at `a6066352`. The first pair ran at `738425de`. We repeated both directions
 after refactoring the summary to compute each severity count once.
 Passing this screen cannot establish contention-free performance.
 
@@ -49,7 +116,7 @@ Passing this screen cannot establish contention-free performance.
 | Theo → Mira | 9 | 4.058% | 1.639% | 0.875% | 76.907465 ms | Retained |
 
 Theo → Mira attempt 3 timed out before the 500-commit milestone. The
-sender logged repeated disconnects. Only 203 of 224 entries reached a
+sender logged repeated disconnects. Only 203 of 224 attempted entries reached a
 sampled receiver frame. For this attempt alone, the reported p95 uses just
 those 203 matches with clock uncertainty. The peaks cover the 115 intervals
 from first delivery through the last observed display. The full 1,000-message
@@ -62,7 +129,7 @@ The peak was 35.06% although the busiest single thread reached only 9.51%.
 Grouping deliveries by peak thread wait in their arrival interval, nearest-rank
 p95 including error was 184.306 ms at ≥5% (128 messages) versus 120.765 ms
 below 2% (762 messages). The full run measured 141.148 ms. This association
-motivates the tighter limits. It does not establish causation.
+motivated the old limits. It does not establish causation.
 
 Mira → Theo reached 17.81% aggregate in one interval. Its rise from about
 85 ms on earlier builds to **112.449 ms** remains unexplained. All seven
@@ -185,13 +252,6 @@ produced 1,000 distinct operations and rows, with 1,000 unique deliveries
 and displays per subscriber. Six observer denials yielded no channel data.
 After each capture, a fresh connection resumed at 999, rejected a negative
 cursor and denied live access and replay after grant revocation.
-
-### Slowest minimum round-trip time across eight-probe bursts
-
-| Sender | Mira | Theo | Observer |
-| --- | ---: | ---: | ---: |
-| Mira | 0.082033 ms (108 bursts) | 0.080964 ms (107 bursts) | 0.055223 ms (110 bursts) |
-| Theo | 0.082593 ms (108 bursts) | 0.062158 ms (107 bursts) | 0.093622 ms (110 bursts) |
 
 The [Mira manifest](mira/build.json) and [Theo manifest](theo/build.json)
 bind the sanitized evidence to the same Cargo executable digests. Run
