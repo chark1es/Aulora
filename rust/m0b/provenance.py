@@ -10,7 +10,7 @@ from zipfile import ZipFile
 
 from attempts import attempts, describe, series, summarize
 from contention import verify_contention
-from quiet import SETUP
+from quiet import PINNED, SETUP
 
 ROOT = Path(__file__).resolve().parents[1]
 REPORT = "evidence/m0b"
@@ -153,49 +153,97 @@ def verify_admission_traces(out):
             raise ValueError("missing backend clock trace")
 
 
-def validate_samples(gate, row):
+def validate_samples(gate, row, setup):
     samples = gate["samples"]
     elapsed = gate["elapsed"]
     sampled = gate.get("sampled", elapsed)
-    cpu_count = len(SETUP["client_cpus"].split(","))
-    if (not SETUP.items() <= gate.items() or not samples or "window" in row
-            or not all(type(v) in (float, int) and 0 <= v <= cpu_count
-                       for v in samples)
-            or not math.isfinite(elapsed) or not len(samples) * SETUP["sample_seconds"] <= sampled <= elapsed):
+    cpu_count = len(setup["client_cpus"].split(","))
+    if (not setup.items() <= gate.items() or not samples or "window" in row
+            or not all(type(v) in (float, int) and 0 <= v <= cpu_count for v in samples)
+            or not math.isfinite(elapsed) or not len(samples) * setup["sample_seconds"] <= sampled <= elapsed):
         raise ValueError("invalid gate samples")
-    limit = SETUP["limit_busy_cpus"]
+    limit = setup["limit_busy_cpus"]
     if any(value <= limit for value in samples[:-1]):
         raise ValueError("skipped quiet window")
     return samples[-1], elapsed
 
 
-def verify_gate(out, row):
-    final, elapsed = validate_samples(json.loads((out / "gate.json").read_text()), row)
-    if final > SETUP["limit_busy_cpus"]:
-        verify_timeout(out, row, elapsed)
-    elif elapsed > SETUP["timeout_seconds"]:
+def host_busy(gate):
+    cpus = gate.get("host_cpus")
+    loads = gate.get("load1", [])
+    if (type(cpus) is not int or cpus < 2 or len(loads) != len(gate["samples"])
+            or not all(type(v) in (int, float) and math.isfinite(v) and v >= 0 for v in loads)):
+        raise ValueError("invalid host load samples")
+    limit = cpus * SETUP["max_load_per_cpu"]
+    if any(value > limit for value in loads[:-1]):
+        raise ValueError("ignored busy host")
+    return loads[-1] > limit
+
+
+def verify_gate(out, row, setup=SETUP):
+    gate = json.loads((out / "gate.json").read_text())
+    final, elapsed = validate_samples(gate, row, setup)
+    if setup == SETUP and host_busy(gate):
+        if elapsed > SETUP["timeout_seconds"]:
+            raise ValueError("late load sample")
+        verify_rejection(out, row, "HostBusy")
+    elif final > setup["limit_busy_cpus"]:
+        if elapsed < setup["timeout_seconds"]:
+            raise ValueError("early timeout")
+        verify_rejection(out, row, "TimeoutError")
+    elif elapsed > setup["timeout_seconds"]:
         raise ValueError("late admission")
     elif row["complete"]:
-        build = json.loads((out / "build.json").read_text())
-        if build["environment"]["busy_cpus"] != final:
+        environment = json.loads((out / "build.json").read_text())["environment"]
+        if environment != {k: v for k, v in gate.items() if k not in ("samples", "elapsed")} | {"busy_cpus": final}:
             raise ValueError("wrong quiet-host reading")
     else:
         verify_admission_traces(out)
 
 
-def verify_timeout(out, row, elapsed):
-    if (row["complete"] or row.get("failure") != "TimeoutError"
-            or elapsed < SETUP["timeout_seconds"]
-            or any((out / name).exists() for name in ("traces.zip", "traces.json"))):
-        raise ValueError("invalid quiet-host timeout")
+def verify_rejection(out, row, reason):
+    if (row["complete"] or row.get("failure") != reason or any(out.glob("*.csv"))
+            or any((out / name).exists() for name in ("traces.zip", "traces.json", "report.json"))):
+        raise ValueError("invalid pre-admission failure")
 
 
-def historical_timeout(revision, sender, row):
-    # The old whole-host sampler could exit up to one sample early.
-    # Preserve only the exact failures and hashed files already on record.
-    archived = json.loads(git("show", "692e472f:rust/evidence/m0b/attempts.json"))
-    original = archived.get(revision, {}).get(sender, {}).get("attempts", [])
-    return row.get("failure") == "TimeoutError" and row in original
+# Pin the original evidence trees, including gate, cargo, window and failure
+# files. These object IDs remain available in a depth-one checkout.
+HISTORICAL = {
+    "supplemental/311bb211": "17c2042ed80edce2e9238185311ca7b02665c0fe",
+    "supplemental/3650b9c8": "b8309de34d06b57b70bdaf55a0ad0dd0bf1d10bc",
+    "supplemental/c8d02385": "85348e1128b17a5edc43e3f3dbae05d484ab70ae",
+    "supplemental/e2301698": "72724e1cc6aa0a10a729e0774588cabb2c264ad7",
+    "supplemental/interrupted": "be7ee374bb120b34bdcf950fff4f62de40c3ed92",
+}
+
+
+def legacy_timeout(out, row):
+    gate = json.loads((out / "gate.json").read_text())
+    setup = {key: value for key, value in PINNED.items() if key != "sampler"}
+    samples = gate["samples"]
+    elapsed = gate["elapsed"]
+    if "window" in row:
+        window = json.loads((out / "window.json").read_text())
+        elapsed = (window["last_write_ns"] - window["created_ns"]) / 1e9
+    # This sampler divided aggregate ticks by wall time and could exceed
+    # the CPU count. It stopped when another sample would miss the deadline.
+    if (not setup.items() <= gate.items() or not samples
+            or not all(math.isfinite(v) and v > setup["limit_busy_cpus"] for v in samples)
+            or not len(samples) * setup["sample_seconds"] <= gate.get("sampled", gate["elapsed"]) <= elapsed
+            or elapsed + setup["sample_seconds"] < setup["timeout_seconds"]):
+        raise ValueError("invalid historical timeout")
+    verify_rejection(out, row, "TimeoutError")
+
+
+def check_gate(out, revision, row):
+    name = "supplemental/" + revision[:8]
+    if name not in HISTORICAL:
+        verify_gate(out, row)
+    elif name == "supplemental/e2301698":
+        verify_gate(out, row, PINNED)
+    else:
+        legacy_timeout(out, row)
 
 
 def check_archive(out, row, revision, sender, current, supplemental):
@@ -236,8 +284,7 @@ def verify_series(root, revision, sender, ledger, current, paired=False):
             raise ValueError("missing trial")
         row = describe(out, number)
         if current or "gate" in row:
-            if current or not historical_timeout(revision, sender, row):
-                verify_gate(out, row)
+            check_gate(out, revision, row)
             cargo = json.loads((out / "cargo.json").read_text())
             check_manifest({"commit": revision, "binaries": cargo["binaries"]}, cargo)
             if manifest and cargo != manifest:
@@ -283,9 +330,31 @@ def verify_ledger(root, current, paired):
         raise ValueError("unregistered supplemental series")
     stress = root / "supplemental/contended"
     verify_trial(stress, json.loads((stress / "build.json").read_text())["commit"], "theo", False)
-    if git("diff", "--name-only", "f2b66c39", "--", REPORT + "/supplemental/interrupted"):
-        raise ValueError("historical partial traces changed")
+    for path, tree in HISTORICAL.items():
+        if git("rev-parse", f"HEAD:rust/{REPORT}/{path}") != tree:
+            raise ValueError(f"historical evidence changed in {path}")
     return verify_directions(root, ledger, current, paired)
+
+
+def verify_inputs(revision, paired):
+    shallow = git("rev-parse", "--is-shallow-repository") == "true"
+    if not shallow:
+        git("merge-base", "--is-ancestor", revision, "HEAD")
+    else:
+        print("Shallow checkout. Checking archived input trees, ancestry unavailable.")
+    inputs = git("ls-tree", "HEAD", "--", *INPUTS)
+    if (ROOT / REPORT / "inputs.txt").read_text() != f"{revision}\n{inputs}\n":
+        raise ValueError("stale M0b input trees")
+    for paths, base in ((INPUTS, "HEAD" if shallow else revision), ((REPORT,), "HEAD")):
+        if (git("diff", "--name-only", base, "--", *paths)
+                or git("diff", "--name-only", base, "HEAD", "--", *paths)
+                or git("ls-files", "--others", "--exclude-standard", "--", *paths)):
+            raise ValueError(f"stale M0b evidence since {base}")
+    if paired != revision:
+        for sender, tree in (("mira", "b4b2e311456d9ac3d2adfbaf3ec9c3517e3d5ca7"),
+                             ("theo", "20b77d1244dd2a9fd9a586576c0737d6e532acc0")):
+            if git("rev-parse", f"HEAD:rust/{REPORT}/{sender}") != tree:
+                raise ValueError("historical pair changed")
 
 
 def verify(strict=False, local_capture=None, require_retained=False):
@@ -296,16 +365,7 @@ def verify(strict=False, local_capture=None, require_retained=False):
     revision = (ROOT / REPORT / "current.txt").read_text().strip()
     if not re.fullmatch("[0-9a-f]{40}", revision):
         raise ValueError("invalid build commit")
-    git("merge-base", "--is-ancestor", revision, "HEAD")
-    for paths, base in ((INPUTS, revision), ((REPORT,), "HEAD")):
-        if (git("diff", "--name-only", base, "--", *paths)
-                or git("diff", "--name-only", base, "HEAD", "--", *paths)
-                or git("ls-files", "--others", "--exclude-standard", "--", *paths)):
-            raise ValueError(f"stale M0b evidence since {base}")
-    if paired != revision:
-        paths = [f"{REPORT}/{sender}" for sender in ("mira", "theo")]
-        if git("diff", "--name-only", "e3666bbf", "--", *paths):
-            raise ValueError("historical pair changed")
+    verify_inputs(revision, paired)
     manifest = verify_ledger(ROOT / REPORT, revision, paired)
     if require_retained and paired != revision:
         raise ValueError("no qualifying pair for the current build")

@@ -20,7 +20,7 @@ from observer import observe
 from provenance import BINARIES, build_manifest, clean_revision, record
 from proxy import ORIGIN, ingress, require
 from quiet import displays, docker_client, quiet_window
-from reduce import TAGS, calibrate, direction, records, report, samples, write
+from reduce import TAGS, calibrate, direction, display_joins, records, report, samples, write
 from seed import ready, seed, sql
 
 
@@ -87,6 +87,32 @@ def sanitize(path, out):
     (out / f"{path.name}.csv").write_text("\n".join(lines) + "\n")
 
 
+def missing_screens(path, ids):
+    log = records(path, live=True)
+    missing = ids - display_joins(log, True).keys()
+    if not missing:
+        return {}
+    # Restrict diagnostics to synthetic IDs. A visible marker is emitted by
+    # the row's paint callback, independently of Xvfb screen sampling.
+    painted = {key: frame for _, _, frame, key in log["visible"] if key in missing}
+    inserted = {row[0] for row in log["insert"]}
+    return {key: painted.get(key, "unpainted" if key in inserted else "not inserted")
+            for key in sorted(missing)[:10]}
+
+
+async def drain_screens(paths, ids, seconds=8):
+    pending = {}
+    try:
+        async with asyncio.timeout(seconds):
+            while True:
+                pending = {p.name: missing_screens(p, ids) for p in paths}
+                if not any(pending.values()):
+                    return
+                await asyncio.sleep(.1)
+    except TimeoutError as error:
+        raise TimeoutError(f"Missing screen joins (last visible frame per ID) {pending}") from error
+
+
 async def exercise(paths, tmp, proxy, observer, out):
     await observer.denied("before")
     await wait_for(lambda: all("ready,0" in p.read_text() and "probe,4,7," in p.read_text()
@@ -99,6 +125,9 @@ async def exercise(paths, tmp, proxy, observer, out):
     await wait_for(lambda: all(p.read_text().count("delivery,") >= 1000 for p in paths)
                    and paths[0].read_text().count("ack,") >= 1000, 70, paths[0])
     await observer.denied("after")
+    # Delivery and Ack come from the sync worker, ahead of GPUI paint.
+    # Leave the final probe bursts after the last presentation for correct().
+    await drain_screens(paths, set(fixture()))
     await observer.finish(out)
     for path in paths:
         sanitize(path, out)

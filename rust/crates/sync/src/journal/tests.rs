@@ -12,8 +12,8 @@ fn restart_preserves_recovery_and_retries_atomically() -> Result<()> {
     drop(j);
     let mut j = open()?;
     assert_eq!(j.due(7)?.unwrap().len(), 2);
-    assert!(j.resolve("expired", Some(State::Checking)));
-    assert!(j.resolve("conflict", Some(State::Failed)));
+    assert!(j.resolve("expired", Some(State::Checking)).is_some());
+    assert!(j.resolve("conflict", Some(State::Failed)).is_some());
     drop(j);
     let mut j = open()?;
     assert!(matches!(&j.due(8)?.unwrap()[..],[Command::Check(cmd)] if cmd.epoch==7));
@@ -30,17 +30,20 @@ fn check_retry(open: &impl Fn() -> Result<Journal>) -> Result<()> {
         j.enqueue("new".into(), "expired".into(), Some("expired"))
             .is_err()
     );
-    assert!(j.resolve("expired", Some(State::Queued)));
+    assert!(j.resolve("expired", Some(State::Queued)).is_some());
     drop(j);
     let mut j = open()?;
+    assert_eq!(j.entries[0].retries, 1);
+    assert!(j.due(8)?.unwrap().is_empty());
     assert!(
-        matches!(&j.due(8)?.unwrap()[..], [Command::Send(cmd)] if cmd.id=="expired" && cmd.epoch==8)
+        matches!(&j.batch(8, j.entries[0].retry_at.unwrap())[..], [Command::Send(cmd)] if cmd.id=="expired" && cmd.epoch==8)
     );
     j.enqueue("new".into(), "conflict".into(), Some("conflict"))?;
     drop(j);
     let mut j = open()?;
+    assert!(j.due(8)?.unwrap().is_empty());
     assert!(
-        matches!(&j.due(8)?.unwrap()[..],[Command::Send(a),Command::Send(b)]
+        matches!(&j.batch(8, j.entries[0].retry_at.unwrap())[..],[Command::Send(a),Command::Send(b)]
         if a.id=="expired" && a.epoch==8 && b.id=="new")
     );
     j.deny()?;

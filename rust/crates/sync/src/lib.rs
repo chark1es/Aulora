@@ -336,14 +336,11 @@ impl Worker {
         let permit = self.tx.clone().reserve_owned().await?;
         let measure = self.measure;
         self.journal(move |j| {
-            if j.resolve(&id, state) {
+            if let Some(update) = j.resolve(&id, state) {
                 if measure && let Some(seq) = seq {
                     eprintln!("ack,{id},{seq}")
                 }
-                permit.send(match state {
-                    Some(state) => Update::Status(id, state),
-                    None => Update::Acknowledged(id),
-                });
+                permit.send(update);
             }
         })
         .await;

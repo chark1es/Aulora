@@ -27,6 +27,25 @@ class Selection(unittest.TestCase):
 
 
 class Driver(unittest.IsolatedAsyncioTestCase):
+    async def test_wait_for_last_screen_on_both_clients(self):
+        import asyncio
+        from run import drain_screens
+
+        with TemporaryDirectory() as tmp:
+            paths = [Path(tmp) / member for member in ("mira", "theo")]
+            prefix = "delivery,last,1000,1\ninsert,last,999,1000\n"
+            paint = "visible,1,1,42,last\npaint,42,2\n"
+            screen = "screen,1,1,42,3\n"
+            paths[0].write_text(prefix + paint + screen)
+            paths[1].write_text(prefix)
+            with self.assertRaisesRegex(TimeoutError, "theo.*last.*unpainted"):
+                await drain_screens(paths, {"last"}, .02)
+            paths[1].write_text(prefix + paint + "screen,1,1,41,3\nscreen,1,1,42,")
+            with self.assertRaisesRegex(TimeoutError, "theo.*last.*42"):
+                await drain_screens(paths, {"last"}, .02)
+            asyncio.get_running_loop().call_later(.02, paths[1].write_text, prefix + paint + screen)
+            await drain_screens(paths, {"last"}, 1)
+
     async def test_failed_enqueue_aborts_wait(self):
         from run import wait_for
 
@@ -73,6 +92,41 @@ cpu2 500 0 0 0 0 0 0 0 0 0"""
         with patch("quiet.Path.read_text", return_value=rows):
             self.assertEqual(busy_cpus([(0, 0), (0, 0)], cpu_ticks()), 1.2)
 
+    def test_busy_host_vetoes_even_idle_client_cpus(self):
+        from unittest.mock import patch
+        from provenance import verify_gate
+        from quiet import HostBusy, quiet_window
+
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            with (patch("quiet.os.cpu_count", return_value=14),
+                  patch("quiet.os.getloadavg", return_value=(13, 0, 0)),
+                  patch("quiet.time.monotonic", side_effect=[0, 0, 5]),
+                  patch("quiet.time.sleep"),
+                  patch("quiet.cpu_ticks", side_effect=[[(0, 0)] * 2, [(0, 500)] * 2])):
+                with self.assertRaises(HostBusy):
+                    quiet_window(out)
+            row = {"complete": False, "failure": "HostBusy"}
+            verify_gate(out, row)
+            with self.assertRaises(ValueError):
+                verify_gate(out, row | {"complete": True})
+            (out / "traces.zip").touch()
+            with self.assertRaises(ValueError):
+                verify_gate(out, row)
+
+    def test_legacy_timeout_rejects_traces_without_git_history(self):
+        from shutil import copytree
+        from provenance import REPORT, ROOT, legacy_timeout
+
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp) / "1"
+            copytree(ROOT / REPORT / "supplemental/3650b9c8/mira/1", out)
+            row = {"complete": False, "failure": "TimeoutError", "window": True}
+            legacy_timeout(out, row)
+            (out / "traces.json").touch()
+            with self.assertRaises(ValueError):
+                legacy_timeout(out, row)
+
     def test_timeout_waits_out_remaining_budget(self):
         from unittest.mock import patch
         from provenance import verify_gate
@@ -80,7 +134,8 @@ cpu2 500 0 0 0 0 0 0 0 0 0"""
 
         with TemporaryDirectory() as tmp:
             out = Path(tmp)
-            with (patch("quiet.time.monotonic", side_effect=[0, 0, 5, 156, 156, 160]),
+            with (patch("quiet.os.getloadavg", return_value=(0, 0, 0)),
+                  patch("quiet.time.monotonic", side_effect=[0, 0, 5, 156, 156, 160]),
                   patch("quiet.time.sleep") as sleep,
                   patch("quiet.cpu_ticks", side_effect=[[(0, 0)] * 2, [(500, 0)] * 2])):
                 with self.assertRaises(TimeoutError):
@@ -99,7 +154,7 @@ cpu2 500 0 0 0 0 0 0 0 0 0"""
             row = {"complete": False, "failure": "TimeoutError"}
             for samples, elapsed in (([1.21] * 31, 159.99), ([1.2, 2], 160), ([2, 1.1], 10),
                                      ([2, 1.1], 160), ([2.01], 160), ([2], 5)):
-                gate = SETUP | {"samples": samples, "elapsed": elapsed}
+                gate = SETUP | {"host_cpus": 2, "load1": [1] * len(samples), "samples": samples, "elapsed": elapsed}
                 (out / "gate.json").write_text(json.dumps(gate))
                 with self.subTest(gate=gate), self.assertRaises(ValueError):
                     verify_gate(out, row)
@@ -112,7 +167,7 @@ cpu2 500 0 0 0 0 0 0 0 0 0"""
         with TemporaryDirectory() as tmp:
             out = Path(tmp)
             row = {"complete": False, "failure": "TimeoutError"}
-            gate = SETUP | {"samples": [2, 1.2], "elapsed": 10}
+            gate = SETUP | {"host_cpus": 2, "load1": [1, 1], "samples": [2, 1.2], "elapsed": 10}
             (out / "gate.json").write_text(json.dumps(gate))
             with ZipFile(out / "traces.zip", "w") as archive:
                 archive.writestr("backend.csv", "123,clock,456\n")

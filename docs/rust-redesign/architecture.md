@@ -701,6 +701,17 @@ Each outstanding Send or Check must receive a matching reply within eight
 seconds of its first write on the socket, even during active replay.
 Pong extends the session deadline only after Ready when no reply is awaited.
 
+**Open M2 decision on late commits.** `Check` reads committed history at
+one instant. `Absent` does not fence writes for the operation ID. An
+authorized old-epoch Send can stall past the eight-second deadline, then
+commit after a reconnect and an Absent reply. The same-ID retry under
+the new epoch can then receive Conflict even with an identical body.
+The UI can show “Not sent” for a committed message and Try again can
+duplicate it under a new ID. Decide whether Check must serialize with
+in-flight writes or a reauthorized, identical resend can recover the
+original Ack across epochs. Test both commit orders, changed bodies and
+revoked access before changing the receipt contract.
+
 ### M0b delivery lease assumption
 
 The [Design stream](../../rust/server/README.md#delivery-and-revocation-ordering)

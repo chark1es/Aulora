@@ -22,10 +22,37 @@ pub enum State {
 struct Entry {
     cmd: Send,
     state: State,
+    #[serde(default)]
+    retries: u8,
     #[serde(skip)]
     retry_at: Option<Instant>,
     #[serde(skip)]
     sent_here: bool,
+}
+
+const MAX_RETRIES: u8 = 5;
+
+impl Entry {
+    fn delay_retry(&mut self) {
+        let base = 600_u64 << (self.retries - 1);
+        let delay = (base + rand::random_range(0..base / 3)).min(30_000);
+        self.retry_at = Some(Instant::now() + Duration::from_millis(delay));
+    }
+
+    fn transition(&mut self, state: State) {
+        self.sent_here = false;
+        self.retry_at = None;
+        self.state = state;
+        if state == State::Queued {
+            if self.retries == MAX_RETRIES {
+                self.state = State::Failed;
+                return;
+            }
+            self.retries += 1;
+            self.cmd.epoch = 0;
+            self.delay_retry();
+        }
+    }
 }
 
 pub struct Journal {
@@ -135,12 +162,16 @@ impl Journal {
             return Ok(None);
         };
         ensure!(saved == origin);
-        let Some(entries) = entries.filter(|_| !blocked) else {
+        let Some(mut entries) = entries.filter(|_| !blocked) else {
             return Ok(None);
         };
         ensure!(entries.len() <= 32);
         let mut ids = std::collections::HashSet::new();
-        for entry in &entries {
+        for entry in &mut entries {
+            ensure!(entry.retries <= MAX_RETRIES);
+            if entry.state == State::Queued && entry.retries > 0 {
+                entry.delay_retry();
+            }
             let mut cmd = entry.cmd.clone();
             if cmd.epoch == 0 && entry.state == State::Queued {
                 cmd.epoch = 1;
@@ -235,6 +266,7 @@ impl Journal {
         next.push(Entry {
             cmd,
             state: State::Queued,
+            retries: 0,
             retry_at: None,
             sent_here: false,
         });
@@ -325,35 +357,30 @@ impl Journal {
         }
     }
 
-    pub fn resolve(&mut self, id: &str, state: Option<State>) -> bool {
-        let Some(i) = self.entries.iter().position(|e| e.cmd.id == id) else {
-            return false;
-        };
-        if let Some(state) = state {
-            let from = self.entries[i].state;
+    pub fn resolve(&mut self, id: &str, state: Option<State>) -> Option<Update> {
+        let i = self.entries.iter().position(|e| e.cmd.id == id)?;
+        let update = if let Some(state) = state {
+            let entry = &mut self.entries[i];
             if !matches!(
-                (from, state),
+                (entry.state, state),
                 (State::Queued, State::Checking | State::Failed)
                     | (State::Checking, State::Queued | State::Failed)
             ) {
-                return false;
+                return None;
             }
-            self.entries[i].state = state;
-            self.entries[i].sent_here = false;
-            self.entries[i].retry_at = None;
-            if state == State::Queued {
-                self.entries[i].cmd.epoch = 0;
-            }
+            entry.transition(state);
+            Update::Status(id.into(), entry.state)
         } else {
             self.entries.remove(i);
-        }
+            Update::Acknowledged(id.into())
+        };
         // Keep the server's decision in memory. On failure due() backs off
         // and retries the journal replacement or sync before the next send.
         self.replace_pending = true;
         if let Err(error) = self.finish_sync() {
             eprintln!("Could not persist outbox decision: {error:#}");
         }
-        true
+        Some(update)
     }
 
     fn mark_denied(&self) -> Result<()> {

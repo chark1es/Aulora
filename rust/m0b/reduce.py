@@ -13,9 +13,13 @@ TAGS = {"driver-error", "entry", "probe", "delivery", "insert", "ack", "visible"
         "scheduler", "scheduler-unavailable", "submit", "present", "discard", "ready", "disconnect", "capture-error"}
 
 
-def records(path):
+def records(path, live=False):
     result = defaultdict(list)
-    for line in path.read_text().splitlines():
+    text = path.read_text()
+    if live:
+        # The producer may still be writing the final record.
+        text = text.rpartition("\n")[0]
+    for line in text.splitlines():
         tag, *data = line.split(",")
         if tag in TAGS:
             result[tag].append(data)
@@ -89,7 +93,7 @@ def presentations(log, diagnostic):
     return times
 
 
-def displays(log, ids, diagnostic):
+def display_joins(log, diagnostic):
     times = presentations(log, diagnostic)
     submitted = {row[0] for row in log["submit"]}
     seen = defaultdict(set)
@@ -103,6 +107,11 @@ def displays(log, ids, diagnostic):
         if token in times:
             candidate = (*times[token], *token)
             joins[key] = min(candidate, joins.get(key, candidate))
+    return joins
+
+
+def displays(log, ids, diagnostic):
+    joins = display_joins(log, diagnostic)
     for name in ("delivery", "insert"):
         require(Counter(row[0] for row in log[name]) == Counter(ids), f"bad {name}")
     require(joins.keys() == set(ids), f"missing presentations {len(set(ids)-joins.keys())}")

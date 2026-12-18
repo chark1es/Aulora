@@ -6,9 +6,14 @@ import subprocess
 import time
 from pathlib import Path
 
-SETUP = {"sample_seconds": 5, "limit_busy_cpus": 1.2, "timeout_seconds": 160,
-         "client_cpus": "0,1", "sampler": "client CPU tick fractions",
-         "docker_gomaxprocs": 1, "xvfb": "private mount namespace"}
+PINNED = {"sample_seconds": 5, "limit_busy_cpus": 1.2, "timeout_seconds": 160,
+          "client_cpus": "0,1", "sampler": "client CPU tick fractions",
+          "docker_gomaxprocs": 1, "xvfb": "private mount namespace"}
+SETUP = PINNED | {"max_load_per_cpu": 0.5}
+
+
+class HostBusy(RuntimeError):
+    """Whole-host load vetoed admission before the clients started."""
 
 
 def cpu_ticks():
@@ -39,6 +44,9 @@ def busy_cpus(before, after):
 
 def quiet_window(out):
     samples = []
+    loads = []
+    cpus = os.cpu_count()
+    config = SETUP | {"host_cpus": cpus, "load1": loads}
     start = time.monotonic()
     deadline = start + SETUP["timeout_seconds"]
     sampled = 0
@@ -51,13 +59,17 @@ def quiet_window(out):
             break
         sampled = end - start
         samples.append(busy)
-        print(f"Client CPUs busy {busy}", flush=True)
-        gate = SETUP | {"samples": samples, "elapsed": sampled}
+        load = os.getloadavg()[0]
+        loads.append(load)
+        print(f"Client CPUs busy {busy}, host load {load} on {cpus} CPUs", flush=True)
+        gate = config | {"samples": samples, "elapsed": sampled}
         (out / "gate.json").write_text(json.dumps(gate, indent=2) + "\n")
+        if load > cpus * SETUP["max_load_per_cpu"]:
+            raise HostBusy("whole-host load exceeds admission limit")
         if busy <= SETUP["limit_busy_cpus"]:
-            return SETUP | {"busy_cpus": busy}
+            return config | {"busy_cpus": busy}
     time.sleep(max(0, deadline - time.monotonic()))
-    gate = SETUP | {"samples": samples, "sampled": sampled, "elapsed": time.monotonic() - start}
+    gate = config | {"samples": samples, "sampled": sampled, "elapsed": time.monotonic() - start}
     (out / "gate.json").write_text(json.dumps(gate, indent=2) + "\n")
     raise TimeoutError("quiet-host gate")
 

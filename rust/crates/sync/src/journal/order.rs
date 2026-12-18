@@ -26,7 +26,7 @@ fn retries_age_from_each_write_and_reconnect_waits_for_the_prefix() -> Result<()
     for (i, command) in batch.iter().enumerate() {
         j.sent(command, start + Duration::from_millis(i as u64 * 500));
     }
-    assert!(j.resolve("a", None));
+    assert!(j.resolve("a", None).is_some());
     let deadline = j.entries[0].retry_at.unwrap();
     assert!(j.batch(1, start + Duration::from_millis(599)).is_empty());
     assert_eq!(ids(&j.batch(1, deadline)), ["z"]);
@@ -42,17 +42,21 @@ fn history_blocks_until_same_id_retry_and_conflict_resend_is_new() -> Result<()>
     let mut j = queue(&["failed", "old"])?;
     j.due(1)?;
     j.enqueue("new".into(), "new".into(), None)?;
-    assert!(j.resolve("failed", Some(State::Failed)));
+    assert!(j.resolve("failed", Some(State::Failed)).is_some());
     assert_eq!(ids(&j.due(2)?.unwrap()), ["old"]);
-    assert!(j.resolve("old", Some(State::Checking)));
+    assert!(j.resolve("old", Some(State::Checking)).is_some());
     let batch = j.due(2)?.unwrap();
     assert!(matches!(&batch[..], [Command::Check(c)] if c.id=="old"));
     j.sent(&batch[0], Instant::now());
     assert!(j.due(2)?.unwrap().is_empty());
-    assert!(j.resolve("old", Some(State::Queued)));
+    assert!(j.resolve("old", Some(State::Queued)).is_some());
 
     j.enqueue("again".into(), "failed".into(), Some("failed"))?;
-    assert_eq!(ids(&j.due(2)?.unwrap()), ["old", "new", "again"]);
+    assert!(j.due(2)?.unwrap().is_empty());
+    assert_eq!(
+        ids(&j.batch(2, j.entries[0].retry_at.unwrap())),
+        ["old", "new", "again"]
+    );
     Ok(())
 }
 
@@ -205,7 +209,7 @@ fn incoming(seq: i64) -> crate::Message {
 async fn advancing_events_cannot_hide_a_missing_check_reply() -> Result<()> {
     let mut journal = queue(&["old", "new"])?;
     journal.due(1)?;
-    assert!(journal.resolve("old", Some(State::Checking)));
+    assert!(journal.resolve("old", Some(State::Checking)).is_some());
     let (mut worker, mut rx) = tests::worker(journal);
     let (client, mut peer) = pair().await;
     peer.send(frame(crate::Reply::Ready { cursor: 0 })).await?;
@@ -270,5 +274,82 @@ async fn matching_ack_can_wait_for_ui_capacity_past_old_limit() -> Result<()> {
     assert!(matches!(rx.recv().await, Some(Update::Acknowledged(id)) if id == "one"));
     drop(rx);
     task.await??;
+    Ok(())
+}
+
+async fn command(peer: &mut WebSocketStream<tokio::io::DuplexStream>) -> Result<Command> {
+    loop {
+        let message = peer.next().await.unwrap()?;
+        if message.is_ping() {
+            peer.flush().await?;
+        } else {
+            return Ok(serde_json::from_str(message.to_text()?)?);
+        }
+    }
+}
+
+async fn expire(
+    peer: &mut WebSocketStream<tokio::io::DuplexStream>,
+    rx: &mut tokio::sync::mpsc::Receiver<Update>,
+    start: Instant,
+    attempt: u8,
+) -> Result<()> {
+    use crate::Reply;
+    let send = command(peer).await?;
+    assert!(matches!(send, Command::Send(cmd) if cmd.id == "old"));
+    if attempt > 0 {
+        assert!(start.elapsed() >= Duration::from_millis(600 << (attempt - 1)));
+    }
+    peer.send(frame(Reply::Expired { id: "old".into() }))
+        .await?;
+    assert!(matches!(
+        rx.recv().await,
+        Some(Update::Status(_, State::Checking))
+    ));
+    assert!(matches!(command(peer).await?, Command::Check(cmd) if cmd.id == "old"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn alternating_expired_and_absent_exhausts_the_retry_budget() -> Result<()> {
+    use crate::Reply;
+    let (mut worker, mut rx) = tests::worker(queue(&["old"])?);
+    let outbox = worker.outbox.clone();
+    let (client, mut peer) = pair().await;
+    peer.send(frame(Reply::Ready { cursor: 0 })).await?;
+    let task = tokio::spawn(async move { worker.process(client, 2).await });
+    assert!(matches!(rx.recv().await, Some(Update::Online(true))));
+    let id = "old".to_string();
+    let mut start = Instant::now();
+    for attempt in 0..=MAX_RETRIES {
+        expire(&mut peer, &mut rx, start, attempt).await?;
+        if attempt == MAX_RETRIES {
+            outbox
+                .lock()
+                .unwrap()
+                .enqueue("next".into(), "next".into(), None)?;
+        }
+        start = Instant::now();
+        peer.send(frame(Reply::Absent { id: id.clone() })).await?;
+        let expected = if attempt == MAX_RETRIES {
+            State::Failed
+        } else {
+            State::Queued
+        };
+        assert!(matches!(rx.recv().await, Some(Update::Status(_, state)) if state == expected));
+    }
+    assert!(matches!(command(&mut peer).await?, Command::Send(cmd) if cmd.id == "next"));
+    drop(rx);
+    task.await??;
+    check_exhaustion(&mut outbox.lock().unwrap(), id)
+}
+
+fn check_exhaustion(journal: &mut Journal, id: String) -> Result<()> {
+    assert_eq!(
+        ids(&journal.batch(2, Instant::now() + Duration::from_secs(60))),
+        ["next"]
+    );
+    journal.enqueue("manual".into(), id.clone(), Some(&id))?;
+    assert_eq!(journal.entries.last().unwrap().retries, 0);
     Ok(())
 }
