@@ -19,6 +19,7 @@ def busy_ticks():
 def quiet_window(out):
     samples = []
     start = time.monotonic()
+    sampled = 0
     while time.monotonic() - start + SETUP["sample_seconds"] <= SETUP["timeout_seconds"]:
         before = busy_ticks()
         stamp = time.monotonic()
@@ -26,10 +27,15 @@ def quiet_window(out):
         busy = (busy_ticks() - before) / os.sysconf("SC_CLK_TCK") / (time.monotonic() - stamp)
         print(f"Host busy CPUs {busy}", flush=True)
         samples.append(busy)
-        gate = SETUP | {"samples": samples, "elapsed": time.monotonic() - start}
+        sampled = time.monotonic() - start
+        gate = SETUP | {"samples": samples, "elapsed": sampled}
         (out / "gate.json").write_text(json.dumps(gate, indent=2) + "\n")
-        if busy <= SETUP["limit_busy_cpus"]:
+        if busy <= SETUP["limit_busy_cpus"] and gate["elapsed"] <= SETUP["timeout_seconds"]:
             return SETUP | {"busy_cpus": busy}
+    # A descheduled writer can cross the deadline after the final sample.
+    # Keep that sample's timestamp separate from the actual timeout.
+    gate = SETUP | {"samples": samples, "sampled": sampled, "elapsed": time.monotonic() - start}
+    (out / "gate.json").write_text(json.dumps(gate, indent=2) + "\n")
     raise TimeoutError("quiet-host gate")
 
 

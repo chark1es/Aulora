@@ -62,6 +62,37 @@ class Archives(unittest.TestCase):
 
 
 class Gate(unittest.TestCase):
+    def test_timeout_records_time_after_a_stalled_sample_write(self):
+        from unittest.mock import patch
+
+        from provenance import verify_gate
+        from quiet import quiet_window
+
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            with (patch("quiet.time.monotonic", side_effect=[0, 0, 0, 5, 5, 180, 180]),
+                  patch("quiet.time.sleep"), patch("quiet.busy_ticks", side_effect=[0, 1000]),
+                  patch("quiet.os.sysconf", return_value=100)):
+                with self.assertRaises(TimeoutError):
+                    quiet_window(out)
+            gate = json.loads((out / "gate.json").read_text())
+            self.assertEqual((gate["sampled"], gate["elapsed"]), (5, 180))
+            verify_gate(out, {"complete": False, "failure": "TimeoutError"})
+
+    def test_filesystem_times_cannot_qualify_a_current_timeout(self):
+        from provenance import verify_gate
+        from quiet import SETUP
+
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            row = {"complete": False, "failure": "TimeoutError", "window": "historical"}
+            (out / "gate.json").write_text(json.dumps(SETUP | {"samples": [2], "elapsed": 5}))
+            window = {"created_ns": 0, "last_write_ns": 170_000_000_000}
+            (out / "window.json").write_text(json.dumps(window))
+            verify_gate(out, row, current=False)
+            with self.assertRaises(ValueError):
+                verify_gate(out, row)
+
     def test_timeout_requires_full_window_and_no_quiet_sample(self):
         from provenance import verify_gate
         from quiet import SETUP

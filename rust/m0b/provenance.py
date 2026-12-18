@@ -140,18 +140,28 @@ def verify_trial(out, revision, sender, current):
     return manifest
 
 
-def verify_gate(out, row):
+def verify_gate(out, row, current=True):
     gate = json.loads((out / "gate.json").read_text())
     samples = gate["samples"]
     elapsed = gate["elapsed"]
+    sampled = gate.get("sampled", elapsed)
     if (not SETUP.items() <= gate.items() or not samples
             or not all(math.isfinite(value) and value >= 0 for value in samples)
-            or not math.isfinite(elapsed) or elapsed < len(samples) * SETUP["sample_seconds"]):
+            or not math.isfinite(elapsed) or not len(samples) * SETUP["sample_seconds"] <= sampled <= elapsed):
         raise ValueError("invalid gate samples")
     limit = SETUP["limit_busy_cpus"]
     if any(value <= limit for value in samples[:-1]):
         raise ValueError("skipped quiet window")
-    if samples[-1] > limit:
+    if "window" in row:
+        # The old recorder stopped its clock before writing the last sample.
+        # Only a historical failure may supply independent filesystem times.
+        if current or row.get("failure") != "TimeoutError" or min(samples) <= limit:
+            raise ValueError("unexpected historical gate timestamps")
+        window = json.loads((out / "window.json").read_text())
+        elapsed = (window["last_write_ns"] - window["created_ns"]) / 1e9
+        if elapsed < SETUP["timeout_seconds"]:
+            raise ValueError("short historical gate window")
+    if samples[-1] > limit or sampled > SETUP["timeout_seconds"]:
         if (row.get("failure") != "TimeoutError"
                 or elapsed + SETUP["sample_seconds"] < SETUP["timeout_seconds"]):
             raise ValueError("invalid quiet-host timeout")
@@ -197,7 +207,7 @@ def verify_series(root, revision, sender, ledger, current, paired=False):
             raise ValueError("missing trial")
         row = describe(out, number)
         if current or "gate" in row:
-            verify_gate(out, row)
+            verify_gate(out, row, current)
             cargo = json.loads((out / "cargo.json").read_text())
             check_manifest({"commit": revision, "binaries": cargo["binaries"]}, cargo)
             if manifest and cargo != manifest:

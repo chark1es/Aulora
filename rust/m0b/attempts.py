@@ -35,6 +35,8 @@ def describe(out, number=None):
     if (out / "gate.json").exists():
         for name in ("gate", "cargo"):
             row[name] = sha256((out / f"{name}.json").read_bytes()).hexdigest()
+        if (out / "window.json").exists():
+            row["window"] = sha256((out / "window.json").read_bytes()).hexdigest()
     return row
 
 
