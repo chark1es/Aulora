@@ -1,0 +1,62 @@
+# Local M0b diagnostics
+
+Use the [runbook](../server/README.md#trial-registration-and-backend-traces)
+for fresh databases and synthetic fixtures. Run commands from `rust/`.
+
+## Reproducing the executables
+
+In a full clone on the same host, run
+`python -B m0b/provenance.py --build --verify --strict`. Capture and
+rebuild both disable incremental compilation and use Cargo's encoded
+Rust flags to remap the absolute Rust workspace to `/aulora/rust`.
+The Linux desktop also embeds 64 compile-time random bytes from
+`zed-xim` via `ahash`. Only diagnostic builds set `CONST_RANDOM_SEED` to
+`aulora-m0b-diagnostic-v1`. Runtime entropy and production builds are
+unchanged. Strict verification compares both complete executable hashes.
+Without `--build`, strict mode requires those executables to exist.
+Use the same compiler, native libraries and build tools. A normal Cargo
+build can replace these files with a different build profile.
+
+## Quiet-host admission
+
+With `--quiet-host`, after the locked build, sample busy tick fractions on
+CPUs 0 and 1 over five seconds. Their sum must be at most 1.2 within
+160 seconds. At the end of **each** sample check the whole host's one-minute
+load average. Admit the first sample satisfying both the busy limit and
+a load of at most 0.5 per available CPU. Use the smaller of process affinity
+and the tightest cgroup v2 quota along the ancestor chain, including
+fractional CPUs. A build spike can subside during the window. Keep sampling
+after a busy reading and wait out the full deadline before rejecting.
+Record both series and capacity in `gate.json`. Verification allows up
+to one second of cumulative scheduling and recording overhead across
+the five-second samples. A timeout must cover at least 155 seconds of
+sampling and the full 160 seconds of elapsed time. At timeout report `HostBusy`
+if the last load exceeded its limit, otherwise `TimeoutError`. Neither
+rejection produces a latency observation.
+Keep all attempts and the existing in-run scheduler and latency limits.
+
+The historical whole-host tick estimator could finish a sample early.
+Provenance pins its original trees, checks the recorded timeout window
+and rejects unexpected traces. The subsequent pinned-only series uses
+its original gate. Record the current build revision followed by the
+output of `git ls-tree HEAD -- .cargo Cargo.toml Cargo.lock rust-toolchain.toml apps crates licenses m0b server`
+in the evidence directory's `inputs.txt`. Strict verification requires full
+history to check ancestry and byte identity with the capture commit.
+A non-strict shallow check can only compare the record with HEAD. Changing
+inputs and the record together can evade that limited check.
+
+## Xvfb completion
+
+Each Xvfb screen and desktop is 1440 × 1800, allowing more rows per paint.
+The report records both clients’ shared logical viewport. An inserted ID
+with no visible paint invalidates the environment as `ViewportOverflow`.
+Exclude the attempt from latency and selection. Keep its sanitized traces.
+
+Delivery and Ack run independently of GPUI painting and the four-millisecond
+Xvfb sampler. After all deliveries and acknowledgements, allow up to eight
+seconds for both windows to join every fixture ID to a sampled screen
+through its visible row callback. Keep sampling clocks afterward so the
+last frame has an upper bracket. On timeout the log identifies the client,
+missing IDs and last painted frame, or indicates missing insertion or paint.
+A permanently missed frame still fails the run. The reducer independently
+checks both complete joins, uniqueness, delivery order and clock bounds.

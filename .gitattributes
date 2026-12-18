@@ -4,3 +4,18 @@
 # Shell scripts must keep LF endings so they run on Linux/macOS/WSL.
 *.sh text eol=lf
 install.sh text eol=lf
+
+# Rust tests embed fixtures verbatim and compare them with LF output.
+rust/*.py text eol=lf
+rust/crates/ui-gpui/**/*.rs text eol=lf
+rust/crates/*/fixtures/** text eol=lf
+rust/evidence/** text eol=lf
+rust/evidence/m0b/supplemental/**/traces.zip binary
+rust/evidence/m0b/overload/*.zip binary
+rust/evidence/m0b/xvfb/**/traces.zip binary
+rust/licenses/inventory.toml text eol=lf
+
+# Bundled third-party assets are hashed by the Rust license inventory;
+# store them byte-for-byte.
+rust/crates/ui-gpui/assets/** -text
+rust/m0b/ids.txt text eol=lf

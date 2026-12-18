@@ -1,0 +1,53 @@
+"""Append-only local trial sequence. Selection never looks at latency."""
+import json
+from hashlib import sha256
+from pathlib import Path
+from statistics import median
+
+
+def series(revision, sender):
+    return Path("target/m0b") / revision / sender
+
+
+def attempts(root):
+    return sorted((p for p in root.glob("*") if p.name.isdecimal()), key=lambda p: int(p.name))
+
+
+def fresh(root):
+    root.mkdir(parents=True, exist_ok=True)
+    previous = attempts(root)
+    out = root / str(int(previous[-1].name) + 1 if previous else 1)
+    out.mkdir(mode=0o700)
+    return out
+
+
+def describe(out, number=None):
+    row = {"attempt": number or int(out.name), "complete": (out / "build.json").is_file()}
+    if row["complete"]:
+        report = json.loads((out / "report.json").read_text())
+        signal = report["contention"]
+        row.update(extra_retries=report["attempts"] - 1100,
+                   p95=report["p95_ms_including_error"], warned=signal["warned"],
+                   contended=signal["contended"], ready=signal["instrumentation_ready"])
+    else:
+        failure = out / "failure.txt"
+        row.update(failure=failure.read_text().strip() if failure.exists() else "interrupted")
+    if (out / "gate.json").exists():
+        for name in ("gate", "cargo"):
+            row[name] = sha256((out / f"{name}.json").read_bytes()).hexdigest()
+        if (out / "window.json").exists():
+            row["window"] = sha256((out / "window.json").read_bytes()).hexdigest()
+    return row
+
+
+def selection(root):
+    return summarize(list(map(describe, attempts(root))))
+
+
+def summarize(rows):
+    completed = [r for r in rows if r["complete"]]
+    clean = [r for r in completed if r["ready"] and not any((r["warned"], r["contended"], r["extra_retries"]))]
+    latencies = [r["p95"] for r in completed]
+    return {"retained": clean[0]["attempt"] if clean else None, "attempts": rows,
+            "completed": len(completed), "total": len(rows),
+            "p95_ms": latencies, "median_p95_ms": median(latencies) if latencies else None}

@@ -1,0 +1,2086 @@
+<!doctype html>
+<!--
+  Aulora desktop study, 1440 × 900. Inter keeps the native clients' familiar
+  letterforms and even cap alignment at small sizes. Tabular figures keep
+  call timers steady. A heavier, tighter cut gives the document its own voice.
+  The Aulora mark below comes from the repository's web favicon.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Aulora · Ridgeline Studio · Design review</title>
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;550;600;650;700;750&amp;display=swap"
+    />
+    <style>
+      :root {
+        color-scheme: dark;
+        --base: #17181a;
+        --rail: #1c1d20;
+        --loam: #222326;
+        --raised: #2b2c30;
+        --hover: #343539;
+        --edge: #393a3e;
+        --line: #45464b;
+        --subtle: #303135;
+        --text: #f6f5f3;
+        --body: #e0e0e3;
+        --label: #c9c9ce;
+        --muted: #acadb6;
+        --ember: #ffa16e;
+        --peach: #ffbb91;
+        --coal: #2b1c13;
+        --tint: #423129;
+        --leaf: #6bddae;
+        --grove: #20352f;
+        --sea: #9aeeee;
+        --idle: #f6c565;
+        --page: #fffefa;
+        --ink: #20282b;
+        --print: #384247;
+        --pencil: #576369;
+        --rule: #d9dddb;
+        --blue: #a4c7ff;
+        --s1: 4px;
+        --s2: 8px;
+        --s3: 12px;
+        --s4: 16px;
+        --s5: 20px;
+        --s6: 24px;
+        --s8: 32px;
+        --rail-width: 240px;
+        --tab-height: 44px;
+        --heading: 56px;
+        font:
+          450 14px/1.45 Inter,
+          "Segoe UI",
+          Arial,
+          sans-serif;
+        color: var(--text);
+        background: var(--base);
+        -webkit-font-smoothing: antialiased;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body,
+      h1,
+      h2,
+      h3,
+      p {
+        margin: 0;
+      }
+      body {
+        min-width: 1180px;
+        height: 100dvh;
+        min-height: 760px;
+        display: grid;
+        grid-template-rows: 46px 1fr;
+      }
+      button,
+      input,
+      textarea {
+        font: inherit;
+        letter-spacing: inherit;
+        color: inherit;
+        border: 0;
+        background: none;
+        padding: 0;
+      }
+      button {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: var(--s2);
+        border-radius: 6px;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      button:hover {
+        background-color: var(--hover);
+        color: var(--text);
+      }
+      button:focus-visible,
+      input:focus-visible,
+      textarea:focus-visible,
+      [contenteditable]:focus-visible {
+        outline: 2px solid var(--ember);
+        outline-offset: 1px;
+      }
+      button:active {
+        transform: translateY(1px);
+      }
+      svg {
+        display: block;
+        flex: none;
+      }
+      .i {
+        width: 18px;
+        height: 18px;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.7;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+      .small .i,
+      .i.small {
+        width: 15px;
+        height: 15px;
+      }
+      .big .i,
+      .i.big {
+        width: 21px;
+        height: 21px;
+      }
+      .row {
+        display: flex;
+        align-items: center;
+        gap: var(--s2);
+      }
+      .grow {
+        flex: 1;
+        min-width: 0;
+      }
+      .end {
+        margin-left: auto;
+      }
+      .tool {
+        height: 30px;
+        width: 30px;
+        flex: none;
+        color: var(--label);
+      }
+      .tools {
+        display: flex;
+        align-items: center;
+        gap: 2px;
+      }
+      .rule {
+        height: 17px;
+        width: 1px;
+        background: var(--line);
+        margin: 0 6px;
+        flex: none;
+      }
+      time,
+      .timer {
+        font-variant-numeric: tabular-nums;
+      }
+      .titlebar {
+        border-bottom: 1px solid #101113;
+        display: flex;
+        align-items: center;
+        position: relative;
+        background: var(--base);
+        color: var(--muted);
+        user-select: none;
+      }
+      .brand {
+        width: var(--rail-width);
+        padding: 0 12px 0 19px;
+        font-size: 17px;
+        font-weight: 650;
+        letter-spacing: -0.55px;
+        color: var(--text);
+      }
+      .brand > svg {
+        width: 25px;
+        height: 24px;
+      }
+      .brand .tool {
+        color: var(--muted);
+      }
+      .history {
+        position: absolute;
+        right: calc(50% + 235px);
+      }
+      .search {
+        position: absolute;
+        left: 50%;
+        transform: translateX(-50%);
+        height: 29px;
+        width: 440px;
+        background: #25262a;
+        border: 1px solid var(--edge);
+        border-radius: 7px;
+        padding: 0 10px;
+        color: var(--muted);
+        font-size: 12.5px;
+      }
+      .search:focus-within,
+      .composer:focus-within {
+        border-color: var(--ember);
+      }
+      .search input {
+        width: 100%;
+        outline: none;
+      }
+      ::placeholder {
+        color: var(--muted);
+        opacity: 1;
+      }
+      kbd {
+        font: inherit;
+        font-size: 11px;
+        white-space: nowrap;
+      }
+      .bell {
+        position: relative;
+        margin-right: 14px;
+      }
+      .bell:after {
+        content: "";
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        border: 2px solid var(--base);
+        background: var(--ember);
+        position: absolute;
+        top: 3px;
+        right: 4px;
+      }
+      .win button {
+        height: 45px;
+        width: 44px;
+        border-radius: 0;
+        color: var(--label);
+      }
+      .win .i {
+        height: 16px;
+        width: 16px;
+      }
+      .win button:last-child:hover {
+        background: #ae3232;
+      }
+      main {
+        display: grid;
+        grid-template-columns: var(--rail-width) minmax(0, 1.02fr) 7px minmax(0, 1fr);
+        min-height: 0;
+      }
+      aside {
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+        background: var(--rail);
+        border-right: 1px solid #111214;
+      }
+      .workspace {
+        justify-content: flex-start;
+        margin: 12px;
+        height: 42px;
+        padding: 0 6px;
+        gap: 10px;
+        font-weight: 650;
+        font-size: 15px;
+        letter-spacing: -0.3px;
+        flex: none;
+      }
+      .workspace .i {
+        color: var(--muted);
+      }
+      .studio {
+        width: 30px;
+        height: 30px;
+      }
+      .nav {
+        padding: 0 12px 12px;
+        overflow: auto;
+        scrollbar-width: thin;
+        scrollbar-color: var(--line) transparent;
+      }
+      .nav button {
+        justify-content: flex-start;
+        width: 100%;
+        padding: 0 10px;
+        gap: 12px;
+        height: 34px;
+        color: var(--label);
+        font-weight: 500;
+        letter-spacing: -0.15px;
+        margin-bottom: 2px;
+      }
+      .nav button:hover {
+        color: var(--text);
+      }
+      .nav .i {
+        color: #b8bac2;
+        width: 19px;
+        height: 19px;
+      }
+      .nav .current {
+        background: var(--raised);
+        color: var(--text);
+        font-weight: 600;
+      }
+      .nav .current .i {
+        color: var(--ember);
+      }
+      .count {
+        margin-left: auto;
+        color: var(--coal);
+        background: var(--ember);
+        min-width: 19px;
+        height: 18px;
+        padding: 0 5px;
+        border-radius: 6px;
+        text-align: center;
+        font-size: 11.5px;
+        line-height: 18px;
+        font-weight: 700;
+      }
+      .navgroup {
+        margin: 12px 0 0;
+        padding-top: 10px;
+        border-top: 1px solid var(--edge);
+      }
+      .navgroup .group-title {
+        color: var(--muted);
+        font-size: 12.5px;
+        gap: 6px;
+        font-weight: 550;
+        padding: 0 10px 0 6px;
+        height: 30px;
+        margin-bottom: 5px;
+      }
+      .group-title .i {
+        width: 15px;
+        height: 15px;
+      }
+      .navgroup button {
+        height: 31px;
+        gap: 10px;
+        font-weight: 450;
+      }
+      .navgroup .i {
+        color: var(--muted);
+      }
+      .navgroup .selected {
+        background: var(--tint);
+        color: var(--peach);
+        font-weight: 600;
+      }
+      .selected .i {
+        color: var(--ember);
+      }
+      .navgroup .unread {
+        font-weight: 650;
+        color: var(--text);
+      }
+      .navgroup .wave {
+        color: var(--leaf);
+      }
+      .dot {
+        height: 7px;
+        width: 7px;
+        background: var(--ember);
+        border-radius: 100%;
+      }
+      .avatar {
+        width: 36px;
+        height: 36px;
+        flex: none;
+        border-radius: 50%;
+        position: relative;
+        display: inline-flex;
+      }
+      .avatar svg {
+        height: 100%;
+        width: 100%;
+        border-radius: inherit;
+      }
+      .avatar.mini {
+        height: 22px;
+        width: 22px;
+      }
+      .online:after,
+      .away:after,
+      .offline:after {
+        content: "";
+        position: absolute;
+        bottom: -2px;
+        right: -2px;
+        border-radius: 100%;
+        width: 8px;
+        height: 8px;
+        background: var(--leaf);
+        border: 2px solid var(--rail);
+      }
+      .away:after {
+        background: var(--idle);
+      }
+      .offline:after {
+        background: #96979e;
+      }
+      .mini:after {
+        width: 7px;
+        height: 7px;
+      }
+      .me {
+        margin-top: auto;
+        border-top: 1px solid var(--edge);
+        padding: 14px 16px;
+        gap: 10px;
+        font-size: 13.5px;
+        font-weight: 600;
+        line-height: 19px;
+      }
+      .me p {
+        font-size: 12px;
+        color: var(--muted);
+        font-weight: 450;
+      }
+      .pane {
+        min-height: 0;
+        background: var(--loam);
+        display: flex;
+        flex-direction: column;
+      }
+      .tabs {
+        display: flex;
+        align-items: center;
+        gap: 2px;
+        padding: 5px 10px 0 6px;
+        background: var(--base);
+        height: var(--tab-height);
+        flex: none;
+        border-bottom: 1px solid var(--edge);
+      }
+      .tab {
+        color: var(--muted);
+        justify-content: flex-start;
+        padding: 0 10px 0 12px;
+        font-size: 13px;
+        font-weight: 500;
+        height: 39px;
+        min-width: 0;
+        border-radius: 8px 8px 0 0;
+        gap: 9px;
+        letter-spacing: -0.16px;
+      }
+      .tab span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .tab .i {
+        width: 17px;
+        height: 17px;
+      }
+      .tab .close {
+        width: 14px;
+        height: 14px;
+        color: var(--muted);
+        margin-left: 12px;
+      }
+      .tab:hover .close {
+        color: var(--text);
+      }
+      .tab.active {
+        background: var(--loam);
+        color: var(--text);
+        border: 1px solid var(--edge);
+        border-bottom: 1px solid var(--loam);
+        font-weight: 550;
+        position: relative;
+        top: 1px;
+      }
+      .active:before {
+        content: "";
+        position: absolute;
+        left: 10px;
+        right: 10px;
+        top: -1px;
+        height: 2px;
+        background: var(--ember);
+        border-radius: 1px;
+      }
+      .active .hash {
+        color: var(--ember);
+      }
+      .tab .board {
+        color: #a8d5ba;
+      }
+      .tabs .tool {
+        margin-bottom: 4px;
+        color: var(--muted);
+      }
+      .divider {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: #141517;
+        cursor: col-resize;
+      }
+      .divider:after {
+        content: "";
+        background: #777981;
+        border-radius: 2px;
+        width: 3px;
+        height: 42px;
+      }
+      .divider:hover:after {
+        background: var(--ember);
+        height: 64px;
+      }
+      .divider:hover {
+        background: var(--tint);
+      }
+      .paneheader {
+        height: var(--heading);
+        flex: none;
+        border-bottom: 1px solid var(--edge);
+        padding: 0 16px 0 22px;
+        gap: 8px;
+      }
+      h1 {
+        font-size: 17px;
+        font-weight: 650;
+        letter-spacing: -0.42px;
+      }
+      .paneheader > .i {
+        color: var(--muted);
+      }
+      .members {
+        color: var(--label);
+        font-size: 13px;
+        gap: 5px;
+        padding: 5px;
+      }
+      .call {
+        background: var(--grove);
+        border: 1px solid #345348;
+        border-radius: 9px;
+        margin: 16px 20px 0;
+        padding: 0 12px 0 15px;
+        height: 51px;
+        flex: none;
+        color: var(--leaf);
+        font-size: 13px;
+        gap: 10px;
+      }
+      .call strong {
+        color: #bcf4d9;
+        font-weight: 600;
+      }
+      .timer {
+        font-size: 12px;
+        color: #acccbf;
+      }
+      .stack {
+        display: flex;
+        align-items: center;
+        padding-left: 5px;
+      }
+      .stack .avatar {
+        height: 25px;
+        width: 25px;
+        margin-left: -5px;
+        box-shadow: 0 0 0 2px var(--loam);
+      }
+      .call .avatar {
+        box-shadow: 0 0 0 2px var(--grove);
+      }
+      .join,
+      .share {
+        background: var(--leaf);
+        color: #0c3225;
+        font-size: 12.5px;
+        padding: 6px 14px;
+        font-weight: 650;
+        margin-left: 4px;
+        height: 29px;
+      }
+      .join:hover {
+        background: #94ecca;
+        color: #103227;
+      }
+      .messages {
+        overflow: auto;
+        scrollbar-width: thin;
+        scrollbar-color: var(--line) transparent;
+        flex: 1;
+        padding: 0 22px;
+        display: flex;
+        flex-direction: column;
+        gap: clamp(12px, 1.55vh, 22px);
+      }
+      .date,
+      .new {
+        display: flex;
+        align-items: center;
+        color: var(--muted);
+        font-size: 12px;
+        gap: 12px;
+        font-weight: 500;
+        margin-top: 14px;
+      }
+      .date:before,
+      .date:after,
+      .new:before {
+        content: "";
+        flex: 1;
+        height: 1px;
+        background: var(--edge);
+      }
+      .message {
+        display: flex;
+        gap: 12px;
+        position: relative;
+      }
+      .message > .avatar {
+        margin-top: 1px;
+      }
+      .message h2 {
+        font-size: 14.5px;
+        letter-spacing: -0.18px;
+        font-weight: 650;
+        display: flex;
+        gap: 9px;
+        align-items: baseline;
+      }
+      .message time {
+        font-size: 11.5px;
+        letter-spacing: 0;
+        color: var(--muted);
+        font-weight: 450;
+      }
+      .message p {
+        margin-top: 3px;
+        color: var(--body);
+        font-size: 14.5px;
+        line-height: 1.52;
+        letter-spacing: -0.07px;
+        max-width: 60ch;
+      }
+      .message .mention {
+        color: var(--peach);
+        background: var(--tint);
+        padding: 1px 4px;
+        border-radius: 4px;
+        font-weight: 550;
+      }
+      .actions {
+        display: none;
+        border: 1px solid var(--line);
+        background: var(--raised);
+        border-radius: 7px;
+        position: absolute;
+        right: 0;
+        top: -14px;
+        box-shadow: 0 3px 6px #1114;
+      }
+      .message:hover .actions,
+      .message:focus-within .actions {
+        display: flex;
+      }
+      .file {
+        display: flex;
+        padding: 9px 12px 9px 9px;
+        gap: 12px;
+        max-width: 345px;
+        width: 100%;
+        height: 70px;
+        text-align: left;
+        background: var(--raised);
+        border: 1px solid var(--line);
+        margin-top: 12px;
+        border-radius: 9px;
+      }
+      .cover {
+        width: 42px;
+        height: 52px;
+        border-radius: 3px;
+      }
+      .file strong,
+      .file small {
+        display: block;
+      }
+      .file strong {
+        font-size: 13.5px;
+        font-weight: 550;
+        margin-bottom: 4px;
+      }
+      .file small {
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .file .i {
+        color: var(--label);
+        margin-right: 3px;
+      }
+      .reactions {
+        margin-top: 10px;
+        gap: 6px;
+      }
+      .reactions button {
+        font-size: 12.5px;
+        font-weight: 550;
+        gap: 6px;
+        height: 27px;
+        padding: 0 9px;
+        background: var(--raised);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+      }
+      .reactions button.picked {
+        color: var(--peach);
+        background: var(--tint);
+        border-color: #9e6140;
+      }
+      .reactions button:hover {
+        border-color: var(--ember);
+      }
+      .reactions button:last-child {
+        color: var(--muted);
+        padding: 0 6px;
+        border-color: transparent;
+        background: none;
+      }
+      .reactions button:last-child:hover {
+        background: var(--hover);
+      }
+      .thread {
+        gap: 9px;
+        color: var(--peach);
+        font-weight: 550;
+        font-size: 12.5px;
+        margin-top: 12px;
+      }
+      .thread .avatar {
+        width: 21px;
+        height: 21px;
+      }
+      .thread time {
+        font-weight: 450;
+        color: var(--muted);
+        font-size: 12px;
+      }
+      .thread:hover {
+        background: none;
+        text-decoration: underline;
+      }
+      .new {
+        color: var(--ember);
+        margin: -5px 0;
+        gap: 8px;
+      }
+      .new:before {
+        background: #885438;
+      }
+      .compose-area {
+        padding: 0 20px 20px;
+      }
+      .typing {
+        font-size: 12px;
+        color: var(--muted);
+        gap: 7px;
+        height: 36px;
+        padding: 0 4px;
+      }
+      .typing strong {
+        color: var(--label);
+        font-weight: 550;
+      }
+      .dots {
+        display: flex;
+        gap: 3px;
+      }
+      .dots b {
+        width: 4px;
+        height: 4px;
+        border-radius: 50%;
+        background: var(--ember);
+        animation: hop 1.4s infinite;
+      }
+      .dots b:nth-child(2) {
+        animation-delay: 120ms;
+      }
+      .dots b:nth-child(3) {
+        animation-delay: 240ms;
+      }
+      @keyframes hop {
+        0%,
+        40%,
+        100% {
+          transform: none;
+        }
+        20% {
+          transform: translateY(-3px);
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .dots b {
+          animation: none;
+        }
+      }
+      .composer {
+        border-radius: 11px;
+        border: 1px solid #505157;
+        background: var(--raised);
+        padding: 12px 10px 9px;
+      }
+      .composer textarea {
+        padding: 0 4px;
+        height: 37px;
+        width: 100%;
+        resize: none;
+        display: block;
+        outline: none;
+      }
+      .composer .tool {
+        width: 31px;
+      }
+      .composer .send {
+        background: var(--ember);
+        color: var(--coal);
+        width: 35px;
+        height: 30px;
+      }
+      .send:hover {
+        background: var(--peach);
+      }
+    </style>
+    <style>
+      .doc-header {
+        padding: 0 16px;
+        gap: 8px;
+      }
+      .doc-header h1 {
+        font-size: 15px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .doc-header .path {
+        color: var(--muted);
+        font-size: 13px;
+      }
+      .doc-header .tool {
+        margin-left: 3px;
+      }
+      .doc-header .stack {
+        margin-right: 4px;
+      }
+      .share {
+        background: var(--ember);
+        color: var(--coal);
+        gap: 6px;
+      }
+      .share:hover {
+        background: var(--peach);
+        color: var(--coal);
+      }
+      .editor {
+        flex: none;
+        height: 45px;
+        padding: 0 14px;
+        border-bottom: 1px solid var(--edge);
+        gap: 2px;
+      }
+      .editor .tool {
+        width: 28px;
+      }
+      .editor .format,
+      .editor .mode {
+        color: var(--body);
+        font-size: 12.5px;
+        gap: 8px;
+        padding: 5px 6px;
+      }
+      .editor .i {
+        width: 17px;
+        height: 17px;
+      }
+      .editor .format .i,
+      .editor .mode .i:last-child {
+        width: 13px;
+        height: 13px;
+      }
+      .editor .rule {
+        margin: 0 4px;
+      }
+      .editor .mode {
+        color: var(--label);
+        gap: 6px;
+      }
+      .canvas {
+        flex: 1;
+        overflow: auto;
+        background: #292a2e;
+        padding: 20px 24px 0;
+        scrollbar-color: #55565a transparent;
+        scrollbar-width: thin;
+      }
+      .paper {
+        max-width: 660px;
+        min-height: 100%;
+        padding: 30px 36px 24px;
+        margin: auto;
+        background: var(--page);
+        color: var(--ink);
+        border-radius: 3px 3px 0 0;
+        box-shadow: 0 2px 8px #0003;
+        font-size: 14px;
+        line-height: 1.55;
+        letter-spacing: -0.1px;
+      }
+      .paper:focus-visible {
+        outline-offset: -2px;
+      }
+      .panorama {
+        width: 100%;
+        height: auto;
+        border-radius: 5px;
+      }
+      .paper h2 {
+        margin: 22px 0 8px;
+        font-size: 34px;
+        line-height: 1.18;
+        font-weight: 750;
+        letter-spacing: -1.35px;
+      }
+      .paper .meta {
+        color: var(--pencil);
+        font-size: 12.5px;
+        gap: 9px;
+        font-weight: 500;
+      }
+      .meta .avatar {
+        width: 21px;
+        height: 21px;
+      }
+      .meta .rule {
+        height: 12px;
+        background: #bdc3c6;
+        margin: 0 3px;
+      }
+      .paper p {
+        margin-top: 20px;
+        color: var(--print);
+      }
+      .paper h3 {
+        margin-top: 20px;
+        margin-bottom: 12px;
+        letter-spacing: -0.45px;
+        font-size: 19px;
+        line-height: 1.35;
+        font-weight: 700;
+      }
+      mark {
+        background: #ffebae;
+        color: inherit;
+        border-bottom: 1px solid #d6a54e;
+      }
+      .annotated {
+        position: relative;
+      }
+      .comment {
+        position: absolute;
+        right: -30px;
+        top: 2px;
+        background: #ffedb5;
+        width: 23px;
+        height: 23px;
+        color: #774506;
+      }
+      table {
+        border-collapse: collapse;
+        width: 100%;
+        font-size: 13px;
+        text-align: left;
+        color: var(--print);
+      }
+      th {
+        font-weight: 600;
+        color: var(--pencil);
+        font-size: 12px;
+        background: #eff1ee;
+      }
+      th,
+      td {
+        padding: 9px 10px;
+        border-bottom: 1px solid var(--rule);
+      }
+      td:first-child {
+        font-weight: 550;
+        color: var(--ink);
+      }
+      td:last-child {
+        white-space: nowrap;
+      }
+      td .avatar {
+        width: 20px;
+        height: 20px;
+        vertical-align: middle;
+        margin-right: 6px;
+      }
+      .check {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        margin-top: 8px;
+        color: var(--print);
+      }
+      .box {
+        border: 1.5px solid #879496;
+        border-radius: 4px;
+        width: 15px;
+        height: 15px;
+        display: grid;
+        place-items: center;
+      }
+      .box .i {
+        width: 12px;
+        height: 12px;
+        stroke-width: 2.4;
+      }
+      .box.done {
+        background: #316c5c;
+        border-color: #316c5c;
+        color: white;
+      }
+      .status {
+        height: 32px;
+        flex: none;
+        padding: 0 15px;
+        border-top: 1px solid var(--edge);
+        font-size: 11.5px;
+        color: var(--muted);
+      }
+      .status .tool {
+        width: 24px;
+        height: 24px;
+      }
+      .status .i {
+        width: 15px;
+        height: 15px;
+      }
+      .status .saved {
+        color: var(--leaf);
+      }
+      @media (max-height: 850px) {
+        .nav button {
+          height: 31px;
+        }
+        .navgroup {
+          margin-top: 9px;
+          padding-top: 8px;
+        }
+        .workspace {
+          margin: 8px 12px;
+        }
+        .messages {
+          gap: 13px;
+        }
+        .call {
+          margin-top: 10px;
+          height: 43px;
+        }
+        .compose-area {
+          padding-bottom: 12px;
+        }
+        .composer textarea {
+          height: 27px;
+        }
+      }
+      @media (max-width: 1320px) {
+        :root {
+          --rail-width: 218px;
+        }
+        .editor .mode span,
+        .doc-header .path,
+        .doc-header .path + .i {
+          display: none;
+        }
+        .canvas {
+          padding: 16px 14px 0;
+        }
+        .paper {
+          padding: 26px 32px;
+        }
+        .editor {
+          padding: 0 7px;
+          gap: 0;
+        }
+        .editor .tool {
+          width: 26px;
+        }
+        .me {
+          padding: 12px 10px;
+          gap: 6px;
+        }
+        .call {
+          margin-inline: 12px;
+        }
+        .message p {
+          font-size: 14px;
+        }
+        .messages {
+          padding: 0 16px;
+        }
+        .tab .close {
+          margin-left: 2px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position: absolute" aria-hidden="true">
+      <defs>
+        <symbol id="aulora" viewBox="245 290 770 650">
+          <title>Aulora</title>
+          <defs>
+            <linearGradient id="gMain" gradientUnits="userSpaceOnUse" x1="740" y1="259" x2="729" y2="871">
+              <stop offset="0" stop-color="#FFB84D" />
+              <stop offset="0.5" stop-color="#F3651E" />
+              <stop offset="1" stop-color="#D0481B" />
+            </linearGradient>
+            <linearGradient id="gFold" gradientUnits="userSpaceOnUse" x1="642" y1="467" x2="834" y2="665">
+              <stop offset="0" stop-color="#7C1D0A" />
+              <stop offset="0.5" stop-color="#D84C1C" />
+              <stop offset="0.85" stop-color="#FF7723" />
+              <stop offset="1" stop-color="#F89C3E" />
+            </linearGradient>
+            <linearGradient id="gWave" gradientUnits="userSpaceOnUse" x1="536" y1="998" x2="991" y2="663">
+              <stop offset="0" stop-color="#002301" />
+              <stop offset="0.22" stop-color="#B42510" />
+              <stop offset="0.6" stop-color="#F86F22" />
+              <stop offset="1" stop-color="#FCD75E" />
+            </linearGradient>
+          </defs>
+
+          <!-- Lower right wave (behind the left leg) -->
+          <path
+            fill="url(#gWave)"
+            d="M 452.8 870.6 C 496.4 771.5 602.2 660 687.1 654.4 C 747.4 649.9 773 668 810 685 C 857.5 707.4 900.2 711.2 926.4 762 L 980 863.6 C 997 894.6 993.9 922.4 947.9 922 L 885.8 921.2 C 838.6 920 802.2 890 753.5 840 C 715.4 801.5 672.4 757.2 612 754.2 C 543.1 751.2 474 806.8 452.8 870.6 Z"
+          />
+
+          <!-- Left leg, apex and upper right leg -->
+          <path
+            fill="url(#gMain)"
+            d="M 312 922 L 374.9 921 C 390 920.5 424.4 901.9 446.5 868.7 C 468.7 836.6 484 810.6 505.5 773.8 L 585 639 C 604 607 620 580 631.5 578 C 670.1 573 700.6 594 723 607 C 785.5 644 832.5 662 861 668 C 882.5 672.8 873.2 657.3 865.1 642 L 726.5 374.5 C 701.4 326.5 662.4 311 627.5 311 C 579.9 312 548.6 340.4 534 368.9 L 274.2 843.1 C 252.8 879.5 265.4 921.2 312 922 Z"
+          />
+
+          <!-- Inner fold (shaded underside) -->
+          <path
+            fill="url(#gFold)"
+            d="M 585 639 C 636.4 556.8 687.6 455 733.5 455 C 757.2 455 782.5 485.2 800.5 519.2 L 865.1 642 C 873.2 657.3 882.5 672.8 861 668 C 832.5 662 785.5 644 725 608 C 700.6 594 670.1 573 631.5 578 C 620 580 604 607 585 639 Z"
+          />
+        </symbol>
+        <symbol id="ridge" viewBox="0 0 32 32">
+          <rect width="32" height="32" rx="8" fill="#cce0cd" />
+          <path fill="#183e37" d="M3 23 13 6l3 5-7 12zm9 0L20 9l9 14h-6l-3-5-3 5Z" />
+        </symbol>
+        <symbol id="drive" viewBox="0 0 24 24" stroke="none">
+          <path fill="#ffca41" d="M8 3h8l7.5 13h-8Z" />
+          <path fill="#49b778" d="M.5 16 8 3h8L5 22Z" />
+          <path fill="#659ff6" d="M.5 16h23L20 22H4Z" />
+          <path fill="#0d925c" d="M8 3h8l-4 7Z" />
+          <path fill="#eb604b" d="m16 16 4 6 3.5-6Z" />
+          <path fill="#2669ce" d="M.5 16H8l-4 6Z" />
+        </symbol>
+        <symbol id="doc" viewBox="0 0 24 24" stroke="none">
+          <path fill="#5897f9" d="M4 3q0-2 2-2h9l5 5v15q0 2-2 2H6q-2 0-2-2Z" />
+          <path fill="#c5dfff" d="M14 1v6h6Z" />
+          <path stroke="#fff" d="M8 11h8m-8 4h8m-8 4h5" />
+        </symbol>
+        <symbol id="pdf" viewBox="0 0 24 24" stroke="none">
+          <path fill="#f37b76" d="M4 3q0-2 2-2h9l5 5v15q0 2-2 2H6q-2 0-2-2Z" />
+          <path fill="#ffc4bd" d="M14 1v6h6Z" />
+          <path stroke="white" stroke-width="1.3" d="M9 17c4-7 4-10 2-9s2 9 6 7-11-2-10 2q.5 2 2 0" />
+        </symbol>
+        <!-- Small illustrated profile pictures shared across messages, calls and the editor. -->
+        <symbol id="mira" viewBox="0 0 48 48">
+          <rect width="48" height="48" fill="#eab68f" />
+          <path fill="#422832" d="M6 45Q2 6 22 4 40 1 41 25l4 21Z" />
+          <path fill="#e8976e" d="M19 27v13h12l-2-14Z" />
+          <path fill="#eb6444" d="M4 48q1-12 14-14 5 8 13 0 13 3 14 14" />
+          <path fill="#ffbd8c" d="M14 22q0-15 13-14 10 2 9 16-1 11-10 10-7-1-10-8-6-3-4-6Z" />
+          <path fill="#422832" d="M11 20Q13 3 27 6q10 1 11 12-8-2-11-8-4 8-16 10Z" />
+          <path stroke="#472632" stroke-width="2" stroke-linecap="round" d="M22 21v1m9-1v1" />
+          <path fill="#ac4137" d="M24 27h6q-3 5-6 0" />
+          <circle cx="14" cy="27" r="2" fill="#ffe59b" />
+        </symbol>
+        <symbol id="theo" viewBox="0 0 48 48">
+          <rect width="48" height="48" fill="#a2cfbc" />
+          <path fill="#243f53" d="M2 49q4-17 21-16t22 16" />
+          <path fill="#a35f40" d="M17 24h12v14q-5 7-12-1" />
+          <path fill="#c27b51" d="M10 19Q9 7 24 8q12 1 11 12 5-2 2 4l-4 3q-5 10-13 7-10-2-10-15" />
+          <path
+            fill="#282129"
+            d="M10 19Q4 13 9 10q0-6 6-5 4-7 10-2 8-3 10 3 8 3 3 11l-5 6-2-10q-9 4-17 1ZM11 24q8 8 17 2l5-6q-1 17-12 16-9-1-10-12"
+          />
+          <g fill="none" stroke="#281d20" stroke-width="1.8">
+            <circle cx="15" cy="20" r="4" />
+            <circle cx="26" cy="20" r="4" />
+            <path d="M19 20h3m8 0 4-1" />
+          </g>
+          <path stroke="#fff" stroke-linecap="round" d="M18 29q3 2 5 0" />
+        </symbol>
+        <symbol id="nina" viewBox="0 0 48 48">
+          <rect width="48" height="48" fill="#b7b2dd" />
+          <g fill="#292231">
+            <circle cx="24" cy="19" r="15" />
+            <circle cx="11" cy="22" r="9" />
+            <circle cx="36" cy="23" r="10" />
+            <circle cx="14" cy="12" r="8" />
+            <circle cx="30" cy="10" r="9" />
+            <circle cx="22" cy="9" r="9" />
+          </g>
+          <path fill="#905039" d="M19 27v9l-9 4 13 8 15-8-9-6v-9Z" />
+          <path fill="#b87050" d="M13 19q12-2 15-9l7 10q5-1 1 5l-2 1q-2 8-11 8-10-1-10-15" />
+          <path fill="#f1ce5d" d="M4 48q2-10 12-13 8 9 15 0 10 2 13 13" />
+          <path stroke="#2a1521" stroke-width="2" stroke-linecap="round" d="M18 21v1m10-1v1" />
+          <path fill="#fff1de" d="M20 27h7q-3 5-7 0" />
+          <circle fill="none" stroke="#ffdd85" stroke-width="1.6" cx="36" cy="28" r="3" />
+        </symbol>
+        <symbol id="eli" viewBox="0 0 48 48">
+          <rect width="48" height="48" fill="#a6c6e4" />
+          <path fill="#f4b38c" d="M17 25h13v15H17Z" />
+          <path fill="#4478a2" d="M2 48q3-12 14-14 7 8 15 0 10 3 14 14" />
+          <path fill="#ffcea5" d="M13 19Q14 5 27 8q12 1 10 16-2 11-10 10-8 0-11-8-7-2-5-6Z" />
+          <path fill="#5a3328" d="M12 21Q4 9 14 5 26-3 38 7l3 6-6-1q-7 5-15 3l-4 8Z" />
+          <path stroke="#472632" stroke-width="2" stroke-linecap="round" d="M23 20v1m10-1v1" />
+          <path fill="none" stroke="#a94f39" stroke-width="1.5" d="M25 27q3 3 6 0" />
+        </symbol>
+        <symbol id="liv" viewBox="0 0 48 48">
+          <rect width="48" height="48" fill="#ecd19e" />
+          <circle fill="#5f3330" cx="26" cy="16" r="13" />
+          <path fill="#ffcfad" d="M12 17h23q0 15-7 15l2 8H15l2-9q-6-2-5-14" />
+          <path fill="#3c7564" d="M1 49q5-14 15-15 6 7 13 0 13 1 17 15" />
+          <path fill="#d65e33" d="M9 16Q8 2 24 2t15 14Z" />
+          <rect fill="#ec7d43" x="7" y="12" width="33" height="7" rx="3" />
+          <path stroke="#4c2522" stroke-linecap="round" stroke-width="2" d="M17 22v1m10-1v1" />
+          <path fill="none" stroke="#a94f39" stroke-width="1.5" d="M19 28q3 2 6-1" />
+        </symbol>
+        <!-- An original Ridgeline illustration. The PDF uses a vertical crop of the same print. -->
+        <linearGradient id="dawn" x2="0" y2="1">
+          <stop stop-color="#ffae7a" />
+          <stop offset=".8" stop-color="#ffdf9f" />
+        </linearGradient>
+        <symbol id="fir" viewBox="0 0 24 64">
+          <path d="M12 0 8 17l2-1-5 12 4-1-6 13 4-2-7 15 10-4v15h4V49l10 4-7-15 4 2-6-14 4 2-5-13 2 2Z" />
+        </symbol>
+        <symbol id="valley" viewBox="0 0 920 232">
+          <path fill="url(#dawn)" d="M0 0h920v232H0z" />
+          <circle cx="594" cy="84" r="60" fill="#fff0bb" />
+          <path
+            fill="#ffedc1"
+            d="M360 56h164l-69-5-19-5-37 5Zm299 12h198l-54-10-25 1-30-9-40 12Zm-435-44h142l-72-9-27 6Z"
+          />
+          <path
+            fill="#ec9568"
+            d="m0 83 105-16 50 9 92-27 42 17 49-10 65 34 39-10 61 25 29-7 18 5 49-17 22 8 91-38 58 16L920 22v210H0Z"
+          />
+          <path
+            fill="#b86852"
+            d="m0 22 69 19 45-13 43 23 49-12 40 18 50 5 68 27 50 1 58 23 80 12 89-18 60-22 48 12 92-52 79 7v180H0Z"
+          />
+          <path
+            fill="#7f5048"
+            d="m0 69 48-15 28 5 35-10 15 4 51-31 23 4 10-7 30 19 27 5 42 33 39 10 58 34 117 30H0Z"
+          />
+          <path
+            fill="#f7a170"
+            d="m177 22-26 25 29-14 14 4-6-9 22-9 30 19 27 5 42 33-52-27 17 16-38-21-5 6-29-18Z"
+          />
+          <path fill="#513e40" d="m0 37 74 21 16 14 23 3 8-7 69 21 33-5 96 32 51 2 96 29 54 12v19H0Z" />
+          <path fill="#754846" d="m920 15-75 43-20-3-71 39-50 7-68 27-39 4-75 25h398Z" />
+          <path fill="#f7b97a" d="M0 147h920v85H0Z" />
+          <path
+            fill="#ffdf95"
+            d="M512 149h140l-65 4 45 4-75 3 41 4-77 7 134 4-90 5 34 5-121 7 164 8-138 9 116 11-177 2 76-19-100-2 138-22-44-4 62-11-23-5 39-4Z"
+          />
+          <path
+            fill="#384040"
+            d="m0 81 106 23 67 17 55 1 94 23 71 5 33 12H0Zm920-18-127 33-88 31-31 4-37 18 283 8Z"
+          />
+          <path
+            fill="#aa654d"
+            d="m59 166 350-3 22 4-197 1Zm580-6 270 2-163 5Zm-319 20 142-4-21 4Zm280 11 164-7-46 8Z"
+          />
+          <g fill="#273738">
+            <path d="m0 96 123 38 69 13 132 34 57 3-144 11L0 190Zm920 17-67 6-57 23-87 20 65 5 146-1Z" />
+            <use href="#fir" x="183" y="112" width="20" height="52" />
+            <use href="#fir" x="203" y="124" width="17" height="43" />
+            <use href="#fir" x="226" y="135" width="13" height="34" />
+            <use href="#fir" x="851" y="65" width="27" height="83" />
+            <use href="#fir" x="815" y="90" width="23" height="63" />
+            <use href="#fir" x="796" y="107" width="15" height="42" />
+            <use href="#fir" x="773" y="115" width="14" height="43" />
+          </g>
+          <g fill="#14292b">
+            <path
+              d="M0 137q90 24 175 41l45 15 67 7 44 20 104 12H0Zm920-18-96 43-52 12-22 17-90 14-73 27h333Z"
+            />
+            <use href="#fir" x="-15" y="13" width="77" height="210" />
+            <use href="#fir" x="36" y="66" width="51" height="144" />
+            <use href="#fir" x="63" y="22" width="71" height="185" />
+            <use href="#fir" x="105" y="81" width="45" height="129" />
+            <use href="#fir" x="142" y="110" width="38" height="103" />
+            <use href="#fir" x="178" y="143" width="24" height="67" />
+            <use href="#fir" x="214" y="154" width="24" height="65" />
+            <use href="#fir" x="263" y="175" width="16" height="46" />
+            <use href="#fir" x="754" y="139" width="29" height="86" />
+            <use href="#fir" x="722" y="164" width="19" height="50" />
+            <use href="#fir" x="784" y="101" width="42" height="123" />
+            <use href="#fir" x="813" y="68" width="60" height="168" />
+            <use href="#fir" x="852" y="47" width="57" height="173" />
+            <use href="#fir" x="879" y="5" width="77" height="215" />
+            <path d="M413 26q8-1 12 4 2-7 12-8-8 4-11 12Zm39 12q5 0 8 3 3-5 9-5-6 3-9 8Zm-65 5 7 2 7-4-7 7Z" />
+          </g>
+        </symbol>
+        <symbol id="heart" viewBox="0 0 24 24">
+          <path fill="#ff6962" d="M12 22 3 13Q-2 7 4 3q5-3 8 2 4-5 9-1 4 4 0 9Z" />
+        </symbol>
+        <symbol id="flame" viewBox="0 0 24 24">
+          <path fill="#ff7633" d="M10 0q2 5-3 10l-2-3Q-3 22 12 24q15-2 7-18l-2 4Q16 3 10 0" />
+          <path fill="#ffd458" d="M12 23q-7-1-3-8l2 2 3-6q7 10-2 12" />
+        </symbol>
+        <symbol id="eyes" viewBox="0 0 24 24">
+          <g fill="white">
+            <ellipse cx="6" cy="12" rx="5" ry="8" />
+            <ellipse cx="18" cy="12" rx="5" ry="8" />
+          </g>
+          <g fill="#312e34">
+            <ellipse cx="4" cy="13" rx="3" ry="5" />
+            <ellipse cx="16" cy="13" rx="3" ry="5" />
+          </g>
+        </symbol>
+        <!-- Controls -->
+        <symbol id="side" viewBox="0 0 24 24">
+          <path d="M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2ZM9 4v16" />
+        </symbol>
+        <symbol id="split" viewBox="0 0 24 24">
+          <path d="M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2ZM12 4v16" />
+        </symbol>
+        <symbol id="left" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" /></symbol>
+        <symbol id="right" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7" /></symbol>
+        <symbol id="down" viewBox="0 0 24 24"><path d="M5 9l7 7 7-7" /></symbol>
+        <symbol id="switch" viewBox="0 0 24 24"><path d="M7 9l5-5 5 5M7 15l5 5 5-5" /></symbol>
+        <symbol id="minus" viewBox="0 0 24 24"><path d="M4 12h16" /></symbol>
+        <symbol id="maximize" viewBox="0 0 24 24"><path d="M5 5h14v14H5Z" /></symbol>
+        <symbol id="x" viewBox="0 0 24 24"><path d="M5 5l14 14M5 19 19 5" /></symbol>
+        <symbol id="search" viewBox="0 0 24 24">
+          <path d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0Zm-2 5 6 6" />
+        </symbol>
+        <symbol id="bell" viewBox="0 0 24 24">
+          <path d="M4 17h16l-2-4V9a6 6 0 1 0-12 0v4Zm6 3q2 3 4 0M12 3V2" />
+        </symbol>
+        <symbol id="chat" viewBox="0 0 24 24">
+          <path d="M16 15H8l-5 4V6q0-3 3-3h10q3 0 3 3v6q0 3-3 3ZM9 18h7l5 3v-9M7 8h8m-8 3h5" />
+        </symbol>
+        <symbol id="video" viewBox="0 0 24 24">
+          <path d="M4 5h10q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V7q0-2 2-2ZM16 10l6-4v12l-6-4" />
+        </symbol>
+        <symbol id="board" viewBox="0 0 24 24">
+          <path d="M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2Zm2 5v7m5-7v4m5-4v9" />
+        </symbol>
+        <symbol id="notes" viewBox="0 0 24 24">
+          <path d="M5 3h14q2 0 2 2v10l-6 6H5q-2 0-2-2V5q0-2 2-2Zm10 18v-5q0-1 1-1h5M7 8h10m-10 4h6" />
+        </symbol>
+        <symbol id="github" viewBox="0 0 24 24">
+          <path
+            d="M9 22v-4q-6 1-6-3l-1-1m13 8v-4q0-1-1-2 7-1 7-7 0-2-2-4l-.2-3-4 1q-3-1-6 0l-4-1L5 5Q3 7 3 9q0 6 7 7l-1 2"
+          />
+        </symbol>
+        <symbol id="calendar" viewBox="0 0 24 24">
+          <path
+            d="M5 5h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V7q0-2 2-2ZM7 3v4m10-4v4M3 10h18M8 14h1m3 0h1m3 0h1M8 17h1m3 0h1"
+          />
+        </symbol>
+        <symbol id="storage" viewBox="0 0 24 24">
+          <path d="M8 3h8l7 13-3 5H4l-3-5Zm0 0 8 13h7M16 3 6 21m-5-5h15" />
+        </symbol>
+        <symbol id="hash" viewBox="0 0 24 24"><path d="M10 3 6 21M18 3l-4 18M4 9h17M3 15h17" /></symbol>
+        <symbol id="lock" viewBox="0 0 24 24">
+          <path d="M6 10h12q2 0 2 2v7q0 2-2 2H6q-2 0-2-2v-7q0-2 2-2Zm1 0V7a5 5 0 0 1 10 0v3" />
+        </symbol>
+        <symbol id="plus" viewBox="0 0 24 24"><path d="M12 4v16M4 12h16" /></symbol>
+        <symbol id="wave" viewBox="0 0 24 24"><path d="M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4" /></symbol>
+        <symbol id="mic" viewBox="0 0 24 24">
+          <path d="M9 6a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0ZM5 11v1a7 7 0 0 0 14 0v-1m-7 8v3" />
+        </symbol>
+        <symbol id="settings" viewBox="0 0 24 24">
+          <path
+            d="M10 2h4l1 3 2 1 3-.4 2 3.5-2 2v2l2 2-2 3.5-3-.6-2 1-1 3h-4l-1-3-2-1-3 .6-2-3.5 2-2v-2l-2-2 2-3.5L7 6l2-1ZM16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0Z"
+          />
+        </symbol>
+        <symbol id="people" viewBox="0 0 24 24">
+          <path d="M14 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM2 20q0-5 6-5h4q6 0 6 5m0-16q5 4 0 8m1 3q3 1 3 5" />
+        </symbol>
+        <symbol id="pin" viewBox="0 0 24 24"><path d="M12 3l9 9-3 1-4 4v4L3 10h4l4-4ZM8 16l-5 5" /></symbol>
+        <symbol id="more" viewBox="0 0 24 24">
+          <path stroke-width="3.6" d="M5 12h.1m6.9 0h.1m6.9 0h.1" />
+        </symbol>
+        <symbol id="download" viewBox="0 0 24 24">
+          <path d="M12 3v12m-5-5 5 5 5-5M4 15v4q0 2 2 2h12q2 0 2-2v-4" />
+        </symbol>
+        <symbol id="smile" viewBox="0 0 24 24">
+          <path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM8 14q4 5 8 0M9 9v1m6-1v1" />
+        </symbol>
+        <symbol id="react" viewBox="0 0 24 24">
+          <path d="M21 12a9 9 0 1 1-9-9M8 14q4 5 8 0M9 9v1m6-1v1m4-9v6m-3-3h6" />
+        </symbol>
+        <symbol id="reply" viewBox="0 0 24 24"><path d="M10 6 3 12l7 6v-4q9 0 11 5 0-9-11-9Z" /></symbol>
+        <symbol id="at" viewBox="0 0 24 24">
+          <path d="M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM16 8v6q0 4 4 2 2-1 2-5a10 10 0 1 0-6 10" />
+        </symbol>
+        <symbol id="type" viewBox="0 0 24 24">
+          <path d="M2 18 8 5l6 13M4 14h8m4-3q6-3 6 1v6m0-4q-7-1-6 3 1 3 6 0" />
+        </symbol>
+        <symbol id="send" viewBox="0 0 24 24"><path d="M3 3l19 9-19 9 3-9Zm3 9h15" /></symbol>
+        <symbol id="comment" viewBox="0 0 24 24">
+          <path d="M5 3h14q2 0 2 2v11q0 2-2 2H9l-6 4V5q0-2 2-2ZM7 8h10m-10 5h6" />
+        </symbol>
+        <symbol id="undo" viewBox="0 0 24 24"><path d="M4 5v6h6M4 11q4-6 10-4 6 1 6 10" /></symbol>
+        <symbol id="redo" viewBox="0 0 24 24"><path d="M20 5v6h-6m6 0q-4-6-10-4-6 1-6 10" /></symbol>
+        <symbol id="bold" viewBox="0 0 24 24">
+          <path stroke-width="2.7" d="M6 4h8a4 4 0 0 1 0 8H6Zm0 8h9a4 4 0 0 1 0 8H6Z" />
+        </symbol>
+        <symbol id="italic" viewBox="0 0 24 24"><path d="M10 4h9M5 20h9M15 4 9 20" /></symbol>
+        <symbol id="under" viewBox="0 0 24 24"><path d="M6 4v7a6 6 0 0 0 12 0V4M4 21h16" /></symbol>
+        <symbol id="link" viewBox="0 0 24 24">
+          <path d="M10 14a5 5 0 0 1 0-7l3-3a5 5 0 0 1 7 7l-2 2m-4-3a5 5 0 0 1 0 7l-3 3a5 5 0 0 1-7-7l2-2" />
+        </symbol>
+        <symbol id="list" viewBox="0 0 24 24"><path d="M9 6h12M9 12h12M9 18h12M3 6h1m-1 6h1m-1 6h1" /></symbol>
+        <symbol id="align" viewBox="0 0 24 24"><path d="M3 5h18M3 10h12M3 15h18M3 20h12" /></symbol>
+        <symbol id="pen" viewBox="0 0 24 24"><path d="M3 21l5-1L21 7l-4-4L4 16ZM14 6l4 4" /></symbol>
+        <symbol id="check" viewBox="0 0 24 24"><path d="M4 12l6 6L20 6" /></symbol>
+        <symbol id="cloud" viewBox="0 0 24 24">
+          <path d="M6 18a5 5 0 0 1-1-10 7 7 0 0 1 13 1 5 5 0 0 1 0 10M8 14l3 3 5-6" />
+        </symbol>
+      </defs>
+    </svg>
+    <header class="titlebar">
+      <div class="brand row">
+        <svg aria-hidden="true"><use href="#aulora" /></svg>
+        Aulora
+        <div class="end">
+          <button class="tool" aria-label="Toggle sidebar" title="Toggle sidebar">
+            <svg class="i" aria-hidden="true"><use href="#side" /></svg>
+          </button>
+        </div>
+      </div>
+      <div class="history tools">
+        <button class="tool" aria-label="Back" title="Back">
+          <svg class="i" aria-hidden="true"><use href="#left" /></svg>
+        </button>
+        <button class="tool" aria-label="Forward" title="Forward">
+          <svg class="i" aria-hidden="true"><use href="#right" /></svg>
+        </button>
+      </div>
+      <label class="search row">
+        <svg class="i small" aria-hidden="true"><use href="#search" /></svg>
+        <input aria-label="Search Ridgeline Studio" placeholder="Search Ridgeline Studio" />
+        <kbd>Ctrl K</kbd>
+      </label>
+      <div class="bell end">
+        <button class="tool" aria-label="Notifications" title="Notifications">
+          <svg class="i" aria-hidden="true"><use href="#bell" /></svg>
+        </button>
+      </div>
+      <div class="tools win">
+        <button class="tool" aria-label="Minimize" title="Minimize">
+          <svg class="i" aria-hidden="true"><use href="#minus" /></svg>
+        </button>
+        <button class="tool" aria-label="Maximize" title="Maximize">
+          <svg class="i" aria-hidden="true"><use href="#maximize" /></svg>
+        </button>
+        <button class="tool" aria-label="Close window" title="Close window">
+          <svg class="i" aria-hidden="true"><use href="#x" /></svg>
+        </button>
+      </div>
+    </header>
+    <main>
+      <aside>
+        <button class="workspace" aria-label="Switch workspace, Ridgeline Studio">
+          <svg class="studio" aria-hidden="true"><use href="#ridge" /></svg>
+          Ridgeline Studio
+          <svg class="i end" aria-hidden="true"><use href="#switch" /></svg>
+        </button>
+        <nav class="nav" aria-label="Workspace">
+          <button class="current">
+            <svg class="i" aria-hidden="true"><use href="#chat" /></svg>
+            Chat &amp; Calls
+            <span class="count">3</span>
+          </button>
+          <button>
+            <svg class="i" aria-hidden="true"><use href="#video" /></svg>
+            Meetings
+          </button>
+          <button>
+            <svg class="i board" aria-hidden="true"><use href="#board" /></svg>
+            Board
+          </button>
+          <button>
+            <svg class="i" aria-hidden="true"><use href="#notes" /></svg>
+            Notes
+          </button>
+          <button>
+            <svg class="i" aria-hidden="true"><use href="#github" /></svg>
+            GitHub
+          </button>
+          <button title="Google Calendar">
+            <svg class="i" aria-hidden="true"><use href="#calendar" /></svg>
+            Calendar
+          </button>
+          <button title="Google Drive">
+            <svg class="i" aria-hidden="true"><use href="#storage" /></svg>
+            Drive
+          </button>
+          <div class="navgroup">
+            <button class="group-title">
+              <svg class="i" aria-hidden="true"><use href="#down" /></svg>
+              Channels
+              <svg class="i end" aria-hidden="true"><use href="#plus" /></svg>
+            </button>
+            <button class="unread">
+              <svg class="i hash" aria-hidden="true"><use href="#hash" /></svg>
+              general
+              <span class="dot end"></span>
+            </button>
+            <button>
+              <svg class="i hash" aria-hidden="true"><use href="#hash" /></svg>
+              announcements
+            </button>
+            <button class="selected" aria-current="page">
+              <svg class="i hash" aria-hidden="true"><use href="#hash" /></svg>
+              design-review
+              <svg class="i wave end" aria-hidden="true"><use href="#wave" /></svg>
+            </button>
+            <button class="unread">
+              <svg class="i hash" aria-hidden="true"><use href="#hash" /></svg>
+              engineering
+              <span class="count">2</span>
+            </button>
+            <button>
+              <svg class="i hash" aria-hidden="true"><use href="#hash" /></svg>
+              product
+            </button>
+            <button>
+              <svg class="i" aria-hidden="true"><use href="#lock" /></svg>
+              studio-leads
+            </button>
+          </div>
+          <div class="navgroup">
+            <button class="group-title">
+              <svg class="i" aria-hidden="true"><use href="#down" /></svg>
+              Direct messages
+              <svg class="i end" aria-hidden="true"><use href="#plus" /></svg>
+            </button>
+            <button>
+              <span class="avatar mini online">
+                <svg aria-hidden="true"><use href="#mira" /></svg>
+              </span>
+              Mira Solen
+            </button>
+            <button class="unread">
+              <span class="avatar mini online">
+                <svg aria-hidden="true"><use href="#theo" /></svg>
+              </span>
+              Theo Park
+              <span class="count">1</span>
+            </button>
+            <button>
+              <span class="avatar mini away">
+                <svg aria-hidden="true"><use href="#nina" /></svg>
+              </span>
+              Nina Vale
+            </button>
+            <button>
+              <span class="avatar mini offline">
+                <svg aria-hidden="true"><use href="#liv" /></svg>
+              </span>
+              Liv Chen
+            </button>
+          </div>
+        </nav>
+        <div class="me row">
+          <span class="avatar online">
+            <svg aria-hidden="true"><use href="#eli" /></svg>
+          </span>
+          <div class="grow">
+            Eli Rowan
+            <p>Online</p>
+          </div>
+          <div class="tools">
+            <button class="tool" aria-label="Mute microphone" title="Mute microphone">
+              <svg class="i" aria-hidden="true"><use href="#mic" /></svg>
+            </button>
+            <button class="tool" aria-label="Settings" title="Settings">
+              <svg class="i" aria-hidden="true"><use href="#settings" /></svg>
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Each pane owns its tabs. On drag, a narrow Ember insertion line would follow
+       the pointer between tabs. At the pane edge, a split target would appear. -->
+      <section class="pane" aria-label="Team chat">
+        <nav class="tabs" aria-label="Left pane tabs">
+          <button class="tab active" aria-current="page">
+            <svg class="i hash" aria-hidden="true"><use href="#hash" /></svg>
+            <span>design-review</span>
+            <svg class="i close" aria-hidden="true"><use href="#x" /></svg>
+          </button>
+          <button class="tab">
+            <svg class="i board" aria-hidden="true"><use href="#board" /></svg>
+            <span>Launch board</span>
+            <svg class="i close" aria-hidden="true"><use href="#x" /></svg>
+          </button>
+          <button class="tool" aria-label="New tab" title="New tab">
+            <svg class="i" aria-hidden="true"><use href="#plus" /></svg>
+          </button>
+          <div class="grow"></div>
+          <button class="tool" aria-label="Split pane" title="Split pane">
+            <svg class="i" aria-hidden="true"><use href="#split" /></svg>
+          </button>
+          <button class="tool" aria-label="All left tabs" title="All left tabs">
+            <svg class="i" aria-hidden="true"><use href="#down" /></svg>
+          </button>
+        </nav>
+        <header class="paneheader row">
+          <svg class="i hash big" aria-hidden="true"><use href="#hash" /></svg>
+          <h1>design-review</h1>
+          <button aria-label="Channel details">
+            <svg class="i small" aria-hidden="true"><use href="#down" /></svg>
+          </button>
+          <div class="end tools">
+            <button class="members">
+              <svg class="i" aria-hidden="true"><use href="#people" /></svg>
+              12
+            </button>
+            <span class="rule"></span>
+            <button class="tool" aria-label="Pinned messages" title="Pinned messages">
+              <svg class="i" aria-hidden="true"><use href="#pin" /></svg>
+            </button>
+            <button class="tool" aria-label="Find messages" title="Find messages">
+              <svg class="i" aria-hidden="true"><use href="#search" /></svg>
+            </button>
+            <button class="tool" aria-label="Channel options" title="Channel options">
+              <svg class="i" aria-hidden="true"><use href="#more" /></svg>
+            </button>
+          </div>
+        </header>
+        <div class="call row">
+          <svg class="i wave big" aria-hidden="true"><use href="#wave" /></svg>
+          <strong>Call in progress</strong>
+          <span class="timer">12:48</span>
+          <div class="end">
+            <span class="stack">
+              <span class="avatar">
+                <svg aria-hidden="true"><use href="#mira" /></svg>
+              </span>
+              <span class="avatar">
+                <svg aria-hidden="true"><use href="#theo" /></svg>
+              </span>
+              <span class="avatar">
+                <svg aria-hidden="true"><use href="#nina" /></svg>
+              </span>
+            </span>
+          </div>
+          <button class="join">
+            <svg class="i small" aria-hidden="true"><use href="#video" /></svg>
+            Join call
+          </button>
+        </div>
+        <div class="messages">
+          <div class="date">Today, June 24</div>
+          <article class="message">
+            <span class="avatar">
+              <svg aria-hidden="true"><use href="#mira" /></svg>
+            </span>
+            <div class="grow">
+              <h2>
+                Mira Solen
+                <time datetime="10:14">10:14 AM</time>
+              </h2>
+              <p>New field guide is ready! I used the cover palette for the maps.</p>
+              <button class="file">
+                <svg viewBox="0 0 45 56" class="cover" aria-hidden="true">
+                  <use href="#valley" x="-117" y="0" width="222" height="56" />
+                  <path fill="#14292b" d="M0 40 45 47V56H0Z" />
+                  <text x="4" y="50" font-size="6" font-weight="700" fill="white">Field guide</text>
+                </svg>
+                <span class="grow">
+                  <strong>Ridgeline field guide.pdf</strong>
+                  <small>PDF · 4.8 MB</small>
+                </span>
+                <svg class="i" aria-hidden="true"><use href="#download" /></svg>
+              </button>
+              <div class="reactions row">
+                <button class="picked" aria-label="Love, 6 reactions" aria-pressed="true">
+                  <svg width="16" height="16"><use href="#heart" /></svg>
+                  6
+                </button>
+                <button aria-label="Fire, 3 reactions">
+                  <svg width="16" height="16"><use href="#flame" /></svg>
+                  3
+                </button>
+                <button aria-label="Add reaction">
+                  <svg class="i small" aria-hidden="true"><use href="#react" /></svg>
+                </button>
+              </div>
+              <button class="thread">
+                <span class="stack">
+                  <span class="avatar">
+                    <svg aria-hidden="true"><use href="#theo" /></svg>
+                  </span>
+                  <span class="avatar">
+                    <svg aria-hidden="true"><use href="#nina" /></svg>
+                  </span>
+                  <span class="avatar">
+                    <svg aria-hidden="true"><use href="#eli" /></svg>
+                  </span>
+                </span>
+                4 replies
+                <time datetime="10:22">Last reply at 10:22 AM</time>
+                <svg class="i small" aria-hidden="true"><use href="#right" /></svg>
+              </button>
+            </div>
+            <div class="actions">
+              <button class="tool" aria-label="Add reaction" title="Add reaction">
+                <svg class="i" aria-hidden="true"><use href="#react" /></svg>
+              </button>
+              <button class="tool" aria-label="Reply in thread" title="Reply in thread">
+                <svg class="i" aria-hidden="true"><use href="#comment" /></svg>
+              </button>
+              <button class="tool" aria-label="Reply" title="Reply">
+                <svg class="i" aria-hidden="true"><use href="#reply" /></svg>
+              </button>
+              <button class="tool" aria-label="More actions" title="More actions">
+                <svg class="i" aria-hidden="true"><use href="#more" /></svg>
+              </button>
+            </div>
+          </article>
+          <article class="message">
+            <span class="avatar">
+              <svg aria-hidden="true"><use href="#theo" /></svg>
+            </span>
+            <div class="grow">
+              <h2>
+                Theo Park
+                <time datetime="10:24">10:24 AM</time>
+              </h2>
+              <p>
+                The contour lines are much easier to read now. Can we test the offline maps on the July field
+                trip?
+              </p>
+            </div>
+            <div class="actions">
+              <button class="tool" aria-label="Add reaction" title="Add reaction">
+                <svg class="i" aria-hidden="true"><use href="#react" /></svg>
+              </button>
+              <button class="tool" aria-label="Reply in thread" title="Reply in thread">
+                <svg class="i" aria-hidden="true"><use href="#comment" /></svg>
+              </button>
+              <button class="tool" aria-label="Reply" title="Reply">
+                <svg class="i" aria-hidden="true"><use href="#reply" /></svg>
+              </button>
+              <button class="tool" aria-label="More actions" title="More actions">
+                <svg class="i" aria-hidden="true"><use href="#more" /></svg>
+              </button>
+            </div>
+          </article>
+          <article class="message">
+            <span class="avatar">
+              <svg aria-hidden="true"><use href="#eli" /></svg>
+            </span>
+            <div class="grow">
+              <h2>
+                Eli Rowan
+                <time datetime="10:26">10:26 AM</time>
+              </h2>
+              <p>
+                Yes, let’s move the beta up a week.
+                <span class="mention">@Nina</span>
+                could you update the roadmap while we’re on the call?
+              </p>
+            </div>
+            <div class="actions">
+              <button class="tool" aria-label="Add reaction" title="Add reaction">
+                <svg class="i" aria-hidden="true"><use href="#react" /></svg>
+              </button>
+              <button class="tool" aria-label="Reply in thread" title="Reply in thread">
+                <svg class="i" aria-hidden="true"><use href="#comment" /></svg>
+              </button>
+              <button class="tool" aria-label="Reply" title="Reply">
+                <svg class="i" aria-hidden="true"><use href="#reply" /></svg>
+              </button>
+              <button class="tool" aria-label="More actions" title="More actions">
+                <svg class="i" aria-hidden="true"><use href="#more" /></svg>
+              </button>
+            </div>
+          </article>
+          <div class="new">New</div>
+          <article class="message">
+            <span class="avatar">
+              <svg aria-hidden="true"><use href="#nina" /></svg>
+            </span>
+            <div class="grow">
+              <h2>
+                Nina Vale
+                <time datetime="10:28">10:28 AM</time>
+              </h2>
+              <p>Done! July 12 gives us six days to test before we head out.</p>
+              <div class="reactions row">
+                <button aria-label="Watching, 2 reactions">
+                  <svg width="16" height="16"><use href="#eyes" /></svg>
+                  2
+                </button>
+                <button aria-label="Add reaction">
+                  <svg class="i small" aria-hidden="true"><use href="#react" /></svg>
+                </button>
+              </div>
+            </div>
+            <div class="actions">
+              <button class="tool" aria-label="Add reaction" title="Add reaction">
+                <svg class="i" aria-hidden="true"><use href="#react" /></svg>
+              </button>
+              <button class="tool" aria-label="Reply in thread" title="Reply in thread">
+                <svg class="i" aria-hidden="true"><use href="#comment" /></svg>
+              </button>
+              <button class="tool" aria-label="Reply" title="Reply">
+                <svg class="i" aria-hidden="true"><use href="#reply" /></svg>
+              </button>
+              <button class="tool" aria-label="More actions" title="More actions">
+                <svg class="i" aria-hidden="true"><use href="#more" /></svg>
+              </button>
+            </div>
+          </article>
+        </div>
+        <footer class="compose-area">
+          <div class="typing row">
+            <span class="dots">
+              <b></b>
+              <b></b>
+              <b></b>
+            </span>
+            <span>
+              <strong>Mira</strong>
+              is typing…
+            </span>
+          </div>
+          <div class="composer">
+            <textarea
+              rows="1"
+              placeholder="Message #design-review"
+              aria-label="Message design-review"
+            ></textarea>
+            <div class="tools">
+              <button class="tool" aria-label="Add attachment" title="Add attachment">
+                <svg class="i" aria-hidden="true"><use href="#plus" /></svg>
+              </button>
+              <span class="rule"></span>
+              <button class="tool" aria-label="Format message" title="Format message">
+                <svg class="i" aria-hidden="true"><use href="#type" /></svg>
+              </button>
+              <button class="tool" aria-label="Emoji" title="Emoji">
+                <svg class="i" aria-hidden="true"><use href="#smile" /></svg>
+              </button>
+              <button class="tool" aria-label="Mention" title="Mention">
+                <svg class="i" aria-hidden="true"><use href="#at" /></svg>
+              </button>
+              <div class="grow"></div>
+              <button class="tool" aria-label="Voice message" title="Voice message">
+                <svg class="i" aria-hidden="true"><use href="#mic" /></svg>
+              </button>
+              <button class="send" aria-label="Send message">
+                <svg class="i" aria-hidden="true"><use href="#send" /></svg>
+              </button>
+            </div>
+          </div>
+        </footer>
+      </section>
+      <!-- On drag, both panes resize continuously. The grip stays lit until release. -->
+      <div class="divider" role="separator" aria-label="Resize panes" aria-orientation="vertical"></div>
+
+      <section class="pane" aria-label="Document editor">
+        <nav class="tabs" aria-label="Right pane tabs">
+          <button class="tab active" aria-current="page">
+            <svg class="i" aria-hidden="true"><use href="#doc" /></svg>
+            <span>Q3 roadmap</span>
+            <svg class="i close" aria-hidden="true"><use href="#x" /></svg>
+          </button>
+          <button class="tab">
+            <svg class="i" aria-hidden="true"><use href="#pdf" /></svg>
+            <span>Field guide.pdf</span>
+            <svg class="i close" aria-hidden="true"><use href="#x" /></svg>
+          </button>
+          <button class="tool" aria-label="New tab" title="New tab">
+            <svg class="i" aria-hidden="true"><use href="#plus" /></svg>
+          </button>
+          <div class="grow"></div>
+          <button class="tool" aria-label="Split pane" title="Split pane">
+            <svg class="i" aria-hidden="true"><use href="#split" /></svg>
+          </button>
+          <button class="tool" aria-label="All right tabs" title="All right tabs">
+            <svg class="i" aria-hidden="true"><use href="#down" /></svg>
+          </button>
+        </nav>
+        <header class="paneheader doc-header row">
+          <svg class="i big" aria-hidden="true"><use href="#drive" /></svg>
+          <span class="path">Drive</span>
+          <svg class="i small" aria-hidden="true"><use href="#right" /></svg>
+          <h1>Q3 roadmap</h1>
+          <div class="end">
+            <span class="stack">
+              <span class="avatar">
+                <svg aria-hidden="true"><use href="#nina" /></svg>
+              </span>
+              <span class="avatar">
+                <svg aria-hidden="true"><use href="#mira" /></svg>
+              </span>
+            </span>
+          </div>
+          <button class="tool" aria-label="Comments" title="Comments">
+            <svg class="i" aria-hidden="true"><use href="#comment" /></svg>
+          </button>
+          <button class="share">
+            <svg class="i small" aria-hidden="true"><use href="#lock" /></svg>
+            Share
+          </button>
+          <button class="tool" aria-label="Document options" title="Document options">
+            <svg class="i" aria-hidden="true"><use href="#more" /></svg>
+          </button>
+        </header>
+        <div class="editor row" role="toolbar" aria-label="Text formatting">
+          <button class="tool" aria-label="Undo" title="Undo">
+            <svg class="i" aria-hidden="true"><use href="#undo" /></svg>
+          </button>
+          <button class="tool" aria-label="Redo" title="Redo">
+            <svg class="i" aria-hidden="true"><use href="#redo" /></svg>
+          </button>
+          <span class="rule"></span>
+          <button class="format">
+            Normal text
+            <svg class="i" aria-hidden="true"><use href="#down" /></svg>
+          </button>
+          <span class="rule"></span>
+          <button class="tool" aria-label="Bold" title="Bold">
+            <svg class="i" aria-hidden="true"><use href="#bold" /></svg>
+          </button>
+          <button class="tool" aria-label="Italic" title="Italic">
+            <svg class="i" aria-hidden="true"><use href="#italic" /></svg>
+          </button>
+          <button class="tool" aria-label="Underline" title="Underline">
+            <svg class="i" aria-hidden="true"><use href="#under" /></svg>
+          </button>
+          <span class="rule"></span>
+          <button class="tool" aria-label="Insert link" title="Insert link">
+            <svg class="i" aria-hidden="true"><use href="#link" /></svg>
+          </button>
+          <button class="tool" aria-label="Alignment" title="Alignment">
+            <svg class="i" aria-hidden="true"><use href="#align" /></svg>
+          </button>
+          <button class="tool" aria-label="Bulleted list" title="Bulleted list">
+            <svg class="i" aria-hidden="true"><use href="#list" /></svg>
+          </button>
+          <button class="mode end">
+            <svg class="i" aria-hidden="true"><use href="#pen" /></svg>
+            <span>Editing</span>
+            <svg class="i" aria-hidden="true"><use href="#down" /></svg>
+          </button>
+        </div>
+        <div class="canvas">
+          <article class="paper" contenteditable="true" aria-label="Q3 roadmap document" spellcheck="false">
+            <svg
+              class="panorama"
+              viewBox="0 0 920 232"
+              role="img"
+              aria-label="A sunset over a mountain lake framed by pine trees"
+            >
+              <use href="#valley" />
+            </svg>
+            <h2>Q3 roadmap</h2>
+            <div class="meta row">
+              <span class="avatar">
+                <svg aria-hidden="true"><use href="#nina" /></svg>
+              </span>
+              Nina Vale
+              <span class="rule"></span>
+              July – September 2026
+            </div>
+            <p class="annotated">
+              This quarter, we’re taking Ridgeline off the grid. Hikers should be able to
+              <mark>plan a route, save a map, and find their way back</mark>
+              without a signal.
+              <button class="comment" contenteditable="false" aria-label="View comment">
+                <svg class="i small" aria-hidden="true"><use href="#comment" /></svg>
+              </button>
+            </p>
+            <h3>Launch milestones</h3>
+            <table>
+              <thead>
+                <tr>
+                  <th>Deliverable</th>
+                  <th>Owner</th>
+                  <th>Target date</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Offline maps beta</td>
+                  <td>
+                    <span class="avatar">
+                      <svg aria-hidden="true"><use href="#theo" /></svg>
+                    </span>
+                    Theo
+                  </td>
+                  <td>Jul 12</td>
+                </tr>
+                <tr>
+                  <td>Field guide redesign</td>
+                  <td>
+                    <span class="avatar">
+                      <svg aria-hidden="true"><use href="#mira" /></svg>
+                    </span>
+                    Mira
+                  </td>
+                  <td>Aug 6</td>
+                </tr>
+                <tr>
+                  <td>Route sharing</td>
+                  <td>
+                    <span class="avatar">
+                      <svg aria-hidden="true"><use href="#eli" /></svg>
+                    </span>
+                    Eli
+                  </td>
+                  <td>Sep 15</td>
+                </tr>
+              </tbody>
+            </table>
+            <h3>Before the field trip</h3>
+            <div class="check">
+              <span class="box done">
+                <svg class="i small" aria-hidden="true"><use href="#check" /></svg>
+              </span>
+              Confirm the test route with our trail guides
+            </div>
+            <div class="check">
+              <span class="box"></span>
+              Download the full map pack on both mobile platforms
+            </div>
+          </article>
+        </div>
+        <footer class="status row">
+          <svg class="i saved" aria-hidden="true"><use href="#cloud" /></svg>
+          Saved to Drive
+          <span class="end">Page 1 of 1</span>
+          <span class="rule"></span>
+          <button class="tool" aria-label="Zoom out" title="Zoom out">
+            <svg class="i" aria-hidden="true"><use href="#minus" /></svg>
+          </button>
+          100%
+          <button class="tool" aria-label="Zoom in" title="Zoom in">
+            <svg class="i" aria-hidden="true"><use href="#plus" /></svg>
+          </button>
+        </footer>
+      </section>
+    </main>
+  </body>
+</html>

@@ -1,0 +1,116 @@
+Linux GPUI test window, 1440 x 900, 1x. Synthetic inputs only.
+cargo test --locked --workspace --all-targets -- --nocapture
+Build commit b1913a3743bedcdff3daa0d904abeeb5f5f003bf
+Inputs commit ea5376282182dc594f07d5fc0d62111eec1517dc
+
+initial: 115 controls, 97 tab stops
+servers: 119 controls, 101 tab stops
+scrolled: 113 controls, 95 tab stops
+general: 89 controls, 73 tab stops
+board: 61 controls, 46 tab stops
+notes: 61 controls, 46 tab stops
+roadmap: 115 controls, 96 tab stops
+guide: 97 controls, 89 tab stops
+reorder: 61 controls, 46 tab stops
+close: 113 controls, 95 tab stops
+
+944 manifest observations across 10 workspace states, including repeated controls.
+784 tab stops. Zero tree, tab group or traversal mismatches.
+
+switcher: 122 controls, 7 popup nodes, trapped focus -
+elsewhere: 122 controls, 7 popup nodes, trapped focus -
+accountMenu: 126 controls, 11 popup nodes, trapped focus -
+composeMenu: 119 controls, 4 popup nodes, trapped focus -
+leftTabs: 120 controls, 5 popup nodes, trapped focus -
+rightTabs: 118 controls, 3 popup nodes, trapped focus -
+palette: 133 controls, 17 popup nodes, trapped focus query
+newTab: 130 controls, 14 popup nodes, trapped focus query
+tabCommands: 121 controls, 5 popup nodes, trapped focus query
+searchCommand: 120 controls, 4 popup nodes, trapped focus query
+linkCommand: 120 controls, 4 popup nodes, trapped focus query
+
+1351 observations across 11 popup states, including backgrounds and 81 popup nodes.
+All menu openers expanded individually. Menu traversal wrapped to the first item.
+All five modal dialogs hid the workspace subtree and kept focus in the expanded
+query field on Tab, Shift+Tab, F6 and Ctrl+Tab. All popup subtrees matched.
+
+611/611 focus observations matched across 100 cycles and the toolbar,
+reorder and close steps. The synthetic test supplies fixture delays.
+The observer test checks handler coverage, not native timing.
+20/20 direct marked-text replacements matched. CRLF, CR and LF paste passed.
+Map caret and directed selections matched the text run through all eight steps.
+Scrolled Unicode draft passed UTF-16 hit-testing and scaled position checks.
+Enter and Space reached all scripted sidebar destinations. Both disclosures
+preserved focus and hid only their own group. Duplicate Chat views kept
+independent message focus, scroll positions and menu openers. Keyboard
+scrolling moved only the focused roadmap copy. Duplicate roadmaps had
+distinct control IDs and anchor focus. Both thread links followed their
+own pane's timeline and returned to the corresponding roadmap.
+Back reached general and disabled itself. Forward restored design-review.
+Closing the last tab cleared its history. Back and Forward left focus on Open.
+DM rows exposed presence once in the accessible name, with no description.
+Mira, Theo and Nina were Online. Liv was Away. Theo's accessible name listed
+Online before the unread count. The account button was named
+"Eli Rowan, Online. Account and status".
+Each horizontal Formatting toolbar had one Tab stop and remembered its own
+last focus. Left and Right wrapped through all eight disabled buttons.
+Home and End reached Undo and Bulleted list. Each button and the toolbar
+described the read-only restriction. Enter and Space left formatting and
+the live region unchanged. Insert link did not interrupt Mute's toast.
+A repeated synthetic announcement cleared for one frame and expired on
+its new deadline.
+One polite status change for F8. No change for F9 or repeated triggers.
+Inactive close overlay retained its 28 px target and closed the intended tab.
+No native reader, speech, presentation timing or platform IME results.
+
+The 33 scripted live Design GPUI cases passed. They cover echo reconciliation,
+retry after rejection, snapshot replacement, connection announcements,
+denial, acknowledgement outside the tail, uncertain sends and preservation
+of a conflicting draft beside historical content.
+They also cover draft and preedit clearing across tabs on denial, keeping
+drafts on expiry, and insertion only after a save without losing later edits.
+An uncertain save retains the draft and blocks a second send until Saved.
+The echo reconciles with the original operation ID. A purge error clears the
+view, blocks sending and announces “Couldn't confirm local data was cleared”.
+A stalled outbox shows “Waiting for storage…” and updates the accessible
+name. The current stall escalates after ten seconds, while a stale timer
+has no effect. Recovery announces that queued messages are sending.
+
+The sender and receiver both show B followed by A under a fresh ID when
+A fails, B succeeds and the sender retries A. Thirty incoming rows plus
+one duplicate preserved row 6 at a 13 px offset and left focus in the
+composer. Shift+Tab reached the named jump control. Enter cleared the
+count, kept the New line, and the next arrival followed the tail. After
+reading, a new unread run moved the New line to its first message. The
+count reads "1 new message" and caps at "99+ new messages". Five incoming
+messages and one local echo produced one polite five-message update.
+Two Design tabs shared the unread count and New divider. Reading from
+either view cleared the count. Leaving the last visible view removed the
+divider. Hidden tabs and other servers did not advance the read position.
+The polite status exposed matching label and value for arrivals, including
+a message sent by the same author on a different device.
+
+An overlapping snapshot retained the anchor, focus, divider and pending
+announcement. A gap resumed at the first available message and announced
+24 new rows. Resizing the split and prepending history preserved the same
+message at a 9 px offset. A fully visible or keyboard-focused last message
+followed arrivals even with unmeasured history. Send and manual retry
+revealed the queued message. Retry preserved focus on the moved row.
+
+In a separate faults.py run with PostgreSQL 17.11, Theo committed C while
+Mira retried A after B. Both the server and the GPUI sender ordered the
+messages B, C, A. The retry kept keyboard focus after confirmation.
+The two ignored screenshot tests passed separately. All three offline
+and all seven live captures matched the checked-in PNGs byte for byte.
+
+A hidden conversation kept the count and the first unseen ID through a
+reconnect. Leaving it after viewing cleared the New line. A collapsed
+pinned duplicate could neither clear the count nor hold the divider open.
+A 1 px overlap kept the reader's anchor. With 30 queued and failed rows,
+an incoming message above the viewport stayed unread until the jump
+revealed it and the message body intersected the paint mask.
+
+An Ack before disconnect placed the row at its server sequence. A later
+100-row snapshot pruned it. A restored operation resolved by Check at
+sequence 12 appeared above rows 50 through 149 and the next snapshot
+removed it. An early Ack for 26 did not hide the incoming row at 25.

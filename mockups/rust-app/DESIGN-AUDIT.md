@@ -1,0 +1,1175 @@
+# Design audit: 01b → 01c Ember Loam (refined)
+
+Source: `01b-ember-loam-icon-rail.html`, which is unchanged.
+Output: `01c-ember-loam-refined.html`.
+
+Screenshots are in `shots/`, rendered at 1440×900 in headless Chromium:
+
+| Screenshot | State |
+|---|---|
+| `01c-ember-loam-refined.png` | Default |
+| `-switcher.png` | `#switcher` |
+| `-palette.png` | `#palette` |
+| `-chat-split.png` | `#chat-split` |
+| `-account.png` | `#account` |
+
+The palette, type and identity are kept as fixed. So are the feature rail, the simple switcher, Chat as a tab, and tabs with split panes.
+
+## The one rule behind most changes
+
+Ember now has two jobs:
+
+- **Focus.** It marks where the keyboard is: the line over the focused pane's tabs, and the focus ring.
+- **For you.** It marks what is addressed to you: count badges and the New line.
+
+Everything else that was Ember became graphite. That covers selection, the rail tile, pressed toggles, other people's mentions, reactions, reply links, the send button and the monogram of the current server.
+
+In 01b, Ember appeared in about 14 places in the left 800px, with 5 different meanings. In 01c every Ember mark is either focus or "for you".
+
+## Change table
+
+Problem types:
+
+- **Slop**: decoration, redundancy, or template habit.
+- **Std**: a platform or WCAG standard.
+- **UX**: findability, ownership or semantics.
+
+### Focus and panes
+
+| # | Element | Problem | Standard or heuristic | Action |
+|---|---|---|---|---|
+| 1 | Focused pane `border-right: 2px accent` | UX: the line sat on the shared divider, so it read as the Drive pane's left edge. It was also fixed to the right side. | Nielsen #4 (consistency). Gestalt common region. Fluent 2: one focus indicator per surface. | Removed. Focus is now a full-width 2px `pane-focus` line across the top of the focused pane's tab strip. The active tab joins the content and uses `text`. The unfocused pane has no line and muted labels. |
+| 2 | Divider hover/drag bar in Ember | UX: identical to focus. | Nielsen #4. WCAG 1.4.11 (the state must be distinguishable). | The divider is a neutral 1px `border` line with a 12px hit area. Hover, focus and drag show a 4px `control` bar. |
+| 3 | 4px Ember tab rule, `accent-soft` tab fill, and an `accent-soft` inset on the tab strip | Slop: three Ember layers said the same thing. | "Spend boldness in one place." | Replaced by the single 2px pane line from row 1. I didn't add a second rule on the active tab: it would sit on the same pixels and add nothing. |
+| 4 | `.hovered` message | UX: a state shown only for the screenshot. | BRIEF rule 5 requires it. | Kept, and marked in a source comment as the pointer's resting position. It also explains the thread line to the roadmap comment. |
+
+### Rail and title bar
+
+| # | Element | Problem | Standard or heuristic | Action |
+|---|---|---|---|---|
+| 5 | Rail selected state: Ember icon on an `accent-soft` tile | UX: it competed with pane focus, putting four Ember marks in the left 300px. | Council #2. Fluent 2 nav rail: the selected item uses a neutral fill and an indicator. | Selected is now a neutral `surface-3` tile with a `text` icon and a 2px `text` notch at the rail edge. It is no longer listed as a signature move. |
+| 6 | Rail click behaviour | UX: undefined, and 01b said "other features replace the entire tab". | Nielsen #3 (user control). Browser convention: Ctrl-click or middle-click opens a new tab. | Specified in the header comment. See "Rail click behaviour" below. |
+| 7 | Chat, Board and Notes glyphs | Slop: three look-alike rounded rectangles with lines. | Nielsen #6 (recognition over recall). | Redrawn. Chat is two overlapping bubbles. Board is two columns of cards. Notes is a page with a folded corner. |
+| 8 | Meetings "starting soon" dot in `idle` | UX: the same color as "away". | BRIEF rule 7 (presence colors). Nielsen #4. | Replaced by a 20px `secondary` disc with a clock glyph. The tooltip and name say "Roadmap sync at 11:00". |
+| 9 | Permanent Drive tooltip demo, and the 36px `.dms` margin it caused | Slop: a state shown only for the screenshot, which also caused a layout hack. | WCAG 1.4.13 (content on hover or focus). | Removed. See "Tooltips" below. |
+| 10 | Settings gear in the rail | Slop: rail clutter for a daily-rare action. | Fitts: keep the rail for frequent targets. Slack, Discord and Teams put settings in the account menu. | Moved to the account popover, with Ctrl+, (HIG: ⌘,). |
+| 11 | No in-call controls outside the channel | UX: you couldn't mute while working in Drive. | Council #9. Discord and Teams persistent call bar. Fitts: always in the same corner. | Added a rail call group in `call` green: return-to-call with a tabular 12:48 timer, Mute (Ctrl+Shift+M) and Deafen (Ctrl+Shift+D), all 44px targets. It appears only during a call. |
+| 12 | The avatar did nothing | UX: no status picker. | Council #9. | Added an account popover (`#account`). See "Account popover" below. |
+| 13 | "Aulora" wordmark and divider in the title bar | Slop: a redundant label that cost 100px. | HIG / Fluent 2 title bars: an app glyph is enough in a single-window app. | Kept the mark, dropped the wordmark. The Aulora mark is still there, as identity rule 11 requires. |
+| 14 | Notifications bell | Slop: a third place for the same unread state (rail, server button, bell). | Nielsen #8 (minimalism). | Removed. The palette's empty state lists unread conversations first, with their counts. |
+| 15 | Server button | UX: no hint that other servers had activity. | Council #4. | It now has a count (2 mentions on North Bay) or a dot (plain unread only). The accessible name is "Ridgeline Studio, switch server. Other servers: 2 mentions, more unread". The monogram is graphite. |
+| 16 | Switcher | Slop: a redundant "Switch server" heading, the Ctrl+K hint claimed the palette's key, and the current server was in Ember. | Council #3 and #4. WAI-ARIA menu pattern. | The heading is removed, and the server is a `menuitemradio` marked with a check. North Bay shows a count badge, Open Trail a dot. "Add server" became "Join or create a server". The footer row hands off to the palette with Ctrl+K. |
+| 17 | Search field | UX: no shortcut, and Ctrl+K was ambiguous. | Council #3. Ctrl+Shift+F is the "search everywhere" convention in Slack, VS Code and Teams. | The field shows a "Ctrl+Shift+F" hint and has `aria-keyshortcuts`. |
+| 18 | Forward button | Slop: it looked active with no forward history. | Nielsen #1 (status visibility). | Shown as disabled. |
+
+### Palette and shortcuts
+
+| # | Element | Problem | Standard or heuristic | Action |
+|---|---|---|---|---|
+| 19 | Ctrl+K | Std: it hijacked "insert link", the standard in Docs, Word and Notion, and the global handler always called `preventDefault`. | Council #3. Platform shortcut conventions. | Ctrl+K now opens the jump palette (`#palette`): type-to-filter over Conversations, Documents and Servers, with arrow and Enter navigation. Inside a field that formats text, the handler returns without `preventDefault`. See "Shortcuts" below. |
+
+### Unread semantics and tabs
+
+| # | Element | Problem | Standard or heuristic | Action |
+|---|---|---|---|---|
+| 20 | Unread semantics | UX: the Chat badge said 3, but the rows showed a dot, 2 and 1. GitHub's badge was graphite while other counts were Ember. | Council #5. Nielsen #4. | One rule everywhere. See "Unread rule" below. |
+| 21 | Tab titles | Slop: a redundant "Chat ·" prefix. | Council #7. HIG: titles name the content. | Channel tabs show a # icon and "design-review". DM tabs show an avatar with presence and the name. Drive tabs use the Drive glyph. A tab's count sits in its close slot, and on hover the close ✕ replaces it. |
+| 22 | "All tabs" overflow | — | — | A chevron (the Chrome and Firefox convention). I tried a folder glyph and rejected it because it read as "Files". |
+
+### Chat directory and conversation
+
+| # | Element | Problem | Standard or heuristic | Action |
+|---|---|---|---|---|
+| 23 | Directory heading "Chat & Calls" | Slop: it repeated the tab and the rail. | Council #7. Nielsen #8. | Replaced with a "Find a conversation" filter field. Its 48px header lines up with the conversation header. |
+| 24 | Directory toggle | UX: the button floated and jumped position between states. | Nielsen #4. Fitts: a stable target. | It is now the first control in the conversation header and stays put whether the list is open or closed. |
+| 25 | Directory behaviour with two Chat panes and narrow panes | UX: undefined. | Council #7. | Only the first Chat pane starts expanded, and collapse state is remembered per pane (JS). The directory auto-collapses when the conversation would be narrower than 520px. Shown in `#chat-split`: the right pane is 616px, below 224 + 520, so it opens collapsed. |
+| 26 | Selected row in `accent-text` | UX: an Ember selection. | Rule 5. | Now `surface-3` with `text` in 600 weight. Unread rows are `text` in 700, so they differ in two ways from muted 500 rows. |
+| 27 | Section headers ("Channels", "Direct messages") | — | Kept: they carry the collapse affordance and the add action. | The `+` actions got real names: "Browse or create channels" and "New message". |
+| 28 | Call band | Slop: an avatar cluster with no names. UX: "Join call" while you were already in the call. | Nielsen #1 and #2. | Now reads "You're in the call with Mira and Theo · 12:48 · Leave call". Names replace faces. Leave is outlined, not red, because leaving is reversible. |
+| 29 | Reply row avatar cluster and chevron | Slop: filler faces. | Nielsen #8. | Now just "4 replies" and "Last reply 10:22 AM" as one button. |
+| 30 | Pressed reaction in Ember, and "4 replies" in `accent-text` | UX: Ember spent on your own actions. | Rule 5. | Pressed reactions use `surface-3` with a `text-muted` border (6.9:1 non-text contrast). Replies use `text`. |
+| 31 | @Nina mention in Ember | UX: someone else's mention looked like yours. | Unread rule. | Flat `surface-3` with no padding or radius (BRIEF rule 8). A mention of *you* would be Ember. |
+| 32 | Composer | Slop: a fake caret drawn as a border-left, a 2px glow ring on top of a border, a voice-note mic that looked like the call mic, a divider, and an Ember send button that was active on an empty draft. | WCAG 2.4.7, plus 2.4.13-style focus appearance. Nielsen #5. | The real focus is a 2px Ember frame drawn on the composer (1px border plus a 1px ring) at 7.1:1. The inner input draws no outline. The voice mic and divider are removed. Send is disabled until there is text. |
+| 33 | Message density | UX: uniform 12px padding flattened the rhythm. | Gestalt proximity. | 8px inner padding plus an 8px gap between messages, so the name, body and attachments group tighter than neighbouring messages. |
+
+### Drive pane
+
+| # | Element | Problem | Standard or heuristic | Action |
+|---|---|---|---|---|
+| 34 | Drive header "Drive › Q3 roadmap" | Slop: the title appeared three times (tab, breadcrumb, H1). | Nielsen #8. Information scent. | The breadcrumb now shows where the file lives: "Drive › Planning". |
+| 35 | Drive toolbar "Align left" pressed | Slop: a default shown as an active toggle. | BRIEF rule 9: only active formats. | Alignment removed. Bold is pressed because the selection, "without a signal", is bold. That selection is drawn in the unemphasized `rule` grey, the HIG treatment for inactive selection in an unfocused view. Toggles use `aria-pressed`, and the Link button advertises Ctrl+K. |
+| 36 | Drive footer "Page 1 of 1" | Slop: filler for a block document. | Nielsen #8. | Removed. "Saved to Drive" became "Saved", since the context is already Drive. |
+| 37 | Header and toolbar spacers (`.spacer`) | Slop: divider soup. | — | Down to two toolbar group separators (history, block style, inline). The title bar, members and composer dividers are gone. |
+
+### Visual system
+
+| # | Element | Problem | Standard or heuristic | Action |
+|---|---|---|---|---|
+| 38 | Radii (4, 8 and 12 in mixed use) | Slop: one radius everywhere, or random ones. | Craft floor: radius follows hierarchy. | Two tokens: `radius-s` (4px) for controls, fields, tooltips and the page, and `radius-m` (8px) for popovers, rail tiles, attachments and pills. Badges are fully round pills. |
+| 39 | Shadows | Slop: shadow plus border soup. | Craft floor: declare elevation once. | Shadows only on floating layers (popovers, action bar, palette, the overlay directory) and the paper page. In-flow surfaces use borders only. |
+| 40 | Presence | Std: no do-not-disturb state, and offline only in the directory. | BRIEF rule 7. | Four shapes: filled (online), crescent (away), bar (do not disturb), ring (offline or invisible). All four appear in `#account`. |
+| 41 | Targets | Std: some icon buttons were below 24px. | WCAG 2.5.8 (24×24 minimum). | Icon buttons are 28px, tab close is 24px, rail items are 44px, and palette and menu rows are 36–40px. |
+
+### Rail click behaviour (row 6)
+
+- A click focuses the most recent tab of that feature, in whichever pane holds it.
+- If the feature has no open tab, a click opens its last-used view as a new tab.
+- A click never replaces another feature's tab.
+- Ctrl-click or middle-click opens a new tab. Shift-click opens in the other pane.
+- Ctrl+1 to Ctrl+7 select features in rail order (the Teams convention).
+
+### Tooltips (row 9)
+
+- They appear only on real `:hover` or `:focus-visible`, so nothing is shown in a static screenshot.
+- They are children of their button, with a bridge across the 8px gap, so the pointer can move onto them (hoverable).
+- Esc dismisses them until the pointer or focus moves (dismissible).
+- They show the shortcut, for example "Chat Ctrl+1".
+
+### Account popover (row 12)
+
+- Your name, plus "Set a status message".
+- A status radio group with shape-coded presence: Online, Away, Do not disturb, Invisible.
+- Microphone and speaker device rows.
+- Settings (Ctrl+,) and Sign out.
+
+### Shortcuts (row 19)
+
+- **Ctrl+Shift+K** opens the palette everywhere.
+  - I chose it over Ctrl+P because Ctrl+P is Print in the Drive editor.
+  - It keeps the K mnemonic.
+- **Ctrl+T** opens the palette in new-tab mode.
+- **Refinement of council #3:**
+  - Plain single-line fields (search, the directory filter) still open the palette on Ctrl+K. They have no link action to protect, and a dead key there would be worse.
+  - The chat composer counts as a formatting field. Ctrl+K inserts a link there, as in Teams, and Slack and Discord users get Ctrl+Shift+K.
+- **The empty palette** is the "jump to unread" surface. Its footer teaches Enter, Ctrl+Enter (new tab), Shift+Enter (other pane) and Esc.
+
+### Unread rule (row 20)
+
+- **Ember count badge**: something addressed to you, meaning a mention, a DM message or a review request.
+- **Graphite dot**: new activity without anything addressed to you.
+- **Aggregates** show the count if any count exists, and otherwise a dot.
+- **Chat rail**: 3 = engineering 2 + Theo 1. It is the server-wide total, whether or not a Chat tab is open. In `#chat-split`, Theo's DM is on screen, so it counts as read and the total drops to 2.
+- **GitHub**: its 2 review requests count as "for you", so that badge is Ember too.
+- **Accessible names** spell the state out, for example "Chat, 3 mentions and direct messages, more unread" and "North Bay, 2 mentions".
+
+## Kept on purpose
+
+- **The thread line** from Theo's message to the roadmap comment. It links cause to effect across panes, and it is the one moment of character.
+- **The Ridgeline cover illustration.** It is user content in the document, not chrome decoration.
+- **The call waveform** on the #design-review row, the call band and the rail timer. It is one live-state glyph that means "audio is live here", used in three places.
+- **The two co-editor avatars in the Drive header.** Real presence, named in the accessible label. Nina's live cursor in the table matches.
+- **The member count "12" and Pinned** in the channel header. They are frequent and cheap, and everything else is in More.
+- **"Mira is typing…"** It is live state, not microcopy filler.
+- **The New line in Ember.** "Where you left off" is addressed to you.
+- **The Space Grotesk display face.** It is pinned by the fixed identity. The detector flags it as an overused font, and the brief overrides that.
+- **Full-height tab buttons and fixed-height bars.** The detector reports "cramped padding" on 15 bar and tab containers. These are fixed-height app chrome bars with vertically centred contents, so the warning is a false positive. Every text box has at least 8px horizontal inset.
+
+## BRIEF.md verification
+
+### Tokens
+
+- Every UI color is a custom property on `:root`.
+- A grep for raw hex inside `<style>` outside `:root` returns nothing. Hex appears only in illustration SVG symbols.
+- New proposed tokens: `danger`, `scrim`, `pane-focus`, and two radius tokens. `tab-active-focused` and `tab-active-unfocused` are retired.
+
+### Font sizes: 6
+
+| Token | Size | Used for |
+|---|---|---|
+| `tiny` | 12px | Labels, meta, tabs, badges |
+| `ui` | 14px | Base UI text |
+| `copy` | 15px | Messages, composer, palette field |
+| `head` | 18px | Pane titles |
+| `sub` | 20px | Document H2 |
+| `title` | 36px | Document H1 |
+
+No other `font-size` values exist; I checked with grep.
+
+### Weights
+
+- Static 400, 500, 600 and 700 only.
+- DM Sans 400/500/600/700 and Space Grotesk 700, both SIL OFL 1.1.
+- There are no variable axes and `font-synthesis: none`.
+
+### Spacing
+
+- Spacing uses the 4px scale `--s1` to `--s16`.
+- The remaining literal px values are 1px hairlines, 2px strokes (focus, notch, status ring), the 1440×900 body, and the scale definitions themselves.
+
+### Contrast (WCAG 2.2 AA, computed)
+
+| Pair | Ratio | Requirement |
+|---|---|---|
+| `text` on `chat` (body) | 14.55 | 4.5 |
+| `text-muted` on `surface-2` (worst muted text) | 6.91 | 4.5 |
+| `text-muted` on `bg` (tab labels, kbd hints) | 8.34 | 4.5 |
+| `rail-text` on `chat` (unfocused active tab) | 9.07 | 4.5 |
+| `on-accent` on `accent` (badge numerals) | 8.16 | 4.5 |
+| `accent` on `chat` (New label, focus ring) | 7.59 | 4.5 / 3 |
+| `accent` on `surface-2` (composer focus frame) | 7.11 | 3 |
+| `control` on `surface-1` (search field border) | 4.63 | 3 |
+| `control` on `surface-2` (composer border) | 4.14 | 3 |
+| `control` on `bg` (filter field border) | 5.00 | 3 |
+| `secondary-text` on `call` (call band) | 9.16 | 4.5 |
+| `secondary` on `call` (Leave border) | 7.86 | 3 |
+| `ink` on `paper` (document) | 13.06 | 4.5 |
+| `ink-muted` on `paper` (byline, checkbox border) | 5.94 | 4.5 / 3 |
+| `ink-muted` on `shade` (table header) | 5.41 | 4.5 |
+| `ink` on `rule` (inactive selection) | 10.59 | 4.5 |
+| `paper` on `editor` (remote cursor label) | 6.19 | 4.5 |
+| `editor` on `paper` (focus ring on paper) | 6.19 | 3 |
+| `text` on `surface-1` (unread dot, non-text) | 15.26 | 3 |
+| `idle` / `danger` / `text-muted` on `surface-2` (presence shapes) | 9.16 / 6.66 / 6.91 | 3 |
+
+### Focus
+
+- Global `:focus-visible` is a 2px `focus` outline with a 2px offset. On paper it switches to `editor`.
+- Fields draw focus on their frame.
+- Tab and message focus are inset.
+
+### Effects
+
+- A grep for `backdrop-filter`, `mix-blend`, `blur(`, `filter:`, `font-variation`, `vh`/`vw`/`dvh` returns no hits. The one match is the `.filter` class name.
+- The palette scrim is a flat `#0b0c0eb3` fill.
+- Everything else is solid fills, 1–2px strokes, rounded rects, and one soft offset shadow per floating layer.
+
+### Interactions shown in frame
+
+- A hovered message with its action bar.
+- A collaborator's live cursor ("Nina", on Jul 12).
+- The focused composer.
+- A pressed reaction (heart 6).
+- In other states: the open switcher, the palette, and the account popover.
+
+# 01c → 01d Ember Loam
+
+Source: `01c-ember-loam-refined.html`, which is unchanged.
+Output: `01d-ember-loam.html`.
+
+Screenshots are in `shots/`, rendered at 1440×900 in headless Chromium:
+
+| Screenshot | State |
+|---|---|
+| `01d-ember-loam.png` | Default: left pane focused, pointer resting on Theo's grouped line, thread drawn |
+| `01d-switcher.png` | `#switcher` |
+| `01d-palette.png` | `#palette`, empty state, For you first |
+| `01d-chat-split.png` | `#chat-split`: Theo read, New line in the unfocused pane, voice message |
+| `01d-chat-split-list.png` | `#chat-split-list`: right directory as an overlay, toggle on top, right pane focused |
+| `01d-account.png` | `#account`, with the Show server list switch |
+| `01d-focus-right.png` | `#focus-right`: everything that marks focus has moved to the Drive pane |
+| `01d-compose-menu.png` | `#compose-menu`: composer + menu with Record a voice message |
+| `01d-server-list.png` | `#server-list`: the optional server column |
+| `01d-mac-palette.png` | `?mac#palette`: macOS shortcut labels |
+
+The layout, palette, type, identity, feature rail, simple switcher, Chat tab and split panes are unchanged.
+
+## The rule behind most changes
+
+01c fixed what Ember means. 01d makes sure each signal has exactly one owner on screen:
+
+- **One focus.** Focus moves as a set: line, active tab, rail tile and accessible label.
+- **One number per fact.** A count appears where the fact lives. Elsewhere it shows as a pip or as an aggregate.
+- **One shape per meaning.**
+  - Five bars means live audio.
+  - A ring in the gutter means "linked".
+  - A folded paper corner means "a document".
+  - Stacked tiles means "other servers".
+
+## Change table (01d)
+
+Problem types are as in 01b → 01c: **Slop**, **Std**, **UX**, and now **Bug** for script or spec defects.
+
+### A. Interaction and spec bugs
+
+| # | Element | Problem | Standard or heuristic | Action |
+|---|---|---|---|---|
+| 1 | Pane focus | Bug: `.focused` and "Left pane, focused" were hard-coded, so clicking the Drive pane gave two focus signals. | WCAG 2.4.7 and 4.1.2. Fluent 2: one focus indicator. | `focusin` and capture-phase `pointerdown` set the focused pane. One function moves four things as a set: the Ember line, the active-tab text colour, the rail's `aria-current="page"` tile, and the pane's aria-label. The document selection switches between `selection` (focused) and `rule` (unfocused). F6 cycles panes. Shown in `#focus-right`; tested by clicking, F6 and rail clicks. |
+| 2a | `#search` id | Bug: the SVG symbol and the input both had `id="search"`, so Ctrl+Shift+F focused the symbol. | HTML unique ids. | All icon symbols are prefixed `i-` (utility) or `f-` (feature). Tested: Ctrl+Shift+F focuses the field. |
+| 2b | Palette options | Bug: filtered options stayed visible because `display:flex` beat `hidden`. | WAI-ARIA combobox. | Global `[hidden]{display:none !important}`. Tested: "zzz" hides every option and shows the empty message. |
+| 2c | Palette Enter and modal containment | Bug: Enter did nothing, and Tab escaped the `aria-modal` dialog. | WAI-ARIA dialog (modal) pattern. | Enter opens the option, Mod+Enter opens it in a new tab and Shift+Enter in the other pane. Focus goes to the target, or returns to where you were, and an `aria-live` status announces it. While the palette is open, the header, main and popovers are `inert` and Tab stays on the field, which is the dialog's only tab stop because options use `aria-activedescendant`. |
+| 2d | Ctrl+K in rich fields | Spec gap. | Platform editor conventions. | Stated in the header: link insertion belongs to the native rich-text component. The global handler returns without `preventDefault` and implements nothing. Mod+Shift+K reaches the palette from any field. |
+| 3 | macOS shortcut map | Std: Cmd+1…7 for the rail collided with Cmd+1…9 for tabs. "Ctrl = Cmd" would also have made Ctrl+Tab into Cmd+Tab. | Apple HIG keyboard shortcuts. Cocoa text bindings (⌃K = kill line). | The header has a three-column table: action, Windows/Linux, macOS. The rail is ⌥⌘1…7, tabs are ⌘1…9, and ⌃Tab stays ⌃Tab. The code uses `mod = isMac ? metaKey : ctrlKey`. Labels and `aria-keyshortcuts` come from one `data-keys` spec per control (`Meta+…` on macOS, `Control+…` elsewhere), and `?mac` forces macOS rendering. The ⌘⇧⌥⌃↩ glyphs fall back to a 5-glyph Noto Sans Symbols 2 subset (OFL), since DM Sans has none. Tested: on `?mac`, Ctrl+K in a field doesn't open the palette and ⌘K does. |
+| 4 | Server shortcut | Std: Ctrl+Alt is AltGr on Windows, and German AltGr+7…0 types `{ [ ] }`. | Windows keyboard layouts. | Now Ctrl+Shift+1…9 on Windows/Linux, and ⌃⌘1…9 on macOS, because ⇧⌘3–5 are system screenshots. The handler drops every event carrying `AltGraph`, ignores unmodified printable keys, and matches digits by `KeyboardEvent.code`. Tested: Ctrl+Alt+2 does nothing and Ctrl+Shift+2 switches. |
+| 5a | 520px auto-collapse | Bug: the rule existed only in the comment. | Responsive container rules. | A `ResizeObserver` on each chat view collapses the directory whenever `width − 224 < 520`. Tested in `#chat-split` (right pane 616 → overlay) and `#server-list` (left pane 760 → stays open). |
+| 5b | Remembered state | Bug: it was written to localStorage but never read. | Nielsen #3 and #6. | Read on load per pane, with defaults of open in the first Chat pane and closed elsewhere. Tested: a stored `0` loads collapsed. Each localStorage access is wrapped in try/catch. |
+| 5c | Overlay covered its own toggle | UX: the overlay sat on top of the button that would close it. | Fitts: a stable target. Nielsen #3. | The toggle sits at z 4 above the overlay, in the same place, and the overlay's header indents 48px to leave room. Opening the overlay moves focus to its filter. Esc and an outside click also close it, returning focus to the toggle. Tested with `elementFromPoint` at the toggle's centre. |
+| 6 | Tooltips | Std: `aria-hidden` tips that no button referenced. | WAI-ARIA tooltip pattern. WCAG 1.4.13. | Each tip has an id, `role="tooltip"` and no `aria-hidden`, and its button has `aria-describedby`. That covers 17 tips: rail, call group, elsewhere stack and server list. The rail uses `aria-current="page"`. Tested across all tips. |
+| 7 | Target sizes | Std: the comment anchor was 20×20, the divider hit area 12px, and checkboxes 16×16 with labels you couldn't click. | WCAG 2.5.8 (24×24). | The anchor is 24×24 and the divider hit area 24px wide, still drawing a 4px bar. Each checklist item is one `role="checkbox"` row, 32px tall, with the 16px box drawn inside. Click or Space toggles it. Tested: no visible target is under 24px, and clicking the label text toggles the box. |
+| 8 | Theo's DM row | Bug: it had a count but wasn't bold. | Unread rule. | `.unread` is toggled by the same function as the count, in both directories. |
+| 9 | Presence cutouts | Bug: the cutout was hard-coded to `surface-1`, so it was wrong on the rail, tabs, popovers and hover rows. | BRIEF 7 (shape-coded presence). | New `--status-cutout` token, set per context: rail, tab strip, current tab, conversation, row hover, selected row, popover, popover hover and selected palette option. The ring, crescent and bar cut-outs now always match the surface behind them. |
+| 10 | Read semantics | UX: "visible" alone isn't read. | Slack and Teams read receipts. | A conversation is read when it is visible in some pane and the window has OS focus (`document.hasFocus()`, re-checked on window `focus`). Pane focus doesn't matter. Theo's DM shows the New line on first view in the unfocused right pane. |
+| 11 | BRIEF nits | Std: an off-scale `outline-offset: -3px` and two inline styles. | BRIEF 3 and 13. | -2px. `.push-end` and `.sprite` classes. The file has 0 `style=` attributes. |
+
+### B. Information restored
+
+| # | Element | Problem | Standard or heuristic | Action |
+|---|---|---|---|---|
+| 12 | For you | UX: removing the bell left thread replies, reactions to your messages, @here and review requests with no home, and the Chat rail count with no click-through. | Nielsen #1 and #6. Linear, GitHub and Discord inbox. | "For you" is the first directory row, with the Chat total (4 = engineering 2 + Theo 1 + Mira's reply to your thread 1). It is also the first section of the empty palette, which lists those three plus reactions to your message (listed, never counted) and GitHub review requests. The rail and For you always match because one is the door and the other the room. |
+| 13a | Tab counts | Slop: Theo's 1 showed twice in one pane, on the tab and on the row. | "One number per fact per screen." | When the row is visible in the same pane, the tab shows an 8px Ember pip in the close slot. The accessible name still says "1 direct message". Tabs never show the graphite dot, so pip and dot never sit side by side. |
+| 13b | Server-button count | UX: a number on the current server's button read as this server's count. | Gestalt similarity. Nielsen #2. | The switcher button carries no number. A separate 32px stacked-tiles button sits left of the RS monogram, with the count or dot, the tooltip "North Bay: 2 mentions / Open Trail: new activity", and its own accessible name. It opens the switcher. |
+| 14a | Who's speaking | UX: the call band named people but not the speaker. | Nielsen #1. Teams and Discord speaking indicators. | The band reads "with Mira [waveform] and Theo". The waveform animates bar heights only, stops under `prefers-reduced-motion`, and is named "speaking". The band's redundant leading waveform is gone. |
+| 14b | Reply row | Slop to UX: 01c's "4 replies" hid who was talking. | Information scent. | "4 replies from Theo, Nina and Liv, last reply 10:22 AM", with names instead of faces and at most 3. |
+| 14c | Rail call group | UX: you could mute from anywhere but not leave. | Teams and Discord persistent call controls. | Added Leave (hang-up glyph, tooltip, 44px). It stays `secondary-text`, not red, because leaving is reversible. |
+| 15 | Show server list | UX: it existed only in a comment. | Nielsen #6. | A `menuitemcheckbox` switch in the account popover (graphite, not Ember), persisted to localStorage. `#server-list` shows the result: a 56px monogram column with counts, dots, tooltips and server shortcuts. The elsewhere stack hides while the column is on. |
+| 16 | Voice messages | UX: dropped in 01c along with the ambiguous mic. | Slack, WhatsApp and Teams voice clips. | Composer + is now an "Add to message" menu: Upload a file, Share from Drive, Record a voice message. The record glyph is a record dot plus three waveform bars. The plain mic is used only for call mute and the microphone device row. Playback appears in Theo's DM. |
+| 17 | Meetings "soon" | UX: a green disc in the presence slot read as "online". | BRIEF 7. Gestalt similarity. | No corner marker. The Meetings glyph itself swaps to a "starting soon" version, with clock hands in the camera body, drawn in `secondary-text` (13.2:1 on rail). The tooltip and name say "Roadmap sync at 11:00". |
+
+### C. Distinctly Aulora
+
+| # | Element | Problem | Standard or heuristic | Action |
+|---|---|---|---|---|
+| 18a | Message list | Slop: a Slack-default list with a repeated avatar per message and the time after the name. | Gestalt proximity. Field-notebook vernacular. | A field log with a 48px tabular time gutter (12px, `tabular-nums`), the avatar and the body. Same-author messages within 5 minutes group: Theo's 10:24 head and 10:25 line. Grouped lines show their time only on hover or focus. The full time is in `datetime` and the accessible name. |
+| 18b | Action bar | Slop: a floating card with a shadow. | Craft floor: declare elevation once. | A flat 28px `surface-3` strip docked flush into the row's top-right corner, with only its bottom-left corner rounded (`radius-s`), no border and no shadow. Three actions, four on your own messages. Known trade-off: on grouped lines it can cover the last ~90px of the first line, as Slack's toolbar does. It shows only on hover or focus. |
+| 19a | Attachments | Slop: a dark generic file card. | Brand object: paper. | File slips are `paper` with `ink` text (13.1:1). The top-right corner is folded along the mark's 2:1 leg angle: an 8×16 flap in `rule` plus a cut in the surface behind it. The document page gets the same fold at 16×32. |
+| 19b | Sheets on the loam | Considered, rejected. | — | A top-left radius on each pane's content is hidden whenever the first tab is active, which is the common case, because that tab joins the sheet at exactly that corner. Otherwise it notches the tab. The fold on paper carries the "sheets on a desk" idea instead. |
+| 20 | Thread lines | UX: the 01c thread was one static SVG fixed to the anchor. | Gestalt connectedness. | A system. Any message that references something gets an 8px `thread` ring in the gutter (5.3:1 on chat). Hovering or focusing either end draws a cubic from the row's right edge to the anchor on an overlay below the action strip, fills the ring, and highlights the other end: an `ink-muted` ring on the anchor (5.65:1), or the row band. With the document closed (`#chat-split`), the ring stays as a "linked" mark and nothing is drawn. Redrawn on resize, pane changes and font load. |
+| 21 | Waveform | Slop: three slightly different wave glyphs. | One shape per meaning. | One definition: five 2px bars at 6:12:16:10:6, square ends, 2px gaps. It's used on the active channel row, the rail's return-to-call, the speaking indicator and the record glyph. Voice playback uses the same bar width, gap and height set across 46 bars, played in `text` and remaining in `control` (4.4:1). |
+| 22 | Feature icons | Slop: mixed stock-style glyphs, and a Drive that read as a 3D prism. | One icon language (BRIEF 10). | One custom set on a 20px grid with 2px steps, 1.75 stroke, square caps, mitred joins and 2-unit corners (radius-s at icon scale; a literal 4 turns 12px shapes into pills). The mark's 2:1 diagonal appears in the chat tail, the Notes fold, the cut corners of two Board cards and the Drive folder tab. Drive is a folder: I tried a tray with a sheet first and it read as a printer. GitHub is the standard single-colour outline mark. Utility icons keep round caps on a 24 grid. |
+
+## BRIEF.md verification (01d)
+
+### Contrast (01d, WCAG 2.2 AA, computed)
+
+Every 01c pair still holds. These are the new pairs:
+
+| Pair | Ratio | Requirement |
+|---|---|---|
+| `text-muted` on `chat` / `surface-2` (gutter times) | 7.37 / 6.91 | 4.5 |
+| `thread` on `chat` / `surface-2` (tick ring, thread line) | 5.33 / 4.99 | 3 |
+| `ink-muted` on `highlight` (anchor hot ring) | 5.65 | 3 |
+| `rail-text` on `surface-3` (action strip icons) | 7.05 | 3 |
+| `accent` on `bg` (tab pip) | 8.58 | 3 |
+| `text-muted` on `rail` (elsewhere stack) | 8.57 | 3 |
+| `secondary-text` on `rail` (Meetings soon glyph) | 13.19 | 3 |
+| `ink` on `paper` (slip name) | 13.06 | 4.5 |
+| `ink-muted` on `paper` (slip meta) | 5.94 | 4.5 |
+| `text` on `surface-2` (played bars) | 13.63 | 3 |
+| `control` on `chat` (unplayed bars) | 4.42 | 3 |
+| `secondary` on `call` (speaking waveform) | 7.86 | 3 |
+| `text` on `call` (speaker name) | 11.76 | 4.5 |
+| `control` on `surface-2` (switch off border) | 4.14 | 3 |
+| `text` on `surface-2` (switch on track) | 13.63 | 3 |
+| `ink` on `selection` / `rule` (focused / unfocused doc selection) | 11.54 / 10.59 | 4.5 |
+| `ink` on `shade` (checklist row hover) | 11.91 | 4.5 |
+
+My first anchor hot ring used `thread` on `highlight` and measured 2.49, so I replaced it with `ink-muted`. The fold flap (`rule` on `paper`, 1.23) is decorative; the fold's shape is drawn by its cut, in the dark surface.
+
+### Font sizes: 6 (01d)
+
+- The sizes are 12, 14, 15, 18, 20 and 36, all as tokens.
+- There are 35 `font-size` and `font:` declarations, and every one uses a token or `inherit`.
+- The copy line box (22px) is a named type metric, `--copy-line`, shared by the time gutter.
+
+### Weights (01d)
+
+- `font-weight` uses 400 ×3, 500 ×8, 600 ×20 and 700 ×2, plus 3 `font:` shorthands at 700.
+- Fonts load at static 400/500/600/700 (DM Sans) and 700 (Space Grotesk).
+- There are no variable axes, and `font-synthesis: none` is set.
+
+### 24px targets
+
+- An automated check over every visible button, checkbox, option and separator in the default state found 0 under 24×24.
+- The smallest interactive sizes:
+  - 24: tab close, comment anchor, divider hit area.
+  - 28: toolbar and strip buttons.
+  - 32: elsewhere, play, checklist rows, search, filter.
+  - 36: palette rows.
+  - 40: menu rows, server list.
+  - 44: rail.
+
+### Browser-only effects
+
+- A grep for `backdrop-filter`, `mix-blend`, `blur(`, `filter:`, `font-variation` and `vh`/`vw`/`dvh` returns no hits. The one match is the `.filter` class name.
+- `clip-path` appears once, in `.sr-only`, the visually-hidden live region. It isn't a drawn effect, and in Rust it maps to an AccessKit announcement.
+- The fold uses a hard-stop `linear-gradient`, which is two triangles and nothing blended.
+- `inert` is the browser's modal containment. In the app, the palette layer owns focus.
+- The only motion is the speaking bars' `scaleY`, which is off under reduced motion.
+
+### Tokens and spacing
+
+- No raw hex appears in `<style>` outside `:root`.
+- New tokens: `status-cutout`, `row-bg` and `copy-line`.
+- The remaining literal px values are:
+  - 1px hairlines and the switch-knob inset;
+  - 2px strokes;
+  - the 1440×900 body and the thread overlay sized to it.
+
+### Detector
+
+- `impeccable detect` reports the same 15 "cramped padding" hits on fixed-height app-chrome bars as 01c, plus the pinned Space Grotesk.
+- It flags nothing on any new element.
+
+### Behaviour tests
+
+Headless Chromium ran 34 checks, all passing, with no page errors. They cover focus tracking, the palette, the Mac modifiers, AltGr-safe server keys, directory memory and auto-collapse, the overlay toggle and Esc, tooltip wiring, target sizes, the read rule and both ends of the thread.
+
+## Still generic (honest read)
+
+- **The directory is Slack's sidebar.** For you, Channels and Direct messages with `#` rows is Slack's sidebar almost exactly. The field-log gutter and paper slips make the message list ours, but the left 224px is still the category default.
+- **The palette** is the VS Code / Raycast / Linear command palette. That is the right convention, but nothing in it says Aulora except Ember on the counts.
+- **The thread line undersells itself here.** In this layout the linked row ends at the divider and the anchor sits 25px past it, so the drawn thread is a short hook rather than a visible line across the panes. It's the most distinctive idea in the frame and the least visible.
+- **The paper fold is small on slips.** At 8×16 it reads only up close; the document page's 16×32 fold carries the idea.
+- **Two glyphs are weak at 20px.** The elsewhere stack still reads a little like a "copy" icon. The Meetings clock hands are small, so the colour change does much of the work.
+- **The account popover, search field and title bar** are stock desktop chrome. They are deliberately conventional, so not slop, but not identity either.
+
+# 01d → 01e Ember Loam (reference design)
+
+Source: `01d-ember-loam.html`, which is unchanged.
+Output: `01e-ember-loam.html`.
+
+This is the final pass before the mockup becomes the reference for the Rust GUI. The visual direction is frozen: there are no new motifs, layout changes or palette changes. The pass fixes spec bugs the Rust implementation would otherwise copy, and closes the last identity gaps the council named. The header has a new normative **Interaction spec** (I-1 … I-13), which the Rust implementation follows as written.
+
+Screenshots are in `shots/`, rendered at 1440×900 in headless Chromium:
+
+| Screenshot | State |
+|---|---|
+| `01e-ember-loam.png` | Default: pointer resting on Theo's grouped line, with the full thread drawn |
+| `01e-switcher.png` | `#switcher`: focus on the checked server, no composer ring |
+| `01e-palette.png` | `#palette`: For you (Chat only, sums to 4), then a GitHub group |
+| `01e-mac-palette.png` | `?mac#palette`: ⌃⌘2 and ↩ render; there is no tofu |
+| `01e-chat-split.png` | `#chat-split`: Theo read, counts at 3 |
+| `01e-chat-split-list.png` | `#chat-split-list`: overlay with the same rows as directory-1 |
+| `01e-account.png` | `#account`: focus on Online, no composer ring |
+| `01e-focus-right.png` | `#focus-right` |
+| `01e-compose-menu.png` | `#compose-menu`: shared menu anchored to the + |
+| `01e-server-list.png` | `#server-list`: the elsewhere chip hides |
+
+## Change table (01e)
+
+| # | Item | Problem | Action | Result |
+|---|---|---|---|---|
+| 1 | macOS glyphs | Blocker: ⌃ (U+2303) and ↩ (U+21A9) drew as boxes because Noto Sans Symbols 2 lacks both. | Each glyph was rendered from each candidate face at 4× and checked. Three OFL subsets now load only the glyphs they really contain: Symbols 2 for ⌘⇧⌥, **Noto Sans Symbols** for ⌃ and **Noto Sans Math** for ↩. The font stack lists all three, and the header claim is corrected. | Pass. `01e-mac-palette.png` shows ⌃⌘2 and ↩. `document.fonts.check` passes per face. |
+| 2 | Mod+K | Dead in the composer, where focus usually sits. | I-2: Mod+K opens the palette everywhere. The one exception is a Notes or Drive doc with a non-empty selection, where it inserts a link (`[data-doc]` plus the doc's `.sel` selection model or a live DOM selection). I-3: composer links come from Mod+Shift+U or from pasting a URL over a selection. Mod+Shift+K still opens the palette inside a doc. The switcher hint now reads "Jump to any server or conversation Ctrl+K", and the shortcut table has two link rows. | Pass. Seven checks, including ⌘K on `?mac` and the Cocoa Ctrl+K fall-through. |
+| 3 | Menus take focus | Menus opened without focus. The composer's `:focus-within` drew a second ring around the + menu. | I-4: one menu-button controller for the switcher, elsewhere chip, account and composer menus. Opening focuses the checked item or the first item. ↑/↓ wrap and Home/End jump. Esc closes and refocuses the **actual opener** (elsewhere or server). Tab closes, hands focus to the opener and lets the browser's Tab continue from there. Focus or a pointer press leaving the menu closes it. Field rings moved from `:focus-within` to `:has(input:focus)`, so a button inside a field can't ring the frame. | Pass. The three menu hash states take focus with no composer ring. Root cause of a load-time miss: `#switcher`, `#account` and `#compose-menu` are also element ids, so the browser's fragment navigation blurred the item after DOMContentLoaded. The menu re-takes focus on `load`. |
+| 4 | Palette activation | `data-go` pointed at directory rows, so a collapsed directory left focus on `body`. The three modes behaved the same. The query persisted. `#palette` returned focus to `body`. | I-6: options carry `data-dest`, and tabs and rows carry the same key. **Enter**: an existing tab of the destination in a visible pane (focused pane first, then current, then MRU), else its visible row in the focused pane, else the focused pane's current tab (open in place). **Mod+Enter**: always a new tab after the current one. **Shift+Enter**: the other pane's existing tab or a new one there, and that pane becomes focused. Each reopen clears the query. The return target is the focused element, or the current tab when focus is on `body`. A final guard never leaves focus on an invisible element. | Pass. Seven checks: collapsed-row fallback, Theo's tab, no duplicate on Enter, +1 tab on Mod+Enter, +1 tab in the other pane on Shift+Enter, cleared query, `#palette` Esc. |
+| 5 | Tab shortcuts | Indices counted hidden tabs. Ctrl+Tab from content restarted at tab 1. | I-7: `assignTabKeys()` numbers only visible tabs and reruns on every layout or tab change. Alt/⌘+N and Ctrl+Tab *select* tabs (MRU stamped). Ctrl+Tab counts from the focused tab button, or from the selected tab when focus is in content. | Pass. In split, Alt+3 is Field trip (Theo's tab is hidden). Ctrl+Tab from the composer goes to Launch board. |
+| 6 | Directory overlay | Tab reached the covered voice-playback button. | I-9: any focus outside the overlay and its toggle closes the overlay. Esc still refocuses the toggle, and the toggle stays topmost. | Pass. A 30-step Tab walk never lands on a covered control while the overlay is open. |
+| 7 | Rail click | Only checked `.tab.current`. | I-8: collect every tab of the feature in visible panes. Rank by focused pane, then current, then MRU. Select it and focus its content, or the tab button. Open a new tab only when none exists. Mod-click or middle-click always opens a new tab; Shift-click opens in the other pane. | Pass. Six checks: Board selects the existing tab, Drive crosses panes, Calendar adds once and then reuses, the focused pane wins in Chat\|Chat, Mod-click adds. |
+| 8 | Second composer's + | It had no menu, so voice recording was unreachable from Theo's DM. | I-5: one `#compose-menu` at body level, anchored to the + that opened it (left edges aligned, 8px above that composer, clamped to the window). Actions target that composer's conversation, then return focus to its input. | Pass. "Recording a voice message for Theo Park" fires, the menu re-anchors to the left +, and Esc returns to the opener. |
+| 9 | Action strip on grouped rows | It covered the last ~90px of the line it acts on. | I-10: head rows keep the flush dock over the name line. On grouped rows (`.cont`) the strip straddles the row's top edge (`top: −14px`, left corners rounded). Rule: it never covers the row it acts on. | Pass. Text-range rects don't intersect the strip; the head row is flush. |
+| 10 | Close slot | "Launch bo ×" overlapped on hover. | I-11: every non-current tab reserves the 24px slot plus its 8px inset **at all times** (the VS Code convention), so hover never reflows the strip. The pip or count is centred in the slot and hides under ×. | Pass. The title ends before ×, and the tab width is unchanged on hover. |
+| 11 | Stale `.hovered` | It persisted into every state's screenshot. The thread didn't redraw on directory changes. | `.hovered` is cleared for any non-default hash and by the first real `pointermove`, `pointerdown` or `focusin`. Those listeners attach after the first render, so the default frame keeps the stand-in. A ResizeObserver now also watches `.conversation` and `.page`. | Pass. Seven non-default states are clean, pointer and focus each clear it, and the path start follows the tick after a collapse. |
+| 12 | Presence cutouts | Mismatched on hover. | `.tab:not(.current):hover` → `surface-1`. Rail and call buttons on hover → `surface-2`. | Pass. Computed ring colours match. |
+| 13 | Names and sizes | Search had no accessible name. The combobox name included the hint. Inputs were 20–21px tall. | Explicit `aria-label`s. Every field input is 24px tall. A press on the composer's empty padding focuses its input. `--status-border` is in the proposed tokens. | Pass. Checked with `getByRole` with `exact` names. |
+| 14 | For you | Review requests were inside For you, so the palette numbers summed to 6 against 4. | For you is Chat only. Review requests moved to a **GitHub** group with the rail's 2. The header's unread rule is rewritten. | Pass. Palette sum = For you row = Chat rail, as 4/4/4 by default and 3/3/3 in split. |
+| 15 | Pip vs number | A collapsed directory left the tab with only a pip. | `updateTabCounts()` runs on every layout or count change: pip when Theo's row is visible in the same pane, the number when it isn't. | Pass. |
+| 16 | Thread line | A 25px hook, half under the strip. | I-12: one path runs from the tick down into the row's bottom padding, along it under no text to the message's content edge, then one cubic across the divider to the anchor's left edge. The cubic's span widened from 25 to 49px (+24) by starting at the content edge. The stroke is 2px. The tick stays a ring and thickens from 2 to 3px. New `thread-ink` (#a95f37, 4.05:1 on highlight) rings the anchor, so both ends share a hue. The end dots are gone. | Pass. Geometry, ring, and the thread-ink box-shadow are checked. |
+| 17 | Weak glyphs | Meetings "soon" was green clock hands. Board was a 2×2 launcher grid. Elsewhere was a copy-like stack. | Meetings: the plain glyph with "11:00" under it (12px, 600, tabular, `rail-text`). The `f-meetings-soon` symbol is removed. Board: three top-aligned columns, 14/8/11 tall. Elsewhere: a ghost monogram chip, an outlined "NB" with its count beside it (not on top). The account menu's "Show server list" gets its own column icon. | Pass. |
+| 18 | directory-2 | Listed 3 channels and 2 DMs. | Lists the same 6 channels and 4 DMs as directory-1, with both + buttons. Only the selection differs. | Pass. The `data-dest` lists are identical. |
+| 19 | Slip fold | 8×16 was hard to see. | 12×24 (2:1 kept). The page keeps 16×32. | Pass. |
+
+## BRIEF.md verification (01e)
+
+### Contrast (01e, WCAG 2.2 AA, computed)
+
+The 01d pairs hold. New or changed pairs:
+
+| Pair | Ratio | Requirement |
+|---|---|---|
+| `thread-ink` on `highlight` (anchor ring while drawn) | 4.05 | 3 |
+| `thread-ink` on `paper` | 4.25 | 3 |
+| `thread` on `surface-2` / `chat` (2px line, hot row / plain row) | 4.99 / 5.33 | 3 |
+| `rail-text` on `rail` ("11:00", 12px text) | 10.54 | 4.5 |
+| `control` on `rail` (ghost chip outline) | 5.14 | 3 |
+| `text-muted` on `rail` (ghost "NB") | 8.57 | 4.5 |
+
+### Font sizes: 6 (01e)
+
+- 12, 14, 15, 18, 20 and 36, all as tokens.
+- 33 `font-size` declarations and 6 `font:` shorthands, each a token or `inherit`.
+
+### Weights (01e)
+
+- `font-weight`: 400 ×3, 500 ×8, 600 ×21, 700 ×2.
+- Static faces only, with `font-synthesis: none`.
+
+### 24px targets (01e)
+
+- Every visible button, input, checkbox, option and separator measures at least 24×24 in four states (default, `#chat-split`, `#chat-split-list`, `#server-list`).
+- Inputs were added to this check in this pass.
+
+### Browser-only effects (01e)
+
+- There are 0 `backdrop-filter`, `mix-blend`, `blur(`, `font-variation` or viewport-unit hits.
+- The one `filter:` match is the `.filter:has(…)` selector.
+- `clip-path` appears once, in `.sr-only`.
+- The menu anchor and thread path are set by script at runtime. There are 0 `style=` attributes in the source.
+
+### Tokens and spacing (01e)
+
+- No raw hex appears outside `:root`.
+- New tokens: `thread-ink`, plus `status-border` now listed.
+- Literal px outside `:root` are 1px hairlines, 2px strokes, the 1440×900 overlay, and the tick's 3px thickened stroke. The rest appear only in comments.
+
+### Detector (01e)
+
+- `impeccable detect` reports 16 findings, the same set as 01d: 15 "cramped padding" on fixed-height chrome, and the pinned Space Grotesk.
+
+### Behaviour tests (01e)
+
+- Headless Chromium ran **109 checks: 109 pass, 0 fail, no page errors**, on three consecutive runs.
+- Items 2–8, 11, 14 and 15 have dedicated checks, and the 01d regressions are carried over.
+
+## Still open (honest read)
+
+- **Tab content is static.** Selecting a tab moves selection, focus, rail and read state, but the pane keeps its drawn content. The header says so. The Rust app swaps content.
+- **"Open in place"** for a destination with no tab and no visible row focuses the current tab and announces the result. That is the right focus target, but the content swap isn't drawn.
+- **Reserved close slots** make non-current tabs 20px wider than in 01d. That is intentional (no reflow), but the left strip has less room before tabs fold into All tabs.
+- **The directory, palette and account chrome** are still the category convention, as noted in 01d.
+
+# 01e → 01f Ember Loam (interaction spec)
+
+Source: `01e-ember-loam.html`, which is unchanged.
+Output: `01f-ember-loam.html`.
+
+This pass fixes the interaction spec only. Layout, palette, type and motifs are frozen. The council (Astra, Opus, DeepSeek) passed 18 of 19 01d→01e items with no visual regressions, then raised nine groups of findings, A–I. All nine are resolved in the header's normative spec. The spec is now I-1 … I-15, with a Terms block and one shortcut table. Each group is also shown in the mockup and covered by checks.
+
+Two structural changes were needed to make the rules testable:
+- **Each pane now has a real scroll viewport.** The message log is `.log` and the document's page viewport is `.doc-scroll`. In 01e nothing scrolled, so "scrolled out" and "flip" could not be tested. The default frame is pixel-identical apart from the lifted grouped-row strip.
+- **Tab folding into All tabs is real.** It was only described in 01e.
+
+Screenshots are in `shots/`, rendered at 1440×900 in headless Chromium. Every 01e state is kept, as is `?mac`.
+
+| Screenshot | State |
+|---|---|
+| `01f-ember-loam.png` | Default: the grouped-row strip is now lifted to sit on top of the first line |
+| `01f-switcher.png`, `01f-account.png`, `01f-compose-menu.png` | Menu states. `#compose-menu` now focuses the first item (G) |
+| `01f-palette.png`, `01f-mac-palette.png` | Jump palette |
+| `01f-new-tab.png` | **New** `#new-tab`: the new-tab palette, named "Open in new tab", with no Servers group, the footer "Enter Open in new tab", and the "Open in left pane" hint hidden |
+| `01f-chat-split.png`, `01f-chat-split-list.png` | Theo's DM rows now have action strips (B) |
+| `01f-focus-right.png`, `01f-server-list.png` | As in 01e |
+| `01f-single-pane.png` | **New** `#single-pane`: one live pane |
+| `01f-doc-left.png` | **New** `#doc-left`: the document pane on the left with its anchor in the right margin. The thread line leaves through the gutter and passes under the docked directory |
+| `01f-empty-pane.png` | Single pane after closing every tab: the empty state, focused |
+| `01f-fixture-all-tabs.png` | Fixture (narrow left pane): two tabs folded, the All tabs menu open |
+| `01f-fixture-long-grouped.png` | Fixture (full-width first lines): the lifted strip on a grouped row |
+| `01f-fixture-long-name.png` | Fixture (64-character name): the name is ellipsized before the docked strip |
+
+## Change table (01f)
+
+| # | Item | Council finding | Action | Result |
+|---|---|---|---|---|
+| A | Palette is modal | **Blocker.** Alt+3 switched to Theo's tab behind the dialog and marked it read. Ctrl+Tab changed the background tab. | I-6 and I-15 step 3: while the palette is open it owns dispatch, and only an allow-list runs. The allow-list is ↑/↓, the three Enters, Esc, Tab/Shift+Tab (contained), the field's own text editing, and Mod+K/Mod+Shift+K/Mod+T (select the query). It also has two intentional transitions: Mod+Shift+F (search) and the call controls Mod+Shift+M/D. Every other app shortcut is consumed. A pointer press on non-interactive content (headings, footer, hint) keeps focus in the field. The scrim closes on `click`, so the press never reaches what's behind it. Every `focusin` outside the dialog returns to the field. Read rule: a conversation under the palette is never read, and the check runs again on close. | **Pass.** 25 checks. Each of 11 shortcuts is tried while the palette is open (Alt+3, Alt+9, Ctrl+Tab, Ctrl+PgDn, Ctrl+1, Ctrl+Shift+2, Ctrl+W, F6, Alt+←, Ctrl+\\, Ctrl+Shift+L): none changes a tab, a pane or the read state. Selecting Theo's tab programmatically behind the palette leaves Chat at 4; Esc then reads it (3). Clicking the scrim over a tab doesn't select that tab. |
+| B | Strip never covers its row | **Blocker.** The 01e check passed only because the sample line was short. Theo's DM had no strips. | I-10 is reworded to say what actually holds. **Head row:** the strip docks in the corner, and the name line reserves `strip width − row end padding + 8px` (68px). Long names ellipsize; the full name stays in the accessible name. **Grouped row:** the strip is lifted so its bottom edge meets the top of the first line box (`top: 4px − 28px`). It may cover the trailing end of the row above. **Flip:** if the lifted strip would leave the log's viewport, it moves below the last line. Keyboard focus scrolls with `scroll-margin-block: 28px`. All three Theo DM rows have strips (React, Reply or Edit, More) that follow the row in Tab order. | **Pass.** 16 checks. Each check hovers every row and intersects the strip with every text rect of that row, clipped to an ellipsized box. It runs over the default left pane, the `#chat-split` right pane, long lines + long names in both split panes, a narrow 476px pane, and the chat pane in the right-hand slot. The flip is tested with a scrolled tall log. Tab from Theo's 10:30 row reaches React → Reply → More. |
+| C | In place vs new tab | Enter could navigate in place across features. In-place had no defined effects. Mod+T had no mode. Reuse ignored folded tabs. | I-6: reuse searches **every logical tab** (folded included), ranked focused pane, then current, then MRU, and reveals the winner. Then Enter navigates in place **only if the current tab has the destination's feature**; otherwise it opens a new tab after the current one. In place keeps the tab id and changes the destination, title, icon and name. It pushes history, moves the directory row's `aria-current` and re-asserts the rail's. Focus goes to the composer for Chat, the editor for documents, and so on for each feature. **New-tab palette** (Mod+T, a strip's +): Enter always creates a new tab in the origin pane, Servers are hidden, and the footer says so. I-8 rail clicks use the same logical-tab search. Back and forward work per tab. | **Pass.** 24 checks. In place keeps the tab id; the heading, composer name, row selection and Back all follow. Back and Forward round-trip. Enter on a Chat destination from Drive adds a tab after Q3. A folded Field trip is reused and revealed by the palette, by the rail and by All tabs. The right +'s palette adds in the right pane and Esc returns to that +. |
+| D | Single pane, closing, pane focus | No rule. | **I-14** (new). Shift+Enter, Shift-click (rail, option, directory row) and Mod+\\ open a split to the right when there is one pane. Shift-click reuses the other pane's tab like Shift+Enter. Close selects the MRU tab, else the left neighbour, else the right. Focus goes to content after Mod+W from content, and to the new current tab button after a close from the strip. A pane's last tab closing unsplits; the other pane takes the width and restores its last focus. With one pane, the last close shows an empty state ("Nothing is open in this pane" and Open…, which starts the new-tab palette) and never closes the window. Each pane remembers its last focused element. | **Pass.** 22 checks: split-right from `#single-pane` by Shift+Enter, Shift-click on the rail and Shift-click on an option; reuse on Shift-click; MRU; the left neighbour with no MRU; unsplit with the composer restored; the empty state focused, with no rail `aria-current`; the empty state's button refilling the pane; F6 restoring a checklist item rather than the page; mac ⌘⌥←/→ without wrapping. |
+| E | Shortcuts per platform | I-2 and I-7 disagreed ("Mod+1…9 (Alt…)"). Tab 9 wasn't the last tab. No Ctrl+PgUp/PgDn. F6 on macOS. Ctrl+Shift+U on Linux. The palette hint inside a doc. IME. | **I-15** (new) defines dispatch order: IME first, then AltGr, then palette, then an exact-set table, then the field. Letters match the produced Latin letter, falling back to the physical key; digits and punctuation match the physical key. The **tab modifier** is named on its own: Alt on Windows/Linux, ⌘ on macOS. 1…8 count visible tabs and 9 selects the last logical tab. Windows/Linux add Ctrl+PgDn/PgUp; macOS adds ⇧⌘] / ⇧⌘[. **Pane:** F6/Shift+F6 on Windows/Linux, and ⌘⌥←/→ on macOS. F-keys are system keys on macOS and ⌃F6 is the system's "Move focus to the floating window"; ⌘⌥arrows are the established split-pane keys (iTerm2) and have no Cocoa text binding. **Link:** Mod+Shift+L in every rich-text surface, with Mod+K as the doc-selection alias. A "never bound" list per OS covers Ctrl+Shift+U, Ctrl+. and Ctrl+; (IBus and Fcitx), AltGr, and the macOS system keys. Palette hints show Mod+Shift+K while focus is in a document. | **Pass.** 27 checks, including: Ctrl+Shift+U unbound; Ctrl+Shift+L in the composer and doc but not in search; synthetic `isComposing` and `keyCode 229` events; a Cyrillic `л` on the K key; ⌥⌘1 typing `¡`; Ctrl+Win+K and Ctrl+Alt+T not matching; Alt+9 on a folded last tab; Alt+2 counting only visible tabs; Ctrl+PgUp wrapping; mac ⇧⌘[ ] and ⌘9; the hint switching to Ctrl+Shift+K and ⇧⌘K; the header table carrying every key. |
+| F | Mod+K selection owner | Ctrl+K on the toolbar's Insert-link button opened the palette. | I-2: the owner is the focused pane's document view. Focus inside the view **or on its own toolbar** counts. The selection is the view's model, never the window's, so a selection in the other pane's document doesn't capture Mod+K in the composer. | **Pass.** 5 checks: the toolbar with a selection inserts a link (also ⌘K on `?mac`); the composer with a doc selection in the other pane opens the palette; the toolbar without a selection opens the palette; the toolbar button advertises both keys. |
+| G | Menus | The spec said "pointer leaving closes it". There was no ↓/↑ open and no type-ahead. Return targets inside menus were lost. `#compose-menu` focused item 3. | I-4 is restructured into Open, Inside, Return, Dismiss and Targets. Exactly three things dismiss a menu: a pointer press outside both the menu and its opener, focus outside both, and window blur (which returns focus to the opener). Pointer movement never does. ↓ opens on the first item and ↑ on the last. Type-ahead builds a 500ms prefix and cycles on a repeated letter. A return target inside a closed menu resolves to that menu's opener. `#compose-menu` focuses the first item. | **Pass.** 12 checks, including ↓ on Account landing on "Set a status message" (not the checked item), and the sequence s → Speaker, s → Show server list, "si" → Sign out, d → Do not disturb with wrapping. Pointer sweeps keep the menu open. Blur closes it and focuses the opener. The switcher footer → palette → Esc lands on the server button. |
+| H | Thread-line geometry | The line was one-sided, unclipped, and drawn when an end was off-screen. | I-12: the line is side-aware. With the anchor on the left it runs from the tick through the empty gutter to the row's start edge, then a cubic to the anchor's right edge. Anchors sit in the page margin nearest the divider, so `#doc-left` puts them in the right margin. The path is clipped to the union of the two **content viewports** (log and page viewport), so it passes under the tab strip, headers, toolbar, composer, docked directory and pane border. It is drawn only while both ends are inside their viewports **and uncovered** (the overlay, a menu or the scrim hides it). It recomputes on scroll in either pane and on every layout change. | **Pass.** 13 checks: the clip equals both viewports; `#doc-left` geometry, with the anchor in the right margin and the directory outside the clip; the path following the tick on log scroll and the anchor on page scroll; the line hidden when the tick or the anchor scrolls out, and when the directory overlay covers the tick; the line returning when scrolled back. |
+| I | Directory ownership | The per-pane localStorage key mixed preference and width. | I-9: the **preference** is per tab id and persisted, and only the docked toggle writes it. A new Chat tab copies its source tab's preference. The **constraint** (520px) is per pane and temporary, and it wins: the toggle then opens an overlay that never writes the preference. Widening restores the stored preference unchanged, and switching tabs applies that tab's preference. | **Pass.** 10 checks: no write in narrow or overlay mode; narrow → wide restores both open and closed; the preference is per tab (Theo's tab open, design-review closed, in the same pane); it is read back on load; a new tab copies it. |
+
+### Final I-rule list
+
+I-1 Focus ownership · I-2 Mod+K and selection ownership · I-3 Links · I-4 Menus · I-5 One composer menu · I-6 Palette · I-7 Tab keys · I-8 Rail click · I-9 Directory (Chat tabs) · I-10 Message actions · I-11 Tabs · I-12 Thread line · I-13 Composer hit area · I-14 Panes: single-pane mode, closing, pane focus · I-15 Keyboard dispatch (plus the normative shortcut table).
+
+## BRIEF.md verification (01f)
+
+### Contrast (01f, WCAG 2.2 AA, computed)
+
+The 01e pairs hold. These pairs are new:
+
+| Pair | Ratio | Requirement |
+|---|---|---|
+| `text-muted` on `chat` (empty-state line) | 7.37 | 4.5 |
+| `text` on `surface-3` (empty-state button, All tabs hover) | 11.31 | 4.5 |
+| `text-muted` on `surface-3` (empty-state kbd, strip icons) | 5.73 | 4.5 |
+| `text` on `surface-2` (All tabs items) | 13.63 | 4.5 |
+| `control` on `chat` (thin scrollbar thumb) | 4.42 | 3 |
+
+### Font sizes: 6 (01f)
+
+- The six are 12, 14, 15, 18, 20 and 36.
+- There are 34 `font-size` declarations and 6 `font:` shorthands, each a token or `inherit`.
+- Every text node's rendered size and weight were also checked in 11 states, including the empty pane.
+
+### Weights (01f)
+
+- `font-weight`: 400 ×4, 500 ×8, 600 ×22, 700 ×2.
+- Static faces only.
+
+### 24px targets (01f)
+
+- 0 visible targets are under 24×24 in 12 states: default, `#chat-split`, `#chat-split-list`, `#server-list`, `#single-pane`, `#doc-left`, `#new-tab`, `#palette`, `#account`, `#switcher`, All tabs open, and the empty pane.
+
+### Browser-only effects (01f)
+
+- There are 0 `backdrop-filter`, blend-mode, `filter:`, `blur(` or `font-variation` hits.
+- Scroll viewports use `scrollbar-width: thin` with token colours: a plain native scrollbar.
+- The thread clip is two rectangles.
+- There are 0 `style=` attributes in the source. Positions and clip rects are set by script at runtime.
+
+### Tokens (01f)
+
+- No raw hex appears outside `:root`, in either the CSS or the script.
+- There are no new tokens.
+
+### Detector (01f)
+
+- `impeccable detect` reports 16 findings, identical to the 01e set (diffed): "cramped padding" on fixed-height chrome, and the pinned display face. Nothing is new.
+
+### Behaviour tests (01f)
+
+- Headless Chromium ran **293 checks: 293 pass, 0 fail, no page errors**, on three consecutive runs. The 01e suite had 109.
+- The 01e suite is carried over. It was updated where 01f changes a rule: Ctrl+Shift+U → Ctrl+Shift+L, in-place Enter, the `Alt+3 Alt+9` key labels, and per-tab storage keys.
+- The adversarial fixtures are:
+  - full-width first lines on every row
+  - 64-character names
+  - narrow panes (476px and 616px)
+  - single-pane mode, and the empty pane
+  - the document pane on the left
+  - tall log and tall page, scrolled so each end leaves its viewport
+  - restored tabs with no MRU history
+  - synthetic IME, non-Latin and Option-layer key events
+- The script is `/tmp/aulora01f/test.mjs`, run as `node test.mjs <abs path to 01f>`.
+
+## Still open in 01f (honest read)
+
+- **Tab content is still static.** In-place navigation now renames the drawn heading, the composer and the row selection, but the messages don't change. Closing the drawn tab leaves its content drawn under the next tab. The header says so.
+- **"Until the content is ready, focus waits on the tab button"** (I-6) can't be shown, because content loads instantly here.
+- **`#doc-left` with a docked directory** shows only short stubs of the thread line, because the line passes under 224px of directory. That is the rule working as specified, but reviewers may prefer to auto-hide the line, or to route it differently, when chrome covers most of its span.
+- **Platform claims are checked by reasoning and synthetic events, not on real hardware.** The checks cover IME (`isComposing` and 229), window blur and the macOS key paths.
+  - The Linux "never bound" list covers IBus and Fcitx defaults.
+  - Other input methods can grab keys while active. For example, some Chinese IMEs on Windows use Ctrl+Shift+F, which collides with Search. I-15 step 1 only covers active composition, not OS-level grabs.
+  - ⇧⌘L relies on app key equivalents beating the default "Search With Google" service.
+- **Two new decisions for the council:**
+  - Mod+\\ with two panes now means "open the current destination in the other pane", not "split again".
+  - Mute/deafen stay live while the palette is open, as call-safety keys.
+- **Narrow-window rule 3** (merging both strips below 2 × 520px) is unchanged and untested; the window is fixed at 1440.
+
+
+# 01f → 01g Ember Loam (last interaction-spec pass)
+
+Source: `01f-ember-loam.html`, which is unchanged.
+Output: `01g-ember-loam.html`. After one council check, the product owner freezes this version as the reference design for the Rust GUI.
+
+This pass changes the interaction spec only. Layout, palette, type and motifs are frozen. Every 01f hash state is kept, as is `?mac`, and 01g adds none. Rendered at 1440×900, the 01g frames match 01f pixel for pixel in `#chat-split`, `#single-pane`, `#palette` and `#chat-split-list`. The default frame, `#focus-right` and `#server-list` differ only in the animated speaking waveform (16×8px, its animation phase).
+
+Two additions are drawn in the existing language without new tokens:
+- **A find bar.** It uses the filter field, 28px icon buttons and a `surface-1` band.
+- **A Mute/Deafen toast.** It uses the popover's surface, border and shadow, and sits next to the call group.
+
+The pane loading state reuses the empty-state block.
+
+The council settled four decisions, (a)–(d), and Astra, Opus and DeepSeek raised eight findings. All are written into the header's normative spec, built in the mockup, and covered by checks. One new rule was needed: **I-16 Find**. Anything the spec can state but a mockup can't demonstrate is in the header's new **Open items for Rust tests** list.
+
+The check script is now in the repo at `tests/01g.test.mjs`, with a one-line `tests/README.md`. The Rust team can reuse it as an acceptance oracle. It needs no `/tmp` paths. It takes `PLAYWRIGHT_CORE`, `CHROME_PATH` and an optional `SHOT_DIR`, and it exits non-zero on any failure.
+
+| Screenshot | State |
+|---|---|
+| `01g-ember-loam.png`, `01g-switcher.png`, `01g-account.png`, `01g-compose-menu.png`, `01g-palette.png`, `01g-mac-palette.png`, `01g-new-tab.png`, `01g-chat-split.png`, `01g-chat-split-list.png`, `01g-focus-right.png`, `01g-server-list.png`, `01g-single-pane.png`, `01g-empty-pane.png` | Every 01f state, unchanged in look |
+| `01g-doc-left.png` | `#doc-left`, hovered. The docked directory sits between the viewports, so there is **no connector**. The tick shows its 3px ring and the anchor its thread-ink ring (c) |
+| `01g-fixture-doc-left-connected.png` | The same state with the directory collapsed: the viewports are adjacent and the connector draws |
+| `01g-split-from-single.png` | `#single-pane` → Shift+Enter on Nina. A new **chat** pane draws Nina's DM; the Drive pane isn't touched (5) |
+| `01g-fixture-loading.png` | `#single-pane` → Shift+Enter on Launch board. The new pane shows "Opening Launch board…" and focus waits on its tab button |
+| `01g-find.png`, `01g-find-doc.png` | Find in the conversation ("maps", 1 of 2) and in the document (7) |
+| `01g-toast-over-palette.png` | Mod+Shift+M with the palette open. The toast is drawn above the scrim (b) |
+| `01g-palette-commands.png` | The palette's Commands group, listed once the query matches ("link") (d) |
+| `01g-qwertz-split-tip.png` | `?layout=de`: the split button's tooltip reads "Show in the other pane, Ctrl+#" (d) |
+| `01g-divider-min.png`, `01g-divider-drag.png` | The divider after Home (left pane at its 400px minimum, directory collapsed by I-9), and mid-drag (6) |
+| `01g-fixture-strip-below.png` | Mira's head row with its name line scrolled out: the strip sits below the last line (4) |
+| `01g-fixture-strip-stick.png` | A row that fits neither above nor below: the strip sticks to the viewport's top-right, the one allowed overlap (4). The fixture shortens the log to force this case |
+| `01g-fixture-lane.png` | A message taller than the viewport: its text keeps a lane clear, and the strip follows the viewport's top edge inside it (4) |
+| `01g-fixture-separator-head.png` | The New line moved above Theo's grouped line, which now renders as a head row (4) |
+| `01g-fixture-all-tabs.png`, `01g-fixture-long-grouped.png`, `01g-fixture-long-name.png` | 01f fixtures, re-rendered |
+
+## Council decisions
+
+| # | Decision | Spec | Mockup | Result |
+|---|---|---|---|---|
+| (a) | **Mod+\\ = "Show in the other pane"** | I-14 Show. The focused pane's current destination opens in the other pane, reusing a matching logical tab there or adding one. Focus moves to that pane. With one pane it splits right first. On an empty pane it does nothing. It never moves a tab. The table row is renamed. | `showInOtherPane()`. Every strip's split button is now this command: it is named "Show in the other pane", carries `aria-keyshortcuts` and a tooltip, works for its own pane, and is disabled while its pane is empty. | **Pass.** 6 checks (a) plus 3 in (5): a new tab with focus following; a second press reuses it; right → left; the right strip's button; labels on all three buttons; split-right from single pane drawing design-review; and Mod+\\, F6 and Mod+W doing nothing on an empty pane. |
+| (b) | **Mute and Deafen are global call-safety keys** | I-15 step 3, before the palette. During a call they work everywhere, IME composition still wins, and they change no view, move no focus and mark nothing read. Each press shows a top-layer toast and makes a live announcement. Outside a call they are unbound. | `callKey()` runs before the palette and menus. The `#toast` (z 8) sits above the scrim (z 7). "Leave call" now ends the call state. | **Pass.** 9 checks: inside an open menu (it stays open, focus kept); in the palette (open, focus in the field, toast hit-tested above the scrim, Chat still 4); in the directory overlay; in an empty pane; IME composing wins; after Leave call nothing toggles, toasts or announces. |
+| (c) | **The connector only joins adjacent viewports** | I-12 Connector. The connector is drawn only when the facing edges of the two content viewports are separated by nothing but pane borders and the divider. Otherwise only the endpoint emphasis shows (the 3px tick and the thread-ink anchor ring). Recomputed on directory changes, divider moves and resize. | `viewportsAdjacent()`. The covered-end test now looks through the divider's hit area, which draws nothing at rest (in `#doc-left` with the directory collapsed, it sat over the tick). | **Pass.** 7 checks: `#doc-left` docked (no connector, both ends emphasized) → collapsed (draws, geometry exact) → reopened (hidden again); a resize that narrows the chat pane collapses the directory and the connector draws; the default split is adjacent. |
+| (d) | **Keep ⇧⌘L and Ctrl+Shift+F, make everything rebindable and reachable** | I-15 Registry, Labels and Editor-local keys; I-3 macOS; "Known OS grabs". There is one command registry for labels and dispatch, rebinding through Settings ▸ Keyboard shortcuts, and conflicts refused by name. Search and Insert link are also reachable by click and from the palette. Microsoft Pinyin's Ctrl+Shift+F and the ⇧⌘L Services key are recorded. Insert Link is Edit ▸ Insert Link, handled in `performKeyEquivalent:`. Ctrl+E is a Windows-only search alias. Punctuation labels follow the layout. | A `REGISTRY` feeds `renderKeys()` and `hit()`. `rebind()` stands in for Settings. `?win`/`?linux` select the platform and `?layout=de|fr` the labels (or the Keyboard Map API when present). A palette Commands group holds Search messages and Insert link. The toolbar link button works by click. | **Pass.** 18 checks: a rebind moves the field label, the kbd and the palette hint, and dispatch follows it (the old key dead, the new one live); a conflict is refused and named; Ctrl+E on Windows only; `de` → Ctrl+#, `fr` → Ctrl+\* with physical-key dispatch; mac + `de` → ⌘#; the Commands group is hidden by default, found by query, and Enter works for both commands; toolbar click; Commands never appear in New tab mode. |
+
+## Findings
+
+| # | Finding | Action | Result |
+|---|---|---|---|
+| 1 | **Drafts belong to the conversation** (blocker from Astra; Opus agreed) | I-6 Drafts: keyed by server + conversation (a document's pending comment by server + document view). Duplicate tabs share one draft, as they share read state. Selection, scroll, history and the directory preference stay per tab. In-place navigation saves the outgoing draft, then restores the destination's, then sets Send. Document views share one model with separate selections. | **Pass.** 7 checks: a draft enables Send; in-place to #engineering shows an empty composer with Send disabled; Back restores the draft with Send enabled; a directory click restores #engineering's own draft; a second Theo tab shows the same draft, and typing in either composer updates the other; history stays per tab. Two document views can't be drawn here: **open item 10**. |
+| 2 | **Exact modifier sets in the palette and menus** | I-6 Exact sets and I-4 Exact. The IME and AltGraph checks run first. ↑/↓ and Esc act with no modifier. Enter acts in exactly four sets: Enter, Mod+Enter, Shift+Enter and **Mod+Shift+Enter, now specified as a new tab in the other pane, never reused**. A press on an option uses the same sets, so Ctrl-click and ⌘-click open a new tab. Alt, Ctrl+Alt, ⌃↩ and ⌃-click on macOS do nothing. | **Pass.** 20 checks: Alt+Enter, Ctrl+Alt+Enter, Alt+↓, Ctrl+↓, Shift+Esc and Ctrl+Esc all leave the palette as it was; Mod+Shift+Enter opens a new tab in the other pane and never reuses; Ctrl-click opens a new tab and Alt-click does nothing; on mac ⌃↩ and ⌃-click do nothing and ⌘-click opens a new tab; in menus Alt+↓, Ctrl+↓, Ctrl+End, Ctrl+Enter and Shift+Esc do nothing, while plain ↓ still moves. |
+| 3 | **Palette dismissal** | I-6 Pointer: the scrim closes only when both the press and the release land on it. The browser sends a press on the scrim released over the dialog to the scrim too (their common ancestor), so both ends are tracked. | **Pass.** 3 checks: a drag from the field onto the scrim stays open; a press on the scrim released over an option stays open; a press and release both on the scrim closes it. |
+| 4 | **I-10 geometry** | I-10 is now an ordered placement list: **Lane** (a message taller than the viewport minus one strip: the text keeps clear and the strip follows the viewport top inside the lane), the head row docked or grouped row lifted when they lie entirely inside the viewport, **Below**, and **Stick** (the viewport's top-right corner, the one allowed overlap). A separator always ends a group. | **Pass.** 8 checks: a head row with its name line out of view flips below and clears its text; stick at the top-right corner; the lane is set by layout before any hover, with the strip at the viewport top and clear of the text; a separator turns the grouped line into a head row whose strip docks clear. |
+| 5 | **I-14 pane lifecycle** | Closing a pane's last tab clears every split-only state and recomputes folding, logical tabs, tab keys and All tabs. Pane visibility no longer comes from `body.split`. **A split opens a new pane that draws its destination** (chat or document) or shows the loading state, and the panes it reuses keep their tabs. An empty origin pane is reused. Mod+W acts on the focused tab button's tab. Mod+W, Mod+\\ and F6 do nothing on an empty single pane. **macOS ⌘W there is File ▸ Close Window**, chosen because a dead ⌘W reads as broken on macOS, it takes a second press after the last tab, and it quits nothing. Jump Enter that reuses a tab in the other pane moves focus there. Mod+T in Jump switches to New tab (Mod+K switches back). | **Pass.** 16 checks: closing all of `#chat-split`'s right tabs leaves no split, All tabs equals the strip, and Alt+9 picks the last tab; Shift+Enter on Nina from a single pane opens a chat pane named for Nina, with Drive's tabs kept; Launch board opens in the loading state with focus on its tab, and the reused pane's tabs come back; an empty origin pane is reused; Mod+W on a focused non-current tab, twice; the empty-pane no-ops; mac Close Window; Jump Enter focus; Mod+T ↔ Mod+K with the query kept. |
+| 6 | **Split button and divider** | I-14 Show (the button) and I-14 Resize. The divider is a focusable splitter whose value is the left pane's share. Each pane has a 400px minimum (30–70). ← and → move 16px; Home and End go to either minimum; a pointer drag follows the pointer. A new split opens at 59 : 41. The ratio is stored per window and server, restored, and re-clamped. Every move recomputes the 520px constraint, folding and the connector. The divider belongs to neither pane. | **Pass.** 13 checks: the left button = Mod+\\; focusing the divider keeps pane focus; value, min and max; ← and → by 16px; Shift+← ignored; Home and End to 400px; the directory collapses under the constraint without writing the preference; the stored ratio restored on load; the drag state; a 100px drag; clamping; → in `#doc-left` grows the left pane. |
+| 7 | **Find** | **I-16 Find** (new) covers scope, field, matches, movement and closing. Find matches use flat `surface-3` on chrome and `shade` on paper, plus a 2px underline on the current match. The I-15 Editor-local keys paragraph and a table line cover Mod+B/I/U, undo and redo, and zoom: they belong to the focused rich-text surface, not the app table. | **Pass.** 19 checks: Mod+F opens the bar above the log, focused and named; "maps" gives 1 of 2; Enter and Shift+Enter, F3 and Shift+F3, and the bar's buttons all wrap; Alt+Enter is ignored; Mod+F again selects the query; No matches; Esc clears and returns to the composer; the document's find; Ctrl+K from the find field opens the palette; Esc returns to the page; Mod+F is consumed while the palette is open; mac ⌘G and ⇧⌘G; Mod+F does nothing in an empty pane. |
+| 8 | **Wording** | I-4: "Close" is separate from "Dismiss" (three external events), and Space is part of a live type-ahead prefix. I-9: opening the overlay focuses its filter. I-6: server switch covers panes, tabs, focus, drafts and the call. I-12: "entirely inside". I-15/I-14: ⌘⌥←/→ is recorded as a deliberate difference from browsers. | **Pass.** 22 checks: 21 header assertions (each wording fix, each council decision, the renamed row, and I-1…I-16 in order) plus the type-ahead behaviour ("set a" → Set a status message, with the menu still open). |
+
+### Final I-rule list (01g)
+
+I-1 Focus ownership · I-2 Mod+K and selection ownership · I-3 Links · I-4 Menus · I-5 One composer menu · I-6 Palette · I-7 Tab keys · I-8 Rail click · I-9 Directory (Chat tabs) · I-10 Message actions · I-11 Tabs · I-12 Thread line · I-13 Composer hit area · I-14 Panes: split, show, resize, closing, pane focus · I-15 Keyboard dispatch · I-16 Find (plus the normative shortcut table, Never bound and Known OS grabs).
+
+### Open items for Rust tests (mirrored from the header)
+
+1. Real Mac: ⇧⌘L reaches Edit ▸ Insert Link through `performKeyEquivalent:` with the "Search With Google" service on ⇧⌘L.
+2. Real Mac: ⌘W on an empty window closes it, and the File menu reads Close Window there and Close Tab otherwise. Aulora keeps running, a call continues, and reopening restores the layout.
+3. Real Windows with Microsoft Pinyin: Ctrl+Shift+F is grabbed; the search field, the palette's Search command and Ctrl+E all still open Search.
+4. Real hardware on every platform: every default binding reaches its command, and every "Never bound" key reaches the OS or IME.
+5. Non-US layouts (QWERTZ, AZERTY, Cyrillic, Option layers): layout labels, physical-key dispatch, relabelling on a live layout change.
+6. Real IME preedit (Japanese, Chinese, Korean) in a composer, the palette and the find field, including the call keys.
+7. The Settings ▸ Keyboard shortcuts UI: conflicts, persistence, and menus, tooltips and accessible names following a rebind.
+8. Content swap and the loading state, with focus waiting on the tab button.
+9. Draft persistence across tabs, duplicates, server switches and restart; Send never enabled early.
+10. Two views of one document: one model, separate selections and carets, Mod+K ownership per view.
+11. Server switch restores each server's layout, ratio, focus memory and history.
+12. Divider persistence and clamping on real resize; narrow-window rule 3.
+13. Thread-connector adjacency and clipping in the GPU path renderer under real resize and font fallback.
+14. Find over unloaded history, and performance on long conversations and documents.
+15. Screen readers (NVDA, Narrator, VoiceOver, Orca via AccessKit) speak the call toasts, the find count, the divider value, and pane and tab names.
+16. Real OS focus loss for menus and the read check; a real drag from the palette field onto the scrim.
+
+## BRIEF.md verification (01g)
+
+### Contrast (01g, WCAG 2.2 AA, computed)
+
+The 01e and 01f pairs hold. These pairs are new:
+
+| Pair | Ratio | Requirement |
+|---|---|---|
+| `text` on `surface-3` (find match, toast text, current-match underline) | 11.31 | 4.5 (3 for the underline) |
+| `ink` on `shade` (find match on paper, its underline) | 11.91 | 4.5 (3 for the underline) |
+| `text-muted` on `surface-1` (find count) | 7.73 | 4.5 |
+| `text-muted` on `bg` (find field placeholder) | 8.34 | 4.5 |
+| `control` on `chat` (toast border) | 4.42 | 3 |
+| `text-muted` on `chat` (loading line) | 7.37 | 4.5 |
+| `text-muted` on `surface-3` (split tooltip kbd) | 5.73 | 4.5 |
+
+### Font sizes: 6 (01g)
+
+- The six are still 12, 14, 15, 18, 20 and 36.
+- There are 35 `font-size` declarations (27 `--tiny`, 3 `--copy`, and one each of `--title`, `--sub` and `--ui`, plus 2 `inherit`) and 6 `font:` shorthands, all tokens.
+- Every text node's rendered size and weight are checked in 13 states, now including the find bar and the toast.
+
+### Weights (01g)
+
+- `font-weight`: 400 ×4, 500 ×8, 600 ×23, 700 ×2.
+- The one added weight is the toast's 600.
+- Static faces only.
+
+### 24px targets (01g)
+
+- 0 visible targets are under 24×24 in 14 states: the 12 states from 01f, plus the open find bar and the palette's Commands group.
+- The split button lost its 28px size once it gained a tooltip child. It is now sized explicitly.
+
+### Browser-only effects (01g)
+
+- There are 0 `backdrop-filter`, blend-mode, `filter:`, `blur(` or `font-variation` hits.
+- The only new transform is a 180° rotation of the "previous match" chevron.
+- There are 0 `style=` attributes in the source. Strip offsets, `--side-width` and clip rects are set by script at runtime.
+
+### Tokens (01g)
+
+- No raw hex appears outside `:root`, in either the CSS or the script.
+- There are no new tokens.
+
+### Detector (01g)
+
+- `impeccable detect` reports 16 findings, identical to 01f (diffed): nothing new.
+
+### Behaviour tests (01g)
+
+- Headless Chromium ran **453 checks: 453 pass, 0 fail, no page errors**, on three consecutive runs. The 01f suite had 293.
+- The script is `tests/01g.test.mjs`.
+- The 01f suite is carried over. Three checks changed with the rules:
+  - Shift-click from a single pane now opens a chat pane for Nina.
+  - `#chat-split` detaches Theo's left tab rather than hiding it.
+  - The `#doc-left` connector checks moved into (c), because the docked directory now hides the connector.
+- The palette-modality loop also covers Ctrl+F and F3.
+
+## Still open in 01g (honest read)
+
+- **Pane content is still one drawing per pane.** A new pane draws a conversation or a document. Board, GitHub, Calendar and Meetings show the loading state, because nothing in the mockup draws them. That is honest, but a reviewer clicking around will see "Opening Launch board…" stay up. For the same reason the mockup keeps one find query per pane, where the spec keeps one per tab.
+- **Stick is reachable but narrow.** With the lane threshold at "viewport minus one strip", Stick only happens when a row is within 28px of the viewport's height and crosses its top edge. The fixture has to shorten the log to show it. It is still the one allowed overlap, stated and tested.
+- **The toast and the hidden call state are mockup-level.** There is no real audio, and "Leave call" can't be undone without reloading (a hash change restores it).
+- **The divider ratio is stored once per window here.** The spec says per window and server, because server switching isn't drawn (open item 11).
+- **`rebind()` stands in for Settings ▸ Keyboard shortcuts.** The settings UI itself isn't drawn (open item 7).
+- **Everything platform-specific is checked with synthetic events and forced platforms** (`?mac`, `?win`, `?linux`, `?layout`), not on real hardware. Open items 1–6 are where that is settled.
+
+# 01g final fixes (freeze)
+
+Input: the final council check (Astra, Opus, DeepSeek) on `01g-ember-loam.html`. Output: the same file, edited in place and marked **FROZEN reference design · 16 December 2026 · changes need owner approval** on the header's first line. Changes from now on need the owner's approval.
+
+This pass is text-only on the Interaction spec (I-1 to I-16) and the open items. The only behaviour changes are the ones the new wording requires, and each is small. Visuals and screenshots are unchanged: the default, `#account`, `#palette`, `#chat-split` and `#single-pane` re-rendered at 1440×900 differ from the stored shots only by anti-aliasing noise in glyph edges and the animated waveform, and they look identical at 4×. No shot was re-rendered.
+
+## Blockers resolved
+
+| # | Finding | Resolution (where) |
+|---|---|---|
+| 1 | Shortcut collisions on non-US layouts (AZERTY Ctrl+− on Digit6; Ctrl+, producing `;` on Linux) | New **I-15 Layout resolution**. Every binding (app and editor-local, default or rebound) is resolved against the active layout before it is registered. Never-bound and reserved chords are compared by what the layout produces, and they take precedence. Collision precedence is: letters, then physical keys, then character-matched editor keys. A losing or reserved default is dropped for that layout, with no shortcut in its label, and the command stays reachable by pointer and palette. Rebinding refuses reserved chords, bindings with no modifier, Shift alone on text keys, and conflicts, editor-local ones included. Resolution runs again on a live layout change. The Never-bound list now says it compares produced chords. **Mockup:** `resolveKeys()` drops reserved chords per layout (`?linux&layout=fr` shows Settings without a shortcut), and `rebind()` makes the new refusals. |
+| 2 | Zoom matching (US `+` needs Shift) | I-15 Editor-local keys. Zoom in is Mod+= / Mod++ by produced character, plus numpad +, and the Shift the layout needs is ignored. Zoom out is Mod+− on the physical Minus key, plus numpad −. Reset is Mod+0 on Digit0, plus numpad 0. Editor-local commands are registry commands: they match only in a focused rich-text surface, they can be rebound, and they take part in every conflict check. Tab, rail and server digits are top-row only. **Mockup:** `match()` follows these rules. |
+| 3 | Narrow windows vs 400px panes | I-14 Resize: the pane minimum is min(400px, half the combined width). The aria bounds are the pixel minimum rounded inward and recomputed at every width; they lock at 50 when 400px can't fit. A window-resize clamp is temporary and never overwrites the stored ratio. New **I-14 Narrow**: the window's minimum width is 640px. The two-pane minimum is 640px of combined pane width (a 704px window, or 760px with the server list). Below it the split collapses to the focused pane; the other pane's tabs stay in All tabs under "Other pane", and the split comes back on widening. Narrow-window rules 3 and 5 now agree. |
+| 4 | ⌘W auto-repeat closing the window; call keys with no window | I-14 Nothing: Close Window fires only on a fresh press (`NSEvent.isARepeat` false). Native menu key equivalents go through I-15 and obey palette and menu modality. I-15 step 3: the call keys act "while Aulora is the active app". On macOS, Mute (⇧⌘M), Deafen (⇧⌘D) and Leave call are in a main-menu Call menu and in the Dock menu. |
+| 5 | Drafts in documents vs the Terms | Terms and I-6 Drafts: conversation drafts and read state are shared per destination. A document's pending-comment draft is per document view, so duplicate document tabs share the model but not pending comments. A draft is its text, its attachments and its reply target. Send enables on text or an attachment. |
+| 6 | Empty-pane wording | I-6 Shift+Enter / Mod+Shift+Enter (Jump and New tab) and I-8 Shift-click now say "(unless the pane is empty; see I-14 Empty)". I-14 Empty lists every destination-opening variant. With no current tab, the new tab becomes the pane's only tab. The mockup already behaved this way (`openInOtherPane`). |
+| 7 | App shortcuts while a menu is open | New **I-4 Commands**: the shortcut closes the menu with Close semantics, then runs. Mute and Deafen run without closing it. This writes down what the mockup already did. |
+
+Also: the Ctrl+E rationale is fixed. Ctrl+E is a Windows-only search alias because it is the Windows search-box convention. It is not a Linux OS grab, since GPUI doesn't read GTK key themes. The palette allow-list now names commands, not keys.
+
+## Test fix (8)
+
+Section 10 left the pointer over a tab. On a reused page, some Chromium builds deliver a `pointermove` at that position to the next document, which clears the default state's `.hovered` stand-in and breaks the thread-line checks (4 of 453 failed in one reviewer's environment). `go()` now opens a fresh page for every navigation, so no pointer position carries across. New checks cover layout resolution, rebind refusals, zoom and numpad matching, the FROZEN marker, the Ctrl+E wording and the open-item numbering. Two checks changed with the rules: the de/fr label check now runs as `?win` (Linux AZERTY drops Settings), and the Linux Ctrl+E label changed.
+
+Headless Chromium ran **476 checks: 476 pass, 0 fail, no page errors** on three consecutive runs.
+
+## Open items for Rust tests
+
+The reviewers' additions are merged into the existing 16, deduplicated, grouped (Platform and OS · Keyboard · Navigation, tabs, drafts · Panes and layout · Find) and renumbered: **25 items**. Three of them record decisions still to make rather than behaviour to verify:
+- closing the window during a call on Windows and Linux: tray or confirm (3);
+- a pointer or palette path for next and previous tab (13);
+- Find on Board, GitHub, Calendar and Meetings: no-op or feature search (25).
+
+# 01g owner decisions (post-freeze)
+
+On 16 December 2026 the owner decided the three open items that were product decisions rather than tests, and approved this amendment to the frozen `01g-ember-loam.html`. Later that day the owner answered the two tray questions left open under item 3 (last two rows). The FROZEN marker stays. The line below it reads **Amended 16 December 2026 with owner approval: items 3, 13, 25 decided; tray behaviour completed**.
+
+| Old item | Decision | Spec | Now tested by |
+|---|---|---|---|
+| 3: closing the window during a call (Windows, Linux) | The window closes. Aulora keeps running in the system tray and the call continues. The tray menu offers Mute, Deafen, Leave call, Show Aulora and Quit. Quitting during a call asks for confirmation. | New **I-14 Window**, next to the macOS ⌘W rule. I-15 step 3 names the tray beside the macOS Call and Dock menus. | Open item 3 (Rust) |
+| 13: next and previous tab had no pointer or palette path | "Next tab" and "Previous tab" are commands in the jump palette's Commands group. Each label shows the bound shortcut and follows the command registry. | I-6 Commands, I-7, the I-15 reachability rule (no exception left), and the shortcut table's Scope column. **Mockup:** `opt-16` and `opt-17` in the palette; Enter restores the return target, then runs `cycleTab`. | Open item 13 (Rust); 11 `owner 13` checks in the suite |
+| 25: Find on Board, GitHub, Calendar and Meetings | Find searches within the feature and filters what is on screen: board cards, pull requests and issues, calendar events, the meeting list. | I-16 Scope: the fields matched per feature, per-item count, next and previous in reading order, Esc and ×, focus return, and the filter's limits (no fetching, the feature's own filters untouched). | New open item 26 (Rust); the mockup draws none of these views |
+| 3 follow-up: Linux with no system tray (stock GNOME) | Closing the window during a call asks "Leave the call and close Aulora?". Cancel is the default button and the Esc action. Confirming leaves the call and quits. | **I-14 Window** rule 2 and the I-15 step 3 note. The same dialog covers a window close with the quit option on. | Open item 3: its "Decide:" is now test steps for the no-tray path (×, Alt+F4, the dash's close; Cancel, Esc and Enter keep the call; Leave and close exits) |
+| 3 follow-up: closing the window outside a call (Windows, Linux) | Aulora keeps running in the system tray so notifications keep arriving. Settings gets "Quit Aulora when its window closes" (off by default). Where no tray exists, closing quits. | **I-14 Window** rules 1 and 2, read when the window closes; tray detection (Windows `Shell_NotifyIcon` and `TaskbarCreated`; Linux `org.kde.StatusNotifierWatcher` with a registered host); losing the tray while the window is closed reopens it; the option is disabled and shown on when there is no tray; macOS keeps I-14 Nothing. | New open item 27 (Rust): the close rule outside a call and tray detection per desktop |
+
+The open items are now 27: old item 25 was split, so 25 covers Find in conversations and documents and 26 covers the feature views; 27 (a new "Window and tray" group) covers the close rule outside a call and tray detection. "Decide:" marks each question still open inside an item. There are three: whether the stored divider ratio is exactly 0.59 (21); whether the divider drag bar hides the connector (23); and a pointer path to Find in documents (25).
+
+These rules follow from the decisions but were not spelled out in them, so the owner should confirm them: Leave call from the tray leaves Aulora in the tray; Cancel is the confirmation dialog's default button; and Find in a feature view searches only the view's current items. The tray follow-up adds three more for confirmation: the rule is read when the window closes, not at startup; the tray menu outside a call shows only Show Aulora and Quit; and if the tray disappears while the window is closed, the window reopens so Aulora is never running invisibly.
+
+Headless Chromium ran **519 checks: 519 pass, 0 fail, no page errors** on three consecutive runs. That is 476 before, plus 11 palette checks and 12 spec checks for the first amendment, then 20 spec checks for the tray follow-up (19 tray rules and one check that neither tray question is still open). Five existing checks were updated to match the new text: the I-14 Window wording, the tray menu order, the I-15 step 3 wording, the amendment line and the open-item numbering (now 1…27).
+
+# Design-refiner pass on the 01g GPUI shell
+
+Input: the M0a GPUI port at `53bcdc38` (`rust/crates/ui-gpui`), judged against the frozen `01g-ember-loam.html` and against WCAG 2.2, Apple HIG, Fluent 2, Nielsen's heuristics and desktop conventions. 01g was not edited. Every value below comes from `rust/crates/tokens` and the 01g CSS. No new colors, sizes or weights were added.
+
+## Changes
+
+| Area | Change | Standard or rationale |
+|---|---|---|
+| Focus rings | `control()` and the paper sheet use `focus_visible`. A message row draws its inset ring only for keyboard focus. The row's surface 2 still follows focus within. | 01g `:focus-visible`, WCAG 2.4.7. Clicking no longer leaves a ring behind, as on macOS and Fluent. Keyboard focus still shows one. |
+| Icon hover | Icon buttons, tab close buttons, the server add button and Share now switch their glyph to `TEXT` on hover. GPUI SVGs keep their own color and don't inherit it, so before this the background changed but the glyph didn't. | 01g `button:hover { color: var(--text) }` with `currentColor` icons. Nielsen: visibility of system status. |
+| Action strip | Hover is surface 2 on the surface 3 strip, which was previously invisible. Buttons are square. Only the leading bottom corner is rounded, or both leading corners on the lifted strip. | 01g `.actions` and `.actions button:hover`. |
+| Reactions | Unpressed pills have no fill. The pressed pill has a `TEXT_MUTED` border and `TEXT`. Pills use semibold `RAIL_TEXT`, a 4px gap and the 8px radius. Hover is surface 3 with text, replacing an accent border 01g doesn't use. | 01g `.reactions .pill`. |
+| Reaction names | "Heart, 6, including you", "Flame, 3" and "Eyes, 2" replace the lowercase asset IDs ("heart, 6"). | 01g labels. WCAG 4.1.2 (name, role, value): the names read as words and say that the reaction is the user's own. |
+| Directory names | "design-review, call in progress" (while the call is on) and "studio-leads, private". The wave and lock were the only cues before. | WCAG 1.1.1 and 1.3.1. Matches the 01g labels. |
+| Directory rows | 12px icon gap. Medium base weight. Channel, @ and lock glyphs are 16px `TEXT_MUTED`, replacing 20px `RAIL_TEXT`. Group plus buttons are 28px. | 01g `.navrow`, `.navrow > .i` and the icon-button size rule. |
+| Channel header | Padding is 16px at the start and 12px at the end, with an 8px gap. The list toggle is a 28px button, muted when the list is collapsed and in text color when it's expanded. The trailing tools are one group with a 4px gap. The member count is a 12px pill with a 4px gap. It previously had a −8px margin that pushed the pin icon into the "12". | 01g `.panehead`, `.tools-end`, `.members` and `.toggle-list[aria-expanded]`. |
+| Call banner | Adds the 1px bottom border and a hover on Leave call. | 01g `.call` and the button hover. |
+| Timeline rhythm | Date rule: 16px above, 4px below and a 16px line box. The New rule is semibold and no longer takes 24px. Names and the time gutter use 20px line boxes. The slip is 12px below the copy. Replies are 28px high with an 8px leading outset. | 01g `.date`, `.new`, `.message h2`, `.gutter`, `.slip` and `.replies`. Mira's block now sits within 4px of the mockup instead of 3–8px off. |
+| Weights and copy | Names and the slip title are semibold (01g `h2`, `b` = 600), replacing bold. The slip meta now reads "PDF, 4.8 MB". | 01g base type and slip markup. |
+| Composer | 16px leading padding. The tool row has a −4px outset. The placeholder now starts at x = 329, as in 01g, instead of 325. | 01g `.compose` and `.compose .row`. |
+| Tabs | Inactive hover is surface 1 with text, replacing surface 3. The base weight is medium. The current tab in an unfocused pane uses `RAIL_TEXT`. The current tab covers the strip's bottom rule, so it joins its pane. | 01g `.tab`, `.tab.current` and `.tab:not(.current):hover`. |
+| Server column | 40px buttons around 36px monograms with an 8px gap. The current monogram uses text color. The add button is 40px with a 20px plus. The old note about an outlined add tile was wrong: 01g has none. | 01g `.server-list`. |
+| Drive header and toolbar | The crumb chevron is 12px and muted. Viewers overlap by 4px with a 2px surface 1 cutout, plus an 8px end margin. Share is muted, gets text color on hover and uses the 4px radius, replacing an invented accent-soft hover and the 8px radius. The pressed toolbar button uses `TEXT`, replacing `ACCENT_TEXT`. Paragraph is a 28px menu with 8px padding. Two rules now separate history, block style and inline formatting. | 01g `.crumbs`, `.viewers`, `.share`, `.tools` and `.rule-v`. |
+| Fixtures | `controls.txt` and `focus.txt` carry the five new names. The screenshot pointer moved from y = 513 to 525 so it stays on Theo's follow-up line, which is what EMBER-LOAM.md describes, after the rhythm changes moved that line down. | Keeps the manifest, the focus replay and the hover connector capture in step. No tab stop was added or removed. |
+
+## Left alone, deliberately
+
+- **Theo's line copy.** It reads "Can we test the offline maps…", where 01g has "…test offline maps…". The text is part of the seeded message fixture pinned by `messages.sha256`, which is copied into qualification evidence runs. Changing it would invalidate existing evidence.
+- **Theo's two lines in one row.** 01g has a head row and a grouped row. GPUI has one seeded row, so hover shades both lines. Splitting it changes the virtual list, the focus fixture and the row count.
+- **Add reaction on Nina's row.** 01g has none there. Removing it takes a tab stop out of the 603-step focus replay. That fixture change belongs with the reader pass, not a styling pass.
+- **Directory group headers.** In 01g they are disclosure buttons (`aria-expanded`). GPUI draws them as static text. Making them work adds collapse state and two tab stops. This is recorded as a gap in EMBER-LOAM.md.
+- **Accessible names that only differ in wording.** For example, "Channel actions" vs "More channel actions", "Search messages" vs "Find in conversation", and "Toggle conversations" vs "Hide conversation list". The GPUI names are accurate: Search messages really focuses title-bar search, because Find is deferred (I-16). They are also stable element IDs used by the tests and the replay.
+- **DM presence.** This pass used the AccessKit description and repeated the status in Theo’s name. The approved presence amendment below supersedes that behavior.
+- **The focus ring's gap.** It is painted in surface 1, not left transparent. A GPUI box shadow can't leave a transparent gap. On chat and rail backgrounds the difference is a 2px band one step darker.
+- **Glyph metrics.** Hinting, font widths, missing `letter-spacing: -0.02em` on headings, raster artwork and the read-only toolbar state all stay. EMBER-LOAM.md already lists these as renderer or fixture differences.
+
+## Pass 1 amendments approved and applied on 17 December 2026
+
+- **Tab close target.** Both renderers reserve 32 px for a 28 × 28 px button and a 4 px inset. The × remains 12 px. Hover and focus leave the title and neighboring tabs in place.
+- **Liv Chen’s status.** Both directories show Away and expose “Liv Chen, Away”. The crescent keeps its amber `#f5c565` fill under the `--away` and `AWAY` tokens.
+
+## Checks
+
+`cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo test --workspace --locked` pass, including the ignored offscreen screenshot test. `python3 -B -m unittest test_qualification` passes (94 tests). `bun run docs:check`, `python3 rust/qualify.py --check` and `(cd rust && python3 baseline.py --verify)` pass. The 01g browser suite reports 519 of 519. The `gpui-01g-{initial,switcher,server-list}` captures and comparisons were regenerated.
+
+# Design-refiner pass 2 on the 01g GPUI shell
+
+Input: `0e28e3bf..1d3f3f6b` (Astra's fixes after the first pass) at `1d3f3f6b`, judged against the frozen `01g-ember-loam.html` and against WCAG 2.2 AA. 01g was not edited. Every value below comes from `rust/crates/tokens` and the 01g CSS. Glyph colors were sampled from the committed 1440 × 900 captures, and the palette and account popover were captured temporarily for comparison (those captures are not committed).
+
+## Changes in pass 2
+
+| Area | Change | Standard or rationale |
+|---|---|---|
+| Disabled buttons | Forward and Send now draw their glyph in `TEXT_MUTED` at full opacity, replacing 50% opacity. Sampled: Forward `#626368` → 01g `#a2a3ac`; Send `#75767c` → 01g `#b0b1bb`. They stay out of the tab order and keep AccessKit `disabled`. | 01g `button[disabled] { color: var(--text-muted) }`. The disabled state is the missing hover and the AccessKit state, not a fade. |
+| Channels and Direct messages disclosures | The toggle fills the row up to the plus button and gets the shared surface 3 hover with text ink. The chevron is `TEXT_MUTED`, replacing `RAIL_TEXT`, and turns to text on hover with the label. | 01g `.group-head .listhead { flex: 1 }` and `button:hover`. The pointer target becomes the full 32px row, not just the label. |
+| Group-head plus buttons | Browse or create channels and New message use `TEXT_MUTED` glyphs (sampled `#b0b0b7` → 01g `#90919a`) with the same surface 3 hover. New `muted_button` shares `ink_button` with `tinted_button`. | 01g `.group-head > button[aria-label] { color: var(--text-muted) }`. |
+| Palette | The panel has no padding. The query is a 48px field, inset 8px, on surface 1, with a 4px radius and a `CONTROL` border that becomes `FOCUS` plus a 1px ring while the query has focus. The list has 8px side and bottom padding. Options are 36px, with an 8px inset, a 12px gap, the 4px radius and medium weight, and get surface 3 on hover as well as when selected. Meta is regular and muted. Group headings are semibold, muted, padded 8/8/4, with line height 1.4 and 4px between groups. The footer is a 36px strip with a top rule and 16px insets. The palette centres over the area right of the 64px rail, not the whole window. | 01g `.palette`, `.palette-field`, `.palette [role="listbox"]`, `[role="option"]`, `[role="presentation"]` and `.palette-foot`. Before this, rows sat 4px low and drifted by about 2.6px per group, so Documents sat 12px low. Now every heading lines up within 2px. |
+| Popover shadow | Menus and the palette use 0 8px 24px `SHADOW_RGBA`, replacing the action strip's 0 4px 8px. | 01g `.popover` and `.palette` `box-shadow`. |
+| Account header | 16px horizontal inset (the popover's 4px plus `.who`'s 12px), replacing 12px. Eli Rowan is semibold, replacing bold. | 01g `.account .who` and `b { font-weight: 600 }`. The portrait now sits at the reference x. |
+| Call banner | "Mira" is semibold, replacing bold. | 01g `.call b { font-weight: 600 }`. This was there before the splits. |
+| Monograms | The title-bar, switcher and server-column monograms use Space Grotesk 700, replacing DM Sans 700. | 01g `.monogram { font: 700 var(--tiny) var(--display) }`. |
+| Function size | The palette option row moved into `Shell::option` so `options` stays under 50 NLOC. | Codacy and Lizard limits. |
+
+## Left unchanged in pass 2
+
+- **Back history.** 01g seeds Back with "general" (`histOf(...).back.push(...)`) and disables Back once that history is used up. GPUI starts with no Back history, so Back is enabled but does nothing until you navigate, and it never disables. Matching 01g changes navigation behaviour and the history tests, not styling, and the initial Back state is part of the pinned `controls.txt` and focus replay. The same `disabled_button` will apply once history drives it.
+- **Read-only document toolbar.** Undo, Redo and the formatting controls are all disabled in the fixture. 01g disables only Redo. EMBER-LOAM.md already records this as a fixture difference.
+- **Popover row content.** The account status dots, device meta, separators, Settings shortcut and graphical switch, and the palette's option icons, portraits, badges, meta text and keycaps, need richer menu `Item` data. EMBER-LOAM.md lists them. Geometry that doesn't depend on that content now matches.
+- **Disclosure collapse.** 01g draws both group heads as `aria-expanded="true"` and never collapses them. GPUI collapses each group per tab, which the 01g semantics allow. Collapse is not stored across restarts (open item 20).
+- **Comparison file sizes.** The regenerated comparisons are a pixel-exact `hstack` of the 01g browser shot and the new GPUI capture (checked by raw-pixel hash). They are about 20 KB larger than the last ones only because of PNG encoder settings.
+
+## Pass 2 amendments approved and applied on 17 December 2026
+
+- **Disabled ink.** Back and Forward use muted ink when enabled and `CONTROL` (`#878791`) when disabled. The same disabled ink applies to empty-draft Send, Redo and all read-only formatting controls in 01g and GPUI.
+
+## Checks for pass 2
+
+`cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo test --workspace --locked` pass, as does the ignored offscreen screenshot test. `python3 -B -m unittest test_qualification` passes (96 tests). `bun run docs:check`, `python3 rust/qualify.py --check` and `python3 rust/baseline.py --verify` pass, and the D10 baseline is still `0bd1208d`. The 01g browser suite reports 519 of 519. All 28 inputs pinned in `rust/evidence/m0a/inputs.txt` hash-verify unchanged, so nothing was re-pinned, and `messages.sha256` and the generator are untouched. Lizard (1.26.1) finds no function over 50 NLOC. The only file over 500 lines is the pinned `examples/summarize.rs` (548), which this pass didn't change. The `gpui-01g-{initial,switcher,server-list}` captures and comparisons were regenerated.
+
+# Design-refiner pass 3 on the 01g GPUI shell
+
+Input: `28cde908..f9c266d7` at `f9c266d7`. That range adds seeded Back history, the read-only toolbar that disables only Redo, and separate focus targets for duplicated roadmap views. It is judged against the frozen `01g-ember-loam.html` and WCAG 2.2 AA. 01g was not edited. Every value comes from `rust/crates/tokens` and the 01g CSS. Glyph colors are the brightest pixel per control in the committed 1440 × 900 captures.
+
+## Changes in pass 3
+
+| Area | Change | Standard or rationale |
+|---|---|---|
+| Toolbar glyphs | Undo, Redo, the Paragraph chevron, Bold, Italic, Underline, Insert link, Bulleted list and the Read only lock use `TEXT_MUTED`, replacing `RAIL_TEXT`. Bold stays `TEXT` while pressed. Sampled Undo `#c4c4cc` → `#b0b1bb`, which is the 01g value. | 01g `.tools { color: var(--text-muted) }` with `currentColor` icons. |
+| Toolbar hover | The enabled buttons now switch their glyph to `TEXT` on hover, as well as the surface 3 fill. Before this, only the fill and the Paragraph label changed. Redo and the lock status have no hover. | 01g `button:hover { color: var(--text) }`. This is the pass 1 icon hover fix, applied to the buttons this range enabled. |
+| Back and Forward | When enabled, Back and Forward use `muted_button` (`TEXT_MUTED` ink with the shared surface 3 and `TEXT` hover), replacing `RAIL_TEXT`. Sampled Back `#adadb4` → `#9c9da6`, the same as disabled Forward, because in 01g they are both `#a2a3ac`. The difference shows on hover and in the disabled state. | 01g `.window { color: var(--text-muted) }`. |
+| Insert link announcement | The announcement is a polite status node with no visible toast. Only the call keys (Mute and Deafen) still draw the toast. Before this, Insert link drew the call toast in the bottom-right corner for 3 seconds. `Shell::announce` takes a `toast` flag, and the toolbar test checks both cases. | 01g announces Insert link through the visually hidden `#announce`. Its toast is only for Mute and Deafen. |
+| Function size | The toolbar glyph moved into `format_icon`, so `format_button` is 43 NLOC instead of 48. | Codacy and Lizard limits. |
+
+## Left unchanged in pass 3
+
+- **Back announcement.** 01g announces "Opened general" when Back navigates. GPUI moves focus to the composer, which screen readers announce, and it makes no navigation announcements anywhere. Adding one only for Back would make navigation inconsistent. EMBER-LOAM.md I-1 already says announcements need reader testing.
+- **Toolbar name.** The toolbar is named "Document formatting", where 01g says "Formatting". It is unchanged in this range, and its name is part of the pinned `controls.txt`.
+- **Paragraph popup.** In both 01g and GPUI it says it has a listbox popup but opens nothing and has no `aria-expanded`. GPUI matches 01g, so that stays.
+- **Drive header ink.** Comments and Document options still use `RAIL_TEXT` (sampled `#bbbbc3`, where 01g is `#b0b1bb`). This range changed only their IDs, so they belong to a later pass.
+- **Duplicated roadmap views.** Each view has its own paper, anchor, task, header, toolbar and zoom IDs. Its paper and anchor focus rings are the existing paper and control rings. Tab order runs from the paper to that view's anchor, and the thread link works in both directions within a leaf. Nothing needed to change. The tests cover this.
+- **Insert link wording.** "Insert link on the selection" matches 01g's message for a selection, and the fixture always has one.
+
+## Pass 3 amendments approved and applied on 17 December 2026
+
+- **Read-only formatting.** The reference opens in Editing. Append `?readonly` for the GPUI roadmap state. Both show Read only and disable all eight controls, including Undo and Redo. The group and every button explain “Read only. Editing isn't available for this document.” Insert link stays silent.
+- **Toolbar focus.** Formatting is the sole horizontal toolbar. Tab enters at Undo on first use. Left and Right wrap through every item, including disabled items. Home and End jump to the edges. Re-entry restores the last enabled item in Editing or the last visited button in Read only. Message actions and the composer keep their individual stops because 01g gives neither a toolbar role. The 611-step replay includes a round trip through disabled Redo.
+
+## Checks for pass 3
+
+`cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo test --workspace --locked` pass, as does the ignored offscreen screenshot test. `python3 -B -m unittest test_qualification` passes (100 tests). `bun run docs:check`, `python3 rust/qualify.py --check` and `python3 rust/baseline.py --verify` pass, and the D10 baseline is still `0bd1208d`. The 01g browser suite reports 519 of 519. None of the 28 pinned inputs changed, so nothing was re-pinned. `inputs.txt` still points at `70b0c598`, and `messages.sha256` and the generator are untouched. `gpui.txt` was refreshed from the new build in a separate evidence-only commit, as the runbook requires after a shell change, and then `qualification_inputs.py --verify` passes. Lizard 1.26.1 finds no function over 50 NLOC. The only file over 500 lines is the pinned `examples/summarize.rs` (548), which this pass didn't change. The `gpui-01g-{initial,switcher,server-list}` captures and comparisons were regenerated. Each comparison half matches its source capture by raw-pixel hash.
+
+# Design-refiner pass on the 01g amendments
+
+Input: `fc2bcdd5..af38d8bd` at `af38d8bd`. This range applies the five owner-approved amendments to `01g-ember-loam.html` and the GPUI shell. The pass reviews only those amendments and any regressions they caused. It checks the mockup and GPUI against each other and against WCAG 2.2 AA and the WAI-ARIA APG toolbar pattern. Colors come from `rust/crates/tokens` and the 01g CSS. Glyph sizes were compared on crops of the committed 1440 × 900 captures.
+
+## Amendment review
+
+| Amendment | 01g and GPUI | Standard |
+|---|---|---|
+| Tab close target | Both draw a 28 × 28 px button (`--s7`, `s(7)`) with a 4 px inset inside the reserved 32 px slot. The × stays 12 px. | Meets WCAG 2.5.8 without the spacing exception. |
+| Away status | Both show Away and name the row “Liv Chen, Away”. The crescent uses `#f5c565` from `--away` and `AWAY`. GPUI drew the visible Away in tiny type, smaller than the 01g label. Fixed below. | — |
+| Disabled ink | `CONTROL` (`#878791`) gives 5.0:1 on BG, 4.63:1 on the surface 1 toolbar, 4.42:1 on Chat and 4.14:1 on surface 2. Enabled muted ink is 7.73:1 on surface 1, and the two inks differ by 1.67:1. Disabled controls get no hover fill, no pressed fill and no ink change, but keep the focus ring. | WCAG 1.4.3 and 1.4.11 exempt disabled controls. Even so, the Paragraph text passes 4.5:1 and every glyph passes 3:1. |
+| Read-only formatting | Both disable all eight controls (`aria-disabled`, AccessKit `disabled`), keep them focusable and give the toolbar and each button the description “Read only. Editing isn't available for this document.” 01g also sets the toolbar `title`, so pointer users get the reason as a native tooltip on any button. GPUI draws no tooltips anywhere in the shell, and the visible lock and Read only status give the same information. In Read only, Ctrl+K opens Jump from the paper or toolbar even with selected text. Insert link and Ctrl+Shift+L stay silent. | APG: disabled toolbar items stay focusable. |
+| Roving focus | Both use `aria-orientation="horizontal"` and one Tab stop. Left and Right wrap, Home and End jump to the ends, and modified keys pass through. Re-entry restores the last enabled item in Editing (01g only) or the last visited item in Read only. Both start at Undo. | Matches the APG toolbar pattern. Wrapping and remembered focus are both optional behaviors that the pattern recommends. |
+
+## Changes in the amendment pass
+
+| Area | Change | Standard or rationale |
+|---|---|---|
+| Liv's Away label in GPUI | `label("Away")` replaces `tiny("Away")`, so the word takes the row's body size, weight 500 and `RAIL_TEXT`, which the 01g `.end` span inherits from `.navrow`. | Fidelity with amendment 2. The approved 01g text inherits the row font and is not tiny. |
+| Redo shortcuts in Editing | `renderKeys` now skips only controls inside a read-only `.tools`, not every `aria-disabled` control. In Editing, Redo keeps `aria-keyshortcuts` (Ctrl+Y and Ctrl+Shift+Z), as it did before the amendment and as disabled Forward and Send still do. The toolbar sets `data-readonly` before the first `renderKeys` call, so the registry skips all formatting shortcuts, including the Ctrl+K alias. A browser check covers Editing. | This regression came from amendment 4. I-15 has every label and `aria-keyshortcuts` read from the registry, and the shortcut stays the same while the command is unavailable. |
+
+## Left unchanged in the amendment pass
+
+- **Bold in Read only.** Bold is still exposed as pressed but drawn without the pressed fill, as the approved amendment's CSS and GPUI both specify. No information is hidden from assistive technology, so WCAG 1.3.1 is met.
+- **Repeated reason.** A reader hears the read-only reason on the toolbar and again on each button. The reason reaches the user wherever they land, and the approved amendment requires both.
+- **Re-entry after Redo in Editing.** Returning focus to the last enabled item instead of Redo is a deliberate amendment choice. APG allows either.
+
+## Presence wording approved and applied on 17 December 2026
+
+The owner approved using the accessible name alone for direct-message presence. Both 01g directories and GPUI use “Mira Solen, Online”, “Theo Park, Online, 1 direct message”, “Nina Vale, Online” and “Liv Chen, Away”. When Theo’s unread count clears in 01g, the name becomes “Theo Park, Online”. The browser checks and GPUI manifest reject a duplicate description. Both versions name the account button “Eli Rowan, Online. Account and status”, matching the status menu.
+
+## Read-only roadmap follow-up
+
+Only an editable document with selected text can claim Ctrl+K for Insert link. The browser tests check for selected text before each Ctrl+K press and confirm that Jump opens from both the read-only toolbar and the document. The two checklist items expose their original checked states, skip Tab and ignore clicks and Space, matching GPUI.
+
+## Checks for the amendment pass
+
+The 01g browser suite passed 550 of 550 checks in three consecutive runs. Rust formatting, Clippy with warnings denied, workspace tests and all 101 Python qualification tests passed. The offscreen test reproduced all three committed GPUI captures byte for byte. Both Xvfb smoke runs reached frame 120.
+
+The controls, focus sequence and reader protocol changed. `inputs.txt` now pins all 29 inputs to `7bd7dcf1`. The GPUI report records build `408a8519` against that pin. D10 remains at `0bd1208d`. The generator, `messages.sha256`, IME corpus, replay trace and assets are unchanged. `directory.rs` has 193 lines.
+
+`bun run docs:check`, `python3 rust/qualify.py --check`, `python3 rust/baseline.py --verify` and `python3 rust/qualification_inputs.py --verify` passed.
+
+# Design-refiner pass on M0b live mode
+
+Input: `977ffd22..00c7b5ff` at `00c7b5ff`. This pass covers only the user-facing states that M0b added in live mode, where `M0B_ORIGIN` is set. Offline fixture mode is unchanged, and the offscreen test reproduces the three committed `gpui-01g-*` captures byte for byte. 01g defines none of these states. Its nearest patterns are the muted typing line above the composer, the polite `#announce` region with its toast, and per-message metadata beside the author name. The new states reuse those patterns with `TEXT_MUTED`, `DANGER` and `ACCENT_TEXT` from `rust/crates/tokens`, and they add no new chrome. They were also checked against WCAG 2.2 AA, Apple HIG and Fluent sending and failure patterns, and Nielsen heuristics 1 (visibility of system status) and 9 (help users recover from errors).
+
+## M0b live states as found
+
+| State | Before this pass | Problem |
+|---|---|---|
+| Sending | The optimistic row looked the same as a confirmed one. | Status was invisible (heuristic 1). |
+| Queued before a session | Send cleared the composer, but no row appeared until the worker connected. | The message seemed to vanish. |
+| Confirmed copy | It was deduplicated, but the row had no state to clear. | — |
+| Rejected | A toast said "Message rejected. Check the session or operation ID." The row stayed and looked sent. | System jargon, no named message and no recovery (heuristic 9). |
+| Connection | Nothing. The fixture line "Mira is typing…" stayed on screen in live mode. | False status, and no offline or reconnect signal. |
+| Denied | "Access denied" toast, then an empty timeline. Send stayed enabled, and sends went nowhere. | No lasting explanation, and the composer still accepted messages. |
+| Gutter | Every live row showed "Live" where 01g shows a time. | M0b rows have no timestamp, so the text was a placeholder. |
+| Snapshot after a gap | `Reset` cleared optimistic rows that were still waiting. | Unsent messages disappeared until acknowledged. |
+
+## Changes in the M0b live pass
+
+| Area | Change | Standard or rationale |
+|---|---|---|
+| Per-message state | Tiny muted "Sending…" or "Waiting to send" sits beside the author name. A rejected message shows "Not sent" in `DANGER` and a "Try again" button. Confirmed messages show nothing. | HIG Messages ("Not Delivered" on the message) and Fluent/Teams ("Sending", "Failed to send" per message). 01g puts message metadata on the name line. |
+| Try again | Resends the same text under a new operation ID, because a rejected ID is final. The row keeps its place and moves to Sending. Focus moves to the message because the button leaves. The target is 24 px tall inside the 20 px name line. | Heuristic 9. WCAG 2.5.8 target size and 2.4.3 focus order. |
+| Immediate row | Send inserts the row at once, before the worker has a session. The worker's echo and the confirmed event reconcile it in place. Rows still waiting survive a snapshot, and saved outbox operations reappear after the snapshot on restart. | Heuristic 1. No reordering or loss on reconnect. |
+| Storage stall | After two failed queue reads, affected rows say “Waiting for storage…” and the status line explains automatic recovery. After ten seconds the line turns red and asks the user to check storage. Recovery is announced when messages are waiting. See [the stalled queue](shots/gpui-m0b-stalled.png). | WCAG 4.1.3. The status text distinguishes queued messages from an unconfirmed save. |
+| Connection line | In live mode, "Connecting…", "Offline. Trying to reconnect…" or a lock icon with "You don't have access to this channel" replaces the fixture typing line. It is empty when online, and its height is fixed, so nothing moves. | Heuristic 1. It reuses 01g's status-line slot and type. |
+| Announcements | The polite region and toast say "Connection lost. Messages will send when you reconnect.", "Back online", "Message not sent. Use Try again on the message to resend it." and "You don't have access to this channel". They announce on transitions only, never on each retry, and never on the first connection. Too long and queue full each get their own message. | WCAG 4.1.3 status messages. The errors name the problem and the recovery. |
+| Accessible names | A live row is named "Mira Solen, sending. …", "…, waiting to send. …" or "…, not sent. …". A confirmed row is named "Mira Solen. …". | WCAG 1.3.1 and 4.1.2. List navigation reads the state with the text. |
+| Denied composer | Send is disabled, and Enter announces the denial instead of queuing. | Error prevention (heuristic 5). |
+| Gutter | Live rows leave the gutter empty instead of showing "Live". | M0b rows have no timestamp to show. |
+| Tokens | Contrast tests now cover `DANGER` and `ACCENT_TEXT` on surface 3, the hovered or focused message fill. | WCAG 1.4.3. |
+
+`chat.rs` is a pinned qualification input, and the name-line hook lives there. The one-call change returns nothing in fixture mode. The inputs were re-pinned in a separate commit after this one, as `rust/README.md` requires. `gpui.txt` was then refreshed in an evidence-only commit.
+
+## Left unchanged in the M0b live pass
+
+- **Fixture chrome in live mode.** The call banner, member count, channel list and hover action strip (React, Reply, More actions) are still fixtures. The runbook says the surrounding UI remains fixtures, and this pass covers only the states M0b added.
+- **No timestamps.** The protocol row has no time. The local receive time would be wrong for snapshot rows, so nothing was invented.
+- **No text dimming on pending rows.** Many clients fade pending text, but that would drop body copy below 4.5:1. The label beside the name carries the state instead.
+- **Measurement path.** The `insert`, `visible` and `screen` diagnostics and the Xvfb frame marker are unchanged. A confirmed copy still logs nothing, so the M0b reducer's one-insert-per-ID rule holds.
+
+## Owner proposals from the M0b live pass
+
+1. **Discard for a failed message.** Try again is the only recovery. Removing the row would need a timeline splice and renumbered stable IDs, so a "Delete" next to Try again is left for a later milestone.
+2. **Read-only composer after a denial.** The composer stays visible but no longer sends. Fluent and Slack replace it with a notice such as "You can't post in this channel". 01g should define that state before GPUI draws it.
+3. **Add the states to 01g.** If the owner adopts these states, 01g should add a sending row, a failed row and an offline line so the reference stays the source of truth.
+
+## Checks for the M0b live pass
+
+`cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo test --workspace --locked` pass. The server integration test ran against a disposable Postgres 17.11 container. Five new live-state tests drive a scripted client. They cover the optimistic row and its reconciliation, a failure followed by Try again, a snapshot that keeps waiting messages, connection announcements, and a denial that blocks sending. `python3 -B -m unittest test_qualification` passes (101 tests). `bun run docs:check` and `python3 rust/baseline.py --verify` pass, and D10 is still `0bd1208d`. The 01g browser suite reports 550 of 550. Measured function sizes stay under 50 NLOC, and no changed file exceeds 500 lines. The offscreen test wrote `shots/gpui-m0b-{connecting,delivery,stalled,offline,denied}.png` from a scripted connection.
+
+# Design-refiner pass on live unread and jump-to-latest
+
+This pass reviews the live reading behaviour added in `4d87af2b..10316454`: a preserved reading position, the unread count, the New line, the jump-to-latest control, coalesced announcements, rows that never take focus, and manual retries at the tail. It checks them against 01g, Apple HIG, Fluent, Slack/Discord-class chat, WCAG 2.2 AA and Nielsen's heuristics. See [the unread state](shots/gpui-m0b-unread.png) and [the New line](shots/gpui-m0b-divider.png).
+
+## What 01g defines for unread and jump
+
+- **The New line.** `.new` is a 1px `--accent` rule with a semibold tiny "New" label in `--accent` at the right end. It ends a message group. GPUI's live divider calls the same `rule(true)` that draws the fixture's New line, so it matches 01g and adds no new drawing code. It sits above the first unseen message.
+- **The read rule.** "The New line is drawn on first view in either pane, and stays until that conversation is left."
+- **The Ember rule.** Ember is for focus and for things addressed to you, plus the New line. Plain unread is graphite, the text color.
+- **No jump control.** 01g has none. The closest patterns are the typing line (tiny, muted, in the row above the composer) and the elsewhere chip (a low-key chip that keeps a number beside its label).
+
+## Changes in the live unread pass
+
+| Area | Change | Basis |
+|---|---|---|
+| Jump control color | The "N new messages ⌄" label is `TEXT` (graphite) instead of `ACCENT_TEXT`. Hover changes only the fill, from surface 2 to surface 3. | 01g's Ember rule: these are other people's ordinary messages, not mentions. Ember now marks only the New line and focus here. `TEXT` on surface 2 and surface 3 passes 4.5:1, and the token tests cover the surface-3 pair. |
+| New line persistence | Reading, by scrolling to the bottom or using the jump control, clears the count but no longer removes the New line. It stays until the conversation is reset or left. A new unread run, which starts after the previous one was read, moves the line to its first message. | 01g read rule. Slack and Teams keep the "New messages" line after a jump, so the reader can see where the run began (heuristic 6, recognition over recall). Removing it also shifted content under a reader who had just caught up. |
+| Count cap | The label and announcement say "1 new message", "N new messages" up to 99, then "99+ new messages". | Badge convention in Slack, Discord, Teams and iOS. It keeps the status-row control a stable width. The visible text starts the accessible name ("99+ new messages. Jump to latest"), which meets WCAG 2.5.3, Label in Name. |
+
+Only `chat/live/arrivals.rs` and its tests changed. `chat.rs`, the qualification inputs and the fixture drawing are untouched. The three `gpui-01g-*` screenshots and the other five M0b screenshots were re-captured and are byte-identical. `gpui-m0b-unread.png` and `gpui-m0b-divider.png` were re-captured for the graphite label.
+
+## Left unchanged in the live unread pass
+
+- **Placement.** The control sits right-aligned in the fixed 32 px status row above the composer, aligned to the composer's 24 px inset. It is part of the layout, not floating, so it never covers the composer or the last message, and showing it moves nothing. This works where a floating pill over the timeline (Discord, Teams) would cover the last line.
+- **Name, role and keyboard.** It is a button named "N new messages. Jump to latest", drawn with 01g's shared control focus ring (4 px Ember, 2 px surface gap). It comes just before the composer in the tab order, so Shift+Tab from the composer reaches it. Enter or a click scrolls to the end and returns focus to the composer, which matches Slack. It is 24 px tall, which meets WCAG 2.5.8, and wider than that.
+- **Announcements.** "N new messages" is spoken once per one-second batch in a polite status region. Your own messages are never counted or announced. A burst is one announcement, never one per row, which meets WCAG 4.1.3 without chatter. Wording names the count only, because the region speaks for the conversation in view.
+- **When the count clears.** The count clears when the reader reaches the bottom by any means, because the 8 ms poll checks the pinned position, or when they use the control. Arrivals while pinned follow the tail and are never counted.
+- **Focus.** Live rows never take focus, and a manual retry moves its existing focus handle to the tail. Both are correct and unchanged.
+- **Divider placement on jump.** The line sits above the first unseen message and stays put when the reader jumps or scrolls down, as above.
+
+## Owner proposals from the live unread pass
+
+1. **Separator semantics for the New line.** 01g gives `.new` `role="separator"` and the name "New messages". GPUI's shared `rule()` has neither, in the fixture or in live mode, and it lives in the pinned `chat.rs`. A future pass could add the role and name, or prefix the first unseen row's name with "New messages." so list navigation reads it. Either needs a re-pin.
+2. **An Ember count when the run mentions you.** If a run includes an @mention, the 01g Ember rule would allow an Ember count badge beside the label. M0b has no mention data, so this waits for it.
+3. **Add the control to 01g.** If the owner adopts it, 01g should draw the jump control in the typing row, with its graphite style and 99+ cap, so the reference stays the source of truth.
+4. **Window focus in the read rule.** 01g marks a conversation read only while the window has OS focus and nothing modal covers it. The live count clears on position alone. Applying the full read rule needs window-activation state, which M0b doesn't model yet.
+
+## Checks for the live unread pass
+
+These pass: `cargo fmt --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked` with the ignored offscreen screenshot tests, `python3 -B -m unittest test_qualification` (101 tests), `bun run docs:check` and `python3 rust/baseline.py --verify`. D10 is still `0bd1208d`.
+
+There are two new live tests. One checks that the New line outlives reading and moves with the next unread run. The other checks the count wording and the 99+ cap. The burst test now expects the New line to stay after the keyboard jump. Lizard 1.26.1 finds no function over 50 NLOC in the changed files, and both changed files are under 200 lines.
+
+None of the qualification inputs changed, so nothing was re-pinned and `inputs.txt` still points at `e4d04c09`. The shell build changed, so `gpui.txt` was refreshed in a separate evidence-only commit, after which `qualification_inputs.py --verify` passes.
+
+The M0b evidence is bound to `0a6990d2`, and `crates/` is an M0b input tree, so `m0b/provenance.py --verify` reports it as stale until the Xvfb and supplemental M0b evidence is recorded again on this build.
+
+The 01g browser suite reported 546 of 550 in two runs on a loaded host (load average 15 to 23). The same four pointer-timing checks failed both times: 11, the resting-pointer stand-in, and 16, three thread-line hover checks. This pass didn't change `01g-ember-loam.html` or its tests.
+
+## Live reading and Chromium verification on 18 December 2026
+
+The GPUI tests on `b1913a37` cover the changes below. The measurement
+commit `5ebc6ec2` adds the GPUI results with the same build inputs.
+
+- Design keeps the first unseen message when arrivals or a reconnect
+  occur while away. On return, the New line and the count share that
+  history. Leaving the last displayed Design view removes the line.
+  In a collapsed split, only the focused pane is displayed.
+- At the bottom, the list follows new messages. With unmeasured history,
+  the final row must be fully inside the viewport or keyboard-focused.
+  A single visible pixel leaves the scroll anchor alone.
+- An automatic scroll waits for the message body's paint bounds to
+  intersect the content mask. An arrival above a backlog of pending
+  or failed rows keeps its count until painted. Jump to latest reveals
+  the first such unread row so the user can read it above the backlog.
+- An acknowledgement places a local row at its server sequence even
+  when the echo is missing. The next snapshot can prune that row like
+  any other committed history. Only the stream advances the read history.
+
+**Backlog proposal for owner review.** Keep every queued and failed row
+available for now. If long queues interfere with reading, consider a
+collapsible summary with separate waiting and failure counts, keyboard
+access to individual failures and retry, and an announcement on each
+change of state. No cap or collapse was introduced in this pass.
+
+The unmodified 01g suite passed **550/550** with Playwright driving the
+full Chromium executable (159.0.8154.6, Linux, headless, 1440 × 900).
+The separate Chromium Headless Shell of the same version passed 547/550
+and then 546/550. Both shell runs missed the three section 16 checks for
+the connector path, tick and anchor ring. The second also missed the
+section 11 resting-pointer stand-in. Neither executable logged page errors.
+
+A fresh-page event probe repeated three times per executable. In each
+shell probe a trusted pointer move at (0, 0) cleared the simulated hover
+on `offline-maps` before the assertion. In all three full Chromium probes
+the stand-in remained and there was no such move. That difference
+explains why the shell can lose the initial hover and its thread styling.
+The fixture and assertions were unchanged.
+
+# Design-refiner pass on live reading, 18 December 2026
+
+Input: `4247f905..e8180cf6` at `e8180cf6`. This pass reviews how live mode marks messages read. It covers the New line across reconnects and snapshots, hidden and collapsed panes, unread rows behind a pending backlog, the pinning threshold, the graphite count and its 99+ cap, the jump control, polite announcements, and sequence ordering. The reference points are 01g's read and Ember rules, Slack, Teams and iMessage conventions, Apple HIG, Fluent 2, WCAG 2.2 AA and Nielsen's heuristics.
+
+**No code changed in this pass.** `rust/evidence/m0b/inputs.txt` pins the `crates` tree, so any edit under `rust/crates` makes `m0b/provenance.py --verify` fail with "stale M0b input trees". The fixes would then need a new M0b Xvfb and supplemental recording, which this pass may not trigger. The four defects below are therefore recommendations for the next change that re-records M0b. Each one was reproduced with a throwaway test against `e8180cf6`, and the test was deleted afterwards.
+
+## Defects found and left for the next M0b recording
+
+| # | Severity | Where | What happens | Expected | Recommended fix |
+|---|---|---|---|---|---|
+| 1 | Medium | `rust/crates/ui-gpui/src/chat/live/arrivals.rs:160-166` (`update_conversation`) | The reader is scrolled up, a message arrives, and they leave Design and come back without reading it. The status row still says "1 new message", but the New line is gone (`first` is `None`, unread is 1). The line only comes back if another message arrives. | 01g draws the New line "on first view in either pane". Slack and Teams draw "New messages" above the oldest unread message whenever you open a conversation that still has unread messages. A count that points to no line breaks heuristic 4 (consistency) and 6 (recognition). | When the conversation goes from hidden to shown and `first` is `None`, set `first` to the oldest unread message. Leaving still clears a read run's line, so `collapsed_pinned_duplicate_cannot_read_or_hold_the_divider`, which checks `first` while away, stays valid. Add a return-with-unread test. |
+| 2 | Medium | `chat/live/reconcile.rs:142-146` → `arrivals.rs:239-254` (`incoming_row`) | A message from the signed-in author that was sent on another device and arrives fresh is counted, gets the New line above it, and is announced as "1 new message". The live unread pass recorded that "your own messages are never counted or announced", but that only holds on the device that sent the message. | Slack, Teams and iMessage never mark your own messages unread on any device. Slack also treats posting as having caught up. | In `incoming_row`, skip counting, the divider and the announcement when `row.author == client.author`. Optionally, also mark earlier unread messages read, because sending implies the reader has caught up. That is a product decision, listed under owner proposals. `duplicate_views_share_read_position_until_the_last_leaves` and `overlapping_snapshot_keeps_anchor_focus_divider_and_pending_speech` use a `mira` "Other device" row as an unread arrival. Change that row's author to `theo` so the tests still check the same reading behaviour. |
+| 3 | Medium (accessibility) | `arrivals.rs:254` (`live.arrivals.announce`, called unconditionally) | With General in view, or after a server switch, a Design arrival still announces "1 new message" in the polite region. The wording only works for the conversation in view, so a screen reader user hears that General has a new message. | WCAG 4.1.3 requires a status message to report a status accurately. Slack and Teams only announce messages from the conversation in view. Other conversations update their sidebar badge and send a notification. | Announce only while Design is shown in a displayed pane, which `showing_design` already computes. Alternatively, name the channel when it is not in view ("1 new message in Design"). The first option matches 01g, where the sidebar's unread state carries conversations not in view. |
+| 4 | Low | `arrivals.rs:106-117` (`Timeline::pinned`) | When history is unmeasured, `is_scrolled_to_end()` returns `None`, so the fallback requires the whole final row inside the viewport. A final row taller than the viewport (a long paste, or any message in a short split pane) can never meet that. A reader scrolled exactly to its bottom edge (bottom 294 px = viewport bottom 294 px) is not pinned, so the next arrival does not follow and is counted as unread. | Chat apps follow when the end of the conversation is visible, whatever the row's height. | Pin when the final row's bottom edge is inside the viewport: `b.bottom() > viewport.top() && b.bottom() <= viewport.bottom()`. A single pixel of the row's top still does not pin, so `one_pixel_of_last_row_does_not_pin_or_mark_read` passes unchanged. Add a tall-row test. |
+
+## Kept deliberately
+
+| Behaviour | Decision and reasoning |
+|---|---|
+| The New line survives reconnects and snapshots | Kept. `Reading::retain` keeps the line on a surviving message and moves it to the first remaining unread message when the server drops it. That matches Slack's behaviour after a reconnect and the 01g read rule. |
+| Hidden tabs, inactive servers, detached views and the unfocused pane of a collapsed split cannot mark messages read | Kept. Only content on screen counts as read (Teams, Slack, 01g). The count and the first unseen message are shared per conversation, so any displayed duplicate view reads for all of them. The last displayed view to leave removes the line. That fits the 01g rule "stays until that conversation is left". |
+| Unread rows behind a pending or failed backlog stay unread until painted | Kept. A painted message body inside the content mask is the only evidence the message was seen. Automatic following is a scroll request, not proof that the message appeared. This prevents silent false reads. |
+| The jump control scrolls to the first unpainted unread message above a backlog, not to the tail | Kept, as recorded in the 18 December entry. It reveals the newest message from others, which is the one the reader cares about. The accessible name "Jump to latest" is slightly loose in this case but stays truthful. A backlog summary is still an open owner proposal. |
+| A single visible pixel of the last row does not pin | Kept. Following the tail when only a pixel of the last row is visible would scroll a reader who had just scrolled up. Defect 4 covers tall rows only. |
+| Graphite count, plural wording, 99+ cap, 24 px target, Shift+Tab from the composer, Enter returns focus to the composer | Kept, as recorded in the live unread pass. |
+| Polite announcements in one-second batches that name only the count | Kept, apart from defect 3's scoping. The batch clears `spoken` before each new message, so the same count spoken twice is still a change the screen reader announces. |
+| Confirmed rows ordered by server sequence, pending rows at the tail | Kept. Slack, Teams and iMessage pin your own unconfirmed messages to the bottom and settle them into order on confirmation. `move_live` keeps the reader's anchor and focus when a row moves. |
+
+## Owner proposals from the live reading pass
+
+1. **Sending clears earlier unread messages.** When the reader posts, on this device or another, should earlier unread messages count as read? Slack does this. The reader has to be in the conversation to post, so it is a strong signal that they have caught up. It extends defect 2.
+2. **Separator semantics again (live unread pass, proposal 1).** The New line now survives reconnects, so it carries more meaning, but screen reader users still can't reach it. Add `role="separator"` and the name "New messages", or prefix the first unseen row's name with "New messages", in the change that re-pins `chat.rs`.
+3. **Window focus in the read rule (live unread pass, proposal 4).** Still open. Rows painted in an unfocused window are counted as read.
+
+## Checks for the live reading pass
+
+On `e8180cf6` with a clean tree:
+
+- `cargo test -p aulora-ui-gpui --locked`: 72 passed, 0 failed, 3 ignored in the unit suite, and 1 and 7 passed (1 ignored) in the other targets.
+- `python3 -B m0b/provenance.py --verify`: verified the executables for archived build `5ebc6ec2` and exited with status 0.
+- `cargo fmt --check` and `cargo clippy` were not rerun because no Rust file changed.
+
+The four probe tests ran once, printed the states described above, and were deleted. No screenshots, control manifest or focus replay changed.

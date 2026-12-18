@@ -1,0 +1,204 @@
+//! Committed rows form a sequence-ordered prefix. Only subscription
+//! events and snapshots advance head. An Ack can race ahead of either.
+use super::*;
+use aulora_sync::Row;
+use std::collections::HashSet;
+
+pub(super) struct Entry {
+    pub(super) id: String,
+    author: String,
+    pub(super) seq: i64,
+    pub(super) state: Option<State>,
+}
+
+impl Connection {
+    pub(super) fn waiting(&self) -> impl Iterator<Item = (usize, State)> {
+        self.entries
+            .iter()
+            .enumerate()
+            .rev()
+            .take_while(|(_, e)| e.seq == 0)
+            .filter_map(|(i, e)| Some((i, e.state?)))
+    }
+
+    pub(super) fn draft(&self, id: &str) -> Option<(usize, State)> {
+        self.waiting().find(|&(i, _)| self.entries[i].id == id)
+    }
+
+    fn position(&self, seq: i64) -> usize {
+        if seq == 0 {
+            self.entries.len()
+        } else {
+            self.entries.partition_point(|e| e.seq != 0 && e.seq < seq)
+        }
+    }
+}
+
+impl Shell {
+    pub(super) fn reset_live(&mut self, rows: Vec<Row>, cx: &mut Context<Self>) {
+        let initial = self.live.as_ref().unwrap().head.is_none();
+        let pinned = self.pinned_tabs();
+        let keep: HashSet<_> = rows.iter().map(|row| row.seq).collect();
+        // A splice preserves surviving anchors. If the server has dropped
+        // the anchor itself, resume at the first available message.
+        let lost: Vec<_> = self
+            .views
+            .timelines
+            .iter()
+            .filter_map(|(&tab, view)| {
+                let index = view.list.logical_scroll_top().item_ix;
+                let seq = self.live.as_ref()?.entries.get(index)?.seq;
+                (seq > 0 && !keep.contains(&seq)).then_some(tab)
+            })
+            .collect();
+        self.trim_history(&keep);
+        let live = self.live.as_mut().unwrap();
+        live.arrivals.retain(&keep);
+        for read in live.reads.values_mut() {
+            read.retain(&keep, &self.messages);
+        }
+        if initial {
+            // The first subscription establishes the history baseline.
+            live.head = Some(keep.iter().copied().max().unwrap_or(0));
+        }
+        for row in rows {
+            self.apply_row(row, &pinned, cx);
+        }
+        for tab in lost {
+            self.views.timelines[&tab]
+                .list
+                .scroll_to(ListOffset::default());
+        }
+        self.follow(&pinned);
+        cx.notify();
+    }
+
+    fn trim_history(&mut self, keep: &HashSet<i64>) {
+        let entries = &mut self.live.as_mut().unwrap().entries;
+        let mut end = entries.partition_point(|e| e.seq != 0);
+        while end > 0 {
+            let mut start = end;
+            while start > 0 && !keep.contains(&entries[start - 1].seq) {
+                start -= 1;
+            }
+            if start < end {
+                entries.drain(start..end);
+                self.messages.drain(start..end);
+                for view in self.views.timelines.values_mut() {
+                    view.rows.drain(start..end);
+                    view.list.splice(start..end, 0);
+                }
+            }
+            end = start.saturating_sub(1);
+        }
+    }
+
+    pub(super) fn acknowledge(&mut self, id: &str, seq: i64, cx: &mut Context<Self>) {
+        let live = self.live.as_ref().unwrap();
+        let Some((old, _)) = live.draft(id) else {
+            return; // The echo already placed it.
+        };
+        let index = live.position(seq);
+        let pinned = self.pinned_tabs();
+        self.confirm_live(old, index, seq);
+        self.relabel(index);
+        self.follow(&pinned);
+        cx.notify();
+    }
+
+    fn confirm_live(&mut self, old: usize, index: usize, seq: i64) {
+        let entry = &mut self.live.as_mut().unwrap().entries[old];
+        entry.seq = seq;
+        entry.state = None;
+        self.move_live(old, index);
+    }
+
+    pub(super) fn arrival(&mut self, row: Row, cx: &mut Context<Self>) {
+        let pinned = self.pinned_tabs();
+        self.apply_row(row, &pinned, cx);
+        self.follow(&pinned);
+    }
+
+    fn apply_row(&mut self, row: Row, pinned: &[Tab], cx: &mut Context<Self>) {
+        let live = self.live.as_mut().unwrap();
+        let seq = row.seq;
+        let fresh = seq > live.head.unwrap_or_default();
+        if fresh {
+            live.head = Some(seq);
+        }
+        let index = live.position(seq);
+        if row.seq > 0 && live.entries.get(index).is_some_and(|e| e.seq == row.seq) {
+            return;
+        }
+        // A conflict may reuse an operation ID with a different body.
+        let existing = live.entries.iter().zip(&self.messages).rposition(|(e, m)| {
+            e.author == row.author && e.id == row.id && m.body.as_ref() == row.body
+        });
+        if let Some(old) = existing {
+            if seq == 0 || live.entries[old].seq != 0 {
+                return;
+            }
+            self.confirm_live(old, index, seq);
+        } else {
+            self.insert_live(row, index, cx);
+            if fresh {
+                self.incoming_row(seq, self.messages[index].id, pinned, cx);
+            }
+        }
+        self.relabel(index);
+        cx.notify();
+    }
+
+    fn insert_live(&mut self, row: Row, index: usize, cx: &App) {
+        let live = self.live.as_mut().unwrap();
+        if live.client.measure {
+            eprintln!("insert,{},{index},{}", row.id, row.seq)
+        }
+        let message = Message {
+            id: live.next_id,
+            author: usize::from(row.author == "theo"),
+            time: "".into(),
+            body: row.body.into(),
+            attachment: false,
+            reactions: false,
+        };
+        live.next_id += 1;
+        live.entries.insert(
+            index,
+            Entry {
+                state: (row.seq == 0).then_some(State::Queued),
+                seq: row.seq,
+                author: row.author,
+                id: row.id,
+            },
+        );
+        for (&tab, view) in &mut self.views.timelines {
+            view.insert(tab, index, &message, cx);
+        }
+        self.messages.insert(index, message);
+    }
+
+    pub(super) fn move_live(&mut self, old: usize, new: usize) {
+        if old == new {
+            return;
+        }
+        let entries = &mut self.live.as_mut().unwrap().entries;
+        let entry = entries.remove(old);
+        entries.insert(new, entry);
+        let message = self.messages.remove(old);
+        self.messages.insert(new, message);
+        for view in self.views.timelines.values_mut() {
+            let mut anchor = view.list.logical_scroll_top();
+            let row = view.rows.remove(old);
+            view.list.splice(old..old + 1, 0);
+            view.list
+                .splice_focusable(new..new, [Some(row.focus.clone())]);
+            view.rows.insert(new, row);
+            // Splice adjusts other anchors, but resets one on the moved row.
+            if anchor.item_ix == old {
+                anchor.item_ix = new;
+                view.list.scroll_to(anchor);
+            }
+        }
+    }
+}

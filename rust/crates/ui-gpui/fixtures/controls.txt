@@ -1,0 +1,300 @@
+# A = Focus available to assistive technology outside sequential Tab traversal.
+# State lines expand named groups in keyboard order. A group entry is
+# id|role|actions|state|name (name defaults to id). F = Focus, C = Click,
+# S = SetTextSelection.
+# V = SetValue + Increment + Decrement. "-" means no action or state.
+# $section and $active track the focused feature and Chat destination.
+# $chat and $drive are the selected left and right tab IDs respectively.
+# All unlisted controls are absent. Hover actions stay in the tree.
+@initial Chat design-review 0 4 chrome sections focusedLeft chatTabs channels chatHead today composer right driveTabs paper end
+@scrolled Chat design-review 0 4 chrome sections focusedLeft chatTabs channels chatHead history composer right driveTabs paper end
+@general Chat general 0 4 chrome sections focusedLeft generalTabs channels generalBody right driveTabs paper end
+@board Board - 1 4 emptyHistory sections focusedLeft chatTabs boardBody right driveTabs paper end
+@notes Notes - 3 4 emptyHistory sections focusedLeft chatTabs notesBody right driveTabs paper end
+@roadmap Drive design-review 0 4 emptyHistory sections left chatTabs channels chatHead today composer focusedRight driveTabs paper end
+@guide Drive design-review 0 5 emptyHistory sections left chatTabs channels chatHead today composer focusedRight driveTabs guideBody end
+@reorder Board - 1 4 emptyHistory sections focusedLeft movedTabs boardBody right driveTabs paper end
+@close Chat design-review 0 4 chrome sections focusedLeft remainingTabs channels chatHead today composer right driveTabs paper end
+@servers Chat design-review 0 4 serverChrome servers sections focusedLeft chatTabs channels chatHead today composer right driveTabs paper serverEnd
+
+# !popup background expanded-opener trapped-focus. A dash means none.
+# Menus change just the named opener in the declared background. Keyboard
+# palettes have no button opener. The combobox is expanded in the dialog.
+# A trapped dialog wraps the entire declared background in [inert].
+!switcher initial server -
+!elsewhere initial elsewhere -
+!accountMenu initial account -
+!composeMenu initial Add_to_message -
+!leftTabs initial strip.0.down -
+!rightTabs roadmap strip.1.down -
+!palette initial - query
+!newTab initial - query
+!tabCommands initial - query
+!searchCommand initial - query
+!linkCommand initial - query
+
+[inert]
+background|Group|-|hidden|Workspace
+[chrome]
++otherServers serverChrome
+[emptyHistory]
++otherServers switchServer
+Back|Button|-|disabled
++chromeEnd
+[otherServers]
+elsewhere|Button|FC|collapsed|Other servers: North Bay, 2 mentions. Open Trail, unread
+[serverChrome]
++switchServer
+Back|Button|FC|-
++chromeEnd
+[switchServer]
+server|Button|FC|collapsed|Ridgeline Studio, switch server
+[chromeEnd]
+Forward|Button|-|disabled
+search|TextInput|FS|empty|Search Ridgeline Studio
+Minimize|Button|FC|-
+Maximize or restore|Button|FC|-
+Close window|Button|FC|-
+[servers]
+RS|Tab|FC|selected|Ridgeline Studio
+NB|Tab|FC|unselected|North Bay, 2 mentions
+OT|Tab|FC|unselected|Open Trail, unread
+FW|Tab|FC|unselected|Fieldwork
+Join or create a server|Button|F|-
+[sections]
+Chat & Calls|Tab|FC|$section.Chat|Chat and Calls, 4 for you, more unread
+Meetings|Tab|FC|$section.Meetings|Meetings, Roadmap sync starts at 11:00
+Board|Tab|FC|$section.Board
+Notes|Tab|FC|$section.Notes
+GitHub|Tab|FC|$section.GitHub|GitHub, 2 review requests
+Calendar|Tab|FC|$section.Calendar
+Drive|Tab|FC|$section.Drive
+return|Button|FC|-|Return to the call in #design-review, 12 minutes 48 seconds
+Mute|Button|FC|off
+Deafen|Button|FC|off
+Leave call|Button|FC|-
+account|Button|FC|collapsed|Eli Rowan, Online. Account and status
+[channels]
+filter|TextInput|FS|empty|Find a conversation
+For you|Button|FC|$active.inbox|For you, 4 items addressed to you
+Channels|Button|FC|expanded
+Browse or create channels|Button|F|-
+general|Button|FC|$active.general|general, unread
+announcements|Button|FC|unselected
+design-review|Button|FC|$active.design-review|design-review, call in progress
+engineering|Button|FC|unselected|engineering, 2 mentions
+product|Button|FC|unselected
+studio-leads|Button|FC|unselected|studio-leads, private
+Direct messages|Button|FC|expanded
+New message|Button|F|-
+Mira Solen|Button|FC|unselected|Mira Solen, Online
+Theo Park|Button|FC|unselected|Theo Park, Online, 1 direct message
+Nina Vale|Button|FC|unselected|Nina Vale, Online
+Liv Chen|Button|FC|unselected|Liv Chen, Away
+[generalTabs]
+tab.0|Tab|FC|selected|general
+close.0|Button|FC|-|Close general
++boardTab otherTabs
+[chatTabs]
++designTab boardTab otherTabs
+[movedTabs]
++boardTab designTab otherTabs
+[remainingTabs]
++designTab otherTabs
+[designTab]
+tab.0|Tab|FC|$chat.0|design-review
+close.0|Button|FC|-|Close design-review
+[boardTab]
+tab.1|Tab|FC|$chat.1|Launch board
+close.1|Button|FC|-|Close Launch board
+[otherTabs]
+tab.2|Tab|FC|$chat.2|Theo Park, 1 direct message
+close.2|Button|FC|-|Close Theo Park
+tab.3|Tab|FC|$chat.3|Field trip itinerary and packing list
+close.3|Button|FC|-|Close Field trip itinerary and packing list
+strip.0.plus|Button|FC|-|New tab
+strip.0.split|Button|FC|-|Show in the other pane
+strip.0.down|Button|FC|collapsed|All tabs
+[generalBody]
+Toggle conversations|Button|FC|expanded
+heading.general|Heading|-|level1|general
++details
+composer|TextInput|FS|empty|Message #general
++tools
+[chatHead]
+Toggle conversations|Button|FC|expanded
+heading.design|Heading|-|level1|design-review
++details
+leave|Button|FC|-|Leave call
+timeline|List|-|-|Design messages
+[details]
+Channel details|Button|F|-
+members|Button|F|-|12 members
+Pinned messages|Button|F|-
+Search messages|Button|FC|-
+Channel actions|Button|F|-
+[today]
++mira
++theo
+row.998|ListItem|F|-|Eli Rowan, 10:26 AM. Yes, let’s move the beta up a week. @Nina could you update the roadmap while we’re on the call?
++actions.998
+row.999|ListItem|F|-|Nina Vale, 10:28 AM. Done! July 12 gives us six days to test before we head out.
+row.999.eyes|Button|F|off|Eyes, 2
++actions.999
+[history]
+row.993|ListItem|F|-|Theo Park, June 23 · 16:30. Can we make one more pass at the trailhead signs?
++actions.993
+row.994|ListItem|F|-|Mira Solen, June 23 · 17:00. Let’s check the northern loop with the guides. We should pack spare batteries and a paper copy of the chart. I’ll take a route recording for the elevation comparison and share it after the hike.
++actions.994
+row.995|ListItem|F|-|Theo Park, June 23 · 17:30. Let’s check the northern loop with the guides. We should pack spare batteries and a paper copy of the chart. I’ll take a route recording for the elevation comparison and share it after the hike.
++actions.995 mira
+[theo]
+row.997|ListItem|F|-|Theo Park, 10:24 AM. The contour lines are much easier to read now. Can we test the offline maps on the July field trip?
+tick|Button|FC|-|Go to comment in Q3 roadmap
++actions.997
+[mira]
+row.996|ListItem|F|-|Mira Solen, 10:14 AM. The new field guide is ready! I used the cover palette for the maps.
+row.996.guide|Button|F|-|Download Ridgeline field guide.pdf
+row.996.heart|Button|F|on|Heart, 6, including you
+row.996.flame|Button|F|off|Flame, 3
+row.996.Add reaction|Button|F|-|Add reaction
+row.996.replies|Button|F|-|4 replies
++actions.996
+[actions]
+row.%.React|Button|F|-|React
+row.%.Reply|Button|F|-|Reply
+row.%.More actions|Button|F|-|More actions
+[composer]
+incoming|Status|-|polite|
+composer|TextInput|FS|empty|Message #design-review
++tools
+[tools]
+Add to message|Button|FC|collapsed
+Format|Button|F|-
+Emoji|Button|F|-
+Mention|Button|F|-
+Send|Button|-|disabled
+[driveTabs]
+tab.4|Tab|FC|$drive.4|Q3 roadmap
+close.4|Button|FC|-|Close Q3 roadmap
+tab.5|Tab|FC|$drive.5|Ridgeline field guide.pdf
+close.5|Button|FC|-|Close Ridgeline field guide.pdf
+strip.1.plus|Button|FC|-|New tab
+strip.1.split|Button|FC|-|Show in the other pane
+strip.1.down|Button|FC|collapsed|All tabs
+[paper]
+Comments|Button|F|-
+share|Button|F|-|Share
+Document options|Button|F|-
+formatting|Toolbar|-|-|Formatting
+Undo|Button|F|disabled
+Redo|Button|A|disabled
+Paragraph|Button|A|disabled-listbox
+Bold|Button|A|disabled-on
+Italic|Button|A|disabled-off
+Underline|Button|A|disabled-off
+Insert link|Button|A|disabled
+Bulleted list|Button|A|disabled
+Read only|Status|-|-
+paper|Article|F|-|Q3 roadmap, read only
+anchor|Button|FC|-|Go to Theo Park’s message at 10:25
+Confirm the test route with our trail guides|CheckBox|-|disabled-on
+Download the full map pack on both mobile platforms|CheckBox|-|disabled-off
+Zoom out|Button|F|-
+Zoom in|Button|F|-
+[boardBody]
+preview.1|Article|F|-|Launch board
+[notesBody]
+preview.3|Article|F|-|Field trip itinerary and packing list
+[guideBody]
+preview.5|Article|F|-|Ridgeline field guide.pdf
+[end]
+divider|Splitter|FV|Left pane 59%, 808 pixels|Resize panes
+[serverEnd]
+divider|Splitter|FV|Left pane 58%, 760 pixels|Resize panes
+[left]
+left|Group|A|-|Left pane
+[right]
+right|Group|A|-|Right pane
+[focusedLeft]
+left|Group|A|-|Left pane, focused
+[focusedRight]
+right|Group|A|-|Right pane, focused
+[elsewhere]
++switcher
+[switcher]
+menu|Menu|-|-|Servers
+menu.0|MenuItemRadio|FC|on|Ridgeline Studio
+menu.1|MenuItemRadio|FC|off|North Bay, 2 mentions
+menu.2|MenuItemRadio|FC|off|Open Trail, unread
+menu.3|MenuItemRadio|FC|off|Fieldwork
+menu.4|MenuItem|FC|-|Join or create a server
+menu.5|MenuItem|FC|-|Jump to any server or conversation
+[accountMenu]
+menu|Menu|-|-|Account
+menu.0|MenuItem|FC|-|Set a status message
+menu.1|MenuItemRadio|FC|on|Online
+menu.2|MenuItemRadio|FC|off|Away
+menu.3|MenuItemRadio|FC|off|Do not disturb
+menu.4|MenuItemRadio|FC|off|Invisible
+menu.5|MenuItem|FC|-|Microphone
+menu.6|MenuItem|FC|-|Speaker
+menu.7|MenuItemCheckBox|FC|off|Show server list
+menu.8|MenuItem|FC|-|Settings
+menu.9|MenuItem|FC|-|Sign out
+[composeMenu]
+menu|Menu|-|-|Add to message
+menu.0|MenuItem|FC|-|Upload a file
+menu.1|MenuItem|FC|-|Share from Drive
+menu.2|MenuItem|FC|-|Record a voice message
+[leftTabs]
+menu|Menu|-|-|All tabs
+menu.0|MenuItemRadio|FC|on|design-review
+menu.1|MenuItemRadio|FC|off|Launch board
+menu.2|MenuItemRadio|FC|off|Theo Park
+menu.3|MenuItemRadio|FC|off|Field trip itinerary and packing list
+[rightTabs]
+menu|Menu|-|-|All tabs
+menu.0|MenuItemRadio|FC|on|Q3 roadmap
+menu.1|MenuItemRadio|FC|off|Ridgeline field guide.pdf
+[palette]
+palette|Dialog|-|modal|Jump to
+query|EditableComboBox|FS|expanded-empty|Jump to a conversation, document or server
+results|ListBox|-|-|Results
++destinations
+option.11|ListBoxOption|C|unselected|North Bay
+option.12|ListBoxOption|C|unselected|Open Trail
+option.13|ListBoxOption|C|unselected|Fieldwork
+[newTab]
+palette|Dialog|-|modal|Open in new tab
+query|EditableComboBox|FS|expanded-empty|Open a conversation or document in a new tab
+results|ListBox|-|-|Results
++destinations
+[destinations]
+option.0|ListBoxOption|C|selected|engineering
+option.1|ListBoxOption|C|unselected|Theo Park
+option.2|ListBoxOption|C|unselected|Mira’s reply to your thread
+option.3|ListBoxOption|C|unselected|Reactions to your message
+option.4|ListBoxOption|C|unselected|Review requests on offline-tiles
+option.5|ListBoxOption|C|unselected|general
+option.6|ListBoxOption|C|unselected|design-review
+option.7|ListBoxOption|C|unselected|Nina Vale
+option.8|ListBoxOption|C|unselected|Q3 roadmap
+option.9|ListBoxOption|C|unselected|Field trip itinerary and packing list
+option.10|ListBoxOption|C|unselected|Launch board
+[tabCommands]
+palette|Dialog|-|modal|Jump to
+query|EditableComboBox|FS|expanded-tab|Jump to a conversation, document or server
+results|ListBox|-|-|Results
+option.0|ListBoxOption|C|selected|Next tab
+option.1|ListBoxOption|C|unselected|Previous tab
+[searchCommand]
+palette|Dialog|-|modal|Jump to
+query|EditableComboBox|FS|expanded-search|Jump to a conversation, document or server
+results|ListBox|-|-|Results
+option.0|ListBoxOption|C|selected|Search messages
+[linkCommand]
+palette|Dialog|-|modal|Jump to
+query|EditableComboBox|FS|expanded-link|Jump to a conversation, document or server
+results|ListBox|-|-|Results
+option.0|ListBoxOption|C|selected|Insert link

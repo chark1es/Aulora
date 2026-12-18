@@ -1,0 +1,1 @@
+Run `PLAYWRIGHT_CORE=/path/to/node_modules/playwright-core/index.mjs CHROME_PATH=/path/to/chrome node mockups/rust-app/tests/01g.test.mjs` (both optional if `playwright-core` and its browser are installed; add `SHOT_DIR=/tmp/shots` to save fixture screenshots); it exits non-zero on any failed check.

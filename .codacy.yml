@@ -1,0 +1,8 @@
+---
+exclude_paths:
+  # Recorded qualification evidence and synthetic test inputs.
+  - "rust/evidence/**"
+  - "rust/crates/*/fixtures/**"
+  # Static design references and their screenshots. Keep the browser tests in scope.
+  - "mockups/rust-app/*.html"
+  - "mockups/rust-app/shots/*.png"

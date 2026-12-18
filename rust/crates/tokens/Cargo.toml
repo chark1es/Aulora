@@ -1,0 +1,5 @@
+[package]
+name = "aulora-tokens"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true

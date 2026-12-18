@@ -1,0 +1,2045 @@
+248571714180956,activity,60,checkpointer,,Activity,CheckpointerMain
+248571714193026,activity,61,background writer,,Activity,BgwriterMain
+248571714194128,activity,63,walwriter,,Activity,WalWriterMain
+248571714195442,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248571714196075,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248571714197710,activity,76,client backend,active,,
+248572279862407,activity,60,checkpointer,,Activity,CheckpointerMain
+248572279874495,activity,61,background writer,,Activity,BgwriterMain
+248572279875920,activity,63,walwriter,,Activity,WalWriterMain
+248572279876497,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248572279876882,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248572279878094,activity,76,client backend,idle,Client,ClientRead
+248572279878430,activity,84,client backend,idle,Client,ClientRead
+248572279878732,activity,86,client backend,idle,Client,ClientRead
+248572279879014,activity,87,client backend,idle,Client,ClientRead
+248572813902375,activity,60,checkpointer,,Activity,CheckpointerMain
+248572813909377,activity,61,background writer,,Activity,BgwriterMain
+248572813910018,activity,63,walwriter,,Activity,WalWriterMain
+248572813910549,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248572813911015,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248572813912107,activity,76,client backend,idle,Client,ClientRead
+248572813912524,activity,84,client backend,idle,Client,ClientRead
+248572813912821,activity,86,client backend,idle,Client,ClientRead
+248572813913136,activity,87,client backend,idle,Client,ClientRead
+248573346764635,activity,60,checkpointer,,Activity,CheckpointerMain
+248573346771311,activity,61,background writer,,Activity,BgwriterMain
+248573346772400,activity,63,walwriter,,Activity,WalWriterMain
+248573346772929,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248573346773356,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248573346774356,activity,76,client backend,idle,Client,ClientRead
+248573346774747,activity,84,client backend,idle,Client,ClientRead
+248573346775129,activity,86,client backend,idle,Client,ClientRead
+248573346775426,activity,87,client backend,idle,Client,ClientRead
+248573892094092,activity,60,checkpointer,,Activity,CheckpointerMain
+248573892102491,activity,61,background writer,,Activity,BgwriterMain
+248573892103123,activity,63,walwriter,,Activity,WalWriterMain
+248573892103915,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248573892104340,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248573892104781,activity,76,client backend,idle,Client,ClientRead
+248573892105172,activity,84,client backend,idle,Client,ClientRead
+248573892105968,activity,86,client backend,idle,Client,ClientRead
+248573892106269,activity,87,client backend,idle,Client,ClientRead
+248574425829184,activity,60,checkpointer,,Activity,CheckpointerMain
+248574425837071,activity,61,background writer,,Activity,BgwriterMain
+248574425838185,activity,63,walwriter,,Activity,WalWriterMain
+248574425838695,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248574425839666,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248574425840147,activity,76,client backend,idle,Client,ClientRead
+248574425840545,activity,84,client backend,idle,Client,ClientRead
+248574425840869,activity,86,client backend,idle,Client,ClientRead
+248574425841160,activity,87,client backend,idle,Client,ClientRead
+248574961493196,activity,60,checkpointer,,Activity,CheckpointerMain
+248574961499369,activity,61,background writer,,Activity,BgwriterMain
+248574961499977,activity,63,walwriter,,Activity,WalWriterMain
+248574961500516,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248574961500943,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248574961501417,activity,76,client backend,idle,Client,ClientRead
+248574961501824,activity,84,client backend,idle,Client,ClientRead
+248574961502122,activity,86,client backend,idle,Client,ClientRead
+248574961502398,activity,87,client backend,idle,Client,ClientRead
+248575501378674,activity,60,checkpointer,,Activity,CheckpointerMain
+248575501385924,activity,61,background writer,,Activity,BgwriterMain
+248575501386570,activity,63,walwriter,,Activity,WalWriterMain
+248575501387609,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248575501388020,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248575501388526,activity,76,client backend,idle,Client,ClientRead
+248575501388910,activity,84,client backend,idle,Client,ClientRead
+248575501389687,activity,86,client backend,idle,Client,ClientRead
+248575501390073,activity,87,client backend,idle,Client,ClientRead
+248576035959025,activity,60,checkpointer,,Activity,CheckpointerMain
+248576035966707,activity,61,background writer,,Activity,BgwriterMain
+248576035967776,activity,63,walwriter,,Activity,WalWriterMain
+248576035968322,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248576035968876,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248576035970030,activity,76,client backend,idle,Client,ClientRead
+248576035970397,activity,84,client backend,idle,Client,ClientRead
+248576035970748,activity,86,client backend,idle,Client,ClientRead
+248576035971082,activity,87,client backend,idle,Client,ClientRead
+248576578645684,activity,60,checkpointer,,Activity,CheckpointerMain
+248576578654005,activity,61,background writer,,Activity,BgwriterMain
+248576578654604,activity,63,walwriter,,Activity,WalWriterMain
+248576578655500,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248576578655873,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248576578656464,activity,76,client backend,idle,Client,ClientRead
+248576578656796,activity,84,client backend,idle,Client,ClientRead
+248576578657387,activity,86,client backend,idle,Client,ClientRead
+248576578657723,activity,87,client backend,idle,Client,ClientRead
+248577126902021,activity,60,checkpointer,,Activity,CheckpointerMain
+248577126908523,activity,61,background writer,,Activity,BgwriterMain
+248577126909163,activity,63,walwriter,,Activity,WalWriterMain
+248577126909737,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248577126910148,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248577126910653,activity,76,client backend,idle,Client,ClientRead
+248577126910982,activity,84,client backend,idle,Client,ClientRead
+248577126911599,activity,86,client backend,idle,Client,ClientRead
+248577126911984,activity,87,client backend,idle,Client,ClientRead
+248577676859425,activity,60,checkpointer,,Activity,CheckpointerMain
+248577676870556,activity,61,background writer,,Activity,BgwriterMain
+248577676871116,activity,63,walwriter,,Activity,WalWriterMain
+248577676871994,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248577676872408,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248577676873037,activity,76,client backend,idle,Client,ClientRead
+248577676873424,activity,84,client backend,idle,Client,ClientRead
+248577676874169,activity,86,client backend,idle,Client,ClientRead
+248577676874518,activity,87,client backend,idle,Client,ClientRead
+248578221314268,activity,60,checkpointer,,Activity,CheckpointerMain
+248578221328197,activity,61,background writer,,Activity,BgwriterMain
+248578221329085,activity,63,walwriter,,Activity,WalWriterMain
+248578221330661,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248578221331889,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248578221332722,activity,76,client backend,idle,Client,ClientRead
+248578221333391,activity,84,client backend,idle,Client,ClientRead
+248578221334270,activity,86,client backend,idle,Client,ClientRead
+248578221334710,activity,87,client backend,idle,Client,ClientRead
+248578784920673,activity,60,checkpointer,,Activity,CheckpointerMain
+248578784934254,activity,61,background writer,,Activity,BgwriterMain
+248578784936194,activity,63,walwriter,,Activity,WalWriterMain
+248578784937308,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248578784938100,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248578784939429,activity,76,client backend,active,IO,WalSync
+248578784940104,activity,84,client backend,idle,Client,ClientRead
+248578784941555,activity,86,client backend,idle,Client,ClientRead
+248578784941978,activity,87,client backend,idle,Client,ClientRead
+248578784943045,activity,148,client backend,idle,Client,ClientRead
+248579343098717,activity,60,checkpointer,,Activity,CheckpointerMain
+248579343110852,activity,61,background writer,,Activity,BgwriterMain
+248579343111496,activity,63,walwriter,,Activity,WalWriterMain
+248579343112354,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248579343112758,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248579343113244,activity,76,client backend,idle,Client,ClientRead
+248579343114115,activity,84,client backend,idle,Client,ClientRead
+248579343114710,activity,86,client backend,idle in transaction,LWLock,WALWrite
+248579343115808,activity,87,client backend,active,IO,WalSync
+248579343116845,activity,148,client backend,idle,Client,ClientRead
+248579911851350,activity,60,checkpointer,,Activity,CheckpointerMain
+248579911863138,activity,61,background writer,,Activity,BgwriterMain
+248579911863918,activity,63,walwriter,,Activity,WalWriterMain
+248579911865039,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248579911865716,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248579911866942,activity,76,client backend,idle,Client,ClientRead
+248579911867474,activity,84,client backend,idle,Client,ClientRead
+248579911868933,activity,86,client backend,idle,Client,ClientRead
+248579911869471,activity,87,client backend,idle,Client,ClientRead
+248579911870045,activity,148,client backend,idle,Client,ClientRead
+248580481504920,activity,60,checkpointer,,Activity,CheckpointerMain
+248580481513646,activity,61,background writer,,Activity,BgwriterMain
+248580481514878,activity,63,walwriter,,Activity,WalWriterMain
+248580481516467,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248580481516946,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248580481517604,activity,76,client backend,idle,Client,ClientRead
+248580481518884,activity,84,client backend,idle,Client,ClientRead
+248580481519286,activity,86,client backend,idle,Client,ClientRead
+248580481520394,activity,87,client backend,idle,Client,ClientRead
+248580481520820,activity,148,client backend,idle,Client,ClientRead
+248581045549354,activity,60,checkpointer,,Activity,CheckpointerMain
+248581045561208,activity,61,background writer,,Activity,BgwriterMain
+248581045562544,activity,63,walwriter,,Activity,WalWriterMain
+248581045563140,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248581045564299,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248581045565267,activity,76,client backend,idle in transaction,Client,ClientRead
+248581045566468,activity,84,client backend,idle,Client,ClientRead
+248581045566928,activity,86,client backend,active,,
+248581045567371,activity,87,client backend,idle,Client,ClientRead
+248581045568493,activity,148,client backend,idle,Client,ClientRead
+248581611997345,activity,60,checkpointer,,Activity,CheckpointerMain
+248581612038193,activity,61,background writer,,Activity,BgwriterMain
+248581612040137,activity,63,walwriter,,Activity,WalWriterMain
+248581612041064,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248581612042266,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248581612043194,activity,76,client backend,idle,Client,ClientRead
+248581612044533,activity,84,client backend,idle,Client,ClientRead
+248581612045193,activity,86,client backend,idle,Client,ClientRead
+248581612046177,activity,87,client backend,idle,Client,ClientRead
+248581612046717,activity,148,client backend,idle,Client,ClientRead
+248582171001722,activity,60,checkpointer,,Activity,CheckpointerMain
+248582171010955,activity,61,background writer,,Activity,BgwriterMain
+248582171011547,activity,63,walwriter,,Activity,WalWriterMain
+248582171012551,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248582171012874,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248582171013392,activity,76,client backend,idle,Client,ClientRead
+248582171013729,activity,84,client backend,idle,Client,ClientRead
+248582171014091,activity,86,client backend,idle,Client,ClientRead
+248582171014629,activity,87,client backend,idle,Client,ClientRead
+248582171015081,activity,148,client backend,idle,Client,ClientRead
+248582728605913,activity,60,checkpointer,,Activity,CheckpointerMain
+248582728614918,activity,61,background writer,,Activity,BgwriterMain
+248582728615543,activity,63,walwriter,,Activity,WalWriterMain
+248582728616803,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248582728617305,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248582728618660,activity,76,client backend,idle,Client,ClientRead
+248582728619219,activity,84,client backend,idle,Client,ClientRead
+248582728620517,activity,86,client backend,idle,Client,ClientRead
+248582728620932,activity,87,client backend,idle,Client,ClientRead
+248582728621244,activity,148,client backend,idle,Client,ClientRead
+248583288954354,activity,60,checkpointer,,Activity,CheckpointerMain
+248583288960938,activity,61,background writer,,Activity,BgwriterMain
+248583288961489,activity,63,walwriter,,Activity,WalWriterMain
+248583288962078,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248583288962466,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248583288962990,activity,76,client backend,idle,Client,ClientRead
+248583288963760,activity,84,client backend,idle,Client,ClientRead
+248583288964174,activity,86,client backend,idle,Client,ClientRead
+248583288964510,activity,87,client backend,idle,Client,ClientRead
+248583288964816,activity,148,client backend,idle,Client,ClientRead
+248583858707289,activity,60,checkpointer,,Activity,CheckpointerMain
+248583858721541,activity,61,background writer,,Activity,BgwriterMain
+248583858722376,activity,63,walwriter,,Activity,WalWriterMain
+248583858723646,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248583858724237,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248583858725808,activity,76,client backend,idle,Client,ClientRead
+248583858726713,activity,84,client backend,idle,Client,ClientRead
+248583858727263,activity,86,client backend,idle,Client,ClientRead
+248583858727841,activity,87,client backend,idle,Client,ClientRead
+248583858729599,activity,148,client backend,idle,Client,ClientRead
+248584412655722,activity,60,checkpointer,,Activity,CheckpointerMain
+248584412663070,activity,61,background writer,,Activity,BgwriterMain
+248584412663621,activity,63,walwriter,,Activity,WalWriterMain
+248584412664074,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248584412664575,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248584412665169,activity,76,client backend,idle,Client,ClientRead
+248584412665562,activity,84,client backend,idle,Client,ClientRead
+248584412665827,activity,86,client backend,idle,Client,ClientRead
+248584412666102,activity,87,client backend,idle,Client,ClientRead
+248584412666957,activity,148,client backend,idle,Client,ClientRead
+248584959083189,activity,60,checkpointer,,Activity,CheckpointerMain
+248584959100920,activity,61,background writer,,Activity,BgwriterMain
+248584959102537,activity,63,walwriter,,Activity,WalWriterMain
+248584959104222,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248584959105076,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248584959106706,activity,76,client backend,idle,Client,ClientRead
+248584959107322,activity,84,client backend,idle,Client,ClientRead
+248584959108458,activity,86,client backend,idle,Client,ClientRead
+248584959109227,activity,87,client backend,idle,Client,ClientRead
+248584959109616,activity,148,client backend,idle,Client,ClientRead
+248585501805675,activity,60,checkpointer,,Activity,CheckpointerMain
+248585501817820,activity,61,background writer,,Activity,BgwriterMain
+248585501818530,activity,63,walwriter,,Activity,WalWriterMain
+248585501819512,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248585501820181,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248585501821621,activity,76,client backend,idle,Client,ClientRead
+248585501822133,activity,84,client backend,idle,Client,ClientRead
+248585501822442,activity,86,client backend,idle,Client,ClientRead
+248585501823338,activity,87,client backend,idle,Client,ClientRead
+248585501823741,activity,148,client backend,idle,Client,ClientRead
+248586063467723,activity,60,checkpointer,,Activity,CheckpointerMain
+248586063474136,activity,61,background writer,,Activity,BgwriterMain
+248586063474692,activity,63,walwriter,,Activity,WalWriterMain
+248586063475348,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248586063475829,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248586063476737,activity,76,client backend,idle,Client,ClientRead
+248586063477144,activity,84,client backend,idle,Client,ClientRead
+248586063477533,activity,86,client backend,idle,Client,ClientRead
+248586063477859,activity,87,client backend,idle,Client,ClientRead
+248586063478182,activity,148,client backend,idle,Client,ClientRead
+248586607696914,activity,60,checkpointer,,Activity,CheckpointerMain
+248586607707982,activity,61,background writer,,Activity,BgwriterMain
+248586607709230,activity,63,walwriter,,Activity,WalWriterMain
+248586607709753,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248586607710871,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248586607712399,activity,76,client backend,idle,Client,ClientRead
+248586607712728,activity,84,client backend,idle,Client,ClientRead
+248586607713416,activity,86,client backend,idle,Client,ClientRead
+248586607713690,activity,87,client backend,idle,Client,ClientRead
+248586607714585,activity,148,client backend,idle,Client,ClientRead
+248587166687866,activity,60,checkpointer,,Activity,CheckpointerMain
+248587166697830,activity,61,background writer,,Activity,BgwriterMain
+248587166698380,activity,63,walwriter,,Activity,WalWriterMain
+248587166698946,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248587166699664,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248587166700703,activity,76,client backend,idle,Client,ClientRead
+248587166701116,activity,84,client backend,idle,Client,ClientRead
+248587166701418,activity,86,client backend,idle,Client,ClientRead
+248587166702000,activity,87,client backend,idle,Client,ClientRead
+248587166702315,activity,148,client backend,idle,Client,ClientRead
+248587752731083,activity,60,checkpointer,,Activity,CheckpointerMain
+248587752739890,activity,61,background writer,,Activity,BgwriterMain
+248587752740545,activity,63,walwriter,,Activity,WalWriterMain
+248587752741137,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248587752741477,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248587752743049,activity,76,client backend,idle,Client,ClientRead
+248587752743380,activity,84,client backend,idle,Client,ClientRead
+248587752743818,activity,86,client backend,active,IO,WalSync
+248587752744849,activity,87,client backend,idle,Client,ClientRead
+248587752745201,activity,148,client backend,idle,Client,ClientRead
+248588322925184,activity,60,checkpointer,,Activity,CheckpointerMain
+248588323031084,activity,61,background writer,,Activity,BgwriterMain
+248588323037039,activity,63,walwriter,,Activity,WalWriterMain
+248588323038821,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248588323040081,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248588323041097,activity,76,client backend,idle,Client,ClientRead
+248588323042470,activity,84,client backend,idle,Client,ClientRead
+248588323043011,activity,86,client backend,idle,Client,ClientRead
+248588323044082,activity,87,client backend,idle,Client,ClientRead
+248588323045021,activity,148,client backend,idle,Client,ClientRead
+248588882812363,activity,60,checkpointer,,Activity,CheckpointerMain
+248588882822485,activity,61,background writer,,Activity,BgwriterMain
+248588882823770,activity,63,walwriter,,Activity,WalWriterMain
+248588882824557,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248588882825747,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248588882826912,activity,76,client backend,idle,Client,ClientRead
+248588882827272,activity,84,client backend,idle,Client,ClientRead
+248588882828039,activity,86,client backend,idle,Client,ClientRead
+248588882828329,activity,87,client backend,idle,Client,ClientRead
+248588882828666,activity,148,client backend,idle,Client,ClientRead
+248589439603902,activity,60,checkpointer,,Activity,CheckpointerMain
+248589439615080,activity,61,background writer,,Activity,BgwriterMain
+248589439615660,activity,63,walwriter,,Activity,WalWriterMain
+248589439616958,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248589439617517,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248589439618845,activity,76,client backend,idle,Client,ClientRead
+248589439619231,activity,84,client backend,idle,Client,ClientRead
+248589439619645,activity,86,client backend,idle in transaction,,
+248589439620869,activity,87,client backend,active,IO,WalSync
+248589439621249,activity,148,client backend,idle,Client,ClientRead
+248589989156704,activity,60,checkpointer,,Activity,CheckpointerMain
+248589989168966,activity,61,background writer,,Activity,BgwriterMain
+248589989170148,activity,63,walwriter,,Activity,WalWriterMain
+248589989170802,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248589989171292,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248589989172714,activity,76,client backend,idle,Client,ClientRead
+248589989173310,activity,84,client backend,idle,Client,ClientRead
+248589989174088,activity,86,client backend,idle,Client,ClientRead
+248589989174618,activity,87,client backend,idle,Client,ClientRead
+248589989175064,activity,148,client backend,idle,Client,ClientRead
+248590536398238,activity,60,checkpointer,,Activity,CheckpointerMain
+248590536412767,activity,61,background writer,,Activity,BgwriterMain
+248590536414570,activity,63,walwriter,,Activity,WalWriterMain
+248590536415780,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248590536416769,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248590536417505,activity,76,client backend,idle,Client,ClientRead
+248590536418064,activity,84,client backend,idle,Client,ClientRead
+248590536418589,activity,86,client backend,idle,Client,ClientRead
+248590536419129,activity,87,client backend,idle,Client,ClientRead
+248590536419694,activity,148,client backend,idle,Client,ClientRead
+248591076968589,activity,60,checkpointer,,Activity,CheckpointerMain
+248591076977460,activity,61,background writer,,Activity,BgwriterMain
+248591076978207,activity,63,walwriter,,Activity,WalWriterMain
+248591076979022,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248591076979446,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248591076979961,activity,76,client backend,idle,Client,ClientRead
+248591076980311,activity,84,client backend,idle,Client,ClientRead
+248591076980623,activity,86,client backend,idle,Client,ClientRead
+248591076980895,activity,87,client backend,idle,Client,ClientRead
+248591076981254,activity,148,client backend,idle,Client,ClientRead
+248591625156614,activity,60,checkpointer,,Activity,CheckpointerMain
+248591625162643,activity,61,background writer,,Activity,BgwriterMain
+248591625163232,activity,63,walwriter,,Activity,WalWriterMain
+248591625163742,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248591625164109,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248591625164586,activity,76,client backend,idle,Client,ClientRead
+248591625164906,activity,84,client backend,idle,Client,ClientRead
+248591625165442,activity,86,client backend,idle,Client,ClientRead
+248591625165744,activity,87,client backend,idle,Client,ClientRead
+248591625166034,activity,148,client backend,idle,Client,ClientRead
+248592173670197,activity,60,checkpointer,,Activity,CheckpointerMain
+248592173684344,activity,61,background writer,,Activity,BgwriterMain
+248592173685723,activity,63,walwriter,,Activity,WalWriterMain
+248592173686894,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248592173687448,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248592173689458,activity,76,client backend,idle,Client,ClientRead
+248592173690907,activity,84,client backend,idle,Client,ClientRead
+248592173691650,activity,86,client backend,idle,Client,ClientRead
+248592173692275,activity,87,client backend,idle,Client,ClientRead
+248592173693390,activity,148,client backend,idle,Client,ClientRead
+248592721982936,activity,60,checkpointer,,Activity,CheckpointerMain
+248592721990661,activity,61,background writer,,Activity,BgwriterMain
+248592721991285,activity,63,walwriter,,Activity,WalWriterMain
+248592721992362,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248592721992786,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248592721993305,activity,76,client backend,idle,Client,ClientRead
+248592721993666,activity,84,client backend,idle,Client,ClientRead
+248592721993962,activity,86,client backend,idle,Client,ClientRead
+248592721994308,activity,87,client backend,idle,Client,ClientRead
+248592721994629,activity,148,client backend,idle,Client,ClientRead
+248593271996648,activity,60,checkpointer,,Activity,CheckpointerMain
+248593272045940,activity,61,background writer,,Activity,BgwriterMain
+248593272047258,activity,63,walwriter,,Activity,WalWriterMain
+248593272048894,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248593272050198,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248593272051358,activity,76,client backend,idle,Client,ClientRead
+248593272051819,activity,84,client backend,idle,Client,ClientRead
+248593272052198,activity,86,client backend,idle,Client,ClientRead
+248593272052787,activity,87,client backend,idle,Client,ClientRead
+248593272053358,activity,148,client backend,idle,Client,ClientRead
+248593831695792,activity,60,checkpointer,,Activity,CheckpointerMain
+248593831711498,activity,61,background writer,,Activity,BgwriterMain
+248593831712322,activity,63,walwriter,,Activity,WalWriterMain
+248593831713774,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248593831715057,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248593831716011,activity,76,client backend,idle,Client,ClientRead
+248593831716842,activity,84,client backend,idle,Client,ClientRead
+248593831717131,activity,86,client backend,idle in transaction,Client,ClientRead
+248593831717918,activity,87,client backend,idle,Client,ClientRead
+248593831719231,activity,148,client backend,idle,Client,ClientRead
+248594378761057,activity,60,checkpointer,,Activity,CheckpointerMain
+248594378769103,activity,61,background writer,,Activity,BgwriterMain
+248594378769685,activity,63,walwriter,,Activity,WalWriterMain
+248594378770173,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248594378770496,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248594378771018,activity,76,client backend,idle,Client,ClientRead
+248594378771373,activity,84,client backend,idle,Client,ClientRead
+248594378771678,activity,86,client backend,idle,Client,ClientRead
+248594378771936,activity,87,client backend,idle,Client,ClientRead
+248594378772352,activity,148,client backend,idle,Client,ClientRead
+248594928179841,activity,60,checkpointer,,Activity,CheckpointerMain
+248594928188020,activity,61,background writer,,Activity,BgwriterMain
+248594928188646,activity,63,walwriter,,Activity,WalWriterMain
+248594928189487,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248594928189874,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248594928190868,activity,76,client backend,idle,Client,ClientRead
+248594928191231,activity,84,client backend,idle,Client,ClientRead
+248594928191585,activity,86,client backend,idle,Client,ClientRead
+248594928191880,activity,87,client backend,idle,Client,ClientRead
+248594928192582,activity,148,client backend,idle,Client,ClientRead
+248594928192845,activity,306,autovacuum worker,active,IO,WalSync
+248595477875324,activity,60,checkpointer,,Activity,CheckpointerMain
+248595477888554,activity,61,background writer,,Activity,BgwriterMain
+248595477890014,activity,63,walwriter,,Activity,WalWriterMain
+248595477890616,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248595477891816,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248595477892446,activity,76,client backend,idle,Client,ClientRead
+248595477893661,activity,84,client backend,idle,Client,ClientRead
+248595477894053,activity,86,client backend,idle,Client,ClientRead
+248595477894339,activity,87,client backend,idle,Client,ClientRead
+248595477894964,activity,148,client backend,idle,Client,ClientRead
+248596026569567,activity,60,checkpointer,,Activity,CheckpointerMain
+248596026584355,activity,61,background writer,,Activity,BgwriterMain
+248596026585215,activity,63,walwriter,,Activity,WalWriterMain
+248596026587299,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248596026589187,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248596026590815,activity,76,client backend,idle,Client,ClientRead
+248596026591458,activity,84,client backend,idle,Client,ClientRead
+248596026593090,activity,86,client backend,idle,Client,ClientRead
+248596026593553,activity,87,client backend,idle,Client,ClientRead
+248596026595026,activity,148,client backend,idle,Client,ClientRead
+248596572328293,activity,60,checkpointer,,Activity,CheckpointerMain
+248596572336505,activity,61,background writer,,Activity,BgwriterMain
+248596572337149,activity,63,walwriter,,Activity,WalWriterMain
+248596572337653,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248596572338228,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248596572338841,activity,76,client backend,idle,Client,ClientRead
+248596572339589,activity,84,client backend,idle,Client,ClientRead
+248596572340049,activity,86,client backend,idle,Client,ClientRead
+248596572340323,activity,87,client backend,idle,Client,ClientRead
+248596572340751,activity,148,client backend,idle,Client,ClientRead
+248597121259779,activity,60,checkpointer,,Activity,CheckpointerMain
+248597121269593,activity,61,background writer,,Activity,BgwriterMain
+248597121270138,activity,63,walwriter,,Activity,WalWriterMain
+248597121270690,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248597121271076,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248597121271659,activity,76,client backend,idle,Client,ClientRead
+248597121272465,activity,84,client backend,idle,Client,ClientRead
+248597121272827,activity,86,client backend,idle,Client,ClientRead
+248597121273102,activity,87,client backend,idle,Client,ClientRead
+248597121273398,activity,148,client backend,idle,Client,ClientRead
+248597660105635,activity,60,checkpointer,,Activity,CheckpointerMain
+248597660111736,activity,61,background writer,,Activity,BgwriterHibernate
+248597660112379,activity,63,walwriter,,Activity,WalWriterMain
+248597660113084,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248597660113648,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248597660114235,activity,76,client backend,idle,Client,ClientRead
+248597660115129,activity,84,client backend,idle,Client,ClientRead
+248597660115602,activity,86,client backend,idle,Client,ClientRead
+248597660115863,activity,87,client backend,idle,Client,ClientRead
+248597660116783,activity,148,client backend,idle,Client,ClientRead
+248598209284112,activity,60,checkpointer,,Activity,CheckpointerMain
+248598209302503,activity,61,background writer,,Activity,BgwriterHibernate
+248598209304086,activity,63,walwriter,,Activity,WalWriterMain
+248598209305209,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248598209307084,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248598209308113,activity,76,client backend,idle,Client,ClientRead
+248598209309444,activity,84,client backend,idle,Client,ClientRead
+248598209310135,activity,86,client backend,idle,Client,ClientRead
+248598209310392,activity,87,client backend,idle,Client,ClientRead
+248598209311402,activity,148,client backend,idle,Client,ClientRead
+248598753588662,activity,60,checkpointer,,Activity,CheckpointerMain
+248598753595682,activity,61,background writer,,Activity,BgwriterHibernate
+248598753596371,activity,63,walwriter,,Activity,WalWriterMain
+248598753597372,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248598753598005,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248598753598487,activity,76,client backend,idle,Client,ClientRead
+248598753598889,activity,84,client backend,idle,Client,ClientRead
+248598753599456,activity,86,client backend,idle,Client,ClientRead
+248598753599817,activity,87,client backend,idle,Client,ClientRead
+248598753600286,activity,148,client backend,idle,Client,ClientRead
+248599305152662,activity,60,checkpointer,,Activity,CheckpointerMain
+248599305162977,activity,61,background writer,,Activity,BgwriterHibernate
+248599305163735,activity,63,walwriter,,Activity,WalWriterMain
+248599305164751,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248599305165688,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248599305167202,activity,76,client backend,idle,Client,ClientRead
+248599305167629,activity,84,client backend,idle,Client,ClientRead
+248599305168899,activity,86,client backend,idle,Client,ClientRead
+248599305169306,activity,87,client backend,idle,Client,ClientRead
+248599305169653,activity,148,client backend,idle,Client,ClientRead
+248599864558042,activity,60,checkpointer,,Activity,CheckpointerMain
+248599864569189,activity,61,background writer,,Activity,BgwriterHibernate
+248599864570063,activity,63,walwriter,,Activity,WalWriterMain
+248599864570672,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248599864572035,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248599864572739,activity,76,client backend,idle,Client,ClientRead
+248599864573707,activity,84,client backend,idle,Client,ClientRead
+248599864574279,activity,86,client backend,idle,Client,ClientRead
+248599864574563,activity,87,client backend,idle,Client,ClientRead
+248599864575181,activity,148,client backend,idle,Client,ClientRead
+248600411058609,activity,60,checkpointer,,Activity,CheckpointerMain
+248600411064563,activity,61,background writer,,Activity,BgwriterHibernate
+248600411065382,activity,63,walwriter,,Activity,WalWriterMain
+248600411065878,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248600411066230,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248600411067334,activity,76,client backend,idle,Client,ClientRead
+248600411067720,activity,84,client backend,idle,Client,ClientRead
+248600411067998,activity,86,client backend,idle,Client,ClientRead
+248600411068323,activity,87,client backend,idle,Client,ClientRead
+248600411068715,activity,148,client backend,idle,Client,ClientRead
+248600952319967,activity,60,checkpointer,,Activity,CheckpointerMain
+248600952325953,activity,61,background writer,,Activity,BgwriterHibernate
+248600952326599,activity,63,walwriter,,Activity,WalWriterMain
+248600952327567,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248600952328018,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248600952328576,activity,76,client backend,idle,Client,ClientRead
+248600952328963,activity,84,client backend,idle,Client,ClientRead
+248600952329632,activity,86,client backend,idle,Client,ClientRead
+248600952329979,activity,87,client backend,idle,Client,ClientRead
+248600952330336,activity,148,client backend,idle,Client,ClientRead
+248601497311948,activity,60,checkpointer,,Activity,CheckpointerMain
+248601497318929,activity,61,background writer,,Activity,BgwriterMain
+248601497319772,activity,63,walwriter,,Activity,WalWriterMain
+248601497320320,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248601497320760,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248601497321868,activity,76,client backend,idle,Client,ClientRead
+248601497322276,activity,84,client backend,idle,Client,ClientRead
+248601497322910,activity,86,client backend,idle,Client,ClientRead
+248601497323823,activity,87,client backend,idle,Client,ClientRead
+248601497324238,activity,148,client backend,idle,Client,ClientRead
+248602043945969,activity,60,checkpointer,,Activity,CheckpointerMain
+248602043952023,activity,61,background writer,,Activity,BgwriterMain
+248602043952759,activity,63,walwriter,,Activity,WalWriterMain
+248602043953756,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248602043954221,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248602043954761,activity,76,client backend,active,IO,WalSync
+248602043955086,activity,84,client backend,idle,Client,ClientRead
+248602043955688,activity,86,client backend,active,,
+248602043956078,activity,87,client backend,idle,Client,ClientRead
+248602043956532,activity,148,client backend,idle,Client,ClientRead
+248602595615508,activity,60,checkpointer,,Activity,CheckpointerMain
+248602595624153,activity,61,background writer,,Activity,BgwriterHibernate
+248602595625041,activity,63,walwriter,,Activity,WalWriterMain
+248602595625456,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248602595626430,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248602595627037,activity,76,client backend,idle,Client,ClientRead
+248602595627395,activity,84,client backend,idle,Client,ClientRead
+248602595627684,activity,86,client backend,idle,Client,ClientRead
+248602595628130,activity,87,client backend,idle,Client,ClientRead
+248602595628568,activity,148,client backend,idle,Client,ClientRead
+248603143140401,activity,60,checkpointer,,Activity,CheckpointerMain
+248603143158102,activity,61,background writer,,Activity,BgwriterHibernate
+248603143161076,activity,63,walwriter,,Activity,WalWriterMain
+248603143162160,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248603143163303,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248603143261418,activity,76,client backend,idle,Client,ClientRead
+248603143263902,activity,84,client backend,idle,Client,ClientRead
+248603143264681,activity,86,client backend,active,IO,WalSync
+248603143265577,activity,87,client backend,idle,Client,ClientRead
+248603143266702,activity,148,client backend,idle,Client,ClientRead
+248603687264224,activity,60,checkpointer,,Activity,CheckpointerMain
+248603687276501,activity,61,background writer,,Activity,BgwriterHibernate
+248603687277988,activity,63,walwriter,,Activity,WalWriterMain
+248603687279047,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248603687279976,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248603687280642,activity,76,client backend,idle,Client,ClientRead
+248603687281189,activity,84,client backend,idle,Client,ClientRead
+248603687281937,activity,86,client backend,idle,Client,ClientRead
+248603687282510,activity,87,client backend,idle,Client,ClientRead
+248603687283173,activity,148,client backend,idle,Client,ClientRead
+248604258004665,activity,60,checkpointer,,Activity,CheckpointerMain
+248604258015891,activity,61,background writer,,Activity,BgwriterHibernate
+248604258016559,activity,63,walwriter,,Activity,WalWriterMain
+248604258017512,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248604258018027,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248604258018721,activity,76,client backend,idle,Client,ClientRead
+248604258019098,activity,84,client backend,idle,Client,ClientRead
+248604258019524,activity,86,client backend,idle,Client,ClientRead
+248604258019940,activity,87,client backend,idle,Client,ClientRead
+248604258020738,activity,148,client backend,active,IO,WalSync
+248604802694848,activity,60,checkpointer,,Activity,CheckpointerMain
+248604802705942,activity,61,background writer,,Activity,BgwriterHibernate
+248604802706658,activity,63,walwriter,,Activity,WalWriterMain
+248604802707472,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248604802707901,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248604802708485,activity,76,client backend,idle,Client,ClientRead
+248604802709343,activity,84,client backend,idle,Client,ClientRead
+248604802709710,activity,86,client backend,idle,Client,ClientRead
+248604802710081,activity,87,client backend,idle,Client,ClientRead
+248604802710509,activity,148,client backend,idle,Client,ClientRead
+248605350082870,activity,60,checkpointer,,Activity,CheckpointerMain
+248605350089585,activity,61,background writer,,Activity,BgwriterHibernate
+248605350090293,activity,63,walwriter,,Activity,WalWriterMain
+248605350090817,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248605350091237,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248605350092428,activity,76,client backend,idle,Client,ClientRead
+248605350092810,activity,84,client backend,idle,Client,ClientRead
+248605350093119,activity,86,client backend,idle,Client,ClientRead
+248605350093405,activity,87,client backend,idle,Client,ClientRead
+248605350094142,activity,148,client backend,idle,Client,ClientRead
+248605894010115,activity,60,checkpointer,,Activity,CheckpointerMain
+248605894016531,activity,61,background writer,,Activity,BgwriterHibernate
+248605894017857,activity,63,walwriter,,Activity,WalWriterMain
+248605894018316,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248605894018828,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248605894020013,activity,76,client backend,idle,Client,ClientRead
+248605894020410,activity,84,client backend,idle,Client,ClientRead
+248605894020775,activity,86,client backend,idle,Client,ClientRead
+248605894021179,activity,87,client backend,idle,Client,ClientRead
+248605894021507,activity,148,client backend,idle,Client,ClientRead
+248606439724879,activity,60,checkpointer,,Activity,CheckpointerMain
+248606439734552,activity,61,background writer,,Activity,BgwriterMain
+248606439735092,activity,63,walwriter,,Activity,WalWriterMain
+248606439735655,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248606439736233,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248606439736737,activity,76,client backend,active,LWLock,WALWrite
+248606439737434,activity,84,client backend,idle,Client,ClientRead
+248606439737810,activity,86,client backend,idle,Client,ClientRead
+248606439738083,activity,87,client backend,idle,Client,ClientRead
+248606439738442,activity,148,client backend,active,IO,WalSync
+248606982393772,activity,60,checkpointer,,Activity,CheckpointerMain
+248606982402840,activity,61,background writer,,Activity,BgwriterHibernate
+248606982403767,activity,63,walwriter,,Activity,WalWriterMain
+248606982404392,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248606982405522,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248606982405972,activity,76,client backend,idle,Client,ClientRead
+248606982406313,activity,84,client backend,idle,Client,ClientRead
+248606982406719,activity,86,client backend,idle,Client,ClientRead
+248606982407383,activity,87,client backend,idle,Client,ClientRead
+248606982407726,activity,148,client backend,idle,Client,ClientRead
+248607530457377,activity,60,checkpointer,,Activity,CheckpointerMain
+248607530471322,activity,61,background writer,,Activity,BgwriterHibernate
+248607530472914,activity,63,walwriter,,Activity,WalWriterMain
+248607530473483,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248607530474868,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248607530475312,activity,76,client backend,idle,Client,ClientRead
+248607530476337,activity,84,client backend,idle,Client,ClientRead
+248607530476823,activity,86,client backend,idle,Client,ClientRead
+248607530477257,activity,87,client backend,idle,Client,ClientRead
+248607530478103,activity,148,client backend,idle,Client,ClientRead
+248608084759585,activity,60,checkpointer,,Activity,CheckpointerMain
+248608084768387,activity,61,background writer,,Activity,BgwriterHibernate
+248608084769321,activity,63,walwriter,,Activity,WalWriterMain
+248608084769732,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248608084770368,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248608084771620,activity,76,client backend,idle,Client,ClientRead
+248608084771934,activity,84,client backend,idle,Client,ClientRead
+248608084772336,activity,86,client backend,idle,Client,ClientRead
+248608084773184,activity,87,client backend,idle,Client,ClientRead
+248608084773617,activity,148,client backend,idle,Client,ClientRead
+248608636025327,activity,60,checkpointer,,Activity,CheckpointerMain
+248608636038200,activity,61,background writer,,Activity,BgwriterHibernate
+248608636040679,activity,63,walwriter,,Activity,WalWriterMain
+248608636041449,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248608636042207,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248608636043330,activity,76,client backend,idle,Client,ClientRead
+248608636044470,activity,84,client backend,idle,Client,ClientRead
+248608636045054,activity,86,client backend,active,,
+248608636046028,activity,87,client backend,idle,Client,ClientRead
+248608636046699,activity,148,client backend,idle,Client,ClientRead
+248609184164264,activity,60,checkpointer,,Activity,CheckpointerMain
+248609184172828,activity,61,background writer,,Activity,BgwriterHibernate
+248609184173477,activity,63,walwriter,,Activity,WalWriterMain
+248609184173892,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248609184174474,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248609184175749,activity,76,client backend,idle,Client,ClientRead
+248609184176200,activity,84,client backend,idle,Client,ClientRead
+248609184176581,activity,86,client backend,idle,Client,ClientRead
+248609184177479,activity,87,client backend,idle,Client,ClientRead
+248609184177956,activity,148,client backend,idle,Client,ClientRead
+248609736554686,activity,60,checkpointer,,Activity,CheckpointerMain
+248609736563812,activity,61,background writer,,Activity,BgwriterHibernate
+248609736564471,activity,63,walwriter,,Activity,WalWriterMain
+248609736565102,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248609736565570,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248609736566150,activity,76,client backend,idle in transaction,Client,ClientRead
+248609736567129,activity,84,client backend,idle,Client,ClientRead
+248609736567491,activity,86,client backend,idle,Client,ClientRead
+248609736567872,activity,87,client backend,idle in transaction,Client,ClientRead
+248609736568241,activity,148,client backend,idle,Client,ClientRead
+248610279473458,activity,60,checkpointer,,Activity,CheckpointerMain
+248610279479732,activity,61,background writer,,Activity,BgwriterHibernate
+248610279480821,activity,63,walwriter,,Activity,WalWriterMain
+248610279481300,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248610279481663,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248610279482765,activity,76,client backend,idle,Client,ClientRead
+248610279483120,activity,84,client backend,idle,Client,ClientRead
+248610279483401,activity,86,client backend,idle,Client,ClientRead
+248610279483734,activity,87,client backend,idle,Client,ClientRead
+248610279484056,activity,148,client backend,idle,Client,ClientRead
+248610825426712,activity,60,checkpointer,,Activity,CheckpointerMain
+248610825431479,activity,61,background writer,,Activity,BgwriterHibernate
+248610825432418,activity,63,walwriter,,Activity,WalWriterMain
+248610825432789,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248610825433207,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248610825434322,activity,76,client backend,idle,Client,ClientRead
+248610825434679,activity,84,client backend,idle,Client,ClientRead
+248610825434989,activity,86,client backend,idle,Client,ClientRead
+248610825435303,activity,87,client backend,idle,Client,ClientRead
+248610825435634,activity,148,client backend,idle,Client,ClientRead
+248611366568451,activity,60,checkpointer,,Activity,CheckpointerMain
+248611366586291,activity,61,background writer,,Activity,BgwriterHibernate
+248611366587866,activity,63,walwriter,,Activity,WalWriterMain
+248611366589341,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248611366590050,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248611366591334,activity,76,client backend,idle,Client,ClientRead
+248611366591919,activity,84,client backend,idle,Client,ClientRead
+248611366592503,activity,86,client backend,idle,Client,ClientRead
+248611366593601,activity,87,client backend,idle,Client,ClientRead
+248611366594305,activity,148,client backend,idle,Client,ClientRead
+248611913943178,activity,60,checkpointer,,Activity,CheckpointerMain
+248611913954337,activity,61,background writer,,Activity,BgwriterHibernate
+248611913955229,activity,63,walwriter,,Activity,WalWriterMain
+248611913956373,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248611913957063,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248611913957724,activity,76,client backend,idle,Client,ClientRead
+248611913958094,activity,84,client backend,idle,Client,ClientRead
+248611913958582,activity,86,client backend,idle,Client,ClientRead
+248611913959254,activity,87,client backend,idle,Client,ClientRead
+248611913959909,activity,148,client backend,idle,Client,ClientRead
+248612463209861,activity,60,checkpointer,,Activity,CheckpointerMain
+248612463215707,activity,61,background writer,,Activity,BgwriterHibernate
+248612463216805,activity,63,walwriter,,Activity,WalWriterMain
+248612463217210,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248612463217685,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248612463218741,activity,76,client backend,idle,Client,ClientRead
+248612463219104,activity,84,client backend,idle,Client,ClientRead
+248612463219414,activity,86,client backend,idle,Client,ClientRead
+248612463219763,activity,87,client backend,idle,Client,ClientRead
+248612463220161,activity,148,client backend,idle,Client,ClientRead
+248613017635113,activity,60,checkpointer,,Activity,CheckpointerMain
+248613017641392,activity,61,background writer,,Activity,BgwriterHibernate
+248613017642283,activity,63,walwriter,,Activity,WalWriterMain
+248613017642718,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248613017643041,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248613017643600,activity,76,client backend,idle,Client,ClientRead
+248613017643978,activity,84,client backend,idle,Client,ClientRead
+248613017644255,activity,86,client backend,idle,Client,ClientRead
+248613017644503,activity,87,client backend,idle,Client,ClientRead
+248613017644834,activity,148,client backend,idle,Client,ClientRead
+248613572132260,activity,60,checkpointer,,Activity,CheckpointerMain
+248613572138920,activity,61,background writer,,Activity,BgwriterHibernate
+248613572139924,activity,63,walwriter,,Activity,WalWriterMain
+248613572140385,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248613572140811,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248613572141222,activity,76,client backend,idle,Client,ClientRead
+248613572141569,activity,84,client backend,idle,Client,ClientRead
+248613572141927,activity,86,client backend,idle,Client,ClientRead
+248613572142386,activity,87,client backend,idle,Client,ClientRead
+248613572142809,activity,148,client backend,idle,Client,ClientRead
+248614123828129,activity,60,checkpointer,,Activity,CheckpointerMain
+248614123836604,activity,61,background writer,,Activity,BgwriterHibernate
+248614123837262,activity,63,walwriter,,Activity,WalWriterMain
+248614123837908,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248614123838419,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248614123839818,activity,76,client backend,idle,Client,ClientRead
+248614123840131,activity,84,client backend,idle,Client,ClientRead
+248614123840596,activity,86,client backend,idle,Client,ClientRead
+248614123840986,activity,87,client backend,idle,Client,ClientRead
+248614123841814,activity,148,client backend,idle,Client,ClientRead
+248614674713917,activity,60,checkpointer,,Activity,CheckpointerMain
+248614674734736,activity,61,background writer,,Activity,BgwriterHibernate
+248614674735890,activity,63,walwriter,,Activity,WalWriterMain
+248614674736686,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248614674737799,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248614674739032,activity,76,client backend,idle,Client,ClientRead
+248614674739545,activity,84,client backend,idle,Client,ClientRead
+248614674740917,activity,86,client backend,idle,Client,ClientRead
+248614674741618,activity,87,client backend,idle,Client,ClientRead
+248614674742082,activity,148,client backend,idle,Client,ClientRead
+248615238290678,activity,60,checkpointer,,Activity,CheckpointerMain
+248615238311419,activity,61,background writer,,Activity,BgwriterMain
+248615238312011,activity,63,walwriter,,Activity,WalWriterMain
+248615238313872,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248615238315390,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248615238317071,activity,76,client backend,idle in transaction,Client,ClientRead
+248615238317921,activity,84,client backend,idle,Client,ClientRead
+248615238318218,activity,86,client backend,idle,Client,ClientRead
+248615238319542,activity,87,client backend,idle in transaction,Client,ClientRead
+248615238320213,activity,148,client backend,idle,Client,ClientRead
+248615785558249,activity,60,checkpointer,,Activity,CheckpointerMain
+248615785568337,activity,61,background writer,,Activity,BgwriterMain
+248615785568952,activity,63,walwriter,,Activity,WalWriterMain
+248615785569556,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248615785570131,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248615785570748,activity,76,client backend,idle,Client,ClientRead
+248615785571459,activity,84,client backend,idle,Client,ClientRead
+248615785571972,activity,86,client backend,idle,Client,ClientRead
+248615785572391,activity,87,client backend,idle,Client,ClientRead
+248615785572857,activity,148,client backend,idle,Client,ClientRead
+248616337051378,activity,60,checkpointer,,Activity,CheckpointerMain
+248616337057446,activity,61,background writer,,Activity,BgwriterHibernate
+248616337058040,activity,63,walwriter,,Activity,WalWriterMain
+248616337058408,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248616337058846,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248616337059566,activity,76,client backend,idle in transaction,Client,ClientRead
+248616337060064,activity,84,client backend,idle,Client,ClientRead
+248616337060419,activity,86,client backend,idle,Client,ClientRead
+248616337061113,activity,87,client backend,idle in transaction,Client,ClientRead
+248616337061492,activity,148,client backend,idle,Client,ClientRead
+248616886302681,activity,60,checkpointer,,Activity,CheckpointerMain
+248616886311014,activity,61,background writer,,Activity,BgwriterHibernate
+248616886312265,activity,63,walwriter,,Activity,WalWriterMain
+248616886312898,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248616886313437,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248616886314353,activity,76,client backend,idle,Client,ClientRead
+248616886314840,activity,84,client backend,idle,Client,ClientRead
+248616886315243,activity,86,client backend,idle,Client,ClientRead
+248616886316138,activity,87,client backend,idle,Client,ClientRead
+248616886316722,activity,148,client backend,idle,Client,ClientRead
+248617438716273,activity,60,checkpointer,,Activity,CheckpointerMain
+248617438723327,activity,61,background writer,,Activity,BgwriterHibernate
+248617438724039,activity,63,walwriter,,Activity,WalWriterMain
+248617438725053,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248617438725454,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248617438725984,activity,76,client backend,idle in transaction,Client,ClientRead
+248617438726384,activity,84,client backend,idle,Client,ClientRead
+248617438726733,activity,86,client backend,idle in transaction,Client,ClientRead
+248617438727060,activity,87,client backend,idle,Client,ClientRead
+248617438727618,activity,148,client backend,idle,Client,ClientRead
+248617985088973,activity,60,checkpointer,,Activity,CheckpointerMain
+248617985097457,activity,61,background writer,,Activity,BgwriterHibernate
+248617985098137,activity,63,walwriter,,Activity,WalWriterMain
+248617985098573,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248617985099024,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248617985099943,activity,76,client backend,idle,Client,ClientRead
+248617985100324,activity,84,client backend,idle,Client,ClientRead
+248617985100653,activity,86,client backend,idle,Client,ClientRead
+248617985100988,activity,87,client backend,idle,Client,ClientRead
+248617985101469,activity,148,client backend,idle,Client,ClientRead
+248618530586921,activity,60,checkpointer,,Activity,CheckpointerMain
+248618530593732,activity,61,background writer,,Activity,BgwriterHibernate
+248618530594451,activity,63,walwriter,,Activity,WalWriterMain
+248618530595399,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248618530595900,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248618530596361,activity,76,client backend,idle in transaction,Client,ClientRead
+248618530597417,activity,84,client backend,idle,Client,ClientRead
+248618530597753,activity,86,client backend,idle,Client,ClientRead
+248618530598116,activity,87,client backend,idle,Client,ClientRead
+248618530598542,activity,148,client backend,idle,Client,ClientRead
+248619071739641,activity,60,checkpointer,,Activity,CheckpointerMain
+248619071750016,activity,61,background writer,,Activity,BgwriterHibernate
+248619071751035,activity,63,walwriter,,Activity,WalWriterMain
+248619071751443,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248619071752609,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248619071753414,activity,76,client backend,idle,Client,ClientRead
+248619071753773,activity,84,client backend,idle,Client,ClientRead
+248619071754621,activity,86,client backend,idle,Client,ClientRead
+248619071755254,activity,87,client backend,idle,Client,ClientRead
+248619071755608,activity,148,client backend,idle,Client,ClientRead
+248619615759198,activity,60,checkpointer,,Activity,CheckpointerMain
+248619615776734,activity,61,background writer,,Activity,BgwriterMain
+248619615778954,activity,63,walwriter,,Activity,WalWriterMain
+248619615780025,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248619615780804,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248619615783080,activity,76,client backend,idle,Client,ClientRead
+248619615783636,activity,84,client backend,idle,Client,ClientRead
+248619615784141,activity,86,client backend,idle,Client,ClientRead
+248619615784592,activity,87,client backend,idle,Client,ClientRead
+248619615785205,activity,148,client backend,idle,Client,ClientRead
+248620157826679,activity,60,checkpointer,,Activity,CheckpointerMain
+248620157836178,activity,61,background writer,,Activity,BgwriterMain
+248620157836828,activity,63,walwriter,,Activity,WalWriterMain
+248620157837888,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248620157838294,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248620157838733,activity,76,client backend,idle,Client,ClientRead
+248620157839091,activity,84,client backend,idle,Client,ClientRead
+248620157839408,activity,86,client backend,idle,Client,ClientRead
+248620157839744,activity,87,client backend,idle,Client,ClientRead
+248620157840118,activity,148,client backend,idle,Client,ClientRead
+248620710746438,activity,60,checkpointer,,Activity,CheckpointerMain
+248620710752453,activity,61,background writer,,Activity,BgwriterHibernate
+248620710753077,activity,63,walwriter,,Activity,WalWriterMain
+248620710754129,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248620710754562,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248620710755102,activity,76,client backend,idle,Client,ClientRead
+248620710755478,activity,84,client backend,idle,Client,ClientRead
+248620710756184,activity,86,client backend,idle,Client,ClientRead
+248620710756454,activity,87,client backend,idle,Client,ClientRead
+248620710756773,activity,148,client backend,idle,Client,ClientRead
+248621253733571,activity,60,checkpointer,,Activity,CheckpointerMain
+248621253751217,activity,61,background writer,,Activity,BgwriterHibernate
+248621253754388,activity,63,walwriter,,Activity,WalWriterMain
+248621253755993,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248621253756636,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248621253758817,activity,76,client backend,idle,Client,ClientRead
+248621253759381,activity,84,client backend,idle,Client,ClientRead
+248621253759940,activity,86,client backend,idle,Client,ClientRead
+248621253760371,activity,87,client backend,idle,Client,ClientRead
+248621253760988,activity,148,client backend,idle,Client,ClientRead
+248621811598420,activity,60,checkpointer,,Activity,CheckpointerMain
+248621811609265,activity,61,background writer,,Activity,BgwriterMain
+248621811609964,activity,63,walwriter,,Activity,WalWriterMain
+248621811610589,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248621811611253,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248621811611879,activity,76,client backend,idle,Client,ClientRead
+248621811612279,activity,84,client backend,idle,Client,ClientRead
+248621811613676,activity,86,client backend,idle,Client,ClientRead
+248621811614000,activity,87,client backend,idle,Client,ClientRead
+248621811614377,activity,148,client backend,idle,Client,ClientRead
+248622368422270,activity,60,checkpointer,,Activity,CheckpointerMain
+248622368430572,activity,61,background writer,,Activity,BgwriterMain
+248622368431392,activity,63,walwriter,,Activity,WalWriterMain
+248622368432070,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248622368432557,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248622368433785,activity,76,client backend,idle,Client,ClientRead
+248622368434287,activity,84,client backend,idle,Client,ClientRead
+248622368434800,activity,86,client backend,idle,Client,ClientRead
+248622368435807,activity,87,client backend,idle,Client,ClientRead
+248622368436379,activity,148,client backend,idle,Client,ClientRead
+248622954761045,activity,60,checkpointer,,Activity,CheckpointerMain
+248622954768037,activity,61,background writer,,Activity,BgwriterHibernate
+248622954768916,activity,63,walwriter,,Activity,WalWriterMain
+248622954769375,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248622954769851,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248622954770904,activity,76,client backend,idle,Client,ClientRead
+248622954771258,activity,84,client backend,idle,Client,ClientRead
+248622954771683,activity,86,client backend,idle,Client,ClientRead
+248622954771966,activity,87,client backend,idle,Client,ClientRead
+248622954772361,activity,148,client backend,idle,Client,ClientRead
+248623521146184,activity,60,checkpointer,,Activity,CheckpointerMain
+248623521167437,activity,61,background writer,,Activity,BgwriterHibernate
+248623521169456,activity,63,walwriter,,Activity,WalWriterMain
+248623521170602,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248623521172493,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248623521173366,activity,76,client backend,idle,Client,ClientRead
+248623521173973,activity,84,client backend,idle,Client,ClientRead
+248623521174568,activity,86,client backend,idle,Client,ClientRead
+248623521175081,activity,87,client backend,idle,Client,ClientRead
+248623521176504,activity,148,client backend,idle,Client,ClientRead
+248624112310768,activity,60,checkpointer,,Activity,CheckpointerMain
+248624112322284,activity,61,background writer,,Activity,BgwriterHibernate
+248624112324023,activity,63,walwriter,,Activity,WalWriterMain
+248624112324652,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248624112325938,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248624112327526,activity,76,client backend,idle,Client,ClientRead
+248624112328085,activity,84,client backend,idle,Client,ClientRead
+248624112328716,activity,86,client backend,idle,Client,ClientRead
+248624112329458,activity,87,client backend,idle,Client,ClientRead
+248624112330378,activity,148,client backend,idle,Client,ClientRead
+248624663677641,activity,60,checkpointer,,Activity,CheckpointerMain
+248624663687265,activity,61,background writer,,Activity,BgwriterMain
+248624663687859,activity,63,walwriter,,Activity,WalWriterMain
+248624663688667,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248624663689437,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248624663690557,activity,76,client backend,idle,Client,ClientRead
+248624663690911,activity,84,client backend,idle,Client,ClientRead
+248624663692223,activity,86,client backend,idle,Client,ClientRead
+248624663692538,activity,87,client backend,idle,Client,ClientRead
+248624663693232,activity,148,client backend,idle,Client,ClientRead
+248625218323472,activity,60,checkpointer,,Activity,CheckpointerMain
+248625218329469,activity,61,background writer,,Activity,BgwriterMain
+248625218330008,activity,63,walwriter,,Activity,WalWriterMain
+248625218330918,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248625218331375,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248625218333052,activity,76,client backend,idle,Client,ClientRead
+248625218333409,activity,84,client backend,idle,Client,ClientRead
+248625218333741,activity,86,client backend,idle,Client,ClientRead
+248625218334754,activity,87,client backend,idle,Client,ClientRead
+248625218335191,activity,148,client backend,idle,Client,ClientRead
+248625780872725,activity,60,checkpointer,,Activity,CheckpointerMain
+248625780882626,activity,61,background writer,,Activity,BgwriterHibernate
+248625780883806,activity,63,walwriter,,Activity,WalWriterMain
+248625780884382,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248625780885582,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248625780886579,activity,76,client backend,idle,Client,ClientRead
+248625780886936,activity,84,client backend,idle,Client,ClientRead
+248625780887843,activity,86,client backend,idle,Client,ClientRead
+248625780888123,activity,87,client backend,idle,Client,ClientRead
+248625780888617,activity,148,client backend,idle,Client,ClientRead
+248626339729068,activity,60,checkpointer,,Activity,CheckpointerMain
+248626339744572,activity,61,background writer,,Activity,BgwriterHibernate
+248626339746229,activity,63,walwriter,,Activity,WalWriterMain
+248626339747514,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248626339748311,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248626339750283,activity,76,client backend,idle,Client,ClientRead
+248626339751986,activity,84,client backend,idle,Client,ClientRead
+248626339752723,activity,86,client backend,idle in transaction,,
+248626339754270,activity,87,client backend,idle,Client,ClientRead
+248626339756053,activity,148,client backend,idle in transaction,,
+248626888694321,activity,60,checkpointer,,Activity,CheckpointerMain
+248626888704565,activity,61,background writer,,Activity,BgwriterHibernate
+248626888705313,activity,63,walwriter,,Activity,WalWriterMain
+248626888706091,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248626888706671,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248626888708287,activity,76,client backend,idle,Client,ClientRead
+248626888708773,activity,84,client backend,idle,Client,ClientRead
+248626888709091,activity,86,client backend,idle,Client,ClientRead
+248626888709454,activity,87,client backend,idle,Client,ClientRead
+248626888710246,activity,148,client backend,idle,Client,ClientRead
+248627436655809,activity,60,checkpointer,,Activity,CheckpointerMain
+248627436663778,activity,61,background writer,,Activity,BgwriterHibernate
+248627436664673,activity,63,walwriter,,Activity,WalWriterMain
+248627436665201,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248627436665684,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248627436666878,activity,76,client backend,idle,Client,ClientRead
+248627436667276,activity,84,client backend,idle,Client,ClientRead
+248627436667771,activity,86,client backend,idle in transaction,Client,ClientRead
+248627436668380,activity,87,client backend,idle in transaction,Client,ClientRead
+248627436668735,activity,148,client backend,idle,Client,ClientRead
+248627981289251,activity,60,checkpointer,,Activity,CheckpointerMain
+248627981309369,activity,61,background writer,,Activity,BgwriterHibernate
+248627981312379,activity,63,walwriter,,Activity,WalWriterMain
+248627981313259,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248627981316959,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248627981319217,activity,76,client backend,idle,Client,ClientRead
+248627981320357,activity,84,client backend,idle,Client,ClientRead
+248627981320823,activity,86,client backend,idle,Client,ClientRead
+248627981322305,activity,87,client backend,idle,Client,ClientRead
+248627981324397,activity,148,client backend,idle,Client,ClientRead
+248628534301036,activity,60,checkpointer,,Activity,CheckpointerMain
+248628534313691,activity,61,background writer,,Activity,BgwriterHibernate
+248628534315548,activity,63,walwriter,,Activity,WalWriterMain
+248628534317011,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248628534318796,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248628534320763,activity,76,client backend,idle,Client,ClientRead
+248628534321647,activity,84,client backend,idle,Client,ClientRead
+248628534322949,activity,86,client backend,active,IO,WalSync
+248628534324767,activity,87,client backend,idle,Client,ClientRead
+248628534325344,activity,148,client backend,idle,Client,ClientRead
+248629091913237,activity,60,checkpointer,,Activity,CheckpointerMain
+248629091928969,activity,61,background writer,,Activity,BgwriterHibernate
+248629091929955,activity,63,walwriter,,Activity,WalWriterMain
+248629091930804,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248629091931911,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248629091933326,activity,76,client backend,idle,Client,ClientRead
+248629091933700,activity,84,client backend,idle,Client,ClientRead
+248629091934943,activity,86,client backend,idle,Client,ClientRead
+248629091935370,activity,87,client backend,idle,Client,ClientRead
+248629091935686,activity,148,client backend,idle,Client,ClientRead
+248629643451599,activity,60,checkpointer,,Activity,CheckpointerMain
+248629643462177,activity,61,background writer,,Activity,BgwriterHibernate
+248629643463387,activity,63,walwriter,,Activity,WalWriterMain
+248629643463847,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248629643464225,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248629643465447,activity,76,client backend,active,LWLock,WALWrite
+248629643465850,activity,84,client backend,idle,Client,ClientRead
+248629643466220,activity,86,client backend,idle,Client,ClientRead
+248629643467149,activity,87,client backend,active,IO,WalSync
+248629643467954,activity,148,client backend,idle,Client,ClientRead
+248630189054153,activity,60,checkpointer,,Activity,CheckpointerMain
+248630189061644,activity,61,background writer,,Activity,BgwriterHibernate
+248630189062522,activity,63,walwriter,,Activity,WalWriterMain
+248630189063291,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248630189063676,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248630189064271,activity,76,client backend,idle,Client,ClientRead
+248630189065050,activity,84,client backend,idle,Client,ClientRead
+248630189065526,activity,86,client backend,idle,Client,ClientRead
+248630189065878,activity,87,client backend,idle,Client,ClientRead
+248630189066211,activity,148,client backend,idle,Client,ClientRead
+248630734500589,activity,60,checkpointer,,Activity,CheckpointerMain
+248630734509364,activity,61,background writer,,Activity,BgwriterHibernate
+248630734510216,activity,63,walwriter,,Activity,WalWriterMain
+248630734511272,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248630734511859,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248630734513119,activity,76,client backend,idle,Client,ClientRead
+248630734513461,activity,84,client backend,idle,Client,ClientRead
+248630734513862,activity,86,client backend,active,IO,WalSync
+248630734515896,activity,87,client backend,idle,Client,ClientRead
+248630734516279,activity,148,client backend,idle,Client,ClientRead
+248631272417292,activity,60,checkpointer,,Activity,CheckpointerMain
+248631272427604,activity,61,background writer,,Activity,BgwriterHibernate
+248631272429328,activity,63,walwriter,,Activity,WalWriterMain
+248631272429870,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248631272431028,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248631272431805,activity,76,client backend,idle,Client,ClientRead
+248631272432705,activity,84,client backend,idle,Client,ClientRead
+248631272433394,activity,86,client backend,idle,Client,ClientRead
+248631272433904,activity,87,client backend,idle,Client,ClientRead
+248631272434300,activity,148,client backend,idle,Client,ClientRead
+248631826626287,activity,60,checkpointer,,Activity,CheckpointerMain
+248631826634097,activity,61,background writer,,Activity,BgwriterHibernate
+248631826635283,activity,63,walwriter,,Activity,WalWriterMain
+248631826635851,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248631826636585,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248631826637929,activity,76,client backend,idle,Client,ClientRead
+248631826638323,activity,84,client backend,idle,Client,ClientRead
+248631826639411,activity,86,client backend,idle,Client,ClientRead
+248631826639800,activity,87,client backend,idle,Client,ClientRead
+248631826640436,activity,148,client backend,idle,Client,ClientRead
+248632375456996,activity,60,checkpointer,,Activity,CheckpointerMain
+248632375463674,activity,61,background writer,,Activity,BgwriterHibernate
+248632375464423,activity,63,walwriter,,Activity,WalWriterMain
+248632375464956,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248632375465476,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248632375466171,activity,76,client backend,idle,Client,ClientRead
+248632375466532,activity,84,client backend,idle,Client,ClientRead
+248632375466858,activity,86,client backend,idle,Client,ClientRead
+248632375467124,activity,87,client backend,idle,Client,ClientRead
+248632375467552,activity,148,client backend,idle,Client,ClientRead
+248632931601821,activity,60,checkpointer,,Activity,CheckpointerMain
+248632931611832,activity,61,background writer,,Activity,BgwriterHibernate
+248632931613321,activity,63,walwriter,,Activity,WalWriterMain
+248632931614817,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248632931615308,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248632931616699,activity,76,client backend,idle,Client,ClientRead
+248632931617186,activity,84,client backend,idle,Client,ClientRead
+248632931617682,activity,86,client backend,idle,Client,ClientRead
+248632931618664,activity,87,client backend,idle,,
+248632931619244,activity,148,client backend,idle,Client,ClientRead
+248633474711947,activity,60,checkpointer,,Activity,CheckpointerMain
+248633474719272,activity,61,background writer,,Activity,BgwriterHibernate
+248633474719958,activity,63,walwriter,,Activity,WalWriterMain
+248633474721042,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248633474721517,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248633474722056,activity,76,client backend,idle,Client,ClientRead
+248633474722382,activity,84,client backend,idle,Client,ClientRead
+248633474722656,activity,86,client backend,idle,Client,ClientRead
+248633474723082,activity,87,client backend,idle,Client,ClientRead
+248633474723483,activity,148,client backend,idle,Client,ClientRead
+248634044405091,activity,60,checkpointer,,Activity,CheckpointerMain
+248634044414816,activity,61,background writer,,Activity,BgwriterMain
+248634044415407,activity,63,walwriter,,Activity,WalWriterMain
+248634044416793,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248634044417208,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248634044417786,activity,76,client backend,idle,Client,ClientRead
+248634044418173,activity,84,client backend,idle,Client,ClientRead
+248634044418448,activity,86,client backend,idle,Client,ClientRead
+248634044418701,activity,87,client backend,idle,Client,ClientRead
+248634044419155,activity,148,client backend,idle,Client,ClientRead
+248634589424925,activity,60,checkpointer,,Activity,CheckpointerMain
+248634589439298,activity,61,background writer,,Activity,BgwriterHibernate
+248634589440569,activity,63,walwriter,,Activity,WalWriterMain
+248634589441778,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248634589442322,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248634589444049,activity,76,client backend,idle,Client,ClientRead
+248634589444572,activity,84,client backend,idle,Client,ClientRead
+248634589444904,activity,86,client backend,idle,Client,ClientRead
+248634589445700,activity,87,client backend,idle,Client,ClientRead
+248634589446474,activity,148,client backend,idle,Client,ClientRead
+248635134673622,activity,60,checkpointer,,Activity,CheckpointerMain
+248635134681574,activity,61,background writer,,Activity,BgwriterHibernate
+248635134682304,activity,63,walwriter,,Activity,WalWriterMain
+248635134683442,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248635134683884,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248635134684893,activity,76,client backend,idle in transaction,Client,ClientRead
+248635134685409,activity,84,client backend,idle,Client,ClientRead
+248635134685754,activity,86,client backend,idle,Client,ClientRead
+248635134686252,activity,87,client backend,idle,Client,ClientRead
+248635134687093,activity,148,client backend,idle,Client,ClientRead
+248635677257637,activity,60,checkpointer,,Activity,CheckpointerMain
+248635677269990,activity,61,background writer,,Activity,BgwriterHibernate
+248635677271602,activity,63,walwriter,,Activity,WalWriterMain
+248635677272098,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248635677273324,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248635677273814,activity,76,client backend,idle,Client,ClientRead
+248635677274202,activity,84,client backend,idle,Client,ClientRead
+248635677274477,activity,86,client backend,idle,Client,ClientRead
+248635677275275,activity,87,client backend,idle,Client,ClientRead
+248635677275690,activity,148,client backend,idle,Client,ClientRead
+248636244178301,activity,60,checkpointer,,Activity,CheckpointerMain
+248636244194711,activity,61,background writer,,Activity,BgwriterHibernate
+248636244196258,activity,63,walwriter,,Activity,WalWriterMain
+248636244197681,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248636244199247,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248636244200598,activity,76,client backend,idle in transaction,Client,ClientRead
+248636244201380,activity,84,client backend,idle,Client,ClientRead
+248636244201943,activity,86,client backend,idle,Client,ClientRead
+248636244202416,activity,87,client backend,idle in transaction,Client,ClientRead
+248636244203057,activity,148,client backend,idle,Client,ClientRead
+248636783582757,activity,60,checkpointer,,Activity,CheckpointerMain
+248636783608256,activity,61,background writer,,Activity,BgwriterHibernate
+248636783609481,activity,63,walwriter,,Activity,WalWriterMain
+248636783610134,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248636783612098,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248636783613538,activity,76,client backend,idle,Client,ClientRead
+248636783614350,activity,84,client backend,idle,Client,ClientRead
+248636783616199,activity,86,client backend,idle,Client,ClientRead
+248636783617513,activity,87,client backend,idle,Client,ClientRead
+248636783618401,activity,148,client backend,idle,Client,ClientRead
+248637329475822,activity,60,checkpointer,,Activity,CheckpointerMain
+248637329482282,activity,61,background writer,,Activity,BgwriterHibernate
+248637329483049,activity,63,walwriter,,Activity,WalWriterMain
+248637329483569,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248637329485430,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248637329485984,activity,76,client backend,idle in transaction,Client,ClientRead
+248637329486975,activity,84,client backend,idle,Client,ClientRead
+248637329487321,activity,86,client backend,idle,Client,ClientRead
+248637329487589,activity,87,client backend,idle,Client,ClientRead
+248637329487972,activity,148,client backend,idle,Client,ClientRead
+248637884057646,activity,60,checkpointer,,Activity,CheckpointerMain
+248637884069119,activity,61,background writer,,Activity,BgwriterHibernate
+248637884069871,activity,63,walwriter,,Activity,WalWriterMain
+248637884070766,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248637884071439,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248637884073092,activity,76,client backend,idle,Client,ClientRead
+248637884073767,activity,84,client backend,idle,Client,ClientRead
+248637884074627,activity,86,client backend,idle,Client,ClientRead
+248637884076327,activity,87,client backend,idle,Client,ClientRead
+248637884077221,activity,148,client backend,idle,Client,ClientRead
+248638433764847,activity,60,checkpointer,,Activity,CheckpointerMain
+248638433778023,activity,61,background writer,,Activity,BgwriterHibernate
+248638433780099,activity,63,walwriter,,Activity,WalWriterMain
+248638433781649,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248638433782355,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248638433784013,activity,76,client backend,idle,,
+248638433785735,activity,84,client backend,idle,,
+248638433786224,activity,86,client backend,idle,Client,ClientRead
+248638433786618,activity,87,client backend,idle,Client,ClientRead
+248638433787876,activity,148,client backend,idle,Client,ClientRead
+248638982909900,activity,60,checkpointer,,Activity,CheckpointerMain
+248638982927903,activity,61,background writer,,Activity,BgwriterHibernate
+248638982929273,activity,63,walwriter,,Activity,WalWriterMain
+248638982930184,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248638982931798,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248638982933707,activity,76,client backend,idle,Client,ClientRead
+248638982934266,activity,84,client backend,idle,Client,ClientRead
+248638982935608,activity,86,client backend,idle,Client,ClientRead
+248638982936195,activity,87,client backend,idle,Client,ClientRead
+248638982937316,activity,148,client backend,idle,Client,ClientRead
+248639534061654,activity,60,checkpointer,,Activity,CheckpointerMain
+248639534079564,activity,61,background writer,,Activity,BgwriterHibernate
+248639534081244,activity,63,walwriter,,Activity,WalWriterMain
+248639534081998,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248639534083693,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248639534085767,activity,76,client backend,idle,Client,ClientRead
+248639534087024,activity,84,client backend,idle,Client,ClientRead
+248639534087532,activity,86,client backend,idle,Client,ClientRead
+248639534087887,activity,87,client backend,idle,Client,ClientRead
+248639534089381,activity,148,client backend,idle,Client,ClientRead
+248640085991375,activity,60,checkpointer,,Activity,CheckpointerMain
+248640085997427,activity,61,background writer,,Activity,BgwriterHibernate
+248640085998155,activity,63,walwriter,,Activity,WalWriterMain
+248640085999169,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248640085999619,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248640086000314,activity,76,client backend,idle,Client,ClientRead
+248640086000649,activity,84,client backend,idle,Client,ClientRead
+248640086001205,activity,86,client backend,idle,Client,ClientRead
+248640086001458,activity,87,client backend,idle,Client,ClientRead
+248640086001810,activity,148,client backend,idle,Client,ClientRead
+248640635448126,activity,60,checkpointer,,Activity,CheckpointerMain
+248640635461064,activity,61,background writer,,Activity,BgwriterHibernate
+248640635462708,activity,63,walwriter,,Activity,WalWriterMain
+248640635463383,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248640635465016,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248640635466776,activity,76,client backend,idle,Client,ClientRead
+248640635467142,activity,84,client backend,idle,Client,ClientRead
+248640635467528,activity,86,client backend,idle,Client,ClientRead
+248640635468600,activity,87,client backend,active,Client,ClientRead
+248640635469224,activity,148,client backend,idle,,
+248641175288052,activity,60,checkpointer,,Activity,CheckpointerMain
+248641175304341,activity,61,background writer,,Activity,BgwriterHibernate
+248641175306410,activity,63,walwriter,,Activity,WalWriterMain
+248641175308023,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248641175308712,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248641175309877,activity,76,client backend,idle,Client,ClientRead
+248641175310461,activity,84,client backend,idle,Client,ClientRead
+248641175310936,activity,86,client backend,idle,Client,ClientRead
+248641175311784,activity,87,client backend,idle,Client,ClientRead
+248641175312370,activity,148,client backend,idle,Client,ClientRead
+248641725001958,activity,60,checkpointer,,Activity,CheckpointerMain
+248641725009902,activity,61,background writer,,Activity,BgwriterMain
+248641725010539,activity,63,walwriter,,Activity,WalWriterMain
+248641725011105,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248641725011556,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248641725012713,activity,76,client backend,idle,Client,ClientRead
+248641725013092,activity,84,client backend,idle,Client,ClientRead
+248641725013354,activity,86,client backend,idle,Client,ClientRead
+248641725013685,activity,87,client backend,idle,Client,ClientRead
+248641725021132,activity,148,client backend,idle,Client,ClientRead
+248642268813945,activity,60,checkpointer,,Activity,CheckpointerMain
+248642268820131,activity,61,background writer,,Activity,BgwriterHibernate
+248642268820829,activity,63,walwriter,,Activity,WalWriterMain
+248642268821499,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248642268821927,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248642268822485,activity,76,client backend,idle,Client,ClientRead
+248642268822804,activity,84,client backend,idle,Client,ClientRead
+248642268823141,activity,86,client backend,idle,Client,ClientRead
+248642268823415,activity,87,client backend,idle,Client,ClientRead
+248642268823833,activity,148,client backend,idle,Client,ClientRead
+248642834911464,activity,60,checkpointer,,Activity,CheckpointerMain
+248642834925146,activity,61,background writer,,Activity,BgwriterHibernate
+248642834925988,activity,63,walwriter,,Activity,WalWriterMain
+248642834926778,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248642834927323,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248642834928967,activity,76,client backend,idle in transaction,Client,ClientRead
+248642834929659,activity,84,client backend,idle,Client,ClientRead
+248642834930073,activity,86,client backend,idle,Client,ClientRead
+248642834930879,activity,87,client backend,idle,Client,ClientRead
+248642834931751,activity,148,client backend,idle,Client,ClientRead
+248643381695323,activity,60,checkpointer,,Activity,CheckpointerMain
+248643381709589,activity,61,background writer,,Activity,BgwriterHibernate
+248643381711078,activity,63,walwriter,,Activity,WalWriterMain
+248643381712187,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248643381713673,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248643381715376,activity,76,client backend,idle,Client,ClientRead
+248643381715920,activity,84,client backend,idle,Client,ClientRead
+248643381717112,activity,86,client backend,idle,Client,ClientRead
+248643381717884,activity,87,client backend,idle,Client,ClientRead
+248643381747687,activity,148,client backend,idle,Client,ClientRead
+248643937264850,activity,60,checkpointer,,Activity,CheckpointerMain
+248643937274619,activity,61,background writer,,Activity,BgwriterHibernate
+248643937276301,activity,63,walwriter,,Activity,WalWriterMain
+248643937277369,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248643937278223,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248643937279293,activity,76,client backend,active,IO,WalSync
+248643937279985,activity,84,client backend,idle,Client,ClientRead
+248643937280657,activity,86,client backend,idle,Client,ClientRead
+248643937281919,activity,87,client backend,idle,Client,ClientRead
+248643937283343,activity,148,client backend,idle,Client,ClientRead
+248644483379086,activity,60,checkpointer,,Activity,CheckpointerMain
+248644483390197,activity,61,background writer,,Activity,BgwriterHibernate
+248644483390997,activity,63,walwriter,,Activity,WalWriterMain
+248644483391478,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248644483392044,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248644483393580,activity,76,client backend,idle,Client,ClientRead
+248644483394059,activity,84,client backend,idle,Client,ClientRead
+248644483395191,activity,86,client backend,idle,Client,ClientRead
+248644483395621,activity,87,client backend,idle,Client,ClientRead
+248644483396984,activity,148,client backend,idle,Client,ClientRead
+248645027326924,activity,60,checkpointer,,Activity,CheckpointerMain
+248645027334966,activity,61,background writer,,Activity,BgwriterHibernate
+248645027336197,activity,63,walwriter,,Activity,WalWriterMain
+248645027336656,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248645027337277,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248645027338602,activity,76,client backend,idle,Client,ClientRead
+248645027338974,activity,84,client backend,idle,Client,ClientRead
+248645027339332,activity,86,client backend,idle,Client,ClientRead
+248645027340276,activity,87,client backend,idle,Client,ClientRead
+248645027340730,activity,148,client backend,idle in transaction,Client,ClientRead
+248645583641603,activity,60,checkpointer,,Activity,CheckpointerMain
+248645583656925,activity,61,background writer,,Activity,BgwriterHibernate
+248645583659596,activity,63,walwriter,,Activity,WalWriterMain
+248645583660435,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248645583661460,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248645583663306,activity,76,client backend,idle,Client,ClientRead
+248645583663844,activity,84,client backend,idle,Client,ClientRead
+248645583664469,activity,86,client backend,idle,Client,ClientRead
+248645583664990,activity,87,client backend,idle,Client,ClientRead
+248645583665584,activity,148,client backend,idle,Client,ClientRead
+248646135069066,activity,60,checkpointer,,Activity,CheckpointerMain
+248646135087017,activity,61,background writer,,Activity,BgwriterHibernate
+248646135090240,activity,63,walwriter,,Activity,WalWriterMain
+248646135092504,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248646135094060,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248646135096109,activity,76,client backend,idle,Client,ClientRead
+248646135097904,activity,84,client backend,idle,Client,ClientRead
+248646135099058,activity,86,client backend,idle,Client,ClientRead
+248646135100254,activity,87,client backend,active,IO,WalSync
+248646135102518,activity,148,client backend,idle,Client,ClientRead
+248646682827720,activity,60,checkpointer,,Activity,CheckpointerMain
+248646682837678,activity,61,background writer,,Activity,BgwriterHibernate
+248646682839519,activity,63,walwriter,,Activity,WalWriterMain
+248646682840182,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248646682840714,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248646682842109,activity,76,client backend,idle,Client,ClientRead
+248646682842459,activity,84,client backend,idle,Client,ClientRead
+248646682843320,activity,86,client backend,idle,Client,ClientRead
+248646682843599,activity,87,client backend,idle,Client,ClientRead
+248646682844178,activity,148,client backend,idle,Client,ClientRead
+248647238651404,activity,60,checkpointer,,Activity,CheckpointerMain
+248647238658648,activity,61,background writer,,Activity,BgwriterMain
+248647238659505,activity,63,walwriter,,Activity,WalWriterMain
+248647238660463,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248647238661148,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248647238661945,activity,76,client backend,idle,Client,ClientRead
+248647238662624,activity,84,client backend,idle,Client,ClientRead
+248647238663513,activity,86,client backend,idle in transaction,Client,ClientRead
+248647238665031,activity,87,client backend,idle,Client,ClientRead
+248647238665813,activity,148,client backend,idle in transaction,Client,ClientRead
+248647785408539,activity,60,checkpointer,,Activity,CheckpointerMain
+248647785422064,activity,61,background writer,,Activity,BgwriterHibernate
+248647785422869,activity,63,walwriter,,Activity,WalWriterMain
+248647785424185,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248647785424739,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248647785426182,activity,76,client backend,idle,Client,ClientRead
+248647785426581,activity,84,client backend,idle,Client,ClientRead
+248647785427152,activity,86,client backend,idle,Client,ClientRead
+248647785428087,activity,87,client backend,idle,Client,ClientRead
+248647785428552,activity,148,client backend,idle,Client,ClientRead
+248648334107545,activity,60,checkpointer,,Activity,CheckpointerMain
+248648334124195,activity,61,background writer,,Activity,BgwriterHibernate
+248648334125708,activity,63,walwriter,,Activity,WalWriterMain
+248648334126876,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248648334127502,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248648334128262,activity,76,client backend,idle,Client,ClientRead
+248648334128676,activity,84,client backend,idle,Client,ClientRead
+248648334129209,activity,86,client backend,idle,Client,ClientRead
+248648334129763,activity,87,client backend,idle,Client,ClientRead
+248648334131377,activity,148,client backend,idle in transaction,Client,ClientRead
+248648877700467,activity,60,checkpointer,,Activity,CheckpointerMain
+248648877709793,activity,61,background writer,,Activity,BgwriterHibernate
+248648877710633,activity,63,walwriter,,Activity,WalWriterMain
+248648877711571,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248648877712171,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248648877713962,activity,76,client backend,idle,Client,ClientRead
+248648877714451,activity,84,client backend,idle,Client,ClientRead
+248648877714769,activity,86,client backend,idle,Client,ClientRead
+248648877715828,activity,87,client backend,idle,Client,ClientRead
+248648877716350,activity,148,client backend,idle,Client,ClientRead
+248649427735182,activity,60,checkpointer,,Activity,CheckpointerMain
+248649427746957,activity,61,background writer,,Activity,BgwriterHibernate
+248649427748588,activity,63,walwriter,,Activity,WalWriterMain
+248649427749154,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248649427750274,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248649427751138,activity,76,client backend,idle,Client,ClientRead
+248649427752160,activity,84,client backend,idle,Client,ClientRead
+248649427752627,activity,86,client backend,idle,Client,ClientRead
+248649427752964,activity,87,client backend,idle,Client,ClientRead
+248649427753451,activity,148,client backend,idle,Client,ClientRead
+248649974708466,activity,60,checkpointer,,Activity,CheckpointerMain
+248649974727928,activity,61,background writer,,Activity,BgwriterHibernate
+248649974728812,activity,63,walwriter,,Activity,WalWriterMain
+248649974730251,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248649974732051,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248649974733745,activity,76,client backend,idle,Client,ClientRead
+248649974734491,activity,84,client backend,idle,Client,ClientRead
+248649974735572,activity,86,client backend,idle,Client,ClientRead
+248649974736276,activity,87,client backend,idle,Client,ClientRead
+248649974737839,activity,148,client backend,idle,Client,ClientRead
+248650519728255,activity,60,checkpointer,,Activity,CheckpointerMain
+248650519736030,activity,61,background writer,,Activity,BgwriterMain
+248650519736721,activity,63,walwriter,,Activity,WalWriterMain
+248650519737410,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248650519737813,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248650519738489,activity,76,client backend,idle,Client,ClientRead
+248650519738798,activity,84,client backend,idle,Client,ClientRead
+248650519739091,activity,86,client backend,idle,Client,ClientRead
+248650519739613,activity,87,client backend,idle,Client,ClientRead
+248650519739950,activity,148,client backend,idle,Client,ClientRead
+248651067804888,activity,60,checkpointer,,Activity,CheckpointerMain
+248651067813742,activity,61,background writer,,Activity,BgwriterMain
+248651067814950,activity,63,walwriter,,Activity,WalWriterMain
+248651067815592,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248651067816028,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248651067816725,activity,76,client backend,idle,Client,ClientRead
+248651067817057,activity,84,client backend,idle,Client,ClientRead
+248651067817369,activity,86,client backend,idle,Client,ClientRead
+248651067817744,activity,87,client backend,idle,Client,ClientRead
+248651067818575,activity,148,client backend,idle,Client,ClientRead
+248651611832818,activity,60,checkpointer,,Activity,CheckpointerMain
+248651611840618,activity,61,background writer,,Activity,BgwriterHibernate
+248651611841973,activity,63,walwriter,,Activity,WalWriterMain
+248651611842481,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248651611842868,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248651611844132,activity,76,client backend,idle,Client,ClientRead
+248651611844510,activity,84,client backend,idle,Client,ClientRead
+248651611844872,activity,86,client backend,idle,Client,ClientRead
+248651611845152,activity,87,client backend,idle,Client,ClientRead
+248651611845484,activity,148,client backend,idle,Client,ClientRead
+248652161462968,activity,60,checkpointer,,Activity,CheckpointerMain
+248652161473958,activity,61,background writer,,Activity,BgwriterMain
+248652161474862,activity,63,walwriter,,Activity,WalWriterMain
+248652161475522,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248652161475984,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248652161477325,activity,76,client backend,idle,Client,ClientRead
+248652161477696,activity,84,client backend,idle,Client,ClientRead
+248652161478723,activity,86,client backend,idle,Client,ClientRead
+248652161479099,activity,87,client backend,idle,Client,ClientRead
+248652161479483,activity,148,client backend,idle,Client,ClientRead
+248652720104295,activity,60,checkpointer,,Activity,CheckpointerMain
+248652720114484,activity,61,background writer,,Activity,BgwriterHibernate
+248652720115988,activity,63,walwriter,,Activity,WalWriterMain
+248652720116548,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248652720116920,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248652720118178,activity,76,client backend,idle,Client,ClientRead
+248652720118587,activity,84,client backend,idle,Client,ClientRead
+248652720118944,activity,86,client backend,idle,Client,ClientRead
+248652720119267,activity,87,client backend,idle,Client,ClientRead
+248652720120061,activity,148,client backend,idle,Client,ClientRead
+248653269899898,activity,60,checkpointer,,Activity,CheckpointerMain
+248653269907086,activity,61,background writer,,Activity,BgwriterHibernate
+248653269907827,activity,63,walwriter,,Activity,WalWriterMain
+248653269908776,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248653269909296,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248653269910010,activity,76,client backend,idle,Client,ClientRead
+248653269910381,activity,84,client backend,idle,Client,ClientRead
+248653269910699,activity,86,client backend,idle,Client,ClientRead
+248653269911026,activity,87,client backend,idle,Client,ClientRead
+248653269911453,activity,148,client backend,idle,Client,ClientRead
+248653827336412,activity,60,checkpointer,,Activity,CheckpointerMain
+248653827347803,activity,61,background writer,,Activity,BgwriterMain
+248653827349694,activity,63,walwriter,,Activity,WalWriterMain
+248653827351109,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248653827351914,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248653827353156,activity,76,client backend,idle,Client,ClientRead
+248653827353798,activity,84,client backend,idle,Client,ClientRead
+248653827354327,activity,86,client backend,idle,Client,ClientRead
+248653827354801,activity,87,client backend,idle,Client,ClientRead
+248653827355476,activity,148,client backend,idle,Client,ClientRead
+248654367693186,activity,60,checkpointer,,Activity,CheckpointerMain
+248654367714954,activity,61,background writer,,Activity,BgwriterHibernate
+248654367717507,activity,63,walwriter,,Activity,WalWriterMain
+248654367720405,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248654367722717,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248654367725227,activity,76,client backend,idle,Client,ClientRead
+248654367727191,activity,84,client backend,idle,Client,ClientRead
+248654367728578,activity,86,client backend,idle,Client,ClientRead
+248654367729043,activity,87,client backend,idle,Client,ClientRead
+248654367730634,activity,148,client backend,idle,Client,ClientRead
+248654911117963,activity,60,checkpointer,,Activity,CheckpointerMain
+248654911126595,activity,61,background writer,,Activity,BgwriterHibernate
+248654911127549,activity,63,walwriter,,Activity,WalWriterMain
+248654911128041,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248654911128425,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248654911130117,activity,76,client backend,idle,Client,ClientRead
+248654911130527,activity,84,client backend,idle,Client,ClientRead
+248654911131469,activity,86,client backend,idle,Client,ClientRead
+248654911131760,activity,87,client backend,idle,Client,ClientRead
+248654911132306,activity,148,client backend,idle,Client,ClientRead
+248655451802897,activity,60,checkpointer,,Activity,CheckpointerMain
+248655451808296,activity,61,background writer,,Activity,BgwriterMain
+248655451808875,activity,63,walwriter,,Activity,WalWriterMain
+248655451809431,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248655451809944,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248655451810988,activity,76,client backend,idle,Client,ClientRead
+248655451811346,activity,84,client backend,idle,Client,ClientRead
+248655451811698,activity,86,client backend,idle,Client,ClientRead
+248655451811952,activity,87,client backend,idle,Client,ClientRead
+248655451812817,activity,148,client backend,idle,Client,ClientRead
+248655990492638,activity,60,checkpointer,,Activity,CheckpointerMain
+248655990502462,activity,61,background writer,,Activity,BgwriterHibernate
+248655990503722,activity,63,walwriter,,Activity,WalWriterMain
+248655990504441,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248655990505685,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248655990506361,activity,76,client backend,idle,Client,ClientRead
+248655990506757,activity,84,client backend,idle,Client,ClientRead
+248655990507060,activity,86,client backend,idle,Client,ClientRead
+248655990507518,activity,87,client backend,idle,Client,ClientRead
+248655990507946,activity,148,client backend,idle,Client,ClientRead
+248656549528849,activity,60,checkpointer,,Activity,CheckpointerMain
+248656549539345,activity,61,background writer,,Activity,BgwriterMain
+248656549540426,activity,63,walwriter,,Activity,WalWriterMain
+248656549544203,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248656549544893,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248656549546279,activity,76,client backend,active,LWLock,WALWrite
+248656549546846,activity,84,client backend,idle,Client,ClientRead
+248656549547171,activity,86,client backend,idle,Client,ClientRead
+248656549547426,activity,87,client backend,idle,Client,ClientRead
+248656549550288,activity,148,client backend,active,IO,WalSync
+248657102935411,activity,60,checkpointer,,Activity,CheckpointerMain
+248657102941599,activity,61,background writer,,Activity,BgwriterHibernate
+248657102942389,activity,63,walwriter,,Activity,WalWriterMain
+248657102942923,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248657102943370,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248657102944472,activity,76,client backend,idle,Client,ClientRead
+248657102944831,activity,84,client backend,idle,Client,ClientRead
+248657102945206,activity,86,client backend,idle,Client,ClientRead
+248657102945627,activity,87,client backend,idle,Client,ClientRead
+248657102946431,activity,148,client backend,idle,Client,ClientRead
+248657679608935,activity,60,checkpointer,,Activity,CheckpointerMain
+248657679620106,activity,61,background writer,,Activity,BgwriterHibernate
+248657679621485,activity,63,walwriter,,Activity,WalWriterMain
+248657679621960,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248657679622395,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248657679623395,activity,76,client backend,idle,Client,ClientRead
+248657679623746,activity,84,client backend,idle,Client,ClientRead
+248657679624079,activity,86,client backend,idle,Client,ClientRead
+248657679624362,activity,87,client backend,idle,Client,ClientRead
+248657679625469,activity,148,client backend,idle,Client,ClientRead
+248658228235963,activity,60,checkpointer,,Activity,CheckpointerMain
+248658228255109,activity,61,background writer,,Activity,BgwriterHibernate
+248658228256722,activity,63,walwriter,,Activity,WalWriterMain
+248658228258150,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248658228258879,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248658228260253,activity,76,client backend,idle in transaction,Client,ClientRead
+248658228260956,activity,84,client backend,idle,Client,ClientRead
+248658228261507,activity,86,client backend,idle,Client,ClientRead
+248658228261988,activity,87,client backend,idle,Client,ClientRead
+248658228262814,activity,148,client backend,idle,Client,ClientRead
+248658775934409,activity,60,checkpointer,,Activity,CheckpointerMain
+248658775946007,activity,61,background writer,,Activity,BgwriterHibernate
+248658775947524,activity,63,walwriter,,Activity,WalWriterMain
+248658775949075,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248658775949897,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248658775951151,activity,76,client backend,idle,Client,ClientRead
+248658775951729,activity,84,client backend,idle,Client,ClientRead
+248658775952296,activity,86,client backend,idle,Client,ClientRead
+248658775953159,activity,87,client backend,idle,Client,ClientRead
+248658775953708,activity,148,client backend,idle,Client,ClientRead
+248659337181874,activity,60,checkpointer,,Activity,CheckpointerMain
+248659337193404,activity,61,background writer,,Activity,BgwriterHibernate
+248659337194297,activity,63,walwriter,,Activity,WalWriterMain
+248659337195451,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248659337196016,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248659337197413,activity,76,client backend,idle,Client,ClientRead
+248659337197827,activity,84,client backend,idle,Client,ClientRead
+248659337198326,activity,86,client backend,idle,Client,ClientRead
+248659337199233,activity,87,client backend,active,IO,WalSync
+248659337199777,activity,148,client backend,idle,Client,ClientRead
+248659897245235,activity,60,checkpointer,,Activity,CheckpointerMain
+248659897258534,activity,61,background writer,,Activity,BgwriterHibernate
+248659897259957,activity,63,walwriter,,Activity,WalWriterMain
+248659897260851,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248659897262686,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248659897264880,activity,76,client backend,idle,Client,ClientRead
+248659897265675,activity,84,client backend,idle,Client,ClientRead
+248659897266029,activity,86,client backend,idle,Client,ClientRead
+248659897266437,activity,87,client backend,idle,Client,ClientRead
+248659897266849,activity,148,client backend,idle,Client,ClientRead
+248660466206141,activity,60,checkpointer,,Activity,CheckpointerMain
+248660466221743,activity,61,background writer,,Activity,BgwriterHibernate
+248660466222603,activity,63,walwriter,,Activity,WalWriterMain
+248660466223509,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248660466223929,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248660466225342,activity,76,client backend,idle,Client,ClientRead
+248660466225761,activity,84,client backend,idle,Client,ClientRead
+248660466226629,activity,86,client backend,idle,Client,ClientRead
+248660466227823,activity,87,client backend,idle,Client,ClientRead
+248660466228380,activity,148,client backend,idle,Client,ClientRead
+248661045407022,activity,60,checkpointer,,Activity,CheckpointerMain
+248661045422437,activity,61,background writer,,Activity,BgwriterHibernate
+248661045424470,activity,63,walwriter,,Activity,WalWriterMain
+248661045426083,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248661045426684,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248661045428221,activity,76,client backend,idle,Client,ClientRead
+248661045428799,activity,84,client backend,idle,Client,ClientRead
+248661045429265,activity,86,client backend,active,LWLock,WALWrite
+248661045429820,activity,87,client backend,idle,Client,ClientRead
+248661045431445,activity,148,client backend,active,IO,WalSync
+248661603079280,activity,60,checkpointer,,Activity,CheckpointerMain
+248661603088296,activity,61,background writer,,Activity,BgwriterMain
+248661603088935,activity,63,walwriter,,Activity,WalWriterMain
+248661603090313,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248661603090992,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248661603092039,activity,76,client backend,idle,Client,ClientRead
+248661603092412,activity,84,client backend,idle,Client,ClientRead
+248661603092755,activity,86,client backend,idle,Client,ClientRead
+248661603093185,activity,87,client backend,idle,Client,ClientRead
+248661603093981,activity,148,client backend,idle,Client,ClientRead
+248662149540033,activity,60,checkpointer,,Activity,CheckpointerMain
+248662149550011,activity,61,background writer,,Activity,BgwriterHibernate
+248662149551295,activity,63,walwriter,,Activity,WalWriterMain
+248662149552489,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248662149553016,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248662149553783,activity,76,client backend,idle,Client,ClientRead
+248662149554710,activity,84,client backend,idle,Client,ClientRead
+248662149555136,activity,86,client backend,idle,Client,ClientRead
+248662149555584,activity,87,client backend,idle,Client,ClientRead
+248662149556500,activity,148,client backend,idle,Client,ClientRead
+248662696889305,activity,60,checkpointer,,Activity,CheckpointerMain
+248662696895324,activity,61,background writer,,Activity,BgwriterMain
+248662696895791,activity,63,walwriter,,Activity,WalWriterMain
+248662696896574,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248662696897071,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248662696897617,activity,76,client backend,idle,Client,ClientRead
+248662696897953,activity,84,client backend,idle,Client,ClientRead
+248662696898372,activity,86,client backend,idle,Client,ClientRead
+248662696898713,activity,87,client backend,idle,Client,ClientRead
+248662696899052,activity,148,client backend,idle,Client,ClientRead
+248663245214027,activity,60,checkpointer,,Activity,CheckpointerMain
+248663245226969,activity,61,background writer,,Activity,BgwriterHibernate
+248663245228286,activity,63,walwriter,,Activity,WalWriterMain
+248663245229279,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248663245230108,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248663245231493,activity,76,client backend,active,IO,WalSync
+248663245232037,activity,84,client backend,idle,Client,ClientRead
+248663245232940,activity,86,client backend,idle,Client,ClientRead
+248663245233485,activity,87,client backend,idle,Client,ClientRead
+248663245234137,activity,148,client backend,active,LWLock,WALWrite
+248663795150614,activity,60,checkpointer,,Activity,CheckpointerMain
+248663795160060,activity,61,background writer,,Activity,BgwriterMain
+248663795160608,activity,63,walwriter,,Activity,WalWriterMain
+248663795161223,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248663795161648,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248663795162695,activity,76,client backend,idle,Client,ClientRead
+248663795163113,activity,84,client backend,idle,Client,ClientRead
+248663795164117,activity,86,client backend,idle,Client,ClientRead
+248663795164445,activity,87,client backend,idle,Client,ClientRead
+248663795164785,activity,148,client backend,idle,Client,ClientRead
+248664344486151,activity,60,checkpointer,,Activity,CheckpointerMain
+248664344494025,activity,61,background writer,,Activity,BgwriterMain
+248664344494702,activity,63,walwriter,,Activity,WalWriterMain
+248664344495474,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248664344495921,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248664344497223,activity,76,client backend,idle,Client,ClientRead
+248664344497610,activity,84,client backend,idle,Client,ClientRead
+248664344497951,activity,86,client backend,active,IO,WalSync
+248664344498799,activity,87,client backend,idle,Client,ClientRead
+248664344499574,activity,148,client backend,active,LWLock,WALWrite
+248664888351405,activity,60,checkpointer,,Activity,CheckpointerMain
+248664888357746,activity,61,background writer,,Activity,BgwriterHibernate
+248664888358395,activity,63,walwriter,,Activity,WalWriterMain
+248664888358861,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248664888359320,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248664888360465,activity,76,client backend,idle,Client,ClientRead
+248664888360825,activity,84,client backend,idle,Client,ClientRead
+248664888361196,activity,86,client backend,idle,Client,ClientRead
+248664888361558,activity,87,client backend,idle,Client,ClientRead
+248664888362302,activity,148,client backend,idle,Client,ClientRead
+248665446131976,activity,60,checkpointer,,Activity,CheckpointerMain
+248665446140787,activity,61,background writer,,Activity,BgwriterHibernate
+248665446142061,activity,63,walwriter,,Activity,WalWriterMain
+248665446142572,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248665446143541,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248665446144214,activity,76,client backend,active,,
+248665446144707,activity,84,client backend,idle,Client,ClientRead
+248665446145062,activity,86,client backend,idle,Client,ClientRead
+248665446145307,activity,87,client backend,active,IO,WalSync
+248665446145780,activity,148,client backend,idle,Client,ClientRead
+248665997196072,activity,60,checkpointer,,Activity,CheckpointerMain
+248665997204108,activity,61,background writer,,Activity,BgwriterHibernate
+248665997204966,activity,63,walwriter,,Activity,WalWriterMain
+248665997205730,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248665997206053,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248665997206619,activity,76,client backend,idle,Client,ClientRead
+248665997206990,activity,84,client backend,idle,Client,ClientRead
+248665997207761,activity,86,client backend,idle,Client,ClientRead
+248665997208054,activity,87,client backend,idle,Client,ClientRead
+248665997208827,activity,148,client backend,idle,Client,ClientRead
+248666570816843,activity,60,checkpointer,,Activity,CheckpointerMain
+248666570836136,activity,61,background writer,,Activity,BgwriterMain
+248666570837833,activity,63,walwriter,,Activity,WalWriterMain
+248666570839195,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248666570839882,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248666570841753,activity,76,client backend,idle,Client,ClientRead
+248666570842303,activity,84,client backend,idle,Client,ClientRead
+248666570842766,activity,86,client backend,idle,Client,ClientRead
+248666570843219,activity,87,client backend,idle,Client,ClientRead
+248666570844284,activity,148,client backend,idle,Client,ClientRead
+248667121908197,activity,60,checkpointer,,Activity,CheckpointerMain
+248667121917393,activity,61,background writer,,Activity,BgwriterMain
+248667121918061,activity,63,walwriter,,Activity,WalWriterMain
+248667121919196,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248667121919672,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248667121920857,activity,76,client backend,idle,Client,ClientRead
+248667121921220,activity,84,client backend,idle,Client,ClientRead
+248667121921629,activity,86,client backend,idle,Client,ClientRead
+248667121921868,activity,87,client backend,idle,Client,ClientRead
+248667121922196,activity,148,client backend,idle,Client,ClientRead
+248667673185864,activity,60,checkpointer,,Activity,CheckpointerMain
+248667673194512,activity,61,background writer,,Activity,BgwriterMain
+248667673195097,activity,63,walwriter,,Activity,WalWriterMain
+248667673196133,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248667673196604,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248667673197957,activity,76,client backend,idle,Client,ClientRead
+248667673198307,activity,84,client backend,idle,Client,ClientRead
+248667673198790,activity,86,client backend,idle,Client,ClientRead
+248667673199076,activity,87,client backend,idle,Client,ClientRead
+248667673199440,activity,148,client backend,idle,Client,ClientRead
+248668235977527,activity,60,checkpointer,,Activity,CheckpointerMain
+248668235995053,activity,61,background writer,,Activity,BgwriterHibernate
+248668235996379,activity,63,walwriter,,Activity,WalWriterMain
+248668235998069,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248668235999038,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248668236003792,activity,76,client backend,idle,Client,ClientRead
+248668236025515,activity,84,client backend,idle,Client,ClientRead
+248668236026330,activity,86,client backend,idle,Client,ClientRead
+248668236027129,activity,87,client backend,idle in transaction,Client,ClientRead
+248668236028272,activity,148,client backend,idle,Client,ClientRead
+248668788791561,activity,60,checkpointer,,Activity,CheckpointerMain
+248668788798061,activity,61,background writer,,Activity,BgwriterHibernate
+248668788799177,activity,63,walwriter,,Activity,WalWriterMain
+248668788799629,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248668788800037,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248668788801166,activity,76,client backend,idle,Client,ClientRead
+248668788801572,activity,84,client backend,idle,Client,ClientRead
+248668788801846,activity,86,client backend,idle,Client,ClientRead
+248668788802204,activity,87,client backend,idle,Client,ClientRead
+248668788803190,activity,148,client backend,idle,Client,ClientRead
+248669336724846,activity,60,checkpointer,,Activity,CheckpointerMain
+248669336734649,activity,61,background writer,,Activity,BgwriterHibernate
+248669336735856,activity,63,walwriter,,Activity,WalWriterMain
+248669336736436,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248669336737040,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248669336738274,activity,76,client backend,idle,Client,ClientRead
+248669336738685,activity,84,client backend,idle,Client,ClientRead
+248669336739627,activity,86,client backend,idle,Client,ClientRead
+248669336739909,activity,87,client backend,idle,Client,ClientRead
+248669336740330,activity,148,client backend,idle,Client,ClientRead
+248669889914445,activity,60,checkpointer,,Activity,CheckpointerMain
+248669889926656,activity,61,background writer,,Activity,BgwriterHibernate
+248669889927977,activity,63,walwriter,,Activity,WalWriterMain
+248669889929509,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248669889930324,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248669889931393,activity,76,client backend,idle,Client,ClientRead
+248669889932252,activity,84,client backend,idle,Client,ClientRead
+248669889933498,activity,86,client backend,idle,Client,ClientRead
+248669889933920,activity,87,client backend,idle,Client,ClientRead
+248669889934563,activity,148,client backend,idle,Client,ClientRead
+248670447610361,activity,60,checkpointer,,Activity,CheckpointerMain
+248670447623635,activity,61,background writer,,Activity,BgwriterHibernate
+248670447624493,activity,63,walwriter,,Activity,WalWriterMain
+248670447625085,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248670447625738,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248670447627105,activity,76,client backend,active,IO,WalSync
+248670447627608,activity,84,client backend,idle,Client,ClientRead
+248670447628127,activity,86,client backend,active,LWLock,WALWrite
+248670447628999,activity,87,client backend,idle,Client,ClientRead
+248670447629649,activity,148,client backend,idle,Client,ClientRead
+248670998607979,activity,60,checkpointer,,Activity,CheckpointerMain
+248670998623602,activity,61,background writer,,Activity,BgwriterHibernate
+248670998624868,activity,63,walwriter,,Activity,WalWriterMain
+248670998625617,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248670998626963,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248670998627837,activity,76,client backend,idle,Client,ClientRead
+248670998628844,activity,84,client backend,idle,Client,ClientRead
+248670998629533,activity,86,client backend,idle,Client,ClientRead
+248670998630096,activity,87,client backend,idle,Client,ClientRead
+248670998630900,activity,148,client backend,idle,Client,ClientRead
+248671544748491,activity,60,checkpointer,,Activity,CheckpointerMain
+248671544760477,activity,61,background writer,,Activity,BgwriterHibernate
+248671544762533,activity,63,walwriter,,Activity,WalWriterMain
+248671544764116,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248671544764814,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248671544765848,activity,76,client backend,active,LWLock,WALWrite
+248671544766440,activity,84,client backend,idle,Client,ClientRead
+248671544767406,activity,86,client backend,active,IO,WalSync
+248671544768069,activity,87,client backend,idle,Client,ClientRead
+248671544768822,activity,148,client backend,idle,Client,ClientRead
+248672087750436,activity,60,checkpointer,,Activity,CheckpointerMain
+248672087757711,activity,61,background writer,,Activity,BgwriterHibernate
+248672087758297,activity,63,walwriter,,Activity,WalWriterMain
+248672087759353,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248672087760274,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248672087761621,activity,76,client backend,idle,Client,ClientRead
+248672087762008,activity,84,client backend,idle,Client,ClientRead
+248672087762293,activity,86,client backend,idle,Client,ClientRead
+248672087762651,activity,87,client backend,idle,Client,ClientRead
+248672087763413,activity,148,client backend,idle,Client,ClientRead
+248672635242132,activity,60,checkpointer,,Activity,CheckpointerMain
+248672635248939,activity,61,background writer,,Activity,BgwriterHibernate
+248672635250260,activity,63,walwriter,,Activity,WalWriterMain
+248672635251516,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248672635252361,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248672635253589,activity,76,client backend,idle,Client,ClientRead
+248672635254216,activity,84,client backend,idle,Client,ClientRead
+248672635255518,activity,86,client backend,active,IO,WalSync
+248672635256198,activity,87,client backend,idle,Client,ClientRead
+248672635256852,activity,148,client backend,idle,Client,ClientRead
+248673175215428,activity,60,checkpointer,,Activity,CheckpointerMain
+248673175221745,activity,61,background writer,,Activity,BgwriterHibernate
+248673175222417,activity,63,walwriter,,Activity,WalWriterMain
+248673175223020,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248673175223485,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248673175224047,activity,76,client backend,idle,Client,ClientRead
+248673175224397,activity,84,client backend,idle,Client,ClientRead
+248673175225098,activity,86,client backend,idle,Client,ClientRead
+248673175225415,activity,87,client backend,idle,Client,ClientRead
+248673175225804,activity,148,client backend,idle,Client,ClientRead
+248673730329944,activity,60,checkpointer,,Activity,CheckpointerMain
+248673730338094,activity,61,background writer,,Activity,BgwriterHibernate
+248673730339700,activity,63,walwriter,,Activity,WalWriterMain
+248673730340982,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248673730341486,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248673730342192,activity,76,client backend,idle,Client,ClientRead
+248673730342775,activity,84,client backend,idle,Client,ClientRead
+248673730343392,activity,86,client backend,idle,Client,ClientRead
+248673730343836,activity,87,client backend,idle,Client,ClientRead
+248673730345036,activity,148,client backend,idle,Client,ClientRead
+248674272905848,activity,60,checkpointer,,Activity,CheckpointerMain
+248674272916522,activity,61,background writer,,Activity,BgwriterHibernate
+248674272917689,activity,63,walwriter,,Activity,WalWriterMain
+248674272918264,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248674272918653,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248674272919721,activity,76,client backend,idle,Client,ClientRead
+248674272920055,activity,84,client backend,idle,Client,ClientRead
+248674272920500,activity,86,client backend,idle,Client,ClientRead
+248674272920838,activity,87,client backend,idle,Client,ClientRead
+248674272921240,activity,148,client backend,idle,Client,ClientRead
+248674814102749,activity,60,checkpointer,,Activity,CheckpointerMain
+248674814114020,activity,61,background writer,,Activity,BgwriterMain
+248674814114654,activity,63,walwriter,,Activity,WalWriterMain
+248674814116300,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248674814117591,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248674814118215,activity,76,client backend,idle,Client,ClientRead
+248674814118586,activity,84,client backend,idle,Client,ClientRead
+248674814119584,activity,86,client backend,idle,Client,ClientRead
+248674814119857,activity,87,client backend,idle,Client,ClientRead
+248674814120251,activity,148,client backend,idle,Client,ClientRead
+248675370477493,activity,60,checkpointer,,Activity,CheckpointerMain
+248675370483673,activity,61,background writer,,Activity,BgwriterMain
+248675370484369,activity,63,walwriter,,Activity,WalWriterMain
+248675370485410,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248675370485819,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248675370486458,activity,76,client backend,idle,Client,ClientRead
+248675370487151,activity,84,client backend,idle,Client,ClientRead
+248675370487510,activity,86,client backend,idle,Client,ClientRead
+248675370487826,activity,87,client backend,idle,Client,ClientRead
+248675370488210,activity,148,client backend,idle,Client,ClientRead
+248675924613237,activity,60,checkpointer,,Activity,CheckpointerMain
+248675924627432,activity,61,background writer,,Activity,BgwriterMain
+248675924628913,activity,63,walwriter,,Activity,WalWriterMain
+248675924630302,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248675924630776,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248675924632529,activity,76,client backend,idle,Client,ClientRead
+248675924633122,activity,84,client backend,idle,Client,ClientRead
+248675924634108,activity,86,client backend,idle,Client,ClientRead
+248675924634660,activity,87,client backend,idle,Client,ClientRead
+248675924635945,activity,148,client backend,idle,Client,ClientRead
+248676463839821,activity,60,checkpointer,,Activity,CheckpointerMain
+248676463849872,activity,61,background writer,,Activity,BgwriterHibernate
+248676463851370,activity,63,walwriter,,Activity,WalWriterMain
+248676463851803,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248676463852893,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248676463853540,activity,76,client backend,idle,Client,ClientRead
+248676463853909,activity,84,client backend,idle,Client,ClientRead
+248676463854293,activity,86,client backend,idle,Client,ClientRead
+248676463855203,activity,87,client backend,idle,Client,ClientRead
+248676463855897,activity,148,client backend,idle,Client,ClientRead
+248677009314194,activity,60,checkpointer,,Activity,CheckpointerMain
+248677009327915,activity,61,background writer,,Activity,BgwriterHibernate
+248677009329485,activity,63,walwriter,,Activity,WalWriterMain
+248677009330161,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248677009332012,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248677009333166,activity,76,client backend,idle,Client,ClientRead
+248677009333622,activity,84,client backend,idle,Client,ClientRead
+248677009333976,activity,86,client backend,idle,Client,ClientRead
+248677009335052,activity,87,client backend,idle,Client,ClientRead
+248677009335542,activity,148,client backend,idle,Client,ClientRead
+248677552527954,activity,60,checkpointer,,Activity,CheckpointerMain
+248677552534121,activity,61,background writer,,Activity,BgwriterHibernate
+248677552535378,activity,63,walwriter,,Activity,WalWriterMain
+248677552535826,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248677552536210,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248677552541245,activity,76,client backend,idle,Client,ClientRead
+248677552541642,activity,84,client backend,idle,Client,ClientRead
+248677552542016,activity,86,client backend,idle,Client,ClientRead
+248677552542361,activity,87,client backend,idle,Client,ClientRead
+248677552542732,activity,148,client backend,idle,Client,ClientRead
+248678103102468,activity,60,checkpointer,,Activity,CheckpointerMain
+248678103108611,activity,61,background writer,,Activity,BgwriterHibernate
+248678103109344,activity,63,walwriter,,Activity,WalWriterMain
+248678103110091,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248678103110505,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248678103111112,activity,76,client backend,idle,Client,ClientRead
+248678103112162,activity,84,client backend,idle,Client,ClientRead
+248678103112610,activity,86,client backend,idle,Client,ClientRead
+248678103112974,activity,87,client backend,idle,Client,ClientRead
+248678103113318,activity,148,client backend,idle,Client,ClientRead
+248678646118679,activity,60,checkpointer,,Activity,CheckpointerMain
+248678646125665,activity,61,background writer,,Activity,BgwriterHibernate
+248678646126450,activity,63,walwriter,,Activity,WalWriterMain
+248678646127374,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248678646127927,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248678646128563,activity,76,client backend,idle,Client,ClientRead
+248678646128902,activity,84,client backend,idle,Client,ClientRead
+248678646129471,activity,86,client backend,idle,Client,ClientRead
+248678646129788,activity,87,client backend,idle,Client,ClientRead
+248678646130214,activity,148,client backend,idle,Client,ClientRead
+248679179278782,activity,60,checkpointer,,Activity,CheckpointerMain
+248679179284974,activity,61,background writer,,Activity,BgwriterHibernate
+248679179285643,activity,63,walwriter,,Activity,WalWriterMain
+248679179286511,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248679179287067,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248679179287610,activity,76,client backend,idle,Client,ClientRead
+248679179287973,activity,84,client backend,idle,Client,ClientRead
+248679179288388,activity,86,client backend,idle,Client,ClientRead
+248679179288675,activity,87,client backend,idle,Client,ClientRead
+248679179289062,activity,148,client backend,idle,Client,ClientRead
+248679720861114,activity,60,checkpointer,,Activity,CheckpointerMain
+248679720867713,activity,61,background writer,,Activity,BgwriterHibernate
+248679720868898,activity,63,walwriter,,Activity,WalWriterMain
+248679720869408,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248679720869824,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248679720870857,activity,76,client backend,idle,Client,ClientRead
+248679720871240,activity,84,client backend,idle,Client,ClientRead
+248679720871612,activity,86,client backend,idle,Client,ClientRead
+248679720871864,activity,87,client backend,idle,Client,ClientRead
+248679720872378,activity,148,client backend,idle,Client,ClientRead
+248680264486513,activity,60,checkpointer,,Activity,CheckpointerMain
+248680264495156,activity,61,background writer,,Activity,BgwriterHibernate
+248680264496159,activity,63,walwriter,,Activity,WalWriterMain
+248680264496962,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248680264497305,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248680264498827,activity,76,client backend,idle,Client,ClientRead
+248680264499228,activity,84,client backend,idle,Client,ClientRead
+248680264500105,activity,86,client backend,idle,Client,ClientRead
+248680264500493,activity,87,client backend,idle,Client,ClientRead
+248680264500960,activity,148,client backend,idle,Client,ClientRead
+248680804222904,activity,60,checkpointer,,Activity,CheckpointerMain
+248680804228838,activity,61,background writer,,Activity,BgwriterHibernate
+248680804229971,activity,63,walwriter,,Activity,WalWriterMain
+248680804230532,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248680804230857,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248680804232096,activity,76,client backend,idle,Client,ClientRead
+248680804232561,activity,84,client backend,idle,Client,ClientRead
+248680804232981,activity,86,client backend,idle,Client,ClientRead
+248680804233822,activity,87,client backend,idle,Client,ClientRead
+248680804234248,activity,148,client backend,idle,Client,ClientRead
+248681341014487,activity,60,checkpointer,,Activity,CheckpointerMain
+248681341021940,activity,61,background writer,,Activity,BgwriterHibernate
+248681341023366,activity,63,walwriter,,Activity,WalWriterMain
+248681341023909,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248681341024353,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248681341025570,activity,76,client backend,idle,Client,ClientRead
+248681341025955,activity,84,client backend,idle,Client,ClientRead
+248681341026298,activity,86,client backend,idle,Client,ClientRead
+248681341027224,activity,87,client backend,idle,Client,ClientRead
+248681341027556,activity,148,client backend,idle,Client,ClientRead
+248681967942556,activity,60,checkpointer,,Activity,CheckpointerMain
+248681967950243,activity,61,background writer,,Activity,BgwriterHibernate
+248681967951373,activity,63,walwriter,,Activity,WalWriterMain
+248681967952006,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248681967956849,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248681967957502,activity,76,client backend,idle,Client,ClientRead
+248681967957891,activity,84,client backend,idle,Client,ClientRead
+248681967958334,activity,86,client backend,idle,Client,ClientRead
+248681967959232,activity,87,client backend,idle,Client,ClientRead
+248681967959673,activity,148,client backend,idle,Client,ClientRead
+248682503870077,activity,60,checkpointer,,Activity,CheckpointerMain
+248682503876505,activity,61,background writer,,Activity,BgwriterHibernate
+248682503877223,activity,63,walwriter,,Activity,WalWriterMain
+248682503877824,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248682503878207,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248682503879388,activity,76,client backend,idle,Client,ClientRead
+248682503879759,activity,84,client backend,idle,Client,ClientRead
+248682503880157,activity,86,client backend,idle,Client,ClientRead
+248682503881068,activity,87,client backend,idle,Client,ClientRead
+248682503881525,activity,148,client backend,idle,Client,ClientRead
+248683040795209,activity,60,checkpointer,,Activity,CheckpointerMain
+248683040802175,activity,61,background writer,,Activity,BgwriterHibernate
+248683040802856,activity,63,walwriter,,Activity,WalWriterMain
+248683040803388,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248683040803839,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248683040805058,activity,76,client backend,idle,Client,ClientRead
+248683040805417,activity,84,client backend,idle,Client,ClientRead
+248683040805777,activity,86,client backend,idle,Client,ClientRead
+248683040806052,activity,87,client backend,idle,Client,ClientRead
+248683040806475,activity,148,client backend,idle,Client,ClientRead
+248683576820372,activity,60,checkpointer,,Activity,CheckpointerMain
+248683576825776,activity,61,background writer,,Activity,BgwriterHibernate
+248683576826581,activity,63,walwriter,,Activity,WalWriterMain
+248683576827039,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248683576827542,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248683576828706,activity,76,client backend,idle,Client,ClientRead
+248683576829057,activity,84,client backend,idle,Client,ClientRead
+248683576829414,activity,86,client backend,idle,Client,ClientRead
+248683576829728,activity,87,client backend,idle,Client,ClientRead
+248683576830574,activity,148,client backend,idle,Client,ClientRead
+248684121248089,activity,60,checkpointer,,Activity,CheckpointerMain
+248684121255999,activity,61,background writer,,Activity,BgwriterHibernate
+248684121257332,activity,63,walwriter,,Activity,WalWriterMain
+248684121257858,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248684121258377,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248684121259561,activity,76,client backend,idle,Client,ClientRead
+248684121260006,activity,84,client backend,idle,Client,ClientRead
+248684121260357,activity,86,client backend,idle,Client,ClientRead
+248684121261279,activity,87,client backend,idle,Client,ClientRead
+248684121261840,activity,148,client backend,idle,Client,ClientRead
+248684656810439,activity,60,checkpointer,,Activity,CheckpointerMain
+248684656819672,activity,61,background writer,,Activity,BgwriterHibernate
+248684656820443,activity,63,walwriter,,Activity,WalWriterMain
+248684656821007,activity,64,autovacuum launcher,,Activity,AutovacuumMain
+248684656821494,activity,65,logical replication launcher,,Activity,LogicalLauncherMain
+248684656822785,activity,76,client backend,idle,Client,ClientRead
+248684656823285,activity,84,client backend,idle,Client,ClientRead
+248684656824440,activity,86,client backend,idle,Client,ClientRead
+248684656824877,activity,87,client backend,idle,Client,ClientRead
+248684656825400,activity,148,client backend,idle,Client,ClientRead
