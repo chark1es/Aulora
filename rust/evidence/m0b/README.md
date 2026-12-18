@@ -63,6 +63,47 @@ joins to a paint and a sampled screen. These trace excerpts omit probes
 and scheduler counters. This restart case is separate from the 1,000-send
 workload, which requires exactly one insertion per ID.
 
+## A second way to miss a presentation
+
+A local run under heavy CPU load also found a real gap **before paint**.
+In [attempt 2](overload/2.zip), Theo received 98 IDs in order and inserted
+each once. Frame 11 ended at ID 27. Between paints 11 and 12 the UI
+inserted IDs 28–37. The next visible tail held nine rows, IDs 29–37.
+ID 28 never got a visible callback in the trace. Waiting longer for the
+last screen sample cannot repair a row already scrolled out of view.
+
+To check the trace, inspect `theo.csv` in the archive. Match each
+`delivery` ID to an `insert`, then to a `visible` ID in a frame with both
+`paint` and `screen`. There are 97 such joins. The [live view](../../crates/ui-gpui/src/chat/live.rs)
+drains pending updates in one poll and scrolls to the end on insertion.
+The trace shows the burst crossing a viewport boundary. It does not
+establish the cause of the original CI failure. Preserve the strict join
+and test burst handling separately from the capture barrier.
+
+### CI-style checks outside the quiet-host series
+
+These Mira → Theo attempts on `c10202f4` used the same binaries as
+`1e5f7a39`. They bypass admission as CI does. They never enter the
+quiet-host selection or median. The archives contain the available
+sanitized CSVs and Cargo manifests. No raw stderr or profiles are included.
+
+| Attempt | Temporary profile | Outcome |
+| --- | --- | --- |
+| [1](overload/1.zip) | Disk | Outbox full at entry 112. Theo logged 96 deliveries and 69 presentation joins. |
+| [2](overload/2.zip) | Disk | Outbox full at entry 111. Theo logged 98 deliveries and 97 joins. |
+| [3](overload/3.zip) | Memory | Observer calibration failed before sends. Consecutive selected probes were 1.285 seconds apart. |
+| [4](overload/4.zip) | Memory | Interrupted by SIGTERM before the first proxy attempt. No client traces survived. |
+| [5](overload/5.zip) | Disk | Outbox full at entry 214. All 202 Mira and 204 Theo deliveries joined to painted, sampled frames before shutdown. |
+
+None completed locally. The 32-entry outbox, clock checks and presentation
+requirements stayed in force. The
+[Ubuntu CI job for this revision](https://github.com/chark1es/Aulora/actions/runs/50284962235/job/155100484909)
+completed the standard diagnostic and strict local-capture verification.
+Each subscriber had 1,000 deliveries and 1,000 displays. There were zero
+duplicate displays and zero unauthorized deliveries. Remote p95 including
+clock error was 68.325959 ms. This verifies coverage for that run only.
+It cannot substitute for the dedicated quiet-host control.
+
 ## Previous diagnostics on the pinned client CPUs
 
 Build `e2301698` ran on WSL2 with Docker Desktop, PostgreSQL 17.11
