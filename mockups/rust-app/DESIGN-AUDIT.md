@@ -1129,3 +1129,47 @@ on `offline-maps` before the assertion. In all three full Chromium probes
 the stand-in remained and there was no such move. That difference
 explains why the shell can lose the initial hover and its thread styling.
 The fixture and assertions were unchanged.
+
+# Design-refiner pass on live reading, 18 December 2026
+
+Input: `4247f905..e8180cf6` at `e8180cf6`. This pass reviews how live mode marks messages read. It covers the New line across reconnects and snapshots, hidden and collapsed panes, unread rows behind a pending backlog, the pinning threshold, the graphite count and its 99+ cap, the jump control, polite announcements, and sequence ordering. The reference points are 01g's read and Ember rules, Slack, Teams and iMessage conventions, Apple HIG, Fluent 2, WCAG 2.2 AA and Nielsen's heuristics.
+
+**No code changed in this pass.** `rust/evidence/m0b/inputs.txt` pins the `crates` tree, so any edit under `rust/crates` makes `m0b/provenance.py --verify` fail with "stale M0b input trees". The fixes would then need a new M0b Xvfb and supplemental recording, which this pass may not trigger. The four defects below are therefore recommendations for the next change that re-records M0b. Each one was reproduced with a throwaway test against `e8180cf6`, and the test was deleted afterwards.
+
+## Defects found and left for the next M0b recording
+
+| # | Severity | Where | What happens | Expected | Recommended fix |
+|---|---|---|---|---|---|
+| 1 | Medium | `rust/crates/ui-gpui/src/chat/live/arrivals.rs:160-166` (`update_conversation`) | The reader is scrolled up, a message arrives, and they leave Design and come back without reading it. The status row still says "1 new message", but the New line is gone (`first` is `None`, unread is 1). The line only comes back if another message arrives. | 01g draws the New line "on first view in either pane". Slack and Teams draw "New messages" above the oldest unread message whenever you open a conversation that still has unread messages. A count that points to no line breaks heuristic 4 (consistency) and 6 (recognition). | When the conversation goes from hidden to shown and `first` is `None`, set `first` to the oldest unread message. Leaving still clears a read run's line, so `collapsed_pinned_duplicate_cannot_read_or_hold_the_divider`, which checks `first` while away, stays valid. Add a return-with-unread test. |
+| 2 | Medium | `chat/live/reconcile.rs:142-146` → `arrivals.rs:239-254` (`incoming_row`) | A message from the signed-in author that was sent on another device and arrives fresh is counted, gets the New line above it, and is announced as "1 new message". The live unread pass recorded that "your own messages are never counted or announced", but that only holds on the device that sent the message. | Slack, Teams and iMessage never mark your own messages unread on any device. Slack also treats posting as having caught up. | In `incoming_row`, skip counting, the divider and the announcement when `row.author == client.author`. Optionally, also mark earlier unread messages read, because sending implies the reader has caught up. That is a product decision, listed under owner proposals. `duplicate_views_share_read_position_until_the_last_leaves` and `overlapping_snapshot_keeps_anchor_focus_divider_and_pending_speech` use a `mira` "Other device" row as an unread arrival. Change that row's author to `theo` so the tests still check the same reading behaviour. |
+| 3 | Medium (accessibility) | `arrivals.rs:254` (`live.arrivals.announce`, called unconditionally) | With General in view, or after a server switch, a Design arrival still announces "1 new message" in the polite region. The wording only works for the conversation in view, so a screen reader user hears that General has a new message. | WCAG 4.1.3 requires a status message to report a status accurately. Slack and Teams only announce messages from the conversation in view. Other conversations update their sidebar badge and send a notification. | Announce only while Design is shown in a displayed pane, which `showing_design` already computes. Alternatively, name the channel when it is not in view ("1 new message in Design"). The first option matches 01g, where the sidebar's unread state carries conversations not in view. |
+| 4 | Low | `arrivals.rs:106-117` (`Timeline::pinned`) | When history is unmeasured, `is_scrolled_to_end()` returns `None`, so the fallback requires the whole final row inside the viewport. A final row taller than the viewport (a long paste, or any message in a short split pane) can never meet that. A reader scrolled exactly to its bottom edge (bottom 294 px = viewport bottom 294 px) is not pinned, so the next arrival does not follow and is counted as unread. | Chat apps follow when the end of the conversation is visible, whatever the row's height. | Pin when the final row's bottom edge is inside the viewport: `b.bottom() > viewport.top() && b.bottom() <= viewport.bottom()`. A single pixel of the row's top still does not pin, so `one_pixel_of_last_row_does_not_pin_or_mark_read` passes unchanged. Add a tall-row test. |
+
+## Kept deliberately
+
+| Behaviour | Decision and reasoning |
+|---|---|
+| The New line survives reconnects and snapshots | Kept. `Reading::retain` keeps the line on a surviving message and moves it to the first remaining unread message when the server drops it. That matches Slack's behaviour after a reconnect and the 01g read rule. |
+| Hidden tabs, inactive servers, detached views and the unfocused pane of a collapsed split cannot mark messages read | Kept. Only content on screen counts as read (Teams, Slack, 01g). The count and the first unseen message are shared per conversation, so any displayed duplicate view reads for all of them. The last displayed view to leave removes the line. That fits the 01g rule "stays until that conversation is left". |
+| Unread rows behind a pending or failed backlog stay unread until painted | Kept. A painted message body inside the content mask is the only evidence the message was seen. Automatic following is a scroll request, not proof that the message appeared. This prevents silent false reads. |
+| The jump control scrolls to the first unpainted unread message above a backlog, not to the tail | Kept, as recorded in the 18 December entry. It reveals the newest message from others, which is the one the reader cares about. The accessible name "Jump to latest" is slightly loose in this case but stays truthful. A backlog summary is still an open owner proposal. |
+| A single visible pixel of the last row does not pin | Kept. Following the tail when only a pixel of the last row is visible would scroll a reader who had just scrolled up. Defect 4 covers tall rows only. |
+| Graphite count, plural wording, 99+ cap, 24 px target, Shift+Tab from the composer, Enter returns focus to the composer | Kept, as recorded in the live unread pass. |
+| Polite announcements in one-second batches that name only the count | Kept, apart from defect 3's scoping. The batch clears `spoken` before each new message, so the same count spoken twice is still a change the screen reader announces. |
+| Confirmed rows ordered by server sequence, pending rows at the tail | Kept. Slack, Teams and iMessage pin your own unconfirmed messages to the bottom and settle them into order on confirmation. `move_live` keeps the reader's anchor and focus when a row moves. |
+
+## Owner proposals from the live reading pass
+
+1. **Sending clears earlier unread messages.** When the reader posts, on this device or another, should earlier unread messages count as read? Slack does this. The reader has to be in the conversation to post, so it is a strong signal that they have caught up. It extends defect 2.
+2. **Separator semantics again (live unread pass, proposal 1).** The New line now survives reconnects, so it carries more meaning, but screen reader users still can't reach it. Add `role="separator"` and the name "New messages", or prefix the first unseen row's name with "New messages", in the change that re-pins `chat.rs`.
+3. **Window focus in the read rule (live unread pass, proposal 4).** Still open. Rows painted in an unfocused window are counted as read.
+
+## Checks for the live reading pass
+
+On `e8180cf6` with a clean tree:
+
+- `cargo test -p aulora-ui-gpui --locked`: 72 passed, 0 failed, 3 ignored in the unit suite, and 1 and 7 passed (1 ignored) in the other targets.
+- `python3 -B m0b/provenance.py --verify`: verified the executables for archived build `5ebc6ec2` and exited with status 0.
+- `cargo fmt --check` and `cargo clippy` were not rerun because no Rust file changed.
+
+The four probe tests ran once, printed the states described above, and were deleted. No screenshots, control manifest or focus replay changed.
