@@ -1,6 +1,6 @@
 Linux GPUI test window, 1440 x 900, 1x. Synthetic inputs only.
 cargo test --locked --workspace --all-targets -- --nocapture
-Build commit 1c8459dbb8eeadd16477cf6154dee685cf4bea62
+Build commit b1913a3743bedcdff3daa0d904abeeb5f5f003bf
 Inputs commit ea5376282182dc594f07d5fc0d62111eec1517dc
 
 initial: 115 controls, 97 tab stops
@@ -63,7 +63,7 @@ One polite status change for F8. No change for F9 or repeated triggers.
 Inactive close overlay retained its 28 px target and closed the intended tab.
 No native reader, speech, presentation timing or platform IME results.
 
-The 27 scripted live Design GPUI cases passed. They cover echo reconciliation,
+The 33 scripted live Design GPUI cases passed. They cover echo reconciliation,
 retry after rejection, snapshot replacement, connection announcements,
 denial, acknowledgement outside the tail, uncertain sends and preservation
 of a conflicting draft beside historical content.
@@ -93,14 +93,24 @@ a message sent by the same author on a different device.
 An overlapping snapshot retained the anchor, focus, divider and pending
 announcement. A gap resumed at the first available message and announced
 24 new rows. Resizing the split and prepending history preserved the same
-message at a 9 px offset. A visible or keyboard-focused last message
+message at a 9 px offset. A fully visible or keyboard-focused last message
 followed arrivals even with unmeasured history. Send and manual retry
 revealed the queued message. Retry preserved focus on the moved row.
 
 In a separate faults.py run with PostgreSQL 17.11, Theo committed C while
 Mira retried A after B. Both the server and the GPUI sender ordered the
 messages B, C, A. The retry kept keyboard focus after confirmation.
-The two ignored screenshot tests passed separately. The three offline
-PNGs matched their checked-in bytes. Of the seven live captures, only
-the divider changed. The queued local message now follows all three
-incoming messages.
+The two ignored screenshot tests passed separately. All three offline
+and all seven live captures matched the checked-in PNGs byte for byte.
+
+A hidden conversation kept the count and the first unseen ID through a
+reconnect. Leaving it after viewing cleared the New line. A collapsed
+pinned duplicate could neither clear the count nor hold the divider open.
+A 1 px overlap kept the reader's anchor. With 30 queued and failed rows,
+an incoming message above the viewport stayed unread until the jump
+revealed it and the message body intersected the paint mask.
+
+An Ack before disconnect placed the row at its server sequence. A later
+100-row snapshot pruned it. A restored operation resolved by Check at
+sequence 12 appeared above rows 50 through 149 and the next snapshot
+removed it. An early Ack for 26 did not hide the incoming row at 25.
