@@ -1089,3 +1089,43 @@ None of the qualification inputs changed, so nothing was re-pinned and `inputs.t
 The M0b evidence is bound to `0a6990d2`, and `crates/` is an M0b input tree, so `m0b/provenance.py --verify` reports it as stale until the Xvfb and supplemental M0b evidence is recorded again on this build.
 
 The 01g browser suite reported 546 of 550 in two runs on a loaded host (load average 15 to 23). The same four pointer-timing checks failed both times: 11, the resting-pointer stand-in, and 16, three thread-line hover checks. This pass didn't change `01g-ember-loam.html` or its tests.
+
+## Live reading and Chromium verification on 18 December 2026
+
+The GPUI tests on `b1913a37` cover the changes below. The measurement
+commit `5ebc6ec2` adds the GPUI results with the same build inputs.
+
+- Design keeps the first unseen message when arrivals or a reconnect
+  occur while away. On return, the New line and the count share that
+  history. Leaving the last displayed Design view removes the line.
+  In a collapsed split, only the focused pane is displayed.
+- At the bottom, the list follows new messages. With unmeasured history,
+  the final row must be fully inside the viewport or keyboard-focused.
+  A single visible pixel leaves the scroll anchor alone.
+- An automatic scroll waits for the message body's paint bounds to
+  intersect the content mask. An arrival above a backlog of pending
+  or failed rows keeps its count until painted. Jump to latest reveals
+  the first such unread row so the user can read it above the backlog.
+- An acknowledgement places a local row at its server sequence even
+  when the echo is missing. The next snapshot can prune that row like
+  any other committed history. Only the stream advances the read history.
+
+**Backlog proposal for owner review.** Keep every queued and failed row
+available for now. If long queues interfere with reading, consider a
+collapsible summary with separate waiting and failure counts, keyboard
+access to individual failures and retry, and an announcement on each
+change of state. No cap or collapse was introduced in this pass.
+
+The unmodified 01g suite passed **550/550** with Playwright driving the
+full Chromium executable (159.0.8154.6, Linux, headless, 1440 × 900).
+The separate Chromium Headless Shell of the same version passed 547/550
+and then 546/550. Both shell runs missed the three section 16 checks for
+the connector path, tick and anchor ring. The second also missed the
+section 11 resting-pointer stand-in. Neither executable logged page errors.
+
+A fresh-page event probe repeated three times per executable. In each
+shell probe a trusted pointer move at (0, 0) cleared the simulated hover
+on `offline-maps` before the assertion. In all three full Chromium probes
+the stand-in remained and there was no such move. That difference
+explains why the shell can lose the initial hover and its thread styling.
+The fixture and assertions were unchanged.

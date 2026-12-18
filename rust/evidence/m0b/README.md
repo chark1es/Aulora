@@ -1,8 +1,11 @@
 # M0b Linux diagnostics · 17–18 December 2026
 
-The [latest registered series](live-reading.md) covers build `da2906fa`.
+The [latest registered series](visible-arrivals.md) covers build `5ebc6ec2`.
+Use the [path-independent build procedure](../../m0b/README.md) for strict verification.
+
+The [previous series](live-reading.md) covers build `da2906fa`.
 Mira completed 3/4 and retained trial 4. Theo completed 16/18 with no
-clean run. The [ledger](attempts.json) records all 22 attempts on this build.
+clean run. The [ledger](attempts.json) records all 22 attempts on that build.
 
 ## Full admission window on 18 December
 
@@ -77,7 +80,7 @@ same admission, scheduler, retry and latency limits for both builds.
 
 The old harness waited for delivery and Ack counts and the observer's
 fixed delay. None guaranteed a sampled frame. Truncating the
-[receiver trace](mira/theo.csv) immediately before the first
+[receiver trace](supplemental/92449f9e/mira/7/traces.zip) immediately before the first
 `screen,1,1,1005` record leaves 1,000 deliveries and inserts. The last
 row, `m0b-v12-1000`, has a visible callback on frame 1005. The reducer
 rejects that prefix with `missing presentations 1`. Restoring the sample
@@ -262,7 +265,7 @@ Remote paint includes clock uncertainty and four-millisecond screen sampling.
 | Mira → Theo | [4](supplemental/92449f9e/mira/4/report.json) | 1101 | 107.326653 | 105.222 | 116.178 | Contended + extra retry |
 | Mira → Theo | [5](supplemental/92449f9e/mira/5/report.json) | 1100 | 99.013309 | 29.558 | 116.298 | Warning |
 | Mira → Theo | [6](supplemental/92449f9e/mira/6/report.json) | 1100 | 98.096845 | 18.971 | 163.065 | Warning |
-| Mira → Theo | [7](mira/report.json) | 1100 | 91.472427 | 6.814 | 111.066 | Retained |
+| Mira → Theo | [7](supplemental/92449f9e/mira/7/report.json) | 1100 | 91.472427 | 6.814 | 111.066 | Retained |
 | Theo → Mira | [1](supplemental/92449f9e/theo/1/report.json) | 1101 | 139.918086 | 58.910 | 142.680 | Contended + extra retry |
 | Theo → Mira | [2](supplemental/92449f9e/theo/2/report.json) | 1100 | 124.505729 | 118.221 | 137.787 | Contended |
 | Theo → Mira | [3](supplemental/92449f9e/theo/3/report.json) | 1100 | 112.620447 | 106.418 | 128.612 | Contended |
@@ -271,12 +274,12 @@ Remote paint includes clock uncertainty and four-millisecond screen sampling.
 | Theo → Mira | [6](supplemental/92449f9e/theo/6/report.json) | 1100 | 93.460627 | 19.858 | 106.312 | Warning |
 | Theo → Mira | [7](supplemental/92449f9e/theo/7/report.json) | 1100 | 86.395511 | 42.251 | 113.712 | Contended |
 | Theo → Mira | [8](supplemental/92449f9e/theo/8/report.json) | 1100 | 92.606484 | 52.943 | 124.850 | Contended |
-| Theo → Mira | [9](theo/report.json) | 1100 | 111.101155 | 12.986 | 153.257 | Retained |
+| Theo → Mira | [9](supplemental/92449f9e/theo/9/report.json) | 1100 | 111.101155 | 12.986 | 153.257 | Retained |
 
 | Retained trace | Send span | Send intervals | Max combined error | Delivery to paint p95 | Paint to screen p95 | Over 200 ms |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| [Mira → Theo](mira/stages.csv) | 99.900266 s | 98.976–101.129 ms | 0.100119 ms | 38.824 ms | 21.350 ms | 0 |
-| [Theo → Mira](theo/stages.csv) | 99.899901 s | 89.309–109.173 ms | 0.104575 ms | 50.169 ms | 27.713 ms | 20 |
+| [Mira → Theo](supplemental/92449f9e/mira/7/traces.zip) | 99.900266 s | 98.976–101.129 ms | 0.100119 ms | 38.824 ms | 21.350 ms | 0 |
+| [Theo → Mira](supplemental/92449f9e/theo/9/traces.zip) | 99.899901 s | 89.309–109.173 ms | 0.104575 ms | 50.169 ms | 27.713 ms | 20 |
 
 ## Stall investigation
 
@@ -311,9 +314,9 @@ observations. No non-commit server stderr appeared. These short local
 runs cannot establish a population rate or assign the original pause to
 Docker Desktop, Postgres or the server.
 
-The retained reverse run has 20 [samples over 200 ms](theo/latency.csv),
+The retained reverse run has 20 [samples over 200 ms](supplemental/92449f9e/theo/9/traces.zip),
 IDs 69–85 and 185–187. ID 72 took 468.852 ms including uncertainty.
-Its [receiver stages](theo/stages.csv) account for 279.995 ms from
+Its [receiver stages](supplemental/92449f9e/theo/9/traces.zip) account for 279.995 ms from
 delivery to paint and 96.878 ms from paint to screen. Peak per-thread
 wait in the arrival interval was only 5.938 ms. Passing the scheduler
 screen does not bound individual display latency.
@@ -490,8 +493,8 @@ and displays per subscriber. Six observer denials yielded no channel data.
 After each capture, a fresh connection resumed at 999, rejected a negative
 cursor and denied live access and replay after grant revocation.
 
-The [Mira manifest](mira/build.json) and [Theo manifest](theo/build.json)
+The current [Mira manifest](mira/build.json) and [Theo manifest](theo/build.json)
 bind the sanitized evidence to the same Cargo executable digests. Run
-`python -B m0b/provenance.py --verify --strict` from rust/ on the capture
+`python -B m0b/provenance.py --build --verify --strict --require-retained` from rust/ on the capture
 host with full Git history to verify the traces and executables.
 See the [runbook](../../server/README.md) for capture and reference checks.

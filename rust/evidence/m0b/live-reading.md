@@ -1,6 +1,6 @@
 # Ordered live reading on 18 December
 
-Build [`da2906fa`](current.txt) used the [recorded inputs](inputs.txt),
+Build `da2906fa` used its original inputs,
 PostgreSQL 17.11 and two 1440 × 1800 Xvfb displays on the same Linux
 host. The [gate](../../m0b/README.md) sampled CPUs 0 and 1 and the
 one-minute load every five seconds. The limits were 1.2 busy CPUs and
@@ -52,8 +52,8 @@ prevented a complete join and no latency estimate was accepted.
 The first clean Mira run is archived under [trial 4](supplemental/da2906fa/mira/4/traces.zip).
 After 18 Theo attempts, the shared host still produced scheduler warnings
 or contention in all 16 completed reverse runs. We stopped there without
-a qualifying pair. A quiet runner is still needed to complete selection.
-The pair in the top-level sender directories remains historical.
+a qualifying pair for this revision. The [next series](visible-arrivals.md)
+qualified both directions on a later build.
 
 All 19 completed trace archives were unpacked and reduced again. The
 display joins, latency and stage files matched their recorded digests.

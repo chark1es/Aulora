@@ -844,5 +844,178 @@
       ],
       "median_p95_ms": 174.2991435
     }
+  },
+  "5ebc6ec2c762b15de2d24cbb8a4f58d5e1620b42": {
+    "mira": {
+      "retained": 7,
+      "attempts": [
+        {
+          "attempt": 1,
+          "complete": true,
+          "extra_retries": 0,
+          "p95": 208.525149,
+          "warned": false,
+          "contended": true,
+          "ready": true,
+          "gate": "59184e95557942c12b8abd48ae25d63d31ccaf686492520e134e2d4fd9e4ca3d",
+          "cargo": "41f6b052449ba3c0fa1a6bf69943fb2bf99ea20729666068171bd6de778ca1a8"
+        },
+        {
+          "attempt": 2,
+          "complete": true,
+          "extra_retries": 0,
+          "p95": 252.644147,
+          "warned": false,
+          "contended": true,
+          "ready": true,
+          "gate": "1afb36dca28386c4a5aab565caae282d7e1fde256c04c81cdb31291c35170482",
+          "cargo": "41f6b052449ba3c0fa1a6bf69943fb2bf99ea20729666068171bd6de778ca1a8"
+        },
+        {
+          "attempt": 3,
+          "complete": true,
+          "extra_retries": 0,
+          "p95": 230.351141,
+          "warned": false,
+          "contended": true,
+          "ready": true,
+          "gate": "dc787546f868fd1a4155e29e0c3a42d7f4a88bfe4dfc4fd22cc5f82d42de810d",
+          "cargo": "41f6b052449ba3c0fa1a6bf69943fb2bf99ea20729666068171bd6de778ca1a8"
+        },
+        {
+          "attempt": 4,
+          "complete": true,
+          "extra_retries": 0,
+          "p95": 176.629585,
+          "warned": false,
+          "contended": true,
+          "ready": true,
+          "gate": "b1d6ce5470d0f60613cb34232ccbddb9421e3fc7049445b60efc0d534983f153",
+          "cargo": "41f6b052449ba3c0fa1a6bf69943fb2bf99ea20729666068171bd6de778ca1a8"
+        },
+        {
+          "attempt": 5,
+          "complete": true,
+          "extra_retries": 0,
+          "p95": 139.45229,
+          "warned": true,
+          "contended": false,
+          "ready": true,
+          "gate": "d31a9350dfcd6c13f9ba1c7a68a1065eca2d99dac008cc6a6da33bc734180814",
+          "cargo": "41f6b052449ba3c0fa1a6bf69943fb2bf99ea20729666068171bd6de778ca1a8"
+        },
+        {
+          "attempt": 6,
+          "complete": true,
+          "extra_retries": 0,
+          "p95": 147.738732,
+          "warned": true,
+          "contended": false,
+          "ready": true,
+          "gate": "95c8f63e73df9d6800eb23140657fb931d5ab17c5bbcd1ccb623d9dbea0f23c2",
+          "cargo": "41f6b052449ba3c0fa1a6bf69943fb2bf99ea20729666068171bd6de778ca1a8"
+        },
+        {
+          "attempt": 7,
+          "complete": true,
+          "extra_retries": 0,
+          "p95": 127.882018,
+          "warned": false,
+          "contended": false,
+          "ready": true,
+          "gate": "ce26ed716380f8f87383493a99e1a7ee3812a5650f10360dd4d52ed9ad88eba9",
+          "cargo": "41f6b052449ba3c0fa1a6bf69943fb2bf99ea20729666068171bd6de778ca1a8"
+        }
+      ],
+      "completed": 7,
+      "total": 7,
+      "p95_ms": [
+        208.525149,
+        252.644147,
+        230.351141,
+        176.629585,
+        139.45229,
+        147.738732,
+        127.882018
+      ],
+      "median_p95_ms": 176.629585
+    },
+    "theo": {
+      "retained": 6,
+      "attempts": [
+        {
+          "attempt": 1,
+          "complete": true,
+          "extra_retries": 0,
+          "p95": 204.116133,
+          "warned": false,
+          "contended": true,
+          "ready": true,
+          "gate": "99815b4a145cf569d61777784bdeeb7f7a2ff5de99b5dc1a25f8f8045d63edc0",
+          "cargo": "41f6b052449ba3c0fa1a6bf69943fb2bf99ea20729666068171bd6de778ca1a8"
+        },
+        {
+          "attempt": 2,
+          "complete": true,
+          "extra_retries": 0,
+          "p95": 204.452185,
+          "warned": false,
+          "contended": true,
+          "ready": true,
+          "gate": "ef7d6a99c475f42e67de09b2b19bb75a6ed13f6fcc84ae8c6a865edc4143723d",
+          "cargo": "41f6b052449ba3c0fa1a6bf69943fb2bf99ea20729666068171bd6de778ca1a8"
+        },
+        {
+          "attempt": 3,
+          "complete": false,
+          "failure": "interrupted",
+          "gate": "57884e9723ed48e3d47a21d3264dee36702994594a8629af89ba199f89949c3a",
+          "cargo": "41f6b052449ba3c0fa1a6bf69943fb2bf99ea20729666068171bd6de778ca1a8"
+        },
+        {
+          "attempt": 4,
+          "complete": true,
+          "extra_retries": 0,
+          "p95": 245.754161,
+          "warned": false,
+          "contended": true,
+          "ready": true,
+          "gate": "bafaf9672343f026448d88e3779e3b18ae79f4e7a8b65766d2e8677c311a158f",
+          "cargo": "41f6b052449ba3c0fa1a6bf69943fb2bf99ea20729666068171bd6de778ca1a8"
+        },
+        {
+          "attempt": 5,
+          "complete": true,
+          "extra_retries": 0,
+          "p95": 179.419926,
+          "warned": false,
+          "contended": true,
+          "ready": true,
+          "gate": "ebeff292ed4d93b258ab0119b0f7b21d5f48de528d86c8409e13077a60a650bf",
+          "cargo": "41f6b052449ba3c0fa1a6bf69943fb2bf99ea20729666068171bd6de778ca1a8"
+        },
+        {
+          "attempt": 6,
+          "complete": true,
+          "extra_retries": 0,
+          "p95": 121.911571,
+          "warned": false,
+          "contended": false,
+          "ready": true,
+          "gate": "2e7a11e2f182d82513d63e16ce281d54eda3236c30c893d28871cd1f49d28c06",
+          "cargo": "41f6b052449ba3c0fa1a6bf69943fb2bf99ea20729666068171bd6de778ca1a8"
+        }
+      ],
+      "completed": 5,
+      "total": 6,
+      "p95_ms": [
+        204.116133,
+        204.452185,
+        245.754161,
+        179.419926,
+        121.911571
+      ],
+      "median_p95_ms": 204.116133
+    }
   }
 }
