@@ -11,7 +11,7 @@ services:
       retries: 60
   convex:
     image: ghcr.io/convex/convex-backend@sha256:b756b06641d15a55b5ec0692897ce5ad3715ddccfd02e1e213621e9e764255c8
-    entrypoint: ["/bin/sh", "-ec", "cp /clock/time /tmp/identity-clock && LD_PRELOAD=/clock/libfaketime.so.1 exec ./run_backend.sh"]
+    entrypoint: ["/bin/sh", "-ec", "cp /clock/time /tmp/identity-clock && LD_PRELOAD=/clock/libfaketimeMT.so.1 exec ./run_backend.sh"]
     depends_on:
       pg:
         condition: service_healthy

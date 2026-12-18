@@ -1,10 +1,35 @@
 import json
 import unittest
+from contextlib import redirect_stderr
 from hashlib import sha256
+from io import StringIO
+from unittest.mock import Mock, patch
 
-from fixture import HERE, canonical, verified
+from fixture import CLOCK, HERE, NOW, canonical, verified
 from snapshot import index
+from source import Stack
 from validate import verify_run
+
+
+class ClockTests(unittest.TestCase):
+    def test_mismatch_rewrites_clock_before_verifying_again(self):
+        stack = Mock(spec=Stack)
+        errors = StringIO()
+        with redirect_stderr(errors), patch("source.call", side_effect=[NOW - 2000, NOW + 2]) as probe:
+            self.assertEqual(Stack.set_clock(stack, CLOCK), NOW + 2)
+        self.assertEqual(stack.compose.call_count, 2)
+        self.assertEqual(stack.compose.call_args_list[0], stack.compose.call_args_list[1])
+        self.assertEqual(probe.call_count, 2)
+        probe.assert_called_with(stack, "clock", timeout=5)
+        self.assertIn("retrying clock reset", errors.getvalue())
+
+    def test_wrong_clock_stops_after_one_retry(self):
+        stack = Mock(spec=Stack)
+        with patch("source.call", return_value=NOW + 3) as probe, redirect_stderr(StringIO()):
+            with self.assertRaisesRegex(ValueError, f"after 2 attempts.*{NOW + 3}.*{NOW}"):
+                Stack.set_clock(stack, CLOCK)
+        self.assertEqual(stack.compose.call_count, 2)
+        self.assertEqual(probe.call_count, 2)
 
 
 class FixtureTests(unittest.TestCase):

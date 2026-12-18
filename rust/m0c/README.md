@@ -3,7 +3,12 @@
 Run from `rust/` on Linux with the pinned Rust and JavaScript toolchains, Python
 3.12, Docker Compose v2, libfaketime, a full checkout including `v1.9.1` and
 `bun install --frozen-lockfile` at the repository root. Set `FAKETIME_LIB` to
-the absolute path of libfaketime.so.1 if installed outside /usr/lib.
+the absolute path of `libfaketimeMT.so.1` if installed outside `/usr/lib`.
+The MT build serializes access to the shared clock buffers across Convex worker
+threads. Each reset atomically replaces the uncached timestamp file inside
+the container and checks a fresh Convex mutation. A mismatch triggers one
+logged retry. A second mismatch outside the two-millisecond tolerance stops
+the run.
 
 ```sh
 python3 -B m0c/fixture.py

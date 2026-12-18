@@ -1,17 +1,19 @@
 """Disposable tagged source. Only loopback ports are published."""
 
 import base64
-import glob
 import os
 import secrets
 import shutil
 import subprocess
+import sys
 import time
 from contextlib import contextmanager
 from datetime import UTC, datetime
+from pathlib import Path
 from urllib.request import urlopen
 
 from fixture import HERE, NOW, PROVIDER
+from seed import call
 
 ROOT = HERE.parents[1]
 TAG = "v1.9.1"
@@ -67,11 +69,15 @@ class Stack:
         self.path = project(tmp)
         clock = tmp / "clock"
         clock.mkdir()
-        library = (
-            os.environ.get("FAKETIME_LIB")
-            or glob.glob("/usr/lib/*/faketime/libfaketime.so.1")[0]
+        # The non-MT build races on shared timestamp buffers in Convex workers.
+        library = "libfaketimeMT.so.1"
+        override = os.environ.get("FAKETIME_LIB")
+        path = Path(override) if override else next(
+            Path("/usr/lib").glob(f"*/faketime/{library}"), None
         )
-        shutil.copy(library, clock)
+        if not path or path.name != library or not path.is_file():
+            raise ValueError(f"set FAKETIME_LIB to the path of {library}")
+        shutil.copy(path, clock)
         self.clock = clock / "time"
         self.clock.write_text("2026-12-16 11:59:00")
         self.pg = secrets.token_hex(24)
@@ -89,10 +95,10 @@ class Stack:
             "kek": base64.b64encode(os.urandom(32)).decode(),
         }
 
-    def compose(self, *args):
+    def compose(self, *args, timeout=None):
         cmd = ["docker", "compose", "-p", self.name, "-f", HERE / "compose.yaml", *args]
         return subprocess.check_output(
-            cmd, env=os.environ | self.env, text=True
+            cmd, env=os.environ | self.env, text=True, timeout=timeout
         ).strip()
 
     def cli(self, *args):
@@ -139,30 +145,35 @@ class Stack:
         self.set_clock(datetime.fromtimestamp(NOW / 1000 - 2, UTC).strftime("%Y-%m-%d %H:%M:%S"))
 
     def set_clock(self, stamp):
-        from seed import call
-
         value = stamp.replace("T", " ").rstrip("Z")
-        # Keep changes atomic and on the guest filesystem. Docker Desktop
-        # can delay visibility of a host-side bind mount replacement.
-        self.compose(
-            "exec",
-            "-T",
-            "convex",
-            "sh",
-            "-ec",
-            'echo "$1" > /tmp/next-clock && mv /tmp/next-clock /tmp/identity-clock',
-            "sh",
-            value,
-        )
         expected = int(
             datetime.fromisoformat(value).replace(tzinfo=UTC).timestamp() * 1000
         )
-        for _ in range(30):
-            current = int(call(self, "clock"))
+        for attempt in range(2):
+            # Rename in the guest so Docker Desktop cannot delay a bind mount update.
+            self.compose(
+                "exec",
+                "-T",
+                "convex",
+                "sh",
+                "-ec",
+                'echo "$1" > /tmp/next-clock && mv /tmp/next-clock /tmp/identity-clock',
+                "sh",
+                value,
+                timeout=5,
+            )
+            current = int(call(self, "clock", timeout=5))
             if abs(current - expected) <= 2:
-                return
-            time.sleep(0.1)
-        raise ValueError(f"clock reset failed {current} vs {expected}")
+                return current
+            if attempt == 0:
+                print(
+                    f"retrying clock reset: Convex returned {current}, expected {expected}",
+                    file=sys.stderr,
+                )
+                time.sleep(0.1)
+        raise ValueError(
+            f"clock reset failed after 2 attempts: Convex returned {current}, expected {expected}"
+        )
 
     def deploy(self):
         env = {

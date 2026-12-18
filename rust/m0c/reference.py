@@ -54,7 +54,7 @@ class Reference:
         self.directory = self.remote("mktemp -d /tmp/identity.XXXXXXXXXX")
         require(re.fullmatch("/tmp/identity[.][a-zA-Z0-9]{10}", self.directory))
         self.remote(
-            f"cp /usr/lib/x86_64-linux-gnu/faketime/libfaketime.so.1 {self.directory}/"
+            f"cp /usr/lib/x86_64-linux-gnu/faketime/libfaketimeMT.so.1 {self.directory}/"
         )
         self.set_clock(stack.clock.read_text())
         stack.env.update(DOCKER_HOST="ssh://" + self.host, CLOCK_DIR=self.directory)
@@ -76,5 +76,5 @@ class Reference:
             self.tunnel.terminate()
             self.tunnel.wait(timeout=10)
         self.remote(
-            f"cd {self.directory} && rm -f time next libfaketime.so.1 && rmdir {self.directory}"
+            f"cd {self.directory} && rm -f time next libfaketimeMT.so.1 && rmdir {self.directory}"
         )

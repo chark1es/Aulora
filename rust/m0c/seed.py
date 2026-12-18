@@ -8,20 +8,20 @@ from urllib.request import Request, urlopen
 from fixture import CLOCK, NOW, PROVIDER, SPECIAL, canonical, plaintext
 
 
-def post(url, data, **headers):
+def post(url, data, *, timeout=60, **headers):
     req = Request(
         url, json.dumps(data).encode(), {"Content-Type": "application/json", **headers}
     )
-    with urlopen(req, timeout=60) as response:
+    with urlopen(req, timeout=timeout) as response:
         return json.load(response), response.headers
 
 
-def call(stack, function, kind="mutation", **args):
+def call(stack, function, kind="mutation", *, timeout=60, **args):
     url = stack.env["CONVEX_SELF_HOSTED_URL"] + "/api/" + kind
     path = function if ":" in function else "identity:" + function
     token = "Convex " + stack.env["CONVEX_SELF_HOSTED_ADMIN_KEY"]
     result, _ = post(
-        url, {"path": path, "args": args, "format": "json"}, Authorization=token
+        url, {"path": path, "args": args, "format": "json"}, timeout=timeout, Authorization=token
     )
     if result["status"] != "success":
         raise RuntimeError("failed " + path)
@@ -130,10 +130,7 @@ def signups(stack, users):
     for user in users:
         if user.get("ban", {}).get("at", NOW) < NOW:
             issue_ban(stack, ids[user["id"]], user["ban"])
-    stack.set_clock(CLOCK)
-    stack.reset = int(call(stack, "clock"))
-    if abs(stack.reset - NOW) > 2:
-        raise ValueError("wrong source clock")
+    stack.reset = stack.set_clock(CLOCK)
     call(stack, "prune", userId=expired)
     return ids, cookies
 
