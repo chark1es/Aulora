@@ -1,6 +1,6 @@
 Linux GPUI test window, 1440 x 900, 1x. Synthetic inputs only.
 cargo test --locked --workspace --all-targets -- --nocapture
-Build commit 0a6990d2d7fff81bc600734bd69da0a1e0ddac9d
+Build commit db764514e6d8c6c9a056dac208b2b4d788d0cc6f
 Inputs commit e4d04c09dc18ff5752dad95698cb3cd76d391e07
 
 initial: 115 controls, 97 tab stops
@@ -63,7 +63,7 @@ One polite status change for F8. No change for F9 or repeated triggers.
 Inactive close overlay retained its 28 px target and closed the intended tab.
 No native reader, speech, presentation timing or platform IME results.
 
-The sixteen live Design GPUI cases passed. They cover echo reconciliation,
+The eighteen live Design GPUI cases passed. They cover echo reconciliation,
 retry after rejection, snapshot replacement, connection announcements,
 denial, acknowledgement outside the tail, uncertain sends and preservation
 of a conflicting draft beside historical content.
@@ -80,7 +80,10 @@ The sender and receiver both show B followed by A under a fresh ID when
 A fails, B succeeds and the sender retries A. Thirty incoming rows plus
 one duplicate preserved row 6 at a 13 px offset and left focus in the
 composer. Shift+Tab reached the named jump control. Enter cleared the
-count and divider, and the next arrival followed the tail. Five incoming
+count, kept the New line, and the next arrival followed the tail. After
+reading, a new unread run moved the New line to its first message. The
+count reads "1 new message" and caps at "99+ new messages". Five incoming
 messages and one local echo produced one polite five-message update.
 The separate ignored screenshot tests passed. All three offline PNGs and
-the five existing live captures matched their checked-in bytes.
+the five earlier live captures matched their checked-in bytes. The unread
+and divider captures were re-recorded for the graphite jump label.
