@@ -54,7 +54,12 @@ def account(i):
     return user
 
 
+SPECIAL = ("root", "reply", "thread", "notice")
+
+
 def plaintext(name):
+    if name == "notice":
+        return b""
     return f"{SEED}/{name}".encode()
 
 
@@ -115,7 +120,10 @@ def generate():
         "provider": PROVIDER,
         "cases": list(cases()),
         "accounts": [account(i) for i in range(1, 101)],
-        "bodies": list(records("body", 100)),
+        "bodies": list(records("body", 100)) + [
+            {"id": name, "channel": "channel", "version": "1", "digest": sha256(plaintext(name)).hexdigest()}
+            for name in SPECIAL
+        ],
         "files": list(records("file", 50)),
     }
 

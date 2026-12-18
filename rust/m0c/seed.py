@@ -5,7 +5,7 @@ import secrets
 from urllib.parse import parse_qs, urlparse
 from urllib.request import Request, urlopen
 
-from fixture import CLOCK, NOW, PROVIDER, canonical, plaintext
+from fixture import CLOCK, NOW, PROVIDER, SPECIAL, canonical, plaintext
 
 
 def post(url, data, **headers):
@@ -114,6 +114,7 @@ def owner_mutation(stack, path, **args):
     )
     if result["status"] != "success":
         raise RuntimeError("owner mutation failed " + path)
+    return result["value"]
 
 
 def signups(stack, users):
@@ -199,6 +200,24 @@ def seed(stack, fixture):
     return records(stack, fixture, ids, resource)
 
 
+def message_history(stack, channel, bodies, placement):
+    def send(name, **args):
+        return owner_mutation(stack, "messages:send", channelId=channel,
+                              body=plaintext(name).decode(), **args)
+
+    root = send("draft")
+    reply = send("reply", replyToId=root)
+    thread = send("thread", threadRootId=root)
+    owner_mutation(stack, "messages:edit", messageId=root, body=plaintext("root").decode())
+    owner_mutation(stack, "messages:remove", messageId=reply)
+    owner_mutation(stack, "messages:pin", messageId=root)
+    history = call(stack, "history", root=root, reply=reply, thread=thread)
+    for name, result in zip(SPECIAL, history, strict=True):
+        bodies[name] = result["id"]
+        placement[name] = channel
+        stack.digests[name] = result["digest"]
+
+
 def records(stack, fixture, ids, resource):
     stack.digests = {}
     placement = {}
@@ -206,6 +225,8 @@ def records(stack, fixture, ids, resource):
     bodies = {}
     for kind, dest in (("file", files), ("body", bodies)):
         for i, row in enumerate(fixture["files" if kind == "file" else "bodies"]):
+            if row["id"] in SPECIAL:
+                continue
             args = {
                 "version": row["version"],
                 "plain": plaintext(row["id"]).decode(),
@@ -222,4 +243,5 @@ def records(stack, fixture, ids, resource):
             placement[row["id"]] = args["channelId"]
             dest[row["id"]] = result["id"]
             stack.digests[row["id"]] = result["digest"]
+    message_history(stack, resource["channel"], bodies, placement)
     return dict(ids=ids, files=files, bodies=bodies, placement=placement, **resource)

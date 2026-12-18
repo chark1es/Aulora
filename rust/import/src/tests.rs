@@ -216,3 +216,69 @@ fn optional_arrays_may_be_absent_but_must_match_the_source() -> Result<()> {
     }
     Ok(())
 }
+
+fn history() -> V {
+    let mut data = export();
+    for name in ["second", "third"] {
+        data["records"].as_array_mut().unwrap().push(json!({
+            "id":name, "kind":"bodies",
+            "data":{"_id":name, "attachmentIds":[], "mentionUserIds":[]}
+        }));
+    }
+    data["manifest"]["counts"]["messages"] = json!(3);
+    for (field, value) in [
+        ("replyToId", json!("second")),
+        ("threadRootId", json!("second")),
+        ("systemTargetId", json!("second")),
+        ("deletedAt", json!(10)),
+        ("editedAt", json!(9)),
+        ("pinnedAt", json!(8)),
+    ] {
+        data["records"][0]["data"][field] = value;
+        data["manifest"]["counts"][format!("messages.{field}")] = json!(1);
+    }
+    pin_arrays(&mut data);
+    data
+}
+
+#[test]
+fn rehashed_messages_cannot_lose_or_change_scalars() -> Result<()> {
+    let original = history();
+    rehashed(&original)?;
+    for name in [
+        "replyToId",
+        "threadRootId",
+        "systemTargetId",
+        "deletedAt",
+        "editedAt",
+        "pinnedAt",
+    ] {
+        let mut data = original.clone();
+        data["records"][0]["data"]
+            .as_object_mut()
+            .unwrap()
+            .remove(name);
+        assert_eq!(
+            rehashed(&data).unwrap_err().to_string(),
+            format!("inventory mismatch for messages.{name}")
+        );
+        let id = name.ends_with("Id");
+        data["records"][0]["data"][name] = if id { json!("third") } else { json!(100) };
+        assert_eq!(
+            rehashed(&data).unwrap_err().to_string(),
+            "record array mismatch"
+        );
+        for invalid in [
+            json!("missing"),
+            json!("f"),
+            json!("m"),
+            V::Null,
+            json!(-1),
+            json!(1.5),
+        ] {
+            data["records"][0]["data"][name] = invalid;
+            assert!(collections::inventory(array(&data, "records")?).is_err());
+        }
+    }
+    Ok(())
+}

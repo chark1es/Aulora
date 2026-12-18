@@ -15,7 +15,7 @@ class FixtureTests(unittest.TestCase):
             len({u["subject"] for u in fixture["accounts"] if "subject" in u}), 40
         )
         self.assertEqual(sum(r["version"] == "1" for r in fixture["files"]), 25)
-        self.assertEqual(sum(r["version"] == "1" for r in fixture["bodies"]), 50)
+        self.assertEqual(sum(r["version"] == "1" for r in fixture["bodies"]), 54)
         self.assertEqual(len(fixture["cases"]), 200)
 
     def test_real_signup_unicode_password_verified_by_importer(self):
@@ -84,7 +84,7 @@ class FixtureTests(unittest.TestCase):
 
         policy = {kind: [{}] * count for kind, count in POLICY_COUNTS.items()}
         data = {"manifest": {"fixture": "fixture", "counts": POLICY_COUNTS},
-                "accounts": [{}] * 100, "records": [{}] * 150, "policy": policy}
+                "accounts": [{}] * 100, "records": [{}] * 154, "policy": policy}
         validate_payload(data, "fixture")
         for kind, rows in policy.items():
             truncated = policy | {kind: rows[:-1]}
@@ -118,6 +118,22 @@ class FixtureTests(unittest.TestCase):
             else:
                 report[section][key] = []
             with self.assertRaises(ValueError):
+                verify_run(report)
+
+    def test_consistently_rewritten_links_fail(self):
+        path = HERE.parent / "evidence/m0c/diagnostic/runs.json"
+        for name, field in (("body001", "attachmentIds"), ("reply", "replyToId"),
+                            ("thread", "threadRootId"), ("notice", "systemTargetId"),
+                            ("root", "editedAt"), ("root", "pinnedAt"), ("reply", "deletedAt")):
+            report = json.loads(path.read_text())[0]
+            records = report["sourceRecords"]
+            replacement = "file002" if field == "attachmentIds" else "body001"
+            value = records[replacement][1]
+            records[name][2][field] = [value] if field == "attachmentIds" else value
+            digest = sha256(canonical(records)).hexdigest()
+            for side in ("target", "export"):
+                report[side]["recordArrays"] = digest
+            with self.subTest(field=field), self.assertRaises(ValueError):
                 verify_run(report)
 
     def test_required_provenance(self):

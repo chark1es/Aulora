@@ -320,3 +320,25 @@ export const judge = internalMutation({
     }
   },
 });
+
+// Read the actual tagged mutation results, including the soft-deleted reply
+// and the sealed empty system message that messages:pin creates.
+export const history = internalMutation({
+  args: { root: v.id("messages"), reply: v.id("messages"), thread: v.id("messages") },
+  handler: async (ctx, { root, reply, thread }) => {
+    const notice = await ctx.db.query("messages")
+      .filter((q) => q.eq(q.field("systemTargetId"), root)).unique();
+    if (notice?.systemKind !== "pin") throw Error("missing pin notice");
+    const result = [];
+    for (const id of [root, reply, thread, notice._id]) {
+      const row = await ctx.db.get(id);
+      if (!row) throw Error("missing history");
+      const plain = await openString(
+        { scope: "message", recordId: row.channelId },
+        row.ciphertext,
+      );
+      result.push({ id, digest: await sha(new TextEncoder().encode(plain)) });
+    }
+    return result;
+  },
+});

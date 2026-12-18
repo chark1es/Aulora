@@ -105,6 +105,8 @@ def records(tables, objects, refs):
     check(not objects, "unreferenced storage")
 
 
+REFERENCES = ("replyToId", "threadRootId", "systemTargetId")
+TIMESTAMPS = ("deletedAt", "editedAt", "pinnedAt")
 MESSAGE_ARRAYS = (
     "attachmentIds", "mentionUserIds", "broadcastDirectUserIds",
     "mentionChannelIds", "mentionCategoryIds", "replyParticipantIds",
@@ -116,9 +118,22 @@ def record_inventory(tables, refs):
     for kind, table in (("bodies", "messages"), ("files", "files")):
         rows = index(tables[table], "_id")
         for name, rid in refs[kind].items():
-            fields = {key: value for key, value in rows[rid].items() if isinstance(value, list)}
+            fields = {key: value for key, value in rows[rid].items() if isinstance(value, list)
+                      or (kind == "bodies" and key in REFERENCES + TIMESTAMPS)}
             inventory[name] = [kind, rid, fields]
-    return sha256(canonical(inventory)).hexdigest()
+    return inventory
+
+
+def logical_links(tables, refs):
+    files = {rid: name for name, rid in refs["files"].items()}
+    bodies = {rid: name for name, rid in refs["bodies"].items()}
+    links = {}
+    for row in tables["messages"]:
+        fields = {"attachmentIds": [files[key] for key in row["attachmentIds"]]}
+        fields.update({name: bodies[row[name]] for name in REFERENCES if name in row})
+        fields.update({name: row[name] for name in TIMESTAMPS if name in row})
+        links[bodies[row["_id"]]] = fields
+    return links
 
 
 def inventory_counts(tables):
@@ -128,6 +143,8 @@ def inventory_counts(tables):
         counts[name + ".overrides"] = sum(len(row["overrides"]) for row in tables[name])
     for name in MESSAGE_ARRAYS:
         counts["messages." + name] = sum(len(row.get(name, [])) for row in tables["messages"])
+    for name in REFERENCES + TIMESTAMPS:
+        counts["messages." + name] = sum(name in row for row in tables["messages"])
     return counts
 
 
@@ -142,6 +159,8 @@ def export(stack, refs, digest):
         tables, objects = inventory(zipped)
     counts = inventory_counts(tables)
     check(counts[AUTH + "session"] > 0, "no source sessions")
+    stack.source_records = record_inventory(tables, refs)
+    stack.source_links = logical_links(tables, refs)
     manifest = {
         "version": 1,
         "tag": TAG,
@@ -150,7 +169,7 @@ def export(stack, refs, digest):
         "provider": PROVIDER,
         "snapshot": sha256(archive.read_bytes()).hexdigest(),
         "counts": counts,
-        "recordArrays": record_inventory(tables, refs),
+        "recordArrays": sha256(canonical(stack.source_records)).hexdigest(),
         "externalObjects": 0,
         "storage": "Convex local",
         "component": "typed-lockout-fields",

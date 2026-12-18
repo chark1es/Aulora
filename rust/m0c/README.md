@@ -53,6 +53,22 @@ the map before writing and reconstructs it from Postgres during verification.
 Moving a file to a different message changes the digest even when counts
 and decrypted bytes match.
 
+The same inventory binds presence and exact values of `replyToId`,
+`threadRootId`, `systemTargetId`, `editedAt`, `deletedAt` and `pinnedAt`.
+Each reference must name another restored message. Times are nonnegative
+integer milliseconds. The owner's JWT exercises the tagged public
+`messages:send`, `edit`, `remove` and `pin` mutations. Four extra bodies
+cover an edited and pinned root, a soft-deleted reply, a thread response
+and the generated pin notice. The tagged reader decrypts all four,
+including the empty notice. The last batch ends at cursor 254.
+
+The archive contains the synthetic source IDs and structural fields in
+`sourceRecords`, plus the logical links and times in `sourceLinks`.
+Both are taken from the native ZIP before export. Verification hashes
+the source inventory independently, resolves the links and compares them
+to the expected fixture layout and clock. Changing both reported hashes
+cannot hide a moved attachment or repointed message reference.
+
 A real export still needs a reader for the actual source version and revision,
 a mapping for the deployment’s identity provider and a transfer and
 verification path for external objects. The importer requires the pinned

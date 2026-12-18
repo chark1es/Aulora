@@ -144,6 +144,8 @@ def capture(build, reference):
         report.update(
             export=manifest,
             sourceBanTimes=stack.ban_times,
+            sourceRecords=stack.source_records,
+            sourceLinks=stack.source_links,
             answers=oracle,
             build=build,
             hardware=reference.evidence if reference else None,

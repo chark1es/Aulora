@@ -2,9 +2,10 @@
 
 import re
 from collections import Counter
+from hashlib import sha256
 
-from fixture import NOW, PROVIDER, verified
-from snapshot import AUTH, MESSAGE_ARRAYS, check
+from fixture import NOW, PROVIDER, canonical, verified
+from snapshot import AUTH, MESSAGE_ARRAYS, REFERENCES, TIMESTAMPS, check
 from source import REV, TAG
 
 BUILD = ["cargo", "build", "--locked", "--release", "-p", "aulora-import"]
@@ -13,7 +14,7 @@ POLICY_COUNTS = {"roles": 3, "categories": 1, "channels": 2, "channelMembers": 2
 
 COUNTS = {
     "bans": 21,
-    "bodies": 100,
+    "bodies": 104,
     "files": 50,
     "identities": 100,
     "members": 77,
@@ -83,8 +84,10 @@ def validate_export(manifest, digest):
         "server.ownerIds": 2,
         "categories.overrides": 23,
         "channels.overrides": 27,
-        "messages": 100,
-        **{"messages." + field: 50 if field == "attachmentIds" else 0 for field in MESSAGE_ARRAYS},
+        "messages": COUNTS["bodies"],
+        **{"messages." + name: 1 for name in REFERENCES + TIMESTAMPS},
+        **{"messages." + field: {"attachmentIds": 50, "replyParticipantIds": 1}.get(field, 0)
+           for field in MESSAGE_ARRAYS},
         "files": 50,
         "_storage": 50,
         AUTH + "user": 100,
@@ -130,14 +133,14 @@ def validate_import(report):
 
     def log(mode, start, end):
         events = [{"input": digest, "mode": mode}, {"start": start}]
-        return events + [{"committed": n} for n in range(start + 10, end + 1, 10)]
+        return events + [{"committed": min(n + 10, end)} for n in range(start, end, 10)]
 
     check(
         report["logs"]
         == [
             log("interrupt", 0, 50),
-            log("resume", 50, 250),
-            log("resume", 250, 250),
+            log("resume", 50, 254),
+            log("resume", 254, 254),
             [{"input": digest, "mode": "verify"}],
         ],
         "digest or checkpoint mismatch",
@@ -176,6 +179,44 @@ def validate_build(build):
         check(isinstance(value, str) and re.fullmatch(pattern, value), "invalid " + key)
 
 
+def expected_links(fixture, records):
+    expected = {body["id"]: {"attachmentIds": []} for body in fixture["bodies"]}
+    for body, file in zip(fixture["bodies"], fixture["files"]):
+        expected[body["id"]]["attachmentIds"].append(file["id"])
+    expected["reply"]["replyToId"] = "root"
+    expected["thread"]["threadRootId"] = "root"
+    expected["notice"]["systemTargetId"] = "root"
+    for name, key in (("reply", "deletedAt"), ("root", "editedAt"), ("root", "pinnedAt")):
+        value = records[name][2].get(key)
+        check(type(value) is int and abs(value - NOW) <= 2, "message timestamp")
+        expected[name][key] = value
+    return expected
+
+
+def validate_links(report, fixture):
+    records = report["sourceRecords"]
+    digest = sha256(canonical(records)).hexdigest()
+    check(digest == report["export"]["recordArrays"] == report["target"]["recordArrays"],
+          "record inventory mismatch")
+    by_id = {record[1]: name for name, record in records.items()}
+    check(len(by_id) == len(records), "duplicate native ID")
+    for kind in ("files", "bodies"):
+        names = {name for name, record in records.items() if record[0] == kind}
+        check(names == {r["id"] for r in fixture[kind]}, "record IDs")
+    expected = expected_links(fixture, records)
+    check(report["sourceLinks"] == expected, "source links")
+    for name, wanted in expected.items():
+        fields = records[name][2]
+        actual = {"attachmentIds": [by_id.get(key) for key in fields["attachmentIds"]]}
+        for key in REFERENCES:
+            if key in fields:
+                actual[key] = by_id.get(fields[key])
+        for key in TIMESTAMPS:
+            if key in fields:
+                actual[key] = fields[key]
+        check(actual == wanted, "message links")
+
+
 def verify_run(report):
     fixture, digest = verified()
     validate_export(report["export"], digest)
@@ -206,6 +247,6 @@ def verify_run(report):
         r["id"]: {"digest": r["digest"], "version": r["version"]}
         for r in report["sourceDigests"]
     }
-    check(target["recordArrays"] == report["export"]["recordArrays"], "record array mismatch")
+    validate_links(report, fixture)
     check(target["digests"] == expected, "plaintext or version mismatch")
     validate_policy(report, fixture)
