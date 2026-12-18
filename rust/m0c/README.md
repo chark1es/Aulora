@@ -72,8 +72,14 @@ including omitted versus empty mentions. The importer resolves mentions
 against restored users, channels and categories. The tagged
 `withReplyParticipant` remembers at most four distinct recent reply
 authors. Each listed user must have authored a response to that root.
-The inventory cannot authenticate a rewrite of the independent seed
-observations as well as the archive.
+The edit, pin and deletion all run at the fixed fixture clock (zero
+offset from noon UTC). Each observation must be within two milliseconds
+of that clock and agree exactly with the export.
+
+Both `seedMap` and `historyTimes` live inside the archive. Without an
+external anchor we cannot authenticate an archive and seed observations
+rewritten together within the fixture constraints. This is outside the
+honest-operator model for M0c.
 
 A real export still needs a reader for the actual source version and revision,
 a mapping for the deployment’s identity provider and a transfer and
@@ -181,6 +187,9 @@ effect. The launch server and final 1.x bridge remain later work.
   identifies the local build. An archive alone cannot reproduce that binary.
 
 ## M2 decisions
+
+- Sign the seed observations and archive together or publish their hash
+  independently at capture time so a verifier can detect a joint rewrite.
 
 - Decide how to handle an enabled account with only a `verified: false`
   enrollment. Better Auth 1.6.33 can still complete 2FA using a backup

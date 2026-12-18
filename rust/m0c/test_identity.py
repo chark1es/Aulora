@@ -150,6 +150,18 @@ class FixtureTests(unittest.TestCase):
             with self.subTest(native=field), self.assertRaisesRegex(ValueError, "message records"):
                 verify_run(report)
 
+    def test_rewritten_seed_time_and_recomputed_inventory_fail(self):
+        report = json.loads((HERE.parent / "evidence/m0c/diagnostic/runs.json").read_text())[0]
+        records = report["sourceRecords"]
+        for fields in (report["historyTimes"]["root"], report["sourceLinks"]["root"],
+                       records["root"][2]):
+            fields["editedAt"] += 1000
+        digest = sha256(canonical(records)).hexdigest()
+        for side in ("target", "export"):
+            report[side]["recordArrays"] = digest
+        with self.assertRaisesRegex(ValueError, "message timestamp"):
+            verify_run(report)
+
     def test_required_provenance(self):
         path = HERE.parent / "evidence/m0c/diagnostic/runs.json"
         fields = ["binary", "command", "platform", "compiler", "commit", "kernel"]

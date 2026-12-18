@@ -192,7 +192,7 @@ def expected_links(fixture, times):
     required = {"root": {"editedAt", "pinnedAt"}, "reply": {"deletedAt"}}
     check({key: set(fields) for key, fields in times.items()} == required, "history timestamps")
     for name, fields in times.items():
-        check(all(type(value) is int and value >= 0 for value in fields.values()), "message timestamp")
+        check(all(type(value) is int and abs(value - NOW) <= 2 for value in fields.values()), "message timestamp")
         expected[name].update(fields)
     return expected
 
