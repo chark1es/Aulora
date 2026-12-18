@@ -7,8 +7,8 @@ from hashlib import sha256
 from pathlib import Path
 
 import aiohttp
-from quiet import client as pinned_client
 from proxy import UPSTREAM, require
+from quiet import client as pinned_client
 
 
 def sql(query):

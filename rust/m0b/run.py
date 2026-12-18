@@ -19,8 +19,8 @@ from fixture import fixture
 from observer import observe
 from provenance import BINARIES, build_manifest, clean_revision, record
 from proxy import ORIGIN, ingress, require
-from reduce import TAGS, calibrate, direction, records, report, samples, write
 from quiet import client, displays, quiet_window
+from reduce import TAGS, calibrate, direction, records, report, samples, write
 from seed import ready, seed, sql
 
 

@@ -40,7 +40,8 @@ class Archives(unittest.TestCase):
     def test_rewritten_ledger_and_zip_fail(self):
         from shutil import copytree
         from zipfile import ZipFile
-        from provenance import ROOT, REPORT, verify_series
+
+        from provenance import REPORT, ROOT, verify_series
 
         root = ROOT / REPORT
         ledger = json.loads((root / "attempts.json").read_text())

@@ -215,7 +215,10 @@ def message_history(stack, channel, bodies, placement):
     stack.history_times = {}
     for name, result in zip(SPECIAL, history, strict=True):
         if result["times"]:
-            stack.history_times[name] = result["times"]
+            times = result["times"]
+            if any(type(value) not in (float, int) or int(value) != value for value in times.values()):
+                raise ValueError("non-integral history timestamp")
+            stack.history_times[name] = {key: int(value) for key, value in times.items()}
         bodies[name] = result["id"]
         placement[name] = channel
         stack.digests[name] = result["digest"]
