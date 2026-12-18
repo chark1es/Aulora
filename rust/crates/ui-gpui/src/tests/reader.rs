@@ -109,7 +109,7 @@ fn caret_and_selection_offsets() {
     }
 }
 
-fn live_label<'a>(snapshot: &'a serde_json::Value, id: Option<&str>) -> &'a str {
+pub(crate) fn live_label<'a>(snapshot: &'a serde_json::Value, id: Option<&str>) -> &'a str {
     let nodes = snapshot["nodes"].as_object().unwrap();
     let live: Vec<_> = nodes
         .values()

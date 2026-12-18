@@ -25,13 +25,20 @@ fn retry_appends_after_success_on_both_clients() {
         assert_eq!(rig.state(0).1, "Mira Solen. B");
         assert_eq!(rig.state(1).1, "Mira Solen. A");
         assert_eq!(
-            rig.read(|s| s.live.as_ref().unwrap().keys.clone()),
-            [("mira".into(), b.clone()), ("mira".into(), retry.clone())]
+            rig.read(|s| s
+                .live
+                .as_ref()
+                .unwrap()
+                .entries
+                .iter()
+                .map(|e| e.id.clone())
+                .collect::<Vec<_>>()),
+            [b.clone(), retry.clone()]
         );
     }
 }
 
-fn history() -> Vec<aulora_sync::Row> {
+pub(super) fn history() -> Vec<aulora_sync::Row> {
     (1..=24)
         .map(|n| {
             row(
@@ -43,14 +50,14 @@ fn history() -> Vec<aulora_sync::Row> {
         .collect()
 }
 
-fn position(shell: &Shell) -> (usize, Pixels, Option<usize>, usize) {
+pub(super) fn position(shell: &Shell) -> (usize, Pixels, Option<usize>, usize) {
     let view = &shell.views.timelines[&DESIGN];
     let offset = view.list.logical_scroll_top();
     (
         offset.item_ix,
         offset.offset_in_item,
-        view.unseen.first,
-        view.unseen.count,
+        shell.reading().unwrap().first,
+        shell.reading().unwrap().unread.len(),
     )
 }
 
@@ -141,7 +148,9 @@ fn announces_incoming_rows_once_per_batch() {
     for n in 25..=29 {
         rig.push(Update::Insert(row(n, "theo", "Arrived")));
     }
-    rig.confirm(30, "my-id".into(), "My message");
+    rig.send("My message");
+    let (id, _) = rig.sent().unwrap();
+    rig.confirm(30, id, "My message");
     let spoken = |s: &Shell| s.live.as_ref().unwrap().arrivals.spoken.clone();
     rig.cx.run_until_parked();
     assert!(rig.read(spoken).is_empty());
@@ -183,4 +192,45 @@ pub(super) fn screenshots(
             offset_in_item: px(0.),
         });
     });
+    window.update(cx, |s, _, _| s.reveal_tail(DESIGN)).unwrap();
+}
+
+#[test]
+#[ignore = "Runs against the two authenticated clients in m0b/faults.py"]
+fn server_retry_interleaving() {
+    let (mut cx, shell) = crate::tests::shell();
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let mut retried = false;
+    loop {
+        let done = shell.update_in(&mut cx, |s, w, cx| {
+            s.poll_live(cx);
+            let live = s.live.as_ref().unwrap();
+            if !retried && live.head == Some(14) {
+                assert_eq!(s.messages[13].body, "B");
+                s.retry("failed-a", DESIGN, w, cx);
+                retried = true;
+                return false;
+            }
+            if live.head != Some(16) {
+                return false;
+            }
+            assert!(retried);
+            assert_eq!(s.messages.len(), 16);
+            for (index, body) in (13..).zip(["B", "C", "A"]) {
+                assert_eq!(s.messages[index].body, body);
+                assert_eq!(live.entries[index].seq, index as i64 + 1);
+                assert_eq!(live.delivery(index), Delivery::Sent);
+            }
+            assert!(s.views.timelines[&DESIGN].rows[15].focus.is_focused(w));
+            true
+        });
+        if done {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "server stream timed out"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }

@@ -165,13 +165,19 @@ async fn only_advancing_events_extend_the_ready_session() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn deadline_after_partial_ack_replays_only_the_unresolved_suffix() -> Result<()> {
     let (mut worker, mut rx) = tests::worker(queue(&["first", "second", "third"])?);
     let outbox = worker.outbox.clone();
     let (client, mut peer) = pair().await;
     peer.send(frame(crate::Reply::Ready { cursor: 0 })).await?;
-    let started = Clock::now();
+    // Prevent Tokio from auto-advancing while blocking journal I/O completes.
+    let hold_clock = tokio::spawn(async {
+        loop {
+            tokio::task::yield_now().await;
+        }
+    });
+    let sent = Clock::now();
     let task = tokio::spawn(async move { worker.process(client, 1).await });
     assert!(matches!(rx.recv().await, Some(Update::Online(true))));
     for expected in ["first", "second", "third"] {
@@ -179,21 +185,21 @@ async fn deadline_after_partial_ack_replays_only_the_unresolved_suffix() -> Resu
         let command: Command = serde_json::from_str(wire.to_text()?)?;
         assert!(matches!(command, Command::Send(send) if send.id == expected));
     }
+    assert_eq!(Clock::now(), sent);
+    tokio::time::advance(Duration::from_secs(2)).await;
     peer.send(frame(crate::Reply::Ack {
         id: "first".into(),
         seq: 1,
     }))
     .await?;
     assert!(matches!(rx.recv().await, Some(Update::Acknowledged(_))));
-    // Keep real time while the blocking journal writes and partial Ack finish.
-    tokio::time::pause();
-    let acknowledged = Clock::now();
-    sleep(Duration::from_secs(5)).await;
+    assert_eq!(sent.elapsed(), Duration::from_secs(2));
+    hold_clock.abort();
+    sleep(Duration::from_secs(3)).await;
     peer.send(crate::Message::Pong(Default::default())).await?;
     assert!(task.await?.is_err());
-    let deadline = Clock::now();
-    assert!(deadline >= started + crate::READ_LIMIT);
-    assert!(deadline <= acknowledged + crate::READ_LIMIT + Duration::from_millis(1));
+    // The suffix still expires at its own send deadline, even after progress.
+    assert_eq!(sent.elapsed(), crate::READ_LIMIT);
     let mut journal = outbox.lock().unwrap();
     journal.authorize()?;
     let later = Instant::now() + Duration::from_secs(1);

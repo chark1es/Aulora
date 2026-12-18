@@ -4,7 +4,7 @@ use std::{collections::HashMap, time::Duration};
 
 mod arrivals;
 mod delivery;
-pub(super) use arrivals::Unseen;
+mod reconcile;
 #[cfg(target_os = "linux")]
 mod scheduler;
 #[cfg(test)]
@@ -13,11 +13,13 @@ pub(super) use delivery::Link;
 
 pub(crate) struct Connection {
     client: Live,
-    keys: Vec<(String, String)>,
+    entries: Vec<reconcile::Entry>,
+    next_id: usize,
+    head: Option<i64>,
+    reads: HashMap<drafts::DraftKey, arrivals::Reading>,
     frame: usize,
     diagnostic: bool,
     link: Link,
-    pending: HashMap<String, (usize, State)>,
     saving: Option<delivery::Saving>,
     uncertain: bool,
     stalled: bool,
@@ -55,11 +57,13 @@ impl Connection {
         .detach();
         Self {
             client,
-            keys: vec![],
+            entries: vec![],
+            next_id: 2000,
+            head: None,
+            reads: HashMap::new(),
             frame: 0,
             diagnostic,
             link: Link::Connecting,
-            pending: HashMap::new(),
             saving: None,
             uncertain: false,
             stalled: false,
@@ -67,10 +71,6 @@ impl Connection {
             stall_epoch: 0,
             arrivals: Default::default(),
         }
-    }
-    fn draft(&self, id: &str, index: usize) -> Option<State> {
-        let &(row, state) = self.pending.get(id)?;
-        (row == index).then_some(state)
     }
     pub(crate) fn frame(&mut self, w: &mut Window) -> Option<Div> {
         if !self.client.measure {
@@ -190,10 +190,8 @@ impl Shell {
         live.stall_epoch += 1;
         let epoch = live.stall_epoch;
         let pending: Vec<_> = live
-            .pending
-            .values()
-            .filter(|(_, state)| matches!(state, State::Queued | State::Checking))
-            .map(|&(index, _)| index)
+            .waiting()
+            .filter_map(|(index, state)| (state != State::Failed).then_some(index))
             .collect();
         for &index in &pending {
             self.relabel(index);
@@ -226,25 +224,12 @@ impl Shell {
         }
     }
 
-    fn reset_live(&mut self, rows: Vec<aulora_sync::Row>, cx: &mut Context<Self>) {
-        // Rebuild the tail while retaining each local draft and its recovery state.
-        let waiting = self.pending_rows();
-        self.clear_live(cx);
-        for row in rows {
-            self.insert_live(row, cx);
-        }
-        for (row, state) in waiting {
-            let id = row.id.clone();
-            self.insert_live(row, cx);
-            self.status_live(&id, Some(state), cx);
-        }
-    }
-
     fn clear_live(&mut self, cx: &mut Context<Self>) {
         let live = self.live.as_mut().unwrap();
-        live.keys.clear();
+        live.entries.clear();
+        live.head = None;
+        live.reads.clear();
         live.arrivals = Default::default();
-        live.pending.clear();
 
         self.messages.clear();
         for (&tab, view) in &mut self.views.timelines {
@@ -253,60 +238,10 @@ impl Shell {
         cx.notify();
     }
 
-    fn insert_live(&mut self, row: aulora_sync::Row, cx: &mut Context<Self>) {
-        let live = self.live.as_mut().unwrap();
-        let author = usize::from(row.author == "theo");
-        let key = (row.author, row.id);
-        // A conflict can put a different body under the same author and ID.
-        // Keep the rejected draft distinct from that historical message.
-        if let Some(index) = live
-            .keys
-            .iter()
-            .zip(&self.messages)
-            .position(|(k, msg)| *k == key && msg.body.as_ref() == row.body)
-        {
-            // The confirmed copy replaces the optimistic row in place.
-            if row.seq > 0 && live.draft(&key.1, index).is_some() {
-                live.pending.remove(&key.1);
-                self.relabel(index);
-                cx.notify();
-            }
-            return;
-        }
-        let index = self.messages.len();
-        if row.seq == 0 && key.0 == live.client.author {
-            live.pending.insert(key.1.clone(), (index, State::Queued));
-        }
-        if live.client.measure {
-            eprintln!("insert,{},{index},{}", key.1, row.seq)
-        }
-        live.keys.push(key);
-        let msg = Message {
-            id: index + 2000,
-            author,
-            // M0b rows carry no timestamp, so the gutter stays empty.
-            time: "".into(),
-            body: row.body.into(),
-            attachment: false,
-            reactions: false,
-        };
-        for (&tab, view) in &mut self.views.timelines {
-            // Check before the splice makes the new row's height unknown.
-            let pinned = view.pinned();
-            view.insert(tab, index, &msg, cx);
-            if pinned {
-                view.list.scroll_to_end();
-            }
-        }
-        self.messages.push(msg);
-        self.relabel(index);
-        cx.notify();
-    }
-
     pub(super) fn visible_marker(&self, index: usize) -> Option<impl IntoElement + use<>> {
         let live = self.live.as_ref().filter(|l| l.client.measure)?;
         let frame = live.frame - usize::from(!live.diagnostic);
-        let id = live.keys.get(index)?.1.clone();
+        let id = live.entries.get(index)?.id.clone();
         Some(
             canvas(
                 |_, _, _| (),

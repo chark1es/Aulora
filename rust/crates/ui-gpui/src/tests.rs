@@ -141,7 +141,7 @@ fn press(view: &mut VisualTestContext, key: &str) {
     view.run_until_parked();
 }
 
-fn tree(view: &mut VisualTestContext) -> serde_json::Value {
+pub(crate) fn tree(view: &mut VisualTestContext) -> serde_json::Value {
     view.update(|w, _| serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap())
 }
 fn assert_focus(view: &mut VisualTestContext, expected: &str) {
@@ -440,4 +440,4 @@ fn feature_and_directory_destinations() {
 }
 
 mod ember;
-mod reader;
+pub(crate) mod reader;

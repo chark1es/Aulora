@@ -13,7 +13,10 @@ a load of at most 0.5 per available CPU. Use the smaller of process affinity
 and the tightest cgroup v2 quota along the ancestor chain, including
 fractional CPUs. A build spike can subside during the window. Keep sampling
 after a busy reading and wait out the full deadline before rejecting.
-Record both series and capacity in `gate.json`. At timeout report `HostBusy`
+Record both series and capacity in `gate.json`. Verification allows up
+to one second of cumulative scheduling and recording overhead across
+the five-second samples. A timeout must cover at least 155 seconds of
+sampling and the full 160 seconds of elapsed time. At timeout report `HostBusy`
 if the last load exceeded its limit, otherwise `TimeoutError`. Neither
 rejection produces a latency observation.
 Keep all attempts and the existing in-run scheduler and latency limits.

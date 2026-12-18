@@ -124,6 +124,11 @@ cpu2 500 0 0 0 0 0 0 0 0 0"""
             (out / "build.json").write_text(json.dumps({"environment": environment}))
             verify_gate(out, {"complete": True})
 
+    @staticmethod
+    def timeout_clock():
+        windows = [t for start in range(0, 155, 5) for t in (start, start + 5)]
+        return [0, *windows, 155.1, 155.1, 160]
+
     def test_busy_host_vetoes_even_idle_client_cpus(self):
         from unittest.mock import patch
         from provenance import verify_gate
@@ -133,9 +138,9 @@ cpu2 500 0 0 0 0 0 0 0 0 0"""
             out = Path(tmp)
             with (patch("quiet.cpu_capacity", return_value=14),
                   patch("quiet.os.getloadavg", return_value=(13, 0, 0)),
-                  patch("quiet.time.monotonic", side_effect=[0, 0, 5, 156, 156, 160]),
+                  patch("quiet.time.monotonic", side_effect=self.timeout_clock()),
                   patch("quiet.time.sleep"),
-                  patch("quiet.cpu_ticks", side_effect=[[(0, 0)] * 2, [(0, 500)] * 2])):
+                  patch("quiet.cpu_ticks", side_effect=[[(0, 0)] * 2, [(0, 500)] * 2] * 31)):
                 with self.assertRaises(HostBusy):
                     quiet_window(out)
             row = {"complete": False, "failure": "HostBusy"}
@@ -167,15 +172,28 @@ cpu2 500 0 0 0 0 0 0 0 0 0"""
         with TemporaryDirectory() as tmp:
             out = Path(tmp)
             with (patch("quiet.os.getloadavg", return_value=(0, 0, 0)),
-                  patch("quiet.time.monotonic", side_effect=[0, 0, 5, 156, 156, 160]),
+                  patch("quiet.time.monotonic", side_effect=self.timeout_clock()),
                   patch("quiet.time.sleep") as sleep,
-                  patch("quiet.cpu_ticks", side_effect=[[(0, 0)] * 2, [(500, 0)] * 2])):
+                  patch("quiet.cpu_ticks", side_effect=[[(0, 0)] * 2, [(500, 0)] * 2] * 31)):
                 with self.assertRaises(TimeoutError):
                     quiet_window(out)
-                sleep.assert_called_with(4)
+                self.assertAlmostEqual(sleep.call_args.args[0], 4.9)
             gate = json.loads((out / "gate.json").read_text())
-            self.assertEqual((gate["sampled"], gate["elapsed"]), (5, 160))
+            self.assertEqual((gate["sampled"], gate["elapsed"]), (155, 160))
             verify_gate(out, {"complete": False, "failure": "TimeoutError"})
+
+    def test_timeout_rejects_incomplete_or_discontinuous_samples(self):
+        from provenance import verify_gate
+        from quiet import SETUP
+
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            for count, sampled in ((1, 5), (20, 100), (20, 155), (31, 160)):
+                gate = SETUP | {"host_cpus": 2, "load1": [3] * count, "samples": [2] * count,
+                                "sampled": sampled, "elapsed": 160}
+                (out / "gate.json").write_text(json.dumps(gate))
+                with self.subTest(count=count, sampled=sampled), self.assertRaises(ValueError):
+                    verify_gate(out, {"complete": False, "failure": "HostBusy"})
 
     def test_timeout_requires_full_window_and_no_quiet_sample(self):
         from provenance import verify_gate

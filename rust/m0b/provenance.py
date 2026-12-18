@@ -168,6 +168,11 @@ def validate_samples(gate, row, setup):
             or not all(type(v) in (float, int) and 0 <= v <= cpu_count for v in samples)
             or not math.isfinite(elapsed) or not len(samples) * setup["sample_seconds"] <= sampled <= elapsed):
         raise ValueError("invalid gate samples")
+    # Each interval takes at least five seconds. Bound cumulative scheduling
+    # and recording overhead so even a single skipped interval is detectable.
+    interval = setup["sample_seconds"]
+    if sampled - len(samples) * interval > 1:
+        raise ValueError("discontinuous gate samples")
     loads = host_loads(gate) if setup == SETUP else [False] * len(samples)
     eligible = [v <= setup["limit_busy_cpus"] and not busy for v, busy in zip(samples, loads, strict=True)]
     if any(eligible[:-1]):
@@ -189,7 +194,9 @@ def verify_gate(out, row, setup=SETUP):
     gate = json.loads((out / "gate.json").read_text())
     admitted, busy, elapsed = validate_samples(gate, row, setup)
     if not admitted:
-        if elapsed < setup["timeout_seconds"] or gate.get("sampled", elapsed) > setup["timeout_seconds"]:
+        deadline = setup["timeout_seconds"]
+        sampled = gate.get("sampled", elapsed)
+        if elapsed < deadline or not deadline - setup["sample_seconds"] <= sampled <= deadline:
             raise ValueError("invalid timeout window")
         verify_rejection(out, row, "HostBusy" if busy else "TimeoutError")
     elif elapsed > setup["timeout_seconds"]:

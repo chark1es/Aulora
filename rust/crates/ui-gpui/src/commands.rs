@@ -163,6 +163,7 @@ impl Shell {
                 }
             }
         };
+        self.update_conversation();
         w.focus(&target, cx);
         cx.notify()
     }
@@ -315,6 +316,7 @@ impl Shell {
         self.server = index;
         self.saved_ratio = next.ratio;
         self.detached = next.empty;
+        self.update_conversation();
         self.directory_overlay = None;
         let name = SERVERS[index].1;
         w.set_window_title(&format!("Aulora · {name}"));

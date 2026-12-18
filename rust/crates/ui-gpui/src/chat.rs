@@ -379,7 +379,9 @@ impl Shell {
                 }
             })
             .when(i == 996 || i == 999, |x| x.child(rule(i == 999)))
-            .when(view.unseen.first == Some(i), |x| x.child(rule(true)))
+            .when(self.reading().is_some_and(|r| r.first == Some(i)), |x| {
+                x.child(rule(true))
+            })
     }
     fn message(&self, tab: Tab, index: usize, w: &Window, cx: &App) -> Control {
         let i = self.messages[index].id;

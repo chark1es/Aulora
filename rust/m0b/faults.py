@@ -100,6 +100,7 @@ async def test_resume(tmp, stack):
         require(rows == [f"{i+1}|{row['id']}|resume-{i}" for i, row in enumerate(batch)], "bad storage")
 
     await epoch_change(tmp, stack, env, cert, key)
+    await retry_order(tmp, stack, env, cert, key, tokens["theo"])
 
 
 async def epoch_change(tmp, stack, env, cert, key):
@@ -111,6 +112,42 @@ async def epoch_change(tmp, stack, env, cert, key):
         require(await asyncio.to_thread(client.wait, timeout=12) == 0, "epoch recovery failed")
     rows = sql("SELECT seq, body FROM messages WHERE seq > 8 ORDER BY seq")
     require(rows == ["9|old-a", "10|old-b", "11|old-c", "12|new-a", "13|new-b"], "epoch change reordered the journal")
+
+
+class Interleave(Proxy):
+    """Commit Theo's C while Mira's newly queued retry of A is in flight."""
+
+    async def relay(self, source, target, outbound):
+        async for msg in source:
+            frame = json.loads(msg.data)
+            if outbound and frame["type"] == "Send" and frame["body"] == "A":
+                require(frame["id"] != "failed-a", "retry reused failed operation")
+                await self.commit_other()
+            await target.send_str(msg.data)
+
+    async def commit_other(self):
+        headers = {"Authorization": f"Bearer {self.theo}"}
+        async with self.session.ws_connect(UPSTREAM + "/v2/sync", headers=headers) as peer:
+            welcome = await peer.receive_json(timeout=3)
+            await peer.send_json({"type": "Subscribe", "cursor": 14})
+            require(await peer.receive_json(timeout=3) == {"type": "Ready", "cursor": 14}, "B missing")
+            await peer.send_json({"type": "Send", "epoch": welcome["epoch"], "id": "theo-c", "body": "C"})
+            while (reply := await peer.receive_json(timeout=3))["type"] == "Event":
+                require(reply["body"] == "C", "unexpected interleaving")
+            require(reply == {"type": "Ack", "id": "theo-c", "seq": 15}, "C missing")
+
+
+async def retry_order(tmp, stack, env, cert, key, theo):
+    entries = [{"cmd": {"id": "failed-a", "body": "A", "epoch": 1}, "state": "Failed"},
+               {"cmd": {"id": "queued-b", "body": "B", "epoch": 0}, "state": "Queued"}]
+    (tmp / "mira.json").write_text(json.dumps([ORIGIN, entries]))
+    async with ingress([], None, cert, key, factory=Interleave) as proxy:
+        proxy.theo = theo
+        client = launch(stack, ["cargo", "test", "--locked", "-p", "aulora-ui-gpui", "--lib",
+                                "server_retry_interleaving", "--", "--ignored"], env=env)
+        require(await asyncio.to_thread(client.wait, timeout=300) == 0, "retry order failed")
+    rows = sql("SELECT seq, author, body FROM messages WHERE seq > 13 ORDER BY seq")
+    require(rows == ["14|mira|B", "15|theo|C", "16|mira|A"], "wrong server order")
 
 
 if __name__ == "__main__":

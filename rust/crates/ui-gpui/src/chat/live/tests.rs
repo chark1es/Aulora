@@ -1,3 +1,4 @@
+mod continuity;
 mod reading;
 use super::delivery::Delivery;
 use super::*;
@@ -114,8 +115,10 @@ fn snapshot_keeps_unsent_messages_after_confirmed_rows() {
         id: "theo-7".into(),
         body: "Earlier".into(),
     }]));
-    let keys = rig.read(|s| s.live.as_ref().unwrap().keys.clone());
-    assert_eq!(keys[1], ("mira".into(), id));
+    assert_eq!(
+        rig.read(|s| s.live.as_ref().unwrap().entries[1].id.clone()),
+        id
+    );
     assert_eq!(rig.state(1).0, Delivery::Waiting);
 }
 
@@ -170,15 +173,6 @@ fn screenshot_states() {
             s.clear_live(cx);
         })
         .unwrap();
-    let history = [
-        row(
-            1,
-            "theo",
-            "Uploaded the lake loop tiles to the shared drive.",
-        ),
-        row(2, "mira", "Thanks. I’ll check them against the July route."),
-        row(3, "theo", "Contours are cleaner at zoom 14 now."),
-    ];
     let send = |cx: &mut HeadlessAppContext, body: &'static str| {
         window
             .update(cx, |s, _, cx| {
@@ -194,8 +188,8 @@ fn screenshot_states() {
     capture(&mut cx, window, "connecting", &mut |_| {});
     script.push(Update::Online(true));
     reading::screenshots(&mut cx, window, &mut script);
-    script.push(Update::Reset(history.to_vec()));
-    let mut confirmed = row(4, "mira", &body);
+    script.push(Update::Reset(delivery_history()));
+    let mut confirmed = row(31, "mira", &body);
     confirmed.id = queued;
     script.push(Update::Insert(confirmed));
     send(&mut cx, "Does the offline pack fit on older phones?");
@@ -209,6 +203,22 @@ fn screenshot_states() {
     capture(&mut cx, window, "offline", &mut |s| s.feedback.toast = None);
     script.push(Update::Denied);
     capture(&mut cx, window, "denied", &mut |_| {});
+}
+
+fn delivery_history() -> Vec<aulora_sync::Row> {
+    vec![
+        row(
+            28,
+            "theo",
+            "Uploaded the lake loop tiles to the shared drive.",
+        ),
+        row(
+            29,
+            "mira",
+            "Thanks. I’ll check them against the July route.",
+        ),
+        row(30, "theo", "Contours are cleaner at zoom 14 now."),
+    ]
 }
 
 fn headless() -> (HeadlessAppContext, WindowHandle<Shell>) {
@@ -357,7 +367,7 @@ fn uncertain_save_keeps_draft_and_blocks_duplicate_until_saved() {
     rig.shell.update(&mut rig.cx, |s, cx| {
         let field = s.editor(DESIGN).clone();
         field.update(cx, |f, cx| f.restore("One copy".into(), cx));
-        s.live.as_mut().unwrap().saving = Some(delivery::Saving::Draft(field));
+        s.live.as_mut().unwrap().saving = Some(delivery::Saving::Draft(DESIGN, field));
     });
     rig.push(Update::Online(true));
     rig.push(Update::SaveUncertain);

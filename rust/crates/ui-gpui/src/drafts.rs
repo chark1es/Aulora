@@ -34,11 +34,14 @@ impl Shell {
         if feature(route) != DESIGN || route == INBOX {
             return;
         }
-        if route == DESIGN {
-            self.views
-                .timelines
-                .entry(tab)
-                .or_insert_with(|| chat::Timeline::new(tab, &self.messages, cx));
+        if route == DESIGN && !self.views.timelines.contains_key(&tab) {
+            let mut timeline = chat::Timeline::new(tab, &self.messages, cx);
+            if self.live.is_some() {
+                for (index, row) in timeline.rows.iter_mut().enumerate() {
+                    row.label = self.delivery_label(index);
+                }
+            }
+            self.views.timelines.insert(tab, timeline);
         }
         let draft = (self.server, route);
         if self

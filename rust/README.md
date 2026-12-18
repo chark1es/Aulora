@@ -31,6 +31,14 @@ the opt-in synthetic composer, Linux harness, D11 and six-direction
 reference procedure. The [Linux diagnostics](evidence/m0b/README.md)
 use two Xvfb screens and cover both directions.
 
+In live Design, duplicate tabs on a server share unread messages and the
+New divider. Each tab keeps its own scroll position. Jump to latest clears
+the count across views. The divider stays until the last visible view leaves
+Design or another unread run begins. Sending or retrying reveals the queued
+message. Confirmed messages follow server order ahead of the local queue.
+Reconnecting preserves the anchored message when it is still available.
+If the server has dropped it, reading resumes at the first available row.
+
 ## Identity-100 migration · M0c
 
 The [restore runbook](m0c/README.md) covers a disposable v1.9.1 snapshot,
