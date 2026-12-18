@@ -2,7 +2,6 @@
 import asyncio
 import os
 import re
-import shutil
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -21,23 +20,6 @@ for task in /proc/[0-9]*/task/[0-9]*; do
   echo "${task##*/},$cpu,$wait"
 done
 """
-
-
-async def docker(*args):
-    binary = shutil.which("docker")
-    if not binary:
-        raise RuntimeError("Docker unavailable")
-    proc = await asyncio.create_subprocess_exec(
-        binary, *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-    try:
-        stdout, errors = await asyncio.wait_for(proc.communicate(), 20)
-    finally:
-        if proc.returncode is None:
-            proc.kill()
-            await proc.wait()
-    if proc.returncode:
-        raise RuntimeError(f"Docker {args[0]} failed")
-    return stdout, errors
 
 
 def server_tasks(pid):
@@ -69,10 +51,10 @@ async def database(out):
             await asyncio.sleep(.5)
 
 
-async def scheduler(out, container):
+async def scheduler(out, container, docker):
     with (out / "pg-tasks.csv").open("w") as log:
         while True:
-            data, _ = await docker("exec", container, "sh", "-c", PG_TASKS)
+            data, _ = await asyncio.to_thread(docker, "exec", container, "sh", "-c", PG_TASKS)
             rows = data.decode().splitlines()
             if not rows:
                 raise RuntimeError("missing Postgres scheduler counters")
@@ -96,8 +78,8 @@ async def stderr(stream, tmp, out):
                 raw.write(line)
 
 
-async def pg_logs(out, container, since):
-    data, errors = await docker("logs", "--timestamps", "--since", since, container)
+async def pg_logs(out, container, since, docker):
+    data, errors = await asyncio.to_thread(docker, "logs", "--timestamps", "--since", since, container)
     (out / "postgres.log").write_bytes(data + errors)
     with (out / "postgres.csv").open("w") as log:
         for line in (out / "postgres.log").read_text().splitlines():
@@ -108,17 +90,20 @@ async def pg_logs(out, container, since):
 
 
 @asynccontextmanager
-async def monitoring(server, tmp, out):
+async def monitoring(server, tmp, out, docker):
     container = os.environ.get("M0B_PG_CONTAINER")
     if container and not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", container):
         raise ValueError("invalid Postgres container name")
     since = str(time.time())
+    stream = asyncio.StreamReader()
+    transport, _ = await asyncio.get_running_loop().connect_read_pipe(
+        lambda: asyncio.StreamReaderProtocol(stream), server.stderr)
     try:
         async with asyncio.TaskGroup() as tasks:
-            reader = tasks.create_task(stderr(server.stderr, tmp, out))
+            reader = tasks.create_task(stderr(stream, tmp, out))
             monitors = [tasks.create_task(sample(out, server.pid)), tasks.create_task(database(out))]
             if container:
-                monitors.append(tasks.create_task(scheduler(out, container)))
+                monitors.append(tasks.create_task(scheduler(out, container, docker)))
             try:
                 yield
             finally:
@@ -126,5 +111,6 @@ async def monitoring(server, tmp, out):
                     monitor.cancel()
                 reader.cancel()
     finally:
+        transport.close()
         if container:
-            await pg_logs(out, container, since)
+            await pg_logs(out, container, since, docker)

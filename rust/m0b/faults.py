@@ -10,7 +10,7 @@ from pathlib import Path
 
 from aiohttp import web
 from proxy import ORIGIN, UPSTREAM, Proxy, ingress, require
-from run import provision
+from run import launch, provision
 from seed import sql
 
 
@@ -66,13 +66,8 @@ async def test_resume(tmp, stack):
     env = dict(os.environ, M0B_MEMBER="mira", M0B_STATE=str(tmp), M0B_TOKEN=tokens["mira"],
                M0B_ORIGIN=ORIGIN, M0B_CA=str(cert))
     async with ingress([], None, cert, key, factory=FaultProxy) as proxy:
-        client = await asyncio.create_subprocess_exec("target/debug/examples/resume", env=env)
-        try:
-            require(await asyncio.wait_for(client.wait(), 35) == 0, "resume failed")
-        finally:
-            if client.returncode is None:
-                client.kill()
-                await client.wait()
+        client = launch(stack, ["target/debug/examples/resume"], env=env)
+        require(await asyncio.to_thread(client.wait, timeout=35) == 0, "resume failed")
         times = proxy.connections
         require(len(times) == 5, "wrong reconnect count")
         require(all(8 <= b-a < 11 for a, b in pairwise(times[:4])), "unbounded read")

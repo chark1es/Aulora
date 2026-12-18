@@ -3,6 +3,7 @@ import argparse
 import asyncio
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -42,6 +43,16 @@ def launch(stack, args, **options):
 
     stack.callback(cleanup)
     return process
+
+
+def docker(*args):
+    binary = shutil.which("docker")
+    require(binary, "Docker unavailable")
+    with ExitStack() as stack:
+        process = launch(stack, [binary, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        result = process.communicate(timeout=20)
+        require(process.returncode == 0, f"Docker {args[0]} failed")
+        return result
 
 
 def desktop(stack, tmp, name, index, token):
@@ -107,26 +118,19 @@ async def provision(tmp, stack, diagnostic=False):
                     "-addext", "basicConstraints=critical,CA:FALSE",
                     "-keyout", key, "-out", cert], check=True, stderr=subprocess.DEVNULL)
     require(sql("SELECT to_regclass('messages') IS NULL") == ["t"], "use a fresh database")
+    commits = subprocess.PIPE if diagnostic else stack.enter_context((tmp / "server").open("wb"))
+    server = launch(stack, [BINARIES["aulora-server"]], stderr=commits, env=dict(os.environ, M0B_MEASURE="1"))
     if diagnostic:
-        server = await asyncio.create_subprocess_exec(
-            BINARIES["aulora-server"], stderr=asyncio.subprocess.PIPE, env=dict(os.environ, M0B_MEASURE="1"))
         return cert, key, server
-    commits = stack.enter_context((tmp / "server").open("wb"))
-    server = launch(stack, [BINARIES["aulora-server"]], stderr=commits, env=dict(os.environ,M0B_MEASURE="1"))
     await ready(server)
     return cert, key, seed()
 
 
 async def run(tmp, stack, out, sender, manifest):
     cert, key, server = await provision(tmp, stack, diagnostic=True)
-    try:
-        async with monitoring(server, tmp, out):
-            await ready(server)
-            await capture(tmp, stack, out, sender, cert, key)
-    finally:
-        if server.returncode is None:
-            server.terminate()
-        await server.wait()
+    async with monitoring(server, tmp, out, docker):
+        await ready(server)
+        await capture(tmp, stack, out, sender, cert, key)
     record(out, manifest)
 
 
