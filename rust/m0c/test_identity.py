@@ -122,18 +122,32 @@ class FixtureTests(unittest.TestCase):
 
     def test_consistently_rewritten_links_fail(self):
         path = HERE.parent / "evidence/m0c/diagnostic/runs.json"
-        for name, field in (("body001", "attachmentIds"), ("reply", "replyToId"),
-                            ("thread", "threadRootId"), ("notice", "systemTargetId"),
-                            ("root", "editedAt"), ("root", "pinnedAt"), ("reply", "deletedAt")):
+        from snapshot import MESSAGE_ARRAYS, TIMESTAMPS
+
+        for name, field in ([("root", key) for key in MESSAGE_ARRAYS[1:]] +
+                            [("body001", "attachmentIds"), ("reply", "replyToId"),
+                             ("thread", "threadRootId"), ("notice", "systemTargetId"),
+                             ("root", "editedAt"), ("root", "pinnedAt"), ("reply", "deletedAt")]):
             report = json.loads(path.read_text())[0]
             records = report["sourceRecords"]
-            replacement = "file002" if field == "attachmentIds" else "body001"
-            value = records[replacement][1]
-            records[name][2][field] = [value] if field == "attachmentIds" else value
+            logical = "file002" if field == "attachmentIds" else "body001"
+            native = records[logical][1]
+            if field in TIMESTAMPS:
+                logical = native = records[name][2][field] + 1
+            elif field in MESSAGE_ARRAYS:
+                if field in ("mentionUserIds", "broadcastDirectUserIds", "replyParticipantIds"):
+                    logical = "user002"
+                    native = report["seedMap"]["ids"][logical]
+                logical, native = [logical], [native]
+            records[name][2][field] = native
+            report["sourceLinks"][name][field] = logical
             digest = sha256(canonical(records)).hexdigest()
             for side in ("target", "export"):
                 report[side]["recordArrays"] = digest
-            with self.subTest(field=field), self.assertRaises(ValueError):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "source links"):
+                verify_run(report)
+            report["sourceLinks"] = json.loads(path.read_text())[0]["sourceLinks"]
+            with self.subTest(native=field), self.assertRaisesRegex(ValueError, "message records"):
                 verify_run(report)
 
     def test_required_provenance(self):

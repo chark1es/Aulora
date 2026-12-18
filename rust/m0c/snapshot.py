@@ -127,9 +127,13 @@ def record_inventory(tables, refs):
 def logical_links(tables, refs):
     files = {rid: name for name, rid in refs["files"].items()}
     bodies = {rid: name for name, rid in refs["bodies"].items()}
+    users = {rid: name for name, rid in refs["ids"].items()}
     links = {}
     for row in tables["messages"]:
         fields = {"attachmentIds": [files[key] for key in row["attachmentIds"]]}
+        for key in MESSAGE_ARRAYS[1:]:
+            if key in row:
+                fields[key] = [users.get(uid, uid) for uid in row[key]]
         fields.update({name: bodies[row[name]] for name in REFERENCES if name in row})
         fields.update({name: row[name] for name in TIMESTAMPS if name in row})
         links[bodies[row["_id"]]] = fields

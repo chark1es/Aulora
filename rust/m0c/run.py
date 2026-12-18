@@ -144,6 +144,8 @@ def capture(build, reference):
         report.update(
             export=manifest,
             sourceBanTimes=stack.ban_times,
+            seedMap={kind: refs[kind] for kind in ("ids", "bodies", "files")},
+            historyTimes=stack.history_times,
             sourceRecords=stack.source_records,
             sourceLinks=stack.source_links,
             answers=oracle,

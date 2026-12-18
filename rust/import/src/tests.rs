@@ -13,7 +13,7 @@ fn export() -> V {
                 "messages.attachmentIds":1, "messages.mentionUserIds":1,
                 "messages.broadcastDirectUserIds":1, "messages.mentionChannelIds":1,
                 "messages.mentionCategoryIds":1, "messages.replyParticipantIds":1,
-                "messages":1, "files":1, "_storage":1
+                "messages":2, "messages.threadRootId":1, "files":1, "_storage":1
             }
         },
         "policy": {
@@ -21,14 +21,17 @@ fn export() -> V {
             "channels":[{"_id":"c","overrides":[{}]}],
             "categories":[{"_id":"g","overrides":[{}]}]
         },
-        "accounts":[{"owner":true,"member":true,"credential":{},"factor":{},"roles":["r"],"bans":[{}]}],
+        "accounts":[{"uid":"u","owner":true,"member":true,"credential":{},"factor":{},"roles":["r"],"bans":[{}]}],
         "records":[
             {"id":"body","kind":"bodies","data":{
                 "_id":"m","attachmentIds":["f"],"mentionUserIds":["u"],
                 "broadcastDirectUserIds":["u"],"mentionChannelIds":["c"],
                 "mentionCategoryIds":["g"],"replyParticipantIds":["u"]
             }},
-            {"id":"file","kind":"files","data":{"_id":"f","bytes":"YQ=="}}
+            {"id":"file","kind":"files","data":{"_id":"f","bytes":"YQ=="}},
+            {"id":"response","kind":"bodies","data":{
+                "_id":"response","threadRootId":"m","authorId":"u","attachmentIds":[],"mentionUserIds":[]
+            }}
         ]
     });
     pin_arrays(&mut data);
@@ -51,7 +54,7 @@ fn rehashed(data: &V) -> Result<V> {
 #[test]
 fn truncated_collections_fail_with_recomputed_digest() -> Result<()> {
     let original = export();
-    assert_eq!(total(&rehashed(&original)?)?, 3);
+    assert_eq!(total(&rehashed(&original)?)?, 4);
     for (path, replacement, table) in [
         ("/accounts", json!([]), "_components/betterAuth/user"),
         (
@@ -83,7 +86,11 @@ fn truncated_collections_fail_with_recomputed_digest() -> Result<()> {
             "categories.overrides",
         ),
         ("/records", json!([]), "messages"),
-        ("/records", json!([{"kind":"bodies"}]), "files"),
+        (
+            "/records",
+            json!([{"kind":"bodies"},{"kind":"bodies"}]),
+            "files",
+        ),
         ("/records/1/data/bytes", V::Null, "_storage"),
     ] {
         let mut changed = original.clone();
@@ -185,16 +192,16 @@ fn equal_counts_cannot_move_an_attachment() -> Result<()> {
         "_id":"m2","attachmentIds":[],"mentionUserIds":[]
     }});
     data["records"].as_array_mut().unwrap().push(second);
-    data["manifest"]["counts"]["messages"] = json!(2);
+    data["manifest"]["counts"]["messages"] = json!(3);
     pin_arrays(&mut data);
     rehashed(&data)?;
     data["records"][0]["data"]["attachmentIds"] = json!([]);
-    data["records"][2]["data"]["attachmentIds"] = json!(["f"]);
+    data["records"][3]["data"]["attachmentIds"] = json!(["f"]);
     assert_eq!(
         rehashed(&data).unwrap_err().to_string(),
         "record array mismatch"
     );
-    data["records"][2]["data"]["attachmentIds"] = json!(["missing"]);
+    data["records"][3]["data"]["attachmentIds"] = json!(["missing"]);
     assert_eq!(
         rehashed(&data).unwrap_err().to_string(),
         "unknown attachment"
@@ -225,7 +232,8 @@ fn history() -> V {
             "data":{"_id":name, "attachmentIds":[], "mentionUserIds":[]}
         }));
     }
-    data["manifest"]["counts"]["messages"] = json!(3);
+    data["manifest"]["counts"]["messages"] = json!(4);
+    data["records"][0]["data"]["authorId"] = json!("u");
     for (field, value) in [
         ("replyToId", json!("second")),
         ("threadRootId", json!("second")),
@@ -235,7 +243,8 @@ fn history() -> V {
         ("pinnedAt", json!(8)),
     ] {
         data["records"][0]["data"][field] = value;
-        data["manifest"]["counts"][format!("messages.{field}")] = json!(1);
+        data["manifest"]["counts"][format!("messages.{field}")] =
+            json!(if field == "threadRootId" { 2 } else { 1 });
     }
     pin_arrays(&mut data);
     data
@@ -281,4 +290,27 @@ fn rehashed_messages_cannot_lose_or_change_scalars() -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn rehashed_orphans_and_nonparticipants_fail() {
+    for field in [
+        "mentionUserIds",
+        "broadcastDirectUserIds",
+        "replyParticipantIds",
+        "mentionChannelIds",
+        "mentionCategoryIds",
+    ] {
+        let mut data = export();
+        data["records"][0]["data"][field] = json!(["unknown"]);
+        pin_arrays(&mut data);
+        assert!(rehashed(&data).is_err(), "{field}");
+    }
+    let mut data = export();
+    data["records"][2]["data"]["authorId"] = json!("someone-else");
+    pin_arrays(&mut data);
+    assert_eq!(
+        rehashed(&data).unwrap_err().to_string(),
+        "invalid thread participant"
+    );
 }

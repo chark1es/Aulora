@@ -114,3 +114,67 @@ pub fn validate(manifest: &V, rows: &[V]) -> Result<()> {
     ensure!(manifest["recordArrays"] == actual, "record array mismatch");
     Ok(())
 }
+
+fn check_ids(data: &V, field: &str, known: &HashSet<&str>) -> Result<()> {
+    if data.get(field).is_some() {
+        for id in array(data, field)? {
+            ensure!(
+                known.contains(id.as_str().context("invalid reference")?),
+                "unknown {field}"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn ids<'a>(data: &'a V, kind: &str, field: &str) -> Result<HashSet<&'a str>> {
+    array(data, kind)?
+        .iter()
+        .map(|row| text(row, field))
+        .collect()
+}
+
+pub fn references(data: &V, rows: &[V]) -> Result<()> {
+    let users = ids(data, "accounts", "uid")?;
+    let channels = ids(&data["policy"], "channels", "_id")?;
+    let categories = ids(&data["policy"], "categories", "_id")?;
+    let messages = rows
+        .iter()
+        .filter(|row| row["kind"] == "bodies")
+        .map(|row| &row["data"]);
+    let mut authors = HashSet::new();
+    for row in messages.clone() {
+        if row.get("threadRootId").is_some() {
+            authors.insert((text(row, "threadRootId")?, text(row, "authorId")?));
+        }
+    }
+    for row in messages {
+        for field in [
+            "mentionUserIds",
+            "broadcastDirectUserIds",
+            "replyParticipantIds",
+        ] {
+            check_ids(row, field, &users)?;
+        }
+        check_ids(row, "mentionChannelIds", &channels)?;
+        check_ids(row, "mentionCategoryIds", &categories)?;
+        if row.get("replyParticipantIds").is_some() {
+            check_participants(row, &authors)?;
+        }
+    }
+    Ok(())
+}
+
+fn check_participants(row: &V, authors: &HashSet<(&str, &str)>) -> Result<()> {
+    // v1.9.1 withReplyParticipant keeps up to four distinct recent repliers.
+    let mut seen = HashSet::new();
+    let root = text(row, "_id")?;
+    for id in array(row, "replyParticipantIds")? {
+        let user = id.as_str().context("participant ID")?;
+        ensure!(
+            seen.insert(user) && seen.len() <= 4 && authors.contains(&(root, user)),
+            "invalid thread participant"
+        );
+    }
+    Ok(())
+}

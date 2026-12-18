@@ -64,10 +64,16 @@ including the empty notice. The last batch ends at cursor 254.
 
 The archive contains the synthetic source IDs and structural fields in
 `sourceRecords`, plus the logical links and times in `sourceLinks`.
-Both are taken from the native ZIP before export. Verification hashes
-the source inventory independently, resolves the links and compares them
-to the expected fixture layout and clock. Changing both reported hashes
-cannot hide a moved attachment or repointed message reference.
+Both come from the native ZIP. Independently, `seedMap` records IDs
+returned at creation and `historyTimes` captures exact milliseconds from
+the tagged reader before export. Verification reconstructs every array,
+reference and lifecycle timestamp from those observations and the fixture,
+including omitted versus empty mentions. The importer resolves mentions
+against restored users, channels and categories. The tagged
+`withReplyParticipant` remembers at most four distinct recent reply
+authors. Each listed user must have authored a response to that root.
+The inventory cannot authenticate a rewrite of the independent seed
+observations as well as the archive.
 
 A real export still needs a reader for the actual source version and revision,
 a mapping for the deployment’s identity provider and a transfer and

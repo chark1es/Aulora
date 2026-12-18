@@ -212,7 +212,10 @@ def message_history(stack, channel, bodies, placement):
     owner_mutation(stack, "messages:remove", messageId=reply)
     owner_mutation(stack, "messages:pin", messageId=root)
     history = call(stack, "history", root=root, reply=reply, thread=thread)
+    stack.history_times = {}
     for name, result in zip(SPECIAL, history, strict=True):
+        if result["times"]:
+            stack.history_times[name] = result["times"]
         bodies[name] = result["id"]
         placement[name] = channel
         stack.digests[name] = result["digest"]

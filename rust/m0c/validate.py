@@ -179,18 +179,42 @@ def validate_build(build):
         check(isinstance(value, str) and re.fullmatch(pattern, value), "invalid " + key)
 
 
-def expected_links(fixture, records):
-    expected = {body["id"]: {"attachmentIds": []} for body in fixture["bodies"]}
+def expected_links(fixture, times):
+    expected = {body["id"]: {"attachmentIds": [], "mentionUserIds": []} for body in fixture["bodies"]}
     for body, file in zip(fixture["bodies"], fixture["files"]):
         expected[body["id"]]["attachmentIds"].append(file["id"])
+    for name in ("root", "reply", "thread"):
+        expected[name].update(mentionChannelIds=[], mentionCategoryIds=[])
+    expected["root"]["replyParticipantIds"] = ["user001"]
     expected["reply"]["replyToId"] = "root"
     expected["thread"]["threadRootId"] = "root"
     expected["notice"]["systemTargetId"] = "root"
-    for name, key in (("reply", "deletedAt"), ("root", "editedAt"), ("root", "pinnedAt")):
-        value = records[name][2].get(key)
-        check(type(value) is int and abs(value - NOW) <= 2, "message timestamp")
-        expected[name][key] = value
+    required = {"root": {"editedAt", "pinnedAt"}, "reply": {"deletedAt"}}
+    check({key: set(fields) for key, fields in times.items()} == required, "history timestamps")
+    for name, fields in times.items():
+        check(all(type(value) is int and value >= 0 for value in fields.values()), "message timestamp")
+        expected[name].update(fields)
     return expected
+
+
+def expected_records(fixture, seed, links):
+    # Use IDs returned by signup and creation, independently of the ZIP.
+    for kind, source in (("ids", "accounts"), ("bodies", "bodies"), ("files", "files")):
+        check(set(seed[kind]) == {item["id"] for item in fixture[source]}, "seed IDs")
+    ids = seed["ids"] | seed["files"] | seed["bodies"]
+    check(len(set(ids.values())) == sum(map(len, seed.values())), "duplicate native ID")
+    records = {name: ["files", native, {}] for name, native in seed["files"].items()}
+    for name, wanted in links.items():
+        fields = {}
+        for key, value in wanted.items():
+            if key in MESSAGE_ARRAYS:
+                fields[key] = [ids[item] for item in value]
+            elif key in REFERENCES:
+                fields[key] = ids[value]
+            else:
+                fields[key] = value
+        records[name] = ["bodies", seed["bodies"][name], fields]
+    return records
 
 
 def validate_links(report, fixture):
@@ -198,23 +222,10 @@ def validate_links(report, fixture):
     digest = sha256(canonical(records)).hexdigest()
     check(digest == report["export"]["recordArrays"] == report["target"]["recordArrays"],
           "record inventory mismatch")
-    by_id = {record[1]: name for name, record in records.items()}
-    check(len(by_id) == len(records), "duplicate native ID")
-    for kind in ("files", "bodies"):
-        names = {name for name, record in records.items() if record[0] == kind}
-        check(names == {r["id"] for r in fixture[kind]}, "record IDs")
-    expected = expected_links(fixture, records)
-    check(report["sourceLinks"] == expected, "source links")
-    for name, wanted in expected.items():
-        fields = records[name][2]
-        actual = {"attachmentIds": [by_id.get(key) for key in fields["attachmentIds"]]}
-        for key in REFERENCES:
-            if key in fields:
-                actual[key] = by_id.get(fields[key])
-        for key in TIMESTAMPS:
-            if key in fields:
-                actual[key] = fields[key]
-        check(actual == wanted, "message links")
+    links = expected_links(fixture, report["historyTimes"])
+    check(canonical(report["sourceLinks"]) == canonical(links), "source links")
+    expected = expected_records(fixture, report["seedMap"], links)
+    check(canonical(records) == canonical(expected), "message records")
 
 
 def verify_run(report):

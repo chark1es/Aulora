@@ -337,7 +337,12 @@ export const history = internalMutation({
         { scope: "message", recordId: row.channelId },
         row.ciphertext,
       );
-      result.push({ id, digest: await sha(new TextEncoder().encode(plain)) });
+      const times = {
+        ...(row.deletedAt !== undefined && { deletedAt: row.deletedAt }),
+        ...(row.editedAt !== undefined && { editedAt: row.editedAt }),
+        ...(row.pinnedAt !== undefined && { pinnedAt: row.pinnedAt }),
+      };
+      result.push({ id, times, digest: await sha(new TextEncoder().encode(plain)) });
     }
     return result;
   },

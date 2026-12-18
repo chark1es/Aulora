@@ -105,6 +105,7 @@ fn validate(data: &V) -> Result<()> {
             )?;
         }
     }
+    collections::references(data, rows)?;
     ensure!(m["externalObjects"] == 0);
     Ok(())
 }
