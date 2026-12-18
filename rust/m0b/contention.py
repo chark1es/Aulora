@@ -4,7 +4,9 @@ from itertools import pairwise
 from math import isfinite
 from typing import NamedTuple
 
-LIMIT_PERCENT = 10
+THREAD_LIMIT = 5
+PATH_LIMIT = 10
+PATH_WARNING = 5
 
 
 class Sample(NamedTuple):
@@ -26,17 +28,28 @@ class Interval(NamedTuple):
     cpus: int
 
     @property
+    def path_percent(self):
+        return (self.receiver_total + self.xvfb_total) * 100 / self.duration
+
+    @property
     def contended(self):
-        return max(self.receiver_max, self.xvfb_max) * 100 > self.duration * LIMIT_PERCENT
+        peak = max(self.receiver_max, self.xvfb_max)
+        return peak * 100 > self.duration * THREAD_LIMIT or self.path_percent > PATH_LIMIT
+
+    @property
+    def warned(self):
+        return self.path_percent >= PATH_WARNING and not self.contended
 
 
 def counters(field):
     result = {}
+    seen = set()
     for item in field.split():
-        tid, wait = map(int, item.split(":"))
-        if tid <= 0 or tid in result or wait < 0:
+        tid, start, wait = map(int, item.split(":"))
+        if tid <= 0 or tid in seen or min(start, wait) < 0:
             raise ValueError("invalid scheduler counter")
-        result[tid] = wait
+        seen.add(tid)
+        result[tid, start] = wait
     if not result:
         raise ValueError("missing scheduler counters")
     return result
@@ -68,7 +81,9 @@ def intervals(rows, first, last, diagnostic=True):
     windows = []
     for a, b in pairwise(samples):
         elapsed = b.time - a.time
-        if not 0 < elapsed <= 1_000_000_000 or a.cpus != b.cpus:
+        if elapsed > 1_000_000_000:
+            raise ValueError("instrumentation starved, scheduler gap over one second")
+        if elapsed <= 0 or a.cpus != b.cpus:
             raise ValueError("instrumentation not ready, invalid scheduler interval")
         window = Interval(a.time, elapsed, *delta(a.receiver, b.receiver),
                           *delta(a.xvfb, b.xvfb), b.load, b.cpus)
@@ -80,20 +95,31 @@ def intervals(rows, first, last, diagnostic=True):
 def stage(windows, arrival):
     index = bisect_right(windows, arrival, key=lambda w: w.start) - 1
     window = windows[index]
-    return (*window, int(window.contended))
+    return (*window, window.path_percent, int(window.warned), int(window.contended))
 
 
 def summary(windows, strict):
     contended = any(w.contended for w in windows)
+    total = sum(w.receiver_total + w.xvfb_total for w in windows)
+    if strict and not total:
+        raise ValueError("instrumentation not ready, no runnable wait recorded")
     if contended and strict:
-        raise ValueError("contended receiver or Xvfb thread, stop competing CPU workloads and rerun")
+        raise ValueError("contended receiver or display path, stop competing CPU workloads and rerun")
     return {
         "contended": contended,
-        "thread_wait_limit_percent": LIMIT_PERCENT,
+        "warned": not contended and any(w.warned for w in windows),
+        "instrumentation_ready": total > 0,
+        "intervals": len(windows),
+        "contended_intervals": sum(w.contended for w in windows),
+        "warning_intervals": sum(w.warned for w in windows),
+        "thread_wait_limit_percent": THREAD_LIMIT,
+        "path_wait_limit_percent": PATH_LIMIT,
+        "path_warning_percent": PATH_WARNING,
+        "path_peak_percent": max(w.path_percent for w in windows),
         "receiver_peak_percent": max(w.receiver_max * 100 / w.duration for w in windows),
         "xvfb_peak_percent": max(w.xvfb_max * 100 / w.duration for w in windows),
         "thread_wait_max_ns": max(max(w.receiver_max, w.xvfb_max) for w in windows),
-        "total_wait_ns": sum(w.receiver_total + w.xvfb_total for w in windows),
+        "total_wait_ns": total,
         "sampled_ns": sum(w.duration for w in windows),
         "load1_peak": max(w.load for w in windows),
         "cpu_count": windows[0].cpus,

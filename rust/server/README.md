@@ -58,34 +58,45 @@ replay denial, then restores it in the disposable database.
 
 ### Receiver CPU contention
 
-On Linux a sampler reads every receiver thread’s cumulative runnable
-wait from field two of `/proc/<pid>/task/<tid>/schedstat` every 750 ms.
-Diagnostics also sample every thread of the dedicated Xvfb server identified
-by the local display lock file. Each scheduler row records monotonic time,
-receiver and Xvfb lists of `tid:wait` pairs, one-minute load and logical CPU
-count. Native Linux logs `-` for Xvfb. Windows and macOS reference receivers
-explicitly log that Linux scheduler statistics are unavailable.
+Every 500 ms the Linux sampler reads cumulative runnable wait from field
+two of `/proc/<pid>/task/<tid>/schedstat` for every receiver thread and,
+in diagnostics, every thread of the dedicated Xvfb identified by the display
+lock. Rows contain monotonic time, receiver and Xvfb lists of
+`tid:start_ticks:wait_ns`, one-minute load and logical CPU count. Native
+Linux uses `-` for Xvfb. Windows and macOS log unavailability explicitly.
 
-Use a kernel with scheduler statistics enabled. Keep sampling through the
-first sample after the last displayed message. Missing coverage or gaps over
-one second fail reduction. For each interval overlapping first delivery
-through last display, **over 10% of elapsed time waiting on any one thread**
-flags contention. This includes raster workers and the display server even
-when GPUI is blocked. Summed waits can overlap, so only the maximum gates
-the run. Newly observed threads contribute their lifetime wait. Wait after
-a thread’s final observation cannot be measured.
+Use a kernel with scheduler statistics enabled. Capture through the sample
+after the last display. Missing coverage fails reduction, a gap over one
+second indicates a starved sampler, and zero total wait across the active
+window fails strict verification. Field 22 of each task’s `stat` brackets
+the counter read. A new TID or changed start time contributes its full
+lifetime wait. The shorter period reduces exposure to exits, but misses
+wait after the final observation, workers born and gone between samples
+and potentially reuse within one clock tick. Reads are sequential.
 
-Diagnostics retain flagged runs. Strict provenance recomputes the signal
-and rejects contention, as does reference reduction. Stop competing workloads
-before repeating. The same-checkout GPUI test and Xvfb locks time out after
-180 seconds.
+For every interval overlapping first delivery through last display, divide
+the sum of all receiver and Xvfb wait deltas by elapsed time. **Above 10%
+aggregate or above 5% on any thread flags contention.** At 5% aggregate
+or higher, intervals below both failure limits warn. Repeat warned and
+flagged diagnostics on a quieter host. Strict provenance recomputes the
+signal and rejects flagged runs, as does reference reduction. Same-checkout
+GPUI tests and Xvfb captures have a 180-second lock timeout.
 
-The report gives each process’s peak thread percentage, maximum individual
-interval wait and total wait across both processes, sampled duration, peak
-load and CPU count. Each `stages.csv` row contains ID, delivery-to-paint
+Delivery, raster and display can wait in sequence. The aggregate captures
+distributed delay, though parallel waits can overlap. It is a conservative
+screen, not a latency attribution. In the archived Theo → Mira run at
+`5779f62d`, (191827827 + 71359688) / 750710538 = 35.06%, and 24 intervals
+exceeded 10%. Even the first delivery reached 11.96% with no thread above
+4.85%. The 5% thread limit catches a single stage consuming half the path
+budget. The warning starts at the same fraction to surface smaller bursts.
+
+The report includes peak path and per-process thread percentages, interval
+counts by severity, maximum thread wait, total wait, sampled duration,
+peak load and CPU count. Each `stages.csv` row contains ID, delivery-to-paint
 and paint-to-screen durations, interval start and duration, receiver maximum
 and total, Xvfb maximum and total (times in nanoseconds), ending load, CPU
-count and a 0/1 contention flag. Several deliveries can share an interval.
+count, aggregate percentage and 0/1 warning and contention flags. Several
+deliveries can share an interval.
 
 ## Manual composer
 

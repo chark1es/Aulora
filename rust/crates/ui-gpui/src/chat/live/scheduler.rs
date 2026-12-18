@@ -29,20 +29,41 @@ fn xvfb() -> io::Result<Option<PathBuf>> {
     Ok(Some(root.join("task")))
 }
 
+fn start_time(task: &Path) -> io::Result<u64> {
+    // Field 22. The parenthesized command may contain spaces and ')'.
+    fs::read_to_string(task.join("stat"))?
+        .rsplit_once(')')
+        .and_then(|(_, rest)| rest.split_whitespace().nth(19))
+        .and_then(|ticks| ticks.parse().ok())
+        .ok_or_else(|| io::ErrorKind::InvalidData.into())
+}
+
+fn counter(task: &Path) -> io::Result<Option<String>> {
+    let start = start_time(task)?;
+    let stats = fs::read_to_string(task.join("schedstat"))?;
+    if start != start_time(task)? {
+        return Ok(None);
+    }
+    let wait = stats
+        .split_whitespace()
+        .nth(1)
+        .ok_or(io::ErrorKind::InvalidData)?;
+    Ok(Some(format!("{start}:{wait}")))
+}
+
 fn counters(tasks: &Path) -> io::Result<String> {
     let mut waits = Vec::new();
     for entry in fs::read_dir(tasks)? {
         let task = entry?;
-        let stats = match fs::read_to_string(task.path().join("schedstat")) {
-            // A transient worker may exit between enumeration and open.
+        match counter(&task.path()) {
+            Ok(Some(value)) => {
+                waits.push(format!("{}:{value}", task.file_name().to_string_lossy()))
+            }
+            // A transient worker may exit or be replaced between reads.
+            Ok(None) => continue,
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            result => result?,
-        };
-        let wait = stats
-            .split_whitespace()
-            .nth(1)
-            .ok_or(io::ErrorKind::InvalidData)?;
-        waits.push(format!("{}:{wait}", task.file_name().to_string_lossy()));
+            Err(error) => return Err(error),
+        }
     }
     if waits.is_empty() {
         return Err(io::Error::other("no scheduler counters"));
@@ -70,7 +91,7 @@ fn sample() -> io::Result<()> {
             .ok_or(io::ErrorKind::InvalidData)?;
         let screen = server.as_deref().unwrap_or("-");
         eprintln!("scheduler,{time},{receiver},{screen},{minute},{cpus}");
-        thread::sleep(Duration::from_millis(750));
+        thread::sleep(Duration::from_millis(500));
     }
 }
 
@@ -85,7 +106,9 @@ fn reads_every_task_wait_counter() -> io::Result<()> {
     let tasks = tasks?;
     assert!(tasks.split_whitespace().count() >= 2);
     for pair in tasks.split_whitespace() {
-        let (tid, wait) = pair.split_once(':').expect("thread counter");
+        let (tid, counter) = pair.split_once(':').expect("thread counter");
+        let (start, wait) = counter.split_once(':').expect("start time");
+        assert!(start.parse::<u64>().is_ok());
         assert!(tid.parse::<u32>().is_ok() && wait.parse::<u64>().is_ok());
     }
     Ok(())
