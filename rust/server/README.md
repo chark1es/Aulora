@@ -106,9 +106,15 @@ namespace and socket directory. Docker and psql run on CPUs 0 and 1 with
 GOMAXPROCS=1 for Docker. The [gate](../m0b/quiet.py) requires at most 1.2
 busy CPUs across a five-second sample within 160 seconds after building.
 Record gate timeouts as failures. Report the median completed p95 alongside
-the retained first clean result. The gate and selection rule changed in
-the same historical series at `92449f9e`. The external host gate took effect
-at trial 7. This procedure fixes both before the next series.
+the retained first clean result. The contention gate and first-clean
+selection rule changed together in `10b4e6c8`. Commit `92449f9e` added
+the extra-retry exclusion. The external quiet-host gate began at trial 7.
+For this repeat, archive each gate sample and the Cargo manifest even
+on timeout. If all three trials in a direction time out at the gate,
+stop and report no completed median or retained value for that direction.
+Keep historical captures separate from the current series. Strict
+provenance checks the build, gate records and archives even if no pair
+qualified. A timeout supplies no latency measurement.
 
 For the backend investigation use a dedicated Docker postgres:17.11
 container with `-c log_min_duration_statement=10 -c log_checkpoints=on

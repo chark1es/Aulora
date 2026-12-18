@@ -1,4 +1,5 @@
 """Reproducible Linux quiet-host diagnostic setup."""
+import json
 import os
 import secrets
 import subprocess
@@ -15,7 +16,8 @@ def busy_ticks():
     return sum(int(values[i]) for i in (1, 2, 3, 6, 7, 8))
 
 
-def quiet_window():
+def quiet_window(out):
+    samples = []
     start = time.monotonic()
     while time.monotonic() - start + SETUP["sample_seconds"] <= SETUP["timeout_seconds"]:
         before = busy_ticks()
@@ -23,6 +25,9 @@ def quiet_window():
         time.sleep(SETUP["sample_seconds"])
         busy = (busy_ticks() - before) / os.sysconf("SC_CLK_TCK") / (time.monotonic() - stamp)
         print(f"Host busy CPUs {busy:.3f}", flush=True)
+        samples.append(busy)
+        gate = SETUP | {"samples": samples, "elapsed": time.monotonic() - start}
+        (out / "gate.json").write_text(json.dumps(gate, indent=2) + "\n")
         if busy <= SETUP["limit_busy_cpus"]:
             return SETUP | {"busy_cpus": busy}
     raise TimeoutError("quiet-host gate")

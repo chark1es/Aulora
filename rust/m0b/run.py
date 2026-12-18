@@ -227,7 +227,7 @@ def diagnostic(sender, quiet=False):
             try:
                 if quiet:
                     displays(resources, Path(directory), launch)
-                    manifest["environment"] = quiet_window()
+                    manifest["environment"] = quiet_window(output)
                 asyncio.run(run(Path(directory), resources, output, sender, manifest))
             except Exception:
                 for member in ("mira", "theo"):

@@ -23,6 +23,7 @@ class Selection(unittest.TestCase):
             self.assertEqual(result["retained"], 4)
             self.assertEqual((result["completed"], result["total"]), (4, 5))
             self.assertEqual(result["p95_ms"], [1, 10, 120, 80])
+            self.assertEqual(result["median_p95_ms"], 45)
 
 
 class Driver(unittest.IsolatedAsyncioTestCase):
@@ -58,3 +59,31 @@ class Archives(unittest.TestCase):
                 archive.writestr("extra.csv", "extra")
             with self.assertRaisesRegex(ValueError, "digest mismatch"):
                 verify_series(dest, revision, "mira", trials, False)
+
+
+class Gate(unittest.TestCase):
+    def test_timeout_requires_full_window_and_no_quiet_sample(self):
+        from provenance import verify_gate
+        from quiet import SETUP
+
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            row = {"complete": False, "failure": "TimeoutError"}
+            for samples in ([1.21] * 31, [1.2] + [2] * 30, [2]):
+                gate = SETUP | {"samples": samples, "elapsed": len(samples) * 5.01}
+                (out / "gate.json").write_text(json.dumps(gate))
+                if min(samples) > 1.2 and len(samples) == 31:
+                    verify_gate(out, row)
+                else:
+                    with self.assertRaises(ValueError):
+                        verify_gate(out, row)
+
+    def test_quiet_host_pins_both_clients(self):
+        from unittest.mock import patch
+
+        from quiet import client
+
+        with patch.dict("os.environ", M0B_QUIET="1"):
+            prefix = ["taskset", "-c", "0,1"]
+            self.assertEqual(client(["psql"]), prefix + ["psql"])
+            self.assertEqual(client(["/bin/docker"]), prefix + ["env", "GOMAXPROCS=1", "/bin/docker"])

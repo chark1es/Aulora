@@ -1,6 +1,8 @@
 """Append-only local trial sequence. Selection never looks at latency."""
 import json
+from hashlib import sha256
 from pathlib import Path
+from statistics import median
 
 
 def series(revision, sender):
@@ -30,6 +32,9 @@ def describe(out, number=None):
     else:
         failure = out / "failure.txt"
         row.update(failure=failure.read_text().strip() if failure.exists() else "interrupted")
+    if (out / "gate.json").exists():
+        for name in ("gate", "cargo"):
+            row[name] = sha256((out / f"{name}.json").read_bytes()).hexdigest()
     return row
 
 
@@ -40,6 +45,7 @@ def selection(root):
 def summarize(rows):
     completed = [r for r in rows if r["complete"]]
     clean = [r for r in completed if r["ready"] and not any((r["warned"], r["contended"], r["extra_retries"]))]
+    latencies = [r["p95"] for r in completed]
     return {"retained": clean[0]["attempt"] if clean else None, "attempts": rows,
             "completed": len(completed), "total": len(rows),
-            "p95_ms": [r["p95"] for r in completed]}
+            "p95_ms": latencies, "median_p95_ms": median(latencies) if latencies else None}
