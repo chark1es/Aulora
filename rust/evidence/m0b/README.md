@@ -44,8 +44,9 @@ Remote paint includes clock uncertainty and four-millisecond screen sampling.
 
 ## Stall investigation
 
-The [interrupted Theo → Mira capture](supplemental/interrupted/) at
-`2a2ec627` contains only the build manifest and three traces produced by
+The interrupted Theo → Mira capture at `2a2ec627`
+([proxy log](supplemental/interrupted/proxy.csv)) contains only the
+[build manifest](supplemental/interrupted/cargo.json) and three traces produced by
 that attempt. The old directory also held unrelated observer, commit,
 database and display files left by an earlier attempt. We excluded them.
 The last Ack before the gap was for ID 192. Delivery stalled, the sender
