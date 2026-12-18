@@ -81,6 +81,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Exercise M0b over TLS with two GPUI windows and a denied observer
+        id: m0b
         if: runner.os == 'Linux'
         env:
           DATABASE_URL: postgres://postgres:fixture@127.0.0.1:55432/postgres
@@ -125,6 +126,17 @@ jobs:
             exit 1
           }
           python -B m0b/provenance.py --verify --strict --local-capture mira
+      - name: Retain sanitized M0b traces on failure
+        if: failure() && steps.m0b.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: m0b-failure-${{ github.run_attempt }}
+          path: |
+            rust/target/m0b/${{ github.sha }}/mira/*/*.csv
+            rust/target/m0b/${{ github.sha }}/mira/*/failure.txt
+            rust/target/m0b/${{ github.sha }}/mira/*/cargo.json
+          retention-days: 7
+          if-no-files-found: warn
       - name: Reduce synthetic calibration and test PresentMon joins
         run: python -B -m unittest test_qualification
       - name: Build and exercise the instrumented desktop twice

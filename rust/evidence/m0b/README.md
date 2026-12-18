@@ -1,8 +1,71 @@
 # M0b Linux diagnostics · 17–18 December 2026
 
-## Current diagnostics on the pinned client CPUs
+## Whole-host admission on 18 December
 
-Build [`e2301698`](current.txt) ran on WSL2 with Docker Desktop, PostgreSQL 17.11
+Build [`1e5f7a39`](current.txt) used the [locked inputs](inputs.txt),
+PostgreSQL 17.11 and two private Xvfb displays. The [admission gate](../../m0b/README.md)
+still requires at most 1.2 busy CPUs across CPUs 0 and 1 in a five-second
+sample within 160 seconds. At the end of each sample, a one-minute load
+above 0.5 per logical CPU vetoes the run immediately. This host has 14
+logical CPUs, so the load limit was 7. The in-run limits are unchanged.
+
+| Sender | Trial | Busy CPUs | Host load | Result |
+| --- | ---: | ---: | ---: | --- |
+| Mira | [1](supplemental/1e5f7a39/mira/1/gate.json) | 1.632 | 24.357 | HostBusy |
+| Theo | [1](supplemental/1e5f7a39/theo/1/gate.json) | 1.638 | 23.287 | HostBusy |
+| Mira | [2](supplemental/1e5f7a39/mira/2/gate.json) | 1.705 | 22.640 | HostBusy |
+| Theo | [2](supplemental/1e5f7a39/theo/2/gate.json) | 1.783 | 22.108 | HostBusy |
+| Mira | [3](supplemental/1e5f7a39/mira/3/gate.json) | 1.830 | 21.576 | HostBusy |
+| Theo | [3](supplemental/1e5f7a39/theo/3/gate.json) | 1.896 | 21.290 | HostBusy |
+
+The [ledger](attempts.json) records 0/3 completed in each direction.
+All six stopped at their first sample before sending. Neither direction
+has a median p95 or a retained capture. An earlier launch timed out
+waiting for the GPUI test lock before registration, build or sampling.
+
+**A quiet-host control on a dedicated runner is still needed.** Compare
+the same workload before and after moving journal work to `spawn_blocking`.
+Sender entry-to-wire jitter was 4.8–19.7 ms versus 0.4–0.7 ms previously.
+The shared host cannot rule out a small cost from that dispatch. Keep the
+same admission, scheduler, retry and latency limits for both builds.
+
+## Reproducing the missing presentation
+
+The old harness waited for delivery and Ack counts and the observer's
+fixed delay. None guaranteed a sampled frame. Truncating the
+[receiver trace](mira/theo.csv) immediately before the first
+`screen,1,1,1005` record leaves 1,000 deliveries and inserts. The last
+row, `m0b-v12-1000`, has a visible callback on frame 1005. The reducer
+rejects that prefix with `missing presentations 1`. Restoring the sample
+completes all 1,000 joins. This reproduces a harness race. The original
+CI run lacks the trace needed to establish which stage was missing.
+
+The harness now waits up to eight seconds for both clients' complete
+ID-to-screen joins before the final clock probes. CI keeps sanitized CSVs
+on failure for seven days. Compare delivery, insertion, visible row, paint
+and screen records by ID and frame to locate a gap. The reducer still
+requires exact coverage, unique inserts and ordered deliveries.
+
+### Old-epoch replay with two GPUI windows
+
+A separate correctness check used the same binaries, fresh PostgreSQL
+and TLS ingress. Start Theo on an empty stream, then start Mira with
+the first three fixture IDs as queued entries at epoch 1, each body
+equal to its ID. Leave the workload start flag unset. The [wire events](retry/wire.csv)
+show Expired, Check, Absent, a new-epoch Send and Ack for each original
+ID. PostgreSQL held exactly those three operations in order.
+
+The [Mira trace](retry/mira.csv) records insertion on restore and again
+when the initial snapshot rebuilt the list. All three rows first appeared
+together on frame 4. [Theo](retry/theo.csv) first showed them on frames
+5, 8 and 9. Both clients received each ID once and each visible callback
+joins to a paint and a sampled screen. These trace excerpts omit probes
+and scheduler counters. This restart case is separate from the 1,000-send
+workload, which requires exactly one insertion per ID.
+
+## Previous diagnostics on the pinned client CPUs
+
+Build `e2301698` ran on WSL2 with Docker Desktop, PostgreSQL 17.11
 and two private Xvfb displays. The [gate](../../m0b/quiet.py) sums busy
 fractions on CPUs 0 and 1 from the same CPU tick counters. The limit
 remained 1.2 busy CPUs over five seconds within 160 seconds. The
