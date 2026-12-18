@@ -1,7 +1,7 @@
 Linux GPUI test window, 1440 x 900, 1x. Synthetic inputs only.
-cargo test --workspace --locked -- --nocapture
-Build commit 1e5f7a39a17b8e28f6f635e1b665e361e675ce67
-Inputs commit e344a63ae98da152d20988230d78158a17551e49
+cargo test --locked --workspace --all-targets -- --nocapture
+Build commit 0a6990d2d7fff81bc600734bd69da0a1e0ddac9d
+Inputs commit e4d04c09dc18ff5752dad95698cb3cd76d391e07
 
 initial: 115 controls, 97 tab stops
 servers: 119 controls, 101 tab stops
@@ -63,7 +63,7 @@ One polite status change for F8. No change for F9 or repeated triggers.
 Inactive close overlay retained its 28 px target and closed the intended tab.
 No native reader, speech, presentation timing or platform IME results.
 
-The thirteen live Design GPUI cases passed. They cover echo reconciliation,
+The sixteen live Design GPUI cases passed. They cover echo reconciliation,
 retry after rejection, snapshot replacement, connection announcements,
 denial, acknowledgement outside the tail, uncertain sends and preservation
 of a conflicting draft beside historical content.
@@ -75,3 +75,12 @@ view, blocks sending and announces “Couldn't confirm local data was cleared”
 A stalled outbox shows “Waiting for storage…” and updates the accessible
 name. The current stall escalates after ten seconds, while a stale timer
 has no effect. Recovery announces that queued messages are sending.
+
+The sender and receiver both show B followed by A under a fresh ID when
+A fails, B succeeds and the sender retries A. Thirty incoming rows plus
+one duplicate preserved row 6 at a 13 px offset and left focus in the
+composer. Shift+Tab reached the named jump control. Enter cleared the
+count and divider, and the next arrival followed the tail. Five incoming
+messages and one local echo produced one polite five-message update.
+The separate ignored screenshot tests passed. All three offline PNGs and
+the five existing live captures matched their checked-in bytes.

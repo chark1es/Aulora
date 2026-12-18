@@ -1,12 +1,52 @@
 # M0b Linux diagnostics · 17–18 December 2026
 
-## Whole-host admission on 18 December
+## Full admission window on 18 December
 
-Build [`1e5f7a39`](current.txt) used the [locked inputs](inputs.txt),
-PostgreSQL 17.11 and two private Xvfb displays. The [admission gate](../../m0b/README.md)
-still requires at most 1.2 busy CPUs across CPUs 0 and 1 in a five-second
+Build [`0a6990d2`](current.txt) used the [recorded inputs](inputs.txt),
+PostgreSQL 17.11 and two 1440 × 1800 Xvfb displays. The
+[gate](../../m0b/README.md) sampled CPUs 0 and 1 and the one-minute host
+load every five seconds. Available capacity was 14 CPUs, with a load
+limit of 7. Every attempt used the full 160 seconds. No sample met both
+limits. Each direction completed 0/3, with no median or retained p95.
+The [ledger](attempts.json) includes all six attempts.
+
+| Sender | Trial | Samples | Elapsed (s) | Minimum load | Outcome |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Mira | [1](supplemental/0a6990d2/mira/1/gate.json) | 31 | 160.00 | 17.493 | HostBusy |
+| Theo | [1](supplemental/0a6990d2/theo/1/gate.json) | 31 | 160.00 | 16.448 | HostBusy |
+| Mira | [2](supplemental/0a6990d2/mira/2/gate.json) | 31 | 160.00 | 14.195 | HostBusy |
+| Theo | [2](supplemental/0a6990d2/theo/2/gate.json) | 31 | 160.00 | 12.119 | HostBusy |
+| Mira | [3](supplemental/0a6990d2/mira/3/gate.json) | 31 | 160.00 | 12.087 | HostBusy |
+| Theo | [3](supplemental/0a6990d2/theo/3/gate.json) | 31 | 160.00 | 9.801 | HostBusy |
+
+In the scripted GPUI [reading view](../../../mockups/rust-app/shots/gpui-m0b-unread.png),
+three arrivals leave the scroll position unchanged. The
+[New divider](../../../mockups/rust-app/shots/gpui-m0b-divider.png)
+marks the first arrival when scrolling toward the latest messages.
+
+### CI-style checks with the taller viewport
+
+The same build ran twice with Mira sending and no admission gate. Each
+client joined all 1,000 distinct operations to visible rows and sampled
+frames in both runs. Neither run overflowed. These checks are separate
+from registered quiet-host selection.
+
+- [First capture](xvfb/0a6990d2/1/traces.zip) failed clock calibration.
+  Mira's selected probes 74 and 75 were 1.20298744 seconds apart, over
+  the 1.2-second maximum. No latency estimate was accepted.
+- The [second capture](xvfb/0a6990d2/2/traces.zip) completed with zero
+  duplicate displays and zero unauthorized deliveries. The
+  [report](xvfb/0a6990d2/2/report.json) records a diagnostic p95 of
+  916.349191 ms including error. All 199 scheduler intervals were
+  contended and there were five extra retries. No result was retained.
+
+## Earlier whole-host admission on 18 December
+
+Build `1e5f7a39` used the previous inputs,
+PostgreSQL 17.11 and two private Xvfb displays. The earlier gate
+required at most 1.2 busy CPUs across CPUs 0 and 1 in a five-second
 sample within 160 seconds. At the end of each sample, a one-minute load
-above 0.5 per logical CPU vetoes the run immediately. This host has 14
+above 0.5 per logical CPU vetoed the run immediately. This host has 14
 logical CPUs, so the load limit was 7. The in-run limits are unchanged.
 
 | Sender | Trial | Busy CPUs | Host load | Result |

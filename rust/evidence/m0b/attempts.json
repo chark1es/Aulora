@@ -475,5 +475,23 @@
       "p95_ms": [],
       "median_p95_ms": null
     }
+  },
+  "0a6990d2d7fff81bc600734bd69da0a1e0ddac9d": {
+    "mira": {
+      "retained": null, "attempts": [
+        {"attempt": 1, "complete": false, "failure": "HostBusy", "gate": "8a736999b43206d9d3ccd4d57a34e2377a3636ee11953520094b839d64700582", "cargo": "1c3834e2bb377e3954cd663afbefc04b6da18b60a3074ee48612d0a55af2ac5c"},
+        {"attempt": 2, "complete": false, "failure": "HostBusy", "gate": "a24add8e9b65dfa15ee30bf8abe15c5774d2f792e05bec6b07c1313636d848ff", "cargo": "1c3834e2bb377e3954cd663afbefc04b6da18b60a3074ee48612d0a55af2ac5c"},
+        {"attempt": 3, "complete": false, "failure": "HostBusy", "gate": "ac9324b1df586a44d9d1192ba44f9837c767e2ddb5430adc6c1221944208e8f9", "cargo": "1c3834e2bb377e3954cd663afbefc04b6da18b60a3074ee48612d0a55af2ac5c"}
+      ],
+      "completed": 0, "total": 3, "p95_ms": [], "median_p95_ms": null
+    },
+    "theo": {
+      "retained": null, "attempts": [
+        {"attempt": 1, "complete": false, "failure": "HostBusy", "gate": "03d91dbe8f5db8d571fe9c1edfe4897f4a52a3e92df6060706f0cc7006fde734", "cargo": "1c3834e2bb377e3954cd663afbefc04b6da18b60a3074ee48612d0a55af2ac5c"},
+        {"attempt": 2, "complete": false, "failure": "HostBusy", "gate": "1aedff162261909585d65eec66f897e10277e9a3d1c0c298af512157d6b26cb6", "cargo": "1c3834e2bb377e3954cd663afbefc04b6da18b60a3074ee48612d0a55af2ac5c"},
+        {"attempt": 3, "complete": false, "failure": "HostBusy", "gate": "0e4b8112204a7247ea773b4eb58ff0a651cdca372e25320cc81cb9a537b2684c", "cargo": "1c3834e2bb377e3954cd663afbefc04b6da18b60a3074ee48612d0a55af2ac5c"}
+      ],
+      "completed": 0, "total": 3, "p95_ms": [], "median_p95_ms": null
+    }
   }
 }
