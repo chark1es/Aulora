@@ -49,7 +49,7 @@ prevented a complete join and no latency estimate was accepted.
 
 ## Retention and coverage
 
-The first clean Mira run is archived under [trial 4](supplemental/da2906fa/mira/4/).
+The first clean Mira run is archived under [trial 4](supplemental/da2906fa/mira/4/traces.zip).
 After 18 Theo attempts, the shared host still produced scheduler warnings
 or contention in all 16 completed reverse runs. We stopped there without
 a qualifying pair. A quiet runner is still needed to complete selection.
