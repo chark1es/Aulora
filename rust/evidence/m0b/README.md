@@ -1,6 +1,6 @@
 # M0b Linux diagnostics · 17 December 2026
 
-Build commit ab0bbed69e6ff9e2f6247960d3231b5674d9a3a0 used Rust 1.100.0
+Build commit 2a2ec627e187bcf017bd879fbecff8424d7e98bd used Rust 1.100.0
 debug, PostgreSQL 17.11, Python 3.12 and two 1440 × 900 Xvfb screens on
 one Linux machine. Each direction used a fresh database and profiles.
 Remote paint includes clock uncertainty and root-screen sampling at
@@ -9,29 +9,73 @@ still requires the reference pairs.
 
 | Diagnostic report | First to last send | Shortest to longest interval | Maximum combined error | Remote paint p95 |
 | --- | ---: | ---: | ---: | ---: |
-| [Mira → Theo](mira/report.json) | 99.899857 s | 97.570–102.426 ms | 0.095896 ms | 112.448630 ms |
-| [Theo → Mira](theo/report.json) | 99.899521 s | 94.158–105.179 ms | 0.116339 ms | 141.147755 ms |
+| [Mira → Theo](mira/report.json) | 99.899273 s | 99.007–101.362 ms | 0.081019 ms | 101.472950 ms |
+| [Theo → Mira](theo/report.json) | 99.899910 s | 98.958–100.991 ms | 0.074132 ms | 76.907465 ms |
 
-The receiver logs a GPUI paint callback on the frame marker. Each trace
-joins delivery to the first sampled frame containing that ID and includes
-the [CPU measurements](../../server/README.md#receiver-cpu-contention)
-for the interval containing delivery. Wait totals count each interval once.
-The end-to-end metric ends at the sampled screen transition.
-Neither run exceeded the 10% limit for any receiver or Xvfb thread.
-The margin is the gap in percentage points from the highest individual
-thread wait in either process to that limit. Including clock error, seven Mira → Theo and one Theo → Mira
-sample exceeded 200 ms.
+Each trace joins delivery to the GPUI paint callback on the first frame
+observed with that ID, then to the sampled screen transition. Wait totals
+count intervals once. All 2,000 remote samples in the retained pair were
+within 200 ms including clock uncertainty.
 
-| Receiver trace | Delivery to paint p95 | Paint to screen p95 | Total wait | Receiver peak | Xvfb peak | Margin |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| [Theo](mira/stages.csv) | 50.266 ms | 37.353 ms | 848.463 ms | 2.514% | 4.682% | 5.318 pp |
-| [Mira](theo/stages.csv) | 53.905 ms | 46.129 ms | 4971.204 ms | 7.349% | 9.506% | 0.494 pp |
+| Receiver trace | Delivery to paint p95 | Paint to screen p95 | Total wait | Intervals |
+| --- | ---: | ---: | ---: | ---: |
+| [Theo](mira/stages.csv) | 37.180 ms | 25.549 ms | 237.799 ms | 200 |
+| [Mira](theo/stages.csv) | 37.284 ms | 24.764 ms | 216.030 ms | 200 |
+
+## All attempts with the new gate
+
+The [Linux sampler](../../server/README.md#receiver-cpu-contention) now
+uses 500 ms sleeps. Each path peak is the largest sum of receiver and Xvfb
+thread waits divided by elapsed time in the same interval. The individual
+peaks can occur at different times. We repeated warnings (aggregate ≥5%)
+and failures (aggregate >10% or any thread >5%) with a fresh database.
+The table includes excluded attempts. Only retained runs supply the traces
+above. The first pair ran at `738425de`. We repeated both directions
+after refactoring the summary to compute each severity count once.
+Passing this screen cannot establish contention-free performance.
+
+| Direction | Attempt | Path peak | Receiver peak | Xvfb peak | Remote paint p95 | Result |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Mira → Theo | 1 | 6.818% | 2.607% | 1.732% | 74.535324 ms | Warning |
+| Mira → Theo | 2 | 3.202% | 1.090% | 1.256% | 101.472950 ms | Retained |
+| Theo → Mira | 1 | 3.604% | 1.858% | 1.703% | 80.357076 ms | Superseded |
+| Theo → Mira | 2 | 14.892% | 3.048% | 5.695% | 98.861571 ms | Flagged |
+| Theo → Mira | 3 | 3.245% | 0.629% | 1.734% | 9627.136062 ms | Partial, timed out |
+| Theo → Mira | 4 | 31.341% | 8.070% | 7.545% | 123.932243 ms | Flagged |
+| Theo → Mira | 5 | 21.972% | 5.579% | 3.673% | 101.976693 ms | Flagged |
+| Theo → Mira | 6 | 7.731% | 2.451% | 3.793% | 91.910495 ms | Warning |
+| Theo → Mira | 7 | 13.804% | 3.753% | 2.817% | 88.907877 ms | Flagged |
+| Theo → Mira | 8 | 10.008% | 5.109% | 3.387% | 98.237431 ms | Flagged |
+| Theo → Mira | 9 | 4.058% | 1.639% | 0.875% | 76.907465 ms | Retained |
+
+Theo → Mira attempt 3 timed out before the 500-commit milestone. The
+sender logged repeated disconnects. Only 203 of 224 entries reached a
+sampled receiver frame. For this attempt alone, the reported p95 uses just
+those 203 matches with clock uncertainty. The peaks cover the 115 intervals
+from first delivery through the last observed display. The full 1,000-message
+p95 is unavailable. The low receiver waits do not explain the interruption.
+
+## What the previous captures show
+
+At `5779f62d`, 24 of 135 Theo → Mira intervals exceeded 10% aggregate.
+The peak was 35.06% although the busiest single thread reached only 9.51%.
+Grouping deliveries by peak thread wait in their arrival interval, nearest-rank
+p95 including error was 184.306 ms at ≥5% (128 messages) versus 120.765 ms
+below 2% (762 messages). The full run measured 141.148 ms. This association
+motivates the tighter limits. It does not establish causation.
+
+Mira → Theo reached 17.81% aggregate in one interval. Its rise from about
+85 ms on earlier builds to **112.449 ms** remains unexplained. All seven
+samples above 200 ms (981–983 and 985–988, within IDs 981–990) arrived
+in intervals with peak thread wait ≤0.66% and aggregate wait below 2%.
+The sampler cannot explain that tail. The new local runs do not resolve
+it. Reference-hardware measurements remain required.
 
 ## Supplemental controlled contention
 
 The [Theo → Mira stress capture](supplemental/contended/report.json)
-is excluded from the clean pair. It used the same binaries, Xvfb setup
-and send cadence. Only Mira’s GPUI thread was pinned to logical CPU 11
+predates this gate. It used the previous pair’s binaries at `ab0bbed6`,
+Xvfb setup and send cadence. Only Mira’s GPUI thread was pinned to logical CPU 11
 for 22 seconds, sharing it with four GPUI test threads. The load came
 from a separate build of the Linux GPUI library tests at `1315a421`,
 run with `--test-threads=4` on that CPU. The receiver’s original affinity
@@ -61,8 +105,7 @@ less than 0.1% peak runnable wait. The sampler cannot explain those delays.
 ### Other excluded diagnostics
 
 Three attempts at Theo → Mira without injected load overlapped unrelated
-CPU activity. Strict verification rejected all three. Only the controlled
-experiment is archived as supplemental evidence.
+CPU activity. Strict verification rejected all three. These three attempts also predate the new gate.
 
 | Attempt | Remote paint p95 | Receiver peak | Xvfb peak |
 | --- | ---: | ---: | ---: |
@@ -147,8 +190,8 @@ cursor and denied live access and replay after grant revocation.
 
 | Sender | Mira | Theo | Observer |
 | --- | ---: | ---: | ---: |
-| Mira | 0.079091 ms (108 bursts) | 0.087388 ms (107 bursts) | 0.149905 ms (110 bursts) |
-| Theo | 0.110842 ms (108 bursts) | 0.099362 ms (107 bursts) | 0.188824 ms (110 bursts) |
+| Mira | 0.082033 ms (108 bursts) | 0.080964 ms (107 bursts) | 0.055223 ms (110 bursts) |
+| Theo | 0.082593 ms (108 bursts) | 0.062158 ms (107 bursts) | 0.093622 ms (110 bursts) |
 
 The [Mira manifest](mira/build.json) and [Theo manifest](theo/build.json)
 bind the sanitized evidence to the same Cargo executable digests. Run

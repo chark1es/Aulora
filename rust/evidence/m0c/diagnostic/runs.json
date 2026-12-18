@@ -2223,7 +2223,7 @@
       }
     ],
     "build": {
-      "binary": "dad9301be4a1b2eaa34c0174ee4fd38b6089d1722d21e007c4b1bcfa7a66a98c",
+      "binary": "e91bec8314b27e1973194450fa8e2afc626103e49dba36575d0836cb24a5d022",
       "command": [
         "cargo",
         "build",
@@ -2232,7 +2232,7 @@
         "-p",
         "aulora-import"
       ],
-      "commit": "ab0bbed69e6ff9e2f6247960d3231b5674d9a3a0",
+      "commit": "2a2ec627e187bcf017bd879fbecff8424d7e98bd",
       "compiler": "rustc 1.100.0 (0ef1bc386 2026-11-09)\nbinary: rustc\ncommit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a\ncommit-date: 2026-11-09\nhost: x86_64-unknown-linux-gnu\nrelease: 1.100.0\nLLVM version: 23.1.5\n",
       "kernel": "6.18.58.1-microsoft-standard-WSL2",
       "platform": "Linux"
@@ -2264,6 +2264,12 @@
         "memberRoles": 94,
         "members": 77,
         "messages": 100,
+        "messages.attachmentIds": 50,
+        "messages.broadcastDirectUserIds": 0,
+        "messages.mentionCategoryIds": 0,
+        "messages.mentionChannelIds": 0,
+        "messages.mentionUserIds": 0,
+        "messages.replyParticipantIds": 0,
         "migrationProgress": 2,
         "roles": 3,
         "server": 1,
@@ -2275,9 +2281,10 @@
         "issuer": "https://oidc.example.test",
         "name": "Ridgeline"
       },
+      "recordArrays": "c779cd5dfb3a8ccc33f2f528fa8086b8f3fbd299df471a51fff6affcdf14bd77",
       "revision": "2eac65994ff083c7218125af9ad9dea2b892b382",
-      "sha256": "5a34a8de46b219ae5e105ca0514ac885e6ed22e9a0f02ecee8d3a588f2f38b76",
-      "snapshot": "b35b47810453e85f2020c6ac5eba264a3c3af1e6b3e38ee3a718439fd863ae0b",
+      "sha256": "f874b002a65f9680dabc8314d4f7531f1fb055de07fb95dc7826611689ec0949",
+      "snapshot": "d00f00ab0cb1988988bb26d2d5a101d619e8f2211461381cabe793fa7032e8df",
       "storage": "Convex local",
       "tag": "v1.9.1",
       "version": 1
@@ -2287,7 +2294,7 @@
     "logs": [
       [
         {
-          "input": "5a34a8de46b219ae5e105ca0514ac885e6ed22e9a0f02ecee8d3a588f2f38b76",
+          "input": "f874b002a65f9680dabc8314d4f7531f1fb055de07fb95dc7826611689ec0949",
           "mode": "interrupt"
         },
         {
@@ -2311,7 +2318,7 @@
       ],
       [
         {
-          "input": "5a34a8de46b219ae5e105ca0514ac885e6ed22e9a0f02ecee8d3a588f2f38b76",
+          "input": "f874b002a65f9680dabc8314d4f7531f1fb055de07fb95dc7826611689ec0949",
           "mode": "resume"
         },
         {
@@ -2380,7 +2387,7 @@
       ],
       [
         {
-          "input": "5a34a8de46b219ae5e105ca0514ac885e6ed22e9a0f02ecee8d3a588f2f38b76",
+          "input": "f874b002a65f9680dabc8314d4f7531f1fb055de07fb95dc7826611689ec0949",
           "mode": "resume"
         },
         {
@@ -2389,7 +2396,7 @@
       ],
       [
         {
-          "input": "5a34a8de46b219ae5e105ca0514ac885e6ed22e9a0f02ecee8d3a588f2f38b76",
+          "input": "f874b002a65f9680dabc8314d4f7531f1fb055de07fb95dc7826611689ec0949",
           "mode": "verify"
         }
       ]
@@ -2400,7 +2407,7 @@
         "error": "input digest mismatch",
         "events": [
           {
-            "input": "44449ab9f3a5ad2e504c16e2ba999769a21d6d5a580b1b99cc5910a0d7c7b23a",
+            "input": "e0dcf8b79330b513932cea7570cd2bfeac135fa3ede8867afb4af5ce92e840b4",
             "mode": "resume"
           }
         ]
@@ -2410,7 +2417,7 @@
         "error": "changed export",
         "events": [
           {
-            "input": "44449ab9f3a5ad2e504c16e2ba999769a21d6d5a580b1b99cc5910a0d7c7b23a",
+            "input": "e0dcf8b79330b513932cea7570cd2bfeac135fa3ede8867afb4af5ce92e840b4",
             "mode": "resume"
           }
         ]
@@ -6800,7 +6807,8 @@
           "allow": true,
           "at": 1797426001001
         }
-      ]
+      ],
+      "recordArrays": "c779cd5dfb3a8ccc33f2f528fa8086b8f3fbd299df471a51fff6affcdf14bd77"
     }
   }
 ]

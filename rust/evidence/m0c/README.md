@@ -1,7 +1,7 @@
 # Identity-100 Linux diagnostic
 
 The [run](diagnostic/runs.json) used release build
-`ab0bbed69e6ff9e2f6247960d3231b5674d9a3a0` on WSL2 and Docker Desktop.
+`2a2ec627e187bcf017bd879fbecff8424d7e98bd` on WSL2 and Docker Desktop.
 This is a single local diagnostic. The three reference Linux + Host runs
 for Checkpoint B are outstanding. See the [runbook](../../m0c/README.md)
 for the tagged source, test-only Better Auth schema extension, local issuer,
@@ -18,7 +18,7 @@ The [canonical fixture](fixture.json) has SHA-256
 `c60a3beea5c741bcc1f8c5dbade14d0f673893fd8c5629cd954d501726dd4394`.
 The native Convex snapshot included 60 sessions. The logical export and
 all accepted importer inputs matched SHA-256
-`5a34a8de46b219ae5e105ca0514ac885e6ed22e9a0f02ecee8d3a588f2f38b76`.
+`f874b002a65f9680dabc8314d4f7531f1fb055de07fb95dc7826611689ec0949`.
 A changed email failed the digest check. Updating the manifest digest
 as well failed at the durable checkpoint with `changed export`. Both
 attempts left the cursor and identity count at 50. Resume started at 50.
@@ -34,7 +34,13 @@ A repeated resume wrote no rows.
 | Fixed-clock TOTP and preserved recovery | 10/10 |
 | Body digests by key version | 50/50 and 50/50 |
 | Upload digests by key version | 25/25 and 25/25 |
+| Message-to-file links | 50/50 |
 | Policy decisions | 200/200 |
+
+The native record inventory and the restored Postgres rows produced the
+same `recordArrays` digest. The 50 attachment links stayed on their source
+messages. The other five message arrays had zero entries in this fixture.
+Rehashed truncation tests exercise nonempty values for all six fields.
 
 Each verified factor rejected the spent code, accepted an unused code once and
 rejected reuse. Each of the five policy groups had 20 allows and 20
