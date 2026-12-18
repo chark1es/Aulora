@@ -19,7 +19,7 @@ from fixture import fixture
 from observer import observe
 from provenance import BINARIES, build_manifest, clean_revision, record
 from proxy import ORIGIN, ingress, require
-from quiet import client, displays, quiet_window
+from quiet import displays, docker_client, quiet_window
 from reduce import TAGS, calibrate, direction, records, report, samples, write
 from seed import ready, seed, sql
 
@@ -50,7 +50,7 @@ def docker(*args):
     binary = shutil.which("docker")
     require(binary, "Docker unavailable")
     with ExitStack() as stack:
-        process = launch(stack, client([binary, *args]), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        process = launch(stack, docker_client([binary, *args]), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         result = process.communicate(timeout=20)
         require(process.returncode == 0, f"Docker {args[0]} failed")
         return result

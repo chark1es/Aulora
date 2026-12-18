@@ -107,7 +107,7 @@ async def epoch_change(tmp, stack, env, cert, key):
                for name, epoch in (("older", 1), ("newer", 0))]
     (tmp / "mira.json").write_text(json.dumps([ORIGIN, entries]))
     async with ingress([], None, cert, key, manual=True):
-        client = launch(stack, ["target/debug/examples/resume", "epoch"], env=env)
+        client = launch(stack, ["target/debug/examples/resume"], env=env | {"M0B_RESUME_CASE": "epoch"})
         require(await asyncio.to_thread(client.wait, timeout=12) == 0, "epoch recovery failed")
     rows = sql("SELECT seq, operation FROM messages WHERE seq > 8 ORDER BY seq")
     require(rows == ["9|older", "10|newer"], "epoch change reordered the journal")

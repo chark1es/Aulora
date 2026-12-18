@@ -173,25 +173,30 @@ def check_archive(out, row, revision, sender, current, supplemental):
         raise ValueError("missing failed trial archive")
 
 
-def verify_series(root, revision, sender, ledger, current, paired=False):
+def trial_paths(root, revision, sender, ledger, current, paired):
     directory = root / "supplemental" / revision[:8] / sender
     by_number = {int(path.name): path for path in attempts(directory)}
-    if set(directory.iterdir()) != {directory / str(n) for n in by_number}:
+    if directory.exists() and set(directory.iterdir()) != {directory / str(n) for n in by_number}:
         raise ValueError("unexpected trial directory")
     if current and ledger["total"] < 3:
         raise ValueError("incomplete trial registration")
+    retained = ledger["retained"]
     if paired:
-        retained = ledger["retained"]
-        if retained in by_number or not retained:
+        if retained in by_number or retained is None:
             raise ValueError("invalid retained trial")
         by_number[retained] = root / sender
+    return directory, by_number
+
+
+def verify_series(root, revision, sender, ledger, current, paired=False):
+    directory, by_number = trial_paths(root, revision, sender, ledger, current, paired)
     rows = []
     manifest = None
     for number, out in sorted(by_number.items()):
         if number != len(rows) + 1:
             raise ValueError("missing trial")
         row = describe(out, number)
-        if current:
+        if current or "gate" in row:
             verify_gate(out, row)
             cargo = json.loads((out / "cargo.json").read_text())
             check_manifest({"commit": revision, "binaries": cargo["binaries"]}, cargo)
@@ -231,7 +236,8 @@ def verify_ledger(root, current, paired):
     folders = {p.name for p in (root / "supplemental").iterdir() if p.is_dir()}
     for rev in ledger:
         directory = root / "supplemental" / rev[:8]
-        if {p.name for p in directory.iterdir()} != {"mira", "theo"}:
+        senders = {name for name, trials in ledger[rev].items() if trials["total"]}
+        if {p.name for p in directory.iterdir()} != senders:
             raise ValueError("unexpected supplemental directions")
     if folders != {"contended", "interrupted"} | {rev[:8] for rev in ledger}:
         raise ValueError("unregistered supplemental series")

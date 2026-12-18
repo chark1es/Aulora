@@ -232,5 +232,31 @@
       ],
       "median_p95_ms": 107.869635
     }
+  },
+  "311bb21112c3c2c8042f35adeceac45a6c5dd62c": {
+    "mira": {
+      "retained": null,
+      "attempts": [
+        {
+          "attempt": 1,
+          "complete": false,
+          "failure": "TimeoutError",
+          "gate": "8469bd3b70bb815e2229b0da11c065c63ff0dab64a395d0c334f81bc7e2843bf",
+          "cargo": "955e64629aeda63444b2d752dea6c5363d31e7aa284b05af48c2eb1a7e73e62f"
+        }
+      ],
+      "completed": 0,
+      "total": 1,
+      "p95_ms": [],
+      "median_p95_ms": null
+    },
+    "theo": {
+      "retained": null,
+      "attempts": [],
+      "completed": 0,
+      "total": 0,
+      "p95_ms": [],
+      "median_p95_ms": null
+    }
   }
 }

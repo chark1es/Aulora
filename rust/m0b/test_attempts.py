@@ -81,9 +81,12 @@ class Gate(unittest.TestCase):
     def test_quiet_host_pins_both_clients(self):
         from unittest.mock import patch
 
-        from quiet import client
+        from quiet import docker_client
+        from seed import sql
 
-        with patch.dict("os.environ", M0B_QUIET="1"):
+        with patch.dict("os.environ", M0B_QUIET="1", DATABASE_URL="postgres:///fixture"):
             prefix = ["taskset", "-c", "0,1"]
-            self.assertEqual(client(["psql"]), prefix + ["psql"])
-            self.assertEqual(client(["/bin/docker"]), prefix + ["env", "GOMAXPROCS=1", "/bin/docker"])
+            with patch("seed.subprocess.check_output", return_value="1\n") as command:
+                self.assertEqual(sql("SELECT 1"), ["1"])
+                self.assertEqual(command.call_args.args[0][:4], prefix + ["psql"])
+            self.assertEqual(docker_client(["/bin/docker"]), prefix + ["env", "GOMAXPROCS=1", "/bin/docker"])

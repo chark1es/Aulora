@@ -8,12 +8,16 @@ from pathlib import Path
 
 import aiohttp
 from proxy import UPSTREAM, require
-from quiet import client as pinned_client
+from quiet import SETUP
 
 
 def sql(query):
-    return subprocess.check_output(pinned_client(["psql", "-d", os.environ["DATABASE_URL"], "-XAt", "-v",
-                                   "ON_ERROR_STOP=1", "-c", query]), text=True).splitlines()
+    args = ["-d", os.environ["DATABASE_URL"], "-XAt", "-v", "ON_ERROR_STOP=1", "-c", query]
+    if os.environ.get("M0B_QUIET") == "1":
+        return subprocess.check_output(
+            ["taskset", "-c", SETUP["client_cpus"], "psql", *args], text=True
+        ).splitlines()
+    return subprocess.check_output(["psql", *args], text=True).splitlines()
 
 
 async def ready(process=None):

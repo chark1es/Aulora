@@ -24,7 +24,7 @@ def quiet_window(out):
         stamp = time.monotonic()
         time.sleep(SETUP["sample_seconds"])
         busy = (busy_ticks() - before) / os.sysconf("SC_CLK_TCK") / (time.monotonic() - stamp)
-        print(f"Host busy CPUs {busy:.3f}", flush=True)
+        print(f"Host busy CPUs {busy}", flush=True)
         samples.append(busy)
         gate = SETUP | {"samples": samples, "elapsed": time.monotonic() - start}
         (out / "gate.json").write_text(json.dumps(gate, indent=2) + "\n")
@@ -33,12 +33,11 @@ def quiet_window(out):
     raise TimeoutError("quiet-host gate")
 
 
-def client(args):
+def docker_client(args):
     if os.environ.get("M0B_QUIET") != "1":
         return args
     prefix = ["taskset", "-c", SETUP["client_cpus"]]
-    if Path(args[0]).name == "docker":
-        prefix.extend(["env", f"GOMAXPROCS={SETUP['docker_gomaxprocs']}"])
+    prefix.extend(["env", f"GOMAXPROCS={SETUP['docker_gomaxprocs']}"])
     return prefix + args
 
 
@@ -53,11 +52,13 @@ def displays(stack, tmp, launch):
         work.mkdir()
         process = launch(stack, ["unshare", "-Urm", "bash", "m0b/xvfb.sh", work, name])
         for _ in range(100):
-            if process.poll() is not None:
-                raise RuntimeError("Xvfb exited")
             if (work / "sockets" / f"X{name[1:]}").is_socket():
                 break
-            time.sleep(.05)
+            try:
+                process.wait(timeout=.05)
+            except subprocess.TimeoutExpired:
+                continue
+            raise RuntimeError("Xvfb exited")
         else:
             raise TimeoutError("Xvfb startup")
     os.environ["M0B_DISPLAYS"] = ",".join(names)

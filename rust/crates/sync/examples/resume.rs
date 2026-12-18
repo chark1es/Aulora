@@ -4,7 +4,7 @@ use std::time::Duration;
 
 fn main() {
     let mut live = Live::open().unwrap();
-    if std::env::args().nth(1).as_deref() == Some("epoch") {
+    if std::env::var("M0B_RESUME_CASE").as_deref() == Ok("epoch") {
         return epoch_change(live);
     }
     let mut ids = Vec::new();
