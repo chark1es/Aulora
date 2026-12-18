@@ -243,6 +243,7 @@ impl Shell {
             )
             .child(
                 self.link_status()
+                    .map(|x| x.child(spacer()).children(self.latest(tab, cx)))
                     .unwrap_or_else(|| self.typing_status(tab)),
             )
             .child(self.composer(tab, w, cx))

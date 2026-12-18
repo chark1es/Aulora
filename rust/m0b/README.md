@@ -8,11 +8,14 @@ for fresh databases and synthetic fixtures. Run commands from `rust/`.
 With `--quiet-host`, after the locked build, sample busy tick fractions on
 CPUs 0 and 1 over five seconds. Their sum must be at most 1.2 within
 160 seconds. At the end of **each** sample check the whole host's one-minute
-load average. Above 0.5 per logical CPU (7 on a 14-CPU host), abort the
-attempt immediately as `HostBusy`, even if the pinned pair is idle. The
-load check reserves headroom for the desktops and database. A pinned-CPU
-timeout still takes the full 160 seconds. Record both series and the CPU
-count in `gate.json`. Neither rejection produces a latency observation.
+load average. Admit the first sample satisfying both the busy limit and
+a load of at most 0.5 per available CPU. Use the smaller of process affinity
+and the tightest cgroup v2 quota along the ancestor chain, including
+fractional CPUs. A build spike can subside during the window. Keep sampling
+after a busy reading and wait out the full deadline before rejecting.
+Record both series and capacity in `gate.json`. At timeout report `HostBusy`
+if the last load exceeded its limit, otherwise `TimeoutError`. Neither
+rejection produces a latency observation.
 Keep all attempts and the existing in-run scheduler and latency limits.
 
 The historical whole-host tick estimator could finish a sample early.
@@ -20,10 +23,17 @@ Provenance pins its original trees, checks the recorded timeout window
 and rejects unexpected traces. The subsequent pinned-only series uses
 its original gate. Record the current build revision followed by the
 output of `git ls-tree HEAD -- .cargo Cargo.toml Cargo.lock rust-toolchain.toml apps crates licenses m0b server`
-in the evidence directory's `inputs.txt`. Shallow checkouts compare these
-trees directly. Full clones additionally check ancestry and the build diff.
+in the evidence directory's `inputs.txt`. Strict verification requires full
+history to check ancestry and byte identity with the capture commit.
+A non-strict shallow check can only compare the record with HEAD. Changing
+inputs and the record together can evade that limited check.
 
 ## Xvfb completion
+
+Each Xvfb screen and desktop is 1440 × 1800, allowing more rows per paint.
+The report records both clients’ shared logical viewport. An inserted ID
+with no visible paint invalidates the environment as `ViewportOverflow`.
+Exclude the attempt from latency and selection. Keep its sanitized traces.
 
 Delivery and Ack run independently of GPUI painting and the four-millisecond
 Xvfb sampler. After all deliveries and acknowledgements, allow up to eight

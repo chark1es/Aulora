@@ -20,7 +20,7 @@ from observer import observe
 from provenance import BINARIES, build_manifest, clean_revision, record
 from proxy import ORIGIN, ingress, require
 from quiet import displays, docker_client, quiet_window
-from reduce import TAGS, calibrate, direction, display_joins, records, report, samples, write
+from reduce import TAGS, ViewportOverflow, calibrate, direction, display_joins, records, report, samples, write
 from seed import ready, seed, sql
 
 
@@ -67,7 +67,7 @@ def desktop(stack, tmp, name, index, token):
     if "M0B_DISPLAYS" in env:
         env["DISPLAY"] = env["M0B_DISPLAYS"].split(",")[index]
     else:
-        args = ["xvfb-run", "-a", "-n", str(121 + index), "-s", "-screen 0 1440x900x24", *args]
+        args = ["xvfb-run", "-a", "-n", str(121 + index), "-s", "-screen 0 1440x1800x24", *args]
     path = tmp / name
     log = stack.enter_context(path.open("wb"))
     launch(stack, args, env=env, stderr=log)
@@ -97,7 +97,7 @@ def missing_screens(path, ids):
     painted = {key: frame for _, _, frame, key in log["visible"] if key in missing}
     inserted = {row[0] for row in log["insert"]}
     return {key: painted.get(key, "unpainted" if key in inserted else "not inserted")
-            for key in sorted(missing)[:10]}
+            for key in sorted(missing)}
 
 
 async def drain_screens(paths, ids, seconds=8):
@@ -110,7 +110,12 @@ async def drain_screens(paths, ids, seconds=8):
                     return
                 await asyncio.sleep(.1)
     except TimeoutError as error:
-        raise TimeoutError(f"Missing screen joins (last visible frame per ID) {pending}") from error
+        for name, rows in pending.items():
+            skipped = [key for key, status in rows.items() if status == "unpainted"]
+            if skipped:
+                raise ViewportOverflow(f"invalid environment, {name} unpainted IDs {skipped[:10]}") from error
+        sample = {name: list(rows.items())[:10] for name, rows in pending.items()}
+        raise TimeoutError(f"Missing screen joins (last visible frame per ID) {sample}") from error
 
 
 async def exercise(paths, tmp, proxy, observer, out):

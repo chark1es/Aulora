@@ -98,7 +98,9 @@ sanitized CSVs and Cargo manifests. No raw stderr or profiles are included.
 None completed locally. The 32-entry outbox, clock checks and presentation
 requirements stayed in force. The
 [Ubuntu CI job for this revision](https://github.com/chark1es/Aulora/actions/runs/50284962235/job/155100484909)
-completed the standard diagnostic and strict local-capture verification.
+completed the standard diagnostic and checked local binary hashes.
+The archive was verified strictly. The local capture used non-strict
+contention checks and recorded `warned: true` and `retained: null`.
 Each subscriber had 1,000 deliveries and 1,000 displays. There were zero
 duplicate displays and zero unauthorized deliveries. Remote p95 including
 clock error was 68.325959 ms. This verifies coverage for that run only.

@@ -111,7 +111,7 @@ jobs:
           trap cleanup EXIT
           for display in :121 :122; do
             xauth add "$display" . "$(mcookie)"
-            Xvfb "$display" -screen 0 1440x900x24 -nolisten tcp -auth "$XAUTHORITY" &
+            Xvfb "$display" -screen 0 1440x1800x24 -nolisten tcp -auth "$XAUTHORITY" &
             displays+=("$!")
             for _ in {1..50}; do
               if xdpyinfo -display "$display" >/dev/null 2>&1; then break; fi

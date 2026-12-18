@@ -82,7 +82,13 @@ def check_manifest(build, manifest):
 
 
 def verify_run(sender, local=False, strict=False):
-    out = attempts(series(clean_revision(), sender))[-1] if local else ROOT / REPORT / sender
+    out = ROOT / REPORT / sender
+    if local:
+        root = series(clean_revision(), sender)
+        runs = attempts(root)
+        if not runs or not (runs[-1] / "build.json").is_file():
+            raise ValueError(f"no complete local capture for {sender} in latest attempt under {root}")
+        out = runs[-1]
     source = ((out / "build.json").read_text() if local
               else git("show", f"HEAD:rust/{REPORT}/{sender}/build.json"))
     build = json.loads(source)
@@ -162,40 +168,35 @@ def validate_samples(gate, row, setup):
             or not all(type(v) in (float, int) and 0 <= v <= cpu_count for v in samples)
             or not math.isfinite(elapsed) or not len(samples) * setup["sample_seconds"] <= sampled <= elapsed):
         raise ValueError("invalid gate samples")
-    limit = setup["limit_busy_cpus"]
-    if any(value <= limit for value in samples[:-1]):
+    loads = host_loads(gate) if setup == SETUP else [False] * len(samples)
+    eligible = [v <= setup["limit_busy_cpus"] and not busy for v, busy in zip(samples, loads, strict=True)]
+    if any(eligible[:-1]):
         raise ValueError("skipped quiet window")
-    return samples[-1], elapsed
+    return eligible[-1], loads[-1], elapsed
 
 
-def host_busy(gate):
+def host_loads(gate):
     cpus = gate.get("host_cpus")
     loads = gate.get("load1", [])
-    if (type(cpus) is not int or cpus < 2 or len(loads) != len(gate["samples"])
+    if (type(cpus) not in (int, float) or not math.isfinite(cpus) or cpus <= 0 or len(loads) != len(gate["samples"])
             or not all(type(v) in (int, float) and math.isfinite(v) and v >= 0 for v in loads)):
         raise ValueError("invalid host load samples")
     limit = cpus * SETUP["max_load_per_cpu"]
-    if any(value > limit for value in loads[:-1]):
-        raise ValueError("ignored busy host")
-    return loads[-1] > limit
+    return [value > limit for value in loads]
 
 
 def verify_gate(out, row, setup=SETUP):
     gate = json.loads((out / "gate.json").read_text())
-    final, elapsed = validate_samples(gate, row, setup)
-    if setup == SETUP and host_busy(gate):
-        if elapsed > SETUP["timeout_seconds"]:
-            raise ValueError("late load sample")
-        verify_rejection(out, row, "HostBusy")
-    elif final > setup["limit_busy_cpus"]:
-        if elapsed < setup["timeout_seconds"]:
-            raise ValueError("early timeout")
-        verify_rejection(out, row, "TimeoutError")
+    admitted, busy, elapsed = validate_samples(gate, row, setup)
+    if not admitted:
+        if elapsed < setup["timeout_seconds"] or gate.get("sampled", elapsed) > setup["timeout_seconds"]:
+            raise ValueError("invalid timeout window")
+        verify_rejection(out, row, "HostBusy" if busy else "TimeoutError")
     elif elapsed > setup["timeout_seconds"]:
         raise ValueError("late admission")
     elif row["complete"]:
         environment = json.loads((out / "build.json").read_text())["environment"]
-        if environment != {k: v for k, v in gate.items() if k not in ("samples", "elapsed")} | {"busy_cpus": final}:
+        if environment != {k: v for k, v in gate.items() if k not in ("samples", "elapsed")} | {"busy_cpus": gate["samples"][-1]}:
             raise ValueError("wrong quiet-host reading")
     else:
         verify_admission_traces(out)
@@ -210,6 +211,7 @@ def verify_rejection(out, row, reason):
 # Pin the original evidence trees, including gate, cargo, window and failure
 # files. These object IDs remain available in a depth-one checkout.
 HISTORICAL = {
+    "supplemental/1e5f7a39": "ce3cdb877bf34ba2bc2d33c494a06a34e5530e90",
     "supplemental/311bb211": "17c2042ed80edce2e9238185311ca7b02665c0fe",
     "supplemental/3650b9c8": "b8309de34d06b57b70bdaf55a0ad0dd0bf1d10bc",
     "supplemental/c8d02385": "85348e1128b17a5edc43e3f3dbae05d484ab70ae",
@@ -240,6 +242,9 @@ def check_gate(out, revision, row):
     name = "supplemental/" + revision[:8]
     if name not in HISTORICAL:
         verify_gate(out, row)
+    elif name == "supplemental/1e5f7a39":
+        # This tree is pinned above. Its gate aborted on the first busy load.
+        verify_rejection(out, row, "HostBusy")
     elif name == "supplemental/e2301698":
         verify_gate(out, row, PINNED)
     else:
@@ -336,8 +341,10 @@ def verify_ledger(root, current, paired):
     return verify_directions(root, ledger, current, paired)
 
 
-def verify_inputs(revision, paired):
+def verify_inputs(revision, paired, strict=False):
     shallow = git("rev-parse", "--is-shallow-repository") == "true"
+    if shallow and strict:
+        raise ValueError("strict provenance requires full Git history; fetch --unshallow first")
     if not shallow:
         git("merge-base", "--is-ancestor", revision, "HEAD")
     else:
@@ -365,7 +372,7 @@ def verify(strict=False, local_capture=None, require_retained=False):
     revision = (ROOT / REPORT / "current.txt").read_text().strip()
     if not re.fullmatch("[0-9a-f]{40}", revision):
         raise ValueError("invalid build commit")
-    verify_inputs(revision, paired)
+    verify_inputs(revision, paired, strict)
     manifest = verify_ledger(ROOT / REPORT, revision, paired)
     if require_retained and paired != revision:
         raise ValueError("no qualifying pair for the current build")
@@ -379,10 +386,13 @@ def verify(strict=False, local_capture=None, require_retained=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--verify", action="store_true", required=True)
-    parser.add_argument("--strict", action="store_true", help="fail instead of building missing executables")
+    parser.add_argument("--strict", action="store_true", help="require full history and existing executables")
     parser.add_argument("--require-retained", action="store_true",
                         help="require a qualifying pair for the current build")
     parser.add_argument("--local-capture", choices=("mira", "theo"),
                         help="compare executables against a fresh diagnostic on this build host")
     options = parser.parse_args()
-    verify(options.strict, options.local_capture, options.require_retained)
+    try:
+        verify(options.strict, options.local_capture, options.require_retained)
+    except ValueError as error:
+        parser.error(str(error))

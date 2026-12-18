@@ -42,10 +42,26 @@ def busy_cpus(before, after):
     return busy
 
 
+def cpu_capacity(root=Path("/sys/fs/cgroup"), membership=Path("/proc/self/cgroup")):
+    # Affinity includes cpusets. The tightest ancestor quota also applies
+    # when this process's cgroup has an unlimited cpu.max.
+    capacity = len(os.sched_getaffinity(0))
+    group = next((s[3:] for s in membership.read_text().splitlines() if s.startswith("0::")), "/")
+    directory = root / group.lstrip("/")
+    while directory.is_relative_to(root):
+        limit = directory / "cpu.max"
+        if limit.is_file():
+            quota, period = limit.read_text().split()
+            if quota != "max":
+                capacity = min(capacity, int(quota) / int(period))
+        directory = directory.parent
+    return capacity
+
+
 def quiet_window(out):
     samples = []
     loads = []
-    cpus = os.cpu_count()
+    cpus = cpu_capacity()
     config = SETUP | {"host_cpus": cpus, "load1": loads}
     start = time.monotonic()
     deadline = start + SETUP["timeout_seconds"]
@@ -64,13 +80,13 @@ def quiet_window(out):
         print(f"Client CPUs busy {busy}, host load {load} on {cpus} CPUs", flush=True)
         gate = config | {"samples": samples, "elapsed": sampled}
         (out / "gate.json").write_text(json.dumps(gate, indent=2) + "\n")
-        if load > cpus * SETUP["max_load_per_cpu"]:
-            raise HostBusy("whole-host load exceeds admission limit")
-        if busy <= SETUP["limit_busy_cpus"]:
+        if busy <= SETUP["limit_busy_cpus"] and load <= cpus * SETUP["max_load_per_cpu"]:
             return config | {"busy_cpus": busy}
     time.sleep(max(0, deadline - time.monotonic()))
     gate = config | {"samples": samples, "sampled": sampled, "elapsed": time.monotonic() - start}
     (out / "gate.json").write_text(json.dumps(gate, indent=2) + "\n")
+    if loads and loads[-1] > cpus * SETUP["max_load_per_cpu"]:
+        raise HostBusy("whole-host load exceeds admission limit after 160 s")
     raise TimeoutError("quiet-host gate")
 
 

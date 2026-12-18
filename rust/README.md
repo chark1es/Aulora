@@ -814,7 +814,7 @@ uses a synthetic AccessKit TextRun with scaled character geometry, directed
 selection and SetTextSelection. It is a single-line left-to-right fixture.
 The optional `cargo test --locked -p aulora-ui-gpui screenshot -- --ignored`
 needs a wgpu adapter and writes `target/gpui-01g-{initial,switcher,server-list}.png`.
-It also writes `target/gpui-m0b-{connecting,delivery,stalled,offline,denied}.png` from a
+It also writes `target/gpui-m0b-{connecting,delivery,stalled,offline,denied,unread,divider}.png` from a
 scripted live connection. No server is needed.
 
 ## Assets and notices

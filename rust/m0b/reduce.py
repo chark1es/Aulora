@@ -9,7 +9,7 @@ from fixture import fixture
 from proxy import require
 
 MS = 1_000_000
-TAGS = {"driver-error", "entry", "probe", "delivery", "insert", "ack", "visible", "paint", "screen", "conversion",
+TAGS = {"viewport", "driver-error", "entry", "probe", "delivery", "insert", "ack", "visible", "paint", "screen", "conversion",
         "scheduler", "scheduler-unavailable", "submit", "present", "discard", "ready", "disconnect", "capture-error"}
 
 
@@ -110,10 +110,25 @@ def display_joins(log, diagnostic):
     return joins
 
 
+class ViewportOverflow(ValueError):
+    """Invalid environment. An inserted row never reached a visible paint."""
+
+
+def viewport(logs, diagnostic):
+    sizes = [log["viewport"] for log in logs]
+    require(sizes[0] == sizes[1] and len(sizes[0]) == 1, "missing or inconsistent viewport")
+    width, height = map(int, sizes[0][0])
+    require(not diagnostic or (width, height) == (1440, 1800), "wrong diagnostic viewport")
+    return {"width": width, "height": height}
+
+
 def displays(log, ids, diagnostic):
     joins = display_joins(log, diagnostic)
     for name in ("delivery", "insert"):
         require(Counter(row[0] for row in log[name]) == Counter(ids), f"bad {name}")
+    unpainted = set(ids) - {row[-1] for row in log["visible"]}
+    if unpainted:
+        raise ViewportOverflow(f"invalid viewport capture, unpainted IDs {sorted(unpainted)[:10]}")
     require(joins.keys() == set(ids), f"missing presentations {len(set(ids)-joins.keys())}")
     require([row[0] for row in log["delivery"]] == ids, "operation order")
     require([int(row[1]) for row in log["delivery"]] == list(range(1, 1001)), "stream order")
@@ -235,5 +250,5 @@ def report(out, diagnostic, sender):
     p95 = latency(ids, logs, joins, out, diagnostic)
     require(diagnostic or p95 <= 200, "reference latency exceeded 200 ms")
     stages = receiver_stages(logs[1], joins, ids, out, diagnostic)
-    return {**stages, "sender": sender, "receiver": names[1], "deliveries_each": len(ids), "displays_each": len(joins), "duplicate_displays": 0,
+    return {**stages, "viewport": viewport(logs, diagnostic), "sender": sender, "receiver": names[1], "deliveries_each": len(ids), "displays_each": len(joins), "duplicate_displays": 0,
             "p95_ms_including_error": p95, "diagnostic": diagnostic}

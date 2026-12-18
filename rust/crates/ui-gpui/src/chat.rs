@@ -281,12 +281,12 @@ impl Shell {
                 let _ = shell.update(cx, |shell, cx| shell.follow_thread(tab, w, cx));
             })
     }
-    fn message_body(&self, tab: Tab, msg: &Message) -> Div {
+    fn message_body(&self, tab: Tab, index: usize, msg: &Message) -> Div {
         let i = msg.id;
         div()
             .text_size(fs(FontSize::Copy))
             .line_height(px(t::COPY_LINE))
-            .when_some(self.visible_marker(i), |x, marker| {
+            .when_some(self.visible_marker(index), |x, marker| {
                 x.relative().child(marker)
             })
             .when(i != 997, |x| x.child(Self::message_text(msg)))
@@ -307,7 +307,8 @@ impl Shell {
                     )
             })
     }
-    fn message_content(&self, tab: Tab, msg: &Message, info: &Row) -> Div {
+    fn message_content(&self, tab: Tab, index: usize, info: &Row) -> Div {
+        let msg = &self.messages[index];
         let i = msg.id;
         let (image, name) = PEOPLE[msg.author];
         div()
@@ -338,9 +339,9 @@ impl Shell {
                                     .line_height(s(5))
                                     .font_weight(weight(Weight::Semibold)),
                             )
-                            .children(self.live_status(tab, msg)),
+                            .children(self.live_status(tab, index)),
                     )
-                    .child(self.message_body(tab, msg))
+                    .child(self.message_body(tab, index, msg))
                     .when(msg.attachment, |x| x.child(attachment(info)))
                     .when(msg.reactions, |x| x.child(Self::reactions(msg, info)))
                     .when(msg.attachment, |x| x.child(Self::replies(info))),
@@ -378,10 +379,10 @@ impl Shell {
                 }
             })
             .when(i == 996 || i == 999, |x| x.child(rule(i == 999)))
+            .when(view.unseen.first == Some(i), |x| x.child(rule(true)))
     }
     fn message(&self, tab: Tab, index: usize, w: &Window, cx: &App) -> Control {
-        let msg = &self.messages[index];
-        let i = msg.id;
+        let i = self.messages[index].id;
         let info = &self.views.timelines[&tab].rows[index];
         let handle = &info.focus;
         let focused = handle.contains_focused(w, cx);
@@ -399,7 +400,7 @@ impl Shell {
                             .inset(),
                     ])
                 })
-                .child(self.message_content(tab, msg, info))
+                .child(self.message_content(tab, index, info))
                 .child(actions(i, info).when(!focused, |x| {
                     x.opacity(0.).group_hover("message", |x| x.opacity(1.))
                 })),

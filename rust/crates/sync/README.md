@@ -12,7 +12,8 @@ blocks later sends even before Expired arrives. Checking then waits for
 history. An Ack clears the entry. Absent automatically queues the same body and ID
 at the original position for durable binding to the current epoch.
 Allow five automatic requeues per entry. Delay the first by 600 ms,
-double the base each time and add up to one third jitter, capped at 30 s.
+double the base each time and add up to one third jitter. The fifth delay
+has a 9.6 s base and a maximum of about 12.8 s.
 Restart preserves the count and restarts that delay for a queued retry.
 The next Absent or a Conflict marks the entry Failed, announces “Message
 not sent” and releases successors. Try again creates a new message with

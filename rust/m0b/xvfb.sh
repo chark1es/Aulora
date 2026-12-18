@@ -9,4 +9,4 @@ fi
 mkdir "$1/sockets"
 chmod 1777 "$1/sockets"
 mount --bind "$1/sockets" /tmp/.X11-unix
-exec Xvfb "$2" -screen 0 1440x900x24 -nolisten tcp -auth "$XAUTHORITY"
+exec Xvfb "$2" -screen 0 1440x1800x24 -nolisten tcp -auth "$XAUTHORITY"

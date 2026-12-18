@@ -2,7 +2,9 @@ use super::*;
 use aulora_sync::{Live, State, Update};
 use std::{collections::HashMap, time::Duration};
 
+mod arrivals;
 mod delivery;
+pub(super) use arrivals::Unseen;
 #[cfg(target_os = "linux")]
 mod scheduler;
 #[cfg(test)]
@@ -21,6 +23,7 @@ pub(crate) struct Connection {
     stalled: bool,
     blocked: bool,
     stall_epoch: u64,
+    arrivals: arrivals::Batch,
 }
 
 impl Connection {
@@ -62,6 +65,7 @@ impl Connection {
             stalled: false,
             blocked: false,
             stall_epoch: 0,
+            arrivals: Default::default(),
         }
     }
     fn draft(&self, id: &str, index: usize) -> Option<State> {
@@ -73,6 +77,10 @@ impl Connection {
             return None;
         }
         self.frame += 1;
+        if self.frame == 1 {
+            let size = w.viewport_size();
+            eprintln!("viewport,{},{}", size.width.as_f32(), size.height.as_f32());
+        }
         if !self.diagnostic {
             trace::live_frame(w, self.frame - 1);
             return None;
@@ -138,6 +146,7 @@ fn read_screen() {
 impl Shell {
     fn poll_live(&mut self, cx: &mut Context<Self>) {
         trace::poll_live();
+        self.read_tail(cx);
         while let Some(update) = self.live.as_mut().and_then(|l| l.client.next_update()) {
             match update {
                 Update::Saved(row, old) => self.saved(row, old, cx),
@@ -148,7 +157,7 @@ impl Shell {
                 }
                 Update::SaveFailed => self.save_failed(cx),
                 Update::Reset(rows) => self.reset_live(rows, cx),
-                Update::Insert(row) => self.insert_live(row, cx),
+                Update::Insert(row) => self.arrival(row, cx),
                 Update::Status(id, state) => self.status_live(&id, Some(state), cx),
                 Update::Acknowledged(id) => self.status_live(&id, None, cx),
                 Update::SignInRequired => self.set_link(Link::SignInRequired, cx),
@@ -234,6 +243,7 @@ impl Shell {
     fn clear_live(&mut self, cx: &mut Context<Self>) {
         let live = self.live.as_mut().unwrap();
         live.keys.clear();
+        live.arrivals = Default::default();
         live.pending.clear();
 
         self.messages.clear();
@@ -281,18 +291,22 @@ impl Shell {
             reactions: false,
         };
         for (&tab, view) in &mut self.views.timelines {
+            // Check before the splice makes the new row's height unknown.
+            let pinned = view.pinned();
             view.insert(tab, index, &msg, cx);
-            view.list.scroll_to_end();
+            if pinned {
+                view.list.scroll_to_end();
+            }
         }
         self.messages.push(msg);
         self.relabel(index);
         cx.notify();
     }
 
-    pub(super) fn visible_marker(&self, i: usize) -> Option<impl IntoElement + use<>> {
+    pub(super) fn visible_marker(&self, index: usize) -> Option<impl IntoElement + use<>> {
         let live = self.live.as_ref().filter(|l| l.client.measure)?;
         let frame = live.frame - usize::from(!live.diagnostic);
-        let id = live.keys.get(i.checked_sub(2000)?)?.1.clone();
+        let id = live.keys.get(index)?.1.clone();
         Some(
             canvas(
                 |_, _, _| (),

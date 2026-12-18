@@ -165,12 +165,13 @@ async fn only_advancing_events_extend_the_ready_session() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn deadline_after_partial_ack_replays_only_the_unresolved_suffix() -> Result<()> {
     let (mut worker, mut rx) = tests::worker(queue(&["first", "second", "third"])?);
     let outbox = worker.outbox.clone();
     let (client, mut peer) = pair().await;
     peer.send(frame(crate::Reply::Ready { cursor: 0 })).await?;
+    let started = Clock::now();
     let task = tokio::spawn(async move { worker.process(client, 1).await });
     assert!(matches!(rx.recv().await, Some(Update::Online(true))));
     for expected in ["first", "second", "third"] {
@@ -184,11 +185,15 @@ async fn deadline_after_partial_ack_replays_only_the_unresolved_suffix() -> Resu
     }))
     .await?;
     assert!(matches!(rx.recv().await, Some(Update::Acknowledged(_))));
-    let start = Clock::now();
+    // Keep real time while the blocking journal writes and partial Ack finish.
+    tokio::time::pause();
+    let acknowledged = Clock::now();
     sleep(Duration::from_secs(5)).await;
     peer.send(crate::Message::Pong(Default::default())).await?;
     assert!(task.await?.is_err());
-    assert_eq!(start.elapsed(), crate::READ_LIMIT);
+    let deadline = Clock::now();
+    assert!(deadline >= started + crate::READ_LIMIT);
+    assert!(deadline <= acknowledged + crate::READ_LIMIT + Duration::from_millis(1));
     let mut journal = outbox.lock().unwrap();
     journal.authorize()?;
     let later = Instant::now() + Duration::from_secs(1);

@@ -2,6 +2,7 @@ use super::*;
 
 pub(crate) struct Timeline {
     pub list: ListState,
+    pub(super) unseen: live::Unseen,
     pub rows: Vec<Row>,
     pub(super) shell: WeakEntity<Shell>,
     pub tick: FocusHandle,
@@ -63,6 +64,7 @@ impl Timeline {
         list.splice_focusable(0..0, rows.iter().map(|r| Some(r.focus.clone())));
         Self {
             list,
+            unseen: live::Unseen::default(),
             rows,
             shell: cx.weak_entity(),
             tick: cx.focus_handle().tab_stop(true),

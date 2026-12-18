@@ -130,15 +130,37 @@ impl Shell {
                 self.insert_live(row, cx);
             }
             (Some(Saving::Retry), Some(id)) => {
-                if let Some((index, _)) = live.pending.remove(&id) {
-                    live.pending.insert(row.id.clone(), (index, State::Queued));
-                    live.keys[index].1 = row.id;
-                    self.relabel(index);
-                }
+                self.move_retry(&id, row.id);
             }
             _ => return,
         }
         cx.notify();
+    }
+
+    // The journal appends a manual retry. Move the existing focus handle
+    // with it, retaining the stable UI IDs of every intervening message.
+    fn move_retry(&mut self, old: &str, id: String) {
+        let live = self.live.as_mut().unwrap();
+        let Some((index, _)) = live.pending.remove(old) else {
+            return;
+        };
+        let tail = live.keys.len() - 1;
+        for (position, _) in live.pending.values_mut() {
+            if *position > index {
+                *position -= 1;
+            }
+        }
+        live.pending.insert(id.clone(), (tail, State::Queued));
+        live.keys[index].1 = id;
+        live.keys[index..].rotate_left(1);
+        self.messages[index..].rotate_left(1);
+        for view in self.views.timelines.values_mut() {
+            view.rows[index..].rotate_left(1);
+            view.list.splice(index..index + 1, 0);
+            view.list
+                .splice_focusable(tail..tail, [Some(view.rows[tail].focus.clone())]);
+        }
+        self.relabel(tail);
     }
 
     pub(super) fn status_live(&mut self, id: &str, state: Option<State>, cx: &mut Context<Self>) {
@@ -247,9 +269,8 @@ impl Shell {
     }
 
     /// Shown beside the author name, where 01g keeps per-message metadata.
-    pub(in crate::chat) fn live_status(&self, tab: Tab, msg: &Message) -> Option<Div> {
+    pub(in crate::chat) fn live_status(&self, tab: Tab, index: usize) -> Option<Div> {
         let live = self.live.as_ref()?;
-        let index = msg.id.checked_sub(2000)?;
         let muted = |text| Some(tiny(text).text_color(c(t::TEXT_MUTED)));
         match live.delivery(index) {
             Delivery::Sent => None,

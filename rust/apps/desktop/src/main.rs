@@ -8,7 +8,14 @@ fn main() {
     }
     gpui_platform::application().run(|cx: &mut App| {
         init(cx);
-        let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
+        let height = if std::env::var_os("M0B_XVFB").is_some()
+            && std::env::var_os("M0B_MEASURE").is_some()
+        {
+            1800.
+        } else {
+            900.
+        };
+        let bounds = Bounds::centered(None, size(px(1440.), px(height)), cx);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),

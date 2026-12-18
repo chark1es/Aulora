@@ -299,6 +299,7 @@ impl Shell {
             .child(self.background(body, w, cx))
             .when_some(self.popup.as_ref(), |x, p| x.child(self.overlay(p, w, cx)))
             .child(self.live_region(w, cx))
+            .children(self.arrival_status())
             .when_some(self.feedback.toast, |x, message| {
                 x.child(Self::toast(message))
             })

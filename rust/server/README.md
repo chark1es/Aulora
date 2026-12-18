@@ -43,13 +43,16 @@ the committed digests. Missing binaries trigger a locked build unless
 `--strict` is set, which fails immediately. Debug binaries depend on build
 paths. On other hosts, including CI, `--local-capture mira` checks both
 archives and compares the executable hashes to the fresh local capture at
-HEAD. It does not establish binary identity with the capture host.
+HEAD. The latest local attempt must be complete. Its warnings and extra
+retries remain visible and need separate review for retention. This check
+does not establish binary identity with the capture host. Strict verification
+requires full history even with a local capture.
 
 The test uses a random schema
 and removes it on success. The harness refuses a database containing messages.
 It starts axum on loopback port 38124, generates a temporary certificate for
 127.0.0.1, and runs the TLS proxy on port 38443. It starts two real desktops
-on separate 1440 × 900 Xvfb screens. For existing dedicated Xvfb servers set
+on separate 1440 × 1800 Xvfb screens. For existing dedicated Xvfb servers set
 `M0B_DISPLAYS=:121,:122`. The observer stays connected throughout. Linux CI
 runs the same test against a Postgres container. After measurement a fresh
 WSS connection resumes at 999 and validates delivery of row 1,000. The
@@ -105,7 +108,9 @@ on PATH. Leave displays 267 and 268 free. Each Xvfb uses a private mount
 namespace and socket directory. Docker and psql run on CPUs 0 and 1 with
 GOMAXPROCS=1 for Docker. The [gate](../m0b/quiet.py) requires at most 1.2
 busy CPUs across a five-second sample within 160 seconds after building.
-Only CPUs 0 and 1, the pair used for the pinned clients, count. Sum the
+The same sample must pass the [whole-host load check](../m0b/README.md),
+which accounts for affinity and cgroup v2 CPU limits. Busy samples allow
+the build load to decay until the deadline. For CPUs 0 and 1 sum the
 busy fraction on each CPU using its own busy and total tick deltas from
 `/proc/stat`. Monotonic time schedules samples and limits admission.
 The gate cannot establish isolation of the desktops, server or Docker VM.
@@ -182,7 +187,11 @@ loads a fresh tail. A transport reconnect resumes at the last applied sequence.
 The [sync journal](../crates/sync/README.md) preserves enqueue order for
 one author on one profile. It pipelines current-epoch sends on the ordered
 connection. Old epochs and Checking block successors until resolved.
-Conflict is terminal. A new-ID resend joins the tail as a new message.
+Conflict is terminal. Try again moves the resend to the tail on both clients.
+While reading earlier rows, incoming messages preserve the scroll position.
+The New divider marks the first arrival. Use the count above the composer
+to jump to the latest message or scroll to the bottom to clear it. Incoming
+messages share one polite announcement per one-second batch.
 Each write starts its own 600–800 ms retry timer, including across reconnect.
 Welcome, session inactivity and each outstanding Send or Check have
 eight-second limits. During catch-up only cursor advances extend the

@@ -30,6 +30,7 @@ class Driver(unittest.IsolatedAsyncioTestCase):
     async def test_wait_for_last_screen_on_both_clients(self):
         import asyncio
         from run import drain_screens
+        from reduce import ViewportOverflow
 
         with TemporaryDirectory() as tmp:
             paths = [Path(tmp) / member for member in ("mira", "theo")]
@@ -38,7 +39,7 @@ class Driver(unittest.IsolatedAsyncioTestCase):
             screen = "screen,1,1,42,3\n"
             paths[0].write_text(prefix + paint + screen)
             paths[1].write_text(prefix)
-            with self.assertRaisesRegex(TimeoutError, "theo.*last.*unpainted"):
+            with self.assertRaisesRegex(ViewportOverflow, "theo.*unpainted.*last"):
                 await drain_screens(paths, {"last"}, .02)
             paths[1].write_text(prefix + paint + "screen,1,1,41,3\nscreen,1,1,42,")
             with self.assertRaisesRegex(TimeoutError, "theo.*last.*42"):
@@ -92,6 +93,37 @@ cpu2 500 0 0 0 0 0 0 0 0 0"""
         with patch("quiet.Path.read_text", return_value=rows):
             self.assertEqual(busy_cpus([(0, 0), (0, 0)], cpu_ticks()), 1.2)
 
+    def test_nested_quota_and_affinity_limit_capacity(self):
+        from unittest.mock import patch
+        from quiet import cpu_capacity
+
+        with TemporaryDirectory() as tmp, patch("quiet.os.sched_getaffinity", return_value={0, 1}):
+            root = Path(tmp)
+            (root / "a/b").mkdir(parents=True)
+            member = root / "membership"
+            member.write_text("0::/a/b")
+            (root / "a/b/cpu.max").write_text("max 100000")
+            self.assertEqual(cpu_capacity(root, member), 2)
+            (root / "a/cpu.max").write_text("150000 100000")
+            self.assertEqual(cpu_capacity(root, member), 1.5)
+
+    def test_admits_first_jointly_quiet_sample_after_build(self):
+        from unittest.mock import patch
+        from quiet import quiet_window
+        from provenance import verify_gate
+
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            with (patch("quiet.cpu_capacity", return_value=14),
+                  patch("quiet.os.getloadavg", side_effect=[(8.8,), (7,)]),
+                  patch("quiet.time.monotonic", side_effect=[0, 0, 5, 5, 10]),
+                  patch("quiet.time.sleep"),
+                  patch("quiet.cpu_ticks", side_effect=[[(0, 0)] * 2, [(0, 500)] * 2] * 2)):
+                environment = quiet_window(out)
+            self.assertEqual(environment["load1"], [8.8, 7])
+            (out / "build.json").write_text(json.dumps({"environment": environment}))
+            verify_gate(out, {"complete": True})
+
     def test_busy_host_vetoes_even_idle_client_cpus(self):
         from unittest.mock import patch
         from provenance import verify_gate
@@ -99,9 +131,9 @@ cpu2 500 0 0 0 0 0 0 0 0 0"""
 
         with TemporaryDirectory() as tmp:
             out = Path(tmp)
-            with (patch("quiet.os.cpu_count", return_value=14),
+            with (patch("quiet.cpu_capacity", return_value=14),
                   patch("quiet.os.getloadavg", return_value=(13, 0, 0)),
-                  patch("quiet.time.monotonic", side_effect=[0, 0, 5]),
+                  patch("quiet.time.monotonic", side_effect=[0, 0, 5, 156, 156, 160]),
                   patch("quiet.time.sleep"),
                   patch("quiet.cpu_ticks", side_effect=[[(0, 0)] * 2, [(0, 500)] * 2])):
                 with self.assertRaises(HostBusy):

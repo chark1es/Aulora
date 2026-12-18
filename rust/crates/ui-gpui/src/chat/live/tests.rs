@@ -1,3 +1,4 @@
+mod reading;
 use super::delivery::Delivery;
 use super::*;
 use core::prelude::v1::test;
@@ -10,8 +11,11 @@ struct Rig {
 
 impl Rig {
     fn new() -> Self {
-        let (mut cx, shell) = crate::tests::shell();
-        let (client, script) = Live::scripted("mira");
+        let (cx, shell) = crate::tests::shell();
+        Self::as_author("mira", cx, shell)
+    }
+    fn as_author(author: &str, mut cx: VisualTestContext, shell: Entity<Shell>) -> Self {
+        let (client, script) = Live::scripted(author);
         shell.update(&mut cx, |s, cx| {
             s.live = Some(Connection::start(client, cx));
             s.clear_live(cx);
@@ -189,6 +193,7 @@ fn screenshot_states() {
     let (queued, body) = script.sent().unwrap();
     capture(&mut cx, window, "connecting", &mut |_| {});
     script.push(Update::Online(true));
+    reading::screenshots(&mut cx, window, &mut script);
     script.push(Update::Reset(history.to_vec()));
     let mut confirmed = row(4, "mira", &body);
     confirmed.id = queued;

@@ -133,8 +133,8 @@ class Evidence(unittest.TestCase):
         from unittest.mock import patch
 
         import reduce
-        sender = {"insert": [["id", "1", "0"]]}
-        receiver = {"entry": [], "ack": [], "insert": [["id", "1", "1"]]}
+        sender = {"viewport": [["1440", "1800"]], "insert": [["id", "1", "0"]]}
+        receiver = {"viewport": sender["viewport"], "entry": [], "ack": [], "insert": [["id", "1", "1"]]}
         with (patch("reduce.fixture", return_value=["id"]),
               patch("reduce.records", side_effect=[sender, receiver] * 3) as logs,
               patch("reduce.displays", return_value={"id": (42,)}) as joins,
@@ -180,6 +180,17 @@ class Evidence(unittest.TestCase):
             self.assertFalse(any(Path(tmp).glob("*/report.json")))
             with self.assertRaises(ValueError):
                 reference(a, a, "theo")
+
+    def test_strict_requires_history_and_local_capture_needs_a_completed_attempt(self):
+        from unittest.mock import patch
+        import provenance
+
+        with patch("provenance.git", return_value="true"), self.assertRaisesRegex(ValueError, "full Git history"):
+            provenance.verify_inputs("a" * 40, "a" * 40, strict=True)
+        with (patch("provenance.clean_revision", return_value="b" * 40),
+              patch("provenance.attempts", return_value=[]),
+              self.assertRaisesRegex(ValueError, "no complete local capture for mira")):
+            provenance.verify_run("mira", local=True)
 
     def test_manifest_and_clean_worktree(self):
         from unittest.mock import patch
