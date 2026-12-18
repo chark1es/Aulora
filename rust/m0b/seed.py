@@ -19,7 +19,9 @@ async def ready(process=None):
     try:
         async with asyncio.timeout(20), aiohttp.ClientSession() as client:
             while True:
-                require(process is None or process.returncode is None, "axum exited before readiness")
+                if process is not None:
+                    code = process.returncode if isinstance(process, asyncio.subprocess.Process) else process.poll()
+                    require(code is None, "axum exited before readiness")
                 try:
                     async with client.get(UPSTREAM + "/health", allow_redirects=False) as response:
                         if response.status == 200 and await response.text() == "ready":

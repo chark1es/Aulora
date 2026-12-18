@@ -1,9 +1,11 @@
 """Exercise a real Live worker through stalled and severed TLS sessions."""
 import asyncio
+import json
 import os
 import tempfile
 import time
 from contextlib import ExitStack
+from itertools import pairwise
 from pathlib import Path
 
 from aiohttp import web
@@ -60,8 +62,6 @@ class FaultProxy(Proxy):
 
 
 async def test_resume(tmp, stack):
-    import json
-
     cert, key, tokens = await provision(tmp, stack)
     env = dict(os.environ, M0B_MEMBER="mira", M0B_STATE=str(tmp), M0B_TOKEN=tokens["mira"],
                M0B_ORIGIN=ORIGIN, M0B_CA=str(cert))
@@ -75,7 +75,7 @@ async def test_resume(tmp, stack):
                 await client.wait()
         times = proxy.connections
         require(len(times) == 5, "wrong reconnect count")
-        require(all(8 <= b-a < 11 for a, b in zip(times[:3], times[1:])), "unbounded read")
+        require(all(8 <= b-a < 11 for a, b in pairwise(times[:4])), "unbounded read")
         require(time.monotonic() - times[3] < 4, "slow resume")
         batch = list(map(json.loads, proxy.batch))
         require(proxy.retries == batch, "retry order or payload changed")

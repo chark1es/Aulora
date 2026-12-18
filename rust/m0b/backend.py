@@ -2,7 +2,7 @@
 import asyncio
 import os
 import re
-import subprocess
+import shutil
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -23,9 +23,21 @@ done
 """
 
 
-def postgres(container):
-    return subprocess.check_output(["docker", "exec", container, "sh", "-c", PG_TASKS],
-                                   text=True, timeout=4).splitlines()
+async def docker(*args):
+    binary = shutil.which("docker")
+    if not binary:
+        raise RuntimeError("Docker unavailable")
+    proc = await asyncio.create_subprocess_exec(
+        binary, *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    try:
+        stdout, errors = await asyncio.wait_for(proc.communicate(), 20)
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
+    if proc.returncode:
+        raise RuntimeError(f"Docker {args[0]} failed")
+    return stdout, errors
 
 
 def server_tasks(pid):
@@ -60,7 +72,11 @@ async def database(out):
 async def scheduler(out, container):
     with (out / "pg-tasks.csv").open("w") as log:
         while True:
-            for row in await asyncio.to_thread(postgres, container):
+            data, _ = await docker("exec", container, "sh", "-c", PG_TASKS)
+            rows = data.decode().splitlines()
+            if not rows:
+                raise RuntimeError("missing Postgres scheduler counters")
+            for row in rows:
                 print(f"{time.monotonic_ns()},postgres,{row}", file=log)
             log.flush()
             await asyncio.sleep(.5)
@@ -80,10 +96,9 @@ async def stderr(stream, tmp, out):
                 raw.write(line)
 
 
-def pg_logs(out, container, since):
-    with (out / "postgres.log").open("wb") as raw:
-        subprocess.run(["docker", "logs", "--timestamps", "--since", since, container],
-                       check=True, stdout=raw, stderr=subprocess.STDOUT)
+async def pg_logs(out, container, since):
+    data, errors = await docker("logs", "--timestamps", "--since", since, container)
+    (out / "postgres.log").write_bytes(data + errors)
     with (out / "postgres.csv").open("w") as log:
         for line in (out / "postgres.log").read_text().splitlines():
             match = re.search(r"duration: ([0-9.]+) ms|checkpoint (starting|complete)|"
@@ -95,7 +110,9 @@ def pg_logs(out, container, since):
 @asynccontextmanager
 async def monitoring(server, tmp, out):
     container = os.environ.get("M0B_PG_CONTAINER")
-    since = str(int(time.time()))
+    if container and not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", container):
+        raise ValueError("invalid Postgres container name")
+    since = str(time.time())
     try:
         async with asyncio.TaskGroup() as tasks:
             reader = tasks.create_task(stderr(server.stderr, tmp, out))
@@ -110,4 +127,4 @@ async def monitoring(server, tmp, out):
                 reader.cancel()
     finally:
         if container:
-            await asyncio.to_thread(pg_logs, out, container, since)
+            await pg_logs(out, container, since)
