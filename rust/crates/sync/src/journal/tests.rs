@@ -208,7 +208,7 @@ async fn sockets() -> Result<(crate::Socket, crate::Socket)> {
     ))
 }
 
-fn worker(journal: Journal) -> (crate::Worker, tokio::sync::mpsc::Receiver<Update>) {
+pub(super) fn worker(journal: Journal) -> (crate::Worker, tokio::sync::mpsc::Receiver<Update>) {
     let (tx, rx) = tokio::sync::mpsc::channel(8);
     let worker = crate::Worker {
         tx,
@@ -237,10 +237,8 @@ async fn unwritable_profile_reports_purge_failure_and_blocks_in_process() -> Res
     let mut j = open()?;
     assert!(!j.denied);
     j.authorize()?;
-    assert!(
-        matches!(&j.due(8)?.unwrap()[..], [Command::Send(old), Command::Send(offline)]
-        if old.epoch == 7 && old.body == "own draft" && offline.epoch == 8)
-    );
+    assert!(matches!(&j.due(8)?.unwrap()[..], [Command::Send(old)]
+        if old.epoch == 7 && old.body == "own draft"));
     drop(j);
     fs::remove_dir_all(dir)?;
     Ok(())

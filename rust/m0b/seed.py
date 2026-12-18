@@ -7,12 +7,13 @@ from hashlib import sha256
 from pathlib import Path
 
 import aiohttp
+from quiet import client as pinned_client
 from proxy import UPSTREAM, require
 
 
 def sql(query):
-    return subprocess.check_output(["psql", "-d", os.environ["DATABASE_URL"], "-XAt", "-v",
-                                   "ON_ERROR_STOP=1", "-c", query], text=True).splitlines()
+    return subprocess.check_output(pinned_client(["psql", "-d", os.environ["DATABASE_URL"], "-XAt", "-v",
+                                   "ON_ERROR_STOP=1", "-c", query]), text=True).splitlines()
 
 
 async def ready(process=None):

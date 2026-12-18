@@ -1,5 +1,6 @@
 """Exercise a real Live worker through stalled and severed TLS sessions."""
 import asyncio
+import io
 import json
 import os
 import tempfile
@@ -8,7 +9,7 @@ from contextlib import ExitStack
 from itertools import pairwise
 from pathlib import Path
 
-from aiohttp import web
+from aiohttp import WSMsgType, web
 from proxy import ORIGIN, UPSTREAM, Proxy, ingress, require
 from run import launch, provision
 from seed import sql
@@ -20,6 +21,7 @@ class FaultProxy(Proxy):
         self.connections = []
         self.batch = []
         self.retries = []
+        self.pongs = 0
 
     async def sync(self, request):
         self.connections.append(time.monotonic())
@@ -39,43 +41,76 @@ class FaultProxy(Proxy):
                     await socket.send_json(frame)
                     if frame["type"] == "Ready":
                         break
-            if attempt == 4:
+            if attempt == 3:
+                await self.stall(socket)
+            elif attempt == 4:
                 await self.cut(socket, server)
                 request.transport.abort()
             else:
-                # No Welcome, no Ready, then no session frames (even Pong).
+                # No Welcome, then no Ready.
                 await asyncio.sleep(11)
         return socket
 
+    async def stall(self, socket):
+        async for msg in socket:
+            if msg.type == WSMsgType.PING:
+                await socket.pong(msg.data)
+                self.pongs += 1
+                continue
+            frame = json.loads(msg.data)
+            if len(self.ids) < 8 and frame["id"] not in self.ids:
+                self.bodies[frame["id"]] = f"resume-{len(self.ids)}"
+                self.ids.add(frame["id"])
+            self.attempt(frame)
+
     async def cut(self, socket, server):
-        self.batch = [await socket.receive_str() for _ in range(8)]
-        for text in self.batch[:3]:
-            await server.send_str(text)
-        while (await server.receive_json())["type"] != "Ack":
-            pass
+        self.batch = [await socket.receive_json() for _ in range(8)]
+        for frame in self.batch:
+            self.attempt(frame)
+        for frame in self.batch[:3]:
+            await server.send_json(frame)
+        while True:
+            frame = await server.receive_json()
+            if frame["type"] == "Ack":
+                self.drop(frame)
+                return
 
     def attempt(self, frame):
-        self.retries.append(frame)
-
-    def drop(self, frame):
-        return False
+        super().attempt(frame)
+        if len(self.connections) >= 5:
+            self.retries.append(frame)
 
 
 async def test_resume(tmp, stack):
     cert, key, tokens = await provision(tmp, stack)
     env = dict(os.environ, M0B_MEMBER="mira", M0B_STATE=str(tmp), M0B_TOKEN=tokens["mira"],
                M0B_ORIGIN=ORIGIN, M0B_CA=str(cert))
-    async with ingress([], None, cert, key, factory=FaultProxy) as proxy:
+    async with ingress([], io.StringIO(), cert, key, factory=FaultProxy) as proxy:
         client = launch(stack, ["target/debug/examples/resume"], env=env)
         require(await asyncio.to_thread(client.wait, timeout=35) == 0, "resume failed")
         times = proxy.connections
         require(len(times) == 5, "wrong reconnect count")
         require(all(8 <= b-a < 11 for a, b in pairwise(times[:4])), "unbounded read")
         require(time.monotonic() - times[3] < 4, "slow resume")
-        batch = list(map(json.loads, proxy.batch))
+        proxy.verify()
+        require(proxy.pongs > 0, "pending send never exercised Pong")
+        batch = proxy.batch
         require(proxy.retries == batch, "retry order or payload changed")
         rows = sql("SELECT seq, operation, body FROM messages ORDER BY seq")
         require(rows == [f"{i+1}|{row['id']}|resume-{i}" for i, row in enumerate(batch)], "bad storage")
+
+    await epoch_change(tmp, stack, env, cert, key)
+
+
+async def epoch_change(tmp, stack, env, cert, key):
+    entries = [{"cmd": {"id": name, "body": name, "epoch": epoch}, "state": "Queued"}
+               for name, epoch in (("older", 1), ("newer", 0))]
+    (tmp / "mira.json").write_text(json.dumps([ORIGIN, entries]))
+    async with ingress([], None, cert, key, manual=True):
+        client = launch(stack, ["target/debug/examples/resume", "epoch"], env=env)
+        require(await asyncio.to_thread(client.wait, timeout=12) == 0, "epoch recovery failed")
+    rows = sql("SELECT seq, operation FROM messages WHERE seq > 8 ORDER BY seq")
+    require(rows == ["9|older", "10|newer"], "epoch change reordered the journal")
 
 
 if __name__ == "__main__":

@@ -20,6 +20,7 @@ from observer import observe
 from provenance import BINARIES, build_manifest, clean_revision, record
 from proxy import ORIGIN, ingress, require
 from reduce import TAGS, calibrate, direction, records, report, samples, write
+from quiet import client, displays, quiet_window
 from seed import ready, seed, sql
 
 
@@ -49,7 +50,7 @@ def docker(*args):
     binary = shutil.which("docker")
     require(binary, "Docker unavailable")
     with ExitStack() as stack:
-        process = launch(stack, [binary, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        process = launch(stack, client([binary, *args]), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         result = process.communicate(timeout=20)
         require(process.returncode == 0, f"Docker {args[0]} failed")
         return result
@@ -216,7 +217,7 @@ def isolated_display(timeout=180):
 
 
 @isolated_display()
-def diagnostic(sender):
+def diagnostic(sender, quiet=False):
     root = series(clean_revision(), sender)
     output = fresh(root)
     print(f"Attempt directory {output}", flush=True)
@@ -224,6 +225,9 @@ def diagnostic(sender):
         manifest = build_manifest(output)
         with tempfile.TemporaryDirectory() as directory, ExitStack() as resources:
             try:
+                if quiet:
+                    displays(resources, Path(directory), launch)
+                    manifest["environment"] = quiet_window()
                 asyncio.run(run(Path(directory), resources, output, sender, manifest))
             except Exception:
                 for member in ("mira", "theo"):
@@ -245,10 +249,11 @@ if __name__ == "__main__":
     mode.add_argument("--native", type=Path, metavar="INSTRUMENTED_DESKTOP")
     mode.add_argument("--diagnostic", action="store_true", help="local Xvfb only (default)")
     parser.add_argument("--sender", choices=["mira", "theo"], default="mira")
+    parser.add_argument("--quiet-host", action="store_true")
     args = parser.parse_args()
     if args.native:
         native(args.native, args.sender)
     elif args.reference:
         reference(*args.reference, args.sender)
     else:
-        diagnostic(args.sender)
+        diagnostic(args.sender, args.quiet_host)

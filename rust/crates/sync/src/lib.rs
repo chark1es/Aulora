@@ -7,15 +7,19 @@ use anyhow::{Result, bail, ensure};
 use aulora_protocol::{Command, Reply, Send};
 pub use aulora_protocol::{MAX_BODY, Row};
 use futures_util::{SinkExt, StreamExt};
-use network::{Endpoint, Socket};
+use network::Endpoint;
+#[cfg(test)]
+use network::Socket;
 use std::{
     sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::{
     sync::mpsc,
     time::{sleep, timeout},
 };
+use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 
 pub fn now() -> u64 {
@@ -179,8 +183,11 @@ struct Worker {
     measure: bool,
 }
 
-async fn write(ws: &mut Socket, cmd: Command) -> Result<()> {
-    let text = serde_json::to_string(&cmd)?;
+async fn write(
+    ws: &mut WebSocketStream<impl AsyncRead + AsyncWrite + Unpin>,
+    cmd: &Command,
+) -> Result<()> {
+    let text = serde_json::to_string(cmd)?;
     timeout(Duration::from_secs(3), ws.send(Message::Text(text.into()))).await??;
     Ok(())
 }
@@ -189,13 +196,18 @@ const READ_LIMIT: Duration = Duration::from_secs(8);
 
 fn refresh_deadline(ready: bool, msg: &Option<Reply>, outbox: &Outbox) -> bool {
     if !ready {
-        return matches!(msg, Some(Reply::Ready { .. }));
+        return matches!(
+            msg,
+            Some(Reply::Ready { .. } | Reply::Snapshot { .. } | Reply::Event(_))
+        );
     }
     // An ingress may answer Ping itself while the upstream is stalled.
     msg.is_some() || !outbox.lock().unwrap().awaiting_reply()
 }
 
-async fn read(ws: &mut Socket) -> Result<Option<Reply>> {
+async fn read(
+    ws: &mut WebSocketStream<impl AsyncRead + AsyncWrite + Unpin>,
+) -> Result<Option<Reply>> {
     match ws.next().await {
         Some(Ok(Message::Text(text))) => Ok(Some(serde_json::from_str(&text)?)),
         Some(Ok(Message::Pong(_))) => Ok(None),
@@ -279,7 +291,7 @@ impl Worker {
         ensure!(author == endpoint.author && epoch > 0);
         write(
             &mut ws,
-            Command::Subscribe {
+            &Command::Subscribe {
                 cursor: self.cursor,
             },
         )
@@ -287,42 +299,65 @@ impl Worker {
         self.process(ws, epoch).await
     }
 
-    async fn process(&mut self, mut ws: Socket, epoch: i64) -> Result<()> {
+    async fn process<S: AsyncRead + AsyncWrite + Unpin>(
+        &mut self,
+        mut ws: WebSocketStream<S>,
+        epoch: i64,
+    ) -> Result<()> {
         let mut tick = tokio::time::interval(Duration::from_millis(20));
         // The absolute deadline survives cancellation of read() by outbox ticks.
         let mut deadline = tokio::time::Instant::now() + READ_LIMIT;
-        let mut pinged = false;
-        let mut ready = false;
+        let (mut pinged, mut ready) = (false, false);
         let mut failures = 0;
         let mut retry = Duration::from_millis(100);
         loop {
-            tokio::select! {
-                _=tokio::time::sleep_until(deadline)=>bail!("session read timed out"),
-                _=tokio::time::sleep_until(deadline - READ_LIMIT / 2), if ready && !pinged=>{
-                    timeout(Duration::from_secs(3), ws.send(Message::Ping(Default::default()))).await??;
-                    pinged = true;
-                }
-                msg=read(&mut ws)=>{
-                    let msg = msg?;
-                    if refresh_deadline(ready, &msg, &self.outbox) {
-                        deadline = tokio::time::Instant::now() + READ_LIMIT;
-                        pinged = false;
+            let limit = deadline;
+            ensure!(tokio::time::Instant::now() < limit, "session timed out");
+            let work = async {
+                tokio::select! {
+                    _=tokio::time::sleep_until(deadline - READ_LIMIT / 2), if ready && !pinged=>{
+                        timeout(Duration::from_secs(3), ws.send(Message::Ping(Default::default()))).await??;
+                        pinged = true;
                     }
-                    let Some(msg) = msg else {continue};
-                    if !self.handle(msg, &mut ready).await? {return Ok(())}
-                },
-                _=tick.tick(), if ready=>{
-                    let Some(commands)=self.prepare(epoch,&mut failures).await? else {
-                        tick.reset_after(retry);
-                        retry = (retry * 2).min(Duration::from_secs(5));
-                        continue;
-                    };
-                    retry = Duration::from_millis(100);
-                    for command in commands { write(&mut ws,command).await?; }
+                    msg=read(&mut ws)=>{
+                        let msg = msg?;
+                        if refresh_deadline(ready, &msg, &self.outbox) {
+                            deadline = tokio::time::Instant::now() + READ_LIMIT;
+                            pinged = false;
+                        }
+                        if let Some(msg) = msg {
+                            return self.handle(msg, &mut ready).await;
+                        }
+                    },
+                    _=tick.tick(), if ready=>{
+                        let Some(commands)=self.prepare(epoch,&mut failures).await? else {
+                            tick.reset_after(retry);
+                            retry = (retry * 2).min(Duration::from_secs(5));
+                            return Ok(true);
+                        };
+                        retry = Duration::from_millis(100);
+                        self.send_batch(&mut ws, commands).await?;
+                    }
+                    _=self.tx.closed()=>return Ok(false),
                 }
-                _=self.tx.closed()=>return Ok(()),
+                Ok(true)
+            };
+            if !tokio::time::timeout_at(limit, work).await?? {
+                return Ok(());
             }
         }
+    }
+
+    async fn send_batch(
+        &self,
+        ws: &mut WebSocketStream<impl AsyncRead + AsyncWrite + Unpin>,
+        commands: Vec<Command>,
+    ) -> Result<()> {
+        for command in commands {
+            write(ws, &command).await?;
+            self.outbox.lock().unwrap().sent(&command, Instant::now());
+        }
+        Ok(())
     }
 
     async fn handle(&mut self, msg: Reply, ready: &mut bool) -> Result<bool> {

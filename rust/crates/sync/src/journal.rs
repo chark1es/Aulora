@@ -22,14 +22,15 @@ struct Entry {
     cmd: Send,
     state: State,
     #[serde(skip)]
-    sent: bool,
+    retry_at: Option<Instant>,
+    #[serde(skip)]
+    sent_here: bool,
 }
 
 pub struct Journal {
     path: PathBuf,
     origin: String,
     entries: Vec<Entry>,
-    retry: Option<Instant>,
     denied: bool,
     lock: fs::File,
     replace_pending: bool,
@@ -98,7 +99,6 @@ impl Journal {
             origin,
             entries,
             denied,
-            retry: None,
             lock,
             replace_pending: false,
             sync_pending: false,
@@ -219,6 +219,7 @@ impl Journal {
     pub fn enqueue(&mut self, id: String, body: String, replace: Option<&str>) -> Result<Storage> {
         ensure!(!self.denied);
         let mut next = self.entries.clone();
+        let mut position = next.len();
         if let Some(old) = replace {
             let index = next
                 .iter()
@@ -232,15 +233,20 @@ impl Journal {
                 })
                 .ok_or_else(|| anyhow::anyhow!("invalid retry"))?;
             next.remove(index);
+            position = if old == id { index } else { next.len() };
         }
         ensure!(next.len() < 32 && !next.iter().any(|e| e.cmd.id == id));
         // Zero is local only. Bind a server epoch durably before first transmission.
         let cmd = Send { id, body, epoch: 0 };
-        next.push(Entry {
-            cmd,
-            state: State::Queued,
-            sent: false,
-        });
+        next.insert(
+            position,
+            Entry {
+                cmd,
+                state: State::Queued,
+                retry_at: None,
+                sent_here: false,
+            },
+        );
         self.publish(next)?;
         Ok(if self.finish_sync().is_ok() {
             Storage::Synced
@@ -276,7 +282,7 @@ impl Journal {
     }
 
     pub fn awaiting_reply(&self) -> bool {
-        self.entries.iter().any(|entry| entry.sent)
+        self.entries.iter().any(|entry| entry.sent_here)
     }
 
     pub fn due(&mut self, epoch: i64) -> Result<Option<Vec<Command>>> {
@@ -294,26 +300,42 @@ impl Journal {
             }
             self.save(next)?;
         }
-        Ok(Some(self.batch(Instant::now())))
+        Ok(Some(self.batch(epoch, Instant::now())))
     }
 
-    // New operations leave immediately. All outstanding retries share one
-    // deadline, so a later operation cannot overtake an earlier retry.
-    fn batch(&mut self, now: Instant) -> Vec<Command> {
-        let resend = self.retry.is_none_or(|deadline| now >= deadline);
+    // Current-epoch sends pipeline on one ordered socket. On reconnect,
+    // replay the prefix first, even if its retry timer hasn't elapsed.
+    fn batch(&self, epoch: i64, now: Instant) -> Vec<Command> {
         let mut commands = Vec::new();
-        for e in self.entries.iter_mut().filter(|e| resend || !e.sent) {
-            commands.push(match e.state {
-                State::Queued => Command::Send(e.cmd.clone()),
-                State::Checking => Command::Check(e.cmd.clone()),
-                _ => continue,
-            });
-            e.sent = true;
-        }
-        if resend && !commands.is_empty() {
-            self.retry = Some(now + Duration::from_millis(rand::random_range(600..800)));
+        for entry in &self.entries {
+            if entry.state == State::Failed {
+                continue;
+            }
+            let barrier = entry.state != State::Queued || entry.cmd.epoch != epoch;
+            if entry.retry_at.is_none_or(|at| now >= at) {
+                commands.push(match entry.state {
+                    State::Queued => Command::Send(entry.cmd.clone()),
+                    State::Checking => Command::Check(entry.cmd.clone()),
+                    _ => break,
+                });
+            } else if !entry.sent_here {
+                break;
+            }
+            if barrier {
+                break;
+            }
         }
         commands
+    }
+
+    pub fn sent(&mut self, command: &Command, now: Instant) {
+        let (Command::Send(cmd) | Command::Check(cmd)) = command else {
+            return;
+        };
+        if let Some(entry) = self.entries.iter_mut().find(|e| e.cmd.id == cmd.id) {
+            entry.sent_here = true;
+            entry.retry_at = Some(now + Duration::from_millis(rand::random_range(600..800)));
+        }
     }
 
     pub fn resolve(&mut self, id: &str, state: Option<State>) -> bool {
@@ -330,15 +352,13 @@ impl Journal {
                 return false;
             }
             self.entries[i].state = state;
-            self.entries[i].sent = false;
+            self.entries[i].sent_here = false;
+            self.entries[i].retry_at = None;
         } else {
             self.entries.remove(i);
         }
         // Keep the server's decision in memory. On failure due() backs off
         // and retries the journal replacement or sync before the next send.
-        if !self.awaiting_reply() {
-            self.retry = None;
-        }
         self.replace_pending = true;
         if let Err(error) = self.finish_sync() {
             eprintln!("Could not persist outbox decision: {error:#}");
@@ -387,7 +407,9 @@ impl Journal {
     }
 
     pub fn authorize(&mut self) -> Result<()> {
-        self.retry = None;
+        for entry in &mut self.entries {
+            entry.sent_here = false;
+        }
         if self.denied {
             // Only a denial observed here or recovered from disk triggers this reset.
             self.save(Vec::new())?;

@@ -34,3 +34,26 @@ class Driver(unittest.IsolatedAsyncioTestCase):
             sender.write_text("entry,m0b-v12-0033,42\ndriver-error,outbox full\n")
             with self.assertRaisesRegex(RuntimeError, "workload driver failed"):
                 await wait_for(lambda: False, 1, sender)
+
+
+class Archives(unittest.TestCase):
+    def test_rewritten_ledger_and_zip_fail(self):
+        from shutil import copytree
+        from zipfile import ZipFile
+        from provenance import ROOT, REPORT, verify_series
+
+        root = ROOT / REPORT
+        ledger = json.loads((root / "attempts.json").read_text())
+        revision = next(rev for rev in ledger if rev.startswith("10b4e6c8"))
+        trials = ledger[revision]["mira"]
+        path = Path("supplemental") / revision[:8] / "mira"
+        with TemporaryDirectory() as tmp:
+            dest = Path(tmp)
+            copytree(root / path, dest / path)
+            verify_series(dest, revision, "mira", trials, False)
+            with self.assertRaisesRegex(ValueError, "ledger mismatch"):
+                verify_series(dest, revision, "mira", trials | {"retained": 1}, False)
+            with ZipFile(dest / path / "1/traces.zip", "a") as archive:
+                archive.writestr("extra.csv", "extra")
+            with self.assertRaisesRegex(ValueError, "digest mismatch"):
+                verify_series(dest, revision, "mira", trials, False)

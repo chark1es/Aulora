@@ -6,7 +6,9 @@ import subprocess
 from hashlib import sha256
 from pathlib import Path
 
-from attempts import attempts, series
+from attempts import attempts, describe, series, summarize
+from zipfile import ZipFile
+from quiet import SETUP
 from contention import verify_contention
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -64,6 +66,8 @@ def record(out, manifest=None):
         raise ValueError("build changed during capture")
     build = {"commit": revision, "binaries": actual, "evidence": evidence(out),
              "manifest_sha256": digest(out / "cargo.json")}
+    if "environment" in manifest:
+        build["environment"] = manifest["environment"]
     (out / "build.json").write_text(json.dumps(build, indent=2) + "\n")
 
 
@@ -107,6 +111,76 @@ def verify_executables(expected, strict=False):
         raise ValueError("diagnostic executable digest mismatch")
 
 
+def archived_digest(out):
+    with ZipFile(out / "traces.zip") as archive:
+        names = archive.namelist()
+        if len(set(names)) != len(names) or any(not re.fullmatch(r"[a-z-]+[.]csv", n) for n in names):
+            raise ValueError("unexpected archive member")
+        return {name: sha256(archive.read(name)).hexdigest() for name in names}
+
+
+def verify_trial(out, revision, sender, current):
+    build = json.loads((out / "build.json").read_text())
+    manifest = json.loads((out / "cargo.json").read_text())
+    check_manifest(build, manifest)
+    if build["commit"] != revision or digest(out / "cargo.json") != build["manifest_sha256"]:
+        raise ValueError("wrong trial build")
+    if current:
+        setup = build["environment"]
+        if not SETUP.items() <= setup.items() or not 0 <= setup["busy_cpus"] <= SETUP["limit_busy_cpus"]:
+            raise ValueError("wrong quiet-host procedure")
+    report = json.loads((out / "report.json").read_text())
+    if report["sender"] != sender or report["diagnostic"] is not True:
+        raise ValueError("wrong trial direction")
+    actual = (archived_digest(out) | {"report.json": digest(out / "report.json")}
+              if (out / "traces.zip").exists() else evidence(out))
+    if actual != build["evidence"]:
+        raise ValueError("trial digest mismatch")
+    return manifest
+
+
+def verify_series(root, revision, sender, ledger, current):
+    directory = root / "supplemental" / revision[:8] / sender
+    by_number = {int(path.name): path for path in attempts(directory)}
+    if current:
+        retained = ledger["retained"]
+        if retained in by_number or not retained or ledger["total"] < 3:
+            raise ValueError("invalid retained trial")
+        by_number[retained] = root / sender
+    rows = []
+    for number, out in sorted(by_number.items()):
+        if number != len(rows) + 1:
+            raise ValueError("missing trial")
+        row = describe(out, number)
+        if row["complete"]:
+            if out.parent == directory and not (out / "traces.zip").is_file():
+                raise ValueError("missing supplemental archive")
+            verify_trial(out, revision, sender, current)
+        elif archived_digest(out) != json.loads((out / "traces.json").read_text()):
+            raise ValueError("failed trial digest mismatch")
+        rows.append(row)
+    if summarize(rows) != ledger:
+        raise ValueError("trial ledger mismatch")
+
+
+def verify_ledger(root, current):
+    ledger = json.loads((root / "attempts.json").read_text())
+    if current not in ledger:
+        raise ValueError("missing capture revision")
+    folders = {p.name for p in (root / "supplemental").iterdir() if p.is_dir()}
+    if folders != {"contended", "interrupted"} | {rev[:8] for rev in ledger}:
+        raise ValueError("unregistered supplemental series")
+    for revision, directions in ledger.items():
+        if not re.fullmatch("[0-9a-f]{40}", revision) or set(directions) != {"mira", "theo"}:
+            raise ValueError("invalid trial series")
+        for sender, trials in directions.items():
+            verify_series(root, revision, sender, trials, revision == current)
+    stress = root / "supplemental/contended"
+    verify_trial(stress, json.loads((stress / "build.json").read_text())["commit"], "theo", False)
+    if git("diff", "--name-only", "f2b66c39", "--", REPORT + "/supplemental/interrupted"):
+        raise ValueError("historical partial traces changed")
+
+
 def verify(strict=False, local_capture=None):
     manifest = verify_run("mira", strict=strict)
     if manifest != verify_run("theo", strict=strict):
@@ -120,6 +194,8 @@ def verify(strict=False, local_capture=None):
                 or git("diff", "--name-only", base, "HEAD", "--", *paths)
                 or git("ls-files", "--others", "--exclude-standard", "--", *paths)):
             raise ValueError(f"stale M0b evidence since {base}")
+    if strict:
+        verify_ledger(ROOT / REPORT, revision)
     if local_capture:
         # A different build host cannot reproduce path-dependent debug binaries.
         manifest = verify_run(local_capture, local=True, strict=False)

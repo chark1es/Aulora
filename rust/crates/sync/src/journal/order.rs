@@ -1,31 +1,139 @@
 use super::*;
 
-#[test]
-fn retries_share_a_deadline_and_reconnect_drains_in_order() -> Result<()> {
-    let dir = tests::profile();
-    let mut j = Journal::open(&dir, "https://fixture.test".into(), "mira")?;
-    let ids = ["third", "first", "second"];
+fn queue(ids: &[&str]) -> Result<Journal> {
+    let mut journal = Journal::open(&tests::profile(), "https://fixture.test".into(), "mira")?;
     for id in ids {
-        j.enqueue(id.into(), id.into(), None)?;
-        assert_eq!(j.due(1)?.unwrap().len(), 1);
+        journal.enqueue(id.to_string(), id.to_string(), None)?;
     }
-    let order = |commands: Vec<Command>| {
-        commands
-            .into_iter()
-            .map(|cmd| {
-                let Command::Send(send) = cmd else {
-                    panic!("expected send")
-                };
-                send.id
-            })
-            .collect::<Vec<_>>()
-    };
-    let deadline = j.retry.unwrap();
-    assert!(j.batch(deadline - Duration::from_nanos(1)).is_empty());
-    assert_eq!(order(j.batch(deadline)), ids);
-    assert_eq!(order(j.batch(deadline + Duration::from_millis(801))), ids);
+    Ok(journal)
+}
+
+fn ids(commands: &[Command]) -> Vec<&str> {
+    commands
+        .iter()
+        .map(|cmd| match cmd {
+            Command::Send(send) => send.id.as_str(),
+            _ => panic!("expected send"),
+        })
+        .collect()
+}
+
+#[test]
+fn retries_age_from_each_write_and_reconnect_waits_for_the_prefix() -> Result<()> {
+    let mut j = queue(&["z", "a", "b"])?;
+    let batch = j.due(1)?.unwrap();
+    let start = Instant::now();
+    for (i, command) in batch.iter().enumerate() {
+        j.sent(command, start + Duration::from_millis(i as u64 * 500));
+    }
+    assert!(j.resolve("a", None));
+    let deadline = j.entries[0].retry_at.unwrap();
+    assert!(j.batch(1, start + Duration::from_millis(599)).is_empty());
+    assert_eq!(ids(&j.batch(1, deadline)), ["z"]);
     j.authorize()?;
-    assert_eq!(order(j.due(1)?.unwrap()), ids);
-    fs::remove_dir_all(dir)?;
+    assert!(j.batch(1, deadline - Duration::from_nanos(1)).is_empty());
+    assert_eq!(ids(&j.batch(1, deadline)), ["z"]);
+    assert_eq!(ids(&j.batch(1, start + Duration::from_secs(2))), ["z", "b"]);
+    Ok(())
+}
+
+#[test]
+fn history_blocks_until_same_id_retry_and_conflict_resend_is_new() -> Result<()> {
+    let mut j = queue(&["failed", "old"])?;
+    j.due(1)?;
+    j.enqueue("new".into(), "new".into(), None)?;
+    assert!(j.resolve("failed", Some(State::Failed)));
+    assert_eq!(ids(&j.due(2)?.unwrap()), ["old"]);
+    assert!(j.resolve("old", Some(State::Checking)));
+    let batch = j.due(2)?.unwrap();
+    assert!(matches!(&batch[..], [Command::Check(c)] if c.id=="old"));
+    j.sent(&batch[0], Instant::now());
+    assert!(j.due(2)?.unwrap().is_empty());
+    assert!(j.resolve("old", Some(State::Absent)));
+    assert!(j.due(2)?.unwrap().is_empty());
+    j.enqueue("old".into(), "old".into(), Some("old"))?;
+    j.enqueue("again".into(), "failed".into(), Some("failed"))?;
+    assert_eq!(ids(&j.due(2)?.unwrap()), ["old", "new", "again"]);
+    Ok(())
+}
+
+#[test]
+fn uncertain_middle_save_stops_transmission() -> Result<()> {
+    let mut j = queue(&["first"])?;
+    j.faults.push(Fault::DirectorySync);
+    assert!(matches!(
+        j.enqueue("middle".into(), "middle".into(), None)?,
+        Storage::Uncertain
+    ));
+    j.faults.clear();
+    j.enqueue("last".into(), "last".into(), None)?;
+    assert!(j.due(1)?.is_none());
+    j.confirm_save()?;
+    assert_eq!(ids(&j.due(1)?.unwrap()), ["first", "middle", "last"]);
+    Ok(())
+}
+
+use futures_util::SinkExt;
+use tokio::io::AsyncReadExt;
+use tokio::time::{Instant as Clock, sleep};
+use tokio_tungstenite::{WebSocketStream, tungstenite::protocol::Role};
+
+fn frame(reply: crate::Reply) -> crate::Message {
+    crate::Message::Text(serde_json::to_string(&reply).unwrap().into())
+}
+
+async fn pair() -> (
+    WebSocketStream<tokio::io::DuplexStream>,
+    WebSocketStream<tokio::io::DuplexStream>,
+) {
+    let (a, b) = tokio::io::duplex(90);
+    (
+        WebSocketStream::from_raw_socket(a, Role::Client, None).await,
+        WebSocketStream::from_raw_socket(b, Role::Server, None).await,
+    )
+}
+
+#[tokio::test(start_paused = true)]
+async fn slow_batch_is_cut_off_at_session_deadline() -> Result<()> {
+    let (mut worker, _rx) = tests::worker(queue(&["a", "b", "c", "d", "e", "f", "g", "h"])?);
+    let (client, mut peer) = pair().await;
+    peer.send(frame(crate::Reply::Ready { cursor: 0 })).await?;
+    let start = Clock::now();
+    let task = tokio::spawn(async move { worker.process(client, 1).await });
+    for _ in 0..3 {
+        sleep(Duration::from_secs(2)).await;
+        assert!(peer.get_mut().read(&mut [0; 90]).await? > 0);
+    }
+    assert!(task.await?.is_err());
+    assert_eq!(start.elapsed(), crate::READ_LIMIT);
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn catch_up_outlasts_initial_deadline() -> Result<()> {
+    let (mut worker, mut rx) = tests::worker(queue(&[])?);
+    let (client, mut peer) = pair().await;
+    let task = tokio::spawn(async move { worker.process(client, 1).await });
+    sleep(Duration::from_secs(6)).await;
+    peer.send(frame(crate::Reply::Snapshot {
+        head: 1,
+        rows: vec![],
+    }))
+    .await?;
+    assert!(matches!(rx.recv().await, Some(Update::Reset(_))));
+    sleep(Duration::from_secs(6)).await;
+    peer.send(frame(crate::Reply::Event(Row {
+        seq: 2,
+        id: "next".into(),
+        author: "mira".into(),
+        body: "hi".into(),
+    })))
+    .await?;
+    assert!(matches!(rx.recv().await, Some(Update::Insert(_))));
+    sleep(Duration::from_secs(6)).await;
+    peer.send(frame(crate::Reply::Ready { cursor: 2 })).await?;
+    assert!(matches!(rx.recv().await, Some(Update::Online(true))));
+    drop(rx);
+    task.await??;
     Ok(())
 }

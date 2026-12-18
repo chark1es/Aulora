@@ -21,6 +21,7 @@ class Proxy:
         self.manual = manual
         self.session = session
         self.ids = set(ids)
+        self.bodies = {key: key for key in ids}
         self.loss = set(ids[9::10])
         self.attempts = {}
         self.committed = {}
@@ -92,7 +93,7 @@ class Proxy:
 
     def attempt(self, frame):
         key = frame.get("id")
-        if not isinstance(key, str) or key not in self.ids or key != frame.get("body"):
+        if not isinstance(key, str) or key not in self.ids or self.bodies[key] != frame.get("body"):
             self.reject("wrong fixture")
         attempts = self.attempts.setdefault(key, [])
         if attempts and attempts[0] != frame:

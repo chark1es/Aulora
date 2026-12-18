@@ -688,6 +688,16 @@ M8 assumes the M7 spike passes. For M9 choose one column. Both include 1–2 wee
 
 Estimates exclude critical-path provider and store waits, unplanned rework, an Android replacement if M7 fails and additional scope from unresolved questions. Platform estimates assume shared Rust behavior and the proposed matrix. No AI productivity multiplier is assumed before M0 evidence. The bridge is scheduled transition work in M10.
 
+### M0b send order
+
+The [sync journal](../../rust/crates/sync/README.md) preserves enqueue
+order for one author's successful sends from one locked profile. It
+pipelines current-epoch operations on the ordered socket. An unconfirmed
+save, stale epoch, history check or Absent decision fences successors until
+resolved. An explicit Absent retry retains its ID and position. A Conflict
+ends that operation. A new-ID resend is a new message at the tail.
+Independent profiles and devices have no shared enqueue sequence.
+
 ### M0b delivery lease assumption
 
 The [Design stream](../../rust/server/README.md#delivery-and-revocation-ordering)

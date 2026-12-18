@@ -19,8 +19,8 @@ def fresh(root):
     return out
 
 
-def describe(out):
-    row = {"attempt": int(out.name), "complete": (out / "build.json").is_file()}
+def describe(out, number=None):
+    row = {"attempt": number or int(out.name), "complete": (out / "build.json").is_file()}
     if row["complete"]:
         report = json.loads((out / "report.json").read_text())
         signal = report["contention"]
@@ -34,7 +34,10 @@ def describe(out):
 
 
 def selection(root):
-    rows = list(map(describe, attempts(root)))
+    return summarize(list(map(describe, attempts(root))))
+
+
+def summarize(rows):
     completed = [r for r in rows if r["complete"]]
     clean = [r for r in completed if r["ready"] and not any((r["warned"], r["contended"], r["extra_retries"]))]
     return {"retained": clean[0]["attempt"] if clean else None, "attempts": rows,

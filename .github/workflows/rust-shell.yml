@@ -149,6 +149,7 @@ jobs:
         run: |
           cargo xtask license-drift
           cargo deny check licenses
+          sha256sum Cargo.lock deny.toml licenses/inventory.toml | diff - <(tail -n 3 evidence/m0a/licenses.txt)
       - name: Exclude staged renderer trees from the Rust cache
         if: always()
         shell: bash

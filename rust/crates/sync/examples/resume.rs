@@ -1,9 +1,12 @@
 //! The fault proxy stalls three sessions, then cuts a batch before any Ack.
-use aulora_sync::{Live, Update};
+use aulora_sync::{Live, State, Update};
 use std::time::Duration;
 
 fn main() {
     let mut live = Live::open().unwrap();
+    if std::env::args().nth(1).as_deref() == Some("epoch") {
+        return epoch_change(live);
+    }
     let mut ids = Vec::new();
     let mut displayed = Vec::new();
     let mut acks = Vec::new();
@@ -27,4 +30,24 @@ fn main() {
     }
     assert_eq!(displayed, ids);
     assert_eq!(acks, ids);
+}
+
+fn epoch_change(mut live: Live) {
+    let mut checking = false;
+    let mut retried = false;
+    loop {
+        match live.next_update() {
+            Some(Update::Status(id, State::Checking)) if id == "older" => checking = true,
+            Some(Update::Status(id, State::Absent)) => {
+                assert!(checking && id == "older");
+                assert_eq!(live.retry(id.clone(), &id, State::Absent), Some(id));
+                retried = true;
+            }
+            Some(Update::Acknowledged(id)) if id == "newer" => {
+                assert!(retried);
+                return;
+            }
+            _ => std::thread::sleep(Duration::from_millis(1)),
+        }
+    }
 }

@@ -99,6 +99,17 @@ directory under `target/m0b/<commit>/<sender>` before each build and prints
 the running selection. Keep sanitized CSV files from failures. Never copy
 raw stderr, database logs, profiles or tokens into the archive.
 
+For the registered best-case, quiet-host diagnostics add `--quiet-host`.
+Use Linux with user and mount namespaces, overlayfs, taskset and xkbcomp
+on PATH. Leave displays 267 and 268 free. Each Xvfb uses a private mount
+namespace and socket directory. Docker and psql run on CPUs 0 and 1 with
+GOMAXPROCS=1 for Docker. The [gate](../m0b/quiet.py) requires at most 1.2
+busy CPUs across a five-second sample within 160 seconds after building.
+Record gate timeouts as failures. Report the median completed p95 alongside
+the retained first clean result. The gate and selection rule changed in
+the same historical series at `92449f9e`. The external host gate took effect
+at trial 7. This procedure fixes both before the next series.
+
 For the backend investigation use a dedicated Docker postgres:17.11
 container with `-c log_min_duration_statement=10 -c log_checkpoints=on
 -c log_lock_waits=on` and set M0B_PG_CONTAINER to its ID. The diagnostic
@@ -151,12 +162,16 @@ the client restores and sends the original operation.
 Offline operations bind the server epoch durably before their first send.
 Restart restores the same origin, body, state, ID and any bound epoch. Cursor and projection live in memory. A process restart
 loads a fresh tail. A transport reconnect resumes at the last applied sequence.
-On Ready, the worker immediately replays outstanding operations in journal
-order. New entries send immediately and retries share one 600–800 ms
-deadline. Welcome, Ready and session inactivity each have an eight-second
-limit. Idle sessions ping halfway through. A Pong cannot extend a pending
+The [sync journal](../crates/sync/README.md) preserves enqueue order for
+one author on one profile. It pipelines current-epoch sends on the ordered
+connection. Old epochs, Checking and Absent block successors until resolved.
+Conflict is terminal. A new-ID resend joins the tail as a new message.
+Each write starts its own 600–800 ms retry timer, including across reconnect.
+Welcome and session inactivity have eight-second limits. The latter covers
+a whole batch. Snapshot and Event frames extend it during catch-up.
+Idle sessions ping halfway through. A Pong cannot extend a pending
 operation by itself. Run `python -B m0b/faults.py` on a fresh database to
-exercise all three stalls and an interrupted batch.
+exercise all three stalls, an interrupted batch and epoch recovery.
 
 M2 should add a durable per-author, per-device sequence to detect gaps
 across overlapping connections. This requires a server policy for device
