@@ -90,7 +90,9 @@ contention. Same-checkout GPUI tests and captures use a 180-second lock.
 
 Run at least three trials in each direction on the final build, continuing
 until each has a complete capture with working instrumentation and no
-warnings or flags. Retain the **first** such capture regardless of latency.
+warnings or flags. Identical retries beyond the workload's 1,100 attempts
+count toward completion and p95 but flag the run for exclusion.
+Retain the **first** such capture regardless of latency.
 Count every failed or interrupted attempt. Report completion counts and
 every completed p95 in attempt order. The harness creates a numbered
 directory under `target/m0b/<commit>/<sender>` before each build and prints

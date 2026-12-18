@@ -11,17 +11,18 @@ class Selection(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             (fresh(root) / "database.csv").touch()
-            for warned, latency in [(True, 1), (False, 120), (False, 80)]:
+            for warned, latency, attempts in [(True, 1, 1100), (False, 10, 1101),
+                                              (False, 120, 1100), (False, 80, 1100)]:
                 out = fresh(root)
                 self.assertFalse((out / "database.csv").exists())
                 (out / "build.json").touch()
                 signal = {"warned": warned, "contended": False, "instrumentation_ready": True}
-                report = {"contention": signal, "p95_ms_including_error": latency}
+                report = {"attempts": attempts, "contention": signal, "p95_ms_including_error": latency}
                 (out / "report.json").write_text(json.dumps(report))
             result = selection(root)
-            self.assertEqual(result["retained"], 3)
-            self.assertEqual((result["completed"], result["total"]), (3, 4))
-            self.assertEqual(result["p95_ms"], [1, 120, 80])
+            self.assertEqual(result["retained"], 4)
+            self.assertEqual((result["completed"], result["total"]), (4, 5))
+            self.assertEqual(result["p95_ms"], [1, 10, 120, 80])
 
 
 class Driver(unittest.IsolatedAsyncioTestCase):

@@ -92,6 +92,8 @@ def verify_run(sender, local=False, strict=False):
         raise ValueError("wrong diagnostic direction or classification")
     receiver = "theo" if sender == "mira" else "mira"
     verify_contention(out, receiver, report, strict)
+    if strict and (report["contention"]["warned"] or report["attempts"] != 1100):
+        raise ValueError("diagnostic warning or unexpected retries")
     return manifest
 
 

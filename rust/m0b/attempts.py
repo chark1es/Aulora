@@ -24,7 +24,8 @@ def describe(out):
     if row["complete"]:
         report = json.loads((out / "report.json").read_text())
         signal = report["contention"]
-        row.update(p95=report["p95_ms_including_error"], warned=signal["warned"],
+        row.update(extra_retries=report["attempts"] - 1100,
+                   p95=report["p95_ms_including_error"], warned=signal["warned"],
                    contended=signal["contended"], ready=signal["instrumentation_ready"])
     else:
         failure = out / "failure.txt"
@@ -35,7 +36,7 @@ def describe(out):
 def selection(root):
     rows = list(map(describe, attempts(root)))
     completed = [r for r in rows if r["complete"]]
-    clean = [r for r in completed if r["ready"] and not r["warned"] and not r["contended"]]
+    clean = [r for r in completed if r["ready"] and not any((r["warned"], r["contended"], r["extra_retries"]))]
     return {"retained": clean[0]["attempt"] if clean else None, "attempts": rows,
             "completed": len(completed), "total": len(rows),
             "p95_ms": [r["p95"] for r in completed]}
