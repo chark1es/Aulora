@@ -123,6 +123,8 @@ impl Shell {
         let live = self.live.as_mut().unwrap();
         let seq = row.seq;
         let fresh = seq > live.head.unwrap_or_default();
+        // Rows the signed-in author sent from another device are never unread.
+        let own = row.author == live.client.author;
         if fresh {
             live.head = Some(seq);
         }
@@ -141,7 +143,7 @@ impl Shell {
             self.confirm_live(old, index, seq);
         } else {
             self.insert_live(row, index, cx);
-            if fresh {
+            if fresh && !own {
                 self.incoming_row(seq, self.messages[index].id, pinned, cx);
             }
         }

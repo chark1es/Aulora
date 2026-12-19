@@ -3,7 +3,7 @@ use super::*;
 use core::prelude::v1::test;
 
 impl Rig {
-    fn scroll(&mut self, tab: Tab, item_ix: usize) {
+    pub(super) fn scroll(&mut self, tab: Tab, item_ix: usize) {
         self.shell.update(&mut self.cx, |s, cx| {
             s.views.timelines[&tab].list.scroll_to(ListOffset {
                 item_ix,
@@ -14,7 +14,7 @@ impl Rig {
         self.cx.run_until_parked();
     }
 
-    fn announce_after_batch(&mut self, expected: &str) {
+    pub(super) fn announce_after_batch(&mut self, expected: &str) {
         self.cx.run_until_parked();
         self.cx.executor().advance_clock(Duration::from_secs(1));
         self.cx.run_until_parked();
@@ -36,7 +36,7 @@ fn duplicate_views_share_read_position_until_the_last_leaves() {
     let other = Tab(11);
     rig.scroll(DESIGN, 3);
     rig.scroll(other, 6);
-    rig.push(Update::Insert(row(25, "mira", "Other device")));
+    rig.push(Update::Insert(row(25, "theo", "Other device")));
     rig.push(Update::Insert(row(26, "theo", "Here")));
     rig.shell.update(&mut rig.cx, |s, cx| {
         for tab in [DESIGN, other] {
@@ -95,7 +95,7 @@ fn overlapping_snapshot_keeps_anchor_focus_divider_and_pending_speech() {
     let first = row(25, "theo", "Before reset");
     rig.push(Update::Insert(first.clone()));
     let mut snapshot = history().split_off(3);
-    snapshot.extend([first, row(26, "mira", "Other device")]);
+    snapshot.extend([first, row(26, "theo", "Other device")]);
     rig.push(Update::Reset(snapshot.clone()));
     rig.push(Update::Reset(snapshot));
     rig.cx.run_until_parked();

@@ -91,6 +91,13 @@ impl Batch {
             self.timer = None;
         }
     }
+
+    // The wording names only a count, so it is true only for the
+    // conversation in view (WCAG 4.1.3).
+    fn cancel(&mut self) {
+        self.pending.clear();
+        self.timer = None;
+    }
 }
 
 // Capped like a count badge so a long absence never widens the status row.
@@ -110,8 +117,10 @@ impl Timeline {
             || self.rows.len().checked_sub(1).is_some_and(|last| {
                 self.list.bounds_for_item(last).is_some_and(|b| {
                     let viewport = self.list.viewport_bounds();
-                    // With unmeasured history, require the entire final row.
-                    b.top() >= viewport.top() && b.bottom() <= viewport.bottom()
+                    // With unmeasured history, require the final row's bottom
+                    // edge, so a row taller than the viewport can still pin
+                    // but a sliver of its top cannot.
+                    b.bottom() > viewport.top() && b.bottom() <= viewport.bottom()
                 })
             })
     }
@@ -147,14 +156,15 @@ impl Shell {
             return;
         }
         let width = self.width(w);
-        self.live.as_mut().unwrap().collapsed = self.columns(width).collapsed(width);
-        let showing = self
-            .views
-            .timelines
-            .keys()
-            .any(|&tab| self.showing_design(tab));
+        let collapsed = self.columns(width).collapsed(width);
+        let live = self.live.as_mut().unwrap();
+        live.collapsed = collapsed;
+        let showing = self.showing_any();
         let live = self.live.as_mut().unwrap();
         let key = (self.server, DESIGN);
+        if !showing {
+            live.arrivals.cancel();
+        }
         live.reads.entry(key).or_default();
         for (draft, read) in &mut live.reads {
             let visible = *draft == key && showing;
@@ -163,8 +173,19 @@ impl Shell {
                 read.showing = false;
                 read.consume(false);
             }
+            if !read.showing && visible && read.first.is_none() {
+                // Returning with unread messages draws the line above the oldest.
+                read.first = read.unread.values().next().copied();
+            }
             read.showing = visible;
         }
+    }
+
+    fn showing_any(&self) -> bool {
+        self.views
+            .timelines
+            .keys()
+            .any(|&tab| self.showing_design(tab))
     }
 
     pub(in crate::chat) fn reading(&self) -> Option<&Reading> {
@@ -244,6 +265,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let following = pinned.iter().any(|&tab| self.showing_design(tab));
+        let showing = self.showing_any();
         let live = self.live.as_mut().unwrap();
         let behind = live.entries.last().is_some_and(|e| e.seq != seq);
         let key = (self.server, DESIGN);
@@ -251,7 +273,9 @@ impl Shell {
         for (draft, read) in &mut live.reads {
             read.arrive(seq, id, *draft == key && following, behind);
         }
-        live.arrivals.announce(seq, cx);
+        if showing {
+            live.arrivals.announce(seq, cx);
+        }
     }
 }
 
