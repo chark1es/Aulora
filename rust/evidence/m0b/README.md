@@ -1,9 +1,15 @@
 # M0b Linux diagnostics · 17–18 December 2026
 
-The [latest registered series](visible-arrivals.md) covers build `5ebc6ec2`.
+The [latest registered series](read-state.md) covers build `c7a0b2ed`.
+Mira completed 3/3 and qualified trial 3. Theo completed 24/24 with no
+clean run, so this build has no qualifying pair and strict verification
+fails. The [ledger](attempts.json) records all 27 attempts.
 Use the [path-independent build procedure](../../m0b/README.md) for strict verification.
 
-The [previous series](live-reading.md) covers build `da2906fa`.
+The [previous series](visible-arrivals.md) covers build `5ebc6ec2`, whose
+pair remains in the top-level sender directories.
+
+An [earlier series](live-reading.md) covers build `da2906fa`.
 Mira completed 3/4 and retained trial 4. Theo completed 16/18 with no
 clean run. The [ledger](attempts.json) records all 22 attempts on that build.
 
@@ -493,7 +499,7 @@ and displays per subscriber. Six observer denials yielded no channel data.
 After each capture, a fresh connection resumed at 999, rejected a negative
 cursor and denied live access and replay after grant revocation.
 
-The current [Mira manifest](mira/build.json) and [Theo manifest](theo/build.json)
+The retained `5ebc6ec2` [Mira manifest](mira/build.json) and [Theo manifest](theo/build.json)
 bind the sanitized evidence to the same Cargo executable digests. Run
 `python -B m0b/provenance.py --build --verify --strict --require-retained` from rust/ on the capture
 host with full Git history to verify the traces and executables.

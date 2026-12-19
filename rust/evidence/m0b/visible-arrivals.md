@@ -1,6 +1,6 @@
 # Visible arrivals and server acknowledgements on 18 December 2026
 
-Build [`5ebc6ec2`](current.txt) used the [recorded inputs](inputs.txt),
+Build `5ebc6ec2` used its original inputs,
 PostgreSQL 17.11 and two 1440 × 1800 Xvfb displays. The [admission
 gate](../../m0b/README.md) sampled CPUs 0 and 1 and the one-minute host
 load every five seconds. The limits were 1.2 busy CPUs and a load of 7
@@ -46,6 +46,8 @@ a scheduler warning or contention flag in 200 sampling intervals.
 The previous retained pair from `92449f9e` is archived under
 [Mira 7](supplemental/92449f9e/mira/7/traces.zip) and
 [Theo 9](supplemental/92449f9e/theo/9/traces.zip).
+
+The [next series](read-state.md) found no qualifying pair on `c7a0b2ed`.
 
 These are local diagnostics. Checkpoint B requires reference hardware.
 See the [design audit](../../../mockups/rust-app/DESIGN-AUDIT.md) for
