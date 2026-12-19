@@ -99,6 +99,16 @@ fn rule(new: bool) -> Div {
         )
         .when(!new, |x| x.child(line()))
 }
+/// 01g's `.new` rule is a named separator, so readers can reach the line.
+/// AccessKit, like Chromium, maps ARIA `separator` to `Splitter`. Without
+/// focus or a value it reaches AT-SPI and UIA as a plain Separator.
+fn new_line(info: &Row, i: usize) -> Control {
+    rule(true)
+        .id(("new-line", i))
+        .stable(format!("{}.new", info.base))
+        .role(Role::Splitter)
+        .aria_label("New messages")
+}
 fn reaction(info: &Row, name: &'static str, count: &'static str) -> Control {
     let pressed = name == "heart";
     let spoken = match name {
@@ -378,9 +388,10 @@ impl Shell {
                     cx.stop_propagation()
                 }
             })
-            .when(i == 996 || i == 999, |x| x.child(rule(i == 999)))
+            .when(i == 996, |x| x.child(rule(false)))
+            .when(i == 999, |x| x.child(new_line(info, i)))
             .when(self.reading().is_some_and(|r| r.first == Some(i)), |x| {
-                x.child(rule(true))
+                x.child(new_line(info, i))
             })
     }
     fn message(&self, tab: Tab, index: usize, w: &Window, cx: &App) -> Control {

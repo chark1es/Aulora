@@ -166,7 +166,8 @@ fn check_control(actual: &mut BTreeMap<&str, &Value>, line: &str, parts: &[&str]
     let expected_state = expected_state(description, parts);
     let actual_state = actual_state(a, role);
     assert_eq!(actual_state, expected_state, "{state} {id}");
-    if role == "Splitter" {
+    // The pane divider is an adjustable splitter. A plain separator has no value.
+    if role == "Splitter" && actions.contains('V') {
         let value = a["numeric_value"].as_f64().unwrap();
         let (min, expected) = if state == "servers" {
             (31., 58.)

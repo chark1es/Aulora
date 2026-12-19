@@ -22,7 +22,19 @@ impl Rig {
             s.live = Some(Connection::start(client, cx));
             s.clear_live(cx);
         });
-        Self { cx, shell, script }
+        let mut rig = Self { cx, shell, script };
+        rig.focus_window(true);
+        rig
+    }
+    /// Reading requires OS window focus, which test windows lack by default.
+    fn focus_window(&mut self, active: bool) {
+        if active {
+            self.cx.update(|w, _| w.activate_window());
+            self.cx.run_until_parked();
+        } else {
+            self.cx.deactivate_window();
+        }
+        assert_eq!(self.cx.update(|w, _| w.is_window_active()), active);
     }
     fn push(&mut self, update: Update) {
         self.script.push(update);

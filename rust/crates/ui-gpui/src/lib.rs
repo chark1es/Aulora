@@ -287,6 +287,7 @@ impl Shell {
             if !w.is_window_active() && this.menu().is_some() {
                 this.dismiss(w, cx);
             }
+            this.live_activation(w, cx);
         })
         .detach();
         query

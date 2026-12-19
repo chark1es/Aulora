@@ -46,22 +46,36 @@ impl Reading {
         }
     }
 
-    fn consume(&mut self, pinned: bool) -> bool {
+    /// Reading requires window focus. While the window is inactive, paint
+    /// evidence is discarded and followed arrivals become unread. They keep
+    /// their paint watch, so the first focused paint reads the visible ones.
+    fn consume(&mut self, pinned: bool, active: bool) -> bool {
         let before = (self.unread.len(), self.first);
-        for seq in self.painted.borrow_mut().drain() {
-            self.needs_paint.remove(&seq);
-            self.following.remove(&seq);
-            self.unread.remove(&seq);
+        let painted = std::mem::take(&mut *self.painted.borrow_mut());
+        if active {
+            for seq in painted {
+                self.needs_paint.remove(&seq);
+                self.following.remove(&seq);
+                self.unread.remove(&seq);
+            }
+            if pinned {
+                self.unread.retain(|seq, _| self.needs_paint.contains(seq));
+            }
         }
-        if pinned {
-            self.unread.retain(|seq, _| self.needs_paint.contains(seq));
-        }
-        if self.rendered || !self.showing {
+        if self.rendered || !self.showing || !active {
             for (seq, id) in std::mem::take(&mut self.following) {
                 self.unseen(seq, id);
             }
         }
         before != (self.unread.len(), self.first)
+    }
+
+    /// Posting implies the reader has caught up on everything before it.
+    fn caught_up(&mut self, before: i64) {
+        self.unread.retain(|&seq, _| seq >= before);
+        self.following.retain(|&seq, _| seq >= before);
+        self.needs_paint.retain(|&seq| seq >= before);
+        self.first = self.unread.values().next().copied();
     }
 
     pub(super) fn retain(&mut self, keep: &HashSet<i64>, messages: &[Message]) {
@@ -159,6 +173,7 @@ impl Shell {
         let collapsed = self.columns(width).collapsed(width);
         let live = self.live.as_mut().unwrap();
         live.collapsed = collapsed;
+        live.active = w.is_window_active();
         let showing = self.showing_any();
         let live = self.live.as_mut().unwrap();
         let key = (self.server, DESIGN);
@@ -166,12 +181,13 @@ impl Shell {
             live.arrivals.cancel();
         }
         live.reads.entry(key).or_default();
+        let active = live.active;
         for (draft, read) in &mut live.reads {
             let visible = *draft == key && showing;
             if read.showing && !visible {
                 read.first = None;
                 read.showing = false;
-                read.consume(false);
+                read.consume(false, active);
             }
             if !read.showing && visible && read.first.is_none() {
                 // Returning with unread messages draws the line above the oldest.
@@ -179,6 +195,16 @@ impl Shell {
             }
             read.showing = visible;
         }
+    }
+
+    /// Called when the OS activates or deactivates the window.
+    pub(crate) fn live_activation(&mut self, w: &Window, cx: &mut Context<Self>) {
+        let Some(live) = self.live.as_mut() else {
+            return;
+        };
+        live.active = w.is_window_active();
+        // Repaint so rows on screen when focus returns count as read.
+        cx.notify();
     }
 
     fn showing_any(&self) -> bool {
@@ -252,9 +278,23 @@ impl Shell {
             .timelines
             .iter()
             .any(|(&tab, view)| self.showing_design(tab) && view.pinned());
-        if self.reading_mut().consume(pinned) {
+        let active = self.live.as_ref().unwrap().active;
+        if self.reading_mut().consume(pinned, active) {
             cx.notify();
         }
+    }
+
+    /// The signed-in author posted at `seq`, here or on another device
+    /// (`i64::MAX` for a local send). Earlier messages count as read in
+    /// every view of the stream, and the New line moves to any later run.
+    pub(super) fn caught_up(&mut self, seq: i64, cx: &mut Context<Self>) {
+        let Some(live) = self.live.as_mut() else {
+            return;
+        };
+        for read in live.reads.values_mut() {
+            read.caught_up(seq);
+        }
+        cx.notify();
     }
 
     pub(super) fn incoming_row(

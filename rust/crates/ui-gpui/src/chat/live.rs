@@ -18,6 +18,8 @@ pub(crate) struct Connection {
     head: Option<i64>,
     reads: HashMap<drafts::DraftKey, arrivals::Reading>,
     collapsed: bool,
+    // OS window focus. Messages count as read only while it is held.
+    active: bool,
     frame: usize,
     diagnostic: bool,
     link: Link,
@@ -63,6 +65,7 @@ impl Connection {
             head: None,
             reads: HashMap::new(),
             collapsed: false,
+            active: true,
             frame: 0,
             diagnostic,
             link: Link::Connecting,
@@ -255,7 +258,7 @@ impl Shell {
                 |_, _, _| (),
                 move |bounds, _, w, _| {
                     if w.content_mask().bounds.intersects(&bounds) {
-                        if let Some(paint) = paint {
+                        if let Some(paint) = paint.filter(|_| w.is_window_active()) {
                             paint.borrow_mut().insert(seq);
                         }
                         if let Some(id) = id {

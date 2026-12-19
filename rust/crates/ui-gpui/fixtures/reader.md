@@ -46,7 +46,10 @@ alone. Mira Solen, Theo Park and Nina Vale are Online. Liv Chen is Away.
 Confirm each status is spoken once. For Theo, listen for Online before
 the unread count.
 Nina’s Eyes reaction leads directly to React. Only Mira has an Add
-reaction stop.
+reaction stop. Object navigation inside Nina’s message reaches the New
+line before Eyes as a separator named “New messages”, with no value or
+action and no Tab stop. AT-SPI and UIA report Separator. macOS reports
+AccessKit’s splitter role, the same mapping Chromium uses for a separator.
 
 From Document options press Tab once to enter the horizontal Formatting
 toolbar at Undo. Confirm the Read only status and the following description
@@ -66,7 +69,7 @@ available action for every row of the expanded manifest. Accept “checked”
 for a checked box and “pressed” for a toggled button, with the corresponding
 negative phrases for false states. Require “selected” for the current tab,
 “unavailable” or “disabled” on disabled nodes, and a percentage on the
-vertical splitter. Stop on any missing node, wrong action or unexplained
+vertical splitter but not on the New messages separator. Stop on any missing node, wrong action or unexplained
 speech. A disabled action must do nothing. A visual fixture with no click
 action must never claim to activate.
 

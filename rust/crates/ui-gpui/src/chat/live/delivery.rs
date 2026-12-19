@@ -116,6 +116,8 @@ impl Shell {
         }
         match (live.saving.take(), old) {
             (Some(Saving::Draft(tab, field)), None) => {
+                // Sending reads everything before it (Slack, Teams).
+                self.caught_up(i64::MAX, cx);
                 field.update(cx, |f, cx| {
                     if f.content.as_ref() == row.body {
                         f.restore("".into(), cx);

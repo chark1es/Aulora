@@ -143,7 +143,9 @@ impl Shell {
             self.confirm_live(old, index, seq);
         } else {
             self.insert_live(row, index, cx);
-            if fresh && !own {
+            if fresh && own {
+                self.caught_up(seq, cx);
+            } else if fresh {
                 self.incoming_row(seq, self.messages[index].id, pinned, cx);
             }
         }
