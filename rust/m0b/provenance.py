@@ -22,8 +22,8 @@ BUILD_ARGS = ["build", "--workspace", "--all-targets", "--locked", "--message-fo
 BUILD = ["cargo", *BUILD_ARGS]
 
 
-def git(*args):
-    return subprocess.check_output(["git", *args], cwd=ROOT).decode().strip()
+def git(*args, cwd=ROOT):
+    return subprocess.check_output(["git", *args], cwd=cwd).decode().strip()
 
 
 def clean_revision():
@@ -344,10 +344,64 @@ def verify_directions(root, ledger, current, paired):
     return manifests[0]
 
 
-def verify_ledger(root, current, paired):
+# The paired build's ledger entry records the Git tree of each top-level
+# sender directory under this key. No other build may record one.
+TREE = "tree"
+
+
+def retained_trees(ledger, paired):
+    """Split the recorded retained-pair trees from the trial summaries."""
+    trees, summaries = {}, {}
+    for revision, directions in ledger.items():
+        summaries[revision] = {}
+        for sender, trials in directions.items():
+            if (TREE in trials) != (revision == paired):
+                raise ValueError("retained pair tree must be recorded only for the paired build")
+            summaries[revision][sender] = {k: v for k, v in trials.items() if k != TREE}
+            if revision == paired:
+                trees[sender] = trials[TREE]
+    if set(trees) != {"mira", "theo"} or not all(
+            type(tree) is str and re.fullmatch("[0-9a-f]{40}", tree) for tree in trees.values()):
+        raise ValueError("invalid retained pair tree record")
+    return trees, summaries
+
+
+def is_ancestor(older, newer, repo=ROOT):
+    return subprocess.run(["git", "merge-base", "--is-ancestor", older, newer], cwd=repo).returncode == 0
+
+
+def verify_retained(trees, paired, history=True, repo=ROOT):
+    """Bind the top-level sender directories to the ledger and to Git history.
+
+    HEAD must hold exactly the recorded trees. With full history, the paired
+    build must have become current exactly once, and the last commit that
+    changed either directory must fall inside that span. A pair can then
+    only enter or change while its own series is current.
+    """
+    for sender, tree in sorted(trees.items()):
+        if git("rev-parse", f"HEAD:rust/{REPORT}/{sender}", cwd=repo) != tree:
+            raise ValueError(f"retained pair changed in {sender}")
+    if not history:
+        print("Shallow checkout. Checked retained pair trees, history unavailable.")
+        return
+    # Pathspecs are relative to the rust/ working directory.
+    last = git("log", "-1", "--format=%H", "HEAD", "--", *(f"{REPORT}/{s}" for s in sorted(trees)), cwd=repo)
+    changes = git("log", "--reverse", "--format=%H", "HEAD", "--", f"{REPORT}/current.txt", cwd=repo).split()
+    builds = [git("show", f"{commit}:rust/{REPORT}/current.txt", cwd=repo) for commit in changes]
+    starts = [index for index, build in enumerate(builds) if build == paired]
+    if not last or len(starts) != 1:
+        raise ValueError("retained pair changed outside its build's series")
+    start, *after = changes[starts[0]:]
+    if not is_ancestor(start, last, repo) or (after and is_ancestor(after[0], last, repo)):
+        raise ValueError("retained pair changed outside its build's series")
+
+
+def verify_ledger(root, current, paired, history=True):
     ledger = json.loads((root / "attempts.json").read_text())
     if current not in ledger or paired not in ledger:
         raise ValueError("missing capture revision")
+    trees, ledger = retained_trees(ledger, paired)
+    verify_retained(trees, paired, history)
     folders = {p.name for p in (root / "supplemental").iterdir() if p.is_dir()}
     for rev in ledger:
         directory = root / "supplemental" / rev[:8]
@@ -364,7 +418,7 @@ def verify_ledger(root, current, paired):
     return verify_directions(root, ledger, current, paired)
 
 
-def verify_inputs(revision, paired, strict=False):
+def verify_inputs(revision, strict=False):
     shallow = git("rev-parse", "--is-shallow-repository") == "true"
     if shallow and strict:
         raise ValueError("strict provenance requires full Git history; fetch --unshallow first")
@@ -380,11 +434,7 @@ def verify_inputs(revision, paired, strict=False):
                 or git("diff", "--name-only", base, "HEAD", "--", *paths)
                 or git("ls-files", "--others", "--exclude-standard", "--", *paths)):
             raise ValueError(f"stale M0b evidence since {base}")
-    if paired != revision:
-        for sender, tree in (("mira", "b4b2e311456d9ac3d2adfbaf3ec9c3517e3d5ca7"),
-                             ("theo", "20b77d1244dd2a9fd9a586576c0737d6e532acc0")):
-            if git("rev-parse", f"HEAD:rust/{REPORT}/{sender}") != tree:
-                raise ValueError("historical pair changed")
+    return not shallow
 
 
 def verify(strict=False, local_capture=None, require_retained=False):
@@ -395,8 +445,8 @@ def verify(strict=False, local_capture=None, require_retained=False):
     revision = (ROOT / REPORT / "current.txt").read_text().strip()
     if not re.fullmatch("[0-9a-f]{40}", revision):
         raise ValueError("invalid build commit")
-    verify_inputs(revision, paired, strict)
-    manifest = verify_ledger(ROOT / REPORT, revision, paired)
+    history = verify_inputs(revision, strict)
+    manifest = verify_ledger(ROOT / REPORT, revision, paired, history)
     if require_retained and paired != revision:
         raise ValueError("no qualifying pair for the current build")
     if local_capture:

@@ -45,6 +45,21 @@ history to check ancestry and byte identity with the capture commit.
 A non-strict shallow check can only compare the record with HEAD. Changing
 inputs and the record together can evade that limited check.
 
+## Retained pair
+
+The top-level `mira` and `theo` evidence directories hold the retained
+pair. In `attempts.json`, the paired build's `mira` and `theo` entries
+record each directory's Git tree under `tree`. No other build may record
+one. Verification requires HEAD to hold exactly those trees, whether or
+not the pair belongs to the current build. With full history the paired
+build must have become current in `current.txt` exactly once. The last
+commit that changed either directory must fall within that span. A pair
+can therefore enter or change only while its own series is current. A
+later edit fails even when it also updates the record. After staging a
+new pair, read each tree with
+`git rev-parse "$(git write-tree):rust/evidence/m0b/mira"`, and likewise
+for `theo`. A non-strict shallow check compares only the record with HEAD.
+
 ## Xvfb completion
 
 Each Xvfb screen and desktop is 1440 × 1800, allowing more rows per paint.

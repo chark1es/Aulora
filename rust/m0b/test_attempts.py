@@ -81,6 +81,91 @@ class Archives(unittest.TestCase):
                 verify_series(dest, revision, "mira", trials, False)
 
 
+
+class RetainedPair(unittest.TestCase):
+    """The top-level pair follows the ledger record and its own series."""
+
+    def setUp(self):
+        import os
+        import subprocess
+
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.repo = Path(tmp.name) / "rust"
+        self.report = self.repo / "evidence/m0b"
+        self.report.mkdir(parents=True)
+        env = os.environ | {"GIT_AUTHOR_NAME": "m0b", "GIT_AUTHOR_EMAIL": "m0b@example.invalid",
+                            "GIT_COMMITTER_NAME": "m0b", "GIT_COMMITTER_EMAIL": "m0b@example.invalid",
+                            "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+        self.run = lambda *args: subprocess.run(["git", *args], cwd=self.repo, env=env, check=True,
+                                                stdout=subprocess.PIPE, text=True).stdout.strip()
+        self.run("init", "-q", "-b", "main", tmp.name)
+
+    def commit(self, current=None, **files):
+        if current:
+            (self.report / "current.txt").write_text(current + "\n")
+        for name, text in files.items():
+            path = self.report / name.replace("__", "/")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        self.run("add", "-A")
+        self.run("commit", "-q", "-m", "evidence")
+        return {sender: self.run("rev-parse", f"HEAD:rust/evidence/m0b/{sender}") for sender in ("mira", "theo")}
+
+    def verify(self, trees, paired, history=True):
+        from provenance import verify_retained
+
+        verify_retained(trees, paired, history, self.repo)
+
+    def test_pair_that_moved_with_its_record_passes(self):
+        old, new, later = "a" * 40, "b" * 40, "c" * 40
+        first = self.commit(old, mira__report="old mira", theo__report="old theo")
+        moved = self.commit(new, mira__report="new mira", theo__report="new theo")
+        self.verify(moved, new)
+        self.assertEqual(self.commit(later, notes="unpaired build"), moved)
+        self.verify(moved, new)
+        # The old pair is no longer present, so its record fails.
+        with self.assertRaisesRegex(ValueError, "changed in mira"):
+            self.verify(first, old)
+
+    def test_modified_pair_fails_with_or_without_a_new_record(self):
+        paired, later = "a" * 40, "c" * 40
+        trees = self.commit(paired, mira__report="mira", theo__report="theo")
+        self.commit(later, notes="unpaired build")
+        edited = self.commit(theo__report="edited theo")
+        with self.assertRaisesRegex(ValueError, "changed in theo"):
+            self.verify(trees, paired)
+        # Updating the record with the edit cannot hide it from history.
+        with self.assertRaisesRegex(ValueError, "outside its build's series"):
+            self.verify(edited, paired)
+        # Nor can naming the paired build current again for that commit.
+        self.commit(paired, theo__report="edited again")
+        restored = self.commit(later)
+        with self.assertRaisesRegex(ValueError, "outside its build's series"):
+            self.verify(restored, paired)
+        # Without history, only the record binds the trees.
+        self.verify(restored, paired, history=False)
+
+    def test_record_that_does_not_match_fails(self):
+        from provenance import retained_trees
+
+        paired, later = "a" * 40, "c" * 40
+        trees = self.commit(paired, mira__report="mira", theo__report="theo")
+        self.commit(later, notes="unpaired build")
+        with self.assertRaisesRegex(ValueError, "changed in mira"):
+            self.verify(trees | {"mira": trees["theo"]}, paired)
+        with self.assertRaisesRegex(ValueError, "outside its build's series"):
+            self.verify(trees, later)
+        summary = {"retained": 1, "attempts": [], "completed": 1, "total": 1}
+        ledger = {paired: {s: summary | {"tree": trees[s]} for s in trees}, later: {s: summary for s in trees}}
+        self.assertEqual(retained_trees(ledger, paired), (trees, {paired: {s: summary for s in trees},
+                                                                  later: {s: summary for s in trees}}))
+        for broken in ({paired: ledger[paired] | {"theo": summary}, later: ledger[later]},
+                       {paired: ledger[paired], later: ledger[later] | {"mira": summary | {"tree": trees["mira"]}}},
+                       {paired: ledger[paired] | {"theo": summary | {"tree": "THEO"}}, later: ledger[later]}):
+            with self.assertRaisesRegex(ValueError, "tree"):
+                retained_trees(broken, paired)
+
 class Gate(unittest.TestCase):
     def test_only_pinned_cpu_tick_fractions_count(self):
         from unittest.mock import patch

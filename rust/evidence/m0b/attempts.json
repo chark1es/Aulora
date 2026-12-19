@@ -938,7 +938,8 @@
         147.738732,
         127.882018
       ],
-      "median_p95_ms": 176.629585
+      "median_p95_ms": 176.629585,
+      "tree": "d95fc53f5caa44df286b1e92afd95acdb4644314"
     },
     "theo": {
       "retained": 6,
@@ -1015,7 +1016,8 @@
         179.419926,
         121.911571
       ],
-      "median_p95_ms": 204.116133
+      "median_p95_ms": 204.116133,
+      "tree": "dab4e79cba9d63bc24f39a774ddd330b35a730f5"
     }
   },
   "c7a0b2edf48c33ba066cab42eb94982d30681aef": {

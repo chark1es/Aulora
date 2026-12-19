@@ -186,7 +186,7 @@ class Evidence(unittest.TestCase):
         import provenance
 
         with patch("provenance.git", return_value="true"), self.assertRaisesRegex(ValueError, "full Git history"):
-            provenance.verify_inputs("a" * 40, "a" * 40, strict=True)
+            provenance.verify_inputs("a" * 40, strict=True)
         with (patch("provenance.clean_revision", return_value="b" * 40),
               patch("provenance.attempts", return_value=[]),
               self.assertRaisesRegex(ValueError, "no complete local capture for mira")):
