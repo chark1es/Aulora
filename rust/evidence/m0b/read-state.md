@@ -22,7 +22,7 @@ The [ledger](attempts.json) includes every attempt. Latencies include
 clock uncertainty. The first complete trial without a warning, contention
 or extra retries qualifies for retention in each direction. Because Theo
 has none, every attempt, including Mira trial 3, is archived under
-[`supplemental/c7a0b2ed`](supplemental/c7a0b2ed). The top-level sender
+`supplemental/c7a0b2ed`. The top-level sender
 directories still hold the `5ebc6ec2` pair, which is now historical.
 
 | Sender | Trial | Gate samples | Gate seconds | Admitted load | Remote p95 (ms) | Warning / contended intervals | Outcome |
