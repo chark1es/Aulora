@@ -1464,3 +1464,58 @@ On `93d49ce2` with a clean tree:
 - The probe file was deleted and `chat/live/tests/read_state.rs` restored with `git checkout`. `git status` was then clean.
 - `gpui-m0b-unread.png` and `gpui-m0b-divider.png` were inspected. Neither shows a landed jump, so defect 18 is computed from layout values.
 - The full workspace suite was not run, and neither was `m0b/provenance.py`. No Rust file changed, and the M0b series is deferred. No files were created in `/tmp`.
+
+## Resolution of the jump-control pass, 21 December 2026
+
+Defects 15–20 and the five owner decisions are resolved. Paths are relative to `rust/crates/ui-gpui/src/` unless they start with `rust/` or `mockups/`. Tests are in `chat/live/tests/read_state/jump.rs` unless noted. Defect 20 landed in `d95d1748`, and everything else in `48a765c8`.
+
+| Item | Status | Change | Regression tests |
+|---|---|---|---|
+| 15, focus lost with the control | Fixed | `Timeline` has a `latest` focus handle (`chat/timeline.rs:11`), which the control tracks (`chat/live/jump.rs:265`). At the start of each frame, `live_frame` (`chat/live/arrivals.rs:210`) calls `keep_focus_off_a_missing_control` (`jump.rs:212`). If that handle has focus and no control is offered, focus moves to the composer. | `focus_moves_to_the_composer_when_the_jump_control_disappears`: Shift+Tab to the control, then a post from another device reads every row. Focus is on `composer`, and Tab reaches "Add to message". |
+| 16, assistive-technology activation | Fixed | The control registers `on_a11y_action(Click)` (`jump.rs:281`), which calls `assistive_activation` (`jump.rs:200`) and so `activate_latest(tab, true, …)`. A matched listener stops GPUI's synthesized mouse click. `fixtures/reader.md` gains a VoiceOver VO-Space step, which also covers Narrator's Invoke, Voice Control and Switch Control. | `assistive_technology_activation_lands_where_the_keyboard_does`: the target row `row.2024` gets focus, with the "New messages. " prefix, and lands with context. GPUI 0.3.0 has no public way to send an AccessKit action, so the test calls the handler's function. |
+| 17, context after a width change | Fixed | `show_with_context` (`jump.rs:103`) starts the row at the top when the previous row has no height. `Timeline::land` (`jump.rs:92`) records the request. `live_frame` marks it laid out (`lay_out_landing`, `jump.rs:130`) and requests a frame. In the next frame, `settle_landing` (`jump.rs:118`) applies it again with the heights measured at the current width, unless the view has moved since. | `context_line_survives_a_width_change`: returning after a resize while away, and jumping after a resize while scrolled up, at 760 px and 1440 px. The jump asserts the top-of-row fallback (row 24 at offset 0) before layout, then `lands_with_context(24)`. Reverting the re-application or the fallback fails the test. |
+| 18, a whole line of context | Fixed | The context is `ROW_PADDING + COPY_LINE`, 34 px (`jump.rs:34`). `ROW_PADDING` (`chat.rs:21`) names the message row's 12 px padding, and the row now uses it (`chat.rs:350`). | `Rig::lands_with_context` (`read_state.rs:68`) now requires 34 px ≤ gap < 56 px. That is the whole last line and its padding, but not a second line. The audit's suggested range, 22 px < gap ≤ 34 px, still accepted the old 24 px, so the lower bound is stricter. `burst_keeps_anchor_and_focus_until_keyboard_jumps_through_it` (`reading.rs`) now expects 102 px instead of 112 px. The new `gpui-m0b-jump.png` capture shows a landed jump. |
+| 19, Esc on the control | Fixed | `escape_marks_read` (`jump.rs:230`) counts the focused control as part of the conversation. After marking the conversation read, it moves focus to the composer. `fixtures/reader.md` documents Esc on the control. | `escape_marks_the_conversation_read` now also presses Shift+Tab and then Esc on the control. It then asserts that no rows are unread, that no control is offered and that focus is on `composer`. |
+| 20, quadratic `local` scan | Fixed in `d95d1748` | `Connection::ours_from_this_device` (`chat/live.rs:23`) is a `HashSet` of operation IDs. IDs are added at a local save (`chat/live/delivery.rs:123`), at a manual retry (`delivery.rs:151`) and for any own uncommitted row, which includes drafts the journal restores (`chat/live/reconcile.rs:142`). `apply_row` looks the ID up in the set (`reconcile.rs:144`), and `clear_live` empties it. | The existing `read_state/own_posts.rs` tests. Three of them fail when the set is ignored. |
+| Decision 1, S1: one count and one target | Implemented | `Shell::jump_target` (`jump.rs:145`) counts every unread row, which is exactly what Esc clears. It targets the oldest unread row. The control points up when that row starts above the view. Otherwise it points down while the newest unread row reaches below the view. The names, the 01g visuals and the manifest wording are unchanged. In every earlier test, the count was already the total. | `control_counts_every_unread_row_and_points_to_the_oldest`: after scrolling from row 3 to row 32 past 20 arrivals, the rows skipped above and the rows below are unread. The control shows their total and points up. It lands on row 24, then points down with the remaining total, which Esc clears. |
+| Decision 2, Esc feedback | Implemented | Every Esc that clears something cancels any pending arrival batch and puts "Marked as read" in the polite `live-arrivals` region (`Batch::marked_read`, `arrivals.rs:164`). A later arrival clears the message (`arrivals.rs:414`), so the next Esc is spoken again. The control's AccessKit description is "Escape marks all as read" (`jump.rs:266`). Nothing visible changed. The manifest gains an optional sixth column, the description, which is checked where given (`src/tests/manifest.rs`). | `escape_says_marked_as_read_once_and_the_control_hints_at_it`, `escape_marks_the_conversation_read`, and the `liveJumpDown` and `liveJumpUp` manifest entries |
+| Decision 3, no confirmation and no undo | Kept | Esc stays immediate and cannot be undone. See the later item below. | — |
+| Decision 4, S3: one landing step | Implemented | Returning (`land_on`, `arrivals.rs:276`), jumping (`jump`), the unfocused hold and the backlog reveal (`follow`, `arrivals.rs:345`) all call `Timeline::land`. `Timeline::start_of` (`jump.rs:47`) replaces the two copies of the anchor-measuring closure in `above` and `show_with_context`. | Every `lands_with_context` test, plus `context_line_survives_a_width_change` |
+| Decision 5, S2: above and below from paint evidence | Not adopted. The end-anchor fallback is kept. | See below. | — |
+
+### Why S2 was not adopted
+
+Defect 17 shows how fragile `Timeline::above`'s end-anchor arithmetic is. Even so, paint evidence cannot replace it safely in this code:
+
+- **It is a frame late where answers are needed now.** Paint callbacks report the previous frame. `jump_target` decides the control's chevron, name and existence in the same render that follows a scroll or a landing. With paint evidence, the first frame after End or a jump would show the direction from before it. The read rule tolerates that lag, because rows read on one frame update on the next poll. The control would need an extra notify each time the painted range changes, which adds a frame of churn rather than removing a special case.
+- **The decisions that use the end-anchor branch run before the first paint.** `land_on` decides whether to land when a view returns, in the frame before any of its rows paint. Until then its only evidence is from before it left. `follow` applies the hold to every pinned view, including hidden tabs and the unfocused pane of a collapsed split, which do not paint at all. Their evidence would be stale exactly where the end-anchor branch is used today.
+- **Not every row has a paint callback.** `visible_marker` (`chat/live.rs`) exists only for watched rows, and outside measurement builds that means only unread ones. Recording the first and last painted row for each view would need a paint hook on every message row.
+
+`above` therefore keeps its scroll arithmetic and its end-anchor fallback for rows with no measured height. S1 reduced its callers to one check of the oldest unread row, and S3 shares its measuring helper with landing. This is a design analysis, and no prototype was built. Probe 3 of this pass found the end-anchor answers consistent across four resizes, and `end_past_unread_rows_offers_a_way_back_to_them` keeps that path covered.
+
+### Later item
+
+- **Mark unread on a message.** This is the undo for an accidental Esc, placed where Slack, Discord and Teams put it: Alt+click, and a row action reachable from the keyboard. It sets the New line and the count from that row. It needs new 01g affordances, so it comes after M0b and is not in PR #146.
+
+Each new or changed test was checked against its fix. With each fix reverted in turn, the named tests fail: the focus move, the accessibility Click path, the re-application, the top-of-row fallback, the 34 px context, Esc on the control, the spoken confirmation and its reset, the S1 direction and the operation-ID set. They all pass with the fixes in place.
+
+### Evidence
+
+`0cd3f234` re-pins the qualification inputs at `48a765c8`, for `controls.txt`, `reader.md` and `chat.rs`. `b23a02a4` refreshes `gpui.txt` for build and inputs `48a765c8`. The workspace manifest, tab-stop and popup counts are unchanged. The two live manifest entries now also check the description. 69 scripted live Design cases pass, up from 64. All three offline captures and all seven live captures match the checked-in PNGs byte for byte. `mockups/rust-app/shots/gpui-m0b-jump.png` is new. After 20 arrivals while scrolled up, it shows the New line below the whole last line of the previous message ("hike."), with the control still counting 20, because the headless window is unfocused. The 01g reference did not change, so its browser suite was not rerun.
+
+### Checks for the resolution
+
+One consolidated pass ran at `b23a02a4`, one step after another, reusing the existing build. That commit differs from the code-final `48a765c8` only in the inputs pin, `gpui.txt` and the new capture. These pass:
+
+- `cargo fmt --all --check` and `cargo clippy --workspace --all-targets --locked -- -D warnings`.
+- A single `cargo test --workspace --all-targets --locked`, with `M0B_TEST_DATABASE_URL` set to a fresh PostgreSQL 17.11 container: 176 passed, 0 failed and 5 ignored. That includes `private_stream` and 69 scripted live Design cases. The three ignored screenshot tests passed separately, before the evidence refresh.
+- `recovery.py` and `faults.py` against their own databases in that container. `faults.py` includes `server_retry_interleaving`.
+- The M0b unit tests (46), in a temporary Python 3.12 virtual environment.
+- `test_qualification` (101), with the default `TMPDIR`.
+- `qualification_inputs.py --verify` (inputs commit `48a765c8`) and `baseline.py --verify` (D10 is still `0bd1208d`).
+- The M0c tests (15) and `m0c/run.py --verify`.
+- `cargo xtask license-drift` (788 packages, 34 component records, 69 asset files, no drift), `cargo deny check licenses`, and the license digest binding against the last three lines of `rust/evidence/m0a/licenses.txt`.
+- Lizard 1.26.1 with Codacy's limits, over the 128 Rust, Python and mockup-test files in Git: no function over 50 NLOC or 8 parameters, and no file over 500 NLOC.
+- `bun run docs:check` (101 public guides).
+
+The M0b series for this build is recorded in the next section once it has run.
