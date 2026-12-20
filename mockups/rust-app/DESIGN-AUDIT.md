@@ -1351,3 +1351,52 @@ On `92bdc27f` with a clean tree:
 - `cargo test -p aulora-ui-gpui --locked read_state`: 20 passed.
 - `python3 -B m0b/provenance.py --verify`: exit 0 for archived build `9c594d1a`.
 - `gpui-m0b-unread.png` and `gpui-m0b-divider.png` were inspected for defect 13. No screenshot, fixture, manifest or focus replay changed, and no files were created in `/tmp`.
+
+## Resolution of the reading-rule pass, 20 December 2026
+
+All six defects, the three owner decisions and the two Codacy warnings above are resolved. Paths are relative to `rust/crates/ui-gpui/src/` unless they start with `rust/` or `mockups/`. Tests are in `chat/live/tests/` unless noted.
+
+| Item | Status | Change | Regression tests |
+|---|---|---|---|
+| 9 and decision 1, skipped unread rows | Fixed in `e2e2a8f2` | Esc in the composer or a message of a displayed Design view marks the conversation read and clears the New line (`Shell::escape_marks_read` in `chat/live/jump.rs`, wired in `commands/keys.rs`). Esc passes through when there is nothing to clear, and does nothing elsewhere. When unread rows exist only above the view, the jump control points up with the new `i-up` chevron, is named "N new messages. Jump to earlier new messages", counts those rows and goes to the oldest with a line of context. The jump control moved from `arrivals.rs` to `jump.rs`. | `read_state/jump.rs`: `escape_marks_the_conversation_read`, `end_past_unread_rows_offers_a_way_back_to_them` (replaces `scrolling_to_the_bottom_reads_only_painted_rows`), `live_jump_control_matches_the_manifest_and_focus_replay` |
+| 10, keyboard jump focus | Fixed in `e2e2a8f2` | Keyboard activation focuses the target row, whose name starts "New messages. " when it begins the run. A pointer click keeps composer focus (`Shell::activate_latest`). | `reading.rs`: `burst_keeps_anchor_and_focus_until_keyboard_jumps_through_it` now asserts focus on `row.2024` with the prefix. `read_state/jump.rs`: `pointer_jump_keeps_focus_in_the_composer_and_keyboard_jump_moves_it` |
+| 11, unfocused hold | Fixed in `e2e2a8f2` | `follow` applies the hold only to a view whose held row does not start above the top. Revealing an arrival above a pending backlog is unchanged. | `read_state/window_focus.rs`: `unfocused_scroll_past_the_hold_is_not_undone_by_the_next_arrival` |
+| 12, share rule | Fixed in `e2e2a8f2` | `seen` (`chat/live.rs`) drops the bottom-edge clause. A body is read when its visible height is at least min(body height, half the viewport), at either edge. A tall message is read once it fills half the viewport, and `final_row_taller_than_the_viewport_pins_at_its_bottom_edge` still passes. | `read_state/share.rs`: `share_rule_is_the_same_at_both_edges` (2 px at the top edge and 1 px at the bottom edge are not read), `sliver_of_a_body_bottom_at_the_top_edge_is_not_read`, `one_pixel_of_a_body_top_at_the_bottom_edge_is_not_read` |
+| 13, down control on screen | Fixed in `e2e2a8f2` | The down control appears only while an unread row reaches below the viewport. The count text is unchanged. | `read_state/jump.rs`: `jump_control_is_not_offered_when_every_unread_row_is_on_screen`. The divider capture was retaken, see below. |
+| 14, context above the New line | Fixed in `e2e2a8f2` | Landing, jumping, the unfocused hold and the backlog reveal put the previous row's last 24 px (`s(6)`) above the target row. With the previous row unmeasured, the target starts at the top. | `Rig::lands_with_context` in the landing, jump, refocus, burst and backlog tests |
+| Decision 2, own-post watermark | Implemented in `e2e2a8f2` | This device's drafts and retries read only what the device had at the local save (`delivery.rs`). Acks and echoes of local operations no longer advance the watermark (`reconcile.rs`). A post from another device, as an event or a snapshot row, still reads everything before it. | `read_state/own_posts.rs`: `offline_queued_post_leaves_arrivals_from_the_outage_unread`, `echo_matching_a_pending_draft_reads_only_what_the_save_saw` (was `echo_matching_a_pending_draft_reads_everything_before_it`), `late_events_before_an_acknowledged_send_stay_unread_until_painted` (was `late_events_before_an_acknowledged_send_are_read`). `continuity.rs`: `confirmation_moves_across_local_rows_without_changing_read_anchor` now keeps row 25 unread. |
+| Decision 3, sidebar marker | Implemented in `e2e2a8f2` | ", unread" and the bold weight show only while no open, non-collapsed view displays the conversation (`Shell::live_unread`). | `read_state/semantics.rs`: `sidebar_marks_the_conversation_unread_only_while_no_view_displays_it` |
+| 01g amendment for decision 1 | Made in `0c6ab16a` | `mockups/rust-app/01g-ember-loam.html` gains `i-up`, which is `i-down` mirrored about its centre line, with a comment. Nothing in the reference draws it, and nothing else changed. GPUI's `assets/up.svg` uses the same path and stroke. The asset digest in `rust/licenses/inventory.toml` and `rust/evidence/m0a/licenses.txt` were updated in `e2e2a8f2`. | Three `Jump up` checks in `mockups/rust-app/tests/layout.mjs`. `a4a74c66` replaces a constructed `RegExp` in them that Codacy flagged. |
+| Codacy, `read_state.rs` 596 NLOC | Fixed in `e2e2a8f2` | `read_state.rs` keeps the shared helpers (153 NLOC). Its tests moved to seven topic modules under `read_state/`: announcements, jump, own posts, returning, semantics, share and window focus. The largest is 184 NLOC. | Same tests, moved |
+| Codacy, `reading.rs:65` 56 lines | Fixed in `e2e2a8f2` | `burst_above_history` and `jump_through` hold the setup and the jump loop. The test is 18 NLOC and keeps every assertion. | As above |
+
+At GPUI's end-of-list anchor, rows have no bounds and the logical top is the row count. Items 11 and 13 and the upward control therefore needed a real `above` test there. `Timeline::above` compares where a row starts with the end scroll offset, from measured heights, and restores the anchor, which the next layout settles as before. A row with no measured height counts as skipped when measured rows follow it, and as new when none do. Nothing reaches below at the end anchor.
+
+The control manifest gains `[liveJumpDown]` and `[liveJumpUp]`, checked against the scripted live tree. `fixtures/focus.txt` gains a live replay after a blank line, and `keyboard_sequence` compares only the part before it. `fixtures/reader.md` gains a "Live jump control" section. `e1c3b75e` re-pins the qualification inputs.
+
+Each new or changed test was checked against its fix. With each fix reverted in turn (items 10 to 14, Esc, the upward control, the watermark and the sidebar), the named tests fail, and they pass with it.
+
+### Evidence
+
+`3d09f18e` refreshes `gpui.txt`. The manifest, tab-stop and popup counts are unchanged, and 64 scripted live cases pass (54 before). Eight of the ten GPUI captures match byte for byte. `gpui-m0b-unread.png` changed only in the 99 × 15 px sidebar item, which is no longer bold while Design is displayed. The old divider capture scrolled to row 20, which clipped the last unread body by a few pixels, so the down control was correctly still offered. `5c2ed272` scrolls the capture to the end, so all three arrivals show under the New line without a jump control. The 01g browser suite passes 553 of 553: the previous 550 checks and the three new ones. It was run again after `a4a74c66`.
+
+### M0b series
+
+**Deferred to the end of PR #146.** The owner decided to record M0b once, after the next refiner pass lands, to save build time and host load. No attempt ran on these builds. A registered operator script for `a4a74c66` was stopped while it waited for its 23:00 start, before its first trial. `current.txt`, `inputs.txt` and the retained pair stay on `9c594d1a`, and `rust/evidence/m0b/README.md` records the deferral (`2691a044`). Strict provenance therefore reports stale M0b inputs.
+
+### Checks for the resolution
+
+One consolidated pass ran at `2691a044`, one step after another, reusing the existing build. That commit differs from the code-final `5c2ed272` only in evidence, screenshots, the mockup test and documentation. These pass:
+
+- `cargo fmt --all --check` and `cargo clippy --workspace --all-targets --locked -- -D warnings`.
+- A single `cargo test --workspace --all-targets --locked` with `M0B_TEST_DATABASE_URL` set to a fresh PostgreSQL 17.11 container: 171 passed, 0 failed and 4 ignored. That includes `private_stream` and 64 scripted live Design cases. The two ignored screenshot tests passed separately before the captures were replaced.
+- `recovery.py` and `faults.py` against their own databases in that container.
+- The M0b unit tests (46), `test_qualification` (101), `qualification_inputs.py --verify` (inputs commit `0c6ab16a`) and `baseline.py --verify` (D10 is still `0bd1208d`).
+- The M0c tests (15) and `m0c/run.py --verify`.
+- `cargo xtask license-drift` (788 packages, 69 asset files, no drift), `cargo deny check licenses` and the license digest binding.
+- Lizard 1.26.1 with Codacy's settings finds no function over 50 NLOC, no function with more than 8 parameters and no file over 500 NLOC. Codacy reports no new issues at `a4a74c66`.
+- `bun run docs:check`.
+
+`python -B m0b/provenance.py --verify --strict --local-capture mira` exits 2 with "stale M0b input trees", both with and without `--require-retained`. This is expected while the M0b series is deferred.
+
+`test_qualification` fails five of its Cargo shim tests when `TMPDIR` points inside the Cargo workspace. That was reproduced, and it passes with the default `TMPDIR`. This resolution is a documentation-only commit, so it cannot record its own check.
