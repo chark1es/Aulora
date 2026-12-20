@@ -4,6 +4,7 @@ use std::{collections::HashMap, time::Duration};
 
 mod arrivals;
 mod delivery;
+mod jump;
 mod reconcile;
 #[cfg(target_os = "linux")]
 mod scheduler;
@@ -292,11 +293,12 @@ impl Shell {
 }
 
 /// Enough of a message body is on screen to count as read: the whole body
-/// or half the viewport, whichever is less, or the body's bottom edge. A
-/// header with a sliver of body, or the first line of a tall message, is not.
+/// or half the viewport, whichever is less. The rule is the same at both
+/// edges, so a sliver of a body's top or bottom is not read, nor is the
+/// first line of a tall message. A tall message is read once it fills half
+/// the viewport.
 fn seen(body: Bounds<Pixels>, mask: Bounds<Pixels>) -> bool {
     let shown = body.bottom().min(mask.bottom()) - body.top().max(mask.top());
     let share = body.size.height.min(mask.size.height * 0.5);
-    (shown > px(0.) && shown >= share)
-        || (body.bottom() > mask.top() && body.bottom() <= mask.bottom())
+    shown > px(0.) && shown >= share
 }

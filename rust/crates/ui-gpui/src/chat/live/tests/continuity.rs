@@ -236,14 +236,15 @@ fn confirmation_moves_across_local_rows_without_changing_read_anchor() {
     rig.push(Update::Acknowledged(b.clone(), 26));
     assert_eq!(position_for_tail(&mut rig), ["B", "A"]);
     rig.scroll(DESIGN, 6);
-    // C was posted before B was committed at 26, so the send has read it.
+    // C was committed before B at 26 but after both drafts were saved with
+    // 24 as the head, so it stays unread until it paints.
     rig.push(Update::Insert(row(25, "theo", "C")));
     rig.confirm(26, b, "B");
     assert_eq!(position_for_tail(&mut rig), ["C", "B", "A"]);
-    assert_eq!(rig.read(position), (6, px(9.), None, 0));
+    assert_eq!(rig.read(position), (6, px(9.), Some(2026), 1));
     rig.confirm(27, a, "A");
     rig.push(Update::Insert(row(28, "theo", "D")));
-    assert_eq!(rig.read(position), (6, px(9.), Some(2027), 1));
+    assert_eq!(rig.read(position), (6, px(9.), Some(2026), 2));
     rig.announce_after_batch("2 new messages");
 }
 
@@ -347,14 +348,20 @@ fn arrival_above_a_pending_backlog_is_revealed_and_read_when_painted() {
     }
     rig.paint();
     assert_eq!(rig.read(position), (54, px(0.), None, 0));
-    // Following stops with the arrival at the top, above the backlog, so it
-    // is read only once its body paints. The jump control never points up.
+    // Following stops with the arrival near the top, below a line of the
+    // previous message and above the backlog, so it is read only once its
+    // body paints. The jump control never points up.
     rig.push(Update::Insert(row(25, "theo", "Above the backlog")));
-    assert_eq!(rig.read(position), (24, px(0.), None, 0));
+    let landed = |rig: &mut Rig| {
+        let (top, _, first, count) = rig.read(position);
+        assert_eq!((top, first, count), (23, None, 0));
+    };
+    landed(&mut rig);
     let watched = rig.read(|s| s.reading().unwrap().watch(25).is_some());
     assert!(watched);
     rig.paint();
-    assert_eq!(rig.read(position), (24, px(0.), None, 0));
+    landed(&mut rig);
+    rig.lands_with_context(24);
     rig.shell
         .update(&mut rig.cx, |s, cx| assert!(s.latest(DESIGN, cx).is_none()));
 }

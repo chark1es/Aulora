@@ -184,6 +184,17 @@ fn check_control(actual: &mut BTreeMap<&str, &Value>, line: &str, parts: &[&str]
     }
 }
 
+/// Checks a live Design group against a GPUI tree. These controls exist only
+/// with a scripted connection, so no workspace state lists them.
+pub(crate) fn check_live(tree: &Value, group: &str) {
+    let mut expected = vec![];
+    expand(group, &mut expected);
+    let mut actual = controls(tree);
+    for line in &expected {
+        check_control(&mut actual, line, &[], group);
+    }
+}
+
 fn background(state: &str) -> (Vec<&'static str>, Vec<String>) {
     let spec = MANIFEST
         .lines()

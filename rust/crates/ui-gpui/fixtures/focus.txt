@@ -97,3 +97,11 @@ tab · Go to Theo Park’s message at 10:25
 tab · Zoom out
 tab · Zoom in
 tab · Resize panes
+
+# Live Design. Shift+Tab from the composer, then Enter on the jump control.
+# Scrolled up with 20 unread messages below.
+shift-tab · 20 new messages. Jump to new messages
+enter · New messages. Theo Park. Arrived while away
+# After End, with the skipped unread messages only above.
+shift-tab · 11 new messages. Jump to earlier new messages
+enter · New messages. Theo Park. Arrived while away

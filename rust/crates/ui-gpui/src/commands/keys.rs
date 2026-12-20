@@ -192,6 +192,7 @@ impl Shell {
                 w.focus(&self.views.toggles[&self.workspace.current().active()], cx);
                 cx.notify()
             }
+            "escape" if self.escape_marks_read(w, cx) => {}
             "up" | "down" | "pageup" | "pagedown" if self.scroll_document(key, w, cx) => {}
             _ if self.split_key(key, w, cx) => {}
             _ if self.diagnostic(key, w, cx) => {}

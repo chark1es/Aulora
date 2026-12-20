@@ -6,6 +6,9 @@
 # $section and $active track the focused feature and Chat destination.
 # $chat and $drive are the selected left and right tab IDs respectively.
 # All unlisted controls are absent. Hover actions stay in the tree.
+# [liveJumpDown] and [liveJumpUp] are the jump control in live Design, which
+# only the scripted live tests reach: scrolled up with 20 unread messages
+# below, then End past them so the skipped ones are only above.
 @initial Chat design-review 0 4 chrome sections focusedLeft chatTabs channels chatHead today composer right driveTabs paper end
 @scrolled Chat design-review 0 4 chrome sections focusedLeft chatTabs channels chatHead history composer right driveTabs paper end
 @general Chat general 0 4 chrome sections focusedLeft generalTabs channels generalBody right driveTabs paper end
@@ -299,3 +302,7 @@ palette|Dialog|-|modal|Jump to
 query|EditableComboBox|FS|expanded-link|Jump to a conversation, document or server
 results|ListBox|-|-|Results
 option.0|ListBoxOption|C|selected|Insert link
+[liveJumpDown]
+latest|Button|FC|-|20 new messages. Jump to new messages
+[liveJumpUp]
+latest|Button|FC|-|11 new messages. Jump to earlier new messages

@@ -45,6 +45,7 @@ pub fn icon(name: &str) -> Svg {
         "left" => include_bytes!("../assets/left.svg"),
         "right" => include_bytes!("../assets/right.svg"),
         "down" => include_bytes!("../assets/down.svg"),
+        "up" => include_bytes!("../assets/up.svg"),
         "switch" => include_bytes!("../assets/switch.svg"),
         "minus" => include_bytes!("../assets/minus.svg"),
         "maximize" => include_bytes!("../assets/maximize.svg"),

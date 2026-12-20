@@ -61,9 +61,9 @@ pub(super) fn position(shell: &Shell) -> (usize, Pixels, Option<usize>, usize) {
     )
 }
 
-#[test]
-fn burst_keeps_anchor_and_focus_until_keyboard_jumps_through_it() {
-    let mut rig = Rig::new();
+/// Holds row 6 at a 13 px offset, then delivers 30 rows and a duplicate of
+/// the last in a single poll.
+fn burst_above_history(rig: &mut Rig) {
     rig.push(Update::Reset(history()));
     rig.shell.update(&mut rig.cx, |s, cx| {
         s.views.timelines[&DESIGN].list.scroll_to(ListOffset {
@@ -78,30 +78,11 @@ fn burst_keeps_anchor_and_focus_until_keyboard_jumps_through_it() {
     }
     rig.push(Update::Insert(row(54, "theo", "Arrived")));
     rig.cx.run_until_parked();
-    assert_eq!(rig.read(position), (6, px(13.), Some(2024), 30));
-    rig.cx
-        .update(|w, cx| assert!(rig.shell.read(cx).input.focus_handle(cx).is_focused(w)));
-    rig.cx.update(|w, cx| w.draw(cx).clear(cx));
-    rig.cx.simulate_keystrokes("shift-tab");
-    rig.cx.update(|w, cx| {
-        w.draw(cx).clear(cx);
-        let tree: serde_json::Value =
-            serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
-        assert_eq!(
-            tree["nodes"][tree["gpui_focus"].as_str().unwrap()]["aria"]["tooltip"],
-            "latest"
-        );
-    });
-    rig.cx.simulate_keystrokes("enter");
-    rig.cx.simulate_event(KeyUpEvent {
-        keystroke: Keystroke::parse_with_os("enter", rig.cx.read(|cx| cx.platform_info().os))
-            .unwrap(),
-    });
-    rig.cx.run_until_parked();
-    // The jump puts the New line at the top. Only painted rows are read, and
-    // each further jump continues down from the oldest one still unread.
-    assert_eq!(rig.read(position), (24, px(0.), Some(2024), 30));
-    let mut top = 24;
+}
+
+/// Jumps until the count clears. Only painted rows are read, and each jump
+/// continues down from the oldest row still unread.
+fn jump_through(rig: &mut Rig, mut top: usize) {
     for _ in 0..10 {
         rig.paint();
         if rig.read(position).3 == 0 {
@@ -115,6 +96,24 @@ fn burst_keeps_anchor_and_focus_until_keyboard_jumps_through_it() {
         assert!(next > top);
         top = next;
     }
+}
+
+#[test]
+fn burst_keeps_anchor_and_focus_until_keyboard_jumps_through_it() {
+    let mut rig = Rig::new();
+    burst_above_history(&mut rig);
+    assert_eq!(rig.read(position), (6, px(13.), Some(2024), 30));
+    assert_eq!(rig.focused().0, "composer");
+    rig.press("shift-tab");
+    assert_eq!(rig.focused().0, "latest");
+    rig.press("enter");
+    // The jump puts the New line below a line of the previous message.
+    assert_eq!(rig.read(position), (23, px(112.), Some(2024), 30));
+    // Focus moves to the first new message, whose name carries the line.
+    let first = ("row.2024".into(), "New messages. Theo Park. Arrived".into());
+    assert_eq!(rig.focused(), first);
+    rig.lands_with_context(24);
+    jump_through(&mut rig, 23);
     assert_eq!(rig.read(position), (54, px(0.), Some(2024), 0));
     rig.push(Update::Insert(row(55, "theo", "Following")));
     rig.paint();

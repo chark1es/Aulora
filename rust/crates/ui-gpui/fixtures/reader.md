@@ -130,6 +130,27 @@ board and Field trip itinerary and packing list respectively. Search messages
 focuses title-bar search. Insert link only returns focus in this fixture.
 Check Escape and the return target on each restart.
 
+### Live jump control
+
+These steps need a live Design connection, so the scripted live tests cover
+them first. [controls.txt](controls.txt) lists the control as `liveJumpDown`
+and `liveJumpUp`, and the blank-line section of [focus.txt](focus.txt) holds
+the expected replay. Scroll up, let 20 messages from others arrive, then
+press Shift+Tab from the composer. Expect a button named “20 new messages.
+Jump to new messages”. Press Enter. Focus moves to the first new message and
+speaks “New messages. Theo Park.” before its text, with one line of the
+previous message still on screen. A pointer click on the control leaves
+focus in the composer.
+
+Restart, repeat the arrivals and press End past them. Only messages above
+the view are unread, so Shift+Tab reaches a button named “N new messages.
+Jump to earlier new messages” with an up chevron, where N counts those
+messages. Enter moves focus to the oldest of them with the same spoken
+prefix. When every unread message is on screen, as in an unfocused window,
+no jump control is offered. Press Esc in the composer or on a message with
+unread messages: the New line, its name prefix and the control disappear,
+and the sidebar item has no “, unread”. Esc makes no announcement.
+
 ### Live events
 
 In a fresh Design draft, keep focus on the composer throughout. Record the

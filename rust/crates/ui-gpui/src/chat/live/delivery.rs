@@ -116,8 +116,9 @@ impl Shell {
         }
         match (live.saving.take(), old) {
             (Some(Saving::Draft(tab, field)), None) => {
-                // Sending reads everything before it (Slack, Teams). The Ack
-                // later extends this to events that are still in flight.
+                // Sending reads everything this device had when the draft
+                // was saved (Slack, Teams). The Ack and echo add nothing, so
+                // a message queued offline leaves later arrivals unread.
                 let head = self.live.as_ref().unwrap().head.unwrap_or_default();
                 self.caught_up(head, cx);
                 field.update(cx, |f, cx| {

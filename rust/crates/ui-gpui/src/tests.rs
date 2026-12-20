@@ -212,7 +212,12 @@ fn keyboard_sequence() {
             view.shell_keys(key);
         }
     }
-    assert_eq!(sequence, include_str!("../fixtures/focus.txt"));
+    // The live jump control's replay follows a blank line. The scripted
+    // live tests check that part.
+    let (fixture, _live) = include_str!("../fixtures/focus.txt")
+        .split_once("\n\n")
+        .unwrap();
+    assert_eq!(sequence, format!("{fixture}\n"));
 }
 
 #[test]
@@ -295,7 +300,7 @@ fn virtualized_message_focus() {
     });
 }
 
-mod manifest;
+pub(crate) mod manifest;
 use manifest::check_manifest;
 
 fn select_destination(view: &mut VisualTestContext, shell: &Entity<Shell>, tab: Option<Tab>) {

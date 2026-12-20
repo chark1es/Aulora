@@ -15,8 +15,9 @@ pub(in crate::chat) struct Reading {
     needs_paint: HashSet<i64>,
     painted: Rc<RefCell<HashSet<i64>>>,
     rendered: bool,
-    /// The signed-in author's latest post. Posting reads everything before
-    /// it, so arrivals at or below this sequence are never unread.
+    /// Read through this sequence by the signed-in author posting: the head
+    /// at a local save, or a post from another device. Arrivals at or below
+    /// it are never unread.
     through: i64,
     /// The first arrival followed while the window was unfocused. Following
     /// stops before it would scroll above the viewport, so the reader lands
@@ -100,6 +101,20 @@ impl Reading {
         self.first = self.unread.values().next().copied();
     }
 
+    pub(super) fn has_unread_state(&self) -> bool {
+        !self.unread.is_empty() || !self.following.is_empty() || self.first.is_some()
+    }
+
+    /// Esc: the reader declares the conversation read. Watched arrivals stop
+    /// waiting for paint and the New line goes until the next run.
+    pub(super) fn mark_read(&mut self) {
+        self.unread.clear();
+        self.following.clear();
+        self.needs_paint.clear();
+        self.hold = None;
+        self.first = None;
+    }
+
     pub(super) fn retain(&mut self, keep: &HashSet<i64>, messages: &[Message]) {
         self.unread.retain(|seq, _| keep.contains(seq));
         self.needs_paint.retain(|seq| keep.contains(seq));
@@ -155,13 +170,6 @@ pub(super) fn count_text(count: usize) -> String {
 }
 
 impl Timeline {
-    /// Whether a row starts above the viewport's top edge. At the end of the
-    /// list GPUI reports the item count as the top, so every row counts.
-    fn above(&self, index: usize) -> bool {
-        let top = self.list.logical_scroll_top();
-        index < top.item_ix || (index == top.item_ix && top.offset_in_item > px(0.))
-    }
-
     fn pinned(&self) -> bool {
         self.tail_focused
             || self.list.logical_scroll_top().item_ix == self.rows.len()
@@ -242,16 +250,16 @@ impl Shell {
 
     /// Lands each displayed view on the New line when it starts above the
     /// viewport, so no unseen message is skipped on the first frame back.
+    /// About one line of the previous message stays above it.
     fn land_on(&mut self, id: usize) {
         let Some(index) = self.messages.iter().position(|m| m.id == id) else {
             return;
         };
         for (&tab, view) in &self.views.timelines {
-            if self.showing_design(tab) && view.above(index) {
-                view.list.scroll_to(ListOffset {
-                    item_ix: index,
-                    offset_in_item: px(0.),
-                });
+            // At the end anchor rows that arrived while away have no height
+            // yet, so land anyway. The layout keeps the end if all fits.
+            if self.showing_design(tab) && (view.at_end() || view.above(index)) {
+                view.show_with_context(index);
             }
         }
     }
@@ -275,7 +283,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn showing_any(&self) -> bool {
+    pub(super) fn showing_any(&self) -> bool {
         self.views
             .timelines
             .keys()
@@ -286,7 +294,7 @@ impl Shell {
         self.live.as_ref()?.reads.get(&(self.server, DESIGN))
     }
 
-    fn reading_mut(&mut self) -> &mut Reading {
+    pub(super) fn reading_mut(&mut self) -> &mut Reading {
         self.live
             .as_mut()
             .unwrap()
@@ -303,78 +311,46 @@ impl Shell {
             .collect()
     }
 
+    /// The sidebar marks the conversation unread only while no open,
+    /// non-collapsed view displays it, as Slack, Teams and Discord do.
     pub(crate) fn live_unread(&self) -> bool {
-        self.reading().is_some_and(|r| !r.unread.is_empty())
+        self.reading().is_some_and(|r| !r.unread.is_empty()) && !self.showing_any()
     }
 
     /// Following normally keeps the end in view. While the window is
     /// unfocused it stops before the first unseen arrival would scroll above
     /// the viewport, and an arrival above pending or failed messages is
     /// revealed the same way, so no unseen message leaves the top unread.
+    /// The hold skips a view the reader has scrolled past its row, so the
+    /// next arrival never undoes the reader's own scroll.
     pub(super) fn follow(&mut self, pinned: &[Tab]) {
         let target = self.follow_target();
         for tab in pinned {
-            let list = &self.views.timelines[tab].list;
-            match target {
-                Some(item_ix) => list.scroll_to(ListOffset {
-                    item_ix,
-                    offset_in_item: px(0.),
-                }),
-                None => list.scroll_to_end(),
+            let view = &self.views.timelines[tab];
+            match target.filter(|&(index, hold)| !hold || !view.above(index)) {
+                Some((index, _)) => view.show_with_context(index),
+                None => view.list.scroll_to_end(),
             }
         }
     }
 
-    fn follow_target(&self) -> Option<usize> {
+    /// The row following should keep in view, and whether it is the hold.
+    fn follow_target(&self) -> Option<(usize, bool)> {
         let live = self.live.as_ref()?;
         let read = self.reading()?;
         let behind = live.entries.last().is_some_and(|e| e.seq == 0);
-        let seq = match read.hold {
-            Some(seq) => seq,
-            None if behind => *read.following.keys().next()?,
+        let (seq, hold) = match read.hold {
+            Some(seq) => (seq, true),
+            None if behind => (*read.following.keys().next()?, false),
             None => return None,
         };
-        live.index_of(seq)
+        Some((live.index_of(seq)?, hold))
     }
 
     pub(super) fn reveal_tail(&mut self, tab: Tab) {
         if let Some(view) = self.views.timelines.get(&tab) {
             view.list.scroll_to_end();
         }
-    }
-
-    /// Unread rows that start at or below the top of a view, oldest first.
-    /// Rows above it were skipped by scrolling and stay unread, but the jump
-    /// control only ever moves down, matching its icon.
-    fn unread_below(&self, tab: Tab) -> Vec<usize> {
-        let (Some(live), Some(read), Some(view)) = (
-            self.live.as_ref(),
-            self.reading(),
-            self.views.timelines.get(&tab),
-        ) else {
-            return vec![];
-        };
-        read.unread
-            .keys()
-            .filter_map(|&seq| live.index_of(seq))
-            .filter(|&index| !view.above(index))
-            .collect()
-    }
-
-    /// Puts the oldest unread row below the top at the top of the view, with
-    /// the New line above it when it starts the run. Only rows that then
-    /// paint are read. Pressing again continues down.
-    pub(super) fn jump(&mut self, tab: Tab) {
-        let Some(&item_ix) = self.unread_below(tab).first() else {
-            return;
-        };
-        let Some(view) = self.views.timelines.get(&tab) else {
-            return;
-        };
-        view.list.scroll_to(ListOffset {
-            item_ix,
-            offset_in_item: px(0.),
-        });
     }
 
     pub(super) fn read_tail(&mut self, cx: &mut Context<Self>) {
@@ -390,8 +366,8 @@ impl Shell {
         }
     }
 
-    /// The signed-in author posted at `seq`: an Ack, an echo, a snapshot row
-    /// or a post from another device. A local save passes the current head.
+    /// The signed-in author posted at `seq`: a post from another device, as
+    /// an event or a snapshot row. A local save passes the head it had then.
     /// Earlier messages count as read in every view of the stream, and the
     /// New line moves to any later run.
     pub(super) fn caught_up(&mut self, seq: i64, cx: &mut Context<Self>) {
@@ -477,33 +453,6 @@ impl Shell {
                 })
                 .absolute()
                 .size(px(1.)),
-        )
-    }
-
-    pub(in crate::chat) fn latest(&self, tab: Tab, cx: &Context<Self>) -> Option<Control> {
-        let count = self.unread_below(tab).len();
-        if count == 0 {
-            return None;
-        }
-        let text = count_text(count);
-        Some(
-            control("latest", format!("{text}. Jump to new messages"))
-                .stable(view_id(tab, "latest"))
-                .h(s(6))
-                .px_2()
-                .gap_1()
-                .bg(c(t::SURFACE_2))
-                // Graphite: 01g keeps Ember for focus and for-you items, and
-                // these are plain unread messages.
-                .text_color(c(t::TEXT))
-                .hover(|x| x.bg(c(t::SURFACE_3)))
-                .child(tiny(text).font_weight(weight(Weight::Semibold)))
-                .child(icon("down"))
-                .on_click(cx.listener(move |shell, _, w, cx| {
-                    shell.jump(tab);
-                    w.focus(&shell.editor(tab).focus_handle(cx), cx);
-                    cx.notify();
-                })),
         )
     }
 }

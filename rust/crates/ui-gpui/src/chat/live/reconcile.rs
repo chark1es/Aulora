@@ -100,9 +100,9 @@ impl Shell {
     }
 
     pub(super) fn acknowledge(&mut self, id: &str, seq: i64, cx: &mut Context<Self>) {
-        // The server committed our send at `seq`, so everything before it is
-        // read, including events from others that have not arrived yet.
-        self.caught_up(seq, cx);
+        // The local save already read what this device had. Events from
+        // others committed before `seq`, such as those sent while a queued
+        // message waited offline, stay unread until they paint.
         let live = self.live.as_ref().unwrap();
         let Some((old, _)) = live.draft(id) else {
             return; // The echo already placed it.
@@ -132,14 +132,19 @@ impl Shell {
         let live = self.live.as_mut().unwrap();
         let seq = row.seq;
         let fresh = seq > live.head.unwrap_or_default();
-        // The signed-in author's rows are never unread. Each one, whether an
-        // echo, a snapshot row or a post from another device, reads
-        // everything before it, even when it only confirms a known row.
+        // The signed-in author's rows are never unread. A post from another
+        // device, as an event or a snapshot row, reads everything before it.
+        // This device's drafts and retries read only what the device had
+        // when the draft was saved locally, which `saved` already applied.
         let own = row.author == live.client.author;
+        let local = live
+            .entries
+            .iter()
+            .any(|e| e.author == row.author && e.id == row.id);
         if fresh {
             live.head = Some(seq);
         }
-        if own && seq > 0 {
+        if own && !local && seq > 0 {
             self.caught_up(seq, cx);
         }
         let live = self.live.as_mut().unwrap();
