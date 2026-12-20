@@ -203,11 +203,9 @@ pub(super) fn screenshots(
         script.push(Update::Insert(row(n as i64 + 25, "theo", body)));
     }
     capture(cx, window, "unread", &mut |_| {});
+    // All three arrivals on screen under the New line, so no jump control.
     capture(cx, window, "divider", &mut |s| {
-        s.views.timelines[&DESIGN].list.scroll_to(ListOffset {
-            item_ix: 20,
-            offset_in_item: px(0.),
-        });
+        s.views.timelines[&DESIGN].list.scroll_to_end();
     });
     window.update(cx, |s, _, _| s.reveal_tail(DESIGN)).unwrap();
 }
