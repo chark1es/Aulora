@@ -43,6 +43,8 @@ impl Shell {
     }
     fn directory_item(&self, tab: Tab, route: Tab, active: Tab, cx: &Context<Self>) -> Control {
         let name = title(route);
+        // The live conversation shows unread messages like general does.
+        let unread = route == DESIGN && self.live_unread();
         let text = match route {
             INBOX => "For you, 4 items addressed to you",
             GENERAL => "general, unread",
@@ -55,6 +57,11 @@ impl Shell {
             Tab(14) => "studio-leads, private",
             _ => name,
         };
+        let text: SharedString = if unread {
+            format!("{text}, unread").into()
+        } else {
+            text.into()
+        };
         let item = control(name, text)
             .stable(chat::view_id(tab, name))
             .aria_selected(route == active)
@@ -66,9 +73,10 @@ impl Shell {
             .font_weight(weight(Weight::Medium))
             .hover(|x| x.bg(c(t::SURFACE_2)))
             .when(route == active, selected_item)
-            .when(matches!(route, GENERAL | THEO | INBOX | Tab(12)), |x| {
-                x.font_weight(weight(Weight::Bold)).text_color(c(t::TEXT))
-            })
+            .when(
+                matches!(route, GENERAL | THEO | INBOX | Tab(12)) || unread,
+                |x| x.font_weight(weight(Weight::Bold)).text_color(c(t::TEXT)),
+            )
             .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
                 let m = e.modifiers();
                 if m.shift || commands::primary(m) {

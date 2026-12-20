@@ -102,13 +102,32 @@ fn rule(new: bool) -> Div {
 /// 01g's `.new` rule is a named separator, so readers can reach the line.
 /// AccessKit, like Chromium, maps ARIA `separator` to `Splitter`. Without
 /// focus or a value it reaches AT-SPI and UIA as a plain Separator.
+///
+/// VoiceOver announces `Splitter` as "splitter", so macOS also gets the role
+/// description "separator". AT-SPI turns any role description into an
+/// Extended role, and UIA already reports Separator, so other platforms
+/// keep the plain role.
 fn new_line(info: &Row, i: usize) -> Control {
-    rule(true)
+    let line = rule(true)
         .id(("new-line", i))
         .stable(format!("{}.new", info.base))
         .role(Role::Splitter)
-        .aria_label("New messages")
+        .aria_label("New messages");
+    #[cfg(any(test, target_os = "macos"))]
+    let line = line.a11y_synthetic_children(|builder| {
+        let node = builder.parent_node();
+        #[cfg(test)]
+        mirror_id(node);
+        #[cfg(target_os = "macos")]
+        node.set_role_description("separator");
+        let _ = node;
+    });
+    line
 }
+
+/// Focus and list navigation speak a row's name, never its children, so
+/// the first unseen message names the New line itself.
+const NEW_PREFIX: &str = "New messages. ";
 fn reaction(info: &Row, name: &'static str, count: &'static str) -> Control {
     let pressed = name == "heart";
     let spoken = match name {
@@ -366,12 +385,18 @@ impl Shell {
         let rows = view.list.clone();
         let prev = index.checked_sub(1).map(|n| view.rows[n].focus.clone());
         let next = view.rows.get(index + 1).map(|r| r.focus.clone());
+        let new = self.reading().is_some_and(|r| r.first == Some(i));
+        let label: SharedString = if i == 999 || new {
+            format!("{NEW_PREFIX}{}", info.label).into()
+        } else {
+            info.label.clone()
+        };
         col()
             .id(("message", i))
             .stable(info.base.clone())
             .track_focus(&info.focus)
             .role(Role::ListItem)
-            .aria_label(info.label.clone())
+            .aria_label(label)
             .aria_size_of_set(self.messages.len())
             .aria_position_in_set(index + 1)
             .w_full()
@@ -389,10 +414,7 @@ impl Shell {
                 }
             })
             .when(i == 996, |x| x.child(rule(false)))
-            .when(i == 999, |x| x.child(new_line(info, i)))
-            .when(self.reading().is_some_and(|r| r.first == Some(i)), |x| {
-                x.child(new_line(info, i))
-            })
+            .when(i == 999 || new, |x| x.child(new_line(info, i)))
     }
     fn message(&self, tab: Tab, index: usize, w: &Window, cx: &App) -> Control {
         let i = self.messages[index].id;

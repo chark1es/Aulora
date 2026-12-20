@@ -303,6 +303,10 @@ impl Shell {
             .collect()
     }
 
+    pub(crate) fn live_unread(&self) -> bool {
+        self.reading().is_some_and(|r| !r.unread.is_empty())
+    }
+
     /// Following normally keeps the end in view. While the window is
     /// unfocused it stops before the first unseen arrival would scroll above
     /// the viewport, and an arrival above pending or failed messages is

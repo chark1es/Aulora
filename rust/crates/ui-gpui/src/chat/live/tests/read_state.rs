@@ -67,6 +67,18 @@ impl Rig {
             .map(|n| n["aria"]["label"].as_str().unwrap().to_owned())
     }
 
+    fn label(&mut self, id: &str) -> String {
+        self.cx.update(|w, cx| w.draw(cx).clear(cx));
+        let tree = crate::tests::tree(&mut self.cx);
+        tree["nodes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .find(|n| n["aria"]["tooltip"] == id)
+            .map(|n| n["aria"]["label"].as_str().unwrap().to_owned())
+            .unwrap_or_else(|| panic!("no node {id}"))
+    }
+
     fn top(&mut self) -> ListOffset {
         self.read(|s| s.views.timelines[&DESIGN].list.logical_scroll_top())
     }
@@ -584,4 +596,72 @@ fn nothing_is_announced_while_the_window_is_unfocused() {
     rig.focus_window(true);
     rig.push(Update::Insert(row(27, "theo", "Back in Aulora")));
     assert_eq!(rig.spoken_after_batch(), "1 new message");
+}
+
+#[test]
+fn first_unseen_row_name_starts_with_new_messages() {
+    let mut rig = Rig::new();
+    rig.push(Update::Reset(history()));
+    rig.scroll(DESIGN, 3);
+    rig.push(Update::Insert(row(25, "theo", "First unseen")));
+    rig.push(Update::Insert(row(26, "theo", "Second unseen")));
+    rig.scroll_to_end();
+    assert_eq!(
+        rig.label("row.2024"),
+        "New messages. Theo Park. First unseen"
+    );
+    assert_eq!(rig.label("row.2025"), "Theo Park. Second unseen");
+    // Focus speaks the row's name, so it carries the New line too.
+    rig.shell.update_in(&mut rig.cx, |s, w, cx| {
+        w.focus(&s.views.timelines[&DESIGN].rows[24].focus, cx)
+    });
+    rig.cx.update(|w, cx| w.draw(cx).clear(cx));
+    let tree = crate::tests::tree(&mut rig.cx);
+    let focused = &tree["nodes"][tree["gpui_focus"].as_str().unwrap()];
+    assert_eq!(
+        focused["aria"]["label"],
+        "New messages. Theo Park. First unseen"
+    );
+    // Leaving removes the line and the prefix.
+    rig.go(GENERAL);
+    rig.go(DESIGN);
+    assert_eq!(rig.label("row.2024"), "Theo Park. First unseen");
+}
+
+#[test]
+fn sidebar_marks_the_live_conversation_unread_while_away() {
+    let mut rig = Rig::new();
+    rig.push(Update::Reset(history()));
+    rig.paint();
+    let item = |rig: &mut Rig| rig.label("design-review");
+    assert_eq!(item(&mut rig), "design-review, call in progress");
+    rig.go(GENERAL);
+    rig.push(Update::Insert(row(25, "theo", "While away")));
+    assert_eq!(item(&mut rig), "design-review, call in progress, unread");
+    assert!(rig.read(|s| s.live_unread()));
+    rig.shell.update(&mut rig.cx, |s, cx| {
+        s.call = false;
+        cx.notify();
+    });
+    assert_eq!(item(&mut rig), "design-review, unread");
+    // Reading the message clears it.
+    rig.go(DESIGN);
+    rig.scroll_to_end();
+    assert_eq!(item(&mut rig), "design-review");
+}
+
+#[test]
+fn new_line_role_description_is_macos_only() {
+    let mut rig = Rig::new();
+    rig.push(Update::Reset(history()));
+    rig.scroll(DESIGN, 3);
+    rig.push(Update::Insert(row(25, "theo", "Unread")));
+    rig.scroll_to_end();
+    let line = rig.new_line().unwrap();
+    assert_eq!(line["role"], "Splitter");
+    assert_eq!(line["label"], "New messages");
+    // VoiceOver needs the description. AT-SPI would turn any description
+    // into an Extended role, and UIA already reports Separator.
+    let expected = cfg!(target_os = "macos").then_some("separator");
+    assert_eq!(line["role_description"].as_str(), expected);
 }

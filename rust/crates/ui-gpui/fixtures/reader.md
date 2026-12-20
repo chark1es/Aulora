@@ -46,10 +46,13 @@ alone. Mira Solen, Theo Park and Nina Vale are Online. Liv Chen is Away.
 Confirm each status is spoken once. For Theo, listen for Online before
 the unread count.
 Nina’s Eyes reaction leads directly to React. Only Mira has an Add
-reaction stop. Object navigation inside Nina’s message reaches the New
+reaction stop. Focus on Nina’s message speaks “New messages. Nina Vale,
+10:28 AM.” before the text, because the first unseen message names the
+New line. Object navigation inside Nina’s message reaches the New
 line before Eyes as a separator named “New messages”, with no value or
 action and no Tab stop. AT-SPI and UIA report Separator. macOS reports
-AccessKit’s splitter role, the same mapping Chromium uses for a separator.
+AccessKit’s splitter role with the role description “separator”, so
+VoiceOver says “separator”.
 
 From Document options press Tab once to enter the horizontal Formatting
 toolbar at Undo. Confirm the Read only status and the following description
