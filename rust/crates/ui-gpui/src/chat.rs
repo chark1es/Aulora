@@ -15,6 +15,10 @@ pub(super) fn view_id(tab: Tab, name: &'static str) -> SharedString {
 mod timeline;
 use timeline::Row;
 pub(super) use timeline::Timeline;
+
+/// A message row's top and bottom padding (01g `py-3`). Landing keeps this
+/// and one line of the previous message above the target row.
+const ROW_PADDING: Pixels = px(12.);
 const PEOPLE: [(&str, &str); 4] = [
     ("mira", "Mira Solen"),
     ("theo", "Theo Park"),
@@ -343,7 +347,7 @@ impl Shell {
         div()
             .flex()
             .px_6()
-            .py_3()
+            .py(ROW_PADDING)
             .when(i == 999, |x| x.pb_5())
             .gap_3()
             .child(

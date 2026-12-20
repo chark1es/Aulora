@@ -162,6 +162,9 @@ fn check_control(actual: &mut BTreeMap<&str, &Value>, line: &str, parts: &[&str]
     if matches!(id, "Mira Solen" | "Theo Park" | "Nina Vale" | "Liv Chen") {
         assert!(a["description"].is_null(), "{state} {id} repeats presence");
     }
+    if let Some(description) = fields.get(5) {
+        assert_eq!(a["description"], *description, "{state} {id}");
+    }
     check_actions(a, actions, state, id);
     let expected_state = expected_state(description, parts);
     let actual_state = actual_state(a, role);

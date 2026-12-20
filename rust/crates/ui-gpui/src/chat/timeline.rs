@@ -7,6 +7,21 @@ pub(crate) struct Timeline {
     pub(super) shell: WeakEntity<Shell>,
     pub tick: FocusHandle,
     pub tick_id: SharedString,
+    /// The jump control's focus, so focus can move on when it disappears.
+    pub(super) latest: FocusHandle,
+    /// A landing waiting for the layout that measures its rows.
+    pub(super) landing: std::cell::Cell<Option<Landing>>,
+}
+
+/// A request to put a row just below the top of the view. Heights change
+/// when the width does, so it is applied again after the next layout.
+#[derive(Clone, Copy)]
+pub(super) struct Landing {
+    pub(super) index: usize,
+    /// The scroll position the request set. Any other means the reader or
+    /// following has moved the view since.
+    pub(super) top: ListOffset,
+    pub(super) laid_out: bool,
 }
 
 pub(crate) struct Row {
@@ -69,6 +84,8 @@ impl Timeline {
             shell: cx.weak_entity(),
             tick: cx.focus_handle().tab_stop(true),
             tick_id: view_id(tab, "tick"),
+            latest: cx.focus_handle().tab_stop(true),
+            landing: Default::default(),
         }
     }
     pub(super) fn insert(&mut self, tab: Tab, index: usize, msg: &Message, cx: &App) {

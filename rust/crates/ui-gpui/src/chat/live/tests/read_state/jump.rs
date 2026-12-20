@@ -133,6 +133,121 @@ fn pointer_jump_keeps_focus_in_the_composer_and_keyboard_jump_moves_it() {
 }
 
 #[test]
+fn control_counts_every_unread_row_and_points_to_the_oldest() {
+    let mut rig = Rig::new();
+    rig.push(Update::Reset(history()));
+    rig.scroll(DESIGN, 3);
+    rig.arrivals(25..=44);
+    // Scroll into the middle of the run, past rows that never painted.
+    rig.shell.update(&mut rig.cx, |s, cx| {
+        let index = s.live.as_ref().unwrap().index_of(32).unwrap();
+        s.views.timelines[&DESIGN].list.scroll_to(ListOffset {
+            item_ix: index,
+            offset_in_item: px(0.),
+        });
+        cx.notify();
+    });
+    rig.paint();
+    rig.paint();
+    let unread = rig.unread();
+    assert_eq!(unread[0], 25, "{unread:?}");
+    assert_eq!(*unread.last().unwrap(), 44, "{unread:?}");
+    assert!(!unread.contains(&32), "{unread:?}");
+    // The count is every unread row, and the chevron points to the oldest.
+    let label = rig.latest_label().unwrap();
+    let total = format!("{} new messages", unread.len());
+    assert_eq!(label, format!("{total}. Jump to earlier new messages"));
+    assert_eq!(rig.jump(), Some(24));
+    rig.lands_with_context(24);
+    assert_eq!(rig.new_line().unwrap()["tooltip"], "row.2024.new");
+    // The oldest is below now, and the count still matches what Esc clears.
+    let left = rig.unread();
+    assert!(!left.is_empty() && left.len() < unread.len(), "{left:?}");
+    let label = rig.latest_label().unwrap();
+    assert_eq!(
+        label,
+        format!("{} new messages. Jump to new messages", left.len())
+    );
+    rig.press("escape");
+    assert!(rig.unread().is_empty());
+}
+
+#[test]
+fn assistive_technology_activation_lands_where_the_keyboard_does() {
+    let mut rig = skipped_above("End");
+    rig.shell.update_in(&mut rig.cx, |s, w, cx| {
+        s.assistive_activation(DESIGN, w, cx)
+    });
+    rig.paint();
+    rig.lands_with_context(24);
+    assert_eq!(
+        rig.focused(),
+        (
+            "row.2024".into(),
+            "New messages. Theo Park. Arrived while away".into()
+        )
+    );
+}
+
+#[test]
+fn focus_moves_to_the_composer_when_the_jump_control_disappears() {
+    let mut rig = skipped_above("End");
+    rig.press("shift-tab");
+    assert_eq!(rig.focused().0, "latest");
+    // A post from the reader's phone reads every row, so the control goes.
+    rig.push(Update::Insert(row(45, "mira", "Posted from my phone")));
+    rig.paint();
+    assert!(rig.latest_label().is_none());
+    assert_eq!(rig.focused().0, "composer");
+    rig.press("tab");
+    assert_eq!(rig.focused().1, "Add to message");
+}
+
+#[test]
+fn context_line_survives_a_width_change() {
+    for width in [760., 1440.] {
+        // Narrowed or widened while another conversation was open.
+        let mut rig = Rig::new();
+        rig.cx.simulate_resize(size(px(1100.), px(900.)));
+        rig.push(Update::Reset(history()));
+        rig.paint();
+        rig.go(GENERAL);
+        rig.arrivals(25..=44);
+        rig.cx.simulate_resize(size(px(width), px(900.)));
+        rig.paint();
+        rig.go(DESIGN);
+        rig.paint();
+        rig.lands_with_context(24);
+        // Narrowed or widened while scrolled up, then a jump.
+        let mut rig = Rig::new();
+        rig.cx.simulate_resize(size(px(1100.), px(900.)));
+        rig.push(Update::Reset(history()));
+        rig.scroll(DESIGN, 3);
+        rig.arrivals(25..=44);
+        rig.paint();
+        rig.cx.simulate_resize(size(px(width), px(900.)));
+        rig.paint();
+        // Neither row is measured at this width yet, so the jump starts the
+        // target at the top. The layout measures both and context follows.
+        let jumped = rig.shell.update(&mut rig.cx, |s, cx| {
+            cx.notify();
+            s.jump(DESIGN)
+        });
+        assert_eq!(jumped, Some(24));
+        assert_eq!(
+            rig.top(),
+            ListOffset {
+                item_ix: 24,
+                offset_in_item: px(0.)
+            },
+            "{width}"
+        );
+        rig.paint();
+        rig.lands_with_context(24);
+    }
+}
+
+#[test]
 fn escape_marks_the_conversation_read() {
     let mut rig = skipped_above("End");
     assert!(!rig.unread().is_empty());
@@ -156,11 +271,52 @@ fn escape_marks_the_conversation_read() {
     });
     rig.press("escape");
     assert_eq!(rig.read(position), (3, px(9.), None, 0));
+    // Esc on the jump control clears the next run, and focus moves to the
+    // composer, which follows the control in Tab order.
+    rig.arrivals(47..=48);
+    rig.shell.update_in(&mut rig.cx, |s, w, cx| {
+        w.focus(&s.editor(DESIGN).focus_handle(cx), cx)
+    });
+    rig.press("shift-tab");
+    assert_eq!(rig.focused().0, "latest");
+    rig.press("escape");
+    assert!(rig.unread().is_empty());
+    assert!(rig.latest_label().is_none());
+    assert_eq!(rig.focused().0, "composer");
+    assert_eq!(rig.spoken_after_batch(), "Marked as read");
     // Esc elsewhere leaves the conversation unread.
     rig.go(GENERAL);
-    rig.arrivals(47..=47);
+    rig.arrivals(49..=49);
     rig.press("escape");
-    assert_eq!(rig.unread(), [47]);
+    assert_eq!(rig.unread(), [49]);
+}
+
+#[test]
+fn escape_says_marked_as_read_once_and_the_control_hints_at_it() {
+    let mut rig = skipped_above("End");
+    rig.cx.update(|w, cx| w.draw(cx).clear(cx));
+    let tree = crate::tests::tree(&mut rig.cx);
+    let control = tree["nodes"]
+        .as_object()
+        .unwrap()
+        .values()
+        .find(|n| n["aria"]["tooltip"] == "latest")
+        .unwrap();
+    assert_eq!(control["aria"]["description"], "Escape marks all as read");
+    // A batch of arrivals waiting to be counted is read by Esc, so only
+    // the confirmation is spoken.
+    rig.arrivals(45..=46);
+    rig.press("escape");
+    assert_eq!(rig.spoken_after_batch(), "Marked as read");
+    // The region changes again only when Esc clears a later run, even one
+    // that arrived while another conversation was open.
+    rig.go(GENERAL);
+    rig.arrivals(47..=47);
+    assert_eq!(rig.spoken_after_batch(), "");
+    rig.go(DESIGN);
+    rig.press("escape");
+    assert_eq!(rig.spoken_after_batch(), "Marked as read");
+    assert!(rig.unread().is_empty());
 }
 
 const LIVE_REPLAY: [(&str, &str); 2] = [

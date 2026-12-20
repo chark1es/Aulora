@@ -53,16 +53,23 @@ impl Rig {
         self.paint();
     }
 
-    /// Asserts that the row at `index` starts just below the top of the view,
-    /// with about one line of the previous message above it.
-    pub(super) fn lands_with_context(&mut self, index: usize) {
+    /// How far below the top of the view the row at `index` starts.
+    pub(super) fn top_gap(&mut self, index: usize) -> Pixels {
         let (row, viewport) = self.read(|s| {
             let list = &s.views.timelines[&DESIGN].list;
             (list.bounds_for_item(index), list.viewport_bounds())
         });
-        let gap = row.unwrap().top() - viewport.top();
+        row.unwrap().top() - viewport.top()
+    }
+
+    /// Asserts that the row at `index` starts just below the top of the view,
+    /// with the whole last line of the previous message and that row's
+    /// bottom padding above it, and not a second line.
+    pub(super) fn lands_with_context(&mut self, index: usize) {
+        let gap = self.top_gap(index);
+        let line = px(t::COPY_LINE);
         assert!(
-            gap > px(0.) && gap <= s(6),
+            gap >= ROW_PADDING + line && gap < ROW_PADDING + line * 2.,
             "row {index} starts {gap:?} down"
         );
     }

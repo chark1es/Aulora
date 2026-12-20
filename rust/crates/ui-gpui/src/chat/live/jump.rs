@@ -2,13 +2,37 @@
 //! are ways back to unread messages the reader has not seen yet.
 use super::arrivals::count_text;
 use super::*;
+use crate::chat::timeline::Landing;
 
-/// Where the jump control goes. It points down while an unread row reaches
-/// below the viewport, and up while unread rows exist only above it.
+/// Spoken once in the polite status region when Esc marks the
+/// conversation read.
+pub(super) const MARKED_READ: &str = "Marked as read";
+
+/// The jump control's accessible description, which screen readers offer
+/// as a hint after its name.
+const ESCAPE_HINT: &str = "Escape marks all as read";
+
+/// Where the jump control goes. It points toward the oldest unread row:
+/// down while that row starts at or below the top of the view, and up
+/// while it starts above.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Direction {
     Down,
     Up,
+}
+
+/// The jump control's direction, the row it goes to, and how many rows it
+/// counts. The count is every unread row, which is what Esc clears.
+pub(super) struct Jump {
+    pub(super) direction: Direction,
+    pub(super) target: usize,
+    pub(super) count: usize,
+}
+
+/// The previous row's bottom padding and one line of its text, so the
+/// reader can read where they left off.
+fn context() -> Pixels {
+    ROW_PADDING + px(t::COPY_LINE)
 }
 
 impl Timeline {
@@ -16,6 +40,16 @@ impl Timeline {
     /// top and gives no item bounds.
     pub(super) fn at_end(&self) -> bool {
         self.list.logical_scroll_top().item_ix >= self.rows.len()
+    }
+
+    /// Moves the scroll anchor and returns where it starts, in pixels from
+    /// the top of the content, using measured heights.
+    fn start_of(&self, item_ix: usize, offset_in_item: Pixels) -> Pixels {
+        self.list.scroll_to(ListOffset {
+            item_ix,
+            offset_in_item,
+        });
+        -self.list.scroll_px_offset_for_scrollbar().y
     }
 
     /// Whether a row starts above the viewport's top edge. At the end anchor
@@ -27,17 +61,10 @@ impl Timeline {
             return index < top.item_ix || (index == top.item_ix && top.offset_in_item > px(0.));
         }
         let end = self.list.max_offset_for_scrollbar().y;
-        let start_of = |item_ix| {
-            self.list.scroll_to(ListOffset {
-                item_ix,
-                offset_in_item: px(0.),
-            });
-            -self.list.scroll_px_offset_for_scrollbar().y
-        };
         let (start, next, total) = (
-            start_of(index),
-            start_of(index + 1),
-            start_of(self.rows.len()),
+            self.start_of(index, px(0.)),
+            self.start_of(index + 1, px(0.)),
+            self.start_of(self.rows.len(), px(0.)),
         );
         self.list.scroll_to_end();
         // A row with no measured height has not painted since it arrived. It
@@ -57,64 +84,95 @@ impl Timeline {
                 .is_none_or(|row| row.bottom() > bottom)
     }
 
-    /// Puts a row just below the top of the view, with about one line of
-    /// the previous message above it so the reader can see where they left
-    /// off. With the previous row unmeasured, it starts at the top instead.
-    pub(super) fn show_with_context(&self, index: usize) {
-        let at = |item_ix, offset_in_item| {
-            self.list.scroll_to(ListOffset {
-                item_ix,
-                offset_in_item,
-            });
-            -self.list.scroll_px_offset_for_scrollbar().y
-        };
-        let start = at(index, px(0.));
+    /// The one way to land on a row, shared by returning, jumping, holding
+    /// and revealing. The row goes just below the top of the view with the
+    /// last line of the previous message above it. The request stays until
+    /// a layout has measured both rows at the current width, and is then
+    /// applied once more unless the view has moved.
+    pub(super) fn land(&self, index: usize) {
+        self.show_with_context(index);
+        self.landing.set(Some(Landing {
+            index,
+            top: self.list.logical_scroll_top(),
+            laid_out: false,
+        }));
+    }
+
+    /// With the previous row unmeasured, as after a width change, the row
+    /// starts at the top until the next layout measures it.
+    fn show_with_context(&self, index: usize) {
+        let start = self.start_of(index, px(0.));
         let Some(previous) = index.checked_sub(1) else {
             return;
         };
-        let height = start - at(previous, px(0.));
-        at(previous, (height - s(6)).max(px(0.)));
+        let height = start - self.start_of(previous, px(0.));
+        if height > px(0.) {
+            self.start_of(previous, (height - context()).max(px(0.)));
+        } else {
+            self.start_of(index, px(0.));
+        }
+    }
+
+    /// Applies a landing again after the layout that measured its rows,
+    /// unless the view has moved since.
+    pub(super) fn settle_landing(&self) {
+        let Some(landing) = self.landing.get().filter(|l| l.laid_out) else {
+            return;
+        };
+        self.landing.set(None);
+        if self.list.logical_scroll_top() == landing.top {
+            self.show_with_context(landing.index);
+        }
+    }
+
+    /// Marks a new landing as laid out by this frame. Returns whether one
+    /// waits for the next frame.
+    pub(super) fn lay_out_landing(&self) -> bool {
+        let Some(mut landing) = self.landing.get().filter(|l| !l.laid_out) else {
+            return false;
+        };
+        let current = self.list.logical_scroll_top() == landing.top;
+        landing.laid_out = true;
+        self.landing.set(current.then_some(landing));
+        current
     }
 }
 
 impl Shell {
-    /// Unread rows above or at and below the top of a view, oldest first.
-    fn unread_rows(&self, tab: Tab, above: bool) -> Vec<usize> {
-        let (Some(live), Some(read), Some(view)) = (
-            self.live.as_ref(),
-            self.reading(),
-            self.views.timelines.get(&tab),
-        ) else {
-            return vec![];
+    /// The control is offered while the oldest unread row starts above the
+    /// view, or while an unread row reaches below it. Rows already on screen
+    /// are marked by the New line, so they offer no control.
+    pub(super) fn jump_target(&self, tab: Tab) -> Option<Jump> {
+        let (live, read, view) = (
+            self.live.as_ref()?,
+            self.reading()?,
+            self.views.timelines.get(&tab)?,
+        );
+        let mut rows = read.unread.keys().filter_map(|&seq| live.index_of(seq));
+        let target = rows.next()?;
+        // Rows are in order, so the newest unread row reaches furthest down.
+        let newest = rows.next_back().unwrap_or(target);
+        let direction = if view.above(target) {
+            Direction::Up
+        } else if view.reaches_below(newest) {
+            Direction::Down
+        } else {
+            return None;
         };
-        read.unread
-            .keys()
-            .filter_map(|&seq| live.index_of(seq))
-            .filter(|&index| view.above(index) == above)
-            .collect()
+        Some(Jump {
+            direction,
+            target,
+            count: read.unread.len(),
+        })
     }
 
-    /// The control's direction and the unread rows it covers. Rows already
-    /// on screen are marked by the New line, so they offer no control.
-    pub(super) fn jump_rows(&self, tab: Tab) -> Option<(Direction, Vec<usize>)> {
-        let view = self.views.timelines.get(&tab)?;
-        let below = self.unread_rows(tab, false);
-        if below.iter().any(|&index| view.reaches_below(index)) {
-            return Some((Direction::Down, below));
-        }
-        let above = self.unread_rows(tab, true);
-        (below.is_empty() && !above.is_empty()).then_some((Direction::Up, above))
-    }
-
-    /// Puts the oldest row the control covers just below the top of the
-    /// view, with the New line above it when it starts the run. Only rows
-    /// that then paint are read. Pressing again continues down. Returns the
-    /// row it moved to.
+    /// Lands on the oldest unread row, with the New line above it when it
+    /// starts the run. Only rows that then paint are read. Pressing again
+    /// continues down. Returns the row it moved to.
     pub(super) fn jump(&mut self, tab: Tab) -> Option<usize> {
-        let (_, rows) = self.jump_rows(tab)?;
-        let index = *rows.first()?;
-        self.views.timelines.get(&tab)?.show_with_context(index);
-        Some(index)
+        let target = self.jump_target(tab)?.target;
+        self.views.timelines.get(&tab)?.land(target);
+        Some(target)
     }
 
     /// A keyboard user lands on the row the control moved to, whose name
@@ -136,36 +194,76 @@ impl Shell {
         cx.notify();
     }
 
-    /// Esc in the composer or timeline of a displayed Design view marks the
-    /// conversation read and clears the New line, as in Slack and Discord.
-    /// It is an explicit act, so inference still needs painted bodies.
-    /// Returns false, so Esc propagates, when there is nothing to clear.
-    pub(crate) fn escape_marks_read(&mut self, w: &Window, cx: &mut Context<Self>) -> bool {
+    /// VoiceOver's VO-Space, Narrator's Invoke, Voice Control and Switch
+    /// Control send an accessibility Click. GPUI would otherwise turn it into
+    /// a pointer click, so these users land where keyboard users do.
+    pub(super) fn assistive_activation(
+        &mut self,
+        tab: Tab,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.activate_latest(tab, true, w, cx);
+    }
+
+    /// When the control disappears under focus, because its rows were read
+    /// elsewhere or Esc cleared them, focus moves to the composer, which is
+    /// the control's Tab successor.
+    pub(super) fn keep_focus_off_a_missing_control(
+        &mut self,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let lost = self.views.timelines.iter().find_map(|(&tab, view)| {
+            (view.latest.is_focused(w) && self.jump_target(tab).is_none()).then_some(tab)
+        });
+        if let Some(tab) = lost {
+            w.focus(&self.editor(tab).focus_handle(cx), cx);
+        }
+    }
+
+    /// Esc in the composer, timeline or jump control of a displayed Design
+    /// view marks the conversation read and clears the New line, as in
+    /// Slack and Discord. It is an explicit act, so inference still needs
+    /// painted bodies. The status region says so once. Returns false, so
+    /// Esc propagates, when there is nothing to clear.
+    pub(crate) fn escape_marks_read(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.live.is_none() || self.reading().is_none_or(|r| !r.has_unread_state()) {
             return false;
         }
-        let inside = self.views.timelines.iter().any(|(&tab, view)| {
-            self.showing_design(tab)
-                && (self.editor(tab).focus_handle(cx).is_focused(w)
-                    || view.rows.iter().any(|r| r.focus.contains_focused(w, cx)))
+        let inside = self.views.timelines.iter().find_map(|(&tab, view)| {
+            let on_control = view.latest.is_focused(w);
+            (self.showing_design(tab)
+                && (on_control
+                    || self.editor(tab).focus_handle(cx).is_focused(w)
+                    || view.rows.iter().any(|r| r.focus.contains_focused(w, cx))))
+            .then_some((tab, on_control))
         });
-        if inside {
-            self.reading_mut().mark_read();
-            cx.notify();
+        let Some((tab, on_control)) = inside else {
+            return false;
+        };
+        self.reading_mut().mark_read();
+        self.live.as_mut().unwrap().arrivals.marked_read();
+        if on_control {
+            w.focus(&self.editor(tab).focus_handle(cx), cx);
         }
-        inside
+        cx.notify();
+        true
     }
 
     pub(in crate::chat) fn latest(&self, tab: Tab, cx: &Context<Self>) -> Option<Control> {
-        let (direction, rows) = self.jump_rows(tab)?;
-        let text = count_text(rows.len());
-        let (name, glyph) = match direction {
+        let jump = self.jump_target(tab)?;
+        let text = count_text(jump.count);
+        let (name, glyph) = match jump.direction {
             Direction::Down => ("Jump to new messages", "down"),
             Direction::Up => ("Jump to earlier new messages", "up"),
         };
+        let shell = cx.weak_entity();
         Some(
             control("latest", format!("{text}. {name}"))
                 .stable(view_id(tab, "latest"))
+                .track_focus(&self.views.timelines[&tab].latest)
+                .aria_description(ESCAPE_HINT)
                 .h(s(6))
                 .px_2()
                 .gap_1()
@@ -178,7 +276,11 @@ impl Shell {
                 .child(icon(glyph))
                 .on_click(cx.listener(move |shell, e: &ClickEvent, w, cx| {
                     shell.activate_latest(tab, e.is_keyboard(), w, cx)
-                })),
+                }))
+                // A matched listener stops GPUI's synthesized mouse click.
+                .on_a11y_action(accesskit::Action::Click, move |_, w, cx| {
+                    let _ = shell.update(cx, |shell, cx| shell.assistive_activation(tab, w, cx));
+                }),
         )
     }
 }

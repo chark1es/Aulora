@@ -1,6 +1,7 @@
 # A = Focus available to assistive technology outside sequential Tab traversal.
 # State lines expand named groups in keyboard order. A group entry is
-# id|role|actions|state|name (name defaults to id). F = Focus, C = Click,
+# id|role|actions|state|name|description (name defaults to id, and the
+# description is checked only where given). F = Focus, C = Click,
 # S = SetTextSelection.
 # V = SetValue + Increment + Decrement. "-" means no action or state.
 # $section and $active track the focused feature and Chat destination.
@@ -303,6 +304,6 @@ query|EditableComboBox|FS|expanded-link|Jump to a conversation, document or serv
 results|ListBox|-|-|Results
 option.0|ListBoxOption|C|selected|Insert link
 [liveJumpDown]
-latest|Button|FC|-|20 new messages. Jump to new messages
+latest|Button|FC|-|20 new messages. Jump to new messages|Escape marks all as read
 [liveJumpUp]
-latest|Button|FC|-|11 new messages. Jump to earlier new messages
+latest|Button|FC|-|11 new messages. Jump to earlier new messages|Escape marks all as read

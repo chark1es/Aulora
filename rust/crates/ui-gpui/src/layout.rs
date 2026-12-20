@@ -344,7 +344,7 @@ impl Render for Shell {
         {
             self.directory_overlay = None;
         }
-        let marker = self.live_frame(w);
+        let marker = self.live_frame(w, cx);
         let body = self.workspace_body(width, w, cx);
         self.application(body, w, cx)
             .when_some(marker, |x, m| x.child(m))

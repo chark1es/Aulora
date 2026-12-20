@@ -232,6 +232,21 @@ fn screenshot_states() {
     capture(&mut cx, window, "denied", &mut |_| {});
 }
 
+#[test]
+#[ignore = "Requires a wgpu adapter. Writes the landed jump capture to target/."]
+fn screenshot_landed_jump() {
+    let (mut cx, window) = headless();
+    let (client, mut script) = Live::scripted("mira");
+    window
+        .update(&mut cx, |s, _, cx| {
+            s.live = Some(Connection::start(client, cx));
+            s.clear_live(cx);
+        })
+        .unwrap();
+    script.push(Update::Online(true));
+    reading::landed_jump(&mut cx, window, &mut script);
+}
+
 fn delivery_history() -> Vec<aulora_sync::Row> {
     vec![
         row(

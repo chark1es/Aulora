@@ -108,7 +108,7 @@ fn burst_keeps_anchor_and_focus_until_keyboard_jumps_through_it() {
     assert_eq!(rig.focused().0, "latest");
     rig.press("enter");
     // The jump puts the New line below a line of the previous message.
-    assert_eq!(rig.read(position), (23, px(112.), Some(2024), 30));
+    assert_eq!(rig.read(position), (23, px(102.), Some(2024), 30));
     // Focus moves to the first new message, whose name carries the line.
     let first = ("row.2024".into(), "New messages. Theo Park. Arrived".into());
     assert_eq!(rig.focused(), first);
@@ -208,6 +208,32 @@ pub(super) fn screenshots(
         s.views.timelines[&DESIGN].list.scroll_to_end();
     });
     window.update(cx, |s, _, _| s.reveal_tail(DESIGN)).unwrap();
+}
+
+/// Scrolled up while 20 messages arrive, then the jump control. The New
+/// line lands below the whole last line of the previous message.
+pub(super) fn landed_jump(
+    cx: &mut HeadlessAppContext,
+    window: WindowHandle<Shell>,
+    script: &mut aulora_sync::Script,
+) {
+    script.push(Update::Reset(history()));
+    window
+        .update(cx, |s, _, cx| {
+            s.poll_live(cx);
+            s.views.timelines[&DESIGN].list.scroll_to(ListOffset {
+                item_ix: 3,
+                offset_in_item: px(0.),
+            });
+        })
+        .unwrap();
+    for seq in 25..=44 {
+        let body = HISTORY[seq as usize % HISTORY.len()];
+        script.push(Update::Insert(row(seq, "theo", body)));
+    }
+    capture(cx, window, "jump", &mut |s| {
+        s.jump(DESIGN);
+    });
 }
 
 #[test]

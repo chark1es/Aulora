@@ -158,6 +158,13 @@ impl Batch {
         self.timer = None;
         self.generation += 1;
     }
+
+    /// Esc read every pending arrival, so the status region says that
+    /// instead of their count.
+    pub(super) fn marked_read(&mut self) {
+        self.cancel();
+        self.spoken = jump::MARKED_READ.into();
+    }
 }
 
 // Capped like a count badge so a long absence never widens the status row.
@@ -200,12 +207,19 @@ impl Shell {
                 .is_some_and(|leaf| leaf.active() == tab)
     }
 
-    pub(crate) fn live_frame(&mut self, w: &mut Window) -> Option<Div> {
+    pub(crate) fn live_frame(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let marker = self.live.as_mut()?.frame(w);
         for view in self.views.timelines.values_mut() {
+            view.settle_landing();
             view.tail_focused = view.rows.last().is_some_and(|r| r.focus.is_focused(w));
         }
         self.update_conversation(w);
+        self.keep_focus_off_a_missing_control(w, cx);
+        // Each view is laid out this frame, so its landing settles in the next.
+        let waiting = self.views.timelines.values().map(Timeline::lay_out_landing);
+        if waiting.fold(false, |any, one| any | one) {
+            w.request_animation_frame();
+        }
         let read = self.reading_mut();
         read.rendered = read.showing;
         marker
@@ -259,7 +273,7 @@ impl Shell {
             // At the end anchor rows that arrived while away have no height
             // yet, so land anyway. The layout keeps the end if all fits.
             if self.showing_design(tab) && (view.at_end() || view.above(index)) {
-                view.show_with_context(index);
+                view.land(index);
             }
         }
     }
@@ -328,7 +342,7 @@ impl Shell {
         for tab in pinned {
             let view = &self.views.timelines[tab];
             match target.filter(|&(index, hold)| !hold || !view.above(index)) {
-                Some((index, _)) => view.show_with_context(index),
+                Some((index, _)) => view.land(index),
                 None => view.list.scroll_to_end(),
             }
         }
@@ -395,6 +409,10 @@ impl Shell {
         live.reads.entry(key).or_default();
         for (draft, read) in &mut live.reads {
             read.arrive(seq, id, *draft == key && following, active);
+        }
+        // A later Esc must change the status region to be spoken again.
+        if live.arrivals.spoken == jump::MARKED_READ {
+            live.arrivals.spoken.clear();
         }
         if showing && active {
             live.arrivals.announce(seq, cx);

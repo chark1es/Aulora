@@ -137,19 +137,33 @@ them first. [controls.txt](controls.txt) lists the control as `liveJumpDown`
 and `liveJumpUp`, and the blank-line section of [focus.txt](focus.txt) holds
 the expected replay. Scroll up, let 20 messages from others arrive, then
 press Shift+Tab from the composer. Expect a button named “20 new messages.
-Jump to new messages”. Press Enter. Focus moves to the first new message and
-speaks “New messages. Theo Park.” before its text, with one line of the
-previous message still on screen. A pointer click on the control leaves
-focus in the composer.
+Jump to new messages”, followed by the hint “Escape marks all as read”.
+Press Enter. Focus moves to the first new message and speaks “New messages.
+Theo Park.” before its text, with the whole last line of the previous
+message still on screen. A pointer click on the control leaves focus in the
+composer.
+
+On a Mac, repeat with VoiceOver: move the VoiceOver cursor to the control
+and press VO-Space. Expect the same result as Enter. Focus moves to the
+first new message with the same spoken prefix and does not go back to the
+composer. Narrator’s Invoke, Voice Control and Switch Control take the same
+path.
 
 Restart, repeat the arrivals and press End past them. Only messages above
 the view are unread, so Shift+Tab reaches a button named “N new messages.
-Jump to earlier new messages” with an up chevron, where N counts those
-messages. Enter moves focus to the oldest of them with the same spoken
-prefix. When every unread message is on screen, as in an unfocused window,
-no jump control is offered. Press Esc in the composer or on a message with
-unread messages: the New line, its name prefix and the control disappear,
-and the sidebar item has no “, unread”. Esc makes no announcement.
+Jump to earlier new messages” with an up chevron. N always counts every
+unread message, wherever it is, and the control always goes to the oldest
+of them, so its chevron and name point up whenever that message is above
+the view. Enter moves focus to the oldest with the same spoken prefix. When
+every unread message is on screen, as in an unfocused window, no jump
+control is offered. If the control disappears while it has focus, because
+the messages were read on another device, focus moves to the composer.
+
+Press Esc in the composer, on a message or on the jump control while
+messages are unread: the New line, its name prefix and the control
+disappear, the sidebar item has no “, unread”, and the polite status region
+speaks “Marked as read” once. From the jump control, focus moves to the
+composer. Esc has no confirmation and no undo.
 
 ### Live events
 
