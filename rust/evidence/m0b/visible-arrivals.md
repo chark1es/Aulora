@@ -22,13 +22,13 @@ before admission contributes no latency observation.
 | Mira | [4](supplemental/5ebc6ec2/mira/4/report.json) | 11 | 55.01 | 176.629585 | Contention |
 | Mira | [5](supplemental/5ebc6ec2/mira/5/report.json) | 1 | 5.00 | 139.452290 | Warning |
 | Mira | [6](supplemental/5ebc6ec2/mira/6/report.json) | 1 | 5.00 | 147.738732 | Warning |
-| Mira | [7](mira/report.json) | 1 | 5.00 | 127.882018 | Retained |
+| Mira | [7](supplemental/5ebc6ec2/mira/7/report.json) | 1 | 5.00 | 127.882018 | Retained |
 | Theo | [1](supplemental/5ebc6ec2/theo/1/report.json) | 7 | 35.01 | 204.116133 | Contention |
 | Theo | [2](supplemental/5ebc6ec2/theo/2/report.json) | 12 | 60.01 | 204.452185 | Contention |
 | Theo | [3](supplemental/5ebc6ec2/theo/3/traces.zip) | 9 | 45.01 | — | Interrupted |
 | Theo | [4](supplemental/5ebc6ec2/theo/4/report.json) | 5 | 25.00 | 245.754161 | Contention |
 | Theo | [5](supplemental/5ebc6ec2/theo/5/report.json) | 1 | 5.00 | 179.419926 | Contention |
-| Theo | [6](theo/report.json) | 1 | 5.00 | 121.911571 | Retained |
+| Theo | [6](supplemental/5ebc6ec2/theo/6/report.json) | 1 | 5.00 | 121.911571 | Retained |
 
 The process running Theo trial 3 received SIGTERM during delivery.
 Both clients had logged 292 deliveries. The archive includes the
@@ -49,6 +49,8 @@ The previous retained pair from `92449f9e` is archived under
 
 The [next series](read-state.md) found no qualifying pair on `c7a0b2ed`.
 The [series after that](retained-binding.md) found none on `975142b7`.
+The [reading-rule series](reading-rule.md) retained a new pair on
+`9c594d1a` and archived this one as Mira 7 and Theo 6 above.
 
 These are local diagnostics. Checkpoint B requires reference hardware.
 See the [design audit](../../../mockups/rust-app/DESIGN-AUDIT.md) for

@@ -1,29 +1,29 @@
 {
-  "commit": "5ebc6ec2c762b15de2d24cbb8a4f58d5e1620b42",
+  "commit": "9c594d1ae3539f7717965d329e49a4a74a3f5bf9",
   "binaries": {
-    "aulora-desktop": "2049d451382dd90937430eb8426288607cde3fdb80784921272ec51db18cb721",
+    "aulora-desktop": "caea0713538b70586abe95eb9af21e2f022381340bf1557be94206c5d281ee13",
     "aulora-server": "8f61e99f0cef8cd74c8e16142a6dad09db6d2301bf3885f2eb23d8342455ad6a"
   },
   "evidence": {
-    "activity.csv": "2bf5067247d4ffee6c4c4ed770c9e5b46ec7a5f7e7677bb44bd18b67529a553f",
-    "backend.csv": "6d7bb4b27b1a45c5b58b97a90d1cf4d9cb846c50d2b8e3cf5b0eec8215e0485a",
+    "activity.csv": "9e08ba251e3667078bcbab988280c986f985e89f6bb64b791abf8436fc351fcd",
+    "backend.csv": "3f12a2c6058ce7701a666232872f3cb1479808ef410aa0d0dbcc9412378b5860",
     "commits.csv": "6319d35f429a4129bf97548d5922b352081164876112124d6bcbe7951d208810",
     "database.csv": "a3d5db93eccd93b07e4e2cd8752fec9d36cc97a8735e022e0666889640ccd0aa",
-    "latency.csv": "5b12dc7ef1f39d26461247d5575e33d55ca36c3f39dde4b23f29453b7b97fd68",
-    "mira-display.csv": "ed51578ad728c5e55e66cc7a9d225e091d6b16de48f9ca3c33689cc0932c17ef",
-    "mira.csv": "a1a9d9426b739bbeb4ce7d3291a81b37b0e5a87f058f1ec92d71c5f7aceb6488",
-    "observer-probes.csv": "7bdcb1c23c8c654f7d0a64cb250800fc27279fc04c55679a514f1c0ef09b4db0",
-    "observer.csv": "305775ad6aed8bbffa6733d842d098352de7cdd5882d1b65d5617df4ae77b6d4",
-    "pg-tasks.csv": "73def33c4c4a2b637c96cf271d9642c41df80a4136d979b1fd0b32145f4a1c45",
-    "postgres.csv": "6d9ce3dae2651861ef71e4c2f6355ee9c212e7565ed1fb52ae02c2c7596be4f9",
-    "proxy.csv": "ade5cbfc142ddbaab77e5404817cd4fe528c35baa713debeca86b1aca5e65817",
-    "server.csv": "31e5a6e07ef2d2cf243b5b2ca8f973685e95b926c703ef6dccef0a92b424164d",
-    "stages.csv": "4abd2a2036e7865f7ce16d1ea5ad553b9048c7a92d2b552dfcb4c10a85c8b7cd",
-    "theo-display.csv": "438e0642ebd263c30e71005e764e8afa1d4b6b77d0b52fa611c61fe3e49b2999",
-    "theo.csv": "c6d91bbb9e3fb536fde21c02171d310aede579a3aa1c50a3922f504fede5a22f",
-    "report.json": "941e61826cfef1ca7a4384412b95b9636c8fe404e91fed7958af9a6d437fb058"
+    "latency.csv": "12f1b119d9e099be23c7c806977bfccec7ab9fad4da9be3a486ce4645b5c470b",
+    "mira-display.csv": "8e077417644412042334ebdc617527541c175dfe6081c589ff18978ef2ba6a0a",
+    "mira.csv": "e7c90b0c0ac46c2ebe6c9ea43d93bfac855f6b7609750619c5f5de40ca18c28c",
+    "observer-probes.csv": "3b190e377c778cfe13212a18f4543f35d88256468d04a5aff74f5b696c51c874",
+    "observer.csv": "2288955ecacb6269bb7573ebef3652a9b8207c86b9c5bc9c5d892f13377aa1f1",
+    "pg-tasks.csv": "b6a46bf7a02297a7c1409fd15b489810c10fc14a404dc6a86b99648765087c58",
+    "postgres.csv": "ccd2a5b85f147b123161646625d2be469d08a05890a81b2aa90cebb01416e11c",
+    "proxy.csv": "a07aa8a18e063e7551a5d792b967771c6b5b8ee2e7f8fe858e117d8ebfa91b88",
+    "server.csv": "85e368bbb72317c3ad63c7ec3665e35fff2d6340c01babdfdf480b4eee7ee54c",
+    "stages.csv": "2010efc06cdd1374edd35058de31d8cada66b1ef8c110507b70e6f4403e8b6fa",
+    "theo-display.csv": "3dcec63c77634d581fefd85f431050c54e8add7f68f0809701f10cfa4d33a341",
+    "theo.csv": "42ac4dfa46ec78f08e13042822c65eee92a809316a1de2802dbd37e1a2ed6af8",
+    "report.json": "f81c4b994d0f3bc26e8bdaf63b83f70bc97213e313a44561c493a4ca5f217246"
   },
-  "manifest_sha256": "41f6b052449ba3c0fa1a6bf69943fb2bf99ea20729666068171bd6de778ca1a8",
+  "manifest_sha256": "53063e6138e9a90745888f8fe3143d8e3920c6692c4b4659b0a8a901d78f1855",
   "environment": {
     "sample_seconds": 5,
     "limit_busy_cpus": 1.2,
@@ -35,8 +35,8 @@
     "max_load_per_cpu": 0.5,
     "host_cpus": 14,
     "load1": [
-      6.06298828125
+      5.00146484375
     ],
-    "busy_cpus": 0.10263194541150257
+    "busy_cpus": 0.3436135661279846
   }
 }

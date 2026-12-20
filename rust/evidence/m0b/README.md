@@ -1,6 +1,14 @@
-# M0b Linux diagnostics · 17–18 December 2026
+# M0b Linux diagnostics · 17–20 December 2026
 
-The [latest registered series](retained-binding.md) covers build `975142b7`.
+The [latest registered series](reading-rule.md) covers build `9c594d1a`,
+which carries the paint-based reading rule and the retained-pair merge
+fix. Mira completed 2/3 and Theo 3/3. Mira trial 1 was rejected as
+`HostBusy`. Every completed trial was clean, so Mira trial 2 and Theo
+trial 1 form a new retained pair in the top-level sender directories.
+Strict verification passes with and without `--require-retained`. The
+previous `5ebc6ec2` pair is archived under `supplemental/5ebc6ec2`.
+
+The [retained-binding series](retained-binding.md) covers build `975142b7`.
 That build only replaces the hard-coded historical-pair trees in
 [provenance](../../m0b/provenance.py) with a tree record in the
 [ledger](attempts.json). Mira and Theo each completed 5/6 with no clean
@@ -12,8 +20,8 @@ The [read-state series](read-state.md) covers build `c7a0b2ed`. Mira
 completed 3/3 and qualified trial 3. Theo completed 24/24 with no clean
 run. The [ledger](attempts.json) records all 27 attempts.
 
-The [visible-arrivals series](visible-arrivals.md) covers build `5ebc6ec2`, whose
-pair remains in the top-level sender directories.
+The [visible-arrivals series](visible-arrivals.md) covers build `5ebc6ec2`.
+Its pair was retained until `9c594d1a` and is now archived.
 
 An [earlier series](live-reading.md) covers build `da2906fa`.
 Mira completed 3/4 and retained trial 4. Theo completed 16/18 with no
@@ -505,14 +513,15 @@ and displays per subscriber. Six observer denials yielded no channel data.
 After each capture, a fresh connection resumed at 999, rejected a negative
 cursor and denied live access and replay after grant revocation.
 
-The retained `5ebc6ec2` [Mira manifest](mira/build.json) and [Theo manifest](theo/build.json)
+The retained `9c594d1a` [Mira manifest](mira/build.json) and [Theo manifest](theo/build.json)
 bind the sanitized evidence to the same Cargo executable digests. The
-`5ebc6ec2` ledger entries record both directories' Git trees. Verification
-requires HEAD to hold those trees. With full history the last change to
-either directory must fall within the single span in which `5ebc6ec2`
-was current. The [runbook](../../m0b/README.md) describes the rule. Run
+`9c594d1a` ledger entries record both directories' Git trees. Verification
+requires HEAD to hold those trees. With full history every change to
+either directory must fall within the single span in which `9c594d1a`
+is current. The [runbook](../../m0b/README.md) describes the rule. Run
 `python -B m0b/provenance.py --build --verify --strict` from rust/ on the capture
 host with full Git history to verify the traces and executables. Adding
-`--require-retained` fails until a dedicated runner produces a pair for
-the current build.
+`--require-retained` passes while `9c594d1a` stays the current build.
+These are local diagnostics, so a dedicated runner is still needed for
+Checkpoint B.
 See the [runbook](../../server/README.md) for capture and reference checks.
