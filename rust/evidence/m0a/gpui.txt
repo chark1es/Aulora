@@ -1,7 +1,7 @@
 Linux GPUI test window, 1440 x 900, 1x. Synthetic inputs only.
 cargo test --locked --workspace --all-targets -- --nocapture
-Build commit 5c2ed272a6ccd102d225be1c6d4a8f067b1cdde4
-Inputs commit 0c6ab16a22928e8b310240fb945179fb8b760276
+Build commit 48a765c875a155ec1ea5e3eb0da5759e55eb7e1f
+Inputs commit 48a765c875a155ec1ea5e3eb0da5759e55eb7e1f
 
 initial: 116 controls, 97 tab stops
 servers: 120 controls, 101 tab stops
@@ -20,10 +20,11 @@ states that show Nina's message, its name starts with "New messages. "
 and the New line is a separator named "New messages" with no value,
 action or tab stop. The Shift+Tab replay speaks the prefix on focus.
 The live jump control's two manifest entries matched in scripted live
-Design, and its replay after the blank line in focus.txt matched: Shift+Tab
-from the composer reached "20 new messages. Jump to new messages" and
-"11 new messages. Jump to earlier new messages", and Enter focused the
-first new message with its "New messages. " name.
+Design, including the description "Escape marks all as read", and its
+replay after the blank line in focus.txt matched: Shift+Tab from the
+composer reached "20 new messages. Jump to new messages" and "11 new
+messages. Jump to earlier new messages", and Enter focused the first new
+message with its "New messages. " name.
 
 switcher: 123 controls, 7 popup nodes, trapped focus -
 elsewhere: 123 controls, 7 popup nodes, trapped focus -
@@ -71,7 +72,7 @@ One polite status change for F8. No change for F9 or repeated triggers.
 Inactive close overlay retained its 28 px target and closed the intended tab.
 No native reader, speech, presentation timing or platform IME results.
 
-The 64 scripted live Design GPUI cases passed. They cover echo reconciliation,
+The 69 scripted live Design GPUI cases passed. They cover echo reconciliation,
 retry after rejection, snapshot replacement, connection announcements,
 denial, acknowledgement outside the tail, uncertain sends and preservation
 of a conflicting draft beside historical content.
@@ -88,7 +89,8 @@ The sender and receiver both show B followed by A under a fresh ID when
 A fails, B succeeds and the sender retries A. Thirty incoming rows plus
 one duplicate preserved row 6 at a 13 px offset and left focus in the
 composer. Shift+Tab reached the named jump control. Enter put the New line
-below a line of the previous message, moved focus to the first new
+below the whole last line of the previous message, 34 px down, moved
+focus to the first new
 message and read only the rows that then painted. Each further jump
 moved down to the oldest unread row until the count cleared, and the
 next arrival followed the tail. After
@@ -111,13 +113,10 @@ revealed the queued message. Retry preserved focus on the moved row.
 In a separate faults.py run with PostgreSQL 17.11, Theo committed C while
 Mira retried A after B. Both the server and the GPUI sender ordered the
 messages B, C, A. The retry kept keyboard focus after confirmation.
-The two ignored screenshot tests passed separately. All three offline
-captures and five of the seven live captures matched the checked-in PNGs
-byte for byte. The unread capture differed only in a 99 x 15 px box at
-the design-review sidebar item, which is no longer bold while Design is
-displayed. The divider capture now scrolls to the end, so all three
-arrivals show under the New line without a jump control. Both were
-replaced.
+The three ignored screenshot tests passed separately. All three offline
+captures and all seven live captures matched the checked-in PNGs byte
+for byte. The new landed-jump capture shows the New line below the whole
+last line of the previous message after 20 arrivals while scrolled up.
 
 A hidden conversation kept the count and the first unseen ID through a
 reconnect. Leaving it after viewing cleared the New line. A collapsed
@@ -153,14 +152,23 @@ a tall message with one line showing or 1 px less than half the viewport.
 After 20 arrivals while scrolled up, End and a wheel scroll to the bottom
 read only the rows painted at the end. The skipped rows stayed unread
 under the New line, and the jump control pointed up as "N new messages.
-Jump to earlier new messages", counting them. It put the oldest below a
-line of context, and the downward control then took the rest. With every
-unread row on screen, no control was offered. A pointer click kept
-composer focus, and keyboard activation focused the target row. Esc in
-the composer or on a message marked the conversation read and cleared
-the New line, and Esc in General did not. Jump to new messages put the
-oldest unread row below a line of context and continued down on each
-press. Returning after 20 arrivals while away landed on the New line the
+Jump to earlier new messages". It put the oldest below a line of
+context, and the downward control then took the rest. With unread rows
+both above and below, the control counted all of them and pointed up to
+the oldest, and its count always matched what Esc then cleared. With
+every unread row on screen, no control was offered. A pointer click kept
+composer focus, and keyboard activation and an accessibility Click
+focused the target row. When a post from another device removed the
+focused control, focus moved to the composer and Tab continued to "Add
+to message". Esc in the composer, on a message or on the control marked
+the conversation read, cleared the New line and spoke "Marked as read"
+once, even over a pending batch. From the control it moved focus to the
+composer, and Esc in General did not apply. Jump to new messages put
+the oldest unread row below a line of context and continued down on
+each press. After the window was narrowed to 760 px or widened to
+1440 px, returning and jumping both kept the whole line of context once
+the layout had measured the rows at the new width. A jump to rows not yet
+measured started the target at the top until then. Returning after 20 arrivals while away landed on the New line the
 same way, with the rest unread below, and spoke nothing. With the window
 unfocused, following stopped with the first unseen arrival near the top,
 so refocus showed the New line and the jump moved down. Scrolling past
