@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { FILE, page, ok, ev, go, active, center, settle, fx, stripClear, hoverEachRow, targets, typeStats, allowedSizes, allowedWeights, cr } from "./harness.mjs";
 
 /* ===== 8. Shared composer menu ===================================================================== */
@@ -290,3 +291,9 @@ const pairs = [["empty-state text (text-muted on chat)", C.muted, C.chat, 4.5], 
   ["current-match underline (text on surface-3)", C.text, C.s3, 3], ["current-match underline on paper (ink on shade)", "#23292d", "#eae7de", 3],
   ["loading line (text-muted on chat)", C.muted, C.chat, 4.5], ["split tooltip kbd (text-muted on surface-3)", C.muted, C.s3, 4.5]];
 for (const [n, f, b, min] of pairs) ok(`BRIEF contrast ${n} = ${cr(f, b)} ≥ ${min}`, cr(f, b) >= min);
+/* ===== Jump control chevron: the owner-approved 01g amendment of 20 December 2026 ===================== */
+const symbolPath = (id) => (src.match(new RegExp(`<symbol id="${id}" viewBox="0 0 24 24"><path d="([^"]+)" /></symbol>`)) || [])[1];
+ok("Jump up i-up is i-down mirrored about the horizontal centre line", symbolPath("i-down") === "M5 9l7 7 7-7" && symbolPath("i-up") === "M5 15l7-7 7 7", [symbolPath("i-down"), symbolPath("i-up")]);
+ok("Jump up the static reference draws nothing with i-up", !src.includes('href="#i-up"'));
+const gpuiUp = readFileSync(fileURLToPath(new URL("../../../rust/crates/ui-gpui/assets/up.svg", import.meta.url)), "utf8");
+ok("Jump up GPUI's up.svg draws i-up with i-down's stroke", gpuiUp.includes(`<path d="${symbolPath("i-up")}" />`) && gpuiUp.includes('stroke-width="1.7"'));
