@@ -45,7 +45,11 @@ fn duplicate_views_share_read_position_until_the_last_leaves() {
         }
         assert_eq!(position(s), (3, px(9.), Some(2024), 2));
         s.views.timelines[&other].list.scroll_to_end();
-        s.poll_live(cx);
+        cx.notify();
+    });
+    rig.paint();
+    rig.paint();
+    rig.shell.update(&mut rig.cx, |s, cx| {
         assert!(s.latest(other, cx).is_none() && s.latest(DESIGN, cx).is_none());
         assert_eq!(position(s), (3, px(9.), Some(2024), 0));
     });
@@ -116,9 +120,13 @@ fn gap_replaces_missing_unread_rows_and_starts_at_available_history() {
     rig.push(Update::Reset(
         (100..124).map(|n| row(n, "theo", "New history")).collect(),
     ));
-    rig.cx.run_until_parked();
-    rig.shell.update(&mut rig.cx, |s, cx| s.poll_live(cx));
-    assert_eq!(rig.read(position), (0, px(0.), Some(2025), 24));
+    rig.paint();
+    // The rows painted at the top of the new history are read. The rest wait.
+    let (item, offset, first, count) = rig.read(position);
+    assert_eq!((item, offset, first), (0, px(0.), Some(2025)));
+    assert!((1..24).contains(&count));
+    let unread: Vec<_> = rig.read(|s| s.reading().unwrap().unread.keys().copied().collect());
+    assert_eq!(unread, (124 - count as i64..124).collect::<Vec<_>>());
     rig.announce_after_batch("24 new messages");
     rig.push(Update::Denied);
     assert!(rig.read(|s| {
@@ -228,13 +236,15 @@ fn confirmation_moves_across_local_rows_without_changing_read_anchor() {
     rig.push(Update::Acknowledged(b.clone(), 26));
     assert_eq!(position_for_tail(&mut rig), ["B", "A"]);
     rig.scroll(DESIGN, 6);
+    // C was posted before B was committed at 26, so the send has read it.
     rig.push(Update::Insert(row(25, "theo", "C")));
     rig.confirm(26, b, "B");
     assert_eq!(position_for_tail(&mut rig), ["C", "B", "A"]);
-    assert_eq!(rig.read(position), (6, px(9.), Some(2026), 1));
+    assert_eq!(rig.read(position), (6, px(9.), None, 0));
     rig.confirm(27, a, "A");
-    assert_eq!(rig.read(position), (6, px(9.), Some(2026), 1));
-    rig.announce_after_batch("1 new message");
+    rig.push(Update::Insert(row(28, "theo", "D")));
+    assert_eq!(rig.read(position), (6, px(9.), Some(2027), 1));
+    rig.announce_after_batch("2 new messages");
 }
 
 fn position_for_tail(rig: &mut Rig) -> Vec<String> {
@@ -325,7 +335,7 @@ fn history_check_outside_snapshot_places_restored_operation_before_newer_rows() 
 }
 
 #[test]
-fn pending_and_failed_backlog_requires_a_visible_paint_before_reading() {
+fn arrival_above_a_pending_backlog_is_revealed_and_read_when_painted() {
     let mut rig = Rig::new();
     rig.push(Update::Reset(history()));
     for n in 0..30 {
@@ -336,20 +346,21 @@ fn pending_and_failed_backlog_requires_a_visible_paint_before_reading() {
         }
     }
     rig.paint();
+    assert_eq!(rig.read(position), (54, px(0.), None, 0));
+    // Following stops with the arrival at the top, above the backlog, so it
+    // is read only once its body paints. The jump control never points up.
     rig.push(Update::Insert(row(25, "theo", "Above the backlog")));
+    assert_eq!(rig.read(position), (24, px(0.), None, 0));
+    let watched = rig.read(|s| s.reading().unwrap().watch(25).is_some());
+    assert!(watched);
     rig.paint();
-    assert_eq!(rig.read(position), (55, px(0.), Some(2054), 1));
-    rig.shell.update(&mut rig.cx, |s, cx| {
-        assert!(s.latest(DESIGN, cx).is_some());
-        s.jump(DESIGN);
-        cx.notify();
-    });
-    rig.paint();
-    assert_eq!(rig.read(position), (24, px(0.), Some(2054), 0));
+    assert_eq!(rig.read(position), (24, px(0.), None, 0));
+    rig.shell
+        .update(&mut rig.cx, |s, cx| assert!(s.latest(DESIGN, cx).is_none()));
 }
 
 #[test]
-fn one_pixel_of_last_row_does_not_pin_or_mark_read() {
+fn one_pixel_of_last_row_or_its_body_does_not_pin_or_mark_read() {
     let mut rig = Rig::new();
     rig.push(Update::Reset(history()));
     rig.scroll(DESIGN, 14);
@@ -375,4 +386,12 @@ fn one_pixel_of_last_row_does_not_pin_or_mark_read() {
     rig.push(Update::Insert(row(25, "theo", "Stay put")));
     rig.paint();
     assert_eq!(rig.read(position), (before.0, before.1, Some(2024), 1));
+    // The New line, author line and one pixel of the body: still unread.
+    let header = rig.show_body(25, px(1.));
+    assert!(header > px(0.));
+    assert_eq!(rig.read(position).3, 1);
+    // The whole body is read.
+    rig.scroll_to_end();
+    let (_, _, first, count) = rig.read(position);
+    assert_eq!((first, count), (Some(2024), 0));
 }

@@ -5,6 +5,14 @@ use super::delivery::Delivery;
 use super::*;
 use core::prelude::v1::test;
 
+/// A painted message body and the content mask it painted in.
+type Painted = (Bounds<Pixels>, Bounds<Pixels>);
+
+thread_local! {
+    /// Each watched or measured message body by sequence, as of its last paint.
+    pub(super) static BODIES: std::cell::RefCell<HashMap<i64, Painted>> = Default::default();
+}
+
 struct Rig {
     cx: VisualTestContext,
     shell: Entity<Shell>,
@@ -17,6 +25,7 @@ impl Rig {
         Self::as_author("mira", cx, shell)
     }
     fn as_author(author: &str, mut cx: VisualTestContext, shell: Entity<Shell>) -> Self {
+        BODIES.with_borrow_mut(HashMap::clear);
         let (client, script) = Live::scripted(author);
         shell.update(&mut cx, |s, cx| {
             s.live = Some(Connection::start(client, cx));

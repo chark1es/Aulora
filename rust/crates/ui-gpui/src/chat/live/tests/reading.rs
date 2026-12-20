@@ -62,7 +62,7 @@ pub(super) fn position(shell: &Shell) -> (usize, Pixels, Option<usize>, usize) {
 }
 
 #[test]
-fn burst_keeps_anchor_and_focus_until_keyboard_jump() {
+fn burst_keeps_anchor_and_focus_until_keyboard_jumps_through_it() {
     let mut rig = Rig::new();
     rig.push(Update::Reset(history()));
     rig.shell.update(&mut rig.cx, |s, cx| {
@@ -98,6 +98,23 @@ fn burst_keeps_anchor_and_focus_until_keyboard_jump() {
             .unwrap(),
     });
     rig.cx.run_until_parked();
+    // The jump puts the New line at the top. Only painted rows are read, and
+    // each further jump continues down from the oldest one still unread.
+    assert_eq!(rig.read(position), (24, px(0.), Some(2024), 30));
+    let mut top = 24;
+    for _ in 0..10 {
+        rig.paint();
+        if rig.read(position).3 == 0 {
+            break;
+        }
+        rig.shell.update(&mut rig.cx, |s, cx| {
+            s.jump(DESIGN);
+            cx.notify();
+        });
+        let next = rig.read(position).0;
+        assert!(next > top);
+        top = next;
+    }
     assert_eq!(rig.read(position), (54, px(0.), Some(2024), 0));
     rig.push(Update::Insert(row(55, "theo", "Following")));
     rig.paint();

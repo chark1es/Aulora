@@ -15,6 +15,13 @@ pub(in crate::chat) struct Reading {
     needs_paint: HashSet<i64>,
     painted: Rc<RefCell<HashSet<i64>>>,
     rendered: bool,
+    /// The signed-in author's latest post. Posting reads everything before
+    /// it, so arrivals at or below this sequence are never unread.
+    through: i64,
+    /// The first arrival followed while the window was unfocused. Following
+    /// stops before it would scroll above the viewport, so the reader lands
+    /// on it when focus returns.
+    hold: Option<i64>,
 }
 
 impl Reading {
@@ -24,15 +31,21 @@ impl Reading {
             .then(|| self.painted.clone())
     }
 
-    fn arrive(&mut self, seq: i64, id: usize, following: bool, behind: bool) {
-        if following || behind {
-            self.needs_paint.insert(seq);
+    /// Only a painted message body is evidence that a message was seen, so
+    /// every arrival from others is watched until enough of it paints.
+    fn arrive(&mut self, seq: i64, id: usize, following: bool, active: bool) {
+        if seq <= self.through {
+            return;
         }
+        self.needs_paint.insert(seq);
         if following {
             // Wait one frame before showing a count. Most followed arrivals
-            // paint immediately, but a backlog can push them above the mask.
+            // paint immediately, but a burst can push them above the mask.
             self.following.insert(seq, id);
             self.rendered = false;
+            if !active && self.hold.is_none() {
+                self.hold = Some(seq);
+            }
         } else {
             self.unseen(seq, id);
         }
@@ -49,7 +62,8 @@ impl Reading {
     /// Reading requires window focus. While the window is inactive, paint
     /// evidence is discarded and followed arrivals become unread. They keep
     /// their paint watch, so the first focused paint reads the visible ones.
-    fn consume(&mut self, pinned: bool, active: bool) -> bool {
+    /// Scrolling, End and the jump control never read rows by themselves.
+    fn consume(&mut self, active: bool) -> bool {
         let before = (self.unread.len(), self.first);
         let painted = std::mem::take(&mut *self.painted.borrow_mut());
         if active {
@@ -58,23 +72,31 @@ impl Reading {
                 self.following.remove(&seq);
                 self.unread.remove(&seq);
             }
-            if pinned {
-                self.unread.retain(|seq, _| self.needs_paint.contains(seq));
-            }
         }
         if self.rendered || !self.showing || !active {
             for (seq, id) in std::mem::take(&mut self.following) {
                 self.unseen(seq, id);
             }
         }
+        if self.hold.is_some_and(|seq| {
+            !self.unread.contains_key(&seq) && !self.following.contains_key(&seq)
+        }) {
+            self.hold = None;
+        }
         before != (self.unread.len(), self.first)
     }
 
-    /// Posting implies the reader has caught up on everything before it.
-    fn caught_up(&mut self, before: i64) {
-        self.unread.retain(|&seq, _| seq >= before);
-        self.following.retain(|&seq, _| seq >= before);
-        self.needs_paint.retain(|&seq| seq >= before);
+    /// The signed-in author posted at `seq`. Posting implies the reader has
+    /// caught up on everything before it, including events that arrive late.
+    fn caught_up(&mut self, seq: i64) {
+        if seq <= self.through {
+            return;
+        }
+        self.through = seq;
+        self.unread.retain(|&s, _| s > seq);
+        self.following.retain(|&s, _| s > seq);
+        self.needs_paint.retain(|&s| s > seq);
+        self.hold = self.hold.filter(|&s| s > seq);
         self.first = self.unread.values().next().copied();
     }
 
@@ -82,6 +104,7 @@ impl Reading {
         self.unread.retain(|seq, _| keep.contains(seq));
         self.needs_paint.retain(|seq| keep.contains(seq));
         self.following.retain(|seq, _| keep.contains(seq));
+        self.hold = self.hold.filter(|seq| keep.contains(seq));
         if self
             .first
             .is_some_and(|id| !messages.iter().any(|m| m.id == id))
@@ -96,21 +119,29 @@ pub(super) struct Batch {
     pending: HashSet<i64>,
     pub(super) spoken: String,
     timer: Option<Task<()>>,
+    // A timer acts only while its generation is current, so a cancelled or
+    // emptied batch can never speak early or consume a later batch.
+    generation: u64,
 }
 
 impl Batch {
     pub(super) fn retain(&mut self, keep: &HashSet<i64>) {
         self.pending.retain(|seq| keep.contains(seq));
         if self.pending.is_empty() {
-            self.timer = None;
+            self.stop();
         }
     }
 
     // The wording names only a count, so it is true only for the
-    // conversation in view (WCAG 4.1.3).
+    // conversation in view of a focused window (WCAG 4.1.3).
     fn cancel(&mut self) {
         self.pending.clear();
+        self.stop();
+    }
+
+    fn stop(&mut self) {
         self.timer = None;
+        self.generation += 1;
     }
 }
 
@@ -124,6 +155,13 @@ pub(super) fn count_text(count: usize) -> String {
 }
 
 impl Timeline {
+    /// Whether a row starts above the viewport's top edge. At the end of the
+    /// list GPUI reports the item count as the top, so every row counts.
+    fn above(&self, index: usize) -> bool {
+        let top = self.list.logical_scroll_top();
+        index < top.item_ix || (index == top.item_ix && top.offset_in_item > px(0.))
+    }
+
     fn pinned(&self) -> bool {
         self.tail_focused
             || self.list.logical_scroll_top().item_ix == self.rows.len()
@@ -141,7 +179,7 @@ impl Timeline {
 }
 
 impl Shell {
-    fn showing_design(&self, tab: Tab) -> bool {
+    pub(super) fn showing_design(&self, tab: Tab) -> bool {
         let root = self.workspace.root();
         !self.detached
             && self.views.routes.get(&tab) == Some(&DESIGN)
@@ -173,7 +211,7 @@ impl Shell {
         let collapsed = self.columns(width).collapsed(width);
         let live = self.live.as_mut().unwrap();
         live.collapsed = collapsed;
-        live.active = w.is_window_active();
+        live.active = live.focused(w);
         let showing = self.showing_any();
         let live = self.live.as_mut().unwrap();
         let key = (self.server, DESIGN);
@@ -182,18 +220,39 @@ impl Shell {
         }
         live.reads.entry(key).or_default();
         let active = live.active;
+        let mut returned = None;
         for (draft, read) in &mut live.reads {
             let visible = *draft == key && showing;
             if read.showing && !visible {
                 read.first = None;
                 read.showing = false;
-                read.consume(false, active);
+                read.consume(active);
             }
-            if !read.showing && visible && read.first.is_none() {
+            if !read.showing && visible && !read.unread.is_empty() {
                 // Returning with unread messages draws the line above the oldest.
-                read.first = read.unread.values().next().copied();
+                read.first = read.first.or(read.unread.values().next().copied());
+                returned = read.first;
             }
             read.showing = visible;
+        }
+        if let Some(id) = returned {
+            self.land_on(id);
+        }
+    }
+
+    /// Lands each displayed view on the New line when it starts above the
+    /// viewport, so no unseen message is skipped on the first frame back.
+    fn land_on(&mut self, id: usize) {
+        let Some(index) = self.messages.iter().position(|m| m.id == id) else {
+            return;
+        };
+        for (&tab, view) in &self.views.timelines {
+            if self.showing_design(tab) && view.above(index) {
+                view.list.scroll_to(ListOffset {
+                    item_ix: index,
+                    offset_in_item: px(0.),
+                });
+            }
         }
     }
 
@@ -202,7 +261,16 @@ impl Shell {
         let Some(live) = self.live.as_mut() else {
             return;
         };
-        live.active = w.is_window_active();
+        live.active = live.focused(w);
+        if live.active {
+            // The view already holds the first unseen arrival at the top.
+            for read in live.reads.values_mut() {
+                read.hold = None;
+            }
+        } else {
+            // Nothing is announced while another app has focus.
+            live.arrivals.cancel();
+        }
         // Repaint so rows on screen when focus returns count as read.
         cx.notify();
     }
@@ -235,10 +303,34 @@ impl Shell {
             .collect()
     }
 
+    /// Following normally keeps the end in view. While the window is
+    /// unfocused it stops before the first unseen arrival would scroll above
+    /// the viewport, and an arrival above pending or failed messages is
+    /// revealed the same way, so no unseen message leaves the top unread.
     pub(super) fn follow(&mut self, pinned: &[Tab]) {
+        let target = self.follow_target();
         for tab in pinned {
-            self.views.timelines[tab].list.scroll_to_end();
+            let list = &self.views.timelines[tab].list;
+            match target {
+                Some(item_ix) => list.scroll_to(ListOffset {
+                    item_ix,
+                    offset_in_item: px(0.),
+                }),
+                None => list.scroll_to_end(),
+            }
         }
+    }
+
+    fn follow_target(&self) -> Option<usize> {
+        let live = self.live.as_ref()?;
+        let read = self.reading()?;
+        let behind = live.entries.last().is_some_and(|e| e.seq == 0);
+        let seq = match read.hold {
+            Some(seq) => seq,
+            None if behind => *read.following.keys().next()?,
+            None => return None,
+        };
+        live.index_of(seq)
     }
 
     pub(super) fn reveal_tail(&mut self, tab: Tab) {
@@ -247,23 +339,38 @@ impl Shell {
         }
     }
 
-    pub(super) fn jump(&mut self, tab: Tab) {
-        let read = self.reading().unwrap();
-        if let Some(seq) = read
-            .unread
+    /// Unread rows that start at or below the top of a view, oldest first.
+    /// Rows above it were skipped by scrolling and stay unread, but the jump
+    /// control only ever moves down, matching its icon.
+    fn unread_below(&self, tab: Tab) -> Vec<usize> {
+        let (Some(live), Some(read), Some(view)) = (
+            self.live.as_ref(),
+            self.reading(),
+            self.views.timelines.get(&tab),
+        ) else {
+            return vec![];
+        };
+        read.unread
             .keys()
-            .find(|seq| read.needs_paint.contains(seq))
-        {
-            let live = self.live.as_ref().unwrap();
-            let index = live.entries.iter().position(|e| e.seq == *seq).unwrap();
-            self.views.timelines[&tab].list.scroll_to(ListOffset {
-                item_ix: index,
-                offset_in_item: px(0.),
-            });
-        } else {
-            self.reveal_tail(tab);
-            self.reading_mut().unread.clear();
-        }
+            .filter_map(|&seq| live.index_of(seq))
+            .filter(|&index| !view.above(index))
+            .collect()
+    }
+
+    /// Puts the oldest unread row below the top at the top of the view, with
+    /// the New line above it when it starts the run. Only rows that then
+    /// paint are read. Pressing again continues down.
+    pub(super) fn jump(&mut self, tab: Tab) {
+        let Some(&item_ix) = self.unread_below(tab).first() else {
+            return;
+        };
+        let Some(view) = self.views.timelines.get(&tab) else {
+            return;
+        };
+        view.list.scroll_to(ListOffset {
+            item_ix,
+            offset_in_item: px(0.),
+        });
     }
 
     pub(super) fn read_tail(&mut self, cx: &mut Context<Self>) {
@@ -273,20 +380,16 @@ impl Shell {
         {
             return;
         }
-        let pinned = self
-            .views
-            .timelines
-            .iter()
-            .any(|(&tab, view)| self.showing_design(tab) && view.pinned());
         let active = self.live.as_ref().unwrap().active;
-        if self.reading_mut().consume(pinned, active) {
+        if self.reading_mut().consume(active) {
             cx.notify();
         }
     }
 
-    /// The signed-in author posted at `seq`, here or on another device
-    /// (`i64::MAX` for a local send). Earlier messages count as read in
-    /// every view of the stream, and the New line moves to any later run.
+    /// The signed-in author posted at `seq`: an Ack, an echo, a snapshot row
+    /// or a post from another device. A local save passes the current head.
+    /// Earlier messages count as read in every view of the stream, and the
+    /// New line moves to any later run.
     pub(super) fn caught_up(&mut self, seq: i64, cx: &mut Context<Self>) {
         let Some(live) = self.live.as_mut() else {
             return;
@@ -307,13 +410,13 @@ impl Shell {
         let following = pinned.iter().any(|&tab| self.showing_design(tab));
         let showing = self.showing_any();
         let live = self.live.as_mut().unwrap();
-        let behind = live.entries.last().is_some_and(|e| e.seq != seq);
+        let active = live.active;
         let key = (self.server, DESIGN);
         live.reads.entry(key).or_default();
         for (draft, read) in &mut live.reads {
-            read.arrive(seq, id, *draft == key && following, behind);
+            read.arrive(seq, id, *draft == key && following, active);
         }
-        if showing {
+        if showing && active {
             live.arrivals.announce(seq, cx);
         }
     }
@@ -326,17 +429,23 @@ impl Batch {
             return;
         }
         self.spoken.clear();
+        let generation = self.generation;
         self.timer = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_secs(1)).await;
             let _ = this.update(cx, |shell, cx| {
-                if let Some(live) = &mut shell.live {
-                    let count = live.arrivals.pending.len();
-                    live.arrivals.pending.clear();
-                    live.arrivals.timer = None;
-                    if count > 0 {
-                        live.arrivals.spoken = count_text(count);
-                        cx.notify();
-                    }
+                let Some(live) = &mut shell.live else {
+                    return;
+                };
+                let batch = &mut live.arrivals;
+                if batch.generation != generation {
+                    return;
+                }
+                let count = batch.pending.len();
+                batch.pending.clear();
+                batch.stop();
+                if count > 0 {
+                    batch.spoken = count_text(count);
+                    cx.notify();
                 }
             });
         }));
@@ -368,13 +477,13 @@ impl Shell {
     }
 
     pub(in crate::chat) fn latest(&self, tab: Tab, cx: &Context<Self>) -> Option<Control> {
-        let count = self.reading()?.unread.len();
+        let count = self.unread_below(tab).len();
         if count == 0 {
             return None;
         }
         let text = count_text(count);
         Some(
-            control("latest", format!("{text}. Jump to latest"))
+            control("latest", format!("{text}. Jump to new messages"))
                 .stable(view_id(tab, "latest"))
                 .h(s(6))
                 .px_2()

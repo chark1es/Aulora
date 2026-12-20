@@ -296,7 +296,7 @@ impl Shell {
         div()
             .text_size(fs(FontSize::Copy))
             .line_height(px(t::COPY_LINE))
-            .when_some(self.visible_marker(index), |x, marker| {
+            .when_some(self.visible_marker(tab, index), |x, marker| {
                 x.relative().child(marker)
             })
             .when(i != 997, |x| x.child(Self::message_text(msg)))

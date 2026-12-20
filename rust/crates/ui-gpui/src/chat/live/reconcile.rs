@@ -32,6 +32,12 @@ impl Connection {
             self.entries.partition_point(|e| e.seq != 0 && e.seq < seq)
         }
     }
+
+    /// The row holding a committed sequence, if it is present.
+    pub(super) fn index_of(&self, seq: i64) -> Option<usize> {
+        let index = self.position(seq);
+        (seq != 0 && self.entries.get(index)?.seq == seq).then_some(index)
+    }
 }
 
 impl Shell {
@@ -94,6 +100,9 @@ impl Shell {
     }
 
     pub(super) fn acknowledge(&mut self, id: &str, seq: i64, cx: &mut Context<Self>) {
+        // The server committed our send at `seq`, so everything before it is
+        // read, including events from others that have not arrived yet.
+        self.caught_up(seq, cx);
         let live = self.live.as_ref().unwrap();
         let Some((old, _)) = live.draft(id) else {
             return; // The echo already placed it.
@@ -123,11 +132,17 @@ impl Shell {
         let live = self.live.as_mut().unwrap();
         let seq = row.seq;
         let fresh = seq > live.head.unwrap_or_default();
-        // Rows the signed-in author sent from another device are never unread.
+        // The signed-in author's rows are never unread. Each one, whether an
+        // echo, a snapshot row or a post from another device, reads
+        // everything before it, even when it only confirms a known row.
         let own = row.author == live.client.author;
         if fresh {
             live.head = Some(seq);
         }
+        if own && seq > 0 {
+            self.caught_up(seq, cx);
+        }
+        let live = self.live.as_mut().unwrap();
         let index = live.position(seq);
         if row.seq > 0 && live.entries.get(index).is_some_and(|e| e.seq == row.seq) {
             return;
@@ -143,9 +158,7 @@ impl Shell {
             self.confirm_live(old, index, seq);
         } else {
             self.insert_live(row, index, cx);
-            if fresh && own {
-                self.caught_up(seq, cx);
-            } else if fresh {
+            if fresh && !own {
                 self.incoming_row(seq, self.messages[index].id, pinned, cx);
             }
         }

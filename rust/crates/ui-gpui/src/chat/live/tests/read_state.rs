@@ -1,18 +1,83 @@
-//! Read-state rules from the 18 December design audit: the New line on
-//! return, the signed-in author's own posts, announcement scope, tall final
-//! rows, posting as catching up, separator semantics and window focus.
+//! Read-state rules from the 18 and 19 December design audits: the New line
+//! on return, the signed-in author's own posts, announcement scope, tall
+//! final rows, posting as catching up, separator semantics, window focus,
+//! the painted-share reading rule and the jump control's direction.
 use super::reading::{history, position};
 use super::*;
 use core::prelude::v1::test;
 
 impl Rig {
+    /// Scrolls the unfocused window until `visible` of the body of the row
+    /// at `seq` shows above the viewport's bottom edge, then restores focus
+    /// and paints. Returns the height of the row above its body.
+    pub(super) fn show_body(&mut self, seq: i64, visible: Pixels) -> Pixels {
+        self.focus_window(false);
+        let index = self.read(|s| s.live.as_ref().unwrap().index_of(seq).unwrap());
+        let row_top = |s: &Shell| s.views.timelines[&DESIGN].list.bounds_for_item(index);
+        // Only rows that start inside the viewport paint, so scroll down
+        // until this one does. Nothing is read without window focus.
+        BODIES.with_borrow_mut(|b| b.remove(&seq));
+        self.paint();
+        for _ in 0..40 {
+            if BODIES.with_borrow(|b| b.contains_key(&seq)) {
+                break;
+            }
+            self.nudge(|list| list.viewport_bounds().size.height * 0.5);
+        }
+        let (body, mask) = BODIES.with_borrow(|b| b[&seq]);
+        self.nudge(|_| body.top() - (mask.bottom() - visible));
+        let (body, mask) = BODIES.with_borrow(|b| b[&seq]);
+        assert_eq!(mask.bottom() - body.top(), visible);
+        let header = body.top() - self.read(row_top).unwrap().top();
+        self.focus_window(true);
+        self.paint();
+        header
+    }
+
+    /// Scrolls the content up by a distance in pixels and paints. Unlike
+    /// `scroll_by`, this also works from GPUI's end-of-list anchor.
+    fn nudge(&mut self, distance: impl FnOnce(&ListState) -> Pixels) {
+        self.shell.update(&mut self.cx, |s, cx| {
+            let list = &s.views.timelines[&DESIGN].list;
+            let offset = list.scroll_px_offset_for_scrollbar().y;
+            list.set_offset_from_scrollbar(point(px(0.), offset - distance(list)));
+            cx.notify();
+        });
+        self.paint();
+    }
+
+    pub(super) fn unread(&mut self) -> Vec<i64> {
+        self.read(|s| s.reading().unwrap().unread.keys().copied().collect())
+    }
+
+    fn arrivals(&mut self, seqs: std::ops::RangeInclusive<i64>) {
+        for seq in seqs {
+            self.push(Update::Insert(row(seq, "theo", "Arrived while away")));
+        }
+    }
+
+    fn latest_label(&mut self) -> Option<String> {
+        self.cx.update(|w, cx| w.draw(cx).clear(cx));
+        let tree = crate::tests::tree(&mut self.cx);
+        tree["nodes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .find(|n| n["aria"]["tooltip"] == "latest")
+            .map(|n| n["aria"]["label"].as_str().unwrap().to_owned())
+    }
+
+    fn top(&mut self) -> ListOffset {
+        self.read(|s| s.views.timelines[&DESIGN].list.logical_scroll_top())
+    }
+
     fn go(&mut self, route: Tab) {
         self.shell
             .update_in(&mut self.cx, |s, w, cx| s.navigate(route, w, cx));
         self.paint();
     }
 
-    fn scroll_to_end(&mut self) {
+    pub(super) fn scroll_to_end(&mut self) {
         self.shell.update(&mut self.cx, |s, cx| {
             s.views.timelines[&DESIGN].list.scroll_to_end();
             cx.notify();
@@ -28,7 +93,7 @@ impl Rig {
         self.read(|s| s.live.as_ref().unwrap().arrivals.spoken.clone())
     }
 
-    fn new_line(&mut self) -> Option<serde_json::Value> {
+    pub(super) fn new_line(&mut self) -> Option<serde_json::Value> {
         self.cx.update(|w, cx| w.draw(cx).clear(cx));
         let tree = crate::tests::tree(&mut self.cx);
         let mut lines = tree["nodes"]
@@ -60,7 +125,10 @@ fn returning_with_unread_messages_draws_the_new_line_above_the_oldest() {
     let (_, _, first, count) = rig.read(position);
     assert_eq!((first, count), (None, 2));
     rig.go(DESIGN);
+    // The reader left above the run, so they keep their place.
     assert_eq!(rig.read(position), (3, px(9.), Some(2024), 2));
+    // Returning never speaks a summary.
+    assert_eq!(rig.spoken_after_batch(), "");
     // Scrolling down reads the run. The line stays until the reader leaves.
     rig.scroll_to_end();
     assert_eq!(rig.read(position), (26, px(0.), Some(2024), 0));
@@ -232,4 +300,288 @@ fn unfocused_window_keeps_arrivals_unread_until_focus_returns() {
     rig.focus_window(true);
     rig.paint();
     assert_eq!(rig.read(position), (3, px(9.), Some(2025), 1));
+}
+
+#[test]
+fn returning_to_a_conversation_left_at_the_bottom_keeps_unseen_arrivals_unread() {
+    let mut rig = Rig::new();
+    rig.push(Update::Reset(history()));
+    rig.paint();
+    rig.go(GENERAL);
+    rig.arrivals(25..=44);
+    assert_eq!(rig.read(position).3, 20);
+    rig.go(DESIGN);
+    // The New line lands at the top, with newer messages below it.
+    assert_eq!(
+        rig.top(),
+        ListOffset {
+            item_ix: 24,
+            offset_in_item: px(0.)
+        }
+    );
+    assert_eq!(rig.new_line().unwrap()["tooltip"], "row.2024.new");
+    let unread = rig.unread();
+    assert!(!unread.is_empty() && unread.len() < 20, "{unread:?}");
+    assert_eq!(unread, (45 - unread.len() as i64..45).collect::<Vec<_>>());
+    assert_eq!(rig.read(position).2, Some(2024));
+    assert_eq!(rig.spoken_after_batch(), "");
+    // The control points down, and moving down reads the rest.
+    let label = rig.latest_label().unwrap();
+    assert!(label.ends_with("Jump to new messages"), "{label}");
+    for _ in 0..10 {
+        if rig.unread().is_empty() {
+            break;
+        }
+        let before = rig.top().item_ix;
+        rig.shell.update(&mut rig.cx, |s, cx| {
+            s.jump(DESIGN);
+            cx.notify();
+        });
+        rig.paint();
+        assert!(rig.top().item_ix > before);
+    }
+    assert!(rig.unread().is_empty());
+}
+
+#[test]
+fn refocus_after_a_burst_lands_on_the_new_line() {
+    let mut rig = Rig::new();
+    rig.push(Update::Reset(history()));
+    rig.paint();
+    rig.focus_window(false);
+    for seq in 25..=44 {
+        rig.push(Update::Insert(row(seq, "theo", "Burst while away")));
+        rig.paint();
+    }
+    // Following stopped before the first unseen arrival left the top.
+    assert_eq!(
+        rig.top(),
+        ListOffset {
+            item_ix: 24,
+            offset_in_item: px(0.)
+        }
+    );
+    assert_eq!(rig.read(position).3, 20);
+    rig.focus_window(true);
+    rig.paint();
+    assert_eq!(rig.new_line().unwrap()["tooltip"], "row.2024.new");
+    let unread = rig.unread();
+    assert!(!unread.is_empty() && unread.len() < 20, "{unread:?}");
+    assert_eq!(*unread.last().unwrap(), 44);
+    // Jump to new messages moves down, never up.
+    let before = rig.top().item_ix;
+    rig.shell.update(&mut rig.cx, |s, cx| {
+        s.jump(DESIGN);
+        cx.notify();
+    });
+    rig.paint();
+    assert!(rig.top().item_ix > before);
+    assert!(rig.unread().len() < unread.len());
+}
+
+#[test]
+fn scrolling_to_the_bottom_reads_only_painted_rows() {
+    type Scroll = fn(&ListState);
+    let scrolls: [(&str, Scroll); 2] = [
+        ("End", |list| list.scroll_to_end()),
+        ("wheel", |list| list.scroll_by(px(100_000.))),
+    ];
+    for (how, scroll) in scrolls {
+        let mut rig = Rig::new();
+        rig.push(Update::Reset(history()));
+        rig.scroll(DESIGN, 3);
+        rig.arrivals(25..=44);
+        assert_eq!(rig.read(position), (3, px(9.), Some(2024), 20));
+        rig.shell.update(&mut rig.cx, |s, cx| {
+            scroll(&s.views.timelines[&DESIGN].list);
+            cx.notify();
+        });
+        rig.paint();
+        rig.paint();
+        // The rows skipped on the way stay unread under the New line.
+        let unread = rig.unread();
+        assert!(!unread.is_empty() && unread.len() < 20, "{how}: {unread:?}");
+        assert_eq!(unread, (25..25 + unread.len() as i64).collect::<Vec<_>>());
+        assert_eq!(rig.read(position).2, Some(2024));
+        // Nothing unread is below, so the downward control is not offered.
+        assert!(rig.latest_label().is_none(), "{how}");
+        let before = rig.top();
+        rig.shell.update(&mut rig.cx, |s, _| s.jump(DESIGN));
+        rig.paint();
+        assert_eq!(rig.top(), before);
+    }
+}
+
+#[test]
+fn jump_goes_to_the_oldest_unread_row_and_reads_only_painted_rows() {
+    let mut rig = Rig::new();
+    rig.push(Update::Reset(history()));
+    rig.scroll(DESIGN, 3);
+    rig.arrivals(25..=44);
+    let label = rig.latest_label().unwrap();
+    assert_eq!(label, "20 new messages. Jump to new messages");
+    rig.shell.update(&mut rig.cx, |s, cx| {
+        s.jump(DESIGN);
+        cx.notify();
+    });
+    rig.paint();
+    assert_eq!(
+        rig.top(),
+        ListOffset {
+            item_ix: 24,
+            offset_in_item: px(0.)
+        }
+    );
+    assert_eq!(rig.new_line().unwrap()["tooltip"], "row.2024.new");
+    let mut unread = rig.unread();
+    assert!(!unread.is_empty() && unread.len() < 20, "{unread:?}");
+    assert_eq!(unread, (45 - unread.len() as i64..45).collect::<Vec<_>>());
+    // Each press continues down from the oldest row still unread.
+    for _ in 0..10 {
+        if unread.is_empty() {
+            break;
+        }
+        let index = rig.read(|s| s.live.as_ref().unwrap().index_of(unread[0]).unwrap());
+        rig.shell.update(&mut rig.cx, |s, cx| {
+            s.jump(DESIGN);
+            cx.notify();
+        });
+        // The row lands at the top, or the list ends with it in view.
+        let top = rig.top();
+        assert!(
+            top == ListOffset {
+                item_ix: index,
+                offset_in_item: px(0.)
+            } || top.item_ix == 44
+        );
+        rig.paint();
+        let next = rig.unread();
+        assert!(next.len() < unread.len());
+        unread = next;
+    }
+    assert!(unread.is_empty());
+    assert!(rig.latest_label().is_none());
+    assert_eq!(rig.read(position).2, Some(2024));
+}
+
+#[test]
+fn tall_row_with_only_its_first_line_visible_is_not_read() {
+    let mut rig = Rig::new();
+    rig.cx.simulate_resize(size(px(1440.), px(480.)));
+    rig.push(Update::Reset(history()));
+    rig.scroll(DESIGN, 14);
+    let long = "Long paste with every trail note in one message. ".repeat(70);
+    rig.push(Update::Insert(row(25, "theo", long.trim_end())));
+    assert_eq!(rig.read(position).3, 1);
+    rig.show_body(25, px(t::COPY_LINE));
+    assert_eq!(rig.read(position).3, 1);
+    // Half the viewport of the body is enough.
+    let half = rig.read(|s| {
+        s.views.timelines[&DESIGN]
+            .list
+            .viewport_bounds()
+            .size
+            .height
+    }) * 0.5;
+    rig.show_body(25, half - px(1.));
+    assert_eq!(rig.read(position).3, 1);
+    rig.show_body(25, half);
+    assert_eq!(rig.read(position).3, 0);
+}
+
+#[test]
+fn late_events_before_an_acknowledged_send_are_read() {
+    let mut rig = Rig::new();
+    rig.push(Update::Reset(history()));
+    rig.push(Update::Online(true));
+    rig.send("Posted at thirty");
+    let (id, _) = rig.sent().unwrap();
+    rig.scroll(DESIGN, 3);
+    rig.push(Update::Acknowledged(id.clone(), 30));
+    // Events 25 to 29 were committed before the send but arrive after it.
+    rig.arrivals(25..=29);
+    assert_eq!(rig.read(position), (3, px(9.), None, 0));
+    assert!(rig.new_line().is_none());
+    rig.confirm(30, id, "Posted at thirty");
+    assert_eq!(rig.read(position), (3, px(9.), None, 0));
+    assert_eq!(rig.read(|s| s.messages.len()), 30);
+    rig.push(Update::Insert(row(31, "theo", "After the post")));
+    assert_eq!(rig.read(position), (3, px(9.), Some(2030), 1));
+}
+
+#[test]
+fn echo_matching_a_pending_draft_reads_everything_before_it() {
+    let mut rig = Rig::new();
+    rig.push(Update::Reset(history()));
+    rig.send("Queued while offline");
+    let (id, _) = rig.sent().unwrap();
+    rig.scroll(DESIGN, 3);
+    rig.arrivals(25..=29);
+    assert_eq!(rig.read(position), (3, px(9.), Some(2025), 5));
+    // No Ack: the echo reconciles the pending row at 30.
+    rig.confirm(30, id, "Queued while offline");
+    assert_eq!(rig.state(29).0, Delivery::Sent);
+    assert_eq!(rig.read(position), (3, px(9.), None, 0));
+    // A snapshot repeating the post changes nothing.
+    let mut snapshot = history();
+    snapshot.extend((25..=29).map(|n| row(n, "theo", "Arrived while away")));
+    snapshot.push(row(30, "mira", "Queued while offline"));
+    rig.push(Update::Reset(snapshot));
+    assert_eq!(rig.read(position), (3, px(9.), None, 0));
+}
+
+#[test]
+fn cancelled_batch_timer_never_speaks_for_a_later_batch() {
+    let mut rig = Rig::new();
+    rig.push(Update::Reset(history()));
+    rig.paint();
+    let spoken = |rig: &mut Rig| rig.read(|s| s.live.as_ref().unwrap().arrivals.spoken.clone());
+    let advance = |rig: &mut Rig, ms: u64| {
+        rig.cx.executor().advance_clock(Duration::from_millis(ms));
+        rig.cx.run_until_parked();
+    };
+    rig.cx.run_until_parked();
+    rig.push(Update::Insert(row(25, "theo", "Cancelled")));
+    advance(&mut rig, 400);
+    // Leaving cancels the batch. Returning starts none.
+    rig.shell
+        .update_in(&mut rig.cx, |s, w, cx| s.navigate(GENERAL, w, cx));
+    rig.shell
+        .update_in(&mut rig.cx, |s, w, cx| s.navigate(DESIGN, w, cx));
+    advance(&mut rig, 500);
+    rig.push(Update::Insert(row(26, "theo", "At 0.9 seconds")));
+    // The cancelled timer's second passes without speaking.
+    advance(&mut rig, 999);
+    assert_eq!(spoken(&mut rig), "");
+    advance(&mut rig, 1);
+    assert_eq!(spoken(&mut rig), "1 new message");
+    // The next batch starts with its first arrival, a full second later.
+    rig.push(Update::Insert(row(27, "theo", "At 1.9 seconds")));
+    advance(&mut rig, 999);
+    assert_eq!(spoken(&mut rig), "");
+    advance(&mut rig, 1);
+    assert_eq!(spoken(&mut rig), "1 new message");
+}
+
+#[test]
+fn nothing_is_announced_while_the_window_is_unfocused() {
+    let mut rig = Rig::new();
+    rig.push(Update::Reset(history()));
+    rig.paint();
+    rig.focus_window(false);
+    rig.push(Update::Insert(row(25, "theo", "In another app")));
+    assert_eq!(rig.spoken_after_batch(), "");
+    rig.focus_window(true);
+    rig.paint();
+    // A pending batch is dropped when focus leaves.
+    rig.push(Update::Insert(row(
+        26,
+        "theo",
+        "Just before switching apps",
+    )));
+    rig.focus_window(false);
+    assert_eq!(rig.spoken_after_batch(), "");
+    rig.focus_window(true);
+    rig.push(Update::Insert(row(27, "theo", "Back in Aulora")));
+    assert_eq!(rig.spoken_after_batch(), "1 new message");
 }

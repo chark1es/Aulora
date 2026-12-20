@@ -77,6 +77,13 @@ impl Connection {
             arrivals: Default::default(),
         }
     }
+    /// OS window focus, which reading and announcements require. The Xvfb
+    /// diagnostic has no window manager to grant focus, and it models a
+    /// reader watching the stream, so it always counts as focused.
+    fn focused(&self, w: &Window) -> bool {
+        self.diagnostic || w.is_window_active()
+    }
+
     pub(crate) fn frame(&mut self, w: &mut Window) -> Option<Div> {
         if !self.client.measure {
             return None;
@@ -243,7 +250,14 @@ impl Shell {
         cx.notify();
     }
 
-    pub(super) fn visible_marker(&self, index: usize) -> Option<impl IntoElement + use<>> {
+    /// Placed over a message body. Unread rows record a read when enough of
+    /// the body paints in a displayed view of a focused window. Diagnostic
+    /// builds also log every intersecting paint for the M0b presentation join.
+    pub(super) fn visible_marker(
+        &self,
+        tab: Tab,
+        index: usize,
+    ) -> Option<impl IntoElement + use<>> {
         let live = self.live.as_ref()?;
         let entry = live.entries.get(index)?;
         let seq = entry.seq;
@@ -251,14 +265,18 @@ impl Shell {
         if !live.client.measure && paint.is_none() {
             return None;
         }
+        let reads = live.active && self.showing_design(tab);
         let frame = live.frame.saturating_sub(usize::from(!live.diagnostic));
         let id = live.client.measure.then(|| entry.id.clone());
         Some(
             canvas(
                 |_, _, _| (),
                 move |bounds, _, w, _| {
-                    if w.content_mask().bounds.intersects(&bounds) {
-                        if let Some(paint) = paint.filter(|_| w.is_window_active()) {
+                    let mask = w.content_mask().bounds;
+                    #[cfg(test)]
+                    tests::BODIES.with_borrow_mut(|b| b.insert(seq, (bounds, mask)));
+                    if mask.intersects(&bounds) {
+                        if let Some(paint) = paint.filter(|_| reads && seen(bounds, mask)) {
                             paint.borrow_mut().insert(seq);
                         }
                         if let Some(id) = id {
@@ -271,4 +289,14 @@ impl Shell {
             .size_full(),
         )
     }
+}
+
+/// Enough of a message body is on screen to count as read: the whole body
+/// or half the viewport, whichever is less, or the body's bottom edge. A
+/// header with a sliver of body, or the first line of a tall message, is not.
+fn seen(body: Bounds<Pixels>, mask: Bounds<Pixels>) -> bool {
+    let shown = body.bottom().min(mask.bottom()) - body.top().max(mask.top());
+    let share = body.size.height.min(mask.size.height * 0.5);
+    (shown > px(0.) && shown >= share)
+        || (body.bottom() > mask.top() && body.bottom() <= mask.bottom())
 }
