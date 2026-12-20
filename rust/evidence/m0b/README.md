@@ -1,12 +1,18 @@
 # M0b Linux diagnostics · 17–18 December 2026
 
-The [latest registered series](read-state.md) covers build `c7a0b2ed`.
-Mira completed 3/3 and qualified trial 3. Theo completed 24/24 with no
-clean run, so this build has no qualifying pair and strict verification
-fails. The [ledger](attempts.json) records all 27 attempts.
+The [latest registered series](retained-binding.md) covers build `975142b7`.
+That build only replaces the hard-coded historical-pair trees in
+[provenance](../../m0b/provenance.py) with a tree record in the
+[ledger](attempts.json). Mira and Theo each completed 5/6 with no clean
+run, so this build has no qualifying pair. Strict verification passes
+without `--require-retained` and fails with it.
 Use the [path-independent build procedure](../../m0b/README.md) for strict verification.
 
-The [previous series](visible-arrivals.md) covers build `5ebc6ec2`, whose
+The [read-state series](read-state.md) covers build `c7a0b2ed`. Mira
+completed 3/3 and qualified trial 3. Theo completed 24/24 with no clean
+run. The [ledger](attempts.json) records all 27 attempts.
+
+The [visible-arrivals series](visible-arrivals.md) covers build `5ebc6ec2`, whose
 pair remains in the top-level sender directories.
 
 An [earlier series](live-reading.md) covers build `da2906fa`.
@@ -500,7 +506,13 @@ After each capture, a fresh connection resumed at 999, rejected a negative
 cursor and denied live access and replay after grant revocation.
 
 The retained `5ebc6ec2` [Mira manifest](mira/build.json) and [Theo manifest](theo/build.json)
-bind the sanitized evidence to the same Cargo executable digests. Run
-`python -B m0b/provenance.py --build --verify --strict --require-retained` from rust/ on the capture
-host with full Git history to verify the traces and executables.
+bind the sanitized evidence to the same Cargo executable digests. The
+`5ebc6ec2` ledger entries record both directories' Git trees. Verification
+requires HEAD to hold those trees. With full history the last change to
+either directory must fall within the single span in which `5ebc6ec2`
+was current. The [runbook](../../m0b/README.md) describes the rule. Run
+`python -B m0b/provenance.py --build --verify --strict` from rust/ on the capture
+host with full Git history to verify the traces and executables. Adding
+`--require-retained` fails until a dedicated runner produces a pair for
+the current build.
 See the [runbook](../../server/README.md) for capture and reference checks.

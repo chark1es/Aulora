@@ -1,6 +1,6 @@
 # Read-state fixes on 19 December 2026
 
-Build [`c7a0b2ed`](current.txt) used the [recorded inputs](inputs.txt),
+Build `c7a0b2ed` used its original inputs,
 PostgreSQL 17.11 and two 1440 × 1800 Xvfb displays. The [admission
 gate](../../m0b/README.md) sampled CPUs 0 and 1 and the one-minute host
 load every five seconds. The limits were 1.2 busy CPUs and a load of 7
@@ -62,12 +62,14 @@ dropped acknowledgements, and reported six denials and zero
 unauthorized deliveries. The archive step checked every copied trace
 against the digests in its `build.json`.
 
-Strict provenance cannot pass on this build. `--require-retained` fails
-because there is no pair. Without it, `m0b/provenance.py` still accepts
-only the `92449f9e` pair (trees `b4b2e311` and `20b77d12`) as the
-historical pair. That pin predates the move of the retained pair to
-`5ebc6ec2`, so it also rejects this unpaired build. Updating the pin
-changes an M0b input and needs a new registered series.
+Strict provenance could not pass on this build. `--require-retained`
+fails because there is no pair. Without it, `m0b/provenance.py` at this
+build compared the top-level directories with hard-coded trees
+`b4b2e311` and `20b77d12`. Those trees predate the move of the retained
+pair to `5ebc6ec2`, so it also rejected this unpaired build. Build
+`975142b7` replaces them with a tree record in the `5ebc6ec2` ledger
+entries, bound to Git history. Because that changes an M0b input, it has
+its own [registered series](retained-binding.md).
 
 These are local diagnostics. Checkpoint B requires reference hardware.
 See the [design audit](../../../mockups/rust-app/DESIGN-AUDIT.md) for

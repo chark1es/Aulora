@@ -48,6 +48,7 @@ The previous retained pair from `92449f9e` is archived under
 [Theo 9](supplemental/92449f9e/theo/9/traces.zip).
 
 The [next series](read-state.md) found no qualifying pair on `c7a0b2ed`.
+The [series after that](retained-binding.md) found none on `975142b7`.
 
 These are local diagnostics. Checkpoint B requires reference hardware.
 See the [design audit](../../../mockups/rust-app/DESIGN-AUDIT.md) for
