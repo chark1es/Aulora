@@ -1,5 +1,15 @@
 # M0b Linux diagnostics · 17–20 December 2026
 
+**The next series is deferred to the end of PR #146.** From `e2e2a8f2`,
+later builds change `crates` and `licenses` for the 20 December refiner
+defects 9–14 and the owner's decisions on them. To save build time and
+host load, the owner decided to record M0b once, after the next refiner
+pass lands, instead of on each round. Until then `current.txt`,
+`inputs.txt` and the retained pair stay on `9c594d1a`, and
+`m0b/provenance.py --verify --strict` reports stale inputs. No attempt
+ran on these builds. An operator script for `a4a74c66` was stopped while
+it waited for its 23:00 start, before its first trial.
+
 The [latest registered series](reading-rule.md) covers build `9c594d1a`,
 which carries the paint-based reading rule and the retained-pair merge
 fix. Mira completed 2/3 and Theo 3/3. Mira trial 1 was rejected as
