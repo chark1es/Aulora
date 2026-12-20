@@ -97,11 +97,14 @@ class RetainedPair(unittest.TestCase):
         env = os.environ | {"GIT_AUTHOR_NAME": "m0b", "GIT_AUTHOR_EMAIL": "m0b@example.invalid",
                             "GIT_COMMITTER_NAME": "m0b", "GIT_COMMITTER_EMAIL": "m0b@example.invalid",
                             "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
-        self.run = lambda *args: subprocess.run(["git", *args], cwd=self.repo, env=env, check=True,
-                                                stdout=subprocess.PIPE, text=True).stdout.strip()
+        def run(*args, date=None):
+            dated = env | ({"GIT_AUTHOR_DATE": date, "GIT_COMMITTER_DATE": date} if date else {})
+            return subprocess.run(["git", *args], cwd=self.repo, env=dated, check=True,
+                                  stdout=subprocess.PIPE, text=True).stdout.strip()
+        self.run = run
         self.run("init", "-q", "-b", "main", tmp.name)
 
-    def commit(self, current=None, **files):
+    def commit(self, current=None, date=None, **files):
         if current:
             (self.report / "current.txt").write_text(current + "\n")
         for name, text in files.items():
@@ -109,7 +112,12 @@ class RetainedPair(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
         self.run("add", "-A")
-        self.run("commit", "-q", "-m", "evidence")
+        self.run("commit", "-q", "--allow-empty", "-m", "evidence", date=date)
+        return self.trees()
+
+    def trees(self):
+        if not (self.report / "mira").exists():
+            return None
         return {sender: self.run("rev-parse", f"HEAD:rust/evidence/m0b/{sender}") for sender in ("mira", "theo")}
 
     def verify(self, trees, paired, history=True):
@@ -165,6 +173,63 @@ class RetainedPair(unittest.TestCase):
                        {paired: ledger[paired] | {"theo": summary | {"tree": "THEO"}}, later: ledger[later]}):
             with self.assertRaisesRegex(ValueError, "tree"):
                 retained_trees(broken, paired)
+
+    PAIRED, LATER = "a" * 40, "c" * 40
+
+    def side_branch_edit(self, date=None):
+        """Fork while the pair is current, supersede it on main, then merge an edit."""
+        self.commit("0" * 40, notes="before")
+        self.commit(self.PAIRED, mira__report="mira", theo__report="theo")
+        self.run("branch", "side")
+        self.commit(self.LATER, notes="unpaired build")
+        self.run("checkout", "-q", "side")
+        self.commit(theo__report="edited theo", date=date)
+        self.run("checkout", "-q", "main")
+        self.run("merge", "-q", "--no-edit", "side")
+        return self.trees()
+
+    def test_merge_from_a_side_branch_forked_inside_the_span_fails(self):
+        edited = self.side_branch_edit()
+        # Default log simplification follows the side branch through the merge.
+        last = self.run("log", "-1", "--format=%H", "HEAD", "--", "evidence/m0b/theo")
+        self.assertEqual(last, self.run("rev-parse", "side"))
+        with self.assertRaisesRegex(ValueError, "outside its build's series"):
+            self.verify(edited, self.PAIRED)
+
+    def test_backdated_commits_cannot_reorder_the_span(self):
+        edited = self.side_branch_edit(date="2001-01-01T00:00:00")
+        with self.assertRaisesRegex(ValueError, "outside its build's series"):
+            self.verify(edited, self.PAIRED)
+        # A later build dated before the pair began still ends its span.
+        self.setUp()
+        self.commit("0" * 40, notes="before")
+        trees = self.commit(self.PAIRED, mira__report="mira", theo__report="theo")
+        self.run("branch", "build")
+        self.run("checkout", "-q", "build")
+        self.commit(self.LATER, date="2001-01-01T00:00:00")
+        self.run("checkout", "-q", "main")
+        self.verify(trees, self.PAIRED)
+        edited = self.commit(theo__report="edited theo")
+        self.run("merge", "-q", "--no-edit", "build")
+        self.assertEqual(self.trees(), edited)
+        with self.assertRaisesRegex(ValueError, "outside its build's series"):
+            self.verify(edited, self.PAIRED)
+
+    def test_pair_that_changes_inside_its_span_then_a_later_build_passes(self):
+        self.commit("0" * 40, notes="before")
+        self.commit(self.PAIRED, mira__report="first mira", theo__report="first theo")
+        trees = self.commit(theo__report="second theo")
+        self.commit(self.LATER, notes="unpaired build")
+        self.assertEqual(self.commit(notes="more notes"), trees)
+        self.verify(trees, self.PAIRED)
+
+    def test_commit_without_a_current_build_is_a_clean_error(self):
+        trees = self.commit(self.PAIRED, mira__report="mira", theo__report="theo")
+        self.report.joinpath("current.txt").unlink()
+        self.commit(notes="lost the current build")
+        with self.assertRaisesRegex(ValueError, "current.txt is missing"):
+            self.verify(trees, self.PAIRED)
+
 
 class Gate(unittest.TestCase):
     def test_only_pinned_cpu_tick_fractions_count(self):

@@ -370,30 +370,64 @@ def is_ancestor(older, newer, repo=ROOT):
     return subprocess.run(["git", "merge-base", "--is-ancestor", older, newer], cwd=repo).returncode == 0
 
 
+def tracked(commit, path, repo=ROOT):
+    """Object ID of a path under rust/ at a commit, or a clean error if absent."""
+    try:
+        return git("rev-parse", "--verify", "--quiet", f"{commit}:rust/{path}", cwd=repo)
+    except subprocess.CalledProcessError:
+        raise ValueError(f"{path} is missing in {commit}") from None
+
+
+def touching(*args, repo=ROOT):
+    # --full-history follows every parent of a merge, so a change made on a
+    # side branch is listed even when the merge result matches that branch.
+    # --topo-order keeps parents after children whatever the commit dates say.
+    return git("rev-list", "--full-history", "--topo-order", *args, cwd=repo).split()
+
+
 def verify_retained(trees, paired, history=True, repo=ROOT):
     """Bind the top-level sender directories to the ledger and to Git history.
 
     HEAD must hold exactly the recorded trees. With full history, the paired
-    build must have become current exactly once, and the last commit that
-    changed either directory must fall inside that span. A pair can then
-    only enter or change while its own series is current.
+    build must have become current exactly once. Every commit that changed
+    either directory or current.txt since then must descend from that
+    commit, and at least one directory change must exist. For every later
+    build that became current, the directories must already hold the
+    recorded trees in that commit, and no commit reachable from HEAD but not
+    from it may change them. Walks use full history in topological order, so
+    neither merge simplification nor commit dates can hide a change. A pair
+    can then only enter or change while its own series is current.
     """
     for sender, tree in sorted(trees.items()):
-        if git("rev-parse", f"HEAD:rust/{REPORT}/{sender}", cwd=repo) != tree:
+        if tracked("HEAD", f"{REPORT}/{sender}", repo) != tree:
             raise ValueError(f"retained pair changed in {sender}")
     if not history:
         print("Shallow checkout. Checked retained pair trees, history unavailable.")
         return
     # Pathspecs are relative to the rust/ working directory.
-    last = git("log", "-1", "--format=%H", "HEAD", "--", *(f"{REPORT}/{s}" for s in sorted(trees)), cwd=repo)
-    changes = git("log", "--reverse", "--format=%H", "HEAD", "--", f"{REPORT}/current.txt", cwd=repo).split()
-    builds = [git("show", f"{commit}:rust/{REPORT}/current.txt", cwd=repo) for commit in changes]
+    pair = [f"{REPORT}/{s}" for s in sorted(trees)]
+    changes = touching("--reverse", "HEAD", "--", f"{REPORT}/current.txt", repo=repo)
+    builds = [git("show", f"{tracked(commit, f'{REPORT}/current.txt', repo)}", cwd=repo) for commit in changes]
     starts = [index for index, build in enumerate(builds) if build == paired]
-    if not last or len(starts) != 1:
+    if len(starts) != 1:
         raise ValueError("retained pair changed outside its build's series")
-    start, *after = changes[starts[0]:]
-    if not is_ancestor(start, last, repo) or (after and is_ancestor(after[0], last, repo)):
+    start = changes[starts[0]]
+
+    def since_start(commits):
+        """Commits not before start, which must all descend from it."""
+        later = [c for c in commits if c == start or not is_ancestor(c, start, repo)]
+        if not all(is_ancestor(start, c, repo) for c in later):
+            raise ValueError("retained pair changed outside its build's series")
+        return later
+
+    # Every later build, on any branch, ends the pair's span.
+    after = since_start(changes)[1:]
+    if not since_start(touching("HEAD", "--", *pair, repo=repo)):
         raise ValueError("retained pair changed outside its build's series")
+    for end in after:
+        if (any(tracked(end, f"{REPORT}/{s}", repo) != tree for s, tree in sorted(trees.items()))
+                or touching("HEAD", f"^{end}", "--", *pair, repo=repo)):
+            raise ValueError("retained pair changed outside its build's series")
 
 
 def verify_ledger(root, current, paired, history=True):

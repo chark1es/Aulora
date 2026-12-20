@@ -52,9 +52,15 @@ pair. In `attempts.json`, the paired build's `mira` and `theo` entries
 record each directory's Git tree under `tree`. No other build may record
 one. Verification requires HEAD to hold exactly those trees, whether or
 not the pair belongs to the current build. With full history the paired
-build must have become current in `current.txt` exactly once. The last
-commit that changed either directory must fall within that span. A pair
-can therefore enter or change only while its own series is current. A
+build must have become current in `current.txt` exactly once. Every
+commit since then that changes `current.txt` or either directory must
+descend from that commit, and at least one directory change must exist.
+Each later build ends the span: its commit must already hold the recorded
+trees, and no commit reachable from HEAD but not from it may change
+either directory. The walks use `--full-history` and `--topo-order`, so
+a merge from a side branch or a backdated commit cannot hide an edit. A
+commit without `current.txt` is reported as an error. A pair can
+therefore enter or change only while its own series is current. A
 later edit fails even when it also updates the record. After staging a
 new pair, read each tree with
 `git rev-parse "$(git write-tree):rust/evidence/m0b/mira"`, and likewise
