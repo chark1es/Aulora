@@ -1,7 +1,7 @@
 Linux GPUI test window, 1440 x 900, 1x. Synthetic inputs only.
 cargo test --locked --workspace --all-targets -- --nocapture
-Build commit 8f61ffe0acadaed198f8312a7c4d6cfa85f7d6ec
-Inputs commit 8f61ffe0acadaed198f8312a7c4d6cfa85f7d6ec
+Build commit 5ad98ddd4b571d9552b3a38855b0262ff74eedcc
+Inputs commit 5ad98ddd4b571d9552b3a38855b0262ff74eedcc
 
 initial: 116 controls, 97 tab stops
 servers: 120 controls, 101 tab stops
@@ -16,8 +16,9 @@ close: 114 controls, 95 tab stops
 
 949 manifest observations across 10 workspace states, including repeated controls.
 784 tab stops. Zero tree, tab group or traversal mismatches. In the five
-states that show Nina's message, the New line is a separator named
-"New messages" with no value, action or tab stop.
+states that show Nina's message, its name starts with "New messages. "
+and the New line is a separator named "New messages" with no value,
+action or tab stop. The Shift+Tab replay speaks the prefix on focus.
 
 switcher: 123 controls, 7 popup nodes, trapped focus -
 elsewhere: 123 controls, 7 popup nodes, trapped focus -
@@ -65,7 +66,7 @@ One polite status change for F8. No change for F9 or repeated triggers.
 Inactive close overlay retained its 28 px target and closed the intended tab.
 No native reader, speech, presentation timing or platform IME results.
 
-The 41 scripted live Design GPUI cases passed. They cover echo reconciliation,
+The 54 scripted live Design GPUI cases passed. They cover echo reconciliation,
 retry after rejection, snapshot replacement, connection announcements,
 denial, acknowledgement outside the tail, uncertain sends and preservation
 of a conflicting draft beside historical content.
@@ -81,8 +82,10 @@ has no effect. Recovery announces that queued messages are sending.
 The sender and receiver both show B followed by A under a fresh ID when
 A fails, B succeeds and the sender retries A. Thirty incoming rows plus
 one duplicate preserved row 6 at a 13 px offset and left focus in the
-composer. Shift+Tab reached the named jump control. Enter cleared the
-count, kept the New line, and the next arrival followed the tail. After
+composer. Shift+Tab reached the named jump control. Enter put the New line
+at the top and read only the rows that then painted. Each further jump
+moved down to the oldest unread row until the count cleared, and the
+next arrival followed the tail. After
 reading, a new unread run moved the New line to its first message. The
 count reads "1 new message" and caps at "99+ new messages". Five incoming
 messages and one local echo produced one polite five-message update.
@@ -103,19 +106,23 @@ In a separate faults.py run with PostgreSQL 17.11, Theo committed C while
 Mira retried A after B. Both the server and the GPUI sender ordered the
 messages B, C, A. The retry kept keyboard focus after confirmation.
 The two ignored screenshot tests passed separately. All three offline
-and all seven live captures matched the checked-in PNGs byte for byte.
+captures and five of the seven live captures matched the checked-in PNGs
+byte for byte. The unread and divider captures differed only in a
+99 x 15 px box at the bold design-review sidebar item, and were replaced.
 
 A hidden conversation kept the count and the first unseen ID through a
 reconnect. Leaving it after viewing cleared the New line. A collapsed
 pinned duplicate could neither clear the count nor hold the divider open.
-A 1 px overlap kept the reader's anchor. With 30 queued and failed rows,
-an incoming message above the viewport stayed unread until the jump
-revealed it and the message body intersected the paint mask.
+A 1 px overlap kept the reader's anchor, and the New line, author line and
+1 px of body left the message unread. With 30 queued and failed rows,
+following stopped with an incoming message at the top above the backlog,
+and it was read only when its body painted.
 
 An Ack before disconnect placed the row at its server sequence. A later
 100-row snapshot pruned it. A restored operation resolved by Check at
 sequence 12 appeared above rows 50 through 149 and the next snapshot
-removed it. An early Ack for 26 did not hide the incoming row at 25.
+removed it. An early Ack for 26 did not hide the incoming row at 25,
+and the send read it.
 
 Returning to Design with two unread messages drew the New line above the
 oldest. Posts by the signed-in author from another device were not
@@ -128,3 +135,25 @@ the New line was a separator named "New messages" without actions. With
 the window unfocused, a followed arrival stayed unread under a New line
 through three paints. When focus returned, it was read on the next paint.
 A row below the viewport stayed unread.
+
+A message from others counted as read only when its painted body covered
+the smaller of its height and half the viewport, or its bottom edge was
+inside the mask. A tall message with one line showing, or 1 px less than
+half the viewport, stayed unread. After 20 arrivals while scrolled up,
+End and a wheel scroll to the bottom read only the rows painted at the
+end. The skipped rows stayed unread under the New line, and no downward
+jump control was offered. Jump to new messages put the oldest unread row
+at the top and continued down on each press. Returning after 20 arrivals
+while away landed on the New line with the rest unread below and spoke
+nothing. With the window unfocused, following stopped with the first
+unseen arrival at the top, so refocus showed the New line and the jump
+moved down. Late events 25 to 29 after an Ack at 30 were not counted.
+An echo that confirmed a pending draft at 30 read the five arrivals
+before it, and a snapshot repeating it changed nothing. A batch cancelled
+at 0.4 s and a new arrival at 0.9 s spoke once at 1.9 s, and the next
+batch spoke a full second later. Nothing was announced while the window
+was unfocused, and losing focus dropped a pending batch. The first unseen
+row's name started with "New messages. " until the reader left. While
+Design had unread messages, its sidebar item was bold and named
+"design-review, call in progress, unread". The New line carried the role
+description "separator" only on macOS.
