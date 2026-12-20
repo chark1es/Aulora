@@ -75,3 +75,36 @@ its tree record. Strict verification passes on this build without
 `--require-retained` and fails with it.
 
 These are local diagnostics. Checkpoint B requires reference hardware.
+
+## Merge and backdating bypass
+
+The council found a gap in the check above. It used `git log -1` on the
+two directories, and default history simplification follows a merge to
+the parent whose tree matches. A side branch that forked while the paired
+build was current could edit `mira` or `theo`, update the record, and
+merge after a later build. Its last change still descended from the
+pair's start and not from the later build, so the check passed. The
+same simplification applied to the `current.txt` walk.
+
+Commit `f1fd2e61` walks `current.txt` and both directories with
+`--full-history --topo-order`, so neither a merge nor commit dates can
+hide or reorder a change:
+
+- Every commit since the pair's build became current that changes
+  `current.txt` or either directory must descend from that commit, and
+  at least one directory change must exist.
+- For every later build that became current, the directories must already
+  hold the recorded trees in that commit, and
+  `git rev-list --full-history HEAD ^<later> -- evidence/m0b/mira evidence/m0b/theo`
+  must be empty.
+- A commit without `current.txt` raises a clean `ValueError`.
+
+New `RetainedPair` tests cover a merge from a side branch forked inside
+the span, backdated commits on a side branch and on a later build, a pair
+that changes inside its own span before a later build, and a missing
+`current.txt`. The first two and the last fail against the previous
+check. The existing tests are unchanged and pass. The `5ebc6ec2` pair
+passed the new check: its last change, `e8180cf6`, lay inside its span,
+and the `current.txt` history was linear. The
+[reading-rule series](reading-rule.md) then retained a `9c594d1a` pair in
+`06baed52`, which also passes, and archived the `5ebc6ec2` pair.

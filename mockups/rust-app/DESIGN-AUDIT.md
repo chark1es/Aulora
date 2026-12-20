@@ -1242,3 +1242,57 @@ On `e8ada992` with a clean tree:
 - `cargo test -p aulora-ui-gpui --locked read_state`: 8 passed.
 - `python3 -B m0b/provenance.py --verify`: exit 0 for archived build `975142b7`. No qualifying pair, as recorded at `e8ada992`.
 - No screenshots, control manifest, reader protocol or focus replay changed. No `/tmp` files were created.
+
+## Resolution on 20 December 2026
+
+The four defects above, the three owner questions and the council findings on `4247f905..c309c33b` are fixed. Paths are relative to `rust/crates/ui-gpui/src/` unless they start with `rust/`. Tests are in `chat/live/tests/` unless noted.
+
+### One reading rule
+
+A message from someone else is read only once enough of its body has painted in a displayed view of a focused window. A view is displayed when it is not hidden and not the unfocused pane of a collapsed split. Enough means the visible part of the body is at least the smaller of its own height and half the viewport, or the body's bottom edge is inside the content mask.
+
+| Item | Status | Change | Regression tests |
+|---|---|---|---|
+| A1, every unwatched arrival | Fixed in `f3f0b387` | Every arrival from others gets a paint watch (`Reading::arrive`). The pinned rule's `unread.retain(needs_paint)` and the `unread.clear()` in `jump` are gone, so End, scrolling to the bottom and jumping never read unpainted rows. | `scrolling_to_the_bottom_reads_only_painted_rows` (End and wheel), `duplicate_views_share_read_position_until_the_last_leaves` now paints before it reads |
+| A2, minimum visible share | Fixed in `f3f0b387` | `seen` in `chat/live.rs` applies the share rule inside the marker's paint callback. The M0b `visible` trace still logs any intersection. | `one_pixel_of_last_row_or_its_body_does_not_pin_or_mark_read` (renamed, adds the New line, author line and 1 px of body), `tall_row_with_only_its_first_line_visible_is_not_read` (also 1 px under half the viewport) |
+| A3 and defect 5, return | Fixed in `f3f0b387` | When a displayed view returns to a conversation with unread messages and the New line starts above the viewport, `land_on` puts it at the top. A reader who left scrolled above the run keeps their place, and the control points down to it. | `returning_to_a_conversation_left_at_the_bottom_keeps_unseen_arrivals_unread`, `returning_with_unread_messages_draws_the_new_line_above_the_oldest` |
+| A4 and defect 6, jump | Fixed in `f3f0b387` | The control targets the oldest unread row at or below the top of the view and puts it at the top, with the New line when it starts the run. Only rows that then paint are read. Pressing again continues down. Rows skipped above the view stay unread under the New line and the sidebar marker, and the control is not offered for them, so it never scrolls up under its down icon. Its accessible name is now "N new messages. Jump to new messages". While the window is unfocused, following stops before the first unseen arrival leaves the top (`Reading::hold`). An arrival above pending or failed messages is revealed the same way, which replaces the upward jump recorded on 18 December. The 01g visuals are unchanged. | `refocus_after_a_burst_lands_on_the_new_line`, `jump_goes_to_the_oldest_unread_row_and_reads_only_painted_rows`, `burst_keeps_anchor_and_focus_until_keyboard_jumps_through_it`, `arrival_above_a_pending_backlog_is_revealed_and_read_when_painted` |
+| A5, no panics in `jump` | Fixed in `f3f0b387` | `jump` returns early when there is no reading, row or view. | Covered by the jump tests |
+| B, own-post watermark | Fixed in `f3f0b387` | `Reading::through` advances on the Ack of an own send and on every own row: an echo that is a duplicate or confirms a pending draft, a matching snapshot row and a post from another device. Arrivals at or below it are never counted, and counted ones are cleared when it advances. A local save advances it to the current head. This implements owner decision A. The echo of a retried message now also catches up, which supersedes the 18 December note that a retry does not. | `late_events_before_an_acknowledged_send_are_read`, `echo_matching_a_pending_draft_reads_everything_before_it`, `confirmation_moves_across_local_rows_without_changing_read_anchor` (row 25 is now read by the Ack at 26) |
+| C, announcement timers | Fixed in `f3f0b387` | `Batch` carries a generation. A timer acts only while its generation is current, and cancelling or emptying a batch advances it. Dropping a GPUI `Task` already cancelled the timer, so the reported early or consumed batch did not reproduce. The test passes with or without the token, which now guards against that dependency. | `cancelled_batch_timer_never_speaks_for_a_later_batch` |
+| D7 and defect 7, focus name | Fixed in `5ad98ddd` | The first unseen row's accessible name starts with "New messages. ". The separator stays for object navigation. The fixture's row 999 carries the prefix, so `fixtures/controls.txt`, `fixtures/focus.txt` and `fixtures/reader.md` changed and `56c54779` re-pins them. | `first_unseen_row_name_starts_with_new_messages`, manifest and keyboard replay |
+| D8 and defect 8, sidebar | Fixed in `5ad98ddd` | While the live conversation has unread messages, its sidebar item is bold in the text colour and its name ends ", unread". | `sidebar_marks_the_live_conversation_unread_while_away` |
+| E1, no summary on return | Kept, now tested in `f3f0b387` | Returning speaks nothing. | `returning_with_unread_messages_draws_the_new_line_above_the_oldest`, `returning_to_a_conversation_left_at_the_bottom_keeps_unseen_arrivals_unread` |
+| E2, no announcements while unfocused | Fixed in `f3f0b387` | `incoming_row` announces only while the conversation is displayed and the window is focused. `live_activation` drops a pending batch when focus leaves. | `nothing_is_announced_while_the_window_is_unfocused` |
+| E3, VoiceOver wording | Fixed in `5ad98ddd` | On macOS only, the New line has the role description "separator". Linux and Windows keep the plain role. It still needs a check with VoiceOver on a Mac. | `new_line_role_description_is_macos_only` asserts the property for the platform it runs on |
+| F, retained-pair merge bypass | Fixed in `f1fd2e61` | See [retained-binding.md](../../rust/evidence/m0b/retained-binding.md#merge-and-backdating-bypass). | `RetainedPair` in `rust/m0b/test_attempts.py` |
+
+The Xvfb diagnostic has no window manager to grant focus and models a reader watching the stream, so it counts as focused. Real windows still need OS focus.
+
+Each new GPUI test fails when its fix is reverted, except the timer test as noted. The three new `RetainedPair` failure tests fail against the previous `provenance.py`.
+
+### Evidence
+
+`56c54779` re-pins the qualification inputs. `9c594d1a` refreshes `gpui.txt`: the manifest and popup counts are unchanged, the focus replay speaks the row 999 prefix, and 54 scripted live cases pass. The unread and divider captures changed only in a 99 × 15 px box at the bold sidebar item and were replaced. The other eight GPUI captures matched byte for byte. The 01g reference did not change, so its browser suite was not rerun.
+
+### M0b series
+
+**M0b has a qualifying pair on `9c594d1a`.** The plan was fixed before the first trial. Senders alternated until each direction had three attempts. A direction without a clean capture would have gone on to at most six. Before each start the operator waited up to 30 minutes for the load to fall to 6.5, and the gate alone decided admission. Mira trial 1 waited the full 30 minutes. Its build then waited about an hour on the shared Cargo cache lock, and the gate rejected it as `HostBusy` after 160 seconds at loads of 10.18–21.78. Theo 1–3 and Mira 2–3 then ran in a quiet window at admitted loads of 2.98–5.00. All five completed with no warning, contention or extra retry. Mira completed 2/3 with a median p95 of 99.793652 ms and retained trial 2 (98.689149 ms). Theo completed 3/3 with a median p95 of 100.504424 ms and retained trial 1 (100.504424 ms). Two earlier launches stopped before any trial ran: one during its first load wait, and one when Docker refused a fixed database port. Neither created an attempt. `06baed52` archives all six attempts, moves the pair into the top-level sender directories with its trees in the ledger, and moves the `5ebc6ec2` pair to `supplemental/5ebc6ec2`. Details are in the [series note](../../rust/evidence/m0b/reading-rule.md). These are local diagnostics on a shared WSL host, so Checkpoint B still needs reference hardware.
+
+### Checks for the resolution
+
+On `06baed52`, which differs from `9c594d1a` only under `rust/evidence/m0b`, these pass:
+
+- `cargo fmt --all --check` and `cargo clippy --workspace --all-targets --locked -- -D warnings`.
+- `cargo test --workspace --all-targets --locked` with `M0B_TEST_DATABASE_URL` set to a fresh PostgreSQL 17.11 container: 161 passed, 0 failed and 4 ignored. That includes the server's `private_stream` integration test and 92 `aulora-ui-gpui` tests with 3 ignored.
+- `recovery.py` and `faults.py` against their own databases in that container.
+- The M0b unit tests: 46, including the 4 new `RetainedPair` tests.
+- `test_qualification`: 101.
+- `qualification_inputs.py --verify`, at `5ad98ddd`.
+- `baseline.py --verify`: D10 is still `0bd1208d`.
+- The M0c tests (15) and `m0c/run.py --verify`.
+- `cargo xtask license-drift`, with no drift in 788 packages, and `cargo deny check licenses`.
+- `bun run docs:check`.
+- `python -B m0b/provenance.py --verify --strict` exits 0 both with and without `--require-retained`.
+
+This resolution is a documentation-only commit, so it cannot record its own check. The local Mira diagnostic and `--strict --local-capture mira` at the resulting head are reported with the PR handoff.
