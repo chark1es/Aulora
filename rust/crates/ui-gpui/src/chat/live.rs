@@ -1,6 +1,9 @@
 use super::*;
 use aulora_sync::{Live, State, Update};
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 
 mod arrivals;
 mod delivery;
@@ -15,6 +18,9 @@ pub(super) use delivery::Link;
 pub(crate) struct Connection {
     client: Live,
     entries: Vec<reconcile::Entry>,
+    /// Operation IDs this device saved, including retries and drafts the
+    /// journal restored. Their Ack and echo never advance the read watermark.
+    ours_from_this_device: HashSet<String>,
     next_id: usize,
     head: Option<i64>,
     reads: HashMap<drafts::DraftKey, arrivals::Reading>,
@@ -62,6 +68,7 @@ impl Connection {
         Self {
             client,
             entries: vec![],
+            ours_from_this_device: HashSet::new(),
             next_id: 2000,
             head: None,
             reads: HashMap::new(),
@@ -240,6 +247,7 @@ impl Shell {
     fn clear_live(&mut self, cx: &mut Context<Self>) {
         let live = self.live.as_mut().unwrap();
         live.entries.clear();
+        live.ours_from_this_device.clear();
         live.head = None;
         live.reads.clear();
         live.arrivals = Default::default();

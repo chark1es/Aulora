@@ -137,14 +137,15 @@ impl Shell {
         // This device's drafts and retries read only what the device had
         // when the draft was saved locally, which `saved` already applied.
         let own = row.author == live.client.author;
-        let local = live
-            .entries
-            .iter()
-            .any(|e| e.author == row.author && e.id == row.id);
+        if own && seq == 0 {
+            // Only this device holds uncommitted rows.
+            live.ours_from_this_device.insert(row.id.clone());
+        }
+        let ours_from_this_device = own && live.ours_from_this_device.contains(&row.id);
         if fresh {
             live.head = Some(seq);
         }
-        if own && !local && seq > 0 {
+        if own && !ours_from_this_device && seq > 0 {
             self.caught_up(seq, cx);
         }
         let live = self.live.as_mut().unwrap();

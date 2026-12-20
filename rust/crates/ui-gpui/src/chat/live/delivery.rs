@@ -119,7 +119,9 @@ impl Shell {
                 // Sending reads everything this device had when the draft
                 // was saved (Slack, Teams). The Ack and echo add nothing, so
                 // a message queued offline leaves later arrivals unread.
-                let head = self.live.as_ref().unwrap().head.unwrap_or_default();
+                let live = self.live.as_mut().unwrap();
+                live.ours_from_this_device.insert(row.id.clone());
+                let head = live.head.unwrap_or_default();
                 self.caught_up(head, cx);
                 field.update(cx, |f, cx| {
                     if f.content.as_ref() == row.body {
@@ -146,6 +148,7 @@ impl Shell {
             return;
         };
         let tail = live.entries.len() - 1;
+        live.ours_from_this_device.insert(id.clone());
         live.entries[index].id = id;
         live.entries[index].state = Some(State::Queued);
         self.move_live(index, tail);
