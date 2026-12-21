@@ -1,12 +1,15 @@
 //! Page Up and Page Down on a focused message move by one viewport using
 //! measured row heights, and focus the first message that starts in view,
 //! or else the one that fills it, so the focused row always intersects
-//! the viewport.
+//! the viewport. Page Down at the end keeps the end in view and focuses
+//! the last message.
 //!
 //! The rows in view are always measured, so Page Down never needs more.
 //! GPUI measures only a little above the view, so Page Up may first show
-//! an estimate. The layout of that frame measures the rows, and the next
-//! frame lands exactly one viewport up.
+//! an estimate. Focus stays where it is until a layout of that view has
+//! measured the rows, and then moves once, when the page lands exactly one
+//! viewport up. A view that is not drawn, as behind another tab, keeps its
+//! Page Up waiting and requests no frames until it is drawn again.
 use super::*;
 
 /// A Page Up waiting for the layout that measures the rows above.
@@ -18,7 +21,6 @@ pub(in crate::chat) struct Paging {
     shown: ListOffset,
     /// The row with no height that the estimate measures.
     unmeasured: usize,
-    laid_out: bool,
 }
 
 /// The top of the view `offset_in_item` into a row.
@@ -31,13 +33,17 @@ fn at(item_ix: usize, offset_in_item: Pixels) -> ListOffset {
 
 impl Timeline {
     /// A row's measured height, or zero if it has not been laid out since
-    /// it arrived or the width changed. This moves the scroll anchor.
+    /// it arrived or the width changed. The scroll anchor, including GPUI's
+    /// end-of-list anchor, is left as it was.
     fn height(&self, index: usize) -> Pixels {
+        let anchor = self.list.logical_scroll_top();
         let start = |item_ix| {
             self.list.scroll_to(at(item_ix, px(0.)));
             -self.list.scroll_px_offset_for_scrollbar().y
         };
-        start(index + 1) - start(index)
+        let height = start(index + 1) - start(index);
+        self.list.scroll_to(anchor);
+        height
     }
 
     /// The scroll position as a row and an offset into it, also at GPUI's
@@ -55,12 +61,18 @@ impl Timeline {
         top
     }
 
+    #[cfg(test)]
+    pub(in crate::chat) fn measured_height(&self, index: usize) -> Pixels {
+        self.height(index)
+    }
+
     fn viewport(&self) -> Pixels {
         self.list.viewport_bounds().size.height
     }
 
-    /// Scrolls by one viewport and returns the row to focus.
-    pub(super) fn page(&self, down: bool) -> usize {
+    /// Scrolls by one viewport and returns the row to focus. While a Page
+    /// Up waits for a layout, that is `focused`, the row that has focus.
+    pub(super) fn page(&self, down: bool, focused: usize) -> usize {
         self.paging.set(None);
         let top = self.top();
         let target = if down {
@@ -68,17 +80,26 @@ impl Timeline {
         } else {
             match self.page_above(top) {
                 Ok(target) => Some(target),
-                Err((unmeasured, above)) => return self.estimate(top, unmeasured, above, None),
+                Err((unmeasured, above)) => {
+                    self.estimate(top, unmeasured, above, None);
+                    return focused;
+                }
             }
         };
         let Some(target) = target else {
-            // The last row ends within a viewport: show the end.
-            self.list.scroll_to_end();
-            return self.first_in_view(self.top());
+            return self.show_end();
         };
         let first = self.first_in_view(target);
         self.list.scroll_to(target);
         first
+    }
+
+    /// The last row ends within a viewport: shows the end, with the last
+    /// row in view, and focuses it. The end anchor is the final state, so
+    /// repeated presses stay there.
+    fn show_end(&self) -> usize {
+        self.list.scroll_to_end();
+        self.rows.len() - 1
     }
 
     /// One viewport down from `top`, or `None` past the end. The rows in
@@ -123,16 +144,10 @@ impl Timeline {
     }
 
     /// Shows the rows that should fill the rest of the step at the top, so
-    /// this frame's layout measures them, and returns the top row. The
-    /// estimate uses the height of the row at the top of the view. If the
-    /// last estimate did not measure `unmeasured`, this one starts there.
-    fn estimate(
-        &self,
-        from: ListOffset,
-        unmeasured: usize,
-        above: Pixels,
-        last: Option<usize>,
-    ) -> usize {
+    /// the next layout measures them. The estimate uses the height of the
+    /// row at the top of the view. If the last estimate did not measure
+    /// `unmeasured`, this one starts there.
+    fn estimate(&self, from: ListOffset, unmeasured: usize, above: Pixels, last: Option<usize>) {
         let typical = self.height(from.item_ix).max(px(1.));
         let rows = ((self.viewport() - above) / typical).ceil().max(1.) as usize;
         let first = match last {
@@ -141,38 +156,48 @@ impl Timeline {
         };
         let shown = at(first, px(0.));
         self.list.scroll_to(shown);
+        // Only a layout after this one measures the rows it shows.
+        self.drawn.set(false);
         self.paging.set(Some(Paging {
             from,
             shown,
             unmeasured,
-            laid_out: false,
         }));
-        first
     }
 
     /// Called once per frame before layout. Returns the row to focus when
-    /// a pending Page Up lands or makes another estimate.
+    /// a pending Page Up lands. Nothing advances until a layout of this
+    /// view has drawn rows since the estimate, so a hidden view waits.
     fn settle_page(&self) -> Option<usize> {
-        let mut paging = self.paging.take()?;
-        if !paging.laid_out {
-            paging.laid_out = true;
-            self.paging.set(Some(paging));
+        let drawn = self.drawn.replace(false);
+        let paging = self.paging.get()?;
+        if !drawn {
             return None;
         }
+        self.paging.set(None);
         if self.list.logical_scroll_top() != paging.shown || paging.from.item_ix >= self.rows.len()
         {
             return None;
         }
-        Some(match self.page_above(paging.from) {
+        match self.page_above(paging.from) {
             Ok(target) => {
                 let first = self.first_in_view(target);
                 self.list.scroll_to(target);
-                first
+                Some(first)
             }
             Err((unmeasured, above)) => {
-                self.estimate(paging.from, unmeasured, above, Some(paging.unmeasured))
+                self.estimate(paging.from, unmeasured, above, Some(paging.unmeasured));
+                None
             }
-        })
+        }
+    }
+
+    /// Called by the list for each row it lays out. A waiting Page Up asks
+    /// for the frame that lands it, once per frame and only while drawn.
+    pub(in crate::chat) fn mark_drawn(&self, w: &Window) {
+        if !self.drawn.replace(true) && self.paging.get().is_some() {
+            w.request_animation_frame();
+        }
     }
 
     /// The first row that starts within a viewport whose top is at `top`,
@@ -198,16 +223,10 @@ impl Shell {
     pub(crate) fn settle_pages(&mut self, w: &mut Window, cx: &mut App) {
         for view in self.views.timelines.values() {
             let Some(index) = view.settle_page() else {
-                if view.paging.get().is_some() {
-                    w.request_animation_frame();
-                }
                 continue;
             };
             if view.rows.iter().any(|r| r.focus.is_focused(w)) {
                 w.focus(&view.rows[index].focus, cx);
-            }
-            if view.paging.get().is_some() {
-                w.request_animation_frame();
             }
         }
     }

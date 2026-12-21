@@ -154,7 +154,10 @@ message's actions until focus reaches a message, then press End. On a
 message, Home and End go to the first and last loaded message, and Page
 Up and Page Down scroll by a view and focus the first message that starts
 in it, as in a feed. In a message taller than the view, Page Down keeps
-focus on it until the next message starts in view. With Ctrl, Shift, Alt
+focus on it until the next message starts in view. At the end, Page Down
+stays at the end and focuses the last message. When Page Up first has to
+measure the messages above, expect one focus change per press, on the
+message where the page lands, and nothing spoken in between. With Ctrl, Shift, Alt
 or Command these keys do nothing on a message, so Ctrl+Page Up and
 Ctrl+Page Down still switch tabs. In the composer these keys still move the caret.
 End moves focus to the last message and the view past the arrivals.

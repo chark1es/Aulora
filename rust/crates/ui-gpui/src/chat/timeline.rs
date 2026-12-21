@@ -19,6 +19,9 @@ pub(crate) struct Timeline {
     pub(super) retired: Vec<FocusHandle>,
     /// A Page Up waiting for a layout to measure the rows above the view.
     pub(super) paging: std::cell::Cell<Option<Paging>>,
+    /// Whether a layout has drawn rows of this view since the current
+    /// frame began, or since a Page Up estimate.
+    pub(super) drawn: std::cell::Cell<bool>,
 }
 
 /// A request to put a row just below the top of the view. Heights change
@@ -96,6 +99,7 @@ impl Timeline {
             landing: Default::default(),
             retired: Vec::new(),
             paging: Default::default(),
+            drawn: Default::default(),
         }
     }
     pub(super) fn insert(&mut self, tab: Tab, index: usize, msg: &Message, cx: &App) {
@@ -141,7 +145,7 @@ impl Shell {
             "down" => (index < last).then_some(index + 1),
             "home" => Some(0),
             "end" => Some(last),
-            "pageup" | "pagedown" => Some(view.page(key.key == "pagedown")),
+            "pageup" | "pagedown" => Some(view.page(key.key == "pagedown", index)),
             _ => None,
         };
         let Some((target, row)) = target.and_then(|t| Some((t, view.rows.get(t)?))) else {

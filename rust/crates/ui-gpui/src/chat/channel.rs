@@ -234,7 +234,9 @@ impl Shell {
                     .min_h_0()
                     .child(
                         list(self.views.timelines[&tab].list.clone(), move |i, w, cx| {
-                            shell.read(cx).message(tab, i, w, cx).into_any()
+                            let shell = shell.read(cx);
+                            shell.views.timelines[&tab].mark_drawn(w);
+                            shell.message(tab, i, w, cx).into_any()
                         })
                         .flex_1()
                         .min_h_0()
