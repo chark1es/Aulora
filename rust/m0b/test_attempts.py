@@ -223,12 +223,113 @@ class RetainedPair(unittest.TestCase):
         self.assertEqual(self.commit(notes="more notes"), trees)
         self.verify(trees, self.PAIRED)
 
+    def test_edit_in_the_commit_that_supersedes_the_pair_fails(self):
+        self.commit(notes="before")
+        self.commit(self.PAIRED, mira__report="mira", theo__report="theo")
+        # One commit names a later build, swaps the report and the record.
+        swapped = self.commit(self.LATER, theo__report="swapped theo")
+        with self.assertRaisesRegex(ValueError, "outside its build's series"):
+            self.verify(swapped, self.PAIRED)
+
     def test_commit_without_a_current_build_is_a_clean_error(self):
         trees = self.commit(self.PAIRED, mira__report="mira", theo__report="theo")
         self.report.joinpath("current.txt").unlink()
         self.commit(notes="lost the current build")
         with self.assertRaisesRegex(ValueError, "current.txt is missing"):
             self.verify(trees, self.PAIRED)
+
+
+class SupersededSeries(RetainedPair):
+    """A superseded build's trials and ledger entry are frozen."""
+
+    OLD, NEW = "a" * 40, "c" * 40
+    SERIES = "supplemental__aaaaaaaa__mira__1__"
+
+    def ledger(self, **entries):
+        return {"attempts.json": json.dumps(entries)}
+
+    def entry(self, total=1, **mira):
+        return {"mira": {"total": total, "retained": None} | mira, "theo": {"total": 0, "retained": None}}
+
+    def check(self, current=None):
+        from provenance import verify_superseded
+
+        ledger = json.loads((self.report / "attempts.json").read_text())
+        verify_superseded(ledger, current or self.NEW, True, self.repo)
+
+    def two_builds(self):
+        self.commit(notes="before")
+        self.commit(self.OLD, **{self.SERIES + "report.json": "p95 120"}, **self.ledger(**{self.OLD: self.entry()}))
+        self.commit(self.NEW, **self.ledger(**{self.OLD: self.entry(), self.NEW: self.entry(0)}))
+        self.check()
+
+    def test_edited_superseded_supplemental_trial_fails(self):
+        self.two_builds()
+        # The trial, its digest and the summary are rewritten consistently.
+        self.commit(**{self.SERIES + "report.json": "p95 80", self.SERIES + "build.json": "digest"},
+                    **self.ledger(**{self.OLD: self.entry(p95=[80]), self.NEW: self.entry(0)}))
+        with self.assertRaisesRegex(ValueError, "superseded series changed"):
+            self.check()
+
+    def test_edited_superseded_ledger_summary_fails(self):
+        self.two_builds()
+        self.commit(**self.ledger(**{self.OLD: self.entry(retained=1), self.NEW: self.entry(0)}))
+        with self.assertRaisesRegex(ValueError, "superseded series changed"):
+            self.check()
+        # Nor may the commit naming the next build change it.
+        self.setUp()
+        self.commit(notes="before")
+        self.commit(self.OLD, **{self.SERIES + "report.json": "p95 120"}, **self.ledger(**{self.OLD: self.entry()}))
+        self.commit(self.NEW, **{self.SERIES + "report.json": "p95 80"},
+                    **self.ledger(**{self.OLD: self.entry(p95=[80]), self.NEW: self.entry(0)}))
+        with self.assertRaisesRegex(ValueError, "superseded series changed"):
+            self.check()
+
+    def test_change_inside_the_span_passes(self):
+        self.commit(notes="before")
+        self.commit(self.OLD, **{self.SERIES + "report.json": "p95 120"}, **self.ledger(**{self.OLD: self.entry()}))
+        self.commit(**{self.SERIES + "report.json": "p95 80", "supplemental__aaaaaaaa__mira__2__report.json": "2"},
+                    **self.ledger(**{self.OLD: self.entry(2, p95=[80])}))
+        self.commit(self.NEW, **self.ledger(**{self.OLD: self.entry(2, p95=[80]), self.NEW: self.entry(0)}))
+        self.commit(notes="later notes")
+        self.check()
+        self.check(self.OLD)
+
+    def archive(self, csv):
+        """Pair on the old build, then the new build archives it."""
+        from zipfile import ZipFile
+
+        self.commit(notes="before")
+        pair = {f"{s}__{name}": f"{s} {name}" for s in ("mira", "theo") for name in ("x.csv", "report.json")}
+        trees = self.commit(self.OLD, **pair)
+        old = {s: {"total": 1, "retained": 1, "tree": trees[s]} for s in trees}
+        self.commit(**self.ledger(**{self.OLD: old}))
+        for sender in ("mira", "theo"):
+            trial = self.report / f"supplemental/aaaaaaaa/{sender}/1"
+            trial.mkdir(parents=True)
+            (trial / "report.json").write_text(f"{sender} report.json")
+            with ZipFile(trial / "traces.zip", "w") as archive:
+                archive.writestr("x.csv", csv if sender == "theo" else f"{sender} x.csv")
+        for sender in ("mira", "theo"):
+            for name in ("x.csv", "report.json"):
+                (self.report / sender / name).write_text(f"new {sender} {name}")
+        # One commit names the new build, archives the old pair and moves
+        # the record, as the README says to stage it.
+        self.run("add", "-A")
+        staged = self.run("write-tree")
+        trees = {s: self.run("rev-parse", f"{staged}:rust/evidence/m0b/{s}") for s in ("mira", "theo")}
+        superseded = {s: {"total": 1, "retained": 1} for s in trees}
+        self.commit(self.NEW, **self.ledger(**{
+            self.OLD: superseded, self.NEW: {s: {"total": 1, "retained": 1, "tree": trees[s]} for s in trees}}))
+        self.assertEqual(self.trees(), trees)
+
+    def test_archived_pair_must_hold_the_recorded_capture(self):
+        self.archive("theo x.csv")
+        self.check()
+        self.setUp()
+        self.archive("rewritten theo x.csv")
+        with self.assertRaisesRegex(ValueError, "superseded series changed"):
+            self.check()
 
 
 class Gate(unittest.TestCase):

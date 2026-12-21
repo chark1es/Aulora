@@ -12,18 +12,13 @@ from zipfile import ZipFile
 from attempts import attempts, describe, series, summarize
 from contention import verify_contention
 from quiet import PINNED, SETUP
+from spans import REPORT, ROOT, TREE, git, verify_retained, verify_superseded
 
-ROOT = Path(__file__).resolve().parents[1]
-REPORT = "evidence/m0b"
 INPUTS = (".cargo", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml",
           "apps", "crates", "licenses", "m0b", "server")
 BINARIES = {name: ROOT / "target/debug" / name for name in ("aulora-desktop", "aulora-server")}
 BUILD_ARGS = ["build", "--workspace", "--all-targets", "--locked", "--message-format=json"]
 BUILD = ["cargo", *BUILD_ARGS]
-
-
-def git(*args, cwd=ROOT):
-    return subprocess.check_output(["git", *args], cwd=cwd).decode().strip()
 
 
 def clean_revision():
@@ -241,6 +236,13 @@ HISTORICAL = {
     "supplemental/e2301698": "72724e1cc6aa0a10a729e0774588cabb2c264ad7",
     "supplemental/interrupted": "be7ee374bb120b34bdcf950fff4f62de40c3ed92",
 }
+# Series from before current.txt named a build, and the controlled stress
+# run, have no build span to freeze them. Their trees are pinned instead.
+PREDATES_SPANS = {
+    "supplemental/10b4e6c8": "1f9fa4d11c113dfec265e27d44c0f304cfc21e4c",
+    "supplemental/92449f9e": "0970a7f95d4a762bbd75e24cfd287597030c5bf4",
+    "supplemental/contended": "1a990cce49aa34647de3b9b960b0b3d4a98ba3b5",
+}
 
 
 def legacy_timeout(out, row):
@@ -344,11 +346,6 @@ def verify_directions(root, ledger, current, paired):
     return manifests[0]
 
 
-# The paired build's ledger entry records the Git tree of each top-level
-# sender directory under this key. No other build may record one.
-TREE = "tree"
-
-
 def retained_trees(ledger, paired):
     """Split the recorded retained-pair trees from the trial summaries."""
     trees, summaries = {}, {}
@@ -366,76 +363,14 @@ def retained_trees(ledger, paired):
     return trees, summaries
 
 
-def is_ancestor(older, newer, repo=ROOT):
-    return subprocess.run(["git", "merge-base", "--is-ancestor", older, newer], cwd=repo).returncode == 0
-
-
-def tracked(commit, path, repo=ROOT):
-    """Object ID of a path under rust/ at a commit, or a clean error if absent."""
-    try:
-        return git("rev-parse", "--verify", "--quiet", f"{commit}:rust/{path}", cwd=repo)
-    except subprocess.CalledProcessError:
-        raise ValueError(f"{path} is missing in {commit}") from None
-
-
-def touching(*args, repo=ROOT):
-    # --full-history follows every parent of a merge, so a change made on a
-    # side branch is listed even when the merge result matches that branch.
-    # --topo-order keeps parents after children whatever the commit dates say.
-    return git("rev-list", "--full-history", "--topo-order", *args, cwd=repo).split()
-
-
-def verify_retained(trees, paired, history=True, repo=ROOT):
-    """Bind the top-level sender directories to the ledger and to Git history.
-
-    HEAD must hold exactly the recorded trees. With full history, the paired
-    build must have become current exactly once. Every commit that changed
-    either directory or current.txt since then must descend from that
-    commit, and at least one directory change must exist. For every later
-    build that became current, the directories must already hold the
-    recorded trees in that commit, and no commit reachable from HEAD but not
-    from it may change them. Walks use full history in topological order, so
-    neither merge simplification nor commit dates can hide a change. A pair
-    can then only enter or change while its own series is current.
-    """
-    for sender, tree in sorted(trees.items()):
-        if tracked("HEAD", f"{REPORT}/{sender}", repo) != tree:
-            raise ValueError(f"retained pair changed in {sender}")
-    if not history:
-        print("Shallow checkout. Checked retained pair trees, history unavailable.")
-        return
-    # Pathspecs are relative to the rust/ working directory.
-    pair = [f"{REPORT}/{s}" for s in sorted(trees)]
-    changes = touching("--reverse", "HEAD", "--", f"{REPORT}/current.txt", repo=repo)
-    builds = [git("show", f"{tracked(commit, f'{REPORT}/current.txt', repo)}", cwd=repo) for commit in changes]
-    starts = [index for index, build in enumerate(builds) if build == paired]
-    if len(starts) != 1:
-        raise ValueError("retained pair changed outside its build's series")
-    start = changes[starts[0]]
-
-    def since_start(commits):
-        """Commits not before start, which must all descend from it."""
-        later = [c for c in commits if c == start or not is_ancestor(c, start, repo)]
-        if not all(is_ancestor(start, c, repo) for c in later):
-            raise ValueError("retained pair changed outside its build's series")
-        return later
-
-    # Every later build, on any branch, ends the pair's span.
-    after = since_start(changes)[1:]
-    if not since_start(touching("HEAD", "--", *pair, repo=repo)):
-        raise ValueError("retained pair changed outside its build's series")
-    for end in after:
-        if (any(tracked(end, f"{REPORT}/{s}", repo) != tree for s, tree in sorted(trees.items()))
-                or touching("HEAD", f"^{end}", "--", *pair, repo=repo)):
-            raise ValueError("retained pair changed outside its build's series")
-
-
 def verify_ledger(root, current, paired, history=True):
     ledger = json.loads((root / "attempts.json").read_text())
     if current not in ledger or paired not in ledger:
         raise ValueError("missing capture revision")
-    trees, ledger = retained_trees(ledger, paired)
+    trees, summaries = retained_trees(ledger, paired)
     verify_retained(trees, paired, history)
+    verify_superseded(ledger, current, history)
+    ledger = summaries
     folders = {p.name for p in (root / "supplemental").iterdir() if p.is_dir()}
     for rev in ledger:
         directory = root / "supplemental" / rev[:8]
@@ -446,7 +381,7 @@ def verify_ledger(root, current, paired, history=True):
         raise ValueError("unregistered supplemental series")
     stress = root / "supplemental/contended"
     verify_trial(stress, json.loads((stress / "build.json").read_text())["commit"], "theo", False)
-    for path, tree in HISTORICAL.items():
+    for path, tree in (HISTORICAL | PREDATES_SPANS).items():
         if git("rev-parse", f"HEAD:rust/{REPORT}/{path}") != tree:
             raise ValueError(f"historical evidence changed in {path}")
     return verify_directions(root, ledger, current, paired)

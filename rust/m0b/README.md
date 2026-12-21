@@ -55,16 +55,34 @@ not the pair belongs to the current build. With full history the paired
 build must have become current in `current.txt` exactly once. Every
 commit since then that changes `current.txt` or either directory must
 descend from that commit, and at least one directory change must exist.
-Each later build ends the span: its commit must already hold the recorded
-trees, and no commit reachable from HEAD but not from it may change
-either directory. The walks use `--full-history` and `--topo-order`, so
+Each later build ends the span: every parent of its commit must already
+hold the recorded trees, and neither that commit nor any commit
+reachable from HEAD but not from its parents may change either
+directory. The walks use `--full-history` and `--topo-order`, so
 a merge from a side branch or a backdated commit cannot hide an edit. A
 commit without `current.txt` is reported as an error. A pair can
 therefore enter or change only while its own series is current. A
-later edit fails even when it also updates the record. After staging a
+later edit fails even when it also updates the record, including an
+edit in the commit that names the later build. After staging a
 new pair, read each tree with
 `git rev-parse "$(git write-tree):rust/evidence/m0b/mira"`, and likewise
 for `theo`. A non-strict shallow check compares only the record with HEAD.
+
+## Superseded series
+
+The same spans freeze every series whose build has been current. Once a
+later build becomes current, its `supplemental/<build>` directory and
+its ledger entry stay as every parent of that transition held them. No
+commit from the transition on may change either one, so a superseded
+trial cannot be rewritten together with its digest and summary. The
+ledger entry is compared without its `tree` record. One commit may
+archive the build's retained pair: its parent recorded the pair, which
+passes the pair rule at that parent, and the commit drops the record and
+adds each sender's retained trial. That trial holds the top-level files
+by object ID and every CSV byte for byte in `traces.zip`. Stage the
+archive, the next pair and its record in one commit. Series from before
+`current.txt` named a build, and `supplemental/contended`, have no span,
+so provenance pins their trees.
 
 ## Xvfb completion
 
