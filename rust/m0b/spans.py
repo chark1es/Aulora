@@ -224,6 +224,16 @@ def archival(commit, build, repo=ROOT):
     return True
 
 
+def late_addition(path, blob, ends, head, repo=ROOT):
+    """Whether, after a build's span, exactly one commit touched `path`,
+    and it added exactly `blob`, which HEAD still holds."""
+    commits = {commit for end in ends for commit in after(end, path, head=head, repo=repo)}
+    return (tracked_or_none(head, path, repo) == blob and len(commits) == 1
+            and all(tracked_or_none(commit, path, repo) == blob
+                    and all(tracked_or_none(p, path, repo) is None for p in parents(commit, repo))
+                    for commit in commits))
+
+
 def frozen_series(build, ledger, history, repo=ROOT, head="HEAD", late=None):
     """A superseded build's trial directories and ledger entry stay as they
     were when it stopped being current, apart from one archival of its pair.
@@ -236,9 +246,7 @@ def frozen_series(build, ledger, history, repo=ROOT, head="HEAD", late=None):
     # Setup failures and their operator log. Nothing may change them.
     setup = [f"{SETUP}/{build[:8]}/{name}" for name in ("mira", "theo", "operator.log")]
     late = late or {}
-    setup = [path for path in setup
-             if not (path in late and tracked_or_none(head, path, repo) == late[path]
-                     and all(tracked_or_none(p, path, repo) is None for end in ends for p in parents(end, repo)))]
+    setup = [path for path in setup if not (path in late and late_addition(path, late[path], ends, head, repo))]
     expected = without_tree(ledger[build])
     archived = set()
     for end in ends:

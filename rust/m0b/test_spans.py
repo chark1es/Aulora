@@ -72,10 +72,15 @@ class History(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "superseded series changed"):
             self.check()
         verify_superseded(ledger, self.NEW, True, self.repo, late={f"evidence/m0b/{log}": blob})
+        # A later build that supersedes the next one keeps it admitted.
+        later = "e" * 40
+        self.commit(later, **self.ledger(**{self.OLD: self.entry(), self.NEW: self.entry(0), later: self.entry(0)}))
+        ledger = json.loads((self.report / "attempts.json").read_text())
+        verify_superseded(ledger, later, True, self.repo, late={f"evidence/m0b/{log}": blob})
         # Any other content, or a later edit, is still a change.
         self.commit(**{log.replace("/", "__"): "rewritten"})
         with self.assertRaisesRegex(ValueError, "superseded series changed"):
-            verify_superseded(ledger, self.NEW, True, self.repo, late={f"evidence/m0b/{log}": blob})
+            verify_superseded(ledger, later, True, self.repo, late={f"evidence/m0b/{log}": blob})
 
     def branch_with_two_builds(self):
         """A base without evidence, then a branch that pairs the old build
