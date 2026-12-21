@@ -1,7 +1,7 @@
 Linux GPUI test window, 1440 x 900, 1x. Synthetic inputs only.
 cargo test --locked --workspace --all-targets -- --nocapture
-Build commit f2b2532a381be12c8f22ab6c0bda2b446f5f40eb
-Inputs commit f2b2532a381be12c8f22ab6c0bda2b446f5f40eb
+Build commit e0477aeaad6e735433c6f8a924280664d0f923c0
+Inputs commit e0477aeaad6e735433c6f8a924280664d0f923c0
 
 initial: 116 controls, 97 tab stops
 servers: 120 controls, 101 tab stops
@@ -72,7 +72,7 @@ One polite status change for F8. No change for F9 or repeated triggers.
 Inactive close overlay retained its 28 px target and closed the intended tab.
 No native reader, speech, presentation timing or platform IME results.
 
-The 77 scripted live Design GPUI cases passed. They cover echo reconciliation,
+The 87 scripted live Design GPUI cases passed. They cover echo reconciliation,
 retry after rejection, snapshot replacement, connection announcements,
 denial, acknowledgement outside the tail, uncertain sends and preservation
 of a conflicting draft beside historical content.
@@ -154,7 +154,16 @@ After 20 arrivals while scrolled up, End pressed on a message and a wheel
 scroll to the bottom read only the rows painted at the end. On a message,
 Home and End moved focus to the first and last loaded message, and Page
 Up and Page Down scrolled by a view and focused the first message that
-started in it. In the composer these keys left focus and the view alone. The skipped rows stayed unread
+started in it. In a report over three times the 598 px viewport, each Page
+Down moved exactly 598 px and kept focus on the report until the next
+message started in view, and Page Up returned the same way. With 100
+equal rows, each Page Up from the end moved at least 80% of the viewport,
+measuring the rows above before landing, and each Page Down did the
+same back to the end. The focused row always intersected the viewport.
+With Ctrl, Ctrl+Page Up switched tabs from a message, and Shift or Alt
+with End, Page Down or Down left focus and the view alone. A key from a
+row a snapshot removed did nothing, and one from a row that moved acted
+on that row. In the composer these keys left focus and the view alone. The skipped rows stayed unread
 under the New line, and the jump control pointed up as "N new messages.
 Jump to earlier new messages". It put the oldest below a line of
 context, and the downward control then took the rest. With unread rows
@@ -163,15 +172,23 @@ the oldest, and its count always matched what Esc then cleared. With
 every unread row on screen, no control was offered. A pointer click kept
 composer focus, and keyboard activation and an accessibility Click
 focused the target row. The click was a real pointer click on the
-control, Enter a real key, and the accessibility Click the listener the
-control registered. When a post from another device or a denial removed
+control, Enter a real key, and the accessibility Click the Click
+listener that GPUI held for the control after the frame. Without the
+registration the test found no listener. When a post from another device or a denial removed
 the focused control, or a snapshot dropped the focused row, focus moved
-to the composer and Tab continued to "Add to message". Esc in the composer, on a message or on the control marked
+to the composer and Tab continued to "Add to message". The same held for
+focus on the React button of a row that a denial or snapshot removed. A
+denial with focus on the control or a message left the status region
+empty in the frame that moved focus and spoke "You don’t have access to
+this channel" in the next. With focus already in the composer it spoke
+in the first frame. Esc in the composer, on a message or on the control marked
 the conversation read, cleared the New line and spoke "Marked as read"
 once, even over a pending batch. From the control it moved focus to the
 composer in one frame and spoke "Marked as read" in the next. An arrival
 from someone else before any frame did not replace the message before it
-was drawn. Esc in General did not apply. Jump to new messages put
+was drawn. When that arrival's batch timer also ran before the frame,
+the frame still showed "Marked as read" and the next one "1 new message",
+spoken once. Esc in General did not apply. Jump to new messages put
 the oldest unread row below a line of context and continued down on
 each press. After the window was narrowed to 760 px or widened to
 1440 px, returning and jumping both kept the whole line of context once
