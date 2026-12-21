@@ -381,7 +381,7 @@ One maintainer works sequentially. All effort below is in full-time person-weeks
 
 ### Drive sync entry gate
 
-**Open · required before either M0d or M0f starts.** The Drive sync maintainer owns closure. For each open item, record the evidence rules, worked examples for both drive types and expected fixture results. A three-model council must accept the complete D16/D17 plan. Record its decision before closing the gate. Resolve objections and repeat review before entry. Collect live implementation results in M0f for Checkpoint C. M0a–M0c and Checkpoints A and B proceed independently. The [D16 mechanism](#d16-local-only-push) in steps 3–6 and the later-head result in [fixture (d)](#reproducible-evidence) are settled.
+**Open · proposal ready for council review · required before either M0d or M0f starts.** The [closure proposal](drive-sync-gate.md) records evidence rules, worked examples and expected fixture results for both items. The gate stays open until the council accepts it. The Drive sync maintainer owns closure. For each open item, record the evidence rules, worked examples for both drive types and expected fixture results. A three-model council must accept the complete D16/D17 plan. Record its decision before closing the gate. Resolve objections and repeat review before entry. Collect live implementation results in M0f for Checkpoint C. M0a–M0c and Checkpoints A and B proceed independently. The [D16 mechanism](#d16-local-only-push) in steps 3–6 and the later-head result in [fixture (d)](#reproducible-evidence) are settled.
 
 | Open item | Owner | Required decision for council review |
 | --- | --- | --- |
