@@ -249,6 +249,12 @@ UNREGISTERED_SETUP = {
     "xvfb/1c8459db": "a6f1281f189ab61dab7da251a5b578ab0e43d0c5",
 }
 SETUP_DIR = "xvfb"
+# The repository's *.log ignore rule kept this operator log out of the
+# commit that registered its setup failures, so it was added after the
+# series was superseded. It is the first launch's log, unchanged.
+LATE_SETUP_LOGS = {
+    f"{REPORT}/xvfb/9968cb8c/operator.log": "fc5b56ae0eeaed900990767a07ca256ff1ae0b73",
+}
 
 
 def verify_setup_logs(root, ledger):
@@ -437,7 +443,7 @@ def verify_ledger(root, current, paired, history=True):
     verify_retained(trees, paired, history)
     series = {path.split("/")[1] for path in HISTORICAL | PREDATES_SPANS}
     predates = {path.split("/")[1] for path in PREDATES_SPANS} - {"contended"}
-    verify_superseded(ledger, current, history, predates=predates, pinned=series)
+    verify_superseded(ledger, current, history, predates=predates, pinned=series, late=LATE_SETUP_LOGS)
     ledger = summaries
     folders = {p.name for p in (root / "supplemental").iterdir() if p.is_dir()}
     for rev in ledger:
@@ -450,6 +456,9 @@ def verify_ledger(root, current, paired, history=True):
     stress = root / "supplemental/contended"
     verify_trial(stress, json.loads((stress / "build.json").read_text())["commit"], "theo", False)
     verify_setup_logs(root, ledger)
+    for path, blob in LATE_SETUP_LOGS.items():
+        if git("rev-parse", f"HEAD:rust/{path}") != blob:
+            raise ValueError(f"historical evidence changed in {path}")
     for path, tree in (HISTORICAL | PREDATES_SPANS | UNREGISTERED_SETUP).items():
         if git("rev-parse", f"HEAD:rust/{REPORT}/{path}") != tree:
             raise ValueError(f"historical evidence changed in {path}")

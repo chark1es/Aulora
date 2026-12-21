@@ -59,6 +59,24 @@ class History(unittest.TestCase):
             verify_superseded(ledger, self.OLD, True, self.repo)
         verify_superseded(ledger, self.OLD, True, self.repo, pinned={"eeeeeeee"})
 
+    def test_only_the_pinned_late_log_may_join_a_frozen_series(self):
+        from spans import verify_superseded
+
+        self.commit(notes="before")
+        self.old_series()
+        self.superseded()
+        log = "xvfb/aaaaaaaa/operator.log"
+        self.commit(**{log.replace("/", "__"): "start mira trial 1"})
+        blob = self.run("rev-parse", f"HEAD:rust/evidence/m0b/{log}")
+        ledger = json.loads((self.report / "attempts.json").read_text())
+        with self.assertRaisesRegex(ValueError, "superseded series changed"):
+            self.check()
+        verify_superseded(ledger, self.NEW, True, self.repo, late={f"evidence/m0b/{log}": blob})
+        # Any other content, or a later edit, is still a change.
+        self.commit(**{log.replace("/", "__"): "rewritten"})
+        with self.assertRaisesRegex(ValueError, "superseded series changed"):
+            verify_superseded(ledger, self.NEW, True, self.repo, late={f"evidence/m0b/{log}": blob})
+
     def branch_with_two_builds(self):
         """A base without evidence, then a branch that pairs the old build
         and supersedes it."""

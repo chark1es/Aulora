@@ -224,14 +224,21 @@ def archival(commit, build, repo=ROOT):
     return True
 
 
-def frozen_series(build, ledger, history, repo=ROOT, head="HEAD"):
+def frozen_series(build, ledger, history, repo=ROOT, head="HEAD", late=None):
     """A superseded build's trial directories and ledger entry stay as they
     were when it stopped being current, apart from one archival of its pair.
+
+    `late` pins, by blob ID, a file that a later commit may add once to a
+    frozen series. Only an addition of exactly that blob is allowed.
     """
     _, ends = span_ends(build, history, FROZEN, repo)
     series = f"{REPORT}/supplemental/{build[:8]}"
     # Setup failures and their operator log. Nothing may change them.
     setup = [f"{SETUP}/{build[:8]}/{name}" for name in ("mira", "theo", "operator.log")]
+    late = late or {}
+    setup = [path for path in setup
+             if not (path in late and tracked_or_none(head, path, repo) == late[path]
+                     and all(tracked_or_none(p, path, repo) is None for end in ends for p in parents(end, repo)))]
     expected = without_tree(ledger[build])
     archived = set()
     for end in ends:
@@ -261,7 +268,7 @@ def tracked_or_none(commit, path, repo=ROOT):
         return None
 
 
-def verify_superseded(ledger, current, history=True, repo=ROOT, head="HEAD", predates=(), pinned=()):
+def verify_superseded(ledger, current, history=True, repo=ROOT, head="HEAD", predates=(), pinned=(), late=None):
     """Freeze every series whose build has been current and was superseded.
 
     The builds come from history, not from the ledger, so deleting a
@@ -282,7 +289,7 @@ def verify_superseded(ledger, current, history=True, repo=ROOT, head="HEAD", pre
             continue
         if build not in ledger:
             raise ValueError(f"{FROZEN}: {build[:8]} has no ledger entry")
-        frozen_series(build, ledger, builds, repo, head)
+        frozen_series(build, ledger, builds, repo, head, late)
     for build in ledger:
         if build != current and build not in names and build[:8] not in pinned:
             raise ValueError(f"unpinned series without a build span: {build[:8]}")

@@ -118,6 +118,11 @@ exit. Once the build is superseded, these records are frozen with the
 rest of its series. `xvfb/0a6990d2` and `xvfb/1c8459db` predate the rule
 and stay pinned, unregistered.
 
+The repository ignores `*.log` except these operator logs. The rule came
+late for `xvfb/9968cb8c/operator.log`, which joined its series after
+`9968cb8c` was superseded. Provenance pins that one file by blob ID, and
+the freeze allows only its addition, unchanged.
+
 ## Xvfb completion
 
 Each Xvfb screen and desktop is 1440 × 1800, allowing more rows per paint.

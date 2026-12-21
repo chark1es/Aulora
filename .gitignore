@@ -74,6 +74,8 @@ spikes/mls-demo/public/worker.js
 
 # logs and OS files
 *.log
+# M0b operator logs are registered evidence.
+!rust/evidence/m0b/xvfb/*/operator.log
 .DS_Store
 Thumbs.db
 
