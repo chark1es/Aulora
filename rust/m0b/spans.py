@@ -16,6 +16,7 @@ commit on either side is still walked.
 """
 import json
 import subprocess
+from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 from zipfile import ZipFile
@@ -32,6 +33,7 @@ FROZEN = "superseded series changed after its build stopped being current"
 REPEATED = "a build became current more than once"
 APPENDED = "committed series changed inside its build's span"
 MEASURED = "setup record held measured files"
+UNSPANNED = "pinned series without a build span changed"
 # Pre-gate setup failures of a registered series, beside the 1c8459db record.
 SETUP = f"{REPORT}/xvfb"
 # All a setup record may ever hold.
@@ -359,7 +361,8 @@ def only_setup_files(commit, build, repo=ROOT):
                for parts in setup_entries(commit, build, repo))
 
 
-def verify_series_history(history=True, repo=ROOT, head="HEAD", predates=(), unregistered=(), renumbered=None):
+def verify_series_history(history=True, repo=ROOT, head="HEAD", predates=(), unregistered=(), renumbered=None,
+                          unspanned=()):
     """Each series is append-only while its build is current, the current
     build from its start through `head`.
 
@@ -371,11 +374,16 @@ def verify_series_history(history=True, repo=ROOT, head="HEAD", predates=(), unr
     pass through it. Series named by prefix in `predates` have no span, and
     those in `unregistered` hold pinned records from before the rule.
     `renumbered` names, by build prefix, the one commit from before the rule
-    that registered earlier setup failures by renumbering a series.
+    that registered earlier setup failures by renumbering a series. Pinned
+    series that never became current, named by prefix in `unspanned`, never
+    had a setup path, so no commit may touch one.
     """
     if not history:
         print("Shallow checkout. Series history unavailable.")
         return
+    for prefix in sorted(unspanned):
+        if touching(head, "--", f"{SETUP}/{prefix}", repo=repo):
+            raise ValueError(f"{UNSPANNED}: {prefix} setup path")
     builds = transitions(head, repo)
     for build in dict.fromkeys(name for _, name in builds):
         if build[:8] in predates:
@@ -393,3 +401,41 @@ def verify_series_history(history=True, repo=ROOT, head="HEAD", predates=(), unr
         for commit in touching(head, "--", f"{SETUP}/{build[:8]}", repo=repo):
             if not only_setup_files(commit, build, repo):
                 raise ValueError(f"{MEASURED}: {build[:8]}")
+
+
+def entry_digest(entry):
+    """SHA-256 of a canonical ledger entry, or None without one."""
+    return None if entry is None else sha256(json.dumps(entry, sort_keys=True).encode()).hexdigest()
+
+
+def kept_since(changes, value, pinned, repo=ROOT):
+    """Whether, among the commits that changed something, the first to hold
+    `pinned` exists and every commit that is not its ancestor holds it too."""
+    held = [commit for commit in changes if value(commit) == pinned]
+    return bool(held) and all(value(commit) == pinned for commit in changes
+                              if commit == held[0] or not is_ancestor(commit, held[0], repo))
+
+
+def verify_unspanned(ledger, pins, history=True, repo=ROOT, head="HEAD"):
+    """Pin the series that never became current, which no span freezes.
+
+    `pins` maps each build prefix to the digest of its ledger entry and the
+    tree of its supplemental directory. The ledger must hold exactly that
+    entry and `head` no setup path for it. With full history, once a commit
+    first held the entry or tree, no commit that is not its ancestor may
+    hold anything else.
+    """
+    changes = touching("--reverse", head, "--", LEDGER, repo=repo) if history else []
+    entries = {commit: ledger_at(commit, repo) for commit in changes}
+    for prefix, (entry, tree) in sorted(pins.items()):
+        builds = [build for build in ledger if build[:8] == prefix]
+        if (len(builds) != 1 or entry_digest(ledger[builds[0]]) != entry
+                or tracked_or_none(head, f"{SETUP}/{prefix}", repo) is not None):
+            raise ValueError(f"{UNSPANNED}: {prefix}")
+        if not history:
+            continue
+        series = f"{REPORT}/supplemental/{prefix}"
+        trees = touching("--reverse", head, "--", series, repo=repo)
+        if not kept_since(changes, lambda c, b=builds[0]: entry_digest(entries[c].get(b)), entry, repo) or not \
+                kept_since(trees, lambda c: tracked_or_none(c, series, repo), tree, repo):
+            raise ValueError(f"{UNSPANNED}: {prefix}")

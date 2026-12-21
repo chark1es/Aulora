@@ -5,14 +5,16 @@ import math
 import os
 import re
 import subprocess
-from hashlib import sha256
+from hashlib import sha1, sha256
 from pathlib import Path
 from zipfile import ZipFile
 
-from attempts import attempts, describe, series, summarize
+from attempts import attempts, capture_digest, describe, series, summarize
 from contention import verify_contention
+from operator_log import reconcile
 from quiet import PINNED, SETUP
-from spans import REPORT, ROOT, SENDERS, TREE, git, verify_retained, verify_series_history, verify_superseded
+from spans import (REPORT, ROOT, SENDERS, TREE, git, verify_retained, verify_series_history, verify_superseded,
+                   verify_unspanned)
 
 INPUTS = (".cargo", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml",
           "apps", "crates", "licenses", "m0b", "server")
@@ -218,6 +220,7 @@ def verify_gate(out, row, setup=SETUP):
             raise ValueError("wrong quiet-host reading")
     else:
         verify_admission_traces(out)
+    return admitted
 
 
 def verify_rejection(out, row, reason):
@@ -269,88 +272,52 @@ RENUMBERED = {"9968cb8c": "af47d8c4fa471bcb91bd1d4c94e458367d412dfd"}
 # This log is the first launch's only. It records its setup failures by
 # exit status alone, without the phase or failure the operator now logs.
 SETUP_ONLY_LOGS = {"xvfb/9968cb8c"}
-PLAN = re.compile(r"\S+ plan fixed; build ([0-9a-f]{40});.*")
-ATTEMPT = re.compile(r"\S+ (start|end) (mira|theo) trial ([1-9][0-9]*) (.*)")
-OUTCOME = re.compile(r"exit ([0-9]+)(?:, phase (setup|gate|capture|none), failure ([A-Z][A-Za-z]*|none))?, load [0-9.]+")
-FINISHED = re.compile(r"\S+ series finished: mira ([0-9]+), theo ([0-9]+)")
+# Whole logs from before the operator logged each attempt's capture digest,
+# accepted by blob ID only. Both series are frozen by their build spans.
+UNDIGESTED_LOGS = {
+    "xvfb/a24b916e": "750a072096054ecf05e68ae2255c367267e6cec3",
+    "xvfb/84b9e276": "0e8f32d1961b984ca8971150e9c642541119f77b",
+}
+# Pinned series that never became current, so no span freezes them: the
+# SHA-256 of each canonical ledger entry. None ever had a setup path.
+UNSPANNED = {
+    "10b4e6c8": "1f29eca11b01ac774b3c73fdaf172bd690a065b27a530e951ea8aaaa4ec28f41",
+    "92449f9e": "eb960f24368b26c0107906fcfdc82e4b277ba9eca425473d264844dcea05ccdf",
+    "311bb211": "eecdc723d7835bb8c990964705f75f12890f74d63c72ebdb2688d51fcb1208d7",
+    "3650b9c8": "66bf48e0caaea294c948954b840af99e441fc48325a664da007625b98d526242",
+}
 
 
-def logged_attempts(log, revision, name, whole=True):
-    """Each attempt the operator log records, keyed by sender and number,
-    with its exit status, phase and failure.
-
-    Every plan line names the build and the log starts with one. Attempts
-    run one at a time, numbered from 1 per sender, each start followed by
-    its end. A whole log records each end's phase and failure, and ends
-    with the operator's count of attempts in each direction.
-    """
-    lines = log.splitlines()
-    if not lines or not PLAN.fullmatch(lines[0]):
-        raise ValueError(f"operator log does not start with its plan in {name}")
-    attempts, open_, finished = {}, None, None
-    counts = dict.fromkeys(SENDERS, 0)
-    for line in lines:
-        plan, attempt, done = PLAN.fullmatch(line), ATTEMPT.fullmatch(line), FINISHED.fullmatch(line)
-        if plan and plan[1] != revision or finished and (attempt or plan or done):
-            raise ValueError(f"operator log continues past its series in {name}")
-        if done:
-            if open_ or tuple(map(int, done.groups())) != (counts["mira"], counts["theo"]):
-                raise ValueError(f"operator log miscounts its attempts in {name}")
-            finished = done
-        elif attempt:
-            kind, sender, number, rest = attempt[1], attempt[2], int(attempt[3]), attempt[4]
-            if kind == "start" and open_ is None and number == counts[sender] + 1:
-                open_ = (sender, number)
-                counts[sender] = number
-                continue
-            outcome = OUTCOME.fullmatch(rest) if kind == "end" else None
-            if open_ != (sender, number) or not outcome or whole == (outcome[2] is None):
-                raise ValueError(f"operator log out of order at {sender} {number} in {name}")
-            attempts[open_] = (int(outcome[1]), outcome[2], outcome[3])
-            open_ = None
-        elif " trial " in line:
-            raise ValueError(f"malformed operator log line in {name}")
-    if open_ or whole and not finished:
-        raise ValueError(f"operator log has an unfinished series in {name}")
-    return attempts
+def blob_id(path):
+    data = path.read_bytes()
+    return sha1(b"blob %d\0" % len(data) + data).hexdigest()
 
 
-def logged_as(entry, row):
-    """Whether a logged outcome is the registered attempt's. Exit 0 is a
-    complete capture. A setup failure failed in the setup phase and a gated
-    failure after the gate began, each with the failure its record names.
-    A gate rejection is never logged past the gate."""
-    status, phase, failure = entry
-    if row["complete"] or status == 0:
-        return row["complete"] and status == 0 and phase in (None, "capture") and failure in (None, "none")
-    if phase is None:
-        return row.get("setup") is True
-    if failure != (row["failure"] if row["failure"] != "interrupted" else "none"):
-        return False
-    if row.get("setup"):
-        return phase == "setup"
-    return "gate" in row and (phase == "gate" or phase == "capture" and row["failure"] not in ("HostBusy", "TimeoutError"))
+def trial_finder(root, revision, trials, paired):
+    """Where each registered attempt of a series is archived."""
+    def find(sender, number):
+        if paired and trials[sender]["retained"] == number:
+            return root / sender
+        for base in ("supplemental", SETUP_DIR):
+            path = root / base / revision[:8] / sender / str(number)
+            if path.is_dir():
+                return path
+        return None
+    return find
 
 
-def reconcile(log, revision, series, name, setup_only=False):
-    """Match the operator log and the registered attempts both ways. Each
-    logged attempt is exactly one registered attempt with its number,
-    sender and outcome, and each registered attempt is logged. A setup-only
-    log accounts for the setup failures alone."""
-    logged = logged_attempts(log, revision, name, not setup_only)
-    registered = {(sender, row["attempt"]): row for sender, trials in series.items() for row in trials["attempts"]}
-    for sender, number in sorted(registered):
-        if (sender, number) not in logged and (registered[sender, number].get("setup") or not setup_only):
-            raise ValueError(f"operator log lacks {sender} {number} in {name}")
-    for (sender, number), entry in sorted(logged.items()):
-        row = registered.get((sender, number))
-        if row is None or setup_only and not row.get("setup") or not logged_as(entry, row):
-            raise ValueError(f"operator log disagrees on {sender} {number} in {name}")
+def gate_admitted(out, revision, row):
+    """Whether an attempt's gate record, bound to its ledger row and
+    validated, admitted it."""
+    if out is None or sha256((out / "gate.json").read_bytes()).hexdigest() != row["gate"]:
+        raise ValueError("gate record differs from its ledger row")
+    return check_gate(out, revision, row)
 
 
-def verify_setup_logs(root, ledger):
+def verify_setup_logs(root, ledger, paired=None):
     """Each series keeps its operator log, and any setup failures, under
-    xvfb/<build>. The log must account for every registered attempt."""
+    xvfb/<build>. The log must account for every registered attempt, and
+    record the capture digest of each, apart from the pinned earlier logs."""
     for path in sorted((root / SETUP_DIR).iterdir()):
         name = f"{SETUP_DIR}/{path.name}"
         if name in UNREGISTERED_SETUP:
@@ -364,7 +331,14 @@ def verify_setup_logs(root, ledger):
         log = (path / "operator.log").read_text()
         if f"build {revision}" not in log:
             raise ValueError(f"operator log does not name its build in {name}")
-        reconcile(log, revision, ledger[revision], name, name in SETUP_ONLY_LOGS)
+        if name in UNDIGESTED_LOGS and blob_id(path / "operator.log") != UNDIGESTED_LOGS[name]:
+            raise ValueError(f"historical evidence changed in {name}/operator.log")
+        find = trial_finder(root, revision, ledger[revision], revision == paired)
+        digests = None if name in UNDIGESTED_LOGS | dict.fromkeys(SETUP_ONLY_LOGS) else (
+            lambda sender, number, find=find: capture_digest(find(sender, number)))
+        reconcile(log, revision, ledger[revision], name, name in SETUP_ONLY_LOGS,
+                  lambda sender, number, row, find=find, revision=revision: gate_admitted(
+                      find(sender, number), revision, row), digests)
     for revision in ledger:
         if revision[:8] not in UNLOGGED_SERIES and not (root / SETUP_DIR / revision[:8] / "operator.log").is_file():
             raise ValueError(f"missing operator log for {revision[:8]}")
@@ -389,16 +363,18 @@ def legacy_timeout(out, row):
 
 
 def check_gate(out, revision, row):
+    """Validate an attempt's gate record. Returns whether it admitted it."""
     name = "supplemental/" + revision[:8]
     if name not in HISTORICAL:
-        verify_gate(out, row)
-    elif name == "supplemental/1e5f7a39":
+        return verify_gate(out, row)
+    if name == "supplemental/e2301698":
+        return verify_gate(out, row, PINNED)
+    if name == "supplemental/1e5f7a39":
         # This tree is pinned above. Its gate aborted on the first busy load.
         verify_rejection(out, row, "HostBusy")
-    elif name == "supplemental/e2301698":
-        verify_gate(out, row, PINNED)
     else:
         legacy_timeout(out, row)
+    return False
 
 
 # What a pre-gate setup failure holds. The gate writes gate.json after
@@ -466,6 +442,7 @@ def verify_series(root, revision, sender, ledger, current, paired=False):
     rows = []
     manifest = None
     setup_manifests = []
+    captures = set()
     for number, out in sorted(by_number.items()):
         if number != len(rows) + 1:
             raise ValueError("missing trial")
@@ -481,6 +458,12 @@ def verify_series(root, revision, sender, ledger, current, paired=False):
             manifest = cargo
         if number not in setup:
             check_archive(out, row, revision, sender, current, out.parent == directory)
+        if row["complete"]:
+            # verify_trial bound this record to the trial's traces and report.
+            capture = json.dumps(json.loads((out / "build.json").read_text())["evidence"], sort_keys=True)
+            if capture in captures:
+                raise ValueError(f"duplicate {sender} capture in trial {number}")
+            captures.add(capture)
         rows.append(row)
     if any(cargo != (manifest or setup_manifests[0]) for cargo in setup_manifests):
         raise ValueError("different trial binaries")
@@ -535,7 +518,9 @@ def verify_ledger(root, current, paired, history=True):
     predates = {path.split("/")[1] for path in PREDATES_SPANS} - {"contended"}
     verify_superseded(ledger, current, history, predates=predates, pinned=series, late=LATE_SETUP_LOGS)
     verify_series_history(history, predates=predates, unregistered={path.split("/")[1] for path in UNREGISTERED_SETUP},
-                          renumbered=RENUMBERED)
+                          renumbered=RENUMBERED, unspanned=set(UNSPANNED))
+    trees = {path.split("/")[1]: tree for path, tree in (HISTORICAL | PREDATES_SPANS).items()}
+    verify_unspanned(ledger, {prefix: (entry, trees[prefix]) for prefix, entry in UNSPANNED.items()}, history)
     ledger = summaries
     folders = {p.name for p in (root / "supplemental").iterdir() if p.is_dir()}
     for rev in ledger:
@@ -547,7 +532,7 @@ def verify_ledger(root, current, paired, history=True):
         raise ValueError("unregistered supplemental series")
     stress = root / "supplemental/contended"
     verify_trial(stress, json.loads((stress / "build.json").read_text())["commit"], "theo", False)
-    verify_setup_logs(root, ledger)
+    verify_setup_logs(root, ledger, paired)
     for path, blob in LATE_SETUP_LOGS.items():
         if git("rev-parse", f"HEAD:rust/{path}") != blob:
             raise ValueError(f"historical evidence changed in {path}")

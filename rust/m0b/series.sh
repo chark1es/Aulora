@@ -16,8 +16,10 @@
 #
 # The log goes to target/m0b/<build>/operator.log. Commit it unchanged as
 # evidence/m0b/xvfb/<build prefix>/operator.log with the series. Each end
-# line records the exit status, the last phase run.py announced and the
-# failure it reported, so provenance can match every attempt both ways.
+# line records the exit status, the last phase run.py announced, the
+# failure it reported and the attempt's capture digest (`attempts.py`, over
+# its CSV traces and report, or `none`), so provenance can match every
+# attempt both ways and bind each archived attempt to the one that ran.
 #
 # M0B_PYTHON selects the interpreter, M0B_DEPS a staged prefix holding
 # Xvfb and xkbcomp under usr/bin, and M0B_CONTAINER the container prefix.
@@ -82,7 +84,8 @@ for round in 1 2 3 4 5 6; do
     DATABASE_URL="postgres://postgres:fixture@127.0.0.1:$port/aulora_m0b" M0B_PG_CONTAINER="$name" \
       "$PY" -B m0b/run.py --diagnostic --sender $sender --quiet-host > "$out" 2>&1
     status=$?
-    log "end $sender trial $((n + 1)) exit $status, phase $(last phase "$out"), failure $(last failure "$out"), load $(load)"
+    digest=$("$PY" -B m0b/attempts.py "$SERIES/$sender/$((n + 1))" 2>>"$out") || digest=unreadable
+    log "end $sender trial $((n + 1)) exit $status, phase $(last phase "$out"), failure $(last failure "$out"), digest $digest, load $(load)"
     docker rm -f "$name" >/dev/null 2>&1
   done
 done

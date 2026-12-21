@@ -91,6 +91,16 @@ only once, including the current build, so naming an earlier build
 current again cannot reopen its span. A ledger entry that never became
 current must be the current build or a pinned series.
 
+The pinned series that never became current, `10b4e6c8`, `92449f9e`,
+`311bb211` and `3650b9c8`, have no span, so provenance pins them
+directly. Each ledger entry must have its pinned SHA-256 over the
+canonical JSON, and HEAD must hold no `xvfb/<build>` path for it. With
+full history no commit may ever touch that setup path, and once a
+commit first held the pinned entry or supplemental tree, no commit that
+is not its ancestor may hold anything else. A setup record, ledger row
+and operator log added to one of these series therefore fails, even
+when the summary is recomputed and the supplemental tree is unchanged.
+
 A merge that holds the evidence directory exactly as one parent did,
 while every other parent holds it as its merge base with that parent did,
 changes no evidence. The walks skip it, so a `--no-ff` merge onto a base
@@ -124,8 +134,12 @@ starts, `run.py` prints `M0B phase setup`, `M0B phase gate` (with
 `--quiet-host`) and `M0B phase capture`, and on failure
 `M0B failure <exception>`. The operator writes one line per event to
 `target/m0b/<build>/operator.log`: the plan with the build, each start,
-each end with its exit status, last phase and failure, and finally
-`series finished: mira <n>, theo <n>`. Commit that log unchanged as
+each end with its exit status, last phase, failure and capture digest,
+and finally `series finished: mira <n>, theo <n>`. The capture digest is
+`python -B m0b/attempts.py <attempt>`, computed as the attempt ends: the
+SHA-256 of the canonical JSON map from each CSV trace and `report.json`
+to its SHA-256, or `none` when the attempt has neither. Archiving keeps
+the map, so put every CSV of an archived attempt in its `traces.zip`. Commit that log unchanged as
 `evidence/m0b/xvfb/<build>/operator.log` with the series, whether or not
 any launch failed before the gate.
 
@@ -136,9 +150,18 @@ end. Nothing follows the final count, which must match the attempts
 logged. Each logged attempt must be exactly one registered attempt with
 the same sender, number and outcome, and each registered attempt must be
 logged. Exit 0 is a complete capture logged in the capture phase. A setup
-failure is logged in the setup phase, and a gated failure in the gate or
-capture phase with a gate record, each with the failure its record names.
-A gate rejection is never logged past the gate. Every series registered
+failure is logged in the setup phase with the failure its record names.
+For a gated failure, the gate record, bound to the row by its digest and
+validated, decides admission. A rejection is logged in the gate phase,
+and any failure after admission, such as a `TimeoutError` while waiting
+for deliveries or screens, in the capture phase, each with the failure
+its record names. Every logged capture digest must match the archived
+attempt, and no two attempts in a direction may log the same capture.
+Independently, no two complete trials in a direction may hold the same
+traces and report. The `a24b916e` and `84b9e276` logs predate digests.
+Provenance accepts them without digests only by blob ID, and both
+series are frozen by their spans. Every other whole log must record a
+digest for each attempt. Every series registered
 after `1dc6de78` must keep its whole log. Earlier series did not commit
 one. `xvfb/9968cb8c/operator.log` is the first launch's log of that
 series and records only its setup failures, by exit status, so it

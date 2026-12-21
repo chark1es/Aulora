@@ -193,13 +193,15 @@ def setup(number, failure="RuntimeError"):
     return {"attempt": number, "complete": False, "failure": failure, "setup": True, "cargo": "c"}
 
 
-def oplog(build, attempts, finished=True):
-    """A whole operator log: (sender, number, exit, phase, failure) per attempt."""
+def oplog(build, attempts, finished=True, digests=None):
+    """A whole operator log: (sender, number, exit, phase, failure) per
+    attempt, with each attempt's capture digest from `digests`, or none."""
     lines = [f"2026-12-24T00:00:00Z plan fixed; build {build}; load 2.00"]
     for sender, number, status, phase, failure in attempts:
+        digest = (digests or {}).get((sender, number), "none")
         lines += [f"2026-12-24T00:00:01Z start {sender} trial {number} after 0s wait, load 2.00",
                   f"2026-12-24T00:00:02Z end {sender} trial {number} exit {status}, phase {phase}, "
-                  f"failure {failure}, load 2.00"]
+                  f"failure {failure}, digest {digest}, load 2.00"]
     if finished:
         counts = {s: max((n for t, n, *_ in attempts if t == s), default=0) for s in ("mira", "theo")}
         lines.append(f"2026-12-24T00:00:03Z series finished: mira {counts['mira']}, theo {counts['theo']}")
@@ -245,14 +247,25 @@ class OperatorLog(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "operator log disagrees on theo 1"):
             verify_setup_logs(dest, tampered)
 
-    def whole_series(self, rows, log):
-        """A series with a whole operator log and one setup record."""
+    def whole_series(self, rows, attempts):
+        """A series with a whole operator log that records the capture
+        digest of each complete trial's traces and report."""
+        from attempts import capture_digest
+
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         dest = Path(tmp.name)
         build = "b" * 40
+        digests = {}
+        for sender, trials in rows.items():
+            for row in filter(lambda row: row["complete"], trials):
+                out = dest / f"supplemental/bbbbbbbb/{sender}/{row['attempt']}"
+                out.mkdir(parents=True)
+                (out / "report.json").write_text(f"{sender} {row['attempt']}")
+                (out / "proxy.csv").write_text(f"proxy,{sender},{row['attempt']}")
+                digests[sender, row["attempt"]] = capture_digest(out)
         (dest / "xvfb/bbbbbbbb").mkdir(parents=True)
-        (dest / "xvfb/bbbbbbbb/operator.log").write_text(log)
+        (dest / "xvfb/bbbbbbbb/operator.log").write_text(oplog(build, attempts, digests=digests))
         return dest, build, {build: series(rows)}
 
     def test_relabelled_setup_failure_fails(self):
@@ -262,7 +275,7 @@ class OperatorLog(unittest.TestCase):
         attempts = [("mira", 1, 1, "setup", "RuntimeError")] + [
             (s, n, 0, "capture", "none") for n in (1, 2, 3) for s in ("mira", "theo") if (s, n) != ("mira", 1)]
         attempts.sort(key=lambda a: (a[1], a[0] != "mira"))
-        dest, build, ledger = self.whole_series(rows, oplog("b" * 40, attempts))
+        dest, build, ledger = self.whole_series(rows, attempts)
         verify_setup_logs(dest, ledger)
         # Relabel the record and regenerate its row: the record still passes.
         record = dest / "xvfb/bbbbbbbb/mira/1"
@@ -283,7 +296,7 @@ class OperatorLog(unittest.TestCase):
 
         rows = {"mira": [complete(1), complete(2), complete(3)], "theo": [complete(1), complete(2), complete(3)]}
         attempts = [(s, n, 0, "capture", "none") for n in (1, 2, 3) for s in ("mira", "theo")]
-        dest, build, ledger = self.whole_series(rows, oplog("b" * 40, attempts))
+        dest, build, ledger = self.whole_series(rows, attempts)
         verify_setup_logs(dest, ledger)
         # A setup failure that never ran, registered after the logged ones.
         record = dest / "xvfb/bbbbbbbb/mira/4"
@@ -296,7 +309,8 @@ class OperatorLog(unittest.TestCase):
         # Logging it after the operator's count does not help.
         log = dest / "xvfb/bbbbbbbb/operator.log"
         log.write_text(log.read_text() + "2026-12-24T00:00:04Z start mira trial 4 after 0s wait, load 2.00\n"
-                       "2026-12-24T00:00:05Z end mira trial 4 exit 1, phase setup, failure RuntimeError, load 2.00\n")
+                       "2026-12-24T00:00:05Z end mira trial 4 exit 1, phase setup, failure RuntimeError, digest none, "
+                       "load 2.00\n")
         with self.assertRaisesRegex(ValueError, "continues past its series"):
             verify_setup_logs(dest, {build: series(rows)})
 
@@ -305,7 +319,7 @@ class OperatorLog(unittest.TestCase):
 
         rows = {"mira": [complete(1), complete(2), complete(3)], "theo": [complete(1), complete(2), complete(3)]}
         attempts = [(s, n, 0, "capture", "none") for n in (1, 2, 3) for s in ("mira", "theo")]
-        dest, build, _ = self.whole_series(rows, oplog("b" * 40, attempts))
+        dest, build, _ = self.whole_series(rows, attempts)
         rows["mira"][1] = setup(2)
         with self.assertRaisesRegex(ValueError, "operator log disagrees on mira 2"):
             verify_setup_logs(dest, {build: series(rows)})
@@ -314,8 +328,8 @@ class OperatorLog(unittest.TestCase):
         from provenance import verify_setup_logs
 
         rows = {"mira": [complete(1)], "theo": [complete(1)]}
-        dest, build, ledger = self.whole_series(rows, oplog("b" * 40, [("mira", 1, 0, "capture", "none"),
-                                                                       ("theo", 1, 0, "capture", "none")]))
+        dest, build, ledger = self.whole_series(rows, [("mira", 1, 0, "capture", "none"),
+                                                       ("theo", 1, 0, "capture", "none")])
         verify_setup_logs(dest, ledger)
         (dest / "xvfb/bbbbbbbb/operator.log").unlink()
         (dest / "xvfb/bbbbbbbb").rmdir()
