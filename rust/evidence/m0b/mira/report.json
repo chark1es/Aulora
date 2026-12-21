@@ -14,17 +14,17 @@
     "warning_intervals": 0,
     "thread_wait_limit_percent": 6.666666666666667,
     "thread_warning_percent": 3.3333333333333335,
-    "path_peak_percent": 17.87572761106117,
-    "receiver_peak_percent": 2.64980478020408,
-    "xvfb_peak_percent": 2.5901016624470636,
-    "thread_wait_max_ns": 13289697,
-    "total_wait_ns": 462081387,
-    "sampled_ns": 100266609117,
-    "load1_peak": 7.34,
+    "path_peak_percent": 7.628017310271947,
+    "receiver_peak_percent": 2.5618504061428595,
+    "xvfb_peak_percent": 0.9521443017707624,
+    "thread_wait_max_ns": 12854379,
+    "total_wait_ns": 622080340,
+    "sampled_ns": 100299619514,
+    "load1_peak": 5.42,
     "cpu_count": 14
   },
-  "delivery_to_paint_p95_ms": 59.800677,
-  "paint_to_screen_p95_ms": 36.828119,
+  "delivery_to_paint_p95_ms": 59.237958,
+  "paint_to_screen_p95_ms": 38.909803,
   "viewport": {
     "width": 1440,
     "height": 1800
@@ -34,6 +34,6 @@
   "deliveries_each": 1000,
   "displays_each": 1000,
   "duplicate_displays": 0,
-  "p95_ms_including_error": 133.299957,
+  "p95_ms_including_error": 120.753232,
   "diagnostic": true
 }

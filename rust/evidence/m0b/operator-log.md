@@ -31,9 +31,13 @@ three attempts. Theo had no clean capture and ran to six.
   was clean.
 
 **This build has no qualifying pair.** The ledger records all nine
-attempts under `9f5ab14a` with no tree. The `1d2dd34b` pair stays in the
-top-level [Mira](mira/report.json) and [Theo](theo/report.json)
-directories with its tree record, as historical captures only.
+attempts under `9f5ab14a` with no tree. The `1d2dd34b` pair stayed in the
+top-level directories with its tree record, as historical captures only,
+until the [late-log series](late-log.md) archived it.
+
+The transition that made this build current failed strict verification:
+the rule admitting the late 9968cb8c log required every later
+transition's parents to lack it. `1dc6de78` corrects the rule.
 
 | Sender | Trial | Admitted load | Remote p95 (ms) | Warning / contended intervals | Extra retries | Peak load | Outcome |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |

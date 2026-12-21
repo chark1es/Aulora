@@ -45,9 +45,10 @@ directions, so the series stopped at three attempts each.
 - **Theo** completed 3 of 3 attempts, median p95 126.283856 ms. Trial 3
   is the first clean capture at 126.283856 ms.
 
-**This build has a qualifying pair.** Mira trial 3 and Theo trial 3 form
-the top-level [Mira](mira/report.json) and [Theo](theo/report.json)
-captures. Their trees `96b417fc` and `831e79c9` are recorded under
+**This build has a qualifying pair.** Mira trial 3 and Theo trial 3
+formed the top-level captures until `1dc6de78`, and are now archived as
+[Mira](supplemental/1d2dd34b/mira/3/report.json) and
+[Theo](supplemental/1d2dd34b/theo/3/report.json). Their trees `96b417fc` and `831e79c9` are recorded under
 `1d2dd34b` in the [ledger](attempts.json), which records all six
 attempts. The `760470d3` entries no longer record a tree.
 
@@ -57,8 +58,8 @@ attempts. The `760470d3` entries no longer record a tree.
 | Theo | [1](supplemental/1d2dd34b/theo/1/report.json) | 3.42 | 116.815745 | 1 / 0 | 0 | 5.21 | Warning |
 | Mira | [2](supplemental/1d2dd34b/mira/2/report.json) | 3.93 | 120.158911 | 1 / 0 | 0 | 5.49 | Warning |
 | Theo | [2](supplemental/1d2dd34b/theo/2/report.json) | 5.58 | 200.24259 | 0 / 0 | 3 | 6.11 | Extra retries |
-| Mira | [3](mira/report.json) | 4.87 | 133.299957 | 0 / 0 | 0 | 7.34 | Retained |
-| Theo | [3](theo/report.json) | 5.41 | 126.283856 | 0 / 0 | 0 | 5.37 | Retained |
+| Mira | [3](supplemental/1d2dd34b/mira/3/report.json) | 4.87 | 133.299957 | 0 / 0 | 0 | 7.34 | Retained |
+| Theo | [3](supplemental/1d2dd34b/theo/3/report.json) | 5.41 | 126.283856 | 0 / 0 | 0 | 5.37 | Retained |
 
 Each trial had 200 sampling intervals. Every gate admitted on one sample
 of 5.00 seconds.
@@ -89,5 +90,6 @@ other attempts.
 These are local diagnostics. Checkpoint B requires reference hardware.
 
 The [operator-log series](operator-log.md) superseded this build with
-no qualifying pair, so the Mira 3 and Theo 3 pair stays in the top-level
-directories with its tree record, as historical captures.
+no qualifying pair, so the Mira 3 and Theo 3 pair stayed in the top-level
+directories with its tree record until the [late-log series](late-log.md)
+archived it.

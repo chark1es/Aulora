@@ -1,5 +1,5 @@
 {
-  "commit": "1d2dd34bae9bdc92c7391f09a95e775283024bfe",
+  "commit": "1dc6de7847ef11689aeacb36d5687e72b618556b",
   "command": [
     "cargo",
     "build",

@@ -1,18 +1,26 @@
 # M0b Linux diagnostics · 17–21 December 2026
 
-The [latest registered series](operator-log.md) covers build `9f5ab14a`,
+The [latest registered series](late-log.md) covers build `1dc6de78`,
+which corrects how provenance admits the late 9968cb8c operator log.
+Mira trial 4 and Theo trial 5 were the first clean captures, so Mira
+completed 4 of 4 attempts, Theo 5 of 5, and the two form a new retained
+pair in the top-level sender directories. No launch failed before the
+gate. Strict verification passes with and without `--require-retained`.
+The previous `1d2dd34b` pair is archived under `supplemental/1d2dd34b`.
+
+The [operator-log series](operator-log.md) covers build `9f5ab14a`,
 which only tracks operator logs and admits the 9968cb8c log. Mira
 completed 3 of 3 attempts with trial 1 clean. Theo completed 6 of 6
 with no clean capture, so this build has no qualifying pair. Strict
-verification passes without `--require-retained` and fails with it.
-The `1d2dd34b` pair stays in the top-level sender directories as
-historical captures.
+verification failed on the next transition, which `1dc6de78` fixes. The
+`1d2dd34b` pair stayed in the top-level sender directories as historical
+captures until `1dc6de78`.
 
 The [second council-round series](second-council.md) covers build
 `1d2dd34b`, the end of the second PR #146 council round. Trial 3 was the
 first clean capture in both directions, so each completed 3 of 3
-attempts and Mira trial 3 and Theo trial 3 form the retained pair in the
-top-level sender directories. No launch failed before the gate. Strict
+attempts and Mira trial 3 and Theo trial 3 formed the retained pair in
+the top-level sender directories until `1dc6de78`. No launch failed before the gate. Strict
 verification passed with and without `--require-retained` while it was
 current. The previous `760470d3` pair is archived under
 `supplemental/760470d3`.
@@ -551,15 +559,15 @@ and displays per subscriber. Six observer denials yielded no channel data.
 After each capture, a fresh connection resumed at 999, rejected a negative
 cursor and denied live access and replay after grant revocation.
 
-The retained `1d2dd34b` [Mira manifest](mira/build.json) and [Theo manifest](theo/build.json)
+The retained `1dc6de78` [Mira manifest](mira/build.json) and [Theo manifest](theo/build.json)
 bind the sanitized evidence to the same Cargo executable digests. The
-`1d2dd34b` ledger entries record both directories' Git trees. Verification
+`1dc6de78` ledger entries record both directories' Git trees. Verification
 requires HEAD to hold those trees. With full history every change to
-either directory must fall within the single span in which `1d2dd34b`
+either directory must fall within the single span in which `1dc6de78`
 is current. The [runbook](../../m0b/README.md) describes the rule. Run
 `python -B m0b/provenance.py --build --verify --strict` from rust/ on the capture
 host with full Git history to verify the traces and executables. Adding
-`--require-retained` passed while `1d2dd34b` was the current build.
+`--require-retained` passes while `1dc6de78` stays the current build.
 These are local diagnostics, so a dedicated runner is still needed for
 Checkpoint B.
 See the [runbook](../../server/README.md) for capture and reference checks.
