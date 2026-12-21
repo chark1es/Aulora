@@ -10,6 +10,11 @@ in the top-level sender directories. No launch failed before the gate.
 Strict verification passes with and without `--require-retained`. The
 `a24b916e` pair is archived under `supplemental/a24b916e`.
 
+A [recorded substitution](../substitutions/vps3/README.md) ran the same
+build and procedure on a dedicated 4-vCPU Debian 13 VM. Every trial there
+was contended, so it has no clean capture. It is kept outside this ledger
+and provenance and is not Checkpoint B evidence.
+
 The [scoped-test series](scoped-tests.md) covers build `84b9e276`, which
 only scopes two M0b unit tests to the series they copy. Theo trial 2 was
 clean, so Theo completed 3 of 3 attempts. Mira had no clean capture and
