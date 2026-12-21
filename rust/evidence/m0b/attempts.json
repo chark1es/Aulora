@@ -1690,8 +1690,7 @@
         513.753511,
         121.743551
       ],
-      "median_p95_ms": 233.1459545,
-      "tree": "ddeffa9f8ce4fbf24ef6acae06fe9694d03acf6e"
+      "median_p95_ms": 233.1459545
     },
     "theo": {
       "retained": 6,
@@ -1773,8 +1772,7 @@
         169.695728,
         128.04331
       ],
-      "median_p95_ms": 194.9942865,
-      "tree": "3cee4eec28fe009ee9de30927d60e1a2f25e17a3"
+      "median_p95_ms": 194.9942865
     }
   },
   "9968cb8ce2ede79f90e952430a1a5c793b124951": {
@@ -1969,6 +1967,102 @@
         350.974768
       ],
       "median_p95_ms": 254.72783700000002
+    }
+  },
+  "1d2dd34bae9bdc92c7391f09a95e775283024bfe": {
+    "mira": {
+      "retained": 3,
+      "attempts": [
+        {
+          "attempt": 1,
+          "complete": true,
+          "extra_retries": 0,
+          "p95": 103.498035,
+          "warned": true,
+          "contended": false,
+          "ready": true,
+          "gate": "261ba6ae8b4b0e2d14d8488ed1f73920b0c1d17625d20e36cb03b52ae97051c6",
+          "cargo": "fc33446747351f31d9f05e670a68cad82b5f11d5129959f92a623dfc78daa14c"
+        },
+        {
+          "attempt": 2,
+          "complete": true,
+          "extra_retries": 0,
+          "p95": 120.158911,
+          "warned": true,
+          "contended": false,
+          "ready": true,
+          "gate": "fc192b67ac8a02bdf8148de485c9c87da61e25f05ff8fd8eee9b65bb202da074",
+          "cargo": "fc33446747351f31d9f05e670a68cad82b5f11d5129959f92a623dfc78daa14c"
+        },
+        {
+          "attempt": 3,
+          "complete": true,
+          "extra_retries": 0,
+          "p95": 133.299957,
+          "warned": false,
+          "contended": false,
+          "ready": true,
+          "gate": "698af14f227c6ea351d75b5604e6e6841c87597c4fe7836db077311881e156d5",
+          "cargo": "fc33446747351f31d9f05e670a68cad82b5f11d5129959f92a623dfc78daa14c"
+        }
+      ],
+      "completed": 3,
+      "total": 3,
+      "p95_ms": [
+        103.498035,
+        120.158911,
+        133.299957
+      ],
+      "median_p95_ms": 120.158911,
+      "tree": "96b417fcfbd88b00ed475332e733dd516c95bb6d"
+    },
+    "theo": {
+      "retained": 3,
+      "attempts": [
+        {
+          "attempt": 1,
+          "complete": true,
+          "extra_retries": 0,
+          "p95": 116.815745,
+          "warned": true,
+          "contended": false,
+          "ready": true,
+          "gate": "5e9d5c88e238a8f7b493129f8caf83f6216fb23df3df3852f3d6ed737df61367",
+          "cargo": "fc33446747351f31d9f05e670a68cad82b5f11d5129959f92a623dfc78daa14c"
+        },
+        {
+          "attempt": 2,
+          "complete": true,
+          "extra_retries": 3,
+          "p95": 200.24259,
+          "warned": false,
+          "contended": false,
+          "ready": true,
+          "gate": "3a905d21d8968602433199cb1f4fbb12cf35ae3574b2f0dd9f512de72e03f274",
+          "cargo": "fc33446747351f31d9f05e670a68cad82b5f11d5129959f92a623dfc78daa14c"
+        },
+        {
+          "attempt": 3,
+          "complete": true,
+          "extra_retries": 0,
+          "p95": 126.283856,
+          "warned": false,
+          "contended": false,
+          "ready": true,
+          "gate": "2a85d4c8863bbfc9be5b71acded620ca3edf31e8fc0b23be67140e380a593ae4",
+          "cargo": "fc33446747351f31d9f05e670a68cad82b5f11d5129959f92a623dfc78daa14c"
+        }
+      ],
+      "completed": 3,
+      "total": 3,
+      "p95_ms": [
+        116.815745,
+        200.24259,
+        126.283856
+      ],
+      "median_p95_ms": 126.283856,
+      "tree": "831e79c98f1acf90a13fadcf2514c68a6714614c"
     }
   }
 }

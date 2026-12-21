@@ -56,9 +56,11 @@ registered, each direction has eight.
   was clean.
 
 **This build has no qualifying pair.** The ledger records all sixteen
-attempts under `9968cb8c` with no tree. The `760470d3` pair stays in the
-top-level [Mira](mira/report.json) and [Theo](theo/report.json)
-directories with its tree record, as historical captures only.
+attempts under `9968cb8c` with no tree. The `760470d3` pair stayed in the
+top-level directories with its tree record, as historical captures only,
+until the [second council-round series](second-council.md) archived it as
+[Mira 6](supplemental/760470d3/mira/6/report.json) and
+[Theo 6](supplemental/760470d3/theo/6/report.json).
 
 | Sender | Trial | Admitted load | Remote p95 (ms) | Warning / contended intervals | Extra retries | Peak load | Outcome |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |

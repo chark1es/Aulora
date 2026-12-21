@@ -48,11 +48,13 @@ six. Trial 6 was the first clean capture in each direction.
 - **Theo** completed 6/6, median p95 194.994286 ms. Trial 6 is the first
   clean capture at 128.04331 ms.
 
-**This build has a qualifying pair.** Mira trial 6 and Theo trial 6 now
-form the top-level [Mira](mira/report.json) and [Theo](theo/report.json)
-captures. Their trees `ddeffa9f` and `3cee4eec` are recorded under
-`760470d3` in the [ledger](attempts.json), which records all twelve
-attempts. The `9c594d1a` entries no longer record a tree.
+**This build has a qualifying pair.** Mira trial 6 and Theo trial 6
+formed the top-level captures until `1d2dd34b`, and are now archived as
+[Mira](supplemental/760470d3/mira/6/report.json) and
+[Theo](supplemental/760470d3/theo/6/report.json). Their trees `ddeffa9f`
+and `3cee4eec` were recorded under `760470d3` in the
+[ledger](attempts.json), which records all twelve attempts, until the
+tree record moved to `1d2dd34b` with the new pair. The `9c594d1a` entries no longer record a tree.
 
 | Sender | Trial | Admitted load | Remote p95 (ms) | Warning / contended intervals | Extra retries | Peak load | Outcome |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
@@ -66,8 +68,8 @@ attempts. The `9c594d1a` entries no longer record a tree.
 | Theo | [4](supplemental/760470d3/theo/4/report.json) | 5.95 | 197.570844 | 10 / 5 | 0 | 8.67 | Contended |
 | Mira | [5](supplemental/760470d3/mira/5/report.json) | 5.61 | 513.753511 | 17 / 52 | 1 | 16.16 | Contended |
 | Theo | [5](supplemental/760470d3/theo/5/report.json) | 4.85 | 169.695728 | 8 / 11 | 0 | 9.59 | Contended |
-| Mira | [6](mira/report.json) | 4.86 | 121.743551 | 0 / 0 | 0 | 5.31 | Retained |
-| Theo | [6](theo/report.json) | 4.03 | 128.04331 | 0 / 0 | 0 | 5.17 | Retained |
+| Mira | [6](supplemental/760470d3/mira/6/report.json) | 4.86 | 121.743551 | 0 / 0 | 0 | 5.31 | Retained |
+| Theo | [6](supplemental/760470d3/theo/6/report.json) | 4.03 | 128.04331 | 0 / 0 | 0 | 5.17 | Retained |
 
 Each trial had 200 sampling intervals. Every gate admitted on one sample
 of 5.00 seconds.
