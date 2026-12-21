@@ -1820,3 +1820,46 @@ The median p95 was 125.80 ms for Mira and 119.38 ms for Theo. Mira 3 and Theo 2 
 | Mira | 6 | 5.39 | 189.546531 | 19 / 3 | 0 | 8.50 | Contended |
 
 Mira completed 6 of 6 with no clean capture (median 191.66 ms). Theo completed 3 of 3 with trial 2 clean (median 152.81 ms). The ledger records all nine attempts with no tree, and the `a24b916e` pair stays in the top-level directories as historical captures. The client code is the same on `a24b916e` and `84b9e276`. Only `m0b` tests differ. Strict verification at `f8ff2ce8` exits 0 without `--require-retained` and fails with it ("no qualifying pair for the current build"). The [series note](../../rust/evidence/m0b/scoped-tests.md) has the details. The local Mira diagnostic and the fresh-clone check at the final head are reported with the PR handoff.
+
+## Resolution of the narrow re-check, 25 December 2026
+
+The narrow re-check (Astra and DeepSeek) confirmed that M2–M4 were fixed and reproduced three M0b provenance gaps. This round closes them. No file under `rust/crates` changed. Paths are relative to `rust/`. Commits: `17d219bc` (provenance), `c3cb6184` (M0b series) and the commit that adds this section.
+
+| Item | Status | Change | Regression tests |
+|---|---|---|---|
+| N1, a timeout after admission could not be registered | Fixed | `logged_as` (`m0b/operator_log.py:56`) no longer treats the failure's name as the phase. The validated gate record decides admission: `gate_admitted` (`m0b/provenance.py:309`) binds `gate.json` to the row's digest and runs `check_gate` (`:365`), which now returns the admission (`verify_gate`, `:223`). A rejection must be logged in the gate phase. Any failure after admission, including a `TimeoutError` from `wait_for` or `drain_screens`, must be logged in the capture phase, with the failure its record names. | `test_a_timeout_after_admission_is_logged_in_the_capture_phase` (`m0b/test_registration.py:64`): `TimeoutError` and `ViewportOverflow` reconcile after admission, and the same record logged at the gate fails. `test_a_gate_rejection_is_logged_in_the_gate_phase` (`:74`): `HostBusy` at the gate still reconciles. The same rejection logged in the capture phase fails, and so does a rejection whose record does not match its failure. |
+| N2, a duplicated capture could replace another attempt under an unchanged log | Fixed | `series.sh` logs each attempt's capture digest as it ends (`m0b/series.sh:88`). The digest is `capture_digest` (`m0b/attempts.py:78`), the SHA-256 of the map from each CSV trace and `report.json` to its SHA-256. The map is read from `traces.zip` once archived (`captured`, `:62`). `reconcile` (`m0b/operator_log.py:74`) checks every logged digest against the archived attempt (`:97`) and rejects a capture logged twice in a direction (`:101`). `verify_series` rejects two complete trials in a direction with the same traces and report (`m0b/provenance.py:465`). The `a24b916e` and `84b9e276` logs predate digests. They are accepted without them by blob ID only (`UNDIGESTED_LOGS`, `:277`), and both series are frozen by their spans. Every other whole log must record a digest for each attempt. The log checks moved to `m0b/operator_log.py` to keep `provenance.py` under 500 NLOC. | `test_a_capture_swapped_under_its_log_fails` (`m0b/test_registration.py:110`) replays Astra's swap on a copy of the 84b9e276 series with a digest log. The legitimate series passes. After Mira 3 is replaced with Mira 4 and the ledger is regenerated, so the median moves, verification fails on Mira 3. Logging Mira 4's digest for Mira 3 as well fails as a repeated capture. The original log without digests fails for a new series. `test_a_duplicate_capture_fails` (`:140`): the same swap fails in `verify_series`. |
+| N3, pinned pre-span series could be retrofitted | Fixed | `UNSPANNED` (`m0b/provenance.py:283`) pins the SHA-256 of the canonical ledger entry of `10b4e6c8`, `92449f9e`, `311bb211` and `3650b9c8`. `verify_unspanned` (`m0b/spans.py:419`) requires that entry and no `xvfb/<build>` path at HEAD. With full history, once a commit first held the pinned entry or supplemental tree, no commit that is not its ancestor may hold anything else (`kept_since`, `:411`). `verify_series_history` now includes them in the setup-path checks: no commit may ever touch their setup path (`:384`). | `test_a_retrofitted_setup_record_fails` (`m0b/test_registration.py:174`) replays DeepSeek's retrofit in a scripted repository. It adds a setup record, a setup row, a recomputed summary and a forged operator log, with the supplemental tree unchanged. That fails on the ledger pin and on the setup path, at HEAD without history once the entry is restored, and in history once the record is removed again. `test_a_rewritten_pinned_trial_or_entry_fails` (`:208`): a supplemental change that is later restored fails in history, and a changed entry fails at HEAD alone. |
+
+Each new test was run with its fix reverted on its own. With the old `logged_as`, with phase not matched to admission, or with admission not read from the gate record, the N1 tests fail. Without the digest comparison, or the repeated-capture check, the swap test fails. With digests optional for new logs, the swap test and both N1 tests fail. Without the duplicate check in `verify_series`, the duplicate test fails. For N3, each of these fails a test on its own: dropping the ledger pin, the setup-path history check, the HEAD absence check, or the history check of the entry and tree. With all four reverted, both N3 tests fail. On the first try, dropping the ledger pin went undetected because history still caught the retrofit, so a shallow assertion on a changed entry was added. No existing check was removed. The existing operator-log tests now log a digest for each synthetic capture.
+
+On a clone of `c3cb6184` with real data, both attacks fail. DeepSeek's retrofit of `10b4e6c8` fails with "pinned series without a build span changed: 10b4e6c8 setup path". Replacing `17d219bc` Mira 3 with Mira 2 and amending it into the registration commit fails with "capture digest differs from the operator log on mira 3". It still fails with the duplicate check disabled.
+
+### Checks
+
+One consolidated pass ran at `17d219bc`'s tree, one step after another. These pass:
+
+- The M0b unit tests (89), in a temporary Python 3.12.16 virtual environment.
+- `test_qualification` (101).
+- `qualification_inputs.py --verify` (inputs commit `ba118cb8`), `baseline.py --verify` and `m0c/run.py --verify`.
+- Lizard 1.26.1 with Codacy's limits over the 136 Rust, Python and mockup-test files. `provenance.py` is 480 NLOC.
+- `bun run docs:check` (108 public guides).
+
+`cargo test` was not run. No Rust code, Cargo input or client file changed. The only changes outside `rust/m0b` are evidence and this note.
+
+### M0b series
+
+The plan in `m0b/series.sh` was fixed before the first trial and is unchanged, apart from the digest on each end line. Before fixing the plan, `series.sh` checked that the staged Xvfb and xkbcomp resolve with their libraries. No launch or container setup failed, and no start waited for the load. All six attempts are registered with their whole operator log and capture digests.
+
+**`17d219bc` (`c3cb6184`) has a qualifying pair.**
+
+| Sender | Trial | Admitted load | Remote p95 (ms) | Warning / contended | Extra retries | Peak load | Outcome |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Mira | 1 | 1.49 | 124.9554 | 0 / 0 | 0 | 4.26 | Retained |
+| Theo | 1 | 3.52 | 127.643646 | 0 / 0 | 0 | 5.11 | Retained |
+| Mira | 2 | 4.49 | 145.067719 | 1 / 0 | 0 | 4.54 | Warning |
+| Theo | 2 | 4.16 | 113.770027 | 1 / 1 | 0 | 5.60 | Contended |
+| Mira | 3 | 4.38 | 154.252693 | 2 / 0 | 0 | 6.52 | Warning |
+| Theo | 3 | 5.25 | 178.104783 | 3 / 8 | 0 | 6.10 | Contended |
+
+The median p95 was 145.07 ms for Mira and 127.64 ms for Theo. Mira 1 and Theo 1 are the top-level pair, with trees `1f70df73` and `411b2354`. The `a24b916e` pair is archived as Mira 3 and Theo 2. Strict verification exits 0 at `c3cb6184` with and without `--require-retained`. The [series note](../../rust/evidence/m0b/capture-digests.md) has the details.
