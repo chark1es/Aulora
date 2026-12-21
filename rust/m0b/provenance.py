@@ -12,7 +12,7 @@ from zipfile import ZipFile
 from attempts import attempts, describe, series, summarize
 from contention import verify_contention
 from quiet import PINNED, SETUP
-from spans import REPORT, ROOT, TREE, git, verify_retained, verify_superseded
+from spans import REPORT, ROOT, SENDERS, TREE, git, verify_retained, verify_series_history, verify_superseded
 
 INPUTS = (".cargo", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml",
           "apps", "crates", "licenses", "m0b", "server")
@@ -257,9 +257,100 @@ LATE_SETUP_LOGS = {
 }
 
 
+# Series registered before the operator's whole log was committed with them.
+UNLOGGED_SERIES = {
+    "10b4e6c8", "92449f9e", "311bb211", "3650b9c8", "c8d02385", "e2301698", "1e5f7a39",
+    "0a6990d2", "da2906fa", "5ebc6ec2", "c7a0b2ed", "975142b7", "9c594d1a", "760470d3",
+    "9968cb8c", "1d2dd34b", "9f5ab14a", "1dc6de78",
+}
+# The commit that registered the 9968cb8c setup failures renumbered that
+# series' gated trials 3-8 while it was current, before the append-only rule.
+RENUMBERED = {"9968cb8c": "af47d8c4fa471bcb91bd1d4c94e458367d412dfd"}
+# This log is the first launch's only. It records its setup failures by
+# exit status alone, without the phase or failure the operator now logs.
+SETUP_ONLY_LOGS = {"xvfb/9968cb8c"}
+PLAN = re.compile(r"\S+ plan fixed; build ([0-9a-f]{40});.*")
+ATTEMPT = re.compile(r"\S+ (start|end) (mira|theo) trial ([1-9][0-9]*) (.*)")
+OUTCOME = re.compile(r"exit ([0-9]+)(?:, phase (setup|gate|capture|none), failure ([A-Z][A-Za-z]*|none))?, load [0-9.]+")
+FINISHED = re.compile(r"\S+ series finished: mira ([0-9]+), theo ([0-9]+)")
+
+
+def logged_attempts(log, revision, name, whole=True):
+    """Each attempt the operator log records, keyed by sender and number,
+    with its exit status, phase and failure.
+
+    Every plan line names the build and the log starts with one. Attempts
+    run one at a time, numbered from 1 per sender, each start followed by
+    its end. A whole log records each end's phase and failure, and ends
+    with the operator's count of attempts in each direction.
+    """
+    lines = log.splitlines()
+    if not lines or not PLAN.fullmatch(lines[0]):
+        raise ValueError(f"operator log does not start with its plan in {name}")
+    attempts, open_, finished = {}, None, None
+    counts = dict.fromkeys(SENDERS, 0)
+    for line in lines:
+        plan, attempt, done = PLAN.fullmatch(line), ATTEMPT.fullmatch(line), FINISHED.fullmatch(line)
+        if plan and plan[1] != revision or finished and (attempt or plan or done):
+            raise ValueError(f"operator log continues past its series in {name}")
+        if done:
+            if open_ or tuple(map(int, done.groups())) != (counts["mira"], counts["theo"]):
+                raise ValueError(f"operator log miscounts its attempts in {name}")
+            finished = done
+        elif attempt:
+            kind, sender, number, rest = attempt[1], attempt[2], int(attempt[3]), attempt[4]
+            if kind == "start" and open_ is None and number == counts[sender] + 1:
+                open_ = (sender, number)
+                counts[sender] = number
+                continue
+            outcome = OUTCOME.fullmatch(rest) if kind == "end" else None
+            if open_ != (sender, number) or not outcome or whole == (outcome[2] is None):
+                raise ValueError(f"operator log out of order at {sender} {number} in {name}")
+            attempts[open_] = (int(outcome[1]), outcome[2], outcome[3])
+            open_ = None
+        elif " trial " in line:
+            raise ValueError(f"malformed operator log line in {name}")
+    if open_ or whole and not finished:
+        raise ValueError(f"operator log has an unfinished series in {name}")
+    return attempts
+
+
+def logged_as(entry, row):
+    """Whether a logged outcome is the registered attempt's. Exit 0 is a
+    complete capture. A setup failure failed in the setup phase and a gated
+    failure after the gate began, each with the failure its record names.
+    A gate rejection is never logged past the gate."""
+    status, phase, failure = entry
+    if row["complete"] or status == 0:
+        return row["complete"] and status == 0 and phase in (None, "capture") and failure in (None, "none")
+    if phase is None:
+        return row.get("setup") is True
+    if failure != (row["failure"] if row["failure"] != "interrupted" else "none"):
+        return False
+    if row.get("setup"):
+        return phase == "setup"
+    return "gate" in row and (phase == "gate" or phase == "capture" and row["failure"] not in ("HostBusy", "TimeoutError"))
+
+
+def reconcile(log, revision, series, name, setup_only=False):
+    """Match the operator log and the registered attempts both ways. Each
+    logged attempt is exactly one registered attempt with its number,
+    sender and outcome, and each registered attempt is logged. A setup-only
+    log accounts for the setup failures alone."""
+    logged = logged_attempts(log, revision, name, not setup_only)
+    registered = {(sender, row["attempt"]): row for sender, trials in series.items() for row in trials["attempts"]}
+    for sender, number in sorted(registered):
+        if (sender, number) not in logged and (registered[sender, number].get("setup") or not setup_only):
+            raise ValueError(f"operator log lacks {sender} {number} in {name}")
+    for (sender, number), entry in sorted(logged.items()):
+        row = registered.get((sender, number))
+        if row is None or setup_only and not row.get("setup") or not logged_as(entry, row):
+            raise ValueError(f"operator log disagrees on {sender} {number} in {name}")
+
+
 def verify_setup_logs(root, ledger):
-    """Registered setup failures sit under xvfb/<build>/<sender> with the
-    operator's log, which must name the build and each failed launch."""
+    """Each series keeps its operator log, and any setup failures, under
+    xvfb/<build>. The log must account for every registered attempt."""
     for path in sorted((root / SETUP_DIR).iterdir()):
         name = f"{SETUP_DIR}/{path.name}"
         if name in UNREGISTERED_SETUP:
@@ -267,17 +358,16 @@ def verify_setup_logs(root, ledger):
         revision = next((rev for rev in ledger if rev[:8] == path.name), None)
         entries = {entry.name for entry in path.iterdir()}
         senders = sorted(entries - {"operator.log"})
-        if (revision is None or "operator.log" not in entries or not senders
-                or not set(senders) <= {"mira", "theo"}):
+        if (revision is None or "operator.log" not in entries or not set(senders) <= set(SENDERS)
+                or name in SETUP_ONLY_LOGS and not senders):
             raise ValueError(f"unregistered setup records in {name}")
         log = (path / "operator.log").read_text()
         if f"build {revision}" not in log:
             raise ValueError(f"operator log does not name its build in {name}")
-        for sender in senders:
-            for number in numbered(path / sender):
-                if not (re.search(rf"^\S+ start {sender} trial {number} ", log, re.MULTILINE)
-                        and re.search(rf"^\S+ end {sender} trial {number} exit [1-9]", log, re.MULTILINE)):
-                    raise ValueError(f"operator log lacks {sender} {number} in {name}")
+        reconcile(log, revision, ledger[revision], name, name in SETUP_ONLY_LOGS)
+    for revision in ledger:
+        if revision[:8] not in UNLOGGED_SERIES and not (root / SETUP_DIR / revision[:8] / "operator.log").is_file():
+            raise ValueError(f"missing operator log for {revision[:8]}")
 
 
 def legacy_timeout(out, row):
@@ -444,6 +534,8 @@ def verify_ledger(root, current, paired, history=True):
     series = {path.split("/")[1] for path in HISTORICAL | PREDATES_SPANS}
     predates = {path.split("/")[1] for path in PREDATES_SPANS} - {"contended"}
     verify_superseded(ledger, current, history, predates=predates, pinned=series, late=LATE_SETUP_LOGS)
+    verify_series_history(history, predates=predates, unregistered={path.split("/")[1] for path in UNREGISTERED_SETUP},
+                          renumbered=RENUMBERED)
     ledger = summaries
     folders = {p.name for p in (root / "supplemental").iterdir() if p.is_dir()}
     for rev in ledger:

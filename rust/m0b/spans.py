@@ -30,8 +30,13 @@ TREE = "tree"
 OUTSIDE = "retained pair changed outside its build's series"
 FROZEN = "superseded series changed after its build stopped being current"
 REPEATED = "a build became current more than once"
+APPENDED = "committed series changed inside its build's span"
+MEASURED = "setup record held measured files"
 # Pre-gate setup failures of a registered series, beside the 1c8459db record.
 SETUP = f"{REPORT}/xvfb"
+# All a setup record may ever hold.
+SETUP_FILES = ("cargo.json", "failure.txt")
+SENDERS = ("mira", "theo")
 
 
 def git(*args, cwd=ROOT):
@@ -124,10 +129,8 @@ def archived_as(pair, trial, repo=ROOT):
 
 
 def ledger_at(commit, repo=ROOT):
-    try:
-        return json.loads(git("show", f"{commit}:rust/{LEDGER}", cwd=repo))
-    except subprocess.CalledProcessError:
-        return {}
+    found = subprocess.run(["git", "show", f"{commit}:rust/{LEDGER}"], cwd=repo, capture_output=True)
+    return json.loads(found.stdout) if found.returncode == 0 else {}
 
 
 def transitions(head="HEAD", repo=ROOT):
@@ -301,3 +304,92 @@ def verify_superseded(ledger, current, history=True, repo=ROOT, head="HEAD", pre
     for build in ledger:
         if build != current and build not in names and build[:8] not in pinned:
             raise ValueError(f"unpinned series without a build span: {build[:8]}")
+
+
+def series_paths(build):
+    """A build's numbered trial and setup directories and its operator log."""
+    short = build[:8]
+    trials = [f"{REPORT}/supplemental/{short}/{sender}" for sender in SENDERS]
+    setup = [f"{SETUP}/{short}/{sender}" for sender in SENDERS]
+    return trials, setup, f"{SETUP}/{short}/operator.log"
+
+
+def content(commit, path, repo=ROOT):
+    oid = tracked_or_none(commit, path, repo)
+    return None if oid is None else blob(oid, repo)
+
+
+def appended(build, commit, parent, repo=ROOT):
+    """Whether `commit` only adds to the series its parent held: no trial
+    or setup directory is removed or changed, the operator log only grows,
+    each sender's ledger rows only gain rows at the end, and a recorded
+    retained-pair tree stays."""
+    trials, setup, log = series_paths(build)
+    for path in trials + setup:
+        new = listing(commit, path, repo)
+        if any(new.get(name) != oid for name, oid in listing(parent, path, repo).items()):
+            return False
+    old_log, new_log = content(parent, log, repo), content(commit, log, repo)
+    if old_log is not None and (new_log is None or not new_log.startswith(old_log)):
+        return False
+    old, new = ledger_at(parent, repo).get(build), ledger_at(commit, repo).get(build)
+    if old is None:
+        return True
+    if new is None:
+        return False
+    for sender, trials in old.items():
+        rows, now = trials.get("attempts", []), new.get(sender, {})
+        if now.get("attempts", [])[:len(rows)] != rows or (TREE in trials and now.get(TREE) != trials[TREE]):
+            return False
+    return True
+
+
+def setup_entries(commit, build, repo=ROOT):
+    """Every path ever under a build's setup directory at `commit`, split
+    below the build into its parts."""
+    out = git("ls-tree", "-r", "--full-name", "--name-only", commit, "--", f"{SETUP}/{build[:8]}/", cwd=repo)
+    root = f"rust/{SETUP}/{build[:8]}/"
+    return [path[len(root):].split("/") for path in out.splitlines()]
+
+
+def only_setup_files(commit, build, repo=ROOT):
+    """Whether the setup directory holds only setup records and the log."""
+    return all(parts == ["operator.log"] or (len(parts) == 3 and parts[0] in SENDERS
+                                             and parts[1].isdecimal() and parts[2] in SETUP_FILES)
+               for parts in setup_entries(commit, build, repo))
+
+
+def verify_series_history(history=True, repo=ROOT, head="HEAD", predates=(), unregistered=(), renumbered=None):
+    """Each series is append-only while its build is current, the current
+    build from its start through `head`.
+
+    Within a span no commit may remove, renumber, reclassify or edit a
+    committed trial or setup record, rewrite the operator log, or change a
+    committed ledger row. The freeze covers everything after the span.
+    Across all of history a setup path may never hold anything but a setup
+    record's Cargo manifest and failure, so no gated or measured trial can
+    pass through it. Series named by prefix in `predates` have no span, and
+    those in `unregistered` hold pinned records from before the rule.
+    `renumbered` names, by build prefix, the one commit from before the rule
+    that registered earlier setup failures by renumbering a series.
+    """
+    if not history:
+        print("Shallow checkout. Series history unavailable.")
+        return
+    builds = transitions(head, repo)
+    for build in dict.fromkeys(name for _, name in builds):
+        if build[:8] in predates:
+            continue
+        start, ends = span_ends(build, builds, REPEATED, repo)
+        trials, setup, log = series_paths(build)
+        tips = [parent for end in ends for parent in parents(end, repo)] or [head]
+        for commit in touching(*tips, f"^{start}^@", "--", *trials, *setup, log, LEDGER, repo=repo):
+            if commit == (renumbered or {}).get(build[:8]) or any(is_ancestor(end, commit, repo) for end in ends):
+                continue
+            if not all(appended(build, commit, parent, repo) for parent in parents(commit, repo)):
+                raise ValueError(f"{APPENDED}: {build[:8]}")
+        if build[:8] in unregistered:
+            continue
+        for commit in touching(head, "--", f"{SETUP}/{build[:8]}", repo=repo):
+            if not only_setup_files(commit, build, repo):
+                raise ValueError(f"{MEASURED}: {build[:8]}")

@@ -250,18 +250,27 @@ def isolated_display(timeout=180):
         os.close(descriptor)
 
 
+def phase(name):
+    """Tell the operator which phase starts, before it starts. The operator
+    log records the last phase of each attempt, apart from its record."""
+    print(f"M0B phase {name}", flush=True)
+
+
 @isolated_display()
 def diagnostic(sender, quiet=False):
     root = series(clean_revision(), sender)
     output = fresh(root)
     print(f"Attempt directory {output}", flush=True)
     try:
+        phase("setup")
         manifest = build_manifest(output)
         with tempfile.TemporaryDirectory() as directory, ExitStack() as resources:
             try:
                 if quiet:
                     displays(resources, Path(directory), launch)
+                    phase("gate")
                     manifest["environment"] = quiet_window(output)
+                phase("capture")
                 asyncio.run(run(Path(directory), resources, output, sender, manifest))
             except Exception:
                 for member in ("mira", "theo"):
@@ -270,6 +279,7 @@ def diagnostic(sender, quiet=False):
                         sanitize(raw, output)
                 raise
     except Exception as error:
+        print(f"M0B failure {type(error).__name__}", flush=True)
         (output / "failure.txt").write_text(type(error).__name__ + "\n")
         raise
     finally:

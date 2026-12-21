@@ -112,16 +112,57 @@ hold exactly `cargo.json` and `failure.txt`. The failure must be a single
 exception name, and the Cargo manifest must match the series build and
 the gated trials' binaries. The gate writes `gate.json` after every
 sample, and only an admitting sample starts the clients, so an attempt
-without a gate record cannot have been admitted. The operator log must
-name the build and record each setup failure's start and its nonzero
-exit. Once the build is superseded, these records are frozen with the
-rest of its series. `xvfb/0a6990d2` and `xvfb/1c8459db` predate the rule
-and stay pinned, unregistered.
+without a gate record cannot have been admitted. Once the build is
+superseded, these records are frozen with the rest of its series.
+`xvfb/0a6990d2` and `xvfb/1c8459db` predate the rule and stay pinned,
+unregistered.
+
+## Operator log
+
+Run a registered series with [`series.sh`](series.sh). Before each phase
+starts, `run.py` prints `M0B phase setup`, `M0B phase gate` (with
+`--quiet-host`) and `M0B phase capture`, and on failure
+`M0B failure <exception>`. The operator writes one line per event to
+`target/m0b/<build>/operator.log`: the plan with the build, each start,
+each end with its exit status, last phase and failure, and finally
+`series finished: mira <n>, theo <n>`. Commit that log unchanged as
+`evidence/m0b/xvfb/<build>/operator.log` with the series, whether or not
+any launch failed before the gate.
+
+Provenance matches the log and the registered attempts both ways. The log
+starts with its plan, every plan line names the build, and attempts run
+one at a time, numbered from 1 per direction, each start followed by its
+end. Nothing follows the final count, which must match the attempts
+logged. Each logged attempt must be exactly one registered attempt with
+the same sender, number and outcome, and each registered attempt must be
+logged. Exit 0 is a complete capture logged in the capture phase. A setup
+failure is logged in the setup phase, and a gated failure in the gate or
+capture phase with a gate record, each with the failure its record names.
+A gate rejection is never logged past the gate. Every series registered
+after `1dc6de78` must keep its whole log. Earlier series did not commit
+one. `xvfb/9968cb8c/operator.log` is the first launch's log of that
+series and records only its setup failures, by exit status, so it
+accounts for those alone.
 
 The repository ignores `*.log` except these operator logs. The rule came
 late for `xvfb/9968cb8c/operator.log`, which joined its series after
 `9968cb8c` was superseded. Provenance pins that one file by blob ID, and
 the freeze allows only its addition, unchanged.
+
+## Append-only series
+
+With full history, a series is append-only while its build is current:
+for the current build from the commit that made it current through HEAD,
+and for each superseded build up to the commit that superseded it. No
+commit in that span may remove, renumber, reclassify or edit a committed
+trial or setup directory, change or drop a committed ledger row or a
+recorded retained-pair tree, or rewrite the operator log, which may only
+grow. The freeze covers each series after its span. Across all of
+history, a setup path may never hold anything but a setup record's
+`cargo.json` and `failure.txt` and the operator log, so a gated or
+measured trial cannot pass through it even briefly. Commit `af47d8c4`
+registered the 9968cb8c setup failures by renumbering that series'
+gated trials 3–8 before this rule. Provenance exempts exactly that commit.
 
 ## Xvfb completion
 

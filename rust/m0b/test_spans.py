@@ -181,3 +181,231 @@ class SetupFailures(unittest.TestCase):
         log.write_text("".join(line for line in log.read_text().splitlines(True) if "mira trial 2" not in line))
         with self.assertRaisesRegex(ValueError, "operator log lacks mira 2"):
             verify_setup_logs(dest, ledger)
+
+
+def complete(number):
+    return {"attempt": number, "complete": True, "extra_retries": 0, "p95": 100 + number, "warned": False,
+            "contended": True, "ready": True, "gate": "g", "cargo": "c"}
+
+
+def setup(number, failure="RuntimeError"):
+    return {"attempt": number, "complete": False, "failure": failure, "setup": True, "cargo": "c"}
+
+
+def oplog(build, attempts, finished=True):
+    """A whole operator log: (sender, number, exit, phase, failure) per attempt."""
+    lines = [f"2026-12-24T00:00:00Z plan fixed; build {build}; load 2.00"]
+    for sender, number, status, phase, failure in attempts:
+        lines += [f"2026-12-24T00:00:01Z start {sender} trial {number} after 0s wait, load 2.00",
+                  f"2026-12-24T00:00:02Z end {sender} trial {number} exit {status}, phase {phase}, "
+                  f"failure {failure}, load 2.00"]
+    if finished:
+        counts = {s: max((n for t, n, *_ in attempts if t == s), default=0) for s in ("mira", "theo")}
+        lines.append(f"2026-12-24T00:00:03Z series finished: mira {counts['mira']}, theo {counts['theo']}")
+    return "\n".join(lines) + "\n"
+
+
+def series(rows):
+    from attempts import summarize
+
+    return {sender: summarize(trials) for sender, trials in rows.items()}
+
+
+class OperatorLog(unittest.TestCase):
+    """The operator log and the registered attempts must match both ways."""
+
+    def test_deleting_and_renumbering_logged_setup_failures_fails(self):
+        from attempts import describe, summarize
+        from provenance import REPORT, ROOT, verify_series, verify_setup_logs
+
+        root = ROOT / REPORT
+        ledger = json.loads((root / "attempts.json").read_text())
+        revision = next(rev for rev in ledger if rev.startswith("9968cb8c"))
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        dest = Path(tmp.name)
+        for path in ("supplemental/9968cb8c/theo", "xvfb/9968cb8c"):
+            copytree(root / path, dest / path)
+        verify_setup_logs(dest, {revision: ledger[revision]})
+        # Drop Theo's two setup failures, renumber trials 3-8 as 1-6 and
+        # regenerate the summary. The series is consistent on its own.
+        for number in (1, 2):
+            for path in (dest / f"xvfb/9968cb8c/theo/{number}").iterdir():
+                path.unlink()
+            (dest / f"xvfb/9968cb8c/theo/{number}").rmdir()
+        (dest / "xvfb/9968cb8c/theo").rmdir()
+        trials = dest / "supplemental/9968cb8c/theo"
+        for number in range(3, 9):
+            (trials / str(number)).rename(trials / str(number - 2))
+        theo = summarize([describe(trials / str(n), n) for n in range(1, 7)])
+        verify_series(dest, revision, "theo", theo, False)
+        tampered = {revision: ledger[revision] | {"theo": theo}}
+        # The log still records Theo 1 and 2 as failed launches.
+        with self.assertRaisesRegex(ValueError, "operator log disagrees on theo 1"):
+            verify_setup_logs(dest, tampered)
+
+    def whole_series(self, rows, log):
+        """A series with a whole operator log and one setup record."""
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        dest = Path(tmp.name)
+        build = "b" * 40
+        (dest / "xvfb/bbbbbbbb").mkdir(parents=True)
+        (dest / "xvfb/bbbbbbbb/operator.log").write_text(log)
+        return dest, build, {build: series(rows)}
+
+    def test_relabelled_setup_failure_fails(self):
+        from provenance import BUILD, verify_setup, verify_setup_logs
+
+        rows = {"mira": [setup(1), complete(2), complete(3)], "theo": [complete(1), complete(2), complete(3)]}
+        attempts = [("mira", 1, 1, "setup", "RuntimeError")] + [
+            (s, n, 0, "capture", "none") for n in (1, 2, 3) for s in ("mira", "theo") if (s, n) != ("mira", 1)]
+        attempts.sort(key=lambda a: (a[1], a[0] != "mira"))
+        dest, build, ledger = self.whole_series(rows, oplog("b" * 40, attempts))
+        verify_setup_logs(dest, ledger)
+        # Relabel the record and regenerate its row: the record still passes.
+        record = dest / "xvfb/bbbbbbbb/mira/1"
+        record.mkdir(parents=True)
+        cargo = json.dumps({"commit": build, "command": BUILD, "compiler": "rustc 1.100.0",
+                            "binaries": {"aulora-desktop": "a" * 64, "aulora-server": "b" * 64}})
+        (record / "cargo.json").write_text(cargo)
+        (record / "failure.txt").write_text("OSError\n")
+        from hashlib import sha256
+        row = setup(1, "OSError") | {"cargo": sha256(cargo.encode()).hexdigest()}
+        verify_setup(record, build, row)
+        rows["mira"][0] = row
+        with self.assertRaisesRegex(ValueError, "operator log disagrees on mira 1"):
+            verify_setup_logs(dest, {build: series(rows)})
+
+    def test_fabricated_setup_record_fails(self):
+        from provenance import verify_setup_logs
+
+        rows = {"mira": [complete(1), complete(2), complete(3)], "theo": [complete(1), complete(2), complete(3)]}
+        attempts = [(s, n, 0, "capture", "none") for n in (1, 2, 3) for s in ("mira", "theo")]
+        dest, build, ledger = self.whole_series(rows, oplog("b" * 40, attempts))
+        verify_setup_logs(dest, ledger)
+        # A setup failure that never ran, registered after the logged ones.
+        record = dest / "xvfb/bbbbbbbb/mira/4"
+        record.mkdir(parents=True)
+        (record / "cargo.json").write_text("{}")
+        (record / "failure.txt").write_text("RuntimeError\n")
+        rows["mira"].append(setup(4))
+        with self.assertRaisesRegex(ValueError, "operator log lacks mira 4"):
+            verify_setup_logs(dest, {build: series(rows)})
+        # Logging it after the operator's count does not help.
+        log = dest / "xvfb/bbbbbbbb/operator.log"
+        log.write_text(log.read_text() + "2026-12-24T00:00:04Z start mira trial 4 after 0s wait, load 2.00\n"
+                       "2026-12-24T00:00:05Z end mira trial 4 exit 1, phase setup, failure RuntimeError, load 2.00\n")
+        with self.assertRaisesRegex(ValueError, "continues past its series"):
+            verify_setup_logs(dest, {build: series(rows)})
+
+    def test_measured_trial_logged_as_complete_cannot_become_setup(self):
+        from provenance import verify_setup_logs
+
+        rows = {"mira": [complete(1), complete(2), complete(3)], "theo": [complete(1), complete(2), complete(3)]}
+        attempts = [(s, n, 0, "capture", "none") for n in (1, 2, 3) for s in ("mira", "theo")]
+        dest, build, _ = self.whole_series(rows, oplog("b" * 40, attempts))
+        rows["mira"][1] = setup(2)
+        with self.assertRaisesRegex(ValueError, "operator log disagrees on mira 2"):
+            verify_setup_logs(dest, {build: series(rows)})
+
+    def test_a_whole_log_is_required_from_now_on(self):
+        from provenance import verify_setup_logs
+
+        rows = {"mira": [complete(1)], "theo": [complete(1)]}
+        dest, build, ledger = self.whole_series(rows, oplog("b" * 40, [("mira", 1, 0, "capture", "none"),
+                                                                       ("theo", 1, 0, "capture", "none")]))
+        verify_setup_logs(dest, ledger)
+        (dest / "xvfb/bbbbbbbb/operator.log").unlink()
+        (dest / "xvfb/bbbbbbbb").rmdir()
+        with self.assertRaisesRegex(ValueError, "missing operator log for bbbbbbbb"):
+            verify_setup_logs(dest, ledger)
+
+
+class SeriesHistory(History):
+    """A current series is append-only, and a setup path never held a
+    measured trial."""
+
+    BUILD = "b" * 40
+    TRIAL = "supplemental__bbbbbbbb__{}__{}__{}"
+    RECORD = "xvfb__bbbbbbbb__{}__{}__{}"
+    LOG = "xvfb__bbbbbbbb__operator.log"
+
+    def trial(self, sender, number):
+        return {self.TRIAL.format(sender, number, name): f"{sender} {number} {name}"
+                for name in ("gate.json", "build.json", "report.json", "traces.zip")}
+
+    def record(self, sender, number):
+        return {self.RECORD.format(sender, number, name): f"{sender} {number} {name}"
+                for name in ("cargo.json", "failure.txt")}
+
+    def files(self, rows, attempts, finished=True):
+        return {self.LOG: oplog(self.BUILD, attempts, finished), "attempts.json": json.dumps({self.BUILD: rows})}
+
+    def history(self):
+        from provenance import verify_series_history
+
+        verify_series_history(True, self.repo)
+
+    def begin(self):
+        """Mira 1-2 and Theo 1 measured, Theo 2 failed at setup."""
+        self.commit(notes="before")
+        rows = {"mira": {"attempts": [complete(1), complete(2)]}, "theo": {"attempts": [complete(1), setup(2)]}}
+        attempts = [("mira", 1, 0, "capture", "none"), ("theo", 1, 0, "capture", "none"),
+                    ("mira", 2, 0, "capture", "none"), ("theo", 2, 1, "setup", "RuntimeError")]
+        self.commit(self.BUILD, **self.trial("mira", 1), **self.trial("mira", 2), **self.trial("theo", 1),
+                    **self.record("theo", 2), **self.files(rows, attempts, finished=False))
+        self.history()
+        return rows, attempts
+
+    def test_legitimate_append_passes(self):
+        rows, attempts = self.begin()
+        rows["mira"]["attempts"].append(complete(3))
+        rows["theo"]["attempts"].append(complete(3))
+        attempts += [("mira", 3, 0, "capture", "none"), ("theo", 3, 0, "capture", "none")]
+        self.commit(**self.trial("mira", 3), **self.trial("theo", 3), **self.files(rows, attempts))
+        self.commit(notes="after the series")
+        self.history()
+
+    def test_moved_measured_trial_fails(self):
+        rows, attempts = self.begin()
+        # Mira 2 moves to a setup path stripped of its gate, report and
+        # traces, with a consistent row and a rewritten log.
+        self.run("rm", "-rq", "evidence/m0b/supplemental/bbbbbbbb/mira/2")
+        rows["mira"]["attempts"][1] = setup(2)
+        attempts[2] = ("mira", 2, 1, "setup", "RuntimeError")
+        self.commit(**self.record("mira", 2), **self.files(rows, attempts, finished=False))
+        with self.assertRaisesRegex(ValueError, "changed inside its build's span: bbbbbbbb"):
+            self.history()
+
+    def test_measured_files_on_a_setup_path_fail_even_after_removal(self):
+        rows, attempts = self.begin()
+        # A new attempt first committed with its gate and report on a setup
+        # path, then stripped in a later commit.
+        rows["mira"]["attempts"].append(setup(3))
+        attempts.append(("mira", 3, 1, "setup", "RuntimeError"))
+        measured = {self.RECORD.format("mira", 3, name): name for name in ("gate.json", "report.json")}
+        self.commit(**self.record("mira", 3), **measured, **self.files(rows, attempts, finished=False))
+        with self.assertRaisesRegex(ValueError, "setup record held measured files: bbbbbbbb"):
+            self.history()
+        self.run("rm", "-q", "evidence/m0b/xvfb/bbbbbbbb/mira/3/gate.json", "evidence/m0b/xvfb/bbbbbbbb/mira/3/report.json")
+        self.commit()
+        with self.assertRaisesRegex(ValueError, "bbbbbbbb"):
+            self.history()
+
+    def test_fabricated_setup_record_inserted_in_history_fails(self):
+        rows, attempts = self.begin()
+        # A setup failure inserted before the committed Mira 2, renumbering it.
+        self.run("mv", "evidence/m0b/supplemental/bbbbbbbb/mira/2", "evidence/m0b/supplemental/bbbbbbbb/mira/3")
+        rows["mira"]["attempts"] = [complete(1), setup(2), complete(3)]
+        attempts = attempts[:2] + [("mira", 2, 1, "setup", "RuntimeError"), ("theo", 2, 1, "setup", "RuntimeError"),
+                                   ("mira", 3, 0, "capture", "none")]
+        self.commit(**self.record("mira", 2), **self.files(rows, attempts, finished=False))
+        with self.assertRaisesRegex(ValueError, "changed inside its build's span: bbbbbbbb"):
+            self.history()
+
+    def test_edited_setup_record_fails(self):
+        self.begin()
+        self.commit(**{self.RECORD.format("theo", 2, "failure.txt"): "OSError\n"})
+        with self.assertRaisesRegex(ValueError, "changed inside its build's span: bbbbbbbb"):
+            self.history()
