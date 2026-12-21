@@ -16,6 +16,7 @@
 FROM oven/bun:1.4.4 AS manifests
 WORKDIR /src
 COPY package.json bun.lock ./
+COPY patches ./patches
 COPY apps/web/package.json apps/web/
 COPY apps/docs/package.json apps/docs/
 COPY packages ./packages

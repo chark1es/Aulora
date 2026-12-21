@@ -1,0 +1,8 @@
+[
+  {
+    "secret": "synthetic-legacy-totp-secret",
+    "backupCodes": "[\"test1-code1\"]",
+    "userId": "legacy-user",
+    "verified": true
+  }
+]

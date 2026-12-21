@@ -23,6 +23,7 @@
   },
   "devDependencies": {
     "@aulora/config": "workspace:*",
+    "@better-auth/utils": "0.4.2",
     "@edge-runtime/vm": "5.0.0",
     "@types/node": "26.6.5",
     "convex-test": "0.0.64",

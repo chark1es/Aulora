@@ -1,0 +1,26 @@
+diff --git a/dist/component/schema.js b/dist/component/schema.js
+index 86516c9cc1e90bfe1ace285a150d2b0eef580bf8..b87e77b5a2c4275ca9138a9a668949219cee4ae2 100644
+--- a/dist/component/schema.js
++++ b/dist/component/schema.js
+@@ -76,6 +76,8 @@ export const tables = {
+         backupCodes: v.string(),
+         userId: v.string(),
+         verified: v.optional(v.union(v.null(), v.boolean())),
++        failedVerificationCount: v.optional(v.union(v.null(), v.number())),
++        lockedUntil: v.optional(v.union(v.null(), v.number())),
+     })
+         .index("userId", ["userId"]),
+     oauthApplication: defineTable({
+diff --git a/src/component/schema.ts b/src/component/schema.ts
+index 8b5ecc1c7e8dd615461290459f147e9c07813a3f..3b327f467f75baa8900404e5ad4471e863469c0c 100644
+--- a/src/component/schema.ts
++++ b/src/component/schema.ts
+@@ -78,6 +78,8 @@ export const tables = {
+     backupCodes: v.string(),
+     userId: v.string(),
+     verified: v.optional(v.union(v.null(), v.boolean())),
++    failedVerificationCount: v.optional(v.union(v.null(), v.number())),
++    lockedUntil: v.optional(v.union(v.null(), v.number())),
+   })
+     .index("userId", ["userId"]),
+   oauthApplication: defineTable({
