@@ -1,7 +1,7 @@
 Linux GPUI test window, 1440 x 900, 1x. Synthetic inputs only.
 cargo test --locked --workspace --all-targets -- --nocapture
-Build commit e0477aeaad6e735433c6f8a924280664d0f923c0
-Inputs commit e0477aeaad6e735433c6f8a924280664d0f923c0
+Build commit ba118cb8efba6feea65d960afb87cc1c3625ce93
+Inputs commit ba118cb8efba6feea65d960afb87cc1c3625ce93
 
 initial: 116 controls, 97 tab stops
 servers: 120 controls, 101 tab stops
@@ -72,7 +72,7 @@ One polite status change for F8. No change for F9 or repeated triggers.
 Inactive close overlay retained its 28 px target and closed the intended tab.
 No native reader, speech, presentation timing or platform IME results.
 
-The 87 scripted live Design GPUI cases passed. They cover echo reconciliation,
+The 90 scripted live Design GPUI cases passed. They cover echo reconciliation,
 retry after rejection, snapshot replacement, connection announcements,
 denial, acknowledgement outside the tail, uncertain sends and preservation
 of a conflicting draft beside historical content.
@@ -160,6 +160,13 @@ message started in view, and Page Up returned the same way. With 100
 equal rows, each Page Up from the end moved at least 80% of the viewport,
 measuring the rows above before landing, and each Page Down did the
 same back to the end. The focused row always intersected the viewport.
+Page Down at the end stayed at the end on the last message through four
+presses, and measuring rows left the end anchor in place. In 100 rows
+with every fourth one a paragraph, each Page Up that first showed an
+estimate moved focus once, when the page landed, to a row in view. A
+Page Up still waiting when its tab was switched away kept the estimate,
+moved nothing and requested no frames while hidden, then landed and
+stopped requesting frames once the tab was shown again.
 With Ctrl, Ctrl+Page Up switched tabs from a message, and Shift or Alt
 with End, Page Down or Down left focus and the view alone. A key from a
 row a snapshot removed did nothing, and one from a row that moved acted
