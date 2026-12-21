@@ -114,10 +114,10 @@ The [provisional defaults](#provisional-budgets-and-bounds) below give every ret
     - 404 means the session expired and is reconciled;
     - 308 while a request could still be in flight means the push waits. A request could be in flight while the session's last **payload-bearing** request is younger than its deadline plus the R8 margin, or while a previous worker's lease is unexpired. Status queries never extend this. When neither holds, query again.
     - 308 with no `Range`, or with a `Range` ending before byte size − 1, once no request can be in flight, marks the session `inert`. Record it in the audit, keep the watch and let the push proceed without review.
-    - 308 whose `Range` covers every byte means the server holds the whole upload and might still commit. The session stays outstanding and the push waits, up to the bound in the budget table. After that, record G8 "complete bytes, uncommitted" and require review.
+    - 308 whose `Range` covers every byte means the server holds the whole upload and might still commit. The session stays outstanding and the push waits, up to the bound in the budget table. After that, record G8 "complete bytes, uncommitted" and require review. This block is bounded to one rare, unexplained anomaly in which the server holds every byte. It is not the open-ended wait that owner decision 6 removed (owner decision 8).
 
     A session completes only when someone sends its remaining bytes, and only Aulora holds the session URI (A15). Aulora keeps the URI encrypted in the journal and redacts it from logs, like a token.
-  - **Retiring the watch.** Status queries may extend a session's life (A14), so "last use" includes them. Active polling stops seven days after the later of the session's last payload-bearing request and its last status query. Before stopping, run one reconciliation traversal and match it against the digests. After that, any observation that matches a retired digest and is unseen in the ledger is still G8 with the step 4 inspection.
+  - **Retiring the watch.** Status queries may extend a session's life (A14), so "last use" includes them. Active polling stops seven days after the later of the session's last payload-bearing request and its last status query. Before stopping, run one reconciliation traversal and match it against the digests. After that, an observation that matches a retired digest and is unseen in the ledger is a non-blocking record, “possible late completion (retired session)”. It still runs the step 4 inspection, and any competing revisions it finds go through the normal capture rules. It neither blocks pushes nor holds the pair. By then ordinary sync has already brought any competing edits to Aulora, and identical bytes uploaded months later would otherwise block the file on a false alarm (owner decision 8).
 - **R8 · Worker takeover.** A durable claim lease must exceed the longest provider request deadline plus a margin. Before step 1, a new worker on the link reconciles the previous operation's journaled sessions through R7. A stale worker is refused by R0. One that gets through after a scheduler pause is caught by R7 matching as G8.
 
 ### Snapshots and interval placement (D16 step 4)
@@ -221,7 +221,7 @@ Classes: **Unreachable** (excluded with a documented reason), **Provable** (deci
 | L1 | An outstanding session's MD5 and size match a new revision in any observation, excluding the current push's own U | G8 | "Suspected late completion" (R7). Inspect from the previous observed head to that revision and capture what it displaced. The pair stays at the previous observed head until reconciliation. |
 | L2 | Another push is about to start while a session is outstanding | Provable or G8 | Status query: 2xx leads to L1 and 404 reconciles the session. On 308, the push waits only while a request could be in flight. After that, a 308 lacking some bytes makes the session `inert` and the push proceeds. A full-bytes 308 waits within its bound, then becomes G8. |
 | L3 | Abandoned session, then a late U, then C supersedes U with coalesced Changes, then a worker restart | G8 | The persisted watch matches U in a listing although the head is C. Then as L1. C is not imported until reconciliation. |
-| L4 | A later observation matches an `inert` or retired session | G8 | "Suspected late completion" with step 4 inspection, as L1 |
+| L4 | A later observation matches an `inert` session during its watch, or a retired session's digest | G8 during the watch. A record after retirement. | During the watch: "suspected late completion" with step 4 inspection, as L1. After retirement: “possible late completion (retired session)” with step 4 inspection and normal capture rules. No push block and no pair hold. |
 | L5 | A suspended worker wakes after its session was marked `inert` | Provable or G8 | R0 refuses the send. If the send gets through after a scheduler pause, R7 catches the resulting revision as L4. |
 | I1 | No candidates | Provable | No observed candidates. Receipt and pair at U. Omission of a window revision from S_a is covered by I19. |
 | I2 | One window B, h_a = U, no in-window observation | G7 | "Baseline omission not excluded". Before U is proven, after P is not. Capture B off P. Record S_b, S_a and times. |
@@ -437,7 +437,7 @@ On a shared drive the revision calls are identical and carry no `supportsAllDriv
 | 6′ | Variant: the 308 carries `Range: bytes=0-10`, which covers every byte | Still outstanding. Requery for up to 15 min, then G8 "complete bytes, uncommitted". |
 | 7 | The suspended previous worker wakes and tries to send the last bytes | L5: R0 rereads the row, sees `inert` and a stale generation, and refuses |
 | 7′ | Variant: the send gets through after a scheduler pause. Two days later a listing shows a new revision with `3e4c…1486`, size 11. | L4: G8 "suspected late completion" and the step 4 inspection |
-| 8 | Variant: late U, then C, then Aulora is down for nine days. The session has expired, and the reconciliation traversal before retirement misses U. A month later an ordinary pull lists U, unseen in the ledger. | L4: the retired digest matches. G8 and the step 4 inspection. |
+| 8 | Variant: late U, then C, then Aulora is down for nine days. The session has expired, and the reconciliation traversal before retirement misses U. A month later an ordinary pull lists U, unseen in the ledger. | L4: the retired digest matches. Record “possible late completion (retired session)”, run the step 4 inspection and capture any competing revision normally. Pushes continue and the pair is not held. |
 
 ## Expected fixture results
 
@@ -461,7 +461,7 @@ On a shared drive the revision calls are identical and carry no `supportsAllDriv
 | (k) Changes | Synthetic | Ex6 and C3 | **New** |
 | (l) Identical content | Synthetic | An unseen revision with the queued MD5 and size gives G8, never G7 (R18) | **New** |
 | (m) Undocumented behaviour | Live, measurement only | Measure on both drive types:<br>• whether a 2xx status reply carries a body (A5);<br>• whether a completion body names a later head (A4);<br>• whether a pin changes revision `modifiedTime` or file `version` (A7);<br>• whether a resume after 308 creates exactly one revision (A6);<br>• the revision `modifiedTime` after uploads with an explicit past and an explicit future file `modifiedTime` (fact W);<br>• the rate of `version` change on an active shared-drive file, to tune the budgets;<br>• how often in-window reads catch a competing head.<br>Also measure whether a resume PUT without an `Authorization` header succeeds (A15), and whether any session marked `inert` later completes within its seven days.<br>Results inform the council. They neither pass nor fail M0f, and no rule changes without a new review. | **New** |
-| (n) Late completion | Synthetic | Ex8: abandoned session, late U, then C, with a worker restart. G8 and inspection as in L3.<br>• Without a match, the push waits only until the lease and request deadline pass, then marks the session `inert` and proceeds without review (L2).<br>• A later match on an `inert` session gives G8 (L4).<br>• A 404 reconciles the session with no gap.<br>• A full-bytes 308 waits, then gives G8 (Ex8 6′).<br>• A suspended worker is refused by the fence (L5). If its send gets through, R7 gives G8 (Ex8 7′).<br>• Late U, then C, downtime, expiry and delayed discovery against a retired digest (Ex8 step 8).<br>• The push's own U, including after a resume, never matches. | **New** |
+| (n) Late completion | Synthetic | Ex8: abandoned session, late U, then C, with a worker restart. G8 and inspection as in L3.<br>• Without a match, the push waits only until the lease and request deadline pass, then marks the session `inert` and proceeds without review (L2).<br>• A later match on an `inert` session gives G8 (L4).<br>• A 404 reconciles the session with no gap.<br>• A full-bytes 308 waits, then gives G8 (Ex8 6′).<br>• A suspended worker is refused by the fence (L5). If its send gets through, R7 gives G8 (Ex8 7′).<br>• Late U, then C, downtime, expiry and delayed discovery against a retired digest (Ex8 step 8). This gives a non-blocking record and the inspection, with no G8, no push block and no pair hold.<br>• The push's own U, including after a resume, never matches. | **New** |
 
 The plan's 8/8 gap requirement is unchanged. Fixtures (h)–(n) add gap instances, not gap reasons.
 
@@ -482,6 +482,7 @@ The council (Astra 6.3 high, Opus 5.5 high, DeepSeek v4.1 flash) reviewed `547ad
 - The provisional budgets and the one-second in-window read rate are new.
 - **Inert sessions (L2).** A resumable session completes only when someone sends its remaining bytes, and only Aulora holds the URI (A15). Once no request on it can be in flight, a 308 therefore means the session is inert, and pushes proceed. Verify this reasoning. The watch still turns any later match into G8.
 - The identity residual in R2 (every traversal omits U while an identical C is listed) is undetectable and disclosed with I19.
+- **Retired digests (owner decision 8).** After the watch retires, a digest match is a non-blocking record that still runs the step 4 inspection. Verify that ordinary sync has by then delivered any competing edits, so not blocking loses nothing.
 - **Round 2.** Check four changes:
   - fenced sends (R0), with the scheduler-pause residual inherited from the M0b lease;
   - `inert` only for a 308 that lacks some bytes;
@@ -499,7 +500,11 @@ The council (Astra 6.3 high, Opus 5.5 high, DeepSeek v4.1 flash) reviewed `547ad
 
 7. **Fenced sends and durable digests.**
    - **A.** Every chunk and status request is fenced by generation, session state and remaining lease (R0). The adapter refuses stale generations. Deadlines close the connection. Aulora never resumes an `inert` session, and `inert` requires a 308 lacking some bytes. The scheduler-pause residual is the one accepted for the M0b delivery lease and is disclosed with I19 and at link time.
-   - **B.** Session digests are permanent. The watch retires seven days after the later of the last payload-bearing request and the last status query, after one reconciliation traversal. A later unseen match on a retired digest is G8.
+   - **B.** Session digests are permanent. The watch retires seven days after the later of the last payload-bearing request and the last status query, after one reconciliation traversal. A later unseen match on a retired digest was G8. Owner decision 8 makes it a non-blocking record.
+
+8. **Retired digests and full-bytes sessions.**
+   - During a session's active R7 watch, a digest match is G8 and blocks as before. After retirement, a match is a non-blocking record, “possible late completion (retired session)”. It still runs the step 4 inspection and the normal capture rules, but it neither blocks pushes nor holds the pair. Digests stay in the ledger permanently.
+   - A full-bytes 308 that is still unresolved after 15 minutes stays G8 with review. The block is bounded to this one rare anomaly.
 
 ## Corrections to the plan
 
