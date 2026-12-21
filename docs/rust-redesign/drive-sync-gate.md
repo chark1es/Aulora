@@ -1,8 +1,14 @@
 # Drive sync entry gate · closure proposal
 
-**Status · revised proposal awaiting the council's final confirmation check, 21 December 2026.** This document answers the two open items of the [Drive sync entry gate](architecture.md#drive-sync-entry-gate). It does not close the gate. Only a recorded three-model council acceptance does.
+**Status · Closed · 21 December 2026.** This document answers the two open items of the [Drive sync entry gate](architecture.md#drive-sync-entry-gate). The council accepted the complete D16/D17 plan unanimously at `c93f7335`, as [recorded below](#council-decisions-21-december-2026).
 
-The council has reviewed three rounds, ending at `bd0ab7f5`, `eb6d738a` and `df90303a`, and asked for revisions each time. This revision applies its [decisions](#council-decisions-21-december-2026) and fixes every finding. The [owner decisions of 21 December 2026](#owner-decisions-21-december-2026) are applied here and in the plan.
+**Entry to M0d and M0f.** Both now require only Checkpoint B. Live results are still due in M0f for Checkpoint C. M0f must verify these open assumptions live:
+- A10, through the M0f shared-drive trace assertion;
+- A14, whether a status query extends session expiry;
+- A15, that only a holder of the session URI can continue an upload;
+- every fixture (m) measurement.
+
+The council reviewed three rounds and then final checks before accepting. The [owner decisions of 21 December 2026](#owner-decisions-21-december-2026) are applied here and in the plan.
 
 It keeps the settled parts of the plan: [D16 steps 3–6](architecture.md#d16-local-only-push) and the later-head result in [fixture (d)](architecture.md#reproducible-evidence). The rules below say what evidence those steps accept. Gap names G1–G8 and fault fixtures F1–F8 are those in [Gap reasons and fault fixtures](architecture.md#gap-reasons-and-fault-fixtures).
 
@@ -59,7 +65,7 @@ Every Drive claim cites the Drive API v3 documentation, or the Drive Activity AP
   - U is the revision the push's session created. U is H once R2 confirms it.
 - **v_pc, v_c.** The `version` at the final pre-check and in the completion body.
 - **S_b, S_a.** S_b is the baseline snapshot from step 1. S_a is the post-commit snapshot from step 4. h_a is S_a's head.
-- **Candidate.** A revision listed after the commit that is neither P nor U and that the ledger never observed before the pre-check.
+- **Candidate.** A revision listed after the commit that is neither P nor U and that the ledger never observed before the pre-check. For R7 inspections and retirement, R12 instead uses the stored session boundary's committing observation as the cutoff.
 - **Evidence.**
   - **E1** · presence. An ID seen in a listing or read existed at that time. Absence from a listing is never evidence (fact H).
   - **E2** · head observations ordered by file `version` (fact K).
@@ -535,7 +541,14 @@ The council is Astra 6.3 high, Opus 5.5 high and DeepSeek v4.1 flash.
 - **Round 1** reviewed `547ad9ec..bd0ab7f5` and asked for revisions. Decisions 1–3 below come from it.
 - **Round 2** reviewed `bd0ab7f5..eb6d738a`, and all three said no. Most round 1 findings closed: Opus 13 of 14, DeepSeek 14 of 14 with a caveat on finding 5, Astra 12 of 14.
 - **Round 3** reviewed `eb6d738a..df90303a`. Opus would accept once the R0/R7 contradiction was fixed. Astra and DeepSeek said no. Every remaining blocker was a rule contradiction, and all other round 2 findings closed.
-- **Stall rule.** The second round ended without acceptance, so the [stall rule](architecture.md#m0-work-packages) required an owner escalation. Owner decisions 7–9 are that escalation, and the owner authorised rounds 3 and 4.
+- **Final checks** reviewed `df90303a..61fabfd6` and `61fabfd6..5dd5251d`, then confirmed owner decision 11 through `c93f7335`. They led to owner decisions 10 and 11.
+- **Stall rule.** The second round ended without acceptance, so the [stall rule](architecture.md#m0-work-packages) required an owner escalation. Owner decisions 7–11 are that escalation. The owner authorised the later rounds.
+- **Accepted · 21 December 2026.** The council accepted the complete D16/D17 plan unanimously at `c93f7335`, after rounds 1–3 and the final checks:
+  - Astra 6.3 high: yes.
+  - Opus 5.5 high: yes, with one non-blocking item, the Candidate cross-reference, since added.
+  - DeepSeek v4.1 flash: yes. Its four earlier non-blocking items were confirmed resolved.
+
+  The gate is closed.
 
 Decisions from round 1:
 
@@ -546,27 +559,17 @@ Decisions from round 1:
    - the R7 watch stays active (R5).
 3. **D17 accepted, 3–0.** Live pins are permanently ineligible for deletion.
 
-### For the re-check
+### Review history
 
-- Finding 3 now applies to every capture: a stable baseline without X does not prove that X came after P. A typical window capture (I2) therefore records G7. Only in-window head reads (R13) can avoid that gap. Confirm that this is the intended consequence.
-- The provisional budgets and the one-second in-window read rate are new.
-- **Inert sessions (L2).** A resumable session completes only when someone sends its remaining bytes, and only Aulora holds the URI (A15). Once no request on it can be in flight, a 308 therefore means the session is inert, and pushes proceed. Verify this reasoning. The watch turns a later match into G8 while it is active, and into a non-blocking record after retirement.
-- The identity residual in R2 (U absent from every observation while an identical C is listed) is undetectable and disclosed with I19.
-- **Retired digests (owner decision 8).** After the watch retires, a digest match is a non-blocking record that still runs the step 4 inspection. Verify that ordinary sync has by then delivered any competing edits, so not blocking loses nothing.
-- **Round 2.** Check four changes:
-  - fenced sends (R0), with the scheduler-pause residual inherited from the M0b lease;
-  - `inert` only for a 308 that lacks some bytes;
-  - permanent digests and watch retirement (R7);
-  - the shared push deadline and retry budget.
-- **Round 3.** Check seven changes:
-  - the explicit session states in R0;
-  - the 404 rule in R6;
-  - full-bytes 308 handling (K14);
-  - the last committed pair under G8;
-  - retirement after catch-up, with capture of unresolved candidates;
-  - fenced lease renewal, the 64 MiB final-chunk cap and the reserved retries;
-  - the K11 residual narrowed to U being absent from every observation.
-- **Final check.** Astra and Opus confirm owner decision 10, K14 routing and the retirement scope, then owner decision 11: the stored session boundary and conservative capture at retirement.
+Each round's re-check list is retired now that review is complete. Across rounds 1–3 and the final checks, the council verified:
+- the G7 consequence of omission-anywhere listings;
+- the in-window reads and provisional budgets;
+- fenced sends and `inert` sessions;
+- permanent digests and watch retirement;
+- the session states, the 404 rule and K14;
+- the last committed pair under G8;
+- the stored session boundary with conservative capture at retirement;
+- the residuals disclosed with I19.
 
 ## Owner decisions · 21 December 2026
 
