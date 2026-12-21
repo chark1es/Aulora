@@ -16,7 +16,7 @@ Every Drive claim cites the Drive API v3 documentation, or the Drive Activity AP
   - A head of U after the commit proves that every listed candidate came before U.
   - Revision `modifiedTime` is corroboration only. It never proves membership or order and never excludes a candidate.
   - Every candidate that cannot be excluded is captured off P. A capture that lacks E2 proof records G7, so a typical race capture records G7 "baseline omission not excluded".
-  - The [case table](#d16-case-table) classifies 47 cases.
+  - The [case table](#d16-case-table) classifies 48 cases.
 - **D17.** Drive offers no evidence that excludes a concurrent external pin. **Every live pin Aulora makes is permanently ineligible for deletion**, as the council accepted. New pins are requested only while the pinned count, a lower bound, is below 180. The [retention test](#retention-test) checks that live Aulora never deletes or unpins a revision.
 
 ## Drive behaviour relied on
@@ -100,9 +100,11 @@ The [provisional defaults](#provisional-budgets-and-bounds) below give every ret
   - **Before another push to the file.** Query every outstanding session:
     - 200 or 201 is a late completion, handled as above;
     - 404 means the session expired and is reconciled, and the watch ends;
-    - 308 means the session is still outstanding. Record G8 "abandoned session outstanding", and the push waits for visible review.
+    - 308 while a request on the session could still be in flight means the push waits. A request could still be in flight while the session's last request is younger than its deadline plus the R8 margin, or a previous worker's lease is unexpired. When neither holds, query again.
+    - 308 once no request can be in flight marks the session `inert`. Record it in the audit and keep the watch for the rest of its seven days. The push proceeds without review.
 
-    The documentation does not say whether a status query counts as activity for expiry.
+    A session completes only when someone sends its remaining bytes, and only Aulora holds the session URI (A15). Aulora keeps the URI encrypted in the journal and redacts it from logs, like a token. The documentation does not say whether a status query counts as activity for expiry.
+  - **Inert sessions.** A later observation matching an `inert` session's MD5 and size is still G8 "suspected late completion" with the step 4 inspection.
   - **End of the watch.** It ends at reconciliation, or seven days after the session's last use.
 - **R8 · Worker takeover.** A durable claim lease must exceed the longest provider request deadline plus a margin. Before step 1, a new worker on the link reconciles the previous operation's journaled sessions through R7. A worker paused beyond the margin can still send a request after its claim expires. That request is handled as an outstanding session.
 
@@ -169,11 +171,14 @@ These defaults are provisional. Fixture (m) measures the rate of `version` chang
 | Resumes after 308 (R5) | 2 per session | Bounds repeated pre-checks on one session |
 | In-window head reads (R13) | 1 per second while the final chunk is in flight | Adds evidence at bounded quota cost |
 | Claim lease margin (R8) | Lease ≥ longest request deadline + 30 s | Same scheduler assumption as the M0b delivery lease |
-| Outstanding-session watch (R7) | Until reconciled, or 7 days after last use | Session lifetime (fact O) |
+| Outstanding-session watch (R7) | Until reconciled, or 7 days after last use, including while `inert` | Session lifetime (fact O) |
+| Inert determination (R7) | 308 after the last request's deadline + 30 s and after any previous worker's lease | Nothing can then be in flight. Pushes never wait longer than the lease rule allows. |
 
 ## D16 · Case table
 
 Classes: **Unreachable** (excluded with a documented reason), **Provable** (decided by the rules) and **G7/G8** (reachable but unprovable, with the evidence the gap records). Every gap also records the link, target, operation, base, known IDs, time window, the times of the affected revisions and the supporting observations.
+
+**Notices (owner decision 5).** A capture sends one conflict notice per recipient. A gap recorded with that capture appears as a line inside it, for example “Aulora couldn’t prove where this version falls in the file’s history”. A gap without a capture sends its own notice. Every gap keeps its own ledger and audit entry.
 
 | # | Case | Class | Decision and recorded evidence |
 | --- | --- | --- | --- |
@@ -197,8 +202,9 @@ Classes: **Unreachable** (excluded with a documented reason), **Provable** (deci
 | K10 | Two unseen revisions carry the queued MD5 and size | G8 | "U identity ambiguous" (R2, R18). Record both IDs. |
 | K11 | U commits, its reply is lost, another writer uploads identical bytes as C, and the status reply names C | G8 if U is listed | K10 applies whenever U appears in a traversal. If every traversal omits U, the case is undetectable (I19). |
 | L1 | An outstanding session's MD5 and size match a new revision in any observation | G8 | "Suspected late completion" (R7). Inspect from the previous observed head to that revision and capture what it displaced. |
-| L2 | Another push is about to start while a session is outstanding | Provable or G8 | Status query: 2xx leads to L1, 404 reconciles the session, 308 is G8 "abandoned session outstanding" and the push waits for review. |
-| L3 | Abandoned session, then a late U, then C supersedes U with coalesced Changes, then a worker restart | G8 | The persisted watch matches U in a listing although the head is C. Then as L1. The next push waits for review. |
+| L2 | Another push is about to start while a session is outstanding | Provable | Status query: 2xx leads to L1 and 404 reconciles the session. On 308, the push waits only while a request could be in flight (R8). After that the session is `inert` and the push proceeds, with the watch still running. |
+| L4 | A later observation matches an `inert` session | G8 | "Suspected late completion" with step 4 inspection, as L1 |
+| L3 | Abandoned session, then a late U, then C supersedes U with coalesced Changes, then a worker restart | G8 | The persisted watch matches U in a listing although the head is C. Then as L1. The G8 needs review before the next push. |
 | I1 | No candidates | Provable | No observed candidates. Receipt and pair at U. Omission of a window revision from S_a is covered by I19. |
 | I2 | One window B, h_a = U, no in-window observation | G7 | "Baseline omission not excluded". Before U is proven, after P is not. Capture B off P. Record S_b, S_a and times. |
 | I3 | Window B seen by an in-window head read between v_pc and v_c | Provable | Member by E2. Capture B off P with no gap. |
@@ -320,7 +326,7 @@ Unless a step says otherwise, an example has the same responses and outcome on b
 | 3 | In-window head read | Head r1001, `"version":"40"` | No new head seen |
 | 3 | Final-chunk response | `200 {"id":"syn-md-file-1","headRevisionId":"md-r1003","md5Checksum":"3e4cfcdef3ffc116bd02d28327061486","size":"11","version":"42"}` | Completion proven (R1), H = r1003, v_c = 42 |
 | 4 | Snapshot | Head r1003 at version 42 before and after. Entries r0990, r1001, `{"id":"md-r1002","modifiedTime":"2026-12-21T10:00:01.250Z","md5Checksum":"fcf9e716bcad33983e79dfe0002f0e33","size":"11","lastModifyingUser":{"displayName":"Writer B"}}`, r1003 | R2: H listed, no other match, so U = r1003. h_a = U: r1002 precedes U. After P is unproven. |
-| 5 | Pin, `revisions.get?alt=media`, commit | Update returns `{"id":"md-r1002","keepForever":true}`. Bytes have MD5 `fcf9…0e33` | Receipt and pair at r1003. Branch `op-118`: P → r1002. G7 "baseline omission not excluded", with times. Pin state `unattributed/acked-unproven`. Notify the editor and Writer B. |
+| 5 | Pin, `revisions.get?alt=media`, commit | Update returns `{"id":"md-r1002","keepForever":true}`. Bytes have MD5 `fcf9…0e33` | Receipt and pair at r1003. Branch `op-118`: P → r1002. G7 "baseline omission not excluded", with times. Pin state `unattributed/acked-unproven`. One conflict notice each to the editor and Writer B, with the line “Aulora couldn’t prove where this version falls in the file’s history”. The G7 has its own ledger and audit entry. |
 | Variant | The in-window read at step 3 returns head r1002 at `"version":"41"` | — | E2 places r1002 after P and before U. Same capture, **no gap** (I3). |
 
 ### Ex2 · Times are corroboration only (I4–I6)
@@ -396,7 +402,7 @@ The shared drive uses its own log. `getStartPageToken` takes `driveId=syn-sd-01`
 
 On a shared drive the revision calls are identical and carry no `supportsAllDrives` (fact T). Revision access needs `writer` or above (fact M), and storage counts against the organization's pool (fact U).
 
-### Ex8 · Late completion of an abandoned session (L1–L3)
+### Ex8 · Late completion and inert sessions (L1–L4)
 
 | Step | Observation | Decision |
 | --- | --- | --- |
@@ -404,7 +410,9 @@ On a shared drive the revision calls are identical and carry no `supportsAllDriv
 | 2 | Worker restarts. The new worker loads `S-77` from the journal. | Watch continues (R7, R8) |
 | 3 | Drain shows only `{"headRevisionId":"md-r1707","version":"90"}`. Coalescing hides r1706. | No match yet |
 | 4 | Ordinary pull snapshot lists `md-r1706` with `3e4c…1486`, size 11, and head r1707 | L3: G8 "suspected late completion". Inspect r1705–r1706 and capture any unseen revision between them off r1705 under R14. Import r1707 as an ordinary pull. |
-| 5 | The editor starts another push | L2: `S-77` status query. A 308 reply means G8 "abandoned session outstanding", and the push waits for review. |
+| 5 | Variant without step 4. The editor starts another push 10 s after the restart. The previous worker's lease runs 60 s longer. | L2: the push waits. |
+| 6 | After the lease expires, the status query returns 308 | `S-77` marked `inert`. The push proceeds without review, and the watch continues. |
+| 7 | Two days later a listing shows a revision with `3e4c…1486`, size 11 | L4: G8 "suspected late completion" and the step 4 inspection |
 
 ## Expected fixture results
 
@@ -413,21 +421,21 @@ On a shared drive the revision calls are identical and carry no `supportsAllDriv
 | Fixture | Where | Pass expectation | Status |
 | --- | --- | --- | --- |
 | Sync 1 · Ordinary sync | Synthetic and live | As in the plan. No pin writes. | Existing |
-| (a) Production capture | Synthetic and live | 10/10 exact captures. Each records G7 "baseline omission not excluded" unless an in-window read gives E2 proof (I2, I3). Report separately any race where the head moved before S_a (I7). | Existing, expectation stated |
+| (a) Production capture | Synthetic and live | 10/10 exact captures. Each records G7 "baseline omission not excluded" unless an in-window read gives E2 proof (I2, I3). Each mapped recipient gets exactly one conflict notice per capture, with the gap as a line inside it. Report separately any race where the head moved before S_a (I7). | Existing, expectation stated |
 | (b) F1–F8 | Synthetic, plus the live injection already planned | 8/8. F1 maps to I16, F2 to I17, F3–F6 to I20, F7 to I12, and F8 to K4 or K7. F5 fills 180 slots and expects `pin-headroom`. | Existing, F5 amended |
 | (c) Independent history | Live | Unchanged | Existing |
 | (d) Later head | Synthetic and live | I7: receipt and pair at U. B off P with G7 "ambiguous placement" unless E2 places B. C is excluded as h_a and imported off U. | Settled graph. G7 per council decision 1. |
 | (e) Consecutive pushes | Synthetic and live | B₂ off B₁ only where E2 proves the order. Otherwise B₁ and B₂ are siblings off P₁ with G7. B₃ is separate, off P₂. | Amended per council decision 1 |
 | (f) D17 | Synthetic and live | Existing checks plus RT1–RT7, including RT5a–RT5e. Verify the permanent-pin disclosure. Live: zero Aulora `revisions.delete` or unpin calls in any run. | Amended |
-| (g) Delivery | Synthetic and live | Unchanged | Existing |
+| (g) Delivery | Synthetic and live | As in the plan. A capture with a gap gives exactly one notice per recipient, even after replay. | Existing, expectation stated |
 | 3 · Pre-push divergence and 4 · Access | Synthetic and live | Unchanged. Copy uploads apply R1–R24 against the copy head. | Existing |
 | (h) Times | Synthetic | Ex2 a–d. Times never change a decision. A client-set later time on B (fact W) still gives a capture off P. | **New** |
 | (i) Listings and snapshots | Synthetic | Ex4 a–e. Includes an omission with an unchanged first entry (I9) and a revision that reappears (I10). The baseline (I13) and recovery (I14) instability cases each run across a restart. A conflicting duplicate gives G7 (I18). | **New** |
 | (j) Commit reconciliation | Synthetic for K0–K11, live for K0, K1, K3 and K5 | Ex5 a–h. Includes U withheld from the listing (K9) and both IDs returned (K10). No restart or automatic resend after K0, K2, K4 or K6–K11. Both pre-checks are recorded on a resume. | **New** (F8 is one instance) |
 | (k) Changes | Synthetic | Ex6 and C3 | **New** |
 | (l) Identical content | Synthetic | An unseen revision with the queued MD5 and size gives G8, never G7 (R18) | **New** |
-| (n) Late completion | Synthetic | Ex8: abandoned session, late U, then C, with a worker restart. G8 and inspection as in L3. The next push waits for review (L2). A 404 reconciles the session with no gap. | **New** |
-| (m) Undocumented behaviour | Live, measurement only | Measure on both drive types:<br>• whether a 2xx status reply carries a body (A5);<br>• whether a completion body names a later head (A4);<br>• whether a pin changes revision `modifiedTime` or file `version` (A7);<br>• whether a resume after 308 creates exactly one revision (A6);<br>• the revision `modifiedTime` after uploads with an explicit past and an explicit future file `modifiedTime` (fact W);<br>• the rate of `version` change on an active shared-drive file, to tune the budgets;<br>• how often in-window reads catch a competing head.<br>Results inform the council. They neither pass nor fail M0f, and no rule changes without a new review. | **New** |
+| (n) Late completion | Synthetic | Ex8: abandoned session, late U, then C, with a worker restart. G8 and inspection as in L3.<br>• Without a match, the push waits only until the lease and request deadline pass, then marks the session `inert` and proceeds without review (L2).<br>• A later match on an `inert` session gives G8 (L4).<br>• A 404 reconciles the session with no gap. | **New** |
+| (m) Undocumented behaviour | Live, measurement only | Measure on both drive types:<br>• whether a 2xx status reply carries a body (A5);<br>• whether a completion body names a later head (A4);<br>• whether a pin changes revision `modifiedTime` or file `version` (A7);<br>• whether a resume after 308 creates exactly one revision (A6);<br>• the revision `modifiedTime` after uploads with an explicit past and an explicit future file `modifiedTime` (fact W);<br>• the rate of `version` change on an active shared-drive file, to tune the budgets;<br>• how often in-window reads catch a competing head.<br>Also measure whether a resume PUT without an `Authorization` header succeeds (A15), and whether any session marked `inert` later completes within its seven days.<br>Results inform the council. They neither pass nor fail M0f, and no rule changes without a new review. | **New** |
 
 The plan's 8/8 gap requirement is unchanged. Fixtures (h)–(n) add gap instances, not gap reasons.
 
@@ -446,6 +454,7 @@ The council (Astra 6.3 high, Opus 5.5 high, DeepSeek v4.1 flash) reviewed `547ad
 
 - Finding 3 now applies to every capture: a stable baseline without X does not prove that X came after P. A typical window capture (I2) therefore records G7. Only in-window head reads (R13) can avoid that gap. Confirm that this is the intended consequence.
 - The provisional budgets and the one-second in-window read rate are new.
+- **Inert sessions (L2).** A resumable session completes only when someone sends its remaining bytes, and only Aulora holds the URI (A15). Once no request on it can be in flight, a 308 therefore means the session is inert, and pushes proceed. Verify this reasoning. The watch still turns any later match into G8.
 - The identity residual in R2 (every traversal omits U while an identical C is listed) is undetectable and disclosed with I19.
 
 ## Owner decisions · 21 December 2026
@@ -454,6 +463,8 @@ The council (Astra 6.3 high, Opus 5.5 high, DeepSeek v4.1 flash) reviewed `547ad
 2. **D17 wording amended.** The deletion rule applies only to synthetic fixtures with proven ownership. Live grants cannot prove pin ownership, so Aulora never deletes or unpins Drive revisions on live grants. The link-time disclosure now says each capture permanently keeps one old Drive version pinned, using one of the file's 200 pin slots and its Drive storage, and that Aulora keeps its own copy and never removes versions from Drive history.
 3. **Pin headroom.** A new pin is requested only while the pinned count from an R9 snapshot, a lower bound, is below 180. Reusing an already pinned revision needs no slot. Drive's 200-limit refusal is the backstop: G5 `pin-limit`, or G3 if the reread also undercounts. Drive users may end up with fewer than 20 free slots. Failing closed was rejected, because completeness can never be proven and captures would never run. Rule 5 of the ineligibility rule, RT5a–RT5e and Ex7 d–f cover this.
 4. **Shared-drive Changes parameters.** `changes.getStartPageToken` takes `driveId` and `supportsAllDrives=true`. `changes.list` takes `driveId`, `supportsAllDrives=true` and `includeItemsFromAllDrives=true`. See [corrections to the plan](#corrections-to-the-plan).
+5. **One notice per capture.** A capture that also records a gap sends one conflict notice, with the gap as a line inside it, such as “Aulora couldn’t prove where this version falls in the file’s history”. A gap without a capture sends its own notice. Every gap keeps its own ledger and audit entry.
+6. **No open-ended push block.** A session that still answers 308 once no request can be in flight is `inert` (R7, L2). Pushes continue, and the watch keeps running for its seven days.
 
 ## Corrections to the plan
 
@@ -479,6 +490,7 @@ The council (Astra 6.3 high, Opus 5.5 high, DeepSeek v4.1 flash) reviewed `547ad
 | A12 | Whether the head revision can be deleted while older revisions remain | Fact F names only the last remaining revision | Aulora never deletes the head and, under this proposal, nothing live at all |
 | A13 | How much `version` grows per change | Fact K states monotonic growth only | Only equality and order are used |
 | A14 | Whether a status query extends session expiry | Fact O states inactivity expiry only | The watch ends only on reconciliation or seven days after last use (R7) |
+| A15 | Only a holder of the session URI can continue an upload | Fact O says to save the URI to upload and to query status. Its examples send `Authorization` only on the initiating request. It does not call the URI a credential. | Aulora never discloses the URI. Fixture (m) measures resume without `Authorization` and any late completion of `inert` sessions. A late match is still G8 (L4). |
 
 ## Sources
 
