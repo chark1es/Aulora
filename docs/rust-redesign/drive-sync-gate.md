@@ -251,7 +251,7 @@ These defaults are provisional. Fixture (m) measures the rate of `version` chang
 | Full-bytes 308 reconciliation (R7, K14) | Its own persisted 15 min deadline, outside the push deadline, then G8 "complete bytes, uncommitted" with review | The server holds every byte and may still commit |
 | Watch retirement (R7) | 7 days after the later of the last payload-bearing request and the last status query. After ordinary sync catches up, one reconciliation traversal and capture of unresolved candidates. Digests are kept permanently. | Session lifetime (fact O), possibly extended by queries (A14) |
 
-## D16 · Case table
+## D16, case table
 
 Classes: **Unreachable** (excluded with a documented reason), **Provable** (decided by the rules) and **G7/G8** (reachable but unprovable, with the evidence the gap records) and **Record** (a non-blocking ledger and audit entry that still runs the step 4 inspection, with no gap, no push block and no pair hold). Every gap also records the link, target, operation, base, known IDs, time window, the times of the affected revisions and the supporting observations.
 
@@ -534,7 +534,7 @@ The last committed common pair before the push is P = `md-r1701`.
 
 The plan's 8/8 gap requirement is unchanged. Fixtures (h)–(n) add gap instances, not gap reasons.
 
-## Council decisions · 21 December 2026
+## Council decisions, 21 December 2026
 
 The council is Astra 6.3 high, Opus 5.5 high and DeepSeek v4.1 flash.
 
@@ -571,7 +571,7 @@ Each round's re-check list is retired now that review is complete. Across rounds
 - the stored session boundary with conservative capture at retirement;
 - the residuals disclosed with I19.
 
-## Owner decisions · 21 December 2026
+## Owner decisions, 21 December 2026
 
 1. **Permanent pins accepted.** A capture permanently uses one pin slot and its storage. With no slot available, capture fails as G5, the editor is notified and the gap is recorded.
 2. **D17 wording amended.** The deletion rule applies only to synthetic fixtures with proven ownership. Live grants cannot prove pin ownership, so Aulora never deletes or unpins Drive revisions on live grants. The link-time disclosure now says each capture permanently keeps one old Drive version pinned, using one of the file's 200 pin slots and its Drive storage, and that Aulora keeps its own copy and never removes versions from Drive history.
