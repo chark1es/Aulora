@@ -148,6 +148,9 @@ pub(super) struct Batch {
     /// for the frame after the one that draws the focus move, so it reaches
     /// the screen reader in a later update than the focus change.
     after_focus: Option<AfterFocus>,
+    /// The batch ended before "Marked as read" was drawn. Its count waits
+    /// in `pending` and is spoken in the frame after the confirmation.
+    deferred: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -173,6 +176,7 @@ impl Batch {
 
     fn stop(&mut self) {
         self.timer = None;
+        self.deferred = false;
         self.generation += 1;
     }
 
@@ -197,9 +201,20 @@ impl Batch {
         self.drawn = false;
     }
 
-    /// Whether the region may change. "Marked as read" must be drawn first.
+    /// Whether the region may change. "Marked as read" must be drawn first,
+    /// including while it waits for a focus move to be drawn.
     fn replaceable(&self) -> bool {
-        self.drawn || self.spoken != jump::MARKED_READ
+        (self.drawn || self.spoken != jump::MARKED_READ) && self.after_focus.is_none()
+    }
+
+    /// Speaks the count of a batch that has ended.
+    fn complete(&mut self) {
+        let count = self.pending.len();
+        self.pending.clear();
+        self.stop();
+        if count > 0 {
+            self.say(count_text(count));
+        }
     }
 
     /// Called once per frame, before the status region renders.
@@ -214,6 +229,13 @@ impl Batch {
                 self.say(jump::MARKED_READ.into());
             }
             None => {}
+        }
+        if self.deferred {
+            if self.replaceable() {
+                self.complete();
+            } else {
+                w.request_animation_frame();
+            }
         }
         self.drawn = true;
     }
@@ -511,13 +533,15 @@ impl Shell {
         if batch.generation != generation {
             return;
         }
-        let count = batch.pending.len();
-        batch.pending.clear();
-        batch.stop();
-        if count > 0 {
-            batch.say(count_text(count));
-            cx.notify();
+        if batch.replaceable() {
+            batch.complete();
+        } else {
+            // "Marked as read" has not been drawn yet. Keep the count for
+            // the frame after it is.
+            batch.timer = None;
+            batch.deferred = true;
         }
+        cx.notify();
     }
 
     pub(crate) fn arrival_status(&self) -> Option<Control> {

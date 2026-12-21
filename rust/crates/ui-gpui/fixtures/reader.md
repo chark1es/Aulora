@@ -153,7 +153,10 @@ Restart and repeat the arrivals. Press Shift+Tab past the control and a
 message's actions until focus reaches a message, then press End. On a
 message, Home and End go to the first and last loaded message, and Page
 Up and Page Down scroll by a view and focus the first message that starts
-in it, as in a feed. In the composer these keys still move the caret.
+in it, as in a feed. In a message taller than the view, Page Down keeps
+focus on it until the next message starts in view. With Ctrl, Shift, Alt
+or Command these keys do nothing on a message, so Ctrl+Page Up and
+Ctrl+Page Down still switch tabs. In the composer these keys still move the caret.
 End moves focus to the last message and the view past the arrivals.
 Only messages above the view are unread. Press Tab past that message's
 actions and the control to the composer, then Shift+Tab. Expect a button
@@ -165,7 +168,14 @@ every unread message is on screen, as in an unfocused window, no jump
 control is offered. If the control disappears while it has focus, because
 the messages were read on another device or access was denied, focus
 moves to the composer. The same happens when a reconnect drops the message
-that has focus.
+that has focus, or the message whose React, Reply or More actions button
+has focus.
+
+With focus on the jump control, and again on a message, deny access to
+the channel. With NVDA, Narrator and VoiceOver, each must speak the
+composer first and then “You don’t have access to this channel”. The
+status region stays empty in the update that moves focus and speaks in
+the next one.
 
 Press Esc in the composer, on a message or on the jump control while
 messages are unread: the New line, its name prefix and the control

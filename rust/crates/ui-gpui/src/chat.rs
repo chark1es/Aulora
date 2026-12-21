@@ -387,6 +387,7 @@ impl Shell {
         let view = &self.views.timelines[&tab];
         let info = &view.rows[index];
         let shell = view.shell.clone();
+        let handle = info.focus.clone();
         let new = self.reading().is_some_and(|r| r.first == Some(i));
         let label: SharedString = if i == 999 || new {
             format!("{NEW_PREFIX}{}", info.label).into()
@@ -403,9 +404,8 @@ impl Shell {
             .aria_position_in_set(index + 1)
             .w_full()
             .on_key_down(move |e, w, cx| {
-                let key = e.keystroke.key.as_str();
                 if shell
-                    .update(cx, |s, cx| s.row_key(tab, index, key, w, cx))
+                    .update(cx, |s, cx| s.row_key(tab, &handle, &e.keystroke, w, cx))
                     .unwrap_or(false)
                 {
                     cx.stop_propagation()

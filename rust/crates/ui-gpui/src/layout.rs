@@ -306,6 +306,15 @@ impl Shell {
     }
 }
 
+impl Shell {
+    /// Per-frame work before the views render. Returns the live diagnostic
+    /// marker, if any.
+    fn begin_frame(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
+        self.settle_pages(w, cx);
+        self.live_frame(w, cx)
+    }
+}
+
 impl Render for Shell {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let start = self.trace.as_ref().map(|_| std::time::Instant::now());
@@ -344,7 +353,7 @@ impl Render for Shell {
         {
             self.directory_overlay = None;
         }
-        let marker = self.live_frame(w, cx);
+        let marker = self.begin_frame(w, cx);
         let body = self.workspace_body(width, w, cx);
         self.application(body, w, cx)
             .when_some(marker, |x, m| x.child(m))

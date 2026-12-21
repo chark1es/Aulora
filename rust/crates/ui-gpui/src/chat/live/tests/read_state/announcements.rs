@@ -112,6 +112,26 @@ fn marked_as_read_is_drawn_before_an_arrival_can_replace_it() {
 }
 
 #[test]
+fn batch_that_ends_before_marked_as_read_is_drawn_waits_for_it() {
+    let mut rig = super::jump::skipped_above("End");
+    // Esc and an arrival, then the batch timer fires, all before a frame.
+    let script = &mut rig.script;
+    rig.shell.update_in(&mut rig.cx, |s, w, cx| {
+        assert!(s.escape_marks_read(w, cx));
+        script.push(Update::Insert(row(45, "theo", "Right after Esc")));
+        s.poll_live(cx);
+        let generation = s.live.as_ref().unwrap().arrivals.generation;
+        s.end_batch(generation, cx);
+    });
+    // The update draws the first frame after Esc.
+    assert_eq!(live_arrivals(&mut rig).1, "Marked as read");
+    // The count follows in the next frame, and nothing speaks it again.
+    rig.cx.update(|w, cx| w.draw(cx).clear(cx));
+    assert_eq!(live_arrivals(&mut rig).1, "1 new message");
+    assert_eq!(rig.spoken_after_batch(), "1 new message");
+}
+
+#[test]
 fn nothing_is_announced_while_the_window_is_unfocused() {
     let mut rig = Rig::new();
     rig.push(Update::Reset(history()));

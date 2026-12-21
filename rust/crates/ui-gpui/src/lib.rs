@@ -194,6 +194,8 @@ struct Feedback {
     generation: u64,
     announcement: &'static str,
     repeating: bool,
+    /// The generation a live frame last rendered.
+    drawn: u64,
     toast: Option<&'static str>,
 }
 pub struct Shell {

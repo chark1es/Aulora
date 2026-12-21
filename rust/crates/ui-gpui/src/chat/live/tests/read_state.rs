@@ -7,6 +7,7 @@ mod announcements;
 mod focus;
 mod jump;
 mod own_posts;
+mod paging;
 mod returning;
 mod semantics;
 mod share;

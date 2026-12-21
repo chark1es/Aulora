@@ -210,8 +210,14 @@ impl Shell {
     /// When the control or a row disappears under focus, focus moves to
     /// the composer, which is the control's Tab successor. The control goes
     /// when its rows were read elsewhere, Esc cleared them, or access was
-    /// denied. A row goes when a snapshot drops it. Their focus handles live
-    /// until this frame, so GPUI still knows where focus was.
+    /// denied. A row goes when a snapshot drops it, with any of its actions
+    /// that had focus. Their focus handles live until this frame, and GPUI
+    /// still holds the last frame's tree, so it knows where focus was.
+    ///
+    /// An announcement made with the change, such as "No access", would
+    /// reach screen readers in the same update as the focus move, which
+    /// cuts it off. The status region then stays empty for this frame and
+    /// speaks in the next.
     pub(super) fn keep_focus_on_the_conversation(
         &mut self,
         w: &mut Window,
@@ -221,7 +227,7 @@ impl Shell {
         for (&tab, view) in &mut self.views.timelines {
             if std::mem::take(&mut view.retired)
                 .iter()
-                .any(|h| h.is_focused(w))
+                .any(|h| h.contains_focused(w, cx))
             {
                 lost = Some(tab);
             }
@@ -231,8 +237,12 @@ impl Shell {
                 (view.latest.is_focused(w) && self.jump_target(tab).is_none()).then_some(tab)
             })
         });
+        let feedback = &mut self.feedback;
+        let unspoken = feedback.drawn != feedback.generation && !feedback.announcement.is_empty();
+        feedback.drawn = feedback.generation;
         if let Some(tab) = lost {
             w.focus(&self.editor(tab).focus_handle(cx), cx);
+            self.feedback.repeating |= unspoken;
         }
     }
 
@@ -278,29 +288,33 @@ impl Shell {
             Direction::Up => ("Jump to earlier new messages", "up"),
         };
         let shell = cx.weak_entity();
-        let assistive = assistive_click(shell.clone(), tab);
-        Some(
-            control("latest", format!("{text}. {name}"))
-                .stable(view_id(tab, "latest"))
-                .debug_selector(|| view_id(tab, "latest").to_string())
-                .track_focus(&self.views.timelines[&tab].latest)
-                .aria_description(ESCAPE_HINT)
-                .h(s(6))
-                .px_2()
-                .gap_1()
-                .bg(c(t::SURFACE_2))
-                // Graphite: 01g keeps Ember for focus and for-you items, and
-                // these are plain unread messages.
-                .text_color(c(t::TEXT))
-                .hover(|x| x.bg(c(t::SURFACE_3)))
-                .child(tiny(text).font_weight(weight(Weight::Semibold)))
-                .child(icon(glyph))
-                .on_click(cx.listener(move |shell, e: &ClickEvent, w, cx| {
-                    shell.activate_latest(tab, e.is_keyboard(), w, cx)
-                }))
-                // A matched listener stops GPUI's synthesized mouse click.
-                .on_a11y_action(ASSISTIVE_ACTION, move |data, w, cx| assistive(data, w, cx)),
-        )
+        let control = control("latest", format!("{text}. {name}"))
+            .stable(view_id(tab, "latest"))
+            .debug_selector(|| view_id(tab, "latest").to_string())
+            .track_focus(&self.views.timelines[&tab].latest)
+            .aria_description(ESCAPE_HINT)
+            .h(s(6))
+            .px_2()
+            .gap_1()
+            .bg(c(t::SURFACE_2))
+            // Graphite: 01g keeps Ember for focus and for-you items, and
+            // these are plain unread messages.
+            .text_color(c(t::TEXT))
+            .hover(|x| x.bg(c(t::SURFACE_3)))
+            .child(tiny(text).font_weight(weight(Weight::Semibold)))
+            .child(icon(glyph))
+            .on_click(cx.listener(move |shell, e: &ClickEvent, w, cx| {
+                shell.activate_latest(tab, e.is_keyboard(), w, cx)
+            }));
+        // A matched listener stops GPUI's synthesized mouse click.
+        Some(on_assistive(
+            control,
+            view_id(tab, "latest"),
+            ASSISTIVE_ACTION,
+            Rc::new(move |_, w, cx| {
+                let _ = shell.update(cx, |shell, cx| shell.assistive_activation(tab, w, cx));
+            }),
+        ))
     }
 }
 
@@ -309,22 +323,36 @@ pub(super) const ASSISTIVE_ACTION: accesskit::Action = accesskit::Action::Click;
 
 type A11yListener = Rc<dyn Fn(Option<&accesskit::ActionData>, &mut Window, &mut App)>;
 
+/// An accessibility action listener as GPUI holds it.
+pub(super) struct Assistive {
+    pub(super) action: accesskit::Action,
+    pub(super) listener: A11yListener,
+}
+
 #[cfg(test)]
 thread_local! {
-    /// The listener each rendered control registered for
-    /// `ASSISTIVE_ACTION`, by stable ID. GPUI 0.3.0 has no public way to
-    /// send an AccessKit action, so tests call exactly what was registered.
-    pub(super) static REGISTERED: std::cell::RefCell<HashMap<SharedString, A11yListener>> =
+    /// What each rendered control registered with GPUI, by stable ID. Only
+    /// the registered closure owns it, so the entry is live only while
+    /// GPUI keeps that registration. GPUI 0.3.0 has no public way to send
+    /// an AccessKit action, so tests call exactly what GPUI would.
+    pub(super) static REGISTERED: std::cell::RefCell<HashMap<SharedString, std::rc::Weak<Assistive>>> =
         Default::default();
 }
 
-/// The control's accessibility Click listener. In tests the rendered
-/// control records the same listener it registers.
-fn assistive_click(shell: WeakEntity<Shell>, tab: Tab) -> A11yListener {
-    let listener: A11yListener = Rc::new(move |_, w, cx| {
-        let _ = shell.update(cx, |shell, cx| shell.assistive_activation(tab, w, cx));
-    });
+/// Registers `listener` for `action` on a control. The closure GPUI keeps
+/// is the only owner of the registration that tests can reach.
+fn on_assistive(
+    control: Control,
+    id: SharedString,
+    action: accesskit::Action,
+    listener: A11yListener,
+) -> Control {
+    let registered = Rc::new(Assistive { action, listener });
     #[cfg(test)]
-    REGISTERED.with_borrow_mut(|r| r.insert(view_id(tab, "latest"), listener.clone()));
-    listener
+    REGISTERED.with_borrow_mut(|r| r.insert(id, Rc::downgrade(&registered)));
+    #[cfg(not(test))]
+    let _ = id;
+    control.on_a11y_action(registered.action, move |data, w, cx| {
+        (registered.listener)(data, w, cx)
+    })
 }

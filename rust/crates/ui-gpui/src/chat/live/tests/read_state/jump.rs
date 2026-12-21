@@ -197,18 +197,21 @@ fn control_counts_every_unread_row_and_points_to_the_oldest() {
 
 #[test]
 fn assistive_technology_activation_lands_where_the_keyboard_does() {
-    use crate::chat::live::jump::{ASSISTIVE_ACTION, REGISTERED};
+    use crate::chat::live::jump::REGISTERED;
     let mut rig = skipped_above("End");
     // The rendered control registered its own Click listener, so GPUI does
-    // not synthesize a pointer click. Call exactly what it registered.
-    assert_eq!(ASSISTIVE_ACTION, accesskit::Action::Click);
+    // not synthesize a pointer click. The test shell has a screen reader
+    // connected, so GPUI keeps each frame's registrations until the next
+    // one. The entry is live only through the closure GPUI holds.
     REGISTERED.with_borrow_mut(HashMap::clear);
     rig.shell.update(&mut rig.cx, |_, cx| cx.notify());
     rig.cx.update(|w, cx| w.draw(cx).clear(cx));
-    let listener = REGISTERED
-        .with_borrow(|r| r.get("latest").cloned())
-        .expect("registered listener");
-    rig.cx.update(|w, cx| listener(None, w, cx));
+    let registered = REGISTERED
+        .with_borrow(|r| r.get("latest").and_then(std::rc::Weak::upgrade))
+        .expect("listener registered with GPUI");
+    assert_eq!(registered.action, accesskit::Action::Click);
+    rig.cx.update(|w, cx| (registered.listener)(None, w, cx));
+    drop(registered);
     rig.paint();
     rig.lands_with_context(24);
     assert_eq!(
