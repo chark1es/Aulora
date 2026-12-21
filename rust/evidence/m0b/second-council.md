@@ -87,3 +87,7 @@ The previous `760470d3` pair is archived as
 other attempts.
 
 These are local diagnostics. Checkpoint B requires reference hardware.
+
+The [operator-log series](operator-log.md) superseded this build with
+no qualifying pair, so the Mira 3 and Theo 3 pair stays in the top-level
+directories with its tree record, as historical captures.

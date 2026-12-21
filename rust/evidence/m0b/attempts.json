@@ -2064,5 +2064,135 @@
       "median_p95_ms": 126.283856,
       "tree": "831e79c98f1acf90a13fadcf2514c68a6714614c"
     }
+  },
+  "9f5ab14a270ddfb849b679a4d55329b43ae00b91": {
+    "mira": {
+      "retained": 1,
+      "attempts": [
+        {
+          "attempt": 1,
+          "complete": true,
+          "extra_retries": 0,
+          "p95": 132.695917,
+          "warned": false,
+          "contended": false,
+          "ready": true,
+          "gate": "2d513e6334e24cf0c6ff59b2e6a30ddd7a20aacbd56ad75ec1dc2e81d01c3afc",
+          "cargo": "f46b5c62d2684dddc8233a697a303548bf3647d244975665369633c670476abd"
+        },
+        {
+          "attempt": 2,
+          "complete": true,
+          "extra_retries": 0,
+          "p95": 135.591724,
+          "warned": false,
+          "contended": true,
+          "ready": true,
+          "gate": "78b340422a1c00c1ef0f3589589d096c773d63d57430279a7155123442696d30",
+          "cargo": "f46b5c62d2684dddc8233a697a303548bf3647d244975665369633c670476abd"
+        },
+        {
+          "attempt": 3,
+          "complete": true,
+          "extra_retries": 38,
+          "p95": 388.242959,
+          "warned": false,
+          "contended": true,
+          "ready": true,
+          "gate": "6686b1051b63cc34fbae72d482cca9c3d8c1846da9588a6704a098f8d7984566",
+          "cargo": "f46b5c62d2684dddc8233a697a303548bf3647d244975665369633c670476abd"
+        }
+      ],
+      "completed": 3,
+      "total": 3,
+      "p95_ms": [
+        132.695917,
+        135.591724,
+        388.242959
+      ],
+      "median_p95_ms": 135.591724
+    },
+    "theo": {
+      "retained": null,
+      "attempts": [
+        {
+          "attempt": 1,
+          "complete": true,
+          "extra_retries": 0,
+          "p95": 124.837627,
+          "warned": true,
+          "contended": false,
+          "ready": true,
+          "gate": "1d4181611d5d3df6b095f100e486f11230c374aa80536a5310afb853333a2564",
+          "cargo": "f46b5c62d2684dddc8233a697a303548bf3647d244975665369633c670476abd"
+        },
+        {
+          "attempt": 2,
+          "complete": true,
+          "extra_retries": 0,
+          "p95": 126.8469,
+          "warned": true,
+          "contended": false,
+          "ready": true,
+          "gate": "c137b499ea3db954fe998a43ea5e950539597ba1357a5ac133ec0a3aa4b6bb33",
+          "cargo": "f46b5c62d2684dddc8233a697a303548bf3647d244975665369633c670476abd"
+        },
+        {
+          "attempt": 3,
+          "complete": true,
+          "extra_retries": 0,
+          "p95": 135.675937,
+          "warned": false,
+          "contended": true,
+          "ready": true,
+          "gate": "0a92edbc8129a8f8df284e68c473b860c4254ed48f2e03f4d2cdcca848b04f69",
+          "cargo": "f46b5c62d2684dddc8233a697a303548bf3647d244975665369633c670476abd"
+        },
+        {
+          "attempt": 4,
+          "complete": true,
+          "extra_retries": 0,
+          "p95": 143.449428,
+          "warned": true,
+          "contended": false,
+          "ready": true,
+          "gate": "7e408b872d1567eb7904e0253e73aa7839a694f14b9b7f135ff32f937094f6b6",
+          "cargo": "f46b5c62d2684dddc8233a697a303548bf3647d244975665369633c670476abd"
+        },
+        {
+          "attempt": 5,
+          "complete": true,
+          "extra_retries": 0,
+          "p95": 205.390435,
+          "warned": false,
+          "contended": true,
+          "ready": true,
+          "gate": "7f12650b971d19e6ca6ffb1c8fd4e2b2fa78bca7f0cdf6b29b42b0f77427ee6b",
+          "cargo": "f46b5c62d2684dddc8233a697a303548bf3647d244975665369633c670476abd"
+        },
+        {
+          "attempt": 6,
+          "complete": true,
+          "extra_retries": 98,
+          "p95": 1360.596018,
+          "warned": false,
+          "contended": true,
+          "ready": true,
+          "gate": "3cec5a365f20681b025f9c4b54fcdc1312345dafb8cf8ab0a26489f3076a93d7",
+          "cargo": "f46b5c62d2684dddc8233a697a303548bf3647d244975665369633c670476abd"
+        }
+      ],
+      "completed": 6,
+      "total": 6,
+      "p95_ms": [
+        124.837627,
+        126.8469,
+        135.675937,
+        143.449428,
+        205.390435,
+        1360.596018
+      ],
+      "median_p95_ms": 139.5626825
+    }
   }
 }

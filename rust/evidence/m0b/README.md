@@ -1,12 +1,21 @@
 # M0b Linux diagnostics · 17–21 December 2026
 
-The [latest registered series](second-council.md) covers build `1d2dd34b`,
-the end of the second PR #146 council round. Trial 3 was the first clean
-capture in both directions, so each completed 3 of 3 attempts and Mira
-trial 3 and Theo trial 3 form a new retained pair in the top-level
-sender directories. No launch failed before the gate. Strict
-verification passes with and without `--require-retained`. The previous
-`760470d3` pair is archived under `supplemental/760470d3`.
+The [latest registered series](operator-log.md) covers build `9f5ab14a`,
+which only tracks operator logs and admits the 9968cb8c log. Mira
+completed 3 of 3 attempts with trial 1 clean. Theo completed 6 of 6
+with no clean capture, so this build has no qualifying pair. Strict
+verification passes without `--require-retained` and fails with it.
+The `1d2dd34b` pair stays in the top-level sender directories as
+historical captures.
+
+The [second council-round series](second-council.md) covers build
+`1d2dd34b`, the end of the second PR #146 council round. Trial 3 was the
+first clean capture in both directions, so each completed 3 of 3
+attempts and Mira trial 3 and Theo trial 3 form the retained pair in the
+top-level sender directories. No launch failed before the gate. Strict
+verification passed with and without `--require-retained` while it was
+current. The previous `760470d3` pair is archived under
+`supplemental/760470d3`.
 
 The [council-round series](council.md) covers build `9968cb8c`, the
 end of the PR #146 council round. Both directions completed 6 of 8
@@ -550,7 +559,7 @@ either directory must fall within the single span in which `1d2dd34b`
 is current. The [runbook](../../m0b/README.md) describes the rule. Run
 `python -B m0b/provenance.py --build --verify --strict` from rust/ on the capture
 host with full Git history to verify the traces and executables. Adding
-`--require-retained` passes while `1d2dd34b` stays the current build.
+`--require-retained` passed while `1d2dd34b` was the current build.
 These are local diagnostics, so a dedicated runner is still needed for
 Checkpoint B.
 See the [runbook](../../server/README.md) for capture and reference checks.
