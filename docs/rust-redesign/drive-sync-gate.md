@@ -1,6 +1,6 @@
 # Drive sync entry gate · closure proposal
 
-**Status · proposal for council review, 21 December 2026.** This document answers the two open items of the [Drive sync entry gate](architecture.md#drive-sync-entry-gate). It does not close the gate. Only a recorded three-model council acceptance does.
+**Status · proposal for council review, 21 December 2026.** This document answers the two open items of the [Drive sync entry gate](architecture.md#drive-sync-entry-gate). It does not close the gate. Only a recorded three-model council acceptance does. The [owner decisions of 21 December 2026](#owner-decisions-21-december-2026) are applied here and in the plan. The council's three questions stay open.
 
 It keeps the settled parts of the plan: [D16 steps 3–6](architecture.md#d16-local-only-push) and the later-head result in [fixture (d)](architecture.md#reproducible-evidence). The rules below say what evidence those steps accept. Gap names G1–G8 and fault fixtures F1–F8 are those in [Gap reasons and fault fixtures](architecture.md#gap-reasons-and-fault-fixtures).
 
@@ -9,7 +9,7 @@ Every Drive claim cites the Drive API v3 documentation, read on 21 December 2026
 ## Summary
 
 - **D16.** Commit is proven only by a completion response from the push's own upload session that names a new head revision with matching MD5 and size. The rules establish interval membership with set differences between two snapshots, each bracketed by file `version`, not with timestamps or page order. Revision `modifiedTime` only orders members whose membership is already proven, and only when the values differ. A tie or a contradiction becomes G7. A completed session that does not identify U, an expired session or a status query that cannot be resolved becomes G8. The [case table](#d16-case-table) classifies 40 cases.
-- **D17.** Drive v3 offers no evidence that excludes a concurrent external pin. It has no conditional write, no `etag` on revisions, no pin-owner field, and the update response shows only the state after the update. **Every live pin Aulora makes is permanently ineligible for deletion.** `owned` can exist only in the synthetic adapter. The [retention test](#retention-test) checks that live Aulora never deletes a revision.
+- **D17.** Drive v3 offers no evidence that excludes a concurrent external pin. It has no conditional write, no `etag` on revisions, no pin-owner field, and the update response shows only the state after the update. **Every live pin Aulora makes is permanently ineligible for deletion.** `owned` can exist only in the synthetic adapter. The [retention test](#retention-test) checks that live Aulora never deletes a revision. The owner accepted permanent pins, with captures only below 180 pinned revisions.
 
 ## Drive behaviour relied on
 
@@ -184,7 +184,9 @@ D17 needs proof that Aulora changed B from unpinned to pinned, and that no exter
    - `owned`: exists only in the synthetic adapter with injected proof. It cannot be reached on live grants.
 2. **Persistence.** Keep the state across restarts, unlink, relink, disconnect and reconnect. Never promote it by retry or inference, as the plan already requires.
 3. **Cleanup.** The D17 cleanup job's ownership check fails for every live pin, so the job never calls `revisions.delete` on live grants. The live provider adapter should expose no revision delete for D17 at all, which makes the rule structural.
-4. **Capacity.** Every live Aulora pin occupies a slot and counts against storage for good (facts B and L). The 200-pin limit then ends captures with G5, without evicting anything. The pin limit has no documented error (fact V), so G5 is decided from Aulora's count.
+4. **Capacity.** Every live Aulora pin occupies a slot and counts against storage for good (facts B and L). The owner accepted this on 21 December 2026.
+5. **Headroom.** Capture only while the latest complete revision listing shows fewer than 180 revisions with `keepForever=true`, which leaves 20 slots for Drive users. At 180 or more, record G5 with reason `pin-headroom`, send no pin request and notify the editor. A Drive user can pin between Aulora's count and its pin request and push the count past 180. That is acceptable. Drive documents no error for its 200-pin limit (fact V). After any failed pin request, Aulora rereads the listing: 200 or more pinned revisions means G5 with reason `pin-limit`, otherwise G3. Nothing is ever evicted.
+6. **Disclosure.** Before linking, disclose that each capture permanently keeps one old Drive version pinned, using one of the file's 200 pin slots and its Drive storage, and that Aulora keeps its own copy and never removes versions from Drive history.
 
 ### Affected paths
 
@@ -208,7 +210,9 @@ Run on live grants in M0f for both drive types, and on the synthetic adapter in 
 | RT2 · Lost acknowledgement | As in the existing fixture (f). | As RT1, with reason `lost-ack`. |
 | RT3 · Acknowledged update loses the race to an external pin | As in the existing fixture (f). | As RT1. |
 | RT4 · Pinned before intent | A second account pins B first. | `external`. No intent is written. Same retention. |
-| RT5 · Capacity | Fill 200 slots: Aulora's own pins in M0d, plus harness pins on a disposable live file in M0f. Then race another capture. | G5. Zero deletes. Every pin is still there. |
+| RT5a · Headroom boundary | Prepare 179 pinned revisions (harness pins on a disposable live file in M0f) and capture B. Then capture B′ at 180. | B: exactly one new pin, count 180. B′: G5 `pin-headroom`, no pin request, editor notified, gap recorded. Zero deletes. |
+| RT5b · Concurrent Drive pin | At 179, a Drive user pins another revision between Aulora's count and its pin request. | Aulora's pin succeeds and the count reaches 181. No gap and no deletion. The next capture is G5 `pin-headroom`. |
+| RT5c · Drive limit | Synthetic: Aulora counts 179, then the adapter refuses the pin with an undocumented error at 200 pinned. | Reread shows 200: G5 `pin-limit`, editor notified, no eviction. |
 | RT6 · Unlink and relink | Unlink after RT1, then relink. | Same pins, same states and the same count. |
 | RT7 · Synthetic proof only | Inject `owned` together with the other three D17 conditions and non-head status. | Only that revision is deleted, and capacity refreshes once. This confirms ownership is the only remaining barrier. It never runs live. |
 
@@ -298,6 +302,7 @@ The shared drive uses its own log, with `driveId=syn-sd-01` and its own start to
 | a | `revisions.get` returns `{"id":"md-r1602","keepForever":false}`. Intent persisted. `PATCH …/revisions/md-r1602` with `{"keepForever":true}` returns `200 {"id":"md-r1602","keepForever":true}`. | `unattributed/acked-unproven`. Capture proceeds. After resolution, cleanup fails the ownership check, so zero deletes and one slot stays occupied. |
 | b | First read returns `{"keepForever":true}` | `external`. Reused, no intent, no deletion |
 | c | Intent persisted, then the update response is lost. Reread returns `true`. | `unattributed/lost-ack`. Kept. |
+| d | The listing shows 180 revisions with `keepForever=true` and B `md-r1603` unpinned | G5 `pin-headroom`. No `revisions.update`. Editor notified and gap recorded with the count. |
 
 On a shared drive the revision calls are identical and carry no `supportsAllDrives` (fact T). Revision access needs `writer` or above (fact M), and storage counts against the organization's pool (fact U).
 
@@ -309,11 +314,11 @@ On a shared drive the revision calls are identical and carry no `supportsAllDriv
 | --- | --- | --- | --- |
 | Sync 1 · Ordinary sync | Synthetic and live | As in the plan. No pin writes. | Existing |
 | (a) Production capture | Synthetic and live | 10/10 exact captures. Every race with h_a = U meets I2 with no gap. Report separately any race where the head moved before S_a (I7, I8). | Existing, expectation stated |
-| (b) F1–F8 | Synthetic, plus the live injection already planned | 8/8. F1 maps to I15, F2 to I16, F3–F6 to I20, F7 to I12, and F8 to K4 or K7. | Existing |
+| (b) F1–F8 | Synthetic, plus the live injection already planned | 8/8. F1 maps to I15, F2 to I16, F3–F6 to I20, F7 to I12, and F8 to K4 or K7. F5 now fills 180 slots and expects `pin-headroom`. | Existing, F5 amended |
 | (c) Independent history | Live | Unchanged | Existing |
 | (d) Later head | Synthetic and live | I7 under A1. If A1 is rejected, the same graph plus G7 for B's placement. | Settled. Classification only. |
 | (e) Consecutive pushes | Synthetic and live | B₂ off B₁ requires distinct times (I3) under A1. Otherwise G7 with B₁ and B₂ as siblings off P₁. | Existing, expectation stated |
-| (f) D17 | Synthetic and live | Existing checks plus RT1–RT7. Live: zero Aulora `revisions.delete` calls in any run. | Amended |
+| (f) D17 | Synthetic and live | Existing checks plus RT1–RT7, including the 179/180 boundary (RT5a), a concurrent Drive pin (RT5b) and the Drive limit (RT5c). Verify the permanent-pin disclosure. Live: zero Aulora `revisions.delete` calls in any run. | Amended |
 | (g) Delivery | Synthetic and live | Unchanged | Existing |
 | 3 · Pre-push divergence and 4 · Access | Synthetic and live | Unchanged. Copy uploads apply R1–R22 against the copy head. | Existing |
 | (h) Times | Synthetic | Ex2 a–c and I8 give exactly the stated gaps and branches | **New** |
@@ -324,6 +329,19 @@ On a shared drive the revision calls are identical and carry no `supportsAllDriv
 | (m) Undocumented behaviour | Live, measurement only | Record whether a 200 or 201 status reply carries a body (A5). Record whether a completion body ever names a later head (A4). Record whether a pin changes revision `modifiedTime` or file `version` (A7), and whether resume after 308 creates one revision (A6). Results inform the council. They neither pass nor fail M0f, and no rule changes without a new review. | **New** |
 
 The plan's 8/8 gap requirement is unchanged. Fixtures (h)–(m) add gap instances, not gap reasons.
+
+## Owner decisions · 21 December 2026
+
+1. **Permanent pins accepted.** A capture permanently uses one pin slot and its storage. With no slot available, capture fails as G5, the editor is notified and the gap is recorded.
+2. **D17 wording amended.** The deletion rule applies only to synthetic fixtures with proven ownership. Live grants cannot prove pin ownership, so Aulora never deletes or unpins Drive revisions on live grants. The link-time disclosure now says each capture permanently keeps one old Drive version pinned, using one of the file's 200 pin slots and its Drive storage, and that Aulora keeps its own copy and never removes versions from Drive history.
+3. **Pin headroom.** Capture only below 180 pinned revisions (rule 5 of the ineligibility rule). Fixtures RT5a–RT5c and Ex7 d cover it.
+4. **Shared-drive Changes parameter.** Send `includeItemsFromAllDrives=true` with `driveId` and `supportsAllDrives=true`. See [corrections to the plan](#corrections-to-the-plan).
+
+## Corrections to the plan
+
+| Plan text | Correction | Source |
+| --- | --- | --- |
+| [Discovery](architecture.md#two-way-drive-sync) named `driveId` and `supportsAllDrives=true` for shared-drive `changes.list` | Add `includeItemsFromAllDrives=true`. The documented shared-drive mode combines it with `driveId`. Behaviour without it is undocumented. The M0f trace now asserts it. | [Shared drive support][sd] |
 
 ## Council decisions requested
 
@@ -345,10 +363,9 @@ The plan's 8/8 gap requirement is unchanged. Fixtures (h)–(m) add gap instance
 | A8 | Revision list order, and omission only at the old end | Fact H implies old-end omission. Order is unstated. | Only the first entry is used (R9). Other omission modes are a disclosed residual risk. |
 | A9 | Whether `Change.file` shows the state at the change or the current state | Fact R | Treated as an observation at fetch time, ordered by `version` (R17) |
 | A10 | Revision methods on shared drives work without `supportsAllDrives` | Fact T. The parameter is absent. | Already verified live in M0f traces |
-| A11 | The error returned at the 200-pin limit | Fact V | G5 is decided from Aulora's own count |
+| A11 | The error returned at the 200-pin limit | Fact V | A failed pin is classified by rereading the listing: G5 `pin-limit` at 200 or more pinned, otherwise G3 |
 | A12 | Whether the head revision can be deleted while older revisions remain | Fact F names only the last remaining revision | Aulora never deletes the head and, under this proposal, nothing live at all |
 | A13 | How much `version` grows per change | Fact K states monotonic growth only | Only equality and order are used |
-| A14 | `changes.list` behaviour with `driveId` but without `includeItemsFromAllDrives=true` | Fact T documents only the combination with `true` | Recommend sending `includeItemsFromAllDrives=true` with `driveId`. The plan currently names only `driveId` and `supportsAllDrives=true`. |
 
 ## Sources
 
