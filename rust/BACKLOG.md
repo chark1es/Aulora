@@ -55,3 +55,7 @@ The owner made this decision on 16 December 2026.
 - (Opus) CI installs only Rust 1.100.0, so `test_cargo_ignores_toolchain_override` never exercises a second toolchain. The absolute path pins the compiler and the Cargo-level `profile-rustflags` test checks that protection.
 - (DeepSeek) `build.json` has no schema version, so older manifests get a generic “differs” error. Verification still rejects them and binds each manifest to its revision.
 - (Astra) (Opus) A writer racing the pre-launch hash check and execution would have to guess a fresh path inside a private `0700` directory. Such interference falls outside the honest-operator model.
+
+### M0b substitution check
+
+- (Astra) (DeepSeek) (Opus) Add an M0b unit test that runs the [vps3 substitution](evidence/substitutions/vps3/README.md) verification command against `evidence/substitutions/vps3/m0b`, so changes to `verify_series` or `verify_setup_logs` cannot silently break it.

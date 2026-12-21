@@ -1,10 +1,13 @@
-# Dedicated-runner substitution · vps3 · 21 December 2026
+# Single-machine substitution · vps3 · 21 December 2026
 
 This is a **recorded substitution** under the
 [M0 work packages](../../../../docs/rust-redesign/architecture.md#m0-work-packages)
-rule. The owner asked for M0b numbers from a dedicated machine instead of the
-shared 14-core WSL host that produced every [registered series](../../m0b/README.md).
+rule. The owner asked for M0b numbers from a separate machine, single-tenant
+as far as visible, instead of the shared 14-core WSL host that produced every
+[registered series](../../m0b/README.md).
 **It is not Checkpoint B evidence and cannot qualify Checkpoint B.**
+vps3 substitutes for no reference machine, and no targets are rebaselined
+for it. It is recorded after the fact, as a diagnostic.
 Checkpoint B still needs six directed pairs across real Mac, Windows and
 Linux desktops, each within 1 ms of a wired-LAN Host.
 
@@ -155,30 +158,23 @@ Delivery-to-paint p95 was 359.33–386.00 ms and paint-to-screen p95 was
 `17d219bc` series. Peak load during capture was 4.67–6.81, which is
 1.2–1.7 per CPU.
 
-The contention comes from the workload itself. No other workload was
-visible: the load was 0.47 when the plan was fixed and CPUs 0 and 1 were
-idle at every admission. Two
+The likely explanation is that the workload saturated the machine. The
+guest's own load peaked at 4.67–6.81 on four CPUs, while it was 0.47 when
+the plan was fixed. CPUs 0 and 1 were effectively idle at every admission,
+at most 0.018 busy CPUs, well under the 1.2 limit. No other workload was
+visible inside the guest. CPU steal time and other guests on the
+hypervisor were not sampled, so they cannot be ruled out. Two
 lavapipe-rendered GPUI desktops (`LP_NUM_THREADS=2` each), their Xvfb
 screens, axum, PostgreSQL and the Python proxy, observer and samplers
-need more than four CPUs. So on a 4-vCPU machine this all-in-one topology
-measures CPU starvation, not delivery latency. The figures are consistent
+likely need more than four CPUs. If so, on a 4-vCPU machine this all-in-one
+topology measures CPU starvation, not delivery latency. The figures are consistent
 with the [open M0b rendering risk](../../../../docs/rust-redesign/architecture.md#open-m0b-product-risk-from-rendering-under-cpu-load)
 under CPU load. They say nothing about a 4-vCPU Host serving desktops
-over a LAN. A meaningful dedicated-runner series on one machine needs
+over a LAN. A meaningful single-machine series likely needs
 substantially more cores than the Host spec. The reference run needs
 separate desktops.
 
 ## M0c diagnostic
 
-After the M0b series, the [Identity-100 diagnostic](../../../m0c/README.md) ran
-once on vps3 at the same build. It used Python 3.12.16, bun 1.4.4, Node.js
-22.23.4, Docker Compose v5.7.1 (the Compose v2 plugin line), Debian's
-libfaketime 0.9.10 (`libfaketimeMT.so.1`) and a locked release importer.
-The run passed: 100 identities (60 local, 40 linked, 2 owners), 21 bans,
-11 factors, 104 bodies, 50 files, 77 memberships, zero duplicates and
-target sessions, 200 policy matches, interruption at cursor 50 with both
-changed-input probes rejected there, and the 15 M0c unit tests passed.
-The [committed diagnostic](../../m0c/README.md) is still the reviewed WSL run.
-The vps3 archive was not copied there, because the runbook asks for review
-before a diagnostic replaces it. Like every local diagnostic, it cannot
-qualify Checkpoint B.
+An unarchived, unreviewed local [M0c diagnostic](../../../m0c/README.md) run
+was made on vps3 at the same build. It is not evidence.

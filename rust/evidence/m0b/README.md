@@ -11,7 +11,8 @@ Strict verification passes with and without `--require-retained`. The
 `a24b916e` pair is archived under `supplemental/a24b916e`.
 
 A [recorded substitution](../substitutions/vps3/README.md) ran the same
-build and procedure on a dedicated 4-vCPU Debian 13 VM. Every trial there
+build and procedure on a 4-vCPU Debian 13 VM, single-tenant as far as
+visible. Every trial there
 was contended, so it has no clean capture. It is kept outside this ledger
 and provenance and is not Checkpoint B evidence.
 
