@@ -30,16 +30,19 @@ series stopped there.
 - **Theo** completed 3/3, median p95 100.504424 ms. Trial 1 is the first
   clean capture at 100.504424 ms.
 
-**This build has a qualifying pair.** Mira trial 2 and Theo trial 1 now
-form the top-level [Mira](mira/report.json) and [Theo](theo/report.json)
-captures. Their trees `39c01845` and `6f361577` are recorded under
-`9c594d1a` in the [ledger](attempts.json), which records all six attempts.
+**This build has a qualifying pair.** Mira trial 2 and Theo trial 1
+formed the top-level captures until `760470d3`, and are now archived as
+[Mira](supplemental/9c594d1a/mira/2/report.json) and
+[Theo](supplemental/9c594d1a/theo/1/report.json). Their trees `39c01845`
+and `6f361577` were recorded under `9c594d1a` in the
+[ledger](attempts.json), which records all six attempts, until the tree
+record moved to `760470d3` with the new pair.
 
 | Sender | Trial | Gate samples | Gate seconds | Admitted load | Remote p95 (ms) | Warning / contended intervals | Outcome |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
 | Mira | [1](supplemental/9c594d1a/mira/1/gate.json) | 31 | 160.00 | — | — | — | HostBusy |
-| Theo | [1](theo/report.json) | 1 | 5.00 | 5.00 | 100.504424 | 0 / 0 | Retained |
-| Mira | [2](mira/report.json) | 1 | 5.00 | 3.48 | 98.689149 | 0 / 0 | Retained |
+| Theo | [1](supplemental/9c594d1a/theo/1/report.json) | 1 | 5.00 | 5.00 | 100.504424 | 0 / 0 | Retained |
+| Mira | [2](supplemental/9c594d1a/mira/2/report.json) | 1 | 5.00 | 3.48 | 98.689149 | 0 / 0 | Retained |
 | Theo | [2](supplemental/9c594d1a/theo/2/report.json) | 1 | 5.00 | 3.88 | 103.655636 | 0 / 0 | Clean |
 | Mira | [3](supplemental/9c594d1a/mira/3/report.json) | 1 | 5.00 | 2.98 | 100.898155 | 0 / 0 | Clean |
 | Theo | [3](supplemental/9c594d1a/theo/3/report.json) | 1 | 5.00 | 3.09 | 98.210851 | 0 / 0 | Clean |
@@ -96,3 +99,8 @@ therefore measure different host conditions. They do not show whether
 the client got faster.
 
 These are local diagnostics. Checkpoint B requires reference hardware.
+
+The [jump-control series](jump-control.md) retained a new pair on
+`760470d3` and archived this one as
+[Mira 2](supplemental/9c594d1a/mira/2/traces.zip) and
+[Theo 1](supplemental/9c594d1a/theo/1/traces.zip).

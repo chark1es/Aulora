@@ -1,16 +1,17 @@
 # M0b Linux diagnostics · 17–20 December 2026
 
-**The next series is deferred to the end of PR #146.** From `e2e2a8f2`,
-later builds change `crates` and `licenses` for the 20 December refiner
-defects 9–14 and the owner's decisions on them. To save build time and
-host load, the owner decided to record M0b once, after the next refiner
-pass lands, instead of on each round. Until then `current.txt`,
-`inputs.txt` and the retained pair stay on `9c594d1a`, and
-`m0b/provenance.py --verify --strict` reports stale inputs. No attempt
-ran on these builds. An operator script for `a4a74c66` was stopped while
-it waited for its 23:00 start, before its first trial.
+The [latest registered series](jump-control.md) covers build `760470d3`,
+the end of the PR #146 code rounds. It carries the 20 December
+reading-rule fixes and the 21 December jump-control fixes. The owner had
+deferred M0b from `e2e2a8f2` to this point, so no series ran on the
+builds in between. Both directions completed 6/6. Trials 1–5 in each
+direction were contended, and trial 6 was the first clean capture in
+both, so Mira trial 6 and Theo trial 6 form a new retained pair in the
+top-level sender directories. Strict verification passes with and
+without `--require-retained`. The previous `9c594d1a` pair is archived
+under `supplemental/9c594d1a`.
 
-The [latest registered series](reading-rule.md) covers build `9c594d1a`,
+The [reading-rule series](reading-rule.md) covers build `9c594d1a`,
 which carries the paint-based reading rule and the retained-pair merge
 fix. Mira completed 2/3 and Theo 3/3. Mira trial 1 was rejected as
 `HostBusy`. Every completed trial was clean, so Mira trial 2 and Theo
@@ -523,15 +524,15 @@ and displays per subscriber. Six observer denials yielded no channel data.
 After each capture, a fresh connection resumed at 999, rejected a negative
 cursor and denied live access and replay after grant revocation.
 
-The retained `9c594d1a` [Mira manifest](mira/build.json) and [Theo manifest](theo/build.json)
+The retained `760470d3` [Mira manifest](mira/build.json) and [Theo manifest](theo/build.json)
 bind the sanitized evidence to the same Cargo executable digests. The
-`9c594d1a` ledger entries record both directories' Git trees. Verification
+`760470d3` ledger entries record both directories' Git trees. Verification
 requires HEAD to hold those trees. With full history every change to
-either directory must fall within the single span in which `9c594d1a`
+either directory must fall within the single span in which `760470d3`
 is current. The [runbook](../../m0b/README.md) describes the rule. Run
 `python -B m0b/provenance.py --build --verify --strict` from rust/ on the capture
 host with full Git history to verify the traces and executables. Adding
-`--require-retained` passes while `9c594d1a` stays the current build.
+`--require-retained` passes while `760470d3` stays the current build.
 These are local diagnostics, so a dedicated runner is still needed for
 Checkpoint B.
 See the [runbook](../../server/README.md) for capture and reference checks.
