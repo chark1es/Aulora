@@ -1,6 +1,15 @@
-# M0b Linux diagnostics · 17–20 December 2026
+# M0b Linux diagnostics · 17–21 December 2026
 
-The [latest registered series](jump-control.md) covers build `760470d3`,
+The [latest registered series](council.md) covers build `9968cb8c`, the
+end of the PR #146 council round. Both directions completed 6/6, and
+every trial had warning or contended intervals, so this build has no
+qualifying pair. Strict verification passes without `--require-retained`
+and fails with it. An earlier launch without the staged Xvfb on `PATH`
+failed four times before any gate sample. The series note records it.
+The `760470d3` pair stays in the top-level sender directories as
+historical captures.
+
+The [jump-control series](jump-control.md) covers build `760470d3`,
 the end of the PR #146 code rounds. It carries the 20 December
 reading-rule fixes and the 21 December jump-control fixes. The owner had
 deferred M0b from `e2e2a8f2` to this point, so no series ran on the
