@@ -1753,3 +1753,70 @@ On `3af1b00c` with a clean tree:
 - Then the probe file was deleted and `chat/live/tests/read_state.rs` was restored with `git checkout`. `git status` was clean afterwards.
 - R4, R5, R6 and R8 were read against the code and against GPUI 0.3.0's `ListState` in the Cargo registry. No screen reader was run.
 - The full suite and `m0b/provenance.py` were not run, because no Rust file changed. This pass created no files in `/tmp`.
+
+## Resolution of the final council re-check and defect 25, 24 December 2026
+
+The final council re-check (Astra and DeepSeek. Opus approved) and the design-refiner pass above found the items below. This round resolves them. Paths are relative to `rust/` unless they start with `chat/`, which is under `rust/crates/ui-gpui/src/`. Commits: `ba118cb8` (GPUI), `e47540dd` (provenance), `0ca7ed4c` (inputs pin), `a24b916e` (GPUI evidence), `395a774d` (first M0b series), `84b9e276` (a test scope fix), `f8ff2ce8` (second M0b series) and the commit that adds this section.
+
+| Item | Status | Change | Regression tests |
+|---|---|---|---|
+| M1, setup failures were classified from missing files, and the log was checked one way only | Fixed | `run.py` prints `M0B phase setup`, `gate` and `capture` before each phase starts, and `M0B failure <name>` on failure (`m0b/run.py:253-282`). The committed operator [`m0b/series.sh`](../../rust/m0b/series.sh) logs each end line with exit status, last phase and failure, and the log is committed as `xvfb/<build>/operator.log` for every series. `reconcile` (`m0b/provenance.py:335`) matches the log and the registered attempts both ways by sender, number and outcome (`logged_as`, `:318`). `logged_attempts` (`:278`) requires the plan first, one attempt at a time numbered from 1, and nothing after the final count. Every series after `1dc6de78` must keep its whole log (`UNLOGGED_SERIES`, `:261`). The 9968cb8c first-launch log accounts for its setup failures alone (`SETUP_ONLY_LOGS`, `:271`). `verify_series_history` (`m0b/spans.py:362`) walks each build's span, the current one through HEAD: no commit may remove, renumber, reclassify or edit a committed trial or setup directory, change a committed ledger row or recorded tree, or rewrite the log (`appended`, `:322`). Across all history a setup path holds only `cargo.json`, `failure.txt` and the log (`only_setup_files`, `:355`). `af47d8c4`, which registered the 9968cb8c failures by renumbering before this rule, is exempted by full SHA (`RENUMBERED`, `provenance.py:268`). No existing check was removed. | `test_deleting_and_renumbering_logged_setup_failures_fails` (Astra's case on a copy of the real 9968cb8c series), `test_relabelled_setup_failure_fails`, `test_fabricated_setup_record_fails`, `test_measured_trial_logged_as_complete_cannot_become_setup`, `test_a_whole_log_is_required_from_now_on`, and in scripted repositories `test_moved_measured_trial_fails` (DeepSeek's case), `test_measured_files_on_a_setup_path_fail_even_after_removal`, `test_fabricated_setup_record_inserted_in_history_fails`, `test_edited_setup_record_fails` and the positive control `test_legitimate_append_passes` (`m0b/test_spans.py:217-407`) |
+| M2, a hidden timeline's Page Up requested frames forever | Fixed | A timeline records whether a layout drew its rows (`drawn`, `chat/timeline.rs:24`), set by the list's row callback (`chat/channel.rs:238`, `mark_drawn`, `chat/timeline/paging.rs:197`). An estimate clears it (`:160`). `settle_page` (`:171`) advances only after a real layout, so a view behind another tab keeps its Page Up waiting. Frames are requested only from that layout, once per frame. `settle_pages` (`:223`) no longer requests them. | `a_page_up_behind_another_tab_waits_without_frames` (`chat/live/tests/read_state/paging.rs:338`): six hidden frames request nothing and keep the estimate. On return the page lands below where it started, frames stop, and focus is in view. |
+| M3, Page Down at the end | Fixed | `height` restores the previous anchor, including the end anchor (`chat/timeline/paging.rs:38-47`), so no caller can leave the list at the start of a measured row. `show_end` (`:100`) scrolls to the end as the final state and focuses the last row. The other callers (`page_below`, `page_above`, `estimate`, `first_in_view`, `settle_page`) each end with their own scroll or measure only, so the restore is the only change they need. | `page_down_at_the_end_stays_at_the_end_on_the_last_row` (`paging.rs:234`): four presses at the end, a step from just above the end, and measuring rows at the end anchor |
+| Defect 25, Page Up moved focus twice | Fixed | While a Page Up waits, `page` returns the row that already has focus (`chat/timeline/paging.rs:85`), and a re-estimate moves nothing. `settle_pages` moves focus once when the page lands, with its existing guard. `reader.md` describes the one focus change and Page Down at the end. | `page_up_moves_focus_once_when_the_page_lands` (`paging.rs:269`): 100 rows with every fourth one a paragraph, focus sampled right after each press and after every frame |
+
+Each new test was run with its fix reverted on its own. Rust: with the anchor restore removed, the M3 test fails on the measured-anchor assertion. With the estimate row returned again, the defect 25 test fails on the first press ("moved focus [99, 85, 88]"). With one frame counted as a layout and pending pages requesting frames again, the M2 test fails ("hidden frame 0 requested another", 2). With all three reverted to `4bd3421d`'s implementation, all three fail. The M3 scenario itself does not reproduce through `page()` on GPUI 0.3.0. After `scroll_to_end()`, `top()` returns `(len, 0)`, so `first_in_view` returns the last row without measuring. The four end presses therefore pass on the old code. Only the direct `height` assertion detects the anchor change. Python: with `verify_setup_logs` restored from `4bd3421d`, all five log tests fail. With `verify_series_history` disabled, all four history tests fail. With only the append rule disabled, the moved, inserted and edited tests fail, and the allowlist alone still catches the measured-files test. With only the allowlist disabled, the measured-files test fails. The positive control passes in every variant. On a first try the defect 25 and M3 tests passed on the old code. The first sampled focus only after a frame, and the second relied on the page path. Both were tightened before the revert runs above.
+
+### Evidence
+
+`0ca7ed4c` re-pins the qualification inputs at `ba118cb8` for `reader.md`. `a24b916e` refreshes `gpui.txt` for build and inputs `ba118cb8`: 90 scripted live Design cases, up from 87. Manifest, tab-stop and popup counts are unchanged, and so are `controls.txt` and `focus.txt`. All three offline captures and all eight live captures were regenerated and match the checked-in PNGs byte for byte. No fixture other than `reader.md` changed. Lizard 1.26.1 with Codacy's limits flags nothing. `provenance.py` is 489 NLOC.
+
+### Checks for the resolution
+
+One consolidated pass ran at `a24b916e`, one step after another, reusing the existing build. These pass:
+
+- `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets --locked -- -D warnings`.
+- A single `cargo test --workspace --all-targets --locked`, with `M0B_TEST_DATABASE_URL` set to a fresh PostgreSQL 17.11 container: 197 passed, 0 failed and 5 ignored.
+- `recovery.py` and `faults.py`, each against its own database in that container. `faults.py` includes `server_retry_interleaving`.
+- The M0b unit tests (83), in a temporary Python 3.12.16 virtual environment.
+- `test_qualification` (101).
+- `qualification_inputs.py --verify` (inputs commit `ba118cb8`) and `baseline.py --verify` (D10 is still `0bd1208d`).
+- The M0c tests (15) and `m0c/run.py --verify`.
+- `cargo xtask license-drift` (788 packages, 34 component records, 69 asset files, no drift), `cargo deny check licenses`, and the license digest binding.
+- Lizard 1.26.1 with Codacy's limits, over the 133 Rust, Python and mockup-test files in Git.
+- `bun run docs:check` (106 public guides).
+
+After `395a774d` added the first series, one M0b unit test failed: `test_registered_setup_failures_are_verified` copied only the 9968cb8c records but verified the whole ledger, which now named `a24b916e` and required its log. `84b9e276` scopes it and `test_classification_follows_the_record_location` to the series they copy, with the same checks. That is an `m0b` change, so the series was recorded again. After it, the M0b unit tests (83) pass, Lizard passes on the changed file, and `docs:check` passes (108 public guides). No Rust file changed after the consolidated pass.
+
+### M0b series
+
+The plan was fixed before the first trial and is written at the top of `m0b/series.sh`. Senders alternated from Mira, with three attempts each and up to six for a direction without a clean capture. Every attempt counted, including setup failures. Before each start the operator waited up to 30 minutes for the load to fall to 6.5, and the gate alone decided admission. Before fixing the plan, `series.sh` checked that the staged Xvfb and xkbcomp resolve with their libraries. No launch or container setup failed in either series, and every attempt is registered with its whole operator log.
+
+**`a24b916e` (`395a774d`) has a qualifying pair.**
+
+| Sender | Trial | Admitted load | Remote p95 (ms) | Warning / contended | Extra retries | Peak load | Outcome |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Mira | 1 | 3.03 | 116.597165 | 1 / 0 | 0 | 4.33 | Warning |
+| Theo | 1 | 3.51 | 119.377847 | 0 / 1 | 0 | 5.07 | Contended |
+| Mira | 2 | 4.03 | 125.803921 | 1 / 0 | 0 | 5.01 | Warning |
+| Theo | 2 | 3.68 | 115.683672 | 0 / 0 | 0 | 5.14 | Retained |
+| Mira | 3 | 3.79 | 132.790868 | 0 / 0 | 0 | 4.76 | Retained |
+| Theo | 3 | 3.31 | 201.000163 | 15 / 11 | 0 | 8.61 | Contended |
+
+The median p95 was 125.80 ms for Mira and 119.38 ms for Theo. Mira 3 and Theo 2 became the top-level pair with trees `453dc926` and `713a7acc`, and the `1dc6de78` pair is archived as Mira 4 and Theo 5. Strict verification exited 0 at `395a774d` with and without `--require-retained` ([note](../../rust/evidence/m0b/final-recheck.md)).
+
+**`84b9e276` (`f8ff2ce8`) has no qualifying pair.** The host was busier. Four starts waited 30–60 s for the load, and peak loads reached 9.44.
+
+| Sender | Trial | Admitted load | Remote p95 (ms) | Warning / contended | Extra retries | Peak load | Outcome |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Mira | 1 | 3.96 | 169.27669 | 3 / 3 | 0 | 6.09 | Contended |
+| Theo | 1 | 5.37 | 160.092572 | 4 / 0 | 0 | 7.31 | Warning |
+| Mira | 2 | 5.80 | 201.926674 | 13 / 1 | 0 | 7.96 | Contended |
+| Theo | 2 | 4.63 | 152.808755 | 0 / 0 | 0 | 4.68 | Clean |
+| Mira | 3 | 4.63 | 193.768638 | 23 / 2 | 0 | 9.44 | Contended |
+| Theo | 3 | 5.14 | 129.528761 | 1 / 0 | 0 | 6.08 | Warning |
+| Mira | 4 | 5.71 | 148.820623 | 1 / 0 | 0 | 8.35 | Warning |
+| Mira | 5 | 5.84 | 195.587512 | 11 / 5 | 0 | 8.11 | Contended |
+| Mira | 6 | 5.39 | 189.546531 | 19 / 3 | 0 | 8.50 | Contended |
+
+Mira completed 6 of 6 with no clean capture (median 191.66 ms). Theo completed 3 of 3 with trial 2 clean (median 152.81 ms). The ledger records all nine attempts with no tree, and the `a24b916e` pair stays in the top-level directories as historical captures. The client code is the same on `a24b916e` and `84b9e276`. Only `m0b` tests differ. Strict verification at `f8ff2ce8` exits 0 without `--require-retained` and fails with it ("no qualifying pair for the current build"). The [series note](../../rust/evidence/m0b/scoped-tests.md) has the details. The local Mira diagnostic and the fresh-clone check at the final head are reported with the PR handoff.
