@@ -36,7 +36,7 @@ decision and no measurement. They were first moved aside unregistered.
 They are now registered as attempts 1 and 2 of each direction, as
 [setup failures](../../m0b/README.md#setup-failures). Their four
 directories are kept unchanged, each holding only `cargo.json` and
-`failure.txt`, in [xvfb/9968cb8c](xvfb/9968cb8c) with the first launch's
+`failure.txt`, in `xvfb/9968cb8c` with the first launch's
 [operator log](xvfb/9968cb8c/operator.log). Provenance checks each record
 against the build and the log. The operator was fixed and restarted at
 05:57 UTC under the same plan. Only the environment changed. The restart

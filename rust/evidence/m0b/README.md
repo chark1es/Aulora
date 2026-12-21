@@ -6,7 +6,7 @@ attempts, and every completed trial had warning or contended intervals,
 so this build has no qualifying pair. Attempts 1 and 2 in each direction
 came from an earlier launch without the staged Xvfb on `PATH`, which
 failed before any gate sample. They are registered as setup failures in
-[xvfb/9968cb8c](xvfb/9968cb8c) with that launch's operator log.
+`xvfb/9968cb8c` with that launch's [operator log](xvfb/9968cb8c/operator.log).
 The `760470d3` pair stays in the top-level sender directories as
 historical captures.
 
