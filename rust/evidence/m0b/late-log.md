@@ -32,11 +32,13 @@ captures, and each direction stopped there.
 - **Theo** completed 5 of 5 attempts, median p95 153.075662 ms. Trial 5
   is the first clean capture at 143.599245 ms.
 
-**This build has a qualifying pair.** Mira trial 4 and Theo trial 5 form
-the top-level [Mira](mira/report.json) and [Theo](theo/report.json)
-captures. Their trees `95f022d2` and `81f8d0ff` are recorded under
-`1dc6de78` in the [ledger](attempts.json), which records all nine
-attempts. The `1d2dd34b` entries no longer record a tree.
+**This build had a qualifying pair.** Mira trial 4 and Theo trial 5
+formed the top-level Mira and Theo captures, with trees `95f022d2` and
+`81f8d0ff` recorded under `1dc6de78` in the [ledger](attempts.json),
+which records all nine attempts, until the
+[final re-check series](final-recheck.md) archived them as
+[Mira 4](supplemental/1dc6de78/mira/4/report.json) and
+[Theo 5](supplemental/1dc6de78/theo/5/report.json).
 
 | Sender | Trial | Admitted load | Remote p95 (ms) | Warning / contended intervals | Extra retries | Peak load | Outcome |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
@@ -46,9 +48,9 @@ attempts. The `1d2dd34b` entries no longer record a tree.
 | Theo | [2](supplemental/1dc6de78/theo/2/report.json) | 4.53 | 153.075662 | 0 / 2 | 0 | 5.58 | Contended |
 | Mira | [3](supplemental/1dc6de78/mira/3/report.json) | 4.76 | 166.361399 | 2 / 0 | 0 | 6.37 | Warning |
 | Theo | [3](supplemental/1dc6de78/theo/3/report.json) | 5.10 | 177.740749 | 1 / 0 | 0 | 5.58 | Warning |
-| Mira | [4](mira/report.json) | 4.54 | 120.753232 | 0 / 0 | 0 | 5.42 | Retained |
+| Mira | [4](supplemental/1dc6de78/mira/4/report.json) | 4.54 | 120.753232 | 0 / 0 | 0 | 5.42 | Retained |
 | Theo | [4](supplemental/1dc6de78/theo/4/report.json) | 3.93 | 141.267225 | 1 / 0 | 0 | 5.24 | Warning |
-| Theo | [5](theo/report.json) | 4.41 | 143.599245 | 0 / 0 | 0 | 5.67 | Retained |
+| Theo | [5](supplemental/1dc6de78/theo/5/report.json) | 4.41 | 143.599245 | 0 / 0 | 0 | 5.67 | Retained |
 
 Each trial had 200 sampling intervals. Every gate admitted on one sample
 of 5.00 seconds.
