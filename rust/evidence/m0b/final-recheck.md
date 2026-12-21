@@ -37,23 +37,25 @@ at three, because the plan requires three attempts in each direction.
 - **Theo** completed 3 of 3 attempts, median p95 119.377847 ms. Trial 2
   is the first clean capture at 115.683672 ms.
 
-**This build has a qualifying pair.** Mira trial 3 and Theo trial 2 form
-the top-level [Mira](mira/report.json) and [Theo](theo/report.json)
-captures. Their trees `453dc926` and `713a7acc` are recorded under
+**This build has a qualifying pair.** Mira trial 3 and Theo trial 2 formed
+the top-level captures, now archived as
+[Mira 3](supplemental/a24b916e/mira/3/report.json) and
+[Theo 2](supplemental/a24b916e/theo/2/report.json). Their trees `453dc926` and `713a7acc` are recorded under
 `a24b916e` in the [ledger](attempts.json), which records all six
 attempts. The `1dc6de78` entries no longer record a tree. Strict
 verification passed with and without `--require-retained` while this
 build was current. The [scoped-test series](scoped-tests.md) superseded
-it without a pair of its own, so this pair stays in the top-level
-directories as historical captures.
+it without a pair of its own, so this pair stayed in the top-level
+directories as historical captures until the
+[capture-digest series](capture-digests.md) archived it.
 
 | Sender | Trial | Admitted load | Remote p95 (ms) | Warning / contended intervals | Extra retries | Peak load | Outcome |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
 | Mira | [1](supplemental/a24b916e/mira/1/report.json) | 3.03 | 116.597165 | 1 / 0 | 0 | 4.33 | Warning |
 | Theo | [1](supplemental/a24b916e/theo/1/report.json) | 3.51 | 119.377847 | 0 / 1 | 0 | 5.07 | Contended |
 | Mira | [2](supplemental/a24b916e/mira/2/report.json) | 4.03 | 125.803921 | 1 / 0 | 0 | 5.01 | Warning |
-| Theo | [2](theo/report.json) | 3.68 | 115.683672 | 0 / 0 | 0 | 5.14 | Retained |
-| Mira | [3](mira/report.json) | 3.79 | 132.790868 | 0 / 0 | 0 | 4.76 | Retained |
+| Theo | [2](supplemental/a24b916e/theo/2/report.json) | 3.68 | 115.683672 | 0 / 0 | 0 | 5.14 | Retained |
+| Mira | [3](supplemental/a24b916e/mira/3/report.json) | 3.79 | 132.790868 | 0 / 0 | 0 | 4.76 | Retained |
 | Theo | [3](supplemental/a24b916e/theo/3/report.json) | 3.31 | 201.000163 | 15 / 11 | 0 | 8.61 | Contended |
 
 Each trial had 200 sampling intervals. Every gate admitted on one sample

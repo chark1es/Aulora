@@ -1,22 +1,31 @@
 # M0b Linux diagnostics · 17–21 December 2026
 
-The [latest registered series](scoped-tests.md) covers build
-`84b9e276`, which only scopes two M0b unit tests to the series they copy.
-Theo trial 2 was clean, so Theo completed 3 of 3 attempts. Mira had no
-clean capture and completed 6 of 6, so this build has no qualifying
-pair. No launch failed before the gate. Strict verification passes
-without `--require-retained` and fails with it. The `a24b916e` pair stays
-in the top-level sender directories as historical captures.
+The [latest registered series](capture-digests.md) covers build
+`17d219bc`, which closes the last provenance gaps of the narrow PR #146
+re-check. It is the first series whose [operator log](xvfb/17d219bc/operator.log)
+records each attempt's capture digest, which provenance checks against
+the archived attempt. Mira trial 1 and Theo trial 1 were clean, so each
+direction completed 3 of 3 attempts, and the two form the retained pair
+in the top-level sender directories. No launch failed before the gate.
+Strict verification passes with and without `--require-retained`. The
+`a24b916e` pair is archived under `supplemental/a24b916e`.
+
+The [scoped-test series](scoped-tests.md) covers build `84b9e276`, which
+only scopes two M0b unit tests to the series they copy. Theo trial 2 was
+clean, so Theo completed 3 of 3 attempts. Mira had no clean capture and
+completed 6 of 6, so this build has no qualifying pair. No launch failed
+before the gate.
 
 The [final re-check series](final-recheck.md) covers build `a24b916e`,
 the end of the final PR #146 council re-check. It was the first series
 with its whole [operator log](xvfb/a24b916e/operator.log) registered,
 which provenance matches to the attempts both ways. Mira trial 3 and
 Theo trial 2 were the first clean captures, so each direction completed
-3 of 3 attempts, and the two form the retained pair in the top-level
-sender directories. Strict verification passed with and without
-`--require-retained` while it was current. The previous `1dc6de78` pair
-is archived under `supplemental/1dc6de78`.
+3 of 3 attempts, and the two formed the retained pair in the top-level
+sender directories until `17d219bc` archived them as Mira 3 and Theo 2.
+Strict verification passed with and without `--require-retained` while
+it was current. The previous `1dc6de78` pair is archived under
+`supplemental/1dc6de78`.
 
 The [late-log series](late-log.md) covers build `1dc6de78`, which
 corrects how provenance admits the late 9968cb8c operator log. Mira
@@ -575,16 +584,15 @@ and displays per subscriber. Six observer denials yielded no channel data.
 After each capture, a fresh connection resumed at 999, rejected a negative
 cursor and denied live access and replay after grant revocation.
 
-The retained `a24b916e` [Mira manifest](mira/build.json) and [Theo manifest](theo/build.json)
+The retained `17d219bc` [Mira manifest](mira/build.json) and [Theo manifest](theo/build.json)
 bind the sanitized evidence to the same Cargo executable digests. The
-`a24b916e` ledger entries record both directories' Git trees. Verification
+`17d219bc` ledger entries record both directories' Git trees. Verification
 requires HEAD to hold those trees. With full history every change to
-either directory must fall within the single span in which `a24b916e`
+either directory must fall within the single span in which `17d219bc`
 was current. The [runbook](../../m0b/README.md) describes the rule. Run
 `python -B m0b/provenance.py --build --verify --strict` from rust/ on the capture
 host with full Git history to verify the traces and executables. Adding
-`--require-retained` fails while `84b9e276`, which has no pair, is the
-current build.
+`--require-retained` also passes, since `17d219bc` has its own pair.
 These are local diagnostics, so a dedicated runner is still needed for
 Checkpoint B.
 See the [runbook](../../server/README.md) for capture and reference checks.

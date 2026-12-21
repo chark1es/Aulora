@@ -34,10 +34,11 @@ three attempts. Mira had no clean capture and ran to six.
   is the first clean capture at 152.808755 ms.
 
 **This build has no qualifying pair.** The ledger records all nine
-attempts under `84b9e276` with no tree. The `a24b916e` pair stays in the
-top-level directories with its tree record, as historical captures only.
-Strict verification passes without `--require-retained` and fails with
-it.
+attempts under `84b9e276` with no tree. The `a24b916e` pair stayed in the
+top-level directories with its tree record, as historical captures only,
+until the [capture-digest series](capture-digests.md) archived it. Strict
+verification passed without `--require-retained` and failed with it while
+this build was current.
 
 | Sender | Trial | Admitted load | Remote p95 (ms) | Warning / contended intervals | Extra retries | Peak load | Outcome |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
