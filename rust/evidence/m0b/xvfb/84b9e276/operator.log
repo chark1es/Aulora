@@ -1,0 +1,20 @@
+2026-12-21T09:53:48Z plan fixed; build 84b9e27662fe225cd7d91d4aa4005cdb63ad58a8; load 3.84; Xvfb target/close/deps/usr/bin/Xvfb; xkbcomp target/close/deps/usr/bin/xkbcomp
+2026-12-21T09:53:52Z start mira trial 1 after 0s wait, load 3.70, container claude-round3b-m0b-mira-1 port 51565
+2026-12-21T09:55:53Z end mira trial 1 exit 0, phase capture, failure none, load 5.55
+2026-12-21T09:55:57Z start theo trial 1 after 0s wait, load 5.66, container claude-round3b-m0b-theo-1 port 65454
+2026-12-21T09:57:57Z end theo trial 1 exit 0, phase capture, failure none, load 7.34
+2026-12-21T09:59:03Z start mira trial 2 after 60s wait, load 5.96, container claude-round3b-m0b-mira-2 port 51106
+2026-12-21T10:01:04Z end mira trial 2 exit 0, phase capture, failure none, load 7.15
+2026-12-21T10:01:38Z start theo trial 2 after 30s wait, load 4.95, container claude-round3b-m0b-theo-2 port 57242
+2026-12-21T10:03:38Z end theo trial 2 exit 0, phase capture, failure none, load 4.74
+2026-12-21T10:03:44Z start mira trial 3 after 0s wait, load 4.68, container claude-round3b-m0b-mira-3 port 50952
+2026-12-21T10:05:44Z end mira trial 3 exit 0, phase capture, failure none, load 9.08
+2026-12-21T10:06:19Z start theo trial 3 after 30s wait, load 5.50, container claude-round3b-m0b-theo-3 port 64317
+2026-12-21T10:08:18Z end theo trial 3 exit 0, phase capture, failure none, load 5.83
+2026-12-21T10:08:24Z start mira trial 4 after 0s wait, load 5.77, container claude-round3b-m0b-mira-4 port 55968
+2026-12-21T10:10:25Z end mira trial 4 exit 0, phase capture, failure none, load 6.08
+2026-12-21T10:10:30Z start mira trial 5 after 0s wait, load 6.00, container claude-round3b-m0b-mira-5 port 54091
+2026-12-21T10:12:31Z end mira trial 5 exit 0, phase capture, failure none, load 7.77
+2026-12-21T10:13:06Z start mira trial 6 after 30s wait, load 5.74, container claude-round3b-m0b-mira-6 port 55375
+2026-12-21T10:15:07Z end mira trial 6 exit 0, phase capture, failure none, load 7.56
+2026-12-21T10:15:07Z series finished: mira 6, theo 3

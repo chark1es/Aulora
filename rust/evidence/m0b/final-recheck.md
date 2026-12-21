@@ -41,7 +41,11 @@ at three, because the plan requires three attempts in each direction.
 the top-level [Mira](mira/report.json) and [Theo](theo/report.json)
 captures. Their trees `453dc926` and `713a7acc` are recorded under
 `a24b916e` in the [ledger](attempts.json), which records all six
-attempts. The `1dc6de78` entries no longer record a tree.
+attempts. The `1dc6de78` entries no longer record a tree. Strict
+verification passed with and without `--require-retained` while this
+build was current. The [scoped-test series](scoped-tests.md) superseded
+it without a pair of its own, so this pair stays in the top-level
+directories as historical captures.
 
 | Sender | Trial | Admitted load | Remote p95 (ms) | Warning / contended intervals | Extra retries | Peak load | Outcome |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |

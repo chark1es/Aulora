@@ -1,14 +1,22 @@
 # M0b Linux diagnostics · 17–21 December 2026
 
-The [latest registered series](final-recheck.md) covers build
-`a24b916e`, the end of the final PR #146 council re-check. It is the
-first series with its whole [operator log](xvfb/a24b916e/operator.log)
-registered, which provenance now matches to the attempts both ways.
-Mira trial 3 and Theo trial 2 were the first clean captures, so each
-direction completed 3 of 3 attempts, and the two form a new retained
-pair in the top-level sender directories. No launch failed before the
-gate. Strict verification passes with and without `--require-retained`.
-The previous `1dc6de78` pair is archived under `supplemental/1dc6de78`.
+The [latest registered series](scoped-tests.md) covers build
+`84b9e276`, which only scopes two M0b unit tests to the series they copy.
+Theo trial 2 was clean, so Theo completed 3 of 3 attempts. Mira had no
+clean capture and completed 6 of 6, so this build has no qualifying
+pair. No launch failed before the gate. Strict verification passes
+without `--require-retained` and fails with it. The `a24b916e` pair stays
+in the top-level sender directories as historical captures.
+
+The [final re-check series](final-recheck.md) covers build `a24b916e`,
+the end of the final PR #146 council re-check. It was the first series
+with its whole [operator log](xvfb/a24b916e/operator.log) registered,
+which provenance matches to the attempts both ways. Mira trial 3 and
+Theo trial 2 were the first clean captures, so each direction completed
+3 of 3 attempts, and the two form the retained pair in the top-level
+sender directories. Strict verification passed with and without
+`--require-retained` while it was current. The previous `1dc6de78` pair
+is archived under `supplemental/1dc6de78`.
 
 The [late-log series](late-log.md) covers build `1dc6de78`, which
 corrects how provenance admits the late 9968cb8c operator log. Mira
@@ -572,10 +580,11 @@ bind the sanitized evidence to the same Cargo executable digests. The
 `a24b916e` ledger entries record both directories' Git trees. Verification
 requires HEAD to hold those trees. With full history every change to
 either directory must fall within the single span in which `a24b916e`
-is current. The [runbook](../../m0b/README.md) describes the rule. Run
+was current. The [runbook](../../m0b/README.md) describes the rule. Run
 `python -B m0b/provenance.py --build --verify --strict` from rust/ on the capture
 host with full Git history to verify the traces and executables. Adding
-`--require-retained` passes while `a24b916e` stays the current build.
+`--require-retained` fails while `84b9e276`, which has no pair, is the
+current build.
 These are local diagnostics, so a dedicated runner is still needed for
 Checkpoint B.
 See the [runbook](../../server/README.md) for capture and reference checks.
