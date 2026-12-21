@@ -141,7 +141,8 @@ class SetupFailures(unittest.TestCase):
         self.assertEqual((trials["completed"], trials["total"]), (6, 8))
         self.assertEqual([row.get("setup") for row in trials["attempts"]], [True, True] + [None] * 6)
         verify_series(dest, revision, "mira", trials, False)
-        verify_setup_logs(dest, ledger)
+        # The copy holds this series alone, so later series' logs are absent.
+        verify_setup_logs(dest, {revision: ledger[revision]})
         setup = dest / "xvfb/9968cb8c/mira/2"
         for change, error in ((lambda: (setup / "gate.json").write_text("{}"), "invalid setup failure"),
                               (lambda: (setup / "failure.txt").write_text("HostBusy\n"), "invalid setup failure"),
@@ -180,7 +181,7 @@ class SetupFailures(unittest.TestCase):
         log = dest / "xvfb/9968cb8c/operator.log"
         log.write_text("".join(line for line in log.read_text().splitlines(True) if "mira trial 2" not in line))
         with self.assertRaisesRegex(ValueError, "operator log lacks mira 2"):
-            verify_setup_logs(dest, ledger)
+            verify_setup_logs(dest, {revision: ledger[revision]})
 
 
 def complete(number):
