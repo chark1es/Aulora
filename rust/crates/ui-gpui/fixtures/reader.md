@@ -137,11 +137,11 @@ them first. [controls.txt](controls.txt) lists the control as `liveJumpDown`
 and `liveJumpUp`, and the blank-line section of [focus.txt](focus.txt) holds
 the expected replay. Scroll up, let 20 messages from others arrive, then
 press Shift+Tab from the composer. Expect a button named “20 new messages.
-Jump to new messages”, followed by the hint “Escape marks this conversation as read”.
-Press Enter. Focus moves to the first new message and speaks “New messages.
-Theo Park.” before its text, with the whole last line of the previous
-message still on screen. A pointer click on the control leaves focus in the
-composer.
+Jump to new messages”, followed by the hint “Escape marks this
+conversation as read”. Press Enter. Focus moves to the first new message
+and speaks “New messages. Theo Park.” before its text, with the whole last
+line of the previous message still on screen. A pointer click on the
+control leaves focus in the composer.
 
 On a Mac, repeat with VoiceOver: move the VoiceOver cursor to the control
 and press VO-Space. Expect the same result as Enter. Focus moves to the
@@ -149,21 +149,36 @@ first new message with the same spoken prefix and does not go back to the
 composer. Narrator’s Invoke, Voice Control and Switch Control take the same
 path.
 
-Restart, repeat the arrivals and press End past them. Only messages above
-the view are unread, so Shift+Tab reaches a button named “N new messages.
-Jump to earlier new messages” with an up chevron. N always counts every
-unread message, wherever it is, and the control always goes to the oldest
-of them, so its chevron and name point up whenever that message is above
-the view. Enter moves focus to the oldest with the same spoken prefix. When
+Restart and repeat the arrivals. Press Shift+Tab past the control and a
+message's actions until focus reaches a message, then press End. On a
+message, Home and End go to the first and last loaded message, and Page
+Up and Page Down scroll by a view and focus the first message that starts
+in it, as in a feed. In the composer these keys still move the caret.
+End moves focus to the last message and the view past the arrivals.
+Only messages above the view are unread. Press Tab past that message's
+actions and the control to the composer, then Shift+Tab. Expect a button
+named “N new messages. Jump to earlier new messages” with an up chevron.
+N always counts every unread message, wherever it is, and the control
+always goes to the oldest of them, so its chevron and name point up
+whenever that message is above the view. Enter moves focus to the oldest with the same spoken prefix. When
 every unread message is on screen, as in an unfocused window, no jump
 control is offered. If the control disappears while it has focus, because
-the messages were read on another device, focus moves to the composer.
+the messages were read on another device or access was denied, focus
+moves to the composer. The same happens when a reconnect drops the message
+that has focus.
 
 Press Esc in the composer, on a message or on the jump control while
 messages are unread: the New line, its name prefix and the control
 disappear, the sidebar item has no “, unread”, and the polite status region
 speaks “Marked as read” once. From the jump control, focus moves to the
 composer. Esc has no confirmation and no undo.
+
+Repeat Esc on the jump control with NVDA and with Narrator on Windows, and
+with VoiceOver on a Mac. Each must speak the composer first and then
+“Marked as read”. The message arrives one frame after the focus move, so
+the focus announcement does not cut it off. Also press Esc in the
+composer just as a message from someone else arrives. “Marked as read” is
+still spoken, and the arrival count follows about a second later.
 
 ### Live events
 

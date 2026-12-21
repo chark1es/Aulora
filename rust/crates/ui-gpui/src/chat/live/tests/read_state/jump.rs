@@ -360,7 +360,7 @@ const LIVE_REPLAY: [(&str, &str); 2] = [
     ),
     (
         "liveJumpUp",
-        "# After End, with the skipped unread messages only above.",
+        "# After End on a message, with the skipped unread messages only above.",
     ),
 ];
 

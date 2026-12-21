@@ -102,6 +102,6 @@ tab · Resize panes
 # Scrolled up with 20 unread messages below.
 shift-tab · 20 new messages. Jump to new messages
 enter · New messages. Theo Park. Arrived while away
-# After End, with the skipped unread messages only above.
+# After End on a message, with the skipped unread messages only above.
 shift-tab · 11 new messages. Jump to earlier new messages
 enter · New messages. Theo Park. Arrived while away
