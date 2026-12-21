@@ -1,7 +1,7 @@
 Linux GPUI test window, 1440 x 900, 1x. Synthetic inputs only.
 cargo test --locked --workspace --all-targets -- --nocapture
-Build commit 48a765c875a155ec1ea5e3eb0da5759e55eb7e1f
-Inputs commit 48a765c875a155ec1ea5e3eb0da5759e55eb7e1f
+Build commit f2b2532a381be12c8f22ab6c0bda2b446f5f40eb
+Inputs commit f2b2532a381be12c8f22ab6c0bda2b446f5f40eb
 
 initial: 116 controls, 97 tab stops
 servers: 120 controls, 101 tab stops
@@ -20,11 +20,11 @@ states that show Nina's message, its name starts with "New messages. "
 and the New line is a separator named "New messages" with no value,
 action or tab stop. The Shift+Tab replay speaks the prefix on focus.
 The live jump control's two manifest entries matched in scripted live
-Design, including the description "Escape marks all as read", and its
-replay after the blank line in focus.txt matched: Shift+Tab from the
-composer reached "20 new messages. Jump to new messages" and "11 new
-messages. Jump to earlier new messages", and Enter focused the first new
-message with its "New messages. " name.
+Design, including the description "Escape marks this conversation as
+read", and its replay after the blank line in focus.txt matched: Shift+Tab
+from the composer reached "20 new messages. Jump to new messages" and,
+after End on a message, "11 new messages. Jump to earlier new messages",
+and Enter focused the first new message with its "New messages. " name.
 
 switcher: 123 controls, 7 popup nodes, trapped focus -
 elsewhere: 123 controls, 7 popup nodes, trapped focus -
@@ -72,7 +72,7 @@ One polite status change for F8. No change for F9 or repeated triggers.
 Inactive close overlay retained its 28 px target and closed the intended tab.
 No native reader, speech, presentation timing or platform IME results.
 
-The 69 scripted live Design GPUI cases passed. They cover echo reconciliation,
+The 77 scripted live Design GPUI cases passed. They cover echo reconciliation,
 retry after rejection, snapshot replacement, connection announcements,
 denial, acknowledgement outside the tail, uncertain sends and preservation
 of a conflicting draft beside historical content.
@@ -107,16 +107,17 @@ announcement. A gap resumed at the first available message and announced
 24 new rows. Resizing the split and prepending history preserved the same
 message at a 9 px offset. With unmeasured history, a keyboard-focused
 last message or one whose bottom edge was inside the viewport followed
-arrivals, including a final row taller than the viewport. Send and manual retry
+arrivals, including a final row taller than the viewport. After a keyboard
+jump onto the top of a 1,230 px final row in the 598 px viewport, the
+next arrival left the view and focus where they were. Send and manual retry
 revealed the queued message. Retry preserved focus on the moved row.
 
 In a separate faults.py run with PostgreSQL 17.11, Theo committed C while
 Mira retried A after B. Both the server and the GPUI sender ordered the
 messages B, C, A. The retry kept keyboard focus after confirmation.
 The three ignored screenshot tests passed separately. All three offline
-captures and all seven live captures matched the checked-in PNGs byte
-for byte. The new landed-jump capture shows the New line below the whole
-last line of the previous message after 20 arrivals while scrolled up.
+captures and all eight live captures, including the landed jump, matched
+the checked-in PNGs byte for byte.
 
 A hidden conversation kept the count and the first unseen ID through a
 reconnect. Leaving it after viewing cleared the New line. A collapsed
@@ -149,8 +150,11 @@ A message from others counted as read only when its painted body covered
 the smaller of its height and half the viewport, at either edge. 2 px of
 a body at the top edge and 1 px at the bottom edge stayed unread, as did
 a tall message with one line showing or 1 px less than half the viewport.
-After 20 arrivals while scrolled up, End and a wheel scroll to the bottom
-read only the rows painted at the end. The skipped rows stayed unread
+After 20 arrivals while scrolled up, End pressed on a message and a wheel
+scroll to the bottom read only the rows painted at the end. On a message,
+Home and End moved focus to the first and last loaded message, and Page
+Up and Page Down scrolled by a view and focused the first message that
+started in it. In the composer these keys left focus and the view alone. The skipped rows stayed unread
 under the New line, and the jump control pointed up as "N new messages.
 Jump to earlier new messages". It put the oldest below a line of
 context, and the downward control then took the rest. With unread rows
@@ -158,12 +162,16 @@ both above and below, the control counted all of them and pointed up to
 the oldest, and its count always matched what Esc then cleared. With
 every unread row on screen, no control was offered. A pointer click kept
 composer focus, and keyboard activation and an accessibility Click
-focused the target row. When a post from another device removed the
-focused control, focus moved to the composer and Tab continued to "Add
-to message". Esc in the composer, on a message or on the control marked
+focused the target row. The click was a real pointer click on the
+control, Enter a real key, and the accessibility Click the listener the
+control registered. When a post from another device or a denial removed
+the focused control, or a snapshot dropped the focused row, focus moved
+to the composer and Tab continued to "Add to message". Esc in the composer, on a message or on the control marked
 the conversation read, cleared the New line and spoke "Marked as read"
 once, even over a pending batch. From the control it moved focus to the
-composer, and Esc in General did not apply. Jump to new messages put
+composer in one frame and spoke "Marked as read" in the next. An arrival
+from someone else before any frame did not replace the message before it
+was drawn. Esc in General did not apply. Jump to new messages put
 the oldest unread row below a line of context and continued down on
 each press. After the window was narrowed to 760 px or widened to
 1440 px, returning and jumping both kept the whole line of context once
@@ -171,15 +179,20 @@ the layout had measured the rows at the new width. A jump to rows not yet
 measured started the target at the top until then. Returning after 20 arrivals while away landed on the New line the
 same way, with the rest unread below, and spoke nothing. With the window
 unfocused, following stopped with the first unseen arrival near the top,
-so refocus showed the New line and the jump moved down. Scrolling past
+so refocus showed the New line and the jump moved down. With 30 pending
+drafts at the tail, that arrival was held near the top above them and
+read on refocus. Scrolling past
 that row in the unfocused window was not undone by the next arrival.
 Late events 25 to 29 after an Ack at 30 stayed unread until painted. An
 echo that confirmed a pending draft at 30 left the five earlier arrivals
 unread, as did a snapshot repeating it, and a post from another device
 then read them. A post queued offline left the five messages that
-arrived during the outage unread under the New line. A batch cancelled
+arrived during the outage unread under the New line. Try again at head
+26, after 25 and 26 arrived while Design was hidden, read them and
+cleared the New line. A batch cancelled
 at 0.4 s and a new arrival at 0.9 s spoke once at 1.9 s, and the next
-batch spoke a full second later. Nothing was announced while the window
+batch spoke a full second later. Calling the cancelled batch's timer with
+its stale generation spoke nothing and kept the new batch. Nothing was announced while the window
 was unfocused, and losing focus dropped a pending batch. The first unseen
 row's name started with "New messages. " until the reader left. While
 Design had unread messages and no open, non-collapsed view displayed it,
