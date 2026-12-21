@@ -1783,6 +1783,20 @@
       "attempts": [
         {
           "attempt": 1,
+          "complete": false,
+          "failure": "RuntimeError",
+          "setup": true,
+          "cargo": "9a62d93351e6546bea77e69dbd08962f52e651a0b7438ca1b111373651776f71"
+        },
+        {
+          "attempt": 2,
+          "complete": false,
+          "failure": "RuntimeError",
+          "setup": true,
+          "cargo": "9a62d93351e6546bea77e69dbd08962f52e651a0b7438ca1b111373651776f71"
+        },
+        {
+          "attempt": 3,
           "complete": true,
           "extra_retries": 0,
           "p95": 295.978982,
@@ -1793,7 +1807,7 @@
           "cargo": "9a62d93351e6546bea77e69dbd08962f52e651a0b7438ca1b111373651776f71"
         },
         {
-          "attempt": 2,
+          "attempt": 4,
           "complete": true,
           "extra_retries": 0,
           "p95": 242.699351,
@@ -1804,7 +1818,7 @@
           "cargo": "9a62d93351e6546bea77e69dbd08962f52e651a0b7438ca1b111373651776f71"
         },
         {
-          "attempt": 3,
+          "attempt": 5,
           "complete": true,
           "extra_retries": 0,
           "p95": 256.157373,
@@ -1815,7 +1829,7 @@
           "cargo": "9a62d93351e6546bea77e69dbd08962f52e651a0b7438ca1b111373651776f71"
         },
         {
-          "attempt": 4,
+          "attempt": 6,
           "complete": true,
           "extra_retries": 0,
           "p95": 267.971706,
@@ -1826,7 +1840,7 @@
           "cargo": "9a62d93351e6546bea77e69dbd08962f52e651a0b7438ca1b111373651776f71"
         },
         {
-          "attempt": 5,
+          "attempt": 7,
           "complete": true,
           "extra_retries": 0,
           "p95": 220.986404,
@@ -1837,7 +1851,7 @@
           "cargo": "9a62d93351e6546bea77e69dbd08962f52e651a0b7438ca1b111373651776f71"
         },
         {
-          "attempt": 6,
+          "attempt": 8,
           "complete": true,
           "extra_retries": 0,
           "p95": 285.105234,
@@ -1849,7 +1863,7 @@
         }
       ],
       "completed": 6,
-      "total": 6,
+      "total": 8,
       "p95_ms": [
         295.978982,
         242.699351,
@@ -1865,6 +1879,20 @@
       "attempts": [
         {
           "attempt": 1,
+          "complete": false,
+          "failure": "RuntimeError",
+          "setup": true,
+          "cargo": "9a62d93351e6546bea77e69dbd08962f52e651a0b7438ca1b111373651776f71"
+        },
+        {
+          "attempt": 2,
+          "complete": false,
+          "failure": "RuntimeError",
+          "setup": true,
+          "cargo": "9a62d93351e6546bea77e69dbd08962f52e651a0b7438ca1b111373651776f71"
+        },
+        {
+          "attempt": 3,
           "complete": true,
           "extra_retries": 0,
           "p95": 262.738089,
@@ -1875,7 +1903,7 @@
           "cargo": "9a62d93351e6546bea77e69dbd08962f52e651a0b7438ca1b111373651776f71"
         },
         {
-          "attempt": 2,
+          "attempt": 4,
           "complete": true,
           "extra_retries": 0,
           "p95": 219.168638,
@@ -1886,7 +1914,7 @@
           "cargo": "9a62d93351e6546bea77e69dbd08962f52e651a0b7438ca1b111373651776f71"
         },
         {
-          "attempt": 3,
+          "attempt": 5,
           "complete": true,
           "extra_retries": 0,
           "p95": 246.183574,
@@ -1897,7 +1925,7 @@
           "cargo": "9a62d93351e6546bea77e69dbd08962f52e651a0b7438ca1b111373651776f71"
         },
         {
-          "attempt": 4,
+          "attempt": 6,
           "complete": true,
           "extra_retries": 0,
           "p95": 246.717585,
@@ -1908,7 +1936,7 @@
           "cargo": "9a62d93351e6546bea77e69dbd08962f52e651a0b7438ca1b111373651776f71"
         },
         {
-          "attempt": 5,
+          "attempt": 7,
           "complete": true,
           "extra_retries": 0,
           "p95": 283.159377,
@@ -1919,7 +1947,7 @@
           "cargo": "9a62d93351e6546bea77e69dbd08962f52e651a0b7438ca1b111373651776f71"
         },
         {
-          "attempt": 6,
+          "attempt": 8,
           "complete": true,
           "extra_retries": 0,
           "p95": 350.974768,
@@ -1931,7 +1959,7 @@
         }
       ],
       "completed": 6,
-      "total": 6,
+      "total": 8,
       "p95_ms": [
         262.738089,
         219.168638,
