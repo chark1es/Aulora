@@ -23,6 +23,9 @@ pub(in crate::chat) struct Reading {
     /// stops before it would scroll above the viewport, so the reader lands
     /// on it when focus returns.
     hold: Option<i64>,
+    /// Following has not applied the hold yet. The row it holds was just
+    /// inserted, so it cannot be one the reader scrolled past.
+    hold_new: bool,
 }
 
 impl Reading {
@@ -46,6 +49,7 @@ impl Reading {
             self.rendered = false;
             if !active && self.hold.is_none() {
                 self.hold = Some(seq);
+                self.hold_new = true;
             }
         } else {
             self.unseen(seq, id);
@@ -136,7 +140,20 @@ pub(super) struct Batch {
     timer: Option<Task<()>>,
     // A timer acts only while its generation is current, so a cancelled or
     // emptied batch can never speak early or consume a later batch.
-    generation: u64,
+    pub(super) generation: u64,
+    /// A frame has drawn the current text. "Marked as read" stays until
+    /// one has, so an arrival in the same frame cannot replace it unheard.
+    drawn: bool,
+    /// Esc on the jump control also moved focus. The confirmation waits
+    /// for the frame after the one that draws the focus move, so it reaches
+    /// the screen reader in a later update than the focus change.
+    after_focus: Option<AfterFocus>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AfterFocus {
+    Moving,
+    Drawn,
 }
 
 impl Batch {
@@ -163,7 +180,42 @@ impl Batch {
     /// instead of their count.
     pub(super) fn marked_read(&mut self) {
         self.cancel();
-        self.spoken = jump::MARKED_READ.into();
+        self.after_focus = None;
+        self.say(jump::MARKED_READ.into());
+    }
+
+    /// Esc on the jump control: no count is spoken, and the confirmation
+    /// follows the focus move a frame later.
+    pub(super) fn marked_read_after_focus(&mut self) {
+        self.cancel();
+        self.say(String::new());
+        self.after_focus = Some(AfterFocus::Moving);
+    }
+
+    fn say(&mut self, text: String) {
+        self.spoken = text;
+        self.drawn = false;
+    }
+
+    /// Whether the region may change. "Marked as read" must be drawn first.
+    fn replaceable(&self) -> bool {
+        self.drawn || self.spoken != jump::MARKED_READ
+    }
+
+    /// Called once per frame, before the status region renders.
+    fn frame(&mut self, w: &mut Window) {
+        match self.after_focus {
+            Some(AfterFocus::Moving) => {
+                self.after_focus = Some(AfterFocus::Drawn);
+                w.request_animation_frame();
+            }
+            Some(AfterFocus::Drawn) => {
+                self.after_focus = None;
+                self.say(jump::MARKED_READ.into());
+            }
+            None => {}
+        }
+        self.drawn = true;
     }
 }
 
@@ -178,18 +230,20 @@ pub(super) fn count_text(count: usize) -> String {
 
 impl Timeline {
     fn pinned(&self) -> bool {
-        self.tail_focused
+        let viewport = self.list.viewport_bounds();
+        let last = self.rows.len().checked_sub(1);
+        let tail = last.and_then(|last| self.list.bounds_for_item(last));
+        // With unmeasured history, require the final row's bottom edge, so
+        // a row taller than the viewport can still pin but a sliver of its
+        // top cannot. Focus on that row pins only while its bottom edge is
+        // visible, or before it has a layout: a keyboard jump onto the top
+        // of a tall final row is not at the end.
+        let bottom =
+            tail.is_some_and(|b| b.bottom() > viewport.top() && b.bottom() <= viewport.bottom());
+        (self.tail_focused && tail.is_none())
+            || bottom
             || self.list.logical_scroll_top().item_ix == self.rows.len()
             || self.list.is_scrolled_to_end() == Some(true)
-            || self.rows.len().checked_sub(1).is_some_and(|last| {
-                self.list.bounds_for_item(last).is_some_and(|b| {
-                    let viewport = self.list.viewport_bounds();
-                    // With unmeasured history, require the final row's bottom
-                    // edge, so a row taller than the viewport can still pin
-                    // but a sliver of its top cannot.
-                    b.bottom() > viewport.top() && b.bottom() <= viewport.bottom()
-                })
-            })
     }
 }
 
@@ -209,12 +263,13 @@ impl Shell {
 
     pub(crate) fn live_frame(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let marker = self.live.as_mut()?.frame(w);
+        self.live.as_mut()?.arrivals.frame(w);
         for view in self.views.timelines.values_mut() {
             view.settle_landing();
             view.tail_focused = view.rows.last().is_some_and(|r| r.focus.is_focused(w));
         }
         self.update_conversation(w);
-        self.keep_focus_off_a_missing_control(w, cx);
+        self.keep_focus_on_the_conversation(w, cx);
         // Each view is laid out this frame, so its landing settles in the next.
         let waiting = self.views.timelines.values().map(Timeline::lay_out_landing);
         if waiting.fold(false, |any, one| any | one) {
@@ -335,21 +390,27 @@ impl Shell {
     /// unfocused it stops before the first unseen arrival would scroll above
     /// the viewport, and an arrival above pending or failed messages is
     /// revealed the same way, so no unseen message leaves the top unread.
-    /// The hold skips a view the reader has scrolled past its row, so the
-    /// next arrival never undoes the reader's own scroll.
+    /// A later arrival skips the hold in a view the reader has scrolled
+    /// past its row, so it never undoes the reader's own scroll. The arrival
+    /// that sets the hold is always held: it was just inserted, perhaps above
+    /// pending messages, so it is above the view only because it is new.
     pub(super) fn follow(&mut self, pinned: &[Tab]) {
         let target = self.follow_target();
         for tab in pinned {
             let view = &self.views.timelines[tab];
-            match target.filter(|&(index, hold)| !hold || !view.above(index)) {
-                Some((index, _)) => view.land(index),
+            match target.filter(|&(index, hold, new)| !hold || new || !view.above(index)) {
+                Some((index, ..)) => view.land(index),
                 None => view.list.scroll_to_end(),
             }
         }
+        if self.live.is_some() {
+            self.reading_mut().hold_new = false;
+        }
     }
 
-    /// The row following should keep in view, and whether it is the hold.
-    fn follow_target(&self) -> Option<(usize, bool)> {
+    /// The row following should keep in view, whether it is the hold, and
+    /// whether that hold is new.
+    fn follow_target(&self) -> Option<(usize, bool, bool)> {
         let live = self.live.as_ref()?;
         let read = self.reading()?;
         let behind = live.entries.last().is_some_and(|e| e.seq == 0);
@@ -358,7 +419,7 @@ impl Shell {
             None if behind => (*read.following.keys().next()?, false),
             None => return None,
         };
-        Some((live.index_of(seq)?, hold))
+        Some((live.index_of(seq)?, hold, hold && read.hold_new))
     }
 
     pub(super) fn reveal_tail(&mut self, tab: Tab) {
@@ -410,9 +471,10 @@ impl Shell {
         for (draft, read) in &mut live.reads {
             read.arrive(seq, id, *draft == key && following, active);
         }
-        // A later Esc must change the status region to be spoken again.
-        if live.arrivals.spoken == jump::MARKED_READ {
-            live.arrivals.spoken.clear();
+        // A later Esc must change the status region to be spoken again,
+        // but only once a frame has drawn this one.
+        if live.arrivals.spoken == jump::MARKED_READ && live.arrivals.drawn {
+            live.arrivals.say(String::new());
         }
         if showing && active {
             live.arrivals.announce(seq, cx);
@@ -426,31 +488,38 @@ impl Batch {
         if self.timer.is_some() {
             return;
         }
-        self.spoken.clear();
+        if self.replaceable() {
+            self.say(String::new());
+        }
         let generation = self.generation;
         self.timer = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_secs(1)).await;
-            let _ = this.update(cx, |shell, cx| {
-                let Some(live) = &mut shell.live else {
-                    return;
-                };
-                let batch = &mut live.arrivals;
-                if batch.generation != generation {
-                    return;
-                }
-                let count = batch.pending.len();
-                batch.pending.clear();
-                batch.stop();
-                if count > 0 {
-                    batch.spoken = count_text(count);
-                    cx.notify();
-                }
-            });
+            let _ = this.update(cx, |shell, cx| shell.end_batch(generation, cx));
         }));
     }
 }
 
 impl Shell {
+    /// The batch timer. It speaks the count only while the batch that
+    /// started it is current. A cancel or a later batch changes the
+    /// generation, so a stale timer does nothing even if it still runs.
+    pub(super) fn end_batch(&mut self, generation: u64, cx: &mut Context<Self>) {
+        let Some(live) = &mut self.live else {
+            return;
+        };
+        let batch = &mut live.arrivals;
+        if batch.generation != generation {
+            return;
+        }
+        let count = batch.pending.len();
+        batch.pending.clear();
+        batch.stop();
+        if count > 0 {
+            batch.say(count_text(count));
+            cx.notify();
+        }
+    }
+
     pub(crate) fn arrival_status(&self) -> Option<Control> {
         let message = self.live.as_ref()?.arrivals.spoken.clone();
         Some(

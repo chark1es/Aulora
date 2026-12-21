@@ -3,23 +3,44 @@
 use super::*;
 use core::prelude::v1::test;
 
-/// Scrolled up with 20 arrivals below, then End past them.
-fn skipped_above(how: &str) -> Rig {
+/// Scrolled up with 20 arrivals below, then past them to the end: with
+/// the End key on a message, or the wheel. Focus ends in the composer.
+pub(super) fn skipped_above(how: &str) -> Rig {
     let mut rig = Rig::new();
     rig.push(Update::Reset(history()));
     rig.scroll(DESIGN, 3);
     rig.arrivals(25..=44);
     assert_eq!(rig.read(position), (3, px(9.), Some(2024), 20));
-    rig.shell.update(&mut rig.cx, |s, cx| {
-        let list = &s.views.timelines[&DESIGN].list;
-        match how {
-            "End" => list.scroll_to_end(),
-            _ => list.scroll_by(px(100_000.)),
+    if how == "End" {
+        // Shift+Tab from the composer passes the control and a message's
+        // actions, then reaches the message itself.
+        rig.cx.update(|w, cx| w.draw(cx).clear(cx));
+        let message = |id: &str| id.starts_with("row.") && id.matches('.').count() == 1;
+        for _ in 0..8 {
+            rig.press("shift-tab");
+            if message(&rig.focused().0) {
+                break;
+            }
         }
-        cx.notify();
-    });
+        assert!(message(&rig.focused().0), "{:?}", rig.focused());
+        rig.press("end");
+        assert_eq!(rig.focused().0, "row.2043");
+    } else {
+        rig.shell.update(&mut rig.cx, |s, cx| {
+            s.views.timelines[&DESIGN].list.scroll_by(px(100_000.));
+            cx.notify();
+        });
+    }
     rig.paint();
     rig.paint();
+    // Tab past the last message's actions and the jump control.
+    for _ in 0..8 {
+        if rig.focused().0 == "composer" {
+            break;
+        }
+        rig.press("tab");
+    }
+    assert_eq!(rig.focused().0, "composer");
     rig
 }
 
@@ -111,18 +132,20 @@ fn jump_control_is_not_offered_when_every_unread_row_is_on_screen() {
 
 #[test]
 fn pointer_jump_keeps_focus_in_the_composer_and_keyboard_jump_moves_it() {
+    // A real click on the rendered control takes the pointer path.
     let mut rig = skipped_above("End");
-    let activate = |rig: &mut Rig, keyboard: bool| {
-        rig.shell.update_in(&mut rig.cx, |s, w, cx| {
-            s.activate_latest(DESIGN, keyboard, w, cx)
-        });
-        rig.paint();
-    };
-    activate(&mut rig, false);
+    let bounds = rig.cx.debug_bounds("latest").expect("control bounds");
+    rig.cx.simulate_click(bounds.center(), Modifiers::default());
+    rig.paint();
     rig.lands_with_context(24);
     assert_eq!(rig.focused().0, "composer");
+    // Enter on the focused control takes the keyboard path.
     let mut rig = skipped_above("End");
-    activate(&mut rig, true);
+    rig.press("shift-tab");
+    assert_eq!(rig.focused().0, "latest");
+    rig.press("enter");
+    rig.paint();
+    rig.lands_with_context(24);
     assert_eq!(
         rig.focused(),
         (
@@ -174,10 +197,18 @@ fn control_counts_every_unread_row_and_points_to_the_oldest() {
 
 #[test]
 fn assistive_technology_activation_lands_where_the_keyboard_does() {
+    use crate::chat::live::jump::{ASSISTIVE_ACTION, REGISTERED};
     let mut rig = skipped_above("End");
-    rig.shell.update_in(&mut rig.cx, |s, w, cx| {
-        s.assistive_activation(DESIGN, w, cx)
-    });
+    // The rendered control registered its own Click listener, so GPUI does
+    // not synthesize a pointer click. Call exactly what it registered.
+    assert_eq!(ASSISTIVE_ACTION, accesskit::Action::Click);
+    REGISTERED.with_borrow_mut(HashMap::clear);
+    rig.shell.update(&mut rig.cx, |_, cx| cx.notify());
+    rig.cx.update(|w, cx| w.draw(cx).clear(cx));
+    let listener = REGISTERED
+        .with_borrow(|r| r.get("latest").cloned())
+        .expect("registered listener");
+    rig.cx.update(|w, cx| listener(None, w, cx));
     rig.paint();
     rig.lands_with_context(24);
     assert_eq!(
@@ -302,7 +333,10 @@ fn escape_says_marked_as_read_once_and_the_control_hints_at_it() {
         .values()
         .find(|n| n["aria"]["tooltip"] == "latest")
         .unwrap();
-    assert_eq!(control["aria"]["description"], "Escape marks all as read");
+    assert_eq!(
+        control["aria"]["description"],
+        crate::chat::live::jump::ESCAPE_HINT
+    );
     // A batch of arrivals waiting to be counted is read by Esc, so only
     // the confirmation is spoken.
     rig.arrivals(45..=46);

@@ -39,6 +39,7 @@ fn cancelled_batch_timer_never_speaks_for_a_later_batch() {
     };
     rig.cx.run_until_parked();
     rig.push(Update::Insert(row(25, "theo", "Cancelled")));
+    let stale = rig.read(|s| s.live.as_ref().unwrap().arrivals.generation);
     advance(&mut rig, 400);
     // Leaving cancels the batch. Returning starts none.
     rig.shell
@@ -47,6 +48,11 @@ fn cancelled_batch_timer_never_speaks_for_a_later_batch() {
         .update_in(&mut rig.cx, |s, w, cx| s.navigate(DESIGN, w, cx));
     advance(&mut rig, 500);
     rig.push(Update::Insert(row(26, "theo", "At 0.9 seconds")));
+    // Dropping the task cancels it. Even if the old timer still ran, its
+    // generation is stale, so it neither speaks nor ends the new batch.
+    rig.shell
+        .update(&mut rig.cx, |s, cx| s.end_batch(stale, cx));
+    assert_eq!(spoken(&mut rig), "");
     // The cancelled timer's second passes without speaking.
     advance(&mut rig, 999);
     assert_eq!(spoken(&mut rig), "");
@@ -58,6 +64,51 @@ fn cancelled_batch_timer_never_speaks_for_a_later_batch() {
     assert_eq!(spoken(&mut rig), "");
     advance(&mut rig, 1);
     assert_eq!(spoken(&mut rig), "1 new message");
+}
+
+fn live_arrivals(rig: &mut Rig) -> (String, String) {
+    let tree = crate::tests::tree(&mut rig.cx);
+    let focus = tree["nodes"][tree["gpui_focus"].as_str().unwrap()]["aria"]["tooltip"].clone();
+    let label = crate::tests::reader::live_label(&tree, Some("live-arrivals"));
+    (
+        focus.as_str().unwrap_or_default().to_owned(),
+        label.to_owned(),
+    )
+}
+
+#[test]
+fn escape_on_the_control_speaks_after_focus_lands() {
+    let mut rig = super::jump::skipped_above("End");
+    rig.press("shift-tab");
+    assert_eq!(rig.focused().0, "latest");
+    // The key press draws the frame that moves focus. The status region is
+    // still empty, so the screen reader announces the composer first.
+    rig.press("escape");
+    assert_eq!(live_arrivals(&mut rig), ("composer".into(), String::new()));
+    assert!(rig.unread().is_empty());
+    // The next frame, a separate accessibility update, carries the message.
+    rig.cx.update(|w, cx| w.draw(cx).clear(cx));
+    assert_eq!(
+        live_arrivals(&mut rig),
+        ("composer".into(), "Marked as read".into())
+    );
+}
+
+#[test]
+fn marked_as_read_is_drawn_before_an_arrival_can_replace_it() {
+    let mut rig = super::jump::skipped_above("End");
+    // Esc in the composer, then a message from someone else, both before
+    // any frame is drawn.
+    let script = &mut rig.script;
+    rig.shell.update_in(&mut rig.cx, |s, w, cx| {
+        assert!(s.escape_marks_read(w, cx));
+        script.push(Update::Insert(row(45, "theo", "Right after Esc")));
+        s.poll_live(cx);
+    });
+    rig.cx.update(|w, cx| w.draw(cx).clear(cx));
+    assert_eq!(live_arrivals(&mut rig).1, "Marked as read");
+    // Once drawn, the arrival's batch speaks after it.
+    assert_eq!(rig.spoken_after_batch(), "1 new message");
 }
 
 #[test]

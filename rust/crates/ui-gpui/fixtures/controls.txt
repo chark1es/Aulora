@@ -304,6 +304,6 @@ query|EditableComboBox|FS|expanded-link|Jump to a conversation, document or serv
 results|ListBox|-|-|Results
 option.0|ListBoxOption|C|selected|Insert link
 [liveJumpDown]
-latest|Button|FC|-|20 new messages. Jump to new messages|Escape marks all as read
+latest|Button|FC|-|20 new messages. Jump to new messages|Escape marks this conversation as read
 [liveJumpUp]
-latest|Button|FC|-|11 new messages. Jump to earlier new messages|Escape marks all as read
+latest|Button|FC|-|11 new messages. Jump to earlier new messages|Escape marks this conversation as read

@@ -3,6 +3,7 @@
 use super::arrivals::count_text;
 use super::*;
 use crate::chat::timeline::Landing;
+use std::rc::Rc;
 
 /// Spoken once in the polite status region when Esc marks the
 /// conversation read.
@@ -10,7 +11,7 @@ pub(super) const MARKED_READ: &str = "Marked as read";
 
 /// The jump control's accessible description, which screen readers offer
 /// as a hint after its name.
-const ESCAPE_HINT: &str = "Escape marks all as read";
+pub(super) const ESCAPE_HINT: &str = "Escape marks this conversation as read";
 
 /// Where the jump control goes. It points toward the oldest unread row:
 /// down while that row starts at or below the top of the view, and up
@@ -206,16 +207,29 @@ impl Shell {
         self.activate_latest(tab, true, w, cx);
     }
 
-    /// When the control disappears under focus, because its rows were read
-    /// elsewhere or Esc cleared them, focus moves to the composer, which is
-    /// the control's Tab successor.
-    pub(super) fn keep_focus_off_a_missing_control(
+    /// When the control or a row disappears under focus, focus moves to
+    /// the composer, which is the control's Tab successor. The control goes
+    /// when its rows were read elsewhere, Esc cleared them, or access was
+    /// denied. A row goes when a snapshot drops it. Their focus handles live
+    /// until this frame, so GPUI still knows where focus was.
+    pub(super) fn keep_focus_on_the_conversation(
         &mut self,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let lost = self.views.timelines.iter().find_map(|(&tab, view)| {
-            (view.latest.is_focused(w) && self.jump_target(tab).is_none()).then_some(tab)
+        let mut lost = None;
+        for (&tab, view) in &mut self.views.timelines {
+            if std::mem::take(&mut view.retired)
+                .iter()
+                .any(|h| h.is_focused(w))
+            {
+                lost = Some(tab);
+            }
+        }
+        lost = lost.or_else(|| {
+            self.views.timelines.iter().find_map(|(&tab, view)| {
+                (view.latest.is_focused(w) && self.jump_target(tab).is_none()).then_some(tab)
+            })
         });
         if let Some(tab) = lost {
             w.focus(&self.editor(tab).focus_handle(cx), cx);
@@ -243,9 +257,14 @@ impl Shell {
             return false;
         };
         self.reading_mut().mark_read();
-        self.live.as_mut().unwrap().arrivals.marked_read();
+        let arrivals = &mut self.live.as_mut().unwrap().arrivals;
         if on_control {
+            // Screen readers cut off a live-region change that arrives with
+            // a focus move, so the confirmation follows a frame later.
+            arrivals.marked_read_after_focus();
             w.focus(&self.editor(tab).focus_handle(cx), cx);
+        } else {
+            arrivals.marked_read();
         }
         cx.notify();
         true
@@ -259,9 +278,11 @@ impl Shell {
             Direction::Up => ("Jump to earlier new messages", "up"),
         };
         let shell = cx.weak_entity();
+        let assistive = assistive_click(shell.clone(), tab);
         Some(
             control("latest", format!("{text}. {name}"))
                 .stable(view_id(tab, "latest"))
+                .debug_selector(|| view_id(tab, "latest").to_string())
                 .track_focus(&self.views.timelines[&tab].latest)
                 .aria_description(ESCAPE_HINT)
                 .h(s(6))
@@ -278,9 +299,32 @@ impl Shell {
                     shell.activate_latest(tab, e.is_keyboard(), w, cx)
                 }))
                 // A matched listener stops GPUI's synthesized mouse click.
-                .on_a11y_action(accesskit::Action::Click, move |_, w, cx| {
-                    let _ = shell.update(cx, |shell, cx| shell.assistive_activation(tab, w, cx));
-                }),
+                .on_a11y_action(ASSISTIVE_ACTION, move |data, w, cx| assistive(data, w, cx)),
         )
     }
+}
+
+/// The accessibility action the control handles itself.
+pub(super) const ASSISTIVE_ACTION: accesskit::Action = accesskit::Action::Click;
+
+type A11yListener = Rc<dyn Fn(Option<&accesskit::ActionData>, &mut Window, &mut App)>;
+
+#[cfg(test)]
+thread_local! {
+    /// The listener each rendered control registered for
+    /// `ASSISTIVE_ACTION`, by stable ID. GPUI 0.3.0 has no public way to
+    /// send an AccessKit action, so tests call exactly what was registered.
+    pub(super) static REGISTERED: std::cell::RefCell<HashMap<SharedString, A11yListener>> =
+        Default::default();
+}
+
+/// The control's accessibility Click listener. In tests the rendered
+/// control records the same listener it registers.
+fn assistive_click(shell: WeakEntity<Shell>, tab: Tab) -> A11yListener {
+    let listener: A11yListener = Rc::new(move |_, w, cx| {
+        let _ = shell.update(cx, |shell, cx| shell.assistive_activation(tab, w, cx));
+    });
+    #[cfg(test)]
+    REGISTERED.with_borrow_mut(|r| r.insert(view_id(tab, "latest"), listener.clone()));
+    listener
 }

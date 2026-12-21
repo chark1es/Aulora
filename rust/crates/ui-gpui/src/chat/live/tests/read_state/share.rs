@@ -40,6 +40,43 @@ fn final_row_taller_than_the_viewport_pins_at_its_bottom_edge() {
 }
 
 #[test]
+fn keyboard_jump_onto_a_tall_final_row_is_not_pinned() {
+    let mut rig = Rig::new();
+    assert_eq!(
+        rig.cx.update(|w, _| w.viewport_size()),
+        size(px(1440.), px(900.))
+    );
+    rig.push(Update::Reset(history()));
+    rig.scroll(DESIGN, 3);
+    let long = "Long paste with every trail note in one message. ".repeat(TALL);
+    rig.push(Update::Insert(row(25, "theo", long.trim_end())));
+    rig.paint();
+    rig.press("shift-tab");
+    rig.press("enter");
+    rig.paint();
+    assert_eq!(rig.focused().0, "row.2024");
+    let (height, viewport) = rig.read(|s| {
+        let list = &s.views.timelines[&DESIGN].list;
+        (
+            list.bounds_for_item(24).unwrap().size.height,
+            list.viewport_bounds().size.height,
+        )
+    });
+    assert_eq!((height, viewport), (px(1230.), px(598.)));
+    // Focus is on the final row, but most of it is below the view, so the
+    // next arrival leaves the reader where they are.
+    let top = rig.top();
+    rig.push(Update::Insert(row(26, "theo", "After the long paste")));
+    rig.paint();
+    assert_eq!(rig.top(), top);
+    assert_eq!(rig.focused().0, "row.2024");
+    assert!(rig.unread().contains(&26));
+}
+
+/// Repeats of the sentence that make a 1,230 px row at 1440 × 900.
+const TALL: usize = 70;
+
+#[test]
 fn tall_row_with_only_its_first_line_visible_is_not_read() {
     let mut rig = Rig::new();
     rig.cx.simulate_resize(size(px(1440.), px(480.)));

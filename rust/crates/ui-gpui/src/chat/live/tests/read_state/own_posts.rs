@@ -67,6 +67,33 @@ fn sending_reads_earlier_messages_and_clears_the_new_line() {
 }
 
 #[test]
+fn manual_retry_reads_through_the_head_at_retry_time() {
+    let mut rig = Rig::new();
+    rig.push(Update::Reset(history()));
+    rig.push(Update::Online(true));
+    rig.paint();
+    rig.send("Not sent the first time");
+    let (id, _) = rig.sent().unwrap();
+    rig.push(Update::Status(id.clone(), State::Failed));
+    // Two messages arrive while another conversation is open.
+    rig.go(GENERAL);
+    rig.arrivals(25..=26);
+    // Back without window focus, so nothing is read by painting.
+    rig.focus_window(false);
+    rig.go(DESIGN);
+    assert_eq!(rig.unread(), [25, 26]);
+    assert_eq!(rig.new_line().unwrap()["tooltip"], "row.2025.new");
+    // Try again at head 26 is a new local save, which reads through 26.
+    rig.shell.update_in(&mut rig.cx, |s, w, cx| {
+        s.retry(&id, DESIGN, w, cx);
+        s.poll_live(cx)
+    });
+    rig.sent().unwrap();
+    assert!(rig.unread().is_empty());
+    assert!(rig.new_line().is_none());
+}
+
+#[test]
 fn late_events_before_an_acknowledged_send_stay_unread_until_painted() {
     let mut rig = Rig::new();
     rig.push(Update::Reset(history()));

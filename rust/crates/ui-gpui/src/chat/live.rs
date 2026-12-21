@@ -254,7 +254,15 @@ impl Shell {
 
         self.messages.clear();
         for (&tab, view) in &mut self.views.timelines {
-            *view = Timeline::new(tab, &[], cx);
+            let mut fresh = Timeline::new(tab, &[], cx);
+            // The control keeps its focus handle, and removed rows keep
+            // theirs until the next frame moves focus to the composer.
+            fresh.latest = view.latest.clone();
+            fresh.retired = std::mem::take(&mut view.retired);
+            fresh
+                .retired
+                .extend(view.rows.drain(..).map(|row| row.focus));
+            *view = fresh;
         }
         cx.notify();
     }

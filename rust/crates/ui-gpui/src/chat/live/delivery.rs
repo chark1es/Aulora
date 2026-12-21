@@ -132,6 +132,10 @@ impl Shell {
                 self.reveal_tail(tab);
             }
             (Some(Saving::Retry(tab)), Some(id)) => {
+                // A manual retry is a new local save, so it reads what this
+                // device had at retry time, like a first send.
+                let head = self.live.as_ref().unwrap().head.unwrap_or_default();
+                self.caught_up(head, cx);
                 self.move_retry(&id, row.id);
                 self.reveal_tail(tab);
             }

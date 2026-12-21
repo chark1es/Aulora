@@ -4,6 +4,7 @@ use super::reading::{history, position};
 use super::*;
 
 mod announcements;
+mod focus;
 mod jump;
 mod own_posts;
 mod returning;

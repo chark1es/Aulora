@@ -386,9 +386,7 @@ impl Shell {
         let i = msg.id;
         let view = &self.views.timelines[&tab];
         let info = &view.rows[index];
-        let rows = view.list.clone();
-        let prev = index.checked_sub(1).map(|n| view.rows[n].focus.clone());
-        let next = view.rows.get(index + 1).map(|r| r.focus.clone());
+        let shell = view.shell.clone();
         let new = self.reading().is_some_and(|r| r.first == Some(i));
         let label: SharedString = if i == 999 || new {
             format!("{NEW_PREFIX}{}", info.label).into()
@@ -405,15 +403,11 @@ impl Shell {
             .aria_position_in_set(index + 1)
             .w_full()
             .on_key_down(move |e, w, cx| {
-                let target = match e.keystroke.key.as_str() {
-                    "up" => prev.as_ref().map(|h| (index - 1, h)),
-                    "down" => next.as_ref().map(|h| (index + 1, h)),
-                    _ => None,
-                };
-                if let Some((j, h)) = target {
-                    rows.scroll_to_reveal_item(j);
-                    w.focus(h, cx);
-                    w.refresh();
+                let key = e.keystroke.key.as_str();
+                if shell
+                    .update(cx, |s, cx| s.row_key(tab, index, key, w, cx))
+                    .unwrap_or(false)
+                {
                     cx.stop_propagation()
                 }
             })

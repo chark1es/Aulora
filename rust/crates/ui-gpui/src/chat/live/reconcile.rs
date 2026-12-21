@@ -91,7 +91,8 @@ impl Shell {
                 entries.drain(start..end);
                 self.messages.drain(start..end);
                 for view in self.views.timelines.values_mut() {
-                    view.rows.drain(start..end);
+                    let removed = view.rows.drain(start..end).map(|row| row.focus);
+                    view.retired.extend(removed);
                     view.list.splice(start..end, 0);
                 }
             }

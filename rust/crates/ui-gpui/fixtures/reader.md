@@ -137,7 +137,7 @@ them first. [controls.txt](controls.txt) lists the control as `liveJumpDown`
 and `liveJumpUp`, and the blank-line section of [focus.txt](focus.txt) holds
 the expected replay. Scroll up, let 20 messages from others arrive, then
 press Shift+Tab from the composer. Expect a button named “20 new messages.
-Jump to new messages”, followed by the hint “Escape marks all as read”.
+Jump to new messages”, followed by the hint “Escape marks this conversation as read”.
 Press Enter. Focus moves to the first new message and speaks “New messages.
 Theo Park.” before its text, with the whole last line of the previous
 message still on screen. A pointer click on the control leaves focus in the

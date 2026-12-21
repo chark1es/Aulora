@@ -60,6 +60,29 @@ fn refocus_after_a_burst_lands_on_the_new_line() {
 }
 
 #[test]
+fn unfocused_hold_lands_on_an_arrival_above_pending_drafts() {
+    let mut rig = Rig::new();
+    rig.push(Update::Reset(history()));
+    for n in 0..30 {
+        rig.send(&format!("Waiting {n}"));
+        rig.sent().unwrap();
+    }
+    rig.paint();
+    assert_eq!(rig.read(position), (54, px(0.), None, 0));
+    rig.focus_window(false);
+    rig.push(Update::Insert(row(25, "theo", "Above the drafts")));
+    rig.paint();
+    // Nobody scrolled. The new row is above the view only because it was
+    // inserted there, so following holds it near the top.
+    rig.lands_with_context(24);
+    assert_eq!(rig.unread(), [25]);
+    rig.focus_window(true);
+    rig.paint();
+    assert!(rig.unread().is_empty());
+    assert!(rig.latest_label().is_none());
+}
+
+#[test]
 fn unfocused_scroll_past_the_hold_is_not_undone_by_the_next_arrival() {
     let mut rig = Rig::new();
     rig.push(Update::Reset(history()));
