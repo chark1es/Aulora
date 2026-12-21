@@ -1719,3 +1719,37 @@ After `b077c41d`, CI's Documentation check failed: `xvfb/9968cb8c/operator.log` 
 - The series was recorded a third time, on `1dc6de78`, under the same plan. No launch failed, and every trial was admitted on its first sample at loads of 2.80–5.10. Mira trial 4 (120.753232 ms) and Theo trial 5 (143.599245 ms) were the first clean captures. Mira completed 4/4 with median p95 150.80 ms, and Theo 5/5 with 153.08 ms. `46395b04` makes them the top-level pair, with trees `95f022d2` and `81f8d0ff`, and archives the `1d2dd34b` pair ([note](../../rust/evidence/m0b/late-log.md)). The client code is the same on `1d2dd34b`, `9f5ab14a` and `1dc6de78`. Only `m0b` differs.
 
 After the correction, the M0b unit tests (67) pass in the temporary virtual environment, Lizard with Codacy's limits passes on the changed `m0b` files, and `bun run docs:check` passes (106 public guides). `python -B m0b/provenance.py --verify --strict` exits 0 at `46395b04`, with and without `--require-retained`. No Rust code changed after the consolidated pass. This amendment is a documentation-only commit. The local Mira diagnostic and `--strict --local-capture mira` at the resulting head are reported with the PR handoff.
+
+## Design-refiner pass on R4–R8, 24 December 2026
+
+A short final pass over the user-facing changes in `e0477aea` (R4–R8 above), on `3af1b00c`. Paths are relative to `rust/crates/ui-gpui/src/`. Only defects a reader would hit are listed.
+
+### Defects found and left for the next code round
+
+| # | Severity | Where | What happens | Recommended fix | Test |
+|---|---|---|---|---|---|
+| 25 | Low (accessibility) | `chat/timeline/paging.rs:71` and `:150` (`estimate` returns its top row), `chat/timeline.rs:156` (`row_key` focuses it), `chat/timeline/paging.rs:206-208` (`settle_pages` focuses again) | When Page Up needs the one-frame estimate, focus moves twice: first to the estimate's top row, then to the real target a frame or two later. Probe with 120 rows (every fourth one a long paragraph) at a 598 px view, focus on the last row: the first Page Up focused `row 111` for two frames, then `row 112`. The third press did the same (103, then 104). A screen reader gets two focus changes about 16 ms apart, so the reader can hear the start of the wrong message cut off before the right one. Sighted readers see only the one-frame scroll shift, which is kept below. | While a Page Up is pending, leave focus where it is: on the estimate path, `page` returns the row that already has focus, and `settle_pages` moves focus once when the page lands. Its existing guard (focus still on one of the view's rows) already handles a reader who moves first. Focus is off screen for those one or two frames, which nobody can see. | In `read_state/paging.rs`, build that mixed history, focus the last row, press Page Up, then draw frame by frame and record the focused row after each frame. Assert that each press changes focus exactly once and that the final row intersects the viewport. It fails today on the first press (119, then 111, then 112). |
+
+### Kept deliberately
+
+| Behaviour | Decision and reasoning |
+|---|---|
+| R4: focus on a dropped row's action buttons goes to the composer | Kept. `contains_focused` on the retired handle covers React, Reply and More actions in the same frame, with no new focusable element. The landing place was settled on 23 December ("A dropped row sends focus to the composer"). |
+| R5: every modifier except macOS's function flag passes on | Kept. Ctrl+Page Up and Ctrl+Page Down reach the shell's tab cycling, as everywhere else in the app. Shift, Alt and Cmd forms have no list meaning, so passing them on takes nothing away. Fn arrives with every arrow and page key on a Mac keyboard, so masking only that flag is the Mac route to these keys. |
+| R6: the denial speaks one frame after focus lands | Kept. The empty frame is what lets the focus announcement finish before the polite region speaks. The toast is drawn in the first frame, so sighted readers lose nothing. Only an announcement made in the same frame is held back (`unspoken` at `chat/live/jump.rs:241`), so older text is not repeated. |
+| R7: the estimate frame for unmeasured rows | Kept. In the probe, the estimate put the destination's first row at the top, less than one short row away from where the page landed, for one to two frames. That is a small shift, not a jump. Raising the list's overdraw would hide it, but it was tried and rejected on 23 December. Holding Page Up pages from the estimate if a repeat arrives first, which drifts by less than a row and settles on release. |
+| R7: Page Down moves one full viewport with no overlap | Kept. The row cut by the bottom edge reappears at the top with the rest of its text, so nothing is skipped. The tests already require at least 80% of a viewport per press. |
+| R8: the count follows "Marked as read" in the next frame | Kept. Esc cancels the running batch, so a batch timer (1 s, `chat/live/arrivals.rs:518`) can end before "Marked as read" is drawn only when the window draws nothing for a second after Esc. The text is drawn one frame after Esc in the composer or on a message, and two frames after Esc on the jump control, so this takes a stall of a second or more. In that case both texts still reach the region in order, in separate updates. NVDA and JAWS queue polite changes. If VoiceOver clips the first, the reader still hears the count, which is the newer fact, and the New line shows the same state. Holding the count for another second would make the common case wait for a rare one. |
+
+### Questions for the owner
+
+None.
+
+### Checks for this pass
+
+On `3af1b00c` with a clean tree:
+
+- One throwaway probe in a temporary `chat/live/tests/read_state/probe.rs`, registered temporarily in `chat/live/tests/read_state.rs`, run with `cargo test -p aulora-ui-gpui --locked probe_ -- --nocapture --test-threads=1`. It only prints, so it passed. It pressed Page Up eight times through the mixed history in defect 25 and recorded the scroll offset, the focused row and whether a page was pending after each of six frames.
+- Then the probe file was deleted and `chat/live/tests/read_state.rs` was restored with `git checkout`. `git status` was clean afterwards.
+- R4, R5, R6 and R8 were read against the code and against GPUI 0.3.0's `ListState` in the Cargo registry. No screen reader was run.
+- The full suite and `m0b/provenance.py` were not run, because no Rust file changed. This pass created no files in `/tmp`.
