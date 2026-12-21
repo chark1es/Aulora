@@ -21,7 +21,9 @@ def fresh(root):
     return out
 
 
-def describe(out, number=None):
+def describe(out, number=None, setup=False):
+    """One attempt's ledger row. A setup failure, archived apart from the
+    gated trials, also records the digest of its Cargo manifest."""
     row = {"attempt": number or int(out.name), "complete": (out / "build.json").is_file()}
     if row["complete"]:
         report = json.loads((out / "report.json").read_text())
@@ -32,6 +34,8 @@ def describe(out, number=None):
     else:
         failure = out / "failure.txt"
         row.update(failure=failure.read_text().strip() if failure.exists() else "interrupted")
+        if setup:
+            row.update(setup=True, cargo=sha256((out / "cargo.json").read_bytes()).hexdigest())
     if (out / "gate.json").exists():
         for name in ("gate", "cargo"):
             row[name] = sha256((out / f"{name}.json").read_bytes()).hexdigest()

@@ -243,6 +243,35 @@ PREDATES_SPANS = {
     "supplemental/92449f9e": "0970a7f95d4a762bbd75e24cfd287597030c5bf4",
     "supplemental/contended": "1a990cce49aa34647de3b9b960b0b3d4a98ba3b5",
 }
+# Display records kept before setup failures were registered.
+UNREGISTERED_SETUP = {
+    "xvfb/0a6990d2": "82666ac6fadd7058ed86fb368c9656d9c671bb83",
+    "xvfb/1c8459db": "a6f1281f189ab61dab7da251a5b578ab0e43d0c5",
+}
+SETUP_DIR = "xvfb"
+
+
+def verify_setup_logs(root, ledger):
+    """Registered setup failures sit under xvfb/<build>/<sender> with the
+    operator's log, which must name the build and each failed launch."""
+    for path in sorted((root / SETUP_DIR).iterdir()):
+        name = f"{SETUP_DIR}/{path.name}"
+        if name in UNREGISTERED_SETUP:
+            continue
+        revision = next((rev for rev in ledger if rev[:8] == path.name), None)
+        entries = {entry.name for entry in path.iterdir()}
+        senders = sorted(entries - {"operator.log"})
+        if (revision is None or "operator.log" not in entries or not senders
+                or not set(senders) <= {"mira", "theo"}):
+            raise ValueError(f"unregistered setup records in {name}")
+        log = (path / "operator.log").read_text()
+        if f"build {revision}" not in log:
+            raise ValueError(f"operator log does not name its build in {name}")
+        for sender in senders:
+            for number in numbered(path / sender):
+                if not (re.search(rf"^\S+ start {sender} trial {number} ", log, re.MULTILINE)
+                        and re.search(rf"^\S+ end {sender} trial {number} exit [1-9]", log, re.MULTILINE)):
+                    raise ValueError(f"operator log lacks {sender} {number} in {name}")
 
 
 def legacy_timeout(out, row):
@@ -276,6 +305,28 @@ def check_gate(out, revision, row):
         legacy_timeout(out, row)
 
 
+# What a pre-gate setup failure holds. The gate writes gate.json after
+# every sample, and only an admitting sample starts the clients. An attempt
+# with no gate record therefore failed before any sample and was never
+# admitted. Its record holds only the Cargo manifest and the failure.
+SETUP_FILES = {"cargo.json", "failure.txt"}
+
+
+def verify_setup(out, revision, row):
+    """Check a setup failure's record rather than trust its classification."""
+    entries = list(out.iterdir())
+    raw = (out / "failure.txt").read_text() if (out / "failure.txt").is_file() else ""
+    if ({path.name for path in entries} != SETUP_FILES or not all(path.is_file() for path in entries)
+            or not re.fullmatch(r"[A-Z][A-Za-z]*Error\n", raw) or row.get("failure") != raw.strip()):
+        raise ValueError("invalid setup failure record")
+    data = (out / "cargo.json").read_bytes()
+    cargo = json.loads(data)
+    check_manifest({"commit": revision, "binaries": cargo["binaries"]}, cargo)
+    if row.get("setup") is not True or row.get("cargo") != sha256(data).hexdigest():
+        raise ValueError("invalid setup failure record")
+    return cargo
+
+
 def check_archive(out, row, revision, sender, current, supplemental):
     if row["complete"]:
         if supplemental and not (out / "traces.zip").is_file():
@@ -290,11 +341,20 @@ def check_archive(out, row, revision, sender, current, supplemental):
         raise ValueError("missing failed trial archive")
 
 
+def numbered(directory):
+    found = {int(path.name): path for path in attempts(directory)}
+    if directory.exists() and set(directory.iterdir()) != {directory / str(n) for n in found}:
+        raise ValueError("unexpected trial directory")
+    return found
+
+
 def trial_paths(root, revision, sender, ledger, current, paired):
     directory = root / "supplemental" / revision[:8] / sender
-    by_number = {int(path.name): path for path in attempts(directory)}
-    if directory.exists() and set(directory.iterdir()) != {directory / str(n) for n in by_number}:
-        raise ValueError("unexpected trial directory")
+    by_number = numbered(directory)
+    setup = numbered(root / SETUP_DIR / revision[:8] / sender)
+    if set(setup) & set(by_number):
+        raise ValueError("duplicate trial")
+    by_number |= setup
     if current and ledger["total"] < 3:
         raise ValueError("incomplete trial registration")
     retained = ledger["retained"]
@@ -302,26 +362,32 @@ def trial_paths(root, revision, sender, ledger, current, paired):
         if retained in by_number or retained is None:
             raise ValueError("invalid retained trial")
         by_number[retained] = root / sender
-    return directory, by_number
+    return directory, by_number, set(setup)
 
 
 def verify_series(root, revision, sender, ledger, current, paired=False):
-    directory, by_number = trial_paths(root, revision, sender, ledger, current, paired)
+    directory, by_number, setup = trial_paths(root, revision, sender, ledger, current, paired)
     rows = []
     manifest = None
+    setup_manifests = []
     for number, out in sorted(by_number.items()):
         if number != len(rows) + 1:
             raise ValueError("missing trial")
-        row = describe(out, number)
-        if current or "gate" in row:
+        row = describe(out, number, number in setup)
+        if number in setup:
+            setup_manifests.append(verify_setup(out, revision, row))
+        elif current or "gate" in row:
             check_gate(out, revision, row)
             cargo = json.loads((out / "cargo.json").read_text())
             check_manifest({"commit": revision, "binaries": cargo["binaries"]}, cargo)
             if manifest and cargo != manifest:
                 raise ValueError("different trial binaries")
             manifest = cargo
-        check_archive(out, row, revision, sender, current, out.parent == directory)
+        if number not in setup:
+            check_archive(out, row, revision, sender, current, out.parent == directory)
         rows.append(row)
+    if any(cargo != (manifest or setup_manifests[0]) for cargo in setup_manifests):
+        raise ValueError("different trial binaries")
     if summarize(rows) != ledger:
         raise ValueError("trial ledger mismatch")
     return manifest
@@ -369,7 +435,9 @@ def verify_ledger(root, current, paired, history=True):
         raise ValueError("missing capture revision")
     trees, summaries = retained_trees(ledger, paired)
     verify_retained(trees, paired, history)
-    verify_superseded(ledger, current, history)
+    series = {path.split("/")[1] for path in HISTORICAL | PREDATES_SPANS}
+    predates = {path.split("/")[1] for path in PREDATES_SPANS} - {"contended"}
+    verify_superseded(ledger, current, history, predates=predates, pinned=series)
     ledger = summaries
     folders = {p.name for p in (root / "supplemental").iterdir() if p.is_dir()}
     for rev in ledger:
@@ -381,7 +449,8 @@ def verify_ledger(root, current, paired, history=True):
         raise ValueError("unregistered supplemental series")
     stress = root / "supplemental/contended"
     verify_trial(stress, json.loads((stress / "build.json").read_text())["commit"], "theo", False)
-    for path, tree in (HISTORICAL | PREDATES_SPANS).items():
+    verify_setup_logs(root, ledger)
+    for path, tree in (HISTORICAL | PREDATES_SPANS | UNREGISTERED_SETUP).items():
         if git("rev-parse", f"HEAD:rust/{REPORT}/{path}") != tree:
             raise ValueError(f"historical evidence changed in {path}")
     return verify_directions(root, ledger, current, paired)

@@ -84,6 +84,40 @@ archive, the next pair and its record in one commit. Series from before
 `current.txt` named a build, and `supplemental/contended`, have no span,
 so provenance pins their trees.
 
+The builds to freeze come from the history of `current.txt`, not from the
+ledger. Every superseded build must keep its ledger entry, so deleting an
+entry together with its directory fails. Each build can become current
+only once, including the current build, so naming an earlier build
+current again cannot reopen its span. A ledger entry that never became
+current must be the current build or a pinned series.
+
+A merge that holds the evidence directory exactly as one parent did,
+while every other parent holds it as its merge base with that parent did,
+changes no evidence. The walks skip it, so a `--no-ff` merge onto a base
+without `current.txt` is not a second transition. Every commit on either
+side is still walked, and a merge that drops or combines evidence changes
+is checked like any other commit.
+
+## Setup failures
+
+An attempt can fail before the gate takes its first sample, for example
+when Xvfb exits at startup. Register it in the series with every other
+attempt, in its original number. Keep its directory unchanged under
+`evidence/m0b/xvfb/<build>/<sender>/<attempt>`, next to the operator's
+log as `operator.log`, and leave the gated trials in `supplemental`.
+The ledger row adds `"setup": true` and the SHA-256 of its `cargo.json`.
+
+Provenance checks each record rather than its label. The directory must
+hold exactly `cargo.json` and `failure.txt`. The failure must be a single
+exception name, and the Cargo manifest must match the series build and
+the gated trials' binaries. The gate writes `gate.json` after every
+sample, and only an admitting sample starts the clients, so an attempt
+without a gate record cannot have been admitted. The operator log must
+name the build and record each setup failure's start and its nonzero
+exit. Once the build is superseded, these records are frozen with the
+rest of its series. `xvfb/0a6990d2` and `xvfb/1c8459db` predate the rule
+and stay pinned, unregistered.
+
 ## Xvfb completion
 
 Each Xvfb screen and desktop is 1440 × 1800, allowing more rows per paint.

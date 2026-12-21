@@ -7,6 +7,12 @@ and every superseded series may change only inside that span. Walks use
 commit dates can hide a change. Each later build transition is itself part
 of the walk after the span, so an edit made in the commit that supersedes
 a build fails too.
+
+A merge that keeps the evidence exactly as one parent had it, while no
+other parent's side changed the evidence since it forked, changes nothing
+in the evidence. The walks skip it, so merging the branch with `--no-ff`
+onto a base without `current.txt` is not a second transition. Every
+commit on either side is still walked.
 """
 import json
 import subprocess
@@ -23,6 +29,9 @@ LEDGER = f"{REPORT}/attempts.json"
 TREE = "tree"
 OUTSIDE = "retained pair changed outside its build's series"
 FROZEN = "superseded series changed after its build stopped being current"
+REPEATED = "a build became current more than once"
+# Pre-gate setup failures of a registered series, beside the 1c8459db record.
+SETUP = f"{REPORT}/xvfb"
 
 
 def git(*args, cwd=ROOT):
@@ -41,11 +50,44 @@ def tracked(commit, path, repo=ROOT):
         raise ValueError(f"{path} is missing in {commit}") from None
 
 
+def report_tree(commit, repo=ROOT):
+    """The evidence directory's tree at a commit, or None without one."""
+    found = subprocess.run(["git", "rev-parse", "--verify", "--quiet", f"{commit}:rust/{REPORT}"],
+                           cwd=repo, capture_output=True, text=True)
+    return found.stdout.strip() if found.returncode == 0 else None
+
+
+def merge_base(one, other, repo=ROOT):
+    found = subprocess.run(["git", "merge-base", one, other], cwd=repo, capture_output=True, text=True)
+    return found.stdout.strip() if found.returncode == 0 else None
+
+
+def quiet_merge(commit, heads, repo=ROOT):
+    """Whether a merge holds the evidence exactly as one parent did, and
+    every other parent holds it as its merge base with that parent did.
+    Such a merge changes no evidence on any path through it."""
+    if len(heads) < 2:
+        return False
+    tree = report_tree(commit, repo)
+    for kept in heads:
+        if report_tree(kept, repo) != tree:
+            continue
+        bases = [(head, merge_base(kept, head, repo)) for head in heads if head != kept]
+        if all(report_tree(head, repo) == (base and report_tree(base, repo)) for head, base in bases):
+            return True
+    return False
+
+
 def touching(*args, repo=ROOT):
     # --full-history follows every parent of a merge, so a change made on a
     # side branch is listed even when the merge result matches that branch.
     # --topo-order keeps parents after children whatever the commit dates say.
-    return git("rev-list", "--full-history", "--topo-order", *args, cwd=repo).split()
+    walk = ("rev-list", "--full-history", "--topo-order")
+    found = git(*walk, *args, cwd=repo).split()
+    # The same walk lists its merges. Parent rewriting stays off.
+    merges = git(*walk, "--min-parents=2", *args, cwd=repo).split()
+    quiet = {commit for commit in merges if quiet_merge(commit, parents(commit, repo), repo)}
+    return [commit for commit in found if commit not in quiet]
 
 
 def after(end, *paths, head="HEAD", repo=ROOT):
@@ -188,6 +230,8 @@ def frozen_series(build, ledger, history, repo=ROOT, head="HEAD"):
     """
     _, ends = span_ends(build, history, FROZEN, repo)
     series = f"{REPORT}/supplemental/{build[:8]}"
+    # Setup failures and their operator log. Nothing may change them.
+    setup = [f"{SETUP}/{build[:8]}/{name}" for name in ("mira", "theo", "operator.log")]
     expected = without_tree(ledger[build])
     archived = set()
     for end in ends:
@@ -195,6 +239,10 @@ def frozen_series(build, ledger, history, repo=ROOT, head="HEAD"):
             if not archival(commit, build, repo):
                 raise ValueError(f"{FROZEN}: {build[:8]}")
             archived.add(commit)
+        if after(end, *setup, head=head, repo=repo) or any(
+                tracked_or_none(p, path, repo) != tracked_or_none(head, path, repo)
+                for p in parents(end, repo) for path in setup):
+            raise ValueError(f"{FROZEN}: {build[:8]}")
         for commit in after(end, LEDGER, head=head, repo=repo):
             entry = without_tree(ledger_at(commit, repo).get(build))
             if entry != expected or any(without_tree(ledger_at(p, repo).get(build)) != expected
@@ -206,17 +254,35 @@ def frozen_series(build, ledger, history, repo=ROOT, head="HEAD"):
         raise ValueError(f"{FROZEN}: {build[:8]}")
 
 
-def verify_superseded(ledger, current, history=True, repo=ROOT, head="HEAD"):
+def tracked_or_none(commit, path, repo=ROOT):
+    try:
+        return tracked(commit, path, repo)
+    except ValueError:
+        return None
+
+
+def verify_superseded(ledger, current, history=True, repo=ROOT, head="HEAD", predates=(), pinned=()):
     """Freeze every series whose build has been current and was superseded.
 
-    Builds that were never current predate current.txt. Their series trees
-    are pinned instead.
+    The builds come from history, not from the ledger, so deleting a
+    superseded entry with its directory fails. Each build may become
+    current once, including the current one. Builds whose series predate
+    current.txt, named by prefix in `predates`, are pinned instead. A
+    ledger entry that never became current must be current or pinned.
     """
     if not history:
         print("Shallow checkout. Superseded series history unavailable.")
         return
     builds = transitions(head, repo)
-    named = {name for _, name in builds}
+    names = [name for _, name in builds]
+    if len(names) != len(set(names)):
+        raise ValueError(REPEATED)
+    for build in names:
+        if build == current or build[:8] in predates:
+            continue
+        if build not in ledger:
+            raise ValueError(f"{FROZEN}: {build[:8]} has no ledger entry")
+        frozen_series(build, ledger, builds, repo, head)
     for build in ledger:
-        if build != current and build in named:
-            frozen_series(build, ledger, builds, repo, head)
+        if build != current and build not in names and build[:8] not in pinned:
+            raise ValueError(f"unpinned series without a build span: {build[:8]}")
