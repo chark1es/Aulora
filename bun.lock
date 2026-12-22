@@ -192,6 +192,7 @@
       },
       "devDependencies": {
         "@aulora/config": "workspace:*",
+        "@better-auth/utils": "0.4.2",
         "@edge-runtime/vm": "5.0.0",
         "@types/node": "26.6.5",
         "convex-test": "0.0.64",
@@ -269,6 +270,9 @@
         "react-dom": "^19.0.0",
       },
     },
+  },
+  "patchedDependencies": {
+    "@convex-dev/better-auth@0.12.5": "patches/@convex-dev%2Fbetter-auth@0.12.5.patch",
   },
   "overrides": {
     "@better-auth/core": {

@@ -18,6 +18,7 @@ FROM docker.io/pgsty/mc@sha256:cfc83108c3abb371f8fb84d99c1fdc88f8c237e022409b008
 FROM oven/bun:1.4.4 AS manifests
 WORKDIR /src
 COPY package.json bun.lock ./
+COPY patches ./patches
 COPY apps/web/package.json apps/web/
 COPY apps/docs/package.json apps/docs/
 COPY packages ./packages

@@ -53,5 +53,8 @@
   },
   "bugs": {
     "url": "https://github.com/chark1es/Aulora/issues"
+  },
+  "patchedDependencies": {
+    "@convex-dev/better-auth@0.12.5": "patches/@convex-dev%2Fbetter-auth@0.12.5.patch"
   }
 }

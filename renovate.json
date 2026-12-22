@@ -21,6 +21,12 @@
       "automerge": false
     },
     {
+      "matchPackageNames": ["@convex-dev/better-auth"],
+      "prBodyNotes": [
+        "Check the version-pinned Bun patch in `patches/` for `@convex-dev/better-auth`. Rebase it unless both component schemas include `failedVerificationCount` and `lockedUntil`, then run `packages/convex/test/twoFactor.test.ts`."
+      ]
+    },
+    {
       "description": "Tauri shell, CLI, plugins and Rust crates.",
       "groupName": "tauri",
       "matchPackageNames": ["tauri", "tauri-*", "tauri-build", "tauri-plugin-*", "@tauri-apps/*"],

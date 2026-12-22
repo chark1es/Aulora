@@ -7,9 +7,15 @@ server config and one-time setup. Deployed to the self-hosted Convex backend.
 
 | Package | Version |
 | --- | --- |
-| `convex` | `1.46.0` |
+| `convex` | `1.48.0` |
 | `@convex-dev/better-auth` | `0.12.5` (peer `better-auth >=1.6.11 <1.7.0`) |
-| `better-auth` | `1.6.22` (do **not** bump to `1.7.x`, it is outside the peer range) |
+| `better-auth` | `1.6.33` (do **not** bump to `1.7.x`, it is outside the peer range) |
+
+Bun patches the component's deployed and test schemas to accept Better Auth's
+optional 2FA failure count and lock expiry. The adapter stores dates as
+milliseconds and clears the expiry with `null`. Existing rows need no backfill.
+When upgrading the component, check both schemas for these fields before
+removing the patch and run `test/twoFactor.test.ts`.
 
 ## Scripts
 
