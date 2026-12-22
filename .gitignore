@@ -76,6 +76,8 @@ spikes/mls-demo/public/worker.js
 *.log
 # M0b operator logs are registered evidence.
 !rust/evidence/m0b/xvfb/*/operator.log
+# So is the operator log of each recorded substitution series.
+!rust/evidence/substitutions/*/m0b/xvfb/*/operator.log
 .DS_Store
 Thumbs.db
 

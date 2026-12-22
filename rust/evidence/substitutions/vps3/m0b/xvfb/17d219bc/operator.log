@@ -1,0 +1,26 @@
+2026-12-21T17:17:22Z plan fixed; build 17d219bcec1ca33fe9fb234f73dde50ab642b7de; load 0.47; Xvfb /usr/bin/Xvfb; xkbcomp /usr/bin/xkbcomp
+2026-12-21T17:17:29Z start mira trial 1 after 0s wait, load 0.59, container m0b-vps3-mira-1 port 32770
+2026-12-21T17:19:37Z end mira trial 1 exit 0, phase capture, failure none, digest a0f64838b655fd40e932d33c30234458d554b99aeb3928b1e4b89ea5f0c273c5, load 5.04
+2026-12-21T17:19:43Z start theo trial 1 after 0s wait, load 4.80, container m0b-vps3-theo-1 port 32771
+2026-12-21T17:22:35Z end theo trial 1 exit 0, phase capture, failure none, digest 638580f1f189f46b31baa86ebc3780867ff8be643fe8b4a5168073d923e4b5ca, load 4.55
+2026-12-21T17:22:41Z start mira trial 2 after 0s wait, load 4.18, container m0b-vps3-mira-2 port 32772
+2026-12-21T17:25:29Z end mira trial 2 exit 0, phase capture, failure none, digest 55e055715267891721ec0f42f5db9e7cc13c566b5fb0a521bd7543a9feea6ba2, load 4.96
+2026-12-21T17:25:35Z start theo trial 2 after 0s wait, load 4.64, container m0b-vps3-theo-2 port 32773
+2026-12-21T17:28:27Z end theo trial 2 exit 0, phase capture, failure none, digest f3ed419dccd858c10507c463cc5db7e38c57ef1797444d2b675d1b56e83ad51c, load 5.56
+2026-12-21T17:28:33Z start mira trial 3 after 0s wait, load 5.20, container m0b-vps3-mira-3 port 32774
+2026-12-21T17:31:30Z end mira trial 3 exit 0, phase capture, failure none, digest eee8d276bee6490aea1d6d7c4fee510e77b07af012dd4195f73d3d349b84b07f, load 6.09
+2026-12-21T17:31:37Z start theo trial 3 after 0s wait, load 5.61, container m0b-vps3-theo-3 port 32775
+2026-12-21T17:34:39Z end theo trial 3 exit 0, phase capture, failure none, digest a5ad1fe855468afa42c22acfbc2086eac395e224da78cf92b78d39b168368e28, load 4.98
+2026-12-21T17:34:45Z start mira trial 4 after 0s wait, load 4.82, container m0b-vps3-mira-4 port 32776
+2026-12-21T17:37:38Z end mira trial 4 exit 0, phase capture, failure none, digest 7ac76c577e88097e96dbe28aa4e0e61e44c4ed2deb3d72583c6c2e9f7b50ee1c, load 4.64
+2026-12-21T17:37:45Z start theo trial 4 after 0s wait, load 4.35, container m0b-vps3-theo-4 port 32777
+2026-12-21T17:40:37Z end theo trial 4 exit 0, phase capture, failure none, digest ad35f8d2c64c225cf92b51f6e08858d57f01da26f69f2d4511edad09392ee765, load 4.60
+2026-12-21T17:40:43Z start mira trial 5 after 0s wait, load 4.23, container m0b-vps3-mira-5 port 32778
+2026-12-21T17:43:31Z end mira trial 5 exit 0, phase capture, failure none, digest c5bb4c008222f7938bea7564b42cedc51e319e3d7131f6ceb0408cedd1b4f9b7, load 6.13
+2026-12-21T17:43:37Z start theo trial 5 after 0s wait, load 5.33, container m0b-vps3-theo-5 port 32779
+2026-12-21T17:46:34Z end theo trial 5 exit 0, phase capture, failure none, digest b930c362c8476a7f0760e222e74975f95ee796a0af783a8aadfc8adfaf001ef3, load 4.92
+2026-12-21T17:46:40Z start mira trial 6 after 0s wait, load 4.61, container m0b-vps3-mira-6 port 32780
+2026-12-21T17:49:32Z end mira trial 6 exit 0, phase capture, failure none, digest ce21b18138b851b1ce2cdce70446f021b82b1c4aad9edfc0588864d777481457, load 4.28
+2026-12-21T17:49:39Z start theo trial 6 after 0s wait, load 3.94, container m0b-vps3-theo-6 port 32781
+2026-12-21T17:52:21Z end theo trial 6 exit 0, phase capture, failure none, digest 61cd741b8b504c66bf6972e29d026bc91176576ad960fcd6b45294359ca773b7, load 5.44
+2026-12-21T17:52:21Z series finished: mira 6, theo 6
