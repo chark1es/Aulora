@@ -1,0 +1,16 @@
+{
+  "commit": "760470d3954009abf7f85e0c29096891e99c6bc9",
+  "command": [
+    "cargo",
+    "build",
+    "--workspace",
+    "--all-targets",
+    "--locked",
+    "--message-format=json"
+  ],
+  "binaries": {
+    "aulora-desktop": "b368a4065bbca2a65cdb89db8b37756c72fce457d1559b6ccdc6379b8d1e80f0",
+    "aulora-server": "8f61e99f0cef8cd74c8e16142a6dad09db6d2301bf3885f2eb23d8342455ad6a"
+  },
+  "compiler": "rustc 1.100.0 (0ef1bc386 2026-11-09)\nbinary: rustc\ncommit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a\ncommit-date: 2026-11-09\nhost: x86_64-unknown-linux-gnu\nrelease: 1.100.0\nLLVM version: 23.1.5\n"
+}

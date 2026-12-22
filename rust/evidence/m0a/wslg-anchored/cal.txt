@@ -1,0 +1,4 @@
+DIAGNOSTIC ONLY: archived or software-estimated feedback, missing scanout or output identity
+Calibration pause between frames 119 and 120: 117161149 ns
+phase_ns=43920184 fitted_period_ns=16656300.303 max_residual_ns=15755026
+553 frames, p95 0.651666 ms, 49/600 misses, longest gap 6, 1 gaps of two or more

@@ -1,0 +1,25 @@
+{
+  "commit": "0a6990d2d7fff81bc600734bd69da0a1e0ddac9d",
+  "binaries": {
+    "aulora-desktop": "221bfc47425dd0730fa9287ca42a8c25ddf77a98f9e4b239eb46c022b5beb6a7",
+    "aulora-server": "4cf6da6ae799cff178e81a306fe4fbcb89e25637de3bd7fd5b1335668d1e6fef"
+  },
+  "evidence": {
+    "activity.csv": "e573b8f4a04dbd8bd05519b13bf293192f2be00296aea7f8ef4ee029fceeed5b",
+    "backend.csv": "bcd73981a95841633f663281761c6968d22c95e05af695608eb24cb30b7eafdb",
+    "commits.csv": "6319d35f429a4129bf97548d5922b352081164876112124d6bcbe7951d208810",
+    "database.csv": "a3d5db93eccd93b07e4e2cd8752fec9d36cc97a8735e022e0666889640ccd0aa",
+    "latency.csv": "bf3c4d24eedd5f0c39be2819cfbca1e7a4035d88cc207aabdbbd897ee3b931ac",
+    "mira-display.csv": "31df058384260766d2c8bd4495278ed5ebfbadfe328c980ad44deafac4887076",
+    "mira.csv": "afbb3c20c2caf090f5a901288aec24da691e31cc0cc18fb376c274ff993e021a",
+    "observer-probes.csv": "b04b5b8514a809a95df7c9aa9082c47669d94730faf649c0b2bb780bdb0264aa",
+    "observer.csv": "cfbc071c4cae4104268f15adf44fe56e547776508cb340ee28cf747ee73d6749",
+    "proxy.csv": "84b569f7c9e14183769b3de56fa285477e6e27f2ca286959da44c1a89d9ecb6a",
+    "server.csv": "5adc4e63449d1105502f2623441204e1b0cb604c24fb3b5c23ac6d94707f1a84",
+    "stages.csv": "e808b4763923a57448f4e9060eaef06aba8b187948201ac4e0332be96bcb1a91",
+    "theo-display.csv": "5a0318f699ae84b7b28664bc8a2bb7e6e6274d20e621352cb508604ecca05128",
+    "theo.csv": "247b172309e1ff530a8c28da15d9903434f897866eec1a85c658e0f5a25b1194",
+    "report.json": "f5adcb12096ae95ae3909436633b72bd8272164fee794e66f0b410edfc75fe29"
+  },
+  "manifest_sha256": "1c3834e2bb377e3954cd663afbefc04b6da18b60a3074ee48612d0a55af2ac5c"
+}

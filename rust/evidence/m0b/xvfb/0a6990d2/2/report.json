@@ -1,0 +1,39 @@
+{
+  "denials": 6,
+  "unauthorized_deliveries": 0,
+  "attempts": 1105,
+  "dropped": 100,
+  "rows": 1000,
+  "operations": 1000,
+  "contention": {
+    "contended": true,
+    "warned": false,
+    "instrumentation_ready": true,
+    "intervals": 199,
+    "contended_intervals": 199,
+    "warning_intervals": 0,
+    "thread_wait_limit_percent": 6.666666666666667,
+    "thread_warning_percent": 3.3333333333333335,
+    "path_peak_percent": 315.5268097447807,
+    "receiver_peak_percent": 99.18654764989516,
+    "xvfb_peak_percent": 61.65972905391681,
+    "thread_wait_max_ns": 503436637,
+    "total_wait_ns": 152665807378,
+    "sampled_ns": 100825678262,
+    "load1_peak": 28.01,
+    "cpu_count": 14
+  },
+  "delivery_to_paint_p95_ms": 473.74192,
+  "paint_to_screen_p95_ms": 264.871994,
+  "viewport": {
+    "width": 1440,
+    "height": 1800
+  },
+  "sender": "mira",
+  "receiver": "theo",
+  "deliveries_each": 1000,
+  "displays_each": 1000,
+  "duplicate_displays": 0,
+  "p95_ms_including_error": 916.349191,
+  "diagnostic": true
+}

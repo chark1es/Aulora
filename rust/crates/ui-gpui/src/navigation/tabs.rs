@@ -1,0 +1,307 @@
+use super::*;
+
+impl Shell {
+    fn reorder_tab(
+        &mut self,
+        pane: Pane,
+        e: &KeyDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = e.keystroke.key.as_str();
+        if !commands::exact(e.keystroke.modifiers, false, true, true, false)
+            || !matches!(key, "left" | "right" | "up" | "down")
+        {
+            return;
+        }
+        let leaf = self.workspace.root().leaf(pane).unwrap();
+        if let Some((i, &tab)) =
+            leaf.tabs().iter().enumerate().find(|(_, t)| {
+                self.views.tabs[t].is_focused(w) || self.views.closes[t].is_focused(w)
+            })
+        {
+            if matches!(key, "up" | "down") {
+                self.split_tab(tab, pane, key == "up", w, cx);
+                cx.stop_propagation();
+                return;
+            }
+            let at = if key == "left" {
+                i.saturating_sub(1)
+            } else {
+                i + 2
+            };
+            self.command(Command::Move(tab, pane, at), w, cx);
+            if key == "left" {
+                self.record("alt-shift-left", Point::default(), w, cx);
+            }
+            cx.stop_propagation();
+        }
+    }
+    fn tab_title(button: Control, route: Tab) -> Control {
+        let name = title(route);
+        button
+            .when(route == THEO, |x| x.child(presence("theo", 4)))
+            .when(route != THEO, |x| {
+                x.child(icon(if feature(route) == DESIGN {
+                    "hash"
+                } else {
+                    glyph(route)
+                }))
+            })
+            .child(label(name).truncate())
+    }
+    fn tab_button(&self, leaf: &Leaf, index: usize, tab: Tab, cx: &Context<Self>) -> Control {
+        let focused = leaf.id == self.workspace.focused();
+        let end = leaf.tabs().len();
+        let active = tab == leaf.active();
+        let route = self.views.routes[&tab];
+        let name = title(route);
+        Self::tab_title(
+            control(
+                "activate",
+                if route == THEO {
+                    "Theo Park, 1 direct message"
+                } else {
+                    name
+                },
+            )
+            .stable(format!("tab.{}", tab.0))
+            .debug_selector(|| format!("tab.{}", tab.0))
+            .track_focus(&self.views.tabs[&tab])
+            .role(Role::Tab)
+            .aria_selected(active)
+            .aria_size_of_set(end)
+            .aria_position_in_set(index + 1)
+            .h(s(8))
+            .flex_1()
+            .min_w_0()
+            .justify_start()
+            .pl_3()
+            .gap_2()
+            .text_size(fs(FontSize::Tiny))
+            .font_weight(weight(if active {
+                Weight::Semibold
+            } else {
+                Weight::Medium
+            }))
+            .when(active, |x| {
+                x.text_color(c(if focused { t::TEXT } else { t::RAIL_TEXT }))
+            }),
+            route,
+        )
+        .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
+            this.command(Command::SelectTab(tab), w, cx);
+            if tab == BOARD
+                && let Some(pos) = event.mouse_position()
+            {
+                this.record("board", pos, w, cx);
+            }
+        }))
+        .on_drag(tab, move |_, _, _, cx| cx.new(|_| Drag(route)))
+    }
+    fn close_button(&self, tab: Tab, active: bool, w: &Window, cx: &Context<Self>) -> Control {
+        let name = title(self.views.routes[&tab]);
+        control("close", format!("Close {name}"))
+            .stable(format!("close.{}", tab.0))
+            .debug_selector(|| format!("close.{}", tab.0))
+            .track_focus(&self.views.closes[&tab])
+            .group("icon-button")
+            .hover(|x| x.opacity(1.).bg(c(t::SURFACE_3)).text_color(c(t::TEXT)))
+            .when(
+                !active
+                    && !self.views.tabs[&tab].is_focused(w)
+                    && !self.views.closes[&tab].is_focused(w),
+                |x| x.opacity(0.).group_hover("tab", |x| x.opacity(1.)),
+            )
+            .size(s(7))
+            .child(
+                icon("x")
+                    .size(s(3))
+                    .group_hover("icon-button", |x| x.text_color(c(t::TEXT))),
+            )
+            .on_click(cx.listener(move |this, _, w, cx| this.command(Command::Close(tab), w, cx)))
+    }
+    fn tab(&self, leaf: &Leaf, index: usize, tab: Tab, w: &Window, cx: &Context<Self>) -> Control {
+        let focused = leaf.id == self.workspace.focused();
+        let pane = leaf.id;
+        let active = tab == leaf.active();
+        row()
+            .relative()
+            .id(("tab", tab.0 as usize))
+            .group("tab")
+            .h_full()
+            .flex_none()
+            .w(px(tab_width(self.views.routes[&tab])))
+            // 01g .tab.current covers the strip's bottom rule, joining the pane.
+            .when(active, |x| x.self_start().h(s(10)))
+            .pr_1()
+            .border_r_1()
+            .border_color(c(t::BORDER))
+            .when(active, |x| {
+                x.bg(c(if focused { t::CHAT } else { t::SURFACE_1 }))
+            })
+            .when(!active, |x| {
+                x.hover(|x| x.bg(c(t::SURFACE_1)).text_color(c(t::TEXT)))
+            })
+            .drag_over::<Tab>(|x, _, _, _| x.border_l_2().border_color(c(t::ACCENT)))
+            .on_drop(cx.listener(move |this, source: &Tab, w, cx| {
+                this.command(Command::Move(*source, pane, index), w, cx)
+            }))
+            .child(self.tab_button(leaf, index, tab, cx))
+            .when(
+                self.views.routes[&tab] == THEO
+                    && !active
+                    && !self.views.tabs[&tab].is_focused(w)
+                    && !self.views.closes[&tab].is_focused(w),
+                |x| {
+                    x.child(
+                        dot()
+                            .absolute()
+                            .right_4()
+                            .bg(c(t::ACCENT))
+                            .group_hover("tab", |x| x.opacity(0.)),
+                    )
+                },
+            )
+            .child(self.close_button(tab, active, w, cx))
+    }
+    fn new_tab_button(&self, pane: Pane, end: usize, cx: &Context<Self>) -> Control {
+        button("New tab", "plus")
+            .stable(
+                [
+                    "strip.0.plus",
+                    "strip.1.plus",
+                    "strip.2.plus",
+                    "strip.3.plus",
+                ][pane.0 as usize],
+            )
+            .on_click(cx.listener(move |this, _, w, cx| {
+                this.workspace.focus(pane);
+                this.palette(true, w, cx)
+            }))
+            .drag_over::<Tab>(|x, _, _, _| x.border_l_2().border_color(c(t::ACCENT)))
+            .on_drop(cx.listener(move |this, source: &Tab, w, cx| {
+                this.command(Command::Move(*source, pane, end), w, cx)
+            }))
+    }
+    fn strip_tools(&self, strip: Control, pane: Pane, cx: &Context<Self>) -> Control {
+        strip
+            .child(
+                button("Show in the other pane", "split")
+                    .stable(
+                        [
+                            "strip.0.split",
+                            "strip.1.split",
+                            "strip.2.split",
+                            "strip.3.split",
+                        ][pane.0 as usize],
+                    )
+                    .on_click(cx.listener(move |this, _, w, cx| this.show_other(pane, w, cx))),
+            )
+            .child(
+                self.opener(
+                    button("All tabs", "down").stable(
+                        [
+                            "strip.0.down",
+                            "strip.1.down",
+                            "strip.2.down",
+                            "strip.3.down",
+                        ][pane.0 as usize],
+                    ),
+                    Menu::Tabs(pane),
+                    cx,
+                )
+                .mr_2(),
+            )
+    }
+    pub(crate) fn strip(&self, leaf: &Leaf, width: f32, w: &Window, cx: &Context<Self>) -> Control {
+        let pane = leaf.id;
+        let end = leaf.tabs().len();
+        let visible = self.capacity(leaf, width);
+        let focused = pane == self.workspace.focused();
+        row()
+            .id(("strip", pane.0 as usize))
+            .role(Role::TabList)
+            .key_context("TabStrip")
+            .on_key_down(
+                cx.listener(move |this, e: &KeyDownEvent, w, cx| this.reorder_tab(pane, e, w, cx)),
+            )
+            .aria_label(
+                [
+                    "Left pane tabs",
+                    "Right pane tabs",
+                    "Pane 3 tabs",
+                    "Pane 4 tabs",
+                ][pane.0 as usize],
+            )
+            .h(s(10))
+            .flex_none()
+            .relative()
+            .bg(c(t::BG))
+            .border_b_1()
+            .border_color(c(t::BORDER))
+            .text_color(c(t::TEXT_MUTED))
+            .when(!self.detached, |x| {
+                x.children((0..visible).map(|slot| {
+                    let i = visible_index(leaf, visible, slot);
+                    self.tab(leaf, i, leaf.tabs()[i], w, cx)
+                }))
+            })
+            .child(self.new_tab_button(pane, end, cx))
+            .child(spacer())
+            .when(!self.detached, |strip| self.strip_tools(strip, pane, cx))
+            .when(focused, |x| {
+                x.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .w_full()
+                        .h(px(2.))
+                        .bg(c(t::PANE_FOCUS)),
+                )
+            })
+    }
+    pub(crate) fn capacity(&self, leaf: &Leaf, width: f32) -> usize {
+        let mut space = width - t::space(23);
+        let mut n = 0;
+        for tab in leaf.tabs() {
+            let size = tab_width(self.views.routes[tab]);
+            if size > space {
+                break;
+            }
+            space -= size;
+            n += 1;
+        }
+        if !leaf.tabs()[..n].contains(&leaf.active()) {
+            let size = tab_width(self.views.routes[&leaf.active()]);
+            while n > 0 && space < size {
+                n -= 1;
+                space += tab_width(self.views.routes[&leaf.tabs()[n]]);
+            }
+            n += 1;
+        }
+        n
+    }
+}
+pub(crate) fn visible_index(leaf: &Leaf, n: usize, i: usize) -> usize {
+    if i + 1 == n && !leaf.tabs()[..n].contains(&leaf.active()) {
+        leaf.tabs()
+            .iter()
+            .position(|x| *x == leaf.active())
+            .unwrap()
+    } else {
+        i
+    }
+}
+fn tab_width(route: Tab) -> f32 {
+    t::space(match route {
+        DESIGN => 40,
+        BOARD => 39,
+        THEO => 33,
+        NOTES => 49,
+        ROADMAP => 37,
+        GUIDE => 53,
+        _ => 36,
+    })
+}

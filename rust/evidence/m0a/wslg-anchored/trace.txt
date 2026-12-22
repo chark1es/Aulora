@@ -1,0 +1,3 @@
+DIAGNOSTIC ONLY: archived or software-estimated feedback, missing scanout or output identity
+phase_ns=51376586 fitted_period_ns=16666569.323 max_residual_ns=9977735
+10913 frames, p95 13.373757 ms, 7089/18000 misses, longest gap 10, 991 gaps of two or more

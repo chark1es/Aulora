@@ -1,0 +1,1644 @@
+<!doctype html>
+<!--
+Variation 02: Linen
+Character: A quiet field notebook with three leaves open on the desk.
+Signature moves:
+  • Ember ink underlines the current leaf and marks the editing edge.
+  • Numbered marginalia connect a passage, its discussion and the source permit.
+  • The server index pairs stacked monograms with printed names.
+Layout / sidebar: A text-first index with small caps and one marked note. The reading column is wider than the adjacent thread and PDF.
+Tabs & split: Underlines carry state on text tabs. The fine Ember seam at the first split has a grip under the resize pointer.
+Type: Newsreader gives prose and headings the rhythm of a printed book. DM Sans keeps controls and small labels legible at narrow widths. Both are SIL OFL 1.1, using static weights.
+Palette: bg → #f2f1eb, surface-1 → #f7f6f1, surface-2 → #fffefa, surface-3 → #ebeae3, border → #dcdad0, text → #272c28, text-muted → #64655c, accent → #af4318, accent-text → #983411, on-accent → #ffffff, secondary → #326454, secondary-text → #1d5240, success → #357359, rail → #eeece5, rail-text → #51534a, chat → #faf9f4, control → #807e72, shadow → #352b181a, highlight → #f9e6a2, selection → #cfe7dc.
+Proposed tokens: control, shadow, highlight, selection.
+Rust notes: Anchor each numbered comment to a block range or PDF rectangle. Cache the vector print and render highlights over the page. The portraits and mark come from study 00 and the web favicon.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Aulora · Ridgeline Studio · Field trip plan</title>
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&amp;display=swap"
+    />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Newsreader:wght@400;500;600;700&amp;display=swap"
+    />
+    <style>
+      :root {
+        color-scheme: light;
+        --bg: #f2f1eb;
+        --surface-1: #f7f6f1;
+        --surface-2: #fffefa;
+        --surface-3: #ebeae3;
+        --border: #dcdad0;
+        --text: #272c28;
+        --text-muted: #64655c;
+        --accent: #af4318;
+        --accent-text: #983411;
+        --on-accent: #ffffff;
+        --secondary: #326454;
+        --secondary-text: #1d5240;
+        --success: #357359;
+        --rail: #eeece5;
+        --rail-text: #51534a;
+        --chat: #faf9f4;
+        --control: #807e72;
+        --shadow: #352b181a;
+        --highlight: #f9e6a2;
+        --selection: #cfe7dc;
+        --s1: 4px;
+        --s2: 8px;
+        --s3: 12px;
+        --s4: 16px;
+        --s5: 20px;
+        --s6: 24px;
+        --s7: 28px;
+        --s8: 32px;
+        --s9: 36px;
+        --s10: 40px;
+        --s11: 44px;
+        --s12: 48px;
+        --s14: 56px;
+        --s16: 64px;
+        --tiny: 12px;
+        --ui: 14px;
+        --copy: 16px;
+        --head: 20px;
+        --sub: 24px;
+        --title: 40px;
+        --display: "Newsreader", Georgia, serif;
+        font:
+          400 var(--ui)/1.4 "DM Sans",
+          Arial,
+          sans-serif;
+        font-synthesis: none;
+        color: var(--text);
+        background: var(--bg);
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body,
+      h1,
+      h2,
+      h3,
+      p,
+      figure,
+      blockquote,
+      dl,
+      dd {
+        margin: 0;
+      }
+      body {
+        width: 1440px;
+        height: 900px;
+        display: grid;
+        grid-template-rows: var(--s12) 1fr;
+      }
+      button,
+      input {
+        font: inherit;
+        color: inherit;
+        background: none;
+        border: 0;
+        padding: 0;
+      }
+      button,
+      .row,
+      .bar,
+      .tabs,
+      .tab,
+      .avatars,
+      .actions,
+      .tools,
+      .user,
+      .brand,
+      .window,
+      .panehead,
+      .server,
+      .navrow,
+      .by,
+      .footer,
+      .search {
+        display: flex;
+        align-items: center;
+        gap: var(--s2);
+      }
+      button {
+        cursor: pointer;
+        justify-content: center;
+        white-space: nowrap;
+        border-radius: var(--s1);
+      }
+      button:hover {
+        background: var(--surface-3);
+        color: var(--text);
+      }
+      button:focus-visible,
+      input:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+      }
+      :where(button[aria-label]:has(> .i:only-child)) {
+        flex: none;
+        width: var(--s7);
+        height: var(--s7);
+      }
+      b,
+      strong,
+      h2,
+      h3 {
+        font-weight: 600;
+      }
+      h1,
+      h2,
+      h3 {
+        font-size: inherit;
+      }
+      small,
+      time,
+      .small,
+      .tabs,
+      .footer {
+        font-size: var(--tiny);
+      }
+      small,
+      time,
+      .muted,
+      .footer,
+      .tools,
+      .window,
+      .tabs,
+      .search {
+        color: var(--text-muted);
+      }
+      .i,
+      .picture,
+      .emoji,
+      .mark {
+        display: block;
+        flex: none;
+        width: var(--s4);
+        height: var(--s4);
+      }
+      .i {
+        stroke: currentColor;
+        fill: none;
+        stroke-width: 1.7;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+      .big {
+        width: var(--s5);
+        height: var(--s5);
+      }
+      .mark {
+        width: var(--s6);
+        height: var(--s6);
+      }
+      .end {
+        margin-left: auto;
+      }
+      .spacer {
+        height: var(--s4);
+        width: 1px;
+        background: var(--border);
+        margin: 0 var(--s2);
+      }
+      .window {
+        display: grid;
+        grid-template-columns: 1fr 440px 1fr;
+        padding: 0 var(--s4);
+        border-bottom: 1px solid var(--border);
+        background: var(--rail);
+      }
+      .brand {
+        font: 700 var(--head) var(--display);
+        letter-spacing: -0.03em;
+        color: var(--text);
+      }
+      .search {
+        background: var(--surface-1);
+        border: 1px solid var(--control);
+        border-radius: var(--s2);
+        padding: 0 var(--s3);
+        height: var(--s8);
+      }
+      .search input {
+        flex: 1;
+        min-width: 0;
+      }
+      input::placeholder {
+        color: var(--text-muted);
+        opacity: 1;
+      }
+      .window .end {
+        gap: var(--s4);
+      }
+      main {
+        display: grid;
+        min-height: 0;
+      }
+      section,
+      aside {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+        position: relative;
+      }
+      .tabs {
+        height: var(--s11);
+        flex: none;
+        gap: 0;
+        border-bottom: 1px solid var(--border);
+        padding: 0 var(--s2);
+        background: var(--bg);
+      }
+      .tab {
+        flex: none;
+        font-weight: 500;
+        white-space: nowrap;
+      }
+      .tab .close {
+        width: var(--s6);
+        height: var(--s6);
+      }
+      .tab .close .i {
+        width: var(--s3);
+        height: var(--s3);
+      }
+      .panehead {
+        height: var(--s14);
+        flex: none;
+        padding: 0 var(--s5);
+        border-bottom: 1px solid var(--border);
+      }
+      .tools {
+        gap: var(--s1);
+        height: var(--s11);
+        padding: 0 var(--s4);
+        border-bottom: 1px solid var(--border);
+      }
+      .tools button[aria-pressed="true"] {
+        background: var(--surface-3);
+        color: var(--text);
+      }
+      .footer {
+        height: var(--s8);
+        padding: 0 var(--s4);
+        margin-top: auto;
+        border-top: 1px solid var(--border);
+      }
+      .picture {
+        border-radius: 50%;
+        width: 100%;
+        height: 100%;
+      }
+      .person {
+        position: relative;
+        display: block;
+        width: var(--s6);
+        height: var(--s6);
+        flex: none;
+      }
+      .avatars {
+        gap: 0;
+      }
+      .avatars .person + .person {
+        margin-left: calc(-1 * var(--s2));
+      }
+      .avatars .person {
+        box-shadow: 0 0 0 2px var(--chat);
+        border-radius: 50%;
+      }
+      .status {
+        position: absolute;
+        height: var(--s3);
+        width: var(--s3);
+        right: -2px;
+        bottom: -2px;
+        border: 2px solid var(--surface-1);
+        border-radius: 50%;
+        background: var(--success);
+      }
+      .offline {
+        background: var(--surface-1);
+        box-shadow: inset 0 0 0 2px var(--control);
+      }
+      .user {
+        padding: var(--s4);
+        margin-top: auto;
+        border-top: 1px solid var(--border);
+        height: var(--s16);
+        flex: none;
+      }
+      .user .person,
+      .message > .person {
+        width: var(--s9);
+        height: var(--s9);
+      }
+      .user small {
+        display: block;
+      }
+      .message {
+        display: flex;
+        gap: var(--s3);
+        position: relative;
+      }
+      .message > div {
+        flex: 1;
+        min-width: 0;
+      }
+      .message time {
+        margin-left: var(--s2);
+        font-weight: 400;
+      }
+      .actions {
+        position: absolute;
+        right: var(--s4);
+        top: calc(-1 * var(--s4));
+        padding: var(--s1);
+        gap: var(--s1);
+        background: var(--surface-2);
+        border: 1px solid var(--border);
+        border-radius: var(--s2);
+        box-shadow: 0 var(--s1) var(--s2) var(--shadow);
+        visibility: visible;
+        opacity: 0;
+      }
+      .message:hover .actions,
+      .message:focus-within .actions,
+      .hovered .actions {
+        opacity: 1;
+      }
+      .message:hover,
+      .message:focus-within,
+      .hovered {
+        background: var(--surface-2);
+      }
+      .check {
+        display: flex;
+        gap: var(--s2);
+        align-items: center;
+      }
+      .box {
+        border: 1px solid var(--control);
+        width: var(--s4);
+        height: var(--s4);
+        border-radius: var(--s1);
+        display: grid;
+        place-content: center;
+      }
+      .box .i {
+        width: var(--s3);
+        height: var(--s3);
+        stroke-width: 3;
+      }
+      table {
+        border-collapse: collapse;
+        width: 100%;
+        text-align: left;
+      }
+      mark {
+        background: var(--highlight);
+        color: inherit;
+      }
+
+      main {
+        grid-template-columns: 220px 488px 344px 388px;
+      }
+      .window {
+        background: var(--surface-1);
+      }
+      .brand {
+        font-size: var(--sub);
+        font-weight: 600;
+        padding-right: var(--s14);
+      }
+      .brand .mark {
+        margin-top: calc(-1 * var(--s1));
+      }
+      .window .search {
+        border-radius: var(--s1);
+        background: var(--surface-2);
+      }
+      aside {
+        background: var(--rail);
+        border-right: 1px solid var(--border);
+        color: var(--rail-text);
+      }
+      nav {
+        padding: 0 var(--s6);
+      }
+      .caps,
+      th {
+        font:
+          600 var(--tiny)/1.4 "DM Sans",
+          Arial,
+          sans-serif;
+        letter-spacing: 0.11em;
+        color: var(--text-muted);
+        text-transform: uppercase;
+      }
+      nav h2 {
+        height: var(--s12);
+        display: flex;
+        align-items: center;
+        margin-top: var(--s3);
+      }
+      .server {
+        height: var(--s10);
+        gap: var(--s3);
+      }
+      .monogram {
+        width: var(--s7);
+        height: var(--s7);
+        border-radius: 50%;
+        border: 1px solid var(--control);
+        font: 600 var(--tiny) var(--display);
+        padding-top: var(--s1);
+        display: grid;
+        place-content: center;
+        letter-spacing: -0.04em;
+      }
+      .server:first-of-type {
+        color: var(--text);
+        font-weight: 600;
+      }
+      .navrow {
+        height: var(--s9);
+        font-weight: 500;
+      }
+      .navrow small {
+        font-weight: 600;
+        color: var(--accent-text);
+      }
+      .navrow.selected {
+        color: var(--accent-text);
+        position: relative;
+        font-weight: 700;
+      }
+      .navrow.selected:before {
+        content: "";
+        position: absolute;
+        left: calc(-1 * var(--s3));
+        width: 2px;
+        height: var(--s5);
+        background: var(--accent);
+      }
+      .navrow .i {
+        color: var(--text-muted);
+      }
+      .user {
+        padding: var(--s5);
+      }
+      .user .status {
+        border-color: var(--rail);
+      }
+      .tabs {
+        background: var(--surface-1);
+        height: var(--s12);
+        padding: 0 var(--s5);
+        gap: var(--s4);
+      }
+      .tab {
+        height: 100%;
+        gap: var(--s1);
+        font-size: var(--ui);
+        font-weight: 400;
+      }
+      .tab.current {
+        box-shadow: 0 1px var(--text-muted);
+        color: var(--text);
+        font-weight: 500;
+      }
+      .note {
+        background: var(--surface-2);
+        border-right: 1px solid var(--accent);
+        z-index: 1;
+      }
+      .note .tabs {
+        background: inherit;
+      }
+      .note .current {
+        box-shadow: 0 2px var(--accent);
+        color: var(--accent-text);
+        font-weight: 600;
+      }
+      .grip {
+        position: absolute;
+        right: calc(-1 * var(--s1));
+        top: 48%;
+        width: var(--s2);
+        height: var(--s10);
+        border-radius: var(--s1);
+        background: var(--surface-2);
+        border: 1px solid var(--accent);
+      }
+      .grip svg {
+        position: absolute;
+        top: var(--s3);
+        left: calc(-1 * var(--s3));
+        width: var(--s8);
+        height: var(--s4);
+        stroke: var(--text);
+        fill: none;
+        stroke-width: 2;
+      }
+      .panehead {
+        height: var(--s12);
+        color: var(--text-muted);
+        font-size: var(--tiny);
+      }
+      .panehead b {
+        color: var(--text);
+      }
+      .panehead .avatars .person {
+        box-shadow: 0 0 0 2px var(--surface-2);
+      }
+      .panehead .i {
+        width: var(--s4);
+        height: var(--s4);
+      }
+      .tools {
+        font-size: var(--tiny);
+        background: var(--surface-1);
+      }
+      .tools button[aria-pressed="true"] {
+        color: var(--accent-text);
+        box-shadow: inset 0 -2px var(--accent);
+        border-radius: 0;
+        background: none;
+      }
+      .note article {
+        padding: var(--s8) var(--s10) 0;
+        font: 400 var(--head)/1.4 var(--display);
+      }
+      .note h1 {
+        font: 500 var(--title)/1.15 var(--display);
+        letter-spacing: -0.04em;
+      }
+      .by {
+        color: var(--text-muted);
+        font:
+          400 var(--ui)/1.5 "DM Sans",
+          Arial,
+          sans-serif;
+        margin: var(--s2) 0 var(--s6);
+      }
+      .note p {
+        position: relative;
+      }
+      .note h2 {
+        font: 600 var(--sub)/1.2 var(--display);
+        letter-spacing: -0.02em;
+        margin: var(--s7) 0 var(--s3);
+      }
+      .note th {
+        text-transform: none;
+        font-weight: 500;
+        letter-spacing: normal;
+      }
+      .note td,
+      .note th {
+        border-bottom: 1px solid var(--border);
+        height: var(--s9);
+      }
+      .note th {
+        height: var(--s6);
+      }
+      .note td {
+        font-size: var(--copy);
+      }
+      .note td:first-child {
+        width: 25%;
+        font-variant-numeric: tabular-nums;
+      }
+      .note td:last-child,
+      .note th:last-child {
+        text-align: right;
+      }
+      .caret {
+        border-right: 2px solid var(--accent);
+      }
+      .anchor {
+        color: var(--accent-text);
+        font:
+          600 var(--tiny)/1 "DM Sans",
+          Arial,
+          sans-serif;
+        width: var(--s5);
+        height: var(--s5);
+        border: 1px solid var(--accent);
+        border-radius: 50%;
+        display: inline-grid;
+        place-content: center;
+        flex: none;
+      }
+      .note .anchor,
+      .permit .anchor {
+        position: absolute;
+        right: calc(-1 * var(--s7));
+        top: var(--s1);
+      }
+      .check {
+        font-size: var(--copy);
+        gap: var(--s3);
+        min-height: var(--s8);
+      }
+      .box {
+        border-color: var(--control);
+        border-radius: 2px;
+      }
+      .box[aria-checked="true"] {
+        background: var(--secondary);
+        border-color: var(--secondary);
+        color: var(--on-accent);
+      }
+      .note .box {
+        margin-bottom: var(--s1);
+      }
+      .thread {
+        background: var(--chat);
+        border-right: 1px solid var(--border);
+      }
+      .thread .panehead {
+        gap: var(--s2);
+      }
+      .thread .summary {
+        margin: var(--s5) var(--s6);
+        padding-left: var(--s4);
+        border-left: 2px solid var(--accent);
+        color: var(--text-muted);
+        font-size: var(--tiny);
+      }
+      .summary h1 {
+        font: 500 var(--head)/1.3 var(--display);
+        color: var(--text);
+        margin-top: var(--s2);
+      }
+      .day {
+        margin: 0 var(--s6) var(--s2);
+        display: flex;
+        gap: var(--s3);
+        align-items: center;
+        color: var(--text-muted);
+        font-size: var(--tiny);
+      }
+      .day:after {
+        content: "";
+        height: 1px;
+        flex: 1;
+        background: var(--border);
+      }
+      .message {
+        padding: var(--s3) var(--s6);
+        gap: var(--s3);
+      }
+      .message p {
+        font: 400 var(--copy)/1.45 var(--display);
+        margin-top: var(--s2);
+      }
+      .message > .person {
+        width: var(--s7);
+        height: var(--s7);
+      }
+      .thread .hovered,
+      .thread .message:hover,
+      .thread .message:focus-within {
+        background: var(--surface-3);
+      }
+      .thread .actions {
+        gap: 0;
+        padding: 0 var(--s1);
+        border-radius: var(--s1);
+      }
+      .file {
+        padding-top: var(--s3);
+        font-size: var(--tiny);
+        color: var(--secondary-text);
+        font-weight: 600;
+      }
+      .file .i {
+        color: var(--secondary);
+      }
+      .reaction {
+        margin-top: var(--s2);
+        border: 1px solid var(--accent);
+        height: var(--s7);
+        border-radius: var(--s4);
+        color: var(--accent-text);
+        padding: 0 var(--s3);
+        font-size: var(--tiny);
+        font-weight: 600;
+        background: var(--surface-2);
+      }
+      .reaction .i {
+        stroke-width: 2;
+      }
+      .compose {
+        margin: auto var(--s5) var(--s5);
+        padding: var(--s3);
+        border-radius: var(--s2);
+        background: var(--surface-2);
+        border: 1px solid var(--control);
+      }
+      .compose input {
+        width: 100%;
+      }
+      .compose .row {
+        margin-top: var(--s3);
+        color: var(--text-muted);
+      }
+      .send,
+      .note .footer .i {
+        color: var(--accent);
+      }
+      .pdf {
+        background: var(--bg);
+      }
+      .pdf .panehead,
+      .pdf .footer {
+        background: var(--surface-1);
+      }
+      .pdf .tools {
+        background: var(--bg);
+        border-bottom: 0;
+      }
+      .permit {
+        margin: var(--s2) var(--s5) 0;
+        background: var(--surface-2);
+        box-shadow: 0 var(--s1) var(--s3) var(--shadow);
+        border: 1px solid var(--border);
+        padding: var(--s6);
+        font: 400 var(--copy)/1.35 var(--display);
+      }
+      .print {
+        width: 100%;
+        display: block;
+        aspect-ratio: 640/278;
+      }
+      .agency {
+        text-align: center;
+        color: var(--secondary-text);
+        margin: var(--s5) 0 var(--s2);
+        letter-spacing: 0.12em;
+      }
+      .permit h1 {
+        text-align: center;
+        font: 500 var(--sub)/1.3 var(--display);
+        letter-spacing: -0.02em;
+      }
+      .permit dl {
+        margin: var(--s4) 0;
+      }
+      .permit dl div {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        border-top: 1px solid var(--border);
+        height: var(--s8);
+        position: relative;
+      }
+      .permit dl div:last-child {
+        border-bottom: 1px solid var(--border);
+      }
+      .permit dt,
+      .serial {
+        font:
+          500 var(--tiny)/1.3 "DM Sans",
+          Arial,
+          sans-serif;
+        color: var(--text-muted);
+      }
+      .permit .anchor {
+        right: calc(-1 * var(--s5));
+        top: var(--s1);
+      }
+      .permit p {
+        position: relative;
+      }
+      .permit p + p {
+        margin-top: var(--s3);
+      }
+      .serial {
+        margin-top: var(--s5);
+        padding-top: var(--s3);
+        border-top: 1px solid var(--border);
+      }
+      .serial b {
+        color: var(--secondary-text);
+      }
+      .pdf .footer {
+        height: var(--s12);
+      }
+      .annotation {
+        background: var(--highlight);
+        width: var(--s4);
+        height: var(--s3);
+        border-bottom: 2px solid var(--control);
+      }
+      .note .anchor {
+        top: var(--s8);
+      }
+      .permit .anchor {
+        right: calc(-1 * var(--s6));
+      }
+      .permit dl div:has(.anchor) dd {
+        margin-right: var(--s1);
+      }
+      .thread .actions {
+        top: calc(-1 * var(--s3));
+      }
+      .note .footer,
+      .pdf .footer {
+        height: var(--s10);
+        flex: none;
+      }
+    </style>
+  </head>
+  <body>
+    <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position: absolute" aria-hidden="true">
+      <defs>
+        <symbol id="aulora" viewBox="245 290 770 650">
+          <title>Aulora</title>
+          <defs>
+            <linearGradient id="gMain" gradientUnits="userSpaceOnUse" x1="740" y1="259" x2="729" y2="871">
+              <stop offset="0" stop-color="#FFB84D" />
+              <stop offset="0.5" stop-color="#F3651E" />
+              <stop offset="1" stop-color="#D0481B" />
+            </linearGradient>
+            <linearGradient id="gFold" gradientUnits="userSpaceOnUse" x1="642" y1="467" x2="834" y2="665">
+              <stop offset="0" stop-color="#7C1D0A" />
+              <stop offset="0.5" stop-color="#D84C1C" />
+              <stop offset="0.85" stop-color="#FF7723" />
+              <stop offset="1" stop-color="#F89C3E" />
+            </linearGradient>
+            <linearGradient id="gWave" gradientUnits="userSpaceOnUse" x1="536" y1="998" x2="991" y2="663">
+              <stop offset="0" stop-color="#002301" />
+              <stop offset="0.22" stop-color="#B42510" />
+              <stop offset="0.6" stop-color="#F86F22" />
+              <stop offset="1" stop-color="#FCD75E" />
+            </linearGradient>
+          </defs>
+
+          <!-- Lower right wave (behind the left leg) -->
+          <path
+            fill="url(#gWave)"
+            d="M 452.8 870.6 C 496.4 771.5 602.2 660 687.1 654.4 C 747.4 649.9 773 668 810 685 C 857.5 707.4 900.2 711.2 926.4 762 L 980 863.6 C 997 894.6 993.9 922.4 947.9 922 L 885.8 921.2 C 838.6 920 802.2 890 753.5 840 C 715.4 801.5 672.4 757.2 612 754.2 C 543.1 751.2 474 806.8 452.8 870.6 Z"
+          />
+
+          <!-- Left leg, apex and upper right leg -->
+          <path
+            fill="url(#gMain)"
+            d="M 312 922 L 374.9 921 C 390 920.5 424.4 901.9 446.5 868.7 C 468.7 836.6 484 810.6 505.5 773.8 L 585 639 C 604 607 620 580 631.5 578 C 670.1 573 700.6 594 723 607 C 785.5 644 832.5 662 861 668 C 882.5 672.8 873.2 657.3 865.1 642 L 726.5 374.5 C 701.4 326.5 662.4 311 627.5 311 C 579.9 312 548.6 340.4 534 368.9 L 274.2 843.1 C 252.8 879.5 265.4 921.2 312 922 Z"
+          />
+
+          <!-- Inner fold (shaded underside) -->
+          <path
+            fill="url(#gFold)"
+            d="M 585 639 C 636.4 556.8 687.6 455 733.5 455 C 757.2 455 782.5 485.2 800.5 519.2 L 865.1 642 C 873.2 657.3 882.5 672.8 861 668 C 832.5 662 785.5 644 725 608 C 700.6 594 670.1 573 631.5 578 C 620 580 604 607 585 639 Z"
+          />
+        </symbol>
+        <symbol id="mira" viewBox="0 0 48 48">
+          <rect width="48" height="48" fill="#eab68f" />
+          <path fill="#422832" d="M6 45Q2 6 22 4 40 1 41 25l4 21Z" />
+          <path fill="#e8976e" d="M19 27v13h12l-2-14Z" />
+          <path fill="#eb6444" d="M4 48q1-12 14-14 5 8 13 0 13 3 14 14" />
+          <path fill="#ffbd8c" d="M14 22q0-15 13-14 10 2 9 16-1 11-10 10-7-1-10-8-6-3-4-6Z" />
+          <path fill="#422832" d="M11 20Q13 3 27 6q10 1 11 12-8-2-11-8-4 8-16 10Z" />
+          <path stroke="#472632" stroke-width="2" stroke-linecap="round" d="M22 21v1m9-1v1" />
+          <path fill="#ac4137" d="M24 27h6q-3 5-6 0" />
+          <circle cx="14" cy="27" r="2" fill="#ffe59b" />
+        </symbol>
+        <symbol id="theo" viewBox="0 0 48 48">
+          <rect width="48" height="48" fill="#a2cfbc" />
+          <path fill="#243f53" d="M2 49q4-17 21-16t22 16" />
+          <path fill="#a35f40" d="M17 24h12v14q-5 7-12-1" />
+          <path fill="#c27b51" d="M10 19Q9 7 24 8q12 1 11 12 5-2 2 4l-4 3q-5 10-13 7-10-2-10-15" />
+          <path
+            fill="#282129"
+            d="M10 19Q4 13 9 10q0-6 6-5 4-7 10-2 8-3 10 3 8 3 3 11l-5 6-2-10q-9 4-17 1ZM11 24q8 8 17 2l5-6q-1 17-12 16-9-1-10-12"
+          />
+          <g fill="none" stroke="#281d20" stroke-width="1.8">
+            <circle cx="15" cy="20" r="4" />
+            <circle cx="26" cy="20" r="4" />
+            <path d="M19 20h3m8 0 4-1" />
+          </g>
+          <path stroke="#fff" stroke-linecap="round" d="M18 29q3 2 5 0" />
+        </symbol>
+        <symbol id="nina" viewBox="0 0 48 48">
+          <rect width="48" height="48" fill="#b7b2dd" />
+          <g fill="#292231">
+            <circle cx="24" cy="19" r="15" />
+            <circle cx="11" cy="22" r="9" />
+            <circle cx="36" cy="23" r="10" />
+            <circle cx="14" cy="12" r="8" />
+            <circle cx="30" cy="10" r="9" />
+            <circle cx="22" cy="9" r="9" />
+          </g>
+          <path fill="#905039" d="M19 27v9l-9 4 13 8 15-8-9-6v-9Z" />
+          <path fill="#b87050" d="M13 19q12-2 15-9l7 10q5-1 1 5l-2 1q-2 8-11 8-10-1-10-15" />
+          <path fill="#f1ce5d" d="M4 48q2-10 12-13 8 9 15 0 10 2 13 13" />
+          <path stroke="#2a1521" stroke-width="2" stroke-linecap="round" d="M18 21v1m10-1v1" />
+          <path fill="#fff1de" d="M20 27h7q-3 5-7 0" />
+          <circle fill="none" stroke="#ffdd85" stroke-width="1.6" cx="36" cy="28" r="3" />
+        </symbol>
+        <symbol id="eli" viewBox="0 0 48 48">
+          <rect width="48" height="48" fill="#a6c6e4" />
+          <path fill="#f4b38c" d="M17 25h13v15H17Z" />
+          <path fill="#4478a2" d="M2 48q3-12 14-14 7 8 15 0 10 3 14 14" />
+          <path fill="#ffcea5" d="M13 19Q14 5 27 8q12 1 10 16-2 11-10 10-8 0-11-8-7-2-5-6Z" />
+          <path fill="#5a3328" d="M12 21Q4 9 14 5 26-3 38 7l3 6-6-1q-7 5-15 3l-4 8Z" />
+          <path stroke="#472632" stroke-width="2" stroke-linecap="round" d="M23 20v1m10-1v1" />
+          <path fill="none" stroke="#a94f39" stroke-width="1.5" d="M25 27q3 3 6 0" />
+        </symbol>
+        <symbol id="liv" viewBox="0 0 48 48">
+          <rect width="48" height="48" fill="#ecd19e" />
+          <circle fill="#5f3330" cx="26" cy="16" r="13" />
+          <path fill="#ffcfad" d="M12 17h23q0 15-7 15l2 8H15l2-9q-6-2-5-14" />
+          <path fill="#3c7564" d="M1 49q5-14 15-15 6 7 13 0 13 1 17 15" />
+          <path fill="#d65e33" d="M9 16Q8 2 24 2t15 14Z" />
+          <rect fill="#ec7d43" x="7" y="12" width="33" height="7" rx="3" />
+          <path stroke="#4c2522" stroke-linecap="round" stroke-width="2" d="M17 22v1m10-1v1" />
+          <path fill="none" stroke="#a94f39" stroke-width="1.5" d="M19 28q3 2 6-1" />
+        </symbol>
+        <symbol id="heart" viewBox="0 0 24 24">
+          <path fill="#ff6962" d="M12 22 3 13Q-2 7 4 3q5-3 8 2 4-5 9-1 4 4 0 9Z" />
+        </symbol>
+        <symbol id="flame" viewBox="0 0 24 24">
+          <path fill="#ff7633" d="M10 0q2 5-3 10l-2-3Q-3 22 12 24q15-2 7-18l-2 4Q16 3 10 0" />
+          <path fill="#ffd458" d="M12 23q-7-1-3-8l2 2 3-6q7 10-2 12" />
+        </symbol>
+        <symbol id="eyes" viewBox="0 0 24 24">
+          <g fill="white">
+            <ellipse cx="6" cy="12" rx="5" ry="8" />
+            <ellipse cx="18" cy="12" rx="5" ry="8" />
+          </g>
+          <g fill="#312e34">
+            <ellipse cx="4" cy="13" rx="3" ry="5" />
+            <ellipse cx="16" cy="13" rx="3" ry="5" />
+          </g>
+        </symbol>
+        <!-- Controls -->
+        <symbol id="side" viewBox="0 0 24 24">
+          <path d="M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2ZM9 4v16" />
+        </symbol>
+        <symbol id="split" viewBox="0 0 24 24">
+          <path d="M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2ZM12 4v16" />
+        </symbol>
+        <symbol id="left" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" /></symbol>
+        <symbol id="right" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7" /></symbol>
+        <symbol id="down" viewBox="0 0 24 24"><path d="M5 9l7 7 7-7" /></symbol>
+        <symbol id="switch" viewBox="0 0 24 24"><path d="M7 9l5-5 5 5M7 15l5 5 5-5" /></symbol>
+        <symbol id="minus" viewBox="0 0 24 24"><path d="M4 12h16" /></symbol>
+        <symbol id="maximize" viewBox="0 0 24 24"><path d="M5 5h14v14H5Z" /></symbol>
+        <symbol id="x" viewBox="0 0 24 24"><path d="M5 5l14 14M5 19 19 5" /></symbol>
+        <symbol id="search" viewBox="0 0 24 24">
+          <path d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0Zm-2 5 6 6" />
+        </symbol>
+        <symbol id="bell" viewBox="0 0 24 24">
+          <path d="M4 17h16l-2-4V9a6 6 0 1 0-12 0v4Zm6 3q2 3 4 0M12 3V2" />
+        </symbol>
+        <symbol id="chat" viewBox="0 0 24 24">
+          <path d="M16 15H8l-5 4V6q0-3 3-3h10q3 0 3 3v6q0 3-3 3ZM9 18h7l5 3v-9M7 8h8m-8 3h5" />
+        </symbol>
+        <symbol id="video" viewBox="0 0 24 24">
+          <path d="M4 5h10q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V7q0-2 2-2ZM16 10l6-4v12l-6-4" />
+        </symbol>
+        <symbol id="board" viewBox="0 0 24 24">
+          <path d="M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2Zm2 5v7m5-7v4m5-4v9" />
+        </symbol>
+        <symbol id="notes" viewBox="0 0 24 24">
+          <path d="M5 3h14q2 0 2 2v10l-6 6H5q-2 0-2-2V5q0-2 2-2Zm10 18v-5q0-1 1-1h5M7 8h10m-10 4h6" />
+        </symbol>
+        <symbol id="github" viewBox="0 0 24 24">
+          <path
+            d="M9 22v-4q-6 1-6-3l-1-1m13 8v-4q0-1-1-2 7-1 7-7 0-2-2-4l-.2-3-4 1q-3-1-6 0l-4-1L5 5Q3 7 3 9q0 6 7 7l-1 2"
+          />
+        </symbol>
+        <symbol id="calendar" viewBox="0 0 24 24">
+          <path
+            d="M5 5h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V7q0-2 2-2ZM7 3v4m10-4v4M3 10h18M8 14h1m3 0h1m3 0h1M8 17h1m3 0h1"
+          />
+        </symbol>
+        <symbol id="storage" viewBox="0 0 24 24">
+          <path d="M8 3h8l7 13-3 5H4l-3-5Zm0 0 8 13h7M16 3 6 21m-5-5h15" />
+        </symbol>
+        <symbol id="hash" viewBox="0 0 24 24"><path d="M10 3 6 21M18 3l-4 18M4 9h17M3 15h17" /></symbol>
+        <symbol id="lock" viewBox="0 0 24 24">
+          <path d="M6 10h12q2 0 2 2v7q0 2-2 2H6q-2 0-2-2v-7q0-2 2-2Zm1 0V7a5 5 0 0 1 10 0v3" />
+        </symbol>
+        <symbol id="plus" viewBox="0 0 24 24"><path d="M12 4v16M4 12h16" /></symbol>
+        <symbol id="wave" viewBox="0 0 24 24"><path d="M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4" /></symbol>
+        <symbol id="mic" viewBox="0 0 24 24">
+          <path d="M9 6a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0ZM5 11v1a7 7 0 0 0 14 0v-1m-7 8v3" />
+        </symbol>
+        <symbol id="settings" viewBox="0 0 24 24">
+          <path
+            d="M10 2h4l1 3 2 1 3-.4 2 3.5-2 2v2l2 2-2 3.5-3-.6-2 1-1 3h-4l-1-3-2-1-3 .6-2-3.5 2-2v-2l-2-2 2-3.5L7 6l2-1ZM16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0Z"
+          />
+        </symbol>
+        <symbol id="people" viewBox="0 0 24 24">
+          <path d="M14 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM2 20q0-5 6-5h4q6 0 6 5m0-16q5 4 0 8m1 3q3 1 3 5" />
+        </symbol>
+        <symbol id="pin" viewBox="0 0 24 24"><path d="M12 3l9 9-3 1-4 4v4L3 10h4l4-4ZM8 16l-5 5" /></symbol>
+        <symbol id="more" viewBox="0 0 24 24">
+          <path stroke-width="3.6" d="M5 12h.1m6.9 0h.1m6.9 0h.1" />
+        </symbol>
+        <symbol id="download" viewBox="0 0 24 24">
+          <path d="M12 3v12m-5-5 5 5 5-5M4 15v4q0 2 2 2h12q2 0 2-2v-4" />
+        </symbol>
+        <symbol id="smile" viewBox="0 0 24 24">
+          <path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM8 14q4 5 8 0M9 9v1m6-1v1" />
+        </symbol>
+        <symbol id="react" viewBox="0 0 24 24">
+          <path d="M21 12a9 9 0 1 1-9-9M8 14q4 5 8 0M9 9v1m6-1v1m4-9v6m-3-3h6" />
+        </symbol>
+        <symbol id="reply" viewBox="0 0 24 24"><path d="M10 6 3 12l7 6v-4q9 0 11 5 0-9-11-9Z" /></symbol>
+        <symbol id="at" viewBox="0 0 24 24">
+          <path d="M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM16 8v6q0 4 4 2 2-1 2-5a10 10 0 1 0-6 10" />
+        </symbol>
+        <symbol id="type" viewBox="0 0 24 24">
+          <path d="M2 18 8 5l6 13M4 14h8m4-3q6-3 6 1v6m0-4q-7-1-6 3 1 3 6 0" />
+        </symbol>
+        <symbol id="send" viewBox="0 0 24 24"><path d="M3 3l19 9-19 9 3-9Zm3 9h15" /></symbol>
+        <symbol id="comment" viewBox="0 0 24 24">
+          <path d="M5 3h14q2 0 2 2v11q0 2-2 2H9l-6 4V5q0-2 2-2ZM7 8h10m-10 5h6" />
+        </symbol>
+        <symbol id="undo" viewBox="0 0 24 24"><path d="M4 5v6h6M4 11q4-6 10-4 6 1 6 10" /></symbol>
+        <symbol id="redo" viewBox="0 0 24 24"><path d="M20 5v6h-6m6 0q-4-6-10-4-6 1-6 10" /></symbol>
+        <symbol id="bold" viewBox="0 0 24 24">
+          <path stroke-width="2.7" d="M6 4h8a4 4 0 0 1 0 8H6Zm0 8h9a4 4 0 0 1 0 8H6Z" />
+        </symbol>
+        <symbol id="italic" viewBox="0 0 24 24"><path d="M10 4h9M5 20h9M15 4 9 20" /></symbol>
+        <symbol id="under" viewBox="0 0 24 24"><path d="M6 4v7a6 6 0 0 0 12 0V4M4 21h16" /></symbol>
+        <symbol id="link" viewBox="0 0 24 24">
+          <path d="M10 14a5 5 0 0 1 0-7l3-3a5 5 0 0 1 7 7l-2 2m-4-3a5 5 0 0 1 0 7l-3 3a5 5 0 0 1-7-7l2-2" />
+        </symbol>
+        <symbol id="list" viewBox="0 0 24 24"><path d="M9 6h12M9 12h12M9 18h12M3 6h1m-1 6h1m-1 6h1" /></symbol>
+        <symbol id="align" viewBox="0 0 24 24"><path d="M3 5h18M3 10h12M3 15h18M3 20h12" /></symbol>
+        <symbol id="pen" viewBox="0 0 24 24"><path d="M3 21l5-1L21 7l-4-4L4 16ZM14 6l4 4" /></symbol>
+        <symbol id="check" viewBox="0 0 24 24"><path d="M4 12l6 6L20 6" /></symbol>
+        <symbol id="cloud" viewBox="0 0 24 24">
+          <path d="M6 18a5 5 0 0 1-1-10 7 7 0 0 1 13 1 5 5 0 0 1 0 10M8 14l3 3 5-6" />
+        </symbol>
+        <symbol id="pines" viewBox="0 0 32 96">
+          <path
+            d="M16 0l-2 11-2 6 2-1-4 8 3-2-2 6-5 7 6-2-2 6-5 5 6-2-5 10-3 2 6-1-5 7 6-2-4 8-6 5 7-2-5 8 7-2-2 4 8-4-1 21h4l-1-22 9 5-1-5 7 3-6-9 5 1-7-7 4-1-7-8 8 2-7-10 6 2-6-8-2-7 5 1-5-7-2-6 3 1-3-9 1 2Z"
+          />
+        </symbol>
+        <symbol id="woodcut" viewBox="0 0 640 278">
+          <defs>
+            <pattern id="hatch" patternUnits="userSpaceOnUse" width="5" height="8" patternTransform="rotate(38)">
+              <path d="M1 0v8" stroke="#385e51" stroke-width="1.5" />
+            </pattern>
+            <pattern id="water" patternUnits="userSpaceOnUse" width="64" height="11">
+              <path d="M0 1h25m4 0h12m5 0h18M12 6h41m6 0h4" stroke="#709684" stroke-width="1.6" />
+            </pattern>
+          </defs>
+          <path fill="#e6e9d9" d="M0 0h640v278H0z" />
+          <circle cx="455" cy="82" r="52" fill="#efaa70" />
+          <path
+            fill="#fcf5dc"
+            d="M0 34h121l35 6H0Zm314 17 102-5 39 5h-65l-1 3h-75Zm137 19 84-4 52 5h-95l34 4h-55Z"
+          />
+          <path fill="#b3c7ae" d="M0 60l80 22 45-9 21 13 71-4 69-20 52 20 93 26 66-34 39-4 58-25 46 14v130H0Z" />
+          <path
+            fill="#849f88"
+            d="M0 70l67 39 34 7 26-8 63 27 99-34 70 8 34-11 42 14 17-6 86-18 50-30 52 3v150H0Z"
+          />
+          <path
+            fill="#476e5e"
+            d="M0 148l66-40 43-1 64-32 19-3 28-23 14 7 40-36 22 24 14 2 51 43 13 1 19 16 28 22 54 6 66 55H0Z"
+          />
+          <path
+            fill="#fcf7e8"
+            d="M63 113l45-8 65-30 19-3 28-23 14 7 40-36 22 24 14 2 51 43 13 1 16 15-43-15 10 11-47-32 11 20-27-29 4 18-23-47-10 27-13 9 1-9-18 27 4-16-28 26-27 8 5-8-43 23 39-28-8-1-54 26 37-22Z"
+          />
+          <path fill="#dce5cf" d="M76 147l91-49-16 16 51-20 51-27 22-36-8 27-36 52 13-4-21 36-69 26Z" />
+          <path fill="url(#hatch)" d="M76 147l91-49-16 16 51-20 51-27 22-36-8 27-36 52 13-4-21 36-69 26Z" />
+          <path
+            fill="#264e43"
+            d="m275 46 10 43 10 16-21-9-22 23 21-12 37 28 8-7-18-31 13 7-13-17Zm30 24 33 41 37 7-39-15ZM22 120l94 11 59-12 40 16 41 11 36 18 68-38 34-2 6-13 38 27 22-11 33-6 39-21 35-3 25-25 48-11v135H0Z"
+          />
+          <path fill="#9ab4a0" d="M0 179h640v99H0Z" />
+          <path
+            fill="#f6f3da"
+            d="M116 179h393l-74 3 86 6-153 5 83 7-44 4 110 11-75 6 27 7-90 4 22 8-183 6 68-17-63-5 99-17-68 2 50-8-40-5 96-8Z"
+          />
+          <path fill="url(#water)" d="M0 179h640v99H0Z" />
+          <g fill="#133f36">
+            <path d="M0 115q78 13 130 31l21 7 39 9 66 6 56 11H0Zm640-31-67 43-48 11-29 26-99 14h243Z" />
+            <use href="#pines" x="0" y="130" width="13" height="38" />
+            <use href="#pines" x="10" y="110" width="19" height="58" />
+            <use href="#pines" x="20" y="134" width="11" height="34" />
+            <use href="#pines" x="30" y="154" width="5" height="14" />
+            <use href="#pines" x="40" y="133" width="12" height="35" />
+            <use href="#pines" x="50" y="119" width="16" height="49" />
+            <use href="#pines" x="60" y="141" width="9" height="27" />
+            <use href="#pines" x="70" y="154" width="5" height="14" />
+            <use href="#pines" x="80" y="136" width="11" height="32" />
+            <use href="#pines" x="90" y="128" width="13" height="40" />
+            <use href="#pines" x="100" y="146" width="7" height="22" />
+            <use href="#pines" x="110" y="155" width="4" height="13" />
+            <use href="#pines" x="120" y="141" width="9" height="27" />
+            <use href="#pines" x="130" y="137" width="10" height="31" />
+            <use href="#pines" x="140" y="151" width="6" height="17" />
+            <use href="#pines" x="150" y="156" width="4" height="12" />
+            <use href="#pines" x="160" y="146" width="7" height="22" />
+            <use href="#pines" x="170" y="146" width="7" height="22" />
+            <use href="#pines" x="180" y="155" width="4" height="13" />
+            <use href="#pines" x="190" y="157" width="4" height="11" />
+            <use href="#pines" x="200" y="153" width="5" height="15" />
+            <use href="#pines" x="210" y="154" width="5" height="14" />
+            <use href="#pines" x="220" y="157" width="4" height="11" />
+            <use href="#pines" x="640" y="148" width="7" height="20" />
+            <use href="#pines" x="631" y="117" width="17" height="51" />
+            <use href="#pines" x="622" y="118" width="17" height="50" />
+            <use href="#pines" x="613" y="148" width="7" height="20" />
+            <use href="#pines" x="604" y="148" width="7" height="20" />
+            <use href="#pines" x="595" y="123" width="15" height="45" />
+            <use href="#pines" x="586" y="127" width="14" height="41" />
+            <use href="#pines" x="577" y="152" width="5" height="16" />
+            <use href="#pines" x="568" y="149" width="6" height="19" />
+            <use href="#pines" x="559" y="129" width="13" height="39" />
+            <use href="#pines" x="550" y="136" width="11" height="32" />
+            <use href="#pines" x="541" y="154" width="5" height="14" />
+            <use href="#pines" x="532" y="150" width="6" height="18" />
+            <use href="#pines" x="523" y="137" width="10" height="31" />
+            <use href="#pines" x="514" y="143" width="8" height="25" />
+            <use href="#pines" x="505" y="156" width="4" height="12" />
+            <use href="#pines" x="496" y="152" width="5" height="16" />
+            <use href="#pines" x="487" y="145" width="8" height="23" />
+            <use href="#pines" x="478" y="151" width="6" height="17" />
+            <use href="#pines" x="469" y="157" width="4" height="11" />
+            <use href="#pines" x="460" y="155" width="4" height="13" />
+            <use href="#pines" x="451" y="154" width="5" height="14" />
+            <use href="#pines" x="442" y="157" width="4" height="11" />
+            <path
+              d="m0 181 92 17 51 19 44 4-23 6 96 16-34 5 36 3 50 22 22 5H0Zm640 0-83 32-62 10 29 4-62 10 12 6-59 14-62 21h287Z"
+            />
+            <use href="#pines" x="-30" y="22" width="78" height="234" />
+            <use href="#pines" x="17" y="84" width="57" height="172" />
+            <use href="#pines" x="43" y="138" width="39" height="118" />
+            <use href="#pines" x="61" y="58" width="66" height="198" />
+            <use href="#pines" x="98" y="144" width="37" height="112" />
+            <use href="#pines" x="128" y="180" width="25" height="76" />
+            <use href="#pines" x="164" y="212" width="15" height="44" />
+            <use href="#pines" x="446" y="214" width="14" height="42" />
+            <use href="#pines" x="475" y="180" width="25" height="76" />
+            <use href="#pines" x="501" y="144" width="37" height="112" />
+            <use href="#pines" x="532" y="164" width="31" height="92" />
+            <use href="#pines" x="553" y="80" width="59" height="176" />
+            <use href="#pines" x="592" y="38" width="73" height="218" />
+            <path
+              d="M80 48q12 0 18 6 3-8 16-11-11 6-14 17ZM127 60q9-1 13 3 5-6 13-6l-13 11ZM104 75q5-1 9 2 3-5 10-4l-10 8Z"
+            />
+          </g>
+        </symbol>
+      </defs>
+    </svg>
+
+    <header class="window">
+      <div class="row">
+        <div class="brand">
+          <svg aria-hidden="true" class="mark"><use href="#aulora" /></svg>Aulora
+        </div>
+        <button class="" aria-label="Toggle sidebar">
+          <svg aria-hidden="true" class="i"><use href="#side" /></svg>
+        </button>
+        <div class="end row">
+          <button class="" aria-label="Back">
+            <svg aria-hidden="true" class="i"><use href="#left" /></svg></button
+          ><button class="" aria-label="Forward">
+            <svg aria-hidden="true" class="i"><use href="#right" /></svg>
+          </button>
+        </div>
+      </div>
+      <label class="search"
+        ><svg aria-hidden="true" class="i"><use href="#search" /></svg
+        ><input placeholder="Search Ridgeline Studio" aria-label="Search Ridgeline Studio" /><small
+          >Ctrl K</small
+        ></label
+      >
+      <div class="row end">
+        <button class="" aria-label="Notifications">
+          <svg aria-hidden="true" class="i"><use href="#bell" /></svg></button
+        ><span class="spacer"></span
+        ><button class="" aria-label="Minimize">
+          <svg aria-hidden="true" class="i"><use href="#minus" /></svg></button
+        ><button class="" aria-label="Maximize">
+          <svg aria-hidden="true" class="i"><use href="#maximize" /></svg></button
+        ><button class="" aria-label="Close window">
+          <svg aria-hidden="true" class="i"><use href="#x" /></svg>
+        </button>
+      </div>
+    </header>
+    <main>
+      <aside>
+        <nav aria-label="Server and section index">
+          <h2 class="caps">
+            Servers<button class="end" aria-label="Join server">
+              <svg aria-hidden="true" class="i"><use href="#plus" /></svg>
+            </button>
+          </h2>
+          <div class="server"><span class="monogram">RS</span>Ridgeline Studio</div>
+          <div class="server"><span class="monogram">NB</span>North Bay</div>
+          <div class="server"><span class="monogram">FW</span>Fieldwork</div>
+          <h2 class="caps">Workspace</h2>
+          <div class="navrow">Chat &amp; Calls<small class="end">3</small></div>
+          <div class="navrow">Meetings</div>
+          <div class="navrow">Board</div>
+          <div class="navrow">
+            Notes<svg aria-hidden="true" class="i end"><use href="#down" /></svg>
+          </div>
+          <div class="navrow">GitHub</div>
+          <div class="navrow">Calendar</div>
+          <div class="navrow">Drive</div>
+          <h2 class="caps">
+            Studio notes<button class="end" aria-label="New note">
+              <svg aria-hidden="true" class="i"><use href="#plus" /></svg>
+            </button>
+          </h2>
+          <div class="navrow selected">Field trip plan</div>
+          <div class="navrow">Gear list</div>
+          <div class="navrow">Route options</div>
+          <div class="navrow">Research log</div>
+          <div class="navrow">July debrief</div>
+        </nav>
+        <div class="user">
+          <span class="person"
+            ><svg aria-hidden="true" class="picture"><use href="#eli" /></svg
+            ><span class="status online" role="img" aria-label="online"></span
+          ></span>
+          <div><b>Eli Rowan</b><small>Online</small></div>
+          <span class="end row"
+            ><button class="" aria-label="Microphone">
+              <svg aria-hidden="true" class="i"><use href="#mic" /></svg></button
+            ><button class="" aria-label="Settings">
+              <svg aria-hidden="true" class="i"><use href="#settings" /></svg></button
+          ></span>
+        </div>
+      </aside>
+      <section class="note" aria-label="Notes editor">
+        <div class="tabs">
+          <div class="tab current">
+            Field trip plan<button class="close" aria-label="Close Field trip plan">
+              <svg aria-hidden="true" class="i"><use href="#x" /></svg>
+            </button>
+          </div>
+          <div class="tab">Gear list</div>
+          <div class="tab">Routes</div>
+          <div class="tab">Research lo…</div>
+          <button class="end" aria-label="Open tab">
+            <svg aria-hidden="true" class="i"><use href="#plus" /></svg></button
+          ><button class="" aria-label="Split pane">
+            <svg aria-hidden="true" class="i"><use href="#split" /></svg>
+          </button>
+        </div>
+        <div class="panehead">
+          Notes <svg aria-hidden="true" class="i"><use href="#right" /></svg><b>Studio notes</b
+          ><span class="end"
+            ><span class="avatars"
+              ><span class="person"
+                ><svg aria-hidden="true" class="picture"><use href="#mira" /></svg></span
+              ><span class="person"
+                ><svg aria-hidden="true" class="picture"><use href="#theo" /></svg></span></span></span
+          ><button class="" aria-label="Comments">
+            <svg aria-hidden="true" class="i"><use href="#comment" /></svg></button
+          ><button>
+            <svg aria-hidden="true" class="i"><use href="#people" /></svg> Share</button
+          ><button class="" aria-label="Note options">
+            <svg aria-hidden="true" class="i"><use href="#more" /></svg>
+          </button>
+        </div>
+        <div class="tools">
+          <button class="" aria-label="Undo">
+            <svg aria-hidden="true" class="i"><use href="#undo" /></svg></button
+          ><button class="" aria-label="Redo">
+            <svg aria-hidden="true" class="i"><use href="#redo" /></svg></button
+          ><span class="spacer"></span
+          ><button>
+            Paragraph<svg aria-hidden="true" class="i"><use href="#down" /></svg></button
+          ><span class="spacer"></span
+          ><button aria-label="Bold" aria-pressed="true">
+            <svg aria-hidden="true" class="i"><use href="#bold" /></svg></button
+          ><button class="" aria-label="Italic">
+            <svg aria-hidden="true" class="i"><use href="#italic" /></svg></button
+          ><button class="" aria-label="Underline">
+            <svg aria-hidden="true" class="i"><use href="#under" /></svg></button
+          ><span class="spacer"></span
+          ><button class="" aria-label="Link">
+            <svg aria-hidden="true" class="i"><use href="#link" /></svg></button
+          ><button aria-label="Align left" aria-pressed="true">
+            <svg aria-hidden="true" class="i"><use href="#align" /></svg></button
+          ><button class="" aria-label="List">
+            <svg aria-hidden="true" class="i"><use href="#list" /></svg></button
+          ><button class="end" aria-label="Add comment">
+            <svg aria-hidden="true" class="i"><use href="#comment" /></svg>
+          </button>
+        </div>
+        <article>
+          <h1>Field trip plan</h1>
+          <div class="by">Saturday, July 18<span class="spacer"></span>Juniper Lake Reserve</div>
+          <p>
+            We’ll walk the north loop with our phones offline. Meet at the <mark>East Fork gate</mark> at
+            <b class="caret">7:30 am</b> so we can be on the trail by eight.<button
+              class="anchor"
+              aria-label="Open comment 1"
+            >
+              1
+            </button>
+          </p>
+          <h2>On the trail</h2>
+          <table>
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>Stop</th>
+                <th>Lead</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>8:00</td>
+                <td>East Fork trailhead</td>
+                <td>Mira</td>
+              </tr>
+              <tr>
+                <td>9:15</td>
+                <td>Juniper lookout</td>
+                <td>Theo</td>
+              </tr>
+              <tr>
+                <td>11:00</td>
+                <td>North shore</td>
+                <td>Nina</td>
+              </tr>
+              <tr>
+                <td>12:30</td>
+                <td>Return to the gate</td>
+                <td>Eli</td>
+              </tr>
+            </tbody>
+          </table>
+          <h2>Before we leave</h2>
+          <div class="check">
+            <span role="checkbox" aria-checked="true" aria-label="Reserve a group day pass" class="box"
+              ><svg aria-hidden="true" class="i"><use href="#check" /></svg></span
+            >Reserve four day passes
+          </div>
+          <div class="check">
+            <span role="checkbox" aria-checked="true" aria-label="Save the route and map tiles offline" class="box"
+              ><svg aria-hidden="true" class="i"><use href="#check" /></svg></span
+            >Save the route and map tiles offline
+          </div>
+          <div class="check">
+            <span
+              role="checkbox"
+              aria-checked="false"
+              aria-label="Print a copy of the trail permit"
+              class="box"
+            ></span
+            >Print a copy of the trail permit
+          </div>
+          <div class="check">
+            <span
+              role="checkbox"
+              aria-checked="false"
+              aria-label="Pack the battery kits and field guides"
+              class="box"
+            ></span
+            >Pack the battery kits and field guides
+          </div>
+        </article>
+        <div class="footer">
+          <svg aria-hidden="true" class="i"><use href="#cloud" /></svg>All changes saved<span class="end"
+            >Edited just now</span
+          >
+        </div>
+        <div class="grip" role="separator" aria-orientation="vertical" aria-label="Resize notes and chat">
+          <svg viewBox="0 0 32 16"><path d="M1 8h30M7 2 1 8l6 6M25 2l6 6-6 6" /></svg>
+        </div>
+      </section>
+      <section class="thread" aria-label="Chat thread">
+        <div class="tabs">
+          <div class="tab current">
+            Field trip thread<button class="close" aria-label="Close Field trip thread">
+              <svg aria-hidden="true" class="i"><use href="#x" /></svg>
+            </button>
+          </div>
+          <div class="tab">#general</div>
+          <button class="end" aria-label="Open tab">
+            <svg aria-hidden="true" class="i"><use href="#plus" /></svg></button
+          ><button class="" aria-label="Split pane">
+            <svg aria-hidden="true" class="i"><use href="#split" /></svg>
+          </button>
+        </div>
+        <div class="panehead">
+          Chat &amp; Calls<svg aria-hidden="true" class="i"><use href="#right" /></svg><b>#fieldwork</b
+          ><button class="end" aria-label="Thread notifications">
+            <svg aria-hidden="true" class="i"><use href="#bell" /></svg></button
+          ><button class="" aria-label="Thread options">
+            <svg aria-hidden="true" class="i"><use href="#more" /></svg>
+          </button>
+        </div>
+        <div class="summary">
+          <div class="row"><button class="anchor" aria-label="Open comment 1">1</button>Field trip plan</div>
+          <h1>“Meet at the East Fork gate at 7:30 am”</h1>
+        </div>
+        <div class="day">Today, July 16</div>
+        <article class="message">
+          <span class="person"
+            ><svg aria-hidden="true" class="picture"><use href="#mira" /></svg
+          ></span>
+          <div>
+            <h2>Mira Solen<time>9:12 am</time></h2>
+            <p>Which side of the lake are we starting from? We took the west gate last year.</p>
+          </div>
+          <div class="actions" role="group" aria-label="Message actions">
+            <button class="" aria-label="React">
+              <svg aria-hidden="true" class="i"><use href="#react" /></svg></button
+            ><button class="" aria-label="Reply">
+              <svg aria-hidden="true" class="i"><use href="#reply" /></svg></button
+            ><button class="" aria-label="Pin message">
+              <svg aria-hidden="true" class="i"><use href="#pin" /></svg></button
+            ><button class="" aria-label="More actions">
+              <svg aria-hidden="true" class="i"><use href="#more" /></svg>
+            </button>
+          </div>
+        </article>
+        <article class="message hovered">
+          <span class="person"
+            ><svg aria-hidden="true" class="picture"><use href="#theo" /></svg
+          ></span>
+          <div>
+            <h2>Theo Park<time>9:16 am</time></h2>
+            <p>East Fork this time. The gate opens at seven. I’ve saved our permit in Drive.</p>
+            <div class="file row">
+              <svg aria-hidden="true" class="i"><use href="#storage" /></svg>Trail permit.pdf
+              <svg aria-hidden="true" class="i"><use href="#right" /></svg>
+            </div>
+          </div>
+          <div class="actions" role="group" aria-label="Message actions">
+            <button class="" aria-label="React">
+              <svg aria-hidden="true" class="i"><use href="#react" /></svg></button
+            ><button class="" aria-label="Reply">
+              <svg aria-hidden="true" class="i"><use href="#reply" /></svg></button
+            ><button class="" aria-label="Pin message">
+              <svg aria-hidden="true" class="i"><use href="#pin" /></svg></button
+            ><button class="" aria-label="More actions">
+              <svg aria-hidden="true" class="i"><use href="#more" /></svg>
+            </button>
+          </div>
+        </article>
+        <article class="message">
+          <span class="person"
+            ><svg aria-hidden="true" class="picture"><use href="#eli" /></svg
+          ></span>
+          <div>
+            <h2>Eli Rowan<time>9:18 am</time></h2>
+            <p>I’ve updated the plan. I’ll bring a paper copy for the gate.</p>
+            <button class="reaction" aria-pressed="true" aria-label="Heart, 2 reactions">
+              <svg aria-hidden="true" class="emoji"><use href="#heart" /></svg>2<svg aria-hidden="true" class="i">
+                <use href="#check" />
+              </svg>
+            </button>
+          </div>
+          <div class="actions" role="group" aria-label="Message actions">
+            <button class="" aria-label="React">
+              <svg aria-hidden="true" class="i"><use href="#react" /></svg></button
+            ><button class="" aria-label="Reply">
+              <svg aria-hidden="true" class="i"><use href="#reply" /></svg></button
+            ><button class="" aria-label="Pin message">
+              <svg aria-hidden="true" class="i"><use href="#pin" /></svg></button
+            ><button class="" aria-label="More actions">
+              <svg aria-hidden="true" class="i"><use href="#more" /></svg>
+            </button>
+          </div>
+        </article>
+        <article class="message">
+          <span class="person"
+            ><svg aria-hidden="true" class="picture"><use href="#nina" /></svg
+          ></span>
+          <div>
+            <h2>Nina Vale<time>9:23 am</time></h2>
+            <p>I’ll pick up Mira. See you at 7:30!</p>
+          </div>
+          <div class="actions" role="group" aria-label="Message actions">
+            <button class="" aria-label="React">
+              <svg aria-hidden="true" class="i"><use href="#react" /></svg></button
+            ><button class="" aria-label="Reply">
+              <svg aria-hidden="true" class="i"><use href="#reply" /></svg></button
+            ><button class="" aria-label="Pin message">
+              <svg aria-hidden="true" class="i"><use href="#pin" /></svg></button
+            ><button class="" aria-label="More actions">
+              <svg aria-hidden="true" class="i"><use href="#more" /></svg>
+            </button>
+          </div>
+        </article>
+        <div class="compose">
+          <input placeholder="Reply in thread" aria-label="Reply in thread" />
+          <div class="row">
+            <button class="" aria-label="Attach">
+              <svg aria-hidden="true" class="i"><use href="#plus" /></svg></button
+            ><button class="" aria-label="Mention">
+              <svg aria-hidden="true" class="i"><use href="#at" /></svg></button
+            ><button class="" aria-label="Emoji">
+              <svg aria-hidden="true" class="i"><use href="#smile" /></svg></button
+            ><button class="end send" aria-label="Send">
+              <svg aria-hidden="true" class="i"><use href="#send" /></svg>
+            </button>
+          </div>
+        </div>
+      </section>
+      <section class="pdf" aria-label="Drive PDF viewer">
+        <div class="tabs">
+          <div class="tab current">
+            Trail permit.pdf<button class="close" aria-label="Close Trail permit.pdf">
+              <svg aria-hidden="true" class="i"><use href="#x" /></svg>
+            </button>
+          </div>
+          <div class="tab">Lake map.pdf</div>
+          <button class="end" aria-label="Open tab">
+            <svg aria-hidden="true" class="i"><use href="#plus" /></svg></button
+          ><button class="" aria-label="Split pane">
+            <svg aria-hidden="true" class="i"><use href="#split" /></svg>
+          </button>
+        </div>
+        <div class="panehead">
+          <svg aria-hidden="true" class="i"><use href="#storage" /></svg>Drive<svg aria-hidden="true" class="i">
+            <use href="#right" /></svg
+          ><b>Field trips</b
+          ><button class="end" aria-label="Find on page">
+            <svg aria-hidden="true" class="i"><use href="#search" /></svg></button
+          ><button class="" aria-label="Download PDF">
+            <svg aria-hidden="true" class="i"><use href="#download" /></svg></button
+          ><button class="" aria-label="PDF options">
+            <svg aria-hidden="true" class="i"><use href="#more" /></svg>
+          </button>
+        </div>
+        <div class="tools">
+          <button class="" aria-label="Previous page">
+            <svg aria-hidden="true" class="i"><use href="#left" /></svg></button
+          >1 of 1<button class="" aria-label="Next page">
+            <svg aria-hidden="true" class="i"><use href="#right" /></svg></button
+          ><span class="spacer"></span
+          ><button class="" aria-label="Zoom out">
+            <svg aria-hidden="true" class="i"><use href="#minus" /></svg></button
+          >85%<button class="" aria-label="Zoom in">
+            <svg aria-hidden="true" class="i"><use href="#plus" /></svg></button
+          ><span class="spacer"></span
+          ><button aria-label="Highlight text" aria-pressed="true">
+            <svg aria-hidden="true" class="i"><use href="#pen" /></svg></button
+          ><button class="" aria-label="Add annotation">
+            <svg aria-hidden="true" class="i"><use href="#comment" /></svg>
+          </button>
+        </div>
+        <article class="permit">
+          <svg class="print" viewBox="0 0 640 278" aria-label="Woodcut of Juniper Lake">
+            <use href="#woodcut" />
+          </svg>
+          <div class="caps agency">Juniper Lake Reserve</div>
+          <h1>Day use trail permit</h1>
+          <dl>
+            <div>
+              <dt>Permit holder</dt>
+              <dd>Ridgeline Studio</dd>
+            </div>
+            <div>
+              <dt>Valid on</dt>
+              <dd>July 18, 2026</dd>
+            </div>
+            <div>
+              <dt>Entry point</dt>
+              <dd><mark>East Fork gate</mark><button class="anchor" aria-label="Open comment 1">1</button></dd>
+            </div>
+            <div>
+              <dt>Group size</dt>
+              <dd>4 visitors</dd>
+            </div>
+          </dl>
+          <p>
+            Access is valid from <mark>7:00 am to 6:00 pm</mark> on the date shown above. Please present this
+            permit to the ranger upon arrival.
+          </p>
+          <p>Stay on marked trails and carry out all waste. Overnight camping is prohibited.</p>
+          <div class="serial row">
+            <b
+              ><svg aria-hidden="true" class="i"><use href="#check" /></svg></b
+            ><b>Issued July 15</b><span class="end">JL–26108</span>
+          </div>
+        </article>
+        <div class="footer">
+          <span class="annotation"></span>2 highlights<span class="end row"
+            ><svg aria-hidden="true" class="i"><use href="#cloud" /></svg>Saved to Drive</span
+          >
+        </div>
+      </section>
+    </main>
+  </body>
+</html>

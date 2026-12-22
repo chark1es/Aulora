@@ -1,0 +1,226 @@
+Linux GPUI test window, 1440 x 900, 1x. Synthetic inputs only.
+cargo test --locked --workspace --all-targets -- --nocapture
+Build commit ba118cb8efba6feea65d960afb87cc1c3625ce93
+Inputs commit ba118cb8efba6feea65d960afb87cc1c3625ce93
+
+initial: 116 controls, 97 tab stops
+servers: 120 controls, 101 tab stops
+scrolled: 113 controls, 95 tab stops
+general: 89 controls, 73 tab stops
+board: 61 controls, 46 tab stops
+notes: 61 controls, 46 tab stops
+roadmap: 116 controls, 96 tab stops
+guide: 98 controls, 89 tab stops
+reorder: 61 controls, 46 tab stops
+close: 114 controls, 95 tab stops
+
+949 manifest observations across 10 workspace states, including repeated controls.
+784 tab stops. Zero tree, tab group or traversal mismatches. In the five
+states that show Nina's message, its name starts with "New messages. "
+and the New line is a separator named "New messages" with no value,
+action or tab stop. The Shift+Tab replay speaks the prefix on focus.
+The live jump control's two manifest entries matched in scripted live
+Design, including the description "Escape marks this conversation as
+read", and its replay after the blank line in focus.txt matched: Shift+Tab
+from the composer reached "20 new messages. Jump to new messages" and,
+after End on a message, "11 new messages. Jump to earlier new messages",
+and Enter focused the first new message with its "New messages. " name.
+
+switcher: 123 controls, 7 popup nodes, trapped focus -
+elsewhere: 123 controls, 7 popup nodes, trapped focus -
+accountMenu: 127 controls, 11 popup nodes, trapped focus -
+composeMenu: 120 controls, 4 popup nodes, trapped focus -
+leftTabs: 121 controls, 5 popup nodes, trapped focus -
+rightTabs: 119 controls, 3 popup nodes, trapped focus -
+palette: 134 controls, 17 popup nodes, trapped focus query
+newTab: 131 controls, 14 popup nodes, trapped focus query
+tabCommands: 122 controls, 5 popup nodes, trapped focus query
+searchCommand: 121 controls, 4 popup nodes, trapped focus query
+linkCommand: 121 controls, 4 popup nodes, trapped focus query
+
+1362 observations across 11 popup states, including backgrounds and 81 popup nodes.
+All menu openers expanded individually. Menu traversal wrapped to the first item.
+All five modal dialogs hid the workspace subtree and kept focus in the expanded
+query field on Tab, Shift+Tab, F6 and Ctrl+Tab. All popup subtrees matched.
+
+611/611 focus observations matched across 100 cycles and the toolbar,
+reorder and close steps. The synthetic test supplies fixture delays.
+The observer test checks handler coverage, not native timing.
+20/20 direct marked-text replacements matched. CRLF, CR and LF paste passed.
+Map caret and directed selections matched the text run through all eight steps.
+Scrolled Unicode draft passed UTF-16 hit-testing and scaled position checks.
+Enter and Space reached all scripted sidebar destinations. Both disclosures
+preserved focus and hid only their own group. Duplicate Chat views kept
+independent message focus, scroll positions and menu openers. Keyboard
+scrolling moved only the focused roadmap copy. Duplicate roadmaps had
+distinct control IDs and anchor focus. Both thread links followed their
+own pane's timeline and returned to the corresponding roadmap.
+Back reached general and disabled itself. Forward restored design-review.
+Closing the last tab cleared its history. Back and Forward left focus on Open.
+DM rows exposed presence once in the accessible name, with no description.
+Mira, Theo and Nina were Online. Liv was Away. Theo's accessible name listed
+Online before the unread count. The account button was named
+"Eli Rowan, Online. Account and status".
+Each horizontal Formatting toolbar had one Tab stop and remembered its own
+last focus. Left and Right wrapped through all eight disabled buttons.
+Home and End reached Undo and Bulleted list. Each button and the toolbar
+described the read-only restriction. Enter and Space left formatting and
+the live region unchanged. Insert link did not interrupt Mute's toast.
+A repeated synthetic announcement cleared for one frame and expired on
+its new deadline.
+One polite status change for F8. No change for F9 or repeated triggers.
+Inactive close overlay retained its 28 px target and closed the intended tab.
+No native reader, speech, presentation timing or platform IME results.
+
+The 90 scripted live Design GPUI cases passed. They cover echo reconciliation,
+retry after rejection, snapshot replacement, connection announcements,
+denial, acknowledgement outside the tail, uncertain sends and preservation
+of a conflicting draft beside historical content.
+They also cover draft and preedit clearing across tabs on denial, keeping
+drafts on expiry, and insertion only after a save without losing later edits.
+An uncertain save retains the draft and blocks a second send until Saved.
+The echo reconciles with the original operation ID. A purge error clears the
+view, blocks sending and announces “Couldn't confirm local data was cleared”.
+A stalled outbox shows “Waiting for storage…” and updates the accessible
+name. The current stall escalates after ten seconds, while a stale timer
+has no effect. Recovery announces that queued messages are sending.
+
+The sender and receiver both show B followed by A under a fresh ID when
+A fails, B succeeds and the sender retries A. Thirty incoming rows plus
+one duplicate preserved row 6 at a 13 px offset and left focus in the
+composer. Shift+Tab reached the named jump control. Enter put the New line
+below the whole last line of the previous message, 34 px down, moved
+focus to the first new
+message and read only the rows that then painted. Each further jump
+moved down to the oldest unread row until the count cleared, and the
+next arrival followed the tail. After
+reading, a new unread run moved the New line to its first message. The
+count reads "1 new message" and caps at "99+ new messages". Five incoming
+messages and one local echo produced one polite five-message update.
+Two Design tabs shared the unread count and New divider. Reading from
+either view cleared the count. Leaving the last visible view removed the
+divider. Hidden tabs and other servers did not advance the read position.
+The polite status exposed matching label and value for arrivals.
+
+An overlapping snapshot retained the anchor, focus, divider and pending
+announcement. A gap resumed at the first available message and announced
+24 new rows. Resizing the split and prepending history preserved the same
+message at a 9 px offset. With unmeasured history, a keyboard-focused
+last message or one whose bottom edge was inside the viewport followed
+arrivals, including a final row taller than the viewport. After a keyboard
+jump onto the top of a 1,230 px final row in the 598 px viewport, the
+next arrival left the view and focus where they were. Send and manual retry
+revealed the queued message. Retry preserved focus on the moved row.
+
+In a separate faults.py run with PostgreSQL 17.11, Theo committed C while
+Mira retried A after B. Both the server and the GPUI sender ordered the
+messages B, C, A. The retry kept keyboard focus after confirmation.
+The three ignored screenshot tests passed separately. All three offline
+captures and all eight live captures, including the landed jump, matched
+the checked-in PNGs byte for byte.
+
+A hidden conversation kept the count and the first unseen ID through a
+reconnect. Leaving it after viewing cleared the New line. A collapsed
+pinned duplicate could neither clear the count nor hold the divider open.
+A 1 px overlap kept the reader's anchor, and the New line, author line and
+1 px of body left the message unread. With 30 queued and failed rows,
+following stopped with an incoming message near the top, below a line of
+the previous message and above the backlog, and it was read only when its
+body painted.
+
+An Ack before disconnect placed the row at its server sequence. A later
+100-row snapshot pruned it. A restored operation resolved by Check at
+sequence 12 appeared above rows 50 through 149 and the next snapshot
+removed it. An early Ack for 26 did not hide the incoming row at 25.
+The drafts were saved with 24 as the head, so it stayed unread.
+
+Returning to Design with two unread messages drew the New line above the
+oldest. Posts by the signed-in author from another device were not
+counted, marked or announced, and read every earlier message. A snapshot
+read only the rows before such a post. Sending locally cleared the count
+and the New line, and the next run from others started a new line.
+Arrivals while General or another server was shown were not announced,
+and leaving before the one-second batch ended dropped it. In live mode
+the New line was a separator named "New messages" without actions. With
+the window unfocused, a followed arrival stayed unread under a New line
+through three paints. When focus returned, it was read on the next paint.
+A row below the viewport stayed unread.
+
+A message from others counted as read only when its painted body covered
+the smaller of its height and half the viewport, at either edge. 2 px of
+a body at the top edge and 1 px at the bottom edge stayed unread, as did
+a tall message with one line showing or 1 px less than half the viewport.
+After 20 arrivals while scrolled up, End pressed on a message and a wheel
+scroll to the bottom read only the rows painted at the end. On a message,
+Home and End moved focus to the first and last loaded message, and Page
+Up and Page Down scrolled by a view and focused the first message that
+started in it. In a report over three times the 598 px viewport, each Page
+Down moved exactly 598 px and kept focus on the report until the next
+message started in view, and Page Up returned the same way. With 100
+equal rows, each Page Up from the end moved at least 80% of the viewport,
+measuring the rows above before landing, and each Page Down did the
+same back to the end. The focused row always intersected the viewport.
+Page Down at the end stayed at the end on the last message through four
+presses, and measuring rows left the end anchor in place. In 100 rows
+with every fourth one a paragraph, each Page Up that first showed an
+estimate moved focus once, when the page landed, to a row in view. A
+Page Up still waiting when its tab was switched away kept the estimate,
+moved nothing and requested no frames while hidden, then landed and
+stopped requesting frames once the tab was shown again.
+With Ctrl, Ctrl+Page Up switched tabs from a message, and Shift or Alt
+with End, Page Down or Down left focus and the view alone. A key from a
+row a snapshot removed did nothing, and one from a row that moved acted
+on that row. In the composer these keys left focus and the view alone. The skipped rows stayed unread
+under the New line, and the jump control pointed up as "N new messages.
+Jump to earlier new messages". It put the oldest below a line of
+context, and the downward control then took the rest. With unread rows
+both above and below, the control counted all of them and pointed up to
+the oldest, and its count always matched what Esc then cleared. With
+every unread row on screen, no control was offered. A pointer click kept
+composer focus, and keyboard activation and an accessibility Click
+focused the target row. The click was a real pointer click on the
+control, Enter a real key, and the accessibility Click the Click
+listener that GPUI held for the control after the frame. Without the
+registration the test found no listener. When a post from another device or a denial removed
+the focused control, or a snapshot dropped the focused row, focus moved
+to the composer and Tab continued to "Add to message". The same held for
+focus on the React button of a row that a denial or snapshot removed. A
+denial with focus on the control or a message left the status region
+empty in the frame that moved focus and spoke "You don’t have access to
+this channel" in the next. With focus already in the composer it spoke
+in the first frame. Esc in the composer, on a message or on the control marked
+the conversation read, cleared the New line and spoke "Marked as read"
+once, even over a pending batch. From the control it moved focus to the
+composer in one frame and spoke "Marked as read" in the next. An arrival
+from someone else before any frame did not replace the message before it
+was drawn. When that arrival's batch timer also ran before the frame,
+the frame still showed "Marked as read" and the next one "1 new message",
+spoken once. Esc in General did not apply. Jump to new messages put
+the oldest unread row below a line of context and continued down on
+each press. After the window was narrowed to 760 px or widened to
+1440 px, returning and jumping both kept the whole line of context once
+the layout had measured the rows at the new width. A jump to rows not yet
+measured started the target at the top until then. Returning after 20 arrivals while away landed on the New line the
+same way, with the rest unread below, and spoke nothing. With the window
+unfocused, following stopped with the first unseen arrival near the top,
+so refocus showed the New line and the jump moved down. With 30 pending
+drafts at the tail, that arrival was held near the top above them and
+read on refocus. Scrolling past
+that row in the unfocused window was not undone by the next arrival.
+Late events 25 to 29 after an Ack at 30 stayed unread until painted. An
+echo that confirmed a pending draft at 30 left the five earlier arrivals
+unread, as did a snapshot repeating it, and a post from another device
+then read them. A post queued offline left the five messages that
+arrived during the outage unread under the New line. Try again at head
+26, after 25 and 26 arrived while Design was hidden, read them and
+cleared the New line. A batch cancelled
+at 0.4 s and a new arrival at 0.9 s spoke once at 1.9 s, and the next
+batch spoke a full second later. Calling the cancelled batch's timer with
+its stale generation spoke nothing and kept the new batch. Nothing was announced while the window
+was unfocused, and losing focus dropped a pending batch. The first unseen
+row's name started with "New messages. " until the reader left. While
+Design had unread messages and no open, non-collapsed view displayed it,
+its sidebar item was bold and named "design-review, call in progress,
+unread". It was plain while Design was open, including with unread rows
+skipped above. The New line carried the role
+description "separator" only on macOS.
