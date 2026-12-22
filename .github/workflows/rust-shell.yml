@@ -139,6 +139,8 @@ jobs:
           if-no-files-found: warn
       - name: Reduce synthetic calibration and test PresentMon joins
         run: python -B -m unittest test_qualification
+      - name: Verify recorded M0b substitution evidence
+        run: python -B -m unittest test_substitutions
       - name: Build and exercise the instrumented desktop twice
         shell: bash
         run: |
@@ -184,7 +186,6 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.4
-      - run: bun install --frozen-lockfile
       - run: |
           sudo apt-get update
           sudo apt-get install -y libfaketime=0.9.10-2.1

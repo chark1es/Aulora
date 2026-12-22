@@ -1,13 +1,15 @@
 import json
+import tempfile
 import unittest
 from contextlib import redirect_stderr
 from hashlib import sha256
 from io import StringIO
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 from fixture import CLOCK, HERE, NOW, canonical, verified
 from snapshot import index
-from source import Stack
+from source import Stack, dependencies
 from validate import verify_run
 
 
@@ -30,6 +32,25 @@ class ClockTests(unittest.TestCase):
                 Stack.set_clock(stack, CLOCK)
         self.assertEqual(stack.compose.call_count, 2)
         self.assertEqual(probe.call_count, 2)
+
+
+class DependencyTests(unittest.TestCase):
+    def test_schema_extension_leaves_hardlinked_cache_untouched(self):
+        original = "twoFactor: defineTable({\n})"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            cache = path / "cache.js"
+            cache.write_text(original)
+            schema = path / "node_modules/@convex-dev/better-auth/dist/component/schema.js"
+            schema.parent.mkdir(parents=True)
+            schema.hardlink_to(cache)
+            dependencies(path)
+            self.assertEqual(cache.read_text(), original)
+            self.assertIn("lockedUntil", schema.read_text())
+            # An unrecognized component layout must stop the run.
+            schema.write_text("unrelated")
+            with self.assertRaisesRegex(ValueError, "unexpected auth schema"):
+                dependencies(path)
 
 
 class FixtureTests(unittest.TestCase):
