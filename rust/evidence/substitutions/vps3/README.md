@@ -99,7 +99,8 @@ assert cargo[0] == cargo[1]; p.verify_setup_logs(root, ledger); print('vps3 seri
 ```
 
 It cannot check that the executables match a build, because the vps3
-build is not kept in Git.
+build is not kept in Git. CI runs the same checks in
+[`test_substitutions.py`](../../../test_substitutions.py).
 
 ## Quiet-host gate on four CPUs
 
