@@ -1,8 +1,10 @@
 # Identity-100 restore
 
-Run from `rust/` on Linux with the pinned Rust and JavaScript toolchains, Python
-3.12, Docker Compose v2, libfaketime, a full checkout including `v1.9.1` and
-`bun install --frozen-lockfile` at the repository root. Set `FAKETIME_LIB` to
+Run from `rust/` on Linux with the pinned Rust, Bun and Node.js toolchains,
+Python 3.12, Docker Compose v2, libfaketime and a full checkout including
+`v1.9.1`. No install in the checkout is needed. Each run installs the tagged
+dependencies itself, which needs access to the package registry. Set
+`FAKETIME_LIB` to
 the absolute path of `libfaketimeMT.so.1` if installed outside `/usr/lib`.
 The MT build serializes access to the shared clock buffers across Convex worker
 threads. Each reset atomically replaces the uncached timestamp file inside
@@ -96,7 +98,10 @@ source data and replace the fixture-specific verification probes.
 
 Use a fresh isolated database. The harness generates its own secrets, selects the
 tag by peeled commit and deploys the archived Convex project with a private
-fixture module. The Git checkout and installed dependencies stay unchanged.
+fixture module. It installs from the tag's own manifests and `bun.lock` with
+`--frozen-lockfile` and no lifecycle scripts, inside a temporary directory with
+its own Bun cache. Later dependency changes in the checkout do not reach the
+source stack. The Git checkout and its installed dependencies stay unchanged.
 
 **Checkpoint B remains open.** In v1.9.1, better-auth 1.6.33 writes
 `failedVerificationCount` and `lockedUntil` but the @convex-dev/better-auth
@@ -104,7 +109,10 @@ fixture module. The Git checkout and installed dependencies stay unchanged.
 every TOTP or backup-code verification, including attempts against older
 enrollments. This run relied on a disposable schema extension that adds
 both optional typed fields. It preserves validation, session checks, rate
-limits and lockouts. The manifest identifies the extension. Checkpoint B
+limits and lockouts. The manifest identifies the extension. 1.x `main` has
+since added both fields
+([#147](https://github.com/chark1es/Aulora/pull/147)), but `v1.9.1` still
+lacks them and this harness does not use that patch. Checkpoint B
 requires a fixed 1.x bridge or explicit owner acceptance of this limitation,
 in addition to the reference runs.
 

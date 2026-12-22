@@ -22,23 +22,16 @@ REV = "2eac65994ff083c7218125af9ad9dea2b892b382"
 
 def dependencies(path):
     # v1.9.1's Better Auth writes two lockout fields missing from its component.
-    # Extend only this disposable copy, using the plugin's actual field types.
-    modules = ROOT / "packages/convex/node_modules"
-    local = path / "node_modules"
-    local.mkdir()
-    for dep in modules.iterdir():
-        if dep.name != "@convex-dev":
-            (local / dep.name).symlink_to(dep)
-    dep = (modules / "@convex-dev/better-auth").resolve()
-    copy = local / "@convex-dev/better-auth"
-    shutil.copytree(dep, copy, symlinks=True)
-    (copy / "node_modules").symlink_to(dep.parents[1])
-    schema = copy / "dist/component/schema.js"
+    # Extend only this disposable install, using the plugin's actual field types.
+    schema = path / "node_modules/@convex-dev/better-auth/dist/component/schema.js"
+    text = schema.read_text()
     marker = "twoFactor: defineTable({"
-    if schema.read_text().count(marker) != 1:
+    if text.count(marker) != 1:
         raise ValueError("unexpected auth schema")
+    # Bun may hardlink installed files to its cache. Replace, never write through.
+    schema.unlink()
     schema.write_text(
-        schema.read_text().replace(
+        text.replace(
             marker,
             marker
             + """
@@ -54,9 +47,24 @@ def project(tmp):
 
     if git("rev-parse", TAG + "^{}").decode().strip() != REV:
         raise ValueError("unexpected source")
-    git("diff", "--exit-code", REV, "--", "packages/core", "bun.lock")
-    archive = git("archive", REV, "packages/convex")
+    # Source and dependencies both come from the tag, never from the checkout.
+    # Bun needs every workspace manifest to accept the tagged lockfile.
+    archive = git("archive", REV, "package.json", "bun.lock", "apps", "packages")
     subprocess.run(["tar", "xf", "-"], cwd=tmp, input=archive, check=True)
+    # The Convex CLI needs no lifecycle scripts. HOME keeps the cache disposable.
+    subprocess.run(
+        [
+            "bun",
+            "install",
+            "--frozen-lockfile",
+            "--ignore-scripts",
+            "--filter",
+            "@aulora/convex",
+        ],
+        cwd=tmp,
+        env={"PATH": os.environ["PATH"], "HOME": str(tmp)},
+        check=True,
+    )
     path = tmp / "packages/convex"
     dependencies(path)
     shutil.copy(HERE / "identity.ts", path / "convex/identity.ts")
