@@ -1,24 +1,28 @@
 # Identity-100 Linux diagnostic
 
 The [run](diagnostic/runs.json) used release build
-`0a6990d2d7fff81bc600734bd69da0a1e0ddac9d` on WSL2 and Docker Desktop.
+`4e32ad738b758edbadc7d1f51cb59ebc8a06dfe2` on WSL2 and Docker Desktop.
 This is a single local diagnostic. The three reference Linux + Host runs
 for Checkpoint B are outstanding. See the [runbook](../../m0c/README.md)
 for the tagged source, test-only Better Auth schema extension, local issuer,
-storage and clock details.
+storage and clock details. The source stack installed its dependencies from
+the `v1.9.1` lockfile in a temporary directory. The recording checkout had no
+installed JavaScript dependencies.
 
 **Checkpoint B dependency.** In 1.x, better-auth 1.6.33 writes lockout
 fields absent from the @convex-dev/better-auth 0.12.5 schema. This affects
 enrollment and every TOTP or backup-code verification. This diagnostic
 relied on a disposable schema extension for `failedVerificationCount` and
 `lockedUntil`. Checkpoint B needs a fixed 1.x bridge or explicit owner
-acceptance of that limitation as well as the reference evidence.
+acceptance of that limitation as well as the reference evidence. 1.x `main`
+added both fields in [#147](https://github.com/chark1es/Aulora/pull/147);
+`v1.9.1` still lacks them.
 
 The [canonical fixture](fixture.json) has SHA-256
 `91e8a3c6b016b6701ede5614461608fe5cf08aded479d0e78ab25d3c2c1a6fb4`.
 The native Convex snapshot included 60 sessions. The logical export and
 all accepted importer inputs matched SHA-256
-`f488743730502162513790cfbca743f3453ef5a9fb0f5610dbd7bb0b1b153443`.
+`81e8983f8d0ff48defb514b8b6dfd6e4a0ff2920fde8f4deb53dfdce6bd40bcc`.
 A changed email failed the digest check. Updating the manifest digest
 as well failed at the durable checkpoint with `changed export`. Both
 attempts left the cursor and identity count at 50. Resume started at 50.
