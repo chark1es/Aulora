@@ -60,6 +60,8 @@ Read rule:
     covers it (the palette's scrim covers everything behind it), and the app window has OS focus. Pane
     focus doesn't matter, so a DM visible in the unfocused pane is read. The check runs again when any
     of the three changes (tab or pane change, palette close, window focus).
+  • After Mark unread (I-10), the marked messages stay unread while visible, until the reader leaves the
+    conversation and returns, presses Esc or posts.
   • The New line is drawn on first view in either pane, and stays until that conversation is left.
   • In #chat-split, Theo's DM is visible, so it is read: Chat drops from 4 to 3, as does For you.
   • Keys pressed while the palette is open never select a tab behind it (I-6), so nothing behind the
@@ -2539,6 +2541,10 @@ Rust notes:
       }
       .popover .item:hover {
         --status-cutout: var(--surface-3);
+      }
+      /* The ring stays inside the item, clear of the panel's border and of the rows beside it. */
+      .popover .item:focus-visible {
+        outline-offset: -2px;
       }
       .popover .item > :is(.badge, .dot, .check-i, kbd, .meta, .switch) {
         margin-left: auto;

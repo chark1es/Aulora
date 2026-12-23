@@ -15,9 +15,9 @@ captures put it over the title-bar switcher.
 
 Live Design has one more state, from a scripted connection:
 [the message menu](../mockups/rust-app/shots/gpui-m0b-message-menu.png),
-beside the [01g menu](../mockups/rust-app/shots/01g-message-menu.png). As
-with the other menus, GPUI's item spans the panel while 01g insets it by
-4 px.
+beside the [01g menu](../mockups/rust-app/shots/01g-message-menu.png). The
+01g shot is a keyboard open with its ring. The GPUI capture opens without
+keyboard input, so it has none.
 
 ## Owner-approved amendments of 17 December 2026
 
@@ -55,10 +55,11 @@ with the other menus, GPUI's item spans the panel while 01g insets it by
   rail notches, badge offsets, meeting time, waveform and call control
   spacing differ slightly. Presence dots sit farther inside the portraits.
   In the optional server column the badges sit slightly differently.
-- **Switcher.** The selected row has an inset focus ring and less vertical
-  space. The check, badge, separators, join row and footer sit at slightly
-  different offsets. The panel extends about two pixels lower. The shadow
-  and corner antialiasing differ.
+- **Switcher.** 01g opens with a ring on the selected row. The GPUI capture
+  opens without keyboard input, so it has none. The check, badge,
+  separators, join row and footer sit at slightly different offsets. The
+  panel extends about eight pixels lower, mostly because the Jump row is
+  44 px against 01g's 36 px. The shadow and corner antialiasing differ.
 - **Palette and account.** The palette is 600 px wide, starts 72 px down
   and centres beside the rail. Its 48 px query field, group headings,
   36 px options and ruled footer use the reference insets. The shell omits

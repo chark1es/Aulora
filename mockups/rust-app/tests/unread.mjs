@@ -1,4 +1,5 @@
-import { page, ok, ev, go, active, announced, settle, shot, cr } from "./harness.mjs";
+import { readFileSync } from "node:fs";
+import { FILE, page, ok, ev, go, active, announced, settle, shot, cr } from "./harness.mjs";
 
 /* ===== I-10 Mark unread ============================================================================ */
 const LOG = ".pane:first-of-type .log";
@@ -24,6 +25,23 @@ const openFor = async (label) => {
   await page.keyboard.press("Enter");
   await settle();
 };
+
+const readRule = readFileSync(FILE, "utf8").split("Read rule:")[1].split("Interaction spec")[0].replace(/\s+/g, " ");
+ok("I-10 the Read rule names Mark unread's exception", readRule.includes("After Mark unread (I-10), the marked messages stay unread while visible, until the reader leaves the conversation and returns, presses Esc or posts."), readRule);
+
+const ring = () => ev(() => {
+  const item = document.querySelector("#message-menu .item"), s = getComputedStyle(item);
+  return { visible: item.matches(":focus-visible"), style: s.outlineStyle, width: s.outlineWidth, offset: s.outlineOffset };
+});
+await go();
+await page.hover(row(THEO));
+await page.click(more(THEO));
+await settle();
+const clicked = await ring();
+ok("I-4 a pointer open rings no item", clicked.visible === false, clicked);
+await page.keyboard.press("ArrowDown");
+const keyed = await ring();
+ok("I-4 the first arrow key rings it, inside the item", keyed.visible && keyed.style === "solid" && keyed.width === "2px" && keyed.offset === "-2px", keyed);
 
 await go();
 ok("I-10 every row's More actions is a menu button", await ev(() => [...document.querySelectorAll('.message .actions [aria-label="More actions"]')].every((b) => b.getAttribute("aria-haspopup") === "menu" && b.getAttribute("aria-expanded") === "false")));
