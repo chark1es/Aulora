@@ -2,17 +2,22 @@
 import json
 import shutil
 
-from .coordinator import LABEL  # also puts the harness on sys.path
+from .coordinator import LABELS  # also puts the harness on sys.path
 
 FILES = ("record.json", "verdict.json", "report.json", "host.json", "commits.csv",
          "database.csv", "proxy.csv", "observer.csv", "observer-probes.csv", "latency.csv",
          "stages.csv", "mira.csv", "theo.csv", "mira-display.csv", "theo-display.csv")
 
 
-def is_rehearsal(session):
+def not_evidence(session):
+    """The kind of a session that must never be exported, or None."""
+    for kind, label in LABELS.items():
+        if (session / label).exists() or (session.parent / label).exists():
+            return kind
     state = session / "state.json"
-    return (session / LABEL).exists() or (
-        state.exists() and json.loads(state.read_text())["rehearsal"])
+    if state.exists() and json.loads(state.read_text())["rehearsal"]:
+        return "rehearsal"
+    return None
 
 
 def sanitize_missing(attempt, target):
@@ -39,8 +44,10 @@ def mark_substitutions(out):
 
 def export(session, out):
     session = session.expanduser().resolve()
-    if is_rehearsal(session):
-        raise SystemExit("this is a rehearsal. It is not reference evidence and is not exported.")
+    kind = not_evidence(session)
+    if kind:
+        raise SystemExit(f"this is a {kind} session. It is not reference evidence "
+                         "and is not exported.")
     if out.exists() and any(out.iterdir()):
         raise SystemExit("the output directory is not empty")
     out.mkdir(parents=True, exist_ok=True)

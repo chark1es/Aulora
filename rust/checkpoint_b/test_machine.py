@@ -5,7 +5,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from . import harness, machine, windows  # noqa: F401  harness sets sys.path
+from . import harness, machine, reduction, windows  # noqa: F401  harness sets sys.path
+from .config import SLOTS, practice_runs
 from .export import export
 
 LINUX = {"os": "Ubuntu 24.04.1 LTS", "model": "Laptop 13 (AMD Ryzen 7040Series)",
@@ -79,6 +80,31 @@ class Rehearsal(unittest.TestCase):
                "delivery": [], "insert": [], "present": [], "discard": [], "conversion": []}
         with self.assertRaisesRegex(ValueError, "bad delivery|presentation|submission"):
             reduce.displays(log, ["m0b-v12-0001"], False)
+
+
+class Practice(unittest.TestCase):
+    def test_practice_is_labelled_never_exported_and_covers_every_role(self):
+        for slot in SLOTS:
+            self.assertEqual(sorted(run.role(slot) for run in practice_runs()),
+                             ["observer", "receiver", "sender"])
+        with tempfile.TemporaryDirectory() as directory:
+            session = Path(directory) / "session"
+            (session / "tour-1/runs").mkdir(parents=True)
+            (session / "PRACTICE.txt").write_text("practice")
+            for kind in (session, session / "tour-1"):
+                with self.assertRaisesRegex(SystemExit, "practice"):
+                    export(kind, Path(directory) / "out")
+
+    def test_a_reduced_practice_run_leaves_no_host_counts_for_the_reference(self):
+        import run as m0b
+
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory)
+            (out / "host.json").write_text("{}")
+            with self.assertRaisesRegex(ValueError, "incomplete Host capture"):
+                reduction.reduce_attempt(out, "mira", "practice")
+            with self.assertRaises(FileNotFoundError):
+                m0b.reduce_run(out, "mira")
 
 
 class Windows(unittest.TestCase):

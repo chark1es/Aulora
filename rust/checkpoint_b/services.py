@@ -7,12 +7,14 @@ import shutil
 import socket
 import subprocess
 import sys
+from collections import Counter
 from urllib.parse import urlsplit, urlunsplit
 
 from . import harness
 from .children import last_line, supervised
 from .config import AXUM_PORT, INGRESS_PORT
 from .security import make_certificate, private_directory
+from .verdict import Stopped
 
 SERVER = harness.RUST / "target/release/aulora-server"
 PROMPT = "Press Enter."
@@ -51,7 +53,11 @@ def fresh_database():
             del os.environ["DATABASE_URL"]
         else:
             os.environ["DATABASE_URL"] = previous
-        psql(admin, f"DROP DATABASE {name} WITH (FORCE)")
+        try:
+            psql(admin, f"DROP DATABASE {name} WITH (FORCE)")
+        except (ValueError, OSError, subprocess.TimeoutExpired) as error:
+            # The run's rows are already exported. This must not change its result.
+            print(f"Could not drop {name}: {error}", flush=True)
 
 
 def port_free(address, port):
@@ -77,6 +83,8 @@ class Host:
         self.rehearsal = rehearsal
         self.processes = {}
         self.ingress = None
+        self.proxy_read = 0
+        self.proxy_tags = Counter()
         self.tokens = {}
         self.ca = ""
 
@@ -117,26 +125,43 @@ class Host:
                 await asyncio.sleep(.1)
 
     def check(self):
+        """A dead server is the product's failure. The rest is test equipment."""
         logs = {"server": "server.log", "ingress": "hardware-host.stderr", "clock": "clock.stderr"}
         for name, process in self.processes.items():
             if process.status is not None:
-                raise ValueError(f"Host {name} exited with status {process.status}: "
-                                 f"{last_line(self.directory / logs[name])}")
+                cause = "product" if name == "server" else "runner"
+                raise Stopped(cause, f"Host {name} exited with status {process.status}: "
+                                     f"{last_line(self.directory / logs[name])}")
 
     def proxy_counts(self):
+        """Read only what is new: this runs on the Host during the measurement."""
         path = self.directory / "proxy.csv"
-        lines = path.read_text().splitlines() if path.exists() else []
-        tags = [line.split(",", 1)[0] for line in lines]
-        return {"attempts": tags.count("attempt"), "committed": tags.count("committed-ack"),
-                "dropped": tags.count("drop")}
+        if path.exists():
+            with path.open("rb") as stream:
+                stream.seek(self.proxy_read)
+                data = stream.read()
+            complete = data[:data.rfind(b"\n") + 1]
+            self.proxy_read += len(complete)
+            self.proxy_tags.update(line.split(b",", 1)[0] for line in complete.splitlines())
+        return {"attempts": self.proxy_tags[b"attempt"],
+                "committed": self.proxy_tags[b"committed-ack"],
+                "dropped": self.proxy_tags[b"drop"]}
 
-    async def verify(self):
+    async def verify(self, seconds):
         """Answer the Host prompt. Call only after both desktops have stopped."""
         await self.ingress.send("enter")
-        status = await self.ingress.wait(90)
+        try:
+            status = await self.ingress.wait(seconds)
+        except TimeoutError:
+            raise Stopped("collection",
+                          f"the Host's checks did not finish in {seconds}s") from None
         del self.processes["ingress"]
         if status:
-            raise ValueError(last_line(self.directory / "hardware-host.stderr"))
+            # `require` raises ValueError for what the product did. Anything
+            # else is the check itself failing: psql, disk, memory.
+            reason = last_line(self.directory / "hardware-host.stderr")
+            cause = "product" if reason.startswith("ValueError:") else "collection"
+            raise Stopped(cause, reason or f"the Host's checks exited with status {status}")
 
     async def close(self):
         for process in reversed(self.processes.values()):

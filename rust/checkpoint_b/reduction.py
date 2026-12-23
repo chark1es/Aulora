@@ -4,10 +4,11 @@ import json
 import subprocess
 import sys
 
-from . import harness
+from . import cutoff, harness
 from .config import RETRIES, SENDS
 
 REHEARSAL_HOST = "rehearsal-host.json"
+PRACTICE_HOST = "practice-host.json"
 
 
 def diagnostic(directory, sender):
@@ -29,10 +30,18 @@ def diagnostic(directory, sender):
     return counts
 
 
-def reduce_attempt(directory, sender, rehearsal):
+def reduce_attempt(directory, sender, mode):
     import run as m0b
 
-    return diagnostic(directory, sender) if rehearsal else m0b.reduce_run(directory, sender)
+    if mode == "rehearsal":
+        return diagnostic(directory, sender)
+    try:
+        counts = m0b.reduce_run(directory, sender)
+    finally:
+        if mode == "practice" and (directory / "host.json").exists():
+            # Practice has real traces. Without host.json, --reference refuses them.
+            (directory / "host.json").rename(directory / PRACTICE_HOST)
+    return counts
 
 
 def sanitize_logs(directory):
@@ -43,6 +52,18 @@ def sanitize_logs(directory):
         raw = directory / name
         if raw.exists() and not (directory / f"{name}.csv").exists():
             m0b.sanitize(raw, directory)
+
+
+def cut_by_stop(directory):
+    """The first desktop log that the runner's own stop left incomplete."""
+    import fixture
+
+    for name in ("mira", "theo"):
+        path = directory / name
+        reason = path.exists() and cutoff.cut_off(path.read_bytes(), fixture.fixture())
+        if reason:
+            return f"{name}: {reason}"
+    return None
 
 
 def measured_p95(directory):

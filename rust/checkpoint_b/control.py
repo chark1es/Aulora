@@ -26,6 +26,7 @@ class Desk:
         self.observer = None
         self.stopped = False
         self.error = None
+        self.errors = 0
 
     async def send(self, message):
         if self.socket is None or self.socket.closed:
@@ -99,6 +100,7 @@ class Control:
             return  # a late report from an earlier attempt
         if kind == "error":
             desk.error = desk.error or message
+            desk.errors += 1
         elif kind == "stopped":
             desk.stopped = True
         else:

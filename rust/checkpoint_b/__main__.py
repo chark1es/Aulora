@@ -30,7 +30,9 @@ def parser():
     commands = root.add_subparsers(dest="command", required=True)
     host = commands.add_parser("host", help="run the session on the Host")
     host.add_argument("--bind", required=True, help="the Host's LAN address")
-    host.add_argument("--session", type=Path, default=HOME / "aulora-checkpoint-b")
+    host.add_argument("--session", type=Path, help="default: ~/aulora-checkpoint-b[-practice]")
+    host.add_argument("--practice", action="store_true",
+                      help="a short tour on the real machines that never counts")
     host.add_argument("--repaired", help="what you fixed, to allow the one rerun")
     host.add_argument("--new-code", action="append", choices=SLOTS, help="re-pair a desktop")
     host.add_argument("--rehearsal", action="store_true", help=argparse.SUPPRESS)

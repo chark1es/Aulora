@@ -16,7 +16,7 @@ class LogWatch:
         self.ready = False
         self.bursts = 0
         self.painted_at = None
-        self.delivered = self.acked = 0
+        self.delivered = self.acked = self.entries = 0
         self.painted = set()
         self.pending = set()
         self.periods = set()
@@ -45,6 +45,8 @@ class LogWatch:
             self.bursts += 1
         elif tag == "delivery":
             self.delivered += 1
+        elif tag == "entry":
+            self.entries += 1
         elif tag == "ack":
             self.acked += 1
         elif tag == "visible" and data:
@@ -72,6 +74,7 @@ class LogWatch:
 
     def counters(self):
         return {"ready": self.ready, "bursts": self.bursts, "delivered": self.delivered,
+                "entries": self.entries,
                 "acked": self.acked, "painted": len(self.painted & self.ids),
                 "settled": self.settled, "interrupted": self.interrupted or "",
                 "viewport": self.viewport or "", "periods": sorted(self.periods)[:8]}

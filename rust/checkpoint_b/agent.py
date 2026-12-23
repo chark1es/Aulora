@@ -4,12 +4,14 @@ import contextlib
 import json
 import shutil
 import ssl
+import sys
 import tempfile
 from pathlib import Path
 
 import aiohttp
 
-from . import messages, roles, security
+from . import foreground, messages, roles, security, windows
+from .verdict import Stopped
 from .config import CONTROL_PORT
 
 TICK = .25
@@ -78,6 +80,11 @@ class Context:
         self.record = record
         self.port = port
         self.link = None
+        self.foreground = foreground
+
+    def capture(self, directory):
+        """The OS capture around one app run. Only Windows needs one."""
+        return windows.Capture(directory) if sys.platform == "win32" and not self.rehearsal else None
 
     @property
     def credential(self):
@@ -96,6 +103,7 @@ class Agent:
         self.role = None
         self.attempt = None
         self.failed = False
+        self.job = None
 
     async def fail(self, attempt, cause, reason):
         self.failed = True
@@ -114,6 +122,11 @@ class Agent:
         await self.role.start()
 
     async def clear(self):
+        if self.job:
+            self.job.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self.job
+            self.job = None
         if self.role:
             await self.role.abort()
             tidy(self.role.directory)
@@ -130,6 +143,12 @@ class Agent:
         elif name == "abort":
             await self.clear()
             print("Attempt stopped by the Host. Waiting.", flush=True)
+        elif name == "stop":
+            # Processing can take minutes. Keep reading the socket meanwhile,
+            # or the heartbeat drops the connection.
+            if not self.job:
+                self.job = asyncio.create_task(
+                    self.guarded(self.role.act(name), self.attempt))
         else:
             await self.role.act(name)
 
@@ -138,7 +157,7 @@ class Agent:
             await step
         except Ended:
             raise
-        except roles.Stopped as error:
+        except Stopped as error:
             await self.fail(attempt, error.cause, str(error))
         except Exception as error:  # reported to the Host, which classifies it
             cause = "capture" if "capture-error" in str(error) else "setup"

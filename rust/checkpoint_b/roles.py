@@ -3,12 +3,15 @@ import asyncio
 import contextlib
 import os
 import sys
+import time
+from pathlib import Path
 
-from . import harness, windows
+from . import foreground, harness
 from .children import last_line, supervised
 from .config import INGRESS_PORT
 from .logwatch import LogWatch, calibration_snapshot
 from .security import private_directory, write_secret
+from .verdict import Stopped
 
 HARNESS_VARIABLES = ("M0B_START", "M0B_XVFB", "M0B_DISPLAYS", "M0B_QUIET")
 
@@ -31,6 +34,9 @@ class Desktop:
         self.child = self.capture = None
         self.watch = None
         self.stopping = False
+        self.front = foreground.UNREADABLE
+        self.front_read = 0
+        self.activated = False
 
     def command(self, env):
         member = self.message["member"]
@@ -47,8 +53,8 @@ class Desktop:
     async def start(self):
         env = environment(self.context, self.message, self.directory)
         command = self.command(env)
-        if sys.platform == "win32" and not self.context.rehearsal:
-            self.capture = windows.Capture(self.directory)
+        self.capture = self.context.capture(self.directory)
+        if self.capture:
             await asyncio.to_thread(self.capture.start)
         import fixture
 
@@ -65,21 +71,29 @@ class Desktop:
         elif name == "stop":
             await self.finish()
 
-    async def next_burst(self):
-        """Stop between probe bursts. A dead app or Host sends none, so give up."""
+    async def quiet_moment(self):
+        """Wait to stop between probe bursts with no frame awaiting feedback.
+
+        A dead app or Host sends no more bursts, and a lost frame never gets
+        feedback, so give up after a while and let the reducer judge the log.
+        """
         bursts = self.watch.update().bursts
         with contextlib.suppress(TimeoutError):
             async with asyncio.timeout(5):
-                while self.child.status is None and self.watch.update().bursts == bursts:
+                while self.child.status is None:
+                    watch = self.watch.update()
+                    if watch.bursts > bursts and not (watch.feedback and watch.pending):
+                        return
                     await asyncio.sleep(.02)
 
     async def finish(self):
         """Stop, add Windows feedback, then upload the raw log."""
-        await self.next_burst()
+        await self.quiet_moment()
         self.stopping = True
         await self.child.stop()
         try:
             if self.capture:
+                print("Processing the capture. This can take a few minutes.", flush=True)
                 margins = await asyncio.to_thread(self.capture.finish, self.log)
                 print(f"Windows capture margins: {margins}", flush=True)
         finally:
@@ -91,13 +105,29 @@ class Desktop:
         if self.child is None:
             return  # still launching
         counters = self.watch.update().counters()
-        report = {"report": "desktop", "attempt": self.message["attempt"], **counters}
+        await self.look()
+        report = {"report": "desktop", "attempt": self.message["attempt"], "front": self.front,
+                  **counters}
         await self.context.link.send(report)
         if self.child.status is not None and not self.stopping:
             cause = "closed" if self.child.status == 0 else "crash"
             reason = "the app window was closed" if cause == "closed" else (
                 f"app crashed with status {self.child.status}: {last_line(self.log)}")
             raise Stopped(cause, reason)
+
+    async def look(self):
+        """Once a second until messages flow, so nothing runs during the measurement."""
+        watch = self.watch
+        if (self.context.rehearsal or self.stopping or not watch.viewport or watch.delivered
+                or time.monotonic() - self.front_read < 1):
+            return
+        self.front_read = time.monotonic()
+        name = Path(self.context.app).name
+        self.front = await asyncio.to_thread(self.context.foreground.front, name)
+        if self.front == "no" and not self.activated:
+            self.activated = True
+            await asyncio.to_thread(self.context.foreground.activate, name)
+            self.front = await asyncio.to_thread(self.context.foreground.front, name)
 
     async def abort(self):
         if self.child:
@@ -139,17 +169,12 @@ class Observer:
         await self.context.link.send({"report": "observer", "attempt": self.message["attempt"],
                                       "calibrated": calibrated, "done": self.uploaded})
         if self.child.status not in (None, 0):
-            raise Stopped("crash", f"observer failed: {last_line(self.errors)}")
+            # Test equipment. Its product findings are named in verdict.PRODUCT.
+            raise Stopped("setup", f"observer failed: {last_line(self.errors)}")
 
     async def abort(self):
         if self.child:
             await self.child.stop()
-
-
-class Stopped(Exception):
-    def __init__(self, cause, reason):
-        super().__init__(reason)
-        self.cause = cause
 
 
 def role(context, message, directory):

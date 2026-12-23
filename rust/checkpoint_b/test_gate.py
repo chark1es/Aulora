@@ -76,6 +76,9 @@ class Logs(unittest.TestCase):
         self.assertIsNone(environment_fault({**counters, "periods": [16666667]},
                                             counters["viewport"]))
 
+    def test_entries_show_that_the_workload_began(self):
+        self.assertEqual(self.write("entry,a,1\n").entries, 1)
+
     def test_a_snapshot_ends_on_a_whole_probe_burst(self):
         text = "ready,0\n" + burst(0) + "probe,1,0,1,2,3\nprobe,1,1,1"
         self.assertEqual(calibration_snapshot(text), "ready,0\n" + burst(0))

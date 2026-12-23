@@ -47,6 +47,11 @@ class Run:
         return Run(self.receiver, self.sender, self.repeat)
 
 
+def practice_runs():
+    """A short tour: every desktop sends once, receives once and observes once."""
+    return [Run("mac", "windows", 1), Run("windows", "linux", 1), Run("linux", "mac", 1)]
+
+
 def schedule_runs():
     """Forward and reverse stay adjacent, then every pair repeats."""
     return [Run(*order, repeat)

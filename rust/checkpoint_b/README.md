@@ -11,6 +11,12 @@ hand-timed steps in [the server runbook](../server/README.md#owner-runs-for-chec
 It doesn't change any limit, and finishing it closes no checkpoint. You review
 the evidence and decide.
 
+**Don't follow the manual steps in the server runbook.** Two of them are wrong:
+it [starts a debug server](../BACKLOG.md#checkpoint-b-runbook-debug-server) where
+the plan requires a release build, and
+[answering its Host prompt when told to](../BACKLOG.md#checkpoint-b-runbook-host-prompt)
+spoils the run.
+
 **It has been rehearsed on one Linux machine only.** Read
 [what is unverified](#what-is-unverified) before the day.
 
@@ -52,7 +58,28 @@ On each desktop:
 
 ## On the day
 
-On the Host, from `rust/`, with its own LAN address:
+**1. Practise first.** A practice tour uses the real machines, preflight,
+pairing, app launch, Windows capture, collection and reduction. Every desktop
+sends once, receives once and observes once. Start it instead of the session,
+then join the desktops as below:
+
+```sh
+python -B -m checkpoint_b host --bind 192.0.2.10 --practice
+```
+
+Practise until the instrumentation works, not until the latency looks good. A
+tour is healthy when no run is `invalid`. A `failed` practice run tells you
+something about the product: note it, and don't repeat tours hoping it goes
+away. Results are kept and shown as they are. Nothing counts, there is no rerun
+limit, and you can answer `yes` to run another tour or start the command again.
+Practice lives in `~/aulora-checkpoint-b-practice`, one folder per tour. It is
+never exported, and `run.py --reference` refuses it.
+
+After a tour, the Host asks about desktops whose OS can't say whether the window
+was in front (GNOME on Linux). Answer what you saw. The real session records
+your answer as confirmed, not measured, and asks again for a new commit.
+
+**2. Run the session.** On the Host, from `rust/`, with its own LAN address:
 
 ```sh
 python -B -m checkpoint_b host --bind 192.0.2.10
@@ -96,22 +123,42 @@ RESULT mac-windows-r1-a1 passed (p95 ... ms, ...s)
 
 On the desktops the Aulora window opens, scrolls as messages arrive and closes.
 
-**Time.** A rehearsal run takes 117 seconds, which makes 35 minutes for 18
-runs. The 12 runs where Windows sends or receives also wait for capture
-processing. Allow **45 to 60 minutes** of runs, and at least an hour for setup
-on a first day. These are estimates: no real session has run.
+**The window.** It must be in front and uncovered. Windows and macOS report it,
+and the runner tries to bring it forward once. A window found behind before
+sending starts makes the run `invalid`. Linux can't report it, so watch during
+practice.
+
+**Time.** A rehearsal run takes 117 seconds: 35 minutes for 18 runs, and 6 for a
+practice tour. The runs where Windows sends or receives also wait for capture
+processing. Allow **10 to 15 minutes per practice tour**, **45 to 60 minutes**
+for the session, and at least an hour of setup on a first day, so about **two to
+three hours** in all. These are estimates: no real session has run.
 
 ## Results
 
 | Result | Meaning | What happens |
 | --- | --- | --- |
 | `passed` | The reducer accepted it: p95 ≤200 ms including error. | Next run. |
-| `failed` | A real measurement the product did not pass, including p95 over 200 ms. | Final. Never rerun. The session continues with the other runs and exits with status 1. |
-| `invalid` | No measurement: clocks, a probe, a disconnect, a lost machine, a setup step. | The session stops. One rerun after you repair the cause. |
+| `failed` | The product did not pass: p95 over 200 ms, a missing or duplicate message or frame, a leak, a server or app crash, or messages that stopped flowing. | Final. Never rerun. The session continues with the other runs and exits with status 1. |
+| `invalid` | No measurement: clocks, a probe, a disconnect, a lost machine, a window behind another, a setup or collection step, or a fault in this tool. | The session stops. One rerun after you repair the cause. |
 
-When in doubt the tool says `failed`, so an unknown error can't buy a rerun. A
-checkpoint with any failed run has not passed. Repair the product and start a
-new session on the new build.
+When the reducer says something this tool doesn't recognise, the run is
+`failed`, so an unknown judgement can't buy a rerun. A fault in the tool's own
+code, or in collecting and processing files after the messages drained, is
+`invalid`. [The test table](test_verdict.py) lists every case. A checkpoint with
+any failed run has not passed. Repair the product and start a new session on the
+new build.
+
+If stopping the app cuts off a frame that was submitted after all 1,000 messages
+were already on screen, the run is `invalid` and says so. A frame missing before
+that point is `failed`. The log is never edited.
+
+**An interpretation to confirm.** The plan allows "one rerun after repair". This
+tool reads that as one per run. It could also mean one for the whole session.
+The owner should confirm which before the session counts.
+
+After the sends finish, collecting and checking can take a few minutes,
+especially on Windows. The Host prints what it is waiting for.
 
 Both directions of a repeat are published with `run.py --reference` once both
 have passed.
@@ -134,6 +181,9 @@ performance from those attempts.
 | --- | --- |
 | `RTT`, `combined clock error`, `probe` | Cable, switch port, or another program using the network or CPU. |
 | `trace interrupted` | The connection to the Host dropped, or the app reported a capture error. See the desktop's `raw.log`. |
+| `not in front` | Keep the terminal and other windows off the Aulora window. On a Mac, allow the terminal to control System Events when asked. |
+| `the runner stopped the app` | Nothing to repair on the machine. If it repeats, report it. |
+| `the workload never started` | The sender never began. See its `raw.log`. |
 | `window is ... logical pixels` | Scale setting, or the window was moved or resized. |
 | `60 Hz` | Refresh rate or adaptive refresh. |
 | `contended` | Close other programs on the receiving Linux desktop. |
@@ -152,7 +202,7 @@ desktop asks for a code, restart the Host with `--new-code mac` (or `windows`,
 
 The Host keeps everything in `~/aulora-checkpoint-b` (`--session`), outside the
 checkout: every attempt in `runs/<run>-a<n>/`, including failed and invalid
-ones, with raw logs. Each desktop keeps its own copies in
+ones, with raw logs. Practice tours are kept apart. Each desktop keeps its own copies in
 `~/aulora-checkpoint-b-agent`. Raw logs are not for Git. If the Host or a
 desktop was killed mid-run, the Host may not have that attempt's logs: keep the
 desktop folders until the session has been reviewed.
@@ -224,7 +274,17 @@ refused, and injects one product failure into the database. Output goes to
 exported or reduced as reference evidence. Its latencies mean nothing about real
 desktops.
 
-It doesn't run in CI because it takes longer than the three minutes allowed.
+A second test drives the real `host` and `join` commands through `run.py
+--native`, with a [stand-in desktop](standin_app.py) instead of Aulora. It runs a
+practice tour with a trailing unshown frame, a missing one and a slow log, then
+a pair with publication and export. Its output is labelled `STANDIN.txt` and is
+not evidence. It takes about 13 minutes:
+
+```sh
+python -B -m checkpoint_b.standin drive
+```
+
+Neither runs in CI because they take longer than the three minutes allowed.
 The unit tests do, on all three systems:
 
 ```sh
@@ -235,25 +295,23 @@ python -B -m unittest discover -s checkpoint_b -t .
 
 Nothing here has run on a Mac, on Windows, on native Wayland or across a LAN.
 
-- **The native launch path.** `run.py --native` with a qualified release app has
-  never been driven by this tool. The rehearsal uses the Xvfb diagnostic path,
-  which has different presentation records, window size and clock probe.
-- **Reference reduction.** `run.reduce_run` and `run.py --reference` have never
-  accepted a real capture from this tool. In a one-off check, a rehearsal pair
-  with fabricated presentation records passed `run.py --reference`, which shows
-  the Host's and observer's files fit it and nothing about real desktops.
-- **The real `host` and `join` paths.** Preflight as a whole, operator prompts,
-  pair publication and export have run only in unit tests or in parts.
-- **The unit tests on macOS and Windows.** They have run on Linux only.
-- **Windows capture.** The ETW and PresentMon commands, the append step,
-  stopping the app with `taskkill`, and `icacls` permissions are unit-tested
-  with synthetic data only. Record the margins printed by the first Windows run.
+- **The real desktop app on the native path.** `run.py --native` has launched
+  only the stand-in. Real presentation records, window size, clock probes and
+  the app's behaviour when stopped are untested.
+- **Reference reduction of real captures.** `run.reduce_run` and `run.py
+  --reference` have accepted only stand-in and fabricated records.
+- **The real preflight.** The stand-in replaces it. Its parts have run one by
+  one on Linux only.
+- **Foreground.** Reading and activating the window on Windows and macOS have
+  not run. macOS needs the terminal's permission to activate. Whether GNOME puts
+  the new window in front is unknown.
+- **Windows.** ETW and PresentMon capture, the append step, stopping the app
+  with `taskkill` and `icacls` permissions are tested with synthetic data only.
+  Record the margins the first Windows run prints.
 - **Preflight readers** for macOS and Windows: hardware, network interface and
   Wi-Fi state. An unreadable value becomes a question to you. A wrong reading
   would not.
-- **Stopping apps.** On macOS and Linux the app is stopped with `SIGTERM` just
-  after a probe burst. If the last frames lack presentation feedback the run
-  fails as missing a presentation.
-- **Timing.** The session length above is extrapolated from the rehearsal.
+- **The unit tests on macOS and Windows.** They have run on Linux only.
+- **Timing.** The estimates above are extrapolated from rehearsals.
 
 [plan]: ../../docs/rust-redesign/architecture.md#m0-work-packages

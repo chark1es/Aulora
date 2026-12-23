@@ -29,20 +29,26 @@ BIND = "127.0.0.1"
 class Process:
     """A rehearsal child whose lines arrive on one shared queue."""
 
-    def __init__(self, name, arguments, lines, env):
+    def __init__(self, name, arguments, lines, env, module="checkpoint_b"):
         self.name = name
         self.child = subprocess.Popen(
-            [sys.executable, "-u", "-B", "-m", "checkpoint_b", *arguments], cwd=harness.RUST,
+            [sys.executable, "-u", "-B", "-m", module, *arguments], cwd=harness.RUST,
             env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, start_new_session=True)
+            start_new_session=True)
         threading.Thread(target=self.read, args=(lines,), daemon=True).start()
 
     def read(self, lines):
-        for line in self.child.stdout:
-            lines.put((self.name, line.rstrip("\n")))
+        """Lines, plus a question, which waits for its answer without a newline."""
+        pending = b""
+        while chunk := self.child.stdout.read1(65536):
+            *complete, pending = (pending + chunk).split(b"\n")
+            if pending.endswith(b"[yes/no] "):
+                complete, pending = [*complete, pending], b""
+            for line in complete:
+                lines.put((self.name, line.decode(errors="replace")))
 
     def type(self, text):
-        self.child.stdin.write(text + "\n")
+        self.child.stdin.write(f"{text}\n".encode())
         self.child.stdin.flush()
 
     def kill(self):
@@ -52,6 +58,8 @@ class Process:
 
 
 class Rehearsal:
+    module = "checkpoint_b"
+
     def __init__(self, args, session, env):
         self.args = args
         self.session = session
@@ -64,6 +72,8 @@ class Rehearsal:
         self.runs = schedule_runs()[:self.count]
 
     def say(self, name, line):
+        if line.startswith("RESULT "):
+            line += f" [load {os.getloadavg()[0]:.1f}]"
         entry = f"{time.monotonic() - self.started:7.1f}s {name:8} {line}"
         print(entry, flush=True)
         print(entry, file=self.log, flush=True)
@@ -71,13 +81,16 @@ class Rehearsal:
     def start_host(self, *extra):
         arguments = ["host", "--rehearsal", "--bind", BIND, "--session", str(self.session / "host"),
                      "--runs", str(self.count), "--pause-between", "4", *extra]
-        self.processes["host"] = Process("host", arguments, self.lines, self.env)
+        self.spawn("host", arguments)
+
+    def spawn(self, name, arguments):
+        self.processes[name] = Process(name, arguments, self.lines, self.env, self.module)
+        return self.processes[name]
 
     def start_agent(self, slot):
         arguments = ["join", "--rehearsal", "--host", BIND, "--slot", slot, "--app",
                      str(self.args.app), "--session", str(self.session / f"agent-{slot}")]
-        self.processes[slot] = Process(slot, arguments, self.lines, self.env)
-        return self.processes[slot]
+        return self.spawn(slot, arguments)
 
     def next_line(self, seconds):
         try:
@@ -88,7 +101,12 @@ class Rehearsal:
         if name == "host" and line.startswith("PAIR "):
             _, slot, code = line.split()
             self.start_agent(slot).type(code)
+        elif name == "host":
+            self.answer(line)
         return name, line
+
+    def answer(self, line):
+        """A rehearsal is never asked anything."""
 
     def wait_for(self, text, seconds=600):
         deadline = time.monotonic() + seconds

@@ -61,11 +61,13 @@ REPORTS = {
     "hello": {"slot": one_of("mac", "windows", "linux"), "commit": matches(re.compile("[0-9a-f]{40}")),
               "record": mapping},
     "desktop": {"attempt": attempt, "ready": flag, "bursts": count, "delivered": count,
+                "entries": count, "front": one_of("yes", "no", "unreadable"),
                 "acked": count, "painted": count, "settled": flag, "interrupted": text(20),
                 "viewport": text(20), "periods": counts},
     "observer": {"attempt": attempt, "calibrated": flag, "done": flag},
     "stopped": {"attempt": attempt},
-    "error": {"attempt": attempt, "cause": one_of("lost", "closed", "crash", "setup", "capture"),
+    "error": {"attempt": attempt,
+              "cause": one_of("lost", "closed", "crash", "setup", "capture", "instrumentation"),
               "reason": text(500)},
 }
 

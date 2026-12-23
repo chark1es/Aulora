@@ -16,7 +16,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import harness, services
+from . import foreground, harness, services
 from .config import CONTROL_PORT
 
 RTT_LIMIT_MS = 1.0
@@ -291,7 +291,8 @@ def record(slot, checks, rehearsal):
         return {"facts": {"os": platform.system()}, "checks": {"hardware": "skipped, rehearsal"},
                 "substitutions": ["rehearsal on one machine"]}
     facts = FACTS[sys.platform]()
-    return {"facts": facts, "checks": checks, "substitutions": substitutions(slot, facts)}
+    return {"facts": facts, "checks": checks, "substitutions": substitutions(slot, facts),
+            "front_readable": foreground.readable()}
 
 
 def desktop_preflight(slot, host, app, manifest):
