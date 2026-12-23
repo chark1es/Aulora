@@ -43,6 +43,17 @@ every 15.6 ms, and [observer.py](m0b/observer.py) times its probes with it, so
 its 1 ms round-trip requirement can't be met. M0b needs Python 3.13 or newer on
 Windows.
 
+### Checkpoint B runner: Windows process ownership
+
+The [session runner](checkpoint_b/README.md) stops Windows processes with
+`taskkill`. Owning them in a job object would guarantee none survives it.
+
+### Checkpoint B runner: abandoned temporary copies
+
+A Host killed while judging leaves a temporary copy that someone could reduce by
+hand. It is labelled `NOT-EVIDENCE.txt` and removed when the Host next starts,
+but nothing stops it being reduced before then.
+
 ### Clock probes stop after 600 bursts
 
 The desktop probe loop in [evidence.rs](crates/sync/src/evidence.rs) and the
