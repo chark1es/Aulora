@@ -31,13 +31,12 @@ class Codes(unittest.TestCase):
         with self.assertRaisesRegex(security.PairingError, "used"):
             self.pairing.redeem("mac", secret)
 
-    def test_wrong_slot_and_wrong_secret_are_refused_then_locked(self):
+    def test_wrong_guesses_are_refused_and_never_lock_the_real_desktop_out(self):
         secret = self.offer()
-        for attempt in (("windows", secret), *[("mac", secret + 1)] * 4):
+        for attempt in (("windows", secret), *[("mac", secret + 1)] * 50):
             with self.assertRaises(security.PairingError):
                 self.pairing.redeem(*attempt)
-        with self.assertRaisesRegex(security.PairingError, "too many"):
-            self.pairing.redeem("mac", secret)
+        self.assertEqual(self.pairing.slot(self.pairing.redeem("mac", secret)), "mac")
 
     def test_an_expired_code_is_refused(self):
         secret = self.offer()
@@ -48,7 +47,7 @@ class Codes(unittest.TestCase):
     def test_a_code_names_one_certificate(self):
         code = self.pairing.offer("mac", self.pem)
         other = security.make_certificate(self.directory, "127.0.0.1", "other")[0].read_text()
-        with self.assertRaisesRegex(security.PairingError, "does not match"):
+        with self.assertRaisesRegex(security.PairingError, "Check the code first"):
             security.pinned_context(other, code)
         security.pinned_context(self.pem, code.lower().replace("-", " "))
         with self.assertRaisesRegex(security.PairingError, "not a pairing code"):
@@ -89,6 +88,10 @@ class Channel(unittest.IsolatedAsyncioTestCase):
             await agent.pair("127.0.0.1", "mac", code, self.port)
         self.assertIn("mac", self.pairing.codes, "the code was never sent")
 
+    async def test_an_unreachable_host_is_a_message_not_a_traceback(self):
+        with self.assertRaisesRegex(security.PairingError, "could not talk to the Host"):
+            await agent.pair("127.0.0.1", "mac", self.pairing.offer("mac", self.pem), 1)
+
     async def test_unpaired_clients_are_rejected(self):
         for token in (None, "0" * 64):
             self.assertEqual(await self.request("GET", "/agent", token), 401)
@@ -96,7 +99,8 @@ class Channel(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(status, 401)
 
     async def test_pairing_attempts_are_rate_limited(self):
-        body = {"slot": "mac", "secret": 1}
+        # Not a password: a wrong guess.
+        body = {"slot": "mac", "secret": 1}  # nosec B105
         first = await self.request("POST", "/pair", json=body)
         second = await self.request("POST", "/pair", json=body)
         self.assertEqual((first, second), (403, 429))

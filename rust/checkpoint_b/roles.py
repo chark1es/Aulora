@@ -6,12 +6,14 @@ import sys
 import time
 from pathlib import Path
 
-from . import foreground, harness
-from .children import last_line, supervised
+from . import foreground, harness, traces, windows
+from .children import supervised
 from .config import INGRESS_PORT
+from .crash import app_exit
+from .evidence import FAULT, UNUSABLE, Stop
+from .harness_messages import lookup
 from .logwatch import LogWatch, calibration_snapshot
 from .security import private_directory, write_secret
-from .verdict import Stopped
 
 HARNESS_VARIABLES = ("M0B_START", "M0B_XVFB", "M0B_DISPLAYS", "M0B_QUIET")
 
@@ -25,16 +27,29 @@ def environment(context, message, directory):
     return env
 
 
-class Desktop:
+class Role:
     def __init__(self, context, message, directory):
         self.context = context
         self.message = message
         self.directory = directory
+        self.child = None
+        self.reported = False
+
+    async def upload(self, kind, data):
+        await self.context.link.upload(self.message["attempt"], kind, data)
+
+    async def error(self, event, reason):
+        """Tell the Host now. It writes it down as it arrives."""
+        await self.context.link.error(self.message["attempt"], event, reason)
+
+
+class Desktop(Role):
+    def __init__(self, context, message, directory):
+        super().__init__(context, message, directory)
         self.log = directory / "raw.log"
-        self.child = self.capture = None
-        self.watch = None
+        self.capture = self.watch = None
         self.stopping = False
-        self.front = foreground.UNREADABLE
+        self.front = "unread"
         self.front_read = 0
         self.activated = False
 
@@ -47,8 +62,10 @@ class Desktop:
             env.update(M0B_XVFB="1", LP_NUM_THREADS="2")
             return [sys.executable, "-B", "-m", "checkpoint_b.xvfb", self.context.app]
         # The runbook's own launcher. It takes the sender's member name.
-        sender = member if self.message["role"] == "sender" else {"mira": "theo", "theo": "mira"}[member]
-        return [sys.executable, "-B", "m0b/run.py", "--native", self.context.app, "--sender", sender]
+        other = {"mira": "theo", "theo": "mira"}[member]
+        sender = member if self.message["role"] == "sender" else other
+        return [sys.executable, "-B", "m0b/run.py", "--native", self.context.app,
+                "--sender", sender]
 
     async def start(self):
         env = environment(self.context, self.message, self.directory)
@@ -66,8 +83,7 @@ class Desktop:
             (self.directory / "start").touch()
         elif name == "snapshot":
             text = self.log.read_text(errors="replace")
-            await self.context.link.upload(self.message["attempt"], "snapshot",
-                                           calibration_snapshot(text).encode())
+            await self.upload("snapshot", calibration_snapshot(text).encode())
         elif name == "stop":
             await self.finish()
 
@@ -75,7 +91,7 @@ class Desktop:
         """Wait to stop between probe bursts with no frame awaiting feedback.
 
         A dead app or Host sends no more bursts, and a lost frame never gets
-        feedback, so give up after a while and let the reducer judge the log.
+        feedback, so give up after a while and let the judge read the log.
         """
         bursts = self.watch.update().bursts
         with contextlib.suppress(TimeoutError):
@@ -86,34 +102,68 @@ class Desktop:
                         return
                     await asyncio.sleep(.02)
 
-    async def finish(self):
-        """Stop, add Windows feedback, then upload the raw log."""
-        await self.quiet_moment()
+    async def read_front(self):
+        if self.context.rehearsal:
+            return "unread"
+        return await asyncio.to_thread(self.context.foreground.front, Path(self.context.app).name)
+
+    async def exited(self):
+        """Report an app that ended by itself, once."""
+        if self.reported:
+            return
+        self.reported = True
+        await self.error(*app_exit(self.log.read_text(errors="replace"), self.child.status))
+
+    async def stop_app(self):
+        """Stop the app, noticing whether it had already died on its own."""
+        already = self.child.status is not None
         self.stopping = True
         await self.child.stop()
+        if self.child.forced:
+            await self.error(UNUSABLE, "the app would not stop and was killed")
+        elif already or self.child.status != 0:
+            await self.exited()
+        if self.capture:
+            await self.context.ensure_exited()
+
+    async def joined_log(self):
+        """The raw log, plus Windows' presentation feedback from a copy."""
+        original = self.log.read_bytes()
+        await self.upload("original", original)
+        if not self.capture:
+            return original
+        print("Processing the capture. This can take a few minutes.", flush=True)
         try:
-            if self.capture:
-                print("Processing the capture. This can take a few minutes.", flush=True)
-                margins = await asyncio.to_thread(self.capture.finish, self.log)
-                print(f"Windows capture margins: {margins}", flush=True)
+            return await asyncio.to_thread(self.capture.finish, self.log)
+        except Exception as error:  # the log is evidence even when its capture fails
+            await self.error(UNUSABLE, f"capture-error: {type(error).__name__}: {error}")
+            return original
         finally:
-            # The log is evidence even when the capture around it failed.
-            await self.context.link.upload(self.message["attempt"], "log", self.log.read_bytes())
-        await self.context.link.send({"report": "stopped", "attempt": self.message["attempt"]})
+            for kind, path in self.capture.artifacts().items():
+                await self.upload(kind, path.read_bytes())
+
+    async def finish(self):
+        """Stop, add any capture feedback, then upload the logs."""
+        front = "unread"
+        try:
+            await self.quiet_moment()
+            front = await self.read_front()
+            await self.stop_app()
+            await self.upload("log", await self.joined_log())
+        finally:
+            # Always, so the Host never waits out its budget for a failed step.
+            await self.context.link.send(
+                {"report": "stopped", "attempt": self.message["attempt"], "front": front})
 
     async def reports(self):
         if self.child is None:
             return  # still launching
         counters = self.watch.update().counters()
         await self.look()
-        report = {"report": "desktop", "attempt": self.message["attempt"], "front": self.front,
-                  **counters}
-        await self.context.link.send(report)
+        await self.context.link.send({"report": "desktop", "attempt": self.message["attempt"],
+                                      "front": self.front, **counters})
         if self.child.status is not None and not self.stopping:
-            cause = "closed" if self.child.status == 0 else "crash"
-            reason = "the app window was closed" if cause == "closed" else (
-                f"app crashed with status {self.child.status}: {last_line(self.log)}")
-            raise Stopped(cause, reason)
+            await self.exited()
 
     async def look(self):
         """Once a second until messages flow, so nothing runs during the measurement."""
@@ -122,29 +172,29 @@ class Desktop:
                 or time.monotonic() - self.front_read < 1):
             return
         self.front_read = time.monotonic()
-        name = Path(self.context.app).name
-        self.front = await asyncio.to_thread(self.context.foreground.front, name)
+        self.front = await self.read_front()
         if self.front == "no" and not self.activated:
             self.activated = True
+            name = Path(self.context.app).name
             await asyncio.to_thread(self.context.foreground.activate, name)
-            self.front = await asyncio.to_thread(self.context.foreground.front, name)
+            self.front = await self.read_front()
 
     async def abort(self):
         if self.child:
+            if self.child.status is not None and not self.stopping:
+                await self.exited()
+            self.stopping = True
             await self.child.stop()
         if self.capture:
             await asyncio.to_thread(self.capture.abort)
 
 
-class Observer:
+class Observer(Role):
     """Runs `hardware.py observer` and presses Enter when the Host says so."""
 
     def __init__(self, context, message, directory):
-        self.context = context
-        self.message = message
-        self.directory = directory
+        super().__init__(context, message, directory)
         self.errors = directory / "observer.stderr"
-        self.child = None
         self.uploaded = False
 
     async def start(self):
@@ -163,17 +213,27 @@ class Observer:
         calibrated = self.child.printed("Observer calibrated.")
         if self.child.status == 0 and not self.uploaded:
             for kind in ("observer", "observer-probes"):
-                data = (self.directory / f"{kind}.csv").read_bytes()
-                await self.context.link.upload(self.message["attempt"], kind, data)
+                await self.upload(kind, (self.directory / f"{kind}.csv").read_bytes())
             self.uploaded = True
         await self.context.link.send({"report": "observer", "attempt": self.message["attempt"],
                                       "calibrated": calibrated, "done": self.uploaded})
-        if self.child.status not in (None, 0):
-            # Test equipment. Its product findings are named in verdict.PRODUCT.
-            raise Stopped("setup", f"observer failed: {last_line(self.errors)}")
+        await self.failed()
+
+    async def failed(self):
+        """Send the harness's own traceback: a leak is in there, inside a group."""
+        if self.reported or self.child is None or self.child.status in (None, 0):
+            return
+        self.reported = True
+        data = self.errors.read_bytes()
+        await self.upload("observer-log", data)
+        found = [message for _, message in traces.raised(data.decode(errors="replace"))]
+        leak = next((m for m in found if lookup(m) == FAULT), None)
+        await self.error(FAULT if leak else UNUSABLE,
+                         f"observer failed: {leak or (found[-1] if found else 'no message')}")
 
     async def abort(self):
         if self.child:
+            await self.failed()
             await self.child.stop()
 
 

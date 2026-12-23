@@ -4,7 +4,6 @@ A pairing code is 100 bits: 60 bits of the control certificate's SHA-256 and a
 40-bit one-time secret. The desktop checks the certificate against the code
 before it sends anything, so a machine in the middle can't present its own.
 """
-import base64
 import getpass
 import hashlib
 import hmac
@@ -13,16 +12,21 @@ import json
 import os
 import secrets
 import ssl
-import subprocess
 import sys
+import tempfile
 import time
+from pathlib import Path
+
+from . import procs
 
 ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"  # Crockford, no I L O U
 PREFIX_BITS = 60
 SECRET_BITS = 40
 CODE_LENGTH = (PREFIX_BITS + SECRET_BITS) // 5
+# There is no lockout. The Host takes one attempt a second and a code lives 15
+# minutes, so at most 900 guesses meet a 40-bit secret: about one chance in a
+# billion. A lockout would let anyone on the LAN block the session.
 CODE_LIFETIME = 15 * 60
-MAX_FAILURES = 5
 
 
 class PairingError(ValueError):
@@ -33,8 +37,8 @@ def restrict(path):
     """Owner-only access. Mode bits mean little on Windows, so set the ACL."""
     if sys.platform == "win32":
         inherit = "(OI)(CI)" if path.is_dir() else ""
-        subprocess.run(["icacls", str(path), "/inheritance:r", "/grant:r",
-                        f"{getpass.getuser()}:{inherit}F"], check=True, capture_output=True)
+        procs.run(["icacls", path, "/inheritance:r", "/grant:r",
+                   f"{getpass.getuser()}:{inherit}F"], check=True, capture_output=True)
     else:
         path.chmod(0o700 if path.is_dir() else 0o600)
 
@@ -46,12 +50,20 @@ def private_directory(path):
 
 
 def write_secret(path, text):
-    path.unlink(missing_ok=True)
-    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    """Replace atomically. A crash leaves the old file or the new one."""
+    descriptor, temporary = tempfile.mkstemp(dir=path.parent, suffix=".part")  # mode 0600
     with os.fdopen(descriptor, "w") as stream:
         stream.write(text)
     if sys.platform == "win32":
-        restrict(path)
+        restrict(Path(temporary))
+    os.replace(temporary, path)
+
+
+def read_json(path):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        raise SystemExit(f"{path} is unreadable. Delete it and pair again.") from None
 
 
 def make_certificate(directory, address, name="cert"):
@@ -59,11 +71,11 @@ def make_certificate(directory, address, name="cert"):
     cert, key = directory / f"{name}.pem", directory / f"{name}-key.pem"
     address = ipaddress.ip_address(address)
     write_secret(key, "")
-    subprocess.run(
+    procs.run(
         ["openssl", "req", "-newkey", "rsa:2048", "-nodes", "-x509", "-days", "7",
          "-subj", "/CN=aulora-checkpoint-b", "-addext", f"subjectAltName=IP:{address}",
          "-addext", "basicConstraints=critical,CA:FALSE",
-         "-keyout", str(key), "-out", str(cert)],
+         "-keyout", key, "-out", cert],
         check=True, capture_output=True)
     restrict(key)
     return cert, key
@@ -100,8 +112,10 @@ def pinned_context(pem, code):
     expected, secret = decode_code(code)
     if not hmac.compare_digest(str(prefix(pem)), str(expected)):
         raise PairingError(
-            "the Host's certificate does not match this code. Check the address and the code. "
-            "If both are right, something between you and the Host is intercepting: stop.")
+            "the Host's certificate does not match this code. Check the code first: one "
+            "mistyped character does this, and so does a code from an earlier start of the "
+            "Host. Then check the address. If both are right and it happens again, something "
+            "between you and the Host may be intercepting: stop.")
     return trusting(pem), secret
 
 
@@ -122,8 +136,7 @@ class Pairing:
         self.path = path
         self.clock = clock
         self.codes = {}
-        self.failures = 0
-        self.agents = json.loads(path.read_text()) if path and path.exists() else {}
+        self.agents = read_json(path) if path and path.exists() else {}
 
     def offer(self, slot, pem, lifetime=CODE_LIFETIME):
         secret = new_secret()
@@ -131,11 +144,8 @@ class Pairing:
         return encode_code(pem, secret)
 
     def redeem(self, slot, secret):
-        if self.failures >= MAX_FAILURES:
-            raise PairingError("too many wrong codes. Restart the host for new codes.")
         offered = self.codes.get(slot)
         if not offered or not hmac.compare_digest(offered[0], hashed(str(secret))):
-            self.failures += 1
             raise PairingError("wrong or already used code")
         if self.clock() > offered[1]:
             del self.codes[slot]

@@ -10,16 +10,14 @@ import queue
 import secrets
 import shutil
 import signal
-import subprocess
 import sys
 import tempfile
 import threading
 import time
 from pathlib import Path
 
-from . import harness
+from . import harness, judge, procs
 from .config import schedule_runs
-from .reduction import REHEARSAL_HOST
 from .services import SERVER
 
 POSTGRES_IMAGE = "postgres:17.11"
@@ -31,9 +29,9 @@ class Process:
 
     def __init__(self, name, arguments, lines, env, module="checkpoint_b"):
         self.name = name
-        self.child = subprocess.Popen(
+        self.child = procs.start(
             [sys.executable, "-u", "-B", "-m", module, *arguments], cwd=harness.RUST,
-            env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            env=env, stdin=procs.PIPE, stdout=procs.PIPE, stderr=procs.STDOUT,
             start_new_session=True)
         threading.Thread(target=self.read, args=(lines,), daemon=True).start()
 
@@ -78,10 +76,13 @@ class Rehearsal:
         print(entry, flush=True)
         print(entry, file=self.log, flush=True)
 
-    def start_host(self, *extra):
-        arguments = ["host", "--rehearsal", "--bind", BIND, "--session", str(self.session / "host"),
-                     "--runs", str(self.count), "--pause-between", "4", *extra]
-        self.spawn("host", arguments)
+    def start_host(self, *extra, directory=None):
+        directory = directory or self.session / "host"
+        self.spawn("host", ["host", "--bind", BIND, "--session", str(directory),
+                            *self.host_options(), *extra])
+
+    def host_options(self):
+        return ["--rehearsal", "--runs", str(self.count), "--pause-between", "4"]
 
     def spawn(self, name, arguments):
         self.processes[name] = Process(name, arguments, self.lines, self.env, self.module)
@@ -160,7 +161,7 @@ class Rehearsal:
         time.sleep(15)
         for program in (SERVER, self.args.app):
             # The whole command line: agents also carry the app path as an argument.
-            found = subprocess.run(["pgrep", "-f", f"^{program}$"], capture_output=True)
+            found = procs.run(["pgrep", "-f", f"^{program}$"], capture_output=True)
             self.expect(found.returncode == 1, f"no {program.name} left behind")
         self.start_host("--repaired", "restarted the killed coordinator")
 
@@ -196,8 +197,8 @@ class Rehearsal:
             copies = [shutil.copytree(path, Path(scratch) / path.name) for path in (first, second)]
             for copy in copies:
                 # Give the reducer its Host counts back, so it must refuse the traces.
-                shutil.copy(copy / REHEARSAL_HOST, copy / "host.json")
-            result = subprocess.run(
+                shutil.copy(copy / judge.HOST_COUNTS, copy / "host.json")
+            result = procs.run(
                 [sys.executable, "-B", "m0b/run.py", "--reference", *map(str, copies)],
                 cwd=harness.RUST, capture_output=True, text=True)
         self.expect(result.returncode != 0, "run.py --reference refuses rehearsal runs: "
@@ -215,23 +216,35 @@ class Rehearsal:
         self.log.close()
 
 
-def start_postgres():
+def start_postgres(*options):
+    """A throwaway Postgres. Returns its name and its admin URL."""
     name = f"aulora-cb-rehearsal-{secrets.token_hex(4)}"
-    subprocess.run(["docker", "run", "-d", "--name", name, "-e", "POSTGRES_HOST_AUTH_METHOD=trust",
-                    "-p", "127.0.0.1::5432", POSTGRES_IMAGE], check=True, capture_output=True)
-    port = subprocess.check_output(["docker", "port", name, "5432/tcp"], text=True)
+    procs.run(["docker", "run", "-d", "--name", name, "-e", "POSTGRES_HOST_AUTH_METHOD=trust",
+               *(options or ["-p", "127.0.0.1::5432"]), POSTGRES_IMAGE],
+              check=True, capture_output=True)
+    if options:
+        return name, None
+    port = procs.run(["docker", "port", name, "5432/tcp"], check=True, capture_output=True,
+                     text=True).stdout
     url = f"postgresql://postgres@127.0.0.1:{port.split(':')[-1].strip()}/postgres"
+    wait_for_postgres(name, url)
+    return name, url
+
+
+def wait_for_postgres(name, url):
     for _ in range(60):
         time.sleep(1)
         # Ask over TCP: the image's first, temporary server only listens locally.
-        if subprocess.run(["pg_isready", "-d", url], capture_output=True).returncode == 0:
-            return name, url
+        if procs.run(["psql", "-d", url, "-c", "SELECT 1"], capture_output=True).returncode == 0:
+            return
     remove_container(name)
     raise TimeoutError("Postgres did not start")
 
 
 def remove_container(name):
-    subprocess.run(["docker", "rm", "-f", "-v", name], capture_output=True)
+    # A stop first, so Postgres removes its own socket.
+    procs.run(["docker", "stop", "-t", "10", name], capture_output=True)
+    procs.run(["docker", "rm", "-f", "-v", name], capture_output=True)
 
 
 def rehearse(args):

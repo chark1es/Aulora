@@ -5,16 +5,16 @@ import os
 import secrets
 import shutil
 import socket
-import subprocess
 import sys
 from collections import Counter
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
-from . import harness
+from . import evidence, harness
 from .children import last_line, supervised
 from .config import AXUM_PORT, INGRESS_PORT
 from .security import make_certificate, private_directory
-from .verdict import Stopped
+from . import procs
+from .evidence import FAULT, UNUSABLE, Stop
 
 SERVER = harness.RUST / "target/release/aulora-server"
 PROMPT = "Press Enter."
@@ -23,7 +23,8 @@ DEFAULT_POSTGRES = "postgresql://postgres@127.0.0.1:5432/postgres"
 
 def admin_url():
     url = os.environ.get("AULORA_CB_POSTGRES", DEFAULT_POSTGRES)
-    if urlsplit(url).password:
+    parts = urlsplit(url)
+    if parts.password or "password" in dict(parse_qsl(parts.query)):
         # psql takes the URL as an argument, where other users can read it.
         raise ValueError("put the Postgres password in PGPASSWORD or ~/.pgpass, "
                          "not in AULORA_CB_POSTGRES")
@@ -32,7 +33,7 @@ def admin_url():
 
 def psql(url, query):
     command = ["psql", "-d", url, "-XAt", "-v", "ON_ERROR_STOP=1", "-c", query]
-    result = subprocess.run(command, capture_output=True, text=True, timeout=60)
+    result = procs.run(command, capture_output=True, text=True, timeout=60)
     if result.returncode:
         raise ValueError(f"Postgres: {result.stderr.strip()[:300]}")
     return result.stdout.strip()
@@ -55,7 +56,7 @@ def fresh_database():
             os.environ["DATABASE_URL"] = previous
         try:
             psql(admin, f"DROP DATABASE {name} WITH (FORCE)")
-        except (ValueError, OSError, subprocess.TimeoutExpired) as error:
+        except (ValueError, OSError, procs.TimeoutExpired) as error:
             # The run's rows are already exported. This must not change its result.
             print(f"Could not drop {name}: {error}", flush=True)
 
@@ -78,11 +79,14 @@ class Host:
 
     def __init__(self, directory, secrets_directory, bind, rehearsal):
         self.directory = directory
+        # The harness may run in a staging directory inside the attempt's.
+        self.attempt_directory = directory.parent if directory.name == "staging" else directory
         self.secrets = secrets_directory
         self.bind = bind
         self.rehearsal = rehearsal
         self.processes = {}
         self.ingress = None
+        self.ready = False
         self.proxy_read = 0
         self.proxy_tags = Counter()
         self.tokens = {}
@@ -105,6 +109,7 @@ class Host:
         self.check_ports()
         server = await self.spawn("server", [SERVER], "server.log", M0B_MEASURE="1")
         await seed.ready(server)
+        self.ready = True
         self.tokens = await asyncio.to_thread(seed.seed)
         cert, key = await asyncio.to_thread(make_certificate, private_directory(self.secrets),
                                             self.bind, "ingress")
@@ -127,11 +132,19 @@ class Host:
     def check(self):
         """A dead server is the product's failure. The rest is test equipment."""
         logs = {"server": "server.log", "ingress": "hardware-host.stderr", "clock": "clock.stderr"}
-        for name, process in self.processes.items():
+        # The server first: its death is the product's, whatever else stopped.
+        for name, process in sorted(self.processes.items(), key=lambda item: item[0] != "server"):
             if process.status is not None:
-                cause = "product" if name == "server" else "runner"
-                raise Stopped(cause, f"Host {name} exited with status {process.status}: "
-                                     f"{last_line(self.directory / logs[name])}")
+                said = last_line(self.directory / logs[name])
+                crashed = name == "server" and (self.ready or self.panicked(process.status))
+                raise Stop(FAULT if crashed else UNUSABLE,
+                           f"Host {name} exited with status {process.status}: {said}")
+
+    def panicked(self, status):
+        """A startup error return is a setup problem. A panic or a signal is a crash."""
+        log = self.directory / "server.log"
+        text = log.read_text(errors="replace") if log.exists() else ""
+        return status == 101 or "panicked at" in text
 
     def proxy_counts(self):
         """Read only what is new: this runs on the Host during the measurement."""
@@ -153,17 +166,21 @@ class Host:
         try:
             status = await self.ingress.wait(seconds)
         except TimeoutError:
-            raise Stopped("collection",
-                          f"the Host's checks did not finish in {seconds}s") from None
+            raise Stop(UNUSABLE, f"the Host's checks did not finish in {seconds}s") from None
         del self.processes["ingress"]
         if status:
-            # `require` raises ValueError for what the product did. Anything
-            # else is the check itself failing: psql, disk, memory.
-            reason = last_line(self.directory / "hardware-host.stderr")
-            cause = "product" if reason.startswith("ValueError:") else "collection"
-            raise Stopped(cause, reason or f"the Host's checks exited with status {status}")
+            # The judge reads the traceback: what `require` names is the
+            # product's, anything else is the check itself failing.
+            evidence.add(self.attempt_directory, "host-check-failed", "host checks")
+            raise Stop(UNUSABLE, "the Host's checks did not complete: "
+                                 f"{last_line(self.directory / 'hardware-host.stderr')}")
 
     async def close(self):
-        for process in reversed(self.processes.values()):
-            await process.stop()
-        shutil.rmtree(self.secrets, ignore_errors=True)
+        """Stop everything. A server that already died is still the product's."""
+        try:
+            self.check()
+        finally:
+            for process in reversed(self.processes.values()):
+                await process.stop()
+            self.processes.clear()
+            shutil.rmtree(self.secrets, ignore_errors=True)

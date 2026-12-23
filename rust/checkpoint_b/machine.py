@@ -10,16 +10,20 @@ import os
 import platform
 import shutil
 import socket
-import subprocess
 import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import foreground, harness, services
+from . import foreground, harness, procs, services
 from .config import CONTROL_PORT
 
 RTT_LIMIT_MS = 1.0
+# A millisecond round trip can't be measured with a coarser clock.
+CLOCK_RESOLUTION = .001
+NOT_READ = "not read on Linux: see the operator's display confirmation"
+NO_DISPLAY = "headless Host, no display measured"
+UNREADABLE = (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError)
 AIOHTTP = "3.14.5"
 POSTGRES = "17.11"
 
@@ -40,8 +44,8 @@ def judge(name, passed, detail, fix):
 
 def output(command):
     try:
-        result = subprocess.run(command, capture_output=True, text=True, timeout=30)
-    except (OSError, subprocess.TimeoutExpired):
+        result = procs.run(command, capture_output=True, text=True, timeout=30)
+    except (OSError, UnicodeError, procs.TimeoutExpired):
         return None
     return result.stdout if result.returncode == 0 else None
 
@@ -57,7 +61,13 @@ def powershell(script):
 
 
 def check_bind(address, rehearsal):
-    ip = ipaddress.ip_address(address)
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        raise SystemExit("--bind takes an IPv4 address") from None
+    if ip.version != 4:
+        raise SystemExit("--bind takes an IPv4 address. The Host's addresses, certificate and "
+                         "preflight are IPv4 only.")
     if ip.is_unspecified or ip.is_multicast:
         raise SystemExit("--bind takes the Host's own LAN address, never every interface")
     if ip.is_loopback != rehearsal:
@@ -69,9 +79,9 @@ def round_trip_ms(host, port):
     """The smallest of ten TCP handshakes."""
     best = float("inf")
     for _ in range(10):
-        start = time.monotonic()
+        start = time.perf_counter()
         with socket.create_connection((host, port), timeout=5):
-            best = min(best, (time.monotonic() - start) * 1000)
+            best = min(best, (time.perf_counter() - start) * 1000)
     return best
 
 
@@ -102,7 +112,7 @@ def linux_facts():
     return {"os": release.get("PRETTY_NAME", "Linux").strip('"'), "kernel": platform.release(),
             "model": read("/sys/class/dmi/id/product_name"), "cpu": cpu,
             "cpus": os.cpu_count(), "memory_gib": memory and round(memory, 1),
-            "gpu": [g.split(": ", 1)[-1] for g in gpus] or None, "display": None}
+            "gpu": [g.split(": ", 1)[-1] for g in gpus] or None, "display": NOT_READ}
 
 
 def mac_facts():
@@ -158,37 +168,73 @@ def substitutions(slot, facts):
     return reasons
 
 
-def linux_network(target):
-    route = output(["ip", "-j", "route", "get", target])
+def linux_wired(link, device):
+    if device and (link / "wireless").exists():
+        return False
+    if device and (link / "device").exists() and read(link / "type") == "1":
+        return True  # a real adapter speaking Ethernet
+    return None
+
+
+def linux_radio_off(root):
+    radios = [p.parent.name for p in (root / "net").glob("*/wireless")]
+    if any(read(root / "net" / name / "operstate") == "up" for name in radios):
+        return False
+    switches = [s for s in (root / "rfkill").glob("*") if read(s / "type") == "wlan"]
+    blocked = [s for s in switches if "1" in (read(s / "soft"), read(s / "hard"))]
+    return True if switches and len(blocked) == len(switches) else None
+
+
+def linux_network(target, run=output, root=Path("/sys/class")):
+    """(wired, radio off). None wherever it isn't positively identified."""
+    route = run(["ip", "-j", "route", "get", target])
     device = json.loads(route)[0].get("dev") if route else None
-    net = Path("/sys/class/net")
-    radios = [p.parent.name for p in net.glob("*/wireless")]
-    up = [name for name in radios if read(net / name / "operstate") == "up"]
-    return device and device not in radios, not up if net.is_dir() else None
+    return linux_wired(root / "net" / str(device), device), linux_radio_off(root)
 
 
-def mac_network(target):
-    route = output(["route", "-n", "get", target]) or ""
+def mac_ports(listing):
+    """Device to hardware port name."""
+    ports = {}
+    for block in listing.split("\n\n"):
+        fields = dict(s.split(": ", 1) for s in block.splitlines() if ": " in s)
+        if "Device" in fields:
+            ports[fields["Device"]] = fields.get("Hardware Port", "")
+    return ports
+
+
+def mac_network(target, run=output):
+    route = run(["route", "-n", "get", target]) or ""
     device = next((s.split()[-1] for s in route.splitlines() if "interface:" in s), None)
-    ports = (output(["networksetup", "-listallhardwareports"]) or "").split("\n\n")
-    radio = next((block.split("Device: ")[1].split()[0] for block in ports
-                  if "Wi-Fi" in block and "Device: " in block), None)
-    power = radio and output(["networksetup", "-getairportpower", radio])
-    wired = None if not (device and radio) else device != radio
-    return wired, None if not power else power.strip().endswith("Off")
+    ports = mac_ports(run(["networksetup", "-listallhardwareports"]) or "")
+    name = ports.get(device, "")
+    wired = False if "Wi-Fi" in name else True if "Ethernet" in name or "LAN" in name else None
+    radio = next((d for d, port in ports.items() if "Wi-Fi" in port), None)
+    power = (radio and run(["networksetup", "-getairportpower", radio]) or "").strip()
+    return wired, True if power.endswith(": Off") else False if power.endswith(": On") else None
 
 
-def windows_network(target):
-    adapters = powershell("Get-NetAdapter -Physical | "
-                          "Select-Object ifIndex,PhysicalMediaType,Status")
-    route = powershell(f"Find-NetRoute -RemoteIPAddress '{ipaddress.ip_address(target)}' | "
-                       "Select-Object -First 1 InterfaceIndex")
+def windows_network(target, query=powershell):
+    adapters = query("Get-NetAdapter -Physical | Select-Object ifIndex,PhysicalMediaType,Status")
+    route = query(f"Find-NetRoute -RemoteIPAddress '{ipaddress.ip_address(target)}' | "
+                  "Select-Object -First 1 InterfaceIndex")
     if not adapters or not route:
         return None, None
-    radios = [a for a in adapters if "802.11" in str(a.get("PhysicalMediaType"))]
-    used = next((a for a in adapters if a.get("ifIndex") == route[0].get("InterfaceIndex")), None)
-    wired = None if used is None else used not in radios
-    return wired, not any(a.get("Status") == "Up" for a in radios)
+    used = next((a for a in adapters if a.get("ifIndex") == route[0].get("InterfaceIndex")), {})
+    kind = str(used.get("PhysicalMediaType"))
+    wired = True if kind == "802.3" else False if "802.11" in kind else None
+    radios = [a.get("Status") for a in adapters if "802.11" in str(a.get("PhysicalMediaType"))]
+    if "Up" in radios:
+        return wired, False
+    off = radios and all(status in ("Disabled", "Not Present") for status in radios)
+    return wired, True if off else None
+
+
+def readable(reader, *arguments, fallback):
+    """Unexpected tool output becomes a question, never a traceback."""
+    try:
+        return reader(*arguments)
+    except UNREADABLE:
+        return fallback
 
 
 FACTS = {"linux": linux_facts, "darwin": mac_facts, "win32": windows_facts}
@@ -197,7 +243,7 @@ SLOT_PLATFORM = {"mac": "darwin", "windows": "win32", "linux": "linux"}
 
 
 def network_findings(target):
-    wired, radio_off = NETWORK[sys.platform](target)
+    wired, radio_off = readable(NETWORK[sys.platform], target, fallback=(None, None))
     return [judge("wired", wired, "traffic to the other side uses a wired interface",
                   "Plug in Ethernet and make it the route to the Host."),
             judge("wifi-off", radio_off, "Wi-Fi is off",
@@ -208,9 +254,15 @@ def software_findings():
     import aiohttp
 
     version = platform.python_version()
-    minimum = 4 if sys.platform == "win32" else 0
-    return [judge("python", sys.version_info[:2] == (3, 12) and sys.version_info[2] >= minimum,
-                  f"Python {version}", "Use Python 3.12 (3.12.4 or newer on Windows)."),
+    # Before 3.13, Windows' monotonic clock ticks every 15.6 ms, and the
+    # harness's observer times its probes with it.
+    minimum = (3, 13) if sys.platform == "win32" else (3, 12)
+    resolution = time.get_clock_info("monotonic").resolution
+    return [judge("python", sys.version_info[:2] >= minimum, f"Python {version}",
+                  f"Use Python {minimum[0]}.{minimum[1]} or newer."),
+            judge("clock", resolution <= CLOCK_RESOLUTION,
+                  f"monotonic clock resolution {resolution * 1000:.4f} ms",
+                  "Use Python 3.13 or newer, which reads the performance counter on Windows."),
             judge("aiohttp", aiohttp.__version__ == AIOHTTP, f"aiohttp {aiohttp.__version__}",
                   "python -m pip install -r m0b/requirements.txt"),
             judge("clean", not harness.dirty(), "checkout has no changes outside evidence",
@@ -248,7 +300,9 @@ def windows_tool_findings():
 
     from . import windows
 
-    elevated = bool(ctypes.windll.shell32.IsUserAnAdmin())
+    shell = ctypes.WinDLL("shell32")
+    shell.IsUserAnAdmin.restype, shell.IsUserAnAdmin.argtypes = ctypes.c_int, []
+    elevated = bool(shell.IsUserAnAdmin())
     tools = [windows.PRESENTMON, "logman"]
     return [judge("elevated", elevated, "running elevated", "Start Git Bash as administrator."),
             *[judge(tool, bool(shutil.which(tool)), f"{tool} is on PATH",
@@ -288,11 +342,14 @@ def settle(findings, ask=input):
 
 def record(slot, checks, rehearsal):
     if rehearsal:
-        return {"facts": {"os": platform.system()}, "checks": {"hardware": "skipped, rehearsal"},
+        return {"kind": "rehearsal", "facts": {"os": platform.system()},
+                "checks": {"hardware": "skipped, rehearsal"},
                 "substitutions": ["rehearsal on one machine"]}
-    facts = FACTS[sys.platform]()
-    return {"facts": facts, "checks": checks, "substitutions": substitutions(slot, facts),
-            "front_readable": foreground.readable()}
+    facts = readable(FACTS[sys.platform], fallback={})
+    if slot == "host":
+        facts["display"] = NO_DISPLAY
+    return {"kind": "real", "facts": facts, "checks": checks,
+            "substitutions": substitutions(slot, facts), "front_readable": foreground.readable()}
 
 
 def desktop_preflight(slot, host, app, manifest):
@@ -322,7 +379,7 @@ def port_findings(bind):
 def postgres_finding():
     try:
         version = services.psql(services.admin_url(), "SHOW server_version")
-    except (ValueError, OSError, subprocess.TimeoutExpired) as error:
+    except (ValueError, OSError, procs.TimeoutExpired) as error:
         return judge("postgres", False, str(error), "Start Postgres and set AULORA_CB_POSTGRES "
                      "and PGPASSWORD (rust/checkpoint_b/README.md).")
     return judge("postgres", version.split()[0] == POSTGRES, f"Postgres {version}",
@@ -332,7 +389,7 @@ def postgres_finding():
 def server_build():
     """The plan requires release builds. Building here ties it to this commit."""
     command = ["cargo", "build", "--release", "--locked", "-p", "aulora-server"]
-    subprocess.run(command, cwd=harness.RUST, check=True)
+    procs.run(command, cwd=harness.RUST, check=True)
 
 
 def host_findings(bind):
@@ -352,8 +409,8 @@ def host_preflight(args):
                 *network_findings(str(peer_address(args.bind))),
                 Finding("host-load", "ask", "this Host is the dedicated SSD-backed VM, its "
                         "physical machine is wired with Wi-Fi off, and nothing else loads it")]
-    checks = settle(findings)
     server_build()
+    checks = settle(findings)
     result = record("host", checks, False)
     result["server_sha256"] = qualify.executable_hash(services.SERVER)
     return result

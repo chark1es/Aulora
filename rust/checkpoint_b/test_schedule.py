@@ -1,9 +1,8 @@
-"""Scheduling, resume, the single rerun and the failed or invalid split."""
+"""Scheduling, resume and the single rerun."""
 import tempfile
 import unittest
 from pathlib import Path
 
-from . import verdict
 from .config import SLOTS, schedule_runs
 from .schedule import Escalation, Schedule
 
@@ -31,13 +30,14 @@ class Resume(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.path = Path(directory.name) / "state.json"
 
-    def load(self, commit="a" * 40, rehearsal=False):
-        return Schedule.load(self.path, commit, rehearsal)
+    def load(self, commit="a" * 40, kind="real"):
+        return Schedule.load(self.path, commit, kind)
 
     def finish_next(self, schedule, status, note=None):
         run, _ = schedule.next()
         schedule.begin(run, note)
-        schedule.finish(run, status, "reason")
+        schedule.finish(run, {"status": status, "reason": "reason",
+                              "p95_ms_including_error": None})
         return run
 
     def test_finished_runs_are_skipped_after_a_restart_and_never_repeated(self):
@@ -49,10 +49,9 @@ class Resume(unittest.TestCase):
             with self.assertRaises(ValueError):
                 schedule.begin(run, "again")
 
-    def test_a_high_latency_run_is_final(self):
+    def test_a_failed_run_is_final(self):
         schedule = self.load()
-        status = verdict.classify("reference latency exceeded 200 ms", True)
-        first = self.finish_next(schedule, status)
+        first = self.finish_next(schedule, "failed")
         self.assertEqual(schedule.status(first), "failed")
         self.assertNotEqual(schedule.next()[0], first)
 
@@ -79,28 +78,8 @@ class Resume(unittest.TestCase):
         self.load()
         with self.assertRaises(ValueError):
             self.load(commit="b" * 40)
-        with self.assertRaises(ValueError):
-            self.load(rehearsal=True)
-
-
-class Verdicts(unittest.TestCase):
-    def test_instrumentation_is_invalid_and_product_faults_fail(self):
-        for reason in ("instrumentation not ready, combined clock error", "missing probe interval",
-                       "trace interrupted", "outside send window"):
-            self.assertEqual(verdict.classify(reason, True), "invalid", reason)
-        for reason in ("wrong rows", "unauthorized delivery", "missing presentations 3",
-                       "reference latency exceeded 200 ms", "something nobody has seen"):
-            self.assertEqual(verdict.classify(reason, True), "failed", reason)
-
-    def test_nothing_before_the_first_send_counts_except_a_leak(self):
-        self.assertEqual(verdict.classify("Host server exited", False), "invalid")
-        self.assertEqual(verdict.classify("observer failed: unauthorized delivery", False), "failed")
-
-    def test_a_lost_machine_is_invalid_and_a_crash_fails(self):
-        self.assertEqual(verdict.classify("lost the mac agent", True, "lost"), "invalid")
-        self.assertEqual(verdict.classify("the app window was closed", True, "closed"), "invalid")
-        self.assertEqual(verdict.classify("app crashed with status 101", True, "crash"), "failed")
-        self.assertEqual(verdict.classify("app crashed with status 1", False, "crash"), "invalid")
+        with self.assertRaisesRegex(ValueError, "real session"):
+            self.load(kind="practice")
 
 
 if __name__ == "__main__":

@@ -11,7 +11,7 @@ from pathlib import Path
 import aiohttp
 
 from . import foreground, messages, roles, security, windows
-from .verdict import Stopped
+from .evidence import UNUSABLE, Stop
 from .config import CONTROL_PORT
 
 TICK = .25
@@ -33,6 +33,17 @@ async def certificate(host, port):
 
 
 async def pair(host, slot, code, port=CONTROL_PORT):
+    try:
+        return await exchange(host, slot, code, port)
+    except (aiohttp.ClientError, OSError, TimeoutError, ValueError) as error:
+        if isinstance(error, security.PairingError):
+            raise
+        raise security.PairingError(
+            f"could not talk to the Host at {host} port {port} ({type(error).__name__}). "
+            "Check that `host` is running and the address is right.") from None
+
+
+async def exchange(host, slot, code, port):
     pem = await certificate(host, port)
     context, secret = security.pinned_context(pem, code)
     async with aiohttp.ClientSession() as session:
@@ -63,6 +74,10 @@ class Link:
         async with self.lock:
             await self.socket.send_str(json.dumps(message))
 
+    async def error(self, attempt, event, reason):
+        await self.send({"report": "error", "attempt": attempt, "kind": event,
+                         "reason": messages.printable(reason)})
+
     async def upload(self, attempt, kind, data):
         url = f"{self.base}/upload/{attempt}/{kind}"
         async with self.session.put(url, data=data, ssl=self.context) as response:
@@ -86,13 +101,23 @@ class Context:
         """The OS capture around one app run. Only Windows needs one."""
         return windows.Capture(directory) if sys.platform == "win32" and not self.rehearsal else None
 
+    async def ensure_exited(self):
+        if sys.platform == "win32":
+            await asyncio.to_thread(windows.ensure_exited)
+
     @property
     def credential(self):
         return self.directory / "credential.json"
 
 
+# Only a directory carrying this file is ours to delete from.
+MARKER = ".aulora-attempt"
+
+
 def tidy(directory):
-    """Drop per-run state and certificates. Raw logs stay."""
+    """Drop per-run state and certificates from an attempt folder. Raw logs stay."""
+    if not (directory / MARKER).is_file():
+        return
     (directory / "ca.pem").unlink(missing_ok=True)
     shutil.rmtree(directory / "state", ignore_errors=True)
 
@@ -105,16 +130,16 @@ class Agent:
         self.failed = False
         self.job = None
 
-    async def fail(self, attempt, cause, reason):
+    async def fail(self, attempt, event, reason):
         self.failed = True
-        await self.context.link.send({"report": "error", "attempt": attempt, "cause": cause,
-                                      "reason": messages.printable(reason)})
+        await self.context.link.error(attempt, event, reason)
 
     async def prepare(self, message):
         await self.clear()
         attempt = message["attempt"]
         # A fresh directory every time. Nothing from an earlier attempt is reused.
         directory = Path(tempfile.mkdtemp(prefix=f"{attempt}-", dir=self.context.directory))
+        (directory / MARKER).touch()
         self.attempt, self.failed = attempt, False
         self.role = roles.role(self.context, message, directory)
         print(f"Attempt {attempt}: starting as {message['role']}. Don't touch this machine.",
@@ -157,11 +182,10 @@ class Agent:
             await step
         except Ended:
             raise
-        except Stopped as error:
-            await self.fail(attempt, error.cause, str(error))
-        except Exception as error:  # reported to the Host, which classifies it
-            cause = "capture" if "capture-error" in str(error) else "setup"
-            await self.fail(attempt, cause, f"{type(error).__name__}: {error}")
+        except Stop as error:
+            await self.fail(attempt, error.event, str(error))
+        except Exception as error:  # a problem with our own equipment
+            await self.fail(attempt, UNUSABLE, f"{type(error).__name__}: {error}")
 
     async def watch(self):
         while True:
@@ -205,6 +229,8 @@ async def connected(agent, credential):
 async def join(context, credential):
     """Stay with the Host across its restarts until it says the session ended."""
     agent = Agent(context)
+    if sys.platform == "win32" and not context.rehearsal:
+        await asyncio.to_thread(windows.cleanup)  # a trace a killed run left running
     for left_over in context.directory.iterdir():
         if left_over.is_dir():
             tidy(left_over)  # from an agent that was killed mid-attempt
@@ -223,9 +249,11 @@ async def join(context, credential):
                 raise SystemExit("The Host no longer knows this machine. Run join again "
                                  "with the new code.") from None
         except aiohttp.ClientConnectorCertificateError:
-            context.credential.unlink(missing_ok=True)
-            raise SystemExit("The Host has a new session certificate. Run join again and "
-                             "type the new code.") from None
+            # Kept: an impostor must not be able to make this machine forget the Host.
+            raise SystemExit(
+                "The certificate at that address is not the one this desktop paired with. If "
+                "the Host started a new session, delete this file and run join again: "
+                f"{context.credential}\nIf it did not, something may be intercepting.") from None
         except (aiohttp.ClientError, OSError, TimeoutError):
             pass
         if not waiting:

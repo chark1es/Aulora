@@ -22,7 +22,8 @@ class Actions(unittest.TestCase):
     def test_rejects_anything_that_could_name_a_command_path_or_variable(self):
         for change in ({"action": "shell"}, {"command": "rm -rf ."}, {"env": {"PATH": "."}},
                        {"attempt": "../../etc"}, {"attempt": "mac-linux-r1-a1\n"},
-                       {"role": "admin"}, {"member": "observer"}, {"token": "$(id)"},
+                       # Not a password: an injection attempt the validator must refuse.
+                       {"role": "admin"}, {"member": "observer"}, {"token": "$(id)"},  # nosec B105
                        {"ca": "/etc/passwd"}, {"ca": PEM + "x"}):
             with self.assertRaises(messages.Rejected, msg=change):
                 messages.action({**PREPARE, **change})
@@ -34,7 +35,8 @@ class Actions(unittest.TestCase):
         good = {"report": "observer", "attempt": "mac-linux-r1-a1", "calibrated": True,
                 "done": False}
         messages.report(good)
-        for change in ({"done": "yes"}, {"attempt": "x"}, {"path": "/tmp"}):
+        # Not a file: a field the validator must refuse.
+        for change in ({"done": "yes"}, {"attempt": "x"}, {"path": "/tmp"}):  # nosec B108
             with self.assertRaises(messages.Rejected):
                 messages.report({**good, **change})
 

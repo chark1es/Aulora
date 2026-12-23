@@ -4,8 +4,9 @@ Speaks the real protocol through the real ingress and prints the record types a
 native desktop prints, with plausible timing. It draws nothing: its presentation
 records are made up, which is why its sessions are labelled STANDIN.
 
-`STANDIN_FAULTS` maps a run id to "trailing" (submit a frame while being
-stopped) or "missing" (lose one mid-run frame's feedback) on the receiver.
+`STANDIN_FAULTS` maps a run id to faults for the receiver, or `role=fault`:
+trailing, missing, duplicate, late-burst, 120hz, over-limit, crash-setup,
+crash-sending and crash-stop.
 """
 import asyncio
 import json
@@ -34,11 +35,13 @@ def emit(*lines):
 
 
 class Window:
-    def __init__(self, fault):
-        self.fault = fault
+    def __init__(self, faults, sender):
+        self.faults = faults
+        self.sender = sender
         self.rows = []
         self.frame = 0
         self.dirty = True
+        self.on_screen = set()
 
     def insert(self, key, seq):
         emit(f"insert,{key},{len(self.rows)},{seq}")
@@ -50,39 +53,61 @@ class Window:
         self.frame += 1
         emit(f"conversion,{frame},{stamp},{stamp},{stamp}", f"submit,{frame},{stamp}",
              *[f"visible,1,1,{frame},{key}" for key in self.rows[-ROWS_ON_SCREEN:]])
-        return frame
+        return frame, self.rows[-ROWS_ON_SCREEN:]
 
-    def feedback(self, frame):
-        if self.fault == "missing" and frame == LOST_FRAME:
+    def feedback(self, frame, keys):
+        if "missing" in self.faults and frame == LOST_FRAME:
             return
         # A few dropped frames, well before the end so their rows show again.
         if frame % 211 == 210 and len(self.rows) < SENDS - ROWS_ON_SCREEN:
             emit(f"discard,{frame}")
-        else:
-            emit(f"present,{frame},{now()},0,{FRAME_NS}")
+            return
+        period = FRAME_NS // 2 if "120hz" in self.faults else FRAME_NS
+        self.on_screen.update(keys)
+        emit(f"present,{frame},{now()},0,{period}")
+
+    @property
+    def complete(self):
+        return len(self.on_screen) >= SENDS
 
     async def render(self):
         emit("viewport,1440,900", "window=1 surface_generation=1",
              "scheduler-unavailable,macos")
         loop = asyncio.get_running_loop()
+        delay = .25 if "over-limit" in self.faults else .008
         while True:
             if self.dirty:
                 self.dirty = False
-                loop.call_later(.008, self.feedback, self.submit())
+                loop.call_later(delay, self.feedback, *self.submit())
             await asyncio.sleep(1 / 60)
 
+    def delivered(self, key, seq):
+        line = f"delivery,{key},{seq},{now()}"
+        emit(line, *[line] if "duplicate" in self.faults and seq == 400 else [])
+        if "crash-sending" in self.faults and seq == 300:
+            crash("while messages were flowing")
+        if not self.sender:
+            self.insert(key, seq)
+
     def stopped(self):
-        if self.fault == "trailing":
+        if "trailing" in self.faults:
             self.submit()
         os._exit(0)
 
 
-async def probes(session, origin, tls, member):
+def crash(when):
+    emit(f"thread 'main' panicked at standin_app.py: injected crash {when}")
+    os._exit(101)
+
+
+async def probes(session, origin, tls, member, window):
     await asyncio.sleep(2.2 if member == "mira" else 2.55)
     async with session.ws_connect(origin + "/probe", ssl=tls) as clock:
-        deadline = time.monotonic()
+        deadline, after = time.monotonic(), 0
         for burst in range(600):
             await asyncio.sleep(max(0, deadline - time.monotonic()))
+            if "late-burst" in window.faults and window.complete:
+                return  # no burst after the last presentation
             lines = []
             for sample in range(8):
                 start = now()
@@ -91,6 +116,8 @@ async def probes(session, origin, tls, member):
                 lines.append(f"probe,{burst},{sample},{start},{host},{now()}")
             emit(*lines)
             deadline += 1
+            if window.complete and "crash-stop" in window.faults and (after := after + 1) == 4:
+                crash("as the run was ending")
 
 
 class Client:
@@ -134,14 +161,16 @@ class Client:
             self.unacked.discard(reply["id"])
             emit(f"ack,{reply['id']},{reply['seq']}")
         elif kind == "Event":
-            emit(f"delivery,{reply['id']},{reply['seq']},{now()}")
-            if not self.sender:
-                self.window.insert(reply["id"], reply["seq"])
+            self.window.delivered(reply["id"], reply["seq"])
 
 
-def fault():
+def faults(role):
+    """This run's faults for this role, from `STANDIN_FAULTS`."""
     run = re.search(r"(mac|windows|linux)-(mac|windows|linux)-r\d", os.environ["M0B_STATE"])
-    return json.loads(os.environ.get("STANDIN_FAULTS", "{}")).get(run and run[0])
+    wanted = json.loads(os.environ.get("STANDIN_FAULTS", "{}")).get(run and run[0], "")
+    pairs = (item.partition("=") for item in wanted.split(",") if item)
+    return {value or name for name, equals, value in pairs
+            if (name if equals else "receiver") == role}
 
 
 async def main():
@@ -150,7 +179,9 @@ async def main():
     env = os.environ
     origin, member, flag = env["M0B_ORIGIN"], env["M0B_MEMBER"], env.get("M0B_START")
     tls = ssl.create_default_context(cafile=env["M0B_CA"])
-    window = Window(None if flag else fault())
+    window = Window(faults("sender" if flag else "receiver"), bool(flag))
+    if "crash-setup" in window.faults:
+        crash("before it was ready")
     asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, window.stopped)
     headers = {"Authorization": f"Bearer {env['M0B_TOKEN']}"}
     async with (aiohttp.ClientSession(headers=headers) as session,
@@ -160,7 +191,7 @@ async def main():
         client.heard(await socket.receive_json(timeout=5))
         await socket.send_str(json.dumps({"type": "Subscribe", "cursor": None}))
         tasks.create_task(window.render())
-        tasks.create_task(probes(session, origin, tls, member))
+        tasks.create_task(probes(session, origin, tls, member, window))
         if flag:
             tasks.create_task(client.workload(flag))
         async for message in socket:

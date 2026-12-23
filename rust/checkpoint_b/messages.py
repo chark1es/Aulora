@@ -42,6 +42,30 @@ def mapping(value):
     return isinstance(value, dict)
 
 
+def names_to_text(value):
+    return isinstance(value, dict) and all(
+        isinstance(k, str) and isinstance(v, str) for k, v in value.items())
+
+
+def texts(value):
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+
+def number(value):
+    return type(value) in (int, float)
+
+
+def record(value):
+    """A desktop's preflight record, checked before it is used or stored."""
+    fields = {"kind": one_of("real", "rehearsal", "standin"), "facts": mapping,
+              "checks": names_to_text, "substitutions": texts, "front_readable": flag,
+              "round_trip_ms": number, "build": mapping}
+    required = {"kind", "facts", "checks", "substitutions"}
+    if not isinstance(value, dict) or not required <= value.keys() <= fields.keys():
+        return False
+    return all(fields[key](item) for key, item in value.items())
+
+
 def counts(value):
     return isinstance(value, list) and len(value) <= 8 and all(map(count, value))
 
@@ -59,16 +83,14 @@ ACTIONS = {
 
 REPORTS = {
     "hello": {"slot": one_of("mac", "windows", "linux"), "commit": matches(re.compile("[0-9a-f]{40}")),
-              "record": mapping},
+              "record": record},
     "desktop": {"attempt": attempt, "ready": flag, "bursts": count, "delivered": count,
-                "entries": count, "front": one_of("yes", "no", "unreadable"),
+                "entries": count, "front": one_of("yes", "no", "unreadable", "unread"),
                 "acked": count, "painted": count, "settled": flag, "interrupted": text(20),
                 "viewport": text(20), "periods": counts},
     "observer": {"attempt": attempt, "calibrated": flag, "done": flag},
-    "stopped": {"attempt": attempt},
-    "error": {"attempt": attempt,
-              "cause": one_of("lost", "closed", "crash", "setup", "capture", "instrumentation"),
-              "reason": text(500)},
+    "stopped": {"attempt": attempt, "front": one_of("yes", "no", "unreadable", "unread")},
+    "error": {"attempt": attempt, "kind": one_of("fault", "unusable"), "reason": text(500)},
 }
 
 

@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from . import harness, machine, reduction, windows  # noqa: F401  harness sets sys.path
+from . import harness, machine, windows  # noqa: F401  harness sets sys.path
 from .config import SLOTS, practice_runs
 from .export import export
 
@@ -42,7 +42,8 @@ class Preflight(unittest.TestCase):
             machine.settle([machine.judge("wifi-off", False, "Wi-Fi is off", "Turn it off.")])
 
     def test_the_host_never_binds_every_interface(self):
-        for address, rehearsal in (("0.0.0.0", False), ("::", False), ("127.0.0.1", False),
+        # Not a bind: an address the Host must refuse.
+        for address, rehearsal in (("0.0.0.0", False), ("::", False), ("127.0.0.1", False),  # nosec B104
                                    ("192.0.2.1", True)):
             with self.assertRaises(SystemExit, msg=address):
                 machine.check_bind(address, rehearsal)
@@ -54,7 +55,7 @@ class Rehearsal(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             session = Path(directory) / "session"
             (session / "runs").mkdir(parents=True)
-            (session / "state.json").write_text(json.dumps({"rehearsal": True}))
+            (session / "state.json").write_text(json.dumps({"kind": "rehearsal"}))
             with self.assertRaisesRegex(SystemExit, "rehearsal"):
                 export(session, Path(directory) / "out")
 
@@ -63,9 +64,9 @@ class Rehearsal(unittest.TestCase):
             session = Path(directory) / "session"
             attempt = session / "runs/mac-linux-r1-a1"
             attempt.mkdir(parents=True)
-            (session / "state.json").write_text(json.dumps({"rehearsal": False}))
+            (session / "state.json").write_text(json.dumps({"kind": "real"}))
             (attempt / "record.json").write_text(
-                json.dumps({"substitution_reasons": ["linux: cpu is another"]}))
+                json.dumps({"kind": "real", "substitution_reasons": ["linux: cpu is another"]}))
             (attempt / "mira").write_text("raw log")
             out = Path(directory) / "out"
             export(session, out)
@@ -91,20 +92,23 @@ class Practice(unittest.TestCase):
             session = Path(directory) / "session"
             (session / "tour-1/runs").mkdir(parents=True)
             (session / "PRACTICE.txt").write_text("practice")
+            for path in (session, session / "tour-1"):
+                (path / "state.json").write_text(json.dumps({"kind": "practice"}))
             for kind in (session, session / "tour-1"):
                 with self.assertRaisesRegex(SystemExit, "practice"):
                     export(kind, Path(directory) / "out")
 
-    def test_a_reduced_practice_run_leaves_no_host_counts_for_the_reference(self):
-        import run as m0b
-
-        with tempfile.TemporaryDirectory() as directory:
-            out = Path(directory)
-            (out / "host.json").write_text("{}")
-            with self.assertRaisesRegex(ValueError, "incomplete Host capture"):
-                reduction.reduce_attempt(out, "mira", "practice")
-            with self.assertRaises(FileNotFoundError):
-                m0b.reduce_run(out, "mira")
+    def test_the_kind_in_the_data_survives_a_move_without_labels(self):
+        for where in ("state", "record"):
+            with tempfile.TemporaryDirectory() as directory:
+                session = Path(directory) / "moved"
+                (session / "runs/mac-linux-r1-a1").mkdir(parents=True)
+                kinds = {"state": "real", "record": "real", where: "practice"}
+                (session / "state.json").write_text(json.dumps({"kind": kinds["state"]}))
+                (session / "runs/mac-linux-r1-a1/record.json").write_text(
+                    json.dumps({"kind": kinds["record"], "substitution_reasons": []}))
+                with self.assertRaisesRegex(SystemExit, "practice", msg=where):
+                    export(session, Path(directory) / "out")
 
 
 class Windows(unittest.TestCase):

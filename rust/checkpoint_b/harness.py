@@ -1,7 +1,8 @@
 """Make the unchanged M0b harness importable. Its modules use bare sibling names."""
-import subprocess
 import sys
 from pathlib import Path
+
+from . import procs
 
 RUST = Path(__file__).resolve().parents[1]
 
@@ -11,11 +12,12 @@ for _path in (RUST, RUST / "m0b"):
 
 
 def revision():
-    return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=RUST, text=True).strip()
+    return procs.run(["git", "rev-parse", "HEAD"], cwd=RUST, check=True, capture_output=True,
+                     text=True).stdout.strip()
 
 
 def dirty():
     """Recorded evidence and the retained manifest may be untracked. Nothing else may."""
-    return subprocess.check_output(
+    return procs.run(
         ["git", "status", "--porcelain", "--untracked-files=all", "--", ".", ":(exclude)evidence"],
-        cwd=RUST, text=True).strip()
+        cwd=RUST, check=True, capture_output=True, text=True).stdout.strip()

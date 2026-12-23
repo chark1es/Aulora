@@ -6,7 +6,7 @@ import time
 
 from aiohttp import WSMsgType, web
 
-from . import messages, uploads
+from . import evidence, messages, uploads
 from .security import PairingError
 
 PAIR_INTERVAL = 1.0
@@ -26,7 +26,7 @@ class Desk:
         self.observer = None
         self.stopped = False
         self.error = None
-        self.errors = 0
+        self.lost = False
 
     async def send(self, message):
         if self.socket is None or self.socket.closed:
@@ -35,9 +35,10 @@ class Desk:
 
 
 class Control:
-    def __init__(self, pairing, commit, slots):
+    def __init__(self, pairing, commit, slots, agent_kind="real"):
         self.pairing = pairing
         self.commit = commit
+        self.agent_kind = agent_kind
         self.desks = {slot: Desk(slot) for slot in slots}
         self.attempt = None
         self.paired_at = float("-inf")
@@ -75,8 +76,11 @@ class Control:
         desk = self.authenticated(request)
         socket = web.WebSocketResponse(max_msg_size=messages.MAX_MESSAGE, heartbeat=10)
         await socket.prepare(request)
-        if desk.socket is not None and not desk.socket.closed:
+        if desk.socket is not None:
+            self.dropped(desk)  # a second connection replaced a live one
             await desk.socket.close()
+        elif self.involved(desk):
+            self.dropped(desk)  # it left and came back: its app and counters are gone
         desk.socket, desk.record = socket, None
         try:
             async for raw in socket:
@@ -88,8 +92,34 @@ class Control:
             await socket.close()
         finally:
             if desk.socket is socket:
+                self.dropped(desk)
                 desk.socket = desk.record = None
         return socket
+
+    def involved(self, desk):
+        """Is an attempt under way that this desk still owes something?"""
+        return bool(self.attempt) and not desk.stopped and bool(desk.desktop or desk.observer)
+
+    def dropped(self, desk):
+        if self.involved(desk) and not desk.lost and not (desk.observer or {}).get("done"):
+            desk.lost = True
+            evidence.add(self.attempt[1], evidence.UNUSABLE, f"lost the {desk.slot} agent")
+
+    def note_error(self, desk, message):
+        """Written as it arrives, so no later fault hides behind the first."""
+        _, directory, _ = self.attempt
+        reason = f"{desk.slot}: {message['reason']}"
+        evidence.add(directory, message["kind"], reason)
+        if "capture-error" in message["reason"]:
+            evidence.add(directory, "capture-lost", desk.slot)
+        desk.error = desk.error or message
+
+    def note_front(self, desk, value, when):
+        if value != "unread":
+            evidence.add(self.attempt[1], "front", desk.slot, value=value, when=when)
+        if value == "no" and when == "at stop":
+            evidence.add(self.attempt[1], evidence.UNUSABLE, "invalid environment: the Aulora "
+                         f"window on the {desk.slot} desktop was not in front when stopped")
 
     def heard(self, desk, message):
         kind = message["report"]
@@ -99,11 +129,14 @@ class Control:
         if not self.attempt or message["attempt"] != self.attempt[0]:
             return  # a late report from an earlier attempt
         if kind == "error":
-            desk.error = desk.error or message
-            desk.errors += 1
+            self.note_error(desk, message)
         elif kind == "stopped":
+            self.note_front(desk, message["front"], "at stop")
             desk.stopped = True
         else:
+            if kind == "desktop" and message["front"] == "unreadable" and (
+                    desk.desktop or {}).get("front") != "unreadable":
+                self.note_front(desk, "unreadable", "while running")
             setattr(desk, kind, message)
 
     def hello(self, desk, message):
@@ -113,6 +146,10 @@ class Control:
             print(f"The {desk.slot} desktop is on {message['commit'][:8]}, the Host on "
                   f"{self.commit[:8]}. Check out the same commit there.", flush=True)
             raise messages.Rejected("wrong commit")
+        if message["record"]["kind"] != self.agent_kind:
+            print(f"The {desk.slot} agent was started for a {message['record']['kind']} "
+                  "session. Start join again without that flag.", flush=True)
+            raise messages.Rejected("wrong session kind")
         desk.record = message["record"]
         print(f"The {desk.slot} desktop is ready", flush=True)
 
@@ -122,6 +159,8 @@ class Control:
         if not self.attempt or attempt_id != self.attempt[0]:
             raise web.HTTPConflict(text="not the current attempt")
         _, directory, run = self.attempt
+        if desk.slot not in (run.sender, run.receiver, run.observer):
+            raise web.HTTPForbidden(text="no role in this attempt")
         try:
             path = uploads.destination(directory, run.role(desk.slot), run.member(desk.slot), kind)
             await uploads.receive(request.content.iter_chunked(65536), path)

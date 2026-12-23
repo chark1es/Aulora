@@ -17,7 +17,8 @@ the plan requires a release build, and
 [answering its Host prompt when told to](../BACKLOG.md#checkpoint-b-runbook-host-prompt)
 spoils the run.
 
-**It has been rehearsed on one Linux machine only.** Read
+**Sessions have run on one Linux machine only,** with stand-in or Xvfb
+desktops. Read
 [what is unverified](#what-is-unverified) before the day.
 
 ## Do this before the day
@@ -25,8 +26,11 @@ spoils the run.
 On every machine:
 
 - [ ] Check out the same commit, with no changes. Keep full Git history.
-- [ ] Python 3.12 (3.12.4 or newer on Windows) in a virtual environment, then
-      `python -m pip install -r m0b/requirements.txt` from `rust/`.
+- [ ] Python 3.12 or newer, and **3.13 or newer on Windows**, in a virtual
+      environment, then `python -m pip install -r m0b/requirements.txt` from
+      `rust/`. Before 3.13, Windows' monotonic clock ticks every 15.6 ms. The
+      harness's observer times its probes with it and can't meet 1 ms. The
+      preflight checks the clock's resolution on every machine.
 - [ ] Wired Ethernet on one switch. Wi-Fi off.
 
 On the Host (Ubuntu 24.04 VM, 4 vCPU, 8 GiB, SSD):
@@ -123,10 +127,11 @@ RESULT mac-windows-r1-a1 passed (p95 ... ms, ...s)
 
 On the desktops the Aulora window opens, scrolls as messages arrive and closes.
 
-**The window.** It must be in front and uncovered. Windows and macOS report it,
-and the runner tries to bring it forward once. A window found behind before
-sending starts makes the run `invalid`. Linux can't report it, so watch during
-practice.
+**The window.** It must be in front and uncovered. Windows and macOS report it:
+the runner tries to bring it forward once, and reads it again just before
+stopping the app. A window found behind, before the sends or at the stop, makes
+the run `invalid`. Linux can't report it, so watch during practice. Where
+Windows or macOS fails to say, the Host asks you about that run.
 
 **Time.** A rehearsal run takes 117 seconds: 35 minutes for 18 runs, and 6 for a
 practice tour. The runs where Windows sends or receives also wait for capture
@@ -136,22 +141,38 @@ three hours** in all. These are estimates: no real session has run.
 
 ## Results
 
-| Result | Meaning | What happens |
-| --- | --- | --- |
-| `passed` | The reducer accepted it: p95 ≤200 ms including error. | Next run. |
-| `failed` | The product did not pass: p95 over 200 ms, a missing or duplicate message or frame, a leak, a server or app crash, or messages that stopped flowing. | Final. Never rerun. The session continues with the other runs and exits with status 1. |
-| `invalid` | No measurement: clocks, a probe, a disconnect, a lost machine, a window behind another, a setup or collection step, or a fault in this tool. | The session stops. One rerun after you repair the cause. |
+One function, [judge.py](judge.py), decides each attempt from the files it left,
+in this order:
 
-When the reducer says something this tool doesn't recognise, the run is
-`failed`, so an unknown judgement can't buy a rerun. A fault in the tool's own
-code, or in collecting and processing files after the messages drained, is
-`invalid`. [The test table](test_verdict.py) lists every case. A checkpoint with
-any failed run has not passed. Repair the product and start a new session on the
-new build.
+1. **A correctness fault is `failed`, whatever else happened:** data reaching the
+   observer, a frame the proxy rejects, wrong, missing or duplicate rows,
+   deliveries or displays, a missing ack, a message never on screen, or an app or
+   server crash, including one before the first send.
+2. **An unusable measurement is `invalid`:** clocks, probes, no probe burst after
+   the last frame, lost capture, refresh rate or window size, a window not in
+   front, a lost or reconnected machine, a collection step or a fault in this
+   tool. A server that can't start is one of these. A server that panics is a
+   crash.
+3. **Latency over 200 ms is `failed`** whenever the measurement is usable.
+4. **The reducer accepts the untouched files: `passed`.** Anything it says that
+   fits none of the above is `failed`.
+
+| Result | What happens |
+| --- | --- |
+| `passed` | Next run. |
+| `failed` | Final. Never rerun. The session continues with the other runs and exits with status 1. |
+| `invalid` | The session stops. One rerun after you repair the cause. |
+
+A checkpoint with any failed run has not passed. Repair the product and start a
+new session on the new build. The p95 is recorded and printed for an `invalid`
+attempt too, wherever the reducer can compute it, marked as not a result.
 
 If stopping the app cuts off a frame that was submitted after all 1,000 messages
-were already on screen, the run is `invalid` and says so. A frame missing before
-that point is `failed`. The log is never edited.
+were already on screen, the run is `invalid` and says so. Such a frame excuses
+nothing else: the runner reduces a temporary copy without it, and if that copy is
+over the limit or shows a fault, the run is `failed`. The copy can never make a
+run pass, and no collected log is ever edited. On Windows a cut frame may show up
+as a failed capture join instead, which is also `invalid`.
 
 **An interpretation to confirm.** The plan allows "one rerun after repair". This
 tool reads that as one per run. It could also mean one for the whole session.
@@ -160,14 +181,12 @@ The owner should confirm which before the session counts.
 After the sends finish, collecting and checking can take a few minutes,
 especially on Windows. The Host prints what it is waiting for.
 
-Both directions of a repeat are published with `run.py --reference` once both
-have passed.
-
 ## When something fails
 
 **Preflight fails.** It names the check and the fix. Nothing has been recorded.
 
-**A run is invalid.** Read the reason in the `RESULT` line. Fix it, then:
+**A run is invalid.** Read the reason in the `RESULT` line, and any `also:` lines
+under it. Fix it, then:
 
 ```sh
 python -B -m checkpoint_b host --bind 192.0.2.10 --repaired "reseated the Mac's cable"
@@ -180,47 +199,63 @@ performance from those attempts.
 | Reason mentions | Likely repair |
 | --- | --- |
 | `RTT`, `combined clock error`, `probe` | Cable, switch port, or another program using the network or CPU. |
-| `trace interrupted` | The connection to the Host dropped, or the app reported a capture error. See the desktop's `raw.log`. |
+| `disconnect`, `lost the ... agent` | The connection to the Host dropped, or `join` was restarted. |
+| `capture-error` | PresentMon or ETW on Windows, or the compositor elsewhere. See the attempt's `.presentmon.log`. |
 | `not in front` | Keep the terminal and other windows off the Aulora window. On a Mac, allow the terminal to control System Events when asked. |
 | `the runner stopped the app` | Nothing to repair on the machine. If it repeats, report it. |
 | `the workload never started` | The sender never began. See its `raw.log`. |
-| `window is ... logical pixels` | Scale setting, or the window was moved or resized. |
+| `window ..., not 1440x900` | Scale setting, or the window was moved or resized. |
 | `60 Hz` | Refresh rate or adaptive refresh. |
 | `contended` | Close other programs on the receiving Linux desktop. |
-| `capture-error` on Windows | PresentMon or ETW. See `capture.pm.log` in that attempt's agent folder. |
 
 **A machine rebooted, or you stopped a command.** Run the same command again.
-Finished runs are kept and skipped. An attempt that was under way counts as
-invalid, so the Host asks for `--repaired`. Desktops reconnect by themselves
-without a new code. If the Host says a desktop is already paired but that
-desktop asks for a code, restart the Host with `--new-code mac` (or `windows`,
-`linux`).
+Finished runs are kept and skipped. Desktops reconnect by themselves without a
+new code.
+
+An attempt that was under way when the **Host** stopped is judged from what had
+been collected. It can be `failed`, never `passed`. Otherwise it is `invalid`,
+with the last phase and counters, and needs `--repaired`. Either way the summary
+and the export (`OWNER_REVIEW.txt`) flag it for the owner: stopping the Host
+during a stall must not quietly buy a rerun.
+
+If the Host says a desktop is already paired but that desktop asks for a code,
+restart the Host with `--new-code mac` (or `windows`, `linux`). If `join` says
+the certificate is not the one it paired with, the Host started a new session:
+delete the `credential.json` it names and pair again. It is never deleted for
+you.
 
 **A new commit.** Use a new `--session` directory. A session belongs to one build.
 
 ## Where things are, and what to check in
 
 The Host keeps everything in `~/aulora-checkpoint-b` (`--session`), outside the
-checkout: every attempt in `runs/<run>-a<n>/`, including failed and invalid
-ones, with raw logs. Practice tours are kept apart. Each desktop keeps its own copies in
-`~/aulora-checkpoint-b-agent`. Raw logs are not for Git. If the Host or a
-desktop was killed mid-run, the Host may not have that attempt's logs: keep the
-desktop folders until the session has been reviewed.
+checkout: every attempt in `runs/<run>-a<n>/`. Each has its record, its events
+and its verdict. Raw desktop logs are there when they were collected: an attempt
+whose Host or desktop was killed may have none on the Host, so keep each
+desktop's `~/aulora-checkpoint-b-agent` folders until the session has been
+reviewed. Raw logs are not for Git.
 
 ```sh
 python -B -m checkpoint_b export --out ~/checkpoint-b-export
 ```
 
-The export holds only sanitized CSV and JSON for every attempt, `state.json`
-with your repair notes, and `SUBSTITUTIONS.txt` if any machine differed from the
-reference. **Read every file for private data, then check in the export** under
+The export holds only sanitized CSV, JSON and text for every attempt,
+`state.json` with your repair notes, `SUBSTITUTIONS.txt` if any machine differed
+from the reference, and `OWNER_REVIEW.txt` if an attempt was interrupted.
+**Read every file for private data, then check in the export** under
 `rust/evidence/`, together with each desktop's retained build manifest.
 
 Check `record.json` in each attempt. It holds the OS, model, CPU, GPU, memory
 and display of all four machines, the build hashes, and which checks were
-measured and which you confirmed. A substitution is allowed to run and is
-marked `"reference_evidence": false`. [The plan][plan] requires you to record
-and rebaseline it before testing.
+measured and which you confirmed. The display is read on the Mac and Windows
+only: on Linux it is what you confirmed, and the Host has none. A substitution is
+allowed to run, is marked `"reference_evidence": false` and gets a
+`SUBSTITUTION.txt` beside its report. [The plan][plan] requires you to record and
+rebaseline it before testing.
+
+Every session and attempt records its kind. Only a `real` one can be exported,
+wherever its folder is moved, and `host.json`, which `run.py --reference` needs,
+is never kept in any other.
 
 ## M0c
 
@@ -240,78 +275,77 @@ The control channel can start programs on your desktops, so it is narrow.
 - TLS uses a certificate made for the session. A pairing code carries 60 bits
   of its fingerprint and a 40-bit one-time secret. The desktop checks the
   certificate against the typed code before sending anything, so a machine in
-  the middle can't pair. Five wrong secrets lock pairing until the Host restarts.
+  the middle can't pair.
 - The Host listens on the one address you give it, never on all interfaces.
+- Pairing takes one attempt a second and a code lives 15 minutes, so about 900
+  guesses against a 40-bit secret are possible. There is no lockout: it would let
+  anyone on the LAN block the session.
 - Per-run bearer tokens travel over that TLS channel into the app's environment.
   They are never in arguments, logs or evidence. Keys and credentials are files
-  only their owner can read. They are removed when the schedule completes. If you
-  abandon a session, delete its `secrets/` folder and each desktop's
-  `credential.json`.
+  only their owner can read. The Host removes its `secrets/` folder when the
+  schedule completes, and a desktop removes `credential.json` when the Host ends
+  the session. A stopped or abandoned session keeps both: delete them yourself.
 - Upload names are fixed by the desktop's role. Uploads are capped at 64 MiB and
   stay inside the current attempt's folder.
 
 Keep the test network isolated. The ingress and fixture sessions are not
 production code.
 
-## Rehearsal
+## Testing this tool
 
-One Linux machine, no desktops needed. It needs Docker, `Xvfb`, `xkbcomp`,
-`xauth`, `unshare`, `dbus-run-session`, `psql`, `openssl`, Mesa Vulkan and a
-debug desktop (`cargo build --locked -p aulora-desktop`). Put a staged `Xvfb`
-and `xkbcomp` on `PATH` and their libraries on `LD_LIBRARY_PATH`, as
+All of this runs on one Linux machine, with Docker, `Xvfb`, `xkbcomp`, `xauth`,
+`unshare`, `dbus-run-session`, `psql`, `openssl`, Mesa Vulkan and a debug desktop
+(`cargo build --locked -p aulora-desktop`). Put a staged `Xvfb` and `xkbcomp` on
+`PATH` and their libraries on `LD_LIBRARY_PATH`, as
 [series.sh](../m0b/series.sh) does.
 
-```sh
-python -B -m checkpoint_b rehearse            # about 10 minutes
-python -B -m checkpoint_b rehearse --scenario pair   # about 4 minutes
-```
-
-It runs the coordinator and three agents as separate processes over loopback,
-with the desktops under Xvfb. The full scenario kills the coordinator between
-runs and again during one, kills an agent during a run, checks that a rerun without a repair note is
-refused, and injects one product failure into the database. Output goes to
-`target/checkpoint_b-rehearsal/`, is labelled `REHEARSAL.txt`, and can't be
-exported or reduced as reference evidence. Its latencies mean nothing about real
-desktops.
-
-A second test drives the real `host` and `join` commands through `run.py
---native`, with a [stand-in desktop](standin_app.py) instead of Aulora. It runs a
-practice tour with a trailing unshown frame, a missing one and a slow log, then
-a pair with publication and export. Its output is labelled `STANDIN.txt` and is
-not evidence. It takes about 13 minutes:
-
-```sh
-python -B -m checkpoint_b.standin drive
-```
-
-Neither runs in CI because they take longer than the three minutes allowed.
-The unit tests do, on all three systems:
+**Unit tests** run in CI on all three systems and take under a minute. They
+judge a complete synthetic attempt with the harness's real reducer, and run the
+real observer and proxy against faults:
 
 ```sh
 python -B -m unittest discover -s checkpoint_b -t .
 ```
 
+**The rehearsal** runs the coordinator and three agents as separate processes,
+with real desktops under Xvfb. It kills the coordinator between runs and during
+one, kills an agent, and injects one product failure. About 10 minutes, or 4 for
+`--scenario pair`. Run it here, not in CI:
+
+```sh
+python -B -m checkpoint_b rehearse
+```
+
+**The stand-in scenarios** drive the real `host` and `join` commands through
+`run.py --native`, with a [stand-in desktop](standin_app.py) instead of Aulora:
+a practice tour, a pair with publication and export, and one run for each fault.
+Each has its own network namespace, so four run at once. About 15 minutes, local
+only. Their output is labelled `STANDIN` and is not evidence:
+
+```sh
+python -B -m checkpoint_b.standin drive              # all
+python -B -m checkpoint_b.standin drive reconnect    # one
+```
+
 ## What is unverified
 
-Nothing here has run on a Mac, on Windows, on native Wayland or across a LAN.
+No session has run on a Mac, on Windows, on native Wayland or across a LAN. The
+unit tests do run on macOS and Windows in CI.
 
 - **The real desktop app on the native path.** `run.py --native` has launched
   only the stand-in. Real presentation records, window size, clock probes and
   the app's behaviour when stopped are untested.
 - **Reference reduction of real captures.** `run.reduce_run` and `run.py
-  --reference` have accepted only stand-in and fabricated records.
-- **The real preflight.** The stand-in replaces it. Its parts have run one by
-  one on Linux only.
+  --reference` have accepted only stand-in and synthetic records.
+- **The real preflight.** The stand-in replaces it. Its readers are tested with
+  made-up tool output, and the Linux ones have run here.
 - **Foreground.** Reading and activating the window on Windows and macOS have
   not run. macOS needs the terminal's permission to activate. Whether GNOME puts
   the new window in front is unknown.
-- **Windows.** ETW and PresentMon capture, the append step, stopping the app
-  with `taskkill` and `icacls` permissions are tested with synthetic data only.
-  Record the margins the first Windows run prints.
-- **Preflight readers** for macOS and Windows: hardware, network interface and
-  Wi-Fi state. An unreadable value becomes a question to you. A wrong reading
-  would not.
-- **The unit tests on macOS and Windows.** They have run on Linux only.
+- **Windows.** ETW and PresentMon capture, leftover cleanup, the lost-event
+  check, stopping the app with `taskkill` and `icacls` permissions are tested
+  with synthetic data only. The wording PresentMon uses for lost events is
+  assumed. Record the margins the first Windows run prints.
 - **Timing.** The estimates above are extrapolated from rehearsals.
 
 [plan]: ../../docs/rust-redesign/architecture.md#m0-work-packages

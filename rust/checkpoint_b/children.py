@@ -1,9 +1,9 @@
 """Start supervised children and watch what they print."""
 import asyncio
 import contextlib
-import subprocess
 import sys
 
+from . import procs
 from .harness import RUST
 
 
@@ -13,6 +13,7 @@ class Child:
     def __init__(self, process):
         self.process = process
         self.output = ""
+        self.forced = False
         self.reader = asyncio.create_task(self.read())
 
     async def read(self):
@@ -46,6 +47,7 @@ class Child:
             try:
                 await self.wait(30)
             except TimeoutError:
+                self.forced = True
                 self.process.kill()
                 await self.process.wait()
         self.reader.cancel()
@@ -57,12 +59,12 @@ async def supervised(command, env, stderr):
     The supervisor gets its own process group, so Ctrl-C or a group kill of
     ours leaves it alive to see stdin close and stop its child.
     """
-    apart = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    apart = ({"creationflags": procs.NEW_GROUP}
              if sys.platform == "win32" else {"start_new_session": True})
     with stderr.open("wb") as log:
-        process = await asyncio.create_subprocess_exec(
-            sys.executable, "-B", "-m", "checkpoint_b.supervise", "--", *map(str, command),
-            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=log,
+        process = await procs.spawn(
+            [sys.executable, "-B", "-m", "checkpoint_b.supervise", "--", *command],
+            stdin=procs.PIPE, stdout=procs.PIPE, stderr=log,
             env=env, cwd=RUST, **apart)
     return Child(process)
 

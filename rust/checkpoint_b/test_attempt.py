@@ -1,14 +1,15 @@
-"""The causes the Host's own code gives, on fake desks and processes."""
+"""The evidence the Host's own code records, on fake desks and processes."""
 import asyncio
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import attempt, services, verdict
+from . import attempt, evidence, services, synthetic
 from .config import Run
-from .control import Desk
-from .verdict import Stopped
+from .control import Control, Desk
+from .evidence import FAULT, UNUSABLE, Stop
+from .security import Pairing
 
 DESKTOP = {"ready": True, "bursts": 5, "delivered": 0, "acked": 0, "settled": False,
            "entries": 1, "interrupted": "", "viewport": "1440x900", "periods": [],
@@ -19,100 +20,129 @@ class Fixture(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.directory = Path(directory.name)
+        self.directory = Path(directory.name) / "mac-windows-r1-a1"
+        self.directory.mkdir()
         control = SimpleNamespace(desks={s: Desk(s) for s in ("mac", "windows", "linux")})
-        self.attempt = attempt.Attempt(control, Run("mac", "windows", 1), "mac-windows-r1-a1",
-                                       self.directory, self.directory, "127.0.0.1", "real")
+        settings = attempt.Settings("127.0.0.1", self.directory / "secrets", "real")
+        self.attempt = attempt.Attempt(control, Run("mac", "windows", 1), self.directory, settings)
         for role in ("sender", "receiver"):
             self.attempt.desks[role].desktop = dict(DESKTOP)
         self.attempt.desks["observer"].observer = {"calibrated": True, "done": True}
 
     def stopped(self, call, *arguments):
-        with self.assertRaises(Stopped) as raised:
+        with self.assertRaises(Stop) as raised:
             call(*arguments)
-        return raised.exception.cause
+        return raised.exception.event
 
 
 class Overdue(Fixture):
     async def test_flowing_messages_that_stall_are_the_products_fault(self):
         for phase in ("during", "after"):
-            self.assertEqual(self.stopped(self.attempt.overdue, phase), "product", phase)
+            self.assertEqual(self.stopped(self.attempt.overdue, phase), FAULT, phase)
 
     async def test_a_workload_that_never_began_is_not(self):
         self.attempt.desks["sender"].desktop["entries"] = 0
-        self.assertEqual(self.stopped(self.attempt.overdue, "during"), "setup")
+        self.assertEqual(self.stopped(self.attempt.overdue, "during"), UNUSABLE)
 
     async def test_an_unsettled_desktop_leaves_the_judgement_to_its_log(self):
         self.attempt.overdue("stop")  # carries on to collect the logs
         self.attempt.desks["observer"].observer["done"] = False
-        self.assertEqual(self.stopped(self.attempt.overdue, "stop"), "collection")
+        self.assertEqual(self.stopped(self.attempt.overdue, "stop"), UNUSABLE)
 
-    async def test_a_window_behind_before_sending_is_invalid(self):
+    async def test_a_window_behind_before_sending_is_unusable(self):
         self.attempt.host.check = lambda: None
         self.attempt.desks["receiver"].desktop["front"] = "no"
         # Patch the module's clock only. asyncio keeps the real one.
         clock = SimpleNamespace(monotonic=iter(range(0, 99, 6)).__next__)
         self.addCleanup(setattr, attempt, "time", attempt.time)
         attempt.time = clock
-        with self.assertRaisesRegex(Stopped, "windows desktop is not in front") as raised:
+        with self.assertRaisesRegex(Stop, "windows desktop is not in front") as raised:
             await self.attempt.in_front()
-        self.assertEqual(verdict.classify(str(raised.exception), False,
-                                          raised.exception.cause), "invalid")
+        self.assertEqual(raised.exception.event, UNUSABLE)
 
 
 class Collection(Fixture):
-    async def test_a_lost_connection_is_not_an_unnamed_failure(self):
-        with self.assertRaises(Stopped) as raised:
+    async def test_a_lost_connection_is_recorded_as_lost(self):
+        with self.assertRaisesRegex(Stop, "lost") as raised:
             await self.attempt.send("receiver", "stop")
-        self.assertEqual(raised.exception.cause, "lost")
+        self.assertEqual(raised.exception.event, UNUSABLE)
 
-    async def verify(self, status, last_line, seconds=1):
-        host = services.Host(self.directory, self.directory, "127.0.0.1", False)
+    async def host(self, status, server_status=None):
+        host = services.Host(self.directory, self.directory / "secrets", "127.0.0.1", False)
 
-        class Ingress:
+        class Process:
+            def __init__(self, result):
+                self.status = result
+
             async def send(self, _):
                 pass
 
             async def wait(self, limit):
-                if status is None:
+                if self.status is None:
                     async with asyncio.timeout(.01):
                         await asyncio.sleep(1)
-                return status
+                return self.status
 
-        host.ingress = host.processes["ingress"] = Ingress()
-        (self.directory / "hardware-host.stderr").write_text(last_line)
-        with self.assertRaises(Stopped) as raised:
-            await host.verify(seconds)
-        return raised.exception.cause
+            async def stop(self):
+                pass
 
-    async def test_the_hosts_checks_fail_only_on_what_they_require(self):
-        self.assertEqual(await self.verify(1, "ValueError: missing sends"), "product")
-        self.assertEqual(await self.verify(1, "subprocess.CalledProcessError: psql"), "collection")
-        self.assertEqual(await self.verify(None, ""), "collection")
+        host.ingress = host.processes["ingress"] = Process(status)
+        host.processes["server"] = Process(server_status)
+        (self.directory / "hardware-host.stderr").write_text("ValueError: wrong rows\n")
+        (self.directory / "server.log").write_text("")
+        return host
 
-    async def test_the_runners_own_exception_is_invalid_even_after_sending(self):
+    async def test_host_checks_that_fail_are_left_for_the_judge_to_read(self):
+        with self.assertRaises(Stop) as raised:
+            await (await self.host(1)).verify(1)
+        self.assertEqual(raised.exception.event, UNUSABLE)
+        self.assertTrue(any(e["event"] == "host-check-failed"
+                            for e in evidence.read(self.directory)))
+
+    async def test_host_checks_that_hang_are_unusable(self):
+        with self.assertRaisesRegex(Stop, "did not finish"):
+            await (await self.host(None)).verify(.01)
+
+    async def test_a_server_that_could_not_start_is_not_the_products_fault(self):
+        for status, expected in ((1, UNUSABLE), (101, FAULT)):
+            host = await self.host(None, server_status=status)
+            with self.assertRaises(Stop) as raised:
+                host.check()
+            self.assertEqual(raised.exception.event, expected, status)
+
+    async def test_a_server_that_died_before_we_stopped_it_is_the_products_fault(self):
+        host = await self.host(0, server_status=1)
+        host.ready = True
+        with self.assertRaises(Stop) as raised:
+            await host.close()
+        self.assertEqual(raised.exception.event, FAULT)
+        self.assertEqual(host.processes, {}, "everything is still stopped")
+
+    async def test_a_cleanup_error_is_kept_apart_from_the_first_problem(self):
         async def broken():
-            self.attempt.sending = True
-            raise KeyError("a bug in the runner")
+            raise OSError("disk full")
 
-        self.attempt.measure = broken
-        status, reason, _ = await self.attempt.execute()
-        self.assertEqual(status, "invalid")
-        self.assertIn("KeyError", reason)
+        async def quiet():
+            return None
 
-    async def test_a_crashed_desktops_log_is_still_waited_for(self):
-        desk = self.attempt.desks["receiver"]
-        desk.error, desk.errors = {"cause": "crash", "reason": "app crashed"}, 1
-        sent = []
+        self.attempt.salvage = self.attempt.abort_desks = quiet
+        self.attempt.host.close = broken
+        evidence.add(self.directory, FAULT, "the first problem")
+        await self.attempt.stop()
+        events = [(e["event"], e["reason"]) for e in evidence.read(self.directory)]
+        self.assertEqual(events, [(FAULT, "the first problem"),
+                                  (evidence.CLEANUP, "OSError: disk full")])
 
-        async def send(message):
-            sent.append(message["action"])
-            asyncio.get_running_loop().call_later(.3, setattr, desk, "stopped", True)
-
-        desk.socket, desk.send = object(), send
-        self.attempt.active = {"receiver"}
-        await self.attempt.salvage()
-        self.assertEqual((sent, desk.stopped), (["stop"], True))
+    async def test_a_practice_attempt_never_keeps_host_json(self):
+        settings = attempt.Settings("127.0.0.1", self.directory / "secrets", "practice")
+        directory = self.directory.with_name("practice")
+        directory.mkdir()
+        attempt.Attempt(self.attempt.control, Run("mac", "windows", 1), directory, settings)
+        (directory / "staging/host.json").write_text("{}")
+        (directory / "staging/proxy.csv").write_text("reject,-,changed retry,1\n")
+        attempt.unstage(directory)
+        self.assertEqual(sorted(p.name for p in directory.iterdir()),
+                         ["host-counts.json", "proxy.csv"])
 
     async def test_the_proxy_log_is_counted_as_it_grows(self):
         path = self.directory / "proxy.csv"
@@ -122,6 +152,36 @@ class Collection(Fixture):
         with path.open("ab") as log:
             log.write(b"pt,b,1,2\ndrop,b,2,3\n")
         self.assertEqual(counts(), {"attempts": 2, "committed": 1, "dropped": 1})
+
+
+class Connections(Fixture):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        synthetic.write(self.directory, contents={}, events=())
+        self.control = Control(Pairing(), "a" * 40, ["windows"])
+        self.control.begin(self.directory.name, self.directory, Run("mac", "windows", 1))
+        self.desk = self.control.desks["windows"]
+        self.desk.desktop = dict(DESKTOP)
+
+    async def test_a_dropped_desktop_is_lost_even_if_it_is_back_at_once(self):
+        self.control.dropped(self.desk)
+        self.desk.socket = SimpleNamespace(closed=False)  # reconnected before the next look
+        self.assertTrue(self.desk.lost)
+        with self.assertRaisesRegex(Stop, "lost the windows agent"):
+            self.attempt.check_desk(self.desk)
+        self.assertEqual([e["reason"] for e in evidence.read(self.directory)],
+                         ["lost the windows agent"])
+
+    async def test_a_finished_desktop_may_disconnect(self):
+        self.desk.stopped = True
+        self.control.dropped(self.desk)
+        self.assertFalse(self.desk.lost)
+
+    async def test_every_report_of_a_fault_is_written_as_it_arrives(self):
+        for reason in ("app crashed (status 101): boom", "capture-error: lost events"):
+            self.control.note_error(self.desk, {"kind": FAULT, "reason": reason})
+        self.assertEqual([e["event"] for e in evidence.read(self.directory)],
+                         [FAULT, FAULT, "capture-lost"])
 
 
 if __name__ == "__main__":

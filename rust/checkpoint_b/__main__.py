@@ -81,7 +81,7 @@ def credential(context):
     from . import agent, security
 
     if context.credential.exists():
-        return json.loads(context.credential.read_text())
+        return security.read_json(context.credential)
     while True:
         code = input("Type this desktop's pairing code from the Host: ")
         try:

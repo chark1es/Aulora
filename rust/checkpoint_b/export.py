@@ -4,20 +4,24 @@ import shutil
 
 from .coordinator import LABELS  # also puts the harness on sys.path
 
-FILES = ("record.json", "verdict.json", "report.json", "host.json", "commits.csv",
+FILES = ("record.json", "verdict.json", "report.json", "host.json", "events.jsonl",
+         "SUBSTITUTION.txt", "mira.margins.txt", "theo.margins.txt", "commits.csv",
          "database.csv", "proxy.csv", "observer.csv", "observer-probes.csv", "latency.csv",
          "stages.csv", "mira.csv", "theo.csv", "mira-display.csv", "theo-display.csv")
 
 
 def not_evidence(session):
-    """The kind of a session that must never be exported, or None."""
-    for kind, label in LABELS.items():
-        if (session / label).exists() or (session.parent / label).exists():
-            return kind
-    state = session / "state.json"
-    if state.exists() and json.loads(state.read_text())["rehearsal"]:
-        return "rehearsal"
-    return None
+    """Why a session must never be exported, or None. The data decides, not labels."""
+    try:
+        state = json.loads((session / "state.json").read_text())
+        records = [json.loads(path.read_text()) for path in session.glob("runs/*/record.json")]
+    except (OSError, ValueError):
+        return "unreadable or incomplete"
+    kinds = {state.get("kind"), *(record.get("kind") for record in records)}
+    labelled = {kind for kind, label in LABELS.items()
+                if (session / label).exists() or (session.parent / label).exists()}
+    other = (kinds | labelled) - {"real"}
+    return sorted(map(str, other))[0] if other else None
 
 
 def sanitize_missing(attempt, target):
@@ -42,6 +46,17 @@ def mark_substitutions(out):
             + "\n".join(lines) + "\n")
 
 
+def mark_interrupted(out):
+    """Put what the owner has to review at the top of the export."""
+    lines = []
+    for path in sorted(out.glob("*/verdict.json")):
+        review = json.loads(path.read_text()).get("owner_review")
+        if review:
+            lines.append(f"{path.parent.name}: {review}")
+    if lines:
+        (out / "OWNER_REVIEW.txt").write_text("\n".join(lines) + "\n")
+
+
 def export(session, out):
     session = session.expanduser().resolve()
     kind = not_evidence(session)
@@ -60,5 +75,6 @@ def export(session, out):
                 shutil.copy(attempt / name, target / name)
         sanitize_missing(attempt, target)
     mark_substitutions(out)
+    mark_interrupted(out)
     print(f"Exported to {out}. Review every file for private data before adding it to Git.")
     return 0
