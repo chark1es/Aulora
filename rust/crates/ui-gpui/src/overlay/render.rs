@@ -229,9 +229,9 @@ impl Shell {
         }
         self.palette_panel(panel, p, w, cx)
     }
-    fn menu_panel(&self, menu: Menu, panel: Div, p: &Popup, w: &Window, cx: &Context<Self>) -> Div {
+    fn place_menu(&self, menu: Menu, panel: Div, w: &Window) -> Div {
         let left = self.offset();
-        let panel = match menu {
+        match menu {
             Menu::Servers | Menu::Elsewhere => {
                 panel
                     .top(s(12))
@@ -253,9 +253,11 @@ impl Shell {
                     .bottom(s(25))
             }
             Menu::Message(tab, id) => self.beside_more(panel, tab, id, w),
-        };
+        }
+    }
+    fn menu_panel(&self, menu: Menu, panel: Div, p: &Popup, w: &Window, cx: &Context<Self>) -> Div {
         div().absolute().inset_0().child(
-            panel
+            self.place_menu(menu, panel, w)
                 .id("menu")
                 .stable("menu")
                 .w(menu_width(menu))
