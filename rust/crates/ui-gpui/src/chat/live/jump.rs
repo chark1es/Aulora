@@ -27,6 +27,8 @@ pub(super) enum Direction {
 pub(super) struct Jump {
     pub(super) direction: Direction,
     pub(super) target: usize,
+    /// Go to the end of the list: the target row is taller than what is left.
+    to_end: bool,
     pub(super) count: usize,
 }
 
@@ -83,6 +85,46 @@ impl Timeline {
                 .list
                 .bounds_for_item(index)
                 .is_none_or(|row| row.bottom() > bottom)
+    }
+
+    /// Whether a row starts below the viewport. An unmeasured row after the
+    /// top one has not been on screen yet, so it does.
+    fn starts_below(&self, index: usize) -> bool {
+        let top = self.list.logical_scroll_top().item_ix;
+        let bottom = self.list.viewport_bounds().bottom();
+        !self.at_end()
+            && self
+                .list
+                .bounds_for_item(index)
+                .map_or(index > top, |row| row.top() >= bottom)
+    }
+
+    /// Where the control goes from the unread rows, in order. Painting reads
+    /// them, so it offers the oldest.
+    fn seek(&self, rows: &[usize]) -> Option<(Direction, usize, bool)> {
+        let (&first, &last) = (rows.first()?, rows.last()?);
+        if self.above(first) {
+            Some((Direction::Up, first, false))
+        } else if self.reaches_below(last) {
+            Some((Direction::Down, first, false))
+        } else {
+            None
+        }
+    }
+
+    /// Painting reads nothing while a mark holds, so the control walks down
+    /// the run a view at a time and then offers its start.
+    fn walk(&self, rows: &[usize]) -> Option<(Direction, usize, bool)> {
+        let (&first, &last) = (rows.first()?, rows.last()?);
+        if let Some(&next) = rows.iter().find(|&&row| self.starts_below(row)) {
+            Some((Direction::Down, next, false))
+        } else if self.reaches_below(last) {
+            Some((Direction::Down, last, true))
+        } else if self.above(first) {
+            Some((Direction::Up, first, false))
+        } else {
+            None
+        }
     }
 
     /// The one way to land on a row, shared by returning, jumping, holding
@@ -149,30 +191,36 @@ impl Shell {
             self.reading()?,
             self.views.timelines.get(&tab)?,
         );
-        let mut rows = read.unread.keys().filter_map(|&seq| live.index_of(seq));
-        let target = rows.next()?;
-        // Rows are in order, so the newest unread row reaches furthest down.
-        let newest = rows.next_back().unwrap_or(target);
-        let direction = if view.above(target) {
-            Direction::Up
-        } else if view.reaches_below(newest) {
-            Direction::Down
+        // Rows are in sequence order.
+        let rows: Vec<_> = read
+            .unread
+            .keys()
+            .filter_map(|&seq| live.index_of(seq))
+            .collect();
+        let (direction, target, to_end) = if read.holding() {
+            view.walk(&rows)?
         } else {
-            return None;
+            view.seek(&rows)?
         };
         Some(Jump {
             direction,
             target,
+            to_end,
             count: read.unread.len(),
         })
     }
 
-    /// Lands on the oldest unread row, with the New line above it when it
-    /// starts the run. Only rows that then paint are read. Pressing again
-    /// continues down. Returns the row it moved to.
+    /// Lands on the control's row, with the New line above it when it starts
+    /// the run. Unless a mark holds, only rows that then paint are read, and
+    /// pressing again continues down. Returns the row it moved to.
     pub(super) fn jump(&mut self, tab: Tab) -> Option<usize> {
-        let target = self.jump_target(tab)?.target;
-        self.views.timelines.get(&tab)?.land(target);
+        let Jump { target, to_end, .. } = self.jump_target(tab)?;
+        let view = self.views.timelines.get(&tab)?;
+        if to_end {
+            view.list.scroll_to_end();
+        } else {
+            view.land(target);
+        }
         Some(target)
     }
 

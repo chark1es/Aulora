@@ -165,12 +165,31 @@ impl Shell {
             self.confirm_live(old, index, seq);
         } else {
             self.insert_live(row, index, cx);
-            if fresh && !own {
-                self.incoming_row(seq, self.messages[index].id, pinned, cx);
+            if !own && seq > 0 {
+                self.others_row(seq, index, fresh, pinned, cx);
             }
         }
         self.relabel(index);
         cx.notify();
+    }
+
+    /// A committed row from someone else: a new arrival, or one a snapshot
+    /// brought back.
+    fn others_row(
+        &mut self,
+        seq: i64,
+        index: usize,
+        fresh: bool,
+        pinned: &[Tab],
+        cx: &mut Context<Self>,
+    ) {
+        let id = self.messages[index].id;
+        if fresh {
+            return self.incoming_row(seq, id, pinned, cx);
+        }
+        for read in self.live.as_mut().unwrap().reads.values_mut() {
+            read.rejoin(seq, id);
+        }
     }
 
     fn insert_live(&mut self, row: Row, index: usize, cx: &App) {

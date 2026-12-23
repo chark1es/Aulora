@@ -90,6 +90,53 @@ impl Shell {
         Some(tab)
     }
 
+    /// Forgets where the open message menu's button was, so that this
+    /// frame's paint has to show it again.
+    pub(crate) fn expect_message_button(&self) {
+        if let Some(menu @ Menu::Message(..)) = self.menu()
+            && let Some(opener) = self.opener_of(menu)
+        {
+            opener.shown.set(Default::default());
+        }
+    }
+
+    /// Painted with a message menu, after the rows: closes the menu if none
+    /// of its button showed, as when scrolling, a resize or followed
+    /// arrivals take the row away.
+    pub(crate) fn stranded_check(
+        &self,
+        menu: Menu,
+        cx: &Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let Menu::Message(tab, id) = menu else {
+            return None;
+        };
+        let shown = self.opener_of(menu)?.shown.clone();
+        let shell = cx.weak_entity();
+        let check = move |_, _, w: &mut Window, cx: &mut App| {
+            if shown.get().is_empty() {
+                w.defer(cx, move |w, cx| {
+                    let _ = shell.update(cx, |s, cx| s.close_stranded_menu(tab, id, w, cx));
+                });
+            }
+        };
+        Some(canvas(|_, _, _| (), check).absolute().size_0())
+    }
+
+    fn close_stranded_menu(&mut self, tab: Tab, id: usize, w: &mut Window, cx: &mut Context<Self>) {
+        if self.menu() != Some(Menu::Message(tab, id)) {
+            return;
+        }
+        self.popup = None;
+        let composer = if self.showing_design(tab) {
+            self.editor(tab).focus_handle(cx)
+        } else {
+            self.target(self.workspace.current().active(), cx)
+        };
+        w.focus(&composer, cx);
+        cx.notify();
+    }
+
     pub(crate) fn focused_message_menu(&self, w: &Window) -> Option<Menu> {
         self.live.as_ref()?;
         self.views.timelines.iter().find_map(|(&tab, view)| {
@@ -129,6 +176,11 @@ impl Shell {
 
     fn alt_press(&mut self, press: Option<(Tab, usize)>) -> Option<(Tab, usize)> {
         std::mem::replace(&mut self.live.as_mut()?.alt_press, press)
+    }
+
+    /// Any new press in the window ends an Alt press whose release was lost.
+    pub(crate) fn forget_alt_press(&mut self) {
+        self.alt_press(None);
     }
 }
 

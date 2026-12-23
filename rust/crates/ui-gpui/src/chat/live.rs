@@ -256,6 +256,7 @@ impl Shell {
         live.head = None;
         live.reads.clear();
         live.arrivals = Default::default();
+        live.alt_press = None;
 
         self.messages.clear();
         for (&tab, view) in &mut self.views.timelines {

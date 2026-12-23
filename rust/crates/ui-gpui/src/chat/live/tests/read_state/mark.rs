@@ -6,7 +6,7 @@ use crate::chat::live::jump;
 use core::prelude::v1::test;
 
 /// The reader at the end of the history, with every row read.
-fn at_end() -> Rig {
+pub(super) fn at_end() -> Rig {
     let mut rig = Rig::new();
     rig.push(Update::Reset(history()));
     rig.paint();
@@ -16,17 +16,17 @@ fn at_end() -> Rig {
 }
 
 impl Rig {
-    fn index(&mut self, seq: i64) -> usize {
+    pub(super) fn index(&mut self, seq: i64) -> usize {
         self.read(|s| s.live.as_ref().unwrap().index_of(seq).unwrap())
     }
 
-    fn message_id(&mut self, seq: i64) -> usize {
+    pub(super) fn message_id(&mut self, seq: i64) -> usize {
         let index = self.index(seq);
         self.read(|s| s.messages[index].id)
     }
 
     /// Opens the menu from the keyboard, on the row at `index` of a view.
-    fn open_menu_at(&mut self, tab: Tab, index: usize) {
+    pub(super) fn open_menu_at(&mut self, tab: Tab, index: usize) {
         self.shell.update_in(&mut self.cx, |s, w, cx| {
             w.focus(&s.views.timelines[&tab].rows[index].more.focus, cx)
         });
@@ -36,7 +36,7 @@ impl Rig {
     }
 
     /// Chooses "Mark unread" from the menu of the row at `seq`.
-    fn mark(&mut self, seq: i64) {
+    pub(super) fn mark(&mut self, seq: i64) {
         let index = self.index(seq);
         self.open_menu_at(DESIGN, index);
         assert_eq!(self.focused().0, "menu.0");
@@ -45,12 +45,19 @@ impl Rig {
     }
 
     /// A point on the message text of the row at `seq`, left of its actions.
-    fn text_of(&mut self, seq: i64) -> Point<Pixels> {
+    pub(super) fn text_of(&mut self, seq: i64) -> Point<Pixels> {
         let more = self.more_button(seq);
         point(more.right() - px(500.), more.top() + px(45.))
     }
 
-    fn row_bounds(&mut self, index: usize) -> Bounds<Pixels> {
+    fn list_bottom(&mut self) -> Pixels {
+        self.read(|s| {
+            let list = &s.views.timelines[&DESIGN].list;
+            list.viewport_bounds().bottom()
+        })
+    }
+
+    pub(super) fn row_bounds(&mut self, index: usize) -> Bounds<Pixels> {
         self.read(|s| {
             s.views.timelines[&DESIGN]
                 .list
@@ -60,32 +67,32 @@ impl Rig {
     }
 
     /// Alt+clicks the message text of the row at `seq`.
-    fn alt_click(&mut self, seq: i64) {
+    pub(super) fn alt_click(&mut self, seq: i64) {
         let text = self.text_of(seq);
         self.cx.simulate_click(text, Modifiers::alt());
         self.cx.run_until_parked();
     }
 
     /// Where the "More actions" button of the row at `seq` painted.
-    fn more_button(&mut self, seq: i64) -> Bounds<Pixels> {
+    pub(super) fn more_button(&mut self, seq: i64) -> Bounds<Pixels> {
         let index = self.index(seq);
         self.read(|s| s.views.timelines[&DESIGN].rows[index].more.at.get())
     }
 
-    fn menu_open(&mut self) -> bool {
+    pub(super) fn menu_open(&mut self) -> bool {
         self.read(|s| s.menu().is_some())
     }
 
-    fn first_new(&mut self) -> Option<usize> {
+    pub(super) fn first_new(&mut self) -> Option<usize> {
         self.read(|s| s.reading().unwrap().first)
     }
 
-    fn spoken(&mut self) -> String {
+    pub(super) fn spoken(&mut self) -> String {
         self.read(|s| s.live.as_ref().unwrap().arrivals.spoken.clone())
     }
 
     /// An arrival from another person, painted at the end of a focused view.
-    fn painted_arrival(&mut self, seq: i64) {
+    pub(super) fn painted_arrival(&mut self, seq: i64) {
         self.push(Update::Insert(row(seq, "theo", "After the mark")));
         self.paint();
         self.paint();
@@ -365,7 +372,7 @@ fn the_message_menu_flips_above_a_button_at_the_bottom_edge() {
     assert_eq!(menu.bottom(), outer.top() - px(4.));
 }
 
-fn live_arrivals(rig: &mut Rig) -> (String, String) {
+pub(super) fn live_arrivals(rig: &mut Rig) -> (String, String) {
     let tree = crate::tests::tree(&mut rig.cx);
     let focus = tree["nodes"][tree["gpui_focus"].as_str().unwrap()]["aria"]["tooltip"].clone();
     let label = crate::tests::reader::live_label(&tree, Some("live-arrivals"));
@@ -492,6 +499,33 @@ fn an_open_menu_closes_when_its_row_goes() {
     }
 }
 
+/// With nothing unread below, the same case points up to the line.
+#[test]
+fn a_partly_scrolled_mark_with_nothing_unread_below_is_offered_upward() {
+    let mut rig = Rig::new();
+    let mut rows = history();
+    rows.extend((25..=44).map(|seq| row(seq, "mira", "My own notes")));
+    rig.push(Update::Reset(rows));
+    let index = rig.index(24);
+    rig.shell.update(&mut rig.cx, |s, cx| {
+        s.views.timelines[&DESIGN].list.scroll_to(ListOffset {
+            item_ix: index,
+            offset_in_item: px(20.),
+        });
+        cx.notify();
+    });
+    rig.paint();
+    let id = rig.message_id(24);
+    rig.shell
+        .update(&mut rig.cx, |s, cx| s.mark_unread(DESIGN, id, cx));
+    rig.paint();
+    let jump = rig.read(|s| {
+        let jump = s.jump_target(DESIGN).unwrap();
+        (jump.direction, jump.target)
+    });
+    assert_eq!(jump, (jump::Direction::Up, index));
+}
+
 #[test]
 fn marking_the_partly_scrolled_top_row_keeps_the_readers_place() {
     let mut rig = Rig::new();
@@ -512,11 +546,13 @@ fn marking_the_partly_scrolled_top_row_keeps_the_readers_place() {
     rig.paint();
     assert_eq!(rig.row_bounds(index).bottom(), bottom);
     // The New line is now above the view, so the jump control is what shows.
+    // Unread rows start below the view, so it points to the first of them.
     let jump = rig.read(|s| {
-        let jump = s.jump_target(DESIGN);
-        jump.map(|j| (j.direction, j.target))
+        let jump = s.jump_target(DESIGN).unwrap();
+        (jump.direction, jump.target)
     });
-    assert_eq!(jump, Some((jump::Direction::Up, index)));
+    assert_eq!(jump.0, jump::Direction::Down);
+    assert!(jump.1 > index && rig.row_bounds(jump.1 - 2).top() < rig.list_bottom());
     // Moving the line off the top row keeps the place too.
     let next = rig.row_bounds(index + 2).top();
     let later = rig.message_id(6);

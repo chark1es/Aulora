@@ -282,6 +282,7 @@ impl Shell {
             .text_size(fs(FontSize::Ui))
             .line_height(px(20.))
             .on_key_down(cx.listener(Self::key))
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.forget_alt_press()))
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, w, cx| {
                 if let Some(split) = this.resizing
                     && e.dragging()
@@ -310,6 +311,8 @@ impl Shell {
     /// Per-frame work before the views render. Returns the live diagnostic
     /// marker, if any.
     fn begin_frame(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
+        self.dismiss_abandoned_menu(w, cx);
+        self.expect_message_button();
         self.settle_pages(w, cx);
         self.live_frame(w, cx)
     }

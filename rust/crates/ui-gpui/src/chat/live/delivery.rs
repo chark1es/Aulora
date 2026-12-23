@@ -94,6 +94,7 @@ impl Shell {
             return self.announce(BUSY, cx);
         }
         self.live.as_mut().unwrap().saving = Some(Saving::Draft(tab, field));
+        self.submitted();
         cx.notify();
     }
 
@@ -190,6 +191,7 @@ impl Shell {
             return self.announce(BUSY, cx);
         }
         live.saving = Some(Saving::Retry(tab));
+        self.submitted();
         // The button leaves with the failed state, so keep focus on its message.
         w.focus(&self.views.timelines[&tab].rows[index].focus, cx);
         cx.notify();

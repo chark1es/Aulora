@@ -11,7 +11,10 @@ use std::{
 /// so that a press on it is left to its click.
 pub(super) struct Opener {
     pub focus: FocusHandle,
+    /// The box inside the border, which places the menu.
     pub at: Rc<Cell<Bounds<Pixels>>>,
+    /// What of the whole button the last paint left unclipped.
+    pub shown: Rc<Cell<Bounds<Pixels>>>,
 }
 impl Opener {
     /// The whole button: the recorded box sits inside its 1px border.
@@ -22,15 +25,18 @@ impl Opener {
         Self {
             focus: cx.focus_handle().tab_stop(true),
             at: Default::default(),
+            shown: Default::default(),
         }
     }
 }
-/// Records where an opener paints, inside its border. A menu placed from
-/// that follows a moved button in the next frame.
-fn record_bounds(at: Rc<Cell<Bounds<Pixels>>>, open: bool) -> impl IntoElement {
-    let record = move |bounds, _: &mut Window, _: &mut App| at.replace(bounds) != bounds && open;
-    canvas(record, |_, moved, w, _| {
-        if moved {
+/// Records where an opener paints and how much of it shows. A menu placed
+/// from that follows a moved button in the next frame.
+fn record_bounds(opener: &Opener, open: bool) -> impl IntoElement {
+    let (at, shown) = (opener.at.clone(), opener.shown.clone());
+    let record = move |bounds: Bounds<Pixels>, _: &mut Window, _: &mut App| bounds;
+    canvas(record, move |_, bounds, w, _| {
+        shown.set(bounds.dilate(px(1.)).intersect(&w.content_mask().bounds));
+        if at.replace(bounds) != bounds && open {
             w.request_animation_frame();
         }
     })
@@ -64,7 +70,7 @@ pub(super) fn menu_button(
             #[cfg(test)]
             mirror_id(n);
         })
-        .child(record_bounds(opener.at.clone(), expanded))
+        .child(record_bounds(opener, expanded))
         // While its menu is open, a press neither takes focus from the menu
         // nor reaches the composer behind, so a drag off changes nothing.
         .on_any_mouse_down(move |_, _, cx| {
@@ -196,8 +202,10 @@ impl Shell {
     }
     /// Whether a press lands on the button of `menu`, so is not outside it.
     fn on_opener(&self, menu: Menu, at: Point<Pixels>, w: &Window) -> bool {
-        self.opener_of(menu)
-            .is_some_and(|o| o.focus.is_rendered(w) && o.outer().contains(&at))
+        self.opener_of(menu).is_some_and(|o| {
+            let shown = o.shown.get();
+            o.focus.is_rendered(w) && !shown.is_empty() && shown.contains(&at)
+        })
     }
     pub(super) fn opener(&self, button: Control, menu: Menu, cx: &Context<Self>) -> Control {
         let expanded = self.menu() == Some(menu);
@@ -316,6 +324,21 @@ impl Shell {
             }
             cx.notify()
         }
+    }
+    /// Focus that an assistive technology moved out of an open menu and its
+    /// button dismisses it, and stays where it went (I-4).
+    pub(super) fn dismiss_abandoned_menu(&mut self, w: &Window, cx: &App) {
+        let Some(p) = self.popup.as_ref().filter(|p| p.menu.is_some()) else {
+            return;
+        };
+        let inside = |f: FocusHandle| f == p.origin || p.handles.contains(&f);
+        if w.focused(cx).is_some_and(|f| !inside(f)) {
+            self.popup = None;
+        }
+    }
+    /// Whether the palette covers everything behind it.
+    pub(super) fn covered(&self) -> bool {
+        self.popup.is_some() && self.menu().is_none()
     }
     pub(super) fn open_menu(
         &mut self,

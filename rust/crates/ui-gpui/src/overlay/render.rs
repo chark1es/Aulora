@@ -224,7 +224,7 @@ impl Shell {
             x.child(if self.server_list { "On" } else { "Off" })
         })
         .when(matches!(item.action, Action::Jump), |x| {
-            x.h(s(11)).rounded_none()
+            x.h(s(9)).rounded_none()
         })
     }
     fn pane_start(&self, p: Pane, w: &Window) -> f32 {
@@ -298,7 +298,8 @@ impl Shell {
                         this.dismiss(w, cx)
                     }
                 }))
-                .children(self.menu_entries(menu, p, cx)),
+                .children(self.menu_entries(menu, p, cx))
+                .children(self.stranded_check(menu, cx)),
         )
     }
     fn menu_entries(&self, menu: Menu, p: &Popup, cx: &Context<Self>) -> Vec<AnyElement> {

@@ -26,10 +26,20 @@ pub(in crate::chat) struct Reading {
     /// Following has not applied the hold yet. The row it holds was just
     /// inserted, so it cannot be one the reader scrolled past.
     hold_new: bool,
-    /// The head when the reader marked the conversation unread. While set,
-    /// painting reads nothing here, so rows that are still on screen stay
-    /// unread until the reader leaves and returns, presses Esc or posts.
-    marked: Option<i64>,
+    /// A manual mark. While set, painting reads nothing here, so rows that
+    /// are still on screen stay unread until the reader leaves and returns,
+    /// presses Esc or posts.
+    marked: Option<Mark>,
+}
+
+#[derive(Clone, Copy)]
+struct Mark {
+    /// The head when the reader marked.
+    head: i64,
+    /// The chosen message's sequence, where the run starts.
+    from: i64,
+    /// A send was submitted after the mark, so its save ends it.
+    sending: bool,
 }
 
 impl Reading {
@@ -71,13 +81,33 @@ impl Reading {
     /// Replaces the unread run with `run`, the rows from others at and after
     /// the chosen one, oldest first. Rows at or below `through` count too.
     pub(super) fn mark_unread(&mut self, run: BTreeMap<i64, usize>, head: i64) {
+        let from = run.keys().next().copied().unwrap_or_default();
         self.first = run.values().next().copied();
         self.needs_paint = run.keys().copied().collect();
         self.unread = run;
         self.following.clear();
         self.painted.borrow_mut().clear();
         self.hold = None;
-        self.marked = Some(head);
+        self.marked = Some(Mark {
+            head,
+            from,
+            sending: false,
+        });
+    }
+
+    /// Whether a manual mark holds.
+    pub(super) fn holding(&self) -> bool {
+        self.marked.is_some()
+    }
+
+    /// A row a snapshot brought back inside a marked run rejoins it.
+    pub(super) fn rejoin(&mut self, seq: i64, id: usize) {
+        if self.marked.is_none_or(|mark| seq < mark.from) {
+            return;
+        }
+        self.unread.insert(seq, id);
+        self.needs_paint.insert(seq);
+        self.first = self.unread.values().next().copied();
     }
 
     /// Reading requires window focus. While the window is inactive, paint
@@ -112,17 +142,29 @@ impl Reading {
     /// One that predates a manual mark, as a reconnect replays it, does not
     /// undo the mark.
     fn caught_up(&mut self, seq: i64) {
-        if seq <= self.through || self.marked.is_some_and(|head| seq <= head) {
+        if seq <= self.through || self.marked.is_some_and(|mark| seq <= mark.head) {
             return;
         }
         self.read_through(seq);
     }
 
-    /// A send from this device, with the head it had. It is newer than any
-    /// mark, even when an earlier send already read this far.
+    /// A send or retry is being saved.
+    fn submitted(&mut self) {
+        if let Some(mark) = &mut self.marked {
+            mark.sending = true;
+        }
+    }
+
+    /// The save of a send from this device, with the head it had. It ends a
+    /// mark that existed when the send was submitted, even if an earlier send
+    /// already read this far. A newer mark stands and only the watermark
+    /// moves.
     fn sent(&mut self, head: i64) {
-        if self.marked.is_some() || head > self.through {
-            self.read_through(head.max(self.through));
+        match self.marked {
+            Some(mark) if !mark.sending => self.through = self.through.max(head),
+            Some(_) => self.read_through(head.max(self.through)),
+            None if head > self.through => self.read_through(head),
+            None => {}
         }
     }
 
@@ -188,6 +230,10 @@ pub(super) struct Batch {
     /// The batch ended before a confirmation was drawn. Its count waits in
     /// `pending` and is spoken in the frame after the confirmation.
     deferred: bool,
+    /// The arrivals in a count the region holds but no frame has drawn.
+    undrawn: HashSet<i64>,
+    /// What had focus in the last frame.
+    focus: Option<FocusHandle>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -199,6 +245,7 @@ enum AfterFocus {
 impl Batch {
     pub(super) fn retain(&mut self, keep: &HashSet<i64>) {
         self.pending.retain(|seq| keep.contains(seq));
+        self.undrawn.retain(|seq| keep.contains(seq));
         if self.pending.is_empty() {
             self.stop();
         }
@@ -208,6 +255,7 @@ impl Batch {
     // conversation in view of a focused window (WCAG 4.1.3).
     fn cancel(&mut self) {
         self.pending.clear();
+        self.undrawn.clear();
         self.stop();
     }
 
@@ -245,6 +293,11 @@ impl Batch {
     }
 
     fn say(&mut self, text: String) {
+        // Overwriting a count no frame drew would lose it, so it waits.
+        if !self.undrawn.is_empty() {
+            self.pending.extend(self.undrawn.drain());
+            self.deferred = true;
+        }
         self.spoken = text;
         self.drawn = false;
     }
@@ -257,21 +310,28 @@ impl Batch {
 
     /// Speaks the count of a batch that has ended.
     fn complete(&mut self) {
-        let count = self.pending.len();
-        self.pending.clear();
+        self.pending.extend(self.undrawn.drain());
+        let batch = std::mem::take(&mut self.pending);
         self.stop();
-        if count > 0 {
-            self.say(count_text(count));
+        if !batch.is_empty() {
+            self.say(count_text(batch.len()));
+            self.undrawn = batch;
         }
     }
 
-    /// Called once per frame, before the status region renders.
-    fn frame(&mut self, w: &mut Window) {
+    /// Called once per frame, after anything in it that moves focus and
+    /// before the status region renders. Speech that waits on a focus move
+    /// waits for a frame in which focus stays put.
+    fn frame(&mut self, w: &mut Window, cx: &App) {
+        let focus = w.focused(cx);
+        let moved = focus != self.focus;
+        self.focus = focus;
         match self.after_focus {
             Some((AfterFocus::Moving, text)) => {
                 self.after_focus = Some((AfterFocus::Drawn, text));
                 w.request_animation_frame();
             }
+            Some((AfterFocus::Drawn, _)) if moved => w.request_animation_frame(),
             Some((AfterFocus::Drawn, text)) => {
                 self.after_focus = None;
                 self.say(text.into());
@@ -279,13 +339,14 @@ impl Batch {
             None => {}
         }
         if self.deferred {
-            if self.replaceable() {
+            if self.replaceable() && !moved {
                 self.complete();
             } else {
                 w.request_animation_frame();
             }
         }
         self.drawn = true;
+        self.undrawn.clear();
     }
 }
 
@@ -333,13 +394,13 @@ impl Shell {
 
     pub(crate) fn live_frame(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let marker = self.live.as_mut()?.frame(w);
-        self.live.as_mut()?.arrivals.frame(w);
         for view in self.views.timelines.values_mut() {
             view.settle_landing();
             view.tail_focused = view.rows.last().is_some_and(|r| r.focus.is_focused(w));
         }
         self.update_conversation(w);
         self.keep_focus_on_the_conversation(w, cx);
+        self.live.as_mut()?.arrivals.frame(w, cx);
         // Each view is laid out this frame, so its landing settles in the next.
         let waiting = self.views.timelines.values().map(Timeline::lay_out_landing);
         if waiting.fold(false, |any, one| any | one) {
@@ -356,14 +417,14 @@ impl Shell {
         }
         let width = self.width(w);
         let collapsed = self.columns(width).collapsed(width);
-        let live = self.live.as_mut().unwrap();
-        live.collapsed = collapsed;
-        live.active = live.focused(w);
+        self.live.as_mut().unwrap().collapsed = collapsed;
+        self.set_active(w);
         let showing = self.showing_any();
         let live = self.live.as_mut().unwrap();
         let key = (self.server, DESIGN);
         if !showing {
             live.arrivals.cancel();
+            live.alt_press = None;
         }
         live.reads.entry(key).or_default();
         let active = live.active;
@@ -409,21 +470,35 @@ impl Shell {
 
     /// Called when the OS activates or deactivates the window.
     pub(crate) fn live_activation(&mut self, w: &Window, cx: &mut Context<Self>) {
+        if self.live.is_none() {
+            return;
+        }
+        self.set_active(w);
+        // Repaint so rows on screen when focus returns count as read.
+        cx.notify();
+    }
+
+    /// The conversation can be read only in a focused window that the
+    /// palette does not cover.
+    fn set_active(&mut self, w: &Window) {
+        let covered = self.covered();
         let Some(live) = self.live.as_mut() else {
             return;
         };
-        live.active = live.focused(w);
-        if live.active {
+        let active = live.focused(w) && !covered;
+        if active == std::mem::replace(&mut live.active, active) {
+            return;
+        }
+        if active {
             // The view already holds the first unseen arrival at the top.
             for read in live.reads.values_mut() {
                 read.hold = None;
             }
         } else {
-            // Nothing is announced while another app has focus.
+            // Nothing is announced for a conversation that is out of view.
             live.arrivals.cancel();
+            live.alt_press = None;
         }
-        // Repaint so rows on screen when focus returns count as read.
-        cx.notify();
     }
 
     pub(super) fn showing_any(&self) -> bool {
@@ -529,7 +604,17 @@ impl Shell {
         cx.notify();
     }
 
-    /// A send from this device reads up to the head it had, and ends a mark.
+    /// A send or retry was submitted and is waiting for its local save.
+    pub(super) fn submitted(&mut self) {
+        let Some(live) = self.live.as_mut() else {
+            return;
+        };
+        for read in live.reads.values_mut() {
+            read.submitted();
+        }
+    }
+
+    /// A send from this device reads up to the head it had.
     pub(super) fn sent(&mut self, head: i64, cx: &mut Context<Self>) {
         let Some(live) = self.live.as_mut() else {
             return;

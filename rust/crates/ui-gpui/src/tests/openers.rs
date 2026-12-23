@@ -22,26 +22,43 @@ fn click(v: &mut VisualTestContext, at: Point<Pixels>) {
     v.run_until_parked();
 }
 
-/// Whether the last frame drew a menu item's ring.
-pub(crate) fn ringed(v: &mut VisualTestContext) -> bool {
-    v.update(|w, cx| {
+/// Whether the last frame drew the ring, which only the focused item may.
+fn ringed(v: &mut VisualTestContext, shell: &Entity<Shell>) -> bool {
+    let (rings, scale) = v.update(|w, cx| {
         w.draw(cx).clear(cx);
         let marker = Background::from(crate::overlay::TEST_RING);
-        w.painted_quads().iter().any(|q| q.background == marker)
-    })
+        let rings: Vec<_> = w
+            .painted_quads()
+            .into_iter()
+            .filter(|q| q.background == marker)
+            .map(|q| q.bounds)
+            .collect();
+        (rings, w.scale_factor())
+    });
+    if rings.is_empty() {
+        return false;
+    }
+    let index = v.update(|_, cx| shell.read(cx).popup.as_ref().unwrap().index);
+    let item = bounds(v, format!("menu.{index}").leak());
+    let item = item.scale(scale);
+    assert!(
+        rings.iter().all(|ring| *ring == item),
+        "the ring is on the focused item: {rings:?} {item:?}"
+    );
+    true
 }
 
 /// A pointer open rings nothing until the keyboard is used, and a keyboard
 /// open rings the focused item at once.
-fn check_rings(v: &mut VisualTestContext, button: Point<Pixels>) {
+fn check_rings(v: &mut VisualTestContext, shell: &Entity<Shell>, button: Point<Pixels>) {
     click(v, button);
-    assert!(!ringed(v), "no ring after a pointer open");
+    assert!(!ringed(v, shell), "no ring after a pointer open");
     press(v, "down");
-    assert!(ringed(v), "the first arrow key shows it");
+    assert!(ringed(v, shell), "the first arrow key shows it");
     press(v, "escape");
     for key in ["enter", "space", "down", "up"] {
         press(v, key);
-        assert!(ringed(v), "{key} opens with a ring");
+        assert!(ringed(v, shell), "{key} opens with a ring");
         press(v, "escape");
     }
 }
@@ -65,7 +82,8 @@ pub(crate) fn check_opener(
     click(v, border - point(px(0.5), px(0.5)));
     assert_eq!(state(v, shell, menu), closed, "a click on its border too");
     check_abandoned_presses(v, shell, menu, button);
-    check_rings(v, button);
+    check_rings(v, shell, button);
+    check_focus_leaving(v, shell, menu, button);
     for key in ["enter", "space", "down", "up"] {
         press(v, key);
         assert_eq!(state(v, shell, menu), open, "{key}");
@@ -85,6 +103,25 @@ pub(crate) fn check_opener(
     );
     press(v, "escape");
     assert_eq!(state(v, shell, other), closed);
+}
+
+/// Focus moved elsewhere, as an assistive technology's Focus action does,
+/// dismisses the menu and stays there.
+fn check_focus_leaving(
+    v: &mut VisualTestContext,
+    shell: &Entity<Shell>,
+    menu: Menu,
+    button: Point<Pixels>,
+) {
+    click(v, button);
+    let elsewhere = v.update(|_, cx| shell.read(cx).divider.clone());
+    v.update(|w, cx| w.focus(&elsewhere, cx));
+    v.run_until_parked();
+    assert_eq!(v.update(|_, cx| shell.read(cx).menu()), None, "{menu:?}");
+    assert!(v.update(|w, _| elsewhere.is_focused(w)), "{menu:?}");
+    // Back on the button, as the checks that follow expect.
+    click(v, button);
+    click(v, button);
 }
 
 /// A drag off the button, or another mouse button on it, leaves the menu
@@ -191,4 +228,6 @@ fn switcher_rules_cross_the_panel_between_inset_rows() {
         assert_eq!(row.top(), rule.bottom() + px(4.));
     }
     assert_eq!(bounds(&mut v, "menu.4").size.height, px(40.));
+    // 01g's `.hint-row`.
+    assert_eq!(bounds(&mut v, "menu.5").size.height, px(36.));
 }
