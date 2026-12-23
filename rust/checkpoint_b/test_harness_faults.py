@@ -103,7 +103,10 @@ class Observer(unittest.IsolatedAsyncioTestCase):
         async with asyncio.timeout(60):
             while role.child.status is None:
                 await asyncio.sleep(.1)
-        await role.reports() if role.child.status == 0 else await role.failed()
+        if role.child.status == 0:
+            await role.reports()
+        else:
+            await role.failed()
         await asyncio.sleep(.3)  # the report travels
         return judge.decide(attempt)
 
