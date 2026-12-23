@@ -53,7 +53,7 @@ class Substitutions(unittest.TestCase):
     def test_changed_report_is_rejected(self):
         # Trailing space leaves the parsed report, and so the ledger, unchanged.
         self.corrupted("supplemental/*/*/*/report.json", lambda data: data + b" ",
-                       "trial digest mismatch")
+                       "^trial digest mismatch$")
 
     def test_changed_logged_digest_is_rejected(self):
         self.corrupted("xvfb/*/operator.log",
