@@ -1958,3 +1958,25 @@ Code and tests are in `6a242c4e`; 01g, its checks, the reader-facing notes and t
 | Owner question | Yes: ring inside the item. | `tests/unread.mjs`, "a pointer open rings no item" and "the first arrow key rings it, inside the item" |
 
 `choose` (`overlay.rs`) is back under `main`'s complexity: its modifier guard is `item_ignores`. No screen reader was run.
+
+## Council resolution, 23 December 2026
+
+The council reviewed `6272b811..b76d6475` by reading the code. Opus and DeepSeek approved and Astra blocked. Every behaviour finding was first reproduced by a failing test. `59f5cc07` then moved the reading state and the status speech out of `chat/live/arrivals.rs` into `reading.rs` and `status.rs`. No screen reader was run.
+
+| Finding | Raised by | Outcome | Commit | Test |
+|---|---|---|---|---|
+| 1 Message menu stranded after its button left the view | Astra, Opus | Reproduced (scroll, resize, followed arrivals, clipped press). Openers record their visible box. A check painted after the rows closes the menu and focuses the composer. | `3516673e` | `read_state/stranded.rs`, the first four tests |
+| 2 Jump stuck inside a marked run | Astra | Reproduced. While a mark holds the control walks down the run, then goes to the end of a tall last row, then up to the start. This replaces the Up-only case recorded for M6. | `3516673e` | `the_control_walks_down_a_marked_run_and_then_offers_its_start`, `a_tall_last_unread_row_is_reached_at_the_end`, `a_partly_scrolled_mark_with_nothing_unread_below_is_offered_upward`, `marking_the_partly_scrolled_top_row_keeps_the_readers_place` |
+| 3 Undrawn arrival count lost | Astra, DeepSeek | Reproduced. A count no frame drew waits and follows the confirmation. Esc on the jump control still drops it. | `3516673e` | `a_count_no_frame_drew_is_spoken_after_the_confirmation`, `a_pending_arrival_batch_speaks_after_the_confirmation`, `escape_on_the_jump_control_still_drops_an_undrawn_count` |
+| 4 Confirmation in the same update as a focus move | Astra (Opus judged the timing sound) | Reproduced. Focus recovery runs first, and speech waits for a frame in which focus stays put. | `3516673e` | `a_focus_move_in_the_confirmation_frame_defers_the_confirmation` |
+| 5 Leaked Alt press | Astra, Opus, DeepSeek | Reproduced. Cleared on any new press, deactivation, leaving and purge. | `3516673e` | `an_interrupted_alt_press_marks_nothing`, `purging_forgets_an_alt_press` |
+| 6 A late save ended a newer mark | DeepSeek | Reproduced. A save ends only a mark that existed at submission, and otherwise only moves the watermark. | `3516673e` | `a_save_that_finishes_late_leaves_a_newer_mark` |
+| 7 A restored row inside a marked run was not unread | Opus | Reproduced. It rejoins the run. | `3516673e` | `a_row_a_snapshot_restores_inside_the_run_joins_it` |
+| 8 Accessibility focus left a menu open | Astra | Reproduced. A menu whose focus moved elsewhere is dismissed without taking focus back. | `3516673e` | `focus_moved_out_of_a_menu_dismisses_it_and_stays_there`, `check_focus_leaving` in `tests/openers.rs` |
+| 9 Enter on "Add to message" sent the draft | Astra | Reproduced. Enter sends only while the editor has focus. | `3516673e` | `enter_on_a_composer_button_does_not_send_the_draft` |
+| 10 Arrivals behind the palette were read | Astra | Reproduced. A covered conversation counts as an unfocused one, and a mark stays. | `3516673e` | `arrivals_behind_the_palette_are_not_read`, `the_palette_does_not_end_a_mark` |
+| 11 Jump row height | Council | 36 px, as in 01g. The switcher panel now ends where 01g's does. | `3516673e`, `bf3b7722` | `switcher_rules_cross_the_panel_between_inset_rows` |
+| 12 Read rule bullet | Council | Names a run that is no longer loaded. | `bf3b7722` | `tests/unread.mjs`, "the Read rule names Mark unread's exception" |
+| 13 README jump control | Council | Describes the current control. | `bf3b7722` | None, prose |
+| 14 Audit references | Council | `Shell::live_unread`, and the Edit message remark is 01g's. | `bf3b7722` | None, prose |
+| 15 Ring test matched any item | Council | The ring must be on the focused item's bounds. | `3516673e` | `check_rings` in `tests/openers.rs` |
