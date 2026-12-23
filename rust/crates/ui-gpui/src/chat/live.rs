@@ -9,9 +9,11 @@ mod arrivals;
 mod delivery;
 mod jump;
 mod mark;
+mod reading;
 mod reconcile;
 #[cfg(target_os = "linux")]
 mod scheduler;
+mod status;
 #[cfg(test)]
 mod tests;
 pub(super) use delivery::Link;
@@ -25,7 +27,7 @@ pub(crate) struct Connection {
     ours_from_this_device: HashSet<String>,
     next_id: usize,
     head: Option<i64>,
-    reads: HashMap<drafts::DraftKey, arrivals::Reading>,
+    reads: HashMap<drafts::DraftKey, reading::Reading>,
     collapsed: bool,
     // OS window focus. Messages count as read only while it is held.
     active: bool,
@@ -37,7 +39,7 @@ pub(crate) struct Connection {
     stalled: bool,
     blocked: bool,
     stall_epoch: u64,
-    arrivals: arrivals::Batch,
+    arrivals: status::Batch,
     /// The row an Alt+press landed on, until the button is released.
     alt_press: Option<(Tab, usize)>,
 }

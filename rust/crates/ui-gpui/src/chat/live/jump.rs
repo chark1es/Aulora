@@ -1,6 +1,6 @@
 //! The jump control in the status row above the composer, and Esc. Both
 //! are ways back to unread messages the reader has not seen yet.
-use super::arrivals::count_text;
+use super::status::count_text;
 use super::*;
 use crate::chat::timeline::Landing;
 use std::rc::Rc;

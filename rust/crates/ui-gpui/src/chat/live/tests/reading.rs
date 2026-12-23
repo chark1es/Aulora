@@ -153,9 +153,9 @@ fn new_line_outlives_reading_and_moves_with_the_next_run() {
 
 #[test]
 fn count_reads_as_words_and_caps_like_a_badge() {
-    assert_eq!(arrivals::count_text(1), "1 new message");
-    assert_eq!(arrivals::count_text(99), "99 new messages");
-    assert_eq!(arrivals::count_text(100), "99+ new messages");
+    assert_eq!(status::count_text(1), "1 new message");
+    assert_eq!(status::count_text(99), "99 new messages");
+    assert_eq!(status::count_text(100), "99+ new messages");
 }
 
 #[test]
