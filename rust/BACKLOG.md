@@ -35,6 +35,14 @@ the Host prompt only after both desktop captures have stopped.
 the same size outside Xvfb. `run.py --reference` accepted 1440 by 1800, while the
 plan requires 1440 by 900 logical pixels. Nothing checks the 60 Hz refresh.
 
+### The runbook's Python floor is too low for M0b on Windows
+
+[The qualification runbook](README.md#reference-hardware-qualification-runbook)
+asks for Python 3.12.4 on Windows. Before 3.13, Windows' `time.monotonic` ticks
+every 15.6 ms, and [observer.py](m0b/observer.py) times its probes with it, so
+its 1 ms round-trip requirement can't be met. M0b needs Python 3.13 or newer on
+Windows.
+
 ### Clock probes stop after 600 bursts
 
 The desktop probe loop in [evidence.rs](crates/sync/src/evidence.rs) and the
