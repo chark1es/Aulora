@@ -1,10 +1,10 @@
 # Mark unread series on 23 December 2026
 
-Build [`33c4896a`](current.txt) follows the
+Build `33c4896a` follows the
 [capture-digest series](capture-digests.md). It adds Mark unread on a
 message, closes every menu on a second click of its button, and carries
 the fixes from the council review of that branch. The
-[recorded inputs](inputs.txt) differ from `17d219bc` in `crates` only.
+recorded inputs differ from `17d219bc` in `crates` only.
 
 ## Registered series
 
@@ -22,16 +22,19 @@ Every trial was admitted on its first five-second gate sample, at loads of
 - **Theo** completed 3 of 3 attempts, median p95 96.8149 ms. Trial 1
   is the first clean capture at 96.8149 ms.
 
-**This build has a qualifying pair.** Mira trial 1 and Theo trial 1 are
+**This build has a qualifying pair.** Mira trial 1 and Theo trial 1 were
 the retained pair in the top-level sender directories, with trees
-`7f902d51` and `b3f8ee69` recorded in the [ledger](attempts.json). The
+`7f902d51` and `b3f8ee69`, until the [palette-test series](palette-tests.md)
+archived them as [Mira 1](supplemental/33c4896a/mira/1/report.json) and
+[Theo 1](supplemental/33c4896a/theo/1/report.json). The
+[ledger](attempts.json) records all six attempts. The
 `17d219bc` pair is archived as Mira 1 and Theo 1 under
 `supplemental/17d219bc`, in the same commit.
 
 | Sender | Trial | Admitted load | Remote p95 (ms) | Warning / contended intervals | Extra retries | Peak load | Outcome |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| Mira | [1](mira/report.json) | 4.07 | 96.768818 | 0 / 0 | 0 | 5.40 | Retained |
-| Theo | [1](theo/report.json) | 4.23 | 96.8149 | 0 / 0 | 0 | 5.16 | Retained |
+| Mira | [1](supplemental/33c4896a/mira/1/report.json) | 4.07 | 96.768818 | 0 / 0 | 0 | 5.40 | Retained |
+| Theo | [1](supplemental/33c4896a/theo/1/report.json) | 4.23 | 96.8149 | 0 / 0 | 0 | 5.16 | Retained |
 | Mira | [2](supplemental/33c4896a/mira/2/report.json) | 4.03 | 98.637296 | 0 / 0 | 0 | 4.89 | Clean |
 | Theo | [2](supplemental/33c4896a/theo/2/report.json) | 4.32 | 115.564269 | 1 / 1 | 0 | 5.26 | Contended |
 | Mira | [3](supplemental/33c4896a/mira/3/report.json) | 4.73 | 96.142652 | 0 / 0 | 0 | 5.44 | Clean |

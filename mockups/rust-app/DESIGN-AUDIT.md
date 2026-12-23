@@ -1893,7 +1893,7 @@ This is the undo for an accidental Esc, deferred from PR #146. 01g's I-10 now st
 
 `chat/live/tests/read_state/mark.rs` covers the behaviour, `fixtures/controls.txt` lists `liveMessageMenu` and `liveMessageMenuOwn`, `fixtures/focus.txt` ends with the keyboard replay, and `mockups/rust-app/tests/unread.mjs` checks 01g. No screen reader was run: `fixtures/reader.md` has the VoiceOver, NVDA and Orca steps.
 
-Changing `rust/crates` made the recorded M0b series stale. It was recorded again at `33c4896a`, after the council resolution: see the [series note](../../rust/evidence/m0b/mark-unread.md).
+Changing `rust/crates` made the recorded M0b series stale. It was recorded again at `33c4896a`, after the council resolution, and at `f7175447`, after a test fix for macOS: see the [first](../../rust/evidence/m0b/mark-unread.md) and [second](../../rust/evidence/m0b/palette-tests.md) series notes.
 
 ## Design-refiner pass on Mark unread, 23 December 2026
 

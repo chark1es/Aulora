@@ -1,11 +1,18 @@
 # M0b Linux diagnostics · 17–23 December 2026
 
-The [latest registered series](mark-unread.md) covers build `33c4896a`,
-which adds Mark unread and the menu fixes that came with it. Mira trial 1
+The [latest registered series](palette-tests.md) covers build `f7175447`,
+which only changes how four read-state tests open the palette. Mira trial 1
 and Theo trial 1 were clean, so each direction completed 3 of 3 attempts,
 and the two form the retained pair in the top-level sender directories. No
 launch failed before the gate. Strict verification passes with and
-without `--require-retained`. The `17d219bc` pair is archived under
+without `--require-retained`. The `33c4896a` pair is archived under
+`supplemental/33c4896a`.
+
+The [Mark unread series](mark-unread.md) covers build `33c4896a`,
+which adds Mark unread and the menu fixes that came with it. Mira trial 1
+and Theo trial 1 were clean, so each direction completed 3 of 3 attempts,
+and the two formed the retained pair until `f7175447`. No launch failed
+before the gate. The `17d219bc` pair is archived under
 `supplemental/17d219bc`.
 
 The [capture-digest series](capture-digests.md) covers build
@@ -598,15 +605,15 @@ and displays per subscriber. Six observer denials yielded no channel data.
 After each capture, a fresh connection resumed at 999, rejected a negative
 cursor and denied live access and replay after grant revocation.
 
-The retained `33c4896a` [Mira manifest](mira/build.json) and [Theo manifest](theo/build.json)
+The retained `f7175447` [Mira manifest](mira/build.json) and [Theo manifest](theo/build.json)
 bind the sanitized evidence to the same Cargo executable digests. The
-`33c4896a` ledger entries record both directories' Git trees. Verification
+`f7175447` ledger entries record both directories' Git trees. Verification
 requires HEAD to hold those trees. With full history every change to
-either directory must fall within the single span in which `33c4896a`
+either directory must fall within the single span in which `f7175447`
 was current. The [runbook](../../m0b/README.md) describes the rule. Run
 `python -B m0b/provenance.py --build --verify --strict` from rust/ on the capture
 host with full Git history to verify the traces and executables. Adding
-`--require-retained` also passes, since `33c4896a` has its own pair.
+`--require-retained` also passes, since `f7175447` has its own pair.
 These are local diagnostics, so a dedicated runner is still needed for
 Checkpoint B.
 See the [runbook](../../server/README.md) for capture and reference checks.
