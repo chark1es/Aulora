@@ -308,8 +308,9 @@ anything a mockup can't show is listed under "Open items for Rust tests" and bec
                      presses Esc or posts, or none of the marked messages is still loaded. Losing window
                      focus is not leaving. Marking another row moves the
                      start, earlier or later. While the mark holds, the jump control walks down the run: to
-                     the first unread row starting below the view, else to the end if a tall last one still
-                     reaches below, else up to the oldest unread row above, and otherwise it is not offered. On the reader's own messages, pending and failed ones included,
+                     the first unread row reaching below the view, a page at a time through one already at
+                     the top, and only then up to the oldest unread row above. Otherwise it is not offered.
+                     On the reader's own messages, pending and failed ones included,
                      the item is disabled with the description "Only messages from other people can be marked
                      unread", and Alt+click does nothing. The view moves only to keep the reader's place.
                      Focus returns per I-4 (after Alt+click it is where a row click puts it), and then the
