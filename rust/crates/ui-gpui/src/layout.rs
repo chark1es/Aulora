@@ -296,6 +296,8 @@ impl Shell {
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::end_resize))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::end_resize))
+            // First, so its listener runs before any row's.
+            .child(Self::alt_press_watch(cx))
             .child(self.background(body, w, cx))
             .when_some(self.popup.as_ref(), |x, p| x.child(self.overlay(p, w, cx)))
             .child(self.live_region(w, cx))
@@ -310,6 +312,8 @@ impl Shell {
     /// Per-frame work before the views render. Returns the live diagnostic
     /// marker, if any.
     fn begin_frame(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
+        self.dismiss_abandoned_menu(w, cx);
+        self.expect_message_button();
         self.settle_pages(w, cx);
         self.live_frame(w, cx)
     }

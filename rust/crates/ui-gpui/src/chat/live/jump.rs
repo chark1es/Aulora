@@ -1,6 +1,6 @@
 //! The jump control in the status row above the composer, and Esc. Both
 //! are ways back to unread messages the reader has not seen yet.
-use super::arrivals::count_text;
+use super::status::count_text;
 use super::*;
 use crate::chat::timeline::Landing;
 use std::rc::Rc;
@@ -13,9 +13,10 @@ pub(super) const MARKED_READ: &str = "Marked as read";
 /// as a hint after its name.
 pub(super) const ESCAPE_HINT: &str = "Escape marks this conversation as read";
 
-/// Where the jump control goes. It points toward the oldest unread row:
-/// down while that row starts at or below the top of the view, and up
-/// while it starts above.
+/// Which way the jump control goes. Normally it points toward the oldest
+/// unread row: down while that row starts at or below the top of the view,
+/// and up while it starts above. While a manual mark holds, it points down
+/// while an unread row reaches below the view, and up only after that.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Direction {
     Down,
@@ -27,6 +28,9 @@ pub(super) enum Direction {
 pub(super) struct Jump {
     pub(super) direction: Direction,
     pub(super) target: usize,
+    /// Move down one page: the target row is already at the top and reaches
+    /// below the view.
+    page: bool,
     pub(super) count: usize,
 }
 
@@ -83,6 +87,53 @@ impl Timeline {
                 .list
                 .bounds_for_item(index)
                 .is_none_or(|row| row.bottom() > bottom)
+    }
+
+    /// Whether a row's bottom edge is below the viewport. An unmeasured row
+    /// after the top one has not been on screen yet, so its edge is.
+    fn ends_below(&self, index: usize) -> bool {
+        let top = self.list.logical_scroll_top().item_ix;
+        let bottom = self.list.viewport_bounds().bottom();
+        !self.at_end()
+            && self
+                .list
+                .bounds_for_item(index)
+                .map_or(index > top, |row| row.bottom() > bottom)
+    }
+
+    /// Whether landing on a row would raise it: it starts lower than the
+    /// line of context under the top of the view. Half a pixel allows for
+    /// rounding in a row that has just landed.
+    fn below_landing(&self, index: usize) -> bool {
+        let landed = self.list.viewport_bounds().top() + context() + px(0.5);
+        self.list
+            .bounds_for_item(index)
+            .is_none_or(|row| row.top() > landed)
+    }
+
+    /// Where the control goes from the unread rows, in order. Painting reads
+    /// them, so it offers the oldest.
+    fn seek(&self, rows: &[usize]) -> Option<(Direction, usize, bool)> {
+        let (&first, &last) = (rows.first()?, rows.last()?);
+        if self.above(first) {
+            Some((Direction::Up, first, false))
+        } else if self.reaches_below(last) {
+            Some((Direction::Down, first, false))
+        } else {
+            None
+        }
+    }
+
+    /// Painting reads nothing while a mark holds, so the control walks down
+    /// the run and then offers its start. It lands on the next row that
+    /// reaches below the view, or pages through one already at the top, so
+    /// no text is skipped.
+    fn walk(&self, rows: &[usize]) -> Option<(Direction, usize, bool)> {
+        if let Some(&next) = rows.iter().find(|&&row| self.ends_below(row)) {
+            return Some((Direction::Down, next, !self.below_landing(next)));
+        }
+        let &first = rows.first()?;
+        self.above(first).then_some((Direction::Up, first, false))
     }
 
     /// The one way to land on a row, shared by returning, jumping, holding
@@ -149,30 +200,36 @@ impl Shell {
             self.reading()?,
             self.views.timelines.get(&tab)?,
         );
-        let mut rows = read.unread.keys().filter_map(|&seq| live.index_of(seq));
-        let target = rows.next()?;
-        // Rows are in order, so the newest unread row reaches furthest down.
-        let newest = rows.next_back().unwrap_or(target);
-        let direction = if view.above(target) {
-            Direction::Up
-        } else if view.reaches_below(newest) {
-            Direction::Down
+        // Rows are in sequence order.
+        let rows: Vec<_> = read
+            .unread
+            .keys()
+            .filter_map(|&seq| live.index_of(seq))
+            .collect();
+        let (direction, target, page) = if read.holding() {
+            view.walk(&rows)?
         } else {
-            return None;
+            view.seek(&rows)?
         };
         Some(Jump {
             direction,
             target,
+            page,
             count: read.unread.len(),
         })
     }
 
-    /// Lands on the oldest unread row, with the New line above it when it
-    /// starts the run. Only rows that then paint are read. Pressing again
-    /// continues down. Returns the row it moved to.
+    /// Lands on the control's row, with the New line above it when it starts
+    /// the run, or moves a page down. Unless a mark holds, only rows that
+    /// then paint are read, and pressing again continues down. Returns the
+    /// row a keyboard press should focus.
     pub(super) fn jump(&mut self, tab: Tab) -> Option<usize> {
-        let target = self.jump_target(tab)?.target;
-        self.views.timelines.get(&tab)?.land(target);
+        let Jump { target, page, .. } = self.jump_target(tab)?;
+        let view = self.views.timelines.get(&tab)?;
+        if page {
+            return Some(view.page(true, target));
+        }
+        view.land(target);
         Some(target)
     }
 
@@ -232,6 +289,7 @@ impl Shell {
                 lost = Some(tab);
             }
         }
+        lost = self.close_orphaned_menu(w).or(lost);
         lost = lost.or_else(|| {
             self.views.timelines.iter().find_map(|(&tab, view)| {
                 (view.latest.is_focused(w) && self.jump_target(tab).is_none()).then_some(tab)

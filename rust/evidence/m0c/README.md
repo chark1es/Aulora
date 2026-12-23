@@ -6,8 +6,9 @@ This is a single local diagnostic. The three reference Linux + Host runs
 for Checkpoint B are outstanding. See the [runbook](../../m0c/README.md)
 for the tagged source, test-only Better Auth schema extension, local issuer,
 storage and clock details. The source stack installed its dependencies from
-the `v1.9.1` lockfile in a temporary directory. The recording checkout had no
-installed JavaScript dependencies.
+the `v1.9.1` lockfile in a temporary directory. The operator observed that
+the recording checkout had no installed JavaScript dependencies. The archive
+does not prove it.
 
 **Checkpoint B dependency.** In 1.x, better-auth 1.6.33 writes lockout
 fields absent from the @convex-dev/better-auth 0.12.5 schema. This affects

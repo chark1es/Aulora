@@ -247,6 +247,21 @@ fn screenshot_landed_jump() {
     reading::landed_jump(&mut cx, window, &mut script);
 }
 
+#[test]
+#[ignore = "Requires a wgpu adapter. Writes the message menu capture to target/."]
+fn screenshot_message_menu() {
+    let (mut cx, window) = headless();
+    let (client, mut script) = Live::scripted("mira");
+    window
+        .update(&mut cx, |s, _, cx| {
+            s.live = Some(Connection::start(client, cx));
+            s.clear_live(cx);
+        })
+        .unwrap();
+    script.push(Update::Online(true));
+    reading::message_menu(&mut cx, window, &mut script);
+}
+
 fn delivery_history() -> Vec<aulora_sync::Row> {
     vec![
         row(

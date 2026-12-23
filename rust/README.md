@@ -32,12 +32,22 @@ reference procedure. The [Linux diagnostics](evidence/m0b/README.md)
 use two Xvfb screens and cover both directions.
 
 In live Design, duplicate tabs on a server share unread messages and the
-New divider. Each tab keeps its own scroll position. Jump to latest clears
-the count across views. The divider stays until the last visible view leaves
+New divider. Each tab keeps its own scroll position. The control above the
+composer counts unread messages and goes to the oldest one, pointing up or
+down to it. Reading them clears the count in every view. While a manual mark
+holds, it walks down the unread run a view at a time and then offers the way
+back to its start. The divider stays until the last visible view leaves
 Design or another unread run begins. Sending or retrying reveals the queued
 message. Confirmed messages follow server order ahead of the local queue.
 Reconnecting preserves the anchored message when it is still available.
 If the server has dropped it, reading resumes at the first available row.
+
+**Mark unread** is in a live Design message's **More actions** menu, and
+Alt+click (Option+click on macOS) on a message does it directly. That message
+and every later one from other people become unread, with the New line above
+it. They stay unread while on screen until you leave the conversation and
+return, press Esc or post, or none of them is still loaded. Your own messages can't be marked. Read state is
+kept in memory only, so quitting forgets it.
 
 ## Identity-100 migration · M0c
 
@@ -55,7 +65,8 @@ Ridgeline Studio with a 1,000-message Chat view and the read-only Q3 roadmap.
   and choose **Show server list** to toggle the optional column. The feature
   rail stays visible. Channels and direct messages belong to a Chat tab.
 - Tab and Shift+Tab traverse controls. Enter or Space activates an actionable
-  button. F6 and Shift+F6 cycle panes. On macOS, Cmd+Option+Left/Right moves
+  button. In live Design, a message's More actions button opens its menu,
+  which also opens with Down or Up. F6 and Shift+F6 cycle panes. On macOS, Cmd+Option+Left/Right moves
   to the adjacent pane. Mod below means Cmd on macOS and Ctrl elsewhere.
 - Mod+K opens Jump and Mod+T opens New tab. Type to narrow the list, use
   Up/Down, Enter to open or Escape to return. Shift+Enter targets the other
@@ -822,7 +833,7 @@ uses a synthetic AccessKit TextRun with scaled character geometry, directed
 selection and SetTextSelection. It is a single-line left-to-right fixture.
 The optional `cargo test --locked -p aulora-ui-gpui screenshot -- --ignored`
 needs a wgpu adapter and writes `target/gpui-01g-{initial,switcher,server-list}.png`.
-It also writes `target/gpui-m0b-{connecting,delivery,stalled,offline,denied,unread,divider}.png` from a
+It also writes `target/gpui-m0b-{connecting,delivery,stalled,offline,denied,unread,divider,jump,message-menu}.png` from a
 scripted live connection. No server is needed.
 
 ## Assets and notices

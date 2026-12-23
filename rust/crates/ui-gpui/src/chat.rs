@@ -2,6 +2,7 @@ use super::*;
 
 mod channel;
 mod live;
+pub(crate) use live::CANNOT_MARK;
 pub(super) use live::Connection;
 
 pub(super) fn view_id(tab: Tab, name: &'static str) -> SharedString {
@@ -19,6 +20,8 @@ pub(super) use timeline::Timeline;
 /// A message row's top and bottom padding (01g `py-3`). Landing keeps this
 /// and one line of the previous message above the target row.
 const ROW_PADDING: Pixels = px(12.);
+/// The height of the New line and the date rule.
+const RULE_HEIGHT: Pixels = px(t::space(4));
 const PEOPLE: [(&str, &str); 4] = [
     ("mira", "Mira Solen"),
     ("theo", "Theo Park"),
@@ -91,7 +94,7 @@ fn rule(new: bool) -> Div {
             .bg(c(if new { t::ACCENT } else { t::BORDER }))
     };
     row()
-        .h(s(4))
+        .h(RULE_HEIGHT)
         .when(!new, |x| x.mt_4().mb_1())
         .px_6()
         .gap_3()
@@ -186,7 +189,7 @@ fn attachment(info: &Row) -> Control {
         .child(icon("download").mr_2().text_color(c(t::INK)))
         .child(thread::fold(t::CHAT, 3))
 }
-fn actions(i: usize, info: &Row) -> Div {
+fn actions(i: usize, info: &Row, more: Control) -> Div {
     row()
         .absolute()
         .right_0()
@@ -197,7 +200,7 @@ fn actions(i: usize, info: &Row) -> Div {
         .when(i == 997, |x| x.rounded_l(s(1)))
         .child(strip_button(info, "React", "react"))
         .child(strip_button(info, "Reply", "reply"))
-        .child(strip_button(info, "More actions", "more"))
+        .child(more)
 }
 fn strip_button(info: &Row, name: &'static str, glyph: &str) -> Control {
     // The strip is surface 3, so the generic surface 3 hover would vanish.
@@ -418,7 +421,11 @@ impl Shell {
         let i = self.messages[index].id;
         let info = &self.views.timelines[&tab].rows[index];
         let handle = &info.focus;
-        let focused = handle.contains_focused(w, cx);
+        // An open message menu keeps its row's strip in view.
+        let focused = handle.contains_focused(w, cx) || self.menu() == Some(Menu::Message(tab, i));
+        let more = self
+            .live_more_button(tab, i, info)
+            .unwrap_or_else(|| strip_button(info, "More actions", "more"));
         let ring = handle.is_focused(w) && w.last_input_was_keyboard();
         self.message_row(tab, index).child(
             div()
@@ -434,9 +441,10 @@ impl Shell {
                     ])
                 })
                 .child(self.message_content(tab, index, info))
-                .child(actions(i, info).when(!focused, |x| {
+                .child(actions(i, info, more).when(!focused, |x| {
                     x.opacity(0.).group_hover("message", |x| x.opacity(1.))
-                })),
+                }))
+                .map(|x| self.live_alt_click(x, tab, i)),
         )
     }
 }

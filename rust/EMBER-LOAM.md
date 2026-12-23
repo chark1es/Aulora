@@ -13,6 +13,12 @@ captures put it over the title-bar switcher.
 | Server switcher | [Open menu](../mockups/rust-app/shots/gpui-01g-switcher.png) | [Compare switcher](../mockups/rust-app/shots/gpui-01g-switcher-comparison.png) |
 | Show server list | [Server column](../mockups/rust-app/shots/gpui-01g-server-list.png) | [Compare server list](../mockups/rust-app/shots/gpui-01g-server-list-comparison.png) |
 
+Live Design has one more state, from a scripted connection:
+[the message menu](../mockups/rust-app/shots/gpui-m0b-message-menu.png),
+beside the [01g menu](../mockups/rust-app/shots/01g-message-menu.png). The
+01g shot is a keyboard open with its ring. The GPUI capture opens without
+keyboard input, so it has none.
+
 ## Owner-approved amendments of 17 December 2026
 
 - The 32 px close slot contains a 28 × 28 px target with a 4 px inset.
@@ -49,10 +55,10 @@ captures put it over the title-bar switcher.
   rail notches, badge offsets, meeting time, waveform and call control
   spacing differ slightly. Presence dots sit farther inside the portraits.
   In the optional server column the badges sit slightly differently.
-- **Switcher.** The selected row has an inset focus ring and less vertical
-  space. The check, badge, separators, join row and footer sit at slightly
-  different offsets. The panel extends about two pixels lower. The shadow
-  and corner antialiasing differ.
+- **Switcher.** 01g opens with a ring on the selected row. The GPUI capture
+  opens without keyboard input, so it has none. The check, badge,
+  separators, join row and footer sit at slightly different offsets. The
+  shadow and corner antialiasing differ.
 - **Palette and account.** The palette is 600 px wide, starts 72 px down
   and centres beside the rail. Its 48 px query field, group headings,
   36 px options and ruled footer use the reference insets. The shell omits
@@ -102,13 +108,13 @@ All state here is synthetic. A reader pass, a physical IME pass and the
 | I-1 | Focus-in and pointer capture select the pane, rail tile, strip and label. The splitter is independent. | Native announcements need reader testing. The paper selection is a visual sample. |
 | I-2 | Jump shortcuts and focus return from a field, tab or menu. | Selection ownership and link routing require an editable document. |
 | I-3 | The palette’s Insert link result returns focus. The read-only toolbar disables the action. | Link editing and validation require rich text. The composer is a single-line input. |
-| I-4 | Server, account, composer and tab menus with checked states, wrapping arrows, Home, End, type-ahead, Escape and window deactivation. | Status, devices, settings, sign-out and joining servers are fixture entries. Real OS transitions and pointer dismissal still need platform tests. |
+| I-4 | Server, account, composer and tab menus with checked states, wrapping arrows, Home, End, type-ahead, Escape, a second click on the button and window deactivation. | Status, devices, settings, sign-out and joining servers are fixture entries. Real OS transitions and pointer dismissal still need platform tests. |
 | I-5 | One Add to message menu, with focus return. | Upload, Drive sharing and recording require media and transport. |
 | I-6 | Jump and New tab, groups, filtering, modal keyboard routing, mode switches, search transition, tab reuse and creation, history and committed text drafts. | Asynchronous loading, read tracking, search results, rich drafts and durable state need product data and storage. The shell does in-place navigation within Chat. |
 | I-7 | Tab cycling, platform alternatives, visible numbers and final logical tab. | Layout-specific scancodes and remapping need the native shortcut registry. |
 | I-8 | Feature selection follows focus and looks through folded tabs. Modified and middle clicks can create views. | The server has fixture destinations and no durable last-used feature history. |
 | I-9 | Chat owns its directory, filter, visibility preference, overlay and 520 px conversation boundary. | Filter and disclosure state are local to each tab. Restart persistence and the full narrow overlay focus matrix remain open. |
-| I-10 | Three actions per seeded row, hover and focus reveal, virtual scrolling. | Dynamic lane placement at clipped edges needs variable media and font tests. Actions have no transport. |
+| I-10 | Three actions per seeded row, hover and focus reveal, virtual scrolling. In live Design, More actions and Alt+click offer [Mark unread](../mockups/rust-app/DESIGN-AUDIT.md#mark-unread-on-a-message-23-december-2026). Seeded fixture conversations have no read state, so their More actions button still does nothing. | Dynamic lane placement at clipped edges needs variable media and font tests. React and Reply have no transport. Read state is in memory only. A window manager that takes Alt+click leaves the menu as the route. |
 | I-11 | Reserved close slots, All tabs, folded active tab reveal and logical cycling. | Rebound accessible shortcuts require a registry. Focus after closing beside folded tabs needs more edge cases. |
 | I-12 | GPU path between painted adjacent endpoints, clipping and hover or focus rings. | Only the seeded Chat-to-Drive direction is wired. The connector hides during drag and any popup. Reversed or missing views and partial occlusion need a general anchor resolver. |
 | I-13 | Input height and padding clicks focus the composer. | Physical selection and IME geometry remain part of native qualification. |

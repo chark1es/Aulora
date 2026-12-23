@@ -9,7 +9,7 @@ mod input;
 mod layout;
 mod navigation;
 mod overlay;
-use overlay::{Menu, Popup};
+use overlay::{Menu, Opener, Popup};
 mod replay;
 mod splits;
 #[cfg(test)]
@@ -210,7 +210,7 @@ pub struct Shell {
     query: Entity<input::TextInput>,
     search: Entity<input::TextInput>,
     views: Views,
-    openers: HashMap<Menu, FocusHandle>,
+    openers: HashMap<Menu, Opener>,
     server: usize,
     sessions: HashMap<usize, Session>,
     directory_overlay: Option<Tab>,
@@ -262,7 +262,7 @@ impl Shell {
         }
         panes
     }
-    fn menu_handles(cx: &App) -> HashMap<Menu, FocusHandle> {
+    fn menu_handles(cx: &App) -> HashMap<Menu, Opener> {
         [
             Menu::Servers,
             Menu::Elsewhere,
@@ -273,7 +273,7 @@ impl Shell {
             Menu::Tabs(Pane(3)),
         ]
         .into_iter()
-        .map(|m| (m, cx.focus_handle().tab_stop(true)))
+        .map(|m| (m, Opener::new(cx)))
         .collect()
     }
     fn observe_popups(window: &mut Window, cx: &mut Context<Self>) -> Entity<input::TextInput> {

@@ -1,254 +1,7 @@
+//! Arrivals and the displayed conversation: following, returning, window
+//! focus and what each reads.
+use super::reading::Reading;
 use super::*;
-use std::{
-    cell::RefCell,
-    collections::{BTreeMap, HashSet},
-    rc::Rc,
-};
-
-#[derive(Default)]
-pub(in crate::chat) struct Reading {
-    pub(in crate::chat) first: Option<usize>,
-    pub(super) unread: BTreeMap<i64, usize>,
-    showing: bool,
-    // Automatic following is a scroll request, not evidence of presentation.
-    following: BTreeMap<i64, usize>,
-    needs_paint: HashSet<i64>,
-    painted: Rc<RefCell<HashSet<i64>>>,
-    rendered: bool,
-    /// Read through this sequence by the signed-in author posting: the head
-    /// at a local save, or a post from another device. Arrivals at or below
-    /// it are never unread.
-    through: i64,
-    /// The first arrival followed while the window was unfocused. Following
-    /// stops before it would scroll above the viewport, so the reader lands
-    /// on it when focus returns.
-    hold: Option<i64>,
-    /// Following has not applied the hold yet. The row it holds was just
-    /// inserted, so it cannot be one the reader scrolled past.
-    hold_new: bool,
-}
-
-impl Reading {
-    pub(super) fn watch(&self, seq: i64) -> Option<Rc<RefCell<HashSet<i64>>>> {
-        self.needs_paint
-            .contains(&seq)
-            .then(|| self.painted.clone())
-    }
-
-    /// Only a painted message body is evidence that a message was seen, so
-    /// every arrival from others is watched until enough of it paints.
-    fn arrive(&mut self, seq: i64, id: usize, following: bool, active: bool) {
-        if seq <= self.through {
-            return;
-        }
-        self.needs_paint.insert(seq);
-        if following {
-            // Wait one frame before showing a count. Most followed arrivals
-            // paint immediately, but a burst can push them above the mask.
-            self.following.insert(seq, id);
-            self.rendered = false;
-            if !active && self.hold.is_none() {
-                self.hold = Some(seq);
-                self.hold_new = true;
-            }
-        } else {
-            self.unseen(seq, id);
-        }
-    }
-
-    fn unseen(&mut self, seq: i64, id: usize) {
-        let new_run = self.unread.is_empty();
-        self.unread.insert(seq, id);
-        if new_run || self.first.is_none() {
-            self.first = self.unread.values().next().copied();
-        }
-    }
-
-    /// Reading requires window focus. While the window is inactive, paint
-    /// evidence is discarded and followed arrivals become unread. They keep
-    /// their paint watch, so the first focused paint reads the visible ones.
-    /// Scrolling, End and the jump control never read rows by themselves.
-    fn consume(&mut self, active: bool) -> bool {
-        let before = (self.unread.len(), self.first);
-        let painted = std::mem::take(&mut *self.painted.borrow_mut());
-        if active {
-            for seq in painted {
-                self.needs_paint.remove(&seq);
-                self.following.remove(&seq);
-                self.unread.remove(&seq);
-            }
-        }
-        if self.rendered || !self.showing || !active {
-            for (seq, id) in std::mem::take(&mut self.following) {
-                self.unseen(seq, id);
-            }
-        }
-        if self.hold.is_some_and(|seq| {
-            !self.unread.contains_key(&seq) && !self.following.contains_key(&seq)
-        }) {
-            self.hold = None;
-        }
-        before != (self.unread.len(), self.first)
-    }
-
-    /// The signed-in author posted at `seq`. Posting implies the reader has
-    /// caught up on everything before it, including events that arrive late.
-    fn caught_up(&mut self, seq: i64) {
-        if seq <= self.through {
-            return;
-        }
-        self.through = seq;
-        self.unread.retain(|&s, _| s > seq);
-        self.following.retain(|&s, _| s > seq);
-        self.needs_paint.retain(|&s| s > seq);
-        self.hold = self.hold.filter(|&s| s > seq);
-        self.first = self.unread.values().next().copied();
-    }
-
-    pub(super) fn has_unread_state(&self) -> bool {
-        !self.unread.is_empty() || !self.following.is_empty() || self.first.is_some()
-    }
-
-    /// Esc: the reader declares the conversation read. Watched arrivals stop
-    /// waiting for paint and the New line goes until the next run.
-    pub(super) fn mark_read(&mut self) {
-        self.unread.clear();
-        self.following.clear();
-        self.needs_paint.clear();
-        self.hold = None;
-        self.first = None;
-    }
-
-    pub(super) fn retain(&mut self, keep: &HashSet<i64>, messages: &[Message]) {
-        self.unread.retain(|seq, _| keep.contains(seq));
-        self.needs_paint.retain(|seq| keep.contains(seq));
-        self.following.retain(|seq, _| keep.contains(seq));
-        self.hold = self.hold.filter(|seq| keep.contains(seq));
-        if self
-            .first
-            .is_some_and(|id| !messages.iter().any(|m| m.id == id))
-        {
-            self.first = self.unread.values().next().copied();
-        }
-    }
-}
-
-#[derive(Default)]
-pub(super) struct Batch {
-    pending: HashSet<i64>,
-    pub(super) spoken: String,
-    timer: Option<Task<()>>,
-    // A timer acts only while its generation is current, so a cancelled or
-    // emptied batch can never speak early or consume a later batch.
-    pub(super) generation: u64,
-    /// A frame has drawn the current text. "Marked as read" stays until
-    /// one has, so an arrival in the same frame cannot replace it unheard.
-    drawn: bool,
-    /// Esc on the jump control also moved focus. The confirmation waits
-    /// for the frame after the one that draws the focus move, so it reaches
-    /// the screen reader in a later update than the focus change.
-    after_focus: Option<AfterFocus>,
-    /// The batch ended before "Marked as read" was drawn. Its count waits
-    /// in `pending` and is spoken in the frame after the confirmation.
-    deferred: bool,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum AfterFocus {
-    Moving,
-    Drawn,
-}
-
-impl Batch {
-    pub(super) fn retain(&mut self, keep: &HashSet<i64>) {
-        self.pending.retain(|seq| keep.contains(seq));
-        if self.pending.is_empty() {
-            self.stop();
-        }
-    }
-
-    // The wording names only a count, so it is true only for the
-    // conversation in view of a focused window (WCAG 4.1.3).
-    fn cancel(&mut self) {
-        self.pending.clear();
-        self.stop();
-    }
-
-    fn stop(&mut self) {
-        self.timer = None;
-        self.deferred = false;
-        self.generation += 1;
-    }
-
-    /// Esc read every pending arrival, so the status region says that
-    /// instead of their count.
-    pub(super) fn marked_read(&mut self) {
-        self.cancel();
-        self.after_focus = None;
-        self.say(jump::MARKED_READ.into());
-    }
-
-    /// Esc on the jump control: no count is spoken, and the confirmation
-    /// follows the focus move a frame later.
-    pub(super) fn marked_read_after_focus(&mut self) {
-        self.cancel();
-        self.say(String::new());
-        self.after_focus = Some(AfterFocus::Moving);
-    }
-
-    fn say(&mut self, text: String) {
-        self.spoken = text;
-        self.drawn = false;
-    }
-
-    /// Whether the region may change. "Marked as read" must be drawn first,
-    /// including while it waits for a focus move to be drawn.
-    fn replaceable(&self) -> bool {
-        (self.drawn || self.spoken != jump::MARKED_READ) && self.after_focus.is_none()
-    }
-
-    /// Speaks the count of a batch that has ended.
-    fn complete(&mut self) {
-        let count = self.pending.len();
-        self.pending.clear();
-        self.stop();
-        if count > 0 {
-            self.say(count_text(count));
-        }
-    }
-
-    /// Called once per frame, before the status region renders.
-    fn frame(&mut self, w: &mut Window) {
-        match self.after_focus {
-            Some(AfterFocus::Moving) => {
-                self.after_focus = Some(AfterFocus::Drawn);
-                w.request_animation_frame();
-            }
-            Some(AfterFocus::Drawn) => {
-                self.after_focus = None;
-                self.say(jump::MARKED_READ.into());
-            }
-            None => {}
-        }
-        if self.deferred {
-            if self.replaceable() {
-                self.complete();
-            } else {
-                w.request_animation_frame();
-            }
-        }
-        self.drawn = true;
-    }
-}
-
-// Capped like a count badge so a long absence never widens the status row.
-pub(super) fn count_text(count: usize) -> String {
-    match count {
-        1 => "1 new message".into(),
-        2..=99 => format!("{count} new messages"),
-        _ => "99+ new messages".into(),
-    }
-}
 
 impl Timeline {
     fn pinned(&self) -> bool {
@@ -285,13 +38,14 @@ impl Shell {
 
     pub(crate) fn live_frame(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let marker = self.live.as_mut()?.frame(w);
-        self.live.as_mut()?.arrivals.frame(w);
         for view in self.views.timelines.values_mut() {
             view.settle_landing();
             view.tail_focused = view.rows.last().is_some_and(|r| r.focus.is_focused(w));
         }
         self.update_conversation(w);
+        self.release_holds();
         self.keep_focus_on_the_conversation(w, cx);
+        self.live.as_mut()?.arrivals.frame(w, cx);
         // Each view is laid out this frame, so its landing settles in the next.
         let waiting = self.views.timelines.values().map(Timeline::lay_out_landing);
         if waiting.fold(false, |any, one| any | one) {
@@ -308,14 +62,14 @@ impl Shell {
         }
         let width = self.width(w);
         let collapsed = self.columns(width).collapsed(width);
-        let live = self.live.as_mut().unwrap();
-        live.collapsed = collapsed;
-        live.active = live.focused(w);
+        self.live.as_mut().unwrap().collapsed = collapsed;
+        self.set_active(w);
         let showing = self.showing_any();
         let live = self.live.as_mut().unwrap();
         let key = (self.server, DESIGN);
         if !showing {
             live.arrivals.cancel();
+            live.alt_press = None;
         }
         live.reads.entry(key).or_default();
         let active = live.active;
@@ -326,6 +80,10 @@ impl Shell {
                 read.first = None;
                 read.showing = false;
                 read.consume(active);
+            }
+            if !read.showing && visible {
+                // Leaving and returning ends a manual mark.
+                read.marked = None;
             }
             if !read.showing && visible && !read.unread.is_empty() {
                 // Returning with unread messages draws the line above the oldest.
@@ -357,21 +115,45 @@ impl Shell {
 
     /// Called when the OS activates or deactivates the window.
     pub(crate) fn live_activation(&mut self, w: &Window, cx: &mut Context<Self>) {
+        if self.live.is_none() {
+            return;
+        }
+        self.set_active(w);
+        // Repaint so rows on screen when focus returns count as read.
+        cx.notify();
+    }
+
+    /// The conversation can be read only in a focused window that the
+    /// palette does not cover.
+    pub(crate) fn set_active(&mut self, w: &Window) {
+        let covered = self.covered();
         let Some(live) = self.live.as_mut() else {
             return;
         };
-        live.active = live.focused(w);
-        if live.active {
-            // The view already holds the first unseen arrival at the top.
+        let active = live.focused(w) && !covered;
+        if active == std::mem::replace(&mut live.active, active) {
+            return;
+        }
+        if !active {
+            // Nothing is announced for a conversation that is out of view.
+            live.arrivals.cancel();
+            live.alt_press = None;
+            live.drawn_active = false;
+        }
+    }
+
+    /// The first frame of a readable conversation shows the first unseen
+    /// arrival, where following held it, so following may move on after it.
+    /// Until then an arrival polled with the change leaves it in view.
+    fn release_holds(&mut self) {
+        let Some(live) = self.live.as_mut() else {
+            return;
+        };
+        if live.active && !std::mem::replace(&mut live.drawn_active, true) {
             for read in live.reads.values_mut() {
                 read.hold = None;
             }
-        } else {
-            // Nothing is announced while another app has focus.
-            live.arrivals.cancel();
         }
-        // Repaint so rows on screen when focus returns count as read.
-        cx.notify();
     }
 
     pub(super) fn showing_any(&self) -> bool {
@@ -477,6 +259,27 @@ impl Shell {
         cx.notify();
     }
 
+    /// A send or retry was submitted and is waiting for its local save.
+    pub(super) fn submitted(&mut self) {
+        let Some(live) = self.live.as_mut() else {
+            return;
+        };
+        for read in live.reads.values_mut() {
+            read.submitted();
+        }
+    }
+
+    /// A send from this device reads up to the head it had.
+    pub(super) fn sent(&mut self, head: i64, cx: &mut Context<Self>) {
+        let Some(live) = self.live.as_mut() else {
+            return;
+        };
+        for read in live.reads.values_mut() {
+            read.sent(head);
+        }
+        cx.notify();
+    }
+
     pub(super) fn incoming_row(
         &mut self,
         seq: i64,
@@ -493,77 +296,13 @@ impl Shell {
         for (draft, read) in &mut live.reads {
             read.arrive(seq, id, *draft == key && following, active);
         }
-        // A later Esc must change the status region to be spoken again,
-        // but only once a frame has drawn this one.
-        if live.arrivals.spoken == jump::MARKED_READ && live.arrivals.drawn {
+        // A later confirmation must change the status region to be spoken
+        // again, but only once a frame has drawn this one.
+        if live.arrivals.confirming() && live.arrivals.drawn {
             live.arrivals.say(String::new());
         }
         if showing && active {
             live.arrivals.announce(seq, cx);
         }
-    }
-}
-
-impl Batch {
-    fn announce(&mut self, seq: i64, cx: &mut Context<Shell>) {
-        self.pending.insert(seq);
-        if self.timer.is_some() {
-            return;
-        }
-        if self.replaceable() {
-            self.say(String::new());
-        }
-        let generation = self.generation;
-        self.timer = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_secs(1)).await;
-            let _ = this.update(cx, |shell, cx| shell.end_batch(generation, cx));
-        }));
-    }
-}
-
-impl Shell {
-    /// The batch timer. It speaks the count only while the batch that
-    /// started it is current. A cancel or a later batch changes the
-    /// generation, so a stale timer does nothing even if it still runs.
-    pub(super) fn end_batch(&mut self, generation: u64, cx: &mut Context<Self>) {
-        let Some(live) = &mut self.live else {
-            return;
-        };
-        let batch = &mut live.arrivals;
-        if batch.generation != generation {
-            return;
-        }
-        if batch.replaceable() {
-            batch.complete();
-        } else {
-            // "Marked as read" has not been drawn yet. Keep the count for
-            // the frame after it is.
-            batch.timer = None;
-            batch.deferred = true;
-        }
-        cx.notify();
-    }
-
-    pub(crate) fn arrival_status(&self) -> Option<Control> {
-        let message = self.live.as_ref()?.arrivals.spoken.clone();
-        Some(
-            div()
-                .id("live-arrivals")
-                .stable("live-arrivals")
-                .role(Role::Status)
-                .aria_label(message.clone())
-                .aria_value(message)
-                .a11y_synthetic_children(|builder| {
-                    let node = builder.parent_node();
-                    node.set_live(accesskit::Live::Polite);
-                    #[cfg(test)]
-                    {
-                        mirror_id(node);
-                        node.set_role_description(format!("{:?}", node.live().unwrap()));
-                    }
-                })
-                .absolute()
-                .size(px(1.)),
-        )
     }
 }

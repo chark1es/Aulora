@@ -170,8 +170,12 @@ impl Shell {
             .when(
                 self.live.is_some() && self.views.routes[&tab] == DESIGN,
                 |x| {
-                    x.on_key_down(cx.listener(move |this, e: &KeyDownEvent, _, cx| {
-                        if e.keystroke.key == "enter" && !e.keystroke.modifiers.shift {
+                    x.on_key_down(cx.listener(move |this, e: &KeyDownEvent, w, cx| {
+                        // Enter on a button in the composer is that button's.
+                        if e.keystroke.key == "enter"
+                            && !e.keystroke.modifiers.shift
+                            && this.editor(tab).focus_handle(cx).is_focused(w)
+                        {
                             this.send_design(tab, cx);
                         }
                     }))

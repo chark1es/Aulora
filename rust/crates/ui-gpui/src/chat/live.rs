@@ -8,12 +8,16 @@ use std::{
 mod arrivals;
 mod delivery;
 mod jump;
+mod mark;
+mod reading;
 mod reconcile;
 #[cfg(target_os = "linux")]
 mod scheduler;
+mod status;
 #[cfg(test)]
 mod tests;
 pub(super) use delivery::Link;
+pub(crate) use mark::CANNOT_MARK;
 
 pub(crate) struct Connection {
     client: Live,
@@ -23,10 +27,12 @@ pub(crate) struct Connection {
     ours_from_this_device: HashSet<String>,
     next_id: usize,
     head: Option<i64>,
-    reads: HashMap<drafts::DraftKey, arrivals::Reading>,
+    reads: HashMap<drafts::DraftKey, reading::Reading>,
     collapsed: bool,
     // OS window focus. Messages count as read only while it is held.
     active: bool,
+    /// The last frame drew the conversation while it could be read.
+    drawn_active: bool,
     frame: usize,
     diagnostic: bool,
     link: Link,
@@ -35,7 +41,9 @@ pub(crate) struct Connection {
     stalled: bool,
     blocked: bool,
     stall_epoch: u64,
-    arrivals: arrivals::Batch,
+    arrivals: status::Batch,
+    /// The row an Alt+press landed on, until the button is released.
+    alt_press: Option<(Tab, usize)>,
 }
 
 impl Connection {
@@ -74,6 +82,7 @@ impl Connection {
             reads: HashMap::new(),
             collapsed: false,
             active: true,
+            drawn_active: false,
             frame: 0,
             diagnostic,
             link: Link::Connecting,
@@ -83,6 +92,7 @@ impl Connection {
             blocked: false,
             stall_epoch: 0,
             arrivals: Default::default(),
+            alt_press: None,
         }
     }
     /// OS window focus, which reading and announcements require. The Xvfb
@@ -251,6 +261,7 @@ impl Shell {
         live.head = None;
         live.reads.clear();
         live.arrivals = Default::default();
+        live.alt_press = None;
 
         self.messages.clear();
         for (&tab, view) in &mut self.views.timelines {

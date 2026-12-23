@@ -445,4 +445,5 @@ fn feature_and_directory_destinations() {
 }
 
 mod ember;
+pub(crate) mod openers;
 pub(crate) mod reader;

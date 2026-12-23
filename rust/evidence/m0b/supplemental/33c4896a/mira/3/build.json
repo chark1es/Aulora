@@ -1,0 +1,42 @@
+{
+  "commit": "33c4896a84a82c1002a619baedd6516896635799",
+  "binaries": {
+    "aulora-desktop": "af99ad9dbbfe420b6236d8cefc3bc9a14773f67a264be4e214a19d64d142a963",
+    "aulora-server": "8f61e99f0cef8cd74c8e16142a6dad09db6d2301bf3885f2eb23d8342455ad6a"
+  },
+  "evidence": {
+    "activity.csv": "588d6da1584bbd54a32ad6135e228b330b5530c209d99d63f6cabece3914bf66",
+    "backend.csv": "910ae8067182c20d0425366f79823acf7dc0f27fa27fc5891406705e6e42739f",
+    "commits.csv": "6319d35f429a4129bf97548d5922b352081164876112124d6bcbe7951d208810",
+    "database.csv": "a3d5db93eccd93b07e4e2cd8752fec9d36cc97a8735e022e0666889640ccd0aa",
+    "latency.csv": "04b7f0abd8021424948c90f0f4b48875c8dea3e5780f87eb1624d80fbde2393b",
+    "mira-display.csv": "4f48f6e143cedf700805934df1f7f335a66da6d64bb3beaaf36c992f5d4943dd",
+    "mira.csv": "18d273fdca72797f5b8e0b77f3468b58a242e2ef2473cb407e18d48d9547334f",
+    "observer-probes.csv": "616b9b44f88a29f9ff35d868fa009690ede9ced0b4e7957311ed680d54336fdc",
+    "observer.csv": "367fe33e98e4babe7510474d850221febf710836a91dc09771831446bb136d04",
+    "pg-tasks.csv": "5addafd5c5512dd00a77e98b5d160dff28ef6b8b01ab8428900d352148a14418",
+    "postgres.csv": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "proxy.csv": "6890f7c04eab39a300bf97d9fbb0e106a059e442d37a6b122a666a2985f60f79",
+    "server.csv": "b0dbf754a9e00b3a4fdc73aa6b3a10f773551808fdd5c13de2b2668b96357196",
+    "stages.csv": "97ed260fc4ce06f5776023d519a1005f17123d06f8e82660505ba1e18e9cf027",
+    "theo-display.csv": "2aa1b5595cdb3dbae18fc8b6656dfc864b9071e1221920aec276e1353884d28a",
+    "theo.csv": "2b7202ef463dd802bce25a1e034d33274a2a387613cfb576237b74f80b07165d",
+    "report.json": "3de75255850a967bb789bacd381b73ceeb7ec61d15dd971bf623ca0d5fba8c20"
+  },
+  "manifest_sha256": "24806ae364b8c5f1d05f4f6ca3cd6ebd320a91b7d45d0448486c25df51767e92",
+  "environment": {
+    "sample_seconds": 5,
+    "limit_busy_cpus": 1.2,
+    "timeout_seconds": 160,
+    "client_cpus": "0,1",
+    "sampler": "client CPU tick fractions",
+    "docker_gomaxprocs": 1,
+    "xvfb": "private mount namespace",
+    "max_load_per_cpu": 0.5,
+    "host_cpus": 14,
+    "load1": [
+      4.72900390625
+    ],
+    "busy_cpus": 0.32281218823063507
+  }
+}

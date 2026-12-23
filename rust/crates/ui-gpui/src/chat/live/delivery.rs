@@ -94,6 +94,7 @@ impl Shell {
             return self.announce(BUSY, cx);
         }
         self.live.as_mut().unwrap().saving = Some(Saving::Draft(tab, field));
+        self.submitted();
         cx.notify();
     }
 
@@ -122,7 +123,7 @@ impl Shell {
                 let live = self.live.as_mut().unwrap();
                 live.ours_from_this_device.insert(row.id.clone());
                 let head = live.head.unwrap_or_default();
-                self.caught_up(head, cx);
+                self.sent(head, cx);
                 field.update(cx, |f, cx| {
                     if f.content.as_ref() == row.body {
                         f.restore("".into(), cx);
@@ -135,7 +136,7 @@ impl Shell {
                 // A manual retry is a new local save, so it reads what this
                 // device had at retry time, like a first send.
                 let head = self.live.as_ref().unwrap().head.unwrap_or_default();
-                self.caught_up(head, cx);
+                self.sent(head, cx);
                 self.move_retry(&id, row.id);
                 self.reveal_tail(tab);
             }
@@ -190,6 +191,7 @@ impl Shell {
             return self.announce(BUSY, cx);
         }
         live.saving = Some(Saving::Retry(tab));
+        self.submitted();
         // The button leaves with the failed state, so keep focus on its message.
         w.focus(&self.views.timelines[&tab].rows[index].focus, cx);
         cx.notify();

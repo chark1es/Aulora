@@ -1,5 +1,4 @@
 use super::*;
-
 mod paging;
 pub(super) use paging::Paging;
 
@@ -37,6 +36,8 @@ pub(super) struct Landing {
 
 pub(crate) struct Row {
     pub focus: FocusHandle,
+    /// "More actions" in live Design, where it opens the message menu.
+    pub more: Opener,
     pub label: SharedString,
     pub timestamp: SharedString,
     pub base: SharedString,
@@ -71,6 +72,7 @@ impl Row {
         };
         Self {
             focus: cx.focus_handle().tab_stop(true),
+            more: Opener::new(cx),
             label: format!("{}, {}. {}", PEOPLE[msg.author].1, msg.time, msg.body).into(),
             timestamp: timestamp.into(),
             base: base.into(),
@@ -148,6 +150,10 @@ impl Shell {
             "pageup" | "pagedown" => Some(view.page(key.key == "pagedown", index)),
             _ => None,
         };
+        // Up and Down on "More actions" open its menu (I-4).
+        if matches!(key.key.as_str(), "up" | "down") && view.rows[index].more.focus.is_focused(w) {
+            return false;
+        }
         let Some((target, row)) = target.and_then(|t| Some((t, view.rows.get(t)?))) else {
             return false;
         };

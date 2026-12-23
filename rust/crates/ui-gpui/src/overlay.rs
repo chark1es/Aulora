@@ -1,14 +1,96 @@
 use super::*;
 use commands::{modified, primary};
 use navigation::{monogram, title};
-use std::time::{Duration, Instant};
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+use std::{
+    cell::Cell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+/// A menu button: the focus its menu returns to, and where it last painted,
+/// so that a press on it is left to its click.
+pub(super) struct Opener {
+    pub focus: FocusHandle,
+    /// The box inside the border, which places the menu.
+    pub at: Rc<Cell<Bounds<Pixels>>>,
+    /// What of the whole button the last paint left unclipped.
+    pub shown: Rc<Cell<Bounds<Pixels>>>,
+}
+impl Opener {
+    /// The whole button: the recorded box sits inside its 1px border.
+    pub fn outer(&self) -> Bounds<Pixels> {
+        self.at.get().dilate(px(1.))
+    }
+    pub fn new(cx: &App) -> Self {
+        Self {
+            focus: cx.focus_handle().tab_stop(true),
+            at: Default::default(),
+            shown: Default::default(),
+        }
+    }
+}
+/// Records where an opener paints and how much of it shows. A menu placed
+/// from that follows a moved button in the next frame.
+fn record_bounds(opener: &Opener, open: bool) -> impl IntoElement {
+    let (at, shown) = (opener.at.clone(), opener.shown.clone());
+    let record = move |bounds: Bounds<Pixels>, _: &mut Window, _: &mut App| bounds;
+    canvas(record, move |_, bounds, w, _| {
+        shown.set(bounds.dilate(px(1.)).intersect(&w.content_mask().bounds));
+        if at.replace(bounds) != bounds && open {
+            w.request_animation_frame();
+        }
+    })
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+/// Whether a menu item ignores a click or Enter with these modifiers: Alt
+/// and the modifier that is not this platform's primary one.
+fn item_ignores(m: Modifiers) -> bool {
+    let mac = cfg!(target_os = "macos");
+    m.alt || (m.control && mac) || (m.platform && !mac)
+}
+/// Makes `button` open and close `menu` (I-4). Both read the menu when the
+/// press or click happens, not when the button was drawn.
+pub(super) fn menu_button(
+    button: Control,
+    menu: Menu,
+    opener: &Opener,
+    expanded: bool,
+    shell: WeakEntity<Shell>,
+) -> Control {
+    let pressed = shell.clone();
+    button
+        .track_focus(&opener.focus)
+        .aria_expanded(expanded)
+        .a11y_synthetic_children(|b| {
+            let n = b.parent_node();
+            n.set_has_popup(accesskit::HasPopup::Menu);
+            #[cfg(test)]
+            mirror_id(n);
+        })
+        .child(record_bounds(opener, expanded))
+        // While its menu is open, a press neither takes focus from the menu
+        // nor reaches the composer behind, so a drag off changes nothing.
+        .on_any_mouse_down(move |_, _, cx| {
+            if pressed.read_with(cx, |s, _| s.menu()).ok() == Some(Some(menu)) {
+                cx.stop_propagation()
+            }
+        })
+        .on_click(move |_, w, cx| {
+            let _ = shell.update(cx, |shell, cx| shell.toggle_menu(menu, w, cx));
+        })
+}
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(super) enum Menu {
     Servers,
     Elsewhere,
     Account,
     Tabs(Pane),
     Compose(Tab),
+    /// A live Design row's "More actions", by view and message.
+    Message(Tab, usize),
 }
 #[derive(Clone, Copy)]
 enum Action {
@@ -20,6 +102,7 @@ enum Action {
     Link,
     Jump,
     Setting,
+    Unread,
     Fixture,
 }
 #[derive(Clone, Copy)]
@@ -96,30 +179,45 @@ fn menu_name(menu: Menu) -> &'static str {
         Menu::Account => "Account",
         Menu::Tabs(_) => "All tabs",
         Menu::Compose(_) => "Add to message",
+        Menu::Message(..) => "Message actions",
     }
 }
 impl Shell {
     pub(super) fn menu(&self) -> Option<Menu> {
         self.popup.as_ref()?.menu
     }
+    /// The button a menu opens from and returns focus to.
+    pub(super) fn opener_of(&self, menu: Menu) -> Option<&Opener> {
+        match menu {
+            Menu::Message(tab, id) => self.message_row_of(tab, id).map(|row| &row.more),
+            _ => self.openers.get(&menu),
+        }
+    }
+    /// The menu whose button has focus.
+    pub(super) fn focused_opener(&self, w: &Window) -> Option<Menu> {
+        let opener = self.openers.iter().find(|(_, o)| o.focus.is_focused(w));
+        opener
+            .map(|(&menu, _)| menu)
+            .or_else(|| self.focused_message_menu(w))
+    }
+    /// Whether a press lands on the button of `menu`, so is not outside it.
+    fn on_opener(&self, menu: Menu, at: Point<Pixels>, w: &Window) -> bool {
+        self.opener_of(menu).is_some_and(|o| {
+            let shown = o.shown.get();
+            o.focus.is_rendered(w) && !shown.is_empty() && shown.contains(&at)
+        })
+    }
     pub(super) fn opener(&self, button: Control, menu: Menu, cx: &Context<Self>) -> Control {
         let expanded = self.menu() == Some(menu);
-        button
-            .track_focus(&self.openers[&menu])
-            .aria_expanded(expanded)
-            .a11y_synthetic_children(|b| {
-                let n = b.parent_node();
-                n.set_has_popup(accesskit::HasPopup::Menu);
-                #[cfg(test)]
-                mirror_id(n);
-            })
-            .on_click(cx.listener(move |this, _, w, cx| {
-                if expanded {
-                    this.dismiss(w, cx)
-                } else {
-                    this.open_menu(menu, None, w, cx)
-                }
-            }))
+        let opener = &self.openers[&menu];
+        menu_button(button, menu, opener, expanded, cx.weak_entity())
+    }
+    fn toggle_menu(&mut self, menu: Menu, w: &mut Window, cx: &mut Context<Self>) {
+        if self.menu() == Some(menu) {
+            self.dismiss(w, cx)
+        } else {
+            self.open_menu(menu, None, w, cx)
+        }
     }
     fn account_items() -> Vec<Item> {
         use self::Action::*;
@@ -167,6 +265,7 @@ impl Shell {
             ]
             .map(|n| Item::new(n, Fixture))
             .into(),
+            Menu::Message(..) => vec![Item::new("Mark unread", Unread)],
             Menu::Tabs(p) => self
                 .workspace
                 .root()
@@ -216,8 +315,15 @@ impl Shell {
         items.retain(|item| item.label.to_lowercase().contains(&q));
         items
     }
+    /// Every open and close of the palette or a menu comes through here, so
+    /// that what can be read changes with it and not a frame later.
+    pub(super) fn set_popup(&mut self, popup: Option<Popup>, w: &Window) -> Option<Popup> {
+        let old = std::mem::replace(&mut self.popup, popup);
+        self.set_active(w);
+        old
+    }
     pub(super) fn dismiss(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(p) = self.popup.take() {
+        if let Some(p) = self.set_popup(None, w) {
             if p.origin.is_rendered(w) {
                 w.focus(&p.origin, cx)
             } else {
@@ -225,6 +331,21 @@ impl Shell {
             }
             cx.notify()
         }
+    }
+    /// Focus that an assistive technology moved out of an open menu and its
+    /// button dismisses it, and stays where it went (I-4).
+    pub(super) fn dismiss_abandoned_menu(&mut self, w: &Window, cx: &App) {
+        let Some(p) = self.popup.as_ref().filter(|p| p.menu.is_some()) else {
+            return;
+        };
+        let inside = |f: FocusHandle| f == p.origin || p.handles.contains(&f);
+        if w.focused(cx).is_some_and(|f| !inside(f)) {
+            self.set_popup(None, w);
+        }
+    }
+    /// Whether the palette covers everything behind it.
+    pub(super) fn covered(&self) -> bool {
+        self.popup.is_some() && self.menu().is_none()
     }
     pub(super) fn open_menu(
         &mut self,
@@ -244,28 +365,32 @@ impl Shell {
                 let l = self.workspace.root().leaf(p).unwrap();
                 l.tabs().iter().position(|t| *t == l.active()).unwrap()
             }
-            Menu::Compose(_) => 0,
+            Menu::Compose(_) | Menu::Message(..) => 0,
         };
         let index = last.map_or(selected, |last| if last { count - 1 } else { 0 });
+        let Some(origin) = self.opener_of(menu).map(|o| o.focus.clone()) else {
+            return;
+        };
         let handles: Vec<_> = (0..count).map(|_| cx.focus_handle()).collect();
         w.focus(&handles[index], cx);
-        self.popup = Some(Popup {
+        let popup = Popup {
             menu: Some(menu),
             new: false,
-            origin: self.openers[&menu].clone(),
+            origin,
             index,
             handles,
             prefix: String::new(),
             last: Instant::now(),
-        });
+        };
+        self.set_popup(Some(popup), w);
         cx.notify()
     }
     pub(super) fn palette(&mut self, new: bool, w: &mut Window, cx: &mut Context<Self>) {
         let switching = self.popup.is_some() && self.menu().is_none();
         let origin = self
             .popup
-            .take()
-            .map(|p| p.origin)
+            .as_ref()
+            .map(|p| p.origin.clone())
             .or_else(|| w.focused(cx))
             .unwrap_or_else(|| self.target(self.workspace.current().active(), cx));
         self.query.update(cx, |f, cx| {
@@ -281,7 +406,7 @@ impl Shell {
             }
             .into()
         });
-        self.popup = Some(Popup {
+        let popup = Popup {
             menu: None,
             new,
             origin,
@@ -289,20 +414,23 @@ impl Shell {
             handles: vec![],
             prefix: String::new(),
             last: Instant::now(),
-        });
+        };
+        self.set_popup(Some(popup), w);
         w.focus(&self.query.focus_handle(cx), cx);
         cx.notify()
     }
     fn choose(&mut self, item: Item, m: Modifiers, w: &mut Window, cx: &mut Context<Self>) {
         let Some(p) = &self.popup else { return };
-        if m.alt
-            || (m.control && cfg!(target_os = "macos"))
-            || (m.platform && !cfg!(target_os = "macos"))
-        {
+        if item_ignores(m) {
             return;
         }
         let new = p.new || primary(m);
-        let compose = matches!(p.menu, Some(Menu::Compose(_)));
+        let menu = p.menu;
+        let compose = matches!(menu, Some(Menu::Compose(_)));
+        // A disabled item keeps its menu open.
+        if menu.is_some_and(|menu| self.disabled(menu)) {
+            return;
+        }
         self.dismiss(w, cx);
         match item.action {
             Action::Jump => self.palette(false, w, cx),
@@ -315,6 +443,11 @@ impl Shell {
             Action::Route(t) => self.visit(t, false, new, m.shift, w, cx),
             Action::Cycle(prev) => self.cycle(prev, w, cx),
             Action::Search => w.focus(&self.search.focus_handle(cx), cx),
+            Action::Unread => {
+                if let Some(Menu::Message(tab, id)) = menu {
+                    self.mark_unread(tab, id, cx);
+                }
+            }
             Action::Fixture if compose => {
                 w.focus(&self.target(self.workspace.current().active(), cx), cx)
             }
@@ -379,3 +512,5 @@ impl Shell {
     }
 }
 mod render;
+#[cfg(test)]
+pub(crate) use render::TEST_RING;

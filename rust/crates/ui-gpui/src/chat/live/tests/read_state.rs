@@ -5,12 +5,17 @@ use super::*;
 
 mod announcements;
 mod focus;
+mod held;
 mod jump;
+mod mark;
 mod own_posts;
 mod paging;
 mod returning;
 mod semantics;
 mod share;
+mod speech;
+mod stranded;
+mod walk;
 mod window_focus;
 
 impl Rig {

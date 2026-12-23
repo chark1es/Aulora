@@ -112,7 +112,9 @@ Inspect the full declared background and popup in each state. Right All
 tabs uses the Roadmap background with the right pane focused. Open the
 title-bar server switcher, the other-servers chip (elsewhere),
 Eli Rowan's account menu, Add to message and All tabs in each pane. Check
-the opener changes to expanded and returns to collapsed after Escape.
+the opener changes to expanded and returns to collapsed after Escape, and
+after activating it again, by pointer or with the reader, with focus left on
+it.
 Check the menu name and the checked item. Up and Down wrap, Home and End
 reach the boundaries, and Escape returns to the opener. In the switcher,
 press N to select North Bay. Enter switches to it. Fixture entries such
@@ -192,6 +194,34 @@ with VoiceOver on a Mac. Each must speak the composer first and then
 the focus announcement does not cut it off. Also press Esc in the
 composer just as a message from someone else arrives. “Marked as read” is
 still spoken, and the arrival count follows about a second later.
+
+### Live Mark unread
+
+The scripted live tests cover these first. [controls.txt](controls.txt)
+lists the menu as `liveMessageMenu` and `liveMessageMenuOwn`, and
+[focus.txt](focus.txt) ends with the keyboard replay. In a live Design
+conversation with no unread messages, Shift+Tab from the composer reaches
+the newest message's More actions button. With the newest message from
+someone else, expect a button named “More actions”, with a menu, collapsed.
+Press Enter. Expect the “Message actions” menu with focus on “Mark unread”.
+Press Enter again.
+
+With VoiceOver, NVDA, Narrator and Orca, each must speak the More actions
+button first and then “Marked as unread”, once. The New line appears above the
+message, and the message's name now starts “New messages.” when you move
+to it. It stays unread while it is on screen.
+
+On your own message, open the same menu. The reader must say that Mark
+unread is unavailable, or disabled, and give the description “Only messages
+from other people can be marked unread”. Narrator must speak that
+description after “Mark unread, unavailable” or “dimmed”. Enter and Space
+leave the menu open. Escape returns to the button. Down and Up on More actions open the
+menu, as on the other menu buttons.
+
+Then Alt+click (Option+click on a Mac) a message from someone else. Focus
+goes to the message, and the reader speaks its name before “Marked as
+unread”. On Linux, note whether the window manager takes Alt+click to move
+the window. If it does, the menu is the remaining route.
 
 ### Live events
 

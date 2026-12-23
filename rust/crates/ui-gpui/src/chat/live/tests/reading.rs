@@ -153,9 +153,9 @@ fn new_line_outlives_reading_and_moves_with_the_next_run() {
 
 #[test]
 fn count_reads_as_words_and_caps_like_a_badge() {
-    assert_eq!(arrivals::count_text(1), "1 new message");
-    assert_eq!(arrivals::count_text(99), "99 new messages");
-    assert_eq!(arrivals::count_text(100), "99+ new messages");
+    assert_eq!(status::count_text(1), "1 new message");
+    assert_eq!(status::count_text(99), "99 new messages");
+    assert_eq!(status::count_text(100), "99+ new messages");
 }
 
 #[test]
@@ -234,6 +234,24 @@ pub(super) fn landed_jump(
     capture(cx, window, "jump", &mut |s| {
         s.jump(DESIGN);
     });
+}
+
+/// "More actions" open on the newest message from another person.
+pub(super) fn message_menu(
+    cx: &mut HeadlessAppContext,
+    window: WindowHandle<Shell>,
+    script: &mut aulora_sync::Script,
+) {
+    script.push(Update::Reset(history()));
+    // Paint once, so the menu knows where its button is.
+    capture(cx, window, "message-menu", &mut |_| {});
+    window
+        .update(cx, |s, w, cx| {
+            let id = s.messages.last().unwrap().id;
+            s.open_menu(Menu::Message(DESIGN, id), None, w, cx);
+        })
+        .unwrap();
+    capture(cx, window, "message-menu", &mut |_| {});
 }
 
 #[test]
