@@ -9,6 +9,57 @@ on reference hardware with and without background load. Evaluate coalescing
 message inserts per frame, raising render priority and using GPU rendering
 on real hardware in place of the software renderer.
 
+## Checkpoint B harness problems
+
+Found while building the [session runner](checkpoint_b/README.md). The files are
+M0b inputs, so fix them with the next recording. The runner works around all
+four without changing them.
+
+### Checkpoint B runbook debug server
+
+[Step 2 of the owner runs](server/README.md#owner-runs-for-checkpoint-b) starts
+`target/debug/aulora-server`. The plan requires release builds.
+
+### Checkpoint B runbook Host prompt
+
+Step 4 and the prompt in [hardware.py](m0b/hardware.py) say to answer the Host
+prompt after 1,000 deliveries and acks. That closes the ingress while both
+desktops are still capturing. They log `disconnect` and the reducer rejects the
+run with `trace interrupted`. Reproduced by starting the Host and one desktop and
+pressing Enter: the desktop log went from no `disconnect` lines to four. Answer
+the Host prompt only after both desktop captures have stopped.
+
+### Reference reducer does not check the window or refresh rate
+
+`viewport` in [reduce.py](m0b/reduce.py) only requires both desktops to report
+the same size outside Xvfb. `run.py --reference` accepted 1440 by 1800, while the
+plan requires 1440 by 900 logical pixels. Nothing checks the 60 Hz refresh.
+
+### The runbook's Python floor is too low for M0b on Windows
+
+[The qualification runbook](README.md#reference-hardware-qualification-runbook)
+asks for Python 3.12.4 on Windows. Before 3.13, Windows' `time.monotonic` ticks
+every 15.6 ms, and [observer.py](m0b/observer.py) times its probes with it, so
+its 1 ms round-trip requirement can't be met. M0b needs Python 3.13 or newer on
+Windows.
+
+### Checkpoint B runner: Windows process ownership
+
+The [session runner](checkpoint_b/README.md) stops Windows processes with
+`taskkill`. Owning them in a job object would guarantee none survives it.
+
+### Checkpoint B runner: abandoned temporary copies
+
+A Host killed while judging leaves a temporary copy that someone could reduce by
+hand. It is labelled `NOT-EVIDENCE.txt` and removed when the Host next starts,
+but nothing stops it being reduced before then.
+
+### Clock probes stop after 600 bursts
+
+The desktop probe loop in [evidence.rs](crates/sync/src/evidence.rs) and the
+observer's in [observer.py](m0b/observer.py) end after 600 bursts, about ten
+minutes. A hand-timed run that takes longer loses its final bursts.
+
 ## Evidence-tooling hardening (non-blocking)
 
 Record further parser strictness findings outside the [honest-operator threat

@@ -30,6 +30,7 @@ unset for every M0a run. The [server runbook](server/README.md) covers
 the opt-in synthetic composer, Linux harness, D11 and six-direction
 reference procedure. The [Linux diagnostics](evidence/m0b/README.md)
 use two Xvfb screens and cover both directions.
+The [Checkpoint B session runner](checkpoint_b/README.md) automates the six-direction runs.
 
 In live Design, duplicate tabs on a server share unread messages and the
 New divider. Each tab keeps its own scroll position. The control above the

@@ -408,6 +408,7 @@ M0d and M0f each now require only Checkpoint B. Collect live implementation resu
 ### M0 work packages
 
 Use these reference machines or record and rebaseline any substitution before testing.
+The [Checkpoint B session runner](../../rust/checkpoint_b/README.md) runs M0b across them and records substitutions.
 
 - **Mac** · [MacBook Air M2](https://support.apple.com/en-us/111867), 16 GiB, macOS 15.
 - **Win** · [ThinkPad T14 Gen 3](https://psref.lenovo.com/Detail/ThinkPad/ThinkPad_T14_Gen_3_AMD?M=21CF000BUS), Ryzen 5 PRO 6650U, 16 GiB, Windows 11.
