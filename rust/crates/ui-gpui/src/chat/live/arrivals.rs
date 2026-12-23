@@ -137,10 +137,7 @@ impl Reading {
     }
 
     pub(super) fn has_unread_state(&self) -> bool {
-        !self.unread.is_empty()
-            || !self.following.is_empty()
-            || self.first.is_some()
-            || self.marked.is_some()
+        !self.unread.is_empty() || !self.following.is_empty() || self.first.is_some()
     }
 
     /// Esc: the reader declares the conversation read. Watched arrivals stop
@@ -158,6 +155,11 @@ impl Reading {
         self.unread.retain(|seq, _| keep.contains(seq));
         self.needs_paint.retain(|seq| keep.contains(seq));
         self.following.retain(|seq, _| keep.contains(seq));
+        // With the whole marked run gone, nothing shows why painted rows
+        // would stay unread, so the mark ends.
+        if self.unread.is_empty() && self.following.is_empty() {
+            self.marked = None;
+        }
         self.hold = self.hold.filter(|seq| keep.contains(seq));
         if self
             .first

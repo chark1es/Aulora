@@ -43,7 +43,7 @@ If the server has dropped it, reading resumes at the first available row.
 Alt+click (Option+click on macOS) on a message does it directly. That message
 and every later one from other people become unread, with the New line above
 it. They stay unread while on screen until you leave the conversation and
-return, press Esc or post. Your own messages can't be marked. Read state is
+return, press Esc or post, or none of them is still loaded. Your own messages can't be marked. Read state is
 kept in memory only, so quitting forgets it.
 
 ## Identity-100 migration · M0c

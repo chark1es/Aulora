@@ -27,7 +27,7 @@ impl Rig {
     /// Opens the menu from the keyboard, on the row at `index` of a view.
     fn open_menu_at(&mut self, tab: Tab, index: usize) {
         self.shell.update_in(&mut self.cx, |s, w, cx| {
-            w.focus(&s.views.timelines[&tab].rows[index].more, cx)
+            w.focus(&s.views.timelines[&tab].rows[index].more.focus, cx)
         });
         self.paint();
         self.press("enter");
@@ -68,7 +68,7 @@ impl Rig {
     /// Where the "More actions" button of the row at `seq` painted.
     fn more_button(&mut self, seq: i64) -> Bounds<Pixels> {
         let index = self.index(seq);
-        self.read(|s| s.views.timelines[&DESIGN].rows[index].more_at.get())
+        self.read(|s| s.views.timelines[&DESIGN].rows[index].more.at.get())
     }
 
     fn menu_open(&mut self) -> bool {
@@ -316,6 +316,14 @@ fn the_button_toggles_its_menu_and_arrows_open_it() {
     assert!(rig.unread().is_empty());
 }
 
+#[test]
+fn a_second_click_closes_the_message_menu_as_it_does_every_menu() {
+    let mut rig = at_end();
+    let menu = Menu::Message(DESIGN, rig.message_id(20));
+    crate::tests::openers::check_opener(&mut rig.cx, &rig.shell, menu, Menu::Account);
+    assert!(rig.unread().is_empty());
+}
+
 fn live_arrivals(rig: &mut Rig) -> (String, String) {
     let tree = crate::tests::tree(&mut rig.cx);
     let focus = tree["nodes"][tree["gpui_focus"].as_str().unwrap()]["aria"]["tooltip"].clone();
@@ -409,10 +417,24 @@ fn a_snapshot_without_the_marked_row_keeps_the_rest_of_the_run() {
     assert_eq!(rig.unread(), [22, 24]);
     let id = rig.message_id(22);
     assert_eq!(rig.first_new(), Some(id));
-    // Even with the whole run gone, later rows are not read by painting.
+}
+
+#[test]
+fn a_mark_whose_whole_run_is_dropped_ends() {
+    let mut rig = at_end();
+    rig.mark(20);
+    // Only the reader's own row at 21 survives.
     rig.push(Update::Reset(history()[20..21].to_vec()));
+    rig.paint();
+    assert!(rig.unread().is_empty());
+    assert_eq!(rig.first_new(), None);
+    // Esc has nothing to clear, so it goes on to whatever else wants it.
+    assert!(
+        !rig.shell
+            .update_in(&mut rig.cx, |s, w, cx| s.escape_marks_read(w, cx))
+    );
     rig.painted_arrival(25);
-    assert_eq!(rig.unread(), [25]);
+    assert!(rig.unread().is_empty());
 }
 
 #[test]

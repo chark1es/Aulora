@@ -32,8 +32,7 @@ impl Shell {
             .insert(tab, cx.focus_handle().tab_stop(true));
         self.views.routes.insert(tab, route);
         if feature(route) == DESIGN {
-            self.openers
-                .insert(Menu::Compose(tab), cx.focus_handle().tab_stop(true));
+            self.openers.insert(Menu::Compose(tab), Opener::new(cx));
             let filter = input::field(cx, "filter", "Find a conversation");
             filter.update(cx, |f, _| f.id = chat::view_id(tab, "filter"));
             cx.observe(&filter, |_, _, cx| cx.notify()).detach();

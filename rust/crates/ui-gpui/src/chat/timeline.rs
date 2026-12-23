@@ -1,6 +1,4 @@
 use super::*;
-use std::{cell::Cell, rc::Rc};
-
 mod paging;
 pub(super) use paging::Paging;
 
@@ -39,9 +37,7 @@ pub(super) struct Landing {
 pub(crate) struct Row {
     pub focus: FocusHandle,
     /// "More actions" in live Design, where it opens the message menu.
-    pub more: FocusHandle,
-    /// Where that button last painted, so the menu opens beside it.
-    pub more_at: Rc<Cell<Bounds<Pixels>>>,
+    pub more: Opener,
     pub label: SharedString,
     pub timestamp: SharedString,
     pub base: SharedString,
@@ -76,8 +72,7 @@ impl Row {
         };
         Self {
             focus: cx.focus_handle().tab_stop(true),
-            more: cx.focus_handle().tab_stop(true),
-            more_at: Default::default(),
+            more: Opener::new(cx),
             label: format!("{}, {}. {}", PEOPLE[msg.author].1, msg.time, msg.body).into(),
             timestamp: timestamp.into(),
             base: base.into(),
@@ -156,7 +151,7 @@ impl Shell {
             _ => None,
         };
         // Up and Down on "More actions" open its menu (I-4).
-        if matches!(key.key.as_str(), "up" | "down") && view.rows[index].more.is_focused(w) {
+        if matches!(key.key.as_str(), "up" | "down") && view.rows[index].more.focus.is_focused(w) {
             return false;
         }
         let Some((target, row)) = target.and_then(|t| Some((t, view.rows.get(t)?))) else {

@@ -1,8 +1,73 @@
 use super::*;
 use commands::{modified, primary};
 use navigation::{monogram, title};
-use std::time::{Duration, Instant};
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+use std::{
+    cell::Cell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+/// A menu button: the focus its menu returns to, and where it last painted,
+/// so that a press on it is left to its click.
+pub(super) struct Opener {
+    pub focus: FocusHandle,
+    pub at: Rc<Cell<Bounds<Pixels>>>,
+}
+impl Opener {
+    pub fn new(cx: &App) -> Self {
+        Self {
+            focus: cx.focus_handle().tab_stop(true),
+            at: Default::default(),
+        }
+    }
+}
+/// Records where an opener paints, over its border too. A menu placed from
+/// that follows a moved button in the next frame.
+fn record_bounds(at: Rc<Cell<Bounds<Pixels>>>, open: bool) -> impl IntoElement {
+    let record = move |bounds, _: &mut Window, _: &mut App| at.replace(bounds) != bounds && open;
+    canvas(record, |_, moved, w, _| {
+        if moved {
+            w.request_animation_frame();
+        }
+    })
+    .absolute()
+    .top(-px(1.))
+    .right(-px(1.))
+    .bottom(-px(1.))
+    .left(-px(1.))
+}
+/// Makes `button` open and close `menu` (I-4). Both read the menu when the
+/// press or click happens, not when the button was drawn.
+pub(super) fn menu_button(
+    button: Control,
+    menu: Menu,
+    opener: &Opener,
+    expanded: bool,
+    shell: WeakEntity<Shell>,
+) -> Control {
+    let pressed = shell.clone();
+    button
+        .track_focus(&opener.focus)
+        .aria_expanded(expanded)
+        .a11y_synthetic_children(|b| {
+            let n = b.parent_node();
+            n.set_has_popup(accesskit::HasPopup::Menu);
+            #[cfg(test)]
+            mirror_id(n);
+        })
+        .child(record_bounds(opener.at.clone(), expanded))
+        // While its menu is open, a press neither takes focus from the menu
+        // nor reaches the composer behind, so a drag off changes nothing.
+        .on_any_mouse_down(move |_, _, cx| {
+            if pressed.read_with(cx, |s, _| s.menu()).ok() == Some(Some(menu)) {
+                cx.stop_propagation()
+            }
+        })
+        .on_click(move |_, w, cx| {
+            let _ = shell.update(cx, |shell, cx| shell.toggle_menu(menu, w, cx));
+        })
+}
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(super) enum Menu {
     Servers,
     Elsewhere,
@@ -107,37 +172,35 @@ impl Shell {
         self.popup.as_ref()?.menu
     }
     /// The button a menu opens from and returns focus to.
-    fn origin_of(&self, menu: Menu) -> Option<FocusHandle> {
+    pub(super) fn opener_of(&self, menu: Menu) -> Option<&Opener> {
         match menu {
-            Menu::Message(tab, id) => self.message_row_of(tab, id).map(|row| row.more.clone()),
-            _ => self.openers.get(&menu).cloned(),
+            Menu::Message(tab, id) => self.message_row_of(tab, id).map(|row| &row.more),
+            _ => self.openers.get(&menu),
         }
     }
     /// The menu whose button has focus.
     pub(super) fn focused_opener(&self, w: &Window) -> Option<Menu> {
-        let opener = self.openers.iter().find(|(_, h)| h.is_focused(w));
+        let opener = self.openers.iter().find(|(_, o)| o.focus.is_focused(w));
         opener
             .map(|(&menu, _)| menu)
             .or_else(|| self.focused_message_menu(w))
     }
+    /// Whether a press lands on the button of `menu`, so is not outside it.
+    fn on_opener(&self, menu: Menu, at: Point<Pixels>, w: &Window) -> bool {
+        self.opener_of(menu)
+            .is_some_and(|o| o.focus.is_rendered(w) && o.at.get().contains(&at))
+    }
     pub(super) fn opener(&self, button: Control, menu: Menu, cx: &Context<Self>) -> Control {
         let expanded = self.menu() == Some(menu);
-        button
-            .track_focus(&self.openers[&menu])
-            .aria_expanded(expanded)
-            .a11y_synthetic_children(|b| {
-                let n = b.parent_node();
-                n.set_has_popup(accesskit::HasPopup::Menu);
-                #[cfg(test)]
-                mirror_id(n);
-            })
-            .on_click(cx.listener(move |this, _, w, cx| {
-                if expanded {
-                    this.dismiss(w, cx)
-                } else {
-                    this.open_menu(menu, None, w, cx)
-                }
-            }))
+        let opener = &self.openers[&menu];
+        menu_button(button, menu, opener, expanded, cx.weak_entity())
+    }
+    fn toggle_menu(&mut self, menu: Menu, w: &mut Window, cx: &mut Context<Self>) {
+        if self.menu() == Some(menu) {
+            self.dismiss(w, cx)
+        } else {
+            self.open_menu(menu, None, w, cx)
+        }
     }
     fn account_items() -> Vec<Item> {
         use self::Action::*;
@@ -266,7 +329,7 @@ impl Shell {
             Menu::Compose(_) | Menu::Message(..) => 0,
         };
         let index = last.map_or(selected, |last| if last { count - 1 } else { 0 });
-        let Some(origin) = self.origin_of(menu) else {
+        let Some(origin) = self.opener_of(menu).map(|o| o.focus.clone()) else {
             return;
         };
         let handles: Vec<_> = (0..count).map(|_| cx.focus_handle()).collect();

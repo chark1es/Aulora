@@ -112,7 +112,9 @@ Inspect the full declared background and popup in each state. Right All
 tabs uses the Roadmap background with the right pane focused. Open the
 title-bar server switcher, the other-servers chip (elsewhere),
 Eli Rowan's account menu, Add to message and All tabs in each pane. Check
-the opener changes to expanded and returns to collapsed after Escape.
+the opener changes to expanded and returns to collapsed after Escape, and
+after activating it again, by pointer or with the reader, with focus left on
+it.
 Check the menu name and the checked item. Up and Down wrap, Home and End
 reach the boundaries, and Escape returns to the opener. In the switcher,
 press N to select North Bay. Enter switches to it. Fixture entries such

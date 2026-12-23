@@ -1871,7 +1871,7 @@ This is the undo for an accidental Esc, deferred from PR #146. 01g's I-10 now st
 ### What was decided
 
 - **Entry points.** The row's existing More actions button opens an I-4 menu, "Message actions", with one item, Mark unread. Alt+click on a row does it directly. A control in the row keeps its own Alt+click. No control is added to the row and no shortcut is bound.
-- **Effect.** The chosen message and every later message from other people become unread, with the New line above the chosen one. Painting reads nothing in that conversation until the reader leaves it and returns, presses Esc or sends. Losing window focus is not leaving. Marking another row moves the start.
+- **Effect.** The chosen message and every later message from other people become unread, with the New line above the chosen one. Painting reads nothing in that conversation until the reader leaves it and returns, presses Esc or sends, or a snapshot drops every message in the run. Losing window focus is not leaving. Marking another row moves the start.
 - **Own messages.** The item is present and disabled, described "Only messages from other people can be marked unread". Alt+click does nothing. Seeded fixture conversations have no read state, so their button is unchanged.
 - **A post from another device** ends the mark only if it is newer than the head at the time of marking. A reconnect that replays an older post leaves the mark. A send from this device always ends it.
 - **Speech.** The status region says "Marked as unread" once, a frame after the focus move, through the mechanism "Marked as read" uses. A pending arrival count is kept and spoken after it.
@@ -1883,7 +1883,9 @@ This is the undo for an accidental Esc, deferred from PR #146. 01g's I-10 now st
 |---|---|---|
 | Sending ignored a mark when an earlier send had already read up to the same head, because the read watermark returned early. | A local send has its own path that ends a mark (`Reading::sent`, `chat/live/arrivals.rs`). | `an_own_send_ends_a_mark_at_or_below_the_read_watermark` |
 | Up and Down on More actions moved between messages instead of opening the menu. | The row leaves those keys to the menu on that button. | `the_button_toggles_its_menu_and_arrows_open_it` |
-| A second click on an opener reopened its menu, against I-4: the press outside the panel dismissed it before the click. | The message menu leaves a press on its own button to the click. The shell's older menus still reopen and are not changed here. | `the_button_toggles_its_menu_and_arrows_open_it` |
+| A second click on any menu button reopened its menu, against I-4: the press outside the panel dismissed it before the click. | Every menu button, the message row's included, records where it paints (`Opener`, `overlay.rs`). A press on the open menu's button is left to its click, and the click reads the menu when it happens. | `a_second_click_closes_every_menu`, `a_second_click_closes_the_message_menu_as_it_does_every_menu` |
+| Pressing "Add to message" while its menu was open also reached the composer, which took focus out of the menu. | The open menu's button stops the press there, so a drag off it leaves focus in the menu. | `a_second_click_closes_every_menu` |
+| A snapshot that dropped every marked message left the mark on, so later messages stayed unread on screen with nothing showing why. | The mark ends with its run (`Reading::retain`), and Esc passes on as usual. | `a_mark_whose_whole_run_is_dropped_ends` |
 | A snapshot or denial could remove the row under an open menu. | The menu closes and focus moves to the composer. | `an_open_menu_closes_when_its_row_goes` |
 | In 01g, closing the message menu cleared `aria-expanded` first, which hid the strip, so focus fell to the page. | The opener is focused before the menu closes. | `tests/unread.mjs`, "focus returns to the button" |
 

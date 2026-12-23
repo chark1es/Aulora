@@ -81,7 +81,7 @@ impl Shell {
         let Some(row) = self.message_row_of(tab, id) else {
             return panel;
         };
-        let button = row.more_at.get();
+        let button = row.more.at.get();
         // One item, the panel's padding and its border.
         let height = s(10) + s(2) + px(2.);
         let below = button.bottom() + s(1);
@@ -267,8 +267,8 @@ impl Shell {
                 .role(Role::Menu)
                 .aria_label(menu_name(menu))
                 .on_mouse_down_out(cx.listener(move |this, e: &MouseDownEvent, w, cx| {
-                    // The message menu's button closes it on click (I-4).
-                    if !this.on_more_button(menu, e.position) {
+                    // The opener's own click closes its menu (I-4).
+                    if !this.on_opener(menu, e.position, w) {
                         this.dismiss(w, cx)
                     }
                 }))

@@ -2,6 +2,7 @@
 //! menu or an Alt+click. It is the way back from an accidental Esc.
 use super::*;
 use crate::chat::timeline::Row;
+use crate::overlay::menu_button;
 
 /// Spoken once in the polite status region after a manual mark.
 pub(super) const MARKED_UNREAD: &str = "Marked as unread";
@@ -30,15 +31,6 @@ impl Shell {
         };
         let index = self.messages.iter().position(|m| m.id == id);
         !index.is_some_and(|i| self.live.as_ref().is_some_and(|l| l.markable(i)))
-    }
-
-    /// Whether a press lands on the button that opened a message menu.
-    pub(crate) fn on_more_button(&self, menu: Menu, at: Point<Pixels>) -> bool {
-        let Menu::Message(tab, id) = menu else {
-            return false;
-        };
-        let row = self.message_row_of(tab, id);
-        row.is_some_and(|row| row.more_at.get().contains(&at))
     }
 
     /// Marks the chosen message and every later one from others unread. The
@@ -79,41 +71,10 @@ impl Shell {
     ) -> Option<Control> {
         self.live.as_ref()?;
         let menu = Menu::Message(tab, id);
+        let button = crate::chat::strip_button(info, "More actions", "more");
         let expanded = self.menu() == Some(menu);
         let shell = self.views.timelines[&tab].shell.clone();
-        let painted = info.more_at.clone();
-        // The menu is placed from the last paint, so follow a moved row.
-        let record = move |bounds, _: &mut Window, _: &mut App| {
-            painted.replace(bounds) != bounds && expanded
-        };
-        let button = crate::chat::strip_button(info, "More actions", "more")
-            .track_focus(&info.more)
-            .aria_expanded(expanded)
-            .a11y_synthetic_children(|b| {
-                let node = b.parent_node();
-                node.set_has_popup(accesskit::HasPopup::Menu);
-                #[cfg(test)]
-                mirror_id(node);
-            })
-            .child(
-                canvas(record, |_, moved, w, _| {
-                    if moved {
-                        w.request_animation_frame();
-                    }
-                })
-                .absolute()
-                .size_full(),
-            )
-            .on_click(move |_, w, cx| {
-                let _ = shell.update(cx, |shell, cx| {
-                    if shell.menu() == Some(menu) {
-                        shell.dismiss(w, cx)
-                    } else {
-                        shell.open_menu(menu, None, w, cx)
-                    }
-                });
-            });
-        Some(button)
+        Some(menu_button(button, menu, &info.more, expanded, shell))
     }
 
     /// Closes a message menu whose row a snapshot or a denial removed, and
@@ -132,7 +93,7 @@ impl Shell {
     pub(crate) fn focused_message_menu(&self, w: &Window) -> Option<Menu> {
         self.live.as_ref()?;
         self.views.timelines.iter().find_map(|(&tab, view)| {
-            let index = view.rows.iter().position(|r| r.more.is_focused(w))?;
+            let index = view.rows.iter().position(|r| r.more.focus.is_focused(w))?;
             Some(Menu::Message(tab, self.messages[index].id))
         })
     }
