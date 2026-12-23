@@ -36,6 +36,10 @@ pub(crate) fn check_opener(
     assert_eq!(state(v, shell, menu), open, "a click opens it");
     click(v, button);
     assert_eq!(state(v, shell, menu), closed, "a second click closes it");
+    click(v, button);
+    let border = v.update(|_, cx| shell.read(cx).opener_of(menu).unwrap().at.get().origin);
+    click(v, border - point(px(0.5), px(0.5)));
+    assert_eq!(state(v, shell, menu), closed, "a click on its border too");
     check_abandoned_presses(v, shell, menu, button);
     for key in ["enter", "space", "down", "up"] {
         press(v, key);

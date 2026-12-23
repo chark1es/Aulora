@@ -21,7 +21,7 @@ impl Opener {
         }
     }
 }
-/// Records where an opener paints, over its border too. A menu placed from
+/// Records where an opener paints, inside its border. A menu placed from
 /// that follows a moved button in the next frame.
 fn record_bounds(at: Rc<Cell<Bounds<Pixels>>>, open: bool) -> impl IntoElement {
     let record = move |bounds, _: &mut Window, _: &mut App| at.replace(bounds) != bounds && open;
@@ -31,10 +31,9 @@ fn record_bounds(at: Rc<Cell<Bounds<Pixels>>>, open: bool) -> impl IntoElement {
         }
     })
     .absolute()
-    .top(-px(1.))
-    .right(-px(1.))
-    .bottom(-px(1.))
-    .left(-px(1.))
+    .top_0()
+    .left_0()
+    .size_full()
 }
 /// Makes `button` open and close `menu` (I-4). Both read the menu when the
 /// press or click happens, not when the button was drawn.
@@ -187,8 +186,9 @@ impl Shell {
     }
     /// Whether a press lands on the button of `menu`, so is not outside it.
     fn on_opener(&self, menu: Menu, at: Point<Pixels>, w: &Window) -> bool {
+        // The recorded box sits inside the button's 1px border.
         self.opener_of(menu)
-            .is_some_and(|o| o.focus.is_rendered(w) && o.at.get().contains(&at))
+            .is_some_and(|o| o.focus.is_rendered(w) && o.at.get().dilate(px(1.)).contains(&at))
     }
     pub(super) fn opener(&self, button: Control, menu: Menu, cx: &Context<Self>) -> Control {
         let expanded = self.menu() == Some(menu);
