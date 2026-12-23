@@ -1,0 +1,57 @@
+"""Copy sanitized evidence out of a session. Raw logs and secrets stay behind."""
+import json
+import shutil
+
+from .coordinator import LABEL  # also puts the harness on sys.path
+
+FILES = ("record.json", "verdict.json", "report.json", "host.json", "commits.csv",
+         "database.csv", "proxy.csv", "observer.csv", "observer-probes.csv", "latency.csv",
+         "stages.csv", "mira.csv", "theo.csv", "mira-display.csv", "theo-display.csv")
+
+
+def is_rehearsal(session):
+    state = session / "state.json"
+    return (session / LABEL).exists() or (
+        state.exists() and json.loads(state.read_text())["rehearsal"])
+
+
+def sanitize_missing(attempt, target):
+    """An interrupted attempt may hold raw logs that were never sanitized."""
+    import run as m0b
+
+    for name in ("mira", "theo"):
+        if (attempt / name).is_file() and not (target / f"{name}.csv").exists():
+            m0b.sanitize(attempt / name, target)
+
+
+def mark_substitutions(out):
+    """Say at the top of an export which attempts aren't reference evidence."""
+    lines = []
+    for path in sorted(out.glob("*/record.json")):
+        reasons = json.loads(path.read_text())["substitution_reasons"]
+        if reasons:
+            lines.append(f"{path.parent.name}: {'; '.join(reasons)}")
+    if lines:
+        (out / "SUBSTITUTIONS.txt").write_text(
+            "These attempts ran on substitutes and are not reference evidence.\n"
+            + "\n".join(lines) + "\n")
+
+
+def export(session, out):
+    session = session.expanduser().resolve()
+    if is_rehearsal(session):
+        raise SystemExit("this is a rehearsal. It is not reference evidence and is not exported.")
+    if out.exists() and any(out.iterdir()):
+        raise SystemExit("the output directory is not empty")
+    out.mkdir(parents=True, exist_ok=True)
+    shutil.copy(session / "state.json", out / "state.json")
+    for attempt in sorted((session / "runs").iterdir()):
+        target = out / attempt.name
+        target.mkdir()
+        for name in FILES:
+            if (attempt / name).is_file():
+                shutil.copy(attempt / name, target / name)
+        sanitize_missing(attempt, target)
+    mark_substitutions(out)
+    print(f"Exported to {out}. Review every file for private data before adding it to Git.")
+    return 0

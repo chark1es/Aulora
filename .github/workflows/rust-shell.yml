@@ -141,6 +141,11 @@ jobs:
         run: python -B -m unittest test_qualification
       - name: Verify recorded M0b substitution evidence
         run: python -B -m unittest test_substitutions
+      - name: Test the Checkpoint B session runner
+        shell: bash
+        run: |
+          python -m pip install -r m0b/requirements.txt
+          python -B -m unittest discover -s checkpoint_b -t .
       - name: Build and exercise the instrumented desktop twice
         shell: bash
         run: |
