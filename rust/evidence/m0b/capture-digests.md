@@ -1,6 +1,6 @@
 # Capture-digest series on 21 December 2026
 
-Build [`17d219bc`](current.txt) follows the
+Build `17d219bc` follows the
 [scoped-test series](scoped-tests.md). It closes the last three
 provenance gaps from the narrow PR #146 re-check:
 
@@ -13,7 +13,7 @@ provenance gaps from the narrow PR #146 re-check:
   have no setup path.
 
 The change is in `m0b`, which is an input of the series, so the series was
-recorded again. The [recorded inputs](inputs.txt) differ from `84b9e276`
+recorded again. The recorded inputs differ from `84b9e276`
 in `m0b` only, so the client code is the same.
 
 ## Registered series
@@ -40,16 +40,19 @@ direction ran its planned three attempts.
 - **Theo** completed 3 of 3 attempts, median p95 127.643646 ms. Trial 1
   is the first clean capture at 127.643646 ms.
 
-**This build has a qualifying pair.** Mira trial 1 and Theo trial 1 are
+**This build has a qualifying pair.** Mira trial 1 and Theo trial 1 were
 the retained pair in the top-level sender directories, with trees
-`1f70df73` and `411b2354` recorded in the [ledger](attempts.json). The
+`1f70df73` and `411b2354`, until the [Mark unread series](mark-unread.md)
+archived them as [Mira 1](supplemental/17d219bc/mira/1/report.json) and
+[Theo 1](supplemental/17d219bc/theo/1/report.json). The
+[ledger](attempts.json) records all six attempts. The
 `a24b916e` pair is archived as Mira 3 and Theo 2 under
 `supplemental/a24b916e`, in the same commit.
 
 | Sender | Trial | Admitted load | Remote p95 (ms) | Warning / contended intervals | Extra retries | Peak load | Outcome |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| Mira | [1](mira/report.json) | 1.49 | 124.9554 | 0 / 0 | 0 | 4.26 | Retained |
-| Theo | [1](theo/report.json) | 3.52 | 127.643646 | 0 / 0 | 0 | 5.11 | Retained |
+| Mira | [1](supplemental/17d219bc/mira/1/report.json) | 1.49 | 124.9554 | 0 / 0 | 0 | 4.26 | Retained |
+| Theo | [1](supplemental/17d219bc/theo/1/report.json) | 3.52 | 127.643646 | 0 / 0 | 0 | 5.11 | Retained |
 | Mira | [2](supplemental/17d219bc/mira/2/report.json) | 4.49 | 145.067719 | 1 / 0 | 0 | 4.54 | Warning |
 | Theo | [2](supplemental/17d219bc/theo/2/report.json) | 4.16 | 113.770027 | 1 / 1 | 0 | 5.60 | Contended |
 | Mira | [3](supplemental/17d219bc/mira/3/report.json) | 4.38 | 154.252693 | 2 / 0 | 0 | 6.52 | Warning |

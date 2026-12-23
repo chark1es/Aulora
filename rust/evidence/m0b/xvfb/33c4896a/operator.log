@@ -1,0 +1,14 @@
+2026-12-23T17:14:07Z plan fixed; build 33c4896a84a82c1002a619baedd6516896635799; load 4.61; Xvfb target/close/deps/usr/bin/Xvfb; xkbcomp target/close/deps/usr/bin/xkbcomp
+2026-12-23T17:14:11Z start mira trial 1 after 0s wait, load 4.48, container mark-unread-m0b-mira-1 port 57623
+2026-12-23T17:16:18Z end mira trial 1 exit 0, phase capture, failure none, digest 81cea771888bdb8ea63a0b0a7ccd203e2c7acc00e9ca0f354fb60ea7fff3dea1, load 4.72
+2026-12-23T17:16:22Z start theo trial 1 after 0s wait, load 4.72, container mark-unread-m0b-theo-1 port 60592
+2026-12-23T17:18:22Z end theo trial 1 exit 0, phase capture, failure none, digest 98600f7a888353641bdb1e76971e5ea9e462d57e583558d5a4e9f67467d53964, load 4.61
+2026-12-23T17:18:27Z start mira trial 2 after 0s wait, load 4.40, container mark-unread-m0b-mira-2 port 57715
+2026-12-23T17:20:27Z end mira trial 2 exit 0, phase capture, failure none, digest cb46bcc2330be8c48b867c67341662e2059430b9592e4f395b4b33d731acdddb, load 4.66
+2026-12-23T17:20:31Z start theo trial 2 after 0s wait, load 4.53, container mark-unread-m0b-theo-2 port 54917
+2026-12-23T17:22:30Z end theo trial 2 exit 0, phase capture, failure none, digest 195d9d5bfb77c801636d8d240b6bfebfbb309a1e55a648f6178c58adfe6caac3, load 5.22
+2026-12-23T17:22:36Z start mira trial 3 after 0s wait, load 4.97, container mark-unread-m0b-mira-3 port 56355
+2026-12-23T17:24:35Z end mira trial 3 exit 0, phase capture, failure none, digest b3b6272b28bdf64d053f0c8ee4cf8e1227e747199541f35543c85ed72a121d89, load 5.13
+2026-12-23T17:24:41Z start theo trial 3 after 0s wait, load 4.88, container mark-unread-m0b-theo-3 port 54737
+2026-12-23T17:26:40Z end theo trial 3 exit 0, phase capture, failure none, digest d96b4eb77c36837a960335c2daea3e39c061391c8edb63a25cbbf696976e4215, load 4.04
+2026-12-23T17:26:41Z series finished: mira 3, theo 3
