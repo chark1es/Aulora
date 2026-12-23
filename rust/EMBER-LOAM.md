@@ -58,8 +58,7 @@ keyboard input, so it has none.
 - **Switcher.** 01g opens with a ring on the selected row. The GPUI capture
   opens without keyboard input, so it has none. The check, badge,
   separators, join row and footer sit at slightly different offsets. The
-  panel extends about eight pixels lower, mostly because the Jump row is
-  44 px against 01g's 36 px. The shadow and corner antialiasing differ.
+  shadow and corner antialiasing differ.
 - **Palette and account.** The palette is 600 px wide, starts 72 px down
   and centres beside the rail. Its 48 px query field, group headings,
   36 px options and ruled footer use the reference insets. The shell omits

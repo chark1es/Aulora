@@ -27,7 +27,7 @@ const openFor = async (label) => {
 };
 
 const readRule = readFileSync(FILE, "utf8").split("Read rule:")[1].split("Interaction spec")[0].replace(/\s+/g, " ");
-ok("I-10 the Read rule names Mark unread's exception", readRule.includes("After Mark unread (I-10), the marked messages stay unread while visible, until the reader leaves the conversation and returns, presses Esc or posts."), readRule);
+ok("I-10 the Read rule names Mark unread's exception", readRule.includes("After Mark unread (I-10), the marked messages stay unread while visible, until the reader leaves the conversation and returns, presses Esc or posts, or none of the marked messages is still loaded."), readRule);
 
 const ring = () => ev(() => {
   const item = document.querySelector("#message-menu .item"), s = getComputedStyle(item);

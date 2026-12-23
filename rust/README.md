@@ -32,8 +32,11 @@ reference procedure. The [Linux diagnostics](evidence/m0b/README.md)
 use two Xvfb screens and cover both directions.
 
 In live Design, duplicate tabs on a server share unread messages and the
-New divider. Each tab keeps its own scroll position. Jump to latest clears
-the count across views. The divider stays until the last visible view leaves
+New divider. Each tab keeps its own scroll position. The control above the
+composer counts unread messages and goes to the oldest one, pointing up or
+down to it. Reading them clears the count in every view. While a manual mark
+holds, it walks down the unread run a view at a time and then offers the way
+back to its start. The divider stays until the last visible view leaves
 Design or another unread run begins. Sending or retrying reveals the queued
 message. Confirmed messages follow server order ahead of the local queue.
 Reconnecting preserves the anchored message when it is still available.

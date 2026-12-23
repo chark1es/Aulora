@@ -61,7 +61,7 @@ Read rule:
     focus doesn't matter, so a DM visible in the unfocused pane is read. The check runs again when any
     of the three changes (tab or pane change, palette close, window focus).
   • After Mark unread (I-10), the marked messages stay unread while visible, until the reader leaves the
-    conversation and returns, presses Esc or posts.
+    conversation and returns, presses Esc or posts, or none of the marked messages is still loaded.
   • The New line is drawn on first view in either pane, and stays until that conversation is left.
   • In #chat-split, Theo's DM is visible, so it is read: Chat drops from 4 to 3, as does For you.
   • Keys pressed while the palette is open never select a tab behind it (I-6), so nothing behind the
@@ -307,7 +307,9 @@ anything a mockup can't show is listed under "Open items for Rust tests" and bec
                      with later arrivals joining them, until the reader leaves the conversation and returns,
                      presses Esc or posts, or none of the marked messages is still loaded. Losing window
                      focus is not leaving. Marking another row moves the
-                     start, earlier or later. On the reader's own messages, pending and failed ones included,
+                     start, earlier or later. While the mark holds, the jump control walks down the run: to
+                     the first unread row starting below the view, else to the end if a tall last one still
+                     reaches below, else up to the oldest unread row above, and otherwise it is not offered. On the reader's own messages, pending and failed ones included,
                      the item is disabled with the description "Only messages from other people can be marked
                      unread", and Alt+click does nothing. The view moves only to keep the reader's place.
                      Focus returns per I-4 (after Alt+click it is where a row click puts it), and then the
