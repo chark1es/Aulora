@@ -37,6 +37,7 @@ SCENARIOS = {
     "late-burst": ("late-burst", "invalid", "no whole probe burst"),
     "120hz": ("120hz", "invalid", "60 Hz"),
     "over-limit": ("over-limit", "failed", "latency exceeded"),
+    "contended-slow": ("over-limit,contended", "invalid", "contended"),
     "over-limit-trailing": ("over-limit,trailing", "failed", "latency exceeded"),
     "other-desktop": ("trailing,sender=duplicate", "failed", "duplicate delivery"),
     "crash-setup": ("crash-setup", "failed", "app crashed"),

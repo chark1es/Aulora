@@ -20,8 +20,9 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import evidence, harness, reduction, traces
+from . import complaints, evidence, reduction, scratch, traces
 from .harness_messages import FAULT, LATENCY, STRICT, UNUSABLE, lookup
+from .logwatch import calibration_snapshot
 
 VERDICT = "verdict.json"
 WINDOW = {True: "1440x1800", False: "1440x900"}
@@ -29,6 +30,8 @@ HOST_COUNTS = "host-counts.json"
 INPUTS = ("mira", "theo", "observer.csv", "observer-probes.csv", "proxy.csv", "server.log")
 OUTPUTS = ("mira.csv", "theo.csv", "mira-display.csv", "theo-display.csv", "latency.csv",
            "stages.csv")
+KINDS = ("real", "practice", "rehearsal", "standin")
+ROLES = {"sender", "receiver", "observer"}
 
 
 @dataclass
@@ -67,10 +70,20 @@ class Facts:
         return next(m for m, (_, role) in self.members().items() if role == "sender")
 
 
+def read_record(directory):
+    """The record, or an empty one when it is missing or unusable."""
+    try:
+        record = json.loads((directory / "record.json").read_text())
+        valid = (record["kind"] in KINDS and set(record["roles"]) == set(record["members"])
+                 and set(record["roles"].values()) == ROLES
+                 and sorted(record["members"].values()) == ["mira", "observer", "theo"])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+    return record if valid else {}
+
+
 def facts(directory):
-    path = directory / "record.json"
-    record = json.loads(path.read_text()) if path.exists() else {}
-    return Facts(directory, evidence.read(directory), record)
+    return Facts(directory, evidence.read(directory), read_record(directory))
 
 
 def fixture_ids():
@@ -85,141 +98,214 @@ def from_events(case, attempt):
             case.add(event["event"], event["reason"])
 
 
-def from_proxy(case, attempt):
+def proxy_rows(attempt):
     path = attempt.directory / "proxy.csv"
     lines = path.read_text(errors="replace").splitlines() if path.exists() else []
-    for line in lines:
-        row = line.split(",")
+    return [line.split(",") for line in lines]
+
+
+def from_proxy(case, attempt):
+    for row in proxy_rows(attempt):
         if row[0] == "reject" and len(row) > 2:
             case.add(evidence.FAULT, f"proxy rejected a frame: {row[2]}")
 
 
-def from_tracebacks(case, attempt):
-    """The observer's and the Host checks' own judgement, out of their tracebacks."""
-    for name, event in (("observer.stderr", "observer-failed"),
-                        ("hardware-host.stderr", "host-check-failed")):
-        path = attempt.directory / name
-        if not path.exists():
-            continue
-        found = traces.raised(path.read_text(errors="replace"))
-        judged = [(lookup(message), message) for _, message in found]
-        for category, message in judged:
-            if category == FAULT:
-                case.add(evidence.FAULT, message)
-        if event != "host-check-failed" or not attempt.has(event):
-            continue
-        for (category, message), (kind, _) in zip(judged, found, strict=True):
-            if kind == "ValueError" and category in (STRICT, None):
-                case.strict.append(message)  # the check names what the product did
+def file_category(case, category, message):
+    """Put one finding where its category says it counts."""
+    if category == FAULT:
+        case.add(evidence.FAULT, message)
+    elif category == UNUSABLE:
+        case.add(evidence.UNUSABLE, message)
+    else:
+        case.strict.append(message)
 
 
-def from_logs(case, attempt):
-    ids = fixture_ids()
-    collected, drained = attempt.has("collected"), attempt.has("drained")
-    for member, (slot, role) in attempt.members().items():
-        path = attempt.directory / member
-        if not path.exists():
-            if collected:
-                case.add(evidence.UNUSABLE, f"the {slot} desktop's log was not collected")
-            continue
-        log = traces.Log(path.read_bytes())
-        for fault in traces.correctness(log, ids, role):
+def from_observer(case, attempt):
+    path = attempt.directory / "observer.stderr"
+    if not path.exists():
+        return
+    for category, message in traces.observer_findings(path.read_text(errors="replace")):
+        if category in (FAULT, UNUSABLE):
+            file_category(case, category, message)
+
+
+def from_host_checks(case, attempt):
+    """What hardware.py's own checks said, when they ended the run."""
+    path = attempt.directory / "hardware-host.stderr"
+    if not path.exists():
+        return
+    failed = attempt.has("host-check-failed")
+    for kind, message in traces.raised(path.read_text(errors="replace")):
+        category = lookup(message)
+        if category == FAULT:
+            case.add(evidence.FAULT, message)
+        elif failed and kind == "ValueError":
+            file_category(case, category, message)  # the check names what it found
+
+
+def committed_sequences(attempt):
+    return {row[1]: row[2] for row in proxy_rows(attempt)
+            if row[0] == "committed-ack" and len(row) > 2}
+
+
+def raw_logs(attempt, member):
+    """The collected log and, where Windows joined into a copy, the original."""
+    paths = [attempt.directory / member, attempt.directory / f"{member}.original"]
+    return [traces.Log(path.read_bytes()) for path in paths if path.exists()]
+
+
+def intact(attempt, log, slot):
+    """Can presentation records be trusted to be all there?"""
+    lost = {"capture-error", "disconnect"} & log.rows.keys()
+    return not (lost or attempt.has("capture-lost", slot))
+
+
+def from_log(case, attempt, member, whole):
+    slot, role = attempt.members()[member]
+    logs = raw_logs(attempt, member)
+    ids, committed = fixture_ids(), committed_sequences(attempt)
+    for log in logs:
+        for fault in traces.correctness(log, ids, role, committed):
             case.add(evidence.FAULT, f"{slot}: {fault}")
-        intact = collected and not {"capture-error", "disconnect"} & log.rows.keys() and not (
-            attempt.has("capture-lost", slot))
-        if drained and collected:
-            for fault in traces.missing(log, ids, role, intact):
-                case.add(evidence.FAULT, f"{slot}: {fault}")
-        problems = traces.environment(log, WINDOW[attempt.rehearsal])
-        if collected:
-            problems += traces.final_burst(log)
-        for problem in problems:
-            case.add(evidence.UNUSABLE, f"{slot}: {problem}")
+    if not logs:
+        if whole:
+            case.add(evidence.UNUSABLE, f"the {slot} desktop's log was not collected")
+        return
+    log = logs[0]
+    if attempt.has("drained"):  # only then is a missing row the product's
+        faults, strict = traces.missing(log, ids, role, intact(attempt, log, slot))
+        for fault in faults:
+            case.add(evidence.FAULT, f"{slot}: {fault}")
+        case.strict += [f"{slot}: {reason}" for reason in strict]
+    problems = traces.environment(log, WINDOW[attempt.rehearsal], whole)
+    if whole:
+        problems += traces.final_burst(log)
+    for problem in problems:
+        case.add(evidence.UNUSABLE, f"{slot}: {problem}")
 
 
 @dataclass
 class Reduction:
-    """What the harness's reducer said about a copy of the files."""
+    """What the harness said about a temporary copy of the files."""
 
-    category: str = None  # None when it accepted them
-    message: str = ""
+    messages: list = field(default_factory=list)  # every complaint
     counts: dict = field(default_factory=dict)
+    accepted: bool = False  # by run.reduce_run itself
     p95: float = None
 
-    @property
-    def accepted(self):
-        return not self.message
+    def of(self, *categories):
+        return [m for m in self.messages if (lookup(m) or STRICT) in categories]
+
+
+def counts_path(directory):
+    path = directory / "host.json"
+    return path if path.exists() else directory / HOST_COUNTS
 
 
 def complete(attempt):
+    """Every input file is there and whole. No event has to say so."""
     directory = attempt.directory
-    counts = (directory / "host.json").exists() or (directory / HOST_COUNTS).exists()
-    return counts and attempt.has("collected") and all((directory / n).exists() for n in INPUTS)
+    try:
+        rows = (directory / "observer.csv").read_text().splitlines()
+        probes = (directory / "observer-probes.csv").read_bytes()
+        counts = json.loads(counts_path(directory).read_text())
+        proxy = (directory / "proxy.csv").read_bytes()
+    except (OSError, ValueError):
+        return False
+    return (isinstance(counts, dict) and len(rows) == 6 and probes.endswith(b"\n")
+            and proxy.endswith(b"\n") and all((directory / n).exists() for n in INPUTS))
 
 
 def stage(directory, copy, trimmed):
     """A temporary copy the reducer may write to. `trimmed` replaces whole logs."""
     for name in INPUTS:
         shutil.copy(directory / name, copy / name)
-    counts = directory / "host.json"
-    shutil.copy(counts if counts.exists() else directory / HOST_COUNTS, copy / "host.json")
+    shutil.copy(counts_path(directory), copy / "host.json")
     for name, text in trimmed.items():
         (copy / name).write_text(text)
 
 
-def reduce_copy(attempt, trimmed=None, keep_outputs=False):
-    with tempfile.TemporaryDirectory() as temporary:
-        copy = Path(temporary)
-        result = Reduction()
+def publish_outputs(copy, directory):
+    """Derived files, replaced whole. Nothing ever decides from them."""
+    for name in OUTPUTS:
+        if (copy / name).exists():
+            write_atomic_bytes(directory / name, (copy / name).read_bytes())
+
+
+def reduce_copy(attempt, trimmed=None):
+    """Every complaint about a copy, and whether reduce_run accepts it."""
+    result = Reduction()
+    with scratch.directory(attempt.directory) as judged, scratch.directory(
+            attempt.directory) as examined:
         try:
-            stage(attempt.directory, copy, trimmed or {})
-            result.counts = reduction.reduce_files(copy, attempt.sender(), attempt.rehearsal)
+            stage(attempt.directory, judged, trimmed or {})
+            stage(attempt.directory, examined, trimmed or {})
+            result.messages, result.p95 = complaints.evaluate(
+                examined, attempt.sender(), attempt.rehearsal)
+            result.counts = reduction.reduce_files(judged, attempt.sender(), attempt.rehearsal)
+            result.accepted = True
         except (OSError, MemoryError) as error:
-            result.category, result.message = UNUSABLE, f"reduction failed: {error}"
+            result.messages.append(f"reduction failed: {error}")
         except Exception as error:  # whatever the reducer raises is its judgement
             text = str(error) if isinstance(error, ValueError) else repr(error)
-            result.category = lookup(text) or STRICT
-            result.message = text or type(error).__name__
-        result.p95 = reduction.measured_p95(copy)
-        for name in OUTPUTS if keep_outputs else ():
-            if (copy / name).exists():
-                shutil.copy(copy / name, attempt.directory / name)
-        return result
+            if not result.messages:
+                result.messages.append(text or type(error).__name__)
+        if trimmed is None:
+            publish_outputs(judged if result.accepted else examined, attempt.directory)
+    return result
 
 
 def without_cut_frames(attempt):
-    """Logs for a second reduction, if our stop cut frames off any of them."""
+    """Logs for a second look, and what our stop did to them."""
     trimmed, cut = {}, []
     ids = fixture_ids()
     for member, (slot, _) in attempt.members().items():
         log = traces.Log((attempt.directory / member).read_bytes())
         frames = log.cut_frames(ids)
+        if frames or log.cut_mid_line:
+            trimmed[member] = calibration_snapshot(log.without(frames))
         if frames:
-            trimmed[member] = log.without(frames)
             cut.append(f"{slot}: the runner stopped the app before {len(frames)} frame(s), "
                        "begun after all 1,000 IDs were on screen, got presentation feedback")
+        if log.cut_mid_line:
+            cut.append(f"{slot}: {traces.MID_LINE}")
     return trimmed, cut
+
+
+def judge_complaints(case, result):
+    for message in result.messages:
+        category = lookup(message) or STRICT
+        file_category(case, UNUSABLE if message.startswith("reduction failed") else category,
+                      message)
+
+
+def judge_trimmed(case, attempt, untouched, trimmed, cut):
+    """Our stop cut these logs. A copy without the cut can only add a failure."""
+    result = reduce_copy(attempt, trimmed)
+    for message in untouched.of(FAULT) + result.of(FAULT):
+        case.add(evidence.FAULT, message)
+    for reason in cut:
+        case.add(evidence.UNUSABLE, reason)
+    # Unusable for another reason than the cut: that decides, latency does not.
+    genuine = set(case.unusable) - set(cut) or result.of(UNUSABLE)
+    if not genuine:
+        for message in result.of(LATENCY, STRICT):
+            case.add(evidence.FAULT, message)
+    for message in result.of(UNUSABLE) + untouched.of(UNUSABLE):
+        case.add(evidence.UNUSABLE, message)
+    return result
 
 
 def measured(case, attempt):
     """Steps 1 to 4 for an attempt whose files are all here."""
-    untouched = reduce_copy(attempt, keep_outputs=True)
+    untouched = reduce_copy(attempt)
     trimmed, cut = without_cut_frames(attempt)
-    for reason in cut:
-        case.add(evidence.UNUSABLE, reason)
-    result = untouched
-    if untouched.category == FAULT:
-        case.add(evidence.FAULT, untouched.message)
-    if cut and not untouched.accepted:
-        # This copy can only turn invalid into failed, never into passed.
-        result = reduce_copy(attempt, trimmed)
-        cut_is_all = set(case.unusable) <= set(cut)
-        if result.category == FAULT or (result.category in (LATENCY, STRICT) and cut_is_all):
-            case.add(evidence.FAULT, result.message)
-    elif untouched.category == UNUSABLE:
-        case.add(evidence.UNUSABLE, untouched.message)
-    elif untouched.category in (LATENCY, STRICT):
-        case.strict.append(untouched.message)
+    if not trimmed or untouched.accepted:
+        judge_complaints(case, untouched)
+        for reason in cut:
+            case.add(evidence.UNUSABLE, reason)
+        return untouched, untouched.p95
+    result = judge_trimmed(case, attempt, untouched, trimmed, cut)
     return untouched, untouched.p95 if untouched.p95 is not None else result.p95
 
 
@@ -236,26 +322,33 @@ def judge(directory):
     from_events(case, attempt)
     from_proxy(case, attempt)
     from_server_log(case, attempt)
-    from_tracebacks(case, attempt)
-    if attempt.record.get("members"):
-        from_logs(case, attempt)
-    result, p95 = Reduction(), reduction.measured_p95(directory)
-    if attempt.record.get("members") and complete(attempt):
-        result, p95 = measured(case, attempt)
-    if not case.faults and not case.unusable:
-        case.faults = case.strict
-    if case.faults:
-        status, reason = "failed", case.faults[0]
-    elif case.unusable:
-        status, reason = "invalid", case.unusable[0]
-    elif not complete(attempt):
-        status, reason = "invalid", "the attempt did not finish" + where(attempt)
-    elif result.accepted:
-        status, reason = "passed", None
-    else:  # only reachable if the reducer's complaint fitted nothing above
-        status, reason = "failed", result.message
+    from_observer(case, attempt)
+    from_host_checks(case, attempt)
+    result, p95 = Reduction(), None
+    if not attempt.record:
+        case.add(evidence.UNUSABLE, "no valid record.json: kind, roles and members")
+    else:
+        finished = complete(attempt)
+        for member in attempt.members():
+            from_log(case, attempt, member, finished or attempt.has("collected"))
+        if finished:
+            result, p95 = measured(case, attempt)
+    status, reason = ruling(case, attempt, result)
     return status, reason, {"p95_ms_including_error": p95, "faults": case.faults,
                             "unusable": case.unusable, "counts": result.counts}
+
+
+def ruling(case, attempt, result):
+    """The order of precedence, over everything that was found."""
+    if not case.faults and not case.unusable:
+        case.faults = list(dict.fromkeys(case.strict))
+    if case.faults:
+        return "failed", case.faults[0]
+    if case.unusable:
+        return "invalid", case.unusable[0]
+    if result.accepted:
+        return "passed", None
+    return "invalid", "the attempt did not finish" + where(attempt)
 
 
 def where(attempt):
@@ -272,6 +365,13 @@ def write_atomic(path, data):
     os.replace(temporary, path)
 
 
+def write_atomic_bytes(path, data):
+    descriptor, temporary = tempfile.mkstemp(dir=path.parent, suffix=".part")
+    with os.fdopen(descriptor, "wb") as stream:
+        stream.write(data)
+    os.replace(temporary, path)
+
+
 def decide(directory, **extra):
     """Judge an attempt and record it."""
     return record_verdict(directory, *judge(directory), **extra)
@@ -280,7 +380,8 @@ def decide(directory, **extra):
 def record_verdict(directory, status, reason, details, **extra):
     """The written file is authoritative."""
     attempt = facts(directory)
-    record = {"attempt": directory.name, "status": status,
+    record = {"attempt": directory.name, "run": directory.name.rsplit("-a", 1)[0],
+              "commit": attempt.record.get("commit"), "status": status,
               "reason": reason and evidence.scrub(reason), **details,
               "cleanup": [e["reason"] for e in attempt.events if e["event"] == evidence.CLEANUP],
               "kind": attempt.record.get("kind"),

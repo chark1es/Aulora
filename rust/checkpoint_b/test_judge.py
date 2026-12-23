@@ -129,7 +129,8 @@ class Product(Judged):
                     "failed", None)
 
     def test_a_malformed_product_record_is_the_reducers_judgement(self):
-        record = self.judge(lambda f: change(f["theo"], "present,500,", "present"))
+        record = self.judge(lambda f: change(f["theo"], "present,500,",
+                                             "present,500,abc,0,16666667"))
         self.expect(record, "failed", None)
 
     def test_a_workload_driver_error_is_the_apps_fault(self):
@@ -143,7 +144,7 @@ class Product(Judged):
         self.expect(self.judge(lambda f: f["theo"].append(line)), "failed", "app crashed")
 
     def test_our_own_stop_and_a_panicking_thread_are_not_a_crash(self):
-        lines = ["thread 'probe' panicked at evidence.rs: probe failed",
+        lines = ["thread 'probe' panicked at evidence.rs: probe failed", "M0B_RUNNER_STOP",
                  "subprocess.CalledProcessError: Command '[...]' died with <Signals.SIGTERM: 15>."]
         self.expect(self.judge(lambda f: f["theo"].extend(lines)), "passed", None)
 

@@ -3,6 +3,7 @@
 Follows rust/README.md, "Windows". The app's own log is left as it was: the
 present and discard lines go into a copy. Not yet run on Windows.
 """
+import contextlib
 import io
 import re
 import time
@@ -36,8 +37,12 @@ def commands(prefix):
 
 
 def cleanup():
-    """Stop a trace a killed run left behind. Fails harmlessly when there is none."""
-    procs.run(["logman", "stop", SESSION, "-ets"], capture_output=True)
+    """Stop the traces a killed run left behind. Fails harmlessly when there are none."""
+    for command in (["logman", "stop", SESSION, "-ets"],
+                    [PRESENTMON, "--terminate_existing_session", "--session_name",
+                     PRESENTMON_SESSION]):
+        with contextlib.suppress(OSError):  # not installed: preflight says so
+            procs.run(command, capture_output=True)
 
 
 def ensure_exited():
@@ -108,12 +113,17 @@ class Capture:
 
     def finish(self, log_path):
         """Call after the app has exited. Returns the log with its feedback."""
+        try:
+            return self.join(log_path)
+        except BaseException:
+            self.abort()  # PresentMon never outlives a failed capture
+            raise
+
+    def join(self, log_path):
         import presentmon
 
-        try:
-            status = self.presentmon.wait(120)
-        finally:
-            checked(self.commands["stop"])
+        status = self.presentmon.wait(120)
+        checked(self.commands["stop"])
         check_presentmon(status, self.said())
         events = checked(self.commands["export"])
         metrics = self.prefix.with_name("capture.pm.csv").read_bytes().decode("utf-8-sig")

@@ -3,20 +3,26 @@ import ast
 import unittest
 
 from . import harness
-from .harness_messages import FAULT, TABLE, lookup
+from .harness_messages import FAULT, lookup
 from .traces import raised
 
 MODULES = ("reduce", "contention", "observer", "proxy", "hardware", "run", "seed", "fixture")
 
 
-def literal_head(node):
-    """The leading text of a message expression, or None if it is passed in."""
+# f-strings whose fixed head is not a whole entry: what they actually raise.
+EXPANSIONS = {"bad ": ("bad delivery", "bad insert"), "Docker ": ("Docker run failed",)}
+
+
+def concrete(node):
+    """The messages a message expression can produce, or None if it is passed in."""
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        return node.value
-    if isinstance(node, ast.JoinedStr):
-        first = node.values[0]
-        return first.value if isinstance(first, ast.Constant) else ""
-    return None
+        return [node.value]
+    if not isinstance(node, ast.JoinedStr):
+        return None
+    head = node.values[0].value if isinstance(node.values[0], ast.Constant) else ""
+    if head in EXPANSIONS:
+        return list(EXPANSIONS[head])
+    return ["".join(part.value if isinstance(part, ast.Constant) else "7" for part in node.values)]
 
 
 def called(node):
@@ -27,20 +33,21 @@ def messages(module):
     tree = ast.parse((harness.RUST / f"m0b/{module}.py").read_text(encoding="utf-8"))
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and called(node) in ("require", "reject"):
-            yield node.lineno, literal_head(node.args[-1])
-        elif isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call):
-            if node.exc.args:
-                yield node.lineno, literal_head(node.exc.args[0])
+            yield node.lineno, concrete(node.args[-1])
+        elif isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call) and node.exc.args:
+            yield node.lineno, concrete(node.exc.args[0])
 
 
 class Table(unittest.TestCase):
-    def test_every_require_and_raise_is_in_the_table(self):
+    def test_every_require_and_raise_is_looked_up(self):
         for module in MODULES:
-            for line, head in messages(module):
-                if head is None:  # require() and reject() passing their argument on
-                    continue
-                known = any(entry.startswith(head) or head.startswith(entry) for entry in TABLE)
-                self.assertTrue(head and known, f"m0b/{module}.py:{line}: {head!r}")
+            for line, produced in messages(module):
+                for message in produced or ():
+                    self.assertIsNotNone(lookup(message), f"m0b/{module}.py:{line}: {message!r}")
+
+    def test_a_new_variant_on_a_shared_prefix_is_not_swallowed(self):
+        for message in ("bad something", "invalid thing", "missing nothing"):
+            self.assertIsNone(lookup(message), message)
 
     def test_matching_starts_at_the_beginning(self):
         self.assertIsNone(lookup("thread panicked in the scheduler"))

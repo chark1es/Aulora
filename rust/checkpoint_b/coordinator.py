@@ -3,11 +3,10 @@ import asyncio
 import contextlib
 import json
 import shutil
-import tempfile
 import time
 from pathlib import Path
 
-from . import evidence, harness, judge, machine, reduction, services
+from . import evidence, harness, judge, machine, reduction, scratch, services
 from .attempt import Attempt, Settings
 from .config import CONTROL_PORT, SLOTS, practice_runs, schedule_runs
 from .control import Control
@@ -39,7 +38,14 @@ def agent_kind(kind):
 
 
 def report_published(directory):
-    return (directory / "report.json").is_file()
+    """Its report parses and says what the passing verdict counted."""
+    try:
+        report = json.loads((directory / "report.json").read_text())
+        counted = judge.verdict_of(directory)["counts"]
+        return all(report[key] == counted[key]
+                   for key in ("sender", "receiver", "p95_ms_including_error"))
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
 
 
 class Session:
@@ -237,7 +243,7 @@ class Session:
 
     def unpublished(self):
         """Pairs that passed both ways and still lack a report."""
-        pairs = [self.pair_of(run) for run in self.schedule.runs]
+        pairs = dict.fromkeys(self.pair_of(run) for run in self.schedule.runs)
         return [p for p in pairs if p and not all(map(report_published, p))]
 
     def publish(self, run):
@@ -354,8 +360,8 @@ def publish_pair(pair, kind):
     if kind == "real":
         reduction.publish_pair(*pair)
         return
-    with tempfile.TemporaryDirectory() as temporary:
-        copies = [Path(temporary) / path.name for path in pair]
+    with scratch.directory(pair[0]) as temporary:
+        copies = [temporary / path.name for path in pair]
         for path, copy in zip(pair, copies, strict=True):
             shutil.copytree(path, copy)
             shutil.copy(path / judge.HOST_COUNTS, copy / "host.json")
@@ -383,6 +389,7 @@ def host(args):
     machine.check_bind(args.bind, args.rehearsal)
     session = Session(args)
     session.open()
+    scratch.sweep(session.base)  # copies a killed Host was still working on
     status = session.already_complete()
     if status is not None:
         return status

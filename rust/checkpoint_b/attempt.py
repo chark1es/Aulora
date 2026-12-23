@@ -4,7 +4,6 @@ Nothing here decides a result. It records what happened; judge.py decides.
 """
 import asyncio
 import contextlib
-import json
 import os
 import shutil
 import time

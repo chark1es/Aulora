@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import attempt, evidence, services, synthetic
+from . import attempt, evidence, judge, services, synthetic
 from .config import Run
 from .control import Control, Desk
 from .evidence import FAULT, UNUSABLE, Stop
@@ -92,12 +92,23 @@ class Collection(Fixture):
         (self.directory / "server.log").write_text("")
         return host
 
-    async def test_host_checks_that_fail_are_left_for_the_judge_to_read(self):
+    async def checked(self, said):
+        """`Host.verify` on a failing check, recorded as an attempt would, then judged."""
+        host = await self.host(1)
+        (self.directory / "hardware-host.stderr").write_text(f"Traceback:\n{said}\n")
+        synthetic.write(self.directory, contents={}, events=("phase", "sending"))
         with self.assertRaises(Stop) as raised:
-            await (await self.host(1)).verify(1)
-        self.assertEqual(raised.exception.event, UNUSABLE)
-        self.assertTrue(any(e["event"] == "host-check-failed"
-                            for e in evidence.read(self.directory)))
+            await host.verify(1)
+        self.attempt.record(raised.exception.event, str(raised.exception))
+        return judge.decide(self.directory)
+
+    async def test_a_host_check_that_names_the_product_fails_the_run(self):
+        record = await self.checked("ValueError: missing sends")
+        self.assertEqual((record["status"], record["reason"]), ("failed", "missing sends"))
+
+    async def test_a_host_check_that_only_broke_is_unusable(self):
+        record = await self.checked("subprocess.CalledProcessError: psql")
+        self.assertEqual(record["status"], "invalid", record)
 
     async def test_host_checks_that_hang_are_unusable(self):
         with self.assertRaisesRegex(Stop, "did not finish"):
@@ -159,8 +170,9 @@ class Connections(Fixture):
         await super().asyncSetUp()
         synthetic.write(self.directory, contents={}, events=())
         self.control = Control(Pairing(), "a" * 40, ["windows"])
-        self.control.begin(self.directory.name, self.directory, Run("mac", "windows", 1))
         self.desk = self.control.desks["windows"]
+        self.desk.socket = SimpleNamespace(closed=False)  # connected when it started
+        self.control.begin(self.directory.name, self.directory, Run("mac", "windows", 1))
         self.desk.desktop = dict(DESKTOP)
 
     async def test_a_dropped_desktop_is_lost_even_if_it_is_back_at_once(self):
@@ -171,6 +183,11 @@ class Connections(Fixture):
             self.attempt.check_desk(self.desk)
         self.assertEqual([e["reason"] for e in evidence.read(self.directory)],
                          ["lost the windows agent"])
+
+    async def test_a_reconnect_before_the_first_report_is_lost_too(self):
+        self.control.dropped(self.desk)  # no report has arrived yet
+        self.desk.desktop = None
+        self.assertTrue(self.desk.lost)
 
     async def test_a_finished_desktop_may_disconnect(self):
         self.desk.stopped = True

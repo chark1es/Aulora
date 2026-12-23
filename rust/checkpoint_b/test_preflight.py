@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import harness, machine, messages, services  # noqa: F401  harness sets sys.path
+from . import machine, messages, services
 
 ROUTE = json.dumps([{"dev": "eth0"}])
 
@@ -38,6 +38,14 @@ class Linux(unittest.TestCase):
         found = machine.readable(machine.linux_network, "192.0.2.1", lambda _: "not json",
                                  fallback=(None, None))
         self.assertEqual(found, (None, None))
+
+
+class HostNetwork(unittest.TestCase):
+    def test_the_interface_that_owns_the_bind_address_is_the_one_checked(self):
+        addresses = json.dumps([{"ifname": "eth0", "addr_info": [{"local": "10.0.0.5"}]},
+                                {"ifname": "eth1", "addr_info": [{"local": "192.0.2.1"}]}])
+        self.assertEqual(machine.interface_of("192.0.2.1", lambda _: addresses), "eth1")
+        self.assertIsNone(machine.interface_of("198.51.100.9", lambda _: addresses))
 
 
 class OtherSystems(unittest.TestCase):

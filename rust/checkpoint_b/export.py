@@ -2,7 +2,7 @@
 import json
 import shutil
 
-from .coordinator import LABELS  # also puts the harness on sys.path
+from .coordinator import LABELS
 
 FILES = ("record.json", "verdict.json", "report.json", "host.json", "events.jsonl",
          "SUBSTITUTION.txt", "mira.margins.txt", "theo.margins.txt", "commits.csv",
@@ -48,11 +48,14 @@ def mark_substitutions(out):
 
 def mark_interrupted(out):
     """Put what the owner has to review at the top of the export."""
-    lines = []
-    for path in sorted(out.glob("*/verdict.json")):
-        review = json.loads(path.read_text()).get("owner_review")
-        if review:
-            lines.append(f"{path.parent.name}: {review}")
+    state = json.loads((out / "state.json").read_text())
+    reviews = {f"{run}-a{entry['attempt']}": entry["owner_review"]
+               for run, entries in state.get("attempts", {}).items()
+               for entry in entries if entry.get("owner_review")}
+    for path in out.glob("*/verdict.json"):
+        if review := json.loads(path.read_text()).get("owner_review"):
+            reviews[path.parent.name] = review
+    lines = [f"{name}: {review}" for name, review in sorted(reviews.items())]
     if lines:
         (out / "OWNER_REVIEW.txt").write_text("\n".join(lines) + "\n")
 

@@ -19,6 +19,7 @@ class Desk:
         self.slot = slot
         self.socket = None
         self.record = None
+        self.at_start = None
         self.forget_attempt()
 
     def forget_attempt(self):
@@ -41,11 +42,12 @@ class Control:
         self.agent_kind = agent_kind
         self.desks = {slot: Desk(slot) for slot in slots}
         self.attempt = None
-        self.paired_at = float("-inf")
+        self.paired_at = {}
 
     def begin(self, attempt_id, directory, run):
         for desk in self.desks.values():
             desk.forget_attempt()
+            desk.at_start = desk.socket  # any other connection later means it was lost
         self.attempt = attempt_id, directory, run
 
     def authenticated(self, request):
@@ -55,15 +57,20 @@ class Control:
             raise web.HTTPUnauthorized(text="not paired")
         return self.desks[slot]
 
+    def too_soon(self, address, now):
+        """One attempt a second from each address, so one can't starve another."""
+        if now - self.paired_at.get(address, float("-inf")) < PAIR_INTERVAL:
+            return True
+        self.paired_at[address] = now
+        return False
+
     async def pair(self, request):
-        now = time.monotonic()
-        if now - self.paired_at < PAIR_INTERVAL:
+        if self.too_soon(request.remote, time.monotonic()):
             return web.json_response({"error": "too fast, try again"}, status=429)
-        self.paired_at = now
         try:
             body = await request.json()
             slot, secret = body["slot"], body["secret"]
-            if slot not in self.desks or type(secret) is not int:
+            if slot not in self.desks or not messages.integer(secret):
                 raise PairingError("malformed pairing request")
             token = self.pairing.redeem(slot, secret)
         except (PairingError, ValueError, KeyError, TypeError) as error:
@@ -76,11 +83,9 @@ class Control:
         desk = self.authenticated(request)
         socket = web.WebSocketResponse(max_msg_size=messages.MAX_MESSAGE, heartbeat=10)
         await socket.prepare(request)
+        self.dropped(desk)  # it replaces a connection the attempt started with
         if desk.socket is not None:
-            self.dropped(desk)  # a second connection replaced a live one
             await desk.socket.close()
-        elif self.involved(desk):
-            self.dropped(desk)  # it left and came back: its app and counters are gone
         desk.socket, desk.record = socket, None
         try:
             async for raw in socket:
@@ -98,10 +103,11 @@ class Control:
 
     def involved(self, desk):
         """Is an attempt under way that this desk still owes something?"""
-        return bool(self.attempt) and not desk.stopped and bool(desk.desktop or desk.observer)
+        owes = not (desk.stopped or (desk.observer or {}).get("done"))
+        return bool(self.attempt) and desk.at_start is not None and owes
 
     def dropped(self, desk):
-        if self.involved(desk) and not desk.lost and not (desk.observer or {}).get("done"):
+        if self.involved(desk) and not desk.lost:
             desk.lost = True
             evidence.add(self.attempt[1], evidence.UNUSABLE, f"lost the {desk.slot} agent")
 

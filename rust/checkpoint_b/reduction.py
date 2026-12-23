@@ -1,5 +1,4 @@
 """Check one finished run with the harness's own reducer."""
-import asyncio
 import json
 import sys
 

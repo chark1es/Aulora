@@ -5,7 +5,6 @@ after its entry, and probes every second. Tests break it one way at a time.
 """
 import json
 
-from . import harness  # noqa: F401  for the fixture
 from . import evidence
 
 SECOND = 1_000_000_000
@@ -76,11 +75,11 @@ RECORD = {"kind": "real", "substitution": False, "reference_evidence": True,
 FINISHED = ("phase", "sending", "drained", "collected")
 
 
-def write(directory, contents=None, events=FINISHED, record=RECORD):
+def write(directory, contents=None, events=FINISHED, record=None):
     directory.mkdir(parents=True, exist_ok=True)
     for name, lines in (contents or files()).items():
         (directory / name).write_text("".join(f"{line}\n" for line in lines))
-    (directory / "record.json").write_text(json.dumps(record))
+    (directory / "record.json").write_text(json.dumps(record or RECORD))
     for event in events:
         evidence.add(directory, event, "after" if event == "phase" else "")
     return directory

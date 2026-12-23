@@ -9,7 +9,7 @@ import sys
 from collections import Counter
 from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
-from . import evidence, harness
+from . import evidence, harness, traces
 from .children import last_line, supervised
 from .config import AXUM_PORT, INGRESS_PORT
 from .security import make_certificate, private_directory
@@ -144,7 +144,8 @@ class Host:
         """A startup error return is a setup problem. A panic or a signal is a crash."""
         log = self.directory / "server.log"
         text = log.read_text(errors="replace") if log.exists() else ""
-        return status == 101 or "panicked at" in text
+        signalled = status > 128
+        return signalled or status == 101 or "panicked at" in text
 
     def proxy_counts(self):
         """Read only what is new: this runs on the Host during the measurement."""
@@ -169,18 +170,29 @@ class Host:
             raise Stop(UNUSABLE, f"the Host's checks did not finish in {seconds}s") from None
         del self.processes["ingress"]
         if status:
-            # The judge reads the traceback: what `require` names is the
-            # product's, anything else is the check itself failing.
+            self.check_failed()
+
+    def check_failed(self):
+        """A check that named something is judged by what it says. One that only
+        broke, such as psql or the disk, leaves the measurement unusable."""
+        log = self.directory / "hardware-host.stderr"
+        found = traces.raised(log.read_text(errors="replace")) if log.exists() else []
+        said = last_line(log)
+        if any(kind == "ValueError" for kind, _ in found):
             evidence.add(self.attempt_directory, "host-check-failed", "host checks")
-            raise Stop(UNUSABLE, "the Host's checks did not complete: "
-                                 f"{last_line(self.directory / 'hardware-host.stderr')}")
+            raise Stop("host-check", f"the Host's checks did not complete: {said}")
+        raise Stop(UNUSABLE, f"the Host's checks broke: {said}")
 
     async def close(self):
         """Stop everything. A server that already died is still the product's."""
         try:
             self.check()
         finally:
+            server = self.processes.get("server")
             for process in reversed(self.processes.values()):
                 await process.stop()
             self.processes.clear()
             shutil.rmtree(self.secrets, ignore_errors=True)
+        # It can also die between the check and our stop.
+        if server and server.status:
+            raise Stop(FAULT, f"Host server exited with status {server.status} while stopping")

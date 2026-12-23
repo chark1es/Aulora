@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from . import harness, machine, windows  # noqa: F401  harness sets sys.path
+from . import machine, scratch, windows
 from .config import SLOTS, practice_runs
 from .export import export
 
@@ -97,6 +97,30 @@ class Practice(unittest.TestCase):
             for kind in (session, session / "tour-1"):
                 with self.assertRaisesRegex(SystemExit, "practice"):
                     export(kind, Path(directory) / "out")
+
+    def test_the_owner_review_list_comes_from_the_state_too(self):
+        with tempfile.TemporaryDirectory() as directory:
+            session = Path(directory) / "session"
+            (session / "runs").mkdir(parents=True)
+            state = {"kind": "real", "attempts": {"mac-linux-r1": [
+                {"attempt": 1, "owner_review": "interrupted: nothing had started"}]}}
+            (session / "state.json").write_text(json.dumps(state))
+            out = Path(directory) / "out"
+            export(session, out)
+            self.assertIn("mac-linux-r1-a1", (out / "OWNER_REVIEW.txt").read_text())
+
+    def test_temporary_copies_are_labelled_and_swept(self):
+        with tempfile.TemporaryDirectory() as directory:
+            session = Path(directory)
+            (session / "runs/mac-linux-r1-a1").mkdir(parents=True)
+            with scratch.directory(session / "runs/mac-linux-r1-a1") as copy:
+                self.assertTrue((copy / scratch.MARKER).is_file())
+                self.assertEqual(copy.parent, session / "scratch")
+            for left in (session / "scratch/x", session / "tour-1/scratch/y"):
+                left.mkdir(parents=True)
+            scratch.sweep(session)
+            self.assertFalse((session / "scratch").exists())
+            self.assertFalse((session / "tour-1/scratch").exists())
 
     def test_the_kind_in_the_data_survives_a_move_without_labels(self):
         for where in ("state", "record"):

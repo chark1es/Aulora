@@ -54,12 +54,24 @@ class Schedule:
             for entry in attempts:
                 directory = self.directory(run_id, entry["attempt"])
                 verdict = judge.verdict_of(directory)
-                if verdict is None and entry["status"] == "running":
-                    verdict = interrupted(directory)
+                if verdict is not None:
+                    self.belongs(verdict, directory, run_id)
+                elif entry["status"] == "running":
+                    verdict = interrupted(directory, self.data["kind"], self.data["commit"])
                 if verdict:
                     entry.update(status=verdict["status"], reason=verdict["reason"],
                                  p95_ms_including_error=verdict["p95_ms_including_error"],
                                  owner_review=verdict.get("owner_review", False))
+
+    def belongs(self, verdict, directory, run_id):
+        """A verdict is authoritative only for the attempt it was written for."""
+        wanted = {"kind": self.data["kind"], "attempt": directory.name, "run": run_id,
+                  "commit": self.data["commit"]}
+        other = [key for key, value in wanted.items() if verdict.get(key) != value]
+        if other:
+            raise SystemExit(f"{directory}/verdict.json does not belong to this attempt "
+                             f"(its {', '.join(other)} differs). Keep the session and ask "
+                             "the owner.")
 
     def status(self, run):
         attempts = self.attempts(run)
@@ -119,7 +131,7 @@ class Schedule:
         return text
 
 
-def interrupted(directory):
+def interrupted(directory, kind="real", commit=None):
     """Judge what an interrupted attempt left. It can fail but never pass.
 
     A fault stays failed, and so does latency over the limit when everything
@@ -128,10 +140,12 @@ def interrupted(directory):
     review = "interrupted before it had a verdict. The owner must review it."
     if not directory.exists():
         return {"status": "invalid", "reason": "interrupted: nothing had started",
-                "p95_ms_including_error": None, "owner_review": True}
+                "p95_ms_including_error": None, "owner_review": review}
     attempt.unstage(directory)
     status, reason, details = judge.judge(directory)
     if status != "failed":
         status, reason = "invalid", "interrupted: the coordinator stopped" + judge.where(
             judge.facts(directory))
-    return judge.record_verdict(directory, status, reason, details, owner_review=review)
+    owner = judge.read_record(directory) or {"kind": kind, "commit": commit}
+    return judge.record_verdict(directory, status, reason, details, owner_review=review,
+                                kind=owner["kind"], commit=owner.get("commit"))

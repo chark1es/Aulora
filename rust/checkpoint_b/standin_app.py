@@ -5,8 +5,8 @@ native desktop prints, with plausible timing. It draws nothing: its presentation
 records are made up, which is why its sessions are labelled STANDIN.
 
 `STANDIN_FAULTS` maps a run id to faults for the receiver, or `role=fault`:
-trailing, missing, duplicate, late-burst, 120hz, over-limit, crash-setup,
-crash-sending and crash-stop.
+trailing, missing, duplicate, late-burst, 120hz, over-limit, contended,
+crash-setup, crash-sending and crash-stop.
 """
 import asyncio
 import json
@@ -70,9 +70,16 @@ class Window:
     def complete(self):
         return len(self.on_screen) >= SENDS
 
+    async def scheduler(self):
+        """A starved thread: 50 ms of runnable wait in every half second."""
+        for n in range(1, 100_000):
+            emit(f"scheduler,{now()},7:1:{n * 50_000_000},-,1.0,8")
+            await asyncio.sleep(.5)
+
     async def render(self):
-        emit("viewport,1440,900", "window=1 surface_generation=1",
-             "scheduler-unavailable,macos")
+        emit("viewport,1440,900", "window=1 surface_generation=1")
+        if "contended" not in self.faults:
+            emit("scheduler-unavailable,macos")
         loop = asyncio.get_running_loop()
         delay = .25 if "over-limit" in self.faults else .008
         while True:
@@ -174,8 +181,6 @@ def faults(role):
 
 
 async def main():
-    from . import harness  # noqa: F401  for the fixture
-
     env = os.environ
     origin, member, flag = env["M0B_ORIGIN"], env["M0B_MEMBER"], env.get("M0B_START")
     tls = ssl.create_default_context(cafile=env["M0B_CA"])
@@ -191,6 +196,8 @@ async def main():
         client.heard(await socket.receive_json(timeout=5))
         await socket.send_str(json.dumps({"type": "Subscribe", "cursor": None}))
         tasks.create_task(window.render())
+        if "contended" in window.faults:
+            tasks.create_task(window.scheduler())
         tasks.create_task(probes(session, origin, tls, member, window))
         if flag:
             tasks.create_task(client.workload(flag))

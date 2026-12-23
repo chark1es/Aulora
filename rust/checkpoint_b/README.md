@@ -146,8 +146,9 @@ in this order:
 
 1. **A correctness fault is `failed`, whatever else happened:** data reaching the
    observer, a frame the proxy rejects, wrong, missing or duplicate rows,
-   deliveries or displays, a missing ack, a message never on screen, or an app or
-   server crash, including one before the first send.
+   deliveries, inserts or acks, a wrong sequence number, a frame drawn but never
+   presented, or an app or server crash, including one before the first send.
+   Missing rows count only when the log was collected whole after the drain.
 2. **An unusable measurement is `invalid`:** clocks, probes, no probe burst after
    the last frame, lost capture, refresh rate or window size, a window not in
    front, a lost or reconnected machine, a collection step or a fault in this
@@ -156,6 +157,16 @@ in this order:
 3. **Latency over 200 ms is `failed`** whenever the measurement is usable.
 4. **The reducer accepts the untouched files: `passed`.** Anything it says that
    fits none of the above is `failed`.
+
+The harness stops at its first failed check, so the judge also runs every check
+on a copy and applies this order to all the complaints. A slow run on a
+contended desktop is `invalid`, whichever the reducer noticed first.
+
+A message that was inserted but never painted follows the plan's "one displayed
+message per ID per subscriber": `failed` when the measurement is usable and
+`invalid` when it isn't, for example on a contended desktop.
+[The M0b notes](../m0b/README.md) treat the same thing under Xvfb as an invalid
+environment. A real session does not.
 
 | Result | What happens |
 | --- | --- |
@@ -200,6 +211,7 @@ performance from those attempts.
 | --- | --- |
 | `RTT`, `combined clock error`, `probe` | Cable, switch port, or another program using the network or CPU. |
 | `disconnect`, `lost the ... agent` | The connection to the Host dropped, or `join` was restarted. |
+| `force-killed` | The app ignored the stop. See its `raw.log`. |
 | `capture-error` | PresentMon or ETW on Windows, or the compositor elsewhere. See the attempt's `.presentmon.log`. |
 | `not in front` | Keep the terminal and other windows off the Aulora window. On a Mac, allow the terminal to control System Events when asked. |
 | `the runner stopped the app` | Nothing to repair on the machine. If it repeats, report it. |

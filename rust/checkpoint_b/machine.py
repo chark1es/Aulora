@@ -229,6 +229,28 @@ def windows_network(target, query=powershell):
     return wired, True if off else None
 
 
+def interface_of(address, run=output):
+    """The Linux interface that owns this address, or None."""
+    listing = run(["ip", "-j", "addr", "show"])
+    for link in json.loads(listing) if listing else []:
+        if any(info.get("local") == address for info in link.get("addr_info", [])):
+            return link.get("ifname")
+    return None
+
+
+def host_network(bind, run=output, root=Path("/sys/class")):
+    device = interface_of(bind, run)
+    return linux_wired(root / "net" / str(device), device), linux_radio_off(root)
+
+
+def host_network_findings(bind):
+    wired, radio_off = readable(host_network, bind, fallback=(None, None))
+    return [judge("wired", wired, f"the interface that owns {bind} is wired",
+                  "Bind the address of the wired interface."),
+            judge("wifi-off", radio_off, "Wi-Fi is off",
+                  "Turn Wi-Fi off (Linux: nmcli radio wifi off).")]
+
+
 def readable(reader, *arguments, fallback):
     """Unexpected tool output becomes a question, never a traceback."""
     try:
@@ -406,7 +428,7 @@ def host_preflight(args):
     import qualify
 
     findings = [*host_findings(args.bind), *software_findings(), postgres_finding(),
-                *network_findings(str(peer_address(args.bind))),
+                *host_network_findings(args.bind),
                 Finding("host-load", "ask", "this Host is the dedicated SSD-backed VM, its "
                         "physical machine is wired with Wi-Fi off, and nothing else loads it")]
     server_build()
@@ -414,9 +436,3 @@ def host_preflight(args):
     result = record("host", checks, False)
     result["server_sha256"] = qualify.executable_hash(services.SERVER)
     return result
-
-
-def peer_address(bind):
-    """Some other address on the Host's LAN, to ask which interface reaches it."""
-    ip = ipaddress.ip_address(bind)
-    return ip + 1 if int(ip) % 256 != 254 else ip - 1

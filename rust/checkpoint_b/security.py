@@ -23,9 +23,10 @@ ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"  # Crockford, no I L O U
 PREFIX_BITS = 60
 SECRET_BITS = 40
 CODE_LENGTH = (PREFIX_BITS + SECRET_BITS) // 5
-# There is no lockout. The Host takes one attempt a second and a code lives 15
-# minutes, so at most 900 guesses meet a 40-bit secret: about one chance in a
-# billion. A lockout would let anyone on the LAN block the session.
+# There is no lockout. The Host takes one attempt a second from each address and
+# a code lives 15 minutes, so one address gets 900 guesses at a 40-bit secret,
+# and a whole /24 of them about one chance in five million. A lockout would let
+# anyone on the LAN block the session.
 CODE_LIFETIME = 15 * 60
 
 

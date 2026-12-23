@@ -88,6 +88,12 @@ class Channel(unittest.IsolatedAsyncioTestCase):
             await agent.pair("127.0.0.1", "mac", code, self.port)
         self.assertIn("mac", self.pairing.codes, "the code was never sent")
 
+    async def test_one_address_cannot_starve_another(self):
+        now = 1000.0
+        self.assertFalse(self.server.too_soon("10.0.0.1", now))
+        self.assertTrue(self.server.too_soon("10.0.0.1", now + .5))
+        self.assertFalse(self.server.too_soon("10.0.0.2", now + .5))
+
     async def test_an_unreachable_host_is_a_message_not_a_traceback(self):
         with self.assertRaisesRegex(security.PairingError, "could not talk to the Host"):
             await agent.pair("127.0.0.1", "mac", self.pairing.offer("mac", self.pem), 1)

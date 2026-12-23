@@ -2,19 +2,18 @@
 import asyncio
 import io
 import json
-import os
 import ssl
-import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
+import aiohttp
 from aiohttp import web
 
-from . import harness, judge, procs, synthetic
-from .security import make_certificate
+from . import agent, control, judge, roles, security, synthetic
+from .config import Run
 
 DENIED = {"type": "Denied"}
 LEAK = {"type": "Event", "id": "x", "body": "x", "seq": 1, "author": "mira"}
@@ -33,6 +32,8 @@ def fake_server(leak):
             await socket.send_json(LEAK if leak == "reply" else DENIED)
             if leak == "unsolicited" and answered == 6:
                 await socket.send_json(LEAK)
+            if leak == "close" and answered == 6:
+                await socket.close()
         return socket
 
     async def probe(request):
@@ -53,37 +54,76 @@ COARSE = time.get_clock_info("monotonic").resolution > .001
 
 
 class Observer(unittest.IsolatedAsyncioTestCase):
-    async def observe(self, leak):
-        """`hardware.py observer` against a leaking server. Returns the verdict."""
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        directory = Path(temporary.name)
-        cert, key = make_certificate(directory, "127.0.0.1")
-        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        tls.load_cert_chain(cert, key)
-        runner = web.AppRunner(fake_server(leak), shutdown_timeout=1)
+    """The real observer, run by the agent's role, uploaded to the real control."""
+
+    async def serve(self, application, tls):
+        runner = web.AppRunner(application, shutdown_timeout=1)
         await runner.setup()
         await web.TCPSite(runner, "127.0.0.1", 0, ssl_context=tls).start()
         self.addAsyncCleanup(runner.cleanup)
-        env = dict(os.environ, M0B_CA=str(cert), M0B_TOKEN="0" * 64,
-                   M0B_ORIGIN=f"https://127.0.0.1:{runner.addresses[0][1]}")
-        process = await procs.spawn(
-            [sys.executable, "-B", "-u", harness.RUST / "m0b/hardware.py", "observer", directory],
-            cwd=harness.RUST, env=env, stdin=procs.PIPE, stdout=procs.DEVNULL, stderr=procs.PIPE)
-        _, errors = await asyncio.wait_for(process.communicate(b"\n\n"), 60)
-        attempt = synthetic.write(directory / "attempt", contents={}, events=("phase", "sending"))
-        (attempt / "observer.stderr").write_bytes(errors)
+        return runner.addresses[0][1]
+
+    async def agent_link(self, directory, tls, cert):
+        """A paired agent's connection to a Host running this attempt."""
+        pairing = security.Pairing()
+        token = pairing.redeem("linux", security.decode_code(
+            pairing.offer("linux", cert.read_text()))[1])
+        host = control.Control(pairing, "a" * 40, ["linux"])
+        port = await self.serve(host.application(), tls)
+        session = aiohttp.ClientSession(headers={"Authorization": f"Bearer {token}"})
+        self.addAsyncCleanup(session.close)
+        base = f"https://127.0.0.1:{port}"
+        trust = security.trusting(cert.read_text())
+        socket = await session.ws_connect(base + "/agent", ssl=trust)
+        host.begin(directory.name, directory, Run("mac", "windows", 1))
+        return agent.Link(session, socket, base, trust)
+
+    async def observe(self, leak):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        cert, key = security.make_certificate(root, "127.0.0.1")
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.load_cert_chain(cert, key)
+        port = await self.serve(fake_server(leak), tls)
+        self.addCleanup(setattr, roles, "INGRESS_PORT", roles.INGRESS_PORT)
+        roles.INGRESS_PORT = port
+        attempt = synthetic.write(root / "mac-windows-r1-a1", contents={},
+                                  events=("phase", "sending"))
+        context = SimpleNamespace(host="127.0.0.1",
+                                  link=await self.agent_link(attempt, tls, cert))
+        message = {"attempt": attempt.name, "role": "observer", "member": "observer",
+                   "token": "0" * 64, "ca": cert.read_text()}
+        folder = security.private_directory(root / "agent")
+        role = roles.role(context, message, folder)
+        await role.start()
+        self.addAsyncCleanup(role.abort)
+        for _ in range(2):
+            await role.act("during")
+        async with asyncio.timeout(60):
+            while role.child.status is None:
+                await asyncio.sleep(.1)
+        await role.reports() if role.child.status == 0 else await role.failed()
+        await asyncio.sleep(.3)  # the report travels
         return judge.decide(attempt)
 
     async def test_a_leaked_reply_fails_the_run(self):
         record = await self.observe("reply")
-        self.assertEqual((record["status"], record["reason"]), ("failed", "unauthorized delivery"))
+        self.assertEqual(record["status"], "failed", record)
+        self.assertIn("unauthorized delivery", record["reason"])
 
     @unittest.skipIf(COARSE, "coarse monotonic clock (Windows before Python 3.13)")
     async def test_unsolicited_data_fails_the_run(self):
         record = await self.observe("unsolicited")
         self.assertEqual(record["status"], "failed", record)
-        self.assertEqual(record["reason"], "observer received unsolicited data")
+        self.assertIn("observer received unsolicited data", record["reason"])
+        self.assertNotIn("could not tell", record["reason"])
+
+    @unittest.skipIf(COARSE, "coarse monotonic clock (Windows before Python 3.13)")
+    async def test_a_normal_close_is_not_a_leak(self):
+        record = await self.observe("close")
+        self.assertEqual(record["status"], "invalid", record)
+        self.assertIn("closed or dropped", " ".join(record["unusable"]))
 
 
 class Frames:

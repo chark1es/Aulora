@@ -25,12 +25,17 @@ def one_of(*choices):
     return lambda value: isinstance(value, str) and value in choices
 
 
+def integer(value):
+    """An int that isn't a bool, which Python otherwise counts as one."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def count(value):
-    return type(value) is int and 0 <= value < 10**12
+    return integer(value) and 0 <= value < 10**12
 
 
 def flag(value):
-    return type(value) is bool
+    return isinstance(value, bool)
 
 
 def text(limit):

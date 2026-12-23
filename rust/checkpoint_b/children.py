@@ -53,7 +53,7 @@ class Child:
         self.reader.cancel()
 
 
-async def supervised(command, env, stderr):
+async def supervised(command, env, stderr, mark=False):
     """`env` carries secrets. Nothing secret goes into `command`.
 
     The supervisor gets its own process group, so Ctrl-C or a group kill of
@@ -63,7 +63,8 @@ async def supervised(command, env, stderr):
              if sys.platform == "win32" else {"start_new_session": True})
     with stderr.open("wb") as log:
         process = await procs.spawn(
-            [sys.executable, "-B", "-m", "checkpoint_b.supervise", "--", *command],
+            [sys.executable, "-B", "-m", "checkpoint_b.supervise", *(["--mark"] if mark else []),
+             "--", *command],
             stdin=procs.PIPE, stdout=procs.PIPE, stderr=log,
             env=env, cwd=RUST, **apart)
     return Child(process)

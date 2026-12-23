@@ -6,12 +6,11 @@ import sys
 import time
 from pathlib import Path
 
-from . import foreground, harness, traces, windows
+from . import traces
 from .children import supervised
 from .config import INGRESS_PORT
 from .crash import app_exit
-from .evidence import FAULT, UNUSABLE, Stop
-from .harness_messages import lookup
+from .evidence import FAULT, UNUSABLE
 from .logwatch import LogWatch, calibration_snapshot
 from .security import private_directory, write_secret
 
@@ -76,7 +75,7 @@ class Desktop(Role):
         import fixture
 
         self.watch = LogWatch(self.log, fixture.fixture(), feedback=self.capture is None)
-        self.child = await supervised(command, env, self.log)
+        self.child = await supervised(command, env, self.log, mark=True)
 
     async def act(self, name):
         if name == "start":
@@ -107,22 +106,23 @@ class Desktop(Role):
             return "unread"
         return await asyncio.to_thread(self.context.foreground.front, Path(self.context.app).name)
 
-    async def exited(self):
+    async def exited(self, status):
         """Report an app that ended by itself, once."""
         if self.reported:
             return
         self.reported = True
-        await self.error(*app_exit(self.log.read_text(errors="replace"), self.child.status))
+        await self.error(*app_exit(self.log.read_text(errors="replace"), status))
 
     async def stop_app(self):
         """Stop the app, noticing whether it had already died on its own."""
         already = self.child.status is not None
         self.stopping = True
         await self.child.stop()
-        if self.child.forced:
-            await self.error(UNUSABLE, "the app would not stop and was killed")
-        elif already or self.child.status != 0:
-            await self.exited()
+        log = traces.Log(self.log.read_bytes())
+        if already or traces.app_crashed(log):
+            await self.exited(self.child.status or 1)
+        if self.child.forced or log.forced():
+            await self.error(UNUSABLE, "the app would not stop and was force-killed")
         if self.capture:
             await self.context.ensure_exited()
 
@@ -163,7 +163,7 @@ class Desktop(Role):
         await self.context.link.send({"report": "desktop", "attempt": self.message["attempt"],
                                       "front": self.front, **counters})
         if self.child.status is not None and not self.stopping:
-            await self.exited()
+            await self.exited(self.child.status)
 
     async def look(self):
         """Once a second until messages flow, so nothing runs during the measurement."""
@@ -182,7 +182,7 @@ class Desktop(Role):
     async def abort(self):
         if self.child:
             if self.child.status is not None and not self.stopping:
-                await self.exited()
+                await self.exited(self.child.status)
             self.stopping = True
             await self.child.stop()
         if self.capture:
@@ -199,7 +199,7 @@ class Observer(Role):
 
     async def start(self):
         env = environment(self.context, self.message, self.directory)
-        command = [sys.executable, "-B", "-u", harness.RUST / "m0b/hardware.py", "observer",
+        command = [sys.executable, "-B", "-u", "-m", "checkpoint_b.observer_wrap",
                    self.directory]
         self.child = await supervised(command, env, self.errors)
 
@@ -226,10 +226,10 @@ class Observer(Role):
         self.reported = True
         data = self.errors.read_bytes()
         await self.upload("observer-log", data)
-        found = [message for _, message in traces.raised(data.decode(errors="replace"))]
-        leak = next((m for m in found if lookup(m) == FAULT), None)
-        await self.error(FAULT if leak else UNUSABLE,
-                         f"observer failed: {leak or (found[-1] if found else 'no message')}")
+        found = traces.observer_findings(data.decode(errors="replace"))
+        leak = next((reason for category, reason in found if category == FAULT), None)
+        other = found[-1][1] if found else "no message"
+        await self.error(FAULT if leak else UNUSABLE, f"observer failed: {leak or other}")
 
     async def abort(self):
         if self.child:
