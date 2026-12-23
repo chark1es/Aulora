@@ -72,7 +72,7 @@ impl Timeline {
 
     /// Scrolls by one viewport and returns the row to focus. While a Page
     /// Up waits for a layout, that is `focused`, the row that has focus.
-    pub(super) fn page(&self, down: bool, focused: usize) -> usize {
+    pub(in crate::chat) fn page(&self, down: bool, focused: usize) -> usize {
         self.paging.set(None);
         let top = self.top();
         let target = if down {
