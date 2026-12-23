@@ -1932,6 +1932,8 @@ A pass over `6272b811..cae9ade6`: Mark unread and the menu-button fix that came 
 
 1. **Should 01g's menu focus ring move inside the item?** 01g draws the global `:focus-visible` outline (2 px, offset 2 px) around `.popover .item`. With the 4 px inset, that ring traces the panel's inner edge, so on a one-item menu the grey border and the orange ring read as a single 3 px orange frame around the whole menu (`shots/01g-message-menu.png`: ring at x = 681–682 against the border at 680). In GPUI, an outset ring would also be partly covered by a hovered neighbour, because a later sibling paints over an earlier one's shadow. *Recommendation:* add `.popover .item:focus-visible { outline-offset: -2px; }` to 01g, the same treatment `.message:focus-visible` already uses for stacked rows. GPUI then keeps its inset 2 px `FOCUS` ring on the inset item from M3, and the two agree. If you'd rather keep 01g's outset ring, GPUI should draw `[(4 px, FOCUS), (2 px, SURFACE_2)]` box shadows on the inset item, and `rust/EMBER-LOAM.md` should record that a hovered neighbour covers the ring's bottom edge.
 
+   **Decided 23 December 2026: yes.** 01g's menu item ring moves inside the item (`31f707e7`), and GPUI keeps its inset ring.
+
 ### Checks for this pass
 
 On `cae9ade6` with a clean tree:
@@ -1940,3 +1942,19 @@ On `cae9ade6` with a clean tree:
 - 01g was driven with playwright-core 1.64.1 and Chromium 1255: a pointer open (no ring, and `:focus-visible` false on the item), then ↓ (ring, `solid 2px` with a 2 px offset), Esc twice, a keyboard open on Eli's own row (disabled, `rgb(135, 135, 145)`, with the description, no hover fill and a default cursor), Alt+click on the own row (nothing), a pointer open and keyboard activation on Theo's grouped row (the line moves and the row becomes a head row), a 400 px Chat pane made with the divider, the last row, and Alt+click on Mira's row partly scrolled off the top. In 01g the row moved 17 px down because the log was already at its maximum scroll, and the line ended at y = −33. 01g draws no jump control, so the GPUI cue in M6 has no 01g counterpart. One browser was open at a time, and each was closed.
 - These were read against the code: `chat/live/{mark,arrivals,jump}.rs`, `overlay.rs`, `overlay/render.rs`, `chat.rs`, `navigation/directory.rs`, the three fixtures, and GPUI 0.3.0's `focus_visible` condition (`gpui-0.3.0/src/elements/div.rs:3553–3557`) and Windows `WM_SYSKEYUP` handling in the Cargo registry.
 - No cargo build, test or M0b series was run, and no screen reader was used. Narrator, NVDA, VoiceOver and Orca speech, a real Linux window manager's Alt grab, and a physical Mac's Option-click are unverified. Scratch files were kept in one `mktemp -d` directory, which was removed afterwards.
+
+### Resolution
+
+Code and tests are in `6a242c4e`; 01g, its checks, the reader-facing notes and the captures are in `31f707e7`.
+
+| # | Resolution | Tests |
+|---|---|---|
+| M1 | Fixed: `menu_row` uses `focus_visible`. | `a_second_click_closes_every_menu` and `a_second_click_closes_the_message_menu_as_it_does_every_menu` (`check_rings`, `tests/openers.rs`) |
+| M2 | Fixed: `Opener::outer()` serves placement and the press test. | `the_message_menu_sits_flush_with_its_button`, `the_message_menu_flips_above_a_button_at_the_bottom_edge` |
+| M3 | Fixed in every menu. The Jump row keeps its 44 px height and square corners, as the finding left them, so the switcher ends about 8 px below 01g's. | `every_menu_insets_its_items_by_four_pixels`, `switcher_rules_cross_the_panel_between_inset_rows`, `the_message_menu_sits_flush_with_its_button` |
+| M4 | Fixed in 01g's Read rule. | `tests/unread.mjs`, "the Read rule names Mark unread's exception" |
+| M5 | Narrator added to `fixtures/reader.md`. | Hardware step, not run |
+| M6 | Covered. | `marking_the_partly_scrolled_top_row_keeps_the_readers_place` |
+| Owner question | Yes: ring inside the item. | `tests/unread.mjs`, "a pointer open rings no item" and "the first arrow key rings it, inside the item" |
+
+`choose` (`overlay.rs`) is back under `main`'s complexity: its modifier guard is `item_ignores`. No screen reader was run.
