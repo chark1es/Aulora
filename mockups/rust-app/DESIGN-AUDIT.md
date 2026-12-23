@@ -1495,7 +1495,7 @@ Defect 17 shows how fragile `Timeline::above`'s end-anchor arithmetic is. Even s
 
 ### Later item
 
-- **Mark unread on a message.** This is the undo for an accidental Esc, placed where Slack, Discord and Teams put it: Alt+click, and a row action reachable from the keyboard. It sets the New line and the count from that row. It needs new 01g affordances, so it comes after M0b and is not in PR #146.
+- **Mark unread on a message.** This is the undo for an accidental Esc, placed where Slack, Discord and Teams put it: Alt+click, and a row action reachable from the keyboard. It sets the New line and the count from that row. It needs new 01g affordances, so it comes after M0b and is not in PR #146. *Done 23 December 2026: see [Mark unread on a message](#mark-unread-on-a-message-23-december-2026).*
 
 Each new or changed test was checked against its fix. With each fix reverted in turn, the named tests fail: the focus move, the accessibility Click path, the re-application, the top-of-row fallback, the 34 px context, Esc on the control, the spoken confirmation and its reset, the S1 direction and the operation-ID set. They all pass with the fixes in place.
 
@@ -1863,3 +1863,32 @@ The plan in `m0b/series.sh` was fixed before the first trial and is unchanged, a
 | Theo | 3 | 5.25 | 178.104783 | 3 / 8 | 0 | 6.10 | Contended |
 
 The median p95 was 145.07 ms for Mira and 127.64 ms for Theo. Mira 1 and Theo 1 are the top-level pair, with trees `1f70df73` and `411b2354`. The `a24b916e` pair is archived as Mira 3 and Theo 2. Strict verification exits 0 at `c3cb6184` with and without `--require-retained`. The [series note](../../rust/evidence/m0b/capture-digests.md) has the details.
+
+## Mark unread on a message, 23 December 2026
+
+This is the undo for an accidental Esc, deferred from PR #146. 01g's I-10 now states the rule, and its More actions buttons open a one-item menu that moves the New line. Paths are relative to `rust/crates/ui-gpui/src/`.
+
+### What was decided
+
+- **Entry points.** The row's existing More actions button opens an I-4 menu, "Message actions", with one item, Mark unread. Alt+click on a row does it directly. A control in the row keeps its own Alt+click. No control is added to the row and no shortcut is bound.
+- **Effect.** The chosen message and every later message from other people become unread, with the New line above the chosen one. Painting reads nothing in that conversation until the reader leaves it and returns, presses Esc or sends. Losing window focus is not leaving. Marking another row moves the start.
+- **Own messages.** The item is present and disabled, described "Only messages from other people can be marked unread". Alt+click does nothing. Seeded fixture conversations have no read state, so their button is unchanged.
+- **A post from another device** ends the mark only if it is newer than the head at the time of marking. A reconnect that replays an older post leaves the mark. A send from this device always ends it.
+- **Speech.** The status region says "Marked as unread" once, a frame after the focus move, through the mechanism "Marked as read" uses. A pending arrival count is kept and spoken after it.
+- **Read state** stays in memory. There is no persistence, protocol or server change.
+
+### Defects found
+
+| Defect | Resolution | Regression test |
+|---|---|---|
+| Sending ignored a mark when an earlier send had already read up to the same head, because the read watermark returned early. | A local send has its own path that ends a mark (`Reading::sent`, `chat/live/arrivals.rs`). | `an_own_send_ends_a_mark_at_or_below_the_read_watermark` |
+| Up and Down on More actions moved between messages instead of opening the menu. | The row leaves those keys to the menu on that button. | `the_button_toggles_its_menu_and_arrows_open_it` |
+| A second click on an opener reopened its menu, against I-4: the press outside the panel dismissed it before the click. | The message menu leaves a press on its own button to the click. The shell's older menus still reopen and are not changed here. | `the_button_toggles_its_menu_and_arrows_open_it` |
+| A snapshot or denial could remove the row under an open menu. | The menu closes and focus moves to the composer. | `an_open_menu_closes_when_its_row_goes` |
+| In 01g, closing the message menu cleared `aria-expanded` first, which hid the strip, so focus fell to the page. | The opener is focused before the menu closes. | `tests/unread.mjs`, "focus returns to the button" |
+
+### Regression tests
+
+`chat/live/tests/read_state/mark.rs` covers the behaviour, `fixtures/controls.txt` lists `liveMessageMenu` and `liveMessageMenuOwn`, `fixtures/focus.txt` ends with the keyboard replay, and `mockups/rust-app/tests/unread.mjs` checks 01g. No screen reader was run: `fixtures/reader.md` has the VoiceOver, NVDA and Orca steps.
+
+Changing `rust/crates` makes the recorded M0b series stale until it is recorded again.

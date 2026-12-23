@@ -108,8 +108,8 @@ anything a mockup can't show is listed under "Open items for Rust tests" and bec
        yield only to the app's own menu key equivalents, so a view-level key handler is not enough. Why
        not Ctrl+Shift+U: on Linux it starts GTK/IBus Unicode entry, so it would never reach the app.
 
-  I-4  Menus. The switcher, elsewhere chip, account, composer "Add to message" and All tabs are menu
-       buttons.
+  I-4  Menus. The switcher, elsewhere chip, account, composer "Add to message", a message's "More
+       actions" (I-10) and All tabs are menu buttons.
          Open      Click, Enter or Space focuses the checked item if there is one, else the first. ↓ on
                    the focused button opens it on the first item, and ↑ on the last.
          Inside    ↑/↓ move and wrap. Home/End jump. Typing a printable character moves to the next
@@ -296,6 +296,19 @@ anything a mockup can't show is listed under "Open items for Rust tests" and bec
          Stick        When Below doesn't fit either (the row nearly fills the viewport and crosses its top
                       edge), the strip sticks to the viewport's top-right corner. This is the one allowed
                       overlap, and it lasts only while the row sits there.
+       Mark unread  "More actions" opens the message menu (I-4, "Message actions") with one item, Mark
+                     unread, and Alt+click on a row does it directly. Alt+click on a link, button or other
+                     control in the row keeps that control's own behaviour. It adds no control to the row
+                     and binds no shortcut: the button's place in the tab order is the keyboard route. The
+                     chosen message and every later message from other people become unread, and the New
+                     line goes directly above the chosen message. They stay unread while they are on screen,
+                     with later arrivals joining them, until the reader leaves the conversation and returns,
+                     presses Esc or posts. Losing window focus is not leaving. Marking another row moves the
+                     start, earlier or later. On the reader's own messages, pending and failed ones included,
+                     the item is disabled with the description "Only messages from other people can be marked
+                     unread", and Alt+click does nothing. The view moves only to keep the reader's place.
+                     Focus returns per I-4 (after Alt+click it is where a row click puts it), and then the
+                     status region says "Marked as unread" once.
        Keyboard focus scrolls a row into view with a margin of one strip height, so focus never needs
        Below or Stick. A separator (the New line, a date) always ends a group: the message after it
        renders as a head row, with avatar and name.
@@ -1986,7 +1999,7 @@ Rust notes:
       .actions button:hover {
         background: var(--surface-2);
       }
-      .message:is(:hover, :focus-within, .hovered) .actions {
+      .message:is(:hover, :focus-within, .hovered, :has([aria-expanded="true"])) .actions {
         visibility: visible;
       }
       /* Files are paper slips: ink on paper, the Aulora fold at the top-right corner. */
@@ -2127,6 +2140,9 @@ Rust notes:
       /* One menu for every composer, anchored by script to the + that opened it (I-5). */
       .compose-menu {
         width: calc(68 * var(--s1));
+      }
+      .message-menu {
+        width: calc(48 * var(--s1));
       }
 
       /* Drive ---------------------------------------------------------------------- */
@@ -3608,7 +3624,7 @@ Rust notes:
               <div class="actions" role="group" aria-label="Message actions">
                 <button aria-label="React"><svg aria-hidden="true" class="i"><use href="#i-react" /></svg></button>
                 <button aria-label="Reply in thread"><svg aria-hidden="true" class="i"><use href="#i-reply" /></svg></button>
-                <button aria-label="More actions"><svg aria-hidden="true" class="i"><use href="#i-more" /></svg></button>
+                <button aria-label="More actions" aria-haspopup="menu" aria-expanded="false" aria-controls="message-menu"><svg aria-hidden="true" class="i"><use href="#i-more" /></svg></button>
               </div>
             </article>
             <article class="message" tabindex="0" aria-label="Theo Park, 10:24 AM">
@@ -3621,7 +3637,7 @@ Rust notes:
               <div class="actions" role="group" aria-label="Message actions">
                 <button aria-label="React"><svg aria-hidden="true" class="i"><use href="#i-react" /></svg></button>
                 <button aria-label="Reply in thread"><svg aria-hidden="true" class="i"><use href="#i-reply" /></svg></button>
-                <button aria-label="More actions"><svg aria-hidden="true" class="i"><use href="#i-more" /></svg></button>
+                <button aria-label="More actions" aria-haspopup="menu" aria-expanded="false" aria-controls="message-menu"><svg aria-hidden="true" class="i"><use href="#i-more" /></svg></button>
               </div>
             </article>
             <!-- Grouped line (same author, 1 minute later). .hovered stands in for the pointer resting here
@@ -3635,7 +3651,7 @@ Rust notes:
               <div class="actions" role="group" aria-label="Message actions">
                 <button aria-label="React"><svg aria-hidden="true" class="i"><use href="#i-react" /></svg></button>
                 <button aria-label="Reply in thread"><svg aria-hidden="true" class="i"><use href="#i-reply" /></svg></button>
-                <button aria-label="More actions"><svg aria-hidden="true" class="i"><use href="#i-more" /></svg></button>
+                <button aria-label="More actions" aria-haspopup="menu" aria-expanded="false" aria-controls="message-menu"><svg aria-hidden="true" class="i"><use href="#i-more" /></svg></button>
               </div>
             </article>
             <article class="message" tabindex="0" aria-label="Eli Rowan, 10:26 AM">
@@ -3648,7 +3664,7 @@ Rust notes:
               <div class="actions" role="group" aria-label="Message actions">
                 <button aria-label="React"><svg aria-hidden="true" class="i"><use href="#i-react" /></svg></button>
                 <button aria-label="Edit message"><svg aria-hidden="true" class="i"><use href="#i-pen" /></svg></button>
-                <button aria-label="More actions"><svg aria-hidden="true" class="i"><use href="#i-more" /></svg></button>
+                <button aria-label="More actions" aria-haspopup="menu" aria-expanded="false" aria-controls="message-menu"><svg aria-hidden="true" class="i"><use href="#i-more" /></svg></button>
               </div>
             </article>
             <div class="new" role="separator" aria-label="New messages">New</div>
@@ -3666,7 +3682,7 @@ Rust notes:
               <div class="actions" role="group" aria-label="Message actions">
                 <button aria-label="React"><svg aria-hidden="true" class="i"><use href="#i-react" /></svg></button>
                 <button aria-label="Reply in thread"><svg aria-hidden="true" class="i"><use href="#i-reply" /></svg></button>
-                <button aria-label="More actions"><svg aria-hidden="true" class="i"><use href="#i-more" /></svg></button>
+                <button aria-label="More actions" aria-haspopup="menu" aria-expanded="false" aria-controls="message-menu"><svg aria-hidden="true" class="i"><use href="#i-more" /></svg></button>
               </div>
             </article>
             <div class="typing row" aria-live="polite">
@@ -3890,7 +3906,7 @@ Rust notes:
               <div class="actions" role="group" aria-label="Message actions">
                 <button aria-label="React"><svg aria-hidden="true" class="i"><use href="#i-react" /></svg></button>
                 <button aria-label="Reply in thread"><svg aria-hidden="true" class="i"><use href="#i-reply" /></svg></button>
-                <button aria-label="More actions"><svg aria-hidden="true" class="i"><use href="#i-more" /></svg></button>
+                <button aria-label="More actions" aria-haspopup="menu" aria-expanded="false" aria-controls="message-menu"><svg aria-hidden="true" class="i"><use href="#i-more" /></svg></button>
               </div>
             </article>
             <article class="message" tabindex="0" aria-label="Eli Rowan, 9:52 AM">
@@ -3903,7 +3919,7 @@ Rust notes:
               <div class="actions" role="group" aria-label="Message actions">
                 <button aria-label="React"><svg aria-hidden="true" class="i"><use href="#i-react" /></svg></button>
                 <button aria-label="Edit message"><svg aria-hidden="true" class="i"><use href="#i-pen" /></svg></button>
-                <button aria-label="More actions"><svg aria-hidden="true" class="i"><use href="#i-more" /></svg></button>
+                <button aria-label="More actions" aria-haspopup="menu" aria-expanded="false" aria-controls="message-menu"><svg aria-hidden="true" class="i"><use href="#i-more" /></svg></button>
               </div>
             </article>
             <!-- First view of this DM: the New line shows in the unfocused pane too. -->
@@ -3918,7 +3934,7 @@ Rust notes:
               <div class="actions" role="group" aria-label="Message actions">
                 <button aria-label="React"><svg aria-hidden="true" class="i"><use href="#i-react" /></svg></button>
                 <button aria-label="Reply in thread"><svg aria-hidden="true" class="i"><use href="#i-reply" /></svg></button>
-                <button aria-label="More actions"><svg aria-hidden="true" class="i"><use href="#i-more" /></svg></button>
+                <button aria-label="More actions" aria-haspopup="menu" aria-expanded="false" aria-controls="message-menu"><svg aria-hidden="true" class="i"><use href="#i-more" /></svg></button>
               </div>
             </article>
             </div>
@@ -3949,6 +3965,11 @@ Rust notes:
       <button class="item" role="menuitem" data-act="Uploading a file"><svg aria-hidden="true" class="i"><use href="#i-upload" /></svg>Upload a file</button>
       <button class="item" role="menuitem" data-act="Sharing from Drive"><svg aria-hidden="true" class="i"><use href="#f-drive" /></svg>Share from Drive</button>
       <button class="item" role="menuitem" data-act="Recording a voice message"><svg aria-hidden="true" class="i"><use href="#i-voice" /></svg>Record a voice message</button>
+    </div>
+
+    <!-- One message menu for every row, beside the "More actions" that opened it (I-10). -->
+    <div class="popover message-menu" id="message-menu" role="menu" aria-label="Message actions" hidden>
+      <button class="item" role="menuitem">Mark unread</button>
     </div>
 
     <!-- All tabs (I-11): one menu, filled from the opener's pane when it opens. -->
@@ -4784,12 +4805,13 @@ Rust notes:
       /* Menus (I-4, I-5) ------------------------------------------------------------------------------- */
       const server = $(".server"), elsewhere = $(".elsewhere"), switcher = $("#switcher");
       const userBtn = $(".rail .user"), account = $("#account");
-      const composeMenu = $("#compose-menu"), allTabsMenu = $("#all-tabs");
+      const composeMenu = $("#compose-menu"), allTabsMenu = $("#all-tabs"), messageMenu = $("#message-menu");
       const scrim = $("#palette-scrim"), pInput = $("#palette-input"), dialog = $(".palette", scrim);
       const OPENERS = new Map([
         [switcher, [server, elsewhere]],
         [account, [userBtn]],
         [composeMenu, $$(".compose .add")],
+        [messageMenu, $$('.message .actions [aria-label="More actions"]')],
         [allTabsMenu, $$(".all-tabs")],
       ]);
       const lastOpener = new Map();
@@ -4812,6 +4834,13 @@ Rust notes:
         const page = body.getBoundingClientRect(), b = opener.getBoundingClientRect(), w = allTabsMenu.offsetWidth, gap = 8;
         allTabsMenu.style.left = `${Math.min(Math.max(b.right - page.left - w, gap), page.width - w - gap)}px`;
         allTabsMenu.style.top = `${b.bottom - page.top + 4}px`;
+      }
+      function positionMessageMenu(opener) {
+        // Right edges aligned with "More actions", 4px under it, or above it when the window ends there.
+        const page = body.getBoundingClientRect(), b = opener.getBoundingClientRect(), gap = 4;
+        const h = messageMenu.offsetHeight, below = b.bottom + gap;
+        messageMenu.style.left = `${Math.max(b.right - page.left - messageMenu.offsetWidth, 8)}px`;
+        messageMenu.style.top = `${(below + h > page.bottom ? b.top - gap - h : below) - page.top}px`;
       }
       function fillAllTabs(pane) {
         allTabsMenu.replaceChildren(
@@ -4843,6 +4872,7 @@ Rust notes:
         opener.setAttribute("aria-expanded", "true");
         if (menu === composeMenu) positionComposeMenu(opener);
         if (menu === allTabsMenu) positionAllTabs(opener);
+        if (menu === messageMenu) prepareMessageMenu(opener);
         openMenu = { menu, opener };
         lastOpener.set(menu, opener);
         updatePaletteHints();
@@ -4855,9 +4885,10 @@ Rust notes:
         if (!openMenu) return false;
         const { menu, opener } = openMenu;
         openMenu = null;
+        // Focus first: a message's button is hidden once nothing keeps its row's strip up.
+        if (restore) opener.focus();
         menu.hidden = true;
         OPENERS.get(menu).forEach((b) => b.setAttribute("aria-expanded", "false"));
-        if (restore) opener.focus();
         return true;
       }
       OPENERS.forEach((openers, menu) =>
@@ -4939,6 +4970,51 @@ Rust notes:
           announce(`${it.dataset.act} for ${input.getAttribute("aria-label").replace(/^Message /, "")}`);
         }),
       );
+      /* Mark unread (I-10). The reader's own rows are the ones the mockup lets them edit. */
+      const ownRow = (row) => !!$('[aria-label="Edit message"]', row);
+      const markItem = $(".item", messageMenu);
+      function prepareMessageMenu(opener) {
+        if (ownRow(opener.closest(".message"))) {
+          markItem.setAttribute("aria-disabled", "true");
+          markItem.setAttribute("aria-description", "Only messages from other people can be marked unread");
+        } else {
+          markItem.removeAttribute("aria-disabled");
+          markItem.removeAttribute("aria-description");
+        }
+        positionMessageMenu(opener);
+      }
+      function markUnread(row) {
+        const log = row.closest(".log");
+        const before = row.getBoundingClientRect();
+        let line = $(":scope > .new", log);
+        if (!line) {
+          line = document.createElement("div");
+          line.className = "new";
+          line.setAttribute("role", "separator");
+          line.setAttribute("aria-label", "New messages");
+          line.textContent = "New";
+        }
+        row.before(line);
+        regroup(log);
+        // Keep the reader's place when the row was already partly above the view.
+        if (before.top < log.getBoundingClientRect().top) log.scrollTop += row.getBoundingClientRect().bottom - before.bottom;
+        // A frame after the focus move, so the confirmation isn't cut off.
+        announce("");
+        requestAnimationFrame(() => requestAnimationFrame(() => announce("Marked as unread")));
+      }
+      markItem.addEventListener("click", () => {
+        if (markItem.getAttribute("aria-disabled") === "true") return;
+        const row = openMenu.opener.closest(".message");
+        closeMenu(true);
+        markUnread(row);
+      });
+      document.addEventListener("click", (e) => {
+        const row = e.target.closest(".message");
+        if (!row || !e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+        if (e.target.closest("a, button, input") || ownRow(row)) return;
+        markUnread(row);
+      });
+
       $$("[data-open-palette]").forEach((b) =>
         b.addEventListener("click", () => openPalette(b.dataset.openPalette || "jump", b.closest(".pane") || focusedPane())),
       );
@@ -5374,10 +5450,17 @@ Rust notes:
       const TAKE_STRIP = 28; // the strip's height: three 28px buttons in a row
       // A separator (New, a date) always ends a group: the message after it renders as a head row.
       function regroup(log) {
+        // A separator that has moved away gives its row the group back.
+        $$(":scope > .message.regrouped", log).forEach((row) => {
+          if (!row.previousElementSibling?.classList.contains("message")) return;
+          row.classList.replace("regrouped", "cont");
+          $(":scope > .person", row).remove();
+          $(".body > h2", row).remove();
+        });
         $$(":scope > .message.cont", log).forEach((row) => {
           const prev = row.previousElementSibling;
           if (prev && prev.classList.contains("message")) return;
-          row.classList.remove("cont");
+          row.classList.replace("cont", "regrouped");
           const person = document.createElement("span");
           person.className = "person";
           person.innerHTML = `<svg aria-hidden="true" class="picture"><use href="#${row.dataset.avatar}" /></svg>`;

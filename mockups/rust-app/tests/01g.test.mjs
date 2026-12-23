@@ -10,6 +10,7 @@ await import("./tabs.mjs");
 await import("./layout.mjs");
 await import("./shortcuts.mjs");
 await import("./interaction.mjs");
+await import("./unread.mjs");
 
 ok("no page errors", errs.length === 0, errs);
 console.log(`\n${pass} passed, ${fail} failed, ${pass + fail} total`);
