@@ -6,7 +6,7 @@ use std::collections::HashSet;
 
 pub(super) struct Entry {
     pub(super) id: String,
-    author: String,
+    pub(super) author: String,
     pub(super) seq: i64,
     pub(super) state: Option<State>,
 }

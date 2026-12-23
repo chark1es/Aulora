@@ -10,6 +10,9 @@
 # [liveJumpDown] and [liveJumpUp] are the jump control in live Design, which
 # only the scripted live tests reach: scrolled up with 20 unread messages
 # below, then End past them so the skipped ones are only above.
+# [liveMessageMenu] is a live row's "More actions" menu on a message from
+# another person, and [liveMessageMenuOwn] on the reader's own. A live row's
+# button is Button|FC|collapsed, or expanded while its menu is open.
 @initial Chat design-review 0 4 chrome sections focusedLeft chatTabs channels chatHead today composer right driveTabs paper end
 @scrolled Chat design-review 0 4 chrome sections focusedLeft chatTabs channels chatHead history composer right driveTabs paper end
 @general Chat general 0 4 chrome sections focusedLeft generalTabs channels generalBody right driveTabs paper end
@@ -307,3 +310,10 @@ option.0|ListBoxOption|C|selected|Insert link
 latest|Button|FC|-|20 new messages. Jump to new messages|Escape marks this conversation as read
 [liveJumpUp]
 latest|Button|FC|-|11 new messages. Jump to earlier new messages|Escape marks this conversation as read
+[liveMessageMenu]
+row.2019.More actions|Button|FC|expanded|More actions
+menu|Menu|-|-|Message actions
+menu.0|MenuItem|FC|-|Mark unread
+[liveMessageMenuOwn]
+menu|Menu|-|-|Message actions
+menu.0|MenuItem|F|disabled|Mark unread|Only messages from other people can be marked unread

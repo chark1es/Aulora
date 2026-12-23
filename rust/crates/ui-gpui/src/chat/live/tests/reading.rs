@@ -236,6 +236,24 @@ pub(super) fn landed_jump(
     });
 }
 
+/// "More actions" open on the newest message from another person.
+pub(super) fn message_menu(
+    cx: &mut HeadlessAppContext,
+    window: WindowHandle<Shell>,
+    script: &mut aulora_sync::Script,
+) {
+    script.push(Update::Reset(history()));
+    // Paint once, so the menu knows where its button is.
+    capture(cx, window, "message-menu", &mut |_| {});
+    window
+        .update(cx, |s, w, cx| {
+            let id = s.messages.last().unwrap().id;
+            s.open_menu(Menu::Message(DESIGN, id), None, w, cx);
+        })
+        .unwrap();
+    capture(cx, window, "message-menu", &mut |_| {});
+}
+
 #[test]
 #[ignore = "Runs against the two authenticated clients in m0b/faults.py"]
 fn server_retry_interleaving() {

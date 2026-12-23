@@ -393,6 +393,7 @@ fn live_jump_control_matches_the_manifest_and_focus_replay() {
             replay.push_str(&format!("{key} · {}\n", rig.focused().1));
         }
     }
+    replay.push_str(&super::mark::replay());
     let fixture = include_str!("../../../../../fixtures/focus.txt");
     assert_eq!(replay, fixture.split_once("\n\n").unwrap().1);
 }

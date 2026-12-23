@@ -94,7 +94,7 @@ impl Shell {
         }
         if plain
             && matches!(key, "up" | "down")
-            && let Some((&menu, _)) = self.openers.iter().find(|(_, h)| h.is_focused(w))
+            && let Some(menu) = self.focused_opener(w)
         {
             self.open_menu(menu, Some(key == "up"), w, cx);
             return true;

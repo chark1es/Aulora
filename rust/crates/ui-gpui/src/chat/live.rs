@@ -8,12 +8,14 @@ use std::{
 mod arrivals;
 mod delivery;
 mod jump;
+mod mark;
 mod reconcile;
 #[cfg(target_os = "linux")]
 mod scheduler;
 #[cfg(test)]
 mod tests;
 pub(super) use delivery::Link;
+pub(crate) use mark::CANNOT_MARK;
 
 pub(crate) struct Connection {
     client: Live,
@@ -36,6 +38,8 @@ pub(crate) struct Connection {
     blocked: bool,
     stall_epoch: u64,
     arrivals: arrivals::Batch,
+    /// The row an Alt+press landed on, until the button is released.
+    alt_press: Option<(Tab, usize)>,
 }
 
 impl Connection {
@@ -83,6 +87,7 @@ impl Connection {
             blocked: false,
             stall_epoch: 0,
             arrivals: Default::default(),
+            alt_press: None,
         }
     }
     /// OS window focus, which reading and announcements require. The Xvfb

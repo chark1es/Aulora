@@ -26,6 +26,10 @@ pub(in crate::chat) struct Reading {
     /// Following has not applied the hold yet. The row it holds was just
     /// inserted, so it cannot be one the reader scrolled past.
     hold_new: bool,
+    /// The head when the reader marked the conversation unread. While set,
+    /// painting reads nothing here, so rows that are still on screen stay
+    /// unread until the reader leaves and returns, presses Esc or posts.
+    marked: Option<i64>,
 }
 
 impl Reading {
@@ -64,6 +68,18 @@ impl Reading {
         }
     }
 
+    /// Replaces the unread run with `run`, the rows from others at and after
+    /// the chosen one, oldest first. Rows at or below `through` count too.
+    pub(super) fn mark_unread(&mut self, run: BTreeMap<i64, usize>, head: i64) {
+        self.first = run.values().next().copied();
+        self.needs_paint = run.keys().copied().collect();
+        self.unread = run;
+        self.following.clear();
+        self.painted.borrow_mut().clear();
+        self.hold = None;
+        self.marked = Some(head);
+    }
+
     /// Reading requires window focus. While the window is inactive, paint
     /// evidence is discarded and followed arrivals become unread. They keep
     /// their paint watch, so the first focused paint reads the visible ones.
@@ -71,7 +87,7 @@ impl Reading {
     fn consume(&mut self, active: bool) -> bool {
         let before = (self.unread.len(), self.first);
         let painted = std::mem::take(&mut *self.painted.borrow_mut());
-        if active {
+        if active && self.marked.is_none() {
             for seq in painted {
                 self.needs_paint.remove(&seq);
                 self.following.remove(&seq);
@@ -91,12 +107,27 @@ impl Reading {
         before != (self.unread.len(), self.first)
     }
 
-    /// The signed-in author posted at `seq`. Posting implies the reader has
+    /// A post from another device at `seq`. Posting implies the reader has
     /// caught up on everything before it, including events that arrive late.
+    /// One that predates a manual mark, as a reconnect replays it, does not
+    /// undo the mark.
     fn caught_up(&mut self, seq: i64) {
-        if seq <= self.through {
+        if seq <= self.through || self.marked.is_some_and(|head| seq <= head) {
             return;
         }
+        self.read_through(seq);
+    }
+
+    /// A send from this device, with the head it had. It is newer than any
+    /// mark, even when an earlier send already read this far.
+    fn sent(&mut self, head: i64) {
+        if self.marked.is_some() || head > self.through {
+            self.read_through(head.max(self.through));
+        }
+    }
+
+    fn read_through(&mut self, seq: i64) {
+        self.marked = None;
         self.through = seq;
         self.unread.retain(|&s, _| s > seq);
         self.following.retain(|&s, _| s > seq);
@@ -106,7 +137,10 @@ impl Reading {
     }
 
     pub(super) fn has_unread_state(&self) -> bool {
-        !self.unread.is_empty() || !self.following.is_empty() || self.first.is_some()
+        !self.unread.is_empty()
+            || !self.following.is_empty()
+            || self.first.is_some()
+            || self.marked.is_some()
     }
 
     /// Esc: the reader declares the conversation read. Watched arrivals stop
@@ -117,6 +151,7 @@ impl Reading {
         self.needs_paint.clear();
         self.hold = None;
         self.first = None;
+        self.marked = None;
     }
 
     pub(super) fn retain(&mut self, keep: &HashSet<i64>, messages: &[Message]) {
@@ -141,15 +176,15 @@ pub(super) struct Batch {
     // A timer acts only while its generation is current, so a cancelled or
     // emptied batch can never speak early or consume a later batch.
     pub(super) generation: u64,
-    /// A frame has drawn the current text. "Marked as read" stays until
-    /// one has, so an arrival in the same frame cannot replace it unheard.
+    /// A frame has drawn the current text. A confirmation stays until one
+    /// has, so an arrival in the same frame cannot replace it unheard.
     drawn: bool,
-    /// Esc on the jump control also moved focus. The confirmation waits
-    /// for the frame after the one that draws the focus move, so it reaches
-    /// the screen reader in a later update than the focus change.
-    after_focus: Option<AfterFocus>,
-    /// The batch ended before "Marked as read" was drawn. Its count waits
-    /// in `pending` and is spoken in the frame after the confirmation.
+    /// The act being confirmed also moved focus. The confirmation waits for
+    /// the frame after the one that draws the focus move, so it reaches the
+    /// screen reader in a later update than the focus change.
+    after_focus: Option<(AfterFocus, &'static str)>,
+    /// The batch ended before a confirmation was drawn. Its count waits in
+    /// `pending` and is spoken in the frame after the confirmation.
     deferred: bool,
 }
 
@@ -192,8 +227,19 @@ impl Batch {
     /// follows the focus move a frame later.
     pub(super) fn marked_read_after_focus(&mut self) {
         self.cancel();
+        self.confirm_after_focus(jump::MARKED_READ);
+    }
+
+    /// Says `text` once a frame has drawn the focus move. A pending arrival
+    /// batch is kept and speaks after it.
+    pub(super) fn confirm_after_focus(&mut self, text: &'static str) {
         self.say(String::new());
-        self.after_focus = Some(AfterFocus::Moving);
+        self.after_focus = Some((AfterFocus::Moving, text));
+    }
+
+    /// Whether the region holds a confirmation of the reader's own act.
+    fn confirming(&self) -> bool {
+        [jump::MARKED_READ, mark::MARKED_UNREAD].contains(&self.spoken.as_str())
     }
 
     fn say(&mut self, text: String) {
@@ -201,10 +247,10 @@ impl Batch {
         self.drawn = false;
     }
 
-    /// Whether the region may change. "Marked as read" must be drawn first,
+    /// Whether the region may change. A confirmation must be drawn first,
     /// including while it waits for a focus move to be drawn.
     fn replaceable(&self) -> bool {
-        (self.drawn || self.spoken != jump::MARKED_READ) && self.after_focus.is_none()
+        (self.drawn || !self.confirming()) && self.after_focus.is_none()
     }
 
     /// Speaks the count of a batch that has ended.
@@ -220,13 +266,13 @@ impl Batch {
     /// Called once per frame, before the status region renders.
     fn frame(&mut self, w: &mut Window) {
         match self.after_focus {
-            Some(AfterFocus::Moving) => {
-                self.after_focus = Some(AfterFocus::Drawn);
+            Some((AfterFocus::Moving, text)) => {
+                self.after_focus = Some((AfterFocus::Drawn, text));
                 w.request_animation_frame();
             }
-            Some(AfterFocus::Drawn) => {
+            Some((AfterFocus::Drawn, text)) => {
                 self.after_focus = None;
-                self.say(jump::MARKED_READ.into());
+                self.say(text.into());
             }
             None => {}
         }
@@ -326,6 +372,10 @@ impl Shell {
                 read.first = None;
                 read.showing = false;
                 read.consume(active);
+            }
+            if !read.showing && visible {
+                // Leaving and returning ends a manual mark.
+                read.marked = None;
             }
             if !read.showing && visible && !read.unread.is_empty() {
                 // Returning with unread messages draws the line above the oldest.
@@ -477,6 +527,17 @@ impl Shell {
         cx.notify();
     }
 
+    /// A send from this device reads up to the head it had, and ends a mark.
+    pub(super) fn sent(&mut self, head: i64, cx: &mut Context<Self>) {
+        let Some(live) = self.live.as_mut() else {
+            return;
+        };
+        for read in live.reads.values_mut() {
+            read.sent(head);
+        }
+        cx.notify();
+    }
+
     pub(super) fn incoming_row(
         &mut self,
         seq: i64,
@@ -493,9 +554,9 @@ impl Shell {
         for (draft, read) in &mut live.reads {
             read.arrive(seq, id, *draft == key && following, active);
         }
-        // A later Esc must change the status region to be spoken again,
-        // but only once a frame has drawn this one.
-        if live.arrivals.spoken == jump::MARKED_READ && live.arrivals.drawn {
+        // A later confirmation must change the status region to be spoken
+        // again, but only once a frame has drawn this one.
+        if live.arrivals.confirming() && live.arrivals.drawn {
             live.arrivals.say(String::new());
         }
         if showing && active {
@@ -536,7 +597,7 @@ impl Shell {
         if batch.replaceable() {
             batch.complete();
         } else {
-            // "Marked as read" has not been drawn yet. Keep the count for
+            // A confirmation has not been drawn yet. Keep the count for
             // the frame after it is.
             batch.timer = None;
             batch.deferred = true;

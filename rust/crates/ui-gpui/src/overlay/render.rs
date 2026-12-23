@@ -1,4 +1,22 @@
 use super::*;
+// A disabled item stays focusable, so a reader can find it and hear why.
+fn unavailable(row: Control) -> Control {
+    row.cursor_default()
+        .text_color(c(t::CONTROL))
+        .aria_description(chat::CANNOT_MARK)
+        .a11y_synthetic_children(|builder| {
+            #[cfg(test)]
+            mirror_id(builder.parent_node());
+            document::disable(builder)
+        })
+}
+fn menu_width(menu: Menu) -> Pixels {
+    match menu {
+        Menu::Account => s(72),
+        Menu::Message(..) => MESSAGE_MENU_WIDTH,
+        _ => s(68),
+    }
+}
 fn modal(b: &mut A11ySubtreeBuilder) {
     let node = b.parent_node();
     node.set_modal();
@@ -55,9 +73,30 @@ fn palette_footer(text: &'static str) -> Div {
 fn popover_shadow() -> Vec<BoxShadow> {
     vec![BoxShadow::new(px(0.), s(2), rgba(t::SHADOW_RGBA).into()).blur_radius(s(6))]
 }
+const MESSAGE_MENU_WIDTH: Pixels = px(t::space(48));
 impl Shell {
+    // Right edges aligned with "More actions", 4px under it, or above it
+    // when the window ends there.
+    fn beside_more(&self, panel: Div, tab: Tab, id: usize, w: &Window) -> Div {
+        let Some(row) = self.message_row_of(tab, id) else {
+            return panel;
+        };
+        let button = row.more_at.get();
+        // One item, the panel's padding and its border.
+        let height = s(10) + s(2) + px(2.);
+        let below = button.bottom() + s(1);
+        let top = if below + height > w.viewport_size().height {
+            button.top() - s(1) - height
+        } else {
+            below
+        };
+        panel
+            .top(top)
+            .left((button.right() - MESSAGE_MENU_WIDTH).max(s(2)))
+    }
     fn menu_row(&self, p: &Popup, i: usize, item: Item, cx: &Context<Self>) -> Control {
         let id = item.label;
+        let disabled = p.menu.is_some_and(|menu| self.disabled(menu));
         let row = row()
             .id(("menu-item", i))
             .aria_label(match item.action {
@@ -83,10 +122,15 @@ impl Shell {
             .justify_start()
             .px_4()
             .gap_3()
-            .hover(|x| x.bg(c(t::SURFACE_3)))
-            .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
-                this.choose(item, e.modifiers(), w, cx)
-            }));
+            .map(|x| {
+                if disabled {
+                    unavailable(x)
+                } else {
+                    x.hover(|x| x.bg(c(t::SURFACE_3))).on_click(cx.listener(
+                        move |this, e: &ClickEvent, w, cx| this.choose(item, e.modifiers(), w, cx),
+                    ))
+                }
+            });
         self.menu_content(row, p, i, item)
     }
     fn menu_content(&self, mut row: Control, p: &Popup, i: usize, item: Item) -> Control {
@@ -208,18 +252,24 @@ impl Shell {
                     .left(px(x.min(w.viewport_size().width.as_f32() - t::space(68))))
                     .bottom(s(25))
             }
+            Menu::Message(tab, id) => self.beside_more(panel, tab, id, w),
         };
         div().absolute().inset_0().child(
             panel
                 .id("menu")
                 .stable("menu")
-                .w(if menu == Menu::Account { s(72) } else { s(68) })
+                .w(menu_width(menu))
                 .max_h(w.viewport_size().height - s(24))
                 .overflow_y_scroll()
                 .py_1()
                 .role(Role::Menu)
                 .aria_label(menu_name(menu))
-                .on_mouse_down_out(cx.listener(|this, _, w, cx| this.dismiss(w, cx)))
+                .on_mouse_down_out(cx.listener(move |this, e: &MouseDownEvent, w, cx| {
+                    // The message menu's button closes it on click (I-4).
+                    if !this.on_more_button(menu, e.position) {
+                        this.dismiss(w, cx)
+                    }
+                }))
                 .children(
                     self.menu_items(menu)
                         .into_iter()

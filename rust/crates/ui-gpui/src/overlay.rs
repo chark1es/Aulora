@@ -9,6 +9,8 @@ pub(super) enum Menu {
     Account,
     Tabs(Pane),
     Compose(Tab),
+    /// A live Design row's "More actions", by view and message.
+    Message(Tab, usize),
 }
 #[derive(Clone, Copy)]
 enum Action {
@@ -20,6 +22,7 @@ enum Action {
     Link,
     Jump,
     Setting,
+    Unread,
     Fixture,
 }
 #[derive(Clone, Copy)]
@@ -96,11 +99,26 @@ fn menu_name(menu: Menu) -> &'static str {
         Menu::Account => "Account",
         Menu::Tabs(_) => "All tabs",
         Menu::Compose(_) => "Add to message",
+        Menu::Message(..) => "Message actions",
     }
 }
 impl Shell {
     pub(super) fn menu(&self) -> Option<Menu> {
         self.popup.as_ref()?.menu
+    }
+    /// The button a menu opens from and returns focus to.
+    fn origin_of(&self, menu: Menu) -> Option<FocusHandle> {
+        match menu {
+            Menu::Message(tab, id) => self.message_row_of(tab, id).map(|row| row.more.clone()),
+            _ => self.openers.get(&menu).cloned(),
+        }
+    }
+    /// The menu whose button has focus.
+    pub(super) fn focused_opener(&self, w: &Window) -> Option<Menu> {
+        let opener = self.openers.iter().find(|(_, h)| h.is_focused(w));
+        opener
+            .map(|(&menu, _)| menu)
+            .or_else(|| self.focused_message_menu(w))
     }
     pub(super) fn opener(&self, button: Control, menu: Menu, cx: &Context<Self>) -> Control {
         let expanded = self.menu() == Some(menu);
@@ -167,6 +185,7 @@ impl Shell {
             ]
             .map(|n| Item::new(n, Fixture))
             .into(),
+            Menu::Message(..) => vec![Item::new("Mark unread", Unread)],
             Menu::Tabs(p) => self
                 .workspace
                 .root()
@@ -244,15 +263,18 @@ impl Shell {
                 let l = self.workspace.root().leaf(p).unwrap();
                 l.tabs().iter().position(|t| *t == l.active()).unwrap()
             }
-            Menu::Compose(_) => 0,
+            Menu::Compose(_) | Menu::Message(..) => 0,
         };
         let index = last.map_or(selected, |last| if last { count - 1 } else { 0 });
+        let Some(origin) = self.origin_of(menu) else {
+            return;
+        };
         let handles: Vec<_> = (0..count).map(|_| cx.focus_handle()).collect();
         w.focus(&handles[index], cx);
         self.popup = Some(Popup {
             menu: Some(menu),
             new: false,
-            origin: self.openers[&menu].clone(),
+            origin,
             index,
             handles,
             prefix: String::new(),
@@ -302,7 +324,12 @@ impl Shell {
             return;
         }
         let new = p.new || primary(m);
-        let compose = matches!(p.menu, Some(Menu::Compose(_)));
+        let menu = p.menu;
+        let compose = matches!(menu, Some(Menu::Compose(_)));
+        // A disabled item keeps its menu open.
+        if menu.is_some_and(|menu| self.disabled(menu)) {
+            return;
+        }
         self.dismiss(w, cx);
         match item.action {
             Action::Jump => self.palette(false, w, cx),
@@ -315,6 +342,11 @@ impl Shell {
             Action::Route(t) => self.visit(t, false, new, m.shift, w, cx),
             Action::Cycle(prev) => self.cycle(prev, w, cx),
             Action::Search => w.focus(&self.search.focus_handle(cx), cx),
+            Action::Unread => {
+                if let Some(Menu::Message(tab, id)) = menu {
+                    self.mark_unread(tab, id, cx);
+                }
+            }
             Action::Fixture if compose => {
                 w.focus(&self.target(self.workspace.current().active(), cx), cx)
             }

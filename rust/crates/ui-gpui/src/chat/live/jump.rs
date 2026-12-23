@@ -232,6 +232,7 @@ impl Shell {
                 lost = Some(tab);
             }
         }
+        lost = self.close_orphaned_menu().or(lost);
         lost = lost.or_else(|| {
             self.views.timelines.iter().find_map(|(&tab, view)| {
                 (view.latest.is_focused(w) && self.jump_target(tab).is_none()).then_some(tab)

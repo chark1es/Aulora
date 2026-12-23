@@ -193,6 +193,33 @@ the focus announcement does not cut it off. Also press Esc in the
 composer just as a message from someone else arrives. “Marked as read” is
 still spoken, and the arrival count follows about a second later.
 
+### Live Mark unread
+
+The scripted live tests cover these first. [controls.txt](controls.txt)
+lists the menu as `liveMessageMenu` and `liveMessageMenuOwn`, and
+[focus.txt](focus.txt) ends with the keyboard replay. In a live Design
+conversation with no unread messages, Shift+Tab from the composer reaches
+the newest message's More actions button. With the newest message from
+someone else, expect a button named “More actions”, with a menu, collapsed.
+Press Enter. Expect the “Message actions” menu with focus on “Mark unread”.
+Press Enter again.
+
+With VoiceOver, NVDA and Orca, each must speak the More actions button
+first and then “Marked as unread”, once. The New line appears above the
+message, and the message's name now starts “New messages.” when you move
+to it. It stays unread while it is on screen.
+
+On your own message, open the same menu. The reader must say that Mark
+unread is unavailable, or disabled, and give the description “Only messages
+from other people can be marked unread”. Enter and Space leave the menu
+open. Escape returns to the button. Down and Up on More actions open the
+menu, as on the other menu buttons.
+
+Then Alt+click (Option+click on a Mac) a message from someone else. Focus
+goes to the message, and the reader speaks its name before “Marked as
+unread”. On Linux, note whether the window manager takes Alt+click to move
+the window. If it does, the menu is the remaining route.
+
 ### Live events
 
 In a fresh Design draft, keep focus on the composer throughout. Record the

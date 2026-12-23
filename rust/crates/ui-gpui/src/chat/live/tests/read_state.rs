@@ -6,6 +6,7 @@ use super::*;
 mod announcements;
 mod focus;
 mod jump;
+mod mark;
 mod own_posts;
 mod paging;
 mod returning;
