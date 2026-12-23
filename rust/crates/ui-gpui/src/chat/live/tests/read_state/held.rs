@@ -110,7 +110,7 @@ fn a_row_a_snapshot_restores_inside_the_run_joins_it() {
 #[test]
 fn arrivals_behind_the_palette_are_not_read() {
     let mut rig = at_end();
-    rig.press("ctrl-k");
+    show_palette(&mut rig);
     rig.push(Update::Insert(row(25, "theo", "Behind the palette")));
     rig.paint();
     rig.paint();
@@ -126,7 +126,7 @@ fn arrivals_behind_the_palette_are_not_read() {
 fn the_palette_does_not_end_a_mark() {
     let mut rig = at_end();
     rig.mark(20);
-    rig.press("ctrl-k");
+    show_palette(&mut rig);
     rig.paint();
     rig.press("escape");
     rig.paint();
@@ -185,6 +185,12 @@ fn open_palette(s: &mut Shell, w: &mut Window, cx: &mut Context<Shell>) {
     s.palette(false, w, cx)
 }
 
+/// Opens the palette without its shortcut, which differs by platform.
+fn show_palette(rig: &mut Rig) {
+    rig.shell.update_in(&mut rig.cx, open_palette);
+    assert!(rig.read(|s| s.covered()));
+}
+
 /// Whether the first arrival is still on screen.
 fn first_arrival_in_view(rig: &mut Rig) -> bool {
     let index = rig.index(25);
@@ -213,7 +219,7 @@ fn a_burst_polled_as_the_palette_opens_is_held() {
 #[test]
 fn a_burst_polled_as_the_palette_closes_arrives_in_a_readable_view() {
     let mut rig = at_end();
-    rig.press("ctrl-k");
+    show_palette(&mut rig);
     rig.paint();
     burst_after(&mut rig, |s, w, cx| s.dismiss(w, cx));
     assert_eq!(rig.spoken_after_batch(), "20 new messages");
@@ -222,7 +228,7 @@ fn a_burst_polled_as_the_palette_closes_arrives_in_a_readable_view() {
 #[test]
 fn closing_the_palette_keeps_what_it_held_on_screen() {
     let mut rig = at_end();
-    rig.press("ctrl-k");
+    show_palette(&mut rig);
     // Few enough to fit under the hold, so the view still follows.
     for seq in 25..=27 {
         rig.push(Update::Insert(row(seq, "theo", "Behind the palette")));
