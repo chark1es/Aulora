@@ -282,7 +282,6 @@ impl Shell {
             .text_size(fs(FontSize::Ui))
             .line_height(px(20.))
             .on_key_down(cx.listener(Self::key))
-            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.forget_alt_press()))
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, w, cx| {
                 if let Some(split) = this.resizing
                     && e.dragging()
@@ -297,6 +296,8 @@ impl Shell {
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::end_resize))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::end_resize))
+            // First, so its listener runs before any row's.
+            .child(Self::alt_press_watch(cx))
             .child(self.background(body, w, cx))
             .when_some(self.popup.as_ref(), |x, p| x.child(self.overlay(p, w, cx)))
             .child(self.live_region(w, cx))

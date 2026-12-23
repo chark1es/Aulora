@@ -79,14 +79,14 @@ impl Shell {
 
     /// Closes a message menu whose row a snapshot or a denial removed, and
     /// returns its view so focus moves to that composer.
-    pub(super) fn close_orphaned_menu(&mut self) -> Option<Tab> {
+    pub(super) fn close_orphaned_menu(&mut self, w: &Window) -> Option<Tab> {
         let Some(Menu::Message(tab, id)) = self.menu() else {
             return None;
         };
         if self.message_row_of(tab, id).is_some() {
             return None;
         }
-        self.popup = None;
+        self.set_popup(None, w);
         Some(tab)
     }
 
@@ -127,7 +127,7 @@ impl Shell {
         if self.menu() != Some(Menu::Message(tab, id)) {
             return;
         }
-        self.popup = None;
+        self.set_popup(None, w);
         let composer = if self.showing_design(tab) {
             self.editor(tab).focus_handle(cx)
         } else {
@@ -178,9 +178,20 @@ impl Shell {
         std::mem::replace(&mut self.live.as_mut()?.alt_press, press)
     }
 
-    /// Any new press in the window ends an Alt press whose release was lost.
-    pub(crate) fn forget_alt_press(&mut self) {
-        self.alt_press(None);
+    /// Any new press in the window ends an Alt press whose release was lost,
+    /// also one on an element that occludes the shell. A window listener in
+    /// the capture phase runs for all of them, before a row's own handler
+    /// records a new Alt press.
+    pub(crate) fn alt_press_watch(cx: &Context<Self>) -> impl IntoElement + use<> {
+        let shell = cx.weak_entity();
+        let watch = move |_, _, w: &mut Window, _: &mut App| {
+            w.on_mouse_event(move |_: &MouseDownEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture {
+                    let _ = shell.update(cx, |shell, _| shell.alt_press(None));
+                }
+            });
+        };
+        canvas(|_, _, _| (), watch).absolute().size_0()
     }
 }
 

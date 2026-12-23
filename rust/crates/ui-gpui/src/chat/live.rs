@@ -31,6 +31,8 @@ pub(crate) struct Connection {
     collapsed: bool,
     // OS window focus. Messages count as read only while it is held.
     active: bool,
+    /// The last frame drew the conversation while it could be read.
+    drawn_active: bool,
     frame: usize,
     diagnostic: bool,
     link: Link,
@@ -80,6 +82,7 @@ impl Connection {
             reads: HashMap::new(),
             collapsed: false,
             active: true,
+            drawn_active: false,
             frame: 0,
             diagnostic,
             link: Link::Connecting,

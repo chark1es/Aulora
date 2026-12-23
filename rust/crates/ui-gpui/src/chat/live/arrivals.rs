@@ -43,6 +43,7 @@ impl Shell {
             view.tail_focused = view.rows.last().is_some_and(|r| r.focus.is_focused(w));
         }
         self.update_conversation(w);
+        self.release_holds();
         self.keep_focus_on_the_conversation(w, cx);
         self.live.as_mut()?.arrivals.frame(w, cx);
         // Each view is laid out this frame, so its landing settles in the next.
@@ -124,7 +125,7 @@ impl Shell {
 
     /// The conversation can be read only in a focused window that the
     /// palette does not cover.
-    fn set_active(&mut self, w: &Window) {
+    pub(crate) fn set_active(&mut self, w: &Window) {
         let covered = self.covered();
         let Some(live) = self.live.as_mut() else {
             return;
@@ -133,15 +134,25 @@ impl Shell {
         if active == std::mem::replace(&mut live.active, active) {
             return;
         }
-        if active {
-            // The view already holds the first unseen arrival at the top.
-            for read in live.reads.values_mut() {
-                read.hold = None;
-            }
-        } else {
+        if !active {
             // Nothing is announced for a conversation that is out of view.
             live.arrivals.cancel();
             live.alt_press = None;
+            live.drawn_active = false;
+        }
+    }
+
+    /// The first frame of a readable conversation shows the first unseen
+    /// arrival, where following held it, so following may move on after it.
+    /// Until then an arrival polled with the change leaves it in view.
+    fn release_holds(&mut self) {
+        let Some(live) = self.live.as_mut() else {
+            return;
+        };
+        if live.active && !std::mem::replace(&mut live.drawn_active, true) {
+            for read in live.reads.values_mut() {
+                read.hold = None;
+            }
         }
     }
 

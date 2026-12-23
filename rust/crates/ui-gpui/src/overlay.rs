@@ -315,8 +315,15 @@ impl Shell {
         items.retain(|item| item.label.to_lowercase().contains(&q));
         items
     }
+    /// Every open and close of the palette or a menu comes through here, so
+    /// that what can be read changes with it and not a frame later.
+    pub(super) fn set_popup(&mut self, popup: Option<Popup>, w: &Window) -> Option<Popup> {
+        let old = std::mem::replace(&mut self.popup, popup);
+        self.set_active(w);
+        old
+    }
     pub(super) fn dismiss(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(p) = self.popup.take() {
+        if let Some(p) = self.set_popup(None, w) {
             if p.origin.is_rendered(w) {
                 w.focus(&p.origin, cx)
             } else {
@@ -333,7 +340,7 @@ impl Shell {
         };
         let inside = |f: FocusHandle| f == p.origin || p.handles.contains(&f);
         if w.focused(cx).is_some_and(|f| !inside(f)) {
-            self.popup = None;
+            self.set_popup(None, w);
         }
     }
     /// Whether the palette covers everything behind it.
@@ -366,7 +373,7 @@ impl Shell {
         };
         let handles: Vec<_> = (0..count).map(|_| cx.focus_handle()).collect();
         w.focus(&handles[index], cx);
-        self.popup = Some(Popup {
+        let popup = Popup {
             menu: Some(menu),
             new: false,
             origin,
@@ -374,15 +381,16 @@ impl Shell {
             handles,
             prefix: String::new(),
             last: Instant::now(),
-        });
+        };
+        self.set_popup(Some(popup), w);
         cx.notify()
     }
     pub(super) fn palette(&mut self, new: bool, w: &mut Window, cx: &mut Context<Self>) {
         let switching = self.popup.is_some() && self.menu().is_none();
         let origin = self
             .popup
-            .take()
-            .map(|p| p.origin)
+            .as_ref()
+            .map(|p| p.origin.clone())
             .or_else(|| w.focused(cx))
             .unwrap_or_else(|| self.target(self.workspace.current().active(), cx));
         self.query.update(cx, |f, cx| {
@@ -398,7 +406,7 @@ impl Shell {
             }
             .into()
         });
-        self.popup = Some(Popup {
+        let popup = Popup {
             menu: None,
             new,
             origin,
@@ -406,7 +414,8 @@ impl Shell {
             handles: vec![],
             prefix: String::new(),
             last: Instant::now(),
-        });
+        };
+        self.set_popup(Some(popup), w);
         w.focus(&self.query.focus_handle(cx), cx);
         cx.notify()
     }

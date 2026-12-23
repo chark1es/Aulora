@@ -18,11 +18,9 @@ pub(super) struct Batch {
     /// the frame after the one that draws the focus move, so it reaches the
     /// screen reader in a later update than the focus change.
     after_focus: Option<(AfterFocus, &'static str)>,
-    /// The batch ended before a confirmation was drawn. Its count waits in
-    /// `pending` and is spoken in the frame after the confirmation.
-    deferred: bool,
-    /// The arrivals in a count the region holds but no frame has drawn.
-    undrawn: HashSet<i64>,
+    /// Arrivals whose second has passed. Only a frame writes their count to
+    /// the region, so a count in it has always been drawn.
+    finished: HashSet<i64>,
     /// What had focus in the last frame.
     focus: Option<FocusHandle>,
 }
@@ -36,7 +34,7 @@ enum AfterFocus {
 impl Batch {
     pub(super) fn retain(&mut self, keep: &HashSet<i64>) {
         self.pending.retain(|seq| keep.contains(seq));
-        self.undrawn.retain(|seq| keep.contains(seq));
+        self.finished.retain(|seq| keep.contains(seq));
         if self.pending.is_empty() {
             self.stop();
         }
@@ -46,13 +44,12 @@ impl Batch {
     // conversation in view of a focused window (WCAG 4.1.3).
     pub(super) fn cancel(&mut self) {
         self.pending.clear();
-        self.undrawn.clear();
+        self.finished.clear();
         self.stop();
     }
 
     pub(super) fn stop(&mut self) {
         self.timer = None;
-        self.deferred = false;
         self.generation += 1;
     }
 
@@ -84,11 +81,6 @@ impl Batch {
     }
 
     pub(super) fn say(&mut self, text: String) {
-        // Overwriting a count no frame drew would lose it, so it waits.
-        if !self.undrawn.is_empty() {
-            self.pending.extend(self.undrawn.drain());
-            self.deferred = true;
-        }
         self.spoken = text;
         self.drawn = false;
     }
@@ -99,15 +91,10 @@ impl Batch {
         (self.drawn || !self.confirming()) && self.after_focus.is_none()
     }
 
-    /// Speaks the count of a batch that has ended.
-    pub(super) fn complete(&mut self) {
-        self.pending.extend(self.undrawn.drain());
-        let batch = std::mem::take(&mut self.pending);
+    /// Ends the running batch. Its count is spoken by the next frame that may.
+    fn complete(&mut self) {
+        self.finished.extend(self.pending.drain());
         self.stop();
-        if !batch.is_empty() {
-            self.say(count_text(batch.len()));
-            self.undrawn = batch;
-        }
     }
 
     /// Called once per frame, after anything in it that moves focus and
@@ -129,15 +116,28 @@ impl Batch {
             }
             None => {}
         }
-        if self.deferred {
-            if self.replaceable() && !moved {
-                self.complete();
-            } else {
-                w.request_animation_frame();
-            }
-        }
+        self.speak_finished(w, moved);
         self.drawn = true;
-        self.undrawn.clear();
+    }
+
+    /// Writes the count of the finished batches, unless a confirmation or a
+    /// focus move has this frame.
+    fn speak_finished(&mut self, w: &mut Window, moved: bool) {
+        if self.finished.is_empty() {
+            return;
+        }
+        if moved || !self.replaceable() {
+            return w.request_animation_frame();
+        }
+        let text = count_text(self.finished.len());
+        if self.spoken == text {
+            // The same words again are not announced, so they clear first.
+            self.say(String::new());
+            w.request_animation_frame();
+        } else {
+            self.say(text);
+            self.finished.clear();
+        }
     }
 }
 
@@ -175,19 +175,10 @@ impl Shell {
         let Some(live) = &mut self.live else {
             return;
         };
-        let batch = &mut live.arrivals;
-        if batch.generation != generation {
-            return;
+        if live.arrivals.generation == generation {
+            live.arrivals.complete();
+            cx.notify();
         }
-        if batch.replaceable() {
-            batch.complete();
-        } else {
-            // A confirmation has not been drawn yet. Keep the count for
-            // the frame after it is.
-            batch.timer = None;
-            batch.deferred = true;
-        }
-        cx.notify();
     }
 
     pub(crate) fn arrival_status(&self) -> Option<Control> {
