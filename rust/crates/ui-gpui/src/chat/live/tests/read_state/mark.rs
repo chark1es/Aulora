@@ -2,6 +2,7 @@
 //! history has rows from others at even sequences and the reader's own at
 //! odd ones.
 use super::*;
+use crate::chat::live::jump;
 use core::prelude::v1::test;
 
 /// The reader at the end of the history, with every row read.
@@ -324,6 +325,46 @@ fn a_second_click_closes_the_message_menu_as_it_does_every_menu() {
     assert!(rig.unread().is_empty());
 }
 
+#[test]
+fn the_message_menu_sits_flush_with_its_button() {
+    let mut rig = at_end();
+    let index = rig.index(20);
+    rig.open_menu_at(DESIGN, index);
+    let outer = rig.read(|s| s.views.timelines[&DESIGN].rows[index].more.outer());
+    let menu = rig.cx.debug_bounds("menu").unwrap();
+    assert_eq!(menu.right(), outer.right());
+    assert_eq!(menu.top(), outer.bottom() + px(4.));
+    let item = rig.cx.debug_bounds("menu.0").unwrap();
+    crate::tests::openers::assert_across(menu, item, 4.);
+    assert_eq!(item.top(), menu.top() + px(5.));
+    assert_eq!(item.bottom(), menu.bottom() - px(5.));
+}
+
+/// The composer keeps a real row's button off the window's bottom edge, so
+/// the recorded box is moved there for the one frame that places the menu.
+#[test]
+fn the_message_menu_flips_above_a_button_at_the_bottom_edge() {
+    let mut rig = at_end();
+    let index = rig.index(20);
+    rig.open_menu_at(DESIGN, index);
+    let low = rig.cx.update(|w, _| w.viewport_size().height) - px(30.);
+    let shell = rig.shell.clone();
+    let outer = rig.cx.update(|w, cx| {
+        let outer = shell.update(cx, |s, _| {
+            let more = &s.views.timelines[&DESIGN].rows[index].more;
+            let inner = Bounds::new(point(px(600.), low), size(px(26.), px(26.)));
+            more.at.set(inner);
+            more.outer()
+        });
+        w.refresh();
+        w.draw(cx).clear(cx);
+        outer
+    });
+    let menu = rig.cx.debug_bounds("menu").unwrap();
+    assert_eq!(menu.right(), outer.right());
+    assert_eq!(menu.bottom(), outer.top() - px(4.));
+}
+
 fn live_arrivals(rig: &mut Rig) -> (String, String) {
     let tree = crate::tests::tree(&mut rig.cx);
     let focus = tree["nodes"][tree["gpui_focus"].as_str().unwrap()]["aria"]["tooltip"].clone();
@@ -470,6 +511,12 @@ fn marking_the_partly_scrolled_top_row_keeps_the_readers_place() {
         .update(&mut rig.cx, |s, cx| s.mark_unread(DESIGN, id, cx));
     rig.paint();
     assert_eq!(rig.row_bounds(index).bottom(), bottom);
+    // The New line is now above the view, so the jump control is what shows.
+    let jump = rig.read(|s| {
+        let jump = s.jump_target(DESIGN);
+        jump.map(|j| (j.direction, j.target))
+    });
+    assert_eq!(jump, Some((jump::Direction::Up, index)));
     // Moving the line off the top row keeps the place too.
     let next = rig.row_bounds(index + 2).top();
     let later = rig.message_id(6);

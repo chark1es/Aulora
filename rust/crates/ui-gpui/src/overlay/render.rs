@@ -17,6 +17,33 @@ fn menu_width(menu: Menu) -> Pixels {
         _ => s(68),
     }
 }
+// 01g `.popover .item:focus-visible`: a ring inside the item, shown once the
+// keyboard is in use.
+fn item_ring(style: StyleRefinement) -> StyleRefinement {
+    let style = style.shadow(vec![
+        BoxShadow::new(px(0.), px(0.), c(t::FOCUS).into())
+            .spread_radius(px(2.))
+            .inset(),
+    ]);
+    // GPUI exposes painted quads to tests but not shadows, so mark the style.
+    #[cfg(test)]
+    let style = style.bg(TEST_RING);
+    style
+}
+// Join and Jump sit under their own rules in the switcher.
+fn ruled(item: Item) -> bool {
+    matches!(item.action, Action::Jump) || item.label == "Join or create a server"
+}
+// 01g `.popover .sep`: full width, through the panel's padding.
+fn menu_rule(i: usize) -> Div {
+    div()
+        .debug_selector(move || format!("menu.rule.{i}"))
+        .h(px(1.))
+        .flex_none()
+        .my_1()
+        .mx(-s(1))
+        .bg(c(t::BORDER))
+}
 fn modal(b: &mut A11ySubtreeBuilder) {
     let node = b.parent_node();
     node.set_modal();
@@ -30,6 +57,8 @@ fn modal(b: &mut A11ySubtreeBuilder) {
 // is semibold.
 fn account_header(status: Control) -> Div {
     row()
+        .debug_selector(|| "menu.header".into())
+        .mx(-s(1))
         .py_3()
         .px_4()
         .gap_3()
@@ -73,6 +102,14 @@ fn palette_footer(text: &'static str) -> Div {
 fn popover_shadow() -> Vec<BoxShadow> {
     vec![BoxShadow::new(px(0.), s(2), rgba(t::SHADOW_RGBA).into()).blur_radius(s(6))]
 }
+/// What a test sees painted behind a menu item that shows its ring.
+#[cfg(test)]
+pub(crate) const TEST_RING: Rgba = Rgba {
+    r: 0.,
+    g: 1.,
+    b: 0.,
+    a: 1.,
+};
 const MESSAGE_MENU_WIDTH: Pixels = px(t::space(48));
 impl Shell {
     // Right edges aligned with "More actions", 4px under it, or above it
@@ -81,7 +118,7 @@ impl Shell {
         let Some(row) = self.message_row_of(tab, id) else {
             return panel;
         };
-        let button = row.more.at.get();
+        let button = row.more.outer();
         // One item, the panel's padding and its border.
         let height = s(10) + s(2) + px(2.);
         let below = button.bottom() + s(1);
@@ -106,21 +143,16 @@ impl Shell {
             })
             .flex_none()
             .cursor_pointer()
-            .rounded(s(2))
+            .rounded(s(1))
             .stable(format!("menu.{i}"))
+            .debug_selector(move || format!("menu.{i}"))
             .track_focus(&p.handles[i])
-            .focus(|x| {
-                x.shadow(vec![
-                    BoxShadow::new(px(0.), px(0.), c(t::FOCUS).into())
-                        .spread_radius(px(2.))
-                        .inset(),
-                ])
-            })
+            .focus_visible(item_ring)
             .role(Role::MenuItem)
             .w_full()
             .h(s(10))
             .justify_start()
-            .px_4()
+            .px_3()
             .gap_3()
             .map(|x| {
                 if disabled {
@@ -191,16 +223,9 @@ impl Shell {
         .when(matches!(item.action, Action::Setting), |x| {
             x.child(if self.server_list { "On" } else { "Off" })
         })
-        .when(
-            matches!(item.action, Action::Jump) || id == "Join or create a server",
-            |x| {
-                x.mt_1()
-                    .h(s(11))
-                    .rounded_none()
-                    .border_t_1()
-                    .border_color(c(t::BORDER))
-            },
-        )
+        .when(matches!(item.action, Action::Jump), |x| {
+            x.h(s(11)).rounded_none()
+        })
     }
     fn pane_start(&self, p: Pane, w: &Window) -> f32 {
         let columns = self.columns(self.width(w));
@@ -260,10 +285,11 @@ impl Shell {
             self.place_menu(menu, panel, w)
                 .id("menu")
                 .stable("menu")
+                .debug_selector(|| "menu".into())
                 .w(menu_width(menu))
                 .max_h(w.viewport_size().height - s(24))
                 .overflow_y_scroll()
-                .py_1()
+                .p_1()
                 .role(Role::Menu)
                 .aria_label(menu_name(menu))
                 .on_mouse_down_out(cx.listener(move |this, e: &MouseDownEvent, w, cx| {
@@ -272,20 +298,23 @@ impl Shell {
                         this.dismiss(w, cx)
                     }
                 }))
-                .children(
-                    self.menu_items(menu)
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, item)| {
-                            let entry = self.menu_row(p, i, item, cx);
-                            if menu == Menu::Account && i == 0 {
-                                account_header(entry).into_any_element()
-                            } else {
-                                entry.into_any_element()
-                            }
-                        }),
-                ),
+                .children(self.menu_entries(menu, p, cx)),
         )
+    }
+    fn menu_entries(&self, menu: Menu, p: &Popup, cx: &Context<Self>) -> Vec<AnyElement> {
+        let mut entries = vec![];
+        for (i, item) in self.menu_items(menu).into_iter().enumerate() {
+            if ruled(item) {
+                entries.push(menu_rule(i).into_any_element());
+            }
+            let entry = self.menu_row(p, i, item, cx);
+            entries.push(if menu == Menu::Account && i == 0 {
+                account_header(entry).into_any_element()
+            } else {
+                entry.into_any_element()
+            });
+        }
+        entries
     }
     fn palette_panel(&self, panel: Div, p: &Popup, w: &Window, cx: &Context<Self>) -> Div {
         let items = self.results(p.new, cx);

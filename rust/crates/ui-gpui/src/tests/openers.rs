@@ -22,6 +22,30 @@ fn click(v: &mut VisualTestContext, at: Point<Pixels>) {
     v.run_until_parked();
 }
 
+/// Whether the last frame drew a menu item's ring.
+pub(crate) fn ringed(v: &mut VisualTestContext) -> bool {
+    v.update(|w, cx| {
+        w.draw(cx).clear(cx);
+        let marker = Background::from(crate::overlay::TEST_RING);
+        w.painted_quads().iter().any(|q| q.background == marker)
+    })
+}
+
+/// A pointer open rings nothing until the keyboard is used, and a keyboard
+/// open rings the focused item at once.
+fn check_rings(v: &mut VisualTestContext, button: Point<Pixels>) {
+    click(v, button);
+    assert!(!ringed(v), "no ring after a pointer open");
+    press(v, "down");
+    assert!(ringed(v), "the first arrow key shows it");
+    press(v, "escape");
+    for key in ["enter", "space", "down", "up"] {
+        press(v, key);
+        assert!(ringed(v), "{key} opens with a ring");
+        press(v, "escape");
+    }
+}
+
 /// Checks the button of `menu`, then a press on the button of `other`, which
 /// the panel of `menu` must not cover.
 pub(crate) fn check_opener(
@@ -41,6 +65,7 @@ pub(crate) fn check_opener(
     click(v, border - point(px(0.5), px(0.5)));
     assert_eq!(state(v, shell, menu), closed, "a click on its border too");
     check_abandoned_presses(v, shell, menu, button);
+    check_rings(v, button);
     for key in ["enter", "space", "down", "up"] {
         press(v, key);
         assert_eq!(state(v, shell, menu), open, "{key}");
@@ -103,4 +128,67 @@ fn a_second_click_closes_every_menu() {
         let (mut v, shell) = shell();
         check_opener(&mut v, &shell, menu, other);
     }
+}
+
+/// Asserts `inner` sits `inset` inside the panel's 1px border on both sides.
+pub(crate) fn assert_across(panel: Bounds<Pixels>, inner: Bounds<Pixels>, inset: f32) {
+    let edge = px(1. + inset);
+    assert_eq!(
+        (inner.left(), inner.right()),
+        (panel.left() + edge, panel.right() - edge)
+    );
+}
+
+fn bounds(v: &mut VisualTestContext, selector: &'static str) -> Bounds<Pixels> {
+    v.debug_bounds(selector).expect(selector)
+}
+
+#[test]
+fn every_menu_insets_its_items_by_four_pixels() {
+    for menu in [
+        Menu::Servers,
+        Menu::Elsewhere,
+        Menu::Account,
+        Menu::Tabs(CHAT),
+        Menu::Tabs(DRIVE),
+        Menu::Compose(DESIGN),
+    ] {
+        let (mut v, shell) = shell();
+        let button = centre(&mut v, &shell, menu);
+        click(&mut v, button);
+        let panel = bounds(&mut v, "menu");
+        if menu == Menu::Account {
+            // The header keeps the panel's width, so its rule does too.
+            assert_across(panel, bounds(&mut v, "menu.header"), 0.);
+            assert_across(panel, bounds(&mut v, "menu.1"), 4.);
+        } else {
+            let first = bounds(&mut v, "menu.0");
+            assert_across(panel, first, 4.);
+            assert_eq!(first.top(), panel.top() + px(5.));
+        }
+    }
+}
+
+#[test]
+fn switcher_rules_cross_the_panel_between_inset_rows() {
+    let (mut v, shell) = shell();
+    let button = centre(&mut v, &shell, Menu::Servers);
+    click(&mut v, button);
+    let panel = bounds(&mut v, "menu");
+    for (above, rule, row) in [
+        ("menu.3", "menu.rule.4", "menu.4"),
+        ("menu.4", "menu.rule.5", "menu.5"),
+    ] {
+        let (above, rule, row) = (
+            bounds(&mut v, above),
+            bounds(&mut v, rule),
+            bounds(&mut v, row),
+        );
+        assert_across(panel, rule, 0.);
+        assert_across(panel, row, 4.);
+        assert_eq!(rule.size.height, px(1.));
+        assert_eq!(rule.top(), above.bottom() + px(4.));
+        assert_eq!(row.top(), rule.bottom() + px(4.));
+    }
+    assert_eq!(bounds(&mut v, "menu.4").size.height, px(40.));
 }

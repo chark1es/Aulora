@@ -14,6 +14,10 @@ pub(super) struct Opener {
     pub at: Rc<Cell<Bounds<Pixels>>>,
 }
 impl Opener {
+    /// The whole button: the recorded box sits inside its 1px border.
+    pub fn outer(&self) -> Bounds<Pixels> {
+        self.at.get().dilate(px(1.))
+    }
     pub fn new(cx: &App) -> Self {
         Self {
             focus: cx.focus_handle().tab_stop(true),
@@ -34,6 +38,12 @@ fn record_bounds(at: Rc<Cell<Bounds<Pixels>>>, open: bool) -> impl IntoElement {
     .top_0()
     .left_0()
     .size_full()
+}
+/// Whether a menu item ignores a click or Enter with these modifiers: Alt
+/// and the modifier that is not this platform's primary one.
+fn item_ignores(m: Modifiers) -> bool {
+    let mac = cfg!(target_os = "macos");
+    m.alt || (m.control && mac) || (m.platform && !mac)
 }
 /// Makes `button` open and close `menu` (I-4). Both read the menu when the
 /// press or click happens, not when the button was drawn.
@@ -186,9 +196,8 @@ impl Shell {
     }
     /// Whether a press lands on the button of `menu`, so is not outside it.
     fn on_opener(&self, menu: Menu, at: Point<Pixels>, w: &Window) -> bool {
-        // The recorded box sits inside the button's 1px border.
         self.opener_of(menu)
-            .is_some_and(|o| o.focus.is_rendered(w) && o.at.get().dilate(px(1.)).contains(&at))
+            .is_some_and(|o| o.focus.is_rendered(w) && o.outer().contains(&at))
     }
     pub(super) fn opener(&self, button: Control, menu: Menu, cx: &Context<Self>) -> Control {
         let expanded = self.menu() == Some(menu);
@@ -380,10 +389,7 @@ impl Shell {
     }
     fn choose(&mut self, item: Item, m: Modifiers, w: &mut Window, cx: &mut Context<Self>) {
         let Some(p) = &self.popup else { return };
-        if m.alt
-            || (m.control && cfg!(target_os = "macos"))
-            || (m.platform && !cfg!(target_os = "macos"))
-        {
+        if item_ignores(m) {
             return;
         }
         let new = p.new || primary(m);
@@ -474,3 +480,5 @@ impl Shell {
     }
 }
 mod render;
+#[cfg(test)]
+pub(crate) use render::TEST_RING;

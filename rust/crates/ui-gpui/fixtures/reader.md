@@ -206,15 +206,16 @@ someone else, expect a button named “More actions”, with a menu, collapsed.
 Press Enter. Expect the “Message actions” menu with focus on “Mark unread”.
 Press Enter again.
 
-With VoiceOver, NVDA and Orca, each must speak the More actions button
-first and then “Marked as unread”, once. The New line appears above the
+With VoiceOver, NVDA, Narrator and Orca, each must speak the More actions
+button first and then “Marked as unread”, once. The New line appears above the
 message, and the message's name now starts “New messages.” when you move
 to it. It stays unread while it is on screen.
 
 On your own message, open the same menu. The reader must say that Mark
 unread is unavailable, or disabled, and give the description “Only messages
-from other people can be marked unread”. Enter and Space leave the menu
-open. Escape returns to the button. Down and Up on More actions open the
+from other people can be marked unread”. Narrator must speak that
+description after “Mark unread, unavailable” or “dimmed”. Enter and Space
+leave the menu open. Escape returns to the button. Down and Up on More actions open the
 menu, as on the other menu buttons.
 
 Then Alt+click (Option+click on a Mac) a message from someone else. Focus
