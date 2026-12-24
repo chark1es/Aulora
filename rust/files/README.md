@@ -1,4 +1,4 @@
-# File revision log and Office edits · M0d slices 1 and 2a
+# File revision log, Office edits and PDF highlights · M0d slices 1 and 2
 
 The server's authoritative log for Office files and PDFs: concurrent saves,
 immutable encrypted objects, collection and restore. The specification is
@@ -6,8 +6,9 @@ immutable encrypted objects, collection and restore. The specification is
 layer and no UI.
 
 The [`aulora-documents`](documents/src/lib.rs) crate makes
-[targeted edits to Word, Excel and PowerPoint files](#targeted-office-edits).
-PDF editing is not built.
+[targeted edits to Word, Excel and PowerPoint files](#targeted-office-edits),
+and [`aulora-pdf`](pdf/src/lib.rs) adds
+[highlights to PDFs](#pdf-highlights).
 
 The owner authorised starting this server work before Checkpoint B
 ([decision of 23 December 2026][decision]). Checkpoint B stays open and nothing
@@ -37,7 +38,7 @@ cargo deny --config ../deny.toml check licenses
 ```
 
 Without `--workspace` Cargo tests only the log. `cargo test -p aulora-documents`
-needs no services.
+and `-p aulora-pdf` need no services.
 
 [The workflow](../../.github/workflows/rust-files.yml) has the pinned images and
 `docker run` lines.
@@ -621,7 +622,6 @@ The other 40 were refused:
 
 ### Not covered
 
-- PDF editing.
 - Word, Excel and PowerPoint have not opened any output.
 - Adding or removing paragraphs, runs, rows, columns, sheets or slides, and any
   formatting change.
@@ -655,6 +655,215 @@ The other 40 were refused:
 | Random valid formulas are all accepted | `grammar::every_formula_built_…` |
 | Random edits: only text or the target differs, dependents are exactly those a separate model finds, and the reverse edit restores the text or value | `property::*` |
 | Truncated, bit-flipped and mutated input and random formulas end in bounded time without a panic | `hostile::*` |
+
+## PDF highlights
+
+[`aulora-pdf`](pdf/src/lib.rs) takes a PDF's bytes and returns them with
+highlights added. It is safe Rust with `#![forbid(unsafe_code)]`, links no C
+library and has no database, network, clock or async code.
+
+```rust
+let document = Document::open(&bytes, Limits::default())?;
+let seen = Seen { page_count: document.pages().len(), pages: document.pages().to_vec() };
+let applied = document.highlight(&seen, &[highlight])?; // bytes, added, replaced
+```
+
+**This is not an M0d pass.** Adobe Acrobat has not opened any of these files.
+
+### Why not PDFium, or a PDF library
+
+PDFium renders in the apps. The server doesn't write with it: a save parses a
+file a stranger uploaded, and PDFium is C++
+([decision][pdf-decision]). It is used here only as a judge, in a container.
+
+`lopdf` 0.48 was tried against the same limits and not used. It reads
+`/Rotate 90 /Rotate 0` as 0 without complaint; it inflated forty 100 MiB object
+streams from a 4 MB file, since its cap is per stream with none on the total;
+it loads every object up front and repairs a damaged cross-reference unless
+told not to; and it writes an object out again from its parsed form, so a
+rewritten page would not keep its bytes. The crate has a reader of its own for
+exactly what is needed: the cross-reference in both forms and hybrids, object
+streams, the page tree and the objects the checks read.
+
+[pdf-decision]: ../../docs/rust-redesign/architecture.md#m0d-pdf-saves-23-december-2026
+
+### What is written
+
+The output is the file given, byte for byte, followed by an incremental update:
+
+- for each highlight, an annotation and its appearance, a form that fills the
+  quadrilaterals with a multiply blend so that text under it stays dark;
+- each highlighted page, as it was written except for `/Annots`, which becomes a
+  direct array of what it held and the new references. An array the page
+  referred to is left alone, since other pages may refer to it;
+- a cross-reference of the same kind as the file's last (a table after a table
+  or a hybrid, a stream after a stream) with `/Prev`, and the last trailer's
+  other entries with their values as written.
+
+New objects take numbers above every number listed or referred to; free numbers
+are not taken up again. `/ID` is not changed: the crate has no randomness. No
+highlights give the file back as it is. All highlights are made or none, and
+before returning, the result is opened again and compared: the prefix, the
+place of every other object, the pages, every other entry of a rewritten page
+and what each annotation says.
+
+A highlight has a page, quadrilaterals in that page's default user space, a
+colour, an opacity, an author, an optional note, and a date and name the caller
+supplies. `/Rect` encloses the quadrilaterals. `Document::pages` gives each
+page's media box, crop box, `/Rotate` and `/UserUnit`; the first three resolve
+inheritance, and `/UserUnit` is a page's own.
+
+**The order of `/QuadPoints`** is top left, top right, bottom left, bottom
+right, as the text reads. The specification's figure goes counterclockwise,
+and readers don't: PDFium names this order and takes its rectangle from the
+second and third points
+(`CPDF_Annot::RectFromQuadPointsArray`, `core/fpdfdoc/cpdf_annot.cpp`, read on
+23 December 2026), and pdf.js says real files depart from the specification and
+sorts the corners itself (`getQuadPoints`, `src/core/annotation.js` at
+`2ad1aca857b3`). The oracle takes the appearance away and lets PDFium draw from
+the points, and a planted counterclockwise file draws nothing.
+
+### The guard
+
+The caller passes what it saw: the page count and, for each page highlighted,
+its object, boxes, rotation and user unit. Any difference is `the file has
+changed since it was opened`.
+
+### What is refused
+
+| Refused | Because |
+| --- | --- |
+| Encrypted | An `/Encrypt` entry in any trailer of the chain, null included. This includes files with only an owner password, which open without one |
+| Signed | A `/ByteRange`, a `/Sig` or `/DocTimeStamp` dictionary, a signature field with `/V` (its `/FT` inherited or not) or a `/Perms` entry. Every listed object is read, so one hidden in an object stream or behind a repeated key counts. An empty signature field does not |
+| XFA that draws the pages | An XFA form with `/NeedsRendering` or without fields |
+| A damaged or doubtful cross-reference | No `startxref` with `%%EOF` after it; an offset that isn't the object it claims; a loop; two places for one object in a section; a hybrid whose stream places what its table calls free (the specification reads the stream, qpdf takes it as deleted); an object numbered past a third of the file's length (qpdf skips it, and a longer file would bring it back). Nothing is searched for or rebuilt |
+| An ambiguous page tree or page | A node visited twice, a `/Count` that isn't true, a repeated key or stray token in a node or page |
+| No readable size | A missing or empty media box, a rotation that isn't a quarter turn |
+| Other compression | Cross-reference and object streams may use Flate with PNG prediction only. One that ends at a sync flush without being closed is read |
+
+Elsewhere, what readers pass over is passed over: a stray token in a font
+descriptor, or a catalog that repeats `/PageMode`.
+
+### Limits
+
+| `Limits` | Default |
+| --- | --- |
+| File | 100 MiB |
+| Inflated, one stream and all | 64 MiB, 256 MiB |
+| Nesting, values in one object | 100, 2,000,000 |
+| Objects, pages, page tree depth | 1,000,000, 200,000, 256 |
+| Cross-reference sections | 1,024 |
+| Highlights, quadrilaterals in a call | 10,000, 100,000 |
+| Appended by a call | 64 MiB |
+
+Each `open` and `highlight` also counts the bytes it parses, to twice the file
+and the inflation limit, so that overlapping objects can't be read over and
+over. In a release build on the development machine, 10,000 highlights in one
+call took 0.22 s, a file of 100,000 pages was opened and highlighted in 0.35 s,
+and the slowest corpus file took 31 ms. Memory was not measured: a call holds
+the file, the output and what it inflated, and checking the output reads it
+again.
+
+### Independent checks
+
+The scripts in [`pdf/oracle/`](pdf/oracle/run.sh) share no code with the editor.
+`run.sh` builds an image of two readers, each fetched from its publisher and
+held to a SHA-256 ([`Dockerfile`](pdf/oracle/Dockerfile)): PDFium through the
+`pypdfium2` 5.16.0 wheel, and qpdf 12.4.4's Linux build. It runs them with no
+network, a read-only root, an unprivileged user and bounded memory, CPU,
+processes and time.
+
+- **PDFium** compares before and after: page count, each page's box, rotation
+  and text, the earlier annotations, and the new ones' quadrilaterals,
+  rectangle, name, author and note. On the highlighted pages every pixel
+  outside the highlight is identical, at least nine in ten of the lit pixels
+  well inside change and none gets lighter, and dark still stands out from light. With the appearances removed,
+  upright highlights drawn by PDFium from `/QuadPoints` land in the same place
+  (it draws no turned ones). Each picture is rendered in a fork that has drawn
+  nothing, because PDFium's caches make a render depend on what came before.
+- **qpdf** must read the cross-reference with recovery switched off and no new
+  complaint. It compares every object: only highlighted pages are written anew,
+  by its cross-reference and its own reading, and the additions are the
+  highlights' and the cross-reference's.
+
+A file is excused from PDFium only if PDFium crashes or hangs on the unedited
+file in the same way, and from either reader never for a fault of the script.
+`selftest.py` plants faults the readers must report and checks which failures
+excuse a file.
+
+```sh
+export AULORA_PDF_OUT=$(mktemp -d)
+cargo test --locked -p aulora-pdf
+cargo test --locked -p aulora-pdf --test oracle -- --ignored
+pdf/oracle/run.sh "$(mktemp -d)" 600 selftest.py
+pdf/oracle/run.sh "$AULORA_PDF_OUT" > /tmp/pdf.log
+python3 -I pdf/oracle/judge.py /tmp/pdf.log "$AULORA_PDF_OUT"
+```
+
+With the services running, `cargo test --workspace` adds the smoke case: one
+highlight saved through the log, one new head and no sibling, the committed
+bytes downloaded, and the source revision's digest unchanged.
+
+### On a corpus
+
+```sh
+AULORA_PDF_OUT=$(mktemp -d) AULORA_FILES_CORPUS=@/tmp/list \
+  cargo test --release --locked -p aulora-pdf --test corpus -- --ignored --nocapture
+```
+
+On the 1,134 PDFs of the [corpus above](#trying-it-on-a-corpus): every accepted
+file is returned unchanged by no edit, and 1,047 took a highlight on their
+middle page. PDFium and qpdf reported no fault in any.
+
+| Refused | Files | What they are |
+| --- | --- | --- |
+| Damaged or doubtful cross-reference | 41 | No `startxref`, offsets pointing elsewhere, objects numbered past a third of the file. qpdf, with recovery off, calls 40 damaged or warns; in the other an object stream holds another object than the cross-reference names |
+| Encrypted | 23 | Each names `/Encrypt` |
+| Digitally signed | 7 | Each holds a `/ByteRange` |
+| Page tree | 5 | A loop, counts that are wrong or missing, a stray token in a page |
+| XFA | 4 | `/NeedsRendering true` |
+| Damaged stream | 2 | A `/Length` that doesn't reach `endstream` |
+| Compression | 2 | Brotli, and a fuzzed filter |
+| Not a PDF | 2 | No header at byte 0, which the type check also refuses |
+| No readable size | 1 | A box without area |
+
+Not hidden in that result:
+
+- PDFium judged three files not at all, and qpdf alone passed them:
+  `tiling-pattern-tiny-steps.pdf` and `-large.pdf` don't finish rendering
+  unedited, and `jpx_numcomps.pdf` crashes it unedited.
+- On 23 pages nothing under the highlight could change, being black.
+- qpdf already complains of 69 unedited files, mostly of linearization hints,
+  also of table lines a byte too long, white space before `xref` and a
+  cross-reference stream that doesn't list itself. It says nothing new after.
+
+### Not covered
+
+- Adobe Acrobat, Preview and browser viewers have not opened any output, and
+  printing was not checked. pdf.js was read, not run.
+- Extracting text, drawing ink, comments without a highlight, removing or
+  changing an annotation.
+- A highlight is not entered in a tagged file's structure tree, and has no
+  popup.
+- Turned quadrilaterals are checked in the appearance, not as PDFium would draw
+  them from the points.
+- A cross-reference wrong only where no listed object stands, for instance in a
+  free list, is not looked for.
+
+### PDF invariants
+
+| What the test shows | Test (`pdf/tests`) |
+| --- | --- |
+| Appended in the file's own form, the original as prefix, pages unchanged; no highlights return the input | `edit::a_highlight_is_appended_…`, `…no_highlights_…` |
+| A rewritten page keeps every key byte for byte; existing annotations keep order and bytes; a shared array gains nothing elsewhere | `edit::a_rewritten_page_…`, `…existing_annotations_…`, `…a_shared_array_…` |
+| Generations, `/Prev` chains, a missing final newline, free and dangling numbers, trailer entries, flushed streams | `edit::*` |
+| Text outside ASCII; quadrilaterals all drawn the same way round | `edit::text_outside_ascii_…`, `…every_quadrilateral_…` |
+| Pages with inheritance resolved; each difference from what was seen; each bad quadrilateral, colour, date, name and length | `guard::*` |
+| Encryption however written and wherever in the chain; signatures wherever they stand; XFA; each doubtful cross-reference, page tree, size, object and compression | `refuse::*` |
+| Each limit; a bomb; overlapping objects; a shared array copied to many pages; 10,000 highlights; 100,000 pages | `limits::*` |
+| Truncated, flipped, mutated and cyclic input and deep nesting end without a panic | `hostile::*` |
+| Random documents, three edits each: pages kept, only highlighted pages rewritten, every highlight kept | `property::*` |
+| A result with one thing wrong is refused by the check | `../src/verify_tests.rs` |
 
 ## Encryption
 
@@ -695,7 +904,8 @@ rotation. Errors carry no keys, plaintext or signed URLs, and nothing is logged.
 - **Later slices.** Link rows take position 5 in the lock order. Imports add the
   `(link_id, drive_file_id, remote_revision_id)` deduplication.
 - **Edits.** A route that reads the opened revision, applies edits off the async
-  threads and stages the result; a UI that shows refusals and `stale_caches`.
+  threads and stages the result; a UI that shows refusals and `stale_caches`,
+  and places highlights from the pages `aulora-pdf` reports.
 
 ## Limits of these slices
 

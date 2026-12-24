@@ -55,8 +55,17 @@ Checkpoint B stays open, and nothing in M0d counts as passed. The first slice
 is the [file revision log](../../rust/files/README.md), outside the root
 workspace until integration. The next adds
 [targeted Office edits](../../rust/files/README.md#targeted-office-edits) beside
-it; PDF editing follows. The owner also confirmed that Checkpoint B’s
+it, then [PDF highlights](../../rust/files/README.md#pdf-highlights). The owner also confirmed that Checkpoint B’s
 “one rerun after repair” is per run.
+
+### M0d PDF saves, 23 December 2026
+
+**Reviewer decision · 23 December 2026.** PDFium stays the renderer for the
+apps, but the server does not write PDFs with it. A save works on a file a
+stranger uploaded, and PDFium is C++: running it in the server would put a
+memory-unsafe parser there. The server appends an incremental update with safe
+Rust of its own, and PDFium judges the result from a locked-down container, as
+LibreOffice judges the Office edits.
 
 ## What “all Rust” covers
 
