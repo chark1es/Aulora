@@ -50,12 +50,37 @@ pub(crate) fn read_text(bytes: &[u8]) -> String {
     if let Some(rest) = bytes.strip_prefix(&[0xfe, 0xff]) {
         let units = rest.as_chunks::<2>().0.iter();
         let units: Vec<u16> = units.map(|&p| u16::from_be_bytes(p)).collect();
-        return String::from_utf16_lossy(&units);
+        return without_language(&String::from_utf16_lossy(&units));
     }
     match bytes.strip_prefix(&[0xef, 0xbb, 0xbf]) {
-        Some(rest) => String::from_utf8_lossy(rest).into_owned(),
+        Some(rest) => without_language(&String::from_utf8_lossy(rest)),
         None => bytes.iter().copied().map(char::from).collect(),
     }
+}
+
+/// A Unicode text string may name its language between two escape characters:
+/// a language code and perhaps a country, packed or a letter to each unit.
+/// That is no part of the text. An escape that never closes so is kept.
+fn without_language(text: &str) -> String {
+    const ESCAPE: char = '\u{1b}';
+    let mut parts = text.split(ESCAPE);
+    let mut plain = parts.next().unwrap_or_default().to_owned();
+    let mut rest: Vec<&str> = parts.collect();
+    while let [code, after, ..] = rest[..] {
+        if (1..=4).contains(&code.chars().count()) {
+            plain.push_str(after);
+            rest.drain(..2);
+        } else {
+            plain.push(ESCAPE);
+            plain.push_str(code);
+            rest.drain(..1);
+        }
+    }
+    for part in rest {
+        plain.push(ESCAPE);
+        plain.push_str(part);
+    }
+    plain
 }
 
 /// The smallest upright rectangle round every quadrilateral.

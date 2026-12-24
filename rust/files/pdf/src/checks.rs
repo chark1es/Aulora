@@ -20,29 +20,29 @@ pub(crate) fn sweep(reader: &Reader) -> Result<u32, Refusal> {
     let mut next = reader.xref.size;
     for &number in reader.xref.entries.keys() {
         if let Some((_, object)) = reader.listed(number)? {
-            look(&object.value, &mut next)?;
+            look(reader, &object.value, &mut next)?;
         }
     }
     for (_, item) in &reader.xref.trailer.entries {
-        look(&item.value, &mut next)?;
+        look(reader, &item.value, &mut next)?;
     }
     Ok(next)
 }
 
-fn look(value: &Value, next: &mut u32) -> Result<(), Refusal> {
+fn look(reader: &Reader, value: &Value, next: &mut u32) -> Result<(), Refusal> {
     match value {
         Value::Ref(id) if id.number < FAR => *next = (*next).max(id.number + 1),
         Value::Array(array) => {
             for item in &array.items {
-                look(&item.value, next)?;
+                look(reader, &item.value, next)?;
             }
         }
         Value::Dict(dict) => {
-            if signature(dict) {
+            if signature(reader, dict) {
                 return Err(SIGNED);
             }
             for (_, item) in &dict.entries {
-                look(&item.value, next)?;
+                look(reader, &item.value, next)?;
             }
         }
         _ => {}
@@ -50,15 +50,23 @@ fn look(value: &Value, next: &mut u32) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// Whether an entry of this key holds something: null is the same as absent.
-fn set(dict: &Dict, key: &[u8]) -> bool {
+/// Whether an entry of this key holds something: null, or a reference to an
+/// object written as null, is the same as absent.
+fn set(reader: &Reader, dict: &Dict, key: &[u8]) -> bool {
     let mut entries = dict.entries.iter();
-    entries.any(|(k, item)| k == key && !matches!(item.value, Value::Null))
+    entries.any(|(k, item)| {
+        k == key
+            && match item.value {
+                Value::Null => false,
+                Value::Ref(id) => !reader.written_null(id),
+                _ => true,
+            }
+    })
 }
 
 /// A signature's dictionary, or a signature field that has been given a value.
 /// Every entry is looked at, so a repeated key hides neither.
-fn signature(dict: &Dict) -> bool {
+fn signature(reader: &Reader, dict: &Dict) -> bool {
     let named = |key: &[u8], names: &[&[u8]]| {
         dict.entries.iter().any(|(k, item)| {
             k == key && matches!(&item.value, Value::Name(n) if names.contains(&n.as_slice()))
@@ -72,12 +80,12 @@ fn signature(dict: &Dict) -> bool {
     out_of_step
         || dict.has(b"ByteRange")
         || named(b"Type", &[b"Sig", b"DocTimeStamp"])
-        || (named(b"FT", &[b"Sig"]) && set(dict, b"V"))
+        || (named(b"FT", &[b"Sig"]) && set(reader, dict, b"V"))
 }
 
 /// The catalog's own say: permissions, and the form.
 pub(crate) fn catalog(reader: &Reader, catalog: &Dict) -> Result<(), Refusal> {
-    if set(catalog, b"Perms") {
+    if set(reader, catalog, b"Perms") {
         return Err(SIGNED);
     }
     let Some(form) = catalog.get(b"AcroForm") else {
@@ -143,7 +151,7 @@ fn field_tree(reader: &Reader, fields: Vec<ObjectId>) -> Result<(), Refusal> {
             Some(kind) => kind == b"Sig",
             None => inherited,
         };
-        if signs && set(field, b"V") {
+        if signs && set(reader, field, b"V") {
             return Err(SIGNED);
         }
         if let Some(kids) = field.get(b"Kids") {

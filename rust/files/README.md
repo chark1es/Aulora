@@ -738,7 +738,7 @@ is shown, the file is refused.**
 | Refused | Because |
 | --- | --- |
 | Encrypted | An `/Encrypt` entry in any trailer of the chain, null included. This includes files with only an owner password, which open without one |
-| Signed | A `/ByteRange`, a `/Sig` or `/DocTimeStamp` dictionary, a signature field with a `/V` that isn't null (its `/FT` inherited or not) or such a `/Perms`. Every listed object is read, so one hidden in an object stream or behind a repeated key counts. An empty signature field does not |
+| Signed | A `/ByteRange`, a `/Sig` or `/DocTimeStamp` dictionary, a signature field with a `/V` that isn't null (its `/FT` inherited or not) or such a `/Perms`. Null includes a reference to an object written as `null`, not one to a missing or empty object. Every listed object is read, so one hidden in an object stream or behind a repeated key counts. An empty signature field does not |
 | XFA that draws the pages | An XFA form with `/NeedsRendering` or without fields |
 | A damaged or doubtful cross-reference | `startxref` as part of a longer word, a name or a comment, or not followed by white space, digits and `%%EOF`; an offset that isn't the object it claims; a loop; two places for one object in a section; a hybrid whose stream places what its table calls free (qpdf takes it as deleted); an object numbered past a third of the file's length (qpdf skips it, and a longer file would bring it back). Nothing is searched for or rebuilt |
 | A loose table that reads two ways | Where a table entry isn't 20 bytes, PDFium may rebuild by reading through the file. Such a file must be nothing but whole objects, tables, trailers and `startxref`, and reading through must find what the table says |
@@ -756,7 +756,7 @@ doesn't show; such a page can't be highlighted.
 A highlight is refused if its author or note holds a control character other
 than a tab or line break (U+001B starts a language code in a PDF text string,
 and PDFium cuts the note there), or if its name is already on the page, however
-that name is written.
+that name is written, a language code aside.
 
 **Colour and opacity.** White paper takes the colour
 `1 - opacity × (1 - channel)`. It must darken by 0.1 in some channel, or the

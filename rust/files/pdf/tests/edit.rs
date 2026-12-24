@@ -124,6 +124,32 @@ fn a_shared_array_gains_the_highlight_on_one_page_only() {
     }
 }
 
+/// A text string may carry a language code between two escape characters,
+/// which is no part of the name.
+#[test]
+fn a_name_with_a_language_code_is_the_same_name() {
+    for written in [
+        // `en`, one letter to each code unit, then `old`.
+        "<FEFF001B0065006E001B006F006C0064>",
+        // As the specification packs them, with a country.
+        "<FEFF001B656E5553001B006F006C0064>",
+        "<FEFF006F001B656E001B006C0064>",
+    ] {
+        let note = NOTE.replace("(old)", written);
+        assert_ne!(note, NOTE, "the fixture names its note (old)");
+        let before = with_annots(Form::Table, &format!("[{note}]"), &[]);
+        let why = apply(&before, &[highlight(0, LINE, "old")]).unwrap_err();
+        assert_eq!(
+            why.0, "an annotation of this name is already there",
+            "{written}"
+        );
+    }
+    // An escape that is never closed is part of the name.
+    let note = NOTE.replace("(old)", "<FEFF001B006F006C0064>");
+    let before = with_annots(Form::Table, &format!("[{note}]"), &[]);
+    apply(&before, &[highlight(0, LINE, "old")]).unwrap();
+}
+
 #[test]
 fn a_name_already_on_the_page_is_refused() {
     let before = with_annots(Form::Table, &format!("[{NOTE}]"), &[]);

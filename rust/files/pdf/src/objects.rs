@@ -123,6 +123,35 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// Whether the object is written as the word `null`. A missing or empty
+    /// one is not, nor is one this reader is unsure of: readers could differ.
+    pub(crate) fn written_null(&self, id: ObjectId) -> bool {
+        let Ok(Some(object)) = self.object(id) else {
+            return false;
+        };
+        if !matches!(object.value, Value::Null) {
+            return false;
+        }
+        match self.xref.entries.get(&id.number) {
+            Some(&Location::At { offset, .. }) => {
+                let mut lexer = Lexer::new(self.data, offset);
+                let header = lexer.integer().is_some() && lexer.integer().is_some();
+                header
+                    && lexer.keyword(b"obj")
+                    && lexer.keyword(b"null")
+                    && lexer.keyword(b"endobj")
+            }
+            Some(&Location::In { stream, index }) => {
+                let Ok(held) = self.object_stream(stream) else {
+                    return false;
+                };
+                let at = held.held.get(&index);
+                at.is_some_and(|&(_, at)| Lexer::new(&held.data, at).keyword(b"null"))
+            }
+            _ => false,
+        }
+    }
+
     /// An object written in the file, whose header must name it.
     fn plain(&self, id: ObjectId, offset: usize) -> Result<Object, Refusal> {
         let mut lexer = Lexer::new(self.data, offset);

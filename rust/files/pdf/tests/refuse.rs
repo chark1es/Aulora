@@ -147,6 +147,41 @@ fn a_permissions_entry_is_a_signature() {
     }
 }
 
+/// A reference to an object written as `null` holds nothing. One to nothing at
+/// all, or to an empty object, stays a signature: readers could differ.
+#[test]
+fn a_signature_value_that_refers_to_null_is_no_signature() {
+    let field = |value: &str| {
+        let mut made = plain();
+        made.add(CATALOG, "/AcroForm 30 0 R");
+        made.set(30, "<< /Fields [31 0 R] /SigFlags 3 >>");
+        made.set(31, format!("<< /FT /Sig /T (s) /V {value} >>"));
+        made.set(33, "null");
+        made.set(34, "");
+        made.set(35, "<< /Reason (hidden) >>");
+        made
+    };
+    for form in FORMS {
+        open(&field("33 0 R").build(form));
+    }
+    for value in ["99 0 R", "34 0 R", "35 0 R", "33 0 R /V 35 0 R"] {
+        each_form(&field(value), SIGNED);
+    }
+    let perms = |value: &str| {
+        let mut made = plain();
+        made.add(CATALOG, &format!("/Perms {value}"));
+        made.set(33, "null");
+        made.set(34, "");
+        made.set(35, "<< >>");
+        made
+    };
+    for form in FORMS {
+        open(&perms("33 0 R").build(form));
+    }
+    each_form(&perms("99 0 R"), SIGNED);
+    each_form(&perms("34 0 R"), SIGNED);
+}
+
 #[test]
 fn an_xfa_form_that_draws_the_pages_is_refused() {
     let form = |entries: &str, catalog: &str| {
