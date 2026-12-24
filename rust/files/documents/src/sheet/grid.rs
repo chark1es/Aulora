@@ -62,6 +62,8 @@ pub(crate) struct Grid {
     pub data: usize,
     /// Whether any reading of the sheet protects it.
     pub protected: bool,
+    /// The first and last column of each column format, and its style.
+    pub columns: Vec<(u32, u32, u32)>,
     /// Column formats stand among alternatives, so a new cell's can't be told.
     pub columns_doubtful: bool,
     pub rows: Vec<Row>,
@@ -303,6 +305,11 @@ pub(crate) fn read(xml: &Xml, given: &Given, left: &mut u64) -> Result<Grid, Ref
     let merges = merges.filter_map(|m| xml.attribute(m, "ref").and_then(Rect::parse));
     let protected = anywhere("sheetProtection")
         .any(|p| matches!(xml.attribute(p, "sheet"), Some("1" | "true")));
+    // Read once here: a search of the sheet for each new cell is quadratic.
+    let columns = anywhere("col").filter_map(|c| {
+        let number = |name| xml.attribute(c, name).and_then(|v| v.parse::<u32>().ok());
+        Some((number("min")?, number("max")?, number("style").unwrap_or(0)))
+    });
     let mut reading = Reading {
         xml,
         given,
@@ -310,6 +317,7 @@ pub(crate) fn read(xml: &Xml, given: &Given, left: &mut u64) -> Result<Grid, Ref
         grid: Grid {
             data,
             protected,
+            columns: columns.collect(),
             columns_doubtful: xml.hides(0, Ns::Sheet, "col"),
             rows: Vec::new(),
             cells: Vec::new(),

@@ -6,7 +6,11 @@ mod fixtures;
 
 use aulora_documents::{CellContent, CellEdit, Document, Edit, Format, Limits, Outline};
 use common::*;
-use fixtures::{deck, memo, unzip, workbook, zip};
+use fixtures::{
+    deck, memo, unzip,
+    workbook::{self, Book, number, row, sheet},
+    zip,
+};
 use rand::{Rng, SeedableRng, rngs::StdRng};
 use std::time::{Duration, Instant};
 
@@ -178,4 +182,32 @@ fn copied_text_is_bounded() {
     let document = Document::open(Format::Xlsx, &bytes, limits).unwrap();
     let why = document.outline().unwrap_err().0;
     assert_eq!(why, "the sheet's text is too large to edit");
+}
+
+/// Each new cell looks up its column's format, which must not mean reading the
+/// sheet again.
+#[test]
+fn many_new_cells_in_a_long_sheet_are_set_in_bounded_time() {
+    let value = |at: u32| {
+        [
+            number(&format!("A{at}"), 1.0),
+            number(&format!("B{at}"), 1.0),
+        ]
+    };
+    let rows: String = (1..=30_000).map(|at| row(at, &value(at))).collect();
+    let columns = "<cols><col min=\"4\" max=\"4\" style=\"3\"/></cols>";
+    let bytes = Book::new(vec![("Data", sheet(columns, &rows, ""))]).build();
+    let edits: Vec<Edit> = (1..=10_000)
+        .map(|at| {
+            Edit::Cell(CellEdit {
+                sheet: "Data".into(),
+                cell: format!("F{at}"),
+                seen: CellContent::Empty,
+                content: CellContent::Number(2.0),
+            })
+        })
+        .collect();
+    let started = Instant::now();
+    apply(Format::Xlsx, &bytes, &edits).unwrap();
+    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
 }

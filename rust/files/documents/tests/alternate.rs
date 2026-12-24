@@ -69,6 +69,11 @@ fn a_hidden_restriction_in_a_word_body_locks_the_text() {
     );
     let cases = [
         ("checkbox", control(properties(&hidden(box14)))),
+        // Nothing known inside, so only the alternatives themselves tell.
+        (
+            "unknown control",
+            control(properties(&hidden("<w14:later/>"))),
+        ),
         ("properties", control(hidden(&properties(box14)))),
         (
             "run change",

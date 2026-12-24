@@ -61,12 +61,9 @@ fn inherited(xml: &Xml, grid: &Grid, row: u32, col: u32) -> u32 {
             return number(node, "s").unwrap_or(0);
         }
     }
-    let mut columns = xml.descendants(0).filter(|&n| xml.is(n, Ns::Sheet, "col"));
-    let holds = columns.find(|&c| {
-        let ends = number(c, "min").zip(number(c, "max"));
-        ends.is_some_and(|(min, max)| (min..=max).contains(&col))
-    });
-    holds.and_then(|c| number(c, "style")).unwrap_or(0)
+    let mut columns = grid.columns.iter();
+    let holds = columns.find(|(first, last, _)| (*first..=*last).contains(&col));
+    holds.map_or(0, |c| c.2)
 }
 
 impl<'x> Loaded<'x, '_> {
@@ -161,10 +158,7 @@ impl<'x> Loaded<'x, '_> {
         let sheets: HashMap<String, usize> =
             sheets.map(|(i, s)| (s.name.to_lowercase(), i)).collect();
         // Each edit looks through the sheet's own elements and column formats.
-        let wide = |g: &(Xml, Grid)| {
-            let columns = g.0.child(0, Ns::Sheet, "cols");
-            g.0.nodes[0].children.len() + columns.map_or(0, |c| g.0.nodes[c].children.len())
-        };
+        let wide = |g: &(Xml, Grid)| g.0.nodes[0].children.len() + g.1.columns.len();
         let widest = self.grids.iter().flatten().map(wide).max().unwrap_or(0);
         if edits.len().saturating_mul(widest) > MAX_CHECKS {
             return Err(Refusal("too many edits at once"));
