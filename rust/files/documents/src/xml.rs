@@ -433,11 +433,14 @@ impl<'a> Xml<'a> {
     /// The elements a reader might find in `node`: its children, looking through
     /// compatibility alternatives and elements this crate doesn't know.
     pub fn reachable(&self, node: usize) -> Vec<usize> {
-        let mut open: Vec<usize> = self.children(node).collect();
+        // A stack, filled backwards so that document order comes out.
+        let mut open: Vec<usize> = self.nodes[node].children.iter().rev().copied().collect();
         let mut found = Vec::new();
         while let Some(at) = open.pop() {
             match self.nodes[at].ns {
-                Ns::Compatibility | Ns::Other => open.extend(self.children(at)),
+                Ns::Compatibility | Ns::Other => {
+                    open.extend(self.nodes[at].children.iter().rev());
+                }
                 _ => found.push(at),
             }
         }
