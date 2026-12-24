@@ -7,7 +7,7 @@ mod fixtures;
 #[path = "fixtures/random.rs"]
 mod random;
 
-use aulora_pdf::Highlight;
+use aulora_pdf::{Document, Highlight, Limits};
 use common::*;
 use fixtures::cases;
 use fixtures::document::{Sheet, file, mixed};
@@ -104,5 +104,32 @@ fn random_documents() {
         let pages = open(&before).pages().to_vec();
         let asked = edits(&mut random, &pages, &format!("{round}"));
         keep(&format!("random-{round:02}"), &before, &asked);
+    }
+}
+
+/// Documents bent where readers differ: those the editor takes must read the
+/// same to PDFium and qpdf before and after.
+#[test]
+#[ignore = "writes cases for the oracle"]
+fn bent_documents() {
+    let mut random = StdRng::seed_from_u64(41);
+    for round in 0..440 {
+        let before = random::varied(&mut random, round % random::KINDS);
+        let Ok(document) = Document::open(&before, Limits::default()) else {
+            continue;
+        };
+        let asked = edits(&mut random, document.pages(), &format!("{round}"));
+        let Ok(done) = document.highlight(&seen(&document), &asked) else {
+            continue;
+        };
+        let name = format!("bent-{:02}-{round:03}", round % random::KINDS);
+        cases::write(
+            &out(),
+            &name,
+            &before,
+            &done.bytes,
+            document.pages(),
+            &asked,
+        );
     }
 }

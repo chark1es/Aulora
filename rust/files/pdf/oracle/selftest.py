@@ -69,10 +69,10 @@ def bounds(quads):
     return [min(xs), min(ys), max(xs), max(ys)]
 
 
-def annotation(quads=QUADS, rect=None):
+def annotation(quads=QUADS, rect=None, color=COLOR):
     return (
         f"<< /Type /Annot /Subtype /Highlight /Rect [{numbers(rect or bounds(quads))}] "
-        f"/QuadPoints [{numbers(quads)}] /C [{numbers(COLOR)}] /CA 0.8 /F 4 /P 3 0 R "
+        f"/QuadPoints [{numbers(quads)}] /C [{numbers(color)}] /CA 0.8 /F 4 /P 3 0 R "
         "/T (Mira) /NM (one) /Contents (check) /AP << /N 7 0 R >> >>"
     ).encode()
 
@@ -98,7 +98,7 @@ def update(**changes):
 
 
 class Case:
-    def __init__(self, objects=None, quads=QUADS, spoil=lambda data: data):
+    def __init__(self, objects=None, quads=QUADS, spoil=lambda data: data, color=COLOR):
         self.folder = pathlib.Path(tempfile.mkdtemp())
         before, at = written(b"%PDF-1.7\n", original())
         after, _ = written(before, objects or update(), at)
@@ -110,7 +110,7 @@ class Case:
                 {
                     "page": 0,
                     "quads": quads,
-                    "color": COLOR,
+                    "color": color,
                     "opacity": 0.8,
                     "author": "Mira",
                     "note": "check",
@@ -179,6 +179,15 @@ class Faults(unittest.TestCase):
     def test_text_painted_over(self):
         solid = appearance(blend="Normal", opacity=1)
         self.caught(Case(update(o7=solid)), pdfium="got lighter")
+
+    def test_a_colour_that_cannot_show(self):
+        case = Case(update(o7=appearance(color=[1, 1, 1])), color=[1, 1, 1])
+        self.caught(case, pdfium="couldn't show")
+
+    def test_a_colour_that_hides_text(self):
+        black = appearance(color=[0, 0, 0], opacity=1)
+        case = Case(update(o6=annotation(color=[0, 0, 0]), o7=black), color=[0, 0, 0])
+        self.caught(case, pdfium="not be readable")
 
     def test_the_specifications_order_of_points(self):
         # Counterclockwise from bottom left, as the specification's figure has

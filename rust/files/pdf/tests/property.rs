@@ -8,6 +8,7 @@ mod fixtures;
 #[path = "fixtures/random.rs"]
 mod random;
 
+use aulora_pdf::{Document, Limits};
 use common::*;
 use rand::{SeedableRng, rngs::StdRng};
 use random::edits;
@@ -39,4 +40,36 @@ fn random_edits_keep_everything_else() {
         let text = String::from_utf8_lossy(&bytes);
         assert_eq!(text.matches("/Subtype /Highlight").count(), expected);
     }
+}
+
+/// Each bent document is refused or edited like any other; `oracle.rs` hands
+/// the edited ones to the readers.
+#[test]
+fn bent_documents_are_refused_or_edited_soundly() {
+    let mut random = StdRng::seed_from_u64(31);
+    let mut edited = [0; random::KINDS];
+    let mut refused = [0; random::KINDS];
+    for round in 0..660 {
+        let kind = round % random::KINDS;
+        let bytes = random::varied(&mut random, kind);
+        let applied = Document::open(&bytes, Limits::default()).and_then(|document| {
+            let asked = edits(&mut random, document.pages(), &format!("{round}"));
+            document.highlight(&seen(&document), &asked)
+        });
+        match applied {
+            Ok(done) => {
+                appended(&bytes, &done.bytes);
+                open(&done.bytes);
+                edited[kind] += 1;
+            }
+            Err(_) => refused[kind] += 1,
+        }
+    }
+    println!("edited {edited:?}\nrefused {refused:?}");
+    // A kind that is never accepted shows nothing to the readers.
+    assert!(edited.iter().filter(|&&n| n > 0).count() >= 9, "{edited:?}");
+    assert!(
+        refused.iter().filter(|&&n| n > 0).count() >= 9,
+        "{refused:?}"
+    );
 }

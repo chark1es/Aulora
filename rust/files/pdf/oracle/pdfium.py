@@ -255,7 +255,34 @@ def inside_values(was, now, inside, channels):
         yield was[y][at], now[y][at]
 
 
-def looks(was, now, near, inside, channels, problems, notes):
+def shows(highlight):
+    """Whether multiplying the colour onto white paper, at its opacity, darkens
+    some channel by a tenth."""
+    opacity = highlight["opacity"]
+    return max(opacity * (1 - channel) for channel in highlight["color"]) >= 0.099
+
+
+def luminance(pixel):
+    """WCAG's relative luminance, from a pixel's blue, green and red."""
+    linear = lambda c: c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+    blue, green, red = (linear(v / 255) for v in pixel[:3])
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+
+
+def overlaps(polys, highlights, width, height):
+    """Pixels near more than one highlight: two multiply to a darker tint than
+    either alone, which neither's colour is to blame for."""
+    seen, twice, taken = set(), set(), 0
+    for asked in highlights:
+        count = len(asked["quads"]) // 8
+        near, _ = masks(polys[taken : taken + count], width, height)
+        twice |= seen & near
+        seen |= near
+        taken += count
+    return twice
+
+
+def looks(was, now, near, inside, channels, problems, notes, twice=frozenset()):
     stray = outside_differs(was, now, near, channels)
     if stray:
         problems.append(f"pixels outside the highlight differ, such as {stray}")
@@ -270,6 +297,11 @@ def looks(was, now, near, inside, channels, problems, notes):
         problems.append(f"only {changed} of {len(lit)} pixels under it changed")
     if any(n > w + 2 for a, b in pairs for w, n in zip(a, b)):
         problems.append("a pixel under the highlight got lighter")
+    # Black text on what was white must keep a contrast of 4.5 to 1.
+    alone = inside_values(was, now, inside - twice, channels)
+    white = [b for a, b in alone if min(a) > 250]
+    if white and sum(luminance(b) < 0.16 for b in white) > len(white) * 0.05:
+        problems.append("black text would not be readable under it")
     dark = [(a, b) for a, b in pairs if brightness(a) < 90]
     light = [(a, b) for a, b in pairs if brightness(a) > 180]
     if dark and light:
@@ -341,7 +373,11 @@ def compare_page(old, new, files, index, highlights, problems, notes):
     now, (width, height, channels), polys = rendered(after, index, highlights)
     near, inside = masks(polys, width, height)
     found = []
-    looks(was, now, near, inside, channels, found, notes)
+    twice = overlaps(polys, highlights, width, height)
+    looks(was, now, near, inside, channels, found, notes, twice)
+    # Where nothing under it could change, the colour is still judged.
+    if not all(map(shows, highlights)):
+        found.append("the colour couldn't show on white paper")
     problems += [f"page {index}: {p}" for p in found]
     if all(map(upright, highlights)):
         drawn_from_quads(after, index, len(highlights), (near, inside), channels, problems)
