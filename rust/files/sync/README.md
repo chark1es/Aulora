@@ -26,19 +26,65 @@ are not built: where the engine reaches them it records what is owed and stops.
 | [`drive`](src/drive.rs) | The calls the plan allows. No `drives.list`, pin, delete, permission or create call exists. Revision calls have no `supportsAllDrives` parameter to send |
 
 Time comes from an injected `Time`, IDs and jitter from an injected `Ids`. No
-database lock is held across a provider call. A worker claims a link with a
-generation and a lease, which every change of pair, session or push and every
-request on a session checks. Observations, traversals and halts only add, and do
-not.
+database lock is held across a provider call
+(`workers::no_lock_is_held_across_a_provider_call`). A worker claims a link with
+a generation and a lease. Every change of the pair or a push, every session
+transition and every request on a session checks the generation. Observations,
+traversals, retry counts and halts do not: a stale worker can only add to them.
 
 Imports go through the log's one guarded commit
 ([`Files::import`](../src/commit.rs)), with a hook that writes the sync rows in
-the same transaction. The log gained that command, the hook, and
-`Actor::service`: a background job acting for the grant holder, with no session,
-whose membership and file grant are checked and locked as usual.
+the same transaction. The log gained that command, the hook, and `Holder`: what a
+background job reads and imports as, a type that no save, create or resolve
+takes.
 
 The lock order is the [log's](../README.md#lock-order): gate, file head (and
-holds under it), then the link row, then objects and streams.
+holds under it), link rows by ID, then that link's jobs, then a Changes cursor,
+then objects and streams. A link row is always locked `FOR NO KEY UPDATE`.
+`FOR UPDATE` would also stop the foreign-key check of whoever inserts a job for
+the link, while the holder may be about to queue that same job: a deadlock.
+
+## Two workers and the ledger
+
+A link's claim serialises its jobs. A drain takes no claim, and a stale worker
+may still be writing, so observations arrive in the middle of another worker's
+push. Three things keep a Drive edit from being lost then:
+
+- **(a) `seq` order is commit order within a link.** The one function that
+  inserts an observation first locks the link's row; a Changes page locks every
+  link it touches, by ID, before its first row. A row that cannot yet be seen
+  therefore has a higher `seq` than every row that can.
+- **(b) A last look before the final send.** In the transaction that records the
+  send, under that lock, the push is refused if the link was halted or if any
+  observation at the pre-check's version or later names another head. It then
+  runs the pre-check again (R23, R24). This needs (a): alone, it cannot see a
+  sighting that is written and not committed.
+- **(c) E2 outranks the row.** A revision seen as head at a version above the
+  confirming read's is newer, whatever its `seq` (R14).
+
+Also, “older” ends at the newest row committed *before* the confirming read was
+asked for, not at the row that records its answer.
+
+Everything that reasons from `seq`, or from “already seen”:
+
+| Where | Verdict with concurrent writers |
+| --- | --- |
+| Candidates (R12) and U's identity (R2) | Safe. Bounded as above, and judged under the link's lock in the transaction that moves the pair, so nothing can commit in between |
+| The completion body's head (R1) | Safe. Uses the row of the *final* pre-check, resumes included. A head recorded by then is refused as U, which errs towards G8 |
+| A session's floor (R7) | Safe. The newest committed row when the session is made, under the lock, raised to the first final send's cutoff and never by a resume. Bytes seen by then were not that session's |
+| The pair's boundary and retirement (R7) | Safe. The cutoff and version of the read that confirmed the pair; a later head by E2 is captured whatever its row |
+| Digest matching and the unchecked rows (R7) | Safe since they are read, matched and ticked off in one transaction, under the lock and a current claim. Retirement matches in the transaction that closes the watch |
+| `first_seq` | Safe. Under the lock, the first insert has the lowest `seq` |
+| A head that went back to an older revision | Safe. Reads imports and attribution, not `seq`; only the claim holder writes them |
+| Head order (R23, C2, C5) | Safe. Compares with rows below its own, all committed. A newer view that committed first makes a read look stale, which costs a reread |
+| One version, two heads (C3) | Safe. Decided under the lock, which a push also takes to open and to end |
+| The import that moves the pair | Safe. A sighting that commits after the second head read is above the cutoff, so it is never “older” |
+| A Changes page whose cursor another drain moved | Safe. What it saw is recorded all the same: a later pre-check has to hold against it |
+| Gap evidence, the previous observed head, `sent_at` rows | Records only; nothing is decided from them |
+
+Jobs have the same problem without a `seq`. A pull or drain asked for while one
+runs is queued anew when it ends, finished or paused, with a budget and deadline
+of its own; and a claim acts on the job as it is when claimed.
 
 ## A push
 
@@ -51,14 +97,14 @@ holds under it), then the link row, then objects and streams.
  journal intent ─▶ open session ─▶ all but the last chunk ─▶ S_b stable? ── no ─▶ paused (I13)
                   ▼
  pre-check (drain, authority, queued head, P and m_P at a fresh version) ─ no ─▶ abandon
-                  ▼   ≤ 2 s (R24)
+                  ▼   ≤ 2 s (R24), and a last look at the ledger ─ another head ─▶ pre-check again
  final chunk, head read each second (R13)
       │ 2xx                 │ error                  │ 308 lacking      │ 308 full
       ▼                     ▼                        ▼                  ▼
  judge body (R1, R3)   status query (R4, R6)    fresh pre-check,     15 min job (K14),
       │                  404: K7, else G8       resume, ≤ 2 (R5)     then G8
       ▼
- S_a traversals, U identity (R2) ── ambiguous ─▶ G8: stop, keep the pair, never resend
+ S_a traversals; under the lock, U identity (R2) ── ambiguous ─▶ G8: stop, keep the pair
       ▼
  receipt and pair at U; candidates, unstable S_a or missing P ─▶ owed "interval", pushes blocked
       ▼
@@ -93,7 +139,7 @@ request, and digests are kept for ever.
 | --- | --- | --- |
 | `active`, with a notice | The last job paused: a deadline, a spent budget, a file that would not settle | A new save, a new change in Drive, or `retry` |
 | `blocked` | No pushes; pulls go on. Owed `interval` or `retirement`, or an ID contradiction | Needs step 4 (3b) |
-| `stopped` | Nothing moves: G8, divergence, lost access, the file gone or moved, content the log refuses, a changed audience | Only the audience case, with `approve_audience`. G8 review and delivery are later slices |
+| `stopped` | Nothing moves: G8, divergence, lost access, the file gone or moved, content the log refuses, a changed audience | Only the audience case: `approve_audience` with the audience `status` showed, refused if it has changed since. A block from before comes back. G8 review and delivery are later slices |
 
 Owed kinds: `interval`, `inspection` (after a suspected late completion),
 `retired_inspection`, `retirement`, `delivery` (the conflicted copy).
@@ -105,7 +151,7 @@ Owed kinds: `interval`, `inspection` (after a suspected late completion),
 | Table | Holds |
 | --- | --- |
 | `drive_grants` | Holder and an opaque reference to the credential |
-| `drive_links`, `drive_link_grants` | One authority per workspace, Aulora file and Drive file; the common pair; claim; state |
+| `drive_links`, `drive_link_grants` | One authority per workspace, Aulora file and Drive file; the common pair, with the ledger row and version that bound it; claim; state, and a block kept while something else stops the link |
 | `drive_observations` | The ledger. Only added to |
 | `drive_revisions` | One row per revision ever seen: first sighting, attribution, import, annotation |
 | `drive_imports` | `(link, drive file, remote revision)`, once |
@@ -118,7 +164,10 @@ Owed kinds: `interval`, `inspection` (after a suspected late completion),
 
 Each test below runs as `<name>::my_drive` and `<name>::shared_drive`.
 `commit`, `late`, `head`, `changes` and `link` are the files
-`tests/cases_*.rs` and `tests/link.rs`.
+`tests/cases_*.rs` and `tests/link.rs`; access and budgets are in
+`tests/access.rs`.
+
+`workers` is `tests/cases_workers.rs`, the two-worker cases.
 
 | Case | Test |
 | --- | --- |
@@ -183,13 +232,24 @@ from the fake's true history, which the engine cannot read.
   resume, a pull, a raced push, a divergence and a retirement each die at every
   probe point in turn, then must reach the same result. Real processes are
   killed at each named point of two of them.
+- **Interleaved** ([`tests/interleaved.rs`](tests/interleaved.rs)): two or three
+  engines, each with its own connections, on one database and two links that
+  share a log. They stop before and after every provider call and commit, so
+  also between an insert and its commit, and a seeded choice says who goes on,
+  while others write, workers die and time passes. Each history has a database
+  of its own, a standing worker does nothing at all, and one counts as waiting
+  only when Postgres says it waits on the lock of one that stands: so a seed
+  replays step for step, which a test checks. A run must also have reached
+  everything in `REQUIRED`. 100 histories by default; `SIM_INTERLEAVED` sets how
+  many, `SIM_FIRST` from where, `SIM_SEED=n` replays one.
 - **Simulation** ([`tests/simulation.rs`](tests/simulation.rs)): 1,000 seeded
   histories by default. `SIM_HISTORIES=10000` runs more, `SIM_SEED=n` replays one
   and prints its evidence. A full run must also have reached each outcome in
   `REQUIRED`.
 - **Planted bugs** (`planted` feature, test builds only): the simulation fails
   for each of accepting U by content, resending after a lost reply, saving the
-  cursor before its jobs, and trusting a pull's first head read.
+  cursor before its jobs, and trusting a pull's first head read. The interleaved
+  one finds the lost edit when (a), (b), (c) and the early cutoff are taken out.
 
 Run them with the [log's services](../README.md#run):
 `cargo test --locked -p aulora-sync`.
@@ -215,13 +275,22 @@ Each takes the side that cannot lose a version or write to Drive on a guess.
 - **A head that returns to an older revision** stops the link: the import for it
   has already happened.
 - **A changed audience** stops the link until an editor approves it.
+- **A chunk size** that is no multiple of what the adapter states, or over 64 MiB,
+  is refused when the engine is made. Rounding would run with a size nobody set,
+  and hide a wrong configuration until someone measured it.
 
 ## Not covered
 
-- No real adapter: how `supportsAllDrives`, `Range`, errors and deadlines appear
-  on the wire is untested, as are assumptions A1–A15.
-- The fake takes 16-byte chunk multiples; Drive wants 256 KiB. `Setup::chunk`
-  is not checked against it.
+- No real adapter: how `supportsAllDrives`, `Range`, errors, deadlines and the
+  256 KiB chunk multiple appear on the wire is untested, as are assumptions
+  A1–A15.
+- The interleaving switches only at probe points: statements of one transaction
+  between two of them run together, and in-window head reads are not a place to
+  switch. At most one worker waits for a lock at a time, because Postgres does
+  not say which of two is next. All workers share a process.
+- A worker paused between recording a send and making it, for longer than the
+  request's deadline and margin, can still commit after a takeover (I19). The
+  fake counts it as a stale write that the engine has to notice.
 - Linking only imports a picked file as a new Aulora file. Files the app creates,
   and linking an existing Aulora file, need `files.create` or a later decision.
 - Private and workspace links, manager approval and disconnect are not modelled.

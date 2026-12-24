@@ -64,6 +64,7 @@ jobs:
       AULORA_PDF_OUT: /tmp/aulora-pdf-cases
       # Seeded Drive sync histories: enough for the coverage floor.
       SIM_HISTORIES: 1000
+      SIM_INTERLEAVED: 100
       # Public test credentials for containers that live for this job only.
       AULORA_FILES_DATABASE_URL: postgres://postgres:fixture@127.0.0.1:55433/postgres
       AULORA_FILES_S3_ENDPOINT: http://127.0.0.1:59000
@@ -82,7 +83,9 @@ jobs:
           workspaces: rust/files
       - name: Start Postgres and MinIO
         run: |
-          docker run -d --name files-pg -p 127.0.0.1:55433:5432 -e POSTGRES_PASSWORD=fixture \
+          # Statistics for some hundreds of test databases outgrow the default 64 MB.
+          docker run -d --name files-pg --shm-size=512m \
+            -p 127.0.0.1:55433:5432 -e POSTGRES_PASSWORD=fixture \
             postgres:17.11@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f \
             -c max_connections=500
           docker run -d --name files-s3 -p 127.0.0.1:59000:9000 \

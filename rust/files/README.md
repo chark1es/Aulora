@@ -173,7 +173,10 @@ deadlocks up to ten times with jitter and the same IDs.
    new file), `file_grants`.
 4. `file_heads`, by file ID. Taking it bumps `generation`. `conflicts` and
    `holds` are only changed under it.
-5. Link rows, by ID: [`drive_links`](sync/README.md#schema).
+5. Link rows, by ID: [`drive_links`](sync/README.md#schema), then a link's
+   `drive_jobs`, then `drive_cursors`. A transaction that only adds to a link's
+   [ledger](sync/README.md#two-workers-and-the-ledger) takes the gate and then
+   the link, before its first row.
 6. `objects` rows, by ascending key.
 7. `file_streams`, by ascending `(workspace, stream_id)`.
 

@@ -41,8 +41,7 @@ The [sync engine](files/sync/README.md) has run only against its fake.
   `retired_inspection`, `retirement` and `delivery`. Until then a link with any
   of them stops pushing, so a Drive user who edits twice between pulls will
   block a recently pushed link at retirement.
-- No `Drive` adapter for Google exists. Chunk sizes are not checked against
-  Drive's 256 KiB multiple.
+- No `Drive` adapter for Google exists.
 - Review and acknowledgement of a G8, linking an existing Aulora file, private
   and workspace link approval, and disconnect are not built.
 - Each proof reads a link's whole observation ledger.
