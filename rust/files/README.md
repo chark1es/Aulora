@@ -405,7 +405,18 @@ list, combo box, date, picture, citation, bibliography, equation, group, entity
 picker or building block holds something the control records or that isn't
 typed. A combo box does take typed text in Word; it is locked all the same,
 since it also records the value last chosen. A Word document with tracked changes switched on or protection
-enforced is refused, as is a presentation with a modify password.
+enforced is refused, as is a presentation with a modify password. A table row or
+cell marked inserted, deleted or merged under tracking is locked too.
+
+**Where an edit is allowed because something is absent, compatibility markup
+means "can't tell".** A setting, password, merge, protection or shape lock counts
+wherever it stands, among the alternatives of `mc:AlternateContent` too. A
+content control whose properties hold alternatives is locked. A field mark among
+alternatives locks the text after it unless each alternative holds both ends. A
+workbook is refused if alternatives stand in its sheet or name lists, shared
+strings, a table, a pivot table, a cell or a relationships part. Styles holding
+any unlock no cell of a protected sheet, and a calculation chain holding any is
+removed. No corpus file is refused or locked anew by these.
 
 Paragraphs inside text boxes and `mc:AlternateContent` have no address. Headers,
 footers, notes, comments, slide notes, layouts and masters cannot be edited.
@@ -468,8 +479,13 @@ and it always takes all of its rows.
 of formulas checked against a separate model, and one edit per corpus workbook
 recalculated in LibreOffice. Excel has not been used.
 
-A formula the reader can't state, such as a data table's, a shared formula with
-no master or an empty element, appears in the outline as
+**A shared formula's child is stated only when its master reads one way.** Only
+the corners of references move. Where a token could be a cell or a sheet, a name,
+a function or the intersection operator, or a reference would leave the sheet,
+the child is not stated.
+
+A formula the reader can't state, such as a data table's, such a child, a shared
+formula with no master or an empty element, appears in the outline as
 `CellContent::Unreadable`, and that cell can't be edited: there is nothing for a
 guard to compare.
 
@@ -533,16 +549,22 @@ The scripts beside [`run.sh`](documents/oracle/run.sh) share no code with the ed
 - For a workbook, `stored.py` takes each formula's stored result from the
   sheet's XML, since LibreOffice recalculates some formulas on load whatever it
   is told. After a hard recalculation, numbers are compared as numbers (to one
-  part in a billion) and text as text. A result kept through the edit that now
+  part in 10^12) and text as text. A result kept through the edit that now
   differs is stale. One that already differed before the edit is not judged, and
-  is counted. Only a failure of LibreOffice's own, repeated on the unedited
-  file, excuses a case, and each one is listed. Three control files keep a stale result, in a plain formula, an
-  array formula and behind a number format, and the run fails if any is not
-  reported.
+  is counted. A case is excused only if LibreOffice fails on the
+  unedited file in the same way, and each one is listed. Five control files keep
+  a stale result: in a plain formula, an array formula, behind a number format,
+  in the tenth digit and beside an empty value. The run fails if any is not
+  reported, and a control is never excused. `selftest.py` tests these judgments
+  without LibreOffice.
 - `grammar.py` has LibreOffice read random formulas the editor accepts, valid
   ones and ones broken in one place that still pass. None may be a syntax error,
   and known broken controls must be. LibreOffice takes more than Excel does and
   closes a missing final bracket itself, so this bounds the checker on one side.
+
+- `shared.py` compares each shared formula child as LibreOffice reads it with
+  the same cell written out as the editor states it, over random masters full of
+  two-sheet ranges, spans of sheets and names that look like cells.
 
 The judgment is LibreOffice's evaluation, not Excel's. The image is a third
 party's and is used only to test; nothing ships it.
@@ -551,7 +573,8 @@ To run them on the M0d edits:
 
 ```sh
 export AULORA_DOCUMENTS_OUT=$(mktemp -d)
-cargo test --locked -p aulora-documents --test oracle --test grammar -- --ignored
+cargo test --locked -p aulora-documents --test oracle --test grammar --test shared -- --ignored
+python3 -I documents/oracle/selftest.py
 python3 -I documents/oracle/compare.py "$AULORA_DOCUMENTS_OUT"
 documents/oracle/run.sh "$AULORA_DOCUMENTS_OUT" > /tmp/oracle.log
 python3 -I documents/oracle/verdict.py /tmp/oracle.log "$AULORA_DOCUMENTS_OUT"
@@ -624,6 +647,8 @@ The other 40 were refused:
 | Array formulas are dropped with what they fill and their readers; a spilled result goes with its array | `depend::array_results_go_together_…` |
 | An array formula over unlisted array cells or over where a spill could reach is dropped, with its readers | `depend::readers_of_cells_an_array_…`, `stale::an_array_formula_also_reads_…` |
 | A table reference narrows to an unambiguous column and otherwise takes the table | `stale::a_column_name_is_read_whole_…`, `…an_unambiguous_column_…`, `depend::names_and_tables_…` |
+| A shared child is stated only when its master reads one way | `shared::*` |
+| Alternatives around anything whose absence allows an edit refuse or lock it | `alternate::*` |
 | A formula that can't be stated can't be edited; shared formulas are shifted whatever surrounds their references; `_xHHHH_` is distrusted | `stale::a_cell_whose_formula_…`, `…a_shared_formula_…`, `…a_formula_holding_…` |
 | How cells and rows are written, each cell refusal, the calculation chain | `cells::*` |
 | Which new formulas are written: functions, argument counts, array and text constants, reference-only parameters, every pair of neighbouring tokens | `formulas::*` |

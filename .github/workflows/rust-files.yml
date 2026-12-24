@@ -97,7 +97,9 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
-      - run: cargo test --locked -p aulora-documents --test oracle --test grammar -- --ignored
+      - run: cargo test --locked -p aulora-documents --test oracle --test grammar --test shared -- --ignored
+      - name: Test the oracle's own judgments
+        run: python3 -I documents/oracle/selftest.py
       - name: Compare each edit without the editor's code
         run: python3 -I documents/oracle/compare.py "$AULORA_DOCUMENTS_OUT"
       # Here rather than in a job of its own: it reads the revisions that the
