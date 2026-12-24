@@ -731,40 +731,72 @@ changed since it was opened`.
 
 ### What is refused
 
+The rule behind most of this: **where PDFium, which the apps render with, and
+the specification would read a file differently, and the edit would change what
+is shown, the file is refused.**
+
 | Refused | Because |
 | --- | --- |
 | Encrypted | An `/Encrypt` entry in any trailer of the chain, null included. This includes files with only an owner password, which open without one |
-| Signed | A `/ByteRange`, a `/Sig` or `/DocTimeStamp` dictionary, a signature field with `/V` (its `/FT` inherited or not) or a `/Perms` entry. Every listed object is read, so one hidden in an object stream or behind a repeated key counts. An empty signature field does not |
+| Signed | A `/ByteRange`, a `/Sig` or `/DocTimeStamp` dictionary, a signature field with a `/V` that isn't null (its `/FT` inherited or not) or such a `/Perms`. Every listed object is read, so one hidden in an object stream or behind a repeated key counts. An empty signature field does not |
 | XFA that draws the pages | An XFA form with `/NeedsRendering` or without fields |
-| A damaged or doubtful cross-reference | No `startxref` with `%%EOF` after it; an offset that isn't the object it claims; a loop; two places for one object in a section; a hybrid whose stream places what its table calls free (the specification reads the stream, qpdf takes it as deleted); an object numbered past a third of the file's length (qpdf skips it, and a longer file would bring it back). Nothing is searched for or rebuilt |
-| An ambiguous page tree or page | A node visited twice, a `/Count` that isn't true, a repeated key or stray token in a node or page |
+| A damaged or doubtful cross-reference | `startxref` as part of a longer word, a name or a comment, or not followed by white space, digits and `%%EOF`; an offset that isn't the object it claims; a loop; two places for one object in a section; a hybrid whose stream places what its table calls free (qpdf takes it as deleted); an object numbered past a third of the file's length (qpdf skips it, and a longer file would bring it back). Nothing is searched for or rebuilt |
+| A loose table that reads two ways | Where a table entry isn't 20 bytes, PDFium may rebuild by reading through the file. Such a file must be nothing but whole objects, tables, trailers and `startxref`, and reading through must find what the table says |
+| References that could be read two ways | A reference of another generation than the object listed (PDFium ignores generations); a number with nothing at it that an older section filled (PDFium ignores a free entry of generation 0); an older section listing a higher generation (PDFium keeps it, and would never see the rewritten page) |
+| An ambiguous page tree or page | A node visited twice, a `/Count` that isn't true, a repeated key or stray token in a node or page, a catalog, node or page not closed by `endobj`, a `/Parent` chain (which PDFium follows, stopping at a null) that shows a page with another box or rotation than `/Kids` does |
+| A highlighted page that derails a reader | A stray token or a non-number such as `10nullR` anywhere in the page or in its annotations array, or an array not closed by `endobj` |
 | No readable size | A missing or empty media box, a rotation that isn't a quarter turn |
 | Other compression | Cross-reference and object streams may use Flate with PNG prediction only. One that ends at a sync flush without being closed is read |
 
 Elsewhere, what readers pass over is passed over: a stray token in a font
-descriptor, or a catalog that repeats `/PageMode`.
+descriptor, or a catalog that repeats `/PageMode`. For a page holding a stray
+that isn't highlighted, `Document::pages` can give a box or rotation that PDFium
+doesn't show; such a page can't be highlighted.
 
-### Limits
+A highlight is refused if its author or note holds a control character other
+than a tab or line break (U+001B starts a language code in a PDF text string,
+and PDFium cuts the note there), or if its name is already on the page, however
+that name is written.
+
+**Colour and opacity.** White paper takes the colour
+`1 - opacity × (1 - channel)`. It must darken by 0.1 in some channel, or the
+highlight can't be seen, and keep a relative luminance of 0.175, or black text
+loses a contrast of 4.5 to 1. So white and near-nothing opacity are refused, as
+are black and pure blue at full opacity; yellow, green and red at full opacity
+pass. Each highlight is judged alone: two over each other multiply twice.
+
+### PDF limits
 
 | `Limits` | Default |
 | --- | --- |
 | File | 100 MiB |
-| Inflated, one stream and all | 64 MiB, 256 MiB |
-| Nesting, values in one object | 100, 2,000,000 |
+| Inflated, one stream and all | 32 MiB, 64 MiB |
+| Nesting, values in one object | 100, 500,000 |
 | Objects, pages, page tree depth | 1,000,000, 200,000, 256 |
 | Cross-reference sections | 1,024 |
 | Highlights, quadrilaterals in a call | 10,000, 100,000 |
-| Appended by a call | 64 MiB |
+| Appended by a call, the copied trailer included | 64 MiB |
 
-Each `open` and `highlight` also counts the bytes it parses, to twice the file
-and the inflation limit, so that overlapping objects can't be read over and
-over. In a release build on the development machine, 10,000 highlights in one
-call took 0.22 s, a file of 100,000 pages was opened and highlighted in 0.35 s,
-and the slowest corpus file took 31 ms. Memory was not measured: a call holds
-the file, the output and what it inflated, and checking the output reads it
-again.
+The object limit also bounds the entries of object stream headers, per stream
+and in all, and the kids and fields waiting to be read; four times it bounds the
+cross-reference's records and subsections. Each `open` and `highlight` counts
+the bytes it parses, to twice the file and the inflation limit, so that
+overlapping objects can't be read over and over.
 
-### Independent checks
+**Memory.** A call holds its output, what it inflated (twice, while the result
+is read again), the cross-reference (twice) and a few parsed objects.
+`memory::what_a_call_holds_…` builds the worst file it can against each limit
+and counts allocations in a release build: the most was 360 MiB beyond
+the file given, for one that combines them, and the test fails past 512 MiB.
+Adding every bound together is an estimate of under 1 GiB, which no file built
+came near. The corpus's largest file, 8 MB, held 8 MiB. A server should still
+bound how many calls run at once.
+
+In a release build on the development machine, 10,000 highlights in one call
+took 0.22 s, a file of 100,000 pages was opened and highlighted in 0.4 s, and
+the slowest corpus file took under 50 ms.
+
+### PDF checks
 
 The scripts in [`pdf/oracle/`](pdf/oracle/run.sh) share no code with the editor.
 `run.sh` builds an image of two readers, each fetched from its publisher and
@@ -777,7 +809,9 @@ processes and time.
   and text, the earlier annotations, and the new ones' quadrilaterals,
   rectangle, name, author and note. On the highlighted pages every pixel
   outside the highlight is identical, at least nine in ten of the lit pixels
-  well inside change and none gets lighter, and dark still stands out from light. With the appearances removed,
+  well inside change and none gets lighter, black text on white under one
+  highlight stays readable, and a colour that couldn't show fails. With the
+  appearances removed,
   upright highlights drawn by PDFium from `/QuadPoints` land in the same place
   (it draws no turned ones). Each picture is rendered in a fork that has drawn
   nothing, because PDFium's caches make a render depend on what came before.
@@ -790,6 +824,9 @@ A file is excused from PDFium only if PDFium crashes or hangs on the unedited
 file in the same way, and from either reader never for a fault of the script.
 `selftest.py` plants faults the readers must report and checks which failures
 excuse a file.
+
+Besides the synthetic pages, the cases hold documents bent where readers
+differ (`tests/fixtures/random.rs`): each is refused or must pass both.
 
 ```sh
 export AULORA_PDF_OUT=$(mktemp -d)
@@ -837,7 +874,7 @@ Not hidden in that result:
   also of table lines a byte too long, white space before `xref` and a
   cross-reference stream that doesn't list itself. It says nothing new after.
 
-### Not covered
+### Not covered by the PDF editor
 
 - Adobe Acrobat, Preview and browser viewers have not opened any output, and
   printing was not checked. pdf.js was read, not run.
@@ -849,6 +886,8 @@ Not hidden in that result:
   them from the points.
 - A cross-reference wrong only where no listed object stands, for instance in a
   free list, is not looked for.
+- The readers' differences above are those found by reading PDFium's source and
+  by review and random damage. pdf.js, MuPDF and Acrobat may differ elsewhere.
 
 ### PDF invariants
 
@@ -863,6 +902,9 @@ Not hidden in that result:
 | Each limit; a bomb; overlapping objects; a shared array copied to many pages; 10,000 highlights; 100,000 pages | `limits::*` |
 | Truncated, flipped, mutated and cyclic input and deep nesting end without a panic | `hostile::*` |
 | Random documents, three edits each: pages kept, only highlighted pages rewritten, every highlight kept | `property::*` |
+| Each way PDFium and the specification differ above; text, names, colours, nulls and the copied trailer | `readers::*` |
+| A long object stream header is refused; the worst file for each limit stays under 512 MiB | `memory::*` |
+| Documents bent where readers differ are refused or edited soundly | `property::bent_documents_…` |
 | A result with one thing wrong is refused by the check | `../src/verify_tests.rs` |
 
 ## Encryption
