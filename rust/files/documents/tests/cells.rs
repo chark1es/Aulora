@@ -180,14 +180,19 @@ fn merged_cells_and_protection_are_respected() {
     );
 }
 
-#[test]
-fn table_headers_totals_and_pivot_output_are_refused() {
-    let table = format!(
+fn table_xml() -> String {
+    format!(
         "<table xmlns=\"{}\" id=\"1\" name=\"T\" displayName=\"T\" ref=\"A1:B4\" totalsRowCount=\"1\">\
          <tableColumns count=\"2\"><tableColumn id=\"1\" name=\"Item\" totalsRowLabel=\"Total\"/>\
          <tableColumn id=\"2\" name=\"Cost\"/></tableColumns></table>",
         workbook::S
-    );
+    )
+}
+
+/// A workbook with a table with a totals row over `A1:B4`, a pivot table at
+/// `E5:F7` with one page field, and a pivot cache over `A1:B3`.
+fn tabled() -> Vec<u8> {
+    let table = table_xml();
     let pivot = format!(
         "<pivotTableDefinition xmlns=\"{}\" name=\"P\" cacheId=\"1\">\
          <location ref=\"E5:F7\" rowPageCount=\"1\" colPageCount=\"1\"/></pivotTableDefinition>",
@@ -215,7 +220,12 @@ fn table_headers_totals_and_pivot_output_are_refused() {
         "pivotCacheDefinition",
         "pivotCache/pivotCacheDefinition1.xml",
     ));
-    let bytes = book.build();
+    book.build()
+}
+
+#[test]
+fn table_headers_totals_and_pivot_output_are_refused() {
+    let bytes = tabled();
     let header = "a table's header must match its definition";
     assert_eq!(refused(&bytes, "B1", text("Price")), header);
     let total = "the table's definition sets that total";
@@ -273,6 +283,13 @@ fn addresses_values_and_guards_are_checked() {
         one_cell("data", "$A$1", n(1.0), n(3.0)),
     ];
     assert_eq!(why(&twice), "two edits to one cell");
+    put(&bytes, "A1", text(&"x".repeat(32_767)));
+}
+
+#[test]
+fn values_the_file_cannot_hold_are_refused() {
+    let bytes = one("", &row(1, &[number("A1", 1.0)]), "").build();
+    let n = CellContent::Number;
     for (value, reason) in [
         (n(f64::NAN), "the number isn't finite"),
         (n(f64::INFINITY), "the number isn't finite"),
@@ -291,9 +308,8 @@ fn addresses_values_and_guards_are_checked() {
             "an error value can't be written",
         ),
     ] {
-        assert_eq!(why(&[one_cell("Data", "A1", n(1.0), value)]), reason);
+        assert_eq!(refused(&bytes, "A1", value), reason);
     }
-    put(&bytes, "A1", text(&"x".repeat(32_767)));
 }
 
 #[test]
@@ -389,5 +405,46 @@ fn a_formula_that_goes_takes_the_calculation_chain_with_it() {
         fixtures::unzip(&done.bytes)
             .iter()
             .all(|p| p.0 != "xl/calcChain.xml")
+    );
+}
+
+#[test]
+fn a_sheet_listed_without_a_part_has_no_cells() {
+    let plain = one("", &row(1, &[number("A1", 1.0)]), "").build();
+    let listed = "<sheet name=\"Module\" sheetId=\"9\" r:id=\"\"/></sheets>";
+    let xml = part(&plain, "xl/workbook.xml").replace("</sheets>", listed);
+    let bytes = replaced(&plain, "xl/workbook.xml", &xml);
+    assert!(sheets(&bytes)[1].cells.is_empty());
+    put(&bytes, "A1", CellContent::Number(2.0));
+    let edit = Edit::Cell(CellEdit {
+        sheet: "Module".into(),
+        cell: "A1".into(),
+        seen: CellContent::Empty,
+        content: CellContent::Number(1.0),
+    });
+    let why = apply(Format::Xlsx, &bytes, &[edit]).unwrap_err().0;
+    assert_eq!(why, "that sheet has no cells");
+}
+
+#[test]
+fn a_package_whose_names_read_two_ways_is_refused() {
+    use std::io::Write;
+    let parts = fixtures::unzip(&one("", "", "").build());
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, content) in &parts {
+        let mut options = zip::write::FullFileOptions::default();
+        if name == SHEET {
+            // A version, a checksum of the old name, and another name.
+            let other = [&[1u8][..], &[0; 4], b"xl/worksheets/other.xml"].concat();
+            options.add_extra_field(0x7075, other, false).unwrap();
+        }
+        zip.start_file(name.as_str(), options).unwrap();
+        zip.write_all(content).unwrap();
+    }
+    let bytes = zip.finish().unwrap().into_inner();
+    let opened = aulora_documents::Document::open(Format::Xlsx, &bytes, Default::default());
+    assert_eq!(
+        opened.err().unwrap().0,
+        "the package's entry names can be read two ways"
     );
 }

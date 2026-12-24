@@ -148,23 +148,31 @@ impl<'a> Document<'a> {
         if edits.len() > self.parts.limits.edits {
             return Err(Refusal("too many edits at once"));
         }
+        // Nothing asked for is answered without reading the file further.
+        if edits.is_empty() {
+            return Ok(self.unchanged());
+        }
         let plan = match self.format {
             Format::Docx => word::plan(&self.parts, self.main, edits)?,
             Format::Pptx => slides::plan(&self.parts, self.main, edits)?,
             _ => sheet::plan(&self.parts, self.main, edits)?,
         };
         let Some(plan) = plan else {
-            return Ok(Applied {
-                bytes: self.parts.bytes.to_vec(),
-                changed: Vec::new(),
-                removed: Vec::new(),
-                stale_caches: Vec::new(),
-            });
+            return Ok(self.unchanged());
         };
         if self.parts.signed()? {
             return Err(Refusal("the file is digitally signed"));
         }
         self.write(plan)
+    }
+
+    fn unchanged(&self) -> Applied {
+        Applied {
+            bytes: self.parts.bytes.to_vec(),
+            changed: Vec::new(),
+            removed: Vec::new(),
+            stale_caches: Vec::new(),
+        }
     }
 
     fn write(&self, plan: Plan) -> Result<Applied, Refusal> {

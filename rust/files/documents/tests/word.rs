@@ -102,88 +102,94 @@ fn replace_part(bytes: &[u8], name: &str, content: &str) -> Vec<u8> {
     zip(&parts)
 }
 
-#[test]
-fn a_range_may_not_cross_anything_but_run_text() {
-    let field = |kind: &str| format!("<w:r><w:fldChar w:fldCharType=\"{kind}\"/></w:r>");
-    let complex = format!(
+fn field(kind: &str) -> String {
+    format!("<w:r><w:fldChar w:fldCharType=\"{kind}\"/></w:r>")
+}
+
+/// A page field showing 12, then a `z`.
+fn page_field() -> String {
+    format!(
         "{}<w:r><w:instrText>PAGE</w:instrText></w:r>{}{}{}{}",
         field("begin"),
         field("separate"),
         memo::run("12"),
         field("end"),
         memo::run("z")
-    );
+    )
+}
+
+/// The reason replacing all of a paragraph of `a`, `middle` and `c` fails.
+fn judge(middle: &str, why: &str) {
+    let inner = format!("{}{middle}{}", memo::run("a"), memo::run("c"));
+    let bytes = one(&inner);
+    let length = paragraphs(&bytes)[0].text.chars().count();
+    assert_eq!(refused(&bytes, 0, length, "new"), why, "{middle}");
+}
+
+#[test]
+fn a_range_may_not_cross_a_field_or_a_tracked_change() {
     let tracked = |name: &str, inner: &str| format!("<w:{name} w:id=\"1\">{inner}</w:{name}>");
-    let control = |properties: &str| {
-        format!(
-            "<w:sdt><w:sdtPr>{properties}</w:sdtPr><w:sdtContent>{}</w:sdtContent></w:sdt>",
-            memo::run("b")
-        )
-    };
-    let inside = |middle: &str| format!("{}{middle}{}", memo::run("a"), memo::run("c"));
-    let run = |inner: &str| inside(&format!("<w:r>{inner}</w:r>"));
-    let cases = [
-        (complex.clone(), "the range crosses a field"),
+    let changed = "the range crosses a tracked change";
+    judge(&page_field(), "the range crosses a field");
+    let simple = "<w:fldSimple w:instr=\"PAGE\"><w:r><w:t>3</w:t></w:r></w:fldSimple>";
+    judge(simple, "the range crosses a field");
+    judge(&tracked("ins", &memo::run("new")), changed);
+    let deleted = "<w:r><w:delText>old</w:delText></w:r>";
+    judge(&tracked("del", deleted), changed);
+    let formatted =
+        "<w:r><w:rPr><w:rPrChange w:id=\"2\"><w:rPr/></w:rPrChange></w:rPr><w:t>b</w:t></w:r>";
+    judge(formatted, changed);
+}
+
+#[test]
+fn a_range_may_not_cross_anything_but_run_text() {
+    let other = "the range crosses something that isn't plain text";
+    let note = "the range crosses a footnote or endnote reference";
+    for (inner, why) in [
+        ("<w:drawing/>", "the range crosses a drawing"),
+        ("<w:pict/>", "the range crosses a drawing"),
+        ("<w:footnoteReference w:id=\"1\"/>", note),
         (
-            inside("<w:fldSimple w:instr=\"PAGE\"><w:r><w:t>3</w:t></w:r></w:fldSimple>"),
-            "the range crosses a field",
-        ),
-        (
-            inside(&tracked("ins", &memo::run("new"))),
-            "the range crosses a tracked change",
-        ),
-        (
-            inside(&tracked("del", "<w:r><w:delText>old</w:delText></w:r>")),
-            "the range crosses a tracked change",
-        ),
-        (
-            run("<w:rPr><w:rPrChange w:id=\"2\"><w:rPr/></w:rPrChange></w:rPr><w:t>b</w:t>"),
-            "the range crosses a tracked change",
-        ),
-        (run("<w:drawing/>"), "the range crosses a drawing"),
-        (run("<w:pict/>"), "the range crosses a drawing"),
-        (
-            run("<w:footnoteReference w:id=\"1\"/>"),
-            "the range crosses a footnote or endnote reference",
-        ),
-        (
-            run("<w:commentReference w:id=\"0\"/>"),
+            "<w:commentReference w:id=\"0\"/>",
             "the range crosses a comment reference",
         ),
-        (run("<w:tab/>"), "the range crosses a tab"),
-        (run("<w:br/>"), "the range crosses a line or page break"),
+        ("<w:tab/>", "the range crosses a tab"),
+        ("<w:br/>", "the range crosses a line or page break"),
+        ("<w:noBreakHyphen/>", "the range crosses a special hyphen"),
+        ("<w:sym w:char=\"F0E0\"/>", other),
+    ] {
+        judge(&format!("<w:r>{inner}</w:r>"), why);
+    }
+    judge("<m:oMath xmlns:m=\"urn:math\"/>", other);
+}
+
+#[test]
+fn a_content_control_can_forbid_an_edit() {
+    for (properties, why) in [
         (
-            run("<w:noBreakHyphen/>"),
-            "the range crosses a special hyphen",
-        ),
-        (
-            run("<w:sym w:char=\"F0E0\"/>"),
-            "the range crosses something that isn't plain text",
-        ),
-        (
-            inside("<m:oMath xmlns:m=\"urn:math\"/>"),
-            "the range crosses something that isn't plain text",
-        ),
-        (
-            inside(&control("<w:dataBinding w:xpath=\"/x\"/>")),
+            "<w:dataBinding w:xpath=\"/x\"/>",
             "the text is bound to data stored elsewhere",
         ),
         (
-            inside(&control("<w:lock w:val=\"sdtContentLocked\"/>")),
+            "<w:lock w:val=\"sdtContentLocked\"/>",
             "the content control is locked",
         ),
         (
-            inside(&control("<w:showingPlcHdr/>")),
+            "<w:showingPlcHdr/>",
             "the text is a content control's placeholder",
         ),
-    ];
-    for (inner, why) in cases {
-        let bytes = one(&inner);
-        let length = paragraphs(&bytes)[0].text.chars().count();
-        assert_eq!(refused(&bytes, 0, length, "new"), why, "{inner}");
+    ] {
+        let control = format!(
+            "<w:sdt><w:sdtPr>{properties}</w:sdtPr><w:sdtContent>{}</w:sdtContent></w:sdt>",
+            memo::run("b")
+        );
+        judge(&control, why);
     }
-    // A field's result can't be typed into either; the text after it can.
-    let bytes = one(&complex);
+}
+
+#[test]
+fn a_field_result_is_not_typed_into_but_what_follows_is() {
+    let bytes = one(&page_field());
     assert_eq!(paragraphs(&bytes)[0].text, "\u{fffc}\u{fffc}12\u{fffc}z");
     assert_eq!(refused(&bytes, 3, 3, "x"), "the range crosses a field");
     assert!(edited(&bytes, 6, 6, "!").contains(">z!<"));
@@ -191,7 +197,6 @@ fn a_range_may_not_cross_anything_but_run_text() {
 
 #[test]
 fn a_field_that_spans_paragraphs_locks_the_ones_between() {
-    let field = |kind: &str| format!("<w:r><w:fldChar w:fldCharType=\"{kind}\"/></w:r>");
     let body = [
         memo::paragraph(&format!("{}{}", field("begin"), field("separate"))),
         memo::paragraph(&memo::run("entry")),

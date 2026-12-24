@@ -7,15 +7,19 @@ use aulora_documents::{CellContent, Document, Format, Limits};
 use common::*;
 use fixtures::workbook::{self, Book, formula as cell, number, row, sheet, text as words};
 
-/// `Data!A1` and these formulas in column A of `Calc`, from row 1, each with a
-/// stored result. `Data` also holds a table over `C1:D3`.
-fn calc(formulas: &[&str], names: &str) -> Vec<u8> {
-    let table = format!(
+/// A table over `Data!C1:D3`.
+fn sales() -> String {
+    format!(
         "<table xmlns=\"{}\" id=\"1\" name=\"Sales\" displayName=\"Sales\" ref=\"C1:D3\">\
          <tableColumns count=\"2\"><tableColumn id=\"1\" name=\"Qty\"/><tableColumn id=\"2\" name=\"Price\"/>\
          </tableColumns></table>",
         workbook::S
-    );
+    )
+}
+
+/// `Data!A1` and these formulas in column A of `Calc`, from row 1, each with a
+/// stored result. `Data` also holds the table.
+fn calc(formulas: &[&str], names: &str) -> Vec<u8> {
     let data = [
         row(
             1,
@@ -53,7 +57,7 @@ fn calc(formulas: &[&str], names: &str) -> Vec<u8> {
             "xl/worksheets/_rels/sheet1.xml.rels",
             fixtures::relationships(&[("rId1", "table", "../tables/table1.xml")]),
         ),
-        ("xl/tables/table1.xml", table),
+        ("xl/tables/table1.xml", sales()),
     ]);
     book.types.push((
         "xl/tables/table1.xml",

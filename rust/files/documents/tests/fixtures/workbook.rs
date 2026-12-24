@@ -156,10 +156,8 @@ fn drawing() -> String {
     )
 }
 
-/// The M0d workbook: `Costs!B7` is 10 and `Summary!B2` is five times it, with
-/// a named range, a merged heading, a chart over other cells and no
-/// calculation chain.
-pub fn budget() -> Vec<u8> {
+/// The budget's first sheet, with its merged heading and its inputs.
+fn costs() -> String {
     let bold = "<c r=\"A1\" s=\"1\" t=\"s\"><v>0</v></c><c r=\"B1\" s=\"1\"/><c r=\"C1\" s=\"1\"/>";
     let line = |n: u32, label: &str, value: f64| {
         row(
@@ -178,11 +176,18 @@ pub fn budget() -> Vec<u8> {
         line(7, "Units", 10.0),
     ]
     .concat();
-    let costs = sheet(
+    sheet(
         "<dimension ref=\"A1:C7\"/>",
         &costs,
         "<mergeCells count=\"1\"><mergeCell ref=\"A1:C1\"/></mergeCells><drawing r:id=\"rId1\"/>",
-    );
+    )
+}
+
+/// The M0d workbook: `Costs!B7` is 10 and `Summary!B2` is five times it, with
+/// a named range, a merged heading, a chart over other cells and no
+/// calculation chain.
+pub fn budget() -> Vec<u8> {
+    let costs = costs();
     let summary = [
         row(1, &[text("A1", "Summary")]),
         row(2, &[text("A2", "Total"), formula("B2", "Costs!B7*5", 50.0)]),

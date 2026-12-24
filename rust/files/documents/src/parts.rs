@@ -3,13 +3,16 @@
 
 use crate::{
     Limits, Refusal,
-    package::{self, Archive},
+    package::{self, Archive, Entry},
     xml::{Ns, Xml},
 };
 use flate2::{Crc, read::DeflateDecoder};
 use std::{cell::Cell, collections::HashMap, io::Read};
 
 const BROKEN: Refusal = Refusal("a part of the file is damaged");
+const AMBIGUOUS: Refusal = Refusal("the package's entry names can be read two ways");
+/// The extra field that gives an entry another name, which some readers take.
+const UNICODE_PATH: u16 = 0x7075;
 const BAD_LINK: Refusal = Refusal("a relationship in the file is unreadable");
 const TRANSITIONAL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
 const STRICT: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships/";
@@ -36,6 +39,9 @@ pub(crate) struct Link {
 impl<'a> Parts<'a> {
     pub fn open(bytes: &'a [u8], limits: Limits) -> Result<Self, Refusal> {
         let archive = package::archive(bytes).map_err(Refusal)?;
+        if archive.entries.iter().any(|e| renamed(bytes, e)) {
+            return Err(AMBIGUOUS);
+        }
         let names = archive.entries.iter().enumerate();
         let names = names
             .map(|(i, e)| (e.name.to_ascii_lowercase(), i))
@@ -144,6 +150,29 @@ impl<'a> Parts<'a> {
         let links = self.links("")?;
         Ok(folder || links.iter().any(|l| l.kind.contains("digital-signature")))
     }
+}
+
+/// Whether an extra field, in either header, names the entry otherwise.
+fn renamed(bytes: &[u8], entry: &Entry) -> bool {
+    let number = |at: &[u8]| usize::from(u16::from_le_bytes([at[0], at[1]]));
+    let central = &bytes[entry.central.clone()];
+    let local = &bytes[entry.local.start..entry.local.end - entry.data.len()];
+    [(central, 46, 28), (local, 30, 26)]
+        .into_iter()
+        .any(|(header, fixed, lengths)| {
+            let start = fixed + number(&header[lengths..]);
+            let mut extra = &header[start..start + number(&header[lengths + 2..])];
+            while extra.len() >= 4 {
+                let (id, length) = (number(extra), number(&extra[2..]));
+                let body = extra.get(4..4 + length).unwrap_or_default();
+                // A version, the old name's checksum, then the other name.
+                if id == usize::from(UNICODE_PATH) && body.get(5..) != Some(entry.name) {
+                    return true;
+                }
+                extra = extra.get(4 + length..).unwrap_or_default();
+            }
+            false
+        })
 }
 
 fn link(xml: &Xml, node: usize, folder: &str) -> Result<Link, Refusal> {

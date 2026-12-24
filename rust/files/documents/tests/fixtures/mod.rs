@@ -2,6 +2,7 @@
 //! file. `aulora-files` builds its saves from these too.
 #![allow(dead_code)]
 
+pub mod cases;
 pub mod deck;
 pub mod memo;
 pub mod workbook;

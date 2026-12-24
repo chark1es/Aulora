@@ -93,8 +93,12 @@ fn sheets(parts: &Parts, main: &str, xml: &Xml) -> Result<Vec<Source>, Refusal> 
         let id = xml
             .find_attribute(sheet, Ns::Link, "id")
             .ok_or(UNREADABLE)?;
-        let link = links.get(id.value.as_ref()).ok_or(UNREADABLE)?;
-        let part = if link.kind == "worksheet" {
+        // Some workbooks list a macro module with no part at all.
+        let link = match id.value.as_ref() {
+            "" => None,
+            id => Some(links.get(id).ok_or(UNREADABLE)?),
+        };
+        let part = if let Some(link) = link.filter(|l| l.kind == "worksheet") {
             let part = link.target.as_deref().and_then(|t| parts.find(t));
             let part = part.ok_or(Refusal("a worksheet is missing"))?;
             Some((part, parts.text(part)?))
