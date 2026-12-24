@@ -399,8 +399,12 @@ character XML 1.0 cannot hold.
 
 A range may not cross a field, a tracked change (a formatting change included),
 a drawing, a note or comment reference, a tab or break, math or any element not
-understood, or a content control that is locked, data-bound or showing its
-placeholder. A Word document with tracked changes switched on or protection
+understood. Of content controls only plain and rich text ones can be edited, and
+not when locked, data-bound or showing their placeholder: a checkbox, drop-down
+list, combo box, date, picture, citation, bibliography, equation, group, entity
+picker or building block holds something the control records or that isn't
+typed. A combo box does take typed text in Word; it is locked all the same,
+since it also records the value last chosen. A Word document with tracked changes switched on or protection
 enforced is refused, as is a presentation with a modify password.
 
 Paragraphs inside text boxes and `mc:AlternateContent` have no address. Headers,
@@ -434,26 +438,38 @@ A number must be nought or between 2.2250738585072014e-308 and
 9.99999999999999e307 in size. Very large and small ones are written with an
 exponent, and `-0` as `0`.
 
-Refused: a cell hidden in a merge; a table's header, or a totals cell its
+Refused: a cell whose formula can't be stated; a cell hidden in a merge; a table's header, or a totals cell its
 definition sets; any cell of an array, data table or spill; the master of a
 shared formula; a pivot table's cells; a locked cell of a protected sheet; a
 workbook with a write-reservation password; values the file cannot hold.
 
 #### Stored results
 
-Every formula that depends on a changed cell loses its `<v>`, directly or
+The rule: a formula that depends on a changed cell loses its `<v>`, directly or
 through others, across sheets, ranges, whole rows and columns, spans of sheets,
 defined names and table references. Nothing is evaluated. A formula **whose
 inputs cannot be named** is taken to depend on every change: volatile functions,
 `INDIRECT`, `OFFSET`, external references, a `:` that joins anything but two
-corners, any function not on the list, a formula element with no text, and
-anything the reader does not understand. So is every dynamic array, since a
-blocked spill changes when what blocks it goes, every reader of where one could
-spill to or of an array range with cells the sheet does not list, and every
-formula left once `Limits::references` is spent.
+corners, any function not on the list, a formula holding `_xHHHH_`, one the
+reader can't state, and anything it does not understand. So is every dynamic
+array, since a blocked spill changes when what blocks it goes, every reader,
+array formulas included, of where one could spill to or of an array range with
+cells the sheet does not list, and every formula left once `Limits::references`
+is spent.
 
 `LOOKUP`'s result range is read at the length of the range it searches, both
-down and across. A table reference is narrowed to its columns, not its rows.
+down and across. A table reference is narrowed to columns only when its brackets
+read plainly and each name means one column; otherwise it takes the whole table,
+and it always takes all of its rows.
+
+**What shows this is not a proof.** It is the cases in the tests, random columns
+of formulas checked against a separate model, and one edit per corpus workbook
+recalculated in LibreOffice. Excel has not been used.
+
+A formula the reader can't state, such as a data table's, a shared formula with
+no master or an empty element, appears in the outline as
+`CellContent::Unreadable`, and that cell can't be edited: there is nothing for a
+guard to compare.
 
 `fullCalcOnLoad` is not set, since the plan allows only the sheet parts to
 change. Charts and pivot caches that cover a changed cell keep their stored
@@ -494,6 +510,10 @@ DTD is refused, as is an element with over 1,024 attributes. Text copied into
 cells from shared strings and shared formulas is capped at the total limit. Edits
 times what each must pass over are bounded.
 
+An edit is refused if the bytes between two entries hold a local file header:
+it would be an entry the directory doesn't list, carried into the new file. No
+corpus file is refused for it.
+
 A digitally signed package is refused. So is one whose "Unicode path" extra field
 renames an entry, since readers that follow it see another package; the log's
 type check still accepts it.
@@ -507,18 +527,28 @@ The scripts beside [`run.sh`](documents/oracle/run.sh) share no code with the ed
   results differ in the XML.
 - `run.sh` reads the files with LibreOffice in the `gotenberg/gotenberg` image,
   pinned by digest, with no network, a read-only root, an unprivileged user and
-  bounded memory, CPU, processes and time. It recalculates each workbook and
-  reports any formula that kept a stored result which no longer matches.
+  bounded memory, CPU, processes and time.
+- For a workbook, `stored.py` takes each formula's stored result from the
+  sheet's XML, since LibreOffice recalculates some formulas on load whatever it
+  is told. After a hard recalculation, numbers are compared as numbers (to one
+  part in a billion) and text as text. A result kept through the edit that now
+  differs is stale. One that already differed before the edit is not judged, and
+  is counted. Three control files keep a stale result, in a plain formula, an
+  array formula and behind a number format, and the run fails if any is not
+  reported.
+- `grammar.py` has LibreOffice read random formulas the editor accepts, valid
+  ones and ones broken in one place that still pass. None may be a syntax error,
+  and known broken controls must be. LibreOffice takes more than Excel does and
+  closes a missing final bracket itself, so this bounds the checker on one side.
 
-The recalculation check looks at formula cells only, up to 200,000 a workbook,
-and judges by LibreOffice's evaluation. The image is a third party's and is used
-only to test; nothing ships it.
+The judgment is LibreOffice's evaluation, not Excel's. The image is a third
+party's and is used only to test; nothing ships it.
 
 To run them on the M0d edits:
 
 ```sh
 export AULORA_DOCUMENTS_OUT=$(mktemp -d)
-cargo test --locked -p aulora-documents --test oracle -- --ignored
+cargo test --locked -p aulora-documents --test oracle --test grammar -- --ignored
 python3 -I documents/oracle/compare.py "$AULORA_DOCUMENTS_OUT"
 documents/oracle/run.sh "$AULORA_DOCUMENTS_OUT" > /tmp/oracle.log
 python3 -I documents/oracle/verdict.py /tmp/oracle.log "$AULORA_DOCUMENTS_OUT"
@@ -586,8 +616,13 @@ The other 40 were refused:
 | Where new text goes, blanks, and prefixes, declaration and byte order mark left alone | `word::new_text_…`, `…blanks_…`, `…prefixes_…` |
 | Each thing a range may not cross, each protection, guard and address | `word::*`, `slides::*` |
 | Each way of referring to a cell drops or keeps the result; unknowns drop; shared and array formulas | `depend::*` |
+| Array formulas are dropped with what they fill and their readers; a spilled result goes with its array | `depend::array_results_go_together_…` |
+| An array formula over unlisted array cells or over where a spill could reach is dropped, with its readers | `depend::readers_of_cells_an_array_…`, `stale::an_array_formula_also_reads_…` |
+| A table reference narrows to an unambiguous column and otherwise takes the table | `stale::a_column_name_is_read_whole_…`, `…an_unambiguous_column_…`, `depend::names_and_tables_…` |
+| A formula that can't be stated can't be edited; shared formulas are shifted whatever surrounds their references; `_xHHHH_` is distrusted | `stale::a_cell_whose_formula_…`, `…a_shared_formula_…`, `…a_formula_holding_…` |
 | How cells and rows are written, each cell refusal, the calculation chain | `cells::*` |
-| Which new formulas are written: functions, argument counts, array and text constants, reference-only parameters | `formulas::*` |
+| Which new formulas are written: functions, argument counts, array and text constants, reference-only parameters, every pair of neighbouring tokens | `formulas::*` |
+| Random valid formulas are all accepted | `grammar::every_formula_built_…` |
 | Random edits: only text or the target differs, dependents are exactly those a separate model finds, and the reverse edit restores the text or value | `property::*` |
 | Truncated, bit-flipped and mutated input and random formulas end in bounded time without a panic | `hostile::*` |
 

@@ -10,8 +10,15 @@ import sys
 def judge(case, line):
     if "error" in line:
         return None if line.get("before_too") else line["error"]
+    if case["kind"] == "grammar":
+        if line["rejected"]:
+            return f"accepted formulas LibreOffice can't read: {line['rejected'][:8]}"
+        return f"controls read as valid: {line['missed']}" if line["missed"] else None
+    if "reported" in case:
+        missed = [c for c in case["reported"] if c not in line.get("stale", [])]
+        return f"a stale result went unreported: {missed}" if missed else None
     if line.get("stale"):
-        return f"stale results at {line['stale']}"
+        return f"{line['stale_count']} stale results, such as {line['stale']}"
     if line.get("found") is False:
         return "the new text wasn't found"
     probe = case.get("probe")
@@ -24,7 +31,9 @@ def judge(case, line):
 
 def main(output, root):
     lines = [json.loads(l) for l in open(output) if l.startswith("{")]
-    cases = sorted(pathlib.Path(root).glob("*/case.json"))
+    cases = [*pathlib.Path(root).glob("*/case.json")]
+    cases += pathlib.Path(root).glob("*/parse.json")
+    cases.sort()
     seen = {line["case"]: line for line in lines}
     failures, skipped = [], 0
     for path in cases:
@@ -37,10 +46,16 @@ def main(output, root):
         if problem := judge(case, line):
             failures.append(f"{path.parent.name}: {problem}")
         elif "probe" in case:
+            kept = line["as_stored"]
+            kept = "nothing" if kept is None else f"{kept:g}"
             print(
-                f"{path.parent.name}: stored {line['as_stored']:g}, "
+                f"{path.parent.name}: stored {kept}, "
                 f"recalculated {line['recalculated']:g}"
             )
+        elif case["kind"] == "grammar":
+            print(f"{path.parent.name}: {case['accepted']} accepted formulas read")
+    totals = {k: sum(l.get(k, 0) for l in lines) for k in ("kept", "unjudged")}
+    print(f"stored results kept {totals['kept']}, not judged {totals['unjudged']}")
     print(
         f"oracle: {len(cases)} cases, {len(failures)} failures, "
         f"{skipped} that LibreOffice failed on before the edit too"

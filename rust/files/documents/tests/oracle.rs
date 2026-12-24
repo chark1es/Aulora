@@ -6,7 +6,7 @@ mod fixtures;
 
 use aulora_documents::{Applied, CellContent, Edit, Format};
 use common::*;
-use fixtures::{cases, deck, memo, part, unzip, workbook, zip};
+use fixtures::{cases, deck, memo, part, stale, unzip, workbook, zip};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
@@ -45,6 +45,7 @@ fn write_cases() {
     let root = std::env::var("AULORA_DOCUMENTS_OUT").expect("AULORA_DOCUMENTS_OUT");
     let root = PathBuf::from(root);
     spreadsheets(&root);
+    stale_controls(&root);
     smoke(&root);
 }
 
@@ -68,6 +69,20 @@ fn spreadsheets(root: &std::path::Path) {
         &control(&budget),
         said,
     );
+}
+
+fn stale_controls(root: &std::path::Path) {
+    for control in stale::controls() {
+        let done = Applied {
+            bytes: control.after,
+            changed: vec!["xl/worksheets/sheet1.xml".into()],
+            removed: Vec::new(),
+            stale_caches: Vec::new(),
+        };
+        let said = json!({"reported": [["Data", control.stale]],
+            "expect": {"sheet": "Data", "cell": "A1", "value": {"n": control.input}}});
+        put(root, control.name, "xlsx", &control.before, &done, said);
+    }
 }
 
 /// One paragraph and one title.

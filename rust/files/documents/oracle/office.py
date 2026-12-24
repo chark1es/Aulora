@@ -2,15 +2,16 @@
 """Reads the cases of an edit with LibreOffice. It runs inside the container
 `run.sh` starts, never on the host.
 
-For a workbook it reads the stored results as loaded, forces a hard
-recalculation and reads again. A formula whose stored result survived the edit
-but differs after recalculation is a stale cache, unless the file before the
-edit already differed there. For a document or presentation it finds the new
-text in what LibreOffice reads."""
+For a workbook it takes the stored results from the sheets' XML, forces a hard
+recalculation and compares. A formula whose stored result survived the edit but
+differs after recalculation is a stale cache, unless the file before the edit
+already differed there. For a document or presentation it finds the new text in
+what LibreOffice reads."""
 
 import contextlib
 import itertools
 import json
+import math
 import os
 import pathlib
 import shutil
@@ -24,7 +25,13 @@ import time
 import uno
 from com.sun.star.beans import PropertyValue
 
-MOST_CELLS = 200_000
+# `python3 -I` leaves the script's own folder off the path.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import grammar  # noqa: E402
+import stored  # noqa: E402
+
+# A range larger than this is read cell by cell.
+MOST_BLOCK = 4_000_000
 # A file that keeps LibreOffice busy this long is given up on. Reading 7,000
 # formula cells one at a time has taken 54 seconds.
 SECONDS = 300
@@ -70,22 +77,8 @@ def start(folder):
     else:
         raise SystemExit("LibreOffice didn't start")
     manager = context.ServiceManager
-    never_recalculate_on_load(manager, context)
     desktop = manager.createInstanceWithContext("com.sun.star.frame.Desktop", context)
     return office, desktop
-
-
-def never_recalculate_on_load(manager, context):
-    """So that what is loaded shows the stored results."""
-    provider = manager.createInstanceWithContext(
-        "com.sun.star.configuration.ConfigurationProvider", context
-    )
-    node = provider.createInstanceWithArguments(
-        "com.sun.star.configuration.ConfigurationUpdateAccess",
-        properties(nodepath="/org.openoffice.Office.Calc/Formula/Load"),
-    )
-    node.setPropertyValue("OOXMLRecalcMode", 1)
-    node.commitChanges()
 
 
 def load(desktop, path):
@@ -100,55 +93,103 @@ def load(desktop, path):
     return document
 
 
-def formulas(document):
-    """Each formula cell's value as it stands, by sheet and position."""
+def block(sheet, positions):
+    """What the cells hold, numbers as numbers, in one call if they're close."""
+    rows, columns = [p[0] for p in positions], [p[1] for p in positions]
+    top, left = min(rows), min(columns)
+    height, width = max(rows) - top + 1, max(columns) - left + 1
+    if height * width > MOST_BLOCK:
+        return {
+            (r, c): sheet.getCellRangeByPosition(c - 1, r - 1, c - 1, r - 1)
+            .getDataArray()[0][0]
+            for r, c in positions
+        }
+    data = sheet.getCellRangeByPosition(
+        left - 1, top - 1, left + width - 2, top + height - 2
+    ).getDataArray()
+    return {(r, c): data[r - top][c - left] for r, c in positions}
+
+
+def computed(document, cells):
+    """Each cell's value after calculation: (value, error code, shown)."""
+    by_sheet = {}
+    for name, row, column in cells:
+        by_sheet.setdefault(name, []).append((row, column))
     found = {}
-    sheets = document.Sheets
-    for index in range(sheets.Count):
-        sheet = sheets.getByIndex(index)
-        # FORMULA cells only.
-        ranges = sheet.queryContentCells(16)
-        for area in ranges.RangeAddresses:
-            for row in range(area.StartRow, area.EndRow + 1):
-                for column in range(area.StartColumn, area.EndColumn + 1):
-                    if len(found) >= MOST_CELLS:
-                        return found
-                    cell = sheet.getCellByPosition(column, row)
-                    found[index, row, column] = (cell.getValue(), cell.getString())
+    for name, positions in by_sheet.items():
+        sheet = document.Sheets.getByName(name)
+        for (row, column), value in block(sheet, positions).items():
+            key = (name, row, column)
+            stored_as = cells[key][0] if cells[key] else "n"
+            error, shown = 0, ""
+            # An error reads as text or nothing, so only those are asked.
+            if stored_as == "e" or isinstance(value, str):
+                cell = sheet.getCellByPosition(column - 1, row - 1)
+                error = cell.getError()
+                shown = cell.getString() if error else ""
+            found[key] = (value, error, shown)
     return found
 
 
-def differs(a, b):
-    (x, s), (y, t) = a, b
-    return s != t and not (x != 0 and abs(x - y) <= 1e-9 * max(abs(x), abs(y)))
+def differs(kept, now):
+    """Whether a stored result isn't what the formula now gives. Numbers are
+    compared as numbers, however the cell's format would show them."""
+    kind, text = kept
+    value, error, shown = now
+    if kind == "e":
+        return not error or shown != text
+    if error:
+        return True
+    if kind in ("n", "b"):
+        if isinstance(value, str):
+            return True
+        return not math.isclose(float(text), value, rel_tol=1e-9, abs_tol=0.0)
+    return value != text
 
 
-def cell_value(document, sheet, cell):
-    return document.Sheets.getByName(sheet).getCellRangeByName(cell).getValue()
-
-
-def recalculated(desktop, path):
-    """The formula results as stored and after a hard recalculation."""
+def recalculated(desktop, path, cells):
+    """The values of `cells` after a hard recalculation."""
     document = load(desktop, path)
     try:
-        stored = formulas(document)
         document.calculateAll()
-        return stored, formulas(document)
+        return computed(document, cells)
     finally:
         document.close(True)
 
 
 def read_probe(desktop, path, probe):
+    at = (probe["sheet"], *stored.address(probe["cell"]))
+    kept = stored.formula_cells(path).get(at)
     document = load(desktop, path)
     try:
-        stored = cell_value(document, probe["sheet"], probe["cell"])
         document.calculateAll()
+        cell = document.Sheets.getByName(probe["sheet"]).getCellRangeByName(probe["cell"])
         return {
-            "as_stored": stored,
-            "recalculated": cell_value(document, probe["sheet"], probe["cell"]),
+            "as_stored": None if kept is None else float(kept[1]),
+            "recalculated": cell.getValue(),
         }
     finally:
         document.close(True)
+
+
+def stale_results(desktop, directory, case):
+    before = stored.formula_cells(directory / case["before"])
+    after = stored.formula_cells(directory / case["after"])
+    before_now = recalculated(desktop, directory / case["before"], before)
+    after_now = recalculated(desktop, directory / case["after"], after)
+    # What LibreOffice already computes otherwise than the file says, or
+    # differently every time, says nothing about the edit.
+    unsure = {k for k, v in before.items() if v and differs(v, before_now[k])}
+    kept = [k for k, v in after.items() if v and before.get(k) == v]
+    judged = [k for k in kept if k not in unsure]
+    stale = sorted(k for k in judged if differs(after[k], after_now[k]))
+    return {
+        "formulas": len(after),
+        "kept": len(kept),
+        "unjudged": len(kept) - len(judged),
+        "stale_count": len(stale),
+        "stale": [[s, stored.name_of(r, c)] for s, r, c in stale[:8]],
+    }
 
 
 def workbook(desktop, directory, case):
@@ -156,20 +197,7 @@ def workbook(desktop, directory, case):
     if "probe" in case:
         result.update(read_probe(desktop, directory / case["after"], case["probe"]))
     if case.get("stale", True):
-        old_stored, old_now = recalculated(desktop, directory / case["before"])
-        new_stored, new_now = recalculated(desktop, directory / case["after"])
-        # What LibreOffice already computes otherwise than the file says, or
-        # differently every time, says nothing about the edit.
-        unsure = {k for k in old_now if differs(old_stored[k], old_now[k])}
-        kept = {
-            k
-            for k in new_now
-            if k in old_stored and not differs(new_stored[k], old_stored[k])
-        }
-        stale = [
-            k for k in kept - unsure if differs(new_stored[k], new_now[k])
-        ]
-        result.update(formulas=len(new_now), stale=[list(k) for k in sorted(stale)][:5])
+        result.update(stale_results(desktop, directory, case))
     return result
 
 
@@ -221,6 +249,12 @@ def text_of(desktop, path, kind, folder):
 
 
 def read(desktop, folder, directory, case):
+    if case["kind"] == "grammar":
+        document = load(desktop, directory / case["file"])
+        try:
+            return grammar.read(document, case)
+        finally:
+            document.close(True)
     if case["kind"] == "xlsx":
         return workbook(desktop, directory, case)
     new = case["expect"]["text"]
@@ -279,7 +313,9 @@ def fails_unedited(office, directory, case):
 
 def main(root):
     office = Office()
-    for path in sorted(pathlib.Path(root).glob("*/case.json")):
+    paths = [*pathlib.Path(root).glob("*/case.json")]
+    paths += pathlib.Path(root).glob("*/parse.json")
+    for path in sorted(paths):
         case = json.loads(path.read_text())
         line = {"case": path.parent.name}
         try:
