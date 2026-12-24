@@ -22,6 +22,17 @@ pub(crate) struct Access {
 const EPOCH: &str = "floor(extract(epoch FROM expires))::bigint";
 
 impl Actor {
+    /// A background job acting for `member`, such as a sync worker for a link's
+    /// grant holder. There is no session to check; the member and their file
+    /// grant are checked, and locked, exactly as for a session.
+    pub fn service(member: &str) -> Self {
+        Self {
+            member: member.to_owned(),
+            token_hash: Vec::new(),
+            epoch: 0,
+        }
+    }
+
     pub async fn authenticate(pool: &PgPool, token: &str) -> Result<Self, Error> {
         let token_hash = Sha256::digest(token).to_vec();
         let row = sqlx::query_as::<_, (String, i64)>(&format!(
@@ -44,6 +55,19 @@ impl Actor {
     /// members, when `lock` is set.
     pub(crate) async fn live(&self, db: &mut PgConnection, lock: bool) -> Result<String, Error> {
         let share = if lock { " FOR SHARE" } else { "" };
+        if !self.token_hash.is_empty() {
+            self.session(db, share).await?;
+        }
+        sqlx::query_scalar(&format!(
+            "SELECT workspace FROM members WHERE name=$1 AND revoked_at IS NULL{share}"
+        ))
+        .bind(&self.member)
+        .fetch_optional(db)
+        .await?
+        .ok_or(Error::Denied)
+    }
+
+    async fn session(&self, db: &mut PgConnection, share: &str) -> Result<(), Error> {
         sqlx::query(&format!(
             "SELECT 1 FROM sessions WHERE token_hash=$1 AND member=$2 AND revoked_at IS NULL
              AND expires>clock_timestamp() AND {EPOCH}=$3{share}"
@@ -51,15 +75,9 @@ impl Actor {
         .bind(&self.token_hash)
         .bind(&self.member)
         .bind(self.epoch)
-        .fetch_optional(&mut *db)
-        .await?
-        .ok_or(Error::Denied)?;
-        sqlx::query_scalar(&format!(
-            "SELECT workspace FROM members WHERE name=$1 AND revoked_at IS NULL{share}"
-        ))
-        .bind(&self.member)
         .fetch_optional(db)
         .await?
+        .map(drop)
         .ok_or(Error::Denied)
     }
 

@@ -55,6 +55,13 @@ impl Encoding {
                 self.text(b"save");
                 self.number(c.base);
             }
+            // Not the base: a repeat must find the first import of the revision.
+            Command::Import(c) => {
+                self.text(b"import");
+                self.text(c.link.as_bytes());
+                self.text(c.drive_file.as_bytes());
+                self.text(c.remote_revision.as_bytes());
+            }
             Command::Resolve(c) => {
                 self.text(b"resolve");
                 for number in [c.conflict, c.head, c.tip] {

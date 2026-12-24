@@ -23,6 +23,52 @@ impl Hold {
     }
 }
 
+/// Hold a revision's bytes inside a transaction that already shares the gate.
+/// Takes the file's head lock, as every change to holds does.
+pub async fn hold_in(
+    db: &mut PgConnection,
+    file: &str,
+    revision: i64,
+    reason: Hold,
+    holder: &str,
+) -> Result<(), Error> {
+    lock_head(db, file).await?;
+    sqlx::query("SELECT 1 FROM object_refs WHERE revision_id=$1 AND file_id=$2")
+        .bind(revision)
+        .bind(file)
+        .fetch_optional(&mut *db)
+        .await?
+        .ok_or(Error::Gone)?;
+    sqlx::query("INSERT INTO holds VALUES ($1,$2,$3) ON CONFLICT DO NOTHING")
+        .bind(revision)
+        .bind(reason.as_str())
+        .bind(holder)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// Release every hold `holder` has on the file for `reason`, inside a
+/// transaction that already shares the gate.
+pub async fn release_in(
+    db: &mut PgConnection,
+    file: &str,
+    reason: Hold,
+    holder: &str,
+) -> Result<(), Error> {
+    lock_head(db, file).await?;
+    sqlx::query(
+        "DELETE FROM holds h USING revisions v WHERE v.id=h.revision_id AND v.file_id=$1
+         AND h.reason=$2 AND h.holder=$3",
+    )
+    .bind(file)
+    .bind(reason.as_str())
+    .bind(holder)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Expired {
     pub revisions: Vec<i64>,
@@ -147,19 +193,7 @@ impl<S: ObjectStore> Files<S> {
     ) -> Result<(), Error> {
         let mut db = tx::serializable(&self.pool).await?;
         tx::gate(&mut db).await?;
-        lock_head(&mut db, file).await?;
-        sqlx::query("SELECT 1 FROM object_refs WHERE revision_id=$1 AND file_id=$2")
-            .bind(revision)
-            .bind(file)
-            .fetch_optional(&mut *db)
-            .await?
-            .ok_or(Error::Gone)?;
-        sqlx::query("INSERT INTO holds VALUES ($1,$2,$3) ON CONFLICT DO NOTHING")
-            .bind(revision)
-            .bind(reason.as_str())
-            .bind(holder)
-            .execute(&mut *db)
-            .await?;
+        hold_in(&mut db, file, revision, reason, holder).await?;
         self.probe("before_hold_commit").await;
         db.commit().await?;
         Ok(())

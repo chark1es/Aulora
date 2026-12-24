@@ -12,7 +12,7 @@ pub trait KeyProvider: Send + Sync + 'static {
 }
 
 /// What an object is bound to: it opens nowhere else.
-pub(crate) struct Binding<'a> {
+pub struct Binding<'a> {
     pub key: &'a str,
     pub file: &'a str,
     pub digest: &'a [u8],
@@ -41,7 +41,7 @@ fn cipher(keys: &dyn KeyProvider, version: u32) -> Result<XChaCha20Poly1305, Err
     Ok(XChaCha20Poly1305::new((&*key).into()))
 }
 
-pub(crate) fn seal(
+pub fn seal(
     keys: &dyn KeyProvider,
     binding: &Binding,
     plaintext: &[u8],
@@ -59,7 +59,7 @@ pub(crate) fn seal(
     Ok((envelope, version))
 }
 
-pub(crate) fn open(
+pub fn open(
     keys: &dyn KeyProvider,
     binding: &Binding,
     envelope: &[u8],
