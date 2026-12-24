@@ -414,9 +414,19 @@ with `=` stays text; tabs and newlines are allowed, a carriage return is not. A
 new cell takes its row's or column's format. `dimension` is widened only if a
 value falls outside it.
 
-A new formula must parse, use only functions on a fixed list, and name only
-sheets and defined names the workbook has. Table and external references are
-refused.
+A new formula must parse, use only functions on a fixed list with a count of
+arguments that function takes, and name only sheets and defined names the
+workbook has. An array constant holds signed numbers, text, booleans and errors
+in rows of equal length. Text constants are at most 255 characters. Table and
+external references are refused, as is a comma inside plain parentheses.
+
+**Not checked in a new formula:** the types of arguments, so that a constant
+where Excel wants a range is written; data validation on the cell; circular
+references, direct ones included; and a result too long for a cell.
+
+A number must be nought or between 2.2250738585072014e-308 and
+9.99999999999999e307 in size. Very large and small ones are written with an
+exponent, and `-0` as `0`.
 
 Refused: a cell hidden in a merge; a table's header, or a totals cell its
 definition sets; any cell of an array, data table or spill; the master of a
@@ -430,8 +440,10 @@ through others, across sheets, ranges, whole rows and columns, spans of sheets,
 defined names and table references. Nothing is evaluated. A formula **whose
 inputs cannot be named** is taken to depend on every change: volatile functions,
 `INDIRECT`, `OFFSET`, external references, a `:` that joins anything but two
-corners, any function not on the list, and anything the reader does not
-understand. So is every formula left once `Limits::references` is spent. A table
+corners, any function not on the list, a formula element with no text, and
+anything the reader does not understand. So is every dynamic array, since a
+blocked spill changes when what blocks it goes. `LOOKUP`'s result range is read
+at the length of the range it searches, both down and across. So is every formula left once `Limits::references` is spent. A table
 reference is narrowed to its columns, not its rows.
 Readers of where a dynamic array could spill to, and of an array range with
 cells the sheet does not list, are taken to depend as well.
@@ -440,8 +452,10 @@ cells the sheet does not list, are taken to depend as well.
 change. Charts and pivot caches that cover a changed cell keep their stored
 values and are listed in `stale_caches`.
 
-If a formula cell stops being one and the calculation chain lists it, the chain
-is removed with its relationship and content type, and Excel rebuilds it.
+If a formula cell stops being one and the calculation chain lists it, or a cell
+becomes a formula and the chain doesn't list it, the chain is removed with its
+relationship and content type, and Excel rebuilds it. An edit of a value leaves
+it alone.
 
 **What a missing `<v>` does.**
 
@@ -450,8 +464,8 @@ is removed with its relationship and content type, and Excel rebuilds it.
 | LibreOffice 26.8.2.2 | Computes the formula on load, even set never to recalculate | Seen: the budget reads 60 as loaded, while a copy that keeps the old `<v>` reads 50 |
 | Excel | May compute on load, or show an empty or zero result until a recalculation, depending on `calcPr` and the calculation mode | **Not verified.** Check in Excel on Windows, in automatic and manual mode, without pressing F9 |
 
-Excel's acceptance of an omitted calculation chain, of new formulas absent from
-it and of inline strings also needs that check.
+Excel's acceptance of an omitted calculation chain and of inline strings also
+needs that check.
 
 ### Limits
 
@@ -462,6 +476,10 @@ it and of inline strings also needs that check.
 | XML depth and elements parsed | 256, 3,000,000 |
 | Edits in a call | 10,000 |
 | Formula references followed | 500,000 |
+
+Each `outline` or `apply` has these to itself. Of the accepted corpus files, the
+heaviest call used 46% of the elements (1.4 million, a 28 MB workbook), 27% of
+the part size, 7% of the total size and 5% of the references.
 
 Inflation is capped on the bytes produced, and each part read is checked against
 its declared size and CRC. Parts not read are copied without being inflated. A
