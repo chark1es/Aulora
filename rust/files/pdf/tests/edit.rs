@@ -294,3 +294,16 @@ fn a_flate_stream_ending_at_a_flush_is_read() {
     let done = apply(&before, &[highlight(0, LINE, "one")]).unwrap();
     open(&done.bytes);
 }
+
+/// Stripping language codes is one pass: a name of nothing but escapes, which
+/// took seconds, takes none.
+#[test]
+fn a_name_full_of_escapes_is_read_in_linear_time() {
+    let name = format!("<FEFF{}>", "001B".repeat(160_000));
+    let note = NOTE.replace("(old)", &name);
+    let before = with_annots(Form::Table, &format!("[{note}]"), &[]);
+    let started = std::time::Instant::now();
+    apply(&before, &[highlight(0, LINE, "old")]).unwrap();
+    let took = started.elapsed();
+    assert!(took.as_millis() < 1500, "{took:?}");
+}

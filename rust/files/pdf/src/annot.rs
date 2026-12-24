@@ -65,20 +65,17 @@ fn without_language(text: &str) -> String {
     const ESCAPE: char = '\u{1b}';
     let mut parts = text.split(ESCAPE);
     let mut plain = parts.next().unwrap_or_default().to_owned();
-    let mut rest: Vec<&str> = parts.collect();
-    while let [code, after, ..] = rest[..] {
-        if (1..=4).contains(&code.chars().count()) {
-            plain.push_str(after);
-            rest.drain(..2);
-        } else {
-            plain.push(ESCAPE);
-            plain.push_str(code);
-            rest.drain(..1);
+    // Each part is looked at once: after a code comes what it was closed by.
+    let mut rest = parts.peekable();
+    while let Some(part) = rest.next() {
+        let code = (1..=4).contains(&part.chars().take(5).count());
+        match rest.peek() {
+            Some(_) if code => plain.push_str(rest.next().unwrap_or_default()),
+            _ => {
+                plain.push(ESCAPE);
+                plain.push_str(part);
+            }
         }
-    }
-    for part in rest {
-        plain.push(ESCAPE);
-        plain.push_str(part);
     }
     plain
 }
