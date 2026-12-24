@@ -214,13 +214,16 @@ impl Reading<'_, '_> {
         let named = stated.is_some();
         let style = self.xml.attribute(node, "s").and_then(|s| s.parse().ok());
         let formula = self.xml.child(node, Ns::Sheet, "f");
-        let spills = self.xml.attribute(node, "cm").is_some();
+        let value = self.value(node);
+        // A dynamic array, or one that says it is blocked whether it is marked
+        // as dynamic or not.
+        let blocked = matches!(&value, Some(CellContent::Error(e)) if e == "#SPILL!");
+        let spills = blocked || self.xml.attribute(node, "cm").is_some();
         let formula = formula.map(|f| {
             let formula = self.formula(f, row, col);
             let spills = spills && matches!(formula.kind, Kind::Array(_));
             Formula { spills, ..formula }
         });
-        let value = self.value(node);
         let text = match &value {
             Some(CellContent::Text(text)) => text.len(),
             _ => 0,

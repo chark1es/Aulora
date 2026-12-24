@@ -215,3 +215,32 @@ fn a_formula_holding_a_character_code_is_not_trusted() {
         Some("the formula holds a sequence Excel would read as a character")
     );
 }
+
+#[test]
+fn an_item_that_is_not_known_takes_the_whole_table() {
+    let columns = ["#Qty", "Price", "Other"];
+    assert!(table_drops(&columns, "SUM(T[['#Qty]:[Price]])", "A2"));
+    assert!(table_drops(&columns, "SUM(T[[#Qty],[Price]])", "A2"));
+    assert!(table_drops(&columns, "SUM(T[[#Qty]:[Price]])", "C2"));
+    // The known items still narrow.
+    for item in ["#All", "#Data", "#Headers", "#Totals", "#This Row"] {
+        let formula = format!("SUM(T[[{item}],[Price]])");
+        assert!(!table_drops(&columns, &formula, "A2"), "{item}");
+    }
+}
+
+/// A blocked spill shows `#SPILL!` until the way is clear, `cm` or not.
+#[test]
+fn an_array_that_says_it_is_blocked_loses_its_result() {
+    let spill = "<c r=\"A1\" t=\"e\"><f t=\"array\" ref=\"A1\">Data!A1:A3</f><v>#SPILL!</v></c>";
+    let blocked = [row(1, &[spill.into()]), row(2, &[number("A2", 1.0)])].concat();
+    let data = row(1, &[number("A1", 1.0)]);
+    let bytes = Book::new(vec![
+        ("Data", sheet("", &data, "")),
+        ("Calc", sheet("", &blocked, "")),
+    ])
+    .build();
+    let edit = set(&bytes, "Calc", "A2", CellContent::Empty);
+    let done = apply(Format::Xlsx, &bytes, &[edit]).unwrap();
+    assert_eq!(uncached(&done.bytes), ["Calc!A1"]);
+}

@@ -452,14 +452,16 @@ inputs cannot be named** is taken to depend on every change: volatile functions,
 `INDIRECT`, `OFFSET`, external references, a `:` that joins anything but two
 corners, any function not on the list, a formula holding `_xHHHH_`, one the
 reader can't state, and anything it does not understand. So is every dynamic
-array, since a blocked spill changes when what blocks it goes, every reader,
+array and every array formula showing `#SPILL!`, since a blocked spill changes
+when what blocks it goes, every reader,
 array formulas included, of where one could spill to or of an array range with
 cells the sheet does not list, and every formula left once `Limits::references`
 is spent.
 
 `LOOKUP`'s result range is read at the length of the range it searches, both
 down and across. A table reference is narrowed to columns only when its brackets
-read plainly and each name means one column; otherwise it takes the whole table,
+read plainly, any item is one Excel defines and each name means one column;
+otherwise it takes the whole table,
 and it always takes all of its rows.
 
 **What shows this is not a proof.** It is the cases in the tests, random columns
