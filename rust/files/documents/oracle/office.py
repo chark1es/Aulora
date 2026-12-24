@@ -9,12 +9,15 @@ edit already differed there. For a document or presentation it finds the new
 text in what LibreOffice reads."""
 
 import contextlib
+import itertools
 import json
 import os
 import pathlib
+import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -30,7 +33,12 @@ def properties(**values):
     return tuple(PropertyValue(Name=k, Value=v) for k, v in values.items())
 
 
-def start():
+STARTS = itertools.count()
+
+
+def start(folder):
+    """Start LibreOffice with its profile and temporary files under `folder`."""
+    pipe = f"oracle{next(STARTS)}"
     office = subprocess.Popen(
         [
             "soffice",
@@ -38,9 +46,10 @@ def start():
             "--norestore",
             "--nologo",
             "--nofirststartwizard",
-            "-env:UserInstallation=file:///tmp/profile",
-            "--accept=pipe,name=oracle;urp;",
+            f"-env:UserInstallation=file://{folder}/profile",
+            f"--accept=pipe,name={pipe};urp;",
         ],
+        env=dict(os.environ, TMPDIR=folder),
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         start_new_session=True,
@@ -52,7 +61,7 @@ def start():
     for _ in range(300):
         try:
             context = resolver.resolve(
-                "uno:pipe,name=oracle;urp;StarOffice.ComponentContext"
+                f"uno:pipe,name={pipe};urp;StarOffice.ComponentContext"
             )
             break
         except Exception:
@@ -191,59 +200,55 @@ def all_text(document, kind, scratch):
     return pathlib.Path(scratch).read_text(encoding="utf-8-sig", errors="replace")
 
 
-def text_of(desktop, path, kind):
+def text_of(desktop, path, kind, folder):
     document = load(desktop, path)
     try:
-        return all_text(document, kind, "/tmp/out.txt")
+        return all_text(document, kind, f"{folder}/out.txt")
     finally:
         document.close(True)
 
 
-def read(desktop, directory, case):
+def read(desktop, folder, directory, case):
     if case["kind"] == "xlsx":
         return workbook(desktop, directory, case)
     new = case["expect"]["text"]
-    text = text_of(desktop, directory / case["after"], case["kind"])
+    text = text_of(desktop, directory / case["after"], case["kind"], folder)
     return {"found": new in text}
 
 
 class Office:
-    """LibreOffice, started again when a file kills or hangs it."""
+    """LibreOffice and a folder for all it writes. A file that crashes it can
+    fill the disk, so the folder goes when the process does."""
 
     def __init__(self):
-        self.process, self.desktop = start()
+        self.folder = tempfile.mkdtemp(prefix="office-")
+        self.process, self.desktop = start(self.folder)
 
     def within(self, work):
-        """Run `work` on the desktop, killing the office if it takes too long."""
-        if self.process.poll() is not None:
-            self.process, self.desktop = start()
-        fired = threading.Event()
-
-        def stop():
-            fired.set()
-            kill(self.process)
-
-        watchdog = threading.Timer(SECONDS, stop)
+        """Run `work(desktop, folder)`, killing the office if it takes too long."""
+        watchdog = threading.Timer(SECONDS, self.kill)
         watchdog.start()
         try:
-            return work(self.desktop)
+            return work(self.desktop, self.folder)
         finally:
             watchdog.cancel()
-            if fired.is_set():
-                self.process.wait()
 
+    def kill(self):
+        """`soffice` starts the real program, so the whole group goes."""
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(self.process.pid, signal.SIGKILL)
+        self.process.wait()
 
-def kill(process):
-    """`soffice` starts the real program, so the whole group goes."""
-    with contextlib.suppress(ProcessLookupError):
-        os.killpg(process.pid, signal.SIGKILL)
+    def close(self):
+        self.kill()
+        shutil.rmtree(self.folder, ignore_errors=True)
 
 
 def fails_unedited(office, directory, case):
     """Whether the same reading fails with the file as it was before."""
     unedited = dict(case, after=case["before"])
     try:
-        office.within(lambda desktop: read(desktop, directory, unedited))
+        office.within(lambda d, folder: read(d, folder, directory, unedited))
         return False
     except Exception:
         return True
@@ -255,14 +260,19 @@ def main(root):
         case = json.loads(path.read_text())
         line = {"case": path.parent.name}
         try:
-            line.update(office.within(lambda d: read(d, path.parent, case)))
+            line.update(office.within(lambda d, f: read(d, f, path.parent, case)))
         except Exception as error:
             line["error"] = f"{type(error).__name__}: {error}"[:200]
-            # Whether the file was already beyond LibreOffice.
+            # A failure can leave LibreOffice answering wrongly, so each of
+            # the two readings after it gets a fresh one.
+            office.close()
+            office = Office()
             if fails_unedited(office, path.parent, case):
                 line["before_too"] = True
+            office.close()
+            office = Office()
         print(json.dumps(line), flush=True)
-    kill(office.process)
+    office.close()
 
 
 if __name__ == "__main__":
