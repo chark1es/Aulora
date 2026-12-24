@@ -22,6 +22,17 @@ From the reviews of [the file log](files/README.md). Not built.
   times the largest in its corpus (1.38 million elements). Raising it needs a
   memory measurement first.
 
+## PDF highlights (M0d)
+
+From building [the PDF editor](files/README.md#pdf-highlights). Not built.
+
+- Encrypted files are refused, owner-password-only ones included: 23 of 1,134
+  corpus files. Editing them needs decryption in the editor.
+- Files that other viewers open by rebuilding the cross-reference are refused:
+  41 of 1,134. Editing them would mean writing a whole new file.
+- A highlight is not added to a tagged file's structure tree.
+- Acrobat has not opened any output.
+
 ## Checkpoint B harness problems
 
 Found while building the [session runner](checkpoint_b/README.md). The files are

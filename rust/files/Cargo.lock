@@ -63,8 +63,10 @@ name = "aulora-files"
 version = "0.1.0"
 dependencies = [
  "aulora-documents",
+ "aulora-pdf",
  "aulora-server",
  "chacha20poly1305",
+ "flate2",
  "rand 0.9.5",
  "reqwest",
  "rusty-s3",
@@ -76,6 +78,16 @@ dependencies = [
  "tokio",
  "zeroize",
  "zip",
+]
+
+[[package]]
+name = "aulora-pdf"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "rand 0.9.5",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]

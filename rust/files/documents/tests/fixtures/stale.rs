@@ -45,7 +45,8 @@ fn formatted(rows: &str) -> Vec<u8> {
     book.build()
 }
 
-pub fn controls() -> Vec<Control> {
+/// A stale result in a plain formula and in an array formula.
+fn formula_sheets() -> (String, String) {
     let plain = [row(1, &[number("A1", 1.0), formula("B1", "A1*2", 2.0)])].concat();
     let array = [
         row(
@@ -58,6 +59,12 @@ pub fn controls() -> Vec<Control> {
         row(2, &[number("A2", 2.0), number("B2", 4.0)]),
     ]
     .concat();
+    (plain, array)
+}
+
+/// Stale results a looser comparison would pass: hidden by a number format, in
+/// the tenth digit, and beside an empty stored value.
+fn close_sheets() -> (String, String, String) {
     let hidden = row(
         1,
         &[
@@ -81,6 +88,12 @@ pub fn controls() -> Vec<Control> {
             "<c r=\"C1\"><f>A1</f><v/></c>".into(),
         ],
     );
+    (hidden, close, empty)
+}
+
+pub fn controls() -> Vec<Control> {
+    let (plain, array) = formula_sheets();
+    let (hidden, close, empty) = close_sheets();
     let book = |rows: &str| Book::new(vec![("Data", sheet("", rows, ""))]).build();
     let control = |name, before: Vec<u8>, from, to| Control {
         after: kept(&before, from, to),

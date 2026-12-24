@@ -45,8 +45,8 @@ fn body(inner: &str) -> Vec<u8> {
     memo::with(&memo::paragraph(inner), "")
 }
 
-#[test]
-fn a_hidden_restriction_in_a_word_body_locks_the_text() {
+/// Content controls whose properties hide what restricts them.
+fn hidden_controls() -> [(&'static str, Vec<u8>); 3] {
     let box14 =
         "<w14:checkbox xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\"/>";
     let control = |inner: String| {
@@ -56,6 +56,19 @@ fn a_hidden_restriction_in_a_word_body_locks_the_text() {
         ))
     };
     let properties = |inner: &str| format!("<w:sdtPr>{inner}</w:sdtPr>");
+    [
+        ("checkbox", control(properties(&hidden(box14)))),
+        // Nothing known inside, so only the alternatives themselves tell.
+        (
+            "unknown control",
+            control(properties(&hidden("<w14:later/>"))),
+        ),
+        ("properties", control(hidden(&properties(box14)))),
+    ]
+}
+
+/// Changes, fields and a tracked row that only an alternative shows.
+fn hidden_marks() -> [(&'static str, Vec<u8>); 5] {
     let field = |kind: &str| {
         format!(
             "<w:r>{}</w:r>",
@@ -67,43 +80,26 @@ fn a_hidden_restriction_in_a_word_body_locks_the_text() {
         "<w:tbl><w:tr><w:trPr><w:del w:id=\"3\"/></w:trPr><w:tc>{}</w:tc></w:tr></w:tbl>",
         memo::paragraph(&memo::run("gone"))
     );
-    let cases = [
-        ("checkbox", control(properties(&hidden(box14)))),
-        // Nothing known inside, so only the alternatives themselves tell.
-        (
-            "unknown control",
-            control(properties(&hidden("<w14:later/>"))),
-        ),
-        ("properties", control(hidden(&properties(box14)))),
-        (
-            "run change",
-            body(&format!(
-                "<w:r><w:rPr>{}</w:rPr><w:t>b</w:t></w:r>",
-                hidden(changed)
-            )),
-        ),
+    let marked = format!("<w:r><w:rPr>{}</w:rPr><w:t>b</w:t></w:r>", hidden(changed));
+    let properties = hidden(&format!("<w:rPr>{changed}</w:rPr>"));
+    let bare = "<w:r><w:fldChar fldCharType=\"begin\"/></w:r>";
+    let result = memo::run("result");
+    [
+        ("run change", body(&marked)),
         (
             "run properties",
-            body(&format!(
-                "<w:r>{}<w:t>b</w:t></w:r>",
-                hidden(&format!("<w:rPr>{changed}</w:rPr>"))
-            )),
+            body(&format!("<w:r>{properties}<w:t>b</w:t></w:r>")),
         ),
-        (
-            "field start",
-            body(&format!("{}{}", field("begin"), memo::run("result"))),
-        ),
-        (
-            "bare field",
-            body(&format!(
-                "<w:r><w:fldChar fldCharType=\"begin\"/></w:r>{}",
-                memo::run("result")
-            )),
-        ),
+        ("field start", body(&format!("{}{result}", field("begin")))),
+        ("bare field", body(&format!("{bare}{result}"))),
         ("tracked row", memo::with(&row, "")),
-    ];
+    ]
+}
+
+#[test]
+fn a_hidden_restriction_in_a_word_body_locks_the_text() {
+    let cases = hidden_controls().into_iter().chain(hidden_marks());
     let allowed: Vec<&str> = cases
-        .iter()
         .filter(|(_, bytes)| word_refusal(bytes).is_none())
         .map(|case| case.0)
         .collect();
