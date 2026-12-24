@@ -48,3 +48,11 @@ condition = "AND"
 paths = ['apps/web/src/test/guest-flow\.test\.tsx$']
 regexTarget = "line"
 regexes = ['const MEMBER_KEY = "gk_2f6c9a41d3e7b805";']
+
+[[allowlists]]
+description = "Synthetic object-storage name in a file log test, not an authentication secret"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['rust/files/tests/upload\.rs$']
+regexTarget = "line"
+regexes = ['let key = "o/0123456789abcdef0123456789abcdef";']

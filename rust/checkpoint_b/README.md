@@ -185,9 +185,8 @@ over the limit or shows a fault, the run is `failed`. The copy can never make a
 run pass, and no collected log is ever edited. On Windows a cut frame may show up
 as a failed capture join instead, which is also `invalid`.
 
-**An interpretation to confirm.** The plan allows "one rerun after repair". This
-tool reads that as one per run. It could also mean one for the whole session.
-The owner should confirm which before the session counts.
+The plan allows "one rerun after repair". The owner [confirmed][decision] that
+this is per run, not one for the whole session, and the tool enforces that.
 
 After the sends finish, collecting and checking can take a few minutes,
 especially on Windows. The Host prints what it is waiting for.
@@ -361,3 +360,4 @@ unit tests do run on macOS and Windows in CI.
 - **Timing.** The estimates above are extrapolated from rehearsals.
 
 [plan]: ../../docs/rust-redesign/architecture.md#m0-work-packages
+[decision]: ../../docs/rust-redesign/architecture.md#m0d-early-start-23-december-2026

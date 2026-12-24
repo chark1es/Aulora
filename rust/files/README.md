@@ -1,0 +1,390 @@
+# File revision log · M0d slice 1
+
+The server's authoritative log for Office files and PDFs: concurrent saves,
+immutable encrypted objects, collection and restore. The specification is
+[Authoritative Office and PDF revisions][plan]. It is a library with no HTTP
+layer and no UI.
+
+The owner authorised starting this server work before Checkpoint B
+([decision of 23 December 2026][decision]). Checkpoint B stays open and nothing
+here counts as an M0d pass.
+
+This crate is a workspace of its own with its own lockfile, because `rust/`'s
+manifest, lockfile, server and crates are inputs to a recorded latency series.
+The M0d slices join the server once, at the end.
+
+[plan]: ../../docs/rust-redesign/architecture.md#authoritative-office-and-pdf-revisions
+[decision]: ../../docs/rust-redesign/architecture.md#m0d-early-start-23-december-2026
+
+## Run
+
+The tests need Postgres 17.11 with a role that may create databases, and MinIO
+or another S3-compatible store. Without them every test fails; none skips. Use
+disposable containers: each test creates a database and a bucket, and a failed
+test leaves both behind.
+
+```sh
+export AULORA_FILES_DATABASE_URL=postgres://postgres:fixture@127.0.0.1:55433/postgres
+export AULORA_FILES_S3_ENDPOINT=http://127.0.0.1:59000
+export AULORA_FILES_S3_KEY_ID=fixture AULORA_FILES_S3_SECRET=fixture-secret
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
+cargo deny --config ../deny.toml check licenses
+```
+
+[The workflow](../../.github/workflows/rust-files.yml) has the pinned images and
+`docker run` lines.
+
+`Cargo.lock` lists `rsa`, as the root lockfile does, through an optional driver
+that no feature here enables. It is never built.
+
+## Schema
+
+[The migration](migrations/0001_files.sql) applies on top of the server's.
+Times are milliseconds from an injected clock.
+
+| Table | Holds |
+| --- | --- |
+| `files`, `file_grants` | A file's workspace, name and format; who reads and who edits |
+| `objects` | Every key ever staged: owner, save ID, the grant it needs, the command it may serve, digest, lease and state. Never deleted |
+| `revisions`, `revision_parents` | Immutable history. A trigger refuses updates and deletes |
+| `object_refs` | The revisions whose bytes are retained |
+| `file_heads` | One head and generation per file; the row every change to that file's log locks |
+| `conflicts` | A stale-save branch: fork point, tip, and the resolution that closed it |
+| `save_receipts` | `UNIQUE (file_id, save_id)`, versioned payload digest, stored result |
+| `file_streams`, `file_events` | Per-file sequence and events |
+| `file_jobs` | Stale-editor alerts |
+| `expiries`, `holds` | Retention log; protection hooks |
+| `gate`, `backups` | Restore switch; backups in progress |
+
+## Invariants
+
+Each line claims what its test exercises and no more.
+
+| What the test shows | Test |
+| --- | --- |
+| Over ten forced races, five each way: one head advance, one sibling off the base, both digests and bytes, one alert to the loser; then resolved with both parents | `races::ten_forced_races_keep_both_versions` |
+| A resolution naming an old head or old tip is `Moved`, as is a second resolution of one conflict; a sibling's own child leaves the head alone | `races::resolution_is_guarded_by_both_tips` |
+| "Keep both" keeps the chosen side, forks the other, grants only the list given, and replays without uploading | `races::keep_both_forks_the_other_version` |
+| A fork to a taken ID, without the actor as editor, or naming another workspace's member adds no file and leaves the conflict open | `races::keep_both_refuses_a_taken_file_and_unconfirmed_access` |
+| A save and a resolution, each taking the head first once: the later one is `Moved` or becomes a sibling | `races::a_save_and_a_resolution_serialize_per_file` |
+| A repeated create or save returns its receipt without uploading, including after session renewal | `receipts::a_replay_returns_…`, `…after_session_renewal…` |
+| The same save ID with other bytes, base or member is `Reused` | `receipts::a_reused_save_id_…` |
+| A new command under an old epoch is `Expired` while an old receipt replays | `receipts::an_old_retry_epoch_only_replays` |
+| Two publishes of one command, one waiting on the other's receipt, make one revision | `receipts::a_concurrent_duplicate_waits_…` |
+| A save whose upload failed returns its committed twin's receipt | `receipts::a_failed_upload_reports_its_committed_twin` |
+| A connection cut at `COMMIT` reports done, failed or `Unknown` according to what the server did | `receipts::a_commit_…` (3) |
+| Killed before commit: nothing; after commit: one of each, and a replay uploads nothing | `crash::death_before_commit`, `…after_commit…` |
+| Revisions and parents refuse `UPDATE` and `DELETE` | `receipts::history_is_immutable` |
+| A locked commit beats collection; a claim beats publish and renew; an expired stage neither publishes nor renews; a renewed one publishes | `storage::a_locked_live_commit_…`, `…collection_beats…`, `…expired_unclaimed…`, `…renewed_lease…` |
+| A lease lost during upload is replaced by a new key | `storage::a_lease_that_ends_during_upload_is_replaced` |
+| A failed or corrupted upload publishes nothing and is collected | `storage::a_failed_or_altered_upload_…` |
+| Only its owner publishes a stage, and only for the command it was made for (changed base, format or save ID) | `storage::another_member_…`, `upload::a_stage_publishes_only_its_own_command` |
+| A never-uploaded stage, a stage for other bytes and an already live object are refused | `upload::a_never_uploaded…`, `…another_digest…`, `…already_live…` |
+| A second upload changes nothing; the store refuses overwrites; a lost answer is checked and accepted; another object under the key is not | `upload::a_repeated_upload_…`, `…refuses_to_overwrite`, `…answer_was_lost…`, `…under_the_key…` |
+| A failed delete, a late upload and deaths before upload, after upload, after a claim and during deletion are all cleaned up | `storage::a_failed_delete…`, `…late_upload…`, `crash::death_*` |
+| Expiry lined up behind a new branch or a released hold judges by what that committed, on a padded database. These two fail without the generation bump | `expiry_races::a_branch_that_just_opened_…`, `…a_hold_just_released_…` |
+| Behaviour checks, which also pass without the bump: expiry behind a grown branch, a resolution, a new hold or another expiry | the other four `expiry_races` |
+| An unresolved branch and its base survive expiry; after resolution they go and shared bytes stay | `retention::an_unresolved_branch_keeps_all_it_needs` |
+| Retention under 30 days is refused; without retention nothing expires; 30 days from supersession | `retention::short_retention_…`, `…kept_unless…`, `…before_thirty_days` |
+| Each kind of hold keeps bytes until released | `retention::holds_protect_…` |
+| Nothing is claimed or deleted during a backup; one that starts between two deletions waits for the first and stops the second; a closed gate or a backup stops a sweep or a collection already under way | `retention::nothing_is_deleted…`, `…after_a_claim…`, `…waits_out_one_deletion…`, `…gate_closed_after…`, `…sweep_rechecks…` |
+| A database copy and later bucket copy restore every referenced key and digest; a missing, flipped or swapped object is refused and writes stay off | `restore::every_referenced…`, `…missing_key_or_altered…` |
+| A restore voids stages whose leases are still live, no state change brings them back, and it refuses without the operator's mark | `restore::a_restore_ends_every_stage…`, `…live_system…` |
+| Killed as it starts, after verifying or as it commits, a restore leaves the gate closed and can be rerun | `crash::death_*restore*` |
+| Outsiders get `Denied` from reads and writes of real and missing files; a viewer reads and cannot write | `authorization::outsiders_…`, `…viewer…` |
+| Unauthorized saves and creates answer alike with or without a receipt and under an old epoch; bad access lists answer alike for taken and free IDs | `authorization::an_unauthorized_replay…`, `…member_errors…` |
+| Alerts follow workspace and grant; a former editor, or a fork without its source grant, cannot renew or upload | `authorization::alerts_…`, `…former_editor…`, `…fork_stage…` |
+| Revocation between staging and publishing stops it; one during a commit waits for it; a byte stream stops at its next chunk | `authorization::access_revoked…`, `…revocation_during…`, `…byte_stream…` |
+| Eleven state-changing operations return `Closed` behind a closed gate | `authorization::a_closed_gate_stops_every_change` |
+| Two readers get each event once in order; a denied observer gets none; a revoked reader stops; a fork announces both files | `streams::*` |
+| Bytes are bound to key, file and digest, and an altered envelope fails | `crypto::tests::*` |
+| Version 1 of the payload encoding is pinned | `payload::tests::version_one_never_changes` |
+| Listed keys are exact, foreign keys are reported and kept, and a repeated cursor ends the listing | `listing::*` |
+| Each format's synthetic package is accepted and mismatched, hostile or oversized ones are refused | `input::*` |
+| A `Default` types the main part unless an `Override` does; a second of either is refused | `opc::a_default_types_…` |
+| The main part is the one the relationships name; two, external, escaping or missing targets are refused | `opc::the_main_part_is_…` |
+| Only a short blank tail may follow the archive, and it is stored as sent | `opc::only_blank_bytes_…`, `…trailing_bytes_…` |
+| Closing the pool is not held up by the wake-up listener | `streams::closing_the_pool_…` |
+| A save ID that committed another payload settles as `Reused`, the same payload as its receipt | `settle::another_payloads_receipt_…`, `…a_twins_receipt_…` |
+| An attempt that lost its key finds the committed twin; settling with no connection gives `Unknown` | `settle::an_attempt_without_its_key_…`, `…settling_gives_up…` |
+| A `Create` over an existing file answers a non-editor `Denied` whatever its save ID or list; the creator's replay outlives a listed member | `authorization::a_create_over_a_file_…`, `…creators_replay…` |
+| A restore run superseded by a finished run or a new mark changes nothing | `restore::a_restore_another_run_…`, `…marked_anew…` |
+| A lease that ends during a wait for the row is not renewed, verified or published | `leases::*` |
+| A grant lost during an upload stops verification | `upload::a_grant_lost_during_the_upload_…` |
+| Under a `REPEATABLE READ` default, a backup committing during the wait still stops claiming and deletion | `retention::a_repeatable_read_pool_…` (2) |
+| A file whose retries run out is skipped and reported; other failures surface | `retention::a_busy_file_is_skipped_and_reported` |
+| Keys of our shape without a row are reported and left | `listing::keys_without_a_row_…` |
+| A second end record, disagreeing headers, a part that is not one complete root and a moved prefix are refused | `strict::*` |
+
+## Commands, identity and access
+
+- **File IDs** are 32 lowercase hex digits: 128 random bits the caller mints.
+  Save IDs are 1 to 64 letters, digits, `-` or `_`.
+- **The payload identity** of a command is a hand-written, versioned encoding of
+  the member, the command and the digest of any bytes it brings. The retry epoch
+  is left out, so a retry after a session renewal finds its receipt. A new
+  command still needs the current epoch.
+- **A stage serves one command.** Its row holds that payload identity, and only
+  an exact match publishes it.
+
+**What an unauthorized caller can learn.** Reads, saves, resolutions, replays
+and subscriptions answer `Denied` alike for a file that does not exist and one
+the caller may not use, whether or not a receipt exists. Input errors (size,
+ID shape, names, the access list, the content check against a declared type)
+do not depend on whether an ID is taken. `create` and "keep both" are the
+exception that cannot be removed: they succeed on a free ID and answer `Denied`
+on a taken one, and a `create` under an expired epoch answers `Expired` for a
+free ID. So a member can test whether one exact ID is taken. Finding an ID that
+way means guessing 128 random bits; it confirms only an ID already known. For an
+existing file, a `Create` from anyone but its editor answers `Denied` whatever
+else is wrong with it.
+
+**Accepted limit:** revision, conflict and alert IDs each come from one sequence
+for the whole instance, so a member can estimate from the IDs they see how much
+is written elsewhere.
+
+**Uncertain outcomes.** If the connection fails during `COMMIT`, claiming the
+receipt again waits for that transaction and reports what it did: the receipt
+only if it names this command's payload, `Reused` if another's. It waits five
+seconds for the transaction and ten in all, getting a connection included, and
+then answers `Unknown`: retry with the same save ID. When
+an attempt fails for another reason but its twin committed, `create`, `save` and
+`resolve` return the twin's receipt. The low-level `publish` settles only its own
+`COMMIT`.
+
+## Lock order
+
+Every commit runs at `SERIALIZABLE` and retries serialization failures and
+deadlocks up to ten times with jitter and the same IDs.
+
+1. The receipt: `(file_id, save_id)`.
+2. The gate, shared.
+3. Policy and resource rows: `sessions`, `members`, `files` (inserted here for a
+   new file), `file_grants`.
+4. `file_heads`, by file ID. Taking it bumps `generation`. `conflicts` and
+   `holds` are only changed under it.
+5. Link rows, by ID. None exist yet.
+6. `objects` rows, by ascending key.
+7. `file_streams`, by ascending `(workspace, stream_id)`.
+
+The rows a command needs are known from its input, so the set never expands.
+Rows that nobody else can see yet (a new file's head, its revisions) are
+inserted where convenient. Expiry, holds and releases take the gate, the head,
+then objects. Collection, each deletion and `begin_backup` take the gate, one
+advisory lock, then objects; they run at `READ COMMITTED`.
+
+### What a statement saw
+
+**Under `SERIALIZABLE` or `REPEATABLE READ` the snapshot is taken by the first
+query, before any lock wait. Waiting for a lock does not refresh it.** So a lock
+protects what you then read only if one of these holds:
+
+- the row locked is one that every writer of that data *updates*, so the waiter
+  fails with a serialization error and retries. That is `file_heads.generation`:
+  `lock_head` is an `UPDATE`, never `SELECT … FOR UPDATE`, which lets a waiter
+  through when the holder changed only other tables;
+- or the transaction is `READ COMMITTED` and reads in a statement *after* the
+  lock, which sees what the holder committed. It must say so, through
+  `tx::read_committed`: the pool's default may be stricter.
+
+A time compared with a locked row is read after the lock is held.
+
+A new "lock, then read" path must say which of the two it uses.
+
+## Stages and claims
+
+```text
+          upload verified        publish (commit)
+ staged ─────────────────▶ verified ───────────────▶ live ──┐ last ref expired,
+   │                          │                             │ then backup period
+   ├──── restore ─────────────┴──────▶ void                 │
+   └──── lease expired ───────────────▶ claimed ◀───────────┘
+                (void and expired stages)  │ store delete succeeded
+                                           ▼
+                                        deleted   (tombstone, swept for late uploads)
+```
+
+A trigger refuses any other transition, so no state is ever left backwards.
+
+- A stage row commits before its upload, under a fresh random key.
+- A lease is judged by the clock as it reads once the row is locked, when
+  renewing, verifying and publishing. Verification checks access again.
+- `upload` first checks the bytes against the stage, the lease, the state
+  `staged` and that the actor still has the access that staged it: editor on the
+  file (for a fork, the source), or membership for a new file. `renew` needs the
+  same.
+- The `PUT` carries `If-None-Match: *`, so no key is ever overwritten. Whatever
+  the store answers, the object is then read back, decrypted and checked; only a
+  match marks the stage verified.
+- A lease is live while `now < lease_until`. Only a live lease renews. An expired
+  one is retried under a new key.
+- Publishing and claiming both lock the row. A commit that holds it wins,
+  because collection skips locked rows. A claim that committed first wins,
+  because a claimed row is never publishable again.
+- A claim is durable: deletion happens after commit and is retried until it
+  succeeds. `collect` claims at most 100 objects a call. Each deletion rechecks
+  the gate and the backups under the lock `begin_backup` takes, and holds it
+  through that one request.
+- `sweep` and restore list `o/` only; nothing else in the bucket is looked at.
+  Under `o/` they act only on keys of our own shape, 32 hex digits, and report
+  any other and leave it. `sweep` also reports, as `unknown`, keys of our shape
+  that no row knows, such as an upload landing after a restore listed the
+  bucket. It neither adopts nor deletes them: on a restored database that nobody
+  marked, needed objects would look the same.
+
+## Retention, backup and restore
+
+Nothing expires unless the policy sets a retention of at least 30 days. A
+revision's 30 days count from when its first child appeared (from its own
+creation if it has none), so a long-lived head is not expired the moment it
+moves. A revision on an unresolved branch, that branch's base, a head and a held
+revision never expire. Expiry deletes the reference and logs it; the revision
+row stays. A file still conflicting after every retry is skipped and listed in
+`busy`; the run goes on and the next one tries again.
+
+`hold` and `release` are the protection hooks for open sync gaps, common bases
+and pending deliveries. Nothing calls them yet.
+
+A backup is `begin_backup`, the Postgres snapshot, the bucket copy, then
+`finish_backup`. While any backup is unfinished nothing is claimed or deleted.
+Encryption keys are backed up separately.
+
+To restore, **before any server connects** run `mark_restored`, then
+`verify_restore`. The mark is the operator's statement that this database is a
+restored one; without it `verify_restore` refuses, so it cannot end a running
+backup on a live system. The mark closes the gate. Verification checks every
+referenced object, then, in one transaction, makes the snapshot's stages `void`,
+adopts unknown objects as `void`, ends the snapshot's backups and reopens the
+gate. On a missing or altered object, or a death part way, the gate stays closed
+and it can be run again. Each mark is a new generation, and a run that finds the
+gate reopened or marked again changes nothing. Nothing detects a restored
+database by itself.
+
+### The gate
+
+While closed, `stage`, `upload`, `renew`, `publish`, `expire`, `collect` and each
+deletion, `sweep`, `hold`, `release`, `begin_backup` and `finish_backup` return
+`Closed`. The deliberate exceptions: `migrate`; `mark_restored` and
+`verify_restore`, which operate the gate; and `revoke_grant`, because access must
+be removable at any time. Reads and replays change nothing and stay open. An
+upload admitted before the gate closes can still send its `PUT` after it closes;
+verification is then refused and nothing is published.
+
+## Type check
+
+A PDF must start with `%PDF-` and hold `%%EOF` in its last kilobyte.
+
+For an Office file it reads the ZIP end records, ZIP64 included, and refuses
+more than 10,000 entries or a directory over 4 MiB before reading any entry. Up
+to 4 KiB of NUL and ASCII whitespace may follow the end record, since some tools
+append a newline; the bytes are stored as uploaded. It refuses anything else
+there, a second end record after the chosen one, duplicate names, overlapping
+entries, encrypted entries, a local header whose name or method differs from the
+directory's, or whose flags or sizes differ when no data descriptor is used, a
+directory that does not end where its end records start, and bytes in front of
+the first entry. The one difference let through is the UTF-8 name flag of an
+ASCII name, which real workbooks have.
+
+The main part is found as OPC says: `_rels/.rels` must hold exactly one
+`officeDocument` relationship (transitional or strict), internal, naming a part
+inside the package without empty or dot segments. Its type is its `Override` in
+`[Content_Types].xml`, else the `Default` for its extension, compared without
+case; either declared twice is refused. That type must be the declared format's
+main type, which templates and macro-enabled files do not have. Each of the two
+parts must be one complete XML root, without a DTD. The check returns the main part's name, which the editors of
+slice 2 will need. It runs on a blocking thread, outside any transaction.
+
+**It is not a decompression limit.** Only those two parts are inflated, each
+capped at 1 MiB. The other entries' sizes are only what the package declares,
+and their checksums are not read. Extra fields other than ZIP64, timestamps and
+whatever follows a data descriptor are not compared. **Slice 2 requirement:** every parser that
+opens a package must cap the actual bytes it inflates, per part and in total,
+not trust a declared size, and check each part's CRC.
+
+### Trying it on a corpus
+
+The check can be run over files of your own. It reads a list of paths, one a
+line, from `AULORA_FILES_CORPUS`, or from a file when the value starts with `@`
+(one environment value holds at most 128 KiB). The extension gives the declared
+type. Keep third-party files out of the repository.
+
+```sh
+find "$corpus" -type f | grep -iE '\.(docx|docm|dotx|dotm|xlsx|xlsm|xltx|xltm|pptx|pptm|potx|potm|ppsx|ppsm|pdf)$' > /tmp/list
+AULORA_FILES_CORPUS=@/tmp/list cargo test --release --locked --lib corpus -- --ignored --nocapture
+```
+
+Result on 1,822 files: `test-data` of [Apache POI](https://github.com/apache/poi)
+at `a621a6d00469` and `test/pdfs` of
+[pdf.js](https://github.com/mozilla/pdf.js) at `720481433193`. 1,723 were
+accepted and 99 refused. A separate reading with Python's `zipfile`, the
+relationships and the content types found no valid document among the refused.
+
+| Refused on purpose | Files |
+| --- | --- |
+| Fuzzer cases | 38 |
+| Template and macro extensions | 29 |
+| Encrypted or legacy binary (OLE2) under an Office extension | 9 |
+| PDF without its header or end marker | 7 |
+| Template, macro or slideshow type under a plain extension | 6 |
+| Damaged, truncated or incomplete packages | 6 |
+| Duplicate entry names | 2 |
+| An entity-expansion attack, and a theme package named `.docx` | 2 |
+
+Two accepted files are fuzzer cases with a bad checksum in a part this check
+does not inflate. Of the 31 packages that say LibreOffice wrote them, the one
+refused is `xlsx-corrupted.xlsx`.
+
+## Encryption
+
+XChaCha20-Poly1305 with a random nonce per object. The associated data binds
+the key, file ID, plaintext digest and key version. `KeyProvider` supplies the
+current version and old ones for reading. Objects are not re-encrypted on
+rotation. Errors carry no keys, plaintext or signed URLs, and nothing is logged.
+
+## What integration needs
+
+- **Migration.** `0001_files.sql` becomes the server's next migration; drop
+  `aulora_files::migrate`.
+- **Session lifetime.** The retry epoch must be at most 14 days. The server must
+  cap how far a session renewal can move its expiry; nothing here does.
+- **Restore procedure.** `mark_restored`, then `verify_restore`, before any server.
+- **Sessions.** `Actor` duplicates the session check because `Session` hides its
+  token hash and `Session::allowed` requires the design channel. The server needs
+  a channel-independent check that locks `sessions` then `members`.
+- **Revocation and delivery.** `revoke_access` has no file scope, and delivery
+  leases reference channels. File grant revocation and every byte chunk and event
+  written to a socket need the same lease fence as messages. Today a revocation
+  can commit between the access check and the caller's write.
+- **Wake-ups.** Share one Postgres listener with the server.
+- **Routes and protocol.** Authenticated routes for create, stage and save
+  upload, resolve, head, revision, history, conflicts, bytes and alerts; event
+  subscription over the sync socket, with message types in `aulora-protocol`;
+  request body limits.
+- **Configuration.** S3 endpoint, bucket and credentials; a `KeyProvider` over
+  operator-held keys; retention, backup retention, lease and size limits.
+- **Workers.** Scheduled `expire`, `collect` and `sweep`; delivery of
+  `file_jobs`; an alert for a backup left unfinished.
+- **Operations.** `begin_backup`/`finish_backup` around backups.
+- **Workspace.** Merge the lockfile, extend `rust/licenses/inventory.toml`, and
+  fold this crate's CI into the Rust workflow.
+- **Load.** Move hashing and encryption to blocking threads. The type check is on
+  one already.
+- **Later slices.** Link rows take position 5 in the lock order. Imports add the
+  `(link_id, drive_file_id, remote_revision_id)` deduplication. Package parsers
+  need their own decompression limits (see [Type check](#type-check)).
+
+## Limits of this slice
+
+- Whole objects are held in memory to check, encrypt, verify and stream (100 MiB
+  by default, about three copies at peak).
+- The 14-day epoch cap is not enforced (see above). Session expiry uses the
+  database clock; every rule this crate owns uses the injected one.
+- A stale save off a base whose bytes already expired is still kept as a
+  sibling; that base cannot be downloaded for comparison.
+- A delete request that times out may still be applied by the store later. Only
+  objects no backup references are ever claimed.
+- `S3` bounds its requests; another `ObjectStore` must bound its own.
+- Receipts are never deleted.
+- A member can stage uploads that are later refused (a create over a taken ID).
+  They expire with their lease; there is no per-member quota.

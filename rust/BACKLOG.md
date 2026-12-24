@@ -9,6 +9,16 @@ on reference hardware with and without background load. Evaluate coalescing
 message inserts per frame, raising render priority and using GPU rendering
 on real hardware in place of the software renderer.
 
+## File revision log (M0d)
+
+From the reviews of [the file log](files/README.md). Not built.
+
+- A store that answers a listing with endless distinct cursors is followed
+  forever. Cap the number of pages.
+- Publishes on one busy file run out of their ten retries: 15 of 80 in one
+  review and 21 of 100 in another (DeepSeek). All succeeded when sent again.
+  Retry more, or queue on the head before taking the serializable snapshot.
+
 ## Checkpoint B harness problems
 
 Found while building the [session runner](checkpoint_b/README.md). The files are

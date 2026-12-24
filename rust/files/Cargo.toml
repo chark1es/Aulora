@@ -1,0 +1,33 @@
+[package]
+name = "aulora-files"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# A workspace of its own: `rust/`'s manifest and lockfile are inputs to a
+# recorded latency series. See the README.
+[workspace]
+
+[dependencies]
+aulora-server = { path = "../server" }
+chacha20poly1305 = "0.10"
+flate2 = "1"
+quick-xml = "0.41"
+rand = "0.9"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }
+rusty-s3 = "0.12"
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
+sqlx = { version = "0.8", default-features = false, features = ["postgres", "runtime-tokio"] }
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "time", "macros", "sync"] }
+zeroize = "1"
+
+[dev-dependencies]
+serde_json = "1"
+# Builds the synthetic packages the type check is tried on.
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+tokio = { version = "1", features = ["net", "io-util"] }
+
+[profile.dev]
+debug = 0
