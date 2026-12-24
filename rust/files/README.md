@@ -535,7 +535,8 @@ The scripts beside [`run.sh`](documents/oracle/run.sh) share no code with the ed
   is told. After a hard recalculation, numbers are compared as numbers (to one
   part in a billion) and text as text. A result kept through the edit that now
   differs is stale. One that already differed before the edit is not judged, and
-  is counted. Three control files keep a stale result, in a plain formula, an
+  is counted. Only a failure of LibreOffice's own, repeated on the unedited
+  file, excuses a case, and each one is listed. Three control files keep a stale result, in a plain formula, an
   array formula and behind a number format, and the run fails if any is not
   reported.
 - `grammar.py` has LibreOffice read random formulas the editor accepts, valid
@@ -573,9 +574,11 @@ the same directory.
 On the same 1,822 files, 596 Office files pass the type check: 163 Word, 91
 PowerPoint and 342 Excel. No edit returned the same bytes for every one. 501
 took an automatic edit and passed `compare.py`, and 55 had nothing to edit: no
-text in any addressable paragraph. LibreOffice found the new text in every
-edited document and presentation, and no workbook formula that kept a stale
-result, apart from files it also fails on unedited.
+text in any addressable paragraph. LibreOffice found the new text in every edited document and presentation it
+could read, and no stale formula result. Of 18,630 stored results kept through
+an edit, 1,048 aren't judged, since LibreOffice already computed something else
+before it. Two documents aren't judged at all: LibreOffice fails on them
+unedited too.
 
 The other 40 were refused:
 
