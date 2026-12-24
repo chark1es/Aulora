@@ -1,6 +1,9 @@
 /// Carries a status or a short reason, never a URL.
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
+    /// There is already an object under this key, so nothing was written.
+    #[error("object already exists")]
+    Exists,
     /// The stored object is bigger than the reader allows.
     #[error("object is larger than allowed")]
     TooLarge,
@@ -11,6 +14,7 @@ pub enum StoreError {
 /// Object storage. It is trusted for nothing: every read is authenticated and
 /// its digest checked, and no ETag is ever consulted.
 pub trait ObjectStore: Send + Sync + 'static {
+    /// Never overwrites: `Exists` when the key is taken.
     fn put(&self, key: &str, bytes: Vec<u8>)
     -> impl Future<Output = Result<(), StoreError>> + Send;
 

@@ -1,8 +1,8 @@
 mod common;
 
-use aulora_files::{Command, Error, Files, ObjectStore, Restored};
+use aulora_files::{Clock, Command, Error, Files, ObjectStore, Restored};
 use common::*;
-use std::sync::Arc;
+use std::sync::{Arc, atomic::AtomicI64};
 
 struct Backup {
     env: Env,
@@ -10,6 +10,9 @@ struct Backup {
     bucket: String,
     /// `(revision, bytes)` for every reference in the database snapshot.
     expected: Vec<(i64, Vec<u8>)>,
+    /// The time of that stage, whose lease the restored system still sees as
+    /// live: only the restore itself can end it.
+    staged_at: i64,
     /// Staged when the database was copied, and never published.
     staged: (Command, aulora_files::Staged),
 }
@@ -17,7 +20,7 @@ struct Backup {
 /// A physical copy. Postgres requires the source to have no sessions.
 async fn copy_database(env: &Env) -> String {
     let copy = format!("{}_snapshot", env.database);
-    env.pool.close().await;
+    within(env.pool.close()).await;
     sqlx::query("SELECT pg_terminate_backend(pid, 30000) FROM pg_stat_activity WHERE datname=$1")
         .bind(&env.database)
         .execute(&env.admin)
@@ -46,16 +49,17 @@ impl Backup {
     async fn take() -> Self {
         let mut env = Env::new().await;
         let mira = env.actor("mira").await;
-        let first = create(&env.files, &mira, "f").await;
-        let second = save(&env.files, &mira, "f", first, "two").await.revision;
-        let head = save(&env.files, &mira, "f", second, "head").await.revision;
-        let stale = save(&env.files, &mira, "f", second, "stale").await.revision;
+        let first = create(&env.files, &mira, F).await;
+        let second = save(&env.files, &mira, F, first, "two").await.revision;
+        let head = save(&env.files, &mira, F, second, "head").await.revision;
+        let stale = save(&env.files, &mira, F, second, "stale").await.revision;
         env.clock.advance(31 * DAY);
-        let command = Command::Save(over(&mira, "f", "unfinished", head));
+        let command = Command::Save(over(&mira, F, "unfinished", head));
+        let staged_at = env.clock.now_ms();
         let stage = staged(&env.files, &mira, &command, &pdf("unfinished")).await;
         let mut expected = Vec::new();
         for revision in [first, second, head, stale] {
-            expected.push((revision, bytes(&env.files, &mira, "f", revision).await));
+            expected.push((revision, bytes(&env.files, &mira, F, revision).await));
         }
         let backup = env.files.begin_backup().await.unwrap();
         let database = copy_database(&env).await;
@@ -78,6 +82,7 @@ impl Backup {
             database,
             bucket,
             expected,
+            staged_at,
             staged: (command, stage),
         }
     }
@@ -90,7 +95,7 @@ impl Backup {
             pool.clone(),
             Arc::new(Faults::new(s3(&self.bucket))),
             self.env.keys.clone(),
-            self.env.clock.clone(),
+            Arc::new(Manual(AtomicI64::new(self.staged_at))),
             policy(),
         )
         .await
@@ -99,7 +104,7 @@ impl Backup {
     }
 
     async fn drop_all(self, pool: sqlx::PgPool) {
-        pool.close().await;
+        within(pool.close()).await;
         sqlx::query(&format!("DROP DATABASE {} WITH (FORCE)", self.database))
             .execute(&self.env.admin)
             .await
@@ -108,66 +113,112 @@ impl Backup {
     }
 }
 
+/// A key of our shape that the database has never heard of.
+const SURPLUS: &str = "o/0123456789abcdef0123456789abcdef";
+
 #[tokio::test]
 async fn every_referenced_key_and_digest_restores() {
     let backup = Backup::take().await;
     let (pool, files) = backup.restored().await;
-    // An upload the database never heard of.
-    s3(&backup.bucket)
-        .put("o/surplus", b"surplus".to_vec())
-        .await
-        .unwrap();
+    let store = s3(&backup.bucket);
+    store.put(SURPLUS, b"surplus".to_vec()).await.unwrap();
+    store.put("o/not-ours", b"kept".to_vec()).await.unwrap();
+    files.mark_restored().await.unwrap();
     let restored = files.verify_restore().await.unwrap();
-    assert_eq!(
-        restored,
-        Restored {
-            verified: 4,
-            surplus: 1
-        }
-    );
+    let expected = Restored {
+        verified: 4,
+        surplus: 1,
+        foreign: vec!["o/not-ours".into()],
+    };
+    assert_eq!(restored, expected);
     let mira = actor(&pool, "mira").await;
     for (revision, expected) in &backup.expected {
-        assert_eq!(&bytes(&files, &mira, "f", *revision).await, expected);
+        assert_eq!(&bytes(&files, &mira, F, *revision).await, expected);
     }
-    // A restore ends every stage the snapshot held.
+    // The snapshot's stage and the surplus go at once; nothing else does.
+    assert_eq!(files.collect().await.unwrap().deleted, 2);
+    for (revision, expected) in &backup.expected {
+        assert_eq!(&bytes(&files, &mira, F, *revision).await, expected);
+    }
+    assert_eq!(files.sweep().await.unwrap().foreign, ["o/not-ours"]);
+    assert!(store.get("o/not-ours", 16).await.unwrap().is_some());
+    backup.drop_all(pool).await;
+}
+
+#[tokio::test]
+async fn a_restore_ends_every_stage_for_good() {
+    let backup = Backup::take().await;
+    let (pool, files) = backup.restored().await;
+    files.mark_restored().await.unwrap();
+    files.verify_restore().await.unwrap();
+    let mira = actor(&pool, "mira").await;
     let (command, stage) = &backup.staged;
     let mut command = command.clone();
     let Command::Save(save) = &mut command else {
         unreachable!()
     };
     save.epoch = mira.epoch;
-    let late = files.publish(&mira, &command, Some(stage)).await;
-    assert!(matches!(late, Err(Error::StageLost)));
-    // Collection runs again, and takes the two unreferenced stages only.
-    assert_eq!(files.collect().await.unwrap().deleted, 2);
-    for (revision, expected) in &backup.expected {
-        assert_eq!(&bytes(&files, &mira, "f", *revision).await, expected);
+    let content = pdf("unfinished");
+    // The stage's lease is live by this clock, and stays so if it steps back.
+    assert_is!(
+        files.publish(&mira, &command, Some(stage)).await,
+        Err(Error::StageLost)
+    );
+    assert_is!(files.renew(&mira, stage).await, Err(Error::StageLost));
+    assert_is!(
+        files.upload(&mira, stage, &content).await,
+        Err(Error::StageLost)
+    );
+    let states = "SELECT DISTINCT state FROM objects WHERE save_id='unfinished'";
+    let state: String = sqlx::query_scalar(states).fetch_one(&pool).await.unwrap();
+    assert_eq!(state, "void");
+    for back in ["staged", "verified", "live"] {
+        let change = format!("UPDATE objects SET state='{back}' WHERE state='void'");
+        assert!(sqlx::query(&change).execute(&pool).await.is_err(), "{back}");
     }
     backup.drop_all(pool).await;
+}
+
+#[tokio::test]
+async fn a_live_system_is_not_mistaken_for_a_restored_one() {
+    let env = Env::new().await;
+    let backup = env.files.begin_backup().await.unwrap();
+    assert_is!(env.files.verify_restore().await, Err(Error::Invalid(_)));
+    let open = "SELECT count(*) FROM backups WHERE finished_at IS NULL";
+    assert_eq!(env.count(open).await, 1);
+    env.files.finish_backup(backup).await.unwrap();
+    env.drop_database().await;
 }
 
 /// Refused, and everything that changes state stays off.
 async fn refused(files: &Files<Faults>, pool: &sqlx::PgPool, altered: bool) {
     let result = files.verify_restore().await;
     if altered {
-        assert!(matches!(result, Err(Error::Altered)));
+        assert_is!(result, Err(Error::Altered));
     } else {
-        assert!(matches!(result, Err(Error::Missing)));
+        assert_is!(result, Err(Error::Missing));
     }
     let mira = actor(pool, "mira").await;
     let write = files
-        .create(&mira, new_file(&mira, "new"), &pdf("new"))
+        .create(&mira, new_file(&mira, FREE), &pdf("new"))
         .await;
-    assert!(matches!(write, Err(Error::Closed)));
-    assert!(matches!(files.collect().await, Err(Error::Closed)));
-    assert!(matches!(files.sweep().await, Err(Error::Closed)));
-    assert!(matches!(files.expire().await, Err(Error::Closed)));
+    assert_is!(write, Err(Error::Closed));
+    assert_is!(files.collect().await, Err(Error::Closed));
+    assert_is!(files.sweep().await, Err(Error::Closed));
+    assert_is!(files.expire().await, Err(Error::Closed));
+}
+
+/// Put bytes at a key that may be taken: the store refuses to overwrite.
+async fn replace(store: &aulora_files::S3, key: &str, bytes: Vec<u8>) {
+    store.delete(key).await.unwrap();
+    store.put(key, bytes).await.unwrap();
 }
 
 #[tokio::test]
 async fn a_missing_key_or_altered_object_is_refused() {
     let backup = Backup::take().await;
     let (pool, files) = backup.restored().await;
+    files.mark_restored().await.unwrap();
     let store = s3(&backup.bucket);
     let keys: Vec<String> =
         sqlx::query_scalar("SELECT object_key FROM object_refs ORDER BY object_key")
@@ -180,15 +231,15 @@ async fn a_missing_key_or_altered_object_is_refused() {
 
     let mut flipped = original.clone();
     *flipped.last_mut().unwrap() ^= 1;
-    store.put(&keys[0], flipped).await.unwrap();
+    replace(&store, &keys[0], flipped).await;
     refused(&files, &pool, true).await;
 
     // A whole, authentic object under the wrong key.
     let other = store.get(&keys[1], 1 << 20).await.unwrap().unwrap();
-    store.put(&keys[0], other).await.unwrap();
+    replace(&store, &keys[0], other).await;
     refused(&files, &pool, true).await;
 
-    store.put(&keys[0], original).await.unwrap();
+    replace(&store, &keys[0], original).await;
     assert_eq!(files.verify_restore().await.unwrap().verified, 4);
     backup.drop_all(pool).await;
 }

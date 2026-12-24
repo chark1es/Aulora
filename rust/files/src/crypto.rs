@@ -63,7 +63,7 @@ pub(crate) fn open(
     keys: &dyn KeyProvider,
     binding: &Binding,
     envelope: &[u8],
-) -> Result<Vec<u8>, Error> {
+) -> Result<(Vec<u8>, u32), Error> {
     let (magic, rest) = envelope.split_first_chunk::<4>().ok_or(Error::Altered)?;
     let (version, rest) = rest.split_first_chunk::<4>().ok_or(Error::Altered)?;
     let (nonce, sealed) = rest.split_first_chunk::<NONCE>().ok_or(Error::Altered)?;
@@ -75,9 +75,10 @@ pub(crate) fn open(
         msg: sealed,
         aad: &associated(binding, version),
     };
-    cipher(keys, version)?
+    let plaintext = cipher(keys, version)?
         .decrypt(&XNonce::from(*nonce), payload)
-        .map_err(|_| Error::Altered)
+        .map_err(|_| Error::Altered)?;
+    Ok((plaintext, version))
 }
 
 #[cfg(test)]
@@ -109,10 +110,8 @@ mod tests {
         assert!(!sealed.windows(9).any(|w| w == b"synthetic"));
         assert_eq!(sealed.len(), b"synthetic plaintext".len() + OVERHEAD);
         // An older version still opens after rotation.
-        assert_eq!(
-            open(&Keys(2), &bound, &sealed).unwrap(),
-            b"synthetic plaintext"
-        );
+        let (opened, sealed_by) = open(&Keys(2), &bound, &sealed).unwrap();
+        assert_eq!((&opened[..], sealed_by), (&b"synthetic plaintext"[..], 1));
         for wrong in [
             binding("o/2", "file", b"digest"),
             binding("o/1", "other", b"digest"),

@@ -66,12 +66,12 @@ async fn check_race(env: &Env, file: &str, first: &Actor, second: &Actor) -> (i6
     (open[0].id, won, lost.revision)
 }
 
-async fn resolve_and_check(env: &Env, file: &str, actor: &Actor, at: (i64, i64, i64), run: usize) {
+async fn resolve_and_check(env: &Env, file: &str, actor: &Actor, at: At, run: usize) {
     let choice = [Choice::Head, Choice::Branch, Choice::Merged][run % 3].clone();
     let merged = matches!(choice, Choice::Merged).then(|| pdf("merged"));
     let expected = match choice {
-        Choice::Head => bytes(&env.files, actor, file, at.1).await,
-        Choice::Branch => bytes(&env.files, actor, file, at.2).await,
+        Choice::Head => bytes(&env.files, actor, file, at.head).await,
+        Choice::Branch => bytes(&env.files, actor, file, at.tip).await,
         _ => pdf("merged"),
     };
     let command = resolution(actor, file, "resolve", at, choice);
@@ -82,7 +82,7 @@ async fn resolve_and_check(env: &Env, file: &str, actor: &Actor, at: (i64, i64, 
         .unwrap();
     let head = env.files.head(actor, file).await.unwrap();
     assert_eq!(head.id, done.revision);
-    let mut tips = vec![at.1, at.2];
+    let mut tips = vec![at.head, at.tip];
     tips.sort_unstable();
     assert_eq!(head.parents, tips, "both parents");
     assert_eq!(bytes(&env.files, actor, file, head.id).await, expected);
@@ -94,7 +94,7 @@ async fn ten_forced_races_keep_both_versions() {
     let env = Env::new().await;
     let (mira, theo) = (env.actor("mira").await, env.actor("theo").await);
     for run in 0..10 {
-        let file = format!("race-{run}");
+        let file = format!("{run:032x}");
         // A first five times, B first five times.
         let (first, second) = if run % 2 == 0 {
             (&mira, &theo)
@@ -102,48 +102,85 @@ async fn ten_forced_races_keep_both_versions() {
             (&theo, &mira)
         };
         let (conflict, won, sibling) = check_race(&env, &file, first, second).await;
-        resolve_and_check(&env, &file, first, (conflict, won.revision, sibling), run).await;
+        resolve_and_check(
+            &env,
+            &file,
+            first,
+            At {
+                conflict,
+                head: won.revision,
+                tip: sibling,
+            },
+            run,
+        )
+        .await;
     }
     env.consistent().await;
     env.drop_database().await;
 }
 
 /// A head, and a branch of two stale saves, as `(conflict, head, tip)`.
-async fn diverged(env: &Env, actor: &Actor, file: &str) -> (i64, i64, i64) {
+async fn diverged(env: &Env, actor: &Actor, file: &str) -> At {
     let base = create(&env.files, actor, file).await;
     let head = save(&env.files, actor, file, base, "on-head").await;
     let stale = save(&env.files, actor, file, base, "stale").await;
     let again = save(&env.files, actor, file, stale.revision, "stale-again").await;
     assert_eq!(again.conflict, stale.conflict, "the branch grows");
     assert_eq!(again.head, head.revision, "a sibling is never promoted");
-    (stale.conflict.unwrap(), head.revision, again.revision)
+    At {
+        conflict: stale.conflict.unwrap(),
+        head: head.revision,
+        tip: again.revision,
+    }
 }
 
 #[tokio::test]
 async fn resolution_is_guarded_by_both_tips() {
     let env = Env::new().await;
     let mira = env.actor("mira").await;
-    let (conflict, head, tip) = diverged(&env, &mira, "guard").await;
-    let moved = save(&env.files, &mira, "guard", head, "newer").await;
-    let grown = save(&env.files, &mira, "guard", tip, "grown").await;
+    let At {
+        conflict,
+        head,
+        tip,
+    } = diverged(&env, &mira, G).await;
+    let moved = save(&env.files, &mira, G, head, "newer").await;
+    let grown = save(&env.files, &mira, G, tip, "grown").await;
     for (save_id, at) in [
-        ("old-head", (conflict, head, grown.revision)),
-        ("old-tip", (conflict, moved.revision, tip)),
+        (
+            "old-head",
+            At {
+                conflict,
+                head,
+                tip: grown.revision,
+            },
+        ),
+        (
+            "old-tip",
+            At {
+                conflict,
+                head: moved.revision,
+                tip,
+            },
+        ),
     ] {
-        let command = resolution(&mira, "guard", save_id, at, Choice::Branch);
+        let command = resolution(&mira, G, save_id, at, Choice::Branch);
         let refused = env.files.resolve(&mira, command, None).await;
-        assert!(matches!(refused, Err(Error::Moved)), "{save_id}");
+        assert_is!(refused, Err(Error::Moved));
     }
-    let at = (conflict, moved.revision, grown.revision);
-    let command = resolution(&mira, "guard", "now", at, Choice::Head);
+    let at = At {
+        conflict,
+        head: moved.revision,
+        tip: grown.revision,
+    };
+    let command = resolution(&mira, G, "now", at, Choice::Head);
     env.files
         .resolve(&mira, command.clone(), None)
         .await
         .unwrap();
     // The conflict is closed to any further resolution.
-    let again = resolution(&mira, "guard", "twice", at, Choice::Head);
+    let again = resolution(&mira, G, "twice", at, Choice::Head);
     let refused = env.files.resolve(&mira, again, None).await;
-    assert!(matches!(refused, Err(Error::Moved)));
+    assert_is!(refused, Err(Error::Moved));
     env.drop_database().await;
 }
 
@@ -151,29 +188,29 @@ async fn resolution_is_guarded_by_both_tips() {
 async fn keep_both_forks_the_other_version() {
     let env = Env::new().await;
     let (mira, theo) = (env.actor("mira").await, env.actor("theo").await);
-    let at = diverged(&env, &mira, "both").await;
-    let losing = bytes(&env.files, &mira, "both", at.1).await;
-    let kept = bytes(&env.files, &mira, "both", at.2).await;
+    let at = diverged(&env, &mira, F).await;
+    let losing = bytes(&env.files, &mira, F, at.head).await;
+    let kept = bytes(&env.files, &mira, F, at.tip).await;
     let fork = Fork {
         keep: Side::Branch,
-        file: "copy".into(),
+        file: COPY.into(),
         name: "Copy.pdf".into(),
         access: vec![member("mira", true)],
     };
-    let command = resolution(&mira, "both", "keep-both", at, Choice::KeepBoth(fork));
+    let command = resolution(&mira, F, "keep-both", at, Choice::KeepBoth(fork));
     let done = env
         .files
         .resolve(&mira, command.clone(), None)
         .await
         .unwrap();
     let (file, first) = done.fork.clone().unwrap();
-    assert_eq!(file, "copy");
-    assert_eq!(bytes(&env.files, &mira, "both", done.revision).await, kept);
-    assert_eq!(bytes(&env.files, &mira, "copy", first).await, losing);
-    let copy = env.files.head(&mira, "copy").await.unwrap();
+    assert_eq!(file, COPY);
+    assert_eq!(bytes(&env.files, &mira, F, done.revision).await, kept);
+    assert_eq!(bytes(&env.files, &mira, COPY, first).await, losing);
+    let copy = env.files.head(&mira, COPY).await.unwrap();
     assert_eq!((copy.id, copy.parents), (first, vec![]));
     // Only the confirmed access carries over.
-    denied(env.files.head(&theo, "copy").await);
+    denied(env.files.head(&theo, COPY).await);
     let puts = env.store.puts.load(std::sync::atomic::Ordering::SeqCst);
     assert_eq!(env.files.resolve(&mira, command, None).await.unwrap(), done);
     assert_eq!(
@@ -188,15 +225,12 @@ async fn keep_both_forks_the_other_version() {
 async fn keep_both_refuses_a_taken_file_and_unconfirmed_access() {
     let env = Env::new().await;
     let mira = env.actor("mira").await;
-    let at = diverged(&env, &mira, "refuse").await;
-    create(&env.files, &env.actor("theo").await, "taken").await;
+    let at = diverged(&env, &mira, F).await;
+    create(&env.files, &env.actor("theo").await, TAKEN).await;
     let cases = [
-        ("taken", vec![member("mira", true)]),
-        ("no-editor", vec![member("theo", true)]),
-        (
-            "stranger",
-            vec![member("mira", true), member("outsider", false)],
-        ),
+        (TAKEN, vec![member("mira", true)]),
+        (COPY, vec![member("theo", true)]),
+        (FREE, vec![member("mira", true), member("outsider", false)]),
     ];
     for (file, access) in cases {
         let fork = Fork {
@@ -205,11 +239,11 @@ async fn keep_both_refuses_a_taken_file_and_unconfirmed_access() {
             name: "Copy.pdf".into(),
             access,
         };
-        let command = resolution(&mira, "refuse", file, at, Choice::KeepBoth(fork));
+        let command = resolution(&mira, F, "fork", at, Choice::KeepBoth(fork));
         assert!(env.files.resolve(&mira, command, None).await.is_err());
     }
     // Nothing of a refused fork remains.
-    assert_eq!(env.files.conflicts(&mira, "refuse").await.unwrap().len(), 1);
+    assert_eq!(env.files.conflicts(&mira, F).await.unwrap().len(), 1);
     assert_eq!(env.count("SELECT count(*) FROM files").await, 2);
     env.drop_database().await;
 }
@@ -221,9 +255,9 @@ async fn a_save_and_a_resolution_serialize_per_file() {
     let env = Env::new().await;
     let (mira, theo) = (env.actor("mira").await, env.actor("theo").await);
     for (run, save_first) in [true, false].into_iter().enumerate() {
-        let file = format!("mixed-{run}");
+        let file = format!("{:032x}", 100 + run);
         let at = diverged(&env, &mira, &file).await;
-        let save = Command::Save(over(&theo, &file, "racing", at.1));
+        let save = Command::Save(over(&theo, &file, "racing", at.head));
         let stage = staged(&env.files, &theo, &save, &pdf("racing")).await;
         let close = Command::Resolve(resolution(&mira, &file, "close", at, Choice::Head));
         let mut order = [
@@ -252,12 +286,12 @@ async fn a_save_and_a_resolution_serialize_per_file() {
         let open = env.files.conflicts(&mira, &file).await.unwrap();
         if save_first {
             // The head the resolver compared is gone.
-            assert!(matches!(loser, Err(Error::Moved)));
+            assert_is!(loser, Err(Error::Moved));
             assert_eq!(open.len(), 1);
         } else {
             // The save's base is no longer the head: a new sibling.
             assert!(loser.unwrap().is_sibling());
-            assert_eq!((open.len(), open[0].base), (1, at.1));
+            assert_eq!((open.len(), open[0].base), (1, at.head));
         }
     }
     env.consistent().await;

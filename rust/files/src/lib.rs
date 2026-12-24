@@ -1,13 +1,20 @@
 //! The authoritative revision log for Office files and PDFs. See the README
 //! for the schema, the lock order and the state machines.
 
+mod apply;
 mod auth;
 mod check;
+mod collect;
 mod commit;
 mod crypto;
 mod error;
+mod log;
+mod newfile;
+mod package;
+mod payload;
 mod policy;
 mod read;
+mod receipt;
 mod resolve;
 mod restore;
 mod retention;
@@ -16,16 +23,18 @@ mod stage;
 mod store;
 mod subscribe;
 mod tx;
+mod upload;
 
 pub use auth::{Actor, revoke_grant};
 pub use check::Format;
-pub use commit::Receipt;
+pub use collect::{Collected, Swept};
 pub use crypto::KeyProvider;
 pub use error::Error;
 pub use policy::{Clock, Policy, SystemClock};
 pub use read::{Alert, ByteStream, Conflict, Revision};
+pub use receipt::Receipt;
 pub use restore::Restored;
-pub use retention::{Collected, Hold};
+pub use retention::Hold;
 pub use s3::S3;
 pub use stage::{Choice, Command, Create, Fork, Member, Resolve, Save, Side, Staged};
 pub use store::{ObjectStore, StoreError};
@@ -128,8 +137,11 @@ async fn listen(pool: &PgPool) -> Result<watch::Receiver<()>, Error> {
         loop {
             tokio::select! {
                 received = listener.recv() => {
-                    if received.is_err() {
-                        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    match received {
+                        // Holding on would keep `PgPool::close` waiting.
+                        Err(sqlx::Error::PoolClosed) => break,
+                        Err(_) => tokio::time::sleep(std::time::Duration::from_secs(1)).await,
+                        Ok(_) => {}
                     }
                     notify.send_replace(());
                 }

@@ -1,7 +1,7 @@
-//! Expiring references, then claiming and deleting the objects nothing needs.
+//! Expiring references, and the holds that stop it.
 
-use crate::{Error, Files, ObjectStore, commit::lock_head, tx};
-use sqlx::{PgConnection, PgPool};
+use crate::{Error, Files, ObjectStore, log::lock_head, tx};
+use sqlx::PgConnection;
 
 /// Why a later slice keeps a revision's bytes past retention.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,14 +23,6 @@ impl Hold {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Collected {
-    pub claimed: usize,
-    pub deleted: usize,
-    /// Claims whose deletion failed. The next run retries them.
-    pub failed: usize,
-}
-
 // `$1` is the file and `$2` the newest time a revision may still date from.
 // Retention counts from when a revision stopped being a tip, which is when its
 // first child appeared, so a long-lived head is not lost the moment it moves.
@@ -50,22 +42,6 @@ AND COALESCE((SELECT min(c.created_at) FROM revision_parents p
     JOIN revisions c ON c.id=p.revision_id WHERE p.parent_id=v.id), v.created_at)<=$2
 ORDER BY r.object_key";
 
-/// Unclaimed stages past their lease, and live objects unreferenced for the
-/// whole backup period. `$1` is now, `$2` now less that period.
-const CLAIMABLE: &str = "((state IN ('staged','verified') AND lease_until<=$1)
-    OR (state='live' AND unreferenced_at<=$2))
-    AND NOT EXISTS (SELECT FROM object_refs r WHERE r.object_key=objects.key)";
-
-const BATCH: i64 = 100;
-
-async fn backing_up(db: &mut PgConnection) -> Result<bool, Error> {
-    Ok(
-        sqlx::query_scalar("SELECT EXISTS (SELECT FROM backups WHERE finished_at IS NULL)")
-            .fetch_one(db)
-            .await?,
-    )
-}
-
 impl<S: ObjectStore> Files<S> {
     /// Remove the references retention allows, and log each. Returns the
     /// revisions expired.
@@ -73,6 +49,10 @@ impl<S: ObjectStore> Files<S> {
         let Some(retention) = self.policy.retention_ms else {
             return Ok(Vec::new());
         };
+        // Refuse when closed, even with nothing to expire.
+        let mut db = self.pool.begin().await?;
+        tx::gate(&mut db).await?;
+        db.commit().await?;
         let before = self.clock.now_ms() - retention;
         let files = sqlx::query_scalar::<_, String>(
             "SELECT DISTINCT r.file_id FROM object_refs r JOIN revisions v ON v.id=r.revision_id
@@ -99,6 +79,7 @@ impl<S: ObjectStore> Files<S> {
             .await?;
         let (revisions, keys): (Vec<i64>, Vec<String>) = eligible.into_iter().unzip();
         self.unreference(&mut db, &revisions, &keys).await?;
+        self.probe("before_expiry_commit").await;
         db.commit().await?;
         Ok(revisions)
     }
@@ -134,92 +115,6 @@ impl<S: ObjectStore> Files<S> {
         Ok(())
     }
 
-    /// Claim what nothing can need, commit, then delete. Also retries claims
-    /// left by a failed or interrupted run.
-    pub async fn collect(&self) -> Result<Collected, Error> {
-        let mut report = Collected {
-            claimed: self.claim_objects().await?,
-            ..Collected::default()
-        };
-        self.probe("claimed").await;
-        let mut db = self.pool.begin().await?;
-        tx::gate(&mut db).await?;
-        if backing_up(&mut db).await? {
-            return Ok(report);
-        }
-        db.commit().await?;
-        let claims = sqlx::query_scalar::<_, String>(
-            "SELECT key FROM objects WHERE state='claimed' ORDER BY key",
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        for key in claims {
-            if self.store.delete(&key).await.is_err() {
-                report.failed += 1;
-                continue;
-            }
-            self.probe("deleting").await;
-            sqlx::query("UPDATE objects SET state='deleted' WHERE key=$1 AND state='claimed'")
-                .bind(&key)
-                .execute(&self.pool)
-                .await?;
-            report.deleted += 1;
-        }
-        Ok(report)
-    }
-
-    // Read committed: the second statement rechecks under the row locks, with
-    // a snapshot no older than them.
-    async fn claim_objects(&self) -> Result<usize, Error> {
-        let mut db = self.pool.begin().await?;
-        tx::gate(&mut db).await?;
-        exclude_backups(&mut db).await?;
-        if backing_up(&mut db).await? {
-            return Ok(0);
-        }
-        let now = self.clock.now_ms();
-        let keys = sqlx::query_scalar::<_, String>(&format!(
-            "SELECT key FROM objects WHERE {CLAIMABLE} ORDER BY key
-             FOR UPDATE SKIP LOCKED LIMIT $3"
-        ))
-        .bind(now)
-        .bind(now - self.policy.backup_ms)
-        .bind(BATCH)
-        .fetch_all(&mut *db)
-        .await?;
-        let claimed = sqlx::query(&format!(
-            "UPDATE objects SET state='claimed' WHERE key=ANY($3) AND {CLAIMABLE}"
-        ))
-        .bind(now)
-        .bind(now - self.policy.backup_ms)
-        .bind(keys)
-        .execute(&mut *db)
-        .await?;
-        db.commit().await?;
-        Ok(claimed.rows_affected() as usize)
-    }
-
-    /// Delete uploads that landed after their key was claimed.
-    pub async fn sweep(&self) -> Result<usize, Error> {
-        let stored = self.store.list("o/").await?;
-        let mut db = self.pool.begin().await?;
-        tx::gate(&mut db).await?;
-        if backing_up(&mut db).await? {
-            return Ok(0);
-        }
-        let late = sqlx::query_scalar::<_, String>(
-            "SELECT key FROM objects WHERE key=ANY($1) AND state='deleted'",
-        )
-        .bind(stored)
-        .fetch_all(&mut *db)
-        .await?;
-        db.commit().await?;
-        for key in &late {
-            self.store.delete(key).await?;
-        }
-        Ok(late.len())
-    }
-
     /// Keep a revision's bytes until released. Fails if they are already gone.
     pub async fn hold(
         &self,
@@ -253,53 +148,34 @@ impl<S: ObjectStore> Files<S> {
             .bind(holder)
             .execute(&mut *db)
             .await?;
+        self.probe("before_hold_commit").await;
         db.commit().await?;
         Ok(())
     }
 
     pub async fn release(&self, revision: i64, reason: Hold, holder: &str) -> Result<(), Error> {
+        tx::retry(|| self.release_once(revision, reason, holder)).await
+    }
+
+    async fn release_once(&self, revision: i64, reason: Hold, holder: &str) -> Result<(), Error> {
+        let mut db = tx::serializable(&self.pool).await?;
+        tx::gate(&mut db).await?;
+        let file = sqlx::query_scalar::<_, String>("SELECT file_id FROM revisions WHERE id=$1")
+            .bind(revision)
+            .fetch_optional(&mut *db)
+            .await?;
+        let Some(file) = file else {
+            return Ok(());
+        };
+        lock_head(&mut db, &file).await?;
         sqlx::query("DELETE FROM holds WHERE revision_id=$1 AND reason=$2 AND holder=$3")
             .bind(revision)
             .bind(reason.as_str())
             .bind(holder)
-            .execute(&self.pool)
+            .execute(&mut *db)
             .await?;
+        self.probe("before_hold_commit").await;
+        db.commit().await?;
         Ok(())
     }
-
-    /// Call before the database snapshot. No object is deleted until every
-    /// backup has finished.
-    pub async fn begin_backup(&self) -> Result<i64, Error> {
-        begin(&self.pool, self.clock.now_ms()).await
-    }
-
-    pub async fn finish_backup(&self, backup: i64) -> Result<(), Error> {
-        sqlx::query("UPDATE backups SET finished_at=$2 WHERE id=$1 AND finished_at IS NULL")
-            .bind(backup)
-            .bind(self.clock.now_ms())
-            .execute(&self.pool)
-            .await?;
-        Ok(())
-    }
-}
-
-/// Claims and starting backups take turns. Read committed statements after
-/// this see whatever the other side committed.
-async fn exclude_backups(db: &mut PgConnection) -> Result<(), Error> {
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('aulora-files-claim'))")
-        .execute(db)
-        .await?;
-    Ok(())
-}
-
-// Waits out a claim already in progress.
-async fn begin(pool: &PgPool, now: i64) -> Result<i64, Error> {
-    let mut db = pool.begin().await?;
-    exclude_backups(&mut db).await?;
-    let id = sqlx::query_scalar("INSERT INTO backups(started_at) VALUES ($1) RETURNING id")
-        .bind(now)
-        .fetch_one(&mut *db)
-        .await?;
-    db.commit().await?;
-    Ok(id)
 }

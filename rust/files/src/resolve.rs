@@ -2,9 +2,10 @@
 //! revision with both as parents; nothing promotes a sibling on its own.
 
 use crate::{
-    Actor, Choice, Command, Error, Files, ObjectStore, Receipt, Resolve, Side, Staged,
+    Actor, Choice, Command, Error, Files, ObjectStore, Receipt, Resolve, Side,
     auth::Access,
-    commit::{Append, event, lock_head, set_head},
+    commit::Publication,
+    log::{Append, event, lock_head, set_head},
     tx,
 };
 use sqlx::PgConnection;
@@ -77,17 +78,17 @@ impl<S: ObjectStore> Files<S> {
                 &source.digest,
                 source.length,
             )
-            .await?;
+            .await?
+            .0;
         Ok(Some(bytes))
     }
 
     pub(crate) async fn apply_resolve(
         &self,
         db: &mut PgConnection,
-        actor: &Actor,
+        publication: &Publication<'_>,
         command: &Resolve,
         access: &Access,
-        staged: Option<&Staged>,
     ) -> Result<Receipt, Error> {
         let head = lock_head(db, &command.file).await?;
         let tip = sqlx::query_scalar::<_, i64>(
@@ -101,7 +102,7 @@ impl<S: ObjectStore> Files<S> {
         if head != command.head || tip != Some(command.tip) {
             return Err(Error::Moved);
         }
-        let chosen = self.chosen(db, actor, command, staged).await?;
+        let chosen = self.chosen(db, publication, command).await?;
         let new = Append {
             file: &command.file,
             key: &chosen.object_key,
@@ -110,14 +111,14 @@ impl<S: ObjectStore> Files<S> {
             parents: &[command.head, command.tip],
             forked_from: None,
         };
-        let revision = self.append(db, actor, &command.save, &new).await?;
+        let revision = self.append(db, publication, &new).await?;
         set_head(db, &command.file, revision).await?;
         sqlx::query("UPDATE conflicts SET resolved_by=$1 WHERE id=$2")
             .bind(revision)
             .bind(command.conflict)
             .execute(&mut *db)
             .await?;
-        let fork = self.fork(db, actor, command, staged).await?;
+        let fork = self.fork(db, publication, command).await?;
         self.resolved_events(db, access, command, revision, &fork)
             .await?;
         Ok(Receipt {
@@ -133,10 +134,10 @@ impl<S: ObjectStore> Files<S> {
     async fn chosen(
         &self,
         db: &mut PgConnection,
-        actor: &Actor,
+        publication: &Publication<'_>,
         command: &Resolve,
-        staged: Option<&Staged>,
     ) -> Result<Kept, Error> {
+        let staged = publication.staged;
         let side = match &command.choice {
             Choice::Head => Some(Side::Head),
             Choice::Branch => Some(Side::Branch),
@@ -159,9 +160,7 @@ impl<S: ObjectStore> Files<S> {
             .execute(&mut *db)
             .await?;
         if let (None, Some(staged)) = (side, staged) {
-            let whole = Command::Resolve(command.clone());
-            self.consume(db, actor, &whole, &command.file, staged)
-                .await?;
+            self.consume(db, publication, &command.file, staged).await?;
         }
         Ok(chosen)
     }
@@ -171,30 +170,24 @@ impl<S: ObjectStore> Files<S> {
     async fn fork(
         &self,
         db: &mut PgConnection,
-        actor: &Actor,
+        publication: &Publication<'_>,
         command: &Resolve,
-        staged: Option<&Staged>,
     ) -> Result<Option<(String, i64)>, Error> {
         let Choice::KeepBoth(fork) = &command.choice else {
             return Ok(None);
         };
-        let staged = staged.ok_or(Error::StageLost)?;
+        let staged = publication.staged.ok_or(Error::StageLost)?;
         let other = sides(command, fork.keep).1;
         let source = kept(db, &command.file, other).await?;
         if source.digest != staged.digest {
             return Err(Error::Moved);
         }
-        let whole = Command::Resolve(command.clone());
-        self.consume(db, actor, &whole, &fork.file, staged).await?;
+        self.consume(db, publication, &fork.file, staged).await?;
         let new = Append {
-            file: &fork.file,
-            key: &staged.key,
-            digest: &staged.digest,
-            length: staged.length,
-            parents: &[],
             forked_from: Some(other),
+            ..Append::staged(&fork.file, staged, &[])
         };
-        let revision = self.append(db, actor, &command.save, &new).await?;
+        let revision = self.append(db, publication, &new).await?;
         set_head(db, &fork.file, revision).await?;
         Ok(Some((fork.file.clone(), revision)))
     }

@@ -20,6 +20,10 @@ pub enum Error {
     Closed,
     #[error("invalid input: {0}")]
     Invalid(&'static str),
+    /// The command may or may not have committed. Send it again with the same
+    /// save ID.
+    #[error("outcome unknown: retry with the same save ID")]
+    Unknown,
     #[error("stored object is missing")]
     Missing,
     #[error("stored object was altered or cannot be decrypted")]
@@ -35,6 +39,14 @@ pub enum Error {
 }
 
 impl Error {
+    /// Whether a twin of the failed command could have committed all the same.
+    pub(crate) fn may_hide_success(&self) -> bool {
+        matches!(
+            self,
+            Self::StageLost | Self::Missing | Self::Altered | Self::Store(_) | Self::Db(_)
+        )
+    }
+
     /// A serialization failure or deadlock: run the transaction again.
     pub(crate) fn retryable(&self) -> bool {
         matches!(self, Self::Db(sqlx::Error::Database(e))

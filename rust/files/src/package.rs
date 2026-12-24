@@ -1,0 +1,323 @@
+//! A strict reading of a ZIP directory, for the type check only. It decides how
+//! much there is from the end records before reading any entry, and it refuses
+//! anything that two readers could take differently.
+
+use std::collections::HashSet;
+
+const MAX_ENTRIES: u64 = 10_000;
+/// 10,000 entries of generous name length.
+const MAX_DIRECTORY: u64 = 4 * 1024 * 1024;
+/// The declared total. Declarations can lie: see the README.
+const MAX_UNPACKED: u64 = 1024 * 1024 * 1024;
+
+const END: &[u8] = b"PK\x05\x06";
+const END64: &[u8] = b"PK\x06\x06";
+const LOCATOR: &[u8] = b"PK\x06\x07";
+const DIRECTORY: &[u8] = b"PK\x01\x02";
+const LOCAL: &[u8] = b"PK\x03\x04";
+const DAMAGED: &str = "damaged package";
+
+pub(crate) struct Entry<'a> {
+    pub name: &'a [u8],
+    pub deflated: bool,
+    pub data: &'a [u8],
+}
+
+struct Cursor<'a> {
+    bytes: &'a [u8],
+    at: usize,
+}
+
+impl<'a> Cursor<'a> {
+    fn new(bytes: &'a [u8], at: usize) -> Self {
+        Self { bytes, at }
+    }
+
+    fn take(&mut self, length: usize) -> Result<&'a [u8], &'static str> {
+        let end = self.at.checked_add(length).ok_or(DAMAGED)?;
+        let taken = self.bytes.get(self.at..end).ok_or(DAMAGED)?;
+        self.at = end;
+        Ok(taken)
+    }
+
+    fn number(&mut self, width: usize) -> Result<u64, &'static str> {
+        let bytes = self.take(width)?;
+        Ok(bytes.iter().rev().fold(0, |n, b| n << 8 | u64::from(*b)))
+    }
+
+    fn u16(&mut self) -> Result<u64, &'static str> {
+        self.number(2)
+    }
+
+    fn u32(&mut self) -> Result<u64, &'static str> {
+        self.number(4)
+    }
+
+    fn signature(&mut self, expected: &[u8]) -> Result<(), &'static str> {
+        if self.take(4)? == expected {
+            Ok(())
+        } else {
+            Err(DAMAGED)
+        }
+    }
+}
+
+fn index(value: u64) -> Result<usize, &'static str> {
+    usize::try_from(value).map_err(|_| DAMAGED)
+}
+
+/// Where the central directory is, as the end records declare it.
+struct Directory {
+    entries: u64,
+    size: u64,
+    offset: u64,
+    /// Where the end records start, which is where the directory must stop.
+    end: u64,
+}
+
+/// The last end record whose comment runs exactly to the end of the file.
+fn end_record(bytes: &[u8]) -> Result<usize, &'static str> {
+    let last = bytes.len().checked_sub(22).ok_or("not a ZIP package")?;
+    (last.saturating_sub(0xffff)..=last)
+        .rev()
+        .find(|&at| {
+            bytes[at..].starts_with(END)
+                && usize::from(u16::from_le_bytes([bytes[at + 20], bytes[at + 21]])) == last - at
+        })
+        .ok_or("not a ZIP package")
+}
+
+fn directory(bytes: &[u8]) -> Result<Directory, &'static str> {
+    let at = end_record(bytes)?;
+    let mut record = Cursor::new(bytes, at + 4);
+    let (disk, start) = (record.u16()?, record.u16()?);
+    let (here, entries) = (record.u16()?, record.u16()?);
+    let (size, offset) = (record.u32()?, record.u32()?);
+    if disk != 0 || start != 0 || here != entries {
+        return Err(DAMAGED);
+    }
+    let short = Directory {
+        entries,
+        size,
+        offset,
+        end: at as u64,
+    };
+    match at.checked_sub(20) {
+        Some(locator) if bytes[locator..].starts_with(LOCATOR) => zip64(bytes, locator, &short),
+        _ if entries == 0xffff || size == 0xffff_ffff || offset == 0xffff_ffff => Err(DAMAGED),
+        _ => Ok(short),
+    }
+}
+
+/// The ZIP64 end record, which must agree with every value the short one gives.
+fn zip64(bytes: &[u8], locator: usize, short: &Directory) -> Result<Directory, &'static str> {
+    let at = Cursor::new(bytes, locator + 8).number(8)?;
+    let mut record = Cursor::new(bytes, index(at)?);
+    record.signature(END64)?;
+    let length = record.number(8)?;
+    if at.checked_add(length).and_then(|n| n.checked_add(12)) != Some(locator as u64) {
+        return Err(DAMAGED);
+    }
+    record.take(4)?;
+    let (disk, start) = (record.u32()?, record.u32()?);
+    let (here, entries) = (record.number(8)?, record.number(8)?);
+    let (size, offset) = (record.number(8)?, record.number(8)?);
+    let agrees = |short: u64, long: u64, full: u64| short == full || short == long;
+    if disk != 0
+        || start != 0
+        || here != entries
+        || !agrees(short.entries, entries, 0xffff)
+        || !agrees(short.size, size, 0xffff_ffff)
+        || !agrees(short.offset, offset, 0xffff_ffff)
+    {
+        return Err(DAMAGED);
+    }
+    Ok(Directory {
+        entries,
+        size,
+        offset,
+        end: at,
+    })
+}
+
+/// A central directory record.
+struct Record<'a> {
+    name: &'a [u8],
+    deflated: bool,
+    packed: u64,
+    unpacked: u64,
+    local: u64,
+}
+
+fn method(flags: u64, method: u64) -> Result<bool, &'static str> {
+    // Traditional, strong and central-directory encryption.
+    if flags & 0x2041 != 0 {
+        return Err("encrypted entry");
+    }
+    match method {
+        0 => Ok(false),
+        8 => Ok(true),
+        _ => Err("unsupported compression"),
+    }
+}
+
+/// Replace the saturated values with those of the ZIP64 extra field, which
+/// lists only them, in this order.
+fn widen(extra: &[u8], record: &mut Record) -> Result<(), &'static str> {
+    let mut fields = Cursor::new(extra, 0);
+    let mut wide: Option<Cursor> = None;
+    while fields.at < extra.len() {
+        let (id, length) = (fields.u16()?, fields.u16()?);
+        let body = fields.take(index(length)?)?;
+        if id == 1 && wide.replace(Cursor::new(body, 0)).is_some() {
+            return Err(DAMAGED);
+        }
+    }
+    for value in [&mut record.unpacked, &mut record.packed, &mut record.local] {
+        if *value == 0xffff_ffff {
+            *value = wide.as_mut().ok_or(DAMAGED)?.number(8)?;
+        }
+    }
+    Ok(())
+}
+
+fn record<'a>(cursor: &mut Cursor<'a>) -> Result<Record<'a>, &'static str> {
+    cursor.signature(DIRECTORY)?;
+    cursor.take(4)?;
+    let (flags, compression) = (cursor.u16()?, cursor.u16()?);
+    cursor.take(8)?;
+    let (packed, unpacked) = (cursor.u32()?, cursor.u32()?);
+    let (name, extra, comment) = (cursor.u16()?, cursor.u16()?, cursor.u16()?);
+    cursor.take(8)?;
+    let local = cursor.u32()?;
+    let mut record = Record {
+        name: cursor.take(index(name)?)?,
+        deflated: method(flags, compression)?,
+        packed,
+        unpacked,
+        local,
+    };
+    widen(cursor.take(index(extra)?)?, &mut record)?;
+    cursor.take(index(comment)?)?;
+    Ok(record)
+}
+
+/// The entry's data, after its local header agrees with the directory. Also
+/// returns the span the two of them occupy.
+fn local<'a>(
+    bytes: &'a [u8],
+    record: &Record,
+    directory: u64,
+) -> Result<(&'a [u8], (u64, u64)), &'static str> {
+    let mut header = Cursor::new(bytes, index(record.local)?);
+    header.signature(LOCAL)?;
+    header.take(2)?;
+    let (flags, compression) = (header.u16()?, header.u16()?);
+    if method(flags, compression)? != record.deflated {
+        return Err(DAMAGED);
+    }
+    header.take(16)?;
+    let (name, extra) = (header.u16()?, header.u16()?);
+    if header.take(index(name)?)? != record.name {
+        return Err("entry names disagree");
+    }
+    header.take(index(extra)?)?;
+    let data = header.take(index(record.packed)?)?;
+    if header.at as u64 > directory {
+        return Err(DAMAGED);
+    }
+    Ok((data, (record.local, header.at as u64)))
+}
+
+fn overlapping(mut spans: Vec<(u64, u64)>) -> bool {
+    spans.sort_unstable();
+    spans.windows(2).any(|pair| pair[1].0 < pair[0].1)
+}
+
+pub(crate) fn entries(bytes: &[u8]) -> Result<Vec<Entry<'_>>, &'static str> {
+    let at = directory(bytes)?;
+    if at.entries > MAX_ENTRIES {
+        return Err("too many entries");
+    }
+    if at.size > MAX_DIRECTORY {
+        return Err("directory is too large");
+    }
+    if at.offset.checked_add(at.size) != Some(at.end) {
+        return Err(DAMAGED);
+    }
+    let mut cursor = Cursor::new(&bytes[..index(at.end)?], index(at.offset)?);
+    let (mut found, mut spans) = (Vec::new(), Vec::new());
+    let (mut names, mut total) = (HashSet::new(), 0u64);
+    for _ in 0..at.entries {
+        let record = record(&mut cursor)?;
+        // Part names are equivalent regardless of ASCII case.
+        if !names.insert(record.name.to_ascii_lowercase()) {
+            return Err("duplicate entry name");
+        }
+        total = total.saturating_add(record.unpacked);
+        let (data, span) = local(bytes, &record, at.offset)?;
+        spans.push(span);
+        found.push(Entry {
+            name: record.name,
+            deflated: record.deflated,
+            data,
+        });
+    }
+    if cursor.at as u64 != at.end {
+        return Err(DAMAGED);
+    }
+    if total > MAX_UNPACKED {
+        return Err("package unpacks too large");
+    }
+    if overlapping(spans) {
+        return Err("overlapping entries");
+    }
+    Ok(found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use zip::{ZipWriter, write::SimpleFileOptions};
+
+    fn package() -> Vec<u8> {
+        let mut writer = ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for name in ["a.xml", "b/c.xml"] {
+            writer
+                .start_file(name, SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(b"<synthetic/>").unwrap();
+        }
+        writer.finish().unwrap().into_inner()
+    }
+
+    /// Written as a stream, the sizes follow the data in a descriptor.
+    #[test]
+    fn reads_a_streamed_package() {
+        let mut writer = ZipWriter::new_stream(Vec::new());
+        writer
+            .start_file("a.xml", SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(b"<synthetic/>").unwrap();
+        let bytes = writer.finish().unwrap().into_inner();
+        assert_eq!(bytes[6] & 8, 8, "no data descriptor");
+        assert_eq!(entries(&bytes).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn damage_is_refused_without_panicking() {
+        let whole = package();
+        assert_eq!(entries(&whole).unwrap().len(), 2);
+        for length in 0..whole.len() {
+            assert!(entries(&whole[..length]).is_err(), "prefix {length}");
+        }
+        for at in 0..whole.len() {
+            for bit in [1, 0x80, 0xff] {
+                let mut damaged = whole.clone();
+                damaged[at] ^= bit;
+                let _ = entries(&damaged);
+            }
+        }
+    }
+}

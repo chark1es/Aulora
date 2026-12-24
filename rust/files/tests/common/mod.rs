@@ -2,9 +2,17 @@
 //! without the services every test fails.
 #![allow(dead_code)]
 
+mod faults;
+mod pause;
+pub mod proxy;
+
+pub use faults::Faults;
+#[allow(unused_imports)]
+pub use pause::Pause;
+
 use aulora_files::{
     Actor, Choice, Clock, Command, Create, Error, Files, Format, KeyProvider, Member, ObjectStore,
-    Policy, Probe, Receipt, Resolve, S3, Save, StoreError,
+    Policy, Receipt, Resolve, S3, Save,
 };
 use rusty_s3::{Bucket, Credentials, S3Action, UrlStyle};
 use sha2::{Digest, Sha256};
@@ -12,13 +20,31 @@ use sqlx::{PgPool, postgres::PgConnectOptions};
 use std::{
     io::Write,
     sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering::SeqCst},
+        Arc,
+        atomic::{AtomicI64, AtomicUsize, Ordering::SeqCst},
     },
     time::Duration,
 };
-use tokio::sync::Semaphore;
 use zeroize::Zeroizing;
+
+// File IDs are 32 hex digits. `COPY` sorts before `F`.
+pub const F: &str = "f0000000000000000000000000000000";
+pub const G: &str = "e0000000000000000000000000000000";
+pub const MISSING: &str = "d0000000000000000000000000000000";
+pub const COPY: &str = "c0000000000000000000000000000000";
+pub const TAKEN: &str = "b0000000000000000000000000000000";
+pub const FREE: &str = "a0000000000000000000000000000000";
+
+/// `assert!(matches!(..))` that says what it got.
+#[macro_export]
+macro_rules! assert_is {
+    ($value:expr, $pattern:pat $(,)?) => {
+        match &$value {
+            $pattern => {}
+            other => panic!("expected {}, got {other:?}", stringify!($pattern)),
+        }
+    };
+}
 
 pub const DAY: i64 = 24 * 60 * 60 * 1000;
 pub const BACKUP_DAYS: i64 = 7;
@@ -51,116 +77,6 @@ impl KeyProvider for Keys {
 
     fn key(&self, version: u32) -> Option<Zeroizing<[u8; 32]>> {
         (version == 1).then(|| Zeroizing::new(self.0))
-    }
-}
-
-/// MinIO with faults in front of it.
-pub struct Faults {
-    pub inner: S3,
-    pub puts: AtomicUsize,
-    pub fail_put: AtomicBool,
-    pub fail_delete: AtomicBool,
-    pub corrupt_get: AtomicBool,
-    /// The next upload reports failure and lands only when `land` is called.
-    pub delay_put: AtomicBool,
-    delayed: Mutex<Option<(String, Vec<u8>)>>,
-}
-
-impl Faults {
-    pub fn new(inner: S3) -> Self {
-        Self {
-            inner,
-            puts: AtomicUsize::new(0),
-            fail_put: AtomicBool::new(false),
-            fail_delete: AtomicBool::new(false),
-            corrupt_get: AtomicBool::new(false),
-            delay_put: AtomicBool::new(false),
-            delayed: Mutex::new(None),
-        }
-    }
-
-    pub async fn land(&self) {
-        let (key, bytes) = self.delayed.lock().unwrap().take().expect("a delayed put");
-        self.inner.put(&key, bytes).await.unwrap();
-    }
-}
-
-fn injected() -> StoreError {
-    StoreError::Failed("injected".into())
-}
-
-impl ObjectStore for Faults {
-    async fn put(&self, key: &str, bytes: Vec<u8>) -> Result<(), StoreError> {
-        if self.fail_put.swap(false, SeqCst) {
-            return Err(injected());
-        }
-        if self.delay_put.swap(false, SeqCst) {
-            *self.delayed.lock().unwrap() = Some((key.into(), bytes));
-            return Err(injected());
-        }
-        self.puts.fetch_add(1, SeqCst);
-        self.inner.put(key, bytes).await
-    }
-
-    async fn get(&self, key: &str, max: usize) -> Result<Option<Vec<u8>>, StoreError> {
-        let mut found = self.inner.get(key, max).await?;
-        if self.corrupt_get.swap(false, SeqCst)
-            && let Some(last) = found.as_mut().and_then(|b| b.last_mut())
-        {
-            *last ^= 1;
-        }
-        Ok(found)
-    }
-
-    async fn delete(&self, key: &str) -> Result<(), StoreError> {
-        if self.fail_delete.swap(false, SeqCst) {
-            return Err(injected());
-        }
-        self.inner.delete(key).await
-    }
-
-    async fn list(&self, prefix: &str) -> Result<Vec<String>, StoreError> {
-        self.inner.list(prefix).await
-    }
-}
-
-/// Stop a command at a named point until released, the first time only.
-pub struct Pause {
-    point: &'static str,
-    armed: AtomicBool,
-    reached: Semaphore,
-    released: Semaphore,
-}
-
-impl Pause {
-    pub fn at(point: &'static str) -> Arc<Self> {
-        Arc::new(Self {
-            point,
-            armed: AtomicBool::new(true),
-            reached: Semaphore::new(0),
-            released: Semaphore::new(0),
-        })
-    }
-
-    pub fn probe(self: &Arc<Self>) -> Probe {
-        let pause = self.clone();
-        Arc::new(move |point| {
-            let pause = pause.clone();
-            Box::pin(async move {
-                if point == pause.point && pause.armed.swap(false, SeqCst) {
-                    pause.reached.add_permits(1);
-                    pause.released.acquire().await.unwrap().forget();
-                }
-            })
-        })
-    }
-
-    pub async fn reached(&self) {
-        within(self.reached.acquire()).await.unwrap().forget();
-    }
-
-    pub fn release(&self) {
-        self.released.add_permits(1);
     }
 }
 
@@ -301,6 +217,15 @@ impl Env {
             .unwrap()
     }
 
+    /// A realistic volume of other files, analyzed. A tiny database hides
+    /// stale reads behind page-level predicate locks.
+    pub async fn pad(&self) {
+        sqlx::raw_sql(include_str!("pad.sql"))
+            .execute(&self.pool)
+            .await
+            .unwrap();
+    }
+
     /// Every key MinIO holds.
     pub async fn stored(&self) -> Vec<String> {
         self.store.list("o/").await.unwrap()
@@ -340,10 +265,13 @@ impl Env {
             dangling, 0,
             "a reference names an unpublished or claimed key"
         );
-        let referenced: Vec<String> = sqlx::query_scalar("SELECT object_key FROM object_refs")
-            .fetch_all(&self.pool)
-            .await
-            .unwrap();
+        let referenced: Vec<String> = sqlx::query_scalar(
+            "SELECT r.object_key FROM object_refs r JOIN revisions v ON v.id=r.revision_id
+             WHERE v.save_id<>'pad'",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .unwrap();
         let stored = self.stored().await;
         for key in referenced {
             assert!(stored.contains(&key), "a referenced object is missing");
@@ -351,7 +279,7 @@ impl Env {
     }
 
     pub async fn drop_database(self) {
-        self.pool.close().await;
+        within(self.pool.close()).await;
         sqlx::query(&format!("DROP DATABASE {} WITH (FORCE)", self.database))
             .execute(&self.admin)
             .await
@@ -361,13 +289,20 @@ impl Env {
 
 /// A fresh server session for `member`.
 pub async fn session(pool: &PgPool, member: &str) -> String {
+    // Each session gets its own expiry, so that a command carrying another
+    // session's epoch fails every time rather than now and then.
+    static SESSIONS: AtomicUsize = AtomicUsize::new(0);
     let token = format!("{:032x}", rand::random::<u128>());
-    sqlx::query("INSERT INTO sessions(token_hash,member) VALUES ($1,$2)")
-        .bind(Sha256::digest(&token).to_vec())
-        .bind(member)
-        .execute(pool)
-        .await
-        .unwrap();
+    sqlx::query(
+        "INSERT INTO sessions(token_hash,member,expires)
+         VALUES ($1,$2,now()+interval '13 days'+make_interval(secs => $3))",
+    )
+    .bind(Sha256::digest(&token).to_vec())
+    .bind(member)
+    .bind((SESSIONS.fetch_add(2, SeqCst)) as f64)
+    .execute(pool)
+    .await
+    .unwrap();
     token
 }
 
@@ -440,20 +375,22 @@ pub fn over(actor: &Actor, file: &str, save: &str, base: i64) -> Save {
     }
 }
 
-pub fn resolution(
-    actor: &Actor,
-    file: &str,
-    save: &str,
-    (conflict, head, tip): (i64, i64, i64),
-    choice: Choice,
-) -> Resolve {
+/// An open conflict and the two tips an editor compared.
+#[derive(Clone, Copy)]
+pub struct At {
+    pub conflict: i64,
+    pub head: i64,
+    pub tip: i64,
+}
+
+pub fn resolution(actor: &Actor, file: &str, save: &str, at: At, choice: Choice) -> Resolve {
     Resolve {
         file: file.into(),
         save: save.into(),
         epoch: actor.epoch,
-        conflict,
-        head,
-        tip,
+        conflict: at.conflict,
+        head: at.head,
+        tip: at.tip,
         choice,
     }
 }
@@ -496,7 +433,7 @@ pub async fn staged(
     content: &[u8],
 ) -> aulora_files::Staged {
     let staged = files.stage(actor, command, content).await.unwrap();
-    files.upload(&staged, content).await.unwrap();
+    files.upload(actor, &staged, content).await.unwrap();
     staged
 }
 

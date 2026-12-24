@@ -1,11 +1,14 @@
 //! Does the content match the declared type? Nothing more is parsed here.
 
+use crate::package::{self, Entry};
+use flate2::read::DeflateDecoder;
+use quick_xml::{
+    Reader, XmlVersion,
+    events::{BytesStart, Event},
+};
 use serde::Serialize;
-use std::io::{Cursor, Read};
-use zip::ZipArchive;
+use std::io::Read;
 
-const MAX_ENTRIES: usize = 10_000;
-const MAX_UNPACKED: u64 = 1024 * 1024 * 1024;
 /// The only entry this check decompresses.
 const MAX_TYPES: u64 = 1024 * 1024;
 
@@ -56,44 +59,30 @@ fn pdf(bytes: &[u8]) -> Result<(), &'static str> {
 /// `kind` names the main part's content type, which macro-enabled and template
 /// packages do not carry.
 fn ooxml(bytes: &[u8], kind: &str, main: &str) -> Result<(), &'static str> {
-    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|_| "not a ZIP package")?;
-    bounded(&mut archive)?;
-    if archive.index_for_name(main).is_none() {
+    let entries = package::entries(bytes)?;
+    if !entries.iter().any(|e| e.name == main.as_bytes()) {
         return Err("main part is missing");
     }
+    let types = entries
+        .iter()
+        .find(|e| e.name == b"[Content_Types].xml")
+        .ok_or("content types are missing")?;
     let wanted = format!("application/vnd.openxmlformats-officedocument.{kind}.main+xml");
-    if content_types(&mut archive)?.contains(&wanted) {
-        Ok(())
-    } else {
-        Err("content does not match the declared type")
+    match override_of(&content_types(types)?, &format!("/{main}"))? {
+        Some(declared) if declared == wanted => Ok(()),
+        _ => Err("content does not match the declared type"),
     }
-}
-
-fn bounded(archive: &mut ZipArchive<Cursor<&[u8]>>) -> Result<(), &'static str> {
-    if archive.len() > MAX_ENTRIES {
-        return Err("too many entries");
-    }
-    let mut total = 0u64;
-    for index in 0..archive.len() {
-        let entry = archive.by_index_raw(index).map_err(|_| "damaged package")?;
-        if entry.encrypted() {
-            return Err("encrypted entry");
-        }
-        total = total.saturating_add(entry.size());
-    }
-    if total > MAX_UNPACKED {
-        return Err("package unpacks too large");
-    }
-    Ok(())
 }
 
 // Declared sizes can lie, so the read itself is capped.
-fn content_types(archive: &mut ZipArchive<Cursor<&[u8]>>) -> Result<String, &'static str> {
-    let entry = archive
-        .by_name("[Content_Types].xml")
-        .map_err(|_| "content types are missing or unreadable")?;
+fn content_types(entry: &Entry) -> Result<String, &'static str> {
+    let source: Box<dyn Read + '_> = if entry.deflated {
+        Box::new(DeflateDecoder::new(entry.data))
+    } else {
+        Box::new(entry.data)
+    };
     let mut text = String::new();
-    entry
+    source
         .take(MAX_TYPES + 1)
         .read_to_string(&mut text)
         .map_err(|_| "content types are unreadable")?;
@@ -101,4 +90,54 @@ fn content_types(archive: &mut ZipArchive<Cursor<&[u8]>>) -> Result<String, &'st
         return Err("content types are too large");
     }
     Ok(text)
+}
+
+/// The content type that an `Override` directly under `Types` gives `part`.
+/// Comments, other elements and other parts' overrides say nothing about it.
+fn override_of(xml: &str, part: &str) -> Result<Option<String>, &'static str> {
+    const BAD: &str = "content types are unreadable";
+    let mut reader = Reader::from_str(xml);
+    let (mut depth, mut found) = (0usize, None);
+    loop {
+        let (element, opens) = match reader.read_event().map_err(|_| BAD)? {
+            Event::Start(element) => (element, true),
+            Event::Empty(element) => (element, false),
+            Event::End(_) => {
+                depth = depth.checked_sub(1).ok_or(BAD)?;
+                continue;
+            }
+            Event::DocType(_) => return Err(BAD),
+            Event::Eof => return Ok(found),
+            _ => continue,
+        };
+        let name = element.local_name();
+        if depth == 0 && name.as_ref() != b"Types" {
+            return Err(BAD);
+        }
+        if depth == 1 && name.as_ref() == b"Override" {
+            let (named, kind) = attributes(&element)?;
+            if named.eq_ignore_ascii_case(part) && found.replace(kind).is_some() {
+                return Err("the main part is declared twice");
+            }
+        }
+        depth += usize::from(opens);
+    }
+}
+
+fn attributes(element: &BytesStart) -> Result<(String, String), &'static str> {
+    const BAD: &str = "content types are unreadable";
+    let (mut part, mut kind) = (String::new(), String::new());
+    for attribute in element.attributes() {
+        let attribute = attribute.map_err(|_| BAD)?;
+        let value = attribute
+            .normalized_value(XmlVersion::Implicit1_0)
+            .map_err(|_| BAD)?
+            .into_owned();
+        match attribute.key.as_ref() {
+            b"PartName" => part = value,
+            b"ContentType" => kind = value,
+            _ => {}
+        }
+    }
+    Ok((part, kind))
 }

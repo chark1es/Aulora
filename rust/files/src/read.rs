@@ -122,13 +122,15 @@ impl<S: ObjectStore> Files<S> {
     /// The actor's own alerts for files they can still read.
     pub async fn alerts(&self, actor: &Actor) -> Result<Vec<Alert>, Error> {
         let mut db = tx::snapshot(&self.pool).await?;
-        actor.live(&mut db, false).await?;
+        let workspace = actor.live(&mut db, false).await?;
         let rows = sqlx::query_as::<_, (i64, String, i64, i64)>(
             "SELECT j.id,j.file_id,j.revision_id,j.conflict_id FROM file_jobs j
+             JOIN files f ON f.id=j.file_id AND f.workspace=$2
              JOIN file_grants g ON g.file_id=j.file_id AND g.member=j.member
              WHERE j.member=$1 AND g.revoked_at IS NULL ORDER BY j.id",
         )
         .bind(&actor.member)
+        .bind(&workspace)
         .fetch_all(&mut *db)
         .await?;
         let alert = |(id, file_id, revision_id, conflict_id)| Alert {
@@ -159,7 +161,7 @@ impl<S: ObjectStore> Files<S> {
         .ok_or(Error::Gone)?;
         drop(db);
         Ok(ByteStream {
-            data: self.load(&key, file, &meta.digest, meta.length).await?,
+            data: self.load(&key, file, &meta.digest, meta.length).await?.0,
             sent: 0,
             files: self.clone(),
             actor: actor.clone(),
@@ -176,6 +178,15 @@ pub struct ByteStream<S> {
     files: Files<S>,
     actor: Actor,
     file: String,
+}
+
+// Never the bytes.
+impl<S> std::fmt::Debug for ByteStream<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ByteStream")
+            .field("sent", &self.sent)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<S: ObjectStore> ByteStream<S> {

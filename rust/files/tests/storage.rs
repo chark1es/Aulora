@@ -19,9 +19,10 @@ impl Pending {
     /// A file with one revision, and a save not yet staged.
     async fn new() -> Self {
         let env = Env::new().await;
+        env.pad().await;
         let mira = env.actor("mira").await;
-        let base = create(&env.files, &mira, "f").await;
-        let command = Command::Save(over(&mira, "f", "next", base));
+        let base = create(&env.files, &mira, F).await;
+        let command = Command::Save(over(&mira, F, "next", base));
         Self { env, mira, command }
     }
 
@@ -39,7 +40,8 @@ impl Pending {
     /// Nothing published, and nothing left behind.
     async fn gone(self) {
         self.env.consistent().await;
-        assert_eq!(self.env.count("SELECT count(*) FROM revisions").await, 1);
+        let published = "SELECT count(*) FROM revisions WHERE save_id<>'pad'";
+        assert_eq!(self.env.count(published).await, 1);
         assert_eq!(self.env.stored().await.len(), 1);
         self.env.drop_database().await;
     }
@@ -76,12 +78,9 @@ async fn collection_beats_an_expired_stage() {
     let collecting = tokio::spawn(async move { held.collect().await });
     pause.reached().await;
     // Claimed and not yet deleted: the bytes are there but never publishable.
-    assert!(matches!(
-        pending.publish(&stage).await,
-        Err(Error::StageLost)
-    ));
+    assert_is!(pending.publish(&stage).await, Err(Error::StageLost));
     let renewed = pending.env.files.renew(&pending.mira, &stage).await;
-    assert!(matches!(renewed, Err(Error::StageLost)));
+    assert_is!(renewed, Err(Error::StageLost));
     pause.release();
     assert_eq!(within(collecting).await.unwrap().unwrap().deleted, 1);
     pending.gone().await;
@@ -92,12 +91,9 @@ async fn an_expired_unclaimed_stage_cannot_publish_or_renew() {
     let pending = Pending::new().await;
     let stage = pending.staged().await;
     pending.env.clock.advance(LEASE);
-    assert!(matches!(
-        pending.publish(&stage).await,
-        Err(Error::StageLost)
-    ));
+    assert_is!(pending.publish(&stage).await, Err(Error::StageLost));
     let renewed = pending.env.files.renew(&pending.mira, &stage).await;
-    assert!(matches!(renewed, Err(Error::StageLost)));
+    assert_is!(renewed, Err(Error::StageLost));
     // The whole save takes a fresh key.
     let Command::Save(command) = pending.command.clone() else {
         unreachable!()
@@ -157,10 +153,10 @@ async fn a_failed_or_altered_upload_is_never_published() {
     let failed = files
         .save(&pending.mira, command.clone(), &pdf("next"))
         .await;
-    assert!(matches!(failed, Err(Error::Store(_))));
+    assert_is!(failed, Err(Error::Store(_)));
     store.corrupt_get.store(true, SeqCst);
     let altered = files.save(&pending.mira, command, &pdf("next")).await;
-    assert!(matches!(altered, Err(Error::Altered)));
+    assert_is!(altered, Err(Error::Altered));
     pending.env.clock.advance(LEASE);
     assert_eq!(files.collect().await.unwrap().deleted, 2);
     pending.gone().await;
@@ -190,13 +186,18 @@ async fn a_late_upload_is_swept() {
         .await
         .unwrap();
     store.delay_put.store(true, SeqCst);
-    assert!(files.upload(&stage, &pdf("next")).await.is_err());
+    assert!(
+        files
+            .upload(&pending.mira, &stage, &pdf("next"))
+            .await
+            .is_err()
+    );
     pending.env.clock.advance(LEASE);
     assert_eq!(files.collect().await.unwrap().deleted, 1);
     // It lands after its key was claimed and deleted.
     store.land().await;
     assert_eq!(pending.env.stored().await.len(), 2);
-    assert_eq!(files.sweep().await.unwrap(), 1);
+    assert_eq!(files.sweep().await.unwrap().deleted, 1);
     pending.gone().await;
 }
 
@@ -205,12 +206,16 @@ async fn another_member_cannot_publish_a_stage() {
     let pending = Pending::new().await;
     let stage = pending.staged().await;
     let theo = pending.env.actor("theo").await;
+    let Command::Save(mut own) = pending.command.clone() else {
+        unreachable!()
+    };
+    own.epoch = theo.epoch;
     let stolen = pending
         .env
         .files
-        .publish(&theo, &pending.command, Some(&stage))
+        .publish(&theo, &Command::Save(own), Some(&stage))
         .await;
-    assert!(matches!(stolen, Err(Error::StageLost)));
+    assert_is!(stolen, Err(Error::StageLost));
     // Nor can a stage serve another of the owner's commands.
     let Command::Save(mut save) = pending.command.clone() else {
         unreachable!()
@@ -221,6 +226,6 @@ async fn another_member_cannot_publish_a_stage() {
         .files
         .publish(&pending.mira, &Command::Save(save), Some(&stage))
         .await;
-    assert!(matches!(other, Err(Error::StageLost)));
+    assert_is!(other, Err(Error::StageLost));
     pending.env.drop_database().await;
 }

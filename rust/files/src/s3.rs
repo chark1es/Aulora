@@ -3,14 +3,19 @@
 use crate::{ObjectStore, StoreError};
 use reqwest::{Response, StatusCode};
 use rusty_s3::{Bucket, Credentials, S3Action, UrlStyle, actions::ListObjectsV2};
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 
 const SIGNED_FOR: Duration = Duration::from_secs(60);
+/// A delete runs while the backup lock is held.
+const DELETE_WITHIN: Duration = Duration::from_secs(10);
 
 pub struct S3 {
     bucket: Bucket,
     credentials: Credentials,
     client: reqwest::Client,
+    /// For uploads. A store that refuses one may close the connection without
+    /// reading the body, so these connections are never reused.
+    uploader: reqwest::Client,
 }
 
 // reqwest's errors name the URL, which here carries a signature.
@@ -27,6 +32,13 @@ fn status(response: &Response) -> Result<(), StoreError> {
             response.status().as_u16()
         )))
     }
+}
+
+fn builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(60))
+        .redirect(reqwest::redirect::Policy::none())
 }
 
 impl S3 {
@@ -47,16 +59,16 @@ impl S3 {
             region.to_owned(),
         )
         .map_err(|_| StoreError::Failed("invalid bucket".into()))?;
-        let client = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(5))
-            .timeout(Duration::from_secs(60))
-            .redirect(reqwest::redirect::Policy::none())
+        let client = builder().build().map_err(failed)?;
+        let uploader = builder()
+            .pool_max_idle_per_host(0)
             .build()
             .map_err(failed)?;
         Ok(Self {
             bucket,
             credentials: Credentials::new(key_id, secret),
             client,
+            uploader,
         })
     }
 
@@ -67,6 +79,7 @@ impl S3 {
     ) -> Result<(Vec<String>, Option<String>), StoreError> {
         let mut action = self.bucket.list_objects_v2(Some(&self.credentials));
         action.query_mut().insert("prefix", prefix.to_owned());
+        // nosemgrep - a listing cursor from the store, not a credential.
         if let Some(token) = token {
             action.query_mut().insert("continuation-token", token);
         }
@@ -80,28 +93,28 @@ impl S3 {
         let body = response.text().await.map_err(failed)?;
         let parsed = ListObjectsV2::parse_response(&body)
             .map_err(|_| StoreError::Failed("unreadable listing".into()))?;
-        let mut keys = Vec::with_capacity(parsed.contents.len());
-        for object in parsed.contents {
-            // The signer asks for encoded keys; ours hold only the separator.
-            keys.push(object.key.replace("%2F", "/"));
-        }
+        // The parser has already decoded them.
+        let keys = parsed.contents.into_iter().map(|o| o.key).collect();
         Ok((keys, parsed.next_continuation_token))
     }
 }
 
 impl ObjectStore for S3 {
     async fn put(&self, key: &str, bytes: Vec<u8>) -> Result<(), StoreError> {
-        let url = self
-            .bucket
-            .put_object(Some(&self.credentials), key)
-            .sign(SIGNED_FOR);
+        let mut action = self.bucket.put_object(Some(&self.credentials), key);
+        // Signed, so that the condition cannot be dropped on the way.
+        action.headers_mut().insert("if-none-match", "*");
         let response = self
-            .client
-            .put(url)
+            .uploader
+            .put(action.sign(SIGNED_FOR))
+            .header("if-none-match", "*")
             .body(bytes)
             .send()
             .await
             .map_err(failed)?;
+        if response.status() == StatusCode::PRECONDITION_FAILED {
+            return Err(StoreError::Exists);
+        }
         status(&response)
     }
 
@@ -130,7 +143,13 @@ impl ObjectStore for S3 {
             .bucket
             .delete_object(Some(&self.credentials), key)
             .sign(SIGNED_FOR);
-        let response = self.client.delete(url).send().await.map_err(failed)?;
+        let response = self
+            .client
+            .delete(url)
+            .timeout(DELETE_WITHIN)
+            .send()
+            .await
+            .map_err(failed)?;
         if response.status() == StatusCode::NOT_FOUND {
             return Ok(());
         }
@@ -139,7 +158,12 @@ impl ObjectStore for S3 {
 
     async fn list(&self, prefix: &str) -> Result<Vec<String>, StoreError> {
         let (mut keys, mut token) = self.page(prefix, None).await?;
+        let mut seen = HashSet::new();
         while let Some(next) = token {
+            // A store that repeats a cursor would be followed forever.
+            if !seen.insert(next.clone()) {
+                return Err(StoreError::Failed("listing cursor repeated".into()));
+            }
             let (more, following) = self.page(prefix, Some(next)).await?;
             keys.extend(more);
             token = following;

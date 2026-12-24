@@ -1,20 +1,24 @@
 mod common;
 
-use aulora_files::{Actor, Choice, Command, Error};
+use aulora_files::{Actor, Choice, Command, Error, Fork, Hold, Side};
 use common::*;
 
 /// A file with an open conflict, and `(conflict, head, tip)`.
-async fn conflicted(env: &Env, mira: &Actor) -> (i64, i64, i64) {
-    let base = create(&env.files, mira, "f").await;
-    let head = save(&env.files, mira, "f", base, "two").await;
-    let stale = save(&env.files, mira, "f", base, "stale").await;
-    (stale.conflict.unwrap(), head.revision, stale.revision)
+async fn conflicted(env: &Env, mira: &Actor) -> At {
+    let base = create(&env.files, mira, F).await;
+    let head = save(&env.files, mira, F, base, "two").await;
+    let stale = save(&env.files, mira, F, base, "stale").await;
+    At {
+        conflict: stale.conflict.unwrap(),
+        head: head.revision,
+        tip: stale.revision,
+    }
 }
 
 /// Every operation that changes something is refused.
-async fn writes_denied(env: &Env, actor: &Actor, file: &str, at: (i64, i64, i64)) {
+async fn writes_denied(env: &Env, actor: &Actor, file: &str, at: At) {
     let files = &env.files;
-    let save = over(actor, file, "intruder", at.1);
+    let save = over(actor, file, "intruder", at.head);
     denied(files.save(actor, save.clone(), &pdf("intruder")).await);
     let command = Command::Save(save);
     denied(files.stage(actor, &command, &pdf("intruder")).await);
@@ -51,16 +55,16 @@ async fn outsiders_learn_nothing() {
     for name in ["observer", "outsider"] {
         let actor = env.actor(name).await;
         // The same answers for a real file and a missing one.
-        for file in ["f", "missing"] {
-            reads_denied(&env, &actor, file, at.1).await;
+        for file in [F, MISSING] {
+            reads_denied(&env, &actor, file, at.head).await;
             writes_denied(&env, &actor, file, at).await;
         }
         assert!(env.files.alerts(&actor).await.unwrap().is_empty());
         // Replaying a real save ID tells nothing either.
-        let replay = over(&actor, "f", "two", at.1);
+        let replay = over(&actor, F, "two", at.head);
         denied(env.files.save(&actor, replay, &pdf("two")).await);
         // Nor does trying to create over it.
-        let mut create = new_file(&actor, "f");
+        let mut create = new_file(&actor, F);
         create.access = vec![member(name, true)];
         create.save = "take".into();
         denied(env.files.create(&actor, create, &pdf("take")).await);
@@ -76,10 +80,10 @@ async fn a_viewer_reads_and_changes_nothing() {
     let env = Env::new().await;
     let (mira, vera) = (env.actor("mira").await, env.actor("vera").await);
     let at = conflicted(&env, &mira).await;
-    assert_eq!(env.files.head(&vera, "f").await.unwrap().id, at.1);
-    assert_eq!(bytes(&env.files, &vera, "f", at.2).await, pdf("stale"));
-    assert_eq!(env.files.conflicts(&vera, "f").await.unwrap().len(), 1);
-    writes_denied(&env, &vera, "f", at).await;
+    assert_eq!(env.files.head(&vera, F).await.unwrap().id, at.head);
+    assert_eq!(bytes(&env.files, &vera, F, at.tip).await, pdf("stale"));
+    assert_eq!(env.files.conflicts(&vera, F).await.unwrap().len(), 1);
+    writes_denied(&env, &vera, F, at).await;
     untouched(&env).await;
     env.drop_database().await;
 }
@@ -88,7 +92,7 @@ async fn a_viewer_reads_and_changes_nothing() {
 async fn access_revoked_between_staging_and_publishing_stops_the_save() {
     let env = Env::new().await;
     let mira = env.actor("mira").await;
-    let base = create(&env.files, &mira, "f").await;
+    let base = create(&env.files, &mira, F).await;
     for (name, revoke) in [
         (
             "grant",
@@ -101,7 +105,7 @@ async fn access_revoked_between_staging_and_publishing_stops_the_save() {
         ),
     ] {
         let theo = env.actor("theo").await;
-        let command = Command::Save(over(&theo, "f", name, base));
+        let command = Command::Save(over(&theo, F, name, base));
         let stage = staged(&env.files, &theo, &command, &pdf(name)).await;
         sqlx::query(revoke).execute(&env.pool).await.unwrap();
         let publish = env.files.publish(&theo, &command, Some(&stage)).await;
@@ -119,16 +123,15 @@ async fn access_revoked_between_staging_and_publishing_stops_the_save() {
 async fn a_revocation_during_a_commit_waits_or_wins() {
     let env = Env::new().await;
     let (mira, theo) = (env.actor("mira").await, env.actor("theo").await);
-    let base = create(&env.files, &mira, "f").await;
+    let base = create(&env.files, &mira, F).await;
     let pause = Pause::at("before_commit");
     let held = env.files.clone().with_probe(pause.probe());
-    let save = over(&theo, "f", "held", base);
+    let save = over(&theo, F, "held", base);
     let (actor, command) = (theo.clone(), save.clone());
     let saving = tokio::spawn(async move { held.save(&actor, command, &pdf("held")).await });
     pause.reached().await;
     let pool = env.pool.clone();
-    let revoking =
-        tokio::spawn(async move { aulora_files::revoke_grant(&pool, "f", "theo").await });
+    let revoking = tokio::spawn(async move { aulora_files::revoke_grant(&pool, F, "theo").await });
     // The commit holds the grant, so the revocation lines up behind it.
     env.blocked().await;
     pause.release();
@@ -146,13 +149,13 @@ async fn a_byte_stream_rechecks_access() {
     let large = pdf(&"x".repeat(200_000));
     let revision = env
         .files
-        .create(&mira, new_file(&mira, "f"), &large)
+        .create(&mira, new_file(&mira, F), &large)
         .await
         .unwrap()
         .revision;
-    let mut stream = env.files.bytes(&vera, "f", revision).await.unwrap();
+    let mut stream = env.files.bytes(&vera, F, revision).await.unwrap();
     assert_eq!(stream.next().await.unwrap().unwrap().len(), 64 * 1024);
-    aulora_files::revoke_grant(&env.pool, "f", "vera")
+    aulora_files::revoke_grant(&env.pool, F, "vera")
         .await
         .unwrap();
     denied(stream.next().await);
@@ -165,13 +168,13 @@ async fn an_unknown_or_expired_session_is_no_actor() {
     denied(Actor::authenticate(&env.pool, "unknown").await);
     let token = session(&env.pool, "mira").await;
     let mira = Actor::authenticate(&env.pool, &token).await.unwrap();
-    create(&env.files, &mira, "f").await;
+    create(&env.files, &mira, F).await;
     sqlx::query("UPDATE sessions SET expires=clock_timestamp() WHERE member='mira'")
         .execute(&env.pool)
         .await
         .unwrap();
     denied(Actor::authenticate(&env.pool, &token).await);
-    denied(env.files.head(&mira, "f").await);
+    denied(env.files.head(&mira, F).await);
     env.drop_database().await;
 }
 
@@ -179,12 +182,170 @@ async fn an_unknown_or_expired_session_is_no_actor() {
 async fn an_unknown_base_is_refused() {
     let env = Env::new().await;
     let mira = env.actor("mira").await;
-    create(&env.files, &mira, "f").await;
-    let other = create(&env.files, &mira, "g").await;
+    create(&env.files, &mira, F).await;
+    let other = create(&env.files, &mira, G).await;
     // Another file's revision is not a base here.
-    let save = over(&mira, "f", "foreign", other);
+    let save = over(&mira, F, "foreign", other);
     let refused = env.files.save(&mira, save, &pdf("foreign")).await;
-    assert!(matches!(refused, Err(Error::Invalid(_))));
-    denied(env.files.revision(&mira, "f", other).await);
+    assert_is!(refused, Err(Error::Invalid(_)));
+    denied(env.files.revision(&mira, F, other).await);
+    env.drop_database().await;
+}
+
+#[tokio::test]
+async fn alerts_follow_the_same_policy_as_reads() {
+    let env = Env::new().await;
+    let mira = env.actor("mira").await;
+    conflicted(&env, &mira).await;
+    assert_eq!(env.files.alerts(&mira).await.unwrap().len(), 1);
+    sqlx::query("UPDATE members SET workspace='elsewhere' WHERE name='mira'")
+        .execute(&env.pool)
+        .await
+        .unwrap();
+    assert_eq!(env.files.alerts(&mira).await.unwrap(), []);
+    denied(env.files.head(&mira, F).await);
+    env.drop_database().await;
+}
+
+#[tokio::test]
+async fn an_unauthorized_replay_reveals_no_receipt() {
+    let env = Env::new().await;
+    let mira = env.actor("mira").await;
+    let base = create(&env.files, &mira, F).await;
+    save(&env.files, &mira, F, base, "used").await;
+    for name in ["observer", "vera"] {
+        let actor = env.actor(name).await;
+        for epoch in [actor.epoch, actor.epoch - 1] {
+            for id in ["used", "unused"] {
+                let mut command = over(&actor, F, id, base);
+                command.epoch = epoch;
+                denied(env.files.save(&actor, command, &pdf("x")).await);
+            }
+        }
+    }
+    // Nor does creating over a taken ID, whatever the save ID or epoch.
+    let observer = env.actor("observer").await;
+    for epoch in [observer.epoch, observer.epoch - 1] {
+        for id in [format!("create-{F}"), "unused".into()] {
+            let mut command = new_file(&observer, F);
+            command.access = vec![member("observer", true)];
+            (command.save, command.epoch) = (id, epoch);
+            denied(env.files.create(&observer, command, &pdf(F)).await);
+        }
+    }
+    env.drop_database().await;
+}
+
+/// The answer to a bad access list is the same for a taken and a free ID.
+#[tokio::test]
+async fn member_errors_come_before_the_file() {
+    let env = Env::new().await;
+    let mira = env.actor("mira").await;
+    create(&env.files, &mira, F).await;
+    let theo = env.actor("theo").await;
+    let cases = [
+        vec![member("theo", true), member("nobody", false)],
+        vec![member("theo", true), member("outsider", false)],
+        vec![member("theo", true), member("theo", false)],
+        vec![member("theo", false)],
+    ];
+    for access in cases {
+        let mut answers = Vec::new();
+        for file in [F, G] {
+            let mut command = new_file(&theo, file);
+            command.save = "probe".into();
+            command.access = access.clone();
+            let refused = env.files.create(&theo, command, &pdf("x")).await;
+            assert_is!(refused, Err(Error::Invalid(_)));
+            answers.push(format!("{refused:?}"));
+        }
+        assert_eq!(answers[0], answers[1]);
+    }
+    let mut command = new_file(&theo, F);
+    command.save = "probe".into();
+    denied(env.files.create(&theo, command, &pdf("x")).await);
+    env.drop_database().await;
+}
+
+#[tokio::test]
+async fn a_former_editor_can_neither_renew_nor_upload() {
+    let env = Env::new().await;
+    let (mira, theo) = (env.actor("mira").await, env.actor("theo").await);
+    let base = create(&env.files, &mira, F).await;
+    let command = Command::Save(over(&theo, F, "next", base));
+    let stage = env
+        .files
+        .stage(&theo, &command, &pdf("next"))
+        .await
+        .unwrap();
+    sqlx::query("UPDATE file_grants SET editor=false WHERE member='theo'")
+        .execute(&env.pool)
+        .await
+        .unwrap();
+    denied(env.files.renew(&theo, &stage).await);
+    denied(env.files.upload(&theo, &stage, &pdf("next")).await);
+    assert_eq!(env.stored().await.len(), 1);
+    env.drop_database().await;
+}
+
+/// A fork's stage belongs to the new file but needs the source's grant.
+#[tokio::test]
+async fn a_fork_stage_needs_the_source_grant() {
+    let env = Env::new().await;
+    let mira = env.actor("mira").await;
+    let at = conflicted(&env, &mira).await;
+    let fork = Fork {
+        keep: Side::Head,
+        file: COPY.into(),
+        name: "Copy.pdf".into(),
+        access: vec![member("mira", true)],
+    };
+    let command = Command::Resolve(resolution(&mira, F, "both", at, Choice::KeepBoth(fork)));
+    let stage = env
+        .files
+        .stage(&mira, &command, &pdf("stale"))
+        .await
+        .unwrap();
+    env.files.renew(&mira, &stage).await.unwrap();
+    aulora_files::revoke_grant(&env.pool, F, "mira")
+        .await
+        .unwrap();
+    denied(env.files.renew(&mira, &stage).await);
+    denied(env.files.upload(&mira, &stage, &pdf("stale")).await);
+    env.drop_database().await;
+}
+
+#[tokio::test]
+async fn a_closed_gate_stops_every_change() {
+    let env = Env::new().await;
+    let mira = env.actor("mira").await;
+    let base = create(&env.files, &mira, F).await;
+    let command = Command::Save(over(&mira, F, "next", base));
+    let files = &env.files;
+    let stage = files.stage(&mira, &command, &pdf("next")).await.unwrap();
+    let backup = files.begin_backup().await.unwrap();
+    sqlx::query("UPDATE gate SET writes_open=false")
+        .execute(&env.pool)
+        .await
+        .unwrap();
+    let closed = [
+        files.stage(&mira, &command, &pdf("next")).await.map(drop),
+        files.upload(&mira, &stage, &pdf("next")).await,
+        files.renew(&mira, &stage).await,
+        files.publish(&mira, &command, Some(&stage)).await.map(drop),
+        files.expire().await.map(drop),
+        files.collect().await.map(drop),
+        files.sweep().await.map(drop),
+        files.hold(F, base, Hold::OpenGap, "gap").await,
+        files.release(base, Hold::OpenGap, "gap").await,
+        files.begin_backup().await.map(drop),
+        files.finish_backup(backup).await,
+    ];
+    for (operation, result) in closed.iter().enumerate() {
+        assert!(
+            matches!(result, Err(Error::Closed)),
+            "{operation}: {result:?}"
+        );
+    }
     env.drop_database().await;
 }
