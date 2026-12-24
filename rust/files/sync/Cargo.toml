@@ -1,0 +1,30 @@
+[package]
+name = "aulora-sync"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# The Drive sync engine. Nothing here talks to Google: `Drive` is a trait, and
+# the only implementation is the deterministic fake in the tests.
+[dependencies]
+aulora-files = { path = ".." }
+# Drive states content as MD5. It identifies bytes here, and guards nothing.
+md-5 = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+sqlx = { version = "0.8", default-features = false, features = ["postgres", "runtime-tokio"] }
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "time", "macros", "sync"] }
+
+[features]
+# Deliberate bugs, to show that the simulation catches them. Test builds only.
+planted = []
+
+[dev-dependencies]
+aulora-sync = { path = ".", features = ["planted"] }
+rand = "0.9"
+rand_chacha = "0.9"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }
+rusty-s3 = "0.12"
+zeroize = "1"

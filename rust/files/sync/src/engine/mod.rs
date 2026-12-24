@@ -1,0 +1,128 @@
+//! The I/O around the rules. No database lock is held across a provider call.
+
+mod access;
+mod call;
+mod drain;
+mod link;
+mod observe;
+mod planted;
+mod pull;
+mod push;
+mod watch;
+mod worker;
+
+pub use link::{LinkStatus, Pick};
+pub use planted::Planted;
+pub use worker::Outcome;
+
+use crate::{Drive, Error};
+use aulora_files::{Clock, Files, KeyProvider, ObjectStore, Probe};
+use sqlx::{PgPool, Postgres, Transaction};
+use std::{
+    pin::Pin,
+    sync::{Arc, atomic::AtomicI64},
+};
+
+/// The injected clock, which also waits, so that a run can be repeated.
+pub trait Time: Clock {
+    fn sleep(&self, ms: i64) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>;
+}
+
+/// The injected source of IDs and jitter.
+pub trait Ids: Send + Sync + 'static {
+    fn next(&self) -> u128;
+}
+
+/// What an engine is made of.
+pub struct Setup<D, S> {
+    pub pool: PgPool,
+    pub files: Files<S>,
+    pub drive: Arc<D>,
+    pub time: Arc<dyn Time>,
+    pub ids: Arc<dyn Ids>,
+    /// Encrypts session URIs.
+    pub keys: Arc<dyn KeyProvider>,
+    /// Bytes in each chunk. Drive wants a multiple of 256 KiB.
+    pub chunk: u64,
+}
+
+pub struct Engine<D, S> {
+    pool: PgPool,
+    files: Files<S>,
+    drive: Arc<D>,
+    time: Arc<dyn Time>,
+    ids: Arc<dyn Ids>,
+    keys: Arc<dyn KeyProvider>,
+    chunk: u64,
+    probe: Option<Probe>,
+    planted: Option<Planted>,
+    /// Until when Drive last asked to slow down. In-window reads are skipped.
+    limited_until: AtomicI64,
+}
+
+impl<D: Drive, S: ObjectStore> Engine<D, S> {
+    /// The schema must already be migrated.
+    pub fn new(setup: Setup<D, S>) -> Self {
+        Self {
+            pool: setup.pool,
+            files: setup.files,
+            drive: setup.drive,
+            time: setup.time,
+            ids: setup.ids,
+            keys: setup.keys,
+            chunk: setup.chunk.clamp(1, crate::rules::MAX_CHUNK),
+            probe: None,
+            planted: None,
+            limited_until: AtomicI64::new(0),
+        }
+    }
+
+    /// Call `probe` before and after every durable step and provider call, so
+    /// that tests can stop the process there.
+    pub fn with_probe(mut self, probe: Probe) -> Self {
+        self.probe = Some(probe);
+        self
+    }
+
+    #[cfg(feature = "planted")]
+    pub fn with_planted(mut self, bug: Planted) -> Self {
+        self.planted = Some(bug);
+        self
+    }
+
+    fn planted(&self, bug: Planted) -> bool {
+        self.planted == Some(bug)
+    }
+
+    async fn probe(&self, point: &'static str) {
+        if let Some(probe) = &self.probe {
+            probe(point).await;
+        }
+    }
+
+    fn now(&self) -> i64 {
+        self.time.now_ms()
+    }
+
+    fn id(&self) -> String {
+        format!("{:032x}", self.ids.next())
+    }
+
+    /// A transaction that shares the gate.
+    async fn begin(&self) -> Result<Transaction<'static, Postgres>, Error> {
+        let mut db = aulora_files::tx::read_committed(&self.pool).await?;
+        aulora_files::tx::gate(&mut db).await?;
+        Ok(db)
+    }
+
+    async fn commit(
+        &self,
+        db: Transaction<'static, Postgres>,
+        step: &'static str,
+    ) -> Result<(), Error> {
+        self.probe(step).await;
+        db.commit().await?;
+        self.probe("committed").await;
+        Ok(())
+    }
+}

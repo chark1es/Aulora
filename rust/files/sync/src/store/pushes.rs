@@ -1,0 +1,146 @@
+use crate::{Error, drive::CompletedFile};
+use sqlx::{PgConnection, Row};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PushPhase {
+    /// Nothing can have committed.
+    Preparing,
+    /// The last byte may have left.
+    Sending,
+    /// The completion reply is stored.
+    Completed,
+    Ended,
+}
+
+impl PushPhase {
+    fn parse(text: &str) -> Self {
+        match text {
+            "preparing" => Self::Preparing,
+            "sending" => Self::Sending,
+            "completed" => Self::Completed,
+            _ => Self::Ended,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Push {
+    pub operation: String,
+    pub phase: PushPhase,
+    pub session: Option<String>,
+    pub queued_revision: i64,
+    pub queued_md5: String,
+    pub queued_size: u64,
+    pub base_revision: String,
+    pub base_md5: String,
+    pub deadline: i64,
+    pub precheck_seq: i64,
+    pub reply: Option<CompletedFile>,
+}
+
+pub(crate) struct NewPush<'a> {
+    pub operation: &'a str,
+    pub link: &'a str,
+    pub queued_revision: i64,
+    pub queued_md5: &'a str,
+    pub queued_size: u64,
+    pub base_revision: &'a str,
+    pub base_md5: &'a str,
+    pub deadline: i64,
+}
+
+/// Journal the intent, before anything is sent.
+pub(crate) async fn insert_push(db: &mut PgConnection, push: NewPush<'_>) -> Result<(), Error> {
+    sqlx::query(
+        "INSERT INTO drive_pushes(operation,link_id,phase,queued_revision,queued_md5,queued_size,
+         base_drive_revision,base_md5,deadline) VALUES ($1,$2,'preparing',$3,$4,$5,$6,$7,$8)",
+    )
+    .bind(push.operation)
+    .bind(push.link)
+    .bind(push.queued_revision)
+    .bind(push.queued_md5)
+    .bind(push.queued_size as i64)
+    .bind(push.base_revision)
+    .bind(push.base_md5)
+    .bind(push.deadline)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+pub(crate) async fn load_push(db: &mut PgConnection, operation: &str) -> Result<Push, Error> {
+    let row = sqlx::query("SELECT * FROM drive_pushes WHERE operation=$1")
+        .bind(operation)
+        .fetch_one(db)
+        .await?;
+    let reply: Option<String> = row.try_get("reply")?;
+    Ok(Push {
+        operation: row.try_get("operation")?,
+        phase: PushPhase::parse(row.try_get("phase")?),
+        session: row.try_get("session_id")?,
+        queued_revision: row.try_get("queued_revision")?,
+        queued_md5: row.try_get("queued_md5")?,
+        queued_size: row.try_get::<i64, _>("queued_size")? as u64,
+        base_revision: row.try_get("base_drive_revision")?,
+        base_md5: row.try_get("base_md5")?,
+        deadline: row.try_get("deadline")?,
+        precheck_seq: row.try_get::<Option<i64>, _>("precheck_seq")?.unwrap_or(0),
+        reply: reply.and_then(|r| serde_json::from_str(&r).ok()),
+    })
+}
+
+/// The final chunk is about to leave, against this pre-check.
+pub(crate) async fn mark_sending(
+    db: &mut PgConnection,
+    operation: &str,
+    precheck_seq: i64,
+    deadline: i64,
+) -> Result<(), Error> {
+    sqlx::query(
+        "UPDATE drive_pushes SET precheck_seq=$2,
+         deadline=CASE WHEN phase='sending' THEN deadline ELSE $3 END, phase='sending'
+         WHERE operation=$1",
+    )
+    .bind(operation)
+    .bind(precheck_seq)
+    .bind(deadline)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+pub(crate) async fn store_reply(
+    db: &mut PgConnection,
+    operation: &str,
+    reply: Option<&CompletedFile>,
+    seq: Option<i64>,
+) -> Result<(), Error> {
+    let body = reply.and_then(|r| serde_json::to_string(r).ok());
+    sqlx::query(
+        "UPDATE drive_pushes SET phase='completed', reply=$2, reply_seq=$3 WHERE operation=$1",
+    )
+    .bind(operation)
+    .bind(body)
+    .bind(seq)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+pub(crate) async fn end_push(db: &mut PgConnection, operation: &str) -> Result<(), Error> {
+    sqlx::query("UPDATE drive_pushes SET phase='ended' WHERE operation=$1")
+        .bind(operation)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+pub(crate) async fn count_snapshot(db: &mut PgConnection, operation: &str) -> Result<i32, Error> {
+    Ok(sqlx::query_scalar(
+        "UPDATE drive_pushes SET snapshot_attempts=snapshot_attempts+1 WHERE operation=$1
+         RETURNING snapshot_attempts",
+    )
+    .bind(operation)
+    .fetch_one(db)
+    .await?)
+}
