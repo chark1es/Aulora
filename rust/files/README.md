@@ -599,7 +599,7 @@ PowerPoint and 342 Excel. No edit returned the same bytes for every one. 501
 took an automatic edit and passed `compare.py`, and 55 had nothing to edit: no
 text in any addressable paragraph. LibreOffice found the new text in every edited document and presentation it
 could read, and no stale formula result. Of 18,630 stored results kept through
-an edit, 1,048 aren't judged, since LibreOffice already computed something else
+an edit, 1,050 aren't judged, since LibreOffice already computed something else
 before it. Two documents aren't judged at all: LibreOffice fails on them
 unedited too.
 
