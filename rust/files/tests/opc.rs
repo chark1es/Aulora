@@ -89,82 +89,77 @@ async fn a_default_types_the_main_part_unless_an_override_does() {
     .await;
 }
 
+/// A package whose main part is `part`, typed, with these relationships.
+fn related(relationships: &str, part: &str) -> Vec<u8> {
+    package(&named(part, WORD), relationships, part)
+}
+
+/// Relationships holding one relationship with these attributes.
+fn one(attributes: &str) -> String {
+    format!("<Relationships><Relationship Id=\"rId1\" {attributes}/></Relationships>")
+}
+
 #[tokio::test]
 async fn the_main_part_is_the_one_the_relationships_name() {
     let second = "word/document2.xml";
     let strict = "http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument";
-    let typed = |relationships: &str, part: &str| package(&named(part, WORD), relationships, part);
-    let plain = rels(MAIN);
-    let one =
-        |rest: &str| format!("<Relationships><Relationship Id=\"rId1\" {rest}/></Relationships>");
-    let two = plain.replace(
+    let strict = rels(MAIN).replace(OFFICE_DOCUMENT, strict);
+    let from_root = rels("/word/document.xml");
+    let other_case = rels("Word/Document.xml");
+    judge(vec![
+        ("another name", related(&rels(second), second), None),
+        ("from the root", related(&from_root, MAIN), None),
+        ("strict", related(&strict, MAIN), None),
+        ("another case", related(&other_case, MAIN), None),
+    ])
+    .await;
+}
+
+#[tokio::test]
+async fn a_doubtful_main_relationship_is_refused() {
+    let office = format!("Type=\"{OFFICE_DOCUMENT}\" Target=\"{MAIN}\"");
+    let two = one(&office).replace(
         "</Relationships>",
-        &format!("<Relationship Id=\"rId2\" Type=\"{OFFICE_DOCUMENT}\" Target=\"{MAIN}\"/></Relationships>"),
+        &format!("<Relationship Id=\"rId2\" {office}/></Relationships>"),
     );
-    let external = one(&format!(
-        "Type=\"{OFFICE_DOCUMENT}\" Target=\"{MAIN}\" TargetMode=\"External\""
-    ));
-    let none = one(&format!(
+    let external = one(&format!("{office} TargetMode=\"External\""));
+    let other = one(&format!(
         "Type=\"urn:other/officeDocument\" Target=\"{MAIN}\""
     ));
-    let bad = "main document target is invalid";
-    let unnamed = "no main document relationship";
+    let unnamed = Some("no main document relationship");
+    let twice = Some("two main document relationships");
+    let outside = Some("main document is external");
     judge(vec![
-        ("another name", typed(&rels(second), second), None),
-        (
-            "from the root",
-            typed(&rels("/word/document.xml"), MAIN),
-            None,
-        ),
-        (
-            "strict",
-            typed(&plain.replace(OFFICE_DOCUMENT, strict), MAIN),
-            None,
-        ),
-        (
-            "another case",
-            typed(&rels("Word/Document.xml"), MAIN),
-            None,
-        ),
-        (
-            "two",
-            typed(&two, MAIN),
-            Some("two main document relationships"),
-        ),
-        (
-            "external",
-            typed(&external, MAIN),
-            Some("main document is external"),
-        ),
-        ("unrecognised type", typed(&none, MAIN), Some(unnamed)),
-        (
-            "escape",
-            typed(&rels("../word/document.xml"), MAIN),
-            Some(bad),
-        ),
-        (
-            "escape inside",
-            typed(&rels("word/../../x.xml"), MAIN),
-            Some(bad),
-        ),
-        (
-            "empty segment",
-            typed(&rels("word//document.xml"), MAIN),
-            Some(bad),
-        ),
+        ("two", related(&two, MAIN), twice),
+        ("external", related(&external, MAIN), outside),
+        ("unrecognised type", related(&other, MAIN), unnamed),
+    ])
+    .await;
+}
+
+#[tokio::test]
+async fn a_main_target_outside_the_package_or_missing_is_refused() {
+    let bad = Some("main document target is invalid");
+    let to = |target: &str| related(&rels(target), MAIN);
+    let huge = " ".repeat(2 * 1024 * 1024);
+    let unrelated = zip(&[("[Content_Types].xml", b"<Types/>"), (MAIN, b"x")]);
+    judge(vec![
+        ("escape", to("../word/document.xml"), bad),
+        ("escape inside", to("word/../../x.xml"), bad),
+        ("empty segment", to("word//document.xml"), bad),
         (
             "missing",
-            typed(&rels(second), MAIN),
+            to("word/document2.xml"),
             Some("main part is missing"),
         ),
         (
             "no relationships part",
-            zip(&[("[Content_Types].xml", b"<Types/>"), (MAIN, b"x")]),
+            unrelated,
             Some("package relationships are missing"),
         ),
         (
             "relationships too large",
-            typed(&" ".repeat(2 * 1024 * 1024), MAIN),
+            related(&huge, MAIN),
             Some("package relationships are too large"),
         ),
     ])

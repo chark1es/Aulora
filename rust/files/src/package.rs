@@ -1,6 +1,15 @@
 //! A strict reading of a ZIP directory, for the type check only. It decides how
-//! much there is from the end records before reading any entry, and it refuses
-//! anything that two readers could take differently.
+//! much there is from the end records before reading any entry.
+//!
+//! Where readers are known to differ, it refuses: a second end record after the
+//! chosen one, anything but a short blank tail, a directory that does not stop
+//! where the end records start, bytes in front of the first entry, duplicate
+//! names, overlapping entries, and a local header whose name, method, or
+//! (without a data descriptor) flags or sizes differ from the directory's. The
+//! UTF-8 name flag of an ASCII name is the one difference let through.
+//!
+//! It does not compare checksums, timestamps, extra fields other than ZIP64, or
+//! anything after a data descriptor, and it does not look between entries.
 
 use std::collections::HashSet;
 
@@ -87,13 +96,18 @@ fn ends_archive(bytes: &[u8], at: usize) -> bool {
     tail.len() <= MAX_TAIL && tail.iter().all(|b| *b == 0 || b.is_ascii_whitespace())
 }
 
-/// The last end record that ends the archive.
+/// The last end record that ends the archive. No other may start after it: a
+/// reader that searches backwards for the signature would take that one.
 fn end_record(bytes: &[u8]) -> Result<usize, &'static str> {
     let last = bytes.len().checked_sub(22).ok_or("not a ZIP package")?;
-    (last.saturating_sub(0xffff + MAX_TAIL)..=last)
+    let chosen = (last.saturating_sub(0xffff + MAX_TAIL)..=last)
         .rev()
         .find(|&at| bytes[at..].starts_with(END) && ends_archive(bytes, at))
-        .ok_or("not a ZIP package")
+        .ok_or("not a ZIP package")?;
+    if bytes[chosen + 4..].windows(4).any(|w| w == END) {
+        return Err("a second end record follows");
+    }
+    Ok(chosen)
 }
 
 fn directory(bytes: &[u8]) -> Result<Directory, &'static str> {
@@ -149,9 +163,16 @@ fn zip64(bytes: &[u8], locator: usize, short: &Directory) -> Result<Directory, &
     })
 }
 
+/// The name is UTF-8. It says nothing about a name that is plain ASCII, and
+/// some writers set it in one header only.
+const UTF8_NAME: u64 = 0x800;
+/// The sizes of the data follow it instead of preceding it.
+const DESCRIPTOR: u64 = 8;
+
 /// A central directory record.
 struct Record<'a> {
     name: &'a [u8],
+    flags: u64,
     deflated: bool,
     packed: u64,
     unpacked: u64,
@@ -201,6 +222,7 @@ fn record<'a>(cursor: &mut Cursor<'a>) -> Result<Record<'a>, &'static str> {
     let local = cursor.u32()?;
     let mut record = Record {
         name: cursor.take(index(name)?)?,
+        flags,
         deflated: method(flags, compression)?,
         packed,
         unpacked,
@@ -209,6 +231,28 @@ fn record<'a>(cursor: &mut Cursor<'a>) -> Result<Record<'a>, &'static str> {
     widen(cursor.take(index(extra)?)?, &mut record)?;
     cursor.take(index(comment)?)?;
     Ok(record)
+}
+
+/// Without a data descriptor the two headers state the same things.
+fn agrees(
+    flags: u64,
+    extra: &[u8],
+    mut local: Record,
+    central: &Record,
+) -> Result<(), &'static str> {
+    widen(extra, &mut local)?;
+    let ignored = if central.name.is_ascii() {
+        UTF8_NAME
+    } else {
+        0
+    };
+    if flags & !ignored != central.flags & !ignored
+        || local.packed != central.packed
+        || local.unpacked != central.unpacked
+    {
+        return Err("entry headers disagree");
+    }
+    Ok(())
 }
 
 /// The entry's data, after its local header agrees with the directory. Also
@@ -225,12 +269,22 @@ fn local<'a>(
     if method(flags, compression)? != record.deflated {
         return Err(DAMAGED);
     }
-    header.take(16)?;
+    header.take(8)?;
+    let (packed, unpacked) = (header.u32()?, header.u32()?);
     let (name, extra) = (header.u16()?, header.u16()?);
     if header.take(index(name)?)? != record.name {
         return Err("entry names disagree");
     }
-    header.take(index(extra)?)?;
+    let extra = header.take(index(extra)?)?;
+    if (flags | record.flags) & DESCRIPTOR == 0 {
+        let sizes = Record {
+            packed,
+            unpacked,
+            local: 0,
+            ..*record
+        };
+        agrees(flags, extra, sizes, record)?;
+    }
     let data = header.take(index(record.packed)?)?;
     if header.at as u64 > directory {
         return Err(DAMAGED);
@@ -277,6 +331,15 @@ pub(crate) fn entries(bytes: &[u8]) -> Result<Vec<Entry<'_>>, &'static str> {
     }
     if total > MAX_UNPACKED {
         return Err("package unpacks too large");
+    }
+    // Offsets moved to make room for a prefix would otherwise pass.
+    if spans
+        .iter()
+        .map(|span| span.0)
+        .min()
+        .is_some_and(|first| first != 0)
+    {
+        return Err("data in front of the package");
     }
     if overlapping(spans) {
         return Err("overlapping entries");

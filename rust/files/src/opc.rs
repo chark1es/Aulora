@@ -88,11 +88,12 @@ impl Element {
     }
 }
 
-/// The elements directly under `root`. Comments and anything deeper say nothing,
-/// and a DTD is refused.
+/// The elements directly under `root`, of a document that is exactly one
+/// complete `root`. Comments and anything deeper say nothing, and a DTD is
+/// refused.
 fn children(xml: &str, root: &str, bad: &'static str) -> Result<Vec<Element>, &'static str> {
-    let mut reader = Reader::from_str(xml);
-    let (mut depth, mut found) = (0usize, Vec::new());
+    let mut reader = Reader::from_str(xml.strip_prefix('\u{feff}').unwrap_or(xml));
+    let (mut depth, mut rooted, mut found) = (0usize, false, Vec::new());
     loop {
         let (element, opens) = match reader.read_event().map_err(|_| bad)? {
             Event::Start(element) => (element, true),
@@ -102,16 +103,30 @@ fn children(xml: &str, root: &str, bad: &'static str) -> Result<Vec<Element>, &'
                 continue;
             }
             Event::DocType(_) => return Err(bad),
-            Event::Eof => return Ok(found),
+            Event::Eof if rooted && depth == 0 => return Ok(found),
+            Event::Eof => return Err(bad),
+            other if depth == 0 && !may_surround(&other) => return Err(bad),
             _ => continue,
         };
-        if depth == 0 && element.local_name().as_ref() != root.as_bytes() {
-            return Err(bad);
+        if depth == 0 {
+            if rooted || element.local_name().as_ref() != root.as_bytes() {
+                return Err(bad);
+            }
+            rooted = true;
         }
         if depth == 1 {
             found.push(read(&element).ok_or(bad)?);
         }
         depth += usize::from(opens);
+    }
+}
+
+/// What may stand before or after the root element.
+fn may_surround(event: &Event) -> bool {
+    match event {
+        Event::Decl(_) | Event::PI(_) | Event::Comment(_) => true,
+        Event::Text(text) => text.iter().all(u8::is_ascii_whitespace),
+        _ => false,
     }
 }
 

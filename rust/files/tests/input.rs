@@ -191,6 +191,8 @@ async fn entries_two_readers_could_take_differently_are_refused() {
     let first = find(&overlapping, b"PK\x01\x02", 0);
     let packed = u32::from_le_bytes(overlapping[first + 20..first + 24].try_into().unwrap());
     put32(&mut overlapping, first + 20, packed + 40);
+    // In both headers, so that they agree and only the overlap is wrong.
+    put32(&mut overlapping, 18, packed + 40);
     let why = "overlapping entries";
     invalid(&env, &mira, Format::Docx, &overlapping, why).await;
 
