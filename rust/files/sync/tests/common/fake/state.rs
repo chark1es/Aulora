@@ -87,8 +87,8 @@ pub struct Session {
     pub unanswered: bool,
     /// The offset the last delivered reply said to continue from.
     pub stated: u64,
-    /// The payload now arriving was sent after a pause past its deadline.
-    pub paused_sender: bool,
+    /// When payload last arrived.
+    pub payload_at: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -9,12 +9,15 @@ use std::{
     },
     time::Duration,
 };
-use tokio::sync::Semaphore;
+use tokio::sync::{Mutex, Semaphore};
 
 #[derive(Clone)]
 pub struct Hold {
     reached: Arc<Semaphore>,
     go: Arc<Semaphore>,
+    /// Taken while the worker stands. Whatever it does beside that point, such
+    /// as reading the head during a chunk, stands still too.
+    still: Arc<Mutex<()>>,
 }
 
 impl Hold {
@@ -38,12 +41,14 @@ impl World {
         let hold = Hold {
             reached: Arc::new(Semaphore::new(0)),
             go: Arc::new(Semaphore::new(0)),
+            still: Arc::default(),
         };
         let (seen, at) = (Arc::new(AtomicU64::new(0)), hold.clone());
         let probe: aulora_files::Probe = Arc::new(move |here| {
             let stop = here == point && seen.fetch_add(1, SeqCst) == nth;
             let at = at.clone();
             Box::pin(async move {
+                let _still = at.still.lock().await;
                 if stop {
                     at.reached.add_permits(1);
                     at.go.acquire().await.unwrap().forget();

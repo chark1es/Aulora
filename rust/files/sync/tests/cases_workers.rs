@@ -384,3 +384,40 @@ async fn no_lock_is_held_across_a_provider_call() {
     assert_eq!(world.head_bytes().await, pdf(B));
     assert!(calls.load(SeqCst) > 40, "{}", calls.load(SeqCst));
 }
+
+// A worker stalls between recording its final send and making it, for longer
+// than the lease. Another takes over, is told that nothing arrived, and resumes;
+// then the old bytes land first (I19, L5). Drive commits once, and it is judged.
+both!(
+    a_stalled_send_that_lands_during_a_resume_commits_once,
+    |shared| {
+        let world = World::single(shared).await;
+        world.save(&pdf(U)).await;
+        world.engine.schedule().await.unwrap();
+        let (first, a) = world.held("call final chunk", 0).await;
+        let (second, b) = world.held("call final chunk", 0).await;
+        let stalled = async { first.run_next("worker-a").await.unwrap() };
+        let other = async {
+            a.reached().await;
+            world.clock.advance(200_000);
+            let resume = async { second.run_next("worker-b").await.unwrap() };
+            let order = async {
+                b.reached().await;
+                a.release();
+                while world.fake.aulora_writes(&world.drive_file).is_empty() {
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
+                world.clock.advance(1);
+                b.release();
+            };
+            tokio::join!(resume, order);
+        };
+        tokio::join!(stalled, other);
+        world.run().await;
+        assert_eq!(world.fake.aulora_writes(&world.drive_file).len(), 1);
+        assert_eq!(world.fake.head_bytes(&world.drive_file), pdf(U));
+        world.check().await;
+        world.after_the_watch().await;
+        world.check().await;
+    }
+);

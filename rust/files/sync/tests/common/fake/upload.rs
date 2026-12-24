@@ -2,7 +2,7 @@
 //! (facts N and O). No precondition on the head exists (fact G).
 
 use super::{
-    Effect, Fake, Kind, Lie,
+    Effect, Fake, Kind, Lie, Sender,
     state::{Pending, Session, Writer, md5_hex},
 };
 use aulora_sync::{Call, Chunk, CompletedFile, DriveError, Reply, SessionUri, UploadReply};
@@ -37,7 +37,7 @@ impl Fake {
             held: false,
             unanswered: false,
             stated: 0,
-            paused_sender: false,
+            payload_at: 0,
         };
         state.sessions.insert(uri.clone(), session);
         drop(state);
@@ -237,6 +237,7 @@ impl Fake {
         tag: &str,
         uri: &SessionUri,
         chunk: &Chunk<'_>,
+        sender: Sender,
     ) -> Reply<UploadReply> {
         let end = chunk.offset + chunk.bytes.len() as u64;
         let kind = if end == chunk.total {
@@ -253,32 +254,42 @@ impl Fake {
                 return Err(error);
             }
         };
-        let paused = self.state().sessions[&uri.0].paused_sender;
-        if found.unanswered && !paused {
+        // Nobody is to blame for not knowing what landed after they recorded
+        // their send: a stalled worker's bytes, on a session since taken over.
+        let overtaken = sender.taken_over && found.payload_at >= sender.recorded_at;
+        let unaware = sender.paused || overtaken;
+        if found.unanswered && !unaware {
             self.violate("payload sent again without asking what arrived");
         }
         // Judged against what the server last told the sender, not what may
         // have landed since from an earlier request.
-        if chunk.offset != found.stated && !paused {
+        if chunk.offset != found.stated && !unaware {
             self.violate(format!(
                 "payload at offset {} of a session last stated to hold {}",
                 chunk.offset, found.stated
             ));
         }
+        let now = self.clock.now();
+        self.state().sessions.get_mut(&uri.0).unwrap().payload_at = now;
         let multiple = self.state().chunk_multiple;
         if kind == Kind::Chunk && !(chunk.bytes.len() as u64).is_multiple_of(multiple) {
             return Err(DriveError::Refused(400));
         }
-        self.receive(&uri.0, chunk, effect)
+        self.receive(&uri.0, chunk, effect, sender.paused)
     }
 
-    fn receive(&self, uri: &str, chunk: &Chunk<'_>, effect: Option<Effect>) -> Reply<UploadReply> {
+    /// `paused`: the commit of a stalled sender is one Aulora did not see coming.
+    fn receive(
+        &self,
+        uri: &str,
+        chunk: &Chunk<'_>,
+        effect: Option<Effect>,
+        paused: bool,
+    ) -> Reply<UploadReply> {
         let kind = match chunk.offset + chunk.bytes.len() as u64 == chunk.total {
             true => Kind::Final,
             false => Kind::Chunk,
         };
-        // A paused sender's commit is one Aulora did not see coming.
-        let paused = self.state().sessions[uri].paused_sender;
         match effect {
             Some(Effect::Late { ms }) => {
                 self.unanswered(uri, true);

@@ -19,6 +19,21 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
+/// State, completion known, and the last payload's deadline, time and takeover.
+type Journal = (String, bool, Option<i64>, i64, bool);
+
+/// What the journal says of whoever makes a request.
+#[derive(Clone, Copy, Debug, Default)]
+struct Sender {
+    /// The one residual the gate discloses (I19, L5): stalled between its fence
+    /// and its send until the request's deadline and margin were over.
+    paused: bool,
+    /// When the session's last payload was recorded.
+    recorded_at: i64,
+    /// Another worker had the session before, and may still be sending.
+    taken_over: bool,
+}
+
 type Hook = Arc<dyn Fn(&Fake, Kind, Side) + Send + Sync>;
 
 pub struct Fake {
@@ -92,30 +107,39 @@ impl Fake {
         self.state().violations.push(what.into());
     }
 
-    /// Hold a request against the journal. Says whether it is the one residual
-    /// the gate discloses (I19, L5): a sender paused between its fence and its
-    /// send until the request's deadline and margin were over.
+    /// Hold a request against the journal, and say who seems to be sending.
     ///
     /// The query runs as a task of its own: a send that is not being polled
     /// meanwhile must not keep the virtual clock held.
-    async fn audit(&self, session: &str, payload: bool) -> bool {
+    async fn audit(&self, session: &str, payload: bool) -> Sender {
         let pool = self.audit.lock().unwrap().clone();
-        let Some(pool) = pool else { return false };
+        let Some(pool) = pool else {
+            return Sender::default();
+        };
         let (held, session) = (self.clock.hold(), session.to_owned());
         let task = tokio::spawn(async move {
-            let query = sqlx::query_as::<_, (String, bool, Option<i64>)>(
-                "SELECT state,completion_known,payload_until FROM drive_sessions WHERE id=$1",
+            let row = sqlx::query_as::<_, Journal>(
+                "SELECT state,completion_known,payload_until,coalesce(payload_at,0),
+                 prior_lease_until>0 FROM drive_sessions WHERE id=$1",
             )
             .bind(session)
-            .fetch_optional(&pool);
-            let row = query.await.unwrap();
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
             drop(held);
             row
         });
-        match task.await.unwrap() {
-            Some((state, ..)) if state == "active" => false,
-            Some((state, known, _)) if !payload && state == "outstanding" && !known => false,
-            Some((_, _, Some(until))) if payload && self.clock.now() >= until + 30_000 => true,
+        let row = task.await.unwrap();
+        let mut sender = Sender::default();
+        if let Some((.., recorded_at, taken_over)) = row {
+            (sender.recorded_at, sender.taken_over) = (recorded_at, taken_over);
+        }
+        match row {
+            Some((state, ..)) if state == "active" => {}
+            Some((state, known, ..)) if !payload && state == "outstanding" && !known => {}
+            Some((_, _, Some(until), ..)) if payload && self.clock.now() >= until + 30_000 => {
+                sender.paused = true;
+            }
             other => {
                 let what = if payload {
                     "payload byte"
@@ -123,8 +147,8 @@ impl Fake {
                     "status query"
                 };
                 self.violate(format!("a {what} on a session that is {other:?}"));
-                false
             }
         }
+        sender
     }
 }

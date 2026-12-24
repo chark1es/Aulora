@@ -298,10 +298,7 @@ impl Drive for Fake {
     ) -> Reply<UploadReply> {
         // The request leaves now, whatever the fake's own bookkeeping takes.
         let start = self.clock.now();
-        let paused = self.audit(session, true).await;
-        if let Some(found) = self.state().sessions.get_mut(&uri.0) {
-            found.paused_sender = paused;
-        }
+        let sender = self.audit(session, true).await;
         let last = chunk.offset + chunk.bytes.len() as u64 == chunk.total;
         if last {
             let latency = self.state().final_latency_ms;
@@ -313,7 +310,7 @@ impl Drive for Fake {
                 return Err(Failure::Timeout.into());
             }
         }
-        let reply = self.chunk_now(call, session, uri, &chunk);
+        let reply = self.chunk_now(call, session, uri, &chunk, sender);
         let delay = self.state().reply_latency_ms;
         if last
             && !self
