@@ -144,12 +144,14 @@ impl<'a> Resolver<'a> {
         Some(())
     }
 
-    /// The third argument of SUMIF and the like is read at the size of the
-    /// first, however small it is written.
+    /// SUMIF and AVERAGEIF read their third argument at the size of their
+    /// first, however small it is written. LOOKUP may read its third at the
+    /// length of its second, down or across.
     fn stretched(
         &mut self,
         tokens: &[Token],
         call: usize,
+        lookup: bool,
         home: Home,
         out: &mut Refs,
     ) -> Option<()> {
@@ -166,21 +168,27 @@ impl<'a> Resolver<'a> {
                 _ => None,
             }
         };
-        let (size, start) = (single(&arguments[0])?.rect(), single(third)?);
+        let size = single(&arguments[usize::from(lookup)])?.rect();
+        let (down, across) = (size.bottom - size.top, size.right - size.left);
+        let longest = down.max(across);
+        let shapes: &[(u32, u32)] = if lookup {
+            &[(longest, 0), (0, longest)]
+        } else {
+            &[(down, across)]
+        };
+        let start = single(third)?;
         let at = start.rect();
         let (first, last) = self.span(&start, home)?;
-        self.spend(last - first + 1)?;
-        let area = Rect {
-            top: at.top,
-            left: at.left,
-            bottom: (at.top + (size.bottom - size.top))
-                .min(MAX_ROW)
-                .max(at.bottom),
-            right: (at.left + (size.right - size.left))
-                .min(MAX_COL)
-                .max(at.right),
-        };
-        out.extend((first..=last).map(|sheet| (sheet, area)));
+        self.spend((last - first + 1) * shapes.len())?;
+        for &(down, across) in shapes {
+            let area = Rect {
+                top: at.top,
+                left: at.left,
+                bottom: (at.top + down).min(MAX_ROW).max(at.bottom),
+                right: (at.left + across).min(MAX_COL).max(at.right),
+            };
+            out.extend((first..=last).map(|sheet| (sheet, area)));
+        }
         Some(())
     }
 
@@ -192,7 +200,8 @@ impl<'a> Resolver<'a> {
         scope: Option<usize>,
         depth: usize,
     ) -> Option<Refs> {
-        if depth > DEEPEST {
+        // No text is not a formula that reads nothing.
+        if depth > DEEPEST || tokens.is_empty() {
             return None;
         }
         let mut out = Vec::new();
@@ -215,7 +224,8 @@ impl<'a> Resolver<'a> {
                     }
                     let upper = name.to_ascii_uppercase();
                     if matches!(&*upper, "SUMIF" | "AVERAGEIF" | "LOOKUP") {
-                        self.stretched(tokens, token, home, &mut out)?;
+                        let lookup = upper == "LOOKUP";
+                        self.stretched(tokens, token, lookup, home, &mut out)?;
                     }
                 }
             }

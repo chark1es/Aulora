@@ -341,3 +341,58 @@ fn readers_of_cells_an_array_may_fill_are_taken_to_depend() {
         assert_eq!(found, dropped, "{reads}");
     }
 }
+
+/// LOOKUP reads its result at the size of what it searches, in either
+/// direction, however small the result is written.
+#[test]
+fn lookup_reads_its_result_at_the_size_of_what_it_searches() {
+    let down = calc(&["LOOKUP(Data!D1,Data!A1:A6,Data!B1)"], "");
+    assert_eq!(dropped(&down, "B3"), [1]);
+    assert_eq!(dropped(&down, "B9"), [] as [usize; 0]);
+    let across = calc(&["LOOKUP(1,Data!A1:F1,Data!H4)"], "");
+    for at in ["M4", "H9"] {
+        assert_eq!(dropped(&across, at), [1], "{at}");
+    }
+    assert_eq!(dropped(&across, "N4"), [] as [usize; 0]);
+}
+
+#[test]
+fn a_formula_element_with_no_text_is_not_known() {
+    for empty in ["<f></f>", "<f/>", "<f> </f>"] {
+        let cells = row(
+            1,
+            &[
+                format!("<c r=\"B1\">{empty}<v>7</v></c>"),
+                number("C1", 1.0),
+            ],
+        );
+        let bytes = Book::new(vec![("Data", sheet("", &cells, ""))]).build();
+        let edit = set(&bytes, "Data", "C1", CellContent::Number(2.0));
+        let done = apply(Format::Xlsx, &bytes, &[edit]).unwrap();
+        assert_eq!(uncached(&done.bytes), ["Data!B1"], "{empty}");
+    }
+}
+
+/// A spill that is blocked stores `#SPILL!`; clearing what blocks it changes
+/// that though the formula reads nothing on this sheet.
+#[test]
+fn a_blocked_spill_loses_its_result() {
+    let spill =
+        "<c r=\"A1\" t=\"e\" cm=\"1\"><f t=\"array\" ref=\"A1\">Data!A1:A3</f><v>#SPILL!</v></c>";
+    let blocked = [
+        row(1, &[spill.into()]),
+        row(2, &[words("A2", "in the way")]),
+    ]
+    .concat();
+    let data: String = (1..=3)
+        .map(|n| row(n, &[number(&format!("A{n}"), 1.0)]))
+        .collect();
+    let bytes = Book::new(vec![
+        ("Data", sheet("", &data, "")),
+        ("Calc", sheet("", &blocked, "")),
+    ])
+    .build();
+    let edit = set(&bytes, "Calc", "A2", CellContent::Empty);
+    let done = apply(Format::Xlsx, &bytes, &[edit]).unwrap();
+    assert_eq!(uncached(&done.bytes), ["Calc!A1"]);
+}

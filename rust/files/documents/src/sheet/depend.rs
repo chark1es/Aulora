@@ -181,6 +181,9 @@ fn formulas(
         let home = Some((sheet, cell.row, cell.col));
         let table = matches!(formula.kind, Kind::Table(_));
         let text = formula.text.as_deref().filter(|_| !table);
+        // A blocked spill shows `#SPILL!` until whatever is in its way goes,
+        // which can be a cell it never reads.
+        let text = text.filter(|_| !formula.spills);
         let refs = text.and_then(|t| resolver.resolve(t, home));
         let fills = fills.get(&index).map_or(&[][..], Vec::as_slice);
         // An array's own range is one of the regions; only others matter to it.
@@ -248,7 +251,7 @@ pub(crate) fn stale(workbook: &Workbook, set: &Set) -> Result<Stale, Refusal> {
                 all
             });
         }
-        graph.add(Vec::new(), refs);
+        graph.add(Vec::new(), regions.judge(refs));
     }
     graph.run(&set.keys().copied().collect::<Vec<_>>());
     let mut stale = Stale::default();

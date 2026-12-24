@@ -56,6 +56,12 @@ impl<'a> Parts<'a> {
         })
     }
 
+    /// Each public call is bounded by itself, not by the ones before it.
+    pub fn reset(&self) {
+        self.inflated.set(0);
+        self.nodes.set(0);
+    }
+
     pub fn find(&self, name: &str) -> Option<usize> {
         self.names
             .get(&name.as_bytes().to_ascii_lowercase())

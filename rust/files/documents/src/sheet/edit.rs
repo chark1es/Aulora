@@ -1,7 +1,7 @@
 //! Setting cells: what is refused, what changes, and what goes stale with it.
 
 use super::{
-    Cell, CellContent, CellEdit, Sheet,
+    Cell, CellContent, CellEdit, LARGEST, SMALLEST, Sheet,
     address::{self, Rect},
     book::{self, Around, Book},
     depend::{self, Set, Stale, Workbook},
@@ -84,6 +84,9 @@ fn check_value(content: &CellContent) -> Result<(), Refusal> {
     };
     match content {
         CellContent::Number(n) if !n.is_finite() => Err(Refusal("the number isn't finite")),
+        CellContent::Number(n) if *n != 0.0 && !(SMALLEST..=LARGEST).contains(&n.abs()) => {
+            Err(Refusal("the number is outside what Excel holds"))
+        }
         CellContent::Text(text) if text.encode_utf16().count() > MAX_TEXT => {
             Err(Refusal("the text is too long for a cell"))
         }
@@ -368,25 +371,47 @@ fn dimension<'c>(xml: &Xml, changes: impl Iterator<Item = &'c Change>, out: &mut
     }
 }
 
-/// Whether the calculation chain lists any of these `(sheet ID, address)`s.
-fn chained(
-    parts: &Parts,
-    part: usize,
-    lost: &BTreeSet<(String, u32, u32)>,
-) -> Result<bool, Refusal> {
+/// A sheet ID and a cell.
+type Chained = BTreeSet<(String, u32, u32)>;
+
+/// Which of `wanted` the calculation chain lists.
+fn listed_in_chain(parts: &Parts, part: usize, wanted: &Chained) -> Result<Chained, Refusal> {
     let source = parts.text(part)?;
     let xml = Xml::parse(&source, parts)?;
-    let mut sheet = String::new();
+    let (mut sheet, mut found) = (String::new(), Chained::new());
     for entry in xml.children(0) {
         if let Some(id) = xml.attribute(entry, "i") {
             sheet = id.to_owned();
         }
-        let at = xml.attribute(entry, "r").and_then(address::parse);
-        if at.is_some_and(|(row, col)| lost.contains(&(sheet.clone(), row, col))) {
-            return Ok(true);
+        if let Some((row, col)) = xml.attribute(entry, "r").and_then(address::parse) {
+            let key = (sheet.clone(), row, col);
+            if wanted.contains(&key) {
+                found.insert(key);
+            }
         }
     }
-    Ok(false)
+    Ok(found)
+}
+
+/// The cells that stop being formulas, and those that become one.
+fn turned(loaded: &Loaded, changes: &[Change]) -> (Chained, Chained) {
+    let (mut lost, mut added) = (Chained::new(), Chained::new());
+    for change in changes {
+        let cell = change.existing.zip(loaded.grids[change.at.0].as_ref());
+        let had = cell.is_some_and(|(i, g)| g.1.cells[i].formula.is_some());
+        let has = matches!(change.content, CellContent::Formula(_));
+        let key = || {
+            let sheet = loaded.book.sheets[change.at.0].id.clone();
+            (sheet, change.at.1, change.at.2)
+        };
+        if had && !has {
+            lost.insert(key());
+        }
+        if has && !had {
+            added.insert(key());
+        }
+    }
+    (lost, added)
 }
 
 /// Remove the elements of a part that `dropped` picks.
@@ -404,8 +429,9 @@ fn without(
     splices.apply(&source)
 }
 
-/// A chain entry for a cell that lost its formula has Excel offer a repair, so
-/// the whole chain goes, which Excel rebuilds. Returns the part to remove.
+/// A chain entry for a cell that lost its formula has Excel offer a repair, and
+/// a formula the chain lacks is not known to be safe. Either way the whole chain
+/// goes, which Excel rebuilds. Returns the part to remove.
 fn chain(
     loaded: &Loaded,
     changes: &[Change],
@@ -413,18 +439,15 @@ fn chain(
 ) -> Result<Option<usize>, Refusal> {
     let parts = loaded.parts;
     let name = parts.name(loaded.main);
-    let lost = changes.iter().filter(|c| {
-        let cell = c.existing.zip(loaded.grids[c.at.0].as_ref());
-        let had = cell.is_some_and(|(i, g)| g.1.cells[i].formula.is_some());
-        had && !matches!(c.content, CellContent::Formula(_))
-    });
-    let lost: BTreeSet<_> = lost
-        .map(|c| (loaded.book.sheets[c.at.0].id.clone(), c.at.1, c.at.2))
-        .collect();
+    let (lost, added) = turned(loaded, changes);
     let Some(part) = parts.linked(&name, "calcChain")? else {
         return Ok(None);
     };
-    if lost.is_empty() || !chained(parts, part, &lost)? {
+    if lost.is_empty() && added.is_empty() {
+        return Ok(None);
+    }
+    let listed = listed_in_chain(parts, part, &lost.union(&added).cloned().collect())?;
+    if lost.is_disjoint(&listed) && added.is_subset(&listed) {
         return Ok(None);
     }
     let (folder, file) = name.rsplit_once('/').unwrap_or(("", &name));

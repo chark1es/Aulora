@@ -337,7 +337,11 @@ fn a_new_formula_must_be_one_excel_will_take() {
         ("1+", invalid),
         ("SUM(A1", invalid),
         ("SUM(1,)+)", invalid),
-        ("(1,2", invalid),
+        ("(1+2", invalid),
+        ("SUM((A1,B1))", unsupported),
+        ("(1,2)", unsupported),
+        ("1E308", invalid),
+        ("SUM(1,2E400)", invalid),
         ("1 2", invalid),
         ("\"open", invalid),
         ("{A1}", invalid),
@@ -447,4 +451,148 @@ fn a_package_whose_names_read_two_ways_is_refused() {
         opened.err().unwrap().0,
         "the package's entry names can be read two ways"
     );
+}
+
+/// A sheet with `A1` set, to try new formulas in `B1`.
+fn blank() -> Vec<u8> {
+    one("", &row(1, &[number("A1", 1.0)]), "").build()
+}
+
+fn verdict(bytes: &[u8], text: &str) -> Option<&'static str> {
+    let edit = set(bytes, "Data", "B1", formula(text));
+    apply(Format::Xlsx, bytes, &[edit]).err().map(|r| r.0)
+}
+
+/// The formulas that didn't get the verdict expected.
+fn wrong(cases: &[&str], expected: Option<&str>) -> Vec<String> {
+    let bytes = blank();
+    let got = cases.iter().map(|c| (c, verdict(&bytes, c)));
+    got.filter(|(_, got)| *got != expected)
+        .map(|(case, got)| format!("{case}: {got:?}"))
+        .collect()
+}
+
+#[test]
+fn a_new_formula_gives_each_function_a_count_it_takes() {
+    let bad = [
+        "VLOOKUP(1)",
+        "IF()",
+        "IF(1)",
+        "ROUND(1)",
+        "PI(1)",
+        "NOW(1)",
+        "RAND(,)",
+        "SUMIFS(A1,A1)",
+        "SUMIFS(A1,A1,1,A1)",
+        "COUNTIFS(A1)",
+        "COUNTIFS(A1,1,A1)",
+        "AVERAGEIFS(A1,A1,1,A1)",
+        "_xlfn.IFS(TRUE,1,FALSE)",
+        "_xlfn.MAXIFS(A1,A1)",
+        "_xlfn.SWITCH(1,2)",
+        "SUM(IF(1,2,3,4))",
+    ];
+    let why = "the formula gives a function the wrong number of arguments";
+    assert_eq!(wrong(&bad, Some(why)), Vec::<String>::new());
+    let good = [
+        "IF(1,,2)",
+        "SUMIFS(A1,A1,1)",
+        "COUNTIFS(A1,1,A1,2)",
+        "SUM(1,)",
+        "PI()+NOW()",
+        "_xlfn.SWITCH(1,2,3)",
+        "_xlfn.SWITCH(1,2,3,4)",
+        "_xlfn.IFS(TRUE,1)",
+        "IF(SUM(1,2,3),MAX(4,5),0)",
+    ];
+    assert_eq!(wrong(&good, None), Vec::<String>::new());
+}
+
+#[test]
+fn a_text_constant_in_a_formula_has_excels_limit() {
+    let text = |length: usize| format!("\"{}\"", "x".repeat(length));
+    let bytes = blank();
+    assert_eq!(verdict(&bytes, &text(255)), None);
+    assert_eq!(verdict(&bytes, &text(256)), Some("the formula isn't valid"));
+    // A doubled quote is one character.
+    let quotes = format!("\"{}\"", "\"\"".repeat(255));
+    assert_eq!(verdict(&bytes, &quotes), None);
+}
+
+#[test]
+fn an_array_constant_is_a_rectangle_of_constants() {
+    let bad = [
+        "SUM({1,2;3})",
+        "SUM({1;2,3})",
+        "SUM({})",
+        "SUM({1,})",
+        "SUM({-\"a\"})",
+        "SUM({-TRUE})",
+        "SUM({1+1})",
+        "SUM({--1})",
+        "SUM({10%})",
+        "SUM({A1})",
+        "SUM({{1}})",
+        "SUM({(1)})",
+    ];
+    assert_eq!(
+        wrong(&bad, Some("the formula isn't valid")),
+        Vec::<String>::new()
+    );
+    let good = [
+        "SUM({-1,+2;3,-4.5E2})",
+        "COUNTA({\"a\",TRUE;FALSE,#N/A})",
+        "SUM({1;2;3})*SUM({4})",
+    ];
+    assert_eq!(wrong(&good, None), Vec::<String>::new());
+}
+
+#[test]
+fn a_number_outside_excels_range_is_refused_and_far_ones_use_an_exponent() {
+    let bytes = blank();
+    let why = "the number is outside what Excel holds";
+    for n in [f64::MAX, -1e308, 1e-308, 5e-324] {
+        let edit = set(&bytes, "Data", "A1", CellContent::Number(n));
+        let got = apply(Format::Xlsx, &bytes, &[edit]).err().map(|r| r.0);
+        assert_eq!(got, Some(why), "{n:e}");
+    }
+    for (n, written) in [
+        (9.999_999_999_999_99e307, "9.99999999999999E307"),
+        (-1.5e300, "-1.5E300"),
+        (1e21, "1E21"),
+        (1e-300, "1E-300"),
+        (2.5e-8, "2.5E-8"),
+        (-0.0, "0"),
+        (123_456.5, "123456.5"),
+        (0.000_001, "0.000001"),
+    ] {
+        let (_, xml) = put(&bytes, "A1", CellContent::Number(n));
+        assert!(xml.contains(&format!("<v>{written}</v>")), "{n:e}: {xml}");
+    }
+}
+
+#[test]
+fn a_formula_the_chain_does_not_list_takes_the_chain_with_it() {
+    let rows = row(1, &[number("A1", 1.0), cell("B1", "A1*2", 2.0)]);
+    let chain = format!(
+        "<calcChain xmlns=\"{}\"><c r=\"B1\" i=\"1\"/><c r=\"C1\"/></calcChain>",
+        workbook::S
+    );
+    let mut book = one("", &rows, "");
+    book.parts.push(("xl/calcChain.xml", chain));
+    book.types.push((
+        "xl/calcChain.xml",
+        format!("{MAIN}.spreadsheetml.calcChain+xml"),
+    ));
+    book.links.push(("rId60", "calcChain", "calcChain.xml"));
+    let bytes = book.build();
+    let removed = |at: &str, to: CellContent| {
+        let edit = set(&bytes, "Data", at, to);
+        apply(Format::Xlsx, &bytes, &[edit]).unwrap().removed
+    };
+    assert_eq!(removed("D1", formula("A1")), ["xl/calcChain.xml"]);
+    assert_eq!(removed("A1", formula("2")), ["xl/calcChain.xml"]);
+    // Listed already, or no formula at all.
+    assert!(removed("C1", formula("A1")).is_empty());
+    assert!(removed("D1", CellContent::Number(1.0)).is_empty());
 }

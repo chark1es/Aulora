@@ -269,3 +269,48 @@ fn xml_that_could_be_read_two_ways_is_refused() {
         assert_eq!(limited(&zip(&parts), Limits::default()), why);
     }
 }
+
+/// The smallest value of a limit at which one edit of a new document works.
+fn smallest(bytes: &[u8], edit: &Edit, limits: impl Fn(u64) -> Limits) -> u64 {
+    let works = |value| {
+        let document = Document::open(Format::Docx, bytes, limits(value));
+        document
+            .and_then(|d| d.apply(std::slice::from_ref(edit)))
+            .is_ok()
+    };
+    let (mut low, mut high) = (0, 1 << 20);
+    while low + 1 < high {
+        let middle = (low + high) / 2;
+        if works(middle) {
+            high = middle;
+        } else {
+            low = middle;
+        }
+    }
+    high
+}
+
+#[test]
+fn each_call_on_a_document_has_the_limits_to_itself() {
+    let bytes = memo::memo();
+    let edit = word(&bytes, memo::TITLE, "plan", "goal");
+    let nodes = |value: u64| Limits {
+        nodes: value as usize,
+        ..Limits::default()
+    };
+    let total = |value| Limits {
+        total: value,
+        ..Limits::default()
+    };
+    let needed = [
+        nodes(smallest(&bytes, &edit, nodes)),
+        total(smallest(&bytes, &edit, total)),
+    ];
+    for limits in needed {
+        let document = Document::open(Format::Docx, &bytes, limits).unwrap();
+        for _ in 0..3 {
+            document.outline().unwrap();
+            document.apply(std::slice::from_ref(&edit)).unwrap();
+        }
+    }
+}

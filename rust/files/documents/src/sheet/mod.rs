@@ -15,6 +15,10 @@ mod write;
 
 pub(crate) use edit::plan;
 
+/// The largest and smallest sizes of number Excel holds, other than nought.
+const LARGEST: f64 = 9.999_999_999_999_99e307;
+const SMALLEST: f64 = f64::MIN_POSITIVE;
+
 use crate::{Outline, Refusal, parts::Parts, xml::Xml};
 use grid::{Grid, Kind};
 use std::collections::BTreeMap;

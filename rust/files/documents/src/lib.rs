@@ -135,6 +135,11 @@ impl<'a> Document<'a> {
     }
 
     pub fn outline(&self) -> Result<Outline, Refusal> {
+        self.parts.reset();
+        self.read_outline()
+    }
+
+    fn read_outline(&self) -> Result<Outline, Refusal> {
         match self.format {
             Format::Docx => word::outline(&self.parts, self.main),
             Format::Pptx => slides::outline(&self.parts, self.main),
@@ -152,6 +157,7 @@ impl<'a> Document<'a> {
         if edits.is_empty() {
             return Ok(self.unchanged());
         }
+        self.parts.reset();
         let plan = match self.format {
             Format::Docx => word::plan(&self.parts, self.main, edits)?,
             Format::Pptx => slides::plan(&self.parts, self.main, edits)?,

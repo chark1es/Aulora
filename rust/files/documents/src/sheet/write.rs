@@ -32,10 +32,23 @@ fn literal(text: &str) -> String {
     made
 }
 
+/// A number as Excel writes it: nought without a sign, and an exponent rather
+/// than hundreds of digits. Either form reads back as the same value.
+fn numeral(number: f64) -> String {
+    let size = number.abs();
+    if number == 0.0 {
+        "0".to_owned()
+    } else if !(1e-7..1e21).contains(&size) {
+        format!("{number:E}")
+    } else {
+        number.to_string()
+    }
+}
+
 /// The cell type and children that say `content`, with the sheet's prefix.
 fn body(content: &CellContent, p: &str) -> (Option<&'static str>, String) {
     match content {
-        CellContent::Number(n) => (None, format!("<{p}v>{n}</{p}v>")),
+        CellContent::Number(n) => (None, format!("<{p}v>{}</{p}v>", numeral(*n))),
         CellContent::Bool(b) => (Some("b"), format!("<{p}v>{}</{p}v>", u8::from(*b))),
         CellContent::Formula(f) => (None, format!("<{p}f>{}</{p}f>", escape(f))),
         CellContent::Text(text) => {
@@ -212,4 +225,23 @@ pub(crate) fn add(xml: &Xml, grid: &Grid, added: &Added, out: &mut Splices) -> R
         fill(xml, grid.data, at..at, appended, out);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every magnitude, with digits that don't come out even.
+    #[test]
+    fn a_written_number_reads_back_exactly() {
+        for exponent in -307..=307 {
+            for digits in [1.0, 1.234_567_890_123_456_7, 9.999_999_999_999_9, 1.0 / 3.0] {
+                for number in [digits, -digits].map(|d| d * 10f64.powi(exponent)) {
+                    let written = numeral(number);
+                    assert_eq!(written.parse::<f64>(), Ok(number), "{written}");
+                    assert!(written.len() <= 32, "{written}");
+                }
+            }
+        }
+    }
 }

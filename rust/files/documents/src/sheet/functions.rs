@@ -1,7 +1,12 @@
-//! The functions whose result is settled by their arguments. A formula using
-//! any other, the volatile ones among them, is taken to depend on every edit.
+//! Two lists. The functions whose result is settled by their arguments: a
+//! formula using any other, the volatile ones among them, is taken to depend on
+//! every edit. And the functions a new formula may call, each with the counts
+//! of arguments Excel takes, from Microsoft's published signatures.
 
-use std::{collections::HashSet, sync::OnceLock};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::OnceLock,
+};
 
 const PURE: &str = "
     ABS ACCRINT ACCRINTM ACOS ACOSH ADDRESS AMORDEGRC AMORLINC AND AREAS ASC ASIN ASINH
@@ -39,8 +44,79 @@ const PURE: &str = "
     _XLFN.UNICHAR _XLFN.UNICODE _XLFN.VAR.P _XLFN.VAR.S _XLFN.XLOOKUP _XLFN.XMATCH
     _XLFN.XOR";
 
-/// Recalculated every time, so never independent of anything.
-const VOLATILE: [&str; 6] = ["CELL", "INFO", "NOW", "RAND", "RANDBETWEEN", "TODAY"];
+/// `NAME:count` or `NAME:least-most`, with `/2` where they come in pairs.
+const WRITABLE: &str = "
+    ABS:1 ACCRINT:6-8 ACCRINTM:4-5 ACOS:1 ACOSH:1 ADDRESS:2-5 AMORDEGRC:6-7 AMORLINC:6-7
+    AND:1-255 AREAS:1 ASC:1 ASIN:1 ASINH:1 ATAN:1 ATAN2:2 ATANH:1 AVEDEV:1-255 AVERAGE:1-255
+    AVERAGEA:1-255 AVERAGEIF:2-3 AVERAGEIFS:3-255/2 BAHTTEXT:1 BESSELI:2 BESSELJ:2 BESSELK:2
+    BESSELY:2 BETADIST:3-5 BETAINV:3-5 BIN2DEC:1 BIN2HEX:1-2 BIN2OCT:1-2 BINOMDIST:4 CEILING:2
+    CHAR:1 CHIDIST:2 CHIINV:2 CHITEST:2 CHOOSE:2-255 CLEAN:1 CODE:1 COLUMN:0-1 COLUMNS:1
+    COMBIN:2 COMPLEX:2-3 CONCATENATE:1-255 CONFIDENCE:3 CONVERT:3 CORREL:2 COS:1 COSH:1
+    COUNT:1-255 COUNTA:1-255 COUNTBLANK:1 COUNTIF:2 COUNTIFS:2-254/2 COUPDAYBS:3-4 COUPDAYS:3-4
+    COUPDAYSNC:3-4 COUPNCD:3-4 COUPNUM:3-4 COUPPCD:3-4 COVAR:2 CRITBINOM:3 CUMIPMT:6
+    CUMPRINC:6 DATE:3 DATEDIF:3 DATEVALUE:1 DAVERAGE:3 DAY:1 DAYS360:2-3 DB:4-5 DCOUNT:3
+    DCOUNTA:3 DDB:4-5 DEC2BIN:1-2 DEC2HEX:1-2 DEC2OCT:1-2 DEGREES:1 DELTA:1-2 DEVSQ:1-255 DGET:3
+    DISC:4-5 DMAX:3 DMIN:3 DOLLAR:1-2 DOLLARDE:2 DOLLARFR:2 DPRODUCT:3 DSTDEV:3 DSTDEVP:3 DSUM:3
+    DURATION:5-6 DVAR:3 DVARP:3 EDATE:2 EFFECT:2 EOMONTH:2 ERF:1-2 ERFC:1 ERROR.TYPE:1 EVEN:1
+    EXACT:2 EXP:1 EXPONDIST:3 FACT:1 FACTDOUBLE:1 FALSE:0 FDIST:3 FIND:2-3 FINDB:2-3 FINV:3
+    FISHER:1 FISHERINV:1 FIXED:1-3 FLOOR:2 FORECAST:3 FREQUENCY:2 FTEST:2 FV:3-5 FVSCHEDULE:2
+    GAMMADIST:4 GAMMAINV:3 GAMMALN:1 GCD:1-255 GEOMEAN:1-255 GESTEP:1-2 GROWTH:1-4
+    HARMEAN:1-255 HEX2BIN:1-2 HEX2DEC:1 HEX2OCT:1-2 HLOOKUP:3-4 HOUR:1 HYPERLINK:1-2
+    HYPGEOMDIST:4 IF:2-3 IFERROR:2 IMABS:1 IMAGINARY:1 IMARGUMENT:1 IMCONJUGATE:1 IMCOS:1
+    IMDIV:2 IMEXP:1 IMLN:1 IMLOG10:1 IMLOG2:1 IMPOWER:2 IMPRODUCT:1-255 IMREAL:1 IMSIN:1
+    IMSQRT:1 IMSUB:2 IMSUM:1-255 INDEX:2-4 INT:1 INTERCEPT:2 INTRATE:4-5 IPMT:4-6 IRR:1-2
+    ISBLANK:1 ISERR:1 ISERROR:1 ISEVEN:1 ISLOGICAL:1 ISNA:1 ISNONTEXT:1 ISNUMBER:1 ISODD:1
+    ISPMT:4 ISREF:1 ISTEXT:1 KURT:1-255 LARGE:2 LCM:1-255 LEFT:1-2 LEFTB:1-2 LEN:1 LENB:1
+    LINEST:1-4 LN:1 LOG:1-2 LOG10:1 LOGEST:1-4 LOGINV:3 LOGNORMDIST:3 LOOKUP:2-3 LOWER:1
+    MATCH:2-3 MAX:1-255 MAXA:1-255 MDETERM:1 MDURATION:5-6 MEDIAN:1-255 MID:3 MIDB:3 MIN:1-255
+    MINA:1-255 MINUTE:1 MINVERSE:1 MIRR:3 MMULT:2 MOD:2 MODE:1-255 MONTH:1 MROUND:2
+    MULTINOMIAL:1-255 N:1 NA:0 NEGBINOMDIST:3 NETWORKDAYS:2-3 NOMINAL:2 NORMDIST:4 NORMINV:3
+    NORMSDIST:1 NORMSINV:1 NOT:1 NPER:3-5 NPV:2-255 OCT2BIN:1-2 OCT2DEC:1 OCT2HEX:1-2 ODD:1
+    ODDFPRICE:8-9 ODDFYIELD:8-9 ODDLPRICE:7-8 ODDLYIELD:7-8 OR:1-255 PEARSON:2 PERCENTILE:2
+    PERCENTRANK:2-3 PERMUT:2 PHONETIC:1 PI:0 PMT:3-5 POISSON:3 POWER:2 PPMT:4-6 PRICE:6-7
+    PRICEDISC:4-5 PRICEMAT:5-6 PROB:3-4 PRODUCT:1-255 PROPER:1 PV:3-5 QUARTILE:2 QUOTIENT:2
+    RADIANS:1 RANK:2-3 RATE:3-6 RECEIVED:4-5 REPLACE:4 REPLACEB:4 REPT:2 RIGHT:1-2 RIGHTB:1-2
+    ROMAN:1-2 ROUND:2 ROUNDDOWN:2 ROUNDUP:2 ROW:0-1 ROWS:1 RSQ:2 SEARCH:2-3 SEARCHB:2-3 SECOND:1
+    SERIESSUM:4 SIGN:1 SIN:1 SINH:1 SKEW:1-255 SLN:3 SLOPE:2 SMALL:2 SQRT:1 SQRTPI:1
+    STANDARDIZE:3 STDEV:1-255 STDEVA:1-255 STDEVP:1-255 STDEVPA:1-255 STEYX:2 SUBSTITUTE:3-4
+    SUBTOTAL:2-255 SUM:1-255 SUMIF:2-3 SUMIFS:3-255/2 SUMPRODUCT:1-255 SUMSQ:1-255 SUMX2MY2:2
+    SUMX2PY2:2 SUMXMY2:2 SYD:4 T:1 TAN:1 TANH:1 TBILLEQ:3 TBILLPRICE:3 TBILLYIELD:3 TDIST:3
+    TEXT:2 TIME:3 TIMEVALUE:1 TINV:2 TRANSPOSE:1 TREND:1-4 TRIM:1 TRIMMEAN:2 TRUE:0 TRUNC:1-2
+    TTEST:4 TYPE:1 UPPER:1 VALUE:1 VAR:1-255 VARA:1-255 VARP:1-255 VARPA:1-255 VDB:5-7
+    VLOOKUP:3-4 WEEKDAY:1-2 WEEKNUM:1-2 WEIBULL:4 WORKDAY:2-3 XIRR:2-3 XNPV:3 YEAR:1
+    YEARFRAC:2-3 YIELD:6-7 YIELDDISC:4-5 YIELDMAT:5-6 ZTEST:2-3
+    _XLFN.AGGREGATE:3-255 _XLFN.CEILING.MATH:1-3 _XLFN.CONCAT:1-253 _XLFN.DAYS:2
+    _XLFN.FLOOR.MATH:1-3 _XLFN.IFNA:2 _XLFN.IFS:2-254/2 _XLFN.ISOWEEKNUM:1 _XLFN.MAXIFS:3-253/2
+    _XLFN.MINIFS:3-253/2 _XLFN.MODE.SNGL:1-254 _XLFN.NORM.DIST:4 _XLFN.NORM.S.DIST:2
+    _XLFN.NUMBERVALUE:1-3 _XLFN.PERCENTILE.INC:2 _XLFN.QUARTILE.INC:2 _XLFN.RANK.AVG:2-3
+    _XLFN.RANK.EQ:2-3 _XLFN.STDEV.P:1-254 _XLFN.STDEV.S:1-254 _XLFN.SWITCH:3-254
+    _XLFN.TEXTJOIN:3-254 _XLFN.UNICHAR:1 _XLFN.UNICODE:1 _XLFN.VAR.P:1-254 _XLFN.VAR.S:1-254
+    _XLFN.XLOOKUP:3-6 _XLFN.XMATCH:2-4 _XLFN.XOR:1-254
+    CELL:1-2 INDIRECT:1-2 INFO:1 NOW:0 OFFSET:3-5 RAND:0 RANDBETWEEN:2 TODAY:0";
+
+/// How many arguments a function takes.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Arity {
+    least: usize,
+    most: usize,
+    step: usize,
+}
+
+impl Arity {
+    pub fn takes(&self, count: usize) -> bool {
+        (self.least..=self.most).contains(&count) && (count - self.least).is_multiple_of(self.step)
+    }
+
+    fn parse(stated: &str) -> Option<Self> {
+        let (counts, step) = stated.split_once('/').unwrap_or((stated, "1"));
+        let (least, most) = counts.split_once('-').unwrap_or((counts, counts));
+        Some(Self {
+            least: least.parse().ok()?,
+            most: most.parse().ok()?,
+            step: step.parse().ok()?,
+        })
+    }
+}
 
 pub(crate) fn pure(name: &str) -> bool {
     static SET: OnceLock<HashSet<&str>> = OnceLock::new();
@@ -48,9 +124,41 @@ pub(crate) fn pure(name: &str) -> bool {
     set.contains(name.to_ascii_uppercase().as_str())
 }
 
-/// Whether a formula this editor writes may call it. `OFFSET` and `INDIRECT`
-/// are as volatile as the rest and read cells this editor can't name.
-pub(crate) fn writable(name: &str) -> bool {
-    let upper = name.to_ascii_uppercase();
-    pure(&upper) || VOLATILE.contains(&upper.as_str()) || matches!(&*upper, "OFFSET" | "INDIRECT")
+/// What a formula this editor writes may call, and with how many arguments.
+pub(crate) fn writable(name: &str) -> Option<Arity> {
+    static MAP: OnceLock<HashMap<&str, Arity>> = OnceLock::new();
+    let map = MAP.get_or_init(|| {
+        let entries = WRITABLE.split_whitespace();
+        let entries = entries.filter_map(|e| e.split_once(':'));
+        entries
+            .filter_map(|(name, stated)| Some((name, Arity::parse(stated)?)))
+            .collect()
+    });
+    map.get(name.to_ascii_uppercase().as_str()).copied()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each entry reads, and none names a function the reader has never heard of.
+    #[test]
+    fn every_writable_function_is_known() {
+        // Recalculated every time, or reading cells no one can name.
+        let unsettled = [
+            "CELL",
+            "INDIRECT",
+            "INFO",
+            "NOW",
+            "OFFSET",
+            "RAND",
+            "RANDBETWEEN",
+            "TODAY",
+        ];
+        for entry in WRITABLE.split_whitespace() {
+            let name = entry.split_once(':').expect(entry).0;
+            assert!(writable(name).is_some(), "{entry}");
+            assert!(pure(name) != unsettled.contains(&name), "{entry}");
+        }
+    }
 }
