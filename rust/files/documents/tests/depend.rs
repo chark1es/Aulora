@@ -316,3 +316,28 @@ fn running_out_of_reference_budget_drops_more_never_less() {
     let done = document.apply(&[edit]).unwrap();
     assert_eq!(uncached(&done.bytes), ["Calc!A2", "Calc!A3"]);
 }
+
+/// Cells an array can change that the sheet doesn't list: past a spill that
+/// may grow, or missing from an array's range.
+#[test]
+fn readers_of_cells_an_array_may_fill_are_taken_to_depend() {
+    let array = |at: &str, attributes: &str, range: &str| {
+        format!("<c r=\"{at}\"{attributes}><f t=\"array\" ref=\"{range}\">A1:A2</f><v>1</v></c>")
+    };
+    for (first, reads, dropped) in [
+        (array("B1", " cm=\"1\"", "B1:B2"), "B9", true),
+        (array("B1", "", "B1:B2"), "B9", false),
+        (array("B1", "", "B1:B2"), "B2", true),
+    ] {
+        let rows = [
+            row(1, &[number("A1", 1.0), first, cell("D1", reads, 1.0)]),
+            row(3, &[number("A3", 1.0)]),
+        ]
+        .concat();
+        let bytes = Book::new(vec![("Data", sheet("", &rows, ""))]).build();
+        let edit = set(&bytes, "Data", "A3", CellContent::Number(9.0));
+        let done = apply(Format::Xlsx, &bytes, &[edit]).unwrap();
+        let found = uncached(&done.bytes).contains(&"Data!D1".to_owned());
+        assert_eq!(found, dropped, "{reads}");
+    }
+}

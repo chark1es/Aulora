@@ -32,6 +32,8 @@ pub(crate) struct Formula {
     pub kind: Kind,
     /// As this cell means it; None if that couldn't be worked out.
     pub text: Option<String>,
+    /// A dynamic array, whose range may be another size next time.
+    pub spills: bool,
 }
 
 #[derive(Debug)]
@@ -173,6 +175,12 @@ impl Reading<'_, '_> {
             Some("shared") => {
                 // Excel's own limit; a longer master isn't translated.
                 let master = self.masters.get(&index).filter(|m| m.0.len() <= 8192);
+                // Each translation reads the master through, whether or not
+                // it succeeds, so that is what it costs.
+                let master = master.filter(|m| {
+                    let left = self.left.checked_sub(m.0.len() as u64);
+                    left.inspect(|&left| *self.left = left).is_some()
+                });
                 let text = master.and_then(|(text, r, c)| {
                     let down = i64::from(row) - i64::from(*r);
                     let across = i64::from(col) - i64::from(*c);
@@ -182,7 +190,11 @@ impl Reading<'_, '_> {
             }
             _ => (Kind::Plain, Some(text)),
         };
-        Formula { kind, text }
+        Formula {
+            kind,
+            text,
+            spills: false,
+        }
     }
 
     fn cell(&mut self, node: usize, row: u32, after: u32) -> Result<u32, Refusal> {
@@ -200,7 +212,12 @@ impl Reading<'_, '_> {
         let named = stated.is_some();
         let style = self.xml.attribute(node, "s").and_then(|s| s.parse().ok());
         let formula = self.xml.child(node, Ns::Sheet, "f");
-        let formula = formula.map(|f| self.formula(f, row, col));
+        let spills = self.xml.attribute(node, "cm").is_some();
+        let formula = formula.map(|f| {
+            let formula = self.formula(f, row, col);
+            let spills = spills && matches!(formula.kind, Kind::Array(_));
+            Formula { spills, ..formula }
+        });
         let value = self.value(node);
         let text = match &value {
             Some(CellContent::Text(text)) => text.len(),

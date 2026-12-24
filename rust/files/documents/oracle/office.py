@@ -164,9 +164,11 @@ def workbook(desktop, directory, case):
 
 
 def shape_text(shape):
-    if shape.supportsService("com.sun.star.drawing.GroupShape"):
+    # A table answers no when asked whether it supports its own service.
+    kind = shape.getShapeType()
+    if kind == "com.sun.star.drawing.GroupShape":
         return "".join(shape_text(shape.getByIndex(i)) for i in range(shape.Count))
-    if shape.supportsService("com.sun.star.drawing.TableShape"):
+    if kind == "com.sun.star.drawing.TableShape":
         model = shape.Model
         return "".join(
             model.getCellByPosition(c, r).getString() + "\n"
@@ -237,12 +239,14 @@ def kill(process):
         os.killpg(process.pid, signal.SIGKILL)
 
 
-def opens(office, path):
+def fails_unedited(office, directory, case):
+    """Whether the same reading fails with the file as it was before."""
+    unedited = dict(case, after=case["before"])
     try:
-        office.within(lambda desktop: load(desktop, path).close(True))
-        return True
-    except Exception:
+        office.within(lambda desktop: read(desktop, directory, unedited))
         return False
+    except Exception:
+        return True
 
 
 def main(root):
@@ -255,7 +259,7 @@ def main(root):
         except Exception as error:
             line["error"] = f"{type(error).__name__}: {error}"[:200]
             # Whether the file was already beyond LibreOffice.
-            if not opens(office, path.parent / case["before"]):
+            if fails_unedited(office, path.parent, case):
                 line["before_too"] = True
         print(json.dumps(line), flush=True)
     kill(office.process)

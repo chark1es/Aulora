@@ -153,6 +153,8 @@ impl<'a> Resolver<'a> {
         home: Home,
         out: &mut Refs,
     ) -> Option<()> {
+        // Finding the arguments reads on through the formula.
+        self.spend(tokens.len() / 32)?;
         let arguments = formula::arguments(tokens, call)?;
         let Some(third) = arguments.get(2) else {
             return Some(());

@@ -66,7 +66,6 @@ pub(crate) struct Attribute<'a> {
 pub(crate) struct Node<'a> {
     pub ns: Ns,
     pub qname: &'a str,
-    pub parent: usize,
     /// From `<` to after the closing `>`.
     pub span: Range<usize>,
     /// Between the tags; empty at the end of a self-closing element.
@@ -78,6 +77,8 @@ pub(crate) struct Node<'a> {
     pub text: String,
     /// Holds a comment or a processing instruction, which new text would drop.
     pub marked: bool,
+    /// `xml:space="preserve"` as inherited here.
+    preserves: bool,
 }
 
 impl Node<'_> {
@@ -293,10 +294,17 @@ impl<'a> Builder<'a, '_> {
                 span,
             });
         }
+        let inherited = self
+            .open
+            .last()
+            .is_some_and(|&p| self.xml.nodes[p].preserves);
+        let space = attributes
+            .iter()
+            .find(|a| a.ns == Ns::Other && a.local == "space");
+        let preserves = space.map_or(inherited, |s| s.value == "preserve");
         Ok(Node {
             ns,
             qname,
-            parent: self.open.last().copied().unwrap_or(0),
             content: span.end..span.end,
             span,
             empty,
@@ -304,6 +312,7 @@ impl<'a> Builder<'a, '_> {
             children: Vec::new(),
             text: String::new(),
             marked: false,
+            preserves,
         })
     }
 
@@ -435,18 +444,8 @@ impl<'a> Xml<'a> {
             .map(|a| a.value.as_ref())
     }
 
-    /// `xml:space` as inherited by `node`.
-    pub fn preserves(&self, mut node: usize) -> bool {
-        loop {
-            let mut found = self.nodes[node].attributes.iter();
-            if let Some(space) = found.find(|a| a.local == "space" && a.ns == Ns::Other) {
-                return space.value == "preserve";
-            }
-            if node == 0 {
-                return false;
-            }
-            node = self.nodes[node].parent;
-        }
+    pub fn preserves(&self, node: usize) -> bool {
+        self.nodes[node].preserves
     }
 }
 

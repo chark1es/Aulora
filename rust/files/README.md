@@ -1,9 +1,13 @@
-# File revision log · M0d slice 1
+# File revision log and Office edits · M0d slices 1 and 2a
 
 The server's authoritative log for Office files and PDFs: concurrent saves,
 immutable encrypted objects, collection and restore. The specification is
 [Authoritative Office and PDF revisions][plan]. It is a library with no HTTP
 layer and no UI.
+
+The [`aulora-documents`](documents/src/lib.rs) crate makes
+[targeted edits to Word, Excel and PowerPoint files](#targeted-office-edits).
+PDF editing is not built.
 
 The owner authorised starting this server work before Checkpoint B
 ([decision of 23 December 2026][decision]). Checkpoint B stays open and nothing
@@ -27,10 +31,13 @@ test leaves both behind.
 export AULORA_FILES_DATABASE_URL=postgres://postgres:fixture@127.0.0.1:55433/postgres
 export AULORA_FILES_S3_ENDPOINT=http://127.0.0.1:59000
 export AULORA_FILES_S3_KEY_ID=fixture AULORA_FILES_S3_SECRET=fixture-secret
-cargo test --locked
-cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked --workspace
+cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo deny --config ../deny.toml check licenses
 ```
+
+Without `--workspace` Cargo tests only the log. `cargo test -p aulora-documents`
+needs no services.
 
 [The workflow](../../.github/workflows/rust-files.yml) has the pinned images and
 `docker run` lines.
@@ -292,15 +299,17 @@ inside the package without empty or dot segments. Its type is its `Override` in
 `[Content_Types].xml`, else the `Default` for its extension, compared without
 case; either declared twice is refused. That type must be the declared format's
 main type, which templates and macro-enabled files do not have. Each of the two
-parts must be one complete XML root, without a DTD. The check returns the main part's name, which the editors of
-slice 2 will need. It runs on a blocking thread, outside any transaction.
+parts must be one complete XML root, without a DTD. The check returns the main
+part's name, which the editors use. It runs on a blocking thread, outside any
+transaction. The ZIP reader, the OPC reading and this check live in
+`aulora-documents`, so that there is one of each.
 
 **It is not a decompression limit.** Only those two parts are inflated, each
 capped at 1 MiB. The other entries' sizes are only what the package declares,
 and their checksums are not read. Extra fields other than ZIP64, timestamps and
-whatever follows a data descriptor are not compared. **Slice 2 requirement:** every parser that
-opens a package must cap the actual bytes it inflates, per part and in total,
-not trust a declared size, and check each part's CRC.
+whatever follows a data descriptor are not compared. Every parser that opens a
+package must cap the actual bytes it inflates, per part and in total, not trust a
+declared size, and check each part's CRC. [The editors](#limits) do.
 
 ### Trying it on a corpus
 
@@ -311,7 +320,8 @@ type. Keep third-party files out of the repository.
 
 ```sh
 find "$corpus" -type f | grep -iE '\.(docx|docm|dotx|dotm|xlsx|xlsm|xltx|xltm|pptx|pptm|potx|potm|ppsx|ppsm|pdf)$' > /tmp/list
-AULORA_FILES_CORPUS=@/tmp/list cargo test --release --locked --lib corpus -- --ignored --nocapture
+AULORA_FILES_CORPUS=@/tmp/list cargo test --release --locked -p aulora-documents --lib \
+  print_verdicts -- --ignored --nocapture
 ```
 
 Result on 1,822 files: `test-data` of [Apache POI](https://github.com/apache/poi)
@@ -334,6 +344,191 @@ relationships and the content types found no valid document among the refused.
 Two accepted files are fuzzer cases with a bad checksum in a part this check
 does not inflate. Of the 31 packages that say LibreOffice wrote them, the one
 refused is `xlsx-corrupted.xlsx`.
+
+## Targeted Office edits
+
+`aulora-documents` takes a package's bytes and returns new ones. It has no
+database, network, clock or async code.
+
+```rust
+let document = Document::open(Format::Xlsx, &bytes, Limits::default())?;
+let outline = document.outline()?; // addresses and what each holds
+let applied = document.apply(&[edit])?; // bytes, changed, removed, stale_caches
+```
+
+**This is not an M0d pass.** Word, Excel and PowerPoint have not opened any of
+these files.
+
+### What an edit may do
+
+| Format | Edit | Address |
+| --- | --- | --- |
+| Word | Replace a range of one paragraph's text | Paragraph number in the body, tables included |
+| PowerPoint | The same, in a shape or table cell | Slide in presentation order, shape, paragraph |
+| Excel | Set a cell to a number, text, boolean, formula or nothing | Sheet name and cell |
+
+All edits in one call are made or none. Their addresses and guards refer to the
+file as it was. A text edit carries the **whole paragraph** the caller saw, which
+also guards an insertion, and a cell edit the value or formula. Offsets count
+Unicode scalar values; a tab, a break and anything that is not text count one
+each, the last read as U+FFFC. A refusal is one of a fixed set of messages and
+carries nothing from the file.
+
+### How a package is rewritten
+
+- Every entry that is not edited keeps its local header, compressed bytes, extra
+  fields and directory record; only offsets and the end records move. The
+  archive comment and a blank tail stay.
+- An edited entry keeps its name, place, time, attributes and method. It loses a
+  ZIP64 field and a data descriptor, since its sizes are now known.
+- Inside an edited part, byte ranges of the original XML are replaced. Nothing is
+  parsed and written out again. Names are matched by namespace, transitional or
+  strict.
+- Edits that change nothing return the original bytes.
+- Before returning, the result is opened again: type check, every untouched
+  entry's bytes compared, the changed set equal to the declared one, edited parts
+  parsed, and the outline equal to what the edits meant.
+
+### Word and PowerPoint
+
+New text goes into the run where the range starts, or the run before the point
+for an insertion; other runs only lose what the range covered. `w:t` gets
+`xml:space="preserve"` when the text has a blank at either end. **New text may
+not hold a tab or a line break**, which are elements of their own, or any
+character XML 1.0 cannot hold.
+
+A range may not cross a field, a tracked change (a formatting change included),
+a drawing, a note or comment reference, a tab or break, math or any element not
+understood, or a content control that is locked, data-bound or showing its
+placeholder. A Word document with tracked changes switched on or protection
+enforced is refused, as is a presentation with a modify password.
+
+Paragraphs inside text boxes and `mc:AlternateContent` have no address. Headers,
+footers, notes, comments, slide notes, layouts and masters cannot be edited.
+
+### Excel
+
+**Text is stored inline** (`t="inlineStr"`), so that setting one cell cannot
+change another that shares a string, and only sheet parts change. Text starting
+with `=` stays text; tabs and newlines are allowed, a carriage return is not. A
+new cell takes its row's or column's format. `dimension` is widened only if a
+value falls outside it.
+
+A new formula must parse, use only functions on a fixed list, and name only
+sheets and defined names the workbook has. Table and external references are
+refused.
+
+Refused: a cell hidden in a merge; a table's header, or a totals cell its
+definition sets; any cell of an array, data table or spill; the master of a
+shared formula; a pivot table's cells; a locked cell of a protected sheet; a
+workbook with a write-reservation password; values the file cannot hold.
+
+#### Stored results
+
+Every formula that depends on a changed cell loses its `<v>`, directly or
+through others, across sheets, ranges, whole rows and columns, spans of sheets,
+defined names and table references. Nothing is evaluated. A formula **whose
+inputs cannot be named** is taken to depend on every change: volatile functions,
+`INDIRECT`, `OFFSET`, external references, a `:` that joins anything but two
+corners, any function not on the list, and anything the reader does not
+understand. So is every formula left once `Limits::references` is spent. A table
+reference is narrowed to its columns, not its rows.
+Readers of where a dynamic array could spill to, and of an array range with
+cells the sheet does not list, are taken to depend as well.
+
+`fullCalcOnLoad` is not set, since the plan allows only the sheet parts to
+change. Charts and pivot caches that cover a changed cell keep their stored
+values and are listed in `stale_caches`.
+
+If a formula cell stops being one and the calculation chain lists it, the chain
+is removed with its relationship and content type, and Excel rebuilds it.
+
+**What a missing `<v>` does.**
+
+| Program | Behaviour | Status |
+| --- | --- | --- |
+| LibreOffice 26.8.2.2 | Computes the formula on load, even set never to recalculate | Seen: the budget reads 60 as loaded, while a copy that keeps the old `<v>` reads 50 |
+| Excel | May compute on load, or show an empty or zero result until a recalculation, depending on `calcPr` and the calculation mode | **Not verified.** Check in Excel on Windows, in automatic and manual mode, without pressing F9 |
+
+Excel's acceptance of an omitted calculation chain, of new formulas absent from
+it and of inline strings also needs that check.
+
+### Limits
+
+| `Limits` | Default |
+| --- | --- |
+| Package | 100 MiB |
+| Inflated, one part and all parts | 64 MiB, 256 MiB |
+| XML depth and elements parsed | 256, 3,000,000 |
+| Edits in a call | 10,000 |
+| Formula references followed | 500,000 |
+
+Inflation is capped on the bytes produced, and each part read is checked against
+its declared size and CRC. Parts not read are copied without being inflated. A
+DTD is refused, as is an element with over 1,024 attributes. Text copied into
+cells from shared strings and shared formulas is capped at the total limit. Edits
+times what each must pass over are bounded.
+
+A digitally signed package is refused. So is one whose "Unicode path" extra field
+renames an entry, since readers that follow it see another package; the log's
+type check still accepts it.
+
+### Independent checks
+
+The scripts beside [`run.sh`](documents/oracle/run.sh) share no code with the editor.
+
+- `compare.py` uses Python's standard library: raw entry bytes and attributes,
+  the set of changed parts, and that only text, the target cell and stored
+  results differ in the XML.
+- `run.sh` reads the files with LibreOffice in the `gotenberg/gotenberg` image,
+  pinned by digest, with no network, a read-only root, an unprivileged user and
+  bounded memory, CPU, processes and time. It recalculates each workbook and
+  reports any formula that kept a stored result which no longer matches.
+
+The image is a third party's and is used only to test; nothing ships it.
+
+To run them on the M0d edits:
+
+```sh
+export AULORA_DOCUMENTS_OUT=$(mktemp -d)
+cargo test --locked -p aulora-documents --test oracle -- --ignored
+python3 -I documents/oracle/compare.py "$AULORA_DOCUMENTS_OUT"
+documents/oracle/run.sh "$AULORA_DOCUMENTS_OUT" > /tmp/oracle.log
+python3 -I documents/oracle/verdict.py /tmp/oracle.log "$AULORA_DOCUMENTS_OUT"
+```
+
+With the services running, `cargo test --workspace` adds the ten committed
+revisions to the same directory.
+
+### Editing a corpus
+
+```sh
+AULORA_DOCUMENTS_OUT=$(mktemp -d) AULORA_FILES_CORPUS=@/tmp/list \
+  cargo test --release --locked -p aulora-documents --lib edit_the_corpus -- --ignored --nocapture
+```
+
+For each accepted Office file it checks that no edit returns the same bytes, sets
+the first target that takes an edit, and runs `compare.py`. `run.sh` then takes
+the same directory.
+
+CORPUS_RESULT
+
+### Invariants
+
+| What the test shows | Test (`documents/tests`) |
+| --- | --- |
+| The budget edit changes `sheet1.xml` and `sheet2.xml` only, by exactly the value and the lost result of `Summary!B2` | `plan::the_budget_…` |
+| Ten saves through the log: one new head each, no sibling, each committed download verified | `../tests/office.rs` |
+| One paragraph changes only `word/document.xml`, one title only `slide1.xml`, found by presentation order | `plan::one_paragraph_…`, `…one_title_…` |
+| Untouched entries keep bytes and attributes, with data descriptors, ZIP64, a comment and an unreferenced part | `package::untouched_entries_…` |
+| No change returns the original bytes; signed packages are refused | `package::an_edit_that_changes_nothing_…`, `…signed_…` |
+| Each limit applies; a part must match its size and CRC; a lying size does not raise the cap; doubtful XML is refused | `package::each_limit_…`, `…a_part_must_be_…`, `…a_bomb_…`, `…xml_that_could_…` |
+| Where new text goes, blanks, and prefixes, declaration and byte order mark left alone | `word::new_text_…`, `…blanks_…`, `…prefixes_…` |
+| Each thing a range may not cross, each protection, guard and address | `word::*`, `slides::*` |
+| Each way of referring to a cell drops or keeps the result; unknowns drop; shared and array formulas | `depend::*` |
+| How cells and rows are written, each cell refusal, the calculation chain | `cells::*` |
+| Random edits: only text or the target differs, dependents are exactly those a separate model finds, and the reverse edit restores the text or value | `property::*` |
+| Truncated, bit-flipped and mutated input and random formulas end in bounded time without a panic | `hostile::*` |
 
 ## Encryption
 
@@ -366,16 +561,20 @@ rotation. Errors carry no keys, plaintext or signed URLs, and nothing is logged.
 - **Workers.** Scheduled `expire`, `collect` and `sweep`; delivery of
   `file_jobs`; an alert for a backup left unfinished.
 - **Operations.** `begin_backup`/`finish_backup` around backups.
-- **Workspace.** Merge the lockfile, extend `rust/licenses/inventory.toml`, and
-  fold this crate's CI into the Rust workflow.
+- **Workspace.** Merge the lockfile, extend `rust/licenses/inventory.toml` (the
+  LibreOffice test image included), and fold this workspace's CI into the Rust
+  workflow.
 - **Load.** Move hashing and encryption to blocking threads. The type check is on
   one already.
 - **Later slices.** Link rows take position 5 in the lock order. Imports add the
-  `(link_id, drive_file_id, remote_revision_id)` deduplication. Package parsers
-  need their own decompression limits (see [Type check](#type-check)).
+  `(link_id, drive_file_id, remote_revision_id)` deduplication.
+- **Edits.** A route that reads the opened revision, applies edits off the async
+  threads and stages the result; a UI that shows refusals and `stale_caches`.
 
-## Limits of this slice
+## Limits of these slices
 
+- An edit holds the package, its parsed parts and the outline in memory: several
+  times the inflated size, more than a server should run many of at once.
 - Whole objects are held in memory to check, encrypt, verify and stream (100 MiB
   by default, about three copies at peak).
 - The 14-day epoch cap is not enforced (see above). Session expiry uses the

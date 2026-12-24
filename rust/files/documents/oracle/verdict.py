@@ -43,7 +43,7 @@ def main(output, root):
             )
     print(
         f"oracle: {len(cases)} cases, {len(failures)} failures, "
-        f"{skipped} that LibreOffice couldn't open before the edit either"
+        f"{skipped} that LibreOffice failed on before the edit too"
     )
     for failure in failures:
         print("  " + failure)

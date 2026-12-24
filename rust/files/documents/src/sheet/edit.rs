@@ -217,6 +217,15 @@ impl<'x> Loaded<'x, '_> {
         let sheets = self.book.sheets.iter().enumerate();
         let sheets: HashMap<String, usize> =
             sheets.map(|(i, s)| (s.name.to_lowercase(), i)).collect();
+        // Each edit looks through the sheet's own elements and column formats.
+        let wide = |g: &(Xml, Grid)| {
+            let columns = g.0.child(0, Ns::Sheet, "cols");
+            g.0.nodes[0].children.len() + columns.map_or(0, |c| g.0.nodes[c].children.len())
+        };
+        let widest = self.grids.iter().flatten().map(wide).max().unwrap_or(0);
+        if edits.len().saturating_mul(widest) > MAX_CHECKS {
+            return Err(Refusal("too many edits at once"));
+        }
         let (mut changes, mut seen) = (Vec::new(), BTreeSet::new());
         for edit in edits {
             let Edit::Cell(edit) = edit else {

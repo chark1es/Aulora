@@ -313,3 +313,23 @@ fn text_holding_a_comment_is_refused() {
     let why = "the text there holds markup that an edit would lose";
     assert_eq!(refused(&bytes, 0, 1, "x"), why);
 }
+
+#[test]
+fn locked_stretches_move_with_the_text_before_them() {
+    let inner = format!(
+        "{}<w:r><w:tab/></w:r>{}<w:r><w:br/></w:r>",
+        memo::run("ab"),
+        memo::run("cd")
+    );
+    let bytes = one(&inner);
+    let seen = paragraphs(&bytes)[0].text.clone();
+    let at = |start, end, new: &str| Edit::Word {
+        paragraph: 0,
+        change: change(&seen, start, end, new),
+    };
+    let done = apply(Format::Docx, &bytes, &[at(0, 1, "long "), at(3, 5, "")]).unwrap();
+    let after = &paragraphs(&done.bytes)[0];
+    assert_eq!(after.text, "long b\t\n");
+    let locked: Vec<_> = after.locked.iter().map(|l| (l.start, l.end)).collect();
+    assert_eq!(locked, [(6, 7), (7, 8)]);
+}

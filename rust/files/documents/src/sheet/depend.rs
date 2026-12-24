@@ -26,6 +26,61 @@ pub(crate) struct Stale {
     pub parts: Vec<String>,
 }
 
+/// Past this many, everything is taken to depend rather than compared with each.
+const MOST_REGIONS: usize = 64;
+
+/// Areas whose cells can change without being cells we can name: where a spill
+/// could reach, and array ranges with cells the sheet doesn't list.
+struct Regions(Vec<(usize, Rect)>);
+
+impl Regions {
+    fn find(grids: &[Option<&Grid>]) -> Result<Self, Refusal> {
+        let mut found = Vec::new();
+        for (sheet, grid) in grids.iter().enumerate() {
+            let Some(grid) = grid else { continue };
+            let mut listed: HashMap<usize, u64> = HashMap::new();
+            for owner in filled(grid)?.into_values() {
+                *listed.entry(owner).or_default() += 1;
+            }
+            for (index, cell) in grid.cells.iter().enumerate() {
+                let Some(formula) = &cell.formula else {
+                    continue;
+                };
+                let (Kind::Array(area) | Kind::Table(area)) = formula.kind else {
+                    continue;
+                };
+                let size =
+                    u64::from(area.bottom - area.top + 1) * u64::from(area.right - area.left + 1);
+                if formula.spills {
+                    let onward = Rect {
+                        bottom: address::MAX_ROW,
+                        right: address::MAX_COL,
+                        ..area
+                    };
+                    found.push((sheet, onward));
+                } else if listed.get(&index).copied().unwrap_or(0) < size {
+                    found.push((sheet, area));
+                }
+            }
+        }
+        Ok(Self(found))
+    }
+
+    /// `refs`, or None if they reach into one of these areas.
+    fn judge(&self, refs: Option<Vec<(usize, Rect)>>) -> Option<Vec<(usize, Rect)>> {
+        let reaches = |(sheet, area): &(usize, Rect)| {
+            self.0.iter().any(|(other, region)| {
+                sheet == other
+                    && area.top <= region.bottom
+                    && region.top <= area.bottom
+                    && area.left <= region.right
+                    && region.left <= area.right
+            })
+        };
+        refs.filter(|refs| self.0.len() <= MOST_REGIONS && !refs.iter().any(reaches))
+    }
+}
+
 /// A chart or pivot cache and the formulas saying what it covers.
 struct Consumer {
     part: String,
@@ -110,6 +165,7 @@ fn formulas(
     sheet: usize,
     grid: &Grid,
     set: &Set,
+    regions: &Regions,
 ) -> Result<(), Refusal> {
     let mut fills: HashMap<usize, Vec<usize>> = HashMap::new();
     for (cell, owner) in filled(grid)? {
@@ -127,6 +183,9 @@ fn formulas(
         let text = formula.text.as_deref().filter(|_| !table);
         let refs = text.and_then(|t| resolver.resolve(t, home));
         let fills = fills.get(&index).map_or(&[][..], Vec::as_slice);
+        // An array's own range is one of the regions; only others matter to it.
+        let own = matches!(formula.kind, Kind::Array(_));
+        let refs = if own { refs } else { regions.judge(refs) };
         graph.add(outputs(sheet, grid, cell, fills), refs);
     }
     Ok(())
@@ -165,15 +224,16 @@ pub(crate) fn stale(workbook: &Workbook, set: &Set) -> Result<Stale, Refusal> {
     let mut graph = Graph::new(points(&workbook.grids, set)?);
     let limit = parts.limits.references;
     let mut resolver = Resolver::new(book, &workbook.around.tables, limit);
+    let regions = Regions::find(&workbook.grids)?;
     for (sheet, grid) in workbook.grids.iter().enumerate() {
         if let Some(grid) = grid {
-            formulas(&mut graph, &mut resolver, sheet, grid, set)?;
+            formulas(&mut graph, &mut resolver, sheet, grid, set, &regions)?;
         }
     }
     for (&(sheet, row, col), formula) in set {
         if let Some(formula) = formula {
             let refs = resolver.resolve(formula, Some((sheet, row, col)));
-            graph.add(vec![(sheet, row, col)], refs);
+            graph.add(vec![(sheet, row, col)], regions.judge(refs));
         }
     }
     let cells = graph.readers.len();

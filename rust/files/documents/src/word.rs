@@ -239,11 +239,18 @@ pub(crate) fn plan(parts: &Parts, main: usize, edits: &[Edit]) -> Result<Option<
 /// by what the edits before it added or took away.
 pub(crate) fn relocked(runs: &Runs, text: String, changes: &[&TextChange]) -> crate::Paragraph {
     let mut paragraph = runs.paragraph();
+    let mut shifts: Vec<(usize, usize, usize)> = changes
+        .iter()
+        .map(|c| (c.end, c.text.chars().count(), c.end - c.start))
+        .collect();
+    shifts.sort_unstable();
+    // Both run forwards, so each change is counted once.
+    let (mut next, mut added, mut removed) = (0, 0, 0);
     for locked in &mut paragraph.locked {
-        let (mut added, mut removed) = (0, 0);
-        for change in changes.iter().filter(|c| c.end <= locked.start) {
-            added += change.text.chars().count();
-            removed += change.end - change.start;
+        while let Some(shift) = shifts.get(next).filter(|s| s.0 <= locked.start) {
+            added += shift.1;
+            removed += shift.2;
+            next += 1;
         }
         locked.start = locked.start + added - removed;
         locked.end = locked.end + added - removed;

@@ -123,6 +123,25 @@ fn element(row: u32, new: &New, p: &str) -> String {
     }
 }
 
+/// A row's stated column spans, merged so that few are left to look through.
+fn spans(stated: Option<&str>) -> Option<Vec<(u32, u32)>> {
+    let ends = stated?.split_whitespace().filter_map(|span| {
+        let (first, last) = span.split_once(':')?;
+        Some((first.parse().ok()?, last.parse().ok()?))
+    });
+    let mut ends: Vec<(u32, u32)> = ends.collect();
+    ends.sort_unstable();
+    ends.dedup_by(|next, last| {
+        let joined = next.0 <= last.1.saturating_add(1);
+        if joined {
+            last.1 = last.1.max(next.1);
+        }
+        joined
+    });
+    ends.truncate(64);
+    Some(ends)
+}
+
 /// Add cells to a row the sheet already has.
 fn into_row(
     xml: &Xml,
@@ -133,16 +152,11 @@ fn into_row(
 ) -> Result<(), Refusal> {
     let node = &xml.nodes[row.node];
     let cells = &grid.cells[row.cells.clone()];
-    let spans = xml.attribute(row.node, "spans");
+    let spans = spans(xml.attribute(row.node, "spans"));
     let outside = |col: u32| {
-        spans.is_some_and(|spans| {
-            let inside = spans.split_whitespace().any(|span| {
-                let ends = span.split_once(':');
-                let ends = ends.and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)));
-                ends.is_some_and(|(a, b): (u32, u32)| (a..=b).contains(&col))
-            });
-            !inside
-        })
+        spans
+            .as_ref()
+            .is_some_and(|spans| !spans.iter().any(|(a, b)| (*a..=*b).contains(&col)))
     };
     // The attribute is only a hint, and a wrong one is worse than none.
     if new.iter().any(|n| outside(n.col)) {
