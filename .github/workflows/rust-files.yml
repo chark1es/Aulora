@@ -1,0 +1,101 @@
+name: Rust file revision log
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "rust/files/**"
+      - "rust/server/**"
+      - "rust/crates/protocol/**"
+      - "rust/deny.toml"
+      - "rust/rust-toolchain.toml"
+      - ".github/workflows/rust-files.yml"
+  pull_request:
+    paths:
+      - "rust/files/**"
+      - "rust/server/**"
+      - "rust/crates/protocol/**"
+      - "rust/deny.toml"
+      - "rust/rust-toolchain.toml"
+      - ".github/workflows/rust-files.yml"
+  merge_group:
+  workflow_dispatch:
+
+concurrency:
+  group: rust-files-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      relevant: ${{ steps.paths.outputs.relevant }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: github.event_name == 'merge_group'
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: paths
+        env:
+          BASE: ${{ github.event.merge_group.base_sha }}
+          HEAD: ${{ github.event.merge_group.head_sha }}
+        run: |
+          relevant=true
+          if [[ "$GITHUB_EVENT_NAME" == merge_group ]]; then
+            files=$(git diff --name-only --no-renames "$BASE" "$HEAD" -- \
+              rust/files/ rust/server/ rust/crates/protocol/ rust/deny.toml \
+              rust/rust-toolchain.toml .github/workflows/rust-files.yml)
+            if [[ -z "$files" ]]; then relevant=false; fi
+          fi
+          echo "relevant=$relevant" >> "$GITHUB_OUTPUT"
+
+  files:
+    needs: changes
+    if: needs.changes.outputs.relevant == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      # Public test credentials for containers that live for this job only.
+      AULORA_FILES_DATABASE_URL: postgres://postgres:fixture@127.0.0.1:55433/postgres
+      AULORA_FILES_S3_ENDPOINT: http://127.0.0.1:59000
+      AULORA_FILES_S3_KEY_ID: fixture
+      AULORA_FILES_S3_SECRET: fixture-secret
+    defaults:
+      run:
+        working-directory: rust/files
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.0 --profile minimal --component clippy,rustfmt
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust/files
+      - name: Start Postgres and MinIO
+        run: |
+          docker run -d --name files-pg -p 127.0.0.1:55433:5432 -e POSTGRES_PASSWORD=fixture \
+            postgres:17.11@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f \
+            -c max_connections=500
+          docker run -d --name files-s3 -p 127.0.0.1:59000:9000 \
+            -e MINIO_ROOT_USER=fixture -e MINIO_ROOT_PASSWORD=fixture-secret --tmpfs /data:mode=1777 \
+            sourcemation/minio@sha256:538065d2dd0ef360fe3f22f25d2384e6bae9075b6d2603cb5587193bd73e6276 \
+            server /data
+          for _ in {1..60}; do
+            if docker exec files-pg pg_isready -h 127.0.0.1 -U postgres &&
+              curl -fsS "$AULORA_FILES_S3_ENDPOINT/minio/health/ready"; then exit 0; fi
+            sleep 1
+          done
+          docker logs files-pg
+          docker logs files-s3
+          exit 1
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-deny@0.22.3
+      - run: cargo deny --config ../deny.toml check licenses
