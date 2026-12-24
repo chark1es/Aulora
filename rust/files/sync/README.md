@@ -139,7 +139,7 @@ request, and digests are kept for ever.
 | --- | --- | --- |
 | `active`, with a notice | The last job paused: a deadline, a spent budget, a file that would not settle | A new save, a new change in Drive, or `retry` |
 | `blocked` | No pushes; pulls go on. Owed `interval` or `retirement`, or an ID contradiction | Needs step 4 (3b) |
-| `stopped` | Nothing moves: G8, divergence, lost access, the file gone or moved, content the log refuses, a changed audience | Only the audience case: `approve_audience` with the audience `status` showed, refused if it has changed since. A block from before comes back. G8 review and delivery are later slices |
+| `stopped` | Nothing moves: G8, divergence, lost access, the file gone or moved, content the log refuses, a changed audience | Only the audience case: `approve_audience` with the audience `status` showed an editor, refused if it has changed since. A block from before comes back. G8 review and delivery are later slices |
 
 Owed kinds: `interval`, `inspection` (after a suspected late completion),
 `retired_inspection`, `retirement`, `delivery` (the conflicted copy).

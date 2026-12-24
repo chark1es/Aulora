@@ -69,8 +69,13 @@ both!(a_changed_audience_waits_for_review, |shared| {
     let queued = world.push(U).await;
     stopped(&world, "audience").await;
     assert_eq!(world.fake.calls(Kind::StartUpload), 0);
-    let reviewed = world.status().await.audience;
+    let reviewed = world.status().await.audience.unwrap();
     let vera = world.base.actor("vera").await;
+    let seen = world.engine.status(&vera, &world.link).await.unwrap();
+    assert_eq!(
+        seen.audience, None,
+        "a viewer is not told who else reads it"
+    );
     let by_viewer = world
         .engine
         .approve_audience(&vera, &world.link, &reviewed)
@@ -88,7 +93,7 @@ both!(a_changed_audience_waits_for_review, |shared| {
         .await;
     assert!(stale.is_err(), "not the audience that was reviewed");
     stopped(&world, "audience").await;
-    let reviewed = world.status().await.audience;
+    let reviewed = world.status().await.audience.unwrap();
     world
         .engine
         .approve_audience(&world.mira, &world.link, &reviewed)
@@ -238,7 +243,7 @@ both!(an_approved_audience_does_not_lift_another_block, |shared| {
     world.clock.advance(61 * MINUTE);
     world.run().await;
     stopped(&world, "audience").await;
-    let reviewed = world.status().await.audience;
+    let reviewed = world.status().await.audience.unwrap();
     let engine = &world.engine;
     let link = &world.link;
     engine

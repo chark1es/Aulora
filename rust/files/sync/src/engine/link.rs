@@ -34,7 +34,8 @@ pub struct LinkStatus {
     pub reason: Option<String>,
     pub notice: Option<String>,
     /// Who reads and edits the file now, to be handed to `approve_audience`.
-    pub audience: String,
+    /// Only for those who may approve it: the file's editors.
+    pub audience: Option<String>,
     pub revision: i64,
     pub drive_revision: String,
     /// `(G7 | G8, detail)`.
@@ -379,7 +380,11 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         .bind(link)
         .fetch_all(&mut *db)
         .await?;
-        let audience = audience(&mut db, &found.file).await?;
+        let editor = super::access::can_export(&mut db, &found.file, &actor.member).await?;
+        let audience = match editor {
+            true => Some(audience(&mut db, &found.file).await?),
+            false => None,
+        };
         Ok(LinkStatus {
             audience,
             state: found.state,
