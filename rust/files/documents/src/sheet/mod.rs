@@ -11,7 +11,9 @@ mod grid;
 mod lexer;
 mod reference;
 mod resolve;
+mod structured;
 mod syntax;
+mod value;
 mod write;
 
 pub(crate) use edit::plan;
@@ -24,6 +26,19 @@ use crate::{Outline, Refusal, parts::Parts, xml::Xml};
 use grid::{Grid, Kind};
 use std::collections::BTreeMap;
 
+/// Whether text holds `_xHHHH_`, which Excel may read as one character.
+fn coded(text: &str) -> bool {
+    text.as_bytes().windows(7).any(starts_code)
+}
+
+/// Whether these bytes begin such a sequence.
+fn starts_code(bytes: &[u8]) -> bool {
+    bytes.len() >= 7
+        && bytes.starts_with(b"_x")
+        && bytes[2..6].iter().all(u8::is_ascii_hexdigit)
+        && bytes[6] == b'_'
+}
+
 /// What a cell is set to, or was seen to hold.
 #[derive(Clone, Debug, PartialEq)]
 pub enum CellContent {
@@ -33,6 +48,10 @@ pub enum CellContent {
     Bool(bool),
     /// Without the leading `=`.
     Formula(String),
+    /// A formula this editor can't state: a shared formula it can't work out
+    /// for this cell, a data table's, or one with no text. Such a cell can't be
+    /// edited.
+    Unreadable,
     /// Such as `#N/A`. It can be seen and replaced, not written.
     Error(String),
 }
@@ -104,8 +123,9 @@ fn shown(grid: &Grid, index: usize, filled: &BTreeMap<usize, usize>) -> Cell {
     let cell = &grid.cells[index];
     let (content, cached) = match &cell.formula {
         Some(formula) => {
-            let text = formula.text.clone().unwrap_or_default();
-            (CellContent::Formula(text), cell.value.clone())
+            let text = formula.text.clone();
+            let text = text.map_or(CellContent::Unreadable, CellContent::Formula);
+            (text, cell.value.clone())
         }
         None if filled.contains_key(&index) => (CellContent::Empty, cell.value.clone()),
         None => (cell.value.clone().unwrap_or(CellContent::Empty), None),

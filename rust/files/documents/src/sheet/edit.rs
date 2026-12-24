@@ -1,27 +1,25 @@
 //! Setting cells: what is refused, what changes, and what goes stale with it.
 
 use super::{
-    Cell, CellContent, CellEdit, LARGEST, SMALLEST, Sheet,
+    Cell, CellContent, CellEdit, Sheet,
     address::{self, Rect},
     book::{self, Around, Book},
     depend::{self, Set, Stale, Workbook},
-    describe, formula,
+    describe,
     graph::Point,
     grid::{Grid, Kind},
-    listed, reference,
+    listed,
     resolve::Resolver,
-    syntax,
+    value::{check_formula, check_value},
     write::{self, Added, New},
 };
 use crate::{
     Edit, Outline, Plan, Refusal,
     parts::Parts,
-    xml::{Ns, Splices, Xml, writable},
+    xml::{Ns, Splices, Xml},
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-const MAX_TEXT: usize = 32_767;
-const MAX_FORMULA: usize = 8_192;
 /// Edits times the areas each is checked against.
 const MAX_CHECKS: usize = 50_000_000;
 
@@ -70,66 +68,6 @@ fn inherited(xml: &Xml, grid: &Grid, row: u32, col: u32) -> u32 {
         ends.is_some_and(|(min, max)| (min..=max).contains(&col))
     });
     holds.and_then(|c| number(c, "style")).unwrap_or(0)
-}
-
-fn check_value(content: &CellContent) -> Result<(), Refusal> {
-    let storable = |text: &str| {
-        if text.chars().all(writable) && !text.contains('\r') {
-            Ok(())
-        } else {
-            Err(Refusal(
-                "the new text holds a character the file can't store",
-            ))
-        }
-    };
-    match content {
-        CellContent::Number(n) if !n.is_finite() => Err(Refusal("the number isn't finite")),
-        CellContent::Number(n) if *n != 0.0 && !(SMALLEST..=LARGEST).contains(&n.abs()) => {
-            Err(Refusal("the number is outside what Excel holds"))
-        }
-        CellContent::Text(text) if text.encode_utf16().count() > MAX_TEXT => {
-            Err(Refusal("the text is too long for a cell"))
-        }
-        CellContent::Formula(f) if f.len() > MAX_FORMULA => Err(Refusal("the formula is too long")),
-        CellContent::Text(text) | CellContent::Formula(text) => storable(text),
-        CellContent::Error(_) => Err(Refusal("an error value can't be written")),
-        _ => Ok(()),
-    }
-}
-
-/// A new formula must read cleanly and name only what the workbook has.
-fn check_formula(resolver: &Resolver, sheet: usize, text: &str) -> Result<(), Refusal> {
-    let unreadable = Refusal("the formula isn't valid");
-    let tokens = formula::tokens(text).ok_or(unreadable)?;
-    syntax::check(&tokens)?;
-    reference::check(&tokens)?;
-    let items = formula::scan(&tokens);
-    let unsupported = Refusal("the formula uses something this editor can't write");
-    for item in items.ok_or(unsupported)? {
-        let known = |name: &String| resolver.sheet(name).is_some();
-        match item {
-            formula::Item::Area(area) => {
-                let sheets = area.sheets.as_ref();
-                let found = sheets.is_none_or(|(a, b)| known(a) && b.as_ref().is_none_or(known));
-                if !found {
-                    return Err(Refusal(
-                        "the formula names a sheet the workbook doesn't have",
-                    ));
-                }
-            }
-            formula::Item::Name { sheet: named, name } => {
-                let scope = named.as_ref().map_or(Some(sheet), |n| resolver.sheet(n));
-                if !scope.is_some_and(|s| resolver.defines(s, &name)) {
-                    return Err(Refusal(
-                        "the formula uses a name the workbook doesn't define",
-                    ));
-                }
-            }
-            formula::Item::Table { .. } => return Err(unsupported),
-            formula::Item::Call { .. } => {}
-        }
-    }
-    Ok(())
 }
 
 impl<'x> Loaded<'x, '_> {
@@ -205,6 +143,9 @@ impl<'x> Loaded<'x, '_> {
             None => inherited(xml, grid, row, col),
         };
         let held = now[sheet].content(row, col);
+        if held == CellContent::Unreadable {
+            return Err(Refusal("the cell holds a formula this editor can't read"));
+        }
         if held != normal(&edit.seen) {
             return Err(Refusal("the cell changed since it was read"));
         }

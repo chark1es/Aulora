@@ -162,13 +162,15 @@ impl Reading<'_, '_> {
             .attribute(node, "si")
             .unwrap_or_default()
             .to_owned();
+        // An element with no text states no formula.
+        let stated = !text.trim().is_empty();
         let (kind, text) = match self.xml.attribute(node, "t") {
             Some("array") => (
                 Kind::Array(range.unwrap_or(Rect::cell(row, col))),
-                Some(text),
+                stated.then_some(text),
             ),
             Some("dataTable") => (Kind::Table(range.unwrap_or(Rect::cell(row, col))), None),
-            Some("shared") if !text.is_empty() => {
+            Some("shared") if stated => {
                 self.masters.insert(index, (text.clone(), row, col));
                 (Kind::Master, Some(text))
             }
@@ -188,7 +190,7 @@ impl Reading<'_, '_> {
                 });
                 (Kind::Shared, text)
             }
-            _ => (Kind::Plain, Some(text)),
+            _ => (Kind::Plain, stated.then_some(text)),
         };
         Formula {
             kind,

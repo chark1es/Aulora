@@ -76,7 +76,11 @@ pub fn uncached(bytes: &[u8]) -> Vec<String> {
     let mut found = Vec::new();
     for sheet in sheets(bytes) {
         for cell in sheet.cells {
-            if matches!(cell.content, CellContent::Formula(_)) && cell.cached.is_none() {
+            let formula = matches!(
+                cell.content,
+                CellContent::Formula(_) | CellContent::Unreadable
+            );
+            if formula && cell.cached.is_none() {
                 found.push(format!("{}!{}", sheet.name, cell.address));
             }
         }

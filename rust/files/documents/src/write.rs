@@ -168,12 +168,24 @@ fn bodies(bytes: &[u8], archive: &Archive, changes: &Changes) -> Result<Bodies, 
         let next = order.get(nth + 1).map(|&j| entries[j].local.start);
         let span = entries[i].local.start..next.unwrap_or(archive.directory.start);
         made.offsets[i] = made.out.len();
+        hidden(&bytes[entries[i].local.end..span.end], &entries[i])?;
         match changes.get(&i) {
             None => made.out.extend_from_slice(&bytes[span]),
             Some(change) => body(&mut made, bytes, &entries[i], (i, span), change)?,
         }
     }
     Ok(made)
+}
+
+/// A local header between two entries is an entry the directory doesn't list,
+/// which a reader walking the headers would show and an edit would carry on.
+fn hidden(after: &[u8], entry: &Entry) -> Result<(), Refusal> {
+    let rest = &after[descriptor(after, entry).unwrap_or(0)..];
+    if rest.windows(4).any(|w| w == b"PK\x03\x04") {
+        let why = "the package holds bytes that could be read as another entry";
+        return Err(Refusal(why));
+    }
+    Ok(())
 }
 
 /// Replace or drop one entry, keeping whatever stood between it and the next.

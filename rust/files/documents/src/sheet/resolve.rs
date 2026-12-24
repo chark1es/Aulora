@@ -5,9 +5,11 @@
 use super::{
     address::{MAX_COL, MAX_ROW, Rect},
     book::{Book, Table},
+    coded,
     formula::{self, Area, Item},
     functions,
     lexer::Token,
+    structured,
 };
 use std::{collections::HashMap, rc::Rc};
 
@@ -119,7 +121,7 @@ impl<'a> Resolver<'a> {
         self.memo.insert(index, None);
         let book = self.book;
         let name = &book.names[index];
-        if name.formula.len() > LONGEST {
+        if name.formula.len() > LONGEST || coded(&name.formula) {
             return None;
         }
         let tokens = formula::tokens(&name.formula)?;
@@ -234,7 +236,7 @@ impl<'a> Resolver<'a> {
     }
 
     pub fn resolve(&mut self, formula: &str, home: Home) -> Option<Refs> {
-        if self.left == 0 || formula.len() > LONGEST {
+        if self.left == 0 || formula.len() > LONGEST || coded(formula) {
             return None;
         }
         let tokens = formula::tokens(formula)?;
@@ -243,33 +245,22 @@ impl<'a> Resolver<'a> {
 }
 
 /// The columns a structured reference names, over all the table's rows. Rows
-/// are not narrowed: the whole table is never too little.
+/// are not narrowed: the whole table is never too little. Neither is it where a
+/// name could mean more than one column.
 fn columns(table: &Table, spec: &str) -> Rect {
-    let mut named = Vec::new();
-    let (mut inside, mut escaped) = (String::new(), false);
-    for c in spec.chars() {
-        match c {
-            _ if escaped => {
-                escaped = false;
-                inside.push(c);
-            }
-            '\'' => escaped = true,
-            '[' | ']' | ',' | ':' => named.push(std::mem::take(&mut inside)),
-            _ => inside.push(c),
-        }
-    }
-    let mut found = Vec::new();
-    for part in named {
-        let part = part.trim().trim_start_matches('@').to_lowercase();
-        if part.is_empty() || part.starts_with('#') {
-            continue;
-        }
-        let column = table.columns.iter().position(|c| c.to_lowercase() == part);
-        let Some(column) = column else {
-            return table.area;
-        };
-        found.push(table.area.left + column as u32);
-    }
+    let plain = |name: &str| name.trim().to_lowercase();
+    let only = |name: &String| {
+        let wanted = plain(name);
+        let listed = table.columns.iter().enumerate();
+        let mut found = listed.filter(|(_, column)| plain(column) == wanted);
+        let first = found.next()?.0 as u32;
+        found.next().is_none().then_some(table.area.left + first)
+    };
+    let named = structured::columns(spec);
+    let found = named.and_then(|names| names.iter().map(only).collect::<Option<Vec<u32>>>());
+    let Some(found) = found else {
+        return table.area;
+    };
     Rect {
         left: found.iter().copied().min().unwrap_or(table.area.left),
         right: found.iter().copied().max().unwrap_or(table.area.right),

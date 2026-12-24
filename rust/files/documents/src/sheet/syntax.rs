@@ -51,13 +51,14 @@ impl<'a> Check<'a> {
             "(" if self.wanting => self.open.push(Open::Group),
             ")" => self.close(last)?,
             "," => match self.open.last_mut() {
-                Some(Open::Call { commas, .. }) => {
+                // After an argument, or where one is left out.
+                Some(Open::Call { commas, .. }) if !self.wanting || matches!(last, "(" | ",") => {
                     *commas += 1;
                     self.wanting = true;
                 }
                 // A union of references, which counts as one argument.
                 Some(Open::Group) => return Err(UNSUPPORTED),
-                None => return Err(BAD),
+                _ => return Err(BAD),
             },
             "+" | "-" if self.wanting => {}
             "+" | "-" | "*" | "/" | "^" | "&" | "=" | "<>" | "<" | ">" | "<=" | ">=" | ":"

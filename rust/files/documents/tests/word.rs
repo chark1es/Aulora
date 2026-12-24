@@ -333,3 +333,51 @@ fn locked_stretches_move_with_the_text_before_them() {
     let locked: Vec<_> = after.locked.iter().map(|l| (l.start, l.end)).collect();
     assert_eq!(locked, [(6, 7), (7, 8)]);
 }
+
+/// `x:space` in a namespace of the document's own says nothing about blanks.
+#[test]
+fn only_the_xml_namespace_keeps_blanks() {
+    let bytes = one("<w:r><w:t x:space=\"preserve\">a </w:t></w:r>");
+    assert_eq!(paragraphs(&bytes)[0].text, "a");
+    let after = edited(&bytes, 0, 1, "b ");
+    assert!(
+        after.contains("<w:t xml:space=\"preserve\" x:space=\"preserve\">b </w:t>"),
+        "{after}"
+    );
+}
+
+#[test]
+fn content_controls_that_hold_more_than_free_text_are_locked() {
+    let w14 = "xmlns:w14=\"http://schemas.microsoft.com/office/word/2010/wordml\"";
+    let control = |properties: &str| {
+        let sdt = format!(
+            "<w:sdt><w:sdtPr>{properties}</w:sdtPr><w:sdtContent>{}</w:sdtContent></w:sdt>",
+            memo::run("b")
+        );
+        one(&format!("{}{sdt}", memo::run("a")))
+    };
+    let locked = [
+        (format!("<w14:checkbox {w14}/>"), "a checkbox"),
+        (format!("<w14:entityPicker {w14}/>"), "an entity picker"),
+        ("<w:dropDownList/>".into(), "a drop-down list"),
+        ("<w:comboBox/>".into(), "a combo box"),
+        ("<w:date/>".into(), "a date picker"),
+        ("<w:picture/>".into(), "a picture control"),
+        ("<w:citation/>".into(), "a citation"),
+        ("<w:bibliography/>".into(), "a bibliography"),
+        ("<w:equation/>".into(), "an equation"),
+        ("<w:group/>".into(), "a grouped region"),
+        ("<w:docPartObj/>".into(), "a building block"),
+        ("<w:docPartList/>".into(), "a building block"),
+    ];
+    for (properties, what) in locked {
+        let bytes = control(&properties);
+        let reason = paragraphs(&bytes)[0].locked.first().map(|l| l.reason);
+        let why = format!("the range crosses {what}");
+        assert_eq!(reason, Some(why.as_str()), "{properties}");
+        assert_eq!(refused(&bytes, 1, 2, "x"), why);
+    }
+    for free in ["<w:text/>", "<w:richText/>", ""] {
+        assert!(paragraphs(&control(free))[0].locked.is_empty(), "{free}");
+    }
+}

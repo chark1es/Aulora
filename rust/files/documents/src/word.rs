@@ -34,12 +34,16 @@ impl Walk<'_, '_> {
         }
     }
 
-    /// Why a content control's text can't be edited, if it can't.
+    /// Why a content control's text can't be edited, if it can't. Only plain
+    /// and rich text controls hold free text.
     fn control(&self, sdt: usize) -> Lock {
         let properties = self.xml.child(sdt, Ns::Word, "sdtPr")?;
         for node in self.xml.children(properties) {
+            let element = &self.xml.nodes[node];
+            if let Some(reason) = shaped(element.ns, element.local()) {
+                return Some(reason);
+            }
             match self.word(node) {
-                "dataBinding" => return Some("the text is bound to data stored elsewhere"),
                 "showingPlcHdr" => return Some("the text is a content control's placeholder"),
                 "lock"
                     if self
@@ -142,6 +146,26 @@ impl Walk<'_, '_> {
             lock: lock.or((self.fields > 0).then_some(FIELD)),
         }
     }
+}
+
+/// The reason a control's property gives for leaving its content alone: what
+/// it holds must match something the control records, or isn't typed at all.
+fn shaped(ns: Ns, name: &str) -> Lock {
+    Some(match (ns, name) {
+        (Ns::Word | Ns::Word15, "dataBinding") => "the text is bound to data stored elsewhere",
+        (Ns::Word14, "checkbox") => "the range crosses a checkbox",
+        (Ns::Word14, "entityPicker") => "the range crosses an entity picker",
+        (Ns::Word, "dropDownList") => "the range crosses a drop-down list",
+        (Ns::Word, "comboBox") => "the range crosses a combo box",
+        (Ns::Word, "date") => "the range crosses a date picker",
+        (Ns::Word, "picture") => "the range crosses a picture control",
+        (Ns::Word, "citation") => "the range crosses a citation",
+        (Ns::Word, "bibliography") => "the range crosses a bibliography",
+        (Ns::Word, "equation") => "the range crosses an equation",
+        (Ns::Word, "group") => "the range crosses a grouped region",
+        (Ns::Word, "docPartObj" | "docPartList") => "the range crosses a building block",
+        _ => return None,
+    })
 }
 
 fn paragraphs(xml: &Xml) -> Result<Vec<Runs>, Refusal> {

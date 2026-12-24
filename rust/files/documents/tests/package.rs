@@ -314,3 +314,45 @@ fn each_call_on_a_document_has_the_limits_to_itself() {
         }
     }
 }
+
+/// `bytes` with `extra` put in front of the second entry, offsets moved along.
+fn with_gap(bytes: &[u8], extra: &[u8]) -> Vec<u8> {
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let at = archive.by_index_raw(1).unwrap().header_start() as usize;
+    let mut made = [&bytes[..at], extra, &bytes[at..]].concat();
+    let end = made.len() - 22;
+    let add = |made: &mut Vec<u8>, field: usize| {
+        let value = u32::from_le_bytes(made[field..field + 4].try_into().unwrap());
+        if value as usize >= at {
+            let moved = value + extra.len() as u32;
+            made[field..field + 4].copy_from_slice(&moved.to_le_bytes());
+        }
+    };
+    add(&mut made, end + 16);
+    let mut record = u32::from_le_bytes(made[end + 16..end + 20].try_into().unwrap()) as usize;
+    while made[record..].starts_with(b"PK\x01\x02") {
+        add(&mut made, record + 42);
+        let length = |i: usize| usize::from(u16::from_le_bytes([made[i], made[i + 1]]));
+        record += 46 + length(record + 28) + length(record + 30) + length(record + 32);
+    }
+    made
+}
+
+/// An entry the directory doesn't list would survive an edit unseen.
+#[test]
+fn a_hidden_local_header_between_entries_refuses_an_edit() {
+    let plain = memo::memo();
+    let hidden = with_gap(&plain, b"PK\x03\x04 a second document");
+    let edit = word(&hidden, memo::TITLE, "plan", "goal");
+    let why = apply(Format::Docx, &hidden, std::slice::from_ref(&edit))
+        .unwrap_err()
+        .0;
+    assert_eq!(
+        why,
+        "the package holds bytes that could be read as another entry"
+    );
+    assert_eq!(apply(Format::Docx, &hidden, &[]).unwrap().bytes, hidden);
+    // Other bytes there are carried along.
+    let padded = with_gap(&plain, b"padding");
+    apply(Format::Docx, &padded, &[edit]).unwrap();
+}

@@ -7,7 +7,7 @@ use super::{
     filled,
     graph::{Graph, Point},
     grid::{Cell, Grid, Kind},
-    resolve::Resolver,
+    resolve::{Refs, Resolver},
 };
 use crate::{
     Refusal,
@@ -31,7 +31,7 @@ const MOST_REGIONS: usize = 64;
 
 /// Areas whose cells can change without being cells we can name: where a spill
 /// could reach, and array ranges with cells the sheet doesn't list.
-struct Regions(Vec<(usize, Rect)>);
+struct Regions(Vec<(Rect, Point)>);
 
 impl Regions {
     fn find(grids: &[Option<&Grid>]) -> Result<Self, Refusal> {
@@ -57,20 +57,23 @@ impl Regions {
                         right: address::MAX_COL,
                         ..area
                     };
-                    found.push((sheet, onward));
+                    found.push((onward, (sheet, cell.row, cell.col)));
                 } else if listed.get(&index).copied().unwrap_or(0) < size {
-                    found.push((sheet, area));
+                    found.push((area, (sheet, cell.row, cell.col)));
                 }
             }
         }
         Ok(Self(found))
     }
 
-    /// `refs`, or None if they reach into one of these areas.
-    fn judge(&self, refs: Option<Vec<(usize, Rect)>>) -> Option<Vec<(usize, Rect)>> {
+    /// `refs`, or None if they reach into one of these areas. An array
+    /// formula's own area, the one `own` names, is left out: its cells are what
+    /// it writes.
+    fn judge(&self, refs: Option<Refs>, own: Option<Point>) -> Option<Refs> {
         let reaches = |(sheet, area): &(usize, Rect)| {
-            self.0.iter().any(|(other, region)| {
-                sheet == other
+            self.0.iter().any(|(region, owner)| {
+                Some(*owner) != own
+                    && *sheet == owner.0
                     && area.top <= region.bottom
                     && region.top <= area.bottom
                     && area.left <= region.right
@@ -186,9 +189,7 @@ fn formulas(
         let text = text.filter(|_| !formula.spills);
         let refs = text.and_then(|t| resolver.resolve(t, home));
         let fills = fills.get(&index).map_or(&[][..], Vec::as_slice);
-        // An array's own range is one of the regions; only others matter to it.
-        let own = matches!(formula.kind, Kind::Array(_));
-        let refs = if own { refs } else { regions.judge(refs) };
+        let refs = regions.judge(refs, Some((sheet, cell.row, cell.col)));
         graph.add(outputs(sheet, grid, cell, fills), refs);
     }
     Ok(())
@@ -236,7 +237,7 @@ pub(crate) fn stale(workbook: &Workbook, set: &Set) -> Result<Stale, Refusal> {
     for (&(sheet, row, col), formula) in set {
         if let Some(formula) = formula {
             let refs = resolver.resolve(formula, Some((sheet, row, col)));
-            graph.add(vec![(sheet, row, col)], regions.judge(refs));
+            graph.add(vec![(sheet, row, col)], regions.judge(refs, None));
         }
     }
     let cells = graph.readers.len();
@@ -251,7 +252,7 @@ pub(crate) fn stale(workbook: &Workbook, set: &Set) -> Result<Stale, Refusal> {
                 all
             });
         }
-        graph.add(Vec::new(), regions.judge(refs));
+        graph.add(Vec::new(), regions.judge(refs, None));
     }
     graph.run(&set.keys().copied().collect::<Vec<_>>());
     let mut stale = Stale::default();

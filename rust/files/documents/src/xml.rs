@@ -27,6 +27,10 @@ pub(crate) enum Ns {
     Link,
     Rel,
     Compatibility,
+    /// The `xml:` prefix's own namespace.
+    Xml,
+    Word14,
+    Word15,
     Other,
 }
 
@@ -38,6 +42,9 @@ fn namespace(uri: &str) -> Ns {
     };
     match uri {
         "" => Ns::None,
+        "http://www.w3.org/XML/1998/namespace" => Ns::Xml,
+        "http://schemas.microsoft.com/office/word/2010/wordml" => Ns::Word14,
+        "http://schemas.microsoft.com/office/word/2012/wordml" => Ns::Word15,
         _ if known("wordprocessingml/2006/main", "wordprocessingml/main") => Ns::Word,
         _ if known("drawingml/2006/main", "drawingml/main") => Ns::Drawing,
         _ if known("presentationml/2006/main", "presentationml/main") => Ns::Slide,
@@ -109,7 +116,7 @@ impl<'a> Scopes<'a> {
     fn resolve(&self, qname: &'a str, attribute: bool) -> Result<(Ns, &'a str), Refusal> {
         let (prefix, local) = qname.split_once(':').unwrap_or(("", qname));
         if prefix == "xml" {
-            return Ok((Ns::Other, local));
+            return Ok((Ns::Xml, local));
         }
         if attribute && prefix.is_empty() {
             return Ok((Ns::None, local));
@@ -300,7 +307,7 @@ impl<'a> Builder<'a, '_> {
             .is_some_and(|&p| self.xml.nodes[p].preserves);
         let space = attributes
             .iter()
-            .find(|a| a.ns == Ns::Other && a.local == "space");
+            .find(|a| a.ns == Ns::Xml && a.local == "space");
         let preserves = space.map_or(inherited, |s| s.value == "preserve");
         Ok(Node {
             ns,

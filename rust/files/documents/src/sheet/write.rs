@@ -3,6 +3,7 @@
 use super::{
     CellContent, address,
     grid::{Grid, ORDER, Row},
+    starts_code,
 };
 use crate::{
     Refusal,
@@ -15,15 +16,9 @@ const VALUE_ATTRIBUTES: [&str; 4] = ["t", "cm", "vm", "ph"];
 
 /// Excel reads `_xHHHH_` as a character, so a literal one has its `_` escaped.
 fn literal(text: &str) -> String {
-    let coded = |rest: &[u8]| {
-        rest.len() >= 7
-            && rest.starts_with(b"_x")
-            && rest[2..6].iter().all(u8::is_ascii_hexdigit)
-            && rest[6] == b'_'
-    };
     let mut made = String::with_capacity(text.len());
     for (at, c) in text.char_indices() {
-        if coded(&text.as_bytes()[at..]) {
+        if starts_code(&text.as_bytes()[at..]) {
             made.push_str("_x005F_");
         } else {
             made.push(c);
@@ -58,7 +53,9 @@ fn body(content: &CellContent, p: &str) -> (Option<&'static str>, String) {
             let inner = format!("<{p}is><{p}t{space}>{text}</{p}t></{p}is>");
             (Some("inlineStr"), inner)
         }
-        CellContent::Empty | CellContent::Error(_) => (None, String::new()),
+        CellContent::Empty | CellContent::Unreadable | CellContent::Error(_) => {
+            (None, String::new())
+        }
     }
 }
 

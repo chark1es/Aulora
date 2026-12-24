@@ -81,8 +81,6 @@ pub(crate) struct Area {
     pub sheets: Option<(String, Option<String>)>,
     pub from: Corner,
     pub to: Corner,
-    /// The corners' places in the formula.
-    spans: [Option<Range<usize>>; 2],
 }
 
 impl Area {
@@ -188,7 +186,7 @@ impl<'a> Scan<'a> {
         Some(None)
     }
 
-    fn corner(&self, ahead: usize) -> Option<(Corner, Range<usize>)> {
+    fn corner(&self, ahead: usize) -> Option<Corner> {
         let token = self.peek(ahead)?;
         if !matches!(token.kind, Kind::Word | Kind::Number) {
             return None;
@@ -197,21 +195,19 @@ impl<'a> Scan<'a> {
         if self.punct(ahead + 1, "(") || self.punct(ahead + 1, "!") {
             return None;
         }
-        let corner = Corner::parse(token.text)?;
-        Some((corner, token.at..token.at + token.text.len()))
+        Corner::parse(token.text)
     }
 
     /// A cell, or two corners of the same shape.
     fn area(&mut self, sheets: &Sheets) -> Option<Area> {
-        let (from, first) = self.corner(0)?;
+        let from = self.corner(0)?;
         let second = self.punct(1, ":").then(|| self.corner(2)).flatten();
-        if let Some((to, second)) = second.filter(|(to, _)| to.same_shape(&from)) {
+        if let Some(to) = second.filter(|to| to.same_shape(&from)) {
             self.at += 3;
             return Some(Area {
                 sheets: sheets.clone(),
                 from,
                 to,
-                spans: [Some(first), Some(second)],
             });
         }
         // A lone column or row is a name or a number, not a reference.
@@ -221,7 +217,6 @@ impl<'a> Scan<'a> {
                 sheets: sheets.clone(),
                 from,
                 to: from,
-                spans: [Some(first), None],
             }
         })
     }
@@ -339,26 +334,59 @@ pub(crate) fn arguments(tokens: &[Token], name: usize) -> Option<Vec<Range<usize
     None
 }
 
+/// Whether the token at `at` names a sheet, a function or a table, however much
+/// it looks like a cell.
+fn naming(tokens: &[Token], at: usize) -> bool {
+    let token = &tokens[at];
+    let text = |i: usize| tokens.get(i).map_or("", |t| t.text);
+    let applied = tokens.get(at + 1).is_some_and(|next| {
+        let adjoins = token.at + token.text.len() == next.at;
+        adjoins && (next.text == "(" || next.kind == Kind::Bracket)
+    });
+    // `Sheet!`, or either end of `First:Last!`.
+    let sheet = text(at + 1) == "!" || (text(at + 1) == ":" && text(at + 3) == "!");
+    applied || sheet
+}
+
+/// The corner written at `at`, if a reference's.
+fn referred(tokens: &[Token], at: usize) -> Option<Corner> {
+    let token = tokens.get(at)?;
+    let worded = matches!(token.kind, Kind::Word | Kind::Number);
+    Corner::parse(token.text).filter(|_| worded && !naming(tokens, at))
+}
+
+/// The corners of the reference starting at `at`, with where each stands, and
+/// the next place to look. A lone column or row is a name or a number.
+fn reference(tokens: &[Token], at: usize) -> (Vec<(usize, Corner)>, usize) {
+    let Some(corner) = referred(tokens, at) else {
+        return (Vec::new(), at + 1);
+    };
+    let colon = tokens.get(at + 1).is_some_and(|t| t.text == ":");
+    let other = colon.then(|| referred(tokens, at + 2)).flatten();
+    match other.filter(|other| other.same_shape(&corner)) {
+        Some(other) => (vec![(at, corner), (at + 2, other)], at + 3),
+        None if corner.is_cell() => (vec![(at, corner)], at + 1),
+        None => (Vec::new(), at + 1),
+    }
+}
+
 /// The master's formula as the cell `rows` down and `cols` across holds it.
+/// Only the corners of references move, so whatever stands around them is
+/// copied, understood or not.
 pub(crate) fn translate(formula: &str, rows: i64, cols: i64) -> Option<String> {
     let tokens = tokens(formula)?;
-    let mut spans = Vec::new();
-    for item in scan(&tokens)? {
-        if let Item::Area(area) = item {
-            for (corner, span) in [area.from, area.to].iter().zip(area.spans) {
-                let Some(span) = span else { continue };
-                let made = corner.shifted(rows, cols);
-                spans.push((span, made.unwrap_or_else(|| "#REF!".to_owned())));
-            }
+    let (mut made, mut copied, mut at) = (String::new(), 0, 0);
+    while at < tokens.len() {
+        let (corners, next) = reference(&tokens, at);
+        for (place, corner) in corners {
+            let token = &tokens[place];
+            made.push_str(formula.get(copied..token.at)?);
+            let moved = corner.shifted(rows, cols);
+            made.push_str(&moved.unwrap_or_else(|| "#REF!".to_owned()));
+            copied = token.at + token.text.len();
         }
+        at = next;
     }
-    spans.sort_by_key(|(span, _)| span.start);
-    let (mut made, mut at) = (String::new(), 0);
-    for (span, with) in spans {
-        made.push_str(formula.get(at..span.start)?);
-        made.push_str(&with);
-        at = span.end;
-    }
-    made.push_str(&formula[at..]);
+    made.push_str(&formula[copied..]);
     Some(made)
 }

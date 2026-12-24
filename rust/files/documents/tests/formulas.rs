@@ -306,3 +306,103 @@ fn a_call_gives_a_reference_only_if_all_its_results_do() {
     }
     assert_eq!(verdict(&bytes, "ROWS({1;2})+COLUMNS(A1*1)"), None);
 }
+
+const INVALID: &str = "the formula isn't valid";
+
+#[test]
+fn a_comma_follows_only_a_complete_argument_or_none() {
+    let bad = [
+        "SUM(1+,2)",
+        "IF(A1*,4,5)",
+        "SUM(-,1)",
+        "SUM(A1&,1)",
+        "SUM(1,2<,3)",
+    ];
+    assert_eq!(wrong(&bad, Some(INVALID)), Vec::<String>::new());
+    let good = ["IF(A1,,5)", "IF(,4,5)", "SUM(1%,-2,)"];
+    assert_eq!(wrong(&good, None), Vec::<String>::new());
+}
+
+/// Every pair of neighbours, at the top, in a call and in parentheses, judged
+/// against what may stand before and after each.
+#[test]
+fn every_pair_of_neighbouring_tokens_is_judged() {
+    let tokens = ["1", "+", "*", "%", ",", "(", ")"];
+    let bytes = named();
+    let mut mistaken = Vec::new();
+    for (open, close) in [("", ""), ("SUM(", ")"), ("(", ")")] {
+        for first in tokens {
+            for second in tokens {
+                let text = format!("{open}1+{first}{second}{close}");
+                let wanted = expected(&text);
+                if (verdict(&bytes, &text).is_none()) != wanted {
+                    mistaken.push(format!("{text}: should be {wanted}"));
+                }
+            }
+        }
+    }
+    assert_eq!(mistaken, Vec::<String>::new());
+}
+
+/// A reading of these few tokens by recursive descent, sharing nothing with the
+/// state machine it judges.
+fn expected(text: &str) -> bool {
+    let chars: Vec<char> = text.strip_prefix("SUM").unwrap_or(text).chars().collect();
+    let call = text.starts_with("SUM(");
+    let mut at = 0;
+    let parsed = if call {
+        arguments(&chars, &mut at)
+    } else {
+        expression(&chars, &mut at)
+    };
+    parsed && at == chars.len()
+}
+
+fn expression(chars: &[char], at: &mut usize) -> bool {
+    loop {
+        while matches!(chars.get(*at), Some('+')) {
+            *at += 1;
+        }
+        match chars.get(*at) {
+            // Digits side by side are one number.
+            Some('1') => {
+                while chars.get(*at) == Some(&'1') {
+                    *at += 1;
+                }
+            }
+            Some('(') => {
+                *at += 1;
+                if !expression(chars, at) || chars.get(*at) != Some(&')') {
+                    return false;
+                }
+                *at += 1;
+            }
+            _ => return false,
+        }
+        while chars.get(*at) == Some(&'%') {
+            *at += 1;
+        }
+        if !matches!(chars.get(*at), Some('+' | '*')) {
+            return true;
+        }
+        *at += 1;
+    }
+}
+
+/// `(` then arguments, each an expression or nothing, then `)`.
+fn arguments(chars: &[char], at: &mut usize) -> bool {
+    *at += 1;
+    loop {
+        if !matches!(chars.get(*at), Some(',' | ')')) && !expression(chars, at) {
+            return false;
+        }
+        match chars.get(*at) {
+            Some(',') => *at += 1,
+            Some(')') => {
+                *at += 1;
+                return true;
+            }
+            _ => return false,
+        }
+    }
+}

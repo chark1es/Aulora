@@ -171,7 +171,7 @@ fn table(parts: &Parts, part: usize, sheet: usize) -> Result<Table, Refusal> {
     let name = xml.attribute(0, "displayName").or(xml.attribute(0, "name"));
     let columns = xml.child(0, Ns::Sheet, "tableColumns");
     let columns: Vec<usize> = columns.into_iter().flat_map(|c| xml.children(c)).collect();
-    let named = |&c: &usize| xml.attribute(c, "name").unwrap_or_default().to_owned();
+    let named = |&c: &usize| grid::unescape(xml.attribute(c, "name").unwrap_or_default());
     let totalled = |&c: &usize| {
         ["totalsRowLabel", "totalsRowFunction"]
             .iter()

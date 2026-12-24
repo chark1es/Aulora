@@ -3,7 +3,7 @@
 
 use crate::{
     Refusal,
-    xml::{Splices, Xml, escape, writable},
+    xml::{Ns, Splices, Xml, escape, writable},
 };
 use std::collections::BTreeMap;
 
@@ -256,8 +256,7 @@ pub(crate) fn write(
         ));
     }
     if blanks && text.trim_matches([' ', '\t', '\r', '\n']) != text && !xml.preserves(node) {
-        let mut attributes = element.attributes.iter();
-        let space = attributes.find(|a| xml.source[a.span.clone()].trim().starts_with("xml:space"));
+        let space = xml.find_attribute(node, Ns::Xml, "space");
         let after_name = element.span.start + 1 + element.qname.len();
         let span = space.map_or(after_name..after_name, |a| a.span.clone());
         splices.replace(span, " xml:space=\"preserve\"");
