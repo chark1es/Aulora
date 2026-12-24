@@ -1,0 +1,368 @@
+//! The invariants, judged from the fake's true history against what the engine
+//! recorded. The engine never reads that history.
+
+use super::{World, Writer, fake::Write};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+type Check = Result<(), String>;
+
+macro_rules! ensure {
+    ($holds:expr, $($why:tt)*) => {
+        if !$holds {
+            return Err(format!($($why)*));
+        }
+    };
+}
+
+/// What the engine recorded for one link.
+struct Records {
+    state: String,
+    reason: Option<String>,
+    notice: Option<String>,
+    pair_revision: i64,
+    pair_drive: String,
+    /// Drive revision to the Aulora revision holding its bytes.
+    imports: HashMap<String, i64>,
+    attributed: HashMap<String, String>,
+    owed_intervals: HashSet<String>,
+    /// The details of everything owed.
+    owed: Vec<String>,
+    gaps: i64,
+    annotated: HashSet<String>,
+    sessions: HashMap<String, String>,
+    /// Aulora revision to (digest, whether its bytes are kept).
+    revisions: HashMap<i64, (Vec<u8>, bool)>,
+}
+
+async fn records(world: &World) -> Records {
+    let (state, reason, notice, pair_revision, pair_drive) = link_row(world).await;
+    Records {
+        state,
+        reason,
+        notice,
+        pair_revision,
+        pair_drive,
+        imports: pairs(
+            world,
+            "SELECT remote_revision_id,revision_id FROM drive_imports WHERE link_id=$1",
+        )
+        .await,
+        attributed: pairs(
+            world,
+            "SELECT revision_id,attributed_to FROM drive_revisions
+             WHERE link_id=$1 AND attributed_to IS NOT NULL",
+        )
+        .await,
+        owed_intervals: ids(
+            world,
+            "SELECT subject FROM drive_owed WHERE link_id=$1 AND kind='interval'",
+        )
+        .await,
+        owed: world
+            .texts("SELECT detail FROM drive_owed WHERE link_id=$1")
+            .await,
+        gaps: world
+            .count("SELECT count(*) FROM drive_gaps WHERE link_id=$1")
+            .await,
+        annotated: ids(
+            world,
+            "SELECT revision_id FROM drive_revisions
+             WHERE link_id=$1 AND annotation IS NOT NULL",
+        )
+        .await,
+        sessions: pairs(
+            world,
+            "SELECT id,operation FROM drive_sessions WHERE link_id=$1",
+        )
+        .await,
+        revisions: kept(world).await,
+    }
+}
+
+/// Every Aulora revision of the file, with whether its bytes are kept.
+async fn kept(world: &World) -> HashMap<i64, (Vec<u8>, bool)> {
+    let rows: Vec<(i64, Vec<u8>, bool)> = sqlx::query_as(
+        "SELECT v.id, v.digest, EXISTS (SELECT FROM object_refs r WHERE r.revision_id=v.id)
+         FROM revisions v WHERE v.file_id=$1",
+    )
+    .bind(&world.file)
+    .fetch_all(&world.base.pool)
+    .await
+    .unwrap();
+    rows.into_iter().map(|(i, d, k)| (i, (d, k))).collect()
+}
+
+async fn ids(world: &World, query: &str) -> HashSet<String> {
+    world.texts(query).await.into_iter().collect()
+}
+
+type LinkRow = (String, Option<String>, Option<String>, i64, String);
+
+async fn link_row(world: &World) -> LinkRow {
+    sqlx::query_as(
+        "SELECT status,reason,notice,pair_revision,pair_drive_revision FROM drive_links
+         WHERE id=$1",
+    )
+    .bind(&world.link)
+    .fetch_one(&world.base.pool)
+    .await
+    .unwrap()
+}
+
+/// Two columns of the link's rows, by the first.
+async fn pairs<T>(world: &World, query: &str) -> HashMap<String, T>
+where
+    T: for<'r> sqlx::Decode<'r, sqlx::Postgres> + sqlx::Type<sqlx::Postgres> + Send + Unpin,
+{
+    let rows: Vec<(String, T)> = sqlx::query_as(query)
+        .bind(&world.link)
+        .fetch_all(&world.base.pool)
+        .await
+        .unwrap();
+    rows.into_iter().collect()
+}
+
+impl Records {
+    /// Whether anything durable covers another writer's revision.
+    fn says(&self, revision: &str, operation: &str) -> bool {
+        self.imports.contains_key(revision)
+            || self.owed_intervals.contains(operation)
+            || self.owed.iter().any(|d| d.contains(revision))
+            || (self.gaps > 0 && self.state != "active")
+    }
+}
+
+fn sha(bytes: &[u8]) -> Vec<u8> {
+    Sha256::digest(bytes).to_vec()
+}
+
+/// 1: no Aulora revision is lost or changed, and no Drive edit goes under
+/// Aulora's write without a record.
+async fn revisions_kept(world: &World, records: &Records) -> Check {
+    for (id, (_, kept)) in &records.revisions {
+        ensure!(*kept, "revision {id} lost its bytes");
+    }
+    for id in records.revisions.keys() {
+        let bytes = world.bytes(*id).await;
+        let digest = &records.revisions[id].0;
+        ensure!(sha(&bytes) == *digest, "revision {id} changed");
+    }
+    Ok(())
+}
+
+async fn base_of(world: &World, operation: &str) -> String {
+    sqlx::query_scalar("SELECT base_drive_revision FROM drive_pushes WHERE operation=$1")
+        .bind(operation)
+        .fetch_one(&world.base.pool)
+        .await
+        .unwrap()
+}
+
+/// The file's writes as they happened, and what Aulora was shown of them.
+fn truth(world: &World) -> (Vec<Write>, BTreeSet<String>) {
+    let state = world.fake.state();
+    let own = state.history.iter().filter(|w| w.file == world.drive_file);
+    (own.cloned().collect(), state.disclosed.clone())
+}
+
+async fn nothing_lost(world: &World, records: &Records) -> Check {
+    // A commit Aulora did not see through the protocol (A6, L5) is covered
+    // while a watch is open: retirement must capture or gap the interval.
+    let watched = world
+        .count("SELECT count(*) FROM drive_sessions WHERE link_id=$1 AND NOT retired")
+        .await
+        > 0;
+    let irregular = world.fake.state().irregular.clone();
+    let (history, disclosed) = truth(world);
+    for (at, write) in history.iter().enumerate() {
+        let Writer::Aulora(session) = &write.writer else {
+            continue;
+        };
+        let operation = records.sessions.get(session);
+        let Some(operation) = operation else {
+            return Err(format!("a write through an unknown session {session}"));
+        };
+        let base = base_of(world, operation).await;
+        let base_at = history.iter().position(|w| w.revision == base);
+        let from = base_at.ok_or("a push whose base was never head")? + 1;
+        // Everyone else's writes between P and Aulora's own.
+        for other in &history[from..at.max(from)] {
+            if matches!(other.writer, Writer::Aulora(_)) {
+                continue;
+            }
+            // Never shown to Aulora at all: the disclosed residual (I19).
+            if !disclosed.contains(&other.revision) {
+                continue;
+            }
+            let covered = watched && irregular.contains(&write.revision);
+            let said = covered || records.says(&other.revision, operation);
+            if !said && std::env::var("SIM_SEED").is_ok() {
+                dump(world).await;
+            }
+            ensure!(
+                said,
+                "{} was displaced by {} with no record",
+                other.revision,
+                write.revision
+            );
+        }
+    }
+    Ok(())
+}
+
+/// 2: the pair only names bytes that were head on Drive and a revision with the
+/// same digest. 4: an import happens once and holds those bytes.
+fn pair_and_imports(world: &World, records: &Records) -> Check {
+    let pairs = [(records.pair_drive.clone(), records.pair_revision)];
+    let imports = records.imports.iter().map(|(d, a)| (d.clone(), *a));
+    for (drive, aulora) in pairs.into_iter().chain(imports) {
+        let was_head = world
+            .fake
+            .state()
+            .history
+            .iter()
+            .any(|w| w.revision == drive);
+        ensure!(was_head, "{drive} was never head on Drive");
+        let bytes = world.fake.bytes_of(&world.drive_file, &drive);
+        let digest = &records.revisions[&aulora].0;
+        ensure!(sha(&bytes) == *digest, "{drive} is not revision {aulora}");
+    }
+    ensure!(
+        records.imports.contains_key(&records.pair_drive),
+        "the pair's Drive revision is not recorded as held"
+    );
+    Ok(())
+}
+
+/// 3: whatever was accepted as U was really written by that push's session.
+/// 4: a push never carries an import back, and sends each save at most once.
+async fn proofs_and_echoes(world: &World, records: &Records) -> Check {
+    let writes = world.fake.aulora_writes(&world.drive_file);
+    let (disclosed, irregular) = {
+        let state = world.fake.state();
+        (state.disclosed.clone(), state.irregular.clone())
+    };
+    let mut carried = HashSet::new();
+    for write in &writes {
+        let Writer::Aulora(session) = &write.writer else {
+            continue;
+        };
+        let (queued, imported): (i64, bool) = sqlx::query_as(
+            "SELECT p.queued_revision, EXISTS (SELECT FROM revisions v
+               WHERE v.id=p.queued_revision AND v.save_id LIKE 'sync:%')
+             FROM drive_pushes p JOIN drive_sessions s ON s.operation=p.operation WHERE s.id=$1",
+        )
+        .bind(session)
+        .fetch_one(&world.base.pool)
+        .await
+        .unwrap();
+        ensure!(!imported, "an import was pushed back as an echo");
+        if !irregular.contains(&write.revision) {
+            ensure!(carried.insert(queued), "save {queued} was committed twice");
+        } else if disclosed.contains(&write.revision) && records.state == "active" {
+            // A late completion that Aulora was shown is never silent (L1, L4).
+            let noted = records.attributed.contains_key(&write.revision)
+                || records.gaps > 0
+                || records.annotated.contains(&write.revision);
+            ensure!(noted, "late completion {} went unnoticed", write.revision);
+        }
+    }
+    for (revision, operation) in &records.attributed {
+        let written = writes.iter().any(|w| {
+            matches!(&w.writer, Writer::Aulora(s) if records.sessions.get(s) == Some(operation))
+                && w.revision == *revision
+        });
+        // Naming another writer's identical upload while U was never shown
+        // cannot be detected (K11, I19).
+        let residual = writes.iter().any(|w| {
+            matches!(&w.writer, Writer::Aulora(s) if records.sessions.get(s) == Some(operation))
+                && !disclosed.contains(&w.revision)
+        });
+        ensure!(
+            written || residual,
+            "{revision} was accepted as U without being it"
+        );
+    }
+    Ok(())
+}
+
+/// 5: sync went on or stopped visibly. 6: no call outside the plan, and no job
+/// over its budget.
+async fn went_on_or_said_why(world: &World, records: &Records) -> Check {
+    let violations = world.fake.violations();
+    ensure!(violations.is_empty(), "forbidden calls: {violations:?}");
+    let over = world
+        .count(
+            "SELECT count(*) FROM drive_jobs WHERE link_id=$1
+             AND (retries>5 OR post_retries>2 OR probe_retries>5 OR
+                  (kind='push' AND retries+post_retries>5))",
+        )
+        .await;
+    ensure!(over == 0, "a job drew more retries than its budget");
+    if records.state != "active" {
+        ensure!(records.reason.is_some(), "stopped without a reason");
+        return Ok(());
+    }
+    // Whatever is due, the scheduler has to see it.
+    world.engine.schedule().await.unwrap();
+    let waiting = world
+        .count("SELECT count(*) FROM drive_jobs WHERE link_id=$1 AND state='queued'")
+        .await;
+    if waiting > 0 || records.notice.is_some() {
+        return Ok(());
+    }
+    let paused = world
+        .count("SELECT count(*) FROM drive_jobs WHERE link_id=$1 AND state='paused'")
+        .await;
+    if paused > 0 {
+        return Ok(());
+    }
+    let head = world
+        .base
+        .files
+        .head(&world.mira, &world.file)
+        .await
+        .unwrap();
+    ensure!(
+        head.id == records.pair_revision,
+        "idle and silent with a save that never left"
+    );
+    Ok(())
+}
+
+pub async fn invariants(world: &World) -> Check {
+    let records = records(world).await;
+    went_on_or_said_why(world, &records).await?;
+    pair_and_imports(world, &records)?;
+    proofs_and_echoes(world, &records).await?;
+    revisions_kept(world, &records).await?;
+    nothing_lost(world, &records).await
+}
+
+/// Everything behind a failure, when one seed is replayed.
+async fn dump(world: &World) {
+    for write in world.fake.state().history.iter() {
+        eprintln!("write {write:?}");
+    }
+    eprintln!("disclosed {:?}", world.fake.state().disclosed);
+    for query in [
+        "SELECT concat_ws(' ', seq, source, revision_id, md5, version, operation, at)
+         FROM drive_observations WHERE link_id=$1 ORDER BY seq",
+        "SELECT concat_ws(' ', operation, phase, base_drive_revision, precheck_seq, reply, session_id)
+         FROM drive_pushes WHERE link_id=$1",
+        "SELECT concat_ws(' ', id, state, operation, md5, boundary_drive_revision, floor_seq, retired)
+         FROM drive_sessions WHERE link_id=$1",
+        "SELECT concat_ws(' ', kind, subject, detail) FROM drive_owed WHERE link_id=$1",
+        "SELECT concat_ws(' ', reason, detail, operation) FROM drive_gaps WHERE link_id=$1",
+        "SELECT concat_ws(' ', status, reason, pair_drive_revision, pair_revision)
+         FROM drive_links WHERE id=$1",
+        "SELECT concat_ws(' ', revision_id, first_seq, imported, attributed_to)
+         FROM drive_revisions WHERE link_id=$1",
+    ] {
+        eprintln!("--- {}", &query[..60]);
+        for row in world.texts(query).await {
+            eprintln!("{row}");
+        }
+    }
+}
