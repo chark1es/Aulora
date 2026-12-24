@@ -60,7 +60,8 @@ def targets(archive, part):
 
 
 def sheets(archive):
-    """Each worksheet's name and part, and the workbook's shared strings."""
+    """Each worksheet's name and part, the workbook's shared strings, and the
+    names of all its sheets in order."""
     root = targets(archive, "")
     main = next(t for kind, t in root.values() if kind == "officeDocument")
     links = targets(archive, main)
@@ -69,14 +70,15 @@ def sheets(archive):
         if kind == "sharedStrings":
             for item in parse(archive.read(part)):
                 strings.append(text_of(item))
-    found = []
+    found, order = [], []
     for element in parse(archive.read(main)).iter():
         if local(element.tag) == "sheet":
             wanted = next(v for k, v in element.attrib.items() if k.endswith("}id"))
             kind, part = links.get(wanted, (None, None))
+            order.append(element.get("name"))
             if kind == "worksheet":
                 found.append((element.get("name"), part))
-    return found, strings
+    return found, strings, order
 
 
 def text_of(item):
@@ -128,12 +130,17 @@ def filled(reference):
     return [(r, c) for r in range(top, bottom + 1) for c in range(left, right + 1)]
 
 
+def order(path):
+    with zipfile.ZipFile(path) as archive:
+        return sheets(archive)[2]
+
+
 def formula_cells(path):
     """{(sheet, row, column): stored result or None} for every cell a formula
     writes."""
     found = {}
     with zipfile.ZipFile(path) as archive:
-        listed, strings = sheets(archive)
+        listed, strings, _ = sheets(archive)
         for name, part in listed:
             cells = dict(positions(parse(archive.read(part))))
             written = set()

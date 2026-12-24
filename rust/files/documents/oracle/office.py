@@ -81,6 +81,17 @@ def start(folder):
     return office, desktop
 
 
+class CannotOpen(Exception):
+    pass
+
+
+def of_office(error):
+    """Whether LibreOffice failed, as opposed to this script."""
+    return isinstance(error, (CannotOpen, TimeoutError)) or type(
+        error
+    ).__name__.startswith("com.sun.star.")
+
+
 def load(desktop, path):
     document = desktop.loadComponentFromURL(
         uno.systemPathToFileUrl(str(path)),
@@ -89,7 +100,7 @@ def load(desktop, path):
         properties(Hidden=True, ReadOnly=True, MacroExecutionMode=0, UpdateDocMode=0),
     )
     if document is None:
-        raise ValueError("LibreOffice can't open it")
+        raise CannotOpen("LibreOffice can't open it")
     return document
 
 
@@ -110,20 +121,29 @@ def block(sheet, positions):
     return {(r, c): data[r - top][c - left] for r, c in positions}
 
 
-def computed(document, cells):
+def sheet_named(document, names, name):
+    """LibreOffice renames some sheets, such as to `sheet1_2`, but keeps their
+    order."""
+    if document.Sheets.hasByName(name):
+        return document.Sheets.getByName(name)
+    return document.Sheets.getByIndex(names.index(name))
+
+
+def computed(document, names, cells):
     """Each cell's value after calculation: (value, error code, shown)."""
     by_sheet = {}
     for name, row, column in cells:
         by_sheet.setdefault(name, []).append((row, column))
     found = {}
     for name, positions in by_sheet.items():
-        sheet = document.Sheets.getByName(name)
+        sheet = sheet_named(document, names, name)
         for (row, column), value in block(sheet, positions).items():
             key = (name, row, column)
             stored_as = cells[key][0] if cells[key] else "n"
             error, shown = 0, ""
-            # An error reads as text or nothing, so only those are asked.
-            if stored_as == "e" or isinstance(value, str):
+            # An error reads as text or as None, so anything but a number is
+            # asked.
+            if stored_as == "e" or not isinstance(value, float):
                 cell = sheet.getCellByPosition(column - 1, row - 1)
                 error = cell.getError()
                 shown = cell.getString() if error else ""
@@ -141,7 +161,7 @@ def differs(kept, now):
     if error:
         return True
     if kind in ("n", "b"):
-        if isinstance(value, str):
+        if not isinstance(value, float):
             return True
         return not math.isclose(float(text), value, rel_tol=1e-9, abs_tol=0.0)
     return value != text
@@ -152,7 +172,7 @@ def recalculated(desktop, path, cells):
     document = load(desktop, path)
     try:
         document.calculateAll()
-        return computed(document, cells)
+        return computed(document, stored.order(path), cells)
     finally:
         document.close(True)
 
@@ -163,7 +183,8 @@ def read_probe(desktop, path, probe):
     document = load(desktop, path)
     try:
         document.calculateAll()
-        cell = document.Sheets.getByName(probe["sheet"]).getCellRangeByName(probe["cell"])
+        sheet = sheet_named(document, stored.order(path), probe["sheet"])
+        cell = sheet.getCellRangeByName(probe["cell"])
         return {
             "as_stored": None if kept is None else float(kept[1]),
             "recalculated": cell.getValue(),
@@ -326,7 +347,8 @@ def main(root):
             # the two readings after it gets a fresh one.
             office.close()
             office = Office()
-            if fails_unedited(office, path.parent, case):
+            # A fault of this script's is never put down to the file.
+            if of_office(error) and fails_unedited(office, path.parent, case):
                 line["before_too"] = True
             office.close()
             office = Office()

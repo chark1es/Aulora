@@ -41,7 +41,9 @@ def main(output, root):
         if line is None:
             failures.append(f"{path.parent.name}: not read")
             continue
-        skipped += bool(line.get("before_too"))
+        if line.get("before_too"):
+            skipped += 1
+            print(f"{path.parent.name}: not judged: {line['error'][:90]}")
         case = json.loads(path.read_text())
         if problem := judge(case, line):
             failures.append(f"{path.parent.name}: {problem}")
