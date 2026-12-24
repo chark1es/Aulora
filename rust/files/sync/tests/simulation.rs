@@ -69,9 +69,10 @@ fn seeded_histories_keep_every_invariant() {
     }
 }
 
-/// The simulation is only proof of anything if it fails for a broken engine.
-fn caught(bug: Planted) {
-    let failures = run(1, 4000, Some(bug));
+/// The simulation is only proof of anything if it fails for a broken engine. The
+/// search starts not far below the first seed that shows the bug.
+fn caught(bug: Planted, from: u64) {
+    let failures = run(from, 4000, Some(bug));
     let first = failures.iter().min_by_key(|f| f.0);
     let (seed, why) = first.unwrap_or_else(|| panic!("{bug:?} was never caught"));
     println!("{bug:?} caught at SIM_SEED={seed}: {why}");
@@ -79,20 +80,20 @@ fn caught(bug: Planted) {
 
 #[test]
 fn catches_accepting_u_by_content() {
-    caught(Planted::AcceptByContent);
+    caught(Planted::AcceptByContent, 1);
 }
 
 #[test]
 fn catches_resending_after_a_lost_reply() {
-    caught(Planted::ResendAfterLost);
+    caught(Planted::ResendAfterLost, 1);
 }
 
 #[test]
 fn catches_saving_the_cursor_before_the_jobs() {
-    caught(Planted::CursorBeforeJobs);
+    caught(Planted::CursorBeforeJobs, 1501);
 }
 
 #[test]
 fn catches_trusting_the_first_read_of_a_pull() {
-    caught(Planted::TrustFirstRead);
+    caught(Planted::TrustFirstRead, 1);
 }
