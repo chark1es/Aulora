@@ -241,7 +241,8 @@ from the fake's true history, which the engine cannot read.
   only when Postgres says it waits on the lock of one that stands: so a seed
   replays step for step, which a test checks. A run must also have reached
   everything in `REQUIRED`. 100 histories by default; `SIM_INTERLEAVED` sets how
-  many, `SIM_FIRST` from where, `SIM_SEED=n` replays one.
+  many, `SIM_FIRST` from where, `SIM_SEED=n` replays one. Each test runs five at
+  a time; a long run of one test alone may set `SIM_THREADS=10`.
 - **Simulation** ([`tests/simulation.rs`](tests/simulation.rs)): 1,000 seeded
   histories by default. `SIM_HISTORIES=10000` runs more, `SIM_SEED=n` replays one
   and prints its evidence. A full run must also have reached each outcome in

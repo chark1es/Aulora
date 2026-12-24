@@ -26,6 +26,10 @@ const REQUIRED: [&str; 11] = [
     "a worker died",
 ];
 
+/// Threads for each test here. All three run at once, one of them two histories
+/// to a thread, and each history holds up to 20 of the server's 500 connections.
+const THREADS: u64 = 5;
+
 fn run(
     first: u64,
     count: u64,
@@ -33,7 +37,7 @@ fn run(
     looking_for: Option<&str>,
 ) -> Vec<(u64, String)> {
     let history = move |(), seed| async move { interleave::run(seed, bug).await.1 };
-    seeds(first, count, looking_for, || async {}, history)
+    seeds(first, count, looking_for, THREADS, || async {}, history)
 }
 
 #[test]
@@ -96,6 +100,6 @@ fn an_interleaving_repeats_from_its_seed() {
             two.1
         ))
     };
-    let parted = seeds(1, 12, None, || async {}, history);
+    let parted = seeds(1, 12, None, THREADS, || async {}, history);
     assert!(parted.is_empty(), "{parted:#?}");
 }

@@ -36,7 +36,7 @@ fn run(first: u64, count: u64, bug: Option<Planted>) -> Vec<(u64, String)> {
         history::run(base, seed, bug).await
     };
     let looking_for = bug.map(|_| "");
-    runner::seeds(first, count, looking_for, Base::new, history)
+    runner::seeds(first, count, looking_for, 10, Base::new, history)
 }
 
 #[test]

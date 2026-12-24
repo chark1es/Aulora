@@ -11,11 +11,13 @@ pub fn setting(name: &str) -> Option<u64> {
 
 /// Run `history` on the seeds from `first`, with whatever `prepare` makes for
 /// each thread. Returns the failures. With `looking_for`, only a failure that
-/// says so counts, and the first one ends the run.
+/// says so counts, and the first one ends the run. `most` caps the threads: a
+/// history that cannot get a connection waits, and looks stuck.
 pub fn seeds<T, P, H>(
     first: u64,
     count: u64,
     looking_for: Option<&str>,
+    most: u64,
     prepare: impl Fn() -> P + Sync,
     history: impl Fn(T, u64) -> H + Sync,
 ) -> Vec<(u64, String)>
@@ -28,7 +30,7 @@ where
     let stop = AtomicBool::new(false);
     let failures = Mutex::new(Vec::new());
     // A history mostly waits for Postgres, so threads may outnumber cores.
-    let cores = std::thread::available_parallelism().map_or(4, |n| n.get().min(10) as u64);
+    let cores = std::thread::available_parallelism().map_or(4, |n| most.min(n.get() as u64));
     let threads = setting("SIM_THREADS").unwrap_or(cores);
     std::thread::scope(|scope| {
         for _ in 0..threads {
