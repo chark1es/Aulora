@@ -1,4 +1,4 @@
-//! A strict reading of a ZIP directory, for the type check only. It decides how
+//! The one ZIP reader: a strict reading of a package's directory. It decides how
 //! much there is from the end records before reading any entry.
 //!
 //! Where readers are known to differ, it refuses: a second end record after the
@@ -11,7 +11,7 @@
 //! It does not compare checksums, timestamps, extra fields other than ZIP64, or
 //! anything after a data descriptor, and it does not look between entries.
 
-use std::collections::HashSet;
+use std::{collections::HashSet, ops::Range};
 
 const MAX_ENTRIES: u64 = 10_000;
 /// 10,000 entries of generous name length.
@@ -32,6 +32,21 @@ pub(crate) struct Entry<'a> {
     pub name: &'a [u8],
     pub deflated: bool,
     pub data: &'a [u8],
+    /// As the directory declares them; nothing here reads the data.
+    pub crc: u64,
+    pub unpacked: u64,
+    /// Whether either header says the sizes follow the data.
+    pub described: bool,
+    /// Where the local header starts and where the data ends.
+    pub local: Range<usize>,
+    /// The entry's record in the directory.
+    pub central: Range<usize>,
+}
+
+pub(crate) struct Archive<'a> {
+    pub entries: Vec<Entry<'a>>,
+    /// The central directory. The end records follow it.
+    pub directory: Range<usize>,
 }
 
 struct Cursor<'a> {
@@ -174,6 +189,7 @@ struct Record<'a> {
     name: &'a [u8],
     flags: u64,
     deflated: bool,
+    crc: u64,
     packed: u64,
     unpacked: u64,
     local: u64,
@@ -215,7 +231,8 @@ fn record<'a>(cursor: &mut Cursor<'a>) -> Result<Record<'a>, &'static str> {
     cursor.signature(DIRECTORY)?;
     cursor.take(4)?;
     let (flags, compression) = (cursor.u16()?, cursor.u16()?);
-    cursor.take(8)?;
+    cursor.take(4)?;
+    let crc = cursor.u32()?;
     let (packed, unpacked) = (cursor.u32()?, cursor.u32()?);
     let (name, extra, comment) = (cursor.u16()?, cursor.u16()?, cursor.u16()?);
     cursor.take(8)?;
@@ -224,6 +241,7 @@ fn record<'a>(cursor: &mut Cursor<'a>) -> Result<Record<'a>, &'static str> {
         name: cursor.take(index(name)?)?,
         flags,
         deflated: method(flags, compression)?,
+        crc,
         packed,
         unpacked,
         local,
@@ -255,13 +273,13 @@ fn agrees(
     Ok(())
 }
 
+/// An entry's data, the span it and its header occupy, and whether a
+/// descriptor is used.
+type Local<'a> = (&'a [u8], (u64, u64), bool);
+
 /// The entry's data, after its local header agrees with the directory. Also
-/// returns the span the two of them occupy.
-fn local<'a>(
-    bytes: &'a [u8],
-    record: &Record,
-    directory: u64,
-) -> Result<(&'a [u8], (u64, u64)), &'static str> {
+/// returns where they are.
+fn local<'a>(bytes: &'a [u8], record: &Record, directory: u64) -> Result<Local<'a>, &'static str> {
     let mut header = Cursor::new(bytes, index(record.local)?);
     header.signature(LOCAL)?;
     header.take(2)?;
@@ -276,7 +294,8 @@ fn local<'a>(
         return Err("entry names disagree");
     }
     let extra = header.take(index(extra)?)?;
-    if (flags | record.flags) & DESCRIPTOR == 0 {
+    let described = (flags | record.flags) & DESCRIPTOR != 0;
+    if !described {
         let sizes = Record {
             packed,
             unpacked,
@@ -289,15 +308,10 @@ fn local<'a>(
     if header.at as u64 > directory {
         return Err(DAMAGED);
     }
-    Ok((data, (record.local, header.at as u64)))
+    Ok((data, (record.local, header.at as u64), described))
 }
 
-fn overlapping(mut spans: Vec<(u64, u64)>) -> bool {
-    spans.sort_unstable();
-    spans.windows(2).any(|pair| pair[1].0 < pair[0].1)
-}
-
-pub(crate) fn entries(bytes: &[u8]) -> Result<Vec<Entry<'_>>, &'static str> {
+fn bounded(bytes: &[u8]) -> Result<Directory, &'static str> {
     let at = directory(bytes)?;
     if at.entries > MAX_ENTRIES {
         return Err("too many entries");
@@ -308,22 +322,36 @@ pub(crate) fn entries(bytes: &[u8]) -> Result<Vec<Entry<'_>>, &'static str> {
     if at.offset.checked_add(at.size) != Some(at.end) {
         return Err(DAMAGED);
     }
+    Ok(at)
+}
+
+pub(crate) fn entries(bytes: &[u8]) -> Result<Vec<Entry<'_>>, &'static str> {
+    archive(bytes).map(|archive| archive.entries)
+}
+
+pub(crate) fn archive(bytes: &[u8]) -> Result<Archive<'_>, &'static str> {
+    let at = bounded(bytes)?;
     let mut cursor = Cursor::new(&bytes[..index(at.end)?], index(at.offset)?);
-    let (mut found, mut spans) = (Vec::new(), Vec::new());
+    let mut found = Vec::new();
     let (mut names, mut total) = (HashSet::new(), 0u64);
     for _ in 0..at.entries {
+        let start = cursor.at;
         let record = record(&mut cursor)?;
         // Part names are equivalent regardless of ASCII case.
         if !names.insert(record.name.to_ascii_lowercase()) {
             return Err("duplicate entry name");
         }
         total = total.saturating_add(record.unpacked);
-        let (data, span) = local(bytes, &record, at.offset)?;
-        spans.push(span);
+        let (data, span, described) = local(bytes, &record, at.offset)?;
         found.push(Entry {
             name: record.name,
             deflated: record.deflated,
             data,
+            crc: record.crc,
+            unpacked: record.unpacked,
+            described,
+            local: index(span.0)?..index(span.1)?,
+            central: start..cursor.at,
         });
     }
     if cursor.at as u64 != at.end {
@@ -332,19 +360,25 @@ pub(crate) fn entries(bytes: &[u8]) -> Result<Vec<Entry<'_>>, &'static str> {
     if total > MAX_UNPACKED {
         return Err("package unpacks too large");
     }
+    apart(&found)?;
+    Ok(Archive {
+        entries: found,
+        directory: index(at.offset)?..index(at.end)?,
+    })
+}
+
+fn apart(entries: &[Entry]) -> Result<(), &'static str> {
+    let spans = entries.iter().map(|e| (e.local.start, e.local.end));
+    let mut spans: Vec<(usize, usize)> = spans.collect();
+    spans.sort_unstable();
     // Offsets moved to make room for a prefix would otherwise pass.
-    if spans
-        .iter()
-        .map(|span| span.0)
-        .min()
-        .is_some_and(|first| first != 0)
-    {
+    if spans.first().is_some_and(|first| first.0 != 0) {
         return Err("data in front of the package");
     }
-    if overlapping(spans) {
+    if spans.windows(2).any(|pair| pair[1].0 < pair[0].1) {
         return Err("overlapping entries");
     }
-    Ok(found)
+    Ok(())
 }
 
 #[cfg(test)]

@@ -6,7 +6,7 @@ use quick_xml::{
     Reader, XmlVersion,
     events::{BytesStart, Event},
 };
-use std::io::Read;
+use std::{collections::HashSet, io::Read};
 
 /// The cap on each of the two parts this check inflates.
 const MAX_XML: u64 = 1024 * 1024;
@@ -132,8 +132,14 @@ fn may_surround(event: &Event) -> bool {
 
 fn read(element: &BytesStart) -> Option<Element> {
     let mut attributes = Vec::new();
-    for attribute in element.attributes() {
+    // quick-xml looks for duplicates by comparing each name with every other,
+    // which a hostile element with 100,000 attributes turns into minutes.
+    let mut seen = HashSet::new();
+    for attribute in element.attributes().with_checks(false) {
         let attribute = attribute.ok()?;
+        if !seen.insert(attribute.key.as_ref().to_vec()) {
+            return None;
+        }
         let value = attribute.normalized_value(XmlVersion::Implicit1_0).ok()?;
         attributes.push((attribute.key.as_ref().to_vec(), value.into_owned()));
     }

@@ -1,0 +1,261 @@
+//! The paragraphs of a Word document's body, those in tables included, in
+//! document order. Paragraphs inside `mc:AlternateContent` and text boxes have
+//! no address: the two copies Word writes of them would drift apart.
+
+use crate::{
+    Edit, Outline, Plan, Refusal, TextChange,
+    parts::Parts,
+    text::{self, Item, Runs},
+    xml::{Ns, Splices, Xml},
+};
+use std::collections::BTreeMap;
+
+const TRACKED: &str = "the range crosses a tracked change";
+const FIELD: &str = "the range crosses a field";
+const OTHER: &str = "the range crosses something that isn't plain text";
+
+/// Walks the body in order. A field can start in one paragraph and end in a
+/// later one, so its depth carries across them.
+struct Walk<'a, 'x> {
+    xml: &'a Xml<'x>,
+    found: Vec<Runs>,
+    fields: usize,
+}
+
+type Lock = Option<&'static str>;
+
+impl Walk<'_, '_> {
+    fn word(&self, node: usize) -> &str {
+        let element = &self.xml.nodes[node];
+        if element.ns == Ns::Word {
+            element.local()
+        } else {
+            ""
+        }
+    }
+
+    /// Why a content control's text can't be edited, if it can't.
+    fn control(&self, sdt: usize) -> Lock {
+        let properties = self.xml.child(sdt, Ns::Word, "sdtPr")?;
+        for node in self.xml.children(properties) {
+            match self.word(node) {
+                "dataBinding" => return Some("the text is bound to data stored elsewhere"),
+                "showingPlcHdr" => return Some("the text is a content control's placeholder"),
+                "lock"
+                    if self
+                        .xml
+                        .own(node, "val")
+                        .is_some_and(|v| v.contains("ontentLocked")) =>
+                {
+                    return Some("the content control is locked");
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn block(&mut self, node: usize, lock: Lock) {
+        let children: Vec<usize> = self.xml.children(node).collect();
+        for child in children {
+            match self.word(child) {
+                "p" => self.paragraph(child, lock),
+                "tbl" | "tr" | "tc" | "sdtContent" | "customXml" => self.block(child, lock),
+                "sdt" => self.block(child, lock.or_else(|| self.control(child))),
+                "ins" | "del" | "moveTo" | "moveFrom" => self.block(child, Some(TRACKED)),
+                _ => {}
+            }
+        }
+    }
+
+    fn paragraph(&mut self, node: usize, lock: Lock) {
+        let mut runs = Runs::default();
+        self.inline(node, lock, &mut runs);
+        self.found.push(runs);
+    }
+
+    fn inline(&mut self, node: usize, lock: Lock, runs: &mut Runs) {
+        let children: Vec<usize> = self.xml.children(node).collect();
+        for child in children {
+            match self.word(child) {
+                "r" => self.run(child, lock, runs),
+                "hyperlink" | "smartTag" | "customXml" | "dir" | "bdo" | "sdtContent" => {
+                    self.inline(child, lock, runs);
+                }
+                "sdt" => self.inline(child, lock.or_else(|| self.control(child)), runs),
+                "ins" | "del" | "moveTo" | "moveFrom" => self.inline(child, Some(TRACKED), runs),
+                "fldSimple" => self.inline(child, Some(FIELD), runs),
+                "pPr" | "sdtPr" | "sdtEndPr" | "customXmlPr" | "smartTagPr" | "proofErr"
+                | "bookmarkStart" | "bookmarkEnd" | "commentRangeStart" | "commentRangeEnd"
+                | "permStart" | "permEnd" | "moveFromRangeStart" | "moveFromRangeEnd"
+                | "moveToRangeStart" | "moveToRangeEnd" => {}
+                _ => runs.0.push(Item::object(OTHER)),
+            }
+        }
+    }
+
+    fn run(&mut self, run: usize, lock: Lock, runs: &mut Runs) {
+        let formatting = self.xml.child(run, Ns::Word, "rPr");
+        let changed = formatting.and_then(|p| self.xml.child(p, Ns::Word, "rPrChange"));
+        let lock = lock.or(changed.map(|_| TRACKED));
+        let children: Vec<usize> = self.xml.children(run).collect();
+        for child in children {
+            let item = match self.word(child) {
+                "rPr" | "lastRenderedPageBreak" | "instrText" | "delInstrText" => continue,
+                "t" => self.text(child, lock),
+                "tab" => Item::fixed('\t', "the range crosses a tab"),
+                "br" | "cr" => Item::fixed('\n', "the range crosses a line or page break"),
+                "noBreakHyphen" => Item::fixed('\u{2011}', "the range crosses a special hyphen"),
+                "softHyphen" => Item::fixed('\u{ad}', "the range crosses a special hyphen"),
+                "fldChar" => {
+                    match self.xml.own(child, "fldCharType") {
+                        Some("begin") => self.fields += 1,
+                        Some("end") => self.fields = self.fields.saturating_sub(1),
+                        _ => {}
+                    }
+                    Item::object(FIELD)
+                }
+                "footnoteReference" | "endnoteReference" => {
+                    Item::object("the range crosses a footnote or endnote reference")
+                }
+                "commentReference" | "annotationRef" => {
+                    Item::object("the range crosses a comment reference")
+                }
+                "drawing" | "pict" | "object" => Item::object("the range crosses a drawing"),
+                "delText" => Item::object(TRACKED),
+                _ => Item::object(OTHER),
+            };
+            runs.0.push(item);
+        }
+    }
+
+    fn text(&self, node: usize, lock: Lock) -> Item {
+        let text = &self.xml.nodes[node].text;
+        let text = if self.xml.preserves(node) {
+            text.as_str()
+        } else {
+            text.trim_matches([' ', '\t', '\r', '\n'])
+        };
+        Item {
+            node: Some(node),
+            text: text.to_owned(),
+            lock: lock.or((self.fields > 0).then_some(FIELD)),
+        }
+    }
+}
+
+fn paragraphs(xml: &Xml) -> Result<Vec<Runs>, Refusal> {
+    let body = xml.child(0, Ns::Word, "body");
+    let body = body.filter(|_| xml.is(0, Ns::Word, "document"));
+    let body = body.ok_or(Refusal("the document has no body to edit"))?;
+    let mut walk = Walk {
+        xml,
+        found: Vec::new(),
+        fields: 0,
+    };
+    walk.block(body, None);
+    Ok(walk.found)
+}
+
+pub(crate) fn outline(parts: &Parts, main: usize) -> Result<Outline, Refusal> {
+    let source = parts.text(main)?;
+    let xml = Xml::parse(&source, parts)?;
+    let found = paragraphs(&xml)?;
+    Ok(Outline::Word(found.iter().map(Runs::paragraph).collect()))
+}
+
+fn on(xml: &Xml, node: usize, attribute: &str) -> bool {
+    !matches!(
+        xml.own(node, attribute),
+        Some("0" | "false" | "off" | "none")
+    )
+}
+
+/// An edit that isn't tracked breaks the rules these settings state.
+fn allowed(parts: &Parts, main: usize) -> Result<(), Refusal> {
+    let Some(settings) = parts.linked(&parts.name(main), "settings")? else {
+        return Ok(());
+    };
+    let source = parts.text(settings)?;
+    let xml = Xml::parse(&source, parts)?;
+    for node in xml.children(0) {
+        if xml.is(node, Ns::Word, "trackRevisions") && on(&xml, node, "val") {
+            return Err(Refusal("tracked changes are switched on"));
+        }
+        let protected = xml.is(node, Ns::Word, "documentProtection")
+            && xml.own(node, "enforcement").is_some()
+            && on(&xml, node, "enforcement");
+        let password = xml.is(node, Ns::Word, "writeProtection")
+            && xml.nodes[node].attributes.len()
+                > usize::from(xml.own(node, "recommended").is_some());
+        if protected || password {
+            return Err(Refusal("the document is protected"));
+        }
+    }
+    Ok(())
+}
+
+fn grouped(edits: &[Edit]) -> Result<BTreeMap<usize, Vec<&TextChange>>, Refusal> {
+    let mut by_paragraph: BTreeMap<usize, Vec<&TextChange>> = BTreeMap::new();
+    for edit in edits {
+        let Edit::Word { paragraph, change } = edit else {
+            return Err(Refusal("that edit doesn't apply to a Word document"));
+        };
+        by_paragraph.entry(*paragraph).or_default().push(change);
+    }
+    Ok(by_paragraph)
+}
+
+pub(crate) fn plan(parts: &Parts, main: usize, edits: &[Edit]) -> Result<Option<Plan>, Refusal> {
+    let wanted = grouped(edits)?;
+    let source = parts.text(main)?;
+    let xml = Xml::parse(&source, parts)?;
+    let found = paragraphs(&xml)?;
+    let mut expected: Vec<_> = found.iter().map(Runs::paragraph).collect();
+    let mut splices = Splices::default();
+    for (index, changes) in wanted {
+        let runs = found.get(index).ok_or(Refusal("no such paragraph"))?;
+        let Some((rewrites, whole)) = runs.plan(&changes)? else {
+            continue;
+        };
+        for (node, new) in rewrites {
+            text::write(&xml, node, &new, true, &mut splices)?;
+        }
+        expected[index] = relocked(runs, whole, &changes);
+    }
+    if splices.is_empty() {
+        return Ok(None);
+    }
+    allowed(parts, main)?;
+    Ok(Some(Plan {
+        replace: vec![(main, splices.apply(&source)?)],
+        remove: Vec::new(),
+        stale_caches: Vec::new(),
+        expected: Outline::Word(expected),
+    }))
+}
+
+/// The paragraph as it must read: the new text, with each locked stretch moved
+/// by what the edits before it added or took away.
+pub(crate) fn relocked(runs: &Runs, text: String, changes: &[&TextChange]) -> crate::Paragraph {
+    let mut paragraph = runs.paragraph();
+    for locked in &mut paragraph.locked {
+        let (mut added, mut removed) = (0, 0);
+        for change in changes.iter().filter(|c| c.end <= locked.start) {
+            added += change.text.chars().count();
+            removed += change.end - change.start;
+        }
+        locked.start = locked.start + added - removed;
+        locked.end = locked.end + added - removed;
+    }
+    // Two stretches that the edit brought together read as one.
+    paragraph.locked.dedup_by(|next, last| {
+        let joined = last.end == next.start && last.reason == next.reason;
+        if joined {
+            last.end = next.end;
+        }
+        joined
+    });
+    paragraph.text = text;
+    paragraph
+}

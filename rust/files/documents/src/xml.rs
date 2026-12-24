@@ -1,0 +1,494 @@
+//! A part's XML as a tree that remembers where every node stood, so that an
+//! edit can replace byte ranges of the original and leave the rest alone.
+//! Names are resolved to namespaces; prefixes are never compared.
+
+use crate::{Refusal, parts::Parts};
+use quick_xml::{Reader, events::Event};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
+
+const BAD: Refusal = Refusal("a part of the file isn't well-formed XML");
+const DEEP: Refusal = Refusal("a part of the file is nested too deeply");
+const BIG: Refusal = Refusal("the file has too many elements to edit");
+const MAX_ATTRIBUTES: usize = 1024;
+
+/// The namespaces the editors read, in either conformance class.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Ns {
+    /// No namespace.
+    None,
+    Word,
+    Drawing,
+    Slide,
+    Sheet,
+    Link,
+    Rel,
+    Compatibility,
+    Other,
+}
+
+fn namespace(uri: &str) -> Ns {
+    const OLD: &str = "http://schemas.openxmlformats.org/";
+    const NEW: &str = "http://purl.oclc.org/ooxml/";
+    let known = |old: &str, new: &str| {
+        uri.strip_prefix(OLD) == Some(old) || uri.strip_prefix(NEW) == Some(new)
+    };
+    match uri {
+        "" => Ns::None,
+        _ if known("wordprocessingml/2006/main", "wordprocessingml/main") => Ns::Word,
+        _ if known("drawingml/2006/main", "drawingml/main") => Ns::Drawing,
+        _ if known("presentationml/2006/main", "presentationml/main") => Ns::Slide,
+        _ if known("spreadsheetml/2006/main", "spreadsheetml/main") => Ns::Sheet,
+        _ if known(
+            "officeDocument/2006/relationships",
+            "officeDocument/relationships",
+        ) =>
+        {
+            Ns::Link
+        }
+        _ if uri.strip_prefix(OLD) == Some("package/2006/relationships") => Ns::Rel,
+        _ if uri.strip_prefix(OLD) == Some("markup-compatibility/2006") => Ns::Compatibility,
+        _ => Ns::Other,
+    }
+}
+
+pub(crate) struct Attribute<'a> {
+    ns: Ns,
+    local: &'a str,
+    pub value: Cow<'a, str>,
+    /// From the blank before the name to the closing quote.
+    pub span: Range<usize>,
+}
+
+pub(crate) struct Node<'a> {
+    pub ns: Ns,
+    pub qname: &'a str,
+    pub parent: usize,
+    /// From `<` to after the closing `>`.
+    pub span: Range<usize>,
+    /// Between the tags; empty at the end of a self-closing element.
+    pub content: Range<usize>,
+    pub empty: bool,
+    pub attributes: Vec<Attribute<'a>>,
+    pub children: Vec<usize>,
+    /// The character data directly inside.
+    pub text: String,
+    /// Holds a comment or a processing instruction, which new text would drop.
+    pub marked: bool,
+}
+
+impl Node<'_> {
+    pub fn local(&self) -> &str {
+        self.qname.rsplit_once(':').map_or(self.qname, |n| n.1)
+    }
+
+    pub fn prefix(&self) -> &str {
+        let end = self.qname.find(':').map_or(0, |n| n + 1);
+        &self.qname[..end]
+    }
+}
+
+/// Node 0 is the root element.
+pub(crate) struct Xml<'a> {
+    pub source: &'a str,
+    pub nodes: Vec<Node<'a>>,
+}
+
+/// The prefixes in scope, and which ones each open element declared.
+#[derive(Default)]
+struct Scopes<'a> {
+    bound: HashMap<&'a str, Vec<Ns>>,
+    declared: Vec<Vec<&'a str>>,
+}
+
+impl<'a> Scopes<'a> {
+    fn resolve(&self, qname: &'a str, attribute: bool) -> Result<(Ns, &'a str), Refusal> {
+        let (prefix, local) = qname.split_once(':').unwrap_or(("", qname));
+        if prefix == "xml" {
+            return Ok((Ns::Other, local));
+        }
+        if attribute && prefix.is_empty() {
+            return Ok((Ns::None, local));
+        }
+        match self.bound.get(prefix).and_then(|b| b.last()) {
+            Some(ns) => Ok((*ns, local)),
+            None if prefix.is_empty() => Ok((Ns::None, local)),
+            None => Err(BAD),
+        }
+    }
+
+    fn open(&mut self, attributes: &[(&'a str, Cow<'a, str>, Range<usize>)]) {
+        let mut mine = Vec::new();
+        for (name, value, _) in attributes {
+            let prefix = match name.strip_prefix("xmlns") {
+                Some("") => "",
+                Some(rest) => match rest.strip_prefix(':') {
+                    Some(prefix) => prefix,
+                    None => continue,
+                },
+                None => continue,
+            };
+            self.bound.entry(prefix).or_default().push(namespace(value));
+            mine.push(prefix);
+        }
+        self.declared.push(mine);
+    }
+
+    fn close(&mut self) {
+        for prefix in self.declared.pop().into_iter().flatten() {
+            self.bound.get_mut(prefix).and_then(Vec::pop);
+        }
+    }
+}
+
+/// XML 1.0 has no way to write these.
+pub(crate) fn writable(c: char) -> bool {
+    matches!(c, '\t' | '\n' | '\r') || (c >= ' ' && !matches!(c, '\u{fffe}' | '\u{ffff}'))
+}
+
+fn reference(body: &str) -> Result<char, Refusal> {
+    let code = match body {
+        "amp" => return Ok('&'),
+        "lt" => return Ok('<'),
+        "gt" => return Ok('>'),
+        "quot" => return Ok('"'),
+        "apos" => return Ok('\''),
+        _ => match body.strip_prefix("#x") {
+            Some(hex) => u32::from_str_radix(hex, 16).ok(),
+            None => body.strip_prefix('#').and_then(|n| n.parse().ok()),
+        },
+    };
+    let found = code.and_then(char::from_u32).filter(|c| writable(*c));
+    found.ok_or(BAD)
+}
+
+/// Character data as a parser hands it on: line ends become one newline and,
+/// in an attribute, every literal blank a space. References are expanded.
+fn decode(raw: &str, attribute: bool) -> Result<Cow<'_, str>, Refusal> {
+    let plain = |c: char| c != '&' && c != '\r' && !(attribute && matches!(c, '\n' | '\t'));
+    if raw.chars().all(plain) {
+        return Ok(Cow::Borrowed(raw));
+    }
+    let mut made = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(c) = rest.chars().next() {
+        rest = &rest[c.len_utf8()..];
+        match c {
+            '&' => {
+                let (body, after) = rest.split_once(';').ok_or(BAD)?;
+                made.push(reference(body)?);
+                rest = after;
+            }
+            '\r' => {
+                rest = rest.strip_prefix('\n').unwrap_or(rest);
+                made.push(if attribute { ' ' } else { '\n' });
+            }
+            '\n' | '\t' if attribute => made.push(' '),
+            other => made.push(other),
+        }
+    }
+    Ok(Cow::Owned(made))
+}
+
+type Raw<'a> = (&'a str, Cow<'a, str>, Range<usize>);
+
+/// The attributes of a start tag that begins at `at`, after its name.
+fn attributes(tag: &str, from: usize, at: usize) -> Result<Vec<Raw<'_>>, Refusal> {
+    let blank = |c: char| c.is_ascii_whitespace();
+    let body = tag.strip_suffix('>').ok_or(BAD)?;
+    let body = body.strip_suffix('/').unwrap_or(body);
+    let (mut found, mut seen, mut next) = (Vec::new(), HashSet::new(), from);
+    loop {
+        let rest = &body[next..];
+        let name_on = rest.trim_start_matches(blank);
+        if name_on.is_empty() {
+            return Ok(found);
+        }
+        if name_on.len() == rest.len() || found.len() == MAX_ATTRIBUTES {
+            return Err(BAD);
+        }
+        let (name, value) = name_on.split_once('=').ok_or(BAD)?;
+        let name = name.trim_end_matches(blank);
+        let value = value.trim_start_matches(blank);
+        let quote = value
+            .chars()
+            .next()
+            .filter(|c| matches!(c, '"' | '\''))
+            .ok_or(BAD)?;
+        let (inside, after) = value[1..].split_once(quote).ok_or(BAD)?;
+        if name.is_empty() || name.contains(|c: char| blank(c) || "<\"'/".contains(c)) {
+            return Err(BAD);
+        }
+        if inside.contains('<') || !seen.insert(name) {
+            return Err(BAD);
+        }
+        let end = body.len() - after.len();
+        found.push((name, decode(inside, true)?, at + next..at + end));
+        next = end;
+    }
+}
+
+struct Builder<'a, 'p> {
+    xml: Xml<'a>,
+    scopes: Scopes<'a>,
+    open: Vec<usize>,
+    rooted: bool,
+    parts: &'p Parts<'p>,
+}
+
+impl<'a> Builder<'a, '_> {
+    fn element(&mut self, span: Range<usize>, empty: bool) -> Result<(), Refusal> {
+        if self.open.is_empty() && std::mem::replace(&mut self.rooted, true) {
+            return Err(BAD);
+        }
+        if self.open.len() >= self.parts.limits.depth {
+            return Err(DEEP);
+        }
+        self.parts.nodes.set(self.parts.nodes.get() + 1);
+        if self.parts.nodes.get() > self.parts.limits.nodes {
+            return Err(BIG);
+        }
+        let tag = &self.xml.source[span.clone()];
+        let end = tag[1..].find(|c: char| c.is_ascii_whitespace() || c == '/' || c == '>');
+        let end = end.ok_or(BAD)? + 1;
+        let node = self.node(&tag[1..end], attributes(tag, end, span.start)?, span, empty)?;
+        let index = self.xml.nodes.len();
+        if let Some(&parent) = self.open.last() {
+            self.xml.nodes[parent].children.push(index);
+        }
+        self.xml.nodes.push(node);
+        if empty {
+            self.scopes.close();
+        } else {
+            self.open.push(index);
+        }
+        Ok(())
+    }
+
+    fn node(
+        &mut self,
+        qname: &'a str,
+        raw: Vec<Raw<'a>>,
+        span: Range<usize>,
+        empty: bool,
+    ) -> Result<Node<'a>, Refusal> {
+        self.scopes.open(&raw);
+        let (ns, local) = self.scopes.resolve(qname, false)?;
+        if local.is_empty() || qname.contains(['<', '"', '\'', '&']) {
+            return Err(BAD);
+        }
+        let mut attributes = Vec::with_capacity(raw.len());
+        for (name, value, span) in raw {
+            if name == "xmlns" || name.starts_with("xmlns:") {
+                continue;
+            }
+            let (ns, local) = self.scopes.resolve(name, true)?;
+            attributes.push(Attribute {
+                ns,
+                local,
+                value,
+                span,
+            });
+        }
+        Ok(Node {
+            ns,
+            qname,
+            parent: self.open.last().copied().unwrap_or(0),
+            content: span.end..span.end,
+            span,
+            empty,
+            attributes,
+            children: Vec::new(),
+            text: String::new(),
+            marked: false,
+        })
+    }
+
+    fn close(&mut self, span: Range<usize>) -> Result<(), Refusal> {
+        let index = self.open.pop().ok_or(BAD)?;
+        let node = &mut self.xml.nodes[index];
+        node.content.end = span.start;
+        node.span.end = span.end;
+        self.scopes.close();
+        Ok(())
+    }
+
+    fn characters(&mut self, text: &str) -> Result<(), Refusal> {
+        match self.open.last() {
+            Some(&parent) => self.xml.nodes[parent].text.push_str(text),
+            None if text.chars().all(|c| c.is_ascii_whitespace()) => {}
+            None => return Err(BAD),
+        }
+        Ok(())
+    }
+
+    fn event(&mut self, event: Event, span: Range<usize>) -> Result<(), Refusal> {
+        let raw = &self.xml.source[span.clone()];
+        match event {
+            Event::Start(_) => self.element(span, false),
+            Event::Empty(_) => self.element(span, true),
+            Event::End(_) => self.close(span),
+            Event::Text(_) | Event::GeneralRef(_) => {
+                let text = decode(raw, false)?;
+                self.characters(&text)
+            }
+            Event::CData(_) => {
+                let inside = raw
+                    .strip_prefix("<![CDATA[")
+                    .and_then(|r| r.strip_suffix("]]>"));
+                let inside = inside.ok_or(BAD)?.replace("\r\n", "\n").replace('\r', "\n");
+                self.characters(&inside)
+            }
+            Event::Comment(_) | Event::PI(_) => {
+                if let Some(&parent) = self.open.last() {
+                    self.xml.nodes[parent].marked = true;
+                }
+                Ok(())
+            }
+            Event::Decl(_) => declared(raw),
+            Event::DocType(_) => Err(Refusal("a part of the file holds a DTD")),
+            Event::Eof => Ok(()),
+        }
+    }
+}
+
+/// Only UTF-8 is read, so a declaration may claim nothing else.
+fn declared(declaration: &str) -> Result<(), Refusal> {
+    let lower = declaration.to_ascii_lowercase();
+    let claims = lower.contains("encoding");
+    if claims && !(lower.contains("\"utf-8\"") || lower.contains("'utf-8'")) {
+        return Err(Refusal("a part of the file isn't UTF-8"));
+    }
+    Ok(())
+}
+
+impl<'a> Xml<'a> {
+    pub fn parse(source: &'a str, parts: &Parts) -> Result<Self, Refusal> {
+        if !source.chars().all(writable) {
+            return Err(BAD);
+        }
+        let skipped = if source.starts_with('\u{feff}') { 3 } else { 0 };
+        let mut reader = Reader::from_str(&source[skipped..]);
+        let mut builder = Builder {
+            xml: Xml {
+                source,
+                nodes: Vec::new(),
+            },
+            scopes: Scopes::default(),
+            open: Vec::new(),
+            rooted: false,
+            parts,
+        };
+        let mut at = skipped;
+        loop {
+            let event = reader.read_event().map_err(|_| BAD)?;
+            let end = skipped + usize::try_from(reader.buffer_position()).map_err(|_| BAD)?;
+            if matches!(event, Event::Eof) {
+                break;
+            }
+            builder.event(event, at..end)?;
+            at = end;
+        }
+        if !builder.rooted || !builder.open.is_empty() {
+            return Err(BAD);
+        }
+        Ok(builder.xml)
+    }
+
+    pub fn is(&self, node: usize, ns: Ns, local: &str) -> bool {
+        let found = &self.nodes[node];
+        found.ns == ns && found.local() == local
+    }
+
+    pub fn children(&self, node: usize) -> impl Iterator<Item = usize> + '_ {
+        self.nodes[node].children.iter().copied()
+    }
+
+    pub fn child(&self, node: usize, ns: Ns, local: &str) -> Option<usize> {
+        self.children(node).find(|&n| self.is(n, ns, local))
+    }
+
+    /// Follow a chain of first children in one namespace.
+    pub fn path(&self, node: usize, ns: Ns, names: &[&str]) -> Option<usize> {
+        let mut names = names.iter();
+        names.try_fold(node, |at, name| self.child(at, ns, name))
+    }
+
+    pub fn find_attribute(&self, node: usize, ns: Ns, local: &str) -> Option<&Attribute<'a>> {
+        let mut found = self.nodes[node].attributes.iter();
+        found.find(|a| a.ns == ns && a.local == local)
+    }
+
+    /// An attribute with no namespace.
+    pub fn attribute(&self, node: usize, local: &str) -> Option<&str> {
+        self.find_attribute(node, Ns::None, local)
+            .map(|a| a.value.as_ref())
+    }
+
+    /// An attribute in the element's own namespace, as WordprocessingML writes.
+    pub fn own(&self, node: usize, local: &str) -> Option<&str> {
+        let ns = self.nodes[node].ns;
+        self.find_attribute(node, ns, local)
+            .map(|a| a.value.as_ref())
+    }
+
+    /// `xml:space` as inherited by `node`.
+    pub fn preserves(&self, mut node: usize) -> bool {
+        loop {
+            let mut found = self.nodes[node].attributes.iter();
+            if let Some(space) = found.find(|a| a.local == "space" && a.ns == Ns::Other) {
+                return space.value == "preserve";
+            }
+            if node == 0 {
+                return false;
+            }
+            node = self.nodes[node].parent;
+        }
+    }
+}
+
+pub(crate) fn escape(text: &str) -> String {
+    let mut made = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => made.push_str("&amp;"),
+            '<' => made.push_str("&lt;"),
+            '>' => made.push_str("&gt;"),
+            '"' => made.push_str("&quot;"),
+            '\r' => made.push_str("&#13;"),
+            other => made.push(other),
+        }
+    }
+    made
+}
+
+/// Replacements of byte ranges. Ranges may touch but not overlap; several at
+/// one point are made in the order they were added.
+#[derive(Default)]
+pub(crate) struct Splices(Vec<(Range<usize>, String)>);
+
+impl Splices {
+    pub fn replace(&mut self, range: Range<usize>, with: impl Into<String>) {
+        self.0.push((range, with.into()));
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn apply(mut self, source: &str) -> Result<String, Refusal> {
+        self.0.sort_by_key(|(range, _)| (range.start, range.end));
+        let (mut made, mut at) = (String::with_capacity(source.len()), 0);
+        for (range, with) in self.0 {
+            let kept = source.get(at..range.start);
+            made.push_str(kept.ok_or(Refusal("these edits can't be made together"))?);
+            made.push_str(&with);
+            at = range.end;
+        }
+        made.push_str(&source[at..]);
+        Ok(made)
+    }
+}
