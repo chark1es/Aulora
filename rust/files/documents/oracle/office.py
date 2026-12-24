@@ -25,8 +25,9 @@ import uno
 from com.sun.star.beans import PropertyValue
 
 MOST_CELLS = 200_000
-# A file that keeps LibreOffice busy this long is given up on.
-SECONDS = 60
+# A file that keeps LibreOffice busy this long is given up on. Reading 7,000
+# formula cells one at a time has taken 54 seconds.
+SECONDS = 300
 
 
 def properties(**values):
@@ -237,10 +238,21 @@ class Office:
 
     def within(self, work):
         """Run `work(desktop, folder)`, killing the office if it takes too long."""
-        watchdog = threading.Timer(SECONDS, self.kill)
+        late = threading.Event()
+
+        def stop():
+            late.set()
+            self.kill()
+
+        watchdog = threading.Timer(SECONDS, stop)
         watchdog.start()
         try:
             return work(self.desktop, self.folder)
+        except Exception as error:
+            # What a killed office answers says nothing of why.
+            if late.is_set():
+                raise TimeoutError(f"not read in {SECONDS} seconds") from error
+            raise
         finally:
             watchdog.cancel()
 
