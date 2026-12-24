@@ -252,6 +252,48 @@ fn a_file_of_a_hundred_thousand_pages() {
 
 /// The page takes its array into itself, and the two together may be more than
 /// one object is allowed, though neither is alone.
+/// Under a node that says `/Rotate null` every page is looked at through
+/// `/Parent` as well. The nodes above are shared, so they are gone through once.
+#[test]
+fn many_pages_far_down_a_doubtful_tree_take_bounded_time() {
+    let (pages, depth) = (20_000, 200);
+    let mut file = File::new();
+    file.set(1, "<< /Type /Catalog /Pages 2 0 R >>");
+    for node in 2..2 + depth {
+        let above = match node {
+            2 => "/MediaBox [0 0 612 792]".to_owned(),
+            _ => format!("/Parent {} 0 R", node - 1),
+        };
+        let below = match node == 1 + depth {
+            true => (0..pages).map(|p| format!("{} 0 R ", 1000 + p)).collect(),
+            false => format!("{} 0 R", node + 1),
+        };
+        let turn = if node == 1 + depth {
+            "/Rotate null"
+        } else {
+            ""
+        };
+        file.set(
+            node,
+            format!("<< /Type /Pages /Count {pages} /Kids [{below}] {above} {turn} >>"),
+        );
+    }
+    for page in 0..pages {
+        file.set(
+            1000 + page,
+            format!("<< /Type /Page /Parent {} 0 R >>", 1 + depth),
+        );
+    }
+    let bytes = file.build(Form::Table);
+    let started = Instant::now();
+    assert_eq!(open(&bytes).pages().len(), pages as usize);
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
 #[test]
 fn a_page_that_would_become_too_large_is_refused_as_such() {
     let sheet = Sheet {

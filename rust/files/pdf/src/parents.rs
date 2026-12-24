@@ -22,10 +22,21 @@ struct Own {
 /// PDFium's size for a page whose box it can't use.
 const LETTER: [f64; 4] = [0.0, 0.0, 612.0, 792.0];
 
+/// For one attribute, what a search from each node above a page comes to and
+/// how many dictionaries it reads. Pages share the nodes above them, and going
+/// up from each anew would cost pages times depth.
+type Memo<T> = HashMap<ObjectId, (Option<T>, usize)>;
+
 #[derive(Default)]
 pub(crate) struct Parents {
-    read: HashMap<ObjectId, Rc<Own>>,
+    read: Dictionaries,
+    media: Memo<Rect>,
+    crop: Memo<Rect>,
+    rotate: Memo<f64>,
 }
+
+#[derive(Default)]
+struct Dictionaries(HashMap<ObjectId, Rc<Own>>);
 
 /// Whether `key` is present, and if so what `value` makes of it: `None` in the
 /// inner place for a null, which ends PDFium's search. A value `value` can't
@@ -50,9 +61,9 @@ fn said<T>(
     }
 }
 
-impl Parents {
+impl Dictionaries {
     fn own(&mut self, reader: &Reader, id: ObjectId) -> Result<Rc<Own>, Refusal> {
-        if let Some(own) = self.read.get(&id) {
+        if let Some(own) = self.0.get(&id) {
             return Ok(own.clone());
         }
         let object = reader.object(id)?.ok_or(TREE)?;
@@ -79,7 +90,7 @@ impl Parents {
             })?,
             parent,
         });
-        self.read.insert(id, own.clone());
+        self.0.insert(id, own.clone());
         Ok(own)
     }
 
@@ -87,31 +98,56 @@ impl Parents {
         &mut self,
         reader: &Reader,
         page: ObjectId,
+        memo: &mut Memo<T>,
         key: impl Fn(&Own) -> Option<Option<T>>,
     ) -> Result<Option<T>, Refusal> {
-        let mut visited = HashSet::new();
-        let mut next = Some(page);
+        let (mut path, mut visited) = (Vec::new(), HashSet::new());
+        let (mut next, mut found, mut above) = (Some(page), None, 0);
         while let Some(id) = next.filter(|&id| visited.insert(id)) {
-            if visited.len() > reader.limits.tree_depth + 1 {
+            if let Some(&(known, steps)) = memo.get(&id) {
+                (found, above) = (known, steps);
+                break;
+            }
+            path.push(id);
+            if path.len() > reader.limits.tree_depth + 1 {
                 return Err(TREE);
             }
             let own = self.own(reader, id)?;
-            if let Some(found) = key(&own) {
-                return Ok(found);
+            if let Some(said) = key(&own) {
+                found = said;
+                break;
             }
             next = own.parent;
         }
-        Ok(None)
+        if path.len() + above > reader.limits.tree_depth + 1 {
+            return Err(TREE);
+        }
+        // The page itself is not asked about again.
+        for (nth, &id) in path.iter().enumerate().skip(1) {
+            memo.insert(id, (found, path.len() - nth + above));
+        }
+        Ok(found)
     }
+}
 
+impl Parents {
     /// Whether PDFium shows the page as the tree says it is.
     pub(crate) fn agree(&mut self, reader: &Reader, page: &Page) -> Result<bool, Refusal> {
         let usable = |found: Option<Rect>| found.filter(|r| r.has_area());
-        let media = usable(self.find(reader, page.id, |own| own.media)?);
+        let media = usable(
+            self.read
+                .find(reader, page.id, &mut self.media, |own| own.media)?,
+        );
         let media = media.unwrap_or_else(|| Rect::between(LETTER));
-        let crop = usable(self.find(reader, page.id, |own| own.crop)?);
+        let crop = usable(
+            self.read
+                .find(reader, page.id, &mut self.crop, |own| own.crop)?,
+        );
         let crop = crop.map_or(Some(media), |crop| crop.within(media));
-        let turn = self.find(reader, page.id, |own| own.rotate)?.unwrap_or(0.0);
+        let turn = self
+            .read
+            .find(reader, page.id, &mut self.rotate, |own| own.rotate)?
+            .unwrap_or(0.0);
         let turn = (turn as i64).rem_euclid(360);
         Ok(media == page.media && crop == Some(page.crop) && turn == i64::from(page.rotate))
     }
