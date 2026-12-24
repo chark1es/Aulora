@@ -65,6 +65,22 @@ pub fn controls() -> Vec<Control> {
             "<c r=\"B1\" s=\"1\"><f>A1</f><v>1.111</v></c>".into(),
         ],
     );
+    let close = row(
+        1,
+        &[
+            number("A1", 100_000_000.0),
+            formula("B1", "A1", 100_000_000.0),
+        ],
+    );
+    // A formula with an empty stored number, beside a stale one.
+    let empty = row(
+        1,
+        &[
+            number("A1", 1.0),
+            formula("B1", "A1*2", 2.0),
+            "<c r=\"C1\"><f>A1</f><v/></c>".into(),
+        ],
+    );
     let book = |rows: &str| Book::new(vec![("Data", sheet("", rows, ""))]).build();
     let control = |name, before: Vec<u8>, from, to| Control {
         after: kept(&before, from, to),
@@ -77,5 +93,7 @@ pub fn controls() -> Vec<Control> {
         control("control-plain", book(&plain), 1.0, 3.0),
         control("control-array", book(&array), 1.0, 3.0),
         control("control-format", formatted(&hidden), 1.111, 1.112),
+        control("control-close", book(&close), 100_000_000.0, 100_000_000.01),
+        control("control-empty", book(&empty), 1.0, 3.0),
     ]
 }

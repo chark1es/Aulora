@@ -37,8 +37,16 @@ impl Walk<'_, '_> {
     /// Why a content control's text can't be edited, if it can't. Only plain
     /// and rich text controls hold free text.
     fn control(&self, sdt: usize) -> Lock {
+        let unclear = Some("the content control's settings can't be told");
+        let mut own = self.xml.children(sdt);
+        if own.any(|n| self.xml.nodes[n].ns == Ns::Compatibility) {
+            return unclear;
+        }
         let properties = self.xml.child(sdt, Ns::Word, "sdtPr")?;
-        for node in self.xml.children(properties) {
+        if self.xml.uncertain(properties) {
+            return unclear;
+        }
+        for node in self.xml.reachable(properties) {
             let element = &self.xml.nodes[node];
             if let Some(reason) = shaped(element.ns, element.local()) {
                 return Some(reason);
@@ -59,15 +67,55 @@ impl Walk<'_, '_> {
         None
     }
 
+    /// Whether a row's or cell's own properties mark it inserted or deleted.
+    fn tracked(&self, node: usize, marks: &[&str]) -> bool {
+        let own = self.xml.children(node);
+        let properties = own.filter(|&n| !matches!(self.word(n), "tc" | "p" | "tbl"));
+        let mut under = properties.flat_map(|n| std::iter::once(n).chain(self.xml.descendants(n)));
+        under.any(|n| marks.contains(&self.word(n)))
+    }
+
+    /// Note a subtree this walk doesn't follow. A field that starts or ends
+    /// somewhere in it, but not both, leaves every later run in doubt.
+    fn skipped(&mut self, node: usize) {
+        let balanced = |branch: usize| {
+            let marks = self
+                .xml
+                .descendants(branch)
+                .filter(|&n| self.word(n) == "fldChar");
+            let kinds = marks.filter_map(|n| self.xml.own(n, "fldCharType"));
+            kinds.fold(0i64, |depth, kind| match kind {
+                "begin" => depth + 1,
+                "end" => depth - 1,
+                _ => depth,
+            }) == 0
+        };
+        let branches = self.xml.descendants(node).filter(|&n| {
+            let element = &self.xml.nodes[n];
+            element.ns == Ns::Compatibility && matches!(element.local(), "Choice" | "Fallback")
+        });
+        if !std::iter::once(node).chain(branches).all(balanced) {
+            self.fields = usize::MAX / 2;
+        }
+    }
+
     fn block(&mut self, node: usize, lock: Lock) {
         let children: Vec<usize> = self.xml.children(node).collect();
         for child in children {
             match self.word(child) {
                 "p" => self.paragraph(child, lock),
-                "tbl" | "tr" | "tc" | "sdtContent" | "customXml" => self.block(child, lock),
+                "tbl" | "sdtContent" | "customXml" => self.block(child, lock),
+                "tr" => {
+                    let tracked = self.tracked(child, &["ins", "del"]);
+                    self.block(child, lock.or(tracked.then_some(TRACKED)));
+                }
+                "tc" => {
+                    let tracked = self.tracked(child, &["cellIns", "cellDel", "cellMerge"]);
+                    self.block(child, lock.or(tracked.then_some(TRACKED)));
+                }
                 "sdt" => self.block(child, lock.or_else(|| self.control(child))),
                 "ins" | "del" | "moveTo" | "moveFrom" => self.block(child, Some(TRACKED)),
-                _ => {}
+                _ => self.skipped(child),
             }
         }
     }
@@ -93,14 +141,18 @@ impl Walk<'_, '_> {
                 | "bookmarkStart" | "bookmarkEnd" | "commentRangeStart" | "commentRangeEnd"
                 | "permStart" | "permEnd" | "moveFromRangeStart" | "moveFromRangeEnd"
                 | "moveToRangeStart" | "moveToRangeEnd" => {}
-                _ => runs.0.push(Item::object(OTHER)),
+                _ => {
+                    self.skipped(child);
+                    runs.0.push(Item::object(OTHER));
+                }
             }
         }
     }
 
     fn run(&mut self, run: usize, lock: Lock, runs: &mut Runs) {
-        let formatting = self.xml.child(run, Ns::Word, "rPr");
-        let changed = formatting.and_then(|p| self.xml.child(p, Ns::Word, "rPrChange"));
+        // A change of formatting counts wherever the run states it.
+        let mut under = self.xml.descendants(run);
+        let changed = under.any(|n| self.word(n) == "rPrChange").then_some(());
         let lock = lock.or(changed.map(|_| TRACKED));
         let children: Vec<usize> = self.xml.children(run).collect();
         for child in children {
@@ -125,9 +177,15 @@ impl Walk<'_, '_> {
                 "commentReference" | "annotationRef" => {
                     Item::object("the range crosses a comment reference")
                 }
-                "drawing" | "pict" | "object" => Item::object("the range crosses a drawing"),
+                "drawing" | "pict" | "object" => {
+                    self.skipped(child);
+                    Item::object("the range crosses a drawing")
+                }
                 "delText" => Item::object(TRACKED),
-                _ => Item::object(OTHER),
+                _ => {
+                    self.skipped(child);
+                    Item::object(OTHER)
+                }
             };
             runs.0.push(item);
         }
@@ -202,7 +260,8 @@ fn allowed(parts: &Parts, main: usize) -> Result<(), Refusal> {
     };
     let source = parts.text(settings)?;
     let xml = Xml::parse(&source, parts)?;
-    for node in xml.children(0) {
+    // A setting counts wherever it stands, among alternatives too.
+    for node in xml.reachable(0) {
         if xml.is(node, Ns::Word, "trackRevisions") && on(&xml, node, "val") {
             return Err(Refusal("tracked changes are switched on"));
         }

@@ -423,6 +423,45 @@ impl<'a> Xml<'a> {
         self.nodes[node].children.iter().copied()
     }
 
+    /// Every element under `node`, in document order.
+    pub fn descendants(&self, node: usize) -> impl Iterator<Item = usize> + '_ {
+        let end = self.nodes[node].span.end;
+        let later = node + 1..self.nodes.len();
+        later.take_while(move |&n| self.nodes[n].span.start < end)
+    }
+
+    /// The elements a reader might find in `node`: its children, looking through
+    /// compatibility alternatives and elements this crate doesn't know.
+    pub fn reachable(&self, node: usize) -> Vec<usize> {
+        let mut open: Vec<usize> = self.children(node).collect();
+        let mut found = Vec::new();
+        while let Some(at) = open.pop() {
+            match self.nodes[at].ns {
+                Ns::Compatibility | Ns::Other => open.extend(self.children(at)),
+                _ => found.push(at),
+            }
+        }
+        found
+    }
+
+    /// Whether compatibility alternatives stand under `node`, so that what is or
+    /// isn't there can't be told.
+    pub fn uncertain(&self, node: usize) -> bool {
+        self.descendants(node)
+            .any(|n| self.nodes[n].ns == Ns::Compatibility)
+    }
+
+    /// Whether such an element stands among alternatives somewhere under `node`.
+    pub fn hides(&self, node: usize, ns: Ns, local: &str) -> bool {
+        let mut until = 0;
+        self.descendants(node).any(|n| {
+            if self.nodes[n].ns == Ns::Compatibility {
+                until = until.max(self.nodes[n].span.end);
+            }
+            self.nodes[n].span.start < until && self.is(n, ns, local)
+        })
+    }
+
     pub fn child(&self, node: usize, ns: Ns, local: &str) -> Option<usize> {
         self.children(node).find(|&n| self.is(n, ns, local))
     }
@@ -444,11 +483,13 @@ impl<'a> Xml<'a> {
             .map(|a| a.value.as_ref())
     }
 
-    /// An attribute in the element's own namespace, as WordprocessingML writes.
+    /// An attribute in the element's own namespace, as WordprocessingML writes,
+    /// or in none: a restriction stated that way still counts.
     pub fn own(&self, node: usize, local: &str) -> Option<&str> {
         let ns = self.nodes[node].ns;
-        self.find_attribute(node, ns, local)
-            .map(|a| a.value.as_ref())
+        let found = self.find_attribute(node, ns, local);
+        let found = found.or_else(|| self.find_attribute(node, Ns::None, local));
+        found.map(|a| a.value.as_ref())
     }
 
     pub fn preserves(&self, node: usize) -> bool {

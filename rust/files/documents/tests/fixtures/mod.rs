@@ -6,6 +6,7 @@ pub mod cases;
 pub mod deck;
 pub mod grammar;
 pub mod memo;
+pub mod shared;
 pub mod stale;
 pub mod workbook;
 

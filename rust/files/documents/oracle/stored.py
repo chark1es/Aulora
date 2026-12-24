@@ -2,13 +2,11 @@
 with the standard library only. An office program can't be asked: it
 recalculates some of them on load, whatever it is told."""
 
+import bisect
 import posixpath
 import re
 import xml.etree.ElementTree as ET
 import zipfile
-
-# Arrays larger than this have only their listed cells looked for.
-MOST_FILLED = 1_000_000
 
 
 def local(tag):
@@ -99,7 +97,8 @@ def result(cell, strings):
         item = child(cell, "is")
         return None if item is None else ("str", unescape(text_of(item)))
     value = child(cell, "v")
-    if value is None:
+    # An empty element stores an empty string and nothing else.
+    if value is None or (value.text is None and kind != "str"):
         return None
     text = value.text or ""
     if kind == "s":
@@ -121,13 +120,14 @@ def positions(root):
                 yield (number, column), cell
 
 
-def filled(reference):
-    """The positions an array or data table formula writes."""
+def filled(reference, listed):
+    """The listed cells an array or data table formula writes. `listed` is in
+    order; the rectangle itself can be far too large to walk."""
     first, _, last = reference.partition(":")
     (top, left), (bottom, right) = address(first), address(last or first)
-    if (bottom - top + 1) * (right - left + 1) > MOST_FILLED:
-        return []
-    return [(r, c) for r in range(top, bottom + 1) for c in range(left, right + 1)]
+    start = bisect.bisect_left(listed, (top, 0))
+    end = bisect.bisect_right(listed, (bottom, right))
+    return [at for at in listed[start:end] if left <= at[1] <= right]
 
 
 def order(path):
@@ -143,14 +143,14 @@ def formula_cells(path):
         listed, strings, _ = sheets(archive)
         for name, part in listed:
             cells = dict(positions(parse(archive.read(part))))
-            written = set()
+            written, in_order = set(), sorted(cells)
             for at, cell in cells.items():
                 formula = child(cell, "f")
                 if formula is None:
                     continue
                 written.add(at)
                 if formula.get("t") in ("array", "dataTable") and formula.get("ref"):
-                    written.update(p for p in filled(formula.get("ref")) if p in cells)
+                    written.update(filled(formula.get("ref"), in_order))
             for at in written:
                 found[(name, *at)] = result(cells[at], strings)
     return found

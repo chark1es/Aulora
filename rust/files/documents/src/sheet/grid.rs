@@ -10,7 +10,7 @@ use crate::{
     Refusal,
     xml::{Ns, Xml},
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub(crate) const ORDER: Refusal = Refusal("the sheet's cells are out of order");
 const FOREIGN: Refusal = Refusal("the sheet holds content this editor can't follow");
@@ -60,6 +60,10 @@ pub(crate) struct Row {
 
 pub(crate) struct Grid {
     pub data: usize,
+    /// Whether any reading of the sheet protects it.
+    pub protected: bool,
+    /// Column formats stand among alternatives, so a new cell's can't be told.
+    pub columns_doubtful: bool,
     pub rows: Vec<Row>,
     /// In row and column order.
     pub cells: Vec<Cell>,
@@ -118,9 +122,16 @@ pub(crate) fn string_item(xml: &Xml, node: usize) -> String {
 
 const HUGE: Refusal = Refusal("the sheet's text is too large to edit");
 
+/// What the workbook gives each of its sheets.
+pub(crate) struct Given<'a> {
+    pub strings: &'a [String],
+    /// Defined names, in lower case.
+    pub names: HashSet<String>,
+}
+
 struct Reading<'a, 'x> {
     xml: &'a Xml<'x>,
-    shared: &'a [String],
+    given: &'a Given<'a>,
     /// Bytes of text still to be given to cells: one long shared string or
     /// formula in a million cells would otherwise be copied a million times.
     left: &'a mut u64,
@@ -141,7 +152,7 @@ impl Reading<'_, '_> {
         Some(match kind {
             "s" => {
                 let index = value.trim().parse::<usize>().ok();
-                let found = index.and_then(|i| self.shared.get(i));
+                let found = index.and_then(|i| self.given.strings.get(i));
                 CellContent::Text(found.cloned().unwrap_or_default())
             }
             "b" => CellContent::Bool(value.trim() == "1" || value.trim() == "true"),
@@ -186,7 +197,8 @@ impl Reading<'_, '_> {
                 let text = master.and_then(|(text, r, c)| {
                     let down = i64::from(row) - i64::from(*r);
                     let across = i64::from(col) - i64::from(*c);
-                    formula::translate(text, down, across)
+                    let defined = |name: &str| self.given.names.contains(&name.to_lowercase());
+                    formula::translate(text, down, across, &defined)
                 });
                 (Kind::Shared, text)
             }
@@ -210,6 +222,10 @@ impl Reading<'_, '_> {
         };
         if col <= after || col > address::MAX_COL {
             return Err(ORDER);
+        }
+        // Alternatives could hide the formula or the value.
+        if self.xml.uncertain(node) {
+            return Err(FOREIGN);
         }
         let named = stated.is_some();
         let style = self.xml.attribute(node, "s").and_then(|s| s.parse().ok());
@@ -274,19 +290,27 @@ impl Reading<'_, '_> {
     }
 }
 
-pub(crate) fn read(xml: &Xml, shared: &[String], left: &mut u64) -> Result<Grid, Refusal> {
+pub(crate) fn read(xml: &Xml, given: &Given, left: &mut u64) -> Result<Grid, Refusal> {
     let data = xml.child(0, Ns::Sheet, "sheetData");
     let data = data.filter(|_| xml.is(0, Ns::Sheet, "worksheet"));
     let data = data.ok_or(Refusal("a worksheet is unreadable"))?;
-    let merges = xml.child(0, Ns::Sheet, "mergeCells");
-    let merges = merges.into_iter().flat_map(|m| xml.children(m));
+    // Merges and protection count wherever they stand, among alternatives too.
+    let anywhere = |name: &'static str| {
+        let found = xml.descendants(0);
+        found.filter(move |&n| xml.is(n, Ns::Sheet, name))
+    };
+    let merges = anywhere("mergeCell");
     let merges = merges.filter_map(|m| xml.attribute(m, "ref").and_then(Rect::parse));
+    let protected = anywhere("sheetProtection")
+        .any(|p| matches!(xml.attribute(p, "sheet"), Some("1" | "true")));
     let mut reading = Reading {
         xml,
-        shared,
+        given,
         left,
         grid: Grid {
             data,
+            protected,
+            columns_doubtful: xml.hides(0, Ns::Sheet, "col"),
             rows: Vec::new(),
             cells: Vec::new(),
             merges: merges.collect(),

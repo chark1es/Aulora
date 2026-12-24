@@ -78,10 +78,12 @@ fn named(xml: &Xml, shape: usize, wrapper: &str) -> (String, bool) {
 fn shape(xml: &Xml, node: usize) -> Option<Found> {
     let text = xml.child(node, Ns::Slide, "txBody")?;
     let (name, title) = named(xml, node, "nvSpPr");
-    let locks = xml.path(node, Ns::Slide, &["nvSpPr", "cNvSpPr"]);
-    let locks = locks.and_then(|p| xml.child(p, Ns::Drawing, "spLocks"));
-    let refused = locks.and_then(|l| xml.attribute(l, "noTextEdit"));
-    let locked = matches!(refused, Some("1" | "true")).then_some("the shape's text is locked");
+    // A lock counts wherever in the shape it stands, among alternatives too.
+    let mut locks = xml
+        .descendants(node)
+        .filter(|&n| xml.is(n, Ns::Drawing, "spLocks"));
+    let refused = locks.any(|l| matches!(xml.attribute(l, "noTextEdit"), Some("1" | "true")));
+    let locked = refused.then_some("the shape's text is locked");
     let mut paragraphs = Vec::new();
     body(xml, text, locked, &mut paragraphs);
     Some(Found {
@@ -150,6 +152,10 @@ fn order(parts: &Parts, main: usize) -> Result<(Vec<usize>, bool), Refusal> {
         })
         .collect();
     let list = xml.child(0, Ns::Slide, "sldIdLst");
+    // Slides are addressed by their place in the list.
+    if list.is_some_and(|l| xml.uncertain(l)) || xml.hides(0, Ns::Slide, "sldId") {
+        return Err(Refusal("the presentation is unreadable"));
+    }
     let ids = list.into_iter().flat_map(|l| xml.children(l));
     let slides = ids.filter(|&n| xml.is(n, Ns::Slide, "sldId")).map(|n| {
         let id = xml
@@ -164,7 +170,8 @@ fn order(parts: &Parts, main: usize) -> Result<(Vec<usize>, bool), Refusal> {
     if sorted.windows(2).any(|w| w[0] == w[1]) {
         return Err(Refusal("a slide is listed twice"));
     }
-    let guarded = xml.child(0, Ns::Slide, "modifyVerifier").is_some();
+    let mut all = xml.descendants(0);
+    let guarded = all.any(|n| xml.is(n, Ns::Slide, "modifyVerifier"));
     Ok((slides, guarded))
 }
 

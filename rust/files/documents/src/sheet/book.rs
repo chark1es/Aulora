@@ -3,7 +3,7 @@
 
 use super::{
     address::Rect,
-    grid::{self, Grid},
+    grid::{self, Given, Grid},
 };
 use crate::{
     Refusal,
@@ -60,6 +60,10 @@ fn strings(parts: &Parts, main: &str) -> Result<Vec<String>, Refusal> {
     };
     let source = parts.text(part)?;
     let xml = Xml::parse(&source, parts)?;
+    // Cells name strings by position, which alternatives would change.
+    if xml.uncertain(0) {
+        return Err(UNREADABLE);
+    }
     let items = xml.children(0).filter(|&n| xml.is(n, Ns::Sheet, "si"));
     Ok(items.map(|n| grid::string_item(&xml, n)).collect())
 }
@@ -70,7 +74,10 @@ fn styles(parts: &Parts, main: &str) -> Result<Vec<bool>, Refusal> {
     };
     let source = parts.text(part)?;
     let xml = Xml::parse(&source, parts)?;
-    let list = xml.child(0, Ns::Sheet, "cellXfs");
+    // With alternatives about, no style can be taken to unlock a cell.
+    let list = xml
+        .child(0, Ns::Sheet, "cellXfs")
+        .filter(|_| !xml.uncertain(0));
     let formats = list.into_iter().flat_map(|l| xml.children(l));
     let unlocked = formats.map(|xf| {
         let protection = xml.child(xf, Ns::Sheet, "protection");
@@ -78,6 +85,18 @@ fn styles(parts: &Parts, main: &str) -> Result<Vec<bool>, Refusal> {
         matches!(locked, Some("0" | "false"))
     });
     Ok(unlocked.collect())
+}
+
+/// A list of the workbook's must read one way: a sheet or name among
+/// alternatives would be missed when working out what an edit reaches.
+fn whole(xml: &Xml, list: &str, item: &str) -> Result<(), Refusal> {
+    let doubtful = xml
+        .child(0, Ns::Sheet, list)
+        .is_some_and(|n| xml.uncertain(n));
+    if doubtful || xml.hides(0, Ns::Sheet, list) || xml.hides(0, Ns::Sheet, item) {
+        return Err(UNREADABLE);
+    }
+    Ok(())
 }
 
 fn sheets(parts: &Parts, main: &str, xml: &Xml) -> Result<Vec<Source>, Refusal> {
@@ -148,8 +167,13 @@ impl Book {
         if !xml.is(0, Ns::Sheet, "workbook") {
             return Err(UNREADABLE);
         }
-        let sharing = xml.child(0, Ns::Sheet, "fileSharing");
-        let reserved = sharing.is_some_and(|node| {
+        whole(&xml, "sheets", "sheet")?;
+        whole(&xml, "definedNames", "definedName")?;
+        // A reservation counts wherever it stands, among alternatives too.
+        let mut sharing = xml
+            .descendants(0)
+            .filter(|&n| xml.is(n, Ns::Sheet, "fileSharing"));
+        let reserved = sharing.any(|node| {
             ["reservationPassword", "hashValue"]
                 .iter()
                 .any(|a| xml.attribute(node, a).is_some())
@@ -167,6 +191,10 @@ impl Book {
 fn table(parts: &Parts, part: usize, sheet: usize) -> Result<Table, Refusal> {
     let source = parts.text(part)?;
     let xml = Xml::parse(&source, parts)?;
+    // Which columns it has, and which hold totals, must read one way.
+    if xml.uncertain(0) {
+        return Err(UNREADABLE);
+    }
     let area = xml.attribute(0, "ref").and_then(Rect::parse);
     let name = xml.attribute(0, "displayName").or(xml.attribute(0, "name"));
     let columns = xml.child(0, Ns::Sheet, "tableColumns");
@@ -192,6 +220,9 @@ fn table(parts: &Parts, part: usize, sheet: usize) -> Result<Table, Refusal> {
 fn pivot(parts: &Parts, part: usize) -> Result<Vec<Rect>, Refusal> {
     let source = parts.text(part)?;
     let xml = Xml::parse(&source, parts)?;
+    if xml.uncertain(0) {
+        return Err(UNREADABLE);
+    }
     let location = xml.child(0, Ns::Sheet, "location").ok_or(UNREADABLE)?;
     let area = xml.attribute(location, "ref").and_then(Rect::parse);
     let area = area.ok_or(UNREADABLE)?;
@@ -246,12 +277,16 @@ pub(crate) fn grids<'a>(
     book: &'a Book,
 ) -> Result<Vec<Option<(Xml<'a>, Grid)>>, Refusal> {
     let mut left = parts.limits.total;
+    let given = Given {
+        strings: &book.strings,
+        names: book.names.iter().map(|n| n.name.to_lowercase()).collect(),
+    };
     let read = |sheet: &'a Source| {
         let Some((_, text)) = &sheet.part else {
             return Ok(None);
         };
         let xml = Xml::parse(text, parts)?;
-        let grid = grid::read(&xml, &book.strings, &mut left)?;
+        let grid = grid::read(&xml, &given, &mut left)?;
         Ok(Some((xml, grid)))
     };
     book.sheets.iter().map(read).collect()

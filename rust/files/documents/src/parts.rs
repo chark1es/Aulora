@@ -130,6 +130,11 @@ impl<'a> Parts<'a> {
         };
         let text = self.text(part)?;
         let xml = Xml::parse(&text, self)?;
+        // Relationships allow no alternatives, and a hidden one could be the
+        // settings that forbid an edit.
+        if xml.uncertain(0) {
+            return Err(BAD_LINK);
+        }
         let found = xml
             .children(0)
             .filter(|&n| xml.is(n, Ns::Rel, "Relationship"));

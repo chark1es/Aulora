@@ -7,9 +7,20 @@ import pathlib
 import sys
 
 
+def control(case):
+    """Whether the run means nothing unless this case was judged."""
+    probed = "stored" in case.get("probe", {})
+    return "reported" in case or probed or case["kind"] in ("grammar", "shared")
+
+
 def judge(case, line):
     if "error" in line:
-        return None if line.get("before_too") else line["error"]
+        excused = line.get("before_too") and not control(case)
+        return None if excused else line["error"]
+    if case["kind"] == "shared":
+        if line["wrong_count"]:
+            return f"{line['wrong_count']} cells stated wrongly: {line['wrong']}"
+        return f"controls not reported: {line['missed']}" if line["missed"] else None
     if case["kind"] == "grammar":
         if line["rejected"]:
             return f"accepted formulas LibreOffice can't read: {line['rejected'][:8]}"
@@ -41,10 +52,10 @@ def main(output, root):
         if line is None:
             failures.append(f"{path.parent.name}: not read")
             continue
-        if line.get("before_too"):
+        case = json.loads(path.read_text())
+        if line.get("before_too") and not control(case):
             skipped += 1
             print(f"{path.parent.name}: not judged: {line['error'][:90]}")
-        case = json.loads(path.read_text())
         if problem := judge(case, line):
             failures.append(f"{path.parent.name}: {problem}")
         elif "probe" in case:
@@ -53,6 +64,11 @@ def main(output, root):
             print(
                 f"{path.parent.name}: stored {kept}, "
                 f"recalculated {line['recalculated']:g}"
+            )
+        elif case["kind"] == "shared":
+            print(
+                f"{path.parent.name}: {line['compared']} shared cells stated as "
+                f"LibreOffice reads them, {case['unread']} left unread"
             )
         elif case["kind"] == "grammar":
             print(f"{path.parent.name}: {case['accepted']} accepted formulas read")

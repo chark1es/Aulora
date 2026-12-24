@@ -120,6 +120,9 @@ fn quoted(sheet: &str) -> String {
 
 /// Where a pivot cache takes its rows from, written as a formula.
 fn source(xml: &Xml) -> Option<String> {
+    if xml.uncertain(0) {
+        return None;
+    }
     let cache = xml.child(0, Ns::Sheet, "cacheSource")?;
     let from = xml.child(cache, Ns::Sheet, "worksheetSource")?;
     if xml.find_attribute(from, Ns::Link, "id").is_some() {

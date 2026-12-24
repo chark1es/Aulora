@@ -11,7 +11,6 @@ what LibreOffice reads."""
 import contextlib
 import itertools
 import json
-import math
 import os
 import pathlib
 import shutil
@@ -28,6 +27,8 @@ from com.sun.star.beans import PropertyValue
 # `python3 -I` leaves the script's own folder off the path.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import grammar  # noqa: E402
+import judging  # noqa: E402
+import shared  # noqa: E402
 import stored  # noqa: E402
 
 # A range larger than this is read cell by cell.
@@ -81,17 +82,6 @@ def start(folder):
     return office, desktop
 
 
-class CannotOpen(Exception):
-    pass
-
-
-def of_office(error):
-    """Whether LibreOffice failed, as opposed to this script."""
-    return isinstance(error, (CannotOpen, TimeoutError)) or type(
-        error
-    ).__name__.startswith("com.sun.star.")
-
-
 def load(desktop, path):
     document = desktop.loadComponentFromURL(
         uno.systemPathToFileUrl(str(path)),
@@ -100,7 +90,7 @@ def load(desktop, path):
         properties(Hidden=True, ReadOnly=True, MacroExecutionMode=0, UpdateDocMode=0),
     )
     if document is None:
-        raise CannotOpen("LibreOffice can't open it")
+        raise judging.CannotOpen("LibreOffice can't open it")
     return document
 
 
@@ -151,22 +141,6 @@ def computed(document, names, cells):
     return found
 
 
-def differs(kept, now):
-    """Whether a stored result isn't what the formula now gives. Numbers are
-    compared as numbers, however the cell's format would show them."""
-    kind, text = kept
-    value, error, shown = now
-    if kind == "e":
-        return not error or shown != text
-    if error:
-        return True
-    if kind in ("n", "b"):
-        if not isinstance(value, float):
-            return True
-        return not math.isclose(float(text), value, rel_tol=1e-9, abs_tol=0.0)
-    return value != text
-
-
 def recalculated(desktop, path, cells):
     """The values of `cells` after a hard recalculation."""
     document = load(desktop, path)
@@ -200,10 +174,10 @@ def stale_results(desktop, directory, case):
     after_now = recalculated(desktop, directory / case["after"], after)
     # What LibreOffice already computes otherwise than the file says, or
     # differently every time, says nothing about the edit.
-    unsure = {k for k, v in before.items() if v and differs(v, before_now[k])}
+    unsure = {k for k, v in before.items() if v and judging.differs(v, before_now[k])}
     kept = [k for k, v in after.items() if v and before.get(k) == v]
     judged = [k for k in kept if k not in unsure]
-    stale = sorted(k for k in judged if differs(after[k], after_now[k]))
+    stale = sorted(k for k in judged if judging.differs(after[k], after_now[k]))
     return {
         "formulas": len(after),
         "kept": len(kept),
@@ -270,6 +244,8 @@ def text_of(desktop, path, kind, folder):
 
 
 def read(desktop, folder, directory, case):
+    if case["kind"] == "shared":
+        return shared.read(load, desktop, directory, case)
     if case["kind"] == "grammar":
         document = load(desktop, directory / case["file"])
         try:
@@ -322,14 +298,14 @@ class Office:
         shutil.rmtree(self.folder, ignore_errors=True)
 
 
-def fails_unedited(office, directory, case):
-    """Whether the same reading fails with the file as it was before."""
+def unedited_failure(office, directory, case):
+    """What the same reading raises with the file as it was before, if it does."""
     unedited = dict(case, after=case["before"])
     try:
         office.within(lambda d, folder: read(d, folder, directory, unedited))
-        return False
-    except Exception:
-        return True
+        return None
+    except Exception as error:
+        return error
 
 
 def main(root):
@@ -347,9 +323,11 @@ def main(root):
             # the two readings after it gets a fresh one.
             office.close()
             office = Office()
-            # A fault of this script's is never put down to the file.
-            if of_office(error) and fails_unedited(office, path.parent, case):
-                line["before_too"] = True
+            # Only LibreOffice failing alike on the file as it was excuses it.
+            if judging.of_office(error):
+                unedited = unedited_failure(office, path.parent, case)
+                if judging.same_failure(error, unedited):
+                    line["before_too"] = True
             office.close()
             office = Office()
         print(json.dumps(line), flush=True)

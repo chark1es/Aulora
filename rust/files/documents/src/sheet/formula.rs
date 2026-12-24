@@ -3,6 +3,7 @@
 
 use super::{
     address::{self, MAX_COL, MAX_ROW, Rect},
+    functions,
     lexer::{Kind, Token, lex},
 };
 use std::ops::Range;
@@ -334,55 +335,89 @@ pub(crate) fn arguments(tokens: &[Token], name: usize) -> Option<Vec<Range<usize
     None
 }
 
-/// Whether the token at `at` names a sheet, a function or a table, however much
-/// it looks like a cell.
-fn naming(tokens: &[Token], at: usize) -> bool {
-    let token = &tokens[at];
-    let text = |i: usize| tokens.get(i).map_or("", |t| t.text);
-    let applied = tokens.get(at + 1).is_some_and(|next| {
-        let adjoins = token.at + token.text.len() == next.at;
-        adjoins && (next.text == "(" || next.kind == Kind::Bracket)
-    });
-    // `Sheet!`, or either end of `First:Last!`.
-    let sheet = text(at + 1) == "!" || (text(at + 1) == ":" && text(at + 3) == "!");
-    applied || sheet
+/// Whether a name is one the workbook defines.
+pub(crate) type Defined<'a> = &'a dyn Fn(&str) -> bool;
+
+fn adjoins(before: &Token, after: &Token) -> bool {
+    before.at + before.text.len() == after.at
 }
 
-/// The corner written at `at`, if a reference's.
-fn referred(tokens: &[Token], at: usize) -> Option<Corner> {
-    let token = tokens.get(at)?;
+/// The corner at `at` if it is certainly part of a reference, `Some(None)` if
+/// the token certainly isn't one, and None if it could be read either way.
+fn referred(tokens: &[Token], at: usize, defined: Defined) -> Option<Option<Corner>> {
+    let Some(token) = tokens.get(at) else {
+        return Some(None);
+    };
     let worded = matches!(token.kind, Kind::Word | Kind::Number);
-    Corner::parse(token.text).filter(|_| worded && !naming(tokens, at))
+    let Some(corner) = Corner::parse(token.text).filter(|_| worded) else {
+        return Some(None);
+    };
+    let text = |i: usize| tokens.get(i).map_or("", |t| t.text);
+    match tokens.get(at + 1) {
+        // `LOG10(`; with a blank it could be a cell before a bracketed one.
+        Some(next) if next.text == "(" => {
+            let call = adjoins(token, next) && functions::writable(token.text).is_some();
+            return call.then_some(None);
+        }
+        // A sheet that looks like a cell, or a table that does.
+        Some(next) if next.text == "!" || next.kind == Kind::Bracket => return None,
+        // One end of a span of sheets, or of a range that names a sheet.
+        Some(next) if next.text == ":" && text(at + 3) == "!" => return None,
+        _ => {}
+    }
+    (!defined(token.text)).then_some(Some(corner))
 }
 
 /// The corners of the reference starting at `at`, with where each stands, and
-/// the next place to look. A lone column or row is a name or a number.
-fn reference(tokens: &[Token], at: usize) -> (Vec<(usize, Corner)>, usize) {
-    let Some(corner) = referred(tokens, at) else {
-        return (Vec::new(), at + 1);
+/// the next place to look.
+fn reference(
+    tokens: &[Token],
+    at: usize,
+    defined: Defined,
+) -> Option<(Vec<(usize, Corner)>, usize)> {
+    let Some(corner) = referred(tokens, at, defined)? else {
+        return Some((Vec::new(), at + 1));
     };
-    let colon = tokens.get(at + 1).is_some_and(|t| t.text == ":");
-    let other = colon.then(|| referred(tokens, at + 2)).flatten();
-    match other.filter(|other| other.same_shape(&corner)) {
-        Some(other) => (vec![(at, corner), (at + 2, other)], at + 3),
-        None if corner.is_cell() => (vec![(at, corner)], at + 1),
-        None => (Vec::new(), at + 1),
+    let colon = |i: usize| tokens.get(i).is_some_and(|t| t.text == ":");
+    let other = match colon(at + 1) {
+        true => referred(tokens, at + 2, defined)?,
+        false => None,
+    };
+    if let Some(other) = other.filter(|other| other.same_shape(&corner)) {
+        return Some((vec![(at, corner), (at + 2, other)], at + 3));
     }
+    if corner.is_cell() {
+        return Some((vec![(at, corner)], at + 1));
+    }
+    // A lone column or row is a name or a number, unless a range takes it.
+    let ranged = colon(at + 1) || (at > 0 && colon(at - 1));
+    (!ranged).then_some((Vec::new(), at + 1))
+}
+
+/// Whether every `:` touches what is on both sides; a blank there could also be
+/// the operator that intersects.
+fn tight_ranges(tokens: &[Token]) -> bool {
+    tokens
+        .windows(3)
+        .all(|w| w[1].text != ":" || (adjoins(&w[0], &w[1]) && adjoins(&w[1], &w[2])))
 }
 
 /// The master's formula as the cell `rows` down and `cols` across holds it.
 /// Only the corners of references move, so whatever stands around them is
-/// copied, understood or not.
-pub(crate) fn translate(formula: &str, rows: i64, cols: i64) -> Option<String> {
+/// copied. None wherever a token could be read two ways, or a reference would
+/// leave the sheet.
+pub(crate) fn translate(formula: &str, rows: i64, cols: i64, defined: Defined) -> Option<String> {
     let tokens = tokens(formula)?;
+    if !tight_ranges(&tokens) {
+        return None;
+    }
     let (mut made, mut copied, mut at) = (String::new(), 0, 0);
     while at < tokens.len() {
-        let (corners, next) = reference(&tokens, at);
+        let (corners, next) = reference(&tokens, at, defined)?;
         for (place, corner) in corners {
             let token = &tokens[place];
             made.push_str(formula.get(copied..token.at)?);
-            let moved = corner.shifted(rows, cols);
-            made.push_str(&moved.unwrap_or_else(|| "#REF!".to_owned()));
+            made.push_str(&corner.shifted(rows, cols)?);
             copied = token.at + token.text.len();
         }
         at = next;

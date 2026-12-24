@@ -61,8 +61,7 @@ fn inherited(xml: &Xml, grid: &Grid, row: u32, col: u32) -> u32 {
             return number(node, "s").unwrap_or(0);
         }
     }
-    let columns = xml.child(0, Ns::Sheet, "cols");
-    let mut columns = columns.into_iter().flat_map(|c| xml.children(c));
+    let mut columns = xml.descendants(0).filter(|&n| xml.is(n, Ns::Sheet, "col"));
     let holds = columns.find(|&c| {
         let ends = number(c, "min").zip(number(c, "max"));
         ends.is_some_and(|(min, max)| (min..=max).contains(&col))
@@ -94,7 +93,7 @@ impl<'x> Loaded<'x, '_> {
     /// The reasons a cell can't be set, whatever it is set to.
     fn allowed(&self, change: &Change, arrays: &[Rect]) -> Result<(), Refusal> {
         let (sheet, row, col) = change.at;
-        let (xml, grid) = self.grid(sheet)?;
+        let (_, grid) = self.grid(sheet)?;
         let merged = grid
             .merges
             .iter()
@@ -116,10 +115,9 @@ impl<'x> Loaded<'x, '_> {
         if self.around.pivots.iter().any(pivot) {
             return Err(Refusal("the cell belongs to a pivot table"));
         }
-        let protection = xml.child(0, Ns::Sheet, "sheetProtection");
-        let on = protection.and_then(|p| xml.attribute(p, "sheet"));
         let unlocked = self.book.unlocked.get(change.style as usize) == Some(&true);
-        if matches!(on, Some("1" | "true")) && !unlocked {
+        let unsure = change.existing.is_none() && grid.columns_doubtful;
+        if grid.protected && (!unlocked || unsure) {
             return Err(Refusal("the sheet is protected and the cell is locked"));
         }
         Ok(())
@@ -320,6 +318,10 @@ type Chained = BTreeSet<(String, u32, u32)>;
 fn listed_in_chain(parts: &Parts, part: usize, wanted: &Chained) -> Result<Chained, Refusal> {
     let source = parts.text(part)?;
     let xml = Xml::parse(&source, parts)?;
+    // An entry among alternatives could list any of them.
+    if xml.uncertain(0) {
+        return Ok(wanted.clone());
+    }
     let (mut sheet, mut found) = (String::new(), Chained::new());
     for entry in xml.children(0) {
         if let Some(id) = xml.attribute(entry, "i") {

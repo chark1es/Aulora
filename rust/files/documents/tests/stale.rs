@@ -188,7 +188,7 @@ fn a_shared_formula_is_shifted_whatever_surrounds_its_references() {
             "LOG10(A1)+Data!A1+SUM(A:A,1:1)",
             "LOG10(A2)+Data!A2+SUM(A:A,2:2)",
         ),
-        ("Q1:Q3!A1&\"A1\"", "Q1:Q3!A2&\"A1\""),
+        ("'Q1:Q3'!A1&\"A1\"", "'Q1:Q3'!A2&\"A1\""),
     ] {
         let text = master.replace('&', "&amp;").replace('"', "&quot;");
         let master = format!("<f t=\"shared\" si=\"0\" ref=\"B1:B2\">{text}</f>");
