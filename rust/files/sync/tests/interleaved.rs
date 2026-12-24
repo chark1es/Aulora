@@ -1,0 +1,101 @@
+//! Two or three workers at once, on two links that share a Changes log, with a
+//! seeded choice of who goes on at every provider call and commit. The same
+//! judge as the other simulation decides.
+//!
+//! `SIM_INTERLEAVED` sets how many; `SIM_SEED` replays one.
+
+mod common;
+mod history;
+mod interleave;
+
+use aulora_sync::Planted;
+use common::runner::{seeds, setting};
+
+/// What a run of any size worth the name must have been through.
+const REQUIRED: [&str; 11] = [
+    "several workers were inside a job",
+    "a worker waited on another's lock",
+    "a page was uncommitted beside an upload",
+    "a pre-check passed",
+    "a send was refused at the last look",
+    "a final chunk was sent",
+    "a push committed",
+    "a push ended in G8",
+    "a push found another head",
+    "an import ran",
+    "a worker died",
+];
+
+fn run(
+    first: u64,
+    count: u64,
+    bug: Option<Planted>,
+    looking_for: Option<&str>,
+) -> Vec<(u64, String)> {
+    let history = move |(), seed| async move { interleave::run(seed, bug).await.1 };
+    seeds(first, count, looking_for, || async {}, history)
+}
+
+#[test]
+fn interleaved_histories_keep_every_invariant() {
+    let (first, count) = match setting("SIM_SEED") {
+        Some(seed) => (seed, 1),
+        None => (
+            setting("SIM_FIRST").unwrap_or(1),
+            setting("SIM_INTERLEAVED").unwrap_or(100),
+        ),
+    };
+    let failures = run(first, count, None, None);
+    for (seed, why) in failures.iter().take(10) {
+        eprintln!("SIM_SEED={seed}: {why}");
+    }
+    assert!(
+        failures.is_empty(),
+        "{} of {count} histories failed",
+        failures.len()
+    );
+    println!("{count} interleaved histories from {first}, no invariant broken");
+    let reached = interleave::REACHED.lock().unwrap();
+    for (what, times) in reached.iter() {
+        println!("  {times:7} {what}");
+    }
+    if count >= 100 {
+        for needed in REQUIRED {
+            assert!(reached.contains_key(needed), "never reached: {needed}");
+        }
+    }
+}
+
+/// Only the loss itself counts: a planted bug may break other things too.
+#[test]
+fn catches_a_ledger_that_two_workers_can_misorder() {
+    let bug = Some(Planted::UnorderedLedger);
+    let failures = run(1, 4000, bug, Some("with no record"));
+    let first = failures.iter().min_by_key(|f| f.0);
+    let (seed, why) = first.expect("the lost edit was never found");
+    println!("UnorderedLedger caught at SIM_SEED={seed}: {why}");
+}
+
+/// Each seed twice at once, on several threads: the same choices and the same
+/// end, though the runs slow each other down.
+#[test]
+fn an_interleaving_repeats_from_its_seed() {
+    let history = |(), seed| async move {
+        let (one, two) = tokio::join!(interleave::run(seed, None), interleave::run(seed, None));
+        let (a, b) = (&one.0, &two.0);
+        let same = a.iter().zip(b).take_while(|(a, b)| a == b).count();
+        if one == two && same > 100 {
+            return Ok(());
+        }
+        let near = |t: &[_]| format!("{:?}", &t[same.saturating_sub(8)..t.len().min(same + 3)]);
+        Err(format!(
+            "parts at step {same}:\n{}\n{}\n{:?} {:?}",
+            near(a),
+            near(b),
+            one.1,
+            two.1
+        ))
+    };
+    let parted = seeds(1, 12, None, || async {}, history);
+    assert!(parted.is_empty(), "{parted:#?}");
+}
