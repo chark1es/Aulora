@@ -83,7 +83,8 @@ Each line claims what its test exercises and no more.
 | A never-uploaded stage, a stage for other bytes and an already live object are refused | `upload::a_never_uploaded…`, `…another_digest…`, `…already_live…` |
 | A second upload changes nothing; the store refuses overwrites; a lost answer is checked and accepted; another object under the key is not | `upload::a_repeated_upload_…`, `…refuses_to_overwrite`, `…answer_was_lost…`, `…under_the_key…` |
 | A failed delete, a late upload and deaths before upload, after upload, after a claim and during deletion are all cleaned up | `storage::a_failed_delete…`, `…late_upload…`, `crash::death_*` |
-| Expiry lined up behind a new branch, a grown branch, a resolution, a hold, a release or another expiry judges by what that committed, on a padded database | `expiry_races::*` |
+| Expiry lined up behind a new branch or a released hold judges by what that committed, on a padded database. These two fail without the generation bump | `expiry_races::a_branch_that_just_opened_…`, `…a_hold_just_released_…` |
+| Behaviour checks, which also pass without the bump: expiry behind a grown branch, a resolution, a new hold or another expiry | the other four `expiry_races` |
 | An unresolved branch and its base survive expiry; after resolution they go and shared bytes stay | `retention::an_unresolved_branch_keeps_all_it_needs` |
 | Retention under 30 days is refused; without retention nothing expires; 30 days from supersession | `retention::short_retention_…`, `…kept_unless…`, `…before_thirty_days` |
 | Each kind of hold keeps bytes until released | `retention::holds_protect_…` |
@@ -105,6 +106,16 @@ Each line claims what its test exercises and no more.
 | The main part is the one the relationships name; two, external, escaping or missing targets are refused | `opc::the_main_part_is_…` |
 | Only a short blank tail may follow the archive, and it is stored as sent | `opc::only_blank_bytes_…`, `…trailing_bytes_…` |
 | Closing the pool is not held up by the wake-up listener | `streams::closing_the_pool_…` |
+| A save ID that committed another payload settles as `Reused`, the same payload as its receipt | `settle::another_payloads_receipt_…`, `…a_twins_receipt_…` |
+| An attempt that lost its key finds the committed twin; settling with no connection gives `Unknown` | `settle::an_attempt_without_its_key_…`, `…settling_gives_up…` |
+| A `Create` over an existing file answers a non-editor `Denied` whatever its save ID or list; the creator's replay outlives a listed member | `authorization::a_create_over_a_file_…`, `…creators_replay…` |
+| A restore run superseded by a finished run or a new mark changes nothing | `restore::a_restore_another_run_…`, `…marked_anew…` |
+| A lease that ends during a wait for the row is not renewed, verified or published | `leases::*` |
+| A grant lost during an upload stops verification | `upload::a_grant_lost_during_the_upload_…` |
+| Under a `REPEATABLE READ` default, a backup committing during the wait still stops claiming and deletion | `retention::a_repeatable_read_pool_…` (2) |
+| A file whose retries run out is skipped and reported; other failures surface | `retention::a_busy_file_is_skipped_and_reported` |
+| Keys of our shape without a row are reported and left | `listing::keys_without_a_row_…` |
+| A second end record, disagreeing headers, a part that is not one complete root and a moved prefix are refused | `strict::*` |
 
 ## Commands, identity and access
 
@@ -125,11 +136,19 @@ do not depend on whether an ID is taken. `create` and "keep both" are the
 exception that cannot be removed: they succeed on a free ID and answer `Denied`
 on a taken one, and a `create` under an expired epoch answers `Expired` for a
 free ID. So a member can test whether one exact ID is taken. Finding an ID that
-way means guessing 128 random bits; it confirms only an ID already known.
+way means guessing 128 random bits; it confirms only an ID already known. For an
+existing file, a `Create` from anyone but its editor answers `Denied` whatever
+else is wrong with it.
+
+**Accepted limit:** revision, conflict and alert IDs each come from one sequence
+for the whole instance, so a member can estimate from the IDs they see how much
+is written elsewhere.
 
 **Uncertain outcomes.** If the connection fails during `COMMIT`, claiming the
-receipt again waits for that transaction and reports what it did. If it cannot
-within five seconds, the answer is `Unknown`: retry with the same save ID. When
+receipt again waits for that transaction and reports what it did: the receipt
+only if it names this command's payload, `Reused` if another's. It waits five
+seconds for the transaction and ten in all, getting a connection included, and
+then answers `Unknown`: retry with the same save ID. When
 an attempt fails for another reason but its twin committed, `create`, `save` and
 `resolve` return the twin's receipt. The low-level `publish` settles only its own
 `COMMIT`.
@@ -166,7 +185,10 @@ protects what you then read only if one of these holds:
   `lock_head` is an `UPDATE`, never `SELECT … FOR UPDATE`, which lets a waiter
   through when the holder changed only other tables;
 - or the transaction is `READ COMMITTED` and reads in a statement *after* the
-  lock, which sees what the holder committed.
+  lock, which sees what the holder committed. It must say so, through
+  `tx::read_committed`: the pool's default may be stricter.
+
+A time compared with a locked row is read after the lock is held.
 
 A new "lock, then read" path must say which of the two it uses.
 
@@ -186,6 +208,8 @@ A new "lock, then read" path must say which of the two it uses.
 A trigger refuses any other transition, so no state is ever left backwards.
 
 - A stage row commits before its upload, under a fresh random key.
+- A lease is judged by the clock as it reads once the row is locked, when
+  renewing, verifying and publishing. Verification checks access again.
 - `upload` first checks the bytes against the stage, the lease, the state
   `staged` and that the actor still has the access that staged it: editor on the
   file (for a fork, the source), or membership for a new file. `renew` needs the
@@ -202,8 +226,12 @@ A trigger refuses any other transition, so no state is ever left backwards.
   succeeds. `collect` claims at most 100 objects a call. Each deletion rechecks
   the gate and the backups under the lock `begin_backup` takes, and holds it
   through that one request.
-- `sweep` acts only on keys of our own shape, `o/` and 32 hex digits. It and
-  restore report any other key and leave it.
+- `sweep` and restore list `o/` only; nothing else in the bucket is looked at.
+  Under `o/` they act only on keys of our own shape, 32 hex digits, and report
+  any other and leave it. `sweep` also reports, as `unknown`, keys of our shape
+  that no row knows, such as an upload landing after a restore listed the
+  bucket. It neither adopts nor deletes them: on a restored database that nobody
+  marked, needed objects would look the same.
 
 ## Retention, backup and restore
 
@@ -212,7 +240,8 @@ revision's 30 days count from when its first child appeared (from its own
 creation if it has none), so a long-lived head is not expired the moment it
 moves. A revision on an unresolved branch, that branch's base, a head and a held
 revision never expire. Expiry deletes the reference and logs it; the revision
-row stays.
+row stays. A file still conflicting after every retry is skipped and listed in
+`busy`; the run goes on and the next one tries again.
 
 `hold` and `release` are the protection hooks for open sync gaps, common bases
 and pending deliveries. Nothing calls them yet.
@@ -228,7 +257,9 @@ backup on a live system. The mark closes the gate. Verification checks every
 referenced object, then, in one transaction, makes the snapshot's stages `void`,
 adopts unknown objects as `void`, ends the snapshot's backups and reopens the
 gate. On a missing or altered object, or a death part way, the gate stays closed
-and it can be run again. Nothing detects a restored database by itself.
+and it can be run again. Each mark is a new generation, and a run that finds the
+gate reopened or marked again changes nothing. Nothing detects a restored
+database by itself.
 
 ### The gate
 
@@ -237,8 +268,8 @@ deletion, `sweep`, `hold`, `release`, `begin_backup` and `finish_backup` return
 `Closed`. The deliberate exceptions: `migrate`; `mark_restored` and
 `verify_restore`, which operate the gate; and `revoke_grant`, because access must
 be removable at any time. Reads and replays change nothing and stay open. An
-upload already sent when the gate closes may still land; it cannot be marked
-verified.
+upload admitted before the gate closes can still send its `PUT` after it closes;
+verification is then refused and nothing is published.
 
 ## Type check
 
@@ -248,22 +279,26 @@ For an Office file it reads the ZIP end records, ZIP64 included, and refuses
 more than 10,000 entries or a directory over 4 MiB before reading any entry. Up
 to 4 KiB of NUL and ASCII whitespace may follow the end record, since some tools
 append a newline; the bytes are stored as uploaded. It refuses anything else
-there, duplicate names, overlapping entries, encrypted entries, local headers
-that disagree with the directory, and a directory that does not end where its
-end records start, which also catches data put in front of a package.
+there, a second end record after the chosen one, duplicate names, overlapping
+entries, encrypted entries, a local header whose name or method differs from the
+directory's, or whose flags or sizes differ when no data descriptor is used, a
+directory that does not end where its end records start, and bytes in front of
+the first entry. The one difference let through is the UTF-8 name flag of an
+ASCII name, which real workbooks have.
 
 The main part is found as OPC says: `_rels/.rels` must hold exactly one
 `officeDocument` relationship (transitional or strict), internal, naming a part
 inside the package without empty or dot segments. Its type is its `Override` in
 `[Content_Types].xml`, else the `Default` for its extension, compared without
 case; either declared twice is refused. That type must be the declared format's
-main type, which templates and macro-enabled files do not have. DTDs are refused
-in both parts. The check returns the main part's name, which the editors of
+main type, which templates and macro-enabled files do not have. Each of the two
+parts must be one complete XML root, without a DTD. The check returns the main part's name, which the editors of
 slice 2 will need. It runs on a blocking thread, outside any transaction.
 
 **It is not a decompression limit.** Only those two parts are inflated, each
 capped at 1 MiB. The other entries' sizes are only what the package declares,
-and their checksums are not read. **Slice 2 requirement:** every parser that
+and their checksums are not read. Extra fields other than ZIP64, timestamps and
+whatever follows a data descriptor are not compared. **Slice 2 requirement:** every parser that
 opens a package must cap the actual bytes it inflates, per part and in total,
 not trust a declared size, and check each part's CRC.
 
@@ -281,13 +316,13 @@ AULORA_FILES_CORPUS=@/tmp/list cargo test --release --locked --lib corpus -- --i
 
 Result on 1,822 files: `test-data` of [Apache POI](https://github.com/apache/poi)
 at `a621a6d00469` and `test/pdfs` of
-[pdf.js](https://github.com/mozilla/pdf.js) at `720481433193`. 1,724 were
-accepted and 98 refused. A separate reading with Python's `zipfile`, the
+[pdf.js](https://github.com/mozilla/pdf.js) at `720481433193`. 1,723 were
+accepted and 99 refused. A separate reading with Python's `zipfile`, the
 relationships and the content types found no valid document among the refused.
 
 | Refused on purpose | Files |
 | --- | --- |
-| Fuzzer cases | 37 |
+| Fuzzer cases | 38 |
 | Template and macro extensions | 29 |
 | Encrypted or legacy binary (OLE2) under an Office extension | 9 |
 | PDF without its header or end marker | 7 |
@@ -296,8 +331,9 @@ relationships and the content types found no valid document among the refused.
 | Duplicate entry names | 2 |
 | An entity-expansion attack, and a theme package named `.docx` | 2 |
 
-Three accepted files are fuzzer cases with a bad checksum in a part this check
-does not inflate.
+Two accepted files are fuzzer cases with a bad checksum in a part this check
+does not inflate. Of the 31 packages that say LibreOffice wrote them, the one
+refused is `xlsx-corrupted.xlsx`.
 
 ## Encryption
 
