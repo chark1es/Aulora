@@ -11,7 +11,7 @@ use crate::{
     Drive, Error, RevisionMeta,
     rules::{
         budget::Phase,
-        proof,
+        proof::{self, Bound},
         pull::{Content, Pair},
         session::{self, Event, State},
     },
@@ -19,6 +19,14 @@ use crate::{
 };
 use aulora_files::{Hold, ObjectStore};
 use sqlx::PgConnection;
+
+/// Where "older than P" ends for this push.
+pub(super) fn bound(push: &Push) -> Bound {
+    Bound {
+        seq: push.cutoff_seq,
+        version: push.precheck_version,
+    }
+}
 
 /// What the proof established.
 pub(super) struct Proven {
@@ -43,14 +51,12 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     ) -> Result<Interval, Error> {
         let mut db = self.pool.acquire().await?;
         let ledger = store::sightings(&mut db, &claim.link.id).await?;
-        let heads = store::heads(&mut db, &claim.link.id).await?;
         let candidates = proof::candidates(
             &push.base_revision,
             &proven.head,
             proven.version,
-            push.precheck_seq,
+            bound(push),
             &ledger,
-            &heads,
         );
         let mut gaps = Vec::new();
         if !proven.stable {
@@ -183,5 +189,5 @@ async fn move_pair_locked(
     let link = &claim.link;
     aulora_files::release_in(db, &link.file, Hold::PendingDelivery, &link.id).await?;
     store::lock_link(db, &link.id, claim.generation).await?;
-    move_pair(db, link, pair, push.precheck_seq).await
+    move_pair(db, link, pair, bound(push)).await
 }

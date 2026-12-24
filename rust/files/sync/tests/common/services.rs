@@ -29,13 +29,6 @@ impl KeyProvider for Keys {
     }
 }
 
-static STARTS: AtomicU64 = AtomicU64::new(0);
-
-/// A second process takes its IDs from a range of its own.
-pub fn ids_from(start: u64) {
-    STARTS.store(start, SeqCst);
-}
-
 #[derive(Clone)]
 pub struct Base {
     pub pool: PgPool,
@@ -140,14 +133,22 @@ impl Base {
         }
     }
 
-    pub async fn engine(
+    /// Another engine of the world, after those it has had.
+    pub async fn engine(&self, world: &super::World, shape: Shape) -> Engine<Fake, S3> {
+        let start = world.starts.fetch_add(1, SeqCst);
+        self.engine_at(&world.fake, &world.clock, shape, start)
+            .await
+    }
+
+    /// The `start`-th engine of a world. Each takes its IDs from a range of
+    /// its own, the same in every replay of a seed.
+    pub async fn engine_at(
         &self,
         fake: &Arc<Fake>,
         clock: &Arc<Clock>,
         shape: Shape,
+        start: u64,
     ) -> Engine<Fake, S3> {
-        // A restarted engine must not repeat its predecessor's IDs.
-        let start = STARTS.fetch_add(1, SeqCst);
         let ids = Seeded {
             seed: shape.seed,
             next: AtomicU64::new(start << 20),

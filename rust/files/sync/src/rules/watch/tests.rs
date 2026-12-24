@@ -57,6 +57,7 @@ fn retirement_captures_what_was_never_imported_after_the_boundary() {
     let seen = |revision: &str, first_seq, imported, attributed| Unresolved {
         revision: revision.into(),
         first_seq,
+        top_version: None,
         imported,
         attributed,
     };
@@ -68,5 +69,19 @@ fn retirement_captures_what_was_never_imported_after_the_boundary() {
         seen("u", 7, false, true),
         seen("c", 8, true, false),
     ];
-    assert_eq!(retirement_captures("boundary", 5, &listed), ["b"]);
+    let bound = Bound {
+        seq: 5,
+        version: 40,
+    };
+    assert_eq!(retirement_captures("boundary", bound, &listed), ["b"]);
+    let after = Unresolved {
+        top_version: Some(41),
+        ..seen("moved", 4, false, false)
+    };
+    let not = Unresolved {
+        top_version: Some(40),
+        ..seen("same", 4, false, false)
+    };
+    let got = retirement_captures("boundary", bound, &[after, not]);
+    assert_eq!(got, ["moved"], "R14: newer by E2, whatever its row");
 }

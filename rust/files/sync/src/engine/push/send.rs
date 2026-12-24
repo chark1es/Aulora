@@ -6,14 +6,14 @@ use super::super::{
     call::{context, point, request},
     worker::{Claim, Outcome},
 };
-use super::{precheck::Passed, prepare::Stop};
+use super::prepare::Stop;
 use crate::{
     Chunk, Drive, Error, Head, Reply, SessionUri, UploadReply,
     rules::{
         LEASE_MS, PUSH_DEADLINE_MS, WINDOW_MS, send_timeout,
         session::{self, Fence, Request, Verdict},
     },
-    store::{self, Link, Mark, Obs, Source},
+    store::{self, Link, Mark, Obs, Passed, PushPhase, Source},
 };
 use aulora_files::ObjectStore;
 use sqlx::PgConnection;
@@ -65,27 +65,43 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     }
 
     /// Fence a payload send and record its start before it is made. `window`
-    /// also records the pre-check the final chunk goes out against.
+    /// also records the pre-check the final chunk goes out against, and says
+    /// no, recording nothing, if the ledger has since learned of another head.
     pub(super) async fn fence_payload(
         &self,
         claim: &Claim,
         session: &str,
         bytes: Range<u64>,
         window: Option<(&str, Passed)>,
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
         let timeout_ms = send_timeout(bytes.end - bytes.start);
         let mut db = self.begin().await?;
         self.fence(&mut db, claim, session, timeout_ms, Request::Payload)
             .await?;
+        if let Some((operation, passed)) = window {
+            // Under the link's lock, so every head recorded by now is seen.
+            let push = store::load_push(&mut db, operation).await?;
+            let link = &claim.link.id;
+            let (base, md5) = (&push.base_revision, &push.base_md5);
+            if store::head_moved(&mut db, link, passed.version, base, md5).await? {
+                return Ok(false);
+            }
+        }
         let now = self.now();
         store::record_payload(&mut db, session, now, now + timeout_ms, bytes).await?;
         if let Some((operation, passed)) = window {
+            let push = store::load_push(&mut db, operation).await?;
+            if push.phase == PushPhase::Preparing {
+                // Only the first send's floor: a resume must not raise it.
+                let floor = Mark::Floor(passed.cutoff);
+                store::mark_session(&mut db, session, floor).await?;
+            }
             let deadline = passed.at + PUSH_DEADLINE_MS;
-            store::mark_sending(&mut db, operation, passed.seq, deadline).await?;
-            store::mark_session(&mut db, session, Mark::Floor(passed.seq)).await?;
+            store::mark_sending(&mut db, operation, passed, deadline).await?;
             store::record_sent(&mut db, operation, passed.seq, now).await?;
         }
-        self.commit(db, "record a payload send").await
+        self.commit(db, "record a payload send").await?;
+        Ok(true)
     }
 
     /// Fence a status query and note when it was made.
@@ -99,7 +115,8 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     }
 
     /// Send the last chunk right after its pre-check, reading the head about
-    /// once a second while it is in flight. Nothing, if the window passed.
+    /// once a second while it is in flight. Nothing, if the window passed or
+    /// the head is known to have moved.
     pub(super) async fn send_final(
         &self,
         claim: &Claim,
@@ -111,9 +128,10 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let total = last.bytes.len() as u64;
         let timeout = send_timeout(total - last.offset);
         let window = Some((operation, passed));
-        self.fence_payload(claim, last.session, last.offset..total, window)
+        let clear = self
+            .fence_payload(claim, last.session, last.offset..total, window)
             .await?;
-        if self.now() - passed.at > WINDOW_MS {
+        if !clear || self.now() - passed.at > WINDOW_MS {
             return Ok(None);
         }
         let call = context(link, timeout);

@@ -5,7 +5,7 @@ use super::super::{
     Engine,
     worker::{Claim, Outcome},
 };
-use super::commit::Proven;
+use super::commit::{Proven, bound};
 use crate::{
     Drive, Error,
     rules::{
@@ -42,7 +42,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let (traversals, stable) = store::traversals(&mut db, operation).await?;
         let ledger = store::sightings(&mut db, &claim.link.id).await?;
         drop(db);
-        let identity = proof::identity(&head, &queued, push.precheck_seq, &traversals, &ledger);
+        let identity = proof::identity(&head, &queued, bound(&push), &traversals, &ledger);
         if let Identity::Ambiguous(why) = identity {
             let detail = format!("U identity ambiguous: {why}");
             self.g8(claim, &push, &detail).await?;

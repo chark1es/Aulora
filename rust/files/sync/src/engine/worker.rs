@@ -72,9 +72,11 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         .bind(link)
         .fetch_one(&mut *db)
         .await?;
-        if taken.1 > now || store::load_job(&mut db, job.id).await?.is_none() {
+        // As it is now, not as it was found: another worker may have run it.
+        let job = store::load_job(&mut db, job.id).await?;
+        let Some(job) = job.filter(|j| j.not_before <= now && taken.1 <= now) else {
             return Ok(None);
-        }
+        };
         if taken.0.is_some() {
             takeover(&mut db, link, taken.1).await?;
         }
@@ -104,22 +106,28 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             JobKind::Retire => self.run_retire(&claim).await,
             JobKind::Drain => Err(Error::Invalid("a drain has no link")),
         };
+        match self.close(&claim, ran).await {
+            // A newer claim owns the job now.
+            Err(Error::Stale) => Ok(Outcome::Done),
+            done => done,
+        }
+    }
+
+    async fn close(&self, claim: &Claim, ran: Result<Outcome, Error>) -> Result<Outcome, Error> {
         let outcome = match ran {
             Ok(outcome) => outcome,
-            // A newer claim owns the job now.
-            Err(Error::Stale) => return Ok(Outcome::Done),
             Err(Error::Drive(error)) => match super::access::lost(error) {
-                Some(why) => self.give_up(&claim, why).await?,
+                Some(why) => self.give_up(claim, why).await?,
                 None => Outcome::Paused(format!("Drive: {error}")),
             },
             // Retrying cannot give the holder back their access.
             Err(Error::Files(aulora_files::Error::Denied)) => {
                 let why = "the grant holder lost access to the file";
-                self.give_up(&claim, why).await?
+                self.give_up(claim, why).await?
             }
             Err(error) => return Err(error),
         };
-        self.finish(&claim, &outcome).await?;
+        self.finish(claim, &outcome).await?;
         Ok(outcome)
     }
 
@@ -140,7 +148,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         if claim.job.kind == JobKind::Pull && matches!(outcome, Outcome::Done) {
             store::set_notice(&mut db, &claim.link.id, None).await?;
         }
-        record_outcome(&mut db, &claim.job, outcome).await?;
+        record_outcome(&mut db, &claim.job, outcome, self.now()).await?;
         if claim.job.kind == JobKind::Pull && !matches!(outcome, Outcome::Again(_)) {
             sqlx::query("UPDATE drive_links SET pulled_at=$2 WHERE id=$1")
                 .bind(&claim.link.id)
@@ -189,7 +197,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             }
         };
         let mut db = self.pool.acquire().await?;
-        record_outcome(&mut db, &job, &outcome).await?;
+        record_outcome(&mut db, &job, &outcome, self.now()).await?;
         Ok(outcome)
     }
 
@@ -309,18 +317,35 @@ async fn takeover(db: &mut PgConnection, link: &str, lease_until: i64) -> Result
     Ok(())
 }
 
-async fn record_outcome(db: &mut PgConnection, job: &Job, outcome: &Outcome) -> Result<(), Error> {
+/// A pull or drain asked for again while it ran stays queued: what prompted
+/// the second request may have come after it looked.
+async fn record_outcome(
+    db: &mut PgConnection,
+    job: &Job,
+    outcome: &Outcome,
+    now: i64,
+) -> Result<(), Error> {
     let (state, not_before, notice) = match outcome {
         Outcome::Done => ("done", job.not_before, None),
         Outcome::Again(at) => ("queued", *at, None),
         Outcome::Paused(why) => ("paused", job.not_before, Some(why.as_str())),
     };
-    sqlx::query("UPDATE drive_jobs SET state=$2, not_before=$3 WHERE id=$1")
-        .bind(job.id)
-        .bind(state)
-        .bind(not_before)
-        .execute(&mut *db)
-        .await?;
+    sqlx::query(
+        "UPDATE drive_jobs SET
+         state=CASE WHEN again THEN 'queued' ELSE $2 END,
+         not_before=CASE WHEN again THEN $5 ELSE $3 END,
+         deadline=CASE WHEN again THEN $5+$6 ELSE deadline END
+         FROM (SELECT id AS job, $2='done' AND kind IN ('pull','drain') AND asked<>$4 AS again
+               FROM drive_jobs) j WHERE id=$1 AND job=id",
+    )
+    .bind(job.id)
+    .bind(state)
+    .bind(not_before)
+    .bind(job.asked)
+    .bind(now)
+    .bind(PUSH_DEADLINE_MS)
+    .execute(&mut *db)
+    .await?;
     if let (Some(why), Some(link)) = (notice, job.link.as_deref()) {
         store::set_notice(db, link, Some(why)).await?;
     }

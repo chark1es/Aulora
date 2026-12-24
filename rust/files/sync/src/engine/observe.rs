@@ -37,7 +37,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             operation,
             at,
         };
-        let mut db = self.pool.begin().await?;
+        let mut db = self.begin().await?;
         let mut last = Recorded {
             seq: 0,
             at,

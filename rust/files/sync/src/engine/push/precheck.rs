@@ -11,16 +11,9 @@ use crate::{
         budget::Phase,
         pull::{self, Precheck, Seen},
     },
-    store::{self, LinkState, Push, Source},
+    store::{self, LinkState, Passed, Push, Source},
 };
 use aulora_files::{Actor, ObjectStore};
-
-/// A passing pre-check: its ledger row and when the response came.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Passed {
-    pub seq: i64,
-    pub at: i64,
-}
 
 impl<D: Drive, S: ObjectStore> Engine<D, S> {
     pub(super) async fn precheck(
@@ -75,6 +68,11 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     ) -> Result<(Precheck, Passed), Error> {
         let link = &claim.link;
         let budget = claim.budget(Phase::Before);
+        // Everything committed by now was seen before this read was asked
+        // for, so what it does not name as head is older than it (R12).
+        let mut db = self.pool.acquire().await?;
+        let cutoff = store::last_seq(&mut db, &link.id).await?;
+        drop(db);
         let (head, recorded) = self
             .read_head(link, budget, Source::Precheck, Some(&push.operation))
             .await?;
@@ -89,6 +87,8 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         // Timed from the response (R24), not from when it was written down.
         let passed = Passed {
             seq: recorded.seq,
+            cutoff,
+            version: seen.version,
             at: recorded.at,
         };
         Ok((verdict, passed))

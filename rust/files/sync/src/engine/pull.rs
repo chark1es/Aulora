@@ -12,6 +12,7 @@ use crate::{
     engine::call::point,
     rules::{
         budget::Phase,
+        proof::Bound,
         pull::{self, Action, Content, Order, Pair},
     },
     store::{self, Link, LinkState, Source},
@@ -33,8 +34,9 @@ struct Remote {
     head: Head,
     bytes: Vec<u8>,
     content: Content,
-    /// The ledger row of the second head read.
-    seq: i64,
+    /// What was committed before the second head read was asked for, and the
+    /// version it gave.
+    bound: Bound,
 }
 
 /// What an import's transaction writes besides the revision.
@@ -67,7 +69,7 @@ impl Imported<'_> {
             drive_revision: drive.clone(),
             content: self.remote.content.clone(),
         };
-        move_pair(db, link, &pair, self.remote.seq).await
+        move_pair(db, link, &pair, self.remote.bound).await
     }
 }
 
@@ -104,11 +106,11 @@ pub(crate) async fn move_pair(
     db: &mut PgConnection,
     link: &Link,
     pair: &Pair,
-    seq: i64,
+    bound: Bound,
 ) -> Result<(), Error> {
     aulora_files::release_in(db, &link.file, Hold::CommonBase, &link.id).await?;
     aulora_files::hold_in(db, &link.file, pair.revision, Hold::CommonBase, &link.id).await?;
-    store::set_pair(db, &link.id, pair, seq).await
+    store::set_pair(db, &link.id, pair, bound).await
 }
 
 impl<D: Drive, S: ObjectStore> Engine<D, S> {
@@ -185,7 +187,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             self.stop(link, claim.generation, why).await?;
             return Ok(Pulled::Finished);
         }
-        let Some(remote) = self.stable_bytes(claim, first, recorded.seq).await? else {
+        let Some(remote) = self.stable_bytes(claim, first).await? else {
             return Ok(Pulled::Again("the Drive file kept changing"));
         };
         self.apply(claim, remote).await
@@ -229,12 +231,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
 
     /// The bytes of `first`, if a second head read still names it and they have
     /// its MD5. Never pins.
-    async fn stable_bytes(
-        &self,
-        claim: &Claim,
-        first: Head,
-        seq: i64,
-    ) -> Result<Option<Remote>, Error> {
+    async fn stable_bytes(&self, claim: &Claim, first: Head) -> Result<Option<Remote>, Error> {
         let link = &claim.link;
         let budget = claim.budget(Phase::Job);
         let max = usize::try_from(first.size).map_err(|_| Error::Invalid("file is too large"))?;
@@ -251,14 +248,16 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
                 md5: first.md5.clone(),
                 size: first.size,
             };
+            let bound = self.bound_now(&link.id, first.version).await?;
             return Ok(Some(Remote {
                 head: first,
                 bytes,
                 content,
-                seq,
+                bound,
             }));
         }
-        let (second, recorded) = self.read_head(link, budget, Source::HeadRead, None).await?;
+        let cutoff = self.bound_now(&link.id, 0).await?;
+        let (second, _) = self.read_head(link, budget, Source::HeadRead, None).await?;
         let same = second.revision == first.revision && second.md5 == first.md5;
         if !same || md5_hex(&bytes) != first.md5 || bytes.len() as u64 != first.size {
             return Ok(None);
@@ -268,12 +267,24 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             md5: first.md5.clone(),
             size: first.size,
         };
+        let bound = Bound {
+            version: second.version,
+            ..cutoff
+        };
         Ok(Some(Remote {
             head: second,
             bytes,
             content,
-            seq: recorded.seq,
+            bound,
         }))
+    }
+
+    /// What the ledger has committed so far, to be taken before the head read
+    /// whose answer it bounds (R12).
+    async fn bound_now(&self, link: &str, version: i64) -> Result<Bound, Error> {
+        let mut db = self.pool.acquire().await?;
+        let seq = store::last_seq(&mut db, link).await?;
+        Ok(Bound { seq, version })
     }
 
     /// The Aulora head's content, as classification compares it.
@@ -328,7 +339,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             drive_revision: drive.clone(),
             content: remote.content.clone(),
         };
-        store::set_pair(&mut db, &link.id, &pair, remote.seq).await?;
+        store::set_pair(&mut db, &link.id, &pair, remote.bound).await?;
         self.commit(db, "move the pair").await
     }
 

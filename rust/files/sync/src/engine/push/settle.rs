@@ -6,7 +6,7 @@ use super::super::{
     call::{context, point},
     worker::{Claim, Outcome},
 };
-use super::{commit::Proven, precheck::Passed, prepare::Stop, send::Final};
+use super::{commit::Proven, prepare::Stop, send::Final};
 use crate::{
     CompletedFile, Drive, DriveError, Error, Reply, UploadReply,
     rules::{
@@ -14,7 +14,7 @@ use crate::{
         budget::Phase,
         session::{self, Event, State},
     },
-    store::{self, Gap, LinkState, Mark, NewJob, Obs, Push, PushPhase, Session, Source},
+    store::{self, Gap, LinkState, Mark, NewJob, Obs, Passed, Push, PushPhase, Session, Source},
 };
 use aulora_files::ObjectStore;
 

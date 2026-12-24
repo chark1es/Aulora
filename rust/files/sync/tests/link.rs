@@ -403,10 +403,7 @@ async fn slow_scheduler(world: &mut World, times: usize) {
         }
         Box::pin(async {})
     });
-    let engine = world
-        .base
-        .engine(&world.fake, &world.clock, world.shape)
-        .await;
+    let engine = world.base.engine(&world, world.shape).await;
     world.engine = engine.with_probe(probe);
 }
 

@@ -22,8 +22,21 @@ fn seen(seq: i64, revision: &str, md5: &str) -> Sighting {
         revision: revision.into(),
         md5: Some(md5.into()),
         size: Some(11),
+        version: None,
     }
 }
+
+fn head_at(seq: i64, revision: &str, version: i64) -> Sighting {
+    Sighting {
+        version: Some(version),
+        ..seen(seq, revision, "mb")
+    }
+}
+
+const AT: Bound = Bound {
+    seq: 2,
+    version: 40,
+};
 
 fn listed(ids: &[(&str, &str)]) -> Vec<RevisionMeta> {
     ids.iter()
@@ -84,7 +97,8 @@ fn r2_needs_every_complete_traversal_and_no_second_match() {
     let ledger = [seen(1, "p", "mp"), seen(2, "u", "mu")];
     let good = listed(&[("p", "mp"), ("u", "mu")]);
     let without = listed(&[("p", "mp")]);
-    let judge = |t: &[Vec<RevisionMeta>], l: &[Sighting]| identity("u", &QUEUED, 1, t, l);
+    let at = Bound { seq: 1, ..AT };
+    let judge = |t: &[Vec<RevisionMeta>], l: &[Sighting]| identity("u", &QUEUED, at, t, l);
     assert_eq!(
         judge(std::slice::from_ref(&good), &ledger),
         Identity::Accepted
@@ -115,16 +129,30 @@ fn r12_and_r14_keep_every_unexplained_revision() {
         seen(5, "c", "mc"),
         seen(6, "old", "mo"),
     ];
-    let heads = [HeadAt {
-        revision: "c".into(),
-        version: 43,
-    }];
+    let later = [head_at(7, "c", 43)];
+    let with = [&ledger[..], &later].concat();
     // `old` reappears after being known (I10); C is later by E2 (I7).
-    assert_eq!(candidates("p", "u", 42, 2, &ledger, &heads), ["b"]);
-    assert_eq!(candidates("p", "u", 42, 2, &ledger, &[]), ["b", "c"]);
-    let below = [HeadAt {
-        revision: "c".into(),
-        version: 41,
-    }];
-    assert_eq!(candidates("p", "u", 42, 2, &ledger, &below), ["b", "c"]);
+    assert_eq!(candidates("p", "u", 42, AT, &with), ["b"]);
+    assert_eq!(candidates("p", "u", 42, AT, &ledger), ["b", "c"]);
+    let below = [&ledger[..], &[head_at(7, "c", 41)]].concat();
+    assert_eq!(candidates("p", "u", 42, AT, &below), ["b", "c"]);
+}
+
+#[test]
+fn r14_a_head_above_the_pre_check_is_after_p_whatever_its_row() {
+    // Recorded before the pre-check row by another worker, yet E2 puts it
+    // after P: it was head at a later version.
+    let ledger = [seen(1, "p", "mp"), head_at(2, "b", 41), seen(3, "u", "mu")];
+    assert_eq!(candidates("p", "u", 42, AT, &ledger), ["b"]);
+    // At the pre-check's own version or below, the row order stands.
+    let same = [seen(1, "p", "mp"), head_at(2, "b", 40)];
+    assert!(candidates("p", "u", 42, AT, &same).is_empty());
+    // And such a revision holding the queued bytes makes U ambiguous.
+    let copy = Sighting {
+        md5: Some("mu".into()),
+        ..head_at(2, "b", 41)
+    };
+    let listing = [listed(&[("u", "mu")])];
+    let got = identity("u", &QUEUED, AT, &listing, &[copy, seen(3, "u", "mu")]);
+    assert!(matches!(got, Identity::Ambiguous(_)));
 }

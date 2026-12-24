@@ -4,10 +4,13 @@
 
 pub mod check;
 pub mod fake;
+mod hold;
 pub mod services;
 
 #[allow(unused_imports)]
 pub use fake::{Effect, Failure, Fake, Kind, Lie, Side, Writer};
+#[allow(unused_imports)]
+pub use hold::Hold;
 #[allow(unused_imports)]
 pub use services::{Base, Keys};
 
@@ -124,6 +127,8 @@ pub struct World {
     pub link: String,
     pub grant: String,
     saves: AtomicU64,
+    /// Engines this world has had.
+    pub starts: AtomicU64,
 }
 
 /// How a world is made.
@@ -173,7 +178,7 @@ impl World {
         let drive = shape.shared.then_some(SHARED);
         fake.create(&drive_file, drive, GRANT, &pdf("synthetic-P"));
         prepare(&fake);
-        let engine = base.engine(&fake, &clock, shape).await;
+        let engine = base.engine_at(&fake, &clock, shape, 0).await;
         let mira = base.actor("mira").await;
         let grant = engine.add_grant(&mira, GRANT).await.unwrap();
         let file = format!("{:032x}", (u128::from(shape.seed) << 8) | 0xf1);
@@ -201,6 +206,7 @@ impl World {
             link,
             grant,
             saves: AtomicU64::new(0),
+            starts: AtomicU64::new(1),
         }
     }
 
@@ -245,7 +251,7 @@ impl World {
                 }
             })
         });
-        let engine = self.base.engine(&self.fake, &self.clock, self.shape).await;
+        let engine = self.base.engine(self, self.shape).await;
         self.engine = engine.with_probe(probe);
         let reached = tokio::select! {
             () = died.notified() => true,
@@ -263,7 +269,7 @@ impl World {
             into.lock().unwrap().push(here);
             Box::pin(async {})
         });
-        let engine = self.base.engine(&self.fake, &self.clock, self.shape).await;
+        let engine = self.base.engine(self, self.shape).await;
         self.engine = engine.with_probe(probe);
         self.run().await;
         self.restart().await;
@@ -278,7 +284,7 @@ impl World {
     }
 
     pub async fn restart(&mut self) {
-        self.engine = self.base.engine(&self.fake, &self.clock, self.shape).await;
+        self.engine = self.base.engine(self, self.shape).await;
     }
 
     /// Run `hook` once, on the first call of `kind` on the given side.

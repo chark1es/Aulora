@@ -1,7 +1,7 @@
 //! R7: matching new revisions against permanent session digests, and what
 //! retirement must still capture.
 
-use super::WATCH_MS;
+use super::{WATCH_MS, proof::Bound};
 
 /// A session's digest and how long ago its watch started.
 #[derive(Clone, Debug)]
@@ -60,6 +60,8 @@ pub fn retirement_due(payload_at: Option<i64>, status_at: Option<i64>, created_a
 pub struct Unresolved {
     pub revision: String,
     pub first_seq: i64,
+    /// The highest file version at which it was seen as head.
+    pub top_version: Option<i64>,
     pub imported: bool,
     pub attributed: bool,
 }
@@ -68,14 +70,16 @@ pub struct Unresolved {
 /// proven older than the stored boundary and never imported.
 pub fn retirement_captures(
     boundary_revision: &str,
-    boundary_seq: i64,
+    boundary: Bound,
     listed: &[Unresolved],
 ) -> Vec<String> {
     listed
         .iter()
         .filter(|r| {
+            // Seen as head above the boundary's version: newer by E2.
+            let after = r.top_version.is_some_and(|v| v > boundary.version);
             r.revision != boundary_revision
-                && r.first_seq > boundary_seq
+                && (r.first_seq > boundary.seq || after)
                 && !r.imported
                 && !r.attributed
         })

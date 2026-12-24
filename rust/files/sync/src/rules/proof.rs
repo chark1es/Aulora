@@ -19,6 +19,35 @@ pub struct Sighting {
     pub revision: String,
     pub md5: Option<String>,
     pub size: Option<u64>,
+    /// The file version, where this row saw the revision as head.
+    pub version: Option<i64>,
+}
+
+/// Where "older" ends: what the ledger had committed before the confirming
+/// read was asked for, and the version that read gave.
+#[derive(Clone, Copy, Debug)]
+pub struct Bound {
+    pub seq: i64,
+    pub version: i64,
+}
+
+/// The revisions proven older than a bound: seen at or before it, and never as
+/// head at a version above it, which by E2 puts them after it (R12, R14).
+fn older(bound: Bound, ledger: &[Sighting]) -> BTreeSet<&str> {
+    let after = seen_above(bound.version, ledger);
+    ledger
+        .iter()
+        .filter(|s| s.seq <= bound.seq && !after.contains(s.revision.as_str()))
+        .map(|s| s.revision.as_str())
+        .collect()
+}
+
+fn seen_above(version: i64, ledger: &[Sighting]) -> BTreeSet<&str> {
+    ledger
+        .iter()
+        .filter(|s| s.version.is_some_and(|v| v > version))
+        .map(|s| s.revision.as_str())
+        .collect()
 }
 
 impl Sighting {
@@ -83,16 +112,12 @@ pub enum Identity {
 pub fn identity(
     head: &str,
     queued: &Queued<'_>,
-    precheck_seq: i64,
+    precheck: Bound,
     traversals: &[Vec<RevisionMeta>],
     ledger: &[Sighting],
 ) -> Identity {
     use Identity::Ambiguous;
-    let old: BTreeSet<&str> = ledger
-        .iter()
-        .filter(|s| s.seq <= precheck_seq)
-        .map(|s| s.revision.as_str())
-        .collect();
+    let old = older(precheck, ledger);
     if ledger
         .iter()
         .any(|s| s.revision != head && !old.contains(s.revision.as_str()) && s.has(queued))
@@ -113,34 +138,19 @@ pub fn identity(
     }
 }
 
-/// A head seen at a file version.
-#[derive(Clone, Debug)]
-pub struct HeadAt {
-    pub revision: String,
-    pub version: i64,
-}
-
-/// R12 and R14: revisions seen that are neither P nor U, were not observed by
-/// the pre-check, and that E2 does not place after U. Step 4 must capture each;
-/// none is excluded for being missing from a listing or for its time.
+/// R12 and R14: revisions seen that are neither P nor U, that are not proven
+/// older than the pre-check, and that E2 does not place after U. Step 4 must
+/// capture each; none is excluded for being missing from a listing or for its
+/// time.
 pub fn candidates(
     base: &str,
     head: &str,
     completed_version: i64,
-    precheck_seq: i64,
+    precheck: Bound,
     ledger: &[Sighting],
-    heads: &[HeadAt],
 ) -> Vec<String> {
-    let old: BTreeSet<&str> = ledger
-        .iter()
-        .filter(|s| s.seq <= precheck_seq)
-        .map(|s| s.revision.as_str())
-        .collect();
-    let later: BTreeSet<&str> = heads
-        .iter()
-        .filter(|h| h.version > completed_version)
-        .map(|h| h.revision.as_str())
-        .collect();
+    let old = older(precheck, ledger);
+    let later = seen_above(completed_version, ledger);
     let found: BTreeSet<&str> = ledger
         .iter()
         .map(|s| s.revision.as_str())

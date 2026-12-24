@@ -32,6 +32,8 @@ CREATE TABLE drive_links (
     -- The ledger row that confirmed the pair's Drive revision as head. Only
     -- what was seen at or before it is proven older (R12).
     pair_seq bigint NOT NULL,
+    -- The file version that confirmed it: a head seen above this is newer (E2).
+    pair_version bigint NOT NULL,
     generation bigint NOT NULL DEFAULT 0,
     worker text,
     lease_until bigint NOT NULL DEFAULT 0,
@@ -113,6 +115,8 @@ CREATE TABLE drive_jobs (
     -- Its own five for the R7 status queries before a push.
     probe_retries int NOT NULL DEFAULT 0,
     operation text,
+    -- Times the same job was asked for again while it was still queued.
+    asked int NOT NULL DEFAULT 0,
     -- For a push: the Aulora revision it carries.
     queued bigint,
     CHECK ((kind = 'drain') = (link_id IS NULL))
@@ -136,7 +140,12 @@ CREATE TABLE drive_pushes (
     base_drive_revision text NOT NULL,
     base_md5 text NOT NULL,
     deadline bigint NOT NULL,
+    -- Of the first final send, and never moved by a resume: its pre-check row,
+    -- the newest row committed before that pre-check was asked for, and the
+    -- version it read.
     precheck_seq bigint,
+    cutoff_seq bigint,
+    precheck_version bigint,
     -- The completion body, or null when the reply had none.
     reply text,
     reply_seq bigint,
@@ -178,6 +187,7 @@ CREATE TABLE drive_sessions (
     boundary_revision bigint,
     boundary_drive_revision text,
     boundary_seq bigint,
+    boundary_version bigint,
     previous_head text,
     -- The last payload-bearing request: when, until when, and which bytes.
     payload_at bigint,

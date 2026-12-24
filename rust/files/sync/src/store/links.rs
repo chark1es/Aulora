@@ -1,6 +1,9 @@
 use crate::{
     Error,
-    rules::pull::{Content, Pair},
+    rules::{
+        proof::Bound,
+        pull::{Content, Pair},
+    },
 };
 use sqlx::{PgConnection, Row, postgres::PgRow};
 
@@ -121,19 +124,21 @@ pub(crate) async fn set_pair(
     db: &mut PgConnection,
     link: &str,
     pair: &Pair,
-    seq: i64,
+    bound: Bound,
 ) -> Result<(), Error> {
     sqlx::query(
         "UPDATE drive_links SET pair_revision=$2, pair_drive_revision=$3, pair_md5=$4,
-         pair_size=$5, pair_seq=$6, pair_sha=$7 WHERE id=$1",
+         pair_size=$5, pair_seq=$6, pair_sha=$7,
+         pair_version=$8 WHERE id=$1",
     )
     .bind(link)
     .bind(pair.revision)
     .bind(&pair.drive_revision)
     .bind(&pair.content.md5)
     .bind(pair.content.size as i64)
-    .bind(seq)
+    .bind(bound.seq)
     .bind(&pair.content.sha)
+    .bind(bound.version)
     .execute(db)
     .await?;
     Ok(())

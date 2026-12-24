@@ -12,12 +12,14 @@ use crate::{
     rules::{
         FULL_BYTES_PROBE_MS, MARGIN_MS, REQUEST_MS,
         budget::{self, Phase},
+        proof::Bound,
         session::{self, Event, Probe, State},
         watch::{self, Unresolved},
     },
     store::{self, Counter, Gap, LinkState, Mark, NewJob, Obs, Session, Source},
 };
 use aulora_files::ObjectStore;
+use sqlx::PgConnection;
 
 /// What stands between a link and its next push.
 pub(crate) enum Settled {
@@ -308,25 +310,13 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let mut db = self.begin().await?;
         store::lock_link(&mut db, &link.id, claim.generation).await?;
         // The traversal, and everything seen before that never was imported.
-        let seen = sqlx::query_as::<_, (String, i64, bool, bool)>(
-            "SELECT revision_id, first_seq, imported IS NOT NULL, attributed_to IS NOT NULL
-             FROM drive_revisions WHERE link_id=$1 ORDER BY first_seq",
-        )
-        .bind(&link.id)
-        .fetch_all(&mut *db)
-        .await?;
-        let known: Vec<Unresolved> = seen
-            .into_iter()
-            .map(|(revision, first_seq, imported, attributed)| Unresolved {
-                revision,
-                first_seq,
-                imported,
-                attributed,
-            })
-            .collect();
+        let known = unresolved(&mut db, &link.id).await?;
         let boundary = session.boundary_revision.as_deref().unwrap_or_default();
-        let seq = session.boundary_seq.unwrap_or(0);
-        let captures = watch::retirement_captures(boundary, seq, &known);
+        let bound = Bound {
+            seq: session.boundary_seq.unwrap_or(0),
+            version: session.boundary_version.unwrap_or(0),
+        };
+        let captures = watch::retirement_captures(boundary, bound, &known);
         if captures.is_empty() {
             store::mark_session(&mut db, &session.id, Mark::Retired).await?;
         } else {
@@ -342,4 +332,30 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         }
         self.commit(db, "retire the watch").await
     }
+}
+
+/// Every revision ever seen, with what became of it.
+async fn unresolved(db: &mut PgConnection, link: &str) -> Result<Vec<Unresolved>, Error> {
+    let seen = sqlx::query_as::<_, (String, i64, Option<i64>, bool, bool)>(
+        "SELECT r.revision_id, r.first_seq,
+           (SELECT max(o.version) FROM drive_observations o
+            WHERE o.link_id=r.link_id AND o.revision_id=r.revision_id),
+           r.imported IS NOT NULL, r.attributed_to IS NOT NULL
+         FROM drive_revisions r WHERE r.link_id=$1 ORDER BY r.first_seq",
+    )
+    .bind(link)
+    .fetch_all(db)
+    .await?;
+    Ok(seen
+        .into_iter()
+        .map(
+            |(revision, first_seq, top_version, imported, attributed)| Unresolved {
+                revision,
+                first_seq,
+                top_version,
+                imported,
+                attributed,
+            },
+        )
+        .collect())
 }

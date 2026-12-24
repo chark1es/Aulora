@@ -43,6 +43,7 @@ pub(crate) struct Job {
     pub not_before: i64,
     pub deadline: i64,
     pub operation: Option<String>,
+    pub asked: i32,
 }
 
 pub(crate) struct NewJob<'a> {
@@ -58,7 +59,9 @@ pub(crate) struct NewJob<'a> {
 pub(crate) async fn enqueue(db: &mut PgConnection, job: NewJob<'_>) -> Result<(), Error> {
     sqlx::query(
         "INSERT INTO drive_jobs(kind,link_id,session_id,not_before,deadline,queued)
-         VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING",
+         VALUES ($1,$2,$3,$4,$5,$6)
+         ON CONFLICT (link_id, kind, (coalesce(session_id,''))) WHERE state = 'queued'
+         DO UPDATE SET asked=drive_jobs.asked+1",
     )
     .bind(job.kind.as_str())
     .bind(job.link)
@@ -80,7 +83,9 @@ pub(crate) async fn enqueue_drain(
 ) -> Result<(), Error> {
     sqlx::query(
         "INSERT INTO drive_jobs(kind,grant_id,log,not_before,deadline)
-         VALUES ('drain',$1,$2,$3,$4) ON CONFLICT DO NOTHING",
+         VALUES ('drain',$1,$2,$3,$4)
+         ON CONFLICT (grant_id, log) WHERE state = 'queued' AND kind = 'drain'
+         DO UPDATE SET asked=drive_jobs.asked+1",
     )
     .bind(grant)
     .bind(log)
@@ -107,6 +112,7 @@ pub(crate) async fn load_job(db: &mut PgConnection, id: i64) -> Result<Option<Jo
         not_before: row.try_get("not_before")?,
         deadline: row.try_get("deadline")?,
         operation: row.try_get("operation")?,
+        asked: row.try_get("asked")?,
     }))
 }
 

@@ -217,7 +217,6 @@ async fn crash_child() {
         return;
     };
     let index: u64 = index.parse().unwrap();
-    services::ids_from(1_000_000 + index);
     let var = services::var;
     let key: Vec<u8> = serde_json::from_str(&var("CRASH_KEY")).unwrap();
     let keys = Arc::new(Keys(key.try_into().unwrap()));
@@ -226,7 +225,9 @@ async fn crash_child() {
     let fake = Arc::new(Fake::load(clock.clone(), var("CRASH_FAKE").into()));
     fake.audit_with(base.pool.clone());
     let shape = Shape::default();
-    let engine = base.engine(&fake, &clock, shape).await;
+    let engine = base
+        .engine_at(&fake, &clock, shape, 1_000_000 + index)
+        .await;
     let seen = AtomicU64::new(0);
     let at = clock.clone();
     let probe: aulora_files::Probe = Arc::new(move |_| {
@@ -343,7 +344,7 @@ async fn two_workers_send_one_push() {
         world.fake.state().reply_latency_ms = 3_000;
         world.save(&pdf(U)).await;
         world.engine.schedule().await.unwrap();
-        let second = world.base.engine(&world.fake, &world.clock, shape).await;
+        let second = world.base.engine(&world, shape).await;
         let (a, b) = tokio::join!(
             world.engine.run_next("worker-a"),
             second.run_next("worker-b")

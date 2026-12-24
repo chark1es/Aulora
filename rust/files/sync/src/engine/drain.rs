@@ -151,6 +151,16 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             self.commit(first, "commit a cursor alone").await?;
         }
         let mut db = self.begin().await?;
+        // Every ledger this page writes, locked by link ID before the first row.
+        let mut touched = Vec::new();
+        for change in changes {
+            touched.extend(watching(&mut db, log, Some(&change.file_id)).await?);
+        }
+        touched.sort();
+        touched.dedup();
+        for link in &touched {
+            store::lock_ledger(&mut db, link).await?;
+        }
         for change in changes {
             for link in watching(&mut db, log, Some(&change.file_id)).await? {
                 self.observe_change(&mut db, &link, change).await?;

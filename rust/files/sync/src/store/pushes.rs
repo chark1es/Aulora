@@ -35,6 +35,8 @@ pub(crate) struct Push {
     pub base_md5: String,
     pub deadline: i64,
     pub precheck_seq: i64,
+    pub cutoff_seq: i64,
+    pub precheck_version: i64,
     pub reply: Option<CompletedFile>,
 }
 
@@ -85,24 +87,42 @@ pub(crate) async fn load_push(db: &mut PgConnection, operation: &str) -> Result<
         base_md5: row.try_get("base_md5")?,
         deadline: row.try_get("deadline")?,
         precheck_seq: row.try_get::<Option<i64>, _>("precheck_seq")?.unwrap_or(0),
+        cutoff_seq: row.try_get::<Option<i64>, _>("cutoff_seq")?.unwrap_or(0),
+        precheck_version: row
+            .try_get::<Option<i64>, _>("precheck_version")?
+            .unwrap_or(0),
         reply: reply.and_then(|r| serde_json::from_str(&r).ok()),
     })
 }
 
-/// The final chunk is about to leave, against this pre-check.
+/// What a passing pre-check established.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Passed {
+    /// Its row in the ledger.
+    pub seq: i64,
+    /// The newest row committed before the head was asked for.
+    pub cutoff: i64,
+    pub version: i64,
+    /// When the response came.
+    pub at: i64,
+}
+
+/// The final chunk is about to leave, against this pre-check. A resume keeps
+/// the first send's: what was seen since then is not proven older.
 pub(crate) async fn mark_sending(
     db: &mut PgConnection,
     operation: &str,
-    precheck_seq: i64,
+    passed: Passed,
     deadline: i64,
 ) -> Result<(), Error> {
     sqlx::query(
-        "UPDATE drive_pushes SET precheck_seq=$2,
-         deadline=CASE WHEN phase='sending' THEN deadline ELSE $3 END, phase='sending'
-         WHERE operation=$1",
+        "UPDATE drive_pushes SET phase='sending', precheck_seq=$2, cutoff_seq=$3,
+         precheck_version=$4, deadline=$5 WHERE operation=$1 AND phase='preparing'",
     )
     .bind(operation)
-    .bind(precheck_seq)
+    .bind(passed.seq)
+    .bind(passed.cutoff)
+    .bind(passed.version)
     .bind(deadline)
     .execute(db)
     .await?;

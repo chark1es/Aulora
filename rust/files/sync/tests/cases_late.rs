@@ -305,7 +305,7 @@ async fn overtaken(shared: bool, point: &'static str) -> World {
         })
     });
     let shape = world.shape;
-    let engine = world.base.engine(&world.fake, &world.clock, shape).await;
+    let engine = world.base.engine(&world, shape).await;
     let first = engine.with_probe(probe);
     world.restart().await;
     world.save(&pdf(U)).await;

@@ -3,10 +3,7 @@
 use crate::{
     Error,
     drive::{Head, RevisionMeta},
-    rules::{
-        proof::{HeadAt, Sighting},
-        pull::Seen,
-    },
+    rules::{proof::Sighting, pull::Seen},
 };
 use sqlx::PgConnection;
 
@@ -93,12 +90,55 @@ pub(crate) struct Recorded {
     pub contradicts: bool,
 }
 
+/// Lock a link's ledger until the transaction ends (position 5 of the lock
+/// order). Every observation is inserted under it, so that within a link `seq`
+/// order is commit order: a row that cannot yet be seen has a higher `seq` than
+/// every row that can. A transaction writing for several links locks them by ID.
+pub(crate) async fn lock_ledger(db: &mut PgConnection, link: &str) -> Result<(), Error> {
+    sqlx::query("SELECT 1 FROM drive_links WHERE id=$1 FOR NO KEY UPDATE")
+        .bind(link)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// The newest row of a link's ledger that is committed.
+pub(crate) async fn last_seq(db: &mut PgConnection, link: &str) -> Result<i64, Error> {
+    Ok(
+        sqlx::query_scalar("SELECT coalesce(max(seq),0) FROM drive_observations WHERE link_id=$1")
+            .bind(link)
+            .fetch_one(db)
+            .await?,
+    )
+}
+
+/// Whether any observation says the head at `version` or later is not this one.
+pub(crate) async fn head_moved(
+    db: &mut PgConnection,
+    link: &str,
+    version: i64,
+    revision: &str,
+    md5: &str,
+) -> Result<bool, Error> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM drive_observations WHERE link_id=$1 AND version>=$2
+         AND (revision_id<>$3 OR md5 IS DISTINCT FROM $4))",
+    )
+    .bind(link)
+    .bind(version)
+    .bind(revision)
+    .bind(md5)
+    .fetch_one(db)
+    .await?)
+}
+
 pub(crate) async fn observe(
     db: &mut PgConnection,
     entry: Entry<'_>,
     obs: &Obs,
 ) -> Result<Recorded, Error> {
     let size = obs.size.map(|s| s as i64);
+    lock_ledger(db, entry.link).await?;
     let seq = sqlx::query_scalar::<_, i64>(
         "INSERT INTO drive_observations(link_id,source,operation,at,revision_id,md5,size,version,
          modified_time,keep_forever,last_user) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
@@ -142,34 +182,22 @@ pub(crate) async fn observe(
 }
 
 pub(crate) async fn sightings(db: &mut PgConnection, link: &str) -> Result<Vec<Sighting>, Error> {
-    let rows = sqlx::query_as::<_, (i64, String, Option<String>, Option<i64>)>(
-        "SELECT seq,revision_id,md5,size FROM drive_observations WHERE link_id=$1 ORDER BY seq",
+    let rows = sqlx::query_as::<_, (i64, String, Option<String>, Option<i64>, Option<i64>)>(
+        "SELECT seq,revision_id,md5,size,version FROM drive_observations
+         WHERE link_id=$1 ORDER BY seq",
     )
     .bind(link)
     .fetch_all(db)
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(seq, revision, md5, size)| Sighting {
+        .map(|(seq, revision, md5, size, version)| Sighting {
             seq,
             revision,
             md5,
             size: size.map(|s| s as u64),
+            version,
         })
-        .collect())
-}
-
-pub(crate) async fn heads(db: &mut PgConnection, link: &str) -> Result<Vec<HeadAt>, Error> {
-    let rows = sqlx::query_as::<_, (String, i64)>(
-        "SELECT revision_id,version FROM drive_observations
-         WHERE link_id=$1 AND version IS NOT NULL",
-    )
-    .bind(link)
-    .fetch_all(db)
-    .await?;
-    Ok(rows
-        .into_iter()
-        .map(|(revision, version)| HeadAt { revision, version })
         .collect())
 }
 

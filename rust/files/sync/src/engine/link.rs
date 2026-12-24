@@ -65,8 +65,8 @@ impl NewLink<'_> {
         sqlx::query(
             "INSERT INTO drive_links(id,workspace,file_id,drive_file_id,grant_id,drive_id,
              audience,pair_revision,pair_drive_revision,pair_md5,pair_size,pair_sha,pair_seq,
-             pulled_at) SELECT $1,f.workspace,f.id,$3,$4,$5,$6,$7,$8,$9,$10,$11,0,$12
-             FROM files f WHERE f.id=$2",
+             pulled_at,pair_version) SELECT $1,f.workspace,f.id,$3,$4,$5,$6,$7,$8,$9,$10,$11,0,
+             $12,$13 FROM files f WHERE f.id=$2",
         )
         .bind(self.id)
         .bind(&self.pick.file)
@@ -80,6 +80,7 @@ impl NewLink<'_> {
         .bind(self.content.size as i64)
         .bind(&self.content.sha)
         .bind(self.at)
+        .bind(self.original.head.version)
         .execute(&mut *db)
         .await?;
         self.observe(db, revision).await
