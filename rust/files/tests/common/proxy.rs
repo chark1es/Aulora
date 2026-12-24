@@ -1,8 +1,14 @@
 //! A TCP proxy in front of Postgres that can cut a connection at `COMMIT`.
 
+use super::{Env, Faults, options, policy};
+use aulora_files::{Files, Probe};
+use sqlx::postgres::{PgPoolOptions, PgSslMode};
 use std::{
     net::SocketAddr,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering::SeqCst},
+    },
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -25,6 +31,8 @@ struct Shared {
     server: SocketAddr,
     armed: Mutex<Option<Cut>>,
     released: Semaphore,
+    /// New connections are accepted and then never answered.
+    stalled: AtomicBool,
 }
 
 #[derive(Clone)]
@@ -41,6 +49,7 @@ impl Proxy {
             server,
             armed: Mutex::new(None),
             released: Semaphore::new(0),
+            stalled: AtomicBool::new(false),
         });
         let accepting = shared.clone();
         tokio::spawn(async move {
@@ -60,12 +69,53 @@ impl Proxy {
         self.shared.armed.lock().unwrap().is_none()
     }
 
+    pub fn stall(&self) {
+        self.shared.stalled.store(true, SeqCst);
+    }
+
     pub fn release(&self) {
         self.shared.released.add_permits(1);
     }
 }
 
+/// A `Files` whose database connections run through a new proxy.
+pub async fn through(env: &Env, connections: u32) -> (Proxy, Files<Faults>) {
+    let direct = options(&env.database);
+    let server = format!("{}:{}", direct.get_host(), direct.get_port());
+    let server = tokio::net::lookup_host(server).await.unwrap().next();
+    let proxy = Proxy::start(server.unwrap()).await;
+    let through = direct
+        .host("127.0.0.1")
+        .port(proxy.address.port())
+        .ssl_mode(PgSslMode::Disable);
+    let pool = PgPoolOptions::new()
+        .max_connections(connections)
+        .connect_with(through)
+        .await
+        .unwrap();
+    let (store, keys, clock) = (env.store.clone(), env.keys.clone(), env.clock.clone());
+    let files = Files::open(pool, store, keys, clock, policy())
+        .await
+        .unwrap();
+    (proxy, files)
+}
+
+/// Cut the connection that sends the publishing COMMIT, then do `after`.
+pub fn cutting(proxy: &Proxy, cut: Cut, after: impl Fn(&Proxy) + Send + Sync + 'static) -> Probe {
+    let proxy = proxy.clone();
+    Arc::new(move |point| {
+        if point == "before_commit" {
+            proxy.arm(cut);
+            after(&proxy);
+        }
+        Box::pin(async {})
+    })
+}
+
 async fn relay(mut client: TcpStream, shared: Arc<Shared>) {
+    if shared.stalled.load(SeqCst) {
+        std::future::pending::<()>().await;
+    }
     let Ok(mut server) = TcpStream::connect(shared.server).await else {
         return;
     };

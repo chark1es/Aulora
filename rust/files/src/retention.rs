@@ -23,6 +23,13 @@ impl Hold {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Expired {
+    pub revisions: Vec<i64>,
+    /// Files skipped because their retries ran out. The next run tries again.
+    pub busy: Vec<String>,
+}
+
 // `$1` is the file and `$2` the newest time a revision may still date from.
 // Retention counts from when a revision stopped being a tip, which is when its
 // first child appeared, so a long-lived head is not lost the moment it moves.
@@ -43,14 +50,13 @@ AND COALESCE((SELECT min(c.created_at) FROM revision_parents p
 ORDER BY r.object_key";
 
 impl<S: ObjectStore> Files<S> {
-    /// Remove the references retention allows, and log each. Returns the
-    /// revisions expired.
-    pub async fn expire(&self) -> Result<Vec<i64>, Error> {
+    /// Remove the references retention allows, and log each.
+    pub async fn expire(&self) -> Result<Expired, Error> {
         let Some(retention) = self.policy.retention_ms else {
-            return Ok(Vec::new());
+            return Ok(Expired::default());
         };
         // Refuse when closed, even with nothing to expire.
-        let mut db = self.pool.begin().await?;
+        let mut db = tx::read_committed(&self.pool).await?;
         tx::gate(&mut db).await?;
         db.commit().await?;
         let before = self.clock.now_ms() - retention;
@@ -61,9 +67,15 @@ impl<S: ObjectStore> Files<S> {
         .bind(before)
         .fetch_all(&self.pool)
         .await?;
-        let mut expired = Vec::new();
+        let mut expired = Expired::default();
         for file in files {
-            expired.extend(tx::retry(|| self.expire_file(&file, before)).await?);
+            match tx::retry(|| self.expire_file(&file, before)).await {
+                Ok(revisions) => expired.revisions.extend(revisions),
+                // Still conflicting after every retry: a serialization failure
+                // or deadlock. Anything else ends the run.
+                Err(error) if error.retryable() => expired.busy.push(file),
+                Err(error) => return Err(error),
+            }
         }
         Ok(expired)
     }

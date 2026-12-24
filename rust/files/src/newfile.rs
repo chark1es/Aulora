@@ -24,6 +24,11 @@ impl<S: ObjectStore> Files<S> {
     ) -> Result<Access, Error> {
         if let (Command::Create(c), true) = (command, fresh) {
             let workspace = actor.live(db, true).await?;
+            // Over an existing file the answer is by grant alone, whatever else
+            // is wrong, so that it does not depend on the save ID having a receipt.
+            if taken(db, &c.file).await? {
+                actor.editor(db, &c.file, true).await?;
+            }
             let new = NewFile {
                 workspace: &workspace,
                 file: &c.file,
@@ -51,6 +56,14 @@ impl<S: ObjectStore> Files<S> {
         }
         Ok(access)
     }
+}
+
+pub(crate) async fn taken(db: &mut PgConnection, file: &str) -> Result<bool, Error> {
+    let found = sqlx::query("SELECT 1 FROM files WHERE id=$1")
+        .bind(file)
+        .fetch_optional(db)
+        .await?;
+    Ok(found.is_some())
 }
 
 /// Every complaint about the access list comes before the file row, so that no

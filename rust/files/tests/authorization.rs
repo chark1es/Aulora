@@ -349,3 +349,59 @@ async fn a_closed_gate_stops_every_change() {
     }
     env.drop_database().await;
 }
+
+/// Every Create of an existing file that `actor` may try: a used or unused save
+/// ID, a good or bad access list, sent whole or published.
+async fn creates_over(env: &Env, actor: &Actor) -> Vec<String> {
+    let lists = [
+        vec![member(&actor.member, true)],
+        vec![member(&actor.member, false)],
+        vec![member(&actor.member, true), member("nobody", false)],
+    ];
+    let mut answers = Vec::new();
+    for access in lists {
+        for save in [format!("create-{F}"), "unused".into()] {
+            let mut command = new_file(actor, F);
+            (command.save, command.access) = (save.clone(), access.clone());
+            let whole = env.files.create(actor, command.clone(), &pdf(F)).await;
+            let command = Command::Create(command);
+            let published = env.files.publish(actor, &command, None).await;
+            for (path, result) in [("create", whole), ("publish", published)] {
+                if !matches!(result, Err(Error::Denied)) {
+                    answers.push(format!("{path} {save} {access:?}: {result:?}"));
+                }
+            }
+        }
+    }
+    answers
+}
+
+#[tokio::test]
+async fn a_create_over_a_file_tells_a_non_editor_nothing() {
+    let env = Env::new().await;
+    let mira = env.actor("mira").await;
+    create(&env.files, &mira, F).await;
+    for name in ["outsider", "observer", "vera"] {
+        let actor = env.actor(name).await;
+        let told = creates_over(&env, &actor).await;
+        assert!(told.is_empty(), "{name}: {told:#?}");
+    }
+    env.drop_database().await;
+}
+
+#[tokio::test]
+async fn a_creators_replay_outlives_a_listed_member() {
+    let env = Env::new().await;
+    let mira = env.actor("mira").await;
+    let done = create(&env.files, &mira, F).await;
+    sqlx::query("UPDATE members SET revoked_at=now() WHERE name='theo'")
+        .execute(&env.pool)
+        .await
+        .unwrap();
+    assert_eq!(create(&env.files, &mira, F).await, done);
+    let command = Command::Create(new_file(&mira, F));
+    let stage = staged(&env.files, &mira, &command, &pdf(F)).await;
+    let published = env.files.publish(&mira, &command, Some(&stage)).await;
+    assert_eq!(published.unwrap().revision, done);
+    env.drop_database().await;
+}

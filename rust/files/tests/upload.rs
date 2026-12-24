@@ -191,3 +191,22 @@ async fn an_already_live_stage_is_refused() {
     assert_is!(again, Err(Error::StageLost));
     pending.env.drop_database().await;
 }
+
+#[tokio::test]
+async fn a_grant_lost_during_the_upload_stops_verification() {
+    let pending = Pending::new().await;
+    let stage = pending.stage().await;
+    let pause = Pause::at("uploaded");
+    let files = pending.env.files.clone().with_probe(pause.probe());
+    let (mira, staged) = (pending.mira.clone(), stage.clone());
+    let uploading = tokio::spawn(async move { files.upload(&mira, &staged, &pdf("next")).await });
+    pause.reached().await;
+    aulora_files::revoke_grant(&pending.env.pool, F, "mira")
+        .await
+        .unwrap();
+    pause.release();
+    assert_is!(within(uploading).await.unwrap(), Err(Error::Denied));
+    let verified = "SELECT count(*) FROM objects WHERE save_id='next' AND state='verified'";
+    assert_eq!(pending.env.count(verified).await, 0);
+    pending.env.drop_database().await;
+}

@@ -6,7 +6,9 @@ CREATE TABLE gate (
     one boolean PRIMARY KEY DEFAULT true CHECK (one),
     writes_open boolean NOT NULL,
     -- Set by an operator to say this database was restored.
-    restored boolean NOT NULL DEFAULT false
+    restored boolean NOT NULL DEFAULT false,
+    -- Which mark: a restore run may only finish the one it started under.
+    restore_generation bigint NOT NULL DEFAULT 0
 );
 INSERT INTO gate(writes_open) VALUES (true);
 CREATE TABLE backups (

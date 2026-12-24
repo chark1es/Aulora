@@ -32,6 +32,16 @@ pub(crate) async fn serializable(pool: &PgPool) -> Result<Transaction<'static, P
     Ok(tx)
 }
 
+/// For transactions that lock and then read: each statement after the lock sees
+/// what the holder committed, whatever the pool's default isolation is.
+pub(crate) async fn read_committed(pool: &PgPool) -> Result<Transaction<'static, Postgres>, Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+        .execute(&mut *tx)
+        .await?;
+    Ok(tx)
+}
+
 pub(crate) async fn snapshot(pool: &PgPool) -> Result<Transaction<'static, Postgres>, Error> {
     let mut tx = pool.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")

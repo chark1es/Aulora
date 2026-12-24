@@ -65,7 +65,7 @@ impl Backup {
         let database = copy_database(&env).await;
         env.reconnect().await;
         // After the database snapshot the original moves on.
-        assert_eq!(env.files.expire().await.unwrap(), [first]);
+        assert_eq!(env.files.expire().await.unwrap().revisions, [first]);
         env.clock.advance(DAY);
         assert_eq!(env.files.collect().await.unwrap().claimed, 0);
         let bucket = copy_bucket(&env).await;
@@ -242,4 +242,49 @@ async fn a_missing_key_or_altered_object_is_refused() {
     replace(&store, &keys[0], original).await;
     assert_eq!(files.verify_restore().await.unwrap().verified, 4);
     backup.drop_all(pool).await;
+}
+
+/// A restore that has verified and not yet reconciled.
+async fn verified_restore(env: &Env) -> (Arc<Pause>, Running) {
+    env.files.mark_restored().await.unwrap();
+    let pause = Pause::at("restore_verified");
+    let held = env.files.clone().with_probe(pause.probe());
+    let running = tokio::spawn(async move { held.verify_restore().await });
+    pause.reached().await;
+    (pause, running)
+}
+
+type Running = tokio::task::JoinHandle<Result<Restored, Error>>;
+
+#[tokio::test]
+async fn a_restore_another_run_finished_changes_nothing() {
+    let env = Env::new().await;
+    let mira = env.actor("mira").await;
+    let base = create(&env.files, &mira, F).await;
+    let (pause, late) = verified_restore(&env).await;
+    env.files.verify_restore().await.unwrap();
+    // The system is live again.
+    env.files.begin_backup().await.unwrap();
+    let command = Command::Save(over(&mira, F, "live", base));
+    let stage = staged(&env.files, &mira, &command, &pdf("live")).await;
+    pause.release();
+    assert_is!(within(late).await.unwrap(), Err(Error::Invalid(_)));
+    let open = "SELECT count(*) FROM backups WHERE finished_at IS NULL";
+    assert_eq!(env.count(open).await, 1, "the new backup was ended");
+    let published = env.files.publish(&mira, &command, Some(&stage)).await;
+    assert!(published.is_ok(), "the new stage was voided: {published:?}");
+    env.drop_database().await;
+}
+
+#[tokio::test]
+async fn a_restore_marked_anew_refuses_the_older_run() {
+    let env = Env::new().await;
+    let (pause, late) = verified_restore(&env).await;
+    env.files.mark_restored().await.unwrap();
+    pause.release();
+    assert_is!(within(late).await.unwrap(), Err(Error::Invalid(_)));
+    let marked = "SELECT count(*) FROM gate WHERE restored AND NOT writes_open";
+    assert_eq!(env.count(marked).await, 1, "the older run reopened");
+    env.files.verify_restore().await.unwrap();
+    env.drop_database().await;
 }

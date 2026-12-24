@@ -1,7 +1,7 @@
 //! Checking a restored database against its bucket. Run it before any server
 //! uses them.
 
-use crate::{Error, Files, ObjectStore, collect::ours};
+use crate::{Error, Files, ObjectStore, collect::ours, tx};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Restored {
@@ -16,9 +16,12 @@ impl<S: ObjectStore> Files<S> {
     /// The operator's statement that this database is a restored one. It closes
     /// the gate, which only a successful `verify_restore` opens again.
     pub async fn mark_restored(&self) -> Result<(), Error> {
-        sqlx::query("UPDATE gate SET writes_open=false, restored=true")
-            .execute(&self.pool)
-            .await?;
+        sqlx::query(
+            "UPDATE gate SET writes_open=false, restored=true,
+             restore_generation=restore_generation+1",
+        )
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
@@ -26,16 +29,17 @@ impl<S: ObjectStore> Files<S> {
     /// flight and reopen. Refused unless `mark_restored` came first: on a live
     /// system it would end running backups.
     pub async fn verify_restore(&self) -> Result<Restored, Error> {
-        let marked = sqlx::query_scalar::<_, bool>("SELECT restored FROM gate")
-            .fetch_one(&self.pool)
-            .await?;
+        let (marked, generation) =
+            sqlx::query_as::<_, (bool, i64)>("SELECT restored,restore_generation FROM gate")
+                .fetch_one(&self.pool)
+                .await?;
         if !marked {
             return Err(Error::Invalid("not marked as a restored database"));
         }
         self.probe("restore_started").await;
         let verified = self.verify_referenced().await?;
         self.probe("restore_verified").await;
-        self.reconcile(verified).await
+        self.reconcile(verified, generation).await
     }
 
     async fn verify_referenced(&self) -> Result<usize, Error> {
@@ -55,10 +59,21 @@ impl<S: ObjectStore> Files<S> {
     /// Adopt surplus objects, end the snapshot's stages and backups, and
     /// reopen the gate, all at once. An ended stage is `void` for good: no
     /// clock can bring it back.
-    async fn reconcile(&self, verified: usize) -> Result<Restored, Error> {
+    async fn reconcile(&self, verified: usize, generation: i64) -> Result<Restored, Error> {
         let stored = self.store.list("o/").await?;
         let (known, foreign): (Vec<_>, Vec<_>) = stored.into_iter().partition(|k| ours(k));
-        let mut db = self.pool.begin().await?;
+        let mut db = tx::read_committed(&self.pool).await?;
+        // Before changing anything: another run may have finished and reopened,
+        // or the database may have been marked again.
+        let ours_still = sqlx::query_scalar::<_, bool>(
+            "SELECT restored AND restore_generation=$1 FROM gate FOR UPDATE",
+        )
+        .bind(generation)
+        .fetch_one(&mut *db)
+        .await?;
+        if !ours_still {
+            return Err(Error::Invalid("this restore run was superseded"));
+        }
         sqlx::query("UPDATE objects SET state='void' WHERE state IN ('staged','verified')")
             .execute(&mut *db)
             .await?;

@@ -100,16 +100,24 @@ impl<S: ObjectStore> Files<S> {
         file: &str,
         staged: &Staged,
     ) -> Result<(), Error> {
+        // Lock first: the wait for the row may outlast the lease.
+        let lease_until =
+            sqlx::query_scalar::<_, i64>("SELECT lease_until FROM objects WHERE key=$1 FOR UPDATE")
+                .bind(&staged.key)
+                .fetch_optional(&mut *db)
+                .await?;
+        if lease_until.is_none_or(|until| until <= self.clock.now_ms()) {
+            return Err(Error::StageLost);
+        }
         let taken = sqlx::query(
             "UPDATE objects SET state='live' WHERE key=$1 AND file_id=$2 AND member=$3
-             AND payload=$4 AND digest=$5 AND state='verified' AND lease_until>$6",
+             AND payload=$4 AND digest=$5 AND state='verified'",
         )
         .bind(&staged.key)
         .bind(file)
         .bind(&publication.actor.member)
         .bind(&publication.payload)
         .bind(&staged.digest)
-        .bind(self.clock.now_ms())
         .execute(db)
         .await?;
         if taken.rows_affected() == 1 {

@@ -53,7 +53,7 @@ impl Line {
         self.env.blocked().await;
         pause.release();
         let held = within(holder).await.unwrap();
-        let mut expired = within(expiring).await.unwrap().unwrap();
+        let mut expired = within(expiring).await.unwrap().unwrap().revisions;
         expired.sort_unstable();
         (expired, held)
     }
@@ -159,7 +159,7 @@ async fn two_expiries_expire_once() {
     let line = Line::new().await;
     let (second, first) = line
         .expire_behind("before_expiry_commit", |files, _| {
-            tokio::spawn(async move { files.expire().await.unwrap() })
+            tokio::spawn(async move { files.expire().await.unwrap().revisions })
         })
         .await;
     assert_eq!(first.len(), 2);

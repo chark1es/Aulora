@@ -1,6 +1,6 @@
 //! Save receipts: claimed first by a commit, and read by replays.
 
-use crate::{Actor, Command, Error, Files, ObjectStore, payload::Content, tx};
+use crate::{Actor, Command, Error, Files, ObjectStore, newfile::taken, payload::Content, tx};
 use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
 
@@ -97,12 +97,8 @@ pub(crate) async fn record(
 async fn may_replay(db: &mut PgConnection, actor: &Actor, command: &Command) -> Result<(), Error> {
     if let Command::Create(_) = command {
         actor.live(db, false).await?;
-        let taken = sqlx::query("SELECT 1 FROM files WHERE id=$1")
-            .bind(command.file())
-            .fetch_optional(&mut *db)
-            .await?;
         // A free ID has no receipts, and is this caller's to create.
-        if taken.is_none() {
+        if !taken(db, command.file()).await? {
             return Ok(());
         }
     }

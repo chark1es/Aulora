@@ -15,7 +15,7 @@ async fn key(env: &Env, revision: i64) -> String {
 /// Expire, then collect once the backup period has passed. Returns what
 /// expired and the keys that left the bucket.
 async fn run_retention(env: &Env) -> (Vec<i64>, Vec<String>) {
-    let mut expired = env.files.expire().await.unwrap();
+    let mut expired = env.files.expire().await.unwrap().revisions;
     expired.sort_unstable();
     let before = env.stored().await;
     // Unreferenced, but a backup may still name it.
@@ -58,7 +58,7 @@ async fn versions_are_kept_unless_retention_is_set() {
     let base = create(&env.files, &mira, F).await;
     save(&env.files, &mira, F, base, "two").await;
     env.clock.advance(10_000 * DAY);
-    assert!(env.files.expire().await.unwrap().is_empty());
+    assert!(env.files.expire().await.unwrap().revisions.is_empty());
     env.drop_database().await;
 }
 
@@ -120,9 +120,9 @@ async fn a_revision_is_not_expired_before_thirty_days() {
     env.clock.advance(100 * DAY);
     save(&env.files, &mira, F, first, "two").await;
     env.clock.advance(30 * DAY - 1);
-    assert!(env.files.expire().await.unwrap().is_empty());
+    assert!(env.files.expire().await.unwrap().revisions.is_empty());
     env.clock.advance(1);
-    assert_eq!(env.files.expire().await.unwrap(), [first]);
+    assert_eq!(env.files.expire().await.unwrap().revisions, [first]);
     env.drop_database().await;
 }
 
@@ -142,18 +142,18 @@ async fn holds_protect_what_later_slices_need() {
         files.hold(F, first, reason, holder).await.unwrap();
     }
     env.clock.advance(31 * DAY);
-    assert_eq!(files.expire().await.unwrap(), [second]);
+    assert_eq!(files.expire().await.unwrap().revisions, [second]);
     files.release(first, Hold::OpenGap, "gap").await.unwrap();
     files
         .release(first, Hold::CommonBase, "link")
         .await
         .unwrap();
-    assert!(files.expire().await.unwrap().is_empty());
+    assert!(files.expire().await.unwrap().revisions.is_empty());
     files
         .release(first, Hold::PendingDelivery, "job")
         .await
         .unwrap();
-    assert_eq!(files.expire().await.unwrap(), [first]);
+    assert_eq!(files.expire().await.unwrap().revisions, [first]);
     let late = files.hold(F, first, Hold::OpenGap, "gap").await;
     assert_is!(late, Err(Error::Gone));
     env.drop_database().await;
@@ -271,5 +271,107 @@ async fn a_sweep_rechecks_before_each_deletion() {
     assert_eq!(env.stored().await.len(), 3);
     env.files.finish_backup(backup).await.unwrap();
     assert_eq!(env.files.sweep().await.unwrap().deleted, 2);
+    env.drop_database().await;
+}
+
+/// A second handle whose connections default to `REPEATABLE READ`.
+async fn repeatable(env: &Env) -> Files<Faults> {
+    let settings = [("default_transaction_isolation", "repeatable\\ read")];
+    let pool = sqlx::PgPool::connect_with(options(&env.database).options(settings))
+        .await
+        .unwrap();
+    let default: String = sqlx::query_scalar("SHOW default_transaction_isolation")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(default, "repeatable read");
+    let (store, keys, clock) = (env.store.clone(), env.keys.clone(), env.clock.clone());
+    Files::open(pool, store, keys, clock, policy())
+        .await
+        .unwrap()
+}
+
+/// Start `collect`, held at `claimed` if `claim_first`, then let a backup that
+/// holds the lock commit while the collector waits for it.
+async fn backup_commits_under(claim_first: bool) {
+    let env = abandoned().await;
+    let collector = repeatable(&env).await;
+    let claimed = Pause::at("claimed");
+    let collector = collector.with_probe(claimed.probe());
+    let backing = Pause::at("before_backup_commit");
+    let files = env.files.clone().with_probe(backing.probe());
+    let (collecting, backup) = if claim_first {
+        let collecting = tokio::spawn(async move { collector.collect().await });
+        claimed.reached().await;
+        let backup = tokio::spawn(async move { files.begin_backup().await });
+        backing.reached().await;
+        claimed.release();
+        (collecting, backup)
+    } else {
+        let backup = tokio::spawn(async move { files.begin_backup().await });
+        backing.reached().await;
+        claimed.release();
+        (
+            tokio::spawn(async move { collector.collect().await }),
+            backup,
+        )
+    };
+    env.blocked().await;
+    backing.release();
+    within(backup).await.unwrap().unwrap();
+    let collected = within(collecting).await.unwrap().unwrap();
+    // What was claimed before the backup began stays claimed, and no more.
+    let claimed = if claim_first { 2 } else { 0 };
+    assert_eq!(
+        (collected.claimed, collected.deleted),
+        (claimed, 0),
+        "{collected:?}"
+    );
+    assert_eq!(env.stored().await.len(), 3);
+    env.drop_database().await;
+}
+
+#[tokio::test]
+async fn a_repeatable_read_pool_still_sees_the_backup_before_deleting() {
+    backup_commits_under(true).await;
+}
+
+#[tokio::test]
+async fn a_repeatable_read_pool_still_sees_the_backup_before_claiming() {
+    backup_commits_under(false).await;
+}
+
+/// Make expiring `file` fail with `code`, every time.
+async fn refuse_expiry(env: &Env, file: &str, code: &str) {
+    sqlx::raw_sql(&format!(
+        "CREATE OR REPLACE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS
+         $$ BEGIN RAISE EXCEPTION USING ERRCODE='{code}', MESSAGE='injected'; END $$;
+         CREATE OR REPLACE TRIGGER refuse BEFORE DELETE ON object_refs FOR EACH ROW
+         WHEN (OLD.file_id='{file}') EXECUTE FUNCTION refuse()"
+    ))
+    .execute(&env.pool)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_busy_file_is_skipped_and_reported() {
+    let env = Env::new().await;
+    let mira = env.actor("mira").await;
+    // `G` sorts before `F`, so the busy file comes first.
+    let mut firsts = Vec::new();
+    for file in [G, F] {
+        let first = create(&env.files, &mira, file).await;
+        save(&env.files, &mira, file, first, "two").await;
+        firsts.push(first);
+    }
+    env.clock.advance(31 * DAY);
+    refuse_expiry(&env, G, "40001").await;
+    let expired = env.files.expire().await.unwrap();
+    assert_eq!(expired.revisions, [firsts[1]]);
+    assert_eq!(expired.busy, [G]);
+    // Any other failure still surfaces.
+    refuse_expiry(&env, G, "XX000").await;
+    assert_is!(env.files.expire().await, Err(Error::Db(_)));
     env.drop_database().await;
 }

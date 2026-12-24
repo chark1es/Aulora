@@ -2,11 +2,10 @@ mod common;
 
 use aulora_files::{Actor, Command, Error, Files, Receipt, Staged};
 use common::{
-    proxy::{Cut, Proxy},
+    proxy::{Cut, Proxy, cutting, through},
     *,
 };
-use sqlx::postgres::PgSslMode;
-use std::sync::{Arc, atomic::Ordering::SeqCst};
+use std::sync::atomic::Ordering::SeqCst;
 
 #[tokio::test]
 async fn a_replay_returns_the_original_without_uploading() {
@@ -193,42 +192,12 @@ async fn a_failed_upload_reports_its_committed_twin() {
     env.drop_database().await;
 }
 
-/// A `Files` whose database connections run through a proxy, which cuts the
-/// connection that sends the publishing COMMIT.
-async fn cut_at_commit(env: &Env, cut: Cut) -> (Proxy, Files<Faults>) {
-    let direct = options(&env.database);
-    let server = format!("{}:{}", direct.get_host(), direct.get_port());
-    let server = tokio::net::lookup_host(server).await.unwrap().next();
-    let proxy = Proxy::start(server.unwrap()).await;
-    let through = direct
-        .host("127.0.0.1")
-        .port(proxy.address.port())
-        .ssl_mode(PgSslMode::Disable);
-    let pool = sqlx::PgPool::connect_with(through).await.unwrap();
-    let files = Files::open(
-        pool,
-        env.store.clone(),
-        env.keys.clone(),
-        env.clock.clone(),
-        policy(),
-    )
-    .await
-    .unwrap();
-    let cutter = proxy.clone();
-    let armed = Arc::new(move |point| {
-        if point == "before_commit" {
-            cutter.arm(cut);
-        }
-        Box::pin(async {}) as std::pin::Pin<Box<dyn Future<Output = ()> + Send>>
-    });
-    (proxy, files.with_probe(armed))
-}
-
 async fn send_through(cut: Cut) -> (Env, Proxy, Actor, i64, Result<Receipt, Error>) {
     let env = Env::new().await;
     let mira = env.actor("mira").await;
     let base = create(&env.files, &mira, F).await;
-    let (proxy, files) = cut_at_commit(&env, cut).await;
+    let (proxy, files) = through(&env, 10).await;
+    let files = files.with_probe(cutting(&proxy, cut, |_| {}));
     let command = over(&mira, F, "cut", base);
     let result = within(files.save(&mira, command, &pdf("cut"))).await;
     assert!(proxy.fired(), "no COMMIT was cut");

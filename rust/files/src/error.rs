@@ -43,7 +43,12 @@ impl Error {
     pub(crate) fn may_hide_success(&self) -> bool {
         matches!(
             self,
-            Self::StageLost | Self::Missing | Self::Altered | Self::Store(_) | Self::Db(_)
+            Self::StageLost
+                | Self::Missing
+                | Self::Altered
+                | Self::NoKey(_)
+                | Self::Store(_)
+                | Self::Db(_)
         )
     }
 

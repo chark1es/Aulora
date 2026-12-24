@@ -73,3 +73,20 @@ async fn a_repeated_cursor_ends_the_listing() {
     assert_is!(listed, Err(StoreError::Failed(_)));
     assert_eq!(listed.unwrap_err().to_string(), "listing cursor repeated");
 }
+
+#[tokio::test]
+async fn keys_without_a_row_are_reported_and_left() {
+    let env = Env::new().await;
+    let mira = env.actor("mira").await;
+    create(&env.files, &mira, F).await;
+    // As an upload landing after a restore had listed the bucket would.
+    let stray = object_name(1);
+    env.store.inner.put(&stray, vec![1]).await.unwrap();
+    let swept = env.files.sweep().await.unwrap();
+    assert_eq!(swept.unknown, std::slice::from_ref(&stray));
+    assert_eq!((swept.deleted, swept.foreign.len()), (0, 0));
+    env.clock.advance(100 * DAY);
+    env.files.collect().await.unwrap();
+    assert!(env.stored().await.contains(&stray));
+    env.drop_database().await;
+}

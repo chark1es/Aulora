@@ -9,8 +9,10 @@ use crate::{
 };
 use std::time::Duration;
 
-/// How long to wait for an unanswered COMMIT before calling it unknown.
-const SETTLE: Duration = Duration::from_secs(5);
+/// How long to wait for an unanswered COMMIT's transaction to end.
+const SETTLE_LOCK: Duration = Duration::from_secs(5);
+/// The bound on settling as a whole, getting a connection included.
+const SETTLE: Duration = Duration::from_secs(10);
 
 /// One attempt to publish a command.
 pub(crate) struct Publication<'a> {
@@ -186,10 +188,13 @@ impl<S: ObjectStore> Files<S> {
         publication: &Publication<'_>,
         failure: Error,
     ) -> Result<Receipt, Error> {
-        match self.ask(publication).await {
-            Ok(Some(done)) => Ok(done),
-            Ok(None) => Err(failure),
-            Err(_) => Err(Error::Unknown),
+        self.probe("settling").await;
+        match tokio::time::timeout(SETTLE, self.ask(publication)).await {
+            Ok(Ok(Some(done))) => Ok(done),
+            Ok(Ok(None)) => Err(failure),
+            // The save ID holds someone else's payload: ours did not commit.
+            Ok(Err(Error::Reused)) => Err(Error::Reused),
+            Ok(Err(_)) | Err(_) => Err(Error::Unknown),
         }
     }
 
@@ -200,15 +205,23 @@ impl<S: ObjectStore> Files<S> {
             payload,
             ..
         } = publication;
-        let mut db = self.pool.begin().await?;
-        sqlx::query(&format!("SET LOCAL lock_timeout = {}", SETTLE.as_millis()))
-            .execute(&mut *db)
-            .await?;
+        let mut db = tx::read_committed(&self.pool).await?;
+        sqlx::query(&format!(
+            "SET LOCAL lock_timeout = {}",
+            SETTLE_LOCK.as_millis()
+        ))
+        .execute(&mut *db)
+        .await?;
         let found = claim(&mut db, command, payload, self.clock.now_ms()).await?;
-        if found.done.is_some() {
-            actor.editor(&mut db, command.file(), false).await?;
-        }
         // Dropping the transaction takes back a receipt this call inserted.
-        Ok(found.done)
+        let Some(done) = found.done else {
+            return Ok(None);
+        };
+        // Authorize first, so that a refused actor learns nothing.
+        actor.editor(&mut db, command.file(), false).await?;
+        if !command.is_payload(&found.payload, actor, publication.content()) {
+            return Err(Error::Reused);
+        }
+        Ok(Some(done))
     }
 }

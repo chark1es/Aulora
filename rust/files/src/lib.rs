@@ -37,7 +37,7 @@ pub use policy::{Clock, Policy, SystemClock};
 pub use read::{Alert, ByteStream, Conflict, Revision};
 pub use receipt::Receipt;
 pub use restore::Restored;
-pub use retention::Hold;
+pub use retention::{Expired, Hold};
 pub use s3::S3;
 pub use stage::{Choice, Command, Create, Fork, Member, Resolve, Save, Side, Staged};
 pub use store::{ObjectStore, StoreError};
@@ -59,7 +59,7 @@ pub async fn migrate(pool: &PgPool) -> Result<(), Error> {
     aulora_server::migrate(pool)
         .await
         .map_err(|e| Error::Migrate(e.to_string()))?;
-    let mut tx = pool.begin().await?;
+    let mut tx = tx::read_committed(pool).await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext('aulora-files-schema'))")
         .execute(&mut *tx)
         .await?;

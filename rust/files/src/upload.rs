@@ -35,22 +35,26 @@ impl<S: ObjectStore> Files<S> {
         .await?
         .ok_or(Error::StageLost)?;
         authorize(db, actor, access.as_deref()).await?;
-        sqlx::query_scalar(
-            "SELECT state FROM objects WHERE key=$1 AND digest=$2 AND length=$3
-             AND state IN ('staged','verified') AND lease_until>$4 FOR UPDATE",
+        let (state, lease_until) = sqlx::query_as::<_, (String, i64)>(
+            "SELECT state,lease_until FROM objects WHERE key=$1 AND digest=$2 AND length=$3
+             AND state IN ('staged','verified') FOR UPDATE",
         )
         .bind(&staged.key)
         .bind(&staged.digest)
         .bind(staged.length)
-        .bind(self.clock.now_ms())
         .fetch_optional(db)
         .await?
-        .ok_or(Error::StageLost)
+        .ok_or(Error::StageLost)?;
+        // Read the clock now: the wait for the row may have outlasted the lease.
+        if lease_until <= self.clock.now_ms() {
+            return Err(Error::StageLost);
+        }
+        Ok(state)
     }
 
     /// Extend a live lease. An expired or claimed one stays lost.
     pub async fn renew(&self, actor: &Actor, staged: &Staged) -> Result<(), Error> {
-        let mut db = self.pool.begin().await?;
+        let mut db = tx::read_committed(&self.pool).await?;
         tx::gate(&mut db).await?;
         self.held(&mut db, actor, staged).await?;
         sqlx::query("UPDATE objects SET lease_until=$1 WHERE key=$2")
@@ -77,13 +81,13 @@ impl<S: ObjectStore> Files<S> {
             (Err(Error::Missing), Err(error)) => return Err(error),
             (Err(error), _) => return Err(error),
         };
-        self.mark_verified(staged, version).await?;
+        self.mark_verified(actor, staged, version).await?;
         self.probe("verified").await;
         Ok(())
     }
 
     async fn may_upload(&self, actor: &Actor, staged: &Staged) -> Result<(), Error> {
-        let mut db = self.pool.begin().await?;
+        let mut db = tx::read_committed(&self.pool).await?;
         tx::gate(&mut db).await?;
         if self.held(&mut db, actor, staged).await? != "staged" {
             return Err(Error::StageLost);
@@ -107,21 +111,21 @@ impl<S: ObjectStore> Files<S> {
             .await
     }
 
-    async fn mark_verified(&self, staged: &Staged, version: u32) -> Result<(), Error> {
-        let mut db = self.pool.begin().await?;
+    /// Access may have been revoked while the bytes were on their way.
+    async fn mark_verified(
+        &self,
+        actor: &Actor,
+        staged: &Staged,
+        version: u32,
+    ) -> Result<(), Error> {
+        let mut db = tx::read_committed(&self.pool).await?;
         tx::gate(&mut db).await?;
-        let marked = sqlx::query(
-            "UPDATE objects SET state='verified', key_version=$1
-             WHERE key=$2 AND state IN ('staged','verified') AND lease_until>$3",
-        )
-        .bind(i64::from(version))
-        .bind(&staged.key)
-        .bind(self.clock.now_ms())
-        .execute(&mut *db)
-        .await?;
-        if marked.rows_affected() == 0 {
-            return Err(Error::StageLost);
-        }
+        self.held(&mut db, actor, staged).await?;
+        sqlx::query("UPDATE objects SET state='verified', key_version=$1 WHERE key=$2")
+            .bind(i64::from(version))
+            .bind(&staged.key)
+            .execute(&mut *db)
+            .await?;
         db.commit().await?;
         Ok(())
     }

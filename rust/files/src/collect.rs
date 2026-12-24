@@ -2,6 +2,7 @@
 
 use crate::{Error, Files, ObjectStore, tx};
 use sqlx::{PgConnection, Postgres, Transaction};
+use std::collections::HashSet;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Collected {
@@ -17,6 +18,10 @@ pub struct Swept {
     pub deleted: usize,
     /// Keys that are not ours, left as they are.
     pub foreign: Vec<String>,
+    /// Keys of our shape that no row knows, such as an upload that reached the
+    /// bucket after a restore had listed it. Reported and left: a restored
+    /// database that nobody marked would make needed objects look like this.
+    pub unknown: Vec<String>,
 }
 
 /// Ended and unclaimed stages, and live objects unreferenced for the whole
@@ -62,7 +67,7 @@ enum Deletion {
 impl<S: ObjectStore> Files<S> {
     /// The gate, then the backup lock: the order every taker uses.
     async fn exclusive(&self) -> Result<Transaction<'static, Postgres>, Error> {
-        let mut db = self.pool.begin().await?;
+        let mut db = tx::read_committed(&self.pool).await?;
         tx::gate(&mut db).await?;
         exclude_backups(&mut db).await?;
         Ok(db)
@@ -150,23 +155,32 @@ impl<S: ObjectStore> Files<S> {
     /// that are not ours.
     pub async fn sweep(&self) -> Result<Swept, Error> {
         let stored = self.store.list("o/").await?;
-        let (known, foreign): (Vec<_>, Vec<_>) = stored.into_iter().partition(|k| ours(k));
-        let mut db = self.pool.begin().await?;
+        let (mut listed, foreign): (Vec<_>, Vec<_>) = stored.into_iter().partition(|k| ours(k));
+        // An upload in progress is never unknown: its row is committed before
+        // its PUT, rows are never deleted, and they are read after the listing.
+        let mut db = tx::read_committed(&self.pool).await?;
         tx::gate(&mut db).await?;
-        let late = sqlx::query_scalar::<_, String>(
-            "SELECT key FROM objects WHERE key=ANY($1) AND state='deleted' ORDER BY key",
+        let rows = sqlx::query_as::<_, (String, String)>(
+            "SELECT key,state FROM objects WHERE key=ANY($1) ORDER BY key",
         )
-        .bind(known)
+        .bind(&listed)
         .fetch_all(&mut *db)
         .await?;
         db.commit().await?;
         self.probe("sweeping").await;
+        let known: HashSet<&str> = rows.iter().map(|row| row.0.as_str()).collect();
+        listed.retain(|key| !known.contains(key.as_str()));
         let mut swept = Swept {
             deleted: 0,
             foreign,
+            unknown: listed,
         };
+        let late = rows
+            .iter()
+            .filter(|row| row.1 == "deleted")
+            .map(|row| &row.0);
         for key in late {
-            match self.delete_one(&key, "deleted").await? {
+            match self.delete_one(key, "deleted").await? {
                 Deletion::Done => swept.deleted += 1,
                 Deletion::Failed => {
                     return Err(crate::StoreError::Failed("delete failed".into()).into());
@@ -185,12 +199,13 @@ impl<S: ObjectStore> Files<S> {
             .bind(self.clock.now_ms())
             .fetch_one(&mut *db)
             .await?;
+        self.probe("before_backup_commit").await;
         db.commit().await?;
         Ok(id)
     }
 
     pub async fn finish_backup(&self, backup: i64) -> Result<(), Error> {
-        let mut db = self.pool.begin().await?;
+        let mut db = tx::read_committed(&self.pool).await?;
         tx::gate(&mut db).await?;
         sqlx::query("UPDATE backups SET finished_at=$2 WHERE id=$1 AND finished_at IS NULL")
             .bind(backup)
