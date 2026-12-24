@@ -51,14 +51,14 @@ async fn content_that_does_not_match_is_refused() {
     invalid(&env, &mira, Format::Pdf, &docx, "not a PDF").await;
     invalid(&env, &mira, Format::Pdf, b"%PDF-1.7 cut off", "not a PDF").await;
     invalid(&env, &mira, Format::Docx, &pdf("x"), "not a ZIP package").await;
-    invalid(&env, &mira, Format::Xlsx, &docx, "main part is missing").await;
+    invalid(&env, &mira, Format::Xlsx, &docx, mismatch).await;
     let relabelled = office(DOCX.0, XLSX.1, "synthetic");
     invalid(&env, &mira, Format::Xlsx, &relabelled, mismatch).await;
+    let macro_types = "<Types><Override PartName=\"/word/document.xml\" ContentType=\
+        \"application/vnd.ms-word.document.macroEnabled.main+xml\"/></Types>";
     let macros = zip(&[
-        (
-            "[Content_Types].xml",
-            b"application/vnd.ms-word.document.macroEnabled.main+xml",
-        ),
+        ("[Content_Types].xml", macro_types.as_bytes()),
+        ("_rels/.rels", rels(DOCX.1).as_bytes()),
         (DOCX.1, b"x"),
     ]);
     invalid(&env, &mira, Format::Docx, &macros, mismatch).await;
@@ -163,7 +163,7 @@ async fn end_records_are_judged_before_the_directory() {
     // An honest ZIP64 package is read.
     let mut command = declared(&mira, FREE, Format::Docx);
     command.save = "zip64".into();
-    let honest = zip64(&docx(), 2);
+    let honest = zip64(&docx(), 3);
     env.files.create(&mira, command, &honest).await.unwrap();
     env.drop_database().await;
 }
@@ -228,14 +228,19 @@ async fn only_the_main_parts_own_override_counts() {
         (format!("<!-- {own} -->{plain}"), mismatch),
         (format!("{other}{plain}"), mismatch),
         (
-            format!("<Default Extension=\"xml\" ContentType=\"{wanted}\"/>"),
+            format!("<Default Extension=\"rels\" ContentType=\"{wanted}\"/>"),
             mismatch,
         ),
         (format!("<Extension>{own}</Extension>"), mismatch),
         (format!("{own}{plain}"), "the main part is declared twice"),
     ] {
         let types = format!("<Types>{body}</Types>");
-        let entries = [("[Content_Types].xml", types.as_bytes()), (DOCX.1, b"x")];
+        let relationships = rels(DOCX.1);
+        let entries = [
+            ("[Content_Types].xml", types.as_bytes()),
+            ("_rels/.rels", relationships.as_bytes()),
+            (DOCX.1, b"x"),
+        ];
         invalid(&env, &mira, Format::Docx, &zip(&entries), why).await;
     }
     env.drop_database().await;

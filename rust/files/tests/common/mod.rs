@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 mod faults;
+mod pad;
 mod pause;
 pub mod proxy;
 
@@ -217,15 +218,6 @@ impl Env {
             .unwrap()
     }
 
-    /// A realistic volume of other files, analyzed. A tiny database hides
-    /// stale reads behind page-level predicate locks.
-    pub async fn pad(&self) {
-        sqlx::raw_sql(include_str!("pad.sql"))
-            .execute(&self.pool)
-            .await
-            .unwrap();
-    }
-
     /// Every key MinIO holds.
     pub async fn stored(&self) -> Vec<String> {
         self.store.list("o/").await.unwrap()
@@ -312,6 +304,11 @@ pub async fn actor(pool: &PgPool, member: &str) -> Actor {
         .unwrap()
 }
 
+/// A synthetic object name of our own shape.
+pub fn object_name(number: u128) -> String {
+    format!("o/{number:032x}")
+}
+
 pub fn pdf(text: &str) -> Vec<u8> {
     format!("%PDF-1.7\n% {text}\n%%EOF\n").into_bytes()
 }
@@ -327,6 +324,17 @@ pub fn zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
     writer.finish().unwrap().into_inner()
 }
 
+pub const OFFICE_DOCUMENT: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument";
+
+/// Package relationships with one `officeDocument` pointing at `target`.
+pub fn rels(target: &str) -> String {
+    format!(
+        "<Relationships><Relationship Id=\"rId1\" Type=\"{OFFICE_DOCUMENT}\" \
+         Target=\"{target}\"/></Relationships>"
+    )
+}
+
 /// A synthetic package with just enough for the type check.
 pub fn office(kind: &str, main: &str, text: &str) -> Vec<u8> {
     let types = format!(
@@ -335,6 +343,7 @@ pub fn office(kind: &str, main: &str, text: &str) -> Vec<u8> {
     );
     zip(&[
         ("[Content_Types].xml", types.as_bytes()),
+        ("_rels/.rels", rels(main).as_bytes()),
         (main, text.as_bytes()),
     ])
 }

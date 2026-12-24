@@ -257,5 +257,7 @@ async fn check(format: Format, bytes: &[u8]) -> Result<(), Error> {
     tokio::task::spawn_blocking(move || format.check(&owned))
         .await
         .map_err(|_| Error::Invalid("content could not be checked"))?
+        // The main part's name is for the editors, which come later.
+        .map(drop)
         .map_err(Error::Invalid)
 }

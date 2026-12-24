@@ -7,6 +7,8 @@ use std::collections::HashSet;
 const MAX_ENTRIES: u64 = 10_000;
 /// 10,000 entries of generous name length.
 const MAX_DIRECTORY: u64 = 4 * 1024 * 1024;
+/// Some tools append a newline, so this much blank may follow the archive.
+const MAX_TAIL: usize = 4096;
 /// The declared total. Declarations can lie: see the README.
 const MAX_UNPACKED: u64 = 1024 * 1024 * 1024;
 
@@ -75,15 +77,22 @@ struct Directory {
     end: u64,
 }
 
-/// The last end record whose comment runs exactly to the end of the file.
+/// Whether the record at `at`, with its comment, ends the archive: nothing may
+/// follow but a short run of NULs and ASCII whitespace.
+fn ends_archive(bytes: &[u8], at: usize) -> bool {
+    let comment = u16::from_le_bytes([bytes[at + 20], bytes[at + 21]]);
+    let Some(tail) = bytes.get(at + 22 + usize::from(comment)..) else {
+        return false;
+    };
+    tail.len() <= MAX_TAIL && tail.iter().all(|b| *b == 0 || b.is_ascii_whitespace())
+}
+
+/// The last end record that ends the archive.
 fn end_record(bytes: &[u8]) -> Result<usize, &'static str> {
     let last = bytes.len().checked_sub(22).ok_or("not a ZIP package")?;
-    (last.saturating_sub(0xffff)..=last)
+    (last.saturating_sub(0xffff + MAX_TAIL)..=last)
         .rev()
-        .find(|&at| {
-            bytes[at..].starts_with(END)
-                && usize::from(u16::from_le_bytes([bytes[at + 20], bytes[at + 21]])) == last - at
-        })
+        .find(|&at| bytes[at..].starts_with(END) && ends_archive(bytes, at))
         .ok_or("not a ZIP package")
 }
 
@@ -311,6 +320,9 @@ mod tests {
         assert_eq!(entries(&whole).unwrap().len(), 2);
         for length in 0..whole.len() {
             assert!(entries(&whole[..length]).is_err(), "prefix {length}");
+        }
+        for tail in [&b"\n"[..], &[0; MAX_TAIL]] {
+            assert_eq!(entries(&[&whole, tail].concat()).unwrap().len(), 2);
         }
         for at in 0..whole.len() {
             for bit in [1, 0x80, 0xff] {

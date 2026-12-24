@@ -100,7 +100,10 @@ Each line claims what its test exercises and no more.
 | Bytes are bound to key, file and digest, and an altered envelope fails | `crypto::tests::*` |
 | Version 1 of the payload encoding is pinned | `payload::tests::version_one_never_changes` |
 | Listed keys are exact, foreign keys are reported and kept, and a repeated cursor ends the listing | `listing::*` |
-| Declared types match, within the bounds above | `input::*` |
+| Each format's synthetic package is accepted and mismatched, hostile or oversized ones are refused | `input::*` |
+| A `Default` types the main part unless an `Override` does; a second of either is refused | `opc::a_default_types_…` |
+| The main part is the one the relationships name; two, external, escaping or missing targets are refused | `opc::the_main_part_is_…` |
+| Only a short blank tail may follow the archive, and it is stored as sent | `opc::only_blank_bytes_…`, `…trailing_bytes_…` |
 | Closing the pool is not held up by the wake-up listener | `streams::closing_the_pool_…` |
 
 ## Commands, identity and access
@@ -239,19 +242,62 @@ verified.
 
 ## Type check
 
-It reads the ZIP end records, ZIP64 included, and refuses more than 10,000
-entries or a directory over 4 MiB before reading any entry. It refuses duplicate
-names, overlapping entries, encrypted entries, local headers that disagree with
-the directory, and a directory that does not end where its end records start,
-which also catches data put in front of a package. The
-main part must exist and `[Content_Types].xml` must give exactly it, by an
-`Override`, the declared type. It runs on a blocking thread, outside any
-transaction.
+A PDF must start with `%PDF-` and hold `%%EOF` in its last kilobyte.
 
-**It is not a decompression limit.** Only `[Content_Types].xml` is inflated, with
-a 1 MiB cap. The other entries' sizes are only what the package declares.
-**Slice 2 requirement:** every parser that opens a package must cap the actual
-bytes it inflates, per part and in total, and not trust a declared size.
+For an Office file it reads the ZIP end records, ZIP64 included, and refuses
+more than 10,000 entries or a directory over 4 MiB before reading any entry. Up
+to 4 KiB of NUL and ASCII whitespace may follow the end record, since some tools
+append a newline; the bytes are stored as uploaded. It refuses anything else
+there, duplicate names, overlapping entries, encrypted entries, local headers
+that disagree with the directory, and a directory that does not end where its
+end records start, which also catches data put in front of a package.
+
+The main part is found as OPC says: `_rels/.rels` must hold exactly one
+`officeDocument` relationship (transitional or strict), internal, naming a part
+inside the package without empty or dot segments. Its type is its `Override` in
+`[Content_Types].xml`, else the `Default` for its extension, compared without
+case; either declared twice is refused. That type must be the declared format's
+main type, which templates and macro-enabled files do not have. DTDs are refused
+in both parts. The check returns the main part's name, which the editors of
+slice 2 will need. It runs on a blocking thread, outside any transaction.
+
+**It is not a decompression limit.** Only those two parts are inflated, each
+capped at 1 MiB. The other entries' sizes are only what the package declares,
+and their checksums are not read. **Slice 2 requirement:** every parser that
+opens a package must cap the actual bytes it inflates, per part and in total,
+not trust a declared size, and check each part's CRC.
+
+### Trying it on a corpus
+
+The check can be run over files of your own. It reads a list of paths, one a
+line, from `AULORA_FILES_CORPUS`, or from a file when the value starts with `@`
+(one environment value holds at most 128 KiB). The extension gives the declared
+type. Keep third-party files out of the repository.
+
+```sh
+find "$corpus" -type f | grep -iE '\.(docx|docm|dotx|dotm|xlsx|xlsm|xltx|xltm|pptx|pptm|potx|potm|ppsx|ppsm|pdf)$' > /tmp/list
+AULORA_FILES_CORPUS=@/tmp/list cargo test --release --locked --lib corpus -- --ignored --nocapture
+```
+
+Result on 1,822 files: `test-data` of [Apache POI](https://github.com/apache/poi)
+at `a621a6d00469` and `test/pdfs` of
+[pdf.js](https://github.com/mozilla/pdf.js) at `720481433193`. 1,724 were
+accepted and 98 refused. A separate reading with Python's `zipfile`, the
+relationships and the content types found no valid document among the refused.
+
+| Refused on purpose | Files |
+| --- | --- |
+| Fuzzer cases | 37 |
+| Template and macro extensions | 29 |
+| Encrypted or legacy binary (OLE2) under an Office extension | 9 |
+| PDF without its header or end marker | 7 |
+| Template, macro or slideshow type under a plain extension | 6 |
+| Damaged, truncated or incomplete packages | 6 |
+| Duplicate entry names | 2 |
+| An entity-expansion attack, and a theme package named `.docx` | 2 |
+
+Three accepted files are fuzzer cases with a bad checksum in a part this check
+does not inflate.
 
 ## Encryption
 

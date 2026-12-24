@@ -70,11 +70,11 @@ async fn a_repeated_upload_destroys_nothing() {
 async fn the_store_refuses_to_overwrite() {
     let env = Env::new().await;
     let store = &env.store.inner;
-    let key = "o/0123456789abcdef0123456789abcdef";
-    store.put(key, b"first".to_vec()).await.unwrap();
-    let second = store.put(key, b"second".to_vec()).await;
+    let taken = object_name(1);
+    store.put(&taken, b"first".to_vec()).await.unwrap();
+    let second = store.put(&taken, b"second".to_vec()).await;
     assert_is!(second, Err(StoreError::Exists));
-    let held = store.get(key, 16).await.unwrap().unwrap();
+    let held = store.get(&taken, 16).await.unwrap().unwrap();
     assert_eq!(held, b"first");
     env.drop_database().await;
 }

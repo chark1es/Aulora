@@ -6,10 +6,13 @@ mod auth;
 mod check;
 mod collect;
 mod commit;
+#[cfg(test)]
+mod corpus;
 mod crypto;
 mod error;
 mod log;
 mod newfile;
+mod opc;
 mod package;
 mod payload;
 mod policy;
