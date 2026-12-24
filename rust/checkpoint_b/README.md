@@ -360,4 +360,4 @@ unit tests do run on macOS and Windows in CI.
 - **Timing.** The estimates above are extrapolated from rehearsals.
 
 [plan]: ../../docs/rust-redesign/architecture.md#m0-work-packages
-[decision]: ../../docs/rust-redesign/architecture.md
+[decision]: ../../docs/rust-redesign/architecture.md#m0d-early-start-23-december-2026

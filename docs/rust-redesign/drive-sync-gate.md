@@ -2,7 +2,7 @@
 
 **Status · Closed · 21 December 2026.** This document answers the two open items of the [Drive sync entry gate](architecture.md#drive-sync-entry-gate). The council accepted the complete D16/D17 plan unanimously at `c93f7335`, as [recorded below](#council-decisions-21-december-2026).
 
-**Entry to M0d and M0f.** Both now require only Checkpoint B, apart from M0d’s server side under the [owner decision of 23 December 2026](architecture.md). Live results are still due in M0f for Checkpoint C. M0f must verify these open assumptions live:
+**Entry to M0d and M0f.** Both now require only Checkpoint B, apart from M0d’s server side under the [owner decision of 23 December 2026](architecture.md#m0d-early-start-23-december-2026). Live results are still due in M0f for Checkpoint C. M0f must verify these open assumptions live:
 - A10, through the M0f shared-drive trace assertion;
 - A14, whether a status query extends session expiry;
 - A15, that only a holder of the session URI can continue an upload;
