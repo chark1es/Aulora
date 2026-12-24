@@ -64,7 +64,7 @@ Times are milliseconds from an injected clock.
 | `expiries`, `holds` | Retention log; protection hooks |
 | `gate`, `backups` | Restore switch; backups in progress |
 
-## Invariants
+## Log invariants
 
 Each line claims what its test exercises and no more.
 
@@ -420,9 +420,15 @@ workbook has. An array constant holds signed numbers, text, booleans and errors
 in rows of equal length. Text constants are at most 255 characters. Table and
 external references are refused, as is a comma inside plain parentheses.
 
-**Not checked in a new formula:** the types of arguments, so that a constant
-where Excel wants a range is written; data validation on the cell; circular
-references, direct ones included; and a result too long for a cell.
+Where Excel takes only a reference, as in the ranges of `COUNTIF` and `SUMIF`,
+the argument must be a cell, a range, a defined name, `#REF!`, or a call that
+gives one: `OFFSET`, `INDIRECT`, `INDEX`, and `IF` or `CHOOSE` when every result
+is a reference.
+
+**Not checked in a new formula:** a value of the wrong type anywhere else, such
+as text where a number is needed, which Excel evaluates to an error rather than
+repairing; data validation on the cell; circular references, direct ones
+included; and a result too long for a cell.
 
 A number must be nought or between 2.2250738585072014e-308 and
 9.99999999999999e307 in size. Very large and small ones are written with an
@@ -442,11 +448,12 @@ inputs cannot be named** is taken to depend on every change: volatile functions,
 `INDIRECT`, `OFFSET`, external references, a `:` that joins anything but two
 corners, any function not on the list, a formula element with no text, and
 anything the reader does not understand. So is every dynamic array, since a
-blocked spill changes when what blocks it goes. `LOOKUP`'s result range is read
-at the length of the range it searches, both down and across. So is every formula left once `Limits::references` is spent. A table
-reference is narrowed to its columns, not its rows.
-Readers of where a dynamic array could spill to, and of an array range with
-cells the sheet does not list, are taken to depend as well.
+blocked spill changes when what blocks it goes, every reader of where one could
+spill to or of an array range with cells the sheet does not list, and every
+formula left once `Limits::references` is spent.
+
+`LOOKUP`'s result range is read at the length of the range it searches, both
+down and across. A table reference is narrowed to its columns, not its rows.
 
 `fullCalcOnLoad` is not set, since the plan allows only the sheet parts to
 change. Charts and pivot caches that cover a changed cell keep their stored
@@ -566,7 +573,7 @@ The other 40 were refused:
 - Table calculated columns are not filled down into a cell that is set.
 - Stale charts and pivot caches are reported, not refreshed.
 
-### Invariants
+### Editor invariants
 
 | What the test shows | Test (`documents/tests`) |
 | --- | --- |
@@ -580,6 +587,7 @@ The other 40 were refused:
 | Each thing a range may not cross, each protection, guard and address | `word::*`, `slides::*` |
 | Each way of referring to a cell drops or keeps the result; unknowns drop; shared and array formulas | `depend::*` |
 | How cells and rows are written, each cell refusal, the calculation chain | `cells::*` |
+| Which new formulas are written: functions, argument counts, array and text constants, reference-only parameters | `formulas::*` |
 | Random edits: only text or the target differs, dependents are exactly those a separate model finds, and the reverse edit restores the text or value | `property::*` |
 | Truncated, bit-flipped and mutated input and random formulas end in bounded time without a panic | `hostile::*` |
 

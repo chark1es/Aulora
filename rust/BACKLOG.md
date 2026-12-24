@@ -18,6 +18,9 @@ From the reviews of [the file log](files/README.md). Not built.
 - Publishes on one busy file run out of their ten retries: 15 of 80 in one
   review and 21 of 100 in another (DeepSeek). All succeeded when sent again.
   Retry more, or queue on the head before taking the serializable snapshot.
+- The editor's 3,000,000 element limit refuses a workbook a little over 2.1
+  times the largest in its corpus (1.38 million elements). Raising it needs a
+  memory measurement first.
 
 ## Checkpoint B harness problems
 

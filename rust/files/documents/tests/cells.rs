@@ -313,58 +313,6 @@ fn values_the_file_cannot_hold_are_refused() {
 }
 
 #[test]
-fn a_new_formula_must_be_one_excel_will_take() {
-    let mut book = one("", &row(1, &[number("A1", 1.0)]), "");
-    book.workbook =
-        "<definedNames><definedName name=\"Rate\">Data!$A$1</definedName></definedNames>".into();
-    let bytes = book.build();
-    for good in [
-        "A1+1",
-        "SUM(A1:A3,-2)*3%",
-        "IF(A1>=2,\"a \"\"b\"\"\",#N/A)",
-        "Data!A1&Rate",
-        "SUM({1,2;3,4})",
-        "TODAY()-(1+A:A)",
-        "_xlfn.XLOOKUP(1,A1:A3,B1:B3,)",
-    ] {
-        put(&bytes, "B1", formula(good));
-    }
-    let invalid = "the formula isn't valid";
-    let unsupported = "the formula uses something this editor can't write";
-    let function = "the formula uses a function this editor can't write safely";
-    for (bad, why) in [
-        ("", invalid),
-        ("1+", invalid),
-        ("SUM(A1", invalid),
-        ("SUM(1,)+)", invalid),
-        ("(1+2", invalid),
-        ("SUM((A1,B1))", unsupported),
-        ("(1,2)", unsupported),
-        ("1E308", invalid),
-        ("SUM(1,2E400)", invalid),
-        ("1 2", invalid),
-        ("\"open", invalid),
-        ("{A1}", invalid),
-        ("SUM(1+)", invalid),
-        ("XLOOKUP(1,A1,A1)", function),
-        ("MYADDIN()", function),
-        ("SUM(Sales[Qty])", unsupported),
-        ("[1]Sheet1!A1", unsupported),
-        ("A1#", unsupported),
-        (
-            "Nowhere!A1",
-            "the formula names a sheet the workbook doesn't have",
-        ),
-        (
-            "Unknown+1",
-            "the formula uses a name the workbook doesn't define",
-        ),
-    ] {
-        assert_eq!(refused(&bytes, "B1", formula(bad)), why, "{bad}");
-    }
-}
-
-#[test]
 fn a_formula_that_goes_takes_the_calculation_chain_with_it() {
     let rows = row(
         1,
@@ -453,98 +401,9 @@ fn a_package_whose_names_read_two_ways_is_refused() {
     );
 }
 
-/// A sheet with `A1` set, to try new formulas in `B1`.
+/// A sheet with `A1` set.
 fn blank() -> Vec<u8> {
     one("", &row(1, &[number("A1", 1.0)]), "").build()
-}
-
-fn verdict(bytes: &[u8], text: &str) -> Option<&'static str> {
-    let edit = set(bytes, "Data", "B1", formula(text));
-    apply(Format::Xlsx, bytes, &[edit]).err().map(|r| r.0)
-}
-
-/// The formulas that didn't get the verdict expected.
-fn wrong(cases: &[&str], expected: Option<&str>) -> Vec<String> {
-    let bytes = blank();
-    let got = cases.iter().map(|c| (c, verdict(&bytes, c)));
-    got.filter(|(_, got)| *got != expected)
-        .map(|(case, got)| format!("{case}: {got:?}"))
-        .collect()
-}
-
-#[test]
-fn a_new_formula_gives_each_function_a_count_it_takes() {
-    let bad = [
-        "VLOOKUP(1)",
-        "IF()",
-        "IF(1)",
-        "ROUND(1)",
-        "PI(1)",
-        "NOW(1)",
-        "RAND(,)",
-        "SUMIFS(A1,A1)",
-        "SUMIFS(A1,A1,1,A1)",
-        "COUNTIFS(A1)",
-        "COUNTIFS(A1,1,A1)",
-        "AVERAGEIFS(A1,A1,1,A1)",
-        "_xlfn.IFS(TRUE,1,FALSE)",
-        "_xlfn.MAXIFS(A1,A1)",
-        "_xlfn.SWITCH(1,2)",
-        "SUM(IF(1,2,3,4))",
-    ];
-    let why = "the formula gives a function the wrong number of arguments";
-    assert_eq!(wrong(&bad, Some(why)), Vec::<String>::new());
-    let good = [
-        "IF(1,,2)",
-        "SUMIFS(A1,A1,1)",
-        "COUNTIFS(A1,1,A1,2)",
-        "SUM(1,)",
-        "PI()+NOW()",
-        "_xlfn.SWITCH(1,2,3)",
-        "_xlfn.SWITCH(1,2,3,4)",
-        "_xlfn.IFS(TRUE,1)",
-        "IF(SUM(1,2,3),MAX(4,5),0)",
-    ];
-    assert_eq!(wrong(&good, None), Vec::<String>::new());
-}
-
-#[test]
-fn a_text_constant_in_a_formula_has_excels_limit() {
-    let text = |length: usize| format!("\"{}\"", "x".repeat(length));
-    let bytes = blank();
-    assert_eq!(verdict(&bytes, &text(255)), None);
-    assert_eq!(verdict(&bytes, &text(256)), Some("the formula isn't valid"));
-    // A doubled quote is one character.
-    let quotes = format!("\"{}\"", "\"\"".repeat(255));
-    assert_eq!(verdict(&bytes, &quotes), None);
-}
-
-#[test]
-fn an_array_constant_is_a_rectangle_of_constants() {
-    let bad = [
-        "SUM({1,2;3})",
-        "SUM({1;2,3})",
-        "SUM({})",
-        "SUM({1,})",
-        "SUM({-\"a\"})",
-        "SUM({-TRUE})",
-        "SUM({1+1})",
-        "SUM({--1})",
-        "SUM({10%})",
-        "SUM({A1})",
-        "SUM({{1}})",
-        "SUM({(1)})",
-    ];
-    assert_eq!(
-        wrong(&bad, Some("the formula isn't valid")),
-        Vec::<String>::new()
-    );
-    let good = [
-        "SUM({-1,+2;3,-4.5E2})",
-        "COUNTA({\"a\",TRUE;FALSE,#N/A})",
-        "SUM({1;2;3})*SUM({4})",
-    ];
-    assert_eq!(wrong(&good, None), Vec::<String>::new());
 }
 
 #[test]

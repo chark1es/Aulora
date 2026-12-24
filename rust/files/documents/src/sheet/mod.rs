@@ -9,6 +9,7 @@ mod functions;
 mod graph;
 mod grid;
 mod lexer;
+mod reference;
 mod resolve;
 mod syntax;
 mod write;

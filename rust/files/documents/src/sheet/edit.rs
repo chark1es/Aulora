@@ -8,7 +8,7 @@ use super::{
     describe, formula,
     graph::Point,
     grid::{Grid, Kind},
-    listed,
+    listed, reference,
     resolve::Resolver,
     syntax,
     write::{self, Added, New},
@@ -102,6 +102,7 @@ fn check_formula(resolver: &Resolver, sheet: usize, text: &str) -> Result<(), Re
     let unreadable = Refusal("the formula isn't valid");
     let tokens = formula::tokens(text).ok_or(unreadable)?;
     syntax::check(&tokens)?;
+    reference::check(&tokens)?;
     let items = formula::scan(&tokens);
     let unsupported = Refusal("the formula uses something this editor can't write");
     for item in items.ok_or(unsupported)? {

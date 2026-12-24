@@ -25,6 +25,17 @@ def require(condition, message):
         raise Failure(message)
 
 
+def parse(data):
+    """A part's XML. No DTD or entity is let near the parser: the editor reads
+    UTF-8 only, so their declarations can be looked for in the bytes."""
+    require(b"\0" not in data, "a part isn't UTF-8")
+    require(
+        b"<!DOCTYPE" not in data and b"<!ENTITY" not in data,
+        "a part declares a DTD or an entity",
+    )
+    return ET.fromstring(data)
+
+
 def local(tag):
     return tag.rsplit("}", 1)[-1]
 
@@ -133,7 +144,7 @@ def without_text(root):
 def text_parts(parts, expect):
     require(len(parts) == 1, f"one part should change, not {sorted(parts)}")
     ((name, (old, new)),) = parts.items()
-    old, new = ET.fromstring(old), ET.fromstring(new)
+    old, new = parse(old), parse(new)
     require(without_text(old) == without_text(new), f"{name}: more than text changed")
     old, new = paragraphs(old), paragraphs(new)
     require(len(old) == len(new), "paragraph count differs")
@@ -239,17 +250,17 @@ def worksheet(name, old, new, target):
 def sheet_part(after, sheet):
     """The part of a named sheet, found through the workbook's relationships."""
     with zipfile.ZipFile(after) as archive:
-        root = ET.fromstring(archive.read("_rels/.rels"))
+        root = parse(archive.read("_rels/.rels"))
         main = next(
             r.get("Target").lstrip("/")
             for r in root
             if r.get("Type").endswith("/officeDocument")
         )
         folder, file = posixpath.split(main)
-        links = ET.fromstring(
+        links = parse(
             archive.read(posixpath.join(folder, "_rels", file + ".rels"))
         )
-        workbook = ET.fromstring(archive.read(main))
+        workbook = parse(archive.read(main))
     for element in workbook.iter():
         if local(element.tag) == "sheet" and element.get("name") == sheet:
             wanted = next(v for k, v in element.attrib.items() if k.endswith("}id"))
@@ -264,7 +275,7 @@ def workbook_parts(after, parts, expect, removed):
     target = sheet_part(after, expect["sheet"])
     require(target in parts, f"{target} didn't change")
     for name, (old, new) in parts.items():
-        old, new = ET.fromstring(old), ET.fromstring(new)
+        old, new = parse(old), parse(new)
         if local(old.tag) == "worksheet":
             worksheet(name, old, new, expect if name == target else None)
             continue
