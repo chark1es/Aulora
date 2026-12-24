@@ -61,6 +61,7 @@ jobs:
     env:
       # Where the edits' before and after files are kept for the checks below.
       AULORA_DOCUMENTS_OUT: /tmp/aulora-office-cases
+      AULORA_PDF_OUT: /tmp/aulora-pdf-cases
       # Public test credentials for containers that live for this job only.
       AULORA_FILES_DATABASE_URL: postgres://postgres:fixture@127.0.0.1:55433/postgres
       AULORA_FILES_S3_ENDPOINT: http://127.0.0.1:59000
@@ -109,6 +110,15 @@ jobs:
           set -o pipefail
           documents/oracle/run.sh "$AULORA_DOCUMENTS_OUT" 600 | tee "$RUNNER_TEMP/oracle.log"
           python3 -I documents/oracle/verdict.py "$RUNNER_TEMP/oracle.log" "$AULORA_DOCUMENTS_OUT"
+      - run: cargo test --locked -p aulora-pdf --test oracle -- --ignored
+      - name: Test the PDF oracle against planted faults
+        run: pdf/oracle/run.sh "$(mktemp -d)" 600 selftest.py
+      # The smoke case that the tests above committed is among these.
+      - name: Read the highlighted PDFs with contained PDFium and qpdf
+        run: |
+          set -o pipefail
+          pdf/oracle/run.sh "$AULORA_PDF_OUT" 900 | tee "$RUNNER_TEMP/pdf-oracle.log"
+          python3 -I pdf/oracle/judge.py "$RUNNER_TEMP/pdf-oracle.log" "$AULORA_PDF_OUT"
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-deny@0.22.3
