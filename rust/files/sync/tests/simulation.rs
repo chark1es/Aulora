@@ -8,11 +8,7 @@ mod common;
 mod history;
 
 use aulora_sync::Planted;
-use common::*;
-use std::{
-    panic::{AssertUnwindSafe, catch_unwind},
-    sync::{Mutex, atomic::AtomicBool, atomic::AtomicU64, atomic::Ordering::SeqCst},
-};
+use common::{runner::setting, *};
 
 /// What any full run must have been through.
 const REQUIRED: [&str; 14] = [
@@ -32,54 +28,15 @@ const REQUIRED: [&str; 14] = [
     "session inert",
 ];
 
-/// Run seeds from `first` on several threads, each with a database of its own.
-/// Returns the failures, stopping early at the first one if asked.
-fn run(first: u64, count: u64, bug: Option<Planted>, stop_early: bool) -> Vec<(u64, String)> {
-    let next = AtomicU64::new(first);
-    let stop = AtomicBool::new(false);
-    let failures = Mutex::new(Vec::new());
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(10));
-    std::thread::scope(|scope| {
-        for _ in 0..threads {
-            scope.spawn(|| {
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .unwrap();
-                let base = runtime.block_on(Base::new());
-                loop {
-                    let seed = next.fetch_add(1, SeqCst);
-                    if seed >= first + count || stop.load(SeqCst) {
-                        break;
-                    }
-                    let ran = catch_unwind(AssertUnwindSafe(|| {
-                        runtime.block_on(history::run(base.clone(), seed, bug))
-                    }));
-                    let failed = match ran {
-                        Ok(Ok(())) => None,
-                        Ok(Err(broken)) => Some(broken),
-                        Err(panic) => Some(describe(&*panic)),
-                    };
-                    if let Some(why) = failed {
-                        failures.lock().unwrap().push((seed, why));
-                        stop.fetch_or(stop_early, SeqCst);
-                    }
-                    runtime.block_on(base.retire_all());
-                }
-            });
-        }
-    });
-    failures.into_inner().unwrap()
-}
-
-fn describe(panic: &(dyn std::any::Any + Send)) -> String {
-    let text = panic.downcast_ref::<&str>().map(|s| (*s).to_owned());
-    text.or_else(|| panic.downcast_ref::<String>().cloned())
-        .unwrap_or_else(|| "panicked".into())
-}
-
-fn setting(name: &str) -> Option<u64> {
-    std::env::var(name).ok().map(|v| v.parse().expect(name))
+/// Run seeds from `first`, on one database for each thread. With a bug planted,
+/// the first failure ends the run.
+fn run(first: u64, count: u64, bug: Option<Planted>) -> Vec<(u64, String)> {
+    let history = move |base: Base, seed| async move {
+        base.retire_all().await;
+        history::run(base, seed, bug).await
+    };
+    let looking_for = bug.map(|_| "");
+    runner::seeds(first, count, looking_for, Base::new, history)
 }
 
 #[test]
@@ -88,7 +45,7 @@ fn seeded_histories_keep_every_invariant() {
         Some(seed) => (seed, 1),
         None => (1, setting("SIM_HISTORIES").unwrap_or(1000)),
     };
-    let failures = run(first, count, None, false);
+    let failures = run(first, count, None);
     for (seed, why) in failures.iter().take(10) {
         eprintln!("SIM_SEED={seed}: {why}");
     }
@@ -114,7 +71,7 @@ fn seeded_histories_keep_every_invariant() {
 
 /// The simulation is only proof of anything if it fails for a broken engine.
 fn caught(bug: Planted) {
-    let failures = run(1, 4000, Some(bug), true);
+    let failures = run(1, 4000, Some(bug));
     let first = failures.iter().min_by_key(|f| f.0);
     let (seed, why) = first.unwrap_or_else(|| panic!("{bug:?} was never caught"));
     println!("{bug:?} caught at SIM_SEED={seed}: {why}");

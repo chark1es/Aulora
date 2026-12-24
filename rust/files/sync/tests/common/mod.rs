@@ -5,6 +5,7 @@
 pub mod check;
 pub mod fake;
 mod hold;
+pub mod runner;
 pub mod services;
 
 #[allow(unused_imports)]
@@ -47,13 +48,20 @@ impl Clock {
         self.0.fetch_add(ms, SeqCst);
     }
 
-    /// Hold virtual waits still while the fake does real work, so that how long
-    /// a database query takes never changes what happens.
-    pub async fn held<T>(&self, work: impl Future<Output = T>) -> T {
+    /// Hold virtual waits still while the fake does real work, so that how
+    /// long a database query takes never changes what happens. Held from now,
+    /// until the guard is dropped, wherever that is.
+    pub fn hold(self: &Arc<Self>) -> Held {
         self.1.fetch_add(1, SeqCst);
-        let done = work.await;
-        self.1.fetch_sub(1, SeqCst);
-        done
+        Held(self.clone())
+    }
+}
+
+pub struct Held(Arc<Clock>);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.0.1.fetch_sub(1, SeqCst);
     }
 }
 
@@ -128,7 +136,7 @@ pub struct World {
     pub grant: String,
     saves: AtomicU64,
     /// Engines this world has had.
-    pub starts: AtomicU64,
+    pub starts: Arc<AtomicU64>,
 }
 
 /// How a world is made.
@@ -206,7 +214,47 @@ impl World {
             link,
             grant,
             saves: AtomicU64::new(0),
-            starts: AtomicU64::new(1),
+            starts: Arc::new(AtomicU64::new(1)),
+        }
+    }
+
+    /// A second link of the same grant, so on the same Changes log.
+    pub async fn sibling(&self) -> World {
+        let start = self.starts.fetch_add(1, SeqCst);
+        let drive_file = format!("{}-twin-{start}", self.drive_file);
+        let drive = self.shared.then_some(SHARED);
+        self.fake
+            .create(&drive_file, drive, GRANT, &pdf("synthetic-twin"));
+        let engine = self.base.engine(self, self.shape).await;
+        let file = format!(
+            "{:032x}",
+            (u128::from(self.shape.seed) << 32) | u128::from(start)
+        );
+        let access = ["mira", "theo"].map(|m| Member {
+            member: m.into(),
+            editor: true,
+        });
+        let pick = Pick {
+            grant: self.grant.clone(),
+            drive_file: drive_file.clone(),
+            file: file.clone(),
+            access: access.to_vec(),
+        };
+        let link = engine.pick(&self.mira, pick).await.unwrap();
+        World {
+            base: self.base.clone(),
+            fake: self.fake.clone(),
+            clock: self.clock.clone(),
+            engine,
+            mira: self.mira.clone(),
+            shared: self.shared,
+            shape: self.shape,
+            drive_file,
+            file,
+            link,
+            grant: self.grant.clone(),
+            saves: AtomicU64::new(0),
+            starts: self.starts.clone(),
         }
     }
 
@@ -251,13 +299,18 @@ impl World {
                 }
             })
         });
-        let engine = self.base.engine(self, self.shape).await;
+        let dying = self.base.named("dying").await;
+        let engine = dying.engine(self, self.shape).await;
         self.engine = engine.with_probe(probe);
+        // Death comes first: a chunk's head reads would otherwise go on beside
+        // the point.
         let reached = tokio::select! {
+            biased;
             () = died.notified() => true,
             _ = self.run() => false,
         };
         self.restart().await;
+        dying.die(&self.base, "dying").await;
         reached
     }
 

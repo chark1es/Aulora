@@ -159,8 +159,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             traversals: Vec::new(),
             stable: true,
         };
-        self.commit_push(claim, push, proven).await?;
-        Ok(true)
+        Ok(self.commit_push(claim, push, proven).await?.is_ok())
     }
 
     async fn range(&self, claim: &Claim, session: &str, received: u64) -> Result<(), Error> {

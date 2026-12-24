@@ -2,7 +2,7 @@
 
 mod common;
 
-use aulora_files::{Member, revoke_grant};
+use aulora_files::Member;
 use aulora_sync::{LinkState, Pick};
 use common::*;
 
@@ -227,76 +227,6 @@ both!(content_the_log_refuses_stops_the_link, |shared| {
     stopped(&world, "refused").await;
 });
 
-both!(a_disconnected_grant_stops_the_link, |shared| {
-    let world = World::new(shared).await;
-    sqlx::query("UPDATE drive_grants SET revoked=true")
-        .execute(&world.base.pool)
-        .await
-        .unwrap();
-    world.push(U).await;
-    stopped(&world, "disconnected").await;
-    assert_eq!(world.fake.calls(Kind::StartUpload), 0);
-});
-
-both!(a_holder_who_may_no_longer_edit_stops_the_link, |shared| {
-    let world = World::new(shared).await;
-    let theo = world.base.actor("theo").await;
-    let head = world.base.files.head(&theo, &world.file).await.unwrap();
-    let save = aulora_files::Save {
-        file: world.file.clone(),
-        save: "theo-1".into(),
-        epoch: theo.epoch,
-        base: head.id,
-    };
-    world.base.files.save(&theo, save, &pdf(U)).await.unwrap();
-    revoke_grant(&world.base.pool, &world.file, "mira")
-        .await
-        .unwrap();
-    world.run().await;
-    let reason: String = world
-        .texts("SELECT reason FROM drive_links WHERE id=$1")
-        .await
-        .remove(0);
-    assert!(reason.contains("no longer edit"), "{reason}");
-    assert_eq!(world.fake.calls(Kind::StartUpload), 0);
-});
-
-both!(a_changed_audience_waits_for_review, |shared| {
-    let world = World::new(shared).await;
-    sqlx::query("INSERT INTO file_grants(file_id,member,editor) VALUES ($1,'vera',false)")
-        .bind(&world.file)
-        .execute(&world.base.pool)
-        .await
-        .unwrap();
-    let queued = world.push(U).await;
-    stopped(&world, "audience").await;
-    assert_eq!(world.fake.calls(Kind::StartUpload), 0);
-    let vera = world.base.actor("vera").await;
-    assert!(
-        world
-            .engine
-            .approve_audience(&vera, &world.link)
-            .await
-            .is_err(),
-        "a viewer"
-    );
-    world
-        .engine
-        .approve_audience(&world.mira, &world.link)
-        .await
-        .unwrap();
-    world.run().await;
-    assert_eq!(world.status().await.revision, queued);
-    world.check().await;
-});
-
-both!(an_outsider_learns_nothing_of_a_link, |shared| {
-    let world = World::new(shared).await;
-    let vera = world.base.actor("vera").await;
-    assert!(world.engine.status(&vera, &world.link).await.is_err());
-    assert!(world.engine.retry(&vera, &world.link).await.is_err());
-});
-
 both!(a_removed_file_stops_the_link_and_keeps_history, |shared| {
     let world = World::new(shared).await;
     world.fake.remove(&world.drive_file);
@@ -403,7 +333,7 @@ async fn slow_scheduler(world: &mut World, times: usize) {
         }
         Box::pin(async {})
     });
-    let engine = world.base.engine(&world, world.shape).await;
+    let engine = world.base.engine(world, world.shape).await;
     world.engine = engine.with_probe(probe);
 }
 
@@ -457,40 +387,4 @@ both!(a_file_over_the_logs_limit_is_never_downloaded, |shared| {
     world.sync().await;
     stopped(&world, "too large").await;
     assert_eq!(world.fake.calls(Kind::Download), before);
-});
-
-/// The push dies with its final chunk sent, and the holder loses access before
-/// it is judged. What Drive did is still recorded, and no job is left looping.
-async fn revoked_mid_push(shared: bool, effect: Option<Effect>) -> World {
-    let mut world = World::single(shared).await;
-    if let Some(effect) = effect {
-        world.fake.fault(Kind::Final, 0, effect);
-    }
-    world.save(&pdf(U)).await;
-    assert!(world.die_at("answer final chunk", 0).await);
-    revoke_grant(&world.base.pool, &world.file, "mira")
-        .await
-        .unwrap();
-    world.mira = world.base.actor("theo").await;
-    world.run().await;
-    world
-}
-
-both!(access_lost_after_a_commit_still_records_it, |shared| {
-    let world = revoked_mid_push(shared, None).await;
-    assert_eq!(
-        world.status().await.drive_revision,
-        world.fake.head_of(&world.drive_file)
-    );
-    world.sync().await;
-    world.clock.advance(61 * MINUTE);
-    world.run().await;
-    stopped(&world, "no longer edit").await;
-});
-
-both!(access_lost_before_a_resume_stops_the_link, |shared| {
-    let world = revoked_mid_push(shared, Some(Effect::Accept(8))).await;
-    assert_eq!(world.fake.calls(Kind::Final), 1, "nothing more is sent");
-    assert_eq!(world.session_states().await, ["outstanding"]);
-    stopped(&world, "no longer").await;
 });

@@ -79,6 +79,8 @@ pub(crate) struct Entry<'a> {
     pub source: Source,
     pub operation: Option<&'a str>,
     pub at: i64,
+    /// False only for the planted bug.
+    pub ordered: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -138,7 +140,9 @@ pub(crate) async fn observe(
     obs: &Obs,
 ) -> Result<Recorded, Error> {
     let size = obs.size.map(|s| s as i64);
-    lock_ledger(db, entry.link).await?;
+    if entry.ordered {
+        lock_ledger(db, entry.link).await?;
+    }
     let seq = sqlx::query_scalar::<_, i64>(
         "INSERT INTO drive_observations(link_id,source,operation,at,revision_id,md5,size,version,
          modified_time,keep_forever,last_user) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)

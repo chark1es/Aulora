@@ -235,6 +235,10 @@ fn page_of(state: &State, log: &str, entries: &[&Entry]) -> Page {
 type Page = (Vec<Change>, Option<String>, Option<String>);
 
 impl Drive for Fake {
+    fn chunk_multiple(&self) -> u64 {
+        self.state().chunk_multiple
+    }
+
     async fn metadata(&self, call: &Call, file: &str, all_drives: bool) -> Reply<Metadata> {
         self.metadata_now(call, file, all_drives)
     }
@@ -294,7 +298,10 @@ impl Drive for Fake {
     ) -> Reply<UploadReply> {
         // The request leaves now, whatever the fake's own bookkeeping takes.
         let start = self.clock.now();
-        self.clock.held(self.audit(session, true)).await;
+        let paused = self.audit(session, true).await;
+        if let Some(found) = self.state().sessions.get_mut(&uri.0) {
+            found.paused_sender = paused;
+        }
         let last = chunk.offset + chunk.bytes.len() as u64 == chunk.total;
         if last {
             let latency = self.state().final_latency_ms;
@@ -325,7 +332,7 @@ impl Drive for Fake {
         uri: &SessionUri,
         total: u64,
     ) -> Reply<UploadReply> {
-        self.clock.held(self.audit(session, false)).await;
+        let _ = self.audit(session, false).await;
         self.status_now(call, session, uri, total)
     }
 }

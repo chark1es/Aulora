@@ -71,6 +71,14 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     async fn restart_log(&self, log: &Log, budget: Budget) -> Result<(), Error> {
         let token = self.start_token(log, budget).await?;
         let mut db = self.begin().await?;
+        // Links, their jobs, then the cursor: the order of a page.
+        let links = watching(&mut db, log, None).await?;
+        for link in &links {
+            store::lock_ledger(&mut db, link).await?;
+        }
+        for link in &links {
+            self.queue_pull(&mut db, link).await?;
+        }
         sqlx::query(
             "INSERT INTO drive_cursors VALUES ($1,$2,$3)
              ON CONFLICT (grant_id,log) DO UPDATE SET token=excluded.token",
@@ -80,9 +88,6 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         .bind(&token)
         .execute(&mut *db)
         .await?;
-        for link in watching(&mut db, log, None).await? {
-            self.queue_pull(&mut db, &link).await?;
-        }
         self.commit(db, "restart the log").await
     }
 
@@ -137,7 +142,8 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         }
     }
 
-    /// One page's observations, pull jobs and cursor, or none of them.
+    /// One page's observations, pull jobs and cursor, or none of them. Locks:
+    /// links by ID, their jobs, then the cursor.
     async fn apply_page(
         &self,
         log: &Log,
@@ -158,7 +164,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         }
         touched.sort();
         touched.dedup();
-        for link in &touched {
+        for link in touched.iter().filter(|_| self.ordered()) {
             store::lock_ledger(&mut db, link).await?;
         }
         for change in changes {
@@ -167,11 +173,9 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
                 self.queue_pull(&mut db, &link).await?;
             }
         }
-        let moved = move_cursor(&mut db, log, token, next).await?;
-        // Another drain took this page: drop it, to record nothing twice.
-        if !moved && token != next && !self.planted(Planted::CursorBeforeJobs) {
-            return Ok(());
-        }
+        // If another drain took this page the cursor stays where that one put
+        // it. What Drive told this one may be newer, so it is kept all the same.
+        move_cursor(&mut db, log, token, next).await?;
         self.commit(db, "commit a changes page").await
     }
 
@@ -193,6 +197,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             source: Source::Changes,
             operation: None,
             at,
+            ordered: self.ordered(),
         };
         let recorded = store::observe(db, entry, &Obs::head(head)).await?;
         let newest = store::newest_head(db, link, recorded.seq).await?;
@@ -223,22 +228,21 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     }
 }
 
-/// False if another drain already moved the cursor on.
+/// Move the cursor on, unless another drain already has.
 async fn move_cursor(
     db: &mut PgConnection,
     log: &Log,
     token: &str,
     next: &str,
-) -> Result<bool, Error> {
-    let moved =
-        sqlx::query("UPDATE drive_cursors SET token=$4 WHERE grant_id=$1 AND log=$2 AND token=$3")
-            .bind(&log.grant)
-            .bind(&log.name)
-            .bind(token)
-            .bind(next)
-            .execute(db)
-            .await?;
-    Ok(moved.rows_affected() > 0)
+) -> Result<(), Error> {
+    sqlx::query("UPDATE drive_cursors SET token=$4 WHERE grant_id=$1 AND log=$2 AND token=$3")
+        .bind(&log.grant)
+        .bind(&log.name)
+        .bind(token)
+        .bind(next)
+        .execute(db)
+        .await?;
+    Ok(())
 }
 
 async fn watching(

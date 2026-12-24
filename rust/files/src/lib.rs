@@ -24,7 +24,7 @@ pub mod tx;
 mod upload;
 
 pub use aulora_documents::Format;
-pub use auth::{Actor, revoke_grant};
+pub use auth::{Actor, Holder, revoke_grant};
 pub use collect::{Collected, Swept};
 pub use crypto::{Binding, KeyProvider, open, seal};
 pub use error::Error;

@@ -92,27 +92,39 @@ impl Fake {
         self.state().violations.push(what.into());
     }
 
-    async fn audit(&self, session: &str, payload: bool) {
+    /// Hold a request against the journal. Says whether it is the one residual
+    /// the gate discloses (I19, L5): a sender paused between its fence and its
+    /// send until the request's deadline and margin were over.
+    ///
+    /// The query runs as a task of its own: a send that is not being polled
+    /// meanwhile must not keep the virtual clock held.
+    async fn audit(&self, session: &str, payload: bool) -> bool {
         let pool = self.audit.lock().unwrap().clone();
-        let Some(pool) = pool else { return };
-        let row = sqlx::query_as::<_, (String, bool)>(
-            "SELECT state,completion_known FROM drive_sessions WHERE id=$1",
-        )
-        .bind(session)
-        .fetch_optional(&pool)
-        .await
-        .unwrap();
-        match row {
-            Some((state, _)) if state == "active" => {}
-            Some((state, known)) if !payload && state == "outstanding" && !known => {}
-            other => self.violate(format!(
-                "a {} on a session that is {other:?}",
-                if payload {
+        let Some(pool) = pool else { return false };
+        let (held, session) = (self.clock.hold(), session.to_owned());
+        let task = tokio::spawn(async move {
+            let query = sqlx::query_as::<_, (String, bool, Option<i64>)>(
+                "SELECT state,completion_known,payload_until FROM drive_sessions WHERE id=$1",
+            )
+            .bind(session)
+            .fetch_optional(&pool);
+            let row = query.await.unwrap();
+            drop(held);
+            row
+        });
+        match task.await.unwrap() {
+            Some((state, ..)) if state == "active" => false,
+            Some((state, known, _)) if !payload && state == "outstanding" && !known => false,
+            Some((_, _, Some(until))) if payload && self.clock.now() >= until + 30_000 => true,
+            other => {
+                let what = if payload {
                     "payload byte"
                 } else {
                     "status query"
-                }
-            )),
+                };
+                self.violate(format!("a {what} on a session that is {other:?}"));
+                false
+            }
         }
     }
 }

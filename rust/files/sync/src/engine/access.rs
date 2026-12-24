@@ -15,10 +15,11 @@ use sqlx::PgConnection;
 /// The stop reason that approval clears.
 pub(crate) const AUDIENCE: &str = "the file's audience changed: review it";
 
-/// Who reads and edits the Aulora file, in one comparable string.
+/// Who reads and edits the Aulora file, as JSON: two audiences never encode
+/// alike, whatever a member is called.
 pub(crate) async fn audience(db: &mut PgConnection, file: &str) -> Result<String, Error> {
     Ok(sqlx::query_scalar(
-        "SELECT coalesce(string_agg(member || ':' || editor, ',' ORDER BY member), '')
+        "SELECT coalesce(json_agg(json_build_array(member, editor) ORDER BY member)::text, '[]')
          FROM file_grants WHERE file_id=$1 AND revoked_at IS NULL",
     )
     .bind(file)

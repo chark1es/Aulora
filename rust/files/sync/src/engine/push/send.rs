@@ -13,7 +13,7 @@ use crate::{
         LEASE_MS, PUSH_DEADLINE_MS, WINDOW_MS, send_timeout,
         session::{self, Fence, Request, Verdict},
     },
-    store::{self, Link, Mark, Obs, Passed, PushPhase, Source},
+    store::{self, Link, LinkState, Mark, Obs, Passed, PushPhase, Source},
 };
 use aulora_files::ObjectStore;
 use sqlx::PgConnection;
@@ -37,7 +37,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         session: &str,
         timeout_ms: i64,
         request: Request,
-    ) -> Result<(), Error> {
+    ) -> Result<LinkState, Error> {
         let link = store::lock_link(db, &claim.link.id, claim.generation).await?;
         let row = store::load_session(db, session).await?;
         let mut fence = Fence {
@@ -58,7 +58,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
                 .await?;
         }
         match session::fence(&fence, request) {
-            Verdict::Send => Ok(()),
+            Verdict::Send => Ok(link.state),
             Verdict::Stale | Verdict::Renew => Err(Error::Stale),
             Verdict::Forbidden => Err(Error::Invalid("the session allows no such request")),
         }
@@ -66,7 +66,8 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
 
     /// Fence a payload send and record its start before it is made. `window`
     /// also records the pre-check the final chunk goes out against, and says
-    /// no, recording nothing, if the ledger has since learned of another head.
+    /// no, recording nothing, if the link has since been halted or the ledger
+    /// has learned of another head (R23).
     pub(super) async fn fence_payload(
         &self,
         claim: &Claim,
@@ -76,14 +77,19 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     ) -> Result<bool, Error> {
         let timeout_ms = send_timeout(bytes.end - bytes.start);
         let mut db = self.begin().await?;
-        self.fence(&mut db, claim, session, timeout_ms, Request::Payload)
+        let state = self
+            .fence(&mut db, claim, session, timeout_ms, Request::Payload)
             .await?;
-        if let Some((operation, passed)) = window {
-            // Under the link's lock, so every head recorded by now is seen.
+        if let Some((operation, passed)) = window.filter(|_| self.ordered()) {
+            // Under the link's lock, so whatever another worker has recorded
+            // by now is seen: a halt, or another head.
             let push = store::load_push(&mut db, operation).await?;
             let link = &claim.link.id;
             let (base, md5) = (&push.base_revision, &push.base_md5);
-            if store::head_moved(&mut db, link, passed.version, base, md5).await? {
+            if state != LinkState::Active
+                || store::head_moved(&mut db, link, passed.version, base, md5).await?
+            {
+                db.rollback().await?;
                 return Ok(false);
             }
         }
@@ -131,7 +137,11 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let clear = self
             .fence_payload(claim, last.session, last.offset..total, window)
             .await?;
-        if !clear || self.now() - passed.at > WINDOW_MS {
+        if !clear {
+            self.probe("refused the send").await;
+            return Ok(None);
+        }
+        if self.now() - passed.at > WINDOW_MS {
             return Ok(None);
         }
         let call = context(link, timeout);

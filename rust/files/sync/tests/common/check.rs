@@ -30,6 +30,8 @@ struct Records {
     owed: Vec<String>,
     gaps: i64,
     annotated: HashSet<String>,
+    /// In the ledger, and not yet matched against the sessions' digests.
+    unmatched: HashSet<String>,
     sessions: HashMap<String, String>,
     /// Aulora revision to (digest, whether its bytes are kept).
     revisions: HashMap<i64, (Vec<u8>, bool)>,
@@ -71,6 +73,7 @@ async fn records(world: &World) -> Records {
              WHERE link_id=$1 AND annotation IS NOT NULL",
         )
         .await,
+        unmatched: ids(world, UNMATCHED).await,
         sessions: pairs(
             world,
             "SELECT id,operation FROM drive_sessions WHERE link_id=$1",
@@ -79,6 +82,8 @@ async fn records(world: &World) -> Records {
         revisions: kept(world).await,
     }
 }
+
+const UNMATCHED: &str = "SELECT revision_id FROM drive_revisions WHERE link_id=$1 AND NOT checked";
 
 /// Every Aulora revision of the file, with whether its bytes are kept.
 async fn kept(world: &World) -> HashMap<i64, (Vec<u8>, bool)> {
@@ -124,6 +129,15 @@ where
 }
 
 impl Records {
+    /// A late completion that Aulora was shown is never silent (L1, L4). It may
+    /// wait for the next pull, which `matched` holds it to.
+    fn noticed(&self, revision: &str) -> bool {
+        self.attributed.contains_key(revision)
+            || self.unmatched.contains(revision)
+            || self.gaps > 0
+            || self.annotated.contains(revision)
+    }
+
     /// Whether anything durable covers another writer's revision.
     fn says(&self, revision: &str, operation: &str) -> bool {
         self.imports.contains_key(revision)
@@ -261,10 +275,10 @@ async fn proofs_and_echoes(world: &World, records: &Records) -> Check {
         if !irregular.contains(&write.revision) {
             ensure!(carried.insert(queued), "save {queued} was committed twice");
         } else if disclosed.contains(&write.revision) && records.state == "active" {
-            // A late completion that Aulora was shown is never silent (L1, L4).
-            let noted = records.attributed.contains_key(&write.revision)
-                || records.gaps > 0
-                || records.annotated.contains(&write.revision);
+            let noted = records.noticed(&write.revision);
+            if !noted && std::env::var("SIM_SEED").is_ok() {
+                dump(world).await;
+            }
             ensure!(noted, "late completion {} went unnoticed", write.revision);
         }
     }
@@ -340,12 +354,25 @@ pub async fn invariants(world: &World) -> Check {
     nothing_lost(world, &records).await
 }
 
+/// At the end of a history, with every reread behind it: an active link has
+/// matched all it ever saw against its sessions (R7).
+pub async fn matched(world: &World) -> Check {
+    let (state, ..) = link_row(world).await;
+    let left = ids(world, UNMATCHED).await;
+    ensure!(
+        state != "active" || left.is_empty(),
+        "never matched against a session: {left:?}"
+    );
+    Ok(())
+}
+
 /// Everything behind a failure, when one seed is replayed.
 async fn dump(world: &World) {
     for write in world.fake.state().history.iter() {
         eprintln!("write {write:?}");
     }
     eprintln!("disclosed {:?}", world.fake.state().disclosed);
+    eprintln!("now {}", world.clock.now());
     for query in [
         "SELECT concat_ws(' ', seq, source, revision_id, md5, version, operation, at)
          FROM drive_observations WHERE link_id=$1 ORDER BY seq",
@@ -355,8 +382,10 @@ async fn dump(world: &World) {
          FROM drive_sessions WHERE link_id=$1",
         "SELECT concat_ws(' ', kind, subject, detail) FROM drive_owed WHERE link_id=$1",
         "SELECT concat_ws(' ', reason, detail, operation) FROM drive_gaps WHERE link_id=$1",
-        "SELECT concat_ws(' ', status, reason, pair_drive_revision, pair_revision)
-         FROM drive_links WHERE id=$1",
+        "SELECT concat_ws(' ', status, reason, notice, pair_drive_revision, pair_revision,
+           generation, worker, lease_until) FROM drive_links WHERE id=$1",
+        "SELECT concat_ws(' ', id, kind, state, operation, not_before, deadline, retries, asked)
+         FROM drive_jobs WHERE link_id=$1 ORDER BY id",
         "SELECT concat_ws(' ', revision_id, first_seq, imported, attributed_to)
          FROM drive_revisions WHERE link_id=$1",
     ] {

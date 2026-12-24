@@ -18,7 +18,7 @@ use crate::{
     rules::session::Event,
     store::{self, LinkState, Push, PushPhase},
 };
-use aulora_files::{Actor, ObjectStore};
+use aulora_files::{Holder, ObjectStore};
 
 impl<D: Drive, S: ObjectStore> Engine<D, S> {
     pub(crate) async fn run_push(&self, claim: &Claim) -> Result<Outcome, Error> {
@@ -66,7 +66,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
 
     /// The bytes a push queued, read with the holder's access.
     async fn queued_bytes(&self, claim: &Claim, revision: i64) -> Result<Vec<u8>, Error> {
-        let holder = Actor::service(&claim.link.holder);
+        let holder = Holder::new(&claim.link.holder);
         self.bytes_of(&holder, &claim.link.file, revision).await
     }
 }

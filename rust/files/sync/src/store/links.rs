@@ -101,13 +101,15 @@ pub(crate) async fn load_link(db: &mut PgConnection, id: &str) -> Result<Link, E
     Ok(link(&row)?)
 }
 
-/// Lock the link row (position 5 in the lock order) and check the claim.
+/// Lock the link row (position 5 in the lock order) and check the claim. Never
+/// `FOR UPDATE`: that also stops the foreign-key check of whoever inserts a job
+/// for the link, who may hold the very job this transaction queues next.
 pub(crate) async fn lock_link(
     db: &mut PgConnection,
     id: &str,
     generation: i64,
 ) -> Result<Link, Error> {
-    let row = sqlx::query(&format!("{LINK} FOR UPDATE OF l"))
+    let row = sqlx::query(&format!("{LINK} FOR NO KEY UPDATE OF l"))
         .bind(id)
         .fetch_optional(db)
         .await?
@@ -144,7 +146,8 @@ pub(crate) async fn set_pair(
     Ok(())
 }
 
-/// Block or stop a link. A stopped link stays stopped, and keeps its reason.
+/// Block or stop a link. A stopped link stays stopped, and keeps its reason; a
+/// block is remembered through a stop, so that lifting one leaves the other.
 pub(crate) async fn halt(
     db: &mut PgConnection,
     link: &str,
@@ -152,8 +155,12 @@ pub(crate) async fn halt(
     reason: &str,
 ) -> Result<(), Error> {
     sqlx::query(
-        "UPDATE drive_links SET status=$2, reason=$3 WHERE id=$1
-         AND (status='active' OR (status='blocked' AND $2='stopped'))",
+        "UPDATE drive_links l SET
+         blocked_by=CASE WHEN $2='blocked' THEN coalesce(blocked_by,$3) ELSE blocked_by END,
+         status=CASE WHEN worse THEN $2 ELSE status END,
+         reason=CASE WHEN worse THEN $3 ELSE reason END
+         FROM (SELECT id AS link, status='active' OR (status='blocked' AND $2='stopped') AS worse
+               FROM drive_links WHERE id=$1 FOR NO KEY UPDATE) now WHERE l.id=now.link",
     )
     .bind(link)
     .bind(state.as_str())

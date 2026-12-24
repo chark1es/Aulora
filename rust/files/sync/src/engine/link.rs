@@ -33,6 +33,8 @@ pub struct LinkStatus {
     pub state: LinkState,
     pub reason: Option<String>,
     pub notice: Option<String>,
+    /// Who reads and edits the file now, to be handed to `approve_audience`.
+    pub audience: String,
     pub revision: i64,
     pub drive_revision: String,
     /// `(G7 | G8, detail)`.
@@ -94,6 +96,7 @@ impl NewLink<'_> {
             source: Source::Link,
             operation: None,
             at: self.at,
+            ordered: true,
         };
         for listed in &self.original.listing {
             store::observe(db, entry, &Obs::listed(listed)).await?;
@@ -142,6 +145,7 @@ fn format_of(name: &str) -> Result<Format, Error> {
 impl<D: Drive, S: ObjectStore> Engine<D, S> {
     /// Register a grant by its opaque reference.
     pub async fn add_grant(&self, actor: &Actor, reference: &str) -> Result<String, Error> {
+        actor.verify(&self.pool).await?;
         let id = self.id();
         let added = sqlx::query(
             "INSERT INTO drive_grants(id,workspace,member,reference)
@@ -162,6 +166,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     /// Link a picked file: import the verified original as revision one, or
     /// join the authority that already links this pair.
     pub async fn pick(&self, actor: &Actor, pick: Pick) -> Result<String, Error> {
+        actor.verify(&self.pool).await?;
         let reference = sqlx::query_scalar::<_, String>(
             "SELECT reference FROM drive_grants WHERE id=$1 AND member=$2 AND NOT revoked",
         )
@@ -203,6 +208,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         };
         let mut db = self.pool.acquire().await?;
         let shared = store::load_link(&mut db, &link).await?.shared();
+        drop(db);
         let request = self.drive.metadata(&call, &pick.drive_file, shared);
         self.once(point!("metadata"), request).await?;
         sqlx::query(
@@ -211,7 +217,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         )
         .bind(&link)
         .bind(&pick.grant)
-        .execute(&mut *db)
+        .execute(&self.pool)
         .await?;
         Ok(Some(link))
     }
@@ -373,7 +379,9 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         .bind(link)
         .fetch_all(&mut *db)
         .await?;
+        let audience = audience(&mut db, &found.file).await?;
         Ok(LinkStatus {
+            audience,
             state: found.state,
             reason: found.reason,
             notice: found.notice,
@@ -394,20 +402,36 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         Ok(())
     }
 
-    /// An editor reviews a changed audience and lets sync go on.
-    pub async fn approve_audience(&self, actor: &Actor, link: &str) -> Result<(), Error> {
-        let file = self.editable(actor, link).await?;
+    /// An editor lets sync go on with the audience they reviewed, as `status`
+    /// gave it. Refused if it has changed since. A block that was there before
+    /// stays.
+    pub async fn approve_audience(
+        &self,
+        actor: &Actor,
+        link: &str,
+        reviewed: &str,
+    ) -> Result<(), Error> {
+        let id = self.editable(actor, link).await?;
         let mut db = self.begin().await?;
-        sqlx::query(
-            "UPDATE drive_links SET status='active', reason=NULL, audience=
-             (SELECT coalesce(string_agg(member || ':' || editor, ',' ORDER BY member), '')
-              FROM file_grants g WHERE g.file_id=drive_links.file_id AND g.revoked_at IS NULL)
+        let file = store::load_link(&mut db, &id).await?.file;
+        if audience(&mut db, &file).await? != reviewed {
+            return Err(Error::Invalid("the audience changed: review it again"));
+        }
+        // A grant that changes from here on differs from what is stored, and
+        // stops the link again.
+        let approved = sqlx::query(
+            "UPDATE drive_links SET audience=$3, reason=blocked_by,
+             status=CASE WHEN blocked_by IS NULL THEN 'active' ELSE 'blocked' END
              WHERE id=$1 AND reason=$2",
         )
-        .bind(&file)
+        .bind(&id)
         .bind(AUDIENCE)
+        .bind(reviewed)
         .execute(&mut *db)
         .await?;
+        if approved.rows_affected() == 0 {
+            return Err(Error::Invalid("no audience is waiting for review"));
+        }
         self.commit(db, "approve the audience").await
     }
 

@@ -4,6 +4,7 @@
 use super::{
     Engine,
     call::{Budget, point, request},
+    worker::Claim,
 };
 use crate::{
     Drive, DriveError, Error, Head, RevisionMeta,
@@ -36,6 +37,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             source,
             operation,
             at,
+            ordered: self.ordered(),
         };
         let mut db = self.begin().await?;
         let mut last = Recorded {
@@ -172,13 +174,36 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     /// the link.
     pub(crate) async fn match_digests(
         &self,
-        link: &Link,
+        claim: &Claim,
         current: Option<&str>,
     ) -> Result<bool, Error> {
-        let mut db = self.pool.acquire().await?;
-        let sessions = store::link_sessions(&mut db, &link.id).await?;
-        let new = store::unchecked(&mut db, &link.id).await?;
-        drop(db);
+        let mut db = self.begin().await?;
+        let (seen, blocked) = self.match_in(&mut db, claim, current).await?;
+        if seen {
+            self.commit(db, "record digest matches").await?;
+        } else {
+            db.rollback().await?;
+        }
+        Ok(blocked)
+    }
+
+    /// The same inside the caller's transaction: under the link's lock and a
+    /// current claim, so that no revision is ticked off against a list of
+    /// sessions that another worker has since added to. Says whether anything
+    /// was new, and whether it blocked the link.
+    pub(crate) async fn match_in(
+        &self,
+        db: &mut sqlx::PgConnection,
+        claim: &Claim,
+        current: Option<&str>,
+    ) -> Result<(bool, bool), Error> {
+        let link = &claim.link;
+        store::lock_link(db, &link.id, claim.generation).await?;
+        let new = store::unchecked(db, &link.id).await?;
+        if new.is_empty() {
+            return Ok((false, false));
+        }
+        let sessions = store::link_sessions(db, &link.id).await?;
         let mut blocked = false;
         for revision in new {
             let new = New {
@@ -198,19 +223,19 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
                 continue;
             }
             blocked |= found.iter().any(|(_, m)| *m == Match::Late);
-            self.record_matches(link, &revision.id, &found).await?;
+            self.record_matches(db, link, &revision.id, &found).await?;
         }
-        Ok(blocked)
+        Ok((true, blocked))
     }
 
     async fn record_matches(
         &self,
+        db: &mut sqlx::PgConnection,
         link: &Link,
         revision: &str,
         found: &[(&Session, Match)],
     ) -> Result<(), Error> {
         let at = self.now();
-        let mut db = self.begin().await?;
         let mut note = None;
         for (session, matched) in found {
             let detail = serde_json::json!({
@@ -220,15 +245,14 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             let subject = format!("{} {revision}", session.id);
             if *matched == Match::Late {
                 note = Some("suspected late completion");
-                self.late(&mut db, link, session, &detail).await?;
+                self.late(db, link, session, &detail).await?;
             } else {
                 note = note.or(Some("possible late completion (retired session)"));
                 let kind = "retired_inspection";
-                store::owe(&mut db, &link.id, kind, &subject, &detail, at).await?;
+                store::owe(db, &link.id, kind, &subject, &detail, at).await?;
             }
         }
-        store::mark_checked(&mut db, &link.id, revision, note).await?;
-        self.commit(db, "record a digest match").await
+        store::mark_checked(db, &link.id, revision, note).await
     }
 
     /// G8 "suspected late completion": the last committed pair stays, and the

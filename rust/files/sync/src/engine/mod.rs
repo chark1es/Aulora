@@ -42,7 +42,8 @@ pub struct Setup<D, S> {
     pub ids: Arc<dyn Ids>,
     /// Encrypts session URIs.
     pub keys: Arc<dyn KeyProvider>,
-    /// Bytes in each chunk. Drive wants a multiple of 256 KiB.
+    /// Bytes in each chunk: a multiple of the adapter's `chunk_multiple`, and at
+    /// most 64 MiB. Anything else is refused, not adjusted.
     pub chunk: u64,
 }
 
@@ -61,20 +62,29 @@ pub struct Engine<D, S> {
 }
 
 impl<D: Drive, S: ObjectStore> Engine<D, S> {
-    /// The schema must already be migrated.
-    pub fn new(setup: Setup<D, S>) -> Self {
-        Self {
+    /// The schema must already be migrated. Fails if the chunk does not suit the
+    /// adapter.
+    pub fn new(setup: Setup<D, S>) -> Result<Self, Error> {
+        let (chunk, multiple) = (setup.chunk, setup.drive.chunk_multiple());
+        // An adapter that states no multiple is refused too, not guessed at.
+        if multiple == 0 || chunk == 0 || !chunk.is_multiple_of(multiple) {
+            return Err(Error::Invalid("the chunk is no multiple of Drive's"));
+        }
+        if chunk > crate::rules::MAX_CHUNK {
+            return Err(Error::Invalid("the chunk is over 64 MiB"));
+        }
+        Ok(Self {
             pool: setup.pool,
             files: setup.files,
             drive: setup.drive,
             time: setup.time,
             ids: setup.ids,
             keys: setup.keys,
-            chunk: setup.chunk.clamp(1, crate::rules::MAX_CHUNK),
+            chunk,
             probe: None,
             planted: None,
             limited_until: AtomicI64::new(0),
-        }
+        })
     }
 
     /// Call `probe` before and after every durable step and provider call, so
@@ -94,6 +104,11 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         self.planted == Some(bug)
     }
 
+    /// False only for the planted bug.
+    fn ordered(&self) -> bool {
+        !self.planted(Planted::UnorderedLedger)
+    }
+
     async fn probe(&self, point: &'static str) {
         if let Some(probe) = &self.probe {
             probe(point).await;
@@ -108,7 +123,9 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         format!("{:032x}", self.ids.next())
     }
 
-    /// A transaction that shares the gate.
+    /// A transaction that shares the gate. Whoever leaves one without an error
+    /// rolls it back by hand: dropping it does so only when its connection is
+    /// next used, and until then its locks are held.
     async fn begin(&self) -> Result<Transaction<'static, Postgres>, Error> {
         let mut db = aulora_files::tx::read_committed(&self.pool).await?;
         aulora_files::tx::gate(&mut db).await?;

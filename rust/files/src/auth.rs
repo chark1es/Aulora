@@ -13,6 +13,38 @@ pub struct Actor {
     pub epoch: i64,
 }
 
+/// A background job's authority for a grant holder, such as a sync worker's.
+/// It has no session, and only the import and read paths take it: membership
+/// and the file grant are checked, and locked, as for a session.
+///
+/// It cannot save, or create, resolve or stage. The same call compiles for an
+/// [`Actor`], so it is the type that is refused:
+///
+/// ```compile_fail,E0308
+/// # use aulora_files::{Actor, Files, Holder, S3, Save};
+/// fn saves(files: &Files<S3>, holder: &Holder, save: Save) {
+///     let _ = files.save(holder, save, b"");
+/// }
+/// ```
+/// ```no_run
+/// # use aulora_files::{Actor, Files, Holder, S3, Save};
+/// fn saves(files: &Files<S3>, actor: &Actor, save: Save) {
+///     let _ = files.save(actor, save, b"");
+/// }
+/// ```
+#[derive(Clone)]
+pub struct Holder(pub(crate) Actor);
+
+impl Holder {
+    pub fn new(member: &str) -> Self {
+        Self(Actor {
+            member: member.to_owned(),
+            token_hash: Vec::new(),
+            epoch: 0,
+        })
+    }
+}
+
 pub(crate) struct Access {
     pub workspace: String,
     pub format: Format,
@@ -22,17 +54,6 @@ pub(crate) struct Access {
 const EPOCH: &str = "floor(extract(epoch FROM expires))::bigint";
 
 impl Actor {
-    /// A background job acting for `member`, such as a sync worker for a link's
-    /// grant holder. There is no session to check; the member and their file
-    /// grant are checked, and locked, exactly as for a session.
-    pub fn service(member: &str) -> Self {
-        Self {
-            member: member.to_owned(),
-            token_hash: Vec::new(),
-            epoch: 0,
-        }
-    }
-
     pub async fn authenticate(pool: &PgPool, token: &str) -> Result<Self, Error> {
         let token_hash = Sha256::digest(token).to_vec();
         let row = sqlx::query_as::<_, (String, i64)>(&format!(
@@ -49,6 +70,13 @@ impl Actor {
             token_hash,
             epoch,
         })
+    }
+
+    /// Fails unless the session and its member are live, before anything is
+    /// done on their behalf that reads no file.
+    pub async fn verify(&self, pool: &PgPool) -> Result<(), Error> {
+        let mut db = pool.acquire().await?;
+        self.live(&mut db, false).await.map(drop)
     }
 
     /// The workspace of a live session and member. Locks sessions, then

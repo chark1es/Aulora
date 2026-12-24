@@ -13,7 +13,7 @@ use crate::{
     },
     store::{self, LinkState, Passed, Push, Source},
 };
-use aulora_files::{Actor, ObjectStore};
+use aulora_files::{Holder, ObjectStore};
 
 impl<D: Drive, S: ObjectStore> Engine<D, S> {
     pub(super) async fn precheck(
@@ -53,8 +53,8 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         if let Some(why) = self.refusal(link, budget, true).await? {
             return Ok(Err(Stop::Halt(why)));
         }
-        let holder = Actor::service(&link.holder);
-        if self.files.head(&holder, &link.file).await?.id != push.queued_revision {
+        let holder = Holder::new(&link.holder);
+        if self.files.head_for(&holder, &link.file).await?.id != push.queued_revision {
             return Ok(Err(Stop::Pause("a newer save replaced the queued one")));
         }
         Ok(Ok(()))
@@ -87,7 +87,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         // Timed from the response (R24), not from when it was written down.
         let passed = Passed {
             seq: recorded.seq,
-            cutoff,
+            cutoff: if self.ordered() { cutoff } else { recorded.seq },
             version: seen.version,
             at: recorded.at,
         };
@@ -104,10 +104,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         store::record_precheck(&mut db, &push.operation, passed.seq, passed.at).await?;
         drop(db);
         self.probe("recorded the pre-check").await;
-        if self
-            .match_digests(&claim.link, Some(&push.operation))
-            .await?
-        {
+        if self.match_digests(claim, Some(&push.operation)).await? {
             return Ok(Err(Stop::Pause("a late completion was found")));
         }
         Ok(Ok(passed))

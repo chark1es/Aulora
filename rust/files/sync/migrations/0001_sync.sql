@@ -22,6 +22,8 @@ CREATE TABLE drive_links (
     -- blocked: no push, pulls go on. stopped: nothing moves.
     status text NOT NULL DEFAULT 'active' CHECK (status IN ('active','blocked','stopped')),
     reason text,
+    -- The first reason for a block, kept while something else stops the link.
+    blocked_by text,
     -- Why the last job paused; cleared when one succeeds.
     notice text,
     pair_revision bigint NOT NULL REFERENCES revisions,
@@ -29,8 +31,9 @@ CREATE TABLE drive_links (
     pair_md5 text NOT NULL,
     pair_size bigint NOT NULL,
     pair_sha bytea NOT NULL,
-    -- The ledger row that confirmed the pair's Drive revision as head. Only
-    -- what was seen at or before it is proven older (R12).
+    -- The newest ledger row committed before the read that confirmed the pair's
+    -- Drive revision as head was asked for. Only what was seen by then is
+    -- proven older (R12).
     pair_seq bigint NOT NULL,
     -- The file version that confirmed it: a head seen above this is newer (E2).
     pair_version bigint NOT NULL,
@@ -48,7 +51,9 @@ CREATE TABLE drive_link_grants (
     PRIMARY KEY (link_id, grant_id)
 );
 
--- The revision ledger. Never updated or deleted.
+-- The revision ledger. Never updated or deleted. Every writer holds the lock on
+-- the link's row before it inserts, so that within a link `seq` order is commit
+-- order.
 CREATE TABLE drive_observations (
     seq bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     link_id text NOT NULL REFERENCES drive_links,
@@ -140,10 +145,11 @@ CREATE TABLE drive_pushes (
     base_drive_revision text NOT NULL,
     base_md5 text NOT NULL,
     deadline bigint NOT NULL,
-    -- Of the first final send, and never moved by a resume: its pre-check row,
-    -- the newest row committed before that pre-check was asked for, and the
-    -- version it read.
+    -- The final pre-check's row: a head known by then is not U (R1).
     precheck_seq bigint,
+    -- Of the first final send, and never moved by a resume: the newest row
+    -- committed before its pre-check was asked for, and the version that read.
+    -- Together they bound what is older than P (R12).
     cutoff_seq bigint,
     precheck_version bigint,
     -- The completion body, or null when the reply had none.

@@ -14,7 +14,7 @@ use crate::{
     rules::{SNAPSHOT_ATTEMPTS, budget::Phase, send_timeout},
     store::{self, NewPush, NewSession, Push, Source},
 };
-use aulora_files::{Actor, Binding, ObjectStore};
+use aulora_files::{Binding, Holder, ObjectStore};
 
 /// Why the final chunk never left.
 pub(crate) enum Stop {
@@ -40,8 +40,8 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         if head.revision != base.drive_revision || head.md5 != base.content.md5 {
             return self.drive_changed(claim).await;
         }
-        let holder = Actor::service(&link.holder);
-        let queued = self.files.head(&holder, &link.file).await?;
+        let holder = Holder::new(&link.holder);
+        let queued = self.files.head_for(&holder, &link.file).await?;
         if queued.id == base.revision {
             return Ok(Outcome::Done);
         }

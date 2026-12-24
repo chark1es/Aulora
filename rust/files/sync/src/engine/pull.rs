@@ -17,7 +17,7 @@ use crate::{
     },
     store::{self, Link, LinkState, Source},
 };
-use aulora_files::{Actor, Attach, Hold, Import, ObjectStore, Receipt, Step};
+use aulora_files::{Attach, Hold, Holder, Import, ObjectStore, Receipt, Step};
 use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
 
@@ -162,7 +162,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         if self.has_sessions(&link.id).await? {
             self.traverse(link, budget, None).await?;
         }
-        if self.match_digests(link, None).await? {
+        if self.match_digests(claim, None).await? {
             return Ok(Pulled::Finished);
         }
         match self.order_of(link, &first, recorded.seq).await? {
@@ -288,8 +288,8 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     }
 
     /// The Aulora head's content, as classification compares it.
-    async fn local(&self, holder: &Actor, link: &Link) -> Result<(i64, Content), Error> {
-        let head = self.files.head(holder, &link.file).await?;
+    async fn local(&self, holder: &Holder, link: &Link) -> Result<(i64, Content), Error> {
+        let head = self.files.head_for(holder, &link.file).await?;
         if head.id == link.pair.revision {
             return Ok((head.id, link.pair.content.clone()));
         }
@@ -304,7 +304,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
 
     async fn apply(&self, claim: &Claim, remote: Remote) -> Result<Pulled, Error> {
         let link = &claim.link;
-        let holder = Actor::service(&link.holder);
+        let holder = Holder::new(&link.holder);
         let (local_head, local) = self.local(&holder, link).await?;
         let drive = &remote.head.revision;
         let action = pull::classify(&link.pair, local_head, &local, drive, &remote.content);
@@ -347,7 +347,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     async fn import(
         &self,
         claim: &Claim,
-        holder: &Actor,
+        holder: &Holder,
         remote: &Remote,
     ) -> Result<Pulled, Error> {
         let link = &claim.link;
@@ -391,11 +391,11 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     /// A revision's verified bytes, read with the holder's own access.
     pub(crate) async fn bytes_of(
         &self,
-        holder: &Actor,
+        holder: &Holder,
         file: &str,
         revision: i64,
     ) -> Result<Vec<u8>, Error> {
-        let mut stream = self.files.bytes(holder, file, revision).await?;
+        let mut stream = self.files.bytes_for(holder, file, revision).await?;
         let mut bytes = Vec::new();
         while let Some(chunk) = stream.next().await? {
             bytes.extend_from_slice(chunk);

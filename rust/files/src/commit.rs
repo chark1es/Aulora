@@ -2,7 +2,8 @@
 //! files, grants, file heads by ID, objects by key, streams by ID.
 
 use crate::{
-    Actor, Attach, Command, Create, Error, Files, Import, ObjectStore, Receipt, Save, Staged,
+    Actor, Attach, Command, Create, Error, Files, Holder, Import, ObjectStore, Receipt, Save,
+    Staged,
     payload::Content,
     receipt::{claim, record},
     tx,
@@ -75,13 +76,13 @@ impl<S: ObjectStore> Files<S> {
     /// has moved past it.
     pub async fn import(
         &self,
-        actor: &Actor,
+        holder: &Holder,
         command: Import,
         bytes: &[u8],
         attach: &dyn Attach,
     ) -> Result<Receipt, Error> {
         let command = Command::Import(command);
-        self.submit_with(actor, &command, Some(bytes), Some(attach))
+        self.submit_with(&holder.0, &command, Some(bytes), Some(attach))
             .await
     }
 

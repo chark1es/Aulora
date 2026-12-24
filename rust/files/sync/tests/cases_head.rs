@@ -5,6 +5,7 @@ mod common;
 
 use aulora_sync::LinkState;
 use common::*;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 
 const U: &str = "synthetic-U";
 
@@ -338,3 +339,37 @@ both!(r10_a_baseline_on_another_head_sends_nothing, |shared| {
     assert_eq!(world.fake.calls(Kind::Final), 1);
     world.check().await;
 });
+
+// The pre-check says no by itself: the last look before the send, which would
+// also refuse, is for what arrives after it.
+both!(
+    step2_a_head_that_moved_does_not_pass_the_pre_check,
+    |shared| {
+        let world = World::single(shared).await;
+        world.save(&pdf(U)).await;
+        let file = world.drive_file.clone();
+        let (listed, edited) = (AtomicBool::new(false), AtomicBool::new(false));
+        world
+            .fake
+            .set_hook(move |fake, kind, side| match (kind, side) {
+                (Kind::List, Side::After) => listed.store(true, SeqCst),
+                // After the baseline and the drain, before the head read that counts.
+                (Kind::Metadata, Side::Before)
+                    if listed.load(SeqCst) && !edited.swap(true, SeqCst) =>
+                {
+                    fake.edit(&file, &pdf("synthetic-B"));
+                }
+                _ => {}
+            });
+        world.engine.schedule().await.unwrap();
+        world.engine.run_next("worker-a").await.unwrap();
+        let passed = "SELECT count(*) FROM drive_windows w JOIN drive_pushes p USING (operation)
+                  WHERE p.link_id=$1";
+        assert_eq!(world.count(passed).await, 0);
+        assert_eq!(world.fake.calls(Kind::Final), 0);
+        assert_eq!(world.session_states().await, ["outstanding"]);
+        world.fake.clear_hook();
+        world.run().await;
+        world.check().await;
+    }
+);

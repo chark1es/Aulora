@@ -11,4 +11,8 @@ pub enum Planted {
     CursorBeforeJobs,
     /// Trust the first head read of a pull: no second one to check the bytes.
     TrustFirstRead,
+    /// Nothing that makes the ledger safe with two workers: no lock before an
+    /// insert, no second look before the final send, and "older" judged by the
+    /// pre-check's own row, whatever E2 says.
+    UnorderedLedger,
 }

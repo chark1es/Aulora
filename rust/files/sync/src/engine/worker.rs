@@ -50,6 +50,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             return Ok(None);
         };
         drop(db);
+        self.probe("found a job").await;
         let kind = job.kind;
         let outcome = match job.link.clone() {
             None => self.run_drain(job).await?,
@@ -67,7 +68,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let now = self.now();
         let mut db = self.begin().await?;
         let taken = sqlx::query_as::<_, (Option<String>, i64)>(
-            "SELECT worker,lease_until FROM drive_links WHERE id=$1 FOR UPDATE",
+            "SELECT worker,lease_until FROM drive_links WHERE id=$1 FOR NO KEY UPDATE",
         )
         .bind(link)
         .fetch_one(&mut *db)
@@ -75,6 +76,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         // As it is now, not as it was found: another worker may have run it.
         let job = store::load_job(&mut db, job.id).await?;
         let Some(job) = job.filter(|j| j.not_before <= now && taken.1 <= now) else {
+            db.rollback().await?;
             return Ok(None);
         };
         if taken.0.is_some() {
@@ -196,8 +198,9 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
                 }
             }
         };
-        let mut db = self.pool.acquire().await?;
+        let mut db = self.begin().await?;
         record_outcome(&mut db, &job, &outcome, self.now()).await?;
+        self.commit(db, "finish the drain").await?;
         Ok(outcome)
     }
 
@@ -223,7 +226,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         self.schedule_pushes().await?;
         let now = self.now();
         let stale = sqlx::query_scalar::<_, String>(
-            "SELECT id FROM drive_links WHERE status<>'stopped' AND pulled_at<=$1",
+            "SELECT id FROM drive_links WHERE status<>'stopped' AND pulled_at<=$1 ORDER BY id",
         )
         .bind(now - REREAD_MS)
         .fetch_all(&self.pool)
@@ -317,37 +320,42 @@ async fn takeover(db: &mut PgConnection, link: &str, lease_until: i64) -> Result
     Ok(())
 }
 
-/// A pull or drain asked for again while it ran stays queued: what prompted
-/// the second request may have come after it looked.
+/// Close a job, or put it off. A drain that another worker already closed stays
+/// as that worker left it.
+///
+/// A pull or drain asked for again while it ran is queued anew, whether it
+/// finished or paused: what prompted the second request may have come after it
+/// looked. The new job has a budget and a deadline of its own.
 async fn record_outcome(
     db: &mut PgConnection,
     job: &Job,
     outcome: &Outcome,
     now: i64,
 ) -> Result<(), Error> {
-    let (state, not_before, notice) = match outcome {
-        Outcome::Done => ("done", job.not_before, None),
-        Outcome::Again(at) => ("queued", *at, None),
-        Outcome::Paused(why) => ("paused", job.not_before, Some(why.as_str())),
+    let (state, not_before) = match outcome {
+        Outcome::Done => ("done", job.not_before),
+        Outcome::Again(at) => ("queued", *at),
+        Outcome::Paused(_) => ("paused", job.not_before),
     };
-    sqlx::query(
-        "UPDATE drive_jobs SET
-         state=CASE WHEN again THEN 'queued' ELSE $2 END,
-         not_before=CASE WHEN again THEN $5 ELSE $3 END,
-         deadline=CASE WHEN again THEN $5+$6 ELSE deadline END
-         FROM (SELECT id AS job, $2='done' AND kind IN ('pull','drain') AND asked<>$4 AS again
-               FROM drive_jobs) j WHERE id=$1 AND job=id",
+    // Lock first and read after, so that an ask that is committing counts.
+    let asked = sqlx::query_scalar::<_, i32>(
+        "SELECT asked FROM drive_jobs WHERE id=$1 AND state='queued' FOR UPDATE",
     )
     .bind(job.id)
-    .bind(state)
-    .bind(not_before)
-    .bind(job.asked)
-    .bind(now)
-    .bind(PUSH_DEADLINE_MS)
-    .execute(&mut *db)
+    .fetch_optional(&mut *db)
     .await?;
-    if let (Some(why), Some(link)) = (notice, job.link.as_deref()) {
+    let Some(asked) = asked else { return Ok(()) };
+    sqlx::query("UPDATE drive_jobs SET state=$2, not_before=$3 WHERE id=$1")
+        .bind(job.id)
+        .bind(state)
+        .bind(not_before)
+        .execute(&mut *db)
+        .await?;
+    if let (Outcome::Paused(why), Some(link)) = (outcome, job.link.as_deref()) {
         store::set_notice(db, link, Some(why)).await?;
+    }
+    if asked != job.asked && state != "queued" {
+        store::ask_again(db, job, now, now + PUSH_DEADLINE_MS).await?;
     }
     Ok(())
 }

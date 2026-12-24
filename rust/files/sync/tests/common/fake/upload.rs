@@ -37,6 +37,7 @@ impl Fake {
             held: false,
             unanswered: false,
             stated: 0,
+            paused_sender: false,
         };
         state.sessions.insert(uri.clone(), session);
         drop(state);
@@ -252,12 +253,13 @@ impl Fake {
                 return Err(error);
             }
         };
-        if found.unanswered {
+        let paused = self.state().sessions[&uri.0].paused_sender;
+        if found.unanswered && !paused {
             self.violate("payload sent again without asking what arrived");
         }
         // Judged against what the server last told the sender, not what may
         // have landed since from an earlier request.
-        if chunk.offset != found.stated {
+        if chunk.offset != found.stated && !paused {
             self.violate(format!(
                 "payload at offset {} of a session last stated to hold {}",
                 chunk.offset, found.stated
@@ -275,6 +277,8 @@ impl Fake {
             true => Kind::Final,
             false => Kind::Chunk,
         };
+        // A paused sender's commit is one Aulora did not see coming.
+        let paused = self.state().sessions[uri].paused_sender;
         match effect {
             Some(Effect::Late { ms }) => {
                 self.unanswered(uri, true);
@@ -283,13 +287,13 @@ impl Fake {
             }
             Some(Effect::Hold) => {
                 self.state().sessions.get_mut(uri).unwrap().held = true;
-                self.take(uri, chunk.offset, chunk.bytes, false);
+                self.take(uri, chunk.offset, chunk.bytes, paused);
             }
             Some(Effect::Accept(n)) => {
                 let n = (n as usize).min(chunk.bytes.len() - 1);
-                self.take(uri, chunk.offset, &chunk.bytes[..n], false);
+                self.take(uri, chunk.offset, &chunk.bytes[..n], paused);
             }
-            _ => self.take(uri, chunk.offset, chunk.bytes, false),
+            _ => self.take(uri, chunk.offset, chunk.bytes, paused),
         }
         let reply = self.progress(uri, effect);
         let lost = matches!(effect, Some(Effect::Lose(_)));

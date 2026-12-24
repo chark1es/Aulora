@@ -150,6 +150,13 @@ both!(
             world.count(prechecks).await >= 2,
             "both pre-checks are recorded"
         );
+        // R1 is judged by the final pre-check, "older than P" by the first send's.
+        let bounds = "SELECT count(*) FROM drive_pushes p WHERE p.link_id=$1
+        AND precheck_seq=(SELECT max(precheck_seq) FROM drive_windows w
+            WHERE w.operation=p.operation AND w.sent_at IS NOT NULL)
+        AND cutoff_seq<(SELECT min(precheck_seq) FROM drive_windows w
+            WHERE w.operation=p.operation AND w.sent_at IS NOT NULL)";
+        assert_eq!(world.count(bounds).await, 1);
         committed(&world).await;
     }
 );

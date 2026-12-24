@@ -107,8 +107,9 @@ pub(crate) struct Passed {
     pub at: i64,
 }
 
-/// The final chunk is about to leave, against this pre-check. A resume keeps
-/// the first send's: what was seen since then is not proven older.
+/// The final chunk is about to leave, against this pre-check. A resume moves the
+/// row R1 is judged by, and nothing else: what was seen since the first send is
+/// not proven older than P.
 pub(crate) async fn mark_sending(
     db: &mut PgConnection,
     operation: &str,
@@ -116,8 +117,10 @@ pub(crate) async fn mark_sending(
     deadline: i64,
 ) -> Result<(), Error> {
     sqlx::query(
-        "UPDATE drive_pushes SET phase='sending', precheck_seq=$2, cutoff_seq=$3,
-         precheck_version=$4, deadline=$5 WHERE operation=$1 AND phase='preparing'",
+        "UPDATE drive_pushes SET precheck_seq=$2, cutoff_seq=coalesce(cutoff_seq,$3),
+         precheck_version=coalesce(precheck_version,$4),
+         deadline=CASE WHEN phase='preparing' THEN $5 ELSE deadline END, phase='sending'
+         WHERE operation=$1",
     )
     .bind(operation)
     .bind(passed.seq)

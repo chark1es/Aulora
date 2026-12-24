@@ -1,6 +1,8 @@
 //! One seeded history: what a world does, and what must hold after it.
+// The interleaved simulation shares only parts of it.
+#![allow(dead_code)]
 
-mod faults;
+pub mod faults;
 pub mod tally;
 
 use crate::common::*;
@@ -11,7 +13,7 @@ use rand_chacha::ChaCha8Rng;
 /// Texts shared by both sides, so that identical content happens.
 const TEXTS: u32 = 6;
 
-fn text(rng: &mut ChaCha8Rng) -> String {
+pub fn text(rng: &mut ChaCha8Rng) -> String {
     if rng.random_bool(0.4) {
         format!("shared-{}", rng.random_range(0..TEXTS))
     } else {
@@ -39,12 +41,12 @@ async fn start(base: Base, seed: u64, bug: Option<Planted>, rng: &mut ChaCha8Rng
     world
 }
 
-fn pick<'a, T>(rng: &mut ChaCha8Rng, of: &'a [T]) -> &'a T {
+pub fn pick<'a, T>(rng: &mut ChaCha8Rng, of: &'a [T]) -> &'a T {
     &of[rng.random_range(0..of.len())]
 }
 
 /// Save text, or what Drive holds now, over the head.
-async fn save(world: &World, rng: &mut ChaCha8Rng) {
+pub async fn save(world: &World, rng: &mut ChaCha8Rng) {
     let bytes = match rng.random_range(0..8) {
         0 => world.fake.head_bytes(&world.drive_file),
         _ => pdf(&text(rng)),
@@ -169,7 +171,7 @@ async fn step(world: &mut World, rng: &mut ChaCha8Rng) {
 
 /// With no more faults or edits, a link that is active and says nothing has
 /// both sides equal.
-async fn settled(world: &World) -> Result<(), String> {
+pub async fn settled(world: &World) -> Result<(), String> {
     world.fake.state().faults.clear();
     world.fake.clear_hook();
     world.clock.advance(5 * MINUTE);
@@ -209,6 +211,7 @@ pub async fn run(base: Base, seed: u64, bug: Option<Planted>) -> Result<(), Stri
     world.clock.advance(8 * DAY);
     world.sync().await;
     check::invariants(&world).await?;
+    check::matched(&world).await?;
     if bug.is_none() {
         tally::count(&world).await;
     }

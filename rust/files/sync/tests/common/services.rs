@@ -10,6 +10,7 @@ use std::{
     sync::{Arc, atomic::AtomicU64, atomic::Ordering::SeqCst},
     time::Duration,
 };
+use tokio::sync::OnceCell;
 use zeroize::Zeroizing;
 
 pub fn var(name: &str) -> String {
@@ -48,10 +49,13 @@ pub fn options(database: &str) -> PgConnectOptions {
         .options([("max_parallel_workers_per_gather", "0")])
 }
 
-async fn pool(database: &str) -> PgPool {
+async fn pool(database: &str, name: &str) -> PgPool {
     PgPoolOptions::new()
-        .max_connections(6)
-        .connect_with(options(database))
+        // One is the listener's. A new one costs more than most of its queries.
+        .max_connections(4)
+        // A ping before each query would double what the simulations cost.
+        .test_before_acquire(false)
+        .connect_with(options(database).application_name(name))
         .await
         .unwrap()
 }
@@ -90,35 +94,60 @@ impl aulora_files::Clock for Steady {
     }
 }
 
-impl Base {
-    pub async fn new() -> Self {
-        let admin = PgPool::connect(&var("AULORA_FILES_DATABASE_URL"))
-            .await
-            .unwrap();
-        let database = format!("s{:032x}", rand::random::<u128>());
-        // Only locally generated hexadecimal names are interpolated.
-        sqlx::query(&format!("CREATE DATABASE {database}"))
-            .execute(&admin)
-            .await
-            .unwrap();
-        admin.close().await;
-        let made = pool(&database).await;
-        aulora_sync::migrate(&made).await.unwrap();
-        sqlx::raw_sql(
-            "INSERT INTO workspaces VALUES ('w');
-             INSERT INTO members(name,workspace) VALUES ('mira','w'), ('theo','w'), ('vera','w');",
-        )
-        .execute(&made)
+async fn create_database(how: &str) -> String {
+    let admin = PgPool::connect(&var("AULORA_FILES_DATABASE_URL"))
         .await
         .unwrap();
-        made.close().await;
+    let database = format!("s{:032x}", rand::random::<u128>());
+    // Only locally generated hexadecimal names are interpolated.
+    sqlx::query(&format!("CREATE DATABASE {database} {how}"))
+        .execute(&admin)
+        .await
+        .unwrap();
+    admin.close().await;
+    database
+}
+
+async fn template() -> String {
+    let database = create_database("").await;
+    let made = pool(&database, "setup").await;
+    aulora_sync::migrate(&made).await.unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO workspaces VALUES ('w');
+         INSERT INTO members(name,workspace) VALUES ('mira','w'), ('theo','w'), ('vera','w');",
+    )
+    .execute(&made)
+    .await
+    .unwrap();
+    // Nothing may be connected to a database while it is copied.
+    made.close().await;
+    database
+}
+
+impl Base {
+    pub async fn new() -> Self {
+        // One database is migrated for each test binary, and then copied.
+        static TEMPLATE: OnceCell<String> = OnceCell::const_new();
+        let template = TEMPLATE.get_or_init(template).await;
+        let database = create_database(&format!("TEMPLATE {template}")).await;
         let keys = Arc::new(Keys(rand::random()));
         Self::open(database, new_bucket().await, keys).await
     }
 
     /// Open a database and bucket that exist, as a restarted process does.
     pub async fn open(database: String, bucket: String, keys: Arc<Keys>) -> Self {
-        let pool = pool(&database).await;
+        Self::open_as(database, bucket, keys, "main").await
+    }
+
+    /// The same database and bucket through connections of their own, which
+    /// Postgres reports under `name`.
+    pub async fn named(&self, name: &str) -> Self {
+        let (database, bucket) = (self.database.clone(), self.bucket.clone());
+        Self::open_as(database, bucket, self.keys.clone(), name).await
+    }
+
+    async fn open_as(database: String, bucket: String, keys: Arc<Keys>, name: &str) -> Self {
+        let pool = pool(&database, name).await;
         let policy = Policy::new(None, Duration::from_secs(7 * 24 * 60 * 60)).unwrap();
         let store = Arc::new(s3(&bucket));
         let files = Files::open(pool.clone(), store, keys.clone(), Arc::new(Steady), policy)
@@ -131,6 +160,24 @@ impl Base {
             bucket,
             keys,
         }
+    }
+
+    /// Whether an engine can be made with this chunk size at all.
+    pub fn accepts(&self, fake: &Arc<Fake>, clock: &Arc<Clock>, chunk: u64) -> bool {
+        let ids = Seeded {
+            seed: 0,
+            next: AtomicU64::new(0),
+        };
+        Engine::new(Setup {
+            pool: self.pool.clone(),
+            files: self.files.clone(),
+            drive: fake.clone(),
+            time: clock.clone(),
+            ids: Arc::new(ids),
+            keys: self.keys.clone(),
+            chunk,
+        })
+        .is_ok()
     }
 
     /// Another engine of the world, after those it has had.
@@ -161,11 +208,40 @@ impl Base {
             ids: Arc::new(ids),
             keys: self.keys.clone(),
             chunk: shape.chunk,
-        });
+        })
+        .unwrap();
         match shape.bug {
             Some(bug) => engine.with_planted(bug),
             None => engine,
         }
+    }
+
+    /// End every connection made under this name, as the death of its process
+    /// does. A query cut off half way would otherwise leave a transaction open
+    /// on a connection that the next one is given.
+    pub async fn die(self, by: &Self, name: &str) {
+        let end = "SELECT count(pg_terminate_backend(pid, 20000)) FROM pg_stat_activity
+             WHERE datname=current_database() AND application_name=$1";
+        // Closed first, so that nothing connects again.
+        let closing = tokio::spawn(async move { self.pool.close().await });
+        for _ in 0..2 {
+            sqlx::query(end).bind(name).execute(&by.pool).await.unwrap();
+        }
+        closing.await.unwrap();
+    }
+
+    /// Drop the database. Close every other pool on it first.
+    pub async fn discard(self) {
+        self.pool.close().await;
+        let admin = PgPool::connect(&var("AULORA_FILES_DATABASE_URL"))
+            .await
+            .unwrap();
+        // Only locally generated hexadecimal names are interpolated.
+        sqlx::query(&format!("DROP DATABASE {} WITH (FORCE)", self.database))
+            .execute(&admin)
+            .await
+            .unwrap();
+        admin.close().await;
     }
 
     pub async fn actor(&self, member: &str) -> Actor {

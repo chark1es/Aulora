@@ -143,18 +143,17 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         received: u64,
     ) -> Result<Settled, Error> {
         let now = self.now();
+        let probe = session::probe(&session.sends, received, session.size, now);
+        let until = now + crate::rules::FULL_BYTES_MS;
         let mut db = self.begin().await?;
         store::lock_link(&mut db, &claim.link.id, claim.generation).await?;
         store::record_range(&mut db, &session.id, received, now).await?;
+        if probe == Probe::FullBytes {
+            store::mark_session(&mut db, &session.id, Mark::FullUntil(until)).await?;
+        }
         self.commit(db, "record the range").await?;
-        match session::probe(&session.sends, received, session.size, now) {
-            Probe::FullBytes => {
-                let until = now + crate::rules::FULL_BYTES_MS;
-                let mut db = self.pool.acquire().await?;
-                store::mark_session(&mut db, &session.id, Mark::FullUntil(until)).await?;
-                drop(db);
-                self.wait_for_full_bytes(claim, &session.id, until).await
-            }
+        match probe {
+            Probe::FullBytes => self.wait_for_full_bytes(claim, &session.id, until).await,
             Probe::Wait => {
                 let flight = session.sends.payload_until.map_or(0, |u| u + MARGIN_MS);
                 Ok(Settled::Wait(flight.max(session.sends.prior_lease_until)))
@@ -299,7 +298,6 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let budget = claim.budget(Phase::Job);
         self.drain(&Log::of(&claim.link), budget).await?;
         let listing = self.traverse(&claim.link, budget, None).await?;
-        self.match_digests(&claim.link, None).await?;
         let listed: Vec<&str> = listing.iter().map(|r| r.id.as_str()).collect();
         self.retire(claim, &session, &listed).await?;
         Ok(Outcome::Done)
@@ -308,13 +306,16 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     async fn retire(&self, claim: &Claim, session: &Session, listed: &[&str]) -> Result<(), Error> {
         let link = &claim.link;
         let mut db = self.begin().await?;
-        store::lock_link(&mut db, &link.id, claim.generation).await?;
+        // A match is G8 while the watch is open, so whatever is in the ledger
+        // when it closes is matched first, in the same transaction (R7).
+        self.match_in(&mut db, claim, None).await?;
         // The traversal, and everything seen before that never was imported.
         let known = unresolved(&mut db, &link.id).await?;
         let boundary = session.boundary_revision.as_deref().unwrap_or_default();
+        let version = session.boundary_version.unwrap_or(0);
         let bound = Bound {
             seq: session.boundary_seq.unwrap_or(0),
-            version: session.boundary_version.unwrap_or(0),
+            version: if self.ordered() { version } else { i64::MAX },
         };
         let captures = watch::retirement_captures(boundary, bound, &known);
         if captures.is_empty() {

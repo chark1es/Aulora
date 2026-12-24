@@ -96,6 +96,32 @@ pub(crate) async fn enqueue_drain(
     Ok(())
 }
 
+/// Queue a pull or drain like the one just closed, for a request that came
+/// while it ran.
+pub(crate) async fn ask_again(
+    db: &mut PgConnection,
+    job: &Job,
+    now: i64,
+    deadline: i64,
+) -> Result<(), Error> {
+    if !matches!(job.kind, JobKind::Pull | JobKind::Drain) {
+        return Ok(());
+    }
+    sqlx::query(
+        "INSERT INTO drive_jobs(kind,link_id,grant_id,log,not_before,deadline)
+         VALUES ($1,$2,$3,$4,$5,$6)",
+    )
+    .bind(job.kind.as_str())
+    .bind(&job.link)
+    .bind(&job.grant)
+    .bind(&job.log)
+    .bind(now)
+    .bind(deadline)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 pub(crate) async fn load_job(db: &mut PgConnection, id: i64) -> Result<Option<Job>, Error> {
     let row = sqlx::query("SELECT * FROM drive_jobs WHERE id=$1 AND state='queued'")
         .bind(id)

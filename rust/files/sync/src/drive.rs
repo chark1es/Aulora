@@ -152,6 +152,9 @@ impl DriveError {
 pub type Reply<T> = Result<T, DriveError>;
 
 pub trait Drive: Send + Sync + 'static {
+    /// Every chunk before the last must be a multiple of this many bytes.
+    fn chunk_multiple(&self) -> u64;
+
     fn metadata(
         &self,
         call: &Call,

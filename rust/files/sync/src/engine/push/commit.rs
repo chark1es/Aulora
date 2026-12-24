@@ -2,7 +2,7 @@
 //! still owes. Then, separately, whether U is still current (step 6).
 
 use super::super::{
-    Engine,
+    Engine, Planted,
     call::Budget,
     pull::move_pair,
     worker::{Claim, Outcome},
@@ -11,7 +11,7 @@ use crate::{
     Drive, Error, RevisionMeta,
     rules::{
         budget::Phase,
-        proof::{self, Bound},
+        proof::{self, Bound, Identity, Queued},
         pull::{Content, Pair},
         session::{self, Event, State},
     },
@@ -20,11 +20,31 @@ use crate::{
 use aulora_files::{Hold, ObjectStore};
 use sqlx::PgConnection;
 
+impl<D: Drive, S: ObjectStore> Engine<D, S> {
+    /// `bound`, with E2 taken away by the planted bug.
+    fn older_than(&self, push: &Push) -> Bound {
+        let mut bound = bound(push);
+        if !self.ordered() {
+            bound.version = i64::MAX;
+        }
+        bound
+    }
+}
+
 /// Where "older than P" ends for this push.
-pub(super) fn bound(push: &Push) -> Bound {
+fn bound(push: &Push) -> Bound {
     Bound {
         seq: push.cutoff_seq,
         version: push.precheck_version,
+    }
+}
+
+/// The bytes this push queued, as the rules compare them.
+pub(super) fn queued<'a>(claim: &'a Claim, push: &'a Push) -> Queued<'a> {
+    Queued {
+        target: &claim.link.drive_file,
+        md5: &push.queued_md5,
+        size: push.queued_size,
     }
 }
 
@@ -43,40 +63,49 @@ struct Interval {
 }
 
 impl<D: Drive, S: ObjectStore> Engine<D, S> {
-    async fn interval(
+    /// R2, then R12, over the ledger as it stands under the link's lock. A
+    /// sighting that another worker commits later is not this push's to judge;
+    /// one that committed before is never missed.
+    async fn judge(
         &self,
+        db: &mut PgConnection,
         claim: &Claim,
         push: &Push,
         proven: &Proven,
-    ) -> Result<Interval, Error> {
-        let mut db = self.pool.acquire().await?;
-        let ledger = store::sightings(&mut db, &claim.link.id).await?;
-        let candidates = proof::candidates(
-            &push.base_revision,
-            &proven.head,
-            proven.version,
-            bound(push),
-            &ledger,
-        );
+    ) -> Result<Result<Interval, &'static str>, Error> {
+        let ledger = store::sightings(db, &claim.link.id).await?;
+        let bound = self.older_than(push);
+        let queued = queued(claim, push);
+        let listings = &proven.traversals;
+        let identity = proof::identity(&proven.head, &queued, bound, listings, &ledger);
+        match identity {
+            Identity::Ambiguous(why) if !self.planted(Planted::AcceptByContent) => {
+                return Ok(Err(why));
+            }
+            _ => {}
+        }
+        let base = &push.base_revision;
+        let candidates = proof::candidates(base, &proven.head, proven.version, bound, &ledger);
         let mut gaps = Vec::new();
         if !proven.stable {
             gaps.push("unstable listing");
         }
-        let base = |t: &Vec<RevisionMeta>| t.iter().any(|r| r.id == push.base_revision);
-        if !proven.traversals.last().is_some_and(base) {
+        let has_base = |t: &Vec<RevisionMeta>| t.iter().any(|r| r.id == *base);
+        if !listings.last().is_some_and(has_base) {
             gaps.push("missing boundary");
         }
-        Ok(Interval { candidates, gaps })
+        Ok(Ok(Interval { candidates, gaps }))
     }
 
+    /// The pair moves to U, unless U's identity is in doubt: then nothing has
+    /// changed, and the answer says why.
     pub(super) async fn commit_push(
         &self,
         claim: &Claim,
         push: &Push,
         proven: Proven,
-    ) -> Result<(), Error> {
+    ) -> Result<Result<(), &'static str>, Error> {
         let link = &claim.link;
-        let interval = self.interval(claim, push, &proven).await?;
         // Recording what Drive already did needs nobody's access.
         let digest = sqlx::query_scalar("SELECT digest FROM revisions WHERE id=$1")
             .bind(push.queued_revision)
@@ -92,7 +121,18 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             },
         };
         let mut db = self.begin().await?;
-        move_pair_locked(&mut db, claim, &pair, push).await?;
+        // The file's head, then the link.
+        let pending = Hold::PendingDelivery;
+        aulora_files::release_in(&mut db, &link.file, pending, &link.id).await?;
+        store::lock_link(&mut db, &link.id, claim.generation).await?;
+        let interval = match self.judge(&mut db, claim, push, &proven).await? {
+            Ok(interval) => interval,
+            Err(why) => {
+                db.rollback().await?;
+                return Ok(Err(why));
+            }
+        };
+        move_pair(&mut db, link, &pair, bound(push)).await?;
         let file = &link.drive_file;
         let aulora = push.queued_revision;
         let op = Some(push.operation.as_str());
@@ -102,7 +142,8 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             .await?;
         store::end_push(&mut db, &push.operation).await?;
         store::set_notice(&mut db, &link.id, None).await?;
-        self.commit(db, "commit the push").await
+        self.commit(db, "commit the push").await?;
+        Ok(Ok(()))
     }
 
     async fn reconciled(&self, db: &mut PgConnection, push: &Push) -> Result<(), Error> {
@@ -173,21 +214,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             let mut db = self.pool.acquire().await?;
             self.queue_pull(&mut db, &link.id).await?;
         }
-        self.match_digests(&link, None).await?;
+        self.match_digests(claim, None).await?;
         Ok(Outcome::Done)
     }
-}
-
-/// The pair moves to U, with the holds: the new base is kept, the delivery is
-/// no longer pending.
-async fn move_pair_locked(
-    db: &mut PgConnection,
-    claim: &Claim,
-    pair: &Pair,
-    push: &Push,
-) -> Result<(), Error> {
-    let link = &claim.link;
-    aulora_files::release_in(db, &link.file, Hold::PendingDelivery, &link.id).await?;
-    store::lock_link(db, &link.id, claim.generation).await?;
-    move_pair(db, link, pair, bound(push)).await
 }

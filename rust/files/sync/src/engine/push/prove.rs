@@ -5,13 +5,13 @@ use super::super::{
     Engine,
     worker::{Claim, Outcome},
 };
-use super::commit::{Proven, bound};
+use super::commit::{Proven, queued};
 use crate::{
     Drive, Error,
     rules::{
         SNAPSHOT_ATTEMPTS,
         budget::Phase,
-        proof::{self, Completion, Identity, Queued},
+        proof::{self, Completion},
     },
     store::{self, Push},
 };
@@ -23,11 +23,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let push = store::load_push(&mut db, operation).await?;
         let ledger = store::sightings(&mut db, &claim.link.id).await?;
         drop(db);
-        let queued = Queued {
-            target: &claim.link.drive_file,
-            md5: &push.queued_md5,
-            size: push.queued_size,
-        };
+        let queued = queued(claim, &push);
         let judged = proof::completion(push.reply.as_ref(), &queued, push.precheck_seq, &ledger);
         let (head, version) = match judged {
             Completion::Proven { head, version } => (head, version),
@@ -40,21 +36,18 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         self.post_commit(claim, &push).await?;
         let mut db = self.pool.acquire().await?;
         let (traversals, stable) = store::traversals(&mut db, operation).await?;
-        let ledger = store::sightings(&mut db, &claim.link.id).await?;
         drop(db);
-        let identity = proof::identity(&head, &queued, bound(&push), &traversals, &ledger);
-        if let Identity::Ambiguous(why) = identity {
-            let detail = format!("U identity ambiguous: {why}");
-            self.g8(claim, &push, &detail).await?;
-            return Ok(Outcome::Done);
-        }
         let proven = Proven {
             head,
             version,
             traversals,
             stable,
         };
-        self.commit_push(claim, &push, proven).await?;
+        if let Err(why) = self.commit_push(claim, &push, proven).await? {
+            let detail = format!("U identity ambiguous: {why}");
+            self.g8(claim, &push, &detail).await?;
+            return Ok(Outcome::Done);
+        }
         self.converge_after(claim).await
     }
 
