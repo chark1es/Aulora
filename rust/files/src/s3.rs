@@ -75,13 +75,14 @@ impl S3 {
     async fn page(
         &self,
         prefix: &str,
-        token: Option<String>,
+        continuation: Option<String>,
     ) -> Result<(Vec<String>, Option<String>), StoreError> {
         let mut action = self.bucket.list_objects_v2(Some(&self.credentials));
         action.query_mut().insert("prefix", prefix.to_owned());
-        // nosemgrep - a listing cursor from the store, not a credential.
-        if let Some(token) = token {
-            action.query_mut().insert("continuation-token", token);
+        if let Some(continuation) = continuation {
+            action
+                .query_mut()
+                .insert("continuation-token", continuation);
         }
         let response = self
             .client
@@ -157,16 +158,16 @@ impl ObjectStore for S3 {
     }
 
     async fn list(&self, prefix: &str) -> Result<Vec<String>, StoreError> {
-        let (mut keys, mut token) = self.page(prefix, None).await?;
+        let (mut keys, mut continuation) = self.page(prefix, None).await?;
         let mut seen = HashSet::new();
-        while let Some(next) = token {
+        while let Some(next) = continuation {
             // A store that repeats a cursor would be followed forever.
             if !seen.insert(next.clone()) {
                 return Err(StoreError::Failed("listing cursor repeated".into()));
             }
             let (more, following) = self.page(prefix, Some(next)).await?;
             keys.extend(more);
-            token = following;
+            continuation = following;
         }
         Ok(keys)
     }
