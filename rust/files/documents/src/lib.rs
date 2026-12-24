@@ -1,0 +1,208 @@
+//! Targeted edits to Word, Excel and PowerPoint files: bytes in, bytes out.
+//! An edit replaces byte ranges inside the parts it has to, every other entry
+//! of the package is copied as it was, and the result is checked before it is
+//! returned. See `../../README.md`.
+
+mod check;
+#[cfg(test)]
+mod corpus;
+mod opc;
+mod package;
+mod parts;
+mod sheet;
+mod slides;
+mod text;
+mod verify;
+mod word;
+mod write;
+mod xml;
+
+pub use check::Format;
+pub use sheet::{Cell, CellContent, CellEdit, Sheet};
+pub use slides::{Shape, Slide};
+pub use text::{Locked, Paragraph, TextChange};
+
+use parts::Parts;
+use write::{Change, Changes};
+
+/// Why something was not done. The message can be shown to a user: it is one
+/// of a fixed set and carries nothing from the file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct Refusal(pub &'static str);
+
+/// Bounds on what is read. None of them relies on a size a package declares.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// The package as given.
+    pub input: u64,
+    /// The bytes inflated from one part, and from all of them together.
+    pub part: u64,
+    pub total: u64,
+    /// How deeply XML may nest, and how many elements the parts read may hold.
+    pub depth: usize,
+    pub nodes: usize,
+    /// Edits in one call.
+    pub edits: usize,
+    /// References followed while working out which formulas depend on an edit.
+    /// Past it, the remaining formulas are taken to depend on it.
+    pub references: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            input: 100 * 1024 * 1024,
+            part: 64 * 1024 * 1024,
+            total: 256 * 1024 * 1024,
+            depth: 256,
+            nodes: 3_000_000,
+            edits: 10_000,
+            references: 500_000,
+        }
+    }
+}
+
+/// One change, with what the caller saw where it is to be made. Addresses are
+/// those of the [`Outline`], and count from zero.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Edit {
+    /// A paragraph of a Word document's body.
+    Word {
+        paragraph: usize,
+        change: TextChange,
+    },
+    /// A paragraph of a shape on a slide.
+    Slide {
+        slide: usize,
+        shape: usize,
+        paragraph: usize,
+        change: TextChange,
+    },
+    Cell(CellEdit),
+}
+
+/// What a file holds that an edit can address.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Outline {
+    Word(Vec<Paragraph>),
+    Slides(Vec<Slide>),
+    Sheets(Vec<Sheet>),
+}
+
+#[derive(Debug)]
+pub struct Applied {
+    pub bytes: Vec<u8>,
+    /// The parts rewritten and removed, in the package's order.
+    pub changed: Vec<String>,
+    pub removed: Vec<String>,
+    /// Charts and pivot caches that cover a cell whose value changed, or may
+    /// have. Their stored values were left as they were.
+    pub stale_caches: Vec<String>,
+}
+
+/// What an editor wants done to a package.
+pub(crate) struct Plan {
+    /// Entries to rewrite, with their new text.
+    pub replace: Vec<(usize, String)>,
+    pub remove: Vec<usize>,
+    pub stale_caches: Vec<String>,
+    /// What the outline of the result must be.
+    pub expected: Outline,
+}
+
+pub struct Document<'a> {
+    format: Format,
+    parts: Parts<'a>,
+    main: usize,
+}
+
+impl<'a> Document<'a> {
+    /// Takes a Word, Excel or PowerPoint package that passes the type check.
+    pub fn open(format: Format, bytes: &'a [u8], limits: Limits) -> Result<Self, Refusal> {
+        if bytes.len() as u64 > limits.input {
+            return Err(Refusal("the file is too large to edit"));
+        }
+        let main = format.check(bytes).map_err(Refusal)?;
+        let main = main.ok_or(Refusal("only Office files can be edited"))?;
+        let parts = Parts::open(bytes, limits)?;
+        let main = parts.find(&main).ok_or(Refusal("main part is missing"))?;
+        Ok(Self {
+            format,
+            parts,
+            main,
+        })
+    }
+
+    pub fn outline(&self) -> Result<Outline, Refusal> {
+        self.parts.reset();
+        self.read_outline()
+    }
+
+    fn read_outline(&self) -> Result<Outline, Refusal> {
+        match self.format {
+            Format::Docx => word::outline(&self.parts, self.main),
+            Format::Pptx => slides::outline(&self.parts, self.main),
+            _ => sheet::outline(&self.parts, self.main),
+        }
+    }
+
+    /// All the edits or none. Addresses and what was seen refer to the file as
+    /// it is now, not as earlier edits in the list leave it.
+    pub fn apply(&self, edits: &[Edit]) -> Result<Applied, Refusal> {
+        if edits.len() > self.parts.limits.edits {
+            return Err(Refusal("too many edits at once"));
+        }
+        // Nothing asked for is answered without reading the file further.
+        if edits.is_empty() {
+            return Ok(self.unchanged());
+        }
+        self.parts.reset();
+        let plan = match self.format {
+            Format::Docx => word::plan(&self.parts, self.main, edits)?,
+            Format::Pptx => slides::plan(&self.parts, self.main, edits)?,
+            _ => sheet::plan(&self.parts, self.main, edits)?,
+        };
+        let Some(plan) = plan else {
+            return Ok(self.unchanged());
+        };
+        if self.parts.signed()? {
+            return Err(Refusal("the file is digitally signed"));
+        }
+        self.write(plan)
+    }
+
+    fn unchanged(&self) -> Applied {
+        Applied {
+            bytes: self.parts.bytes.to_vec(),
+            changed: Vec::new(),
+            removed: Vec::new(),
+            stale_caches: Vec::new(),
+        }
+    }
+
+    fn write(&self, plan: Plan) -> Result<Applied, Refusal> {
+        let mut changes = Changes::new();
+        for (part, text) in &plan.replace {
+            changes.insert(*part, Change::Replace(text.clone().into_bytes()));
+        }
+        for part in &plan.remove {
+            changes.insert(*part, Change::Remove);
+        }
+        let bytes = write::rewrite(self.parts.bytes, &self.parts.archive, &changes)?;
+        verify::check(self, &bytes, &changes, &plan.expected)?;
+        let mut order: Vec<usize> = changes.keys().copied().collect();
+        order.sort_unstable();
+        let named = |removed: bool| {
+            let wanted = order.iter();
+            let wanted = wanted.filter(|&i| matches!(changes[i], Change::Remove) == removed);
+            wanted.map(|&i| self.parts.name(i)).collect()
+        };
+        Ok(Applied {
+            changed: named(false),
+            removed: named(true),
+            stale_caches: plan.stale_caches,
+            bytes,
+        })
+    }
+}

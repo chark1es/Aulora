@@ -53,7 +53,9 @@ records the evidence. The council accepted the gate on 21 December 2026.
 server side before Checkpoint B. This is an exception to the order below.
 Checkpoint B stays open, and nothing in M0d counts as passed. The first slice
 is the [file revision log](../../rust/files/README.md), outside the root
-workspace until integration. The owner also confirmed that Checkpoint B’s
+workspace until integration. The next adds
+[targeted Office edits](../../rust/files/README.md#targeted-office-edits) beside
+it; PDF editing follows. The owner also confirmed that Checkpoint B’s
 “one rerun after repair” is per run.
 
 ## What “all Rust” covers

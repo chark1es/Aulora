@@ -3,17 +3,12 @@
 
 mod apply;
 mod auth;
-mod check;
 mod collect;
 mod commit;
-#[cfg(test)]
-mod corpus;
 mod crypto;
 mod error;
 mod log;
 mod newfile;
-mod opc;
-mod package;
 mod payload;
 mod policy;
 mod read;
@@ -28,8 +23,8 @@ mod subscribe;
 mod tx;
 mod upload;
 
+pub use aulora_documents::Format;
 pub use auth::{Actor, revoke_grant};
-pub use check::Format;
 pub use collect::{Collected, Swept};
 pub use crypto::KeyProvider;
 pub use error::Error;

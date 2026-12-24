@@ -1,5 +1,8 @@
-//! Not a test of anything committed: prints the type check's verdict on files of
-//! your own, so that it can be tried against a public corpus. See the README.
+//! Not tests of anything committed: the type check's verdict on files of your
+//! own, and an edit of each it accepts, so that both can be tried against a
+//! public corpus. See the README.
+
+mod edits;
 
 use crate::Format;
 
@@ -16,16 +19,21 @@ fn declared(path: &str) -> Option<Format> {
     })
 }
 
-#[test]
-#[ignore = "needs AULORA_FILES_CORPUS"]
-fn print_verdicts() {
+/// The paths given, one a line.
+fn paths() -> String {
     let list = std::env::var("AULORA_FILES_CORPUS")
         .expect("AULORA_FILES_CORPUS: paths, one a line, or @ and a file of them");
     // One environment value holds at most 128 KiB, hence the second form.
-    let list = match list.strip_prefix('@') {
+    match list.strip_prefix('@') {
         Some(file) => std::fs::read_to_string(file).expect("the list of paths"),
         None => list,
-    };
+    }
+}
+
+#[test]
+#[ignore = "needs AULORA_FILES_CORPUS"]
+fn print_verdicts() {
+    let list = paths();
     let mut panicked = 0;
     for path in list.lines().filter(|line| !line.is_empty()) {
         let Some(format) = declared(path) else {

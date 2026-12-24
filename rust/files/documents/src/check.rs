@@ -13,7 +13,7 @@ pub enum Format {
 }
 
 impl Format {
-    pub(crate) fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::Docx => "docx",
             Self::Xlsx => "xlsx",
@@ -22,14 +22,14 @@ impl Format {
         }
     }
 
-    pub(crate) fn parse(text: &str) -> Option<Self> {
+    pub fn parse(text: &str) -> Option<Self> {
         [Self::Docx, Self::Xlsx, Self::Pptx, Self::Pdf]
             .into_iter()
             .find(|f| f.as_str() == text)
     }
 
     /// Returns the main part's name for an Office package.
-    pub(crate) fn check(self, bytes: &[u8]) -> Result<Option<String>, &'static str> {
+    pub fn check(self, bytes: &[u8]) -> Result<Option<String>, &'static str> {
         match self {
             Self::Pdf => pdf(bytes).map(|()| None),
             Self::Docx => ooxml(bytes, "wordprocessingml.document").map(Some),

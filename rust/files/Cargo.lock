@@ -46,13 +46,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
+name = "aulora-documents"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "quick-xml",
+ "rand 0.9.5",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "zip",
+]
+
+[[package]]
 name = "aulora-files"
 version = "0.1.0"
 dependencies = [
+ "aulora-documents",
  "aulora-server",
  "chacha20poly1305",
- "flate2",
- "quick-xml",
  "rand 0.9.5",
  "reqwest",
  "rusty-s3",
