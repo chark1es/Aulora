@@ -33,6 +33,20 @@ From building [the PDF editor](files/README.md#pdf-highlights). Not built.
 - A highlight is not added to a tagged file's structure tree.
 - Acrobat has not opened any output.
 
+## Drive sync (M0d slice 3a)
+
+The [sync engine](files/sync/README.md) has run only against its fake.
+
+- Slices 3b and 4 still owe what it records as `interval`, `inspection`,
+  `retired_inspection`, `retirement` and `delivery`. Until then a link with any
+  of them stops pushing, so a Drive user who edits twice between pulls will
+  block a recently pushed link at retirement.
+- No `Drive` adapter for Google exists. Chunk sizes are not checked against
+  Drive's 256 KiB multiple.
+- Review and acknowledgement of a G8, linking an existing Aulora file, private
+  and workspace link approval, and disconnect are not built.
+- Each proof reads a link's whole observation ledger.
+
 ## Checkpoint B harness problems
 
 Found while building the [session runner](checkpoint_b/README.md). The files are

@@ -57,11 +57,13 @@ jobs:
     needs: changes
     if: needs.changes.outputs.relevant == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 40
     env:
       # Where the edits' before and after files are kept for the checks below.
       AULORA_DOCUMENTS_OUT: /tmp/aulora-office-cases
       AULORA_PDF_OUT: /tmp/aulora-pdf-cases
+      # Seeded Drive sync histories: enough for the coverage floor.
+      SIM_HISTORIES: 1000
       # Public test credentials for containers that live for this job only.
       AULORA_FILES_DATABASE_URL: postgres://postgres:fixture@127.0.0.1:55433/postgres
       AULORA_FILES_S3_ENDPOINT: http://127.0.0.1:59000

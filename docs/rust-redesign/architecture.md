@@ -55,7 +55,9 @@ Checkpoint B stays open, and nothing in M0d counts as passed. The first slice
 is the [file revision log](../../rust/files/README.md), outside the root
 workspace until integration. The next adds
 [targeted Office edits](../../rust/files/README.md#targeted-office-edits) beside
-it, then [PDF highlights](../../rust/files/README.md#pdf-highlights). The owner also confirmed that Checkpoint B’s
+it, then [PDF highlights](../../rust/files/README.md#pdf-highlights) and the
+first part of [Drive sync](../../rust/files/sync/README.md), against a fake of
+Drive. The owner also confirmed that Checkpoint B’s
 “one rerun after repair” is per run.
 
 ### M0d PDF saves, 23 December 2026

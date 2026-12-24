@@ -8,7 +8,8 @@ layer and no UI.
 The [`aulora-documents`](documents/src/lib.rs) crate makes
 [targeted edits to Word, Excel and PowerPoint files](#targeted-office-edits),
 and [`aulora-pdf`](pdf/src/lib.rs) adds
-[highlights to PDFs](#pdf-highlights).
+[highlights to PDFs](#pdf-highlights). [`aulora-sync`](sync/README.md) is the
+first part of two-way Google Drive sync, run only against a fake of Drive.
 
 The owner authorised starting this server work before Checkpoint B
 ([decision of 23 December 2026][decision]). Checkpoint B stays open and nothing
@@ -38,7 +39,7 @@ cargo deny --config ../deny.toml check licenses
 ```
 
 Without `--workspace` Cargo tests only the log. `cargo test -p aulora-documents`
-and `-p aulora-pdf` need no services.
+and `-p aulora-pdf` need no services. `-p aulora-sync` needs both.
 
 [The workflow](../../.github/workflows/rust-files.yml) has the pinned images and
 `docker run` lines.
@@ -172,7 +173,7 @@ deadlocks up to ten times with jitter and the same IDs.
    new file), `file_grants`.
 4. `file_heads`, by file ID. Taking it bumps `generation`. `conflicts` and
    `holds` are only changed under it.
-5. Link rows, by ID. None exist yet.
+5. Link rows, by ID: [`drive_links`](sync/README.md#schema).
 6. `objects` rows, by ascending key.
 7. `file_streams`, by ascending `(workspace, stream_id)`.
 
@@ -943,8 +944,9 @@ rotation. Errors carry no keys, plaintext or signed URLs, and nothing is logged.
   workflow.
 - **Load.** Move hashing and encryption to blocking threads. The type check is on
   one already.
-- **Later slices.** Link rows take position 5 in the lock order. Imports add the
-  `(link_id, drive_file_id, remote_revision_id)` deduplication.
+- **Sync.** `0001_sync.sql` follows as its own migration. A `Drive` adapter,
+  grant storage, workers that call `schedule`, `poll` and `run_next`, and routes
+  for picking, status, retry and audience approval.
 - **Edits.** A route that reads the opened revision, applies edits off the async
   threads and stages the result; a UI that shows refusals and `stale_caches`,
   and places highlights from the pages `aulora-pdf` reports.
