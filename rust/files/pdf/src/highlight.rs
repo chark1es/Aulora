@@ -153,6 +153,37 @@ pub struct Seen {
     pub pages: Vec<Page>,
 }
 
+/// How much white paper must darken in some channel for a highlight to be
+/// seen.
+const SEEN: f64 = 0.1;
+/// The least relative luminance of the paper under it: black text then keeps a
+/// contrast of 4.5 to 1.
+const READABLE: f64 = 0.175;
+
+/// The colour white paper takes, each channel multiplied by the highlight's at
+/// its opacity, judged as a highlight.
+fn colour(highlight: &Highlight) -> Result<(), Refusal> {
+    let shade = |value: &f64| (0.0..=1.0).contains(value);
+    let (color, opacity) = (highlight.color, highlight.opacity);
+    if !color.iter().all(shade) || !shade(&opacity) || opacity == 0.0 {
+        return Err(Refusal("the colour or opacity isn't valid"));
+    }
+    let tint = color.map(|channel| 1.0 - opacity * (1.0 - channel));
+    if tint.iter().all(|&channel| 1.0 - channel < SEEN - 1e-9) {
+        return Err(Refusal("the highlight would be too faint to see"));
+    }
+    // Relative luminance as WCAG defines it.
+    let linear = |c: f64| match c <= 0.040_45 {
+        true => c / 12.92,
+        false => ((c + 0.055) / 1.055).powf(2.4),
+    };
+    let [red, green, blue] = tint.map(linear);
+    if 0.2126 * red + 0.7152 * green + 0.0722 * blue < READABLE {
+        return Err(Refusal("the highlight would hide the text"));
+    }
+    Ok(())
+}
+
 const AUTHOR: usize = 1_000;
 const NOTE: usize = 65_536;
 
@@ -217,17 +248,19 @@ fn one(highlight: &Highlight, page: &Page) -> Result<(), Refusal> {
     if !highlight.quads.iter().all(|quad| quad.lies_in(page.crop)) {
         return Err(Refusal("the highlighted area is outside the page"));
     }
-    let shade = |value: &f64| (0.0..=1.0).contains(value);
-    if !highlight.color.iter().all(shade) || !shade(&highlight.opacity) || highlight.opacity == 0.0
-    {
-        return Err(Refusal("the colour or opacity isn't valid"));
-    }
+    colour(highlight)?;
     if !highlight.date.is_sound() {
         return Err(Refusal("the date isn't valid"));
     }
     let name = &highlight.name;
     if name.is_empty() || name.len() > 128 || !name.bytes().all(|b| b.is_ascii_graphic()) {
         return Err(Refusal("the annotation's name isn't valid"));
+    }
+    let mut text = std::iter::once(&highlight.author).chain(&highlight.note);
+    let control = |c: char| c.is_control() && !matches!(c, '\t' | '\n' | '\r');
+    // U+001B starts a language code in a PDF text string.
+    if text.any(|text| text.chars().any(control)) {
+        return Err(Refusal("the author or note holds a control character"));
     }
     let note = highlight.note.as_ref().map_or(0, String::len);
     if highlight.author.len() > AUTHOR || note > NOTE {

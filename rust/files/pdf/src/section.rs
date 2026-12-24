@@ -18,6 +18,10 @@ pub(crate) struct Section {
     pub stream: bool,
     /// Whether a hybrid file's stream names encryption.
     pub encrypted: bool,
+    /// Free entries whose generation is above nought.
+    pub freed: Vec<(u32, u16)>,
+    /// Whether a table has an entry that isn't 20 bytes of the usual form.
+    pub loose: bool,
 }
 
 /// A direct offset under `key`.
@@ -43,6 +47,8 @@ fn finish(entries: Entries, trailer: Dict, stream: bool) -> Result<Section, Refu
         size,
         stream,
         encrypted: false,
+        freed: Vec::new(),
+        loose: false,
     })
 }
 
@@ -83,6 +89,7 @@ fn hybrid(table: &mut Section, stream: Section) -> Result<(), Refusal> {
         }
     }
     table.size = table.size.max(stream.size);
+    table.freed.extend(stream.freed);
     table.encrypted = stream.trailer.has(b"Encrypt");
     Ok(())
 }
@@ -104,33 +111,80 @@ fn add(
     Ok(())
 }
 
+/// Whether the `count` entries from here are each 20 bytes, as PDFium reads
+/// them: ten digits, five, `n` or `f` and two bytes of line end.
+fn strict(mut lexer: Lexer, count: u64) -> bool {
+    lexer.skip();
+    let entries = lexer.rest().chunks(20);
+    let good = entries.take(count as usize).filter(|e| {
+        e.len() == 20
+            && e[..10].iter().all(u8::is_ascii_digit)
+            && e[11..16].iter().all(u8::is_ascii_digit)
+            && (e[10], e[16]) == (b' ', b' ')
+            && matches!(e[17], b'n' | b'f')
+            && matches!(e[18], b' ' | b'\r' | b'\n')
+            && matches!(e[19], b'\r' | b'\n')
+    });
+    good.count() as u64 == count
+}
+
+struct Table {
+    entries: Entries,
+    freed: Vec<(u32, u16)>,
+    loose: bool,
+}
+
+/// One subsection's entries, `first` being the number of the first.
+fn subsection(
+    lexer: &mut Lexer,
+    table: &mut Table,
+    first: u64,
+    count: u64,
+    limits: &Limits,
+    budget: &Budget,
+) -> Result<(), Refusal> {
+    table.loose |= count > 0 && !strict(*lexer, count);
+    for nth in 0..count {
+        let at = lexer.integer().ok_or(BROKEN)?;
+        let generation = lexer.integer().and_then(|g| u16::try_from(g).ok());
+        let number = first.saturating_add(nth);
+        let location = if lexer.keyword(b"f") {
+            if let (Some(generation @ 1..), Ok(number)) = (generation, u32::try_from(number)) {
+                table.freed.push((number, generation));
+            }
+            Location::Free
+        } else if lexer.keyword(b"n") {
+            // Nothing is at offset 0, whatever generation is claimed.
+            in_use(
+                at,
+                if at == 0 {
+                    0
+                } else {
+                    generation.ok_or(BROKEN)?
+                },
+            )?
+        } else {
+            return Err(BROKEN);
+        };
+        add(&mut table.entries, number, location, limits)?;
+        budget.record()?;
+        budget.parse(20)?;
+    }
+    Ok(())
+}
+
 fn table(mut lexer: Lexer, limits: &Limits, budget: &Budget) -> Result<Section, Refusal> {
     let from = lexer.at;
-    let mut entries = Entries::new();
+    let mut table = Table {
+        entries: Entries::new(),
+        freed: Vec::new(),
+        loose: false,
+    };
     while !lexer.keyword(b"trailer") {
+        budget.record()?;
         let first = lexer.integer().ok_or(BROKEN)?;
         let count = lexer.integer().ok_or(BROKEN)?;
-        for nth in 0..count {
-            let at = lexer.integer().ok_or(BROKEN)?;
-            let generation = lexer.integer().and_then(|g| u16::try_from(g).ok());
-            let location = if lexer.keyword(b"f") {
-                Location::Free
-            } else if lexer.keyword(b"n") {
-                // Nothing is at offset 0, whatever generation is claimed.
-                in_use(
-                    at,
-                    if at == 0 {
-                        0
-                    } else {
-                        generation.ok_or(BROKEN)?
-                    },
-                )?
-            } else {
-                return Err(BROKEN);
-            };
-            add(&mut entries, first.saturating_add(nth), location, limits)?;
-            budget.parse(20)?;
-        }
+        subsection(&mut lexer, &mut table, first, count, limits, budget)?;
     }
     let mut parser = Parser::new(lexer, limits);
     let trailer = match parser.item()?.value {
@@ -138,7 +192,9 @@ fn table(mut lexer: Lexer, limits: &Limits, budget: &Budget) -> Result<Section, 
         _ => return Err(BROKEN),
     };
     budget.parse(parser.lexer.at - from)?;
-    finish(entries, trailer, false)
+    let mut section = finish(table.entries, trailer, false)?;
+    (section.freed, section.loose) = (table.freed, table.loose);
+    Ok(section)
 }
 
 /// An entry at offset 0, which some writers leave, holds nothing.
@@ -166,8 +222,10 @@ fn stream(data: &[u8], at: usize, limits: &Limits, budget: &Budget) -> Result<Se
     let length = dict.count(b"Length").ok_or(BROKEN)?;
     let raw = stream_data(parser.lexer, length)?;
     let decoded = filter::decode(&dict, raw, limits, budget)?;
-    let entries = listed(&dict, &decoded, limits)?;
-    finish(entries, dict, true)
+    let (entries, freed) = listed(&dict, &decoded, limits, budget)?;
+    let mut section = finish(entries, dict, true)?;
+    section.freed = freed;
+    Ok(section)
 }
 
 fn numbers(value: Option<&Value>) -> Option<Vec<u64>> {
@@ -192,7 +250,9 @@ fn widths(dict: &Dict) -> Result<[usize; 3], Refusal> {
     }
 }
 
-fn listed(dict: &Dict, data: &[u8], limits: &Limits) -> Result<Entries, Refusal> {
+type Listed = (Entries, Vec<(u32, u16)>);
+
+fn listed(dict: &Dict, data: &[u8], limits: &Limits, budget: &Budget) -> Result<Listed, Refusal> {
     let widths = widths(dict)?;
     let size = dict.count(b"Size").ok_or(BROKEN)?;
     let index = match dict.get(b"Index") {
@@ -201,17 +261,24 @@ fn listed(dict: &Dict, data: &[u8], limits: &Limits) -> Result<Entries, Refusal>
     };
     let mut records = data.chunks_exact(widths.iter().sum());
     let mut entries = Entries::new();
+    let mut freed = Vec::new();
     for range in index.chunks(2) {
         for nth in 0..range[1] {
             let record = records.next().ok_or(BROKEN)?;
-            let location = entry(record, widths)?;
-            add(&mut entries, range[0].saturating_add(nth), location, limits)?;
+            budget.record()?;
+            let (location, generation) = entry(record, widths)?;
+            let number = range[0].saturating_add(nth);
+            add(&mut entries, number, location, limits)?;
+            if let (Location::Free, Some(generation @ 1..)) = (location, generation) {
+                freed.push((u32::try_from(number).map_err(|_| BROKEN)?, generation));
+            }
         }
     }
-    Ok(entries)
+    Ok((entries, freed))
 }
 
-fn entry(record: &[u8], widths: [usize; 3]) -> Result<Location, Refusal> {
+/// Where a record puts its object and, for a free one, its generation.
+fn entry(record: &[u8], widths: [usize; 3]) -> Result<(Location, Option<u16>), Refusal> {
     let field = |from: usize, width: usize| {
         let bytes = record[from..from + width].iter();
         bytes.fold(0u64, |sum, &b| sum << 8 | u64::from(b))
@@ -223,13 +290,15 @@ fn entry(record: &[u8], widths: [usize; 3]) -> Result<Location, Refusal> {
     };
     let second = field(widths[0], widths[1]);
     let third = field(widths[0] + widths[1], widths[2]);
-    match kind {
-        0 => Ok(Location::Free),
-        1 => in_use(second, u16::try_from(third).map_err(|_| BROKEN)?),
-        2 => Ok(Location::In {
+    let location = match kind {
+        0 => Location::Free,
+        1 => in_use(second, u16::try_from(third).map_err(|_| BROKEN)?)?,
+        2 => Location::In {
             stream: u32::try_from(second).map_err(|_| BROKEN)?,
             index: u32::try_from(third).map_err(|_| BROKEN)?,
-        }),
-        _ => Err(BROKEN),
-    }
+        },
+        _ => return Err(BROKEN),
+    };
+    let freed = (kind == 0).then(|| u16::try_from(third).ok()).flatten();
+    Ok((location, freed))
 }

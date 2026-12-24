@@ -2,10 +2,10 @@
 //! stands, so every object the cross-reference lists is read.
 
 use crate::Refusal;
+use crate::limits::TOO_MUCH;
 use crate::objects::Reader;
 use crate::parse::DAMAGED;
 use crate::value::{Dict, ObjectId, Value};
-use crate::xref::Location;
 use std::collections::HashSet;
 
 const SIGNED: Refusal = Refusal("the file is digitally signed");
@@ -18,15 +18,10 @@ const FAR: u32 = 100_000_000;
 /// object has and nothing refers to.
 pub(crate) fn sweep(reader: &Reader) -> Result<u32, Refusal> {
     let mut next = reader.xref.size;
-    for (&number, &location) in &reader.xref.entries {
-        let generation = match location {
-            Location::Free => continue,
-            Location::At { generation, .. } => generation,
-            Location::In { .. } => 0,
-        };
-        let id = ObjectId { number, generation };
-        let object = reader.object(id)?.ok_or(DAMAGED)?;
-        look(&object.value, &mut next)?;
+    for &number in reader.xref.entries.keys() {
+        if let Some((_, object)) = reader.listed(number)? {
+            look(&object.value, &mut next)?;
+        }
     }
     for (_, item) in &reader.xref.trailer.entries {
         look(&item.value, &mut next)?;
@@ -55,6 +50,12 @@ fn look(value: &Value, next: &mut u32) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// Whether an entry of this key holds something: null is the same as absent.
+fn set(dict: &Dict, key: &[u8]) -> bool {
+    let mut entries = dict.entries.iter();
+    entries.any(|(k, item)| k == key && !matches!(item.value, Value::Null))
+}
+
 /// A signature's dictionary, or a signature field that has been given a value.
 /// Every entry is looked at, so a repeated key hides neither.
 fn signature(dict: &Dict) -> bool {
@@ -71,12 +72,12 @@ fn signature(dict: &Dict) -> bool {
     out_of_step
         || dict.has(b"ByteRange")
         || named(b"Type", &[b"Sig", b"DocTimeStamp"])
-        || (named(b"FT", &[b"Sig"]) && dict.has(b"V"))
+        || (named(b"FT", &[b"Sig"]) && set(dict, b"V"))
 }
 
 /// The catalog's own say: permissions, and the form.
 pub(crate) fn catalog(reader: &Reader, catalog: &Dict) -> Result<(), Refusal> {
-    if catalog.has(b"Perms") {
+    if set(catalog, b"Perms") {
         return Err(SIGNED);
     }
     let Some(form) = catalog.get(b"AcroForm") else {
@@ -120,11 +121,17 @@ fn references(reader: &Reader, value: &Value) -> Result<Vec<ObjectId>, Refusal> 
 /// A field takes its type from its parents, so a value may sit below the
 /// `/FT /Sig` that makes it a signature.
 fn field_tree(reader: &Reader, fields: Vec<ObjectId>) -> Result<(), Refusal> {
-    let mut visited = HashSet::new();
-    let mut left: Vec<(ObjectId, bool)> = fields.into_iter().map(|id| (id, false)).collect();
+    // Each field is queued once, however many arrays name it.
+    let mut queued = HashSet::new();
+    let mut left: Vec<(ObjectId, bool)> = Vec::new();
+    let mut queue = |left: &mut Vec<_>, ids: Vec<ObjectId>, signs: bool| {
+        let new = ids.into_iter().filter(|&id| queued.insert((id, signs)));
+        left.extend(new.map(|id| (id, signs)));
+    };
+    queue(&mut left, fields, false);
     while let Some((id, inherited)) = left.pop() {
-        if !visited.insert((id, inherited)) {
-            continue;
+        if left.len() > reader.limits.objects {
+            return Err(TOO_MUCH);
         }
         let Some(object) = reader.object(id)? else {
             continue;
@@ -136,12 +143,12 @@ fn field_tree(reader: &Reader, fields: Vec<ObjectId>) -> Result<(), Refusal> {
             Some(kind) => kind == b"Sig",
             None => inherited,
         };
-        if signs && field.has(b"V") {
+        if signs && set(field, b"V") {
             return Err(SIGNED);
         }
         if let Some(kids) = field.get(b"Kids") {
             let kids = references(reader, kids)?;
-            left.extend(kids.into_iter().map(|id| (id, signs)));
+            queue(&mut left, kids, signs);
         }
     }
     Ok(())

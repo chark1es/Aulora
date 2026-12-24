@@ -109,7 +109,6 @@ fn a_signature_is_found_wherever_it_stands() {
         "<< /Type /Other /Type /Sig >>".into(),
         "<< /Byte#52ange [0 1 2 3] >>".into(),
         "<< /FT /Sig /V 40 0 R >>".into(),
-        "<< /FT /Sig /V null >>".into(),
     ] {
         let mut made = plain();
         made.set(30, body.clone());
@@ -140,7 +139,7 @@ fn a_permissions_entry_is_a_signature() {
     for perms in [
         "/Perms << /DocMDP 30 0 R >>",
         "/Perms << /UR3 30 0 R >>",
-        "/Perms null",
+        "/Perms 30 0 R",
     ] {
         let mut made = plain();
         made.add(CATALOG, perms);
@@ -432,4 +431,15 @@ fn an_object_stream_that_names_another_object_is_refused() {
     bytes.extend([2u8, 30, 0]);
     bytes.extend(format!("\nendstream\nendobj\nstartxref\n{start}\n%%EOF\n").bytes());
     assert_eq!(refused(&bytes), BROKEN);
+}
+
+/// Two numbers placed at one index can't both be what the stream holds there.
+#[test]
+fn two_numbers_placed_at_one_index_are_refused() {
+    let mut made = plain();
+    let entries = "/Type /ObjStm /N 1 /First 5 /Filter /FlateDecode";
+    made.stream(30, entries, &deflate(b"40 0 null"));
+    let base = made.build(Form::Table);
+    let both = fixtures::packing(&base, 60, &[(40, 30, 0), (41, 30, 0)]);
+    assert_eq!(refused(&both), BROKEN);
 }

@@ -2,7 +2,8 @@
 //! through `/Prev`. Nothing is searched for or rebuilt: where it doesn't say
 //! one thing clearly, the file is refused.
 
-use crate::lex::{Lexer, is_white};
+use crate::history::History;
+use crate::lex::is_white;
 use crate::limits::{Budget, Limits, TOO_MUCH};
 use crate::value::{Dict, ObjectId};
 use crate::{Refusal, header, section};
@@ -32,6 +33,9 @@ pub(crate) struct Xref {
     pub root: ObjectId,
     /// One more than the highest object number anything claims.
     pub size: u32,
+    pub history: History,
+    /// Whether some table is one PDFium may not be able to use.
+    pub loose: bool,
 }
 
 /// Whether readers take an object of this number in a file of `length` bytes:
@@ -40,20 +44,39 @@ pub(crate) fn numbered(number: u32, length: usize) -> bool {
     u64::from(number) <= length as u64 / 3
 }
 
-/// The offset after the last `startxref`, which `%%EOF` must follow.
+/// Whether the word at `at` stands alone: not the end of a longer word or a
+/// name, and not in a comment.
+fn whole(data: &[u8], at: usize) -> bool {
+    let before = at.checked_sub(1).map(|i| data[i]);
+    let apart = before.is_some_and(|b| is_white(b) || b">])}".contains(&b));
+    let line = data[..at].iter().rev();
+    let mut line = line.take_while(|&&b| b != b'\n' && b != b'\r');
+    apart && !line.any(|&b| b == b'%')
+}
+
+/// The offset after the last `startxref`: a word of its own, then white space,
+/// digits, white space and `%%EOF`. Readers differ on anything looser.
 fn start(data: &[u8]) -> Result<usize, Refusal> {
     let from = data.len().saturating_sub(1024);
     let word = b"startxref";
     let found = data[from..].windows(word.len()).rposition(|w| w == word);
-    let mut lexer = Lexer::new(data, from + found.ok_or(BROKEN)? + word.len());
-    let offset = lexer.integer().ok_or(BROKEN)?;
-    while lexer.peek().is_some_and(is_white) {
-        lexer.at += 1;
-    }
-    if !lexer.rest().starts_with(b"%%EOF") {
+    let at = from + found.ok_or(BROKEN)?;
+    if !whole(data, at) {
         return Err(BROKEN);
     }
-    usize::try_from(offset).map_err(|_| BROKEN)
+    let rest = &data[at + word.len()..];
+    let blank = |from: usize| rest[from..].iter().take_while(|&&b| is_white(b)).count();
+    let digits_from = blank(0);
+    let digits = rest[digits_from..].iter();
+    let count = digits.take_while(|b| b.is_ascii_digit()).count();
+    let after = digits_from + count;
+    let gap = blank(after);
+    let ended = rest[after + gap..].starts_with(b"%%EOF");
+    if digits_from == 0 || count == 0 || gap == 0 || !ended {
+        return Err(BROKEN);
+    }
+    let text = std::str::from_utf8(&rest[digits_from..after]).map_err(|_| BROKEN)?;
+    text.parse().map_err(|_| BROKEN)
 }
 
 /// Adds what an older section lists to what newer ones already said.
@@ -75,6 +98,8 @@ impl Xref {
         let mut visited = HashSet::new();
         let mut newest: Option<(bool, Dict)> = None;
         let mut size = 0;
+        let mut history = History::default();
+        let mut loose = false;
         let mut next = Some(start);
         while let Some(offset) = next {
             if !visited.insert(offset) {
@@ -88,6 +113,8 @@ impl Xref {
                 return Err(ENCRYPTED);
             }
             size = size.max(found.size);
+            history.note(&found);
+            loose |= found.loose;
             older(&mut entries, found.entries, limits)?;
             next = found.previous;
             newest.get_or_insert((found.stream, found.trailer));
@@ -100,7 +127,9 @@ impl Xref {
         if highest.is_some_and(|(&number, _)| !numbered(number, data.len())) {
             return Err(BROKEN);
         }
-        Self::new(entries, stream, start, trailer, size)
+        let mut xref = Self::new(entries, stream, start, trailer, size)?;
+        (xref.history, xref.loose) = (history, loose);
+        Ok(xref)
     }
 
     fn new(
@@ -125,6 +154,8 @@ impl Xref {
             trailer,
             root,
             size,
+            history: History::default(),
+            loose: false,
         })
     }
 }

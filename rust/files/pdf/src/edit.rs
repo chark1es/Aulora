@@ -5,13 +5,16 @@
 use crate::Refusal;
 use crate::annot;
 use crate::highlight::{Highlight, NAME_TAKEN};
+use crate::lex::Lexer;
 use crate::limits::TOO_MUCH;
 use crate::objects::{Object, Reader};
 use crate::page::Page;
-use crate::parse::DAMAGED;
+use crate::parse::{DAMAGED, Parser};
 use crate::value::{Array, Dict, ObjectId, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
+
+const STRAY: Refusal = Refusal("the page holds something that readers take differently");
 
 /// A page's annotations as they are.
 #[derive(Default)]
@@ -37,8 +40,10 @@ pub(crate) struct Changes {
     pub next: u32,
 }
 
-struct Planner<'r, 'a> {
+struct Planner<'r, 'a, 'h> {
     reader: &'r Reader<'a>,
+    /// The names asked for; an annotation's own is kept only if it is one.
+    wanted: HashSet<&'h str>,
     /// Arrays already read, since pages may share one.
     shared: HashMap<ObjectId, Rc<Annotations>>,
     changes: Changes,
@@ -57,6 +62,7 @@ pub(crate) fn plan(
     }
     let mut planner = Planner {
         reader,
+        wanted: highlights.iter().map(|h| h.name.as_str()).collect(),
         shared: HashMap::new(),
         changes: Changes {
             objects: Vec::new(),
@@ -72,7 +78,7 @@ pub(crate) fn plan(
     Ok(planner.changes)
 }
 
-impl Planner<'_, '_> {
+impl Planner<'_, '_, '_> {
     fn number(&mut self) -> Result<ObjectId, Refusal> {
         let number = self.changes.next;
         self.changes.next = number.checked_add(1).ok_or(TOO_MUCH)?;
@@ -101,6 +107,9 @@ impl Planner<'_, '_> {
         let Value::Dict(dict) = &object.value else {
             return Err(DAMAGED);
         };
+        if object.value.strays() {
+            return Err(STRAY);
+        }
         let before = self.annotations(&object, dict)?;
         let mut added = Vec::with_capacity(wanted.len());
         for &i in wanted {
@@ -116,6 +125,8 @@ impl Planner<'_, '_> {
             added.push((i, annotation));
         }
         let body = rewrite(self.reader.source(&object), dict, &before.inner, &added);
+        // With the array inside it the page must still be one that opens.
+        Parser::new(Lexer::new(&body, 0), &self.reader.limits).item()?;
         self.put(page.id, body)?;
         self.changes.pages.push(PageChange {
             page: page.id,
@@ -139,6 +150,7 @@ impl Planner<'_, '_> {
                 }
                 let found = match self.reader.object(id)? {
                     None => Annotations::default(),
+                    Some(object) if !object.closed => return Err(STRAY),
                     Some(object) => match &object.value {
                         Value::Null => Annotations::default(),
                         Value::Array(array) => self.read(self.reader.source(&object), array)?,
@@ -156,11 +168,19 @@ impl Planner<'_, '_> {
     fn read(&self, source: &[u8], array: &Array) -> Result<Annotations, Refusal> {
         let mut names = HashSet::new();
         for item in &array.items {
+            // A direct annotation is copied into the page with the array.
+            if item.value.strays() {
+                return Err(STRAY);
+            }
             let resolved = self.reader.resolve(&item.value)?;
             if let Value::Dict(annotation) = resolved.value()
-                && let Some(Value::Text(name)) = annotation.get(b"NM")
+                && let Some(name) = annotation.get(b"NM")
+                && let Value::Text(name) = self.reader.resolve(name)?.value()
             {
-                names.insert(annot::read_text(name));
+                let name = annot::read_text(name);
+                if self.wanted.contains(name.as_str()) {
+                    names.insert(name);
+                }
             }
         }
         let inner = &source[array.span.start + 1..array.span.end - 1];

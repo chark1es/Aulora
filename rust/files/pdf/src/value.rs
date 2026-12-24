@@ -49,6 +49,20 @@ pub(crate) struct Dict {
     pub stray: bool,
 }
 
+impl Value {
+    /// Whether something was passed over here or anywhere inside. PDFium can
+    /// lose its place at it, and so miss what follows.
+    pub(crate) fn strays(&self) -> bool {
+        match self {
+            Self::Array(array) => array.items.iter().any(|item| item.value.strays()),
+            Self::Dict(dict) => dict.stray || dict.entries.iter().any(|(_, i)| i.value.strays()),
+            // Looks like a number and isn't one.
+            Self::Real(number) => number.is_nan(),
+            _ => false,
+        }
+    }
+}
+
 impl Dict {
     pub(crate) fn item(&self, key: &[u8]) -> Option<&Item> {
         let found = self.entries.iter().find(|(k, _)| k == key);

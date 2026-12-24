@@ -31,10 +31,10 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             input: 100 << 20,
-            stream: 64 << 20,
-            inflated: 256 << 20,
+            stream: 32 << 20,
+            inflated: 64 << 20,
             depth: 100,
-            values: 2_000_000,
+            values: 500_000,
             objects: 1_000_000,
             pages: 200_000,
             tree_depth: 256,
@@ -51,6 +51,13 @@ pub(crate) const TOO_MUCH: Refusal = Refusal("the file is too complex to edit");
 /// What one call has used. Bytes parsed are counted as well as bytes inflated,
 /// so that objects which overlap can't be read over and over.
 pub(crate) struct Budget {
+    /// Entries and subsections of the cross-reference, which the file can
+    /// list over and over in next to no bytes.
+    records: Cell<u64>,
+    most_records: u64,
+    /// Entries of object stream headers, in all of them together.
+    headers: Cell<u64>,
+    most_headers: u64,
     parsed: Cell<u64>,
     inflated: Cell<u64>,
     most_parsed: u64,
@@ -63,10 +70,33 @@ impl Budget {
             .saturating_mul(2)
             .saturating_add(16 << 20);
         Self {
+            headers: Cell::new(0),
+            most_headers: limits.objects as u64,
+            records: Cell::new(0),
+            most_records: (limits.objects as u64).saturating_mul(4),
             parsed: Cell::new(0),
             inflated: Cell::new(0),
             most_parsed,
         }
+    }
+
+    pub(crate) fn record(&self) -> Result<(), Refusal> {
+        let used = self.records.get() + 1;
+        self.records.set(used);
+        if used > self.most_records {
+            return Err(TOO_MUCH);
+        }
+        Ok(())
+    }
+
+    /// A stream header of `count` entries, before any of it is read.
+    pub(crate) fn header(&self, count: u64) -> Result<(), Refusal> {
+        let used = self.headers.get().saturating_add(count);
+        self.headers.set(used);
+        if used > self.most_headers {
+            return Err(TOO_MUCH);
+        }
+        Ok(())
     }
 
     pub(crate) fn reset(&self) {

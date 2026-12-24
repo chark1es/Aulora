@@ -5,10 +5,11 @@ use crate::Refusal;
 use crate::limits::TOO_MUCH;
 use crate::objects::Reader;
 use crate::page::{Page, Rect};
+use crate::parents::Parents;
 use crate::value::{Dict, ObjectId, Value};
 use std::collections::HashSet;
 
-const TREE: Refusal = Refusal("the file's page tree is damaged or ambiguous");
+pub(crate) const TREE: Refusal = Refusal("the file's page tree is damaged or ambiguous");
 const SIZE: Refusal = Refusal("a page's size or rotation can't be read");
 
 /// The attributes a page may take from the nodes above it.
@@ -20,6 +21,10 @@ struct Inherited {
 }
 
 struct Node {
+    id: ObjectId,
+    /// Whether this node or one above could be seen otherwise through
+    /// `/Parent`.
+    doubtful: bool,
     kids: std::vec::IntoIter<ObjectId>,
     passed_on: Inherited,
     declared: u64,
@@ -27,29 +32,46 @@ struct Node {
 }
 
 pub(crate) fn pages(reader: &Reader, root: ObjectId) -> Result<Vec<Page>, Refusal> {
-    let mut pages = Vec::new();
+    let mut walk = Walk {
+        reader,
+        pages: Vec::new(),
+        parents: Parents::default(),
+        listed: 0,
+    };
     let mut visited = HashSet::new();
     let mut open: Vec<Node> = Vec::new();
-    let mut next = Some((root, Inherited::default()));
+    let top = Place {
+        listing: None,
+        inherited: Inherited::default(),
+        doubtful: false,
+    };
+    let mut next = Some((root, top));
     loop {
-        if let Some((id, inherited)) = next.take() {
+        if let Some((id, place)) = next.take() {
             // A second visit is a loop, or one page standing in two places.
             if !visited.insert(id) {
                 return Err(TREE);
             }
-            if let Some(node) = enter(reader, id, inherited, &mut pages)? {
+            if let Some(node) = walk.enter(id, place)? {
                 open.push(node);
             }
-            if open.len() > reader.limits.tree_depth || pages.len() > reader.limits.pages {
+            if open.len() > reader.limits.tree_depth || walk.pages.len() > reader.limits.pages {
                 return Err(TOO_MUCH);
             }
         }
         let Some(node) = open.last_mut() else {
-            return Ok(pages);
+            return Ok(walk.pages);
         };
         match node.kids.next() {
-            Some(kid) => next = Some((kid, node.passed_on)),
-            None if node.declared == (pages.len() - node.before) as u64 => {
+            Some(kid) => {
+                let place = Place {
+                    listing: Some(node.id),
+                    inherited: node.passed_on,
+                    doubtful: node.doubtful,
+                };
+                next = Some((kid, place));
+            }
+            None if node.declared == (walk.pages.len() - node.before) as u64 => {
                 open.pop();
             }
             None => return Err(TREE),
@@ -57,44 +79,86 @@ pub(crate) fn pages(reader: &Reader, root: ObjectId) -> Result<Vec<Page>, Refusa
     }
 }
 
-/// Reads one node: a page is added to `pages`, a branch is returned.
-fn enter(
-    reader: &Reader,
-    id: ObjectId,
-    mut inherited: Inherited,
-    pages: &mut Vec<Page>,
-) -> Result<Option<Node>, Refusal> {
-    let object = reader.object(id)?.ok_or(TREE)?;
-    let dict = match &object.value {
-        Value::Dict(dict) if dict.sound() && !object.is_stream => dict,
-        _ => return Err(TREE),
+struct Walk<'r, 'a> {
+    reader: &'r Reader<'a>,
+    pages: Vec<Page>,
+    parents: Parents,
+    /// Kids named in all the nodes entered.
+    listed: usize,
+}
+
+/// Where a node hangs: the node listing it, and what it was handed down.
+#[derive(Clone, Copy)]
+struct Place {
+    listing: Option<ObjectId>,
+    inherited: Inherited,
+    doubtful: bool,
+}
+
+/// Whether PDFium, which goes up through `/Parent` and stops at a null, might
+/// not take what the walk down takes.
+fn doubtful(reader: &Reader, dict: &Dict, listing: Option<ObjectId>) -> Result<bool, Refusal> {
+    let parent = match dict.get(b"Parent") {
+        None | Some(Value::Null) => None,
+        Some(&Value::Ref(parent)) => Some(parent),
+        Some(_) => return Err(TREE),
     };
-    if let Some(found) = rect(reader, dict, b"MediaBox")? {
-        inherited.media = Some(found);
-    }
-    if let Some(found) = rect(reader, dict, b"CropBox")? {
-        inherited.crop = Some(found);
-    }
-    if let Some(found) = number(reader, dict.get(b"Rotate"))? {
-        inherited.rotate = Some(whole(found)?);
-    }
-    let kind = dict.name(b"Type");
-    let Some(kids) = dict.get(b"Kids") else {
-        if kind.is_some_and(|kind| kind != b"Page") {
+    let unusable = rect(reader, dict, b"MediaBox")?.is_none() && dict.has(b"MediaBox")
+        || rect(reader, dict, b"CropBox")?.is_none() && dict.has(b"CropBox")
+        || number(reader, dict.get(b"Rotate"))?.is_none() && dict.has(b"Rotate");
+    Ok(parent != listing || unusable)
+}
+
+impl Walk<'_, '_> {
+    /// Reads one node: a page is added to the pages, a branch is returned.
+    fn enter(&mut self, id: ObjectId, place: Place) -> Result<Option<Node>, Refusal> {
+        let reader = self.reader;
+        let mut inherited = place.inherited;
+        let object = reader.object(id)?.ok_or(TREE)?;
+        let dict = match &object.value {
+            Value::Dict(dict) if dict.sound() && !object.is_stream && object.closed => dict,
+            _ => return Err(TREE),
+        };
+        if let Some(found) = rect(reader, dict, b"MediaBox")? {
+            inherited.media = Some(found);
+        }
+        if let Some(found) = rect(reader, dict, b"CropBox")? {
+            inherited.crop = Some(found);
+        }
+        if let Some(found) = number(reader, dict.get(b"Rotate"))? {
+            inherited.rotate = Some(whole(found)?);
+        }
+        let doubtful = place.doubtful || doubtful(reader, dict, place.listing)?;
+        let kind = dict.name(b"Type");
+        let Some(kids) = dict.get(b"Kids") else {
+            if kind.is_some_and(|kind| kind != b"Page") {
+                return Err(TREE);
+            }
+            let page = leaf(reader, id, dict, inherited, self.pages.len())?;
+            if doubtful && !self.parents.agree(reader, &page)? {
+                return Err(TREE);
+            }
+            self.pages.push(page);
+            return Ok(None);
+        };
+        if kind == Some(b"Page") {
             return Err(TREE);
         }
-        pages.push(leaf(reader, id, dict, inherited, pages.len())?);
-        return Ok(None);
-    };
-    if kind == Some(b"Page") {
-        return Err(TREE);
+        let kids = references(reader, kids)?;
+        // Each must be a node of its own, and they wait in memory until then.
+        self.listed += kids.len();
+        if self.listed > reader.limits.objects {
+            return Err(TOO_MUCH);
+        }
+        Ok(Some(Node {
+            id,
+            doubtful,
+            kids: kids.into_iter(),
+            passed_on: inherited,
+            declared: dict.count(b"Count").ok_or(TREE)?,
+            before: self.pages.len(),
+        }))
     }
-    Ok(Some(Node {
-        kids: references(reader, kids)?.into_iter(),
-        passed_on: inherited,
-        declared: dict.count(b"Count").ok_or(TREE)?,
-        before: pages.len(),
-    }))
 }
 
 fn references(reader: &Reader, kids: &Value) -> Result<Vec<ObjectId>, Refusal> {
@@ -158,7 +222,7 @@ fn number(reader: &Reader, value: Option<&Value>) -> Result<Option<f64>, Refusal
     (number.abs() < 1e7).then_some(Some(number)).ok_or(SIZE)
 }
 
-fn rect(reader: &Reader, dict: &Dict, key: &[u8]) -> Result<Option<Rect>, Refusal> {
+pub(crate) fn rect(reader: &Reader, dict: &Dict, key: &[u8]) -> Result<Option<Rect>, Refusal> {
     let Some(value) = dict.get(key) else {
         return Ok(None);
     };

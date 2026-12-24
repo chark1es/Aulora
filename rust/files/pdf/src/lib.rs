@@ -8,11 +8,14 @@ mod checks;
 mod edit;
 mod filter;
 mod highlight;
+mod history;
 mod lex;
 mod limits;
 mod objects;
 mod page;
+mod parents;
 mod parse;
+mod scan;
 mod section;
 mod tree;
 mod update;
@@ -77,7 +80,7 @@ impl<'a> Document<'a> {
             let object = reader.object(reader.xref.root)?;
             let object = object.ok_or(parse::DAMAGED)?;
             let catalog = match &object.value {
-                Value::Dict(catalog) if unambiguous(catalog) => catalog,
+                Value::Dict(catalog) if unambiguous(catalog) && object.closed => catalog,
                 _ => return Err(parse::DAMAGED),
             };
             checks::catalog(&reader, catalog)?;
@@ -113,6 +116,11 @@ impl<'a> Document<'a> {
         let mut changes = changes;
         let objects = std::mem::take(&mut changes.objects);
         let written = update::append(&self.reader, objects, changes.next)?;
+        // With the trailer copied into it.
+        let appended = (written.bytes.len() - self.reader.data.len()) as u64;
+        if appended > self.reader.limits.appended {
+            return Err(limits::TOO_MUCH);
+        }
         let replaced: Vec<ObjectId> = changes.pages.iter().map(|p| p.page).collect();
         let mut added = changes.added.clone();
         added.extend(written.xref_object);

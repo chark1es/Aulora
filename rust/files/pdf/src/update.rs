@@ -42,7 +42,11 @@ pub(crate) fn append(
     mut objects: Vec<(ObjectId, Vec<u8>)>,
     size: u32,
 ) -> Result<Written, Refusal> {
-    let mut bytes = reader.data.to_vec();
+    // Room for all of it at once, so that nothing is held twice as it grows.
+    let added: usize = objects.iter().map(|(_, body)| body.len() + 64).sum();
+    let trailer = reader.xref.trailer.span.len();
+    let mut bytes = Vec::with_capacity(reader.data.len() + added + trailer + 4096);
+    bytes.extend_from_slice(reader.data);
     if !matches!(bytes.last(), Some(b'\n' | b'\r')) {
         bytes.push(b'\n');
     }

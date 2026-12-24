@@ -38,9 +38,14 @@ pub(crate) fn decode(
         return Err(TOO_MUCH);
     }
     budget.inflate(data.len());
+    let mut data = data;
+    data.shrink_to_fit();
     match single(dict, b"DecodeParms")? {
         None | Some(Value::Null) => Ok(data),
-        Some(Value::Dict(parms)) => unpredict(parms, data),
+        Some(Value::Dict(parms)) => unpredict(parms, data).map(|mut out| {
+            out.shrink_to_fit();
+            out
+        }),
         Some(_) => Err(UNSUPPORTED),
     }
 }

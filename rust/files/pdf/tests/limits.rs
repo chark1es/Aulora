@@ -249,3 +249,51 @@ fn a_file_of_a_hundred_thousand_pages() {
         assert_eq!(open(&done.bytes).pages().len(), 100_000);
     }
 }
+
+/// The page takes its array into itself, and the two together may be more than
+/// one object is allowed, though neither is alone.
+#[test]
+fn a_page_that_would_become_too_large_is_refused_as_such() {
+    let sheet = Sheet {
+        extra: "/Annots 30 0 R".into(),
+        ..Sheet::default()
+    };
+    let mut made = file(&[sheet]);
+    made.set(30, format!("[{}]", "null ".repeat(60)));
+    let bytes = made.build(Form::Table);
+    let limits = Limits {
+        values: 70,
+        ..Limits::default()
+    };
+    let document = Document::open(&bytes, limits).unwrap();
+    let asked = [highlight(0, LINE, "a")];
+    let why = document.highlight(&seen(&document), &asked).unwrap_err();
+    assert_eq!(why.0, TOO_MUCH);
+}
+
+/// Kids, fields and what a scan finds wait in memory, so none may outnumber
+/// the objects a file may list.
+#[test]
+fn what_waits_to_be_read_is_bounded_by_the_objects() {
+    let limits = Limits {
+        objects: 20,
+        ..Limits::default()
+    };
+    let many: String = (100..130).map(|n| format!("{n} 0 R ")).collect();
+    let mut kids = file(&[Sheet::default()]);
+    kids.set(
+        PAGES,
+        format!("<< /Type /Pages /Kids [{many}] /Count 30 >>"),
+    );
+    let mut fields = file(&[Sheet::default()]);
+    fields.add(1, &format!("/AcroForm << /Fields [{many}] >>"));
+    for made in [kids, fields] {
+        assert_eq!(under(&made.build(Form::Table), limits), Some(TOO_MUCH));
+    }
+    // A loose table, and definitions that only reading through would find.
+    let mut loose = fixtures::shortened(&file(&[Sheet::default()]).build(Form::Table));
+    for number in 100..130 {
+        loose.extend(format!("{number} 0 obj\nnull\nendobj\n").bytes());
+    }
+    assert_eq!(under(&loose, limits), Some(TOO_MUCH));
+}

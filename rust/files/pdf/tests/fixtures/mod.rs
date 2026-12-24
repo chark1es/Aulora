@@ -285,3 +285,94 @@ pub fn flushed() -> Vec<u8> {
     out.extend(format!("\nendstream\nendobj\nstartxref\n{at}\n%%EOF\n").bytes());
     out
 }
+
+/// Where the last `startxref` says the newest section is.
+pub fn newest(bytes: &[u8]) -> usize {
+    let at = bytes.windows(9).rposition(|w| w == b"startxref").unwrap();
+    let rest = bytes[at + 9..].split(|b| !b.is_ascii_digit());
+    let digits = rest.into_iter().find(|d| !d.is_empty()).unwrap();
+    std::str::from_utf8(digits).unwrap().parse().unwrap()
+}
+
+/// An update of its own: `objects` written and listed, and `entries` listed as
+/// given, each a number and its line.
+pub fn amend(base: &[u8], objects: &[(u32, u16, &str)], entries: &[(u32, &str)]) -> Vec<u8> {
+    let mut out = base.to_vec();
+    let mut table = String::from("xref\n");
+    for &(number, generation, body) in objects {
+        table += &format!("{number} 1\n{:010} {generation:05} n \n", out.len());
+        out.extend(format!("{number} {generation} obj\n{body}\nendobj\n").bytes());
+    }
+    for (number, line) in entries {
+        table += &format!("{number} 1\n{line}\n");
+    }
+    let at = out.len();
+    out.extend(table.bytes());
+    let previous = newest(base);
+    let trailer = format!("trailer\n<< /Size 60 /Root 1 0 R /Prev {previous} >>\n");
+    out.extend(trailer.bytes());
+    out.extend(format!("startxref\n{at}\n%%EOF\n").bytes());
+    out
+}
+
+/// A stream section over `base` that says each number of `held` is in a stream.
+pub fn packing(base: &[u8], number: u32, held: &[(u32, u32, u16)]) -> Vec<u8> {
+    let mut out = base.to_vec();
+    let at = out.len();
+    let previous = newest(base);
+    let mut index = String::new();
+    let mut rows = Vec::new();
+    for &(object, stream, place) in held {
+        index += &format!("{object} 1 ");
+        rows.push(2u8);
+        rows.extend(stream.to_be_bytes());
+        rows.extend(place.to_be_bytes());
+    }
+    let head = format!(
+        "{number} 0 obj\n<< /Type /XRef /Size {} /W [1 4 2] /Index [{index}] /Root 1 0 R \
+         /Prev {previous} /Length {} >>\nstream\n",
+        number + 1,
+        rows.len()
+    );
+    out.extend(head.bytes());
+    out.extend(rows);
+    out.extend(format!("\nendstream\nendobj\nstartxref\n{at}\n%%EOF\n").bytes());
+    out
+}
+
+/// `count` object streams that each list `entries` objects in their header,
+/// of which the cross-reference places one.
+pub fn long_headers(count: u32, entries: usize) -> Vec<u8> {
+    let mut made = document::file(&[document::Sheet::default()]);
+    let mut held = Vec::new();
+    for i in 0..count {
+        let head = format!("{} 0 {}", 30 + i, "99 0 ".repeat(entries - 1));
+        let data = deflate(format!("{head}null").as_bytes());
+        let entries = format!(
+            "/Type /ObjStm /N {entries} /First {} /Filter /FlateDecode",
+            head.len()
+        );
+        made.stream(10 + i, &entries, &data);
+        held.push((30 + i, 10 + i, 0));
+    }
+    packing(&made.build(Form::Table), 60, &held)
+}
+
+/// The table's entries without the blank that makes each 20 bytes, which
+/// PDFium can't use: it finds the objects by scanning instead.
+pub fn shortened(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (i, &byte) in bytes.iter().enumerate() {
+        let entry_end = byte == b' '
+            && bytes.get(i + 1) == Some(&b'\n')
+            && matches!(bytes.get(i.wrapping_sub(1)), Some(b'n' | b'f'));
+        if !entry_end {
+            out.push(byte);
+        }
+    }
+    let at = out.windows(6).rposition(|w| w == b"\nxref\n").unwrap() + 1;
+    let tail = out.windows(10).rposition(|w| w == b"startxref\n").unwrap();
+    out.truncate(tail);
+    out.extend(format!("startxref\n{at}\n%%EOF\n").bytes());
+    out
+}
