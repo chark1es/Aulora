@@ -197,7 +197,18 @@ def all_text(document, kind, scratch):
         )
     target = uno.systemPathToFileUrl(scratch)
     document.storeToURL(target, properties(FilterName="Text (encoded)", FilterOptions="UTF8"))
-    return pathlib.Path(scratch).read_text(encoding="utf-8-sig", errors="replace")
+    exported = pathlib.Path(scratch).read_text(encoding="utf-8-sig", errors="replace")
+    return exported + table_text(document)
+
+
+def table_text(document):
+    """The export leaves some table cells out, so they are read as well."""
+    tables = document.TextTables
+    found = []
+    for index in range(tables.Count):
+        table = tables.getByIndex(index)
+        found.extend(table.getCellByName(n).getString() for n in table.CellNames)
+    return "\n".join(found)
 
 
 def text_of(desktop, path, kind, folder):

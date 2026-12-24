@@ -485,7 +485,9 @@ The scripts beside [`run.sh`](documents/oracle/run.sh) share no code with the ed
   bounded memory, CPU, processes and time. It recalculates each workbook and
   reports any formula that kept a stored result which no longer matches.
 
-The image is a third party's and is used only to test; nothing ships it.
+The recalculation check looks at formula cells only, up to 200,000 a workbook,
+and judges by LibreOffice's evaluation. The image is a third party's and is used
+only to test; nothing ships it.
 
 To run them on the M0d edits:
 
@@ -512,6 +514,18 @@ the first target that takes an edit, and runs `compare.py`. `run.sh` then takes
 the same directory.
 
 CORPUS_RESULT
+
+### Not covered
+
+- PDF editing.
+- Word, Excel and PowerPoint have not opened any output.
+- Adding or removing paragraphs, runs, rows, columns, sheets or slides, and any
+  formatting change.
+- Text boxes, headers, footers, notes, comments, slide notes, layouts, masters.
+- Excel's data validation is not enforced, and ranges a protected sheet lets
+  some users edit are treated as locked.
+- Table calculated columns are not filled down into a cell that is set.
+- Stale charts and pivot caches are reported, not refreshed.
 
 ### Invariants
 
