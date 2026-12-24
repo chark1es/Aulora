@@ -513,7 +513,28 @@ For each accepted Office file it checks that no edit returns the same bytes, set
 the first target that takes an edit, and runs `compare.py`. `run.sh` then takes
 the same directory.
 
-CORPUS_RESULT
+On the same 1,822 files, 596 Office files pass the type check: 163 Word, 91
+PowerPoint and 342 Excel. No edit returned the same bytes for every one. 501
+took an automatic edit and passed `compare.py`, and 55 had nothing to edit: no
+text in any addressable paragraph. LibreOffice found the new text in every
+edited document and presentation, and no workbook formula that kept a stale
+result, apart from files it also fails on unedited.
+
+The other 40 were refused:
+
+| Reason | Word | PowerPoint | Excel | What they are |
+| --- | --- | --- | --- | --- |
+| Digitally signed | 8 | 3 | 2 | Signed samples |
+| Document protected | 8 | | | Protection enforced in settings |
+| Tracked changes switched on | 5 | | | |
+| Protected sheet, locked cell | | | 3 | Every editable cell is locked |
+| Table header | | | 1 | The only cells are a table's headers |
+| DTD | 1 | | 3 | Entity-expansion and external-entity attacks |
+| Nesting too deep | 1 | | | 5,000 tables inside one another |
+| Entry names read two ways | 1 | | | A Unicode path field renames the main part |
+| Cells out of order | | | 2 | Cells addressed `A0` and `B` |
+| Unreadable workbook | | | 1 | A pre-release Excel namespace |
+| Damaged part | | | 1 | A fuzzer case with a bad checksum |
 
 ### Not covered
 
