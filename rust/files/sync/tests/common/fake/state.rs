@@ -135,6 +135,9 @@ pub struct Entry {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Grant {
     pub files: BTreeSet<String>,
+    /// Those it could reach once. Its log shows them as removed, whatever
+    /// happens to them since (fact R).
+    pub lost: BTreeSet<String>,
     pub revoked: bool,
 }
 

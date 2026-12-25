@@ -417,12 +417,13 @@ pub async fn matched(world: &World) -> Check {
 }
 
 /// Everything behind a failure, when one seed is replayed.
-async fn dump(world: &World) {
+pub async fn dump(world: &World) {
     for write in world.fake.state().history.iter() {
         eprintln!("write {write:?}");
     }
     eprintln!("disclosed {:?}", world.fake.state().disclosed);
     eprintln!("now {}", world.clock.now());
+    eprintln!("logs {:?}", world.fake.state().logs);
     for query in [
         "SELECT concat_ws(' ', seq, source, revision_id, md5, version, operation, at)
          FROM drive_observations WHERE link_id=$1 ORDER BY seq",

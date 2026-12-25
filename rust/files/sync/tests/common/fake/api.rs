@@ -2,7 +2,7 @@
 
 use super::{
     Effect, Failure, Fake, Kind, Side,
-    state::{Entry, File, State},
+    state::{Entry, File, Grant, State},
 };
 use aulora_sync::{
     Call, Change, ChangePage, ChangesQuery, Chunk, Drive, DriveError, Head, Metadata, Reply,
@@ -194,13 +194,14 @@ impl Fake {
         if from < state.oldest_token {
             return Err(DriveError::PageExpired);
         }
-        let visible = &state.grants[&call.grant].files;
+        let grant = &state.grants[&call.grant];
+        let seen = |file: &String| grant.files.contains(file) || grant.lost.contains(file);
         let (shown, after) = state.shown(log, self.clock.now());
         let entries: Vec<_> = shown
             .into_iter()
-            .filter(|e| e.seq >= from && (e.removed || visible.contains(&e.file)))
+            .filter(|e| e.seq >= from && (e.removed || seen(&e.file)))
             .collect();
-        let (changes, next, new_start) = page_of(&state, log, &entries, after);
+        let (changes, next, new_start) = page_of(&state, grant, log, &entries, after);
         drop(state);
         let page = ChangePage {
             changes,
@@ -229,15 +230,16 @@ impl Fake {
 }
 
 /// One page of a log's entries, with the token that continues it.
-fn page_of(state: &State, log: &str, entries: &[&Entry], after: u64) -> Page {
+fn page_of(state: &State, grant: &Grant, log: &str, entries: &[&Entry], after: u64) -> Page {
     let size = state.page_size.max(1);
     let changes: Vec<Change> = entries
         .iter()
         .take(size)
-        .map(|e| Change {
+        .map(|e| (e, e.removed || grant.lost.contains(&e.file)))
+        .map(|(e, removed)| Change {
             file_id: e.file.clone(),
-            removed: e.removed,
-            head: match (e.removed, state.changes_show_past) {
+            removed,
+            head: match (removed, state.changes_show_past) {
                 (true, _) => None,
                 (false, true) => e.then.clone(),
                 (false, false) => Some(state.files[&e.file].head()),

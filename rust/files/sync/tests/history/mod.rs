@@ -198,6 +198,9 @@ pub async fn settled(world: &World) -> Result<(), String> {
         let drive = world.fake.head_bytes(&world.drive_file);
         let aulora = world.head_bytes().await;
         if drive != aulora || world.bytes(status.revision).await != aulora {
+            if std::env::var("SIM_SEED").is_ok() {
+                check::dump(world).await;
+            }
             return Err(format!(
                 "idle, active and silent, but Drive and Aulora differ: {status:?}"
             ));

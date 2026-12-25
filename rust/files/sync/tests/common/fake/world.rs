@@ -65,9 +65,11 @@ impl Fake {
         let mut state = self.state();
         let grant = state.grants.entry(grant.into()).or_insert_with(|| Grant {
             files: Default::default(),
+            lost: Default::default(),
             revoked: false,
         });
         grant.files.insert(file.into());
+        grant.lost.remove(file);
     }
 
     /// Another user's content write. Returns the new revision's ID.
@@ -191,7 +193,9 @@ impl Fake {
     /// Unshared or deleted: the grant no longer reaches it.
     pub fn remove(&self, file: &str) {
         for grant in self.state().grants.values_mut() {
-            grant.files.remove(file);
+            if grant.files.remove(file) {
+                grant.lost.insert(file.into());
+            }
         }
         self.changed(file, true);
     }
