@@ -37,10 +37,13 @@ From building [the PDF editor](files/README.md#pdf-highlights). Not built.
 
 The [sync engine](files/sync/README.md) has run only against its fake.
 
-- Slices 3b and 4 still owe what it records as `interval`, `inspection`,
-  `retired_inspection`, `retirement` and `delivery`. Until then a link with any
-  of them stops pushing, so a Drive user who edits twice between pulls will
-  block a recently pushed link at retirement.
+- Slices 3b and 4 still owe what it records as `revision`, `interval`,
+  `inspection`, `retired_inspection` and `delivery`. Until then an `interval`,
+  `inspection` or `delivery` stops pushes. A `revision` stops them only while it
+  may be newer than the common pair. Drive purges unpinned revisions after 30
+  days, so an owed one is captured in time only once 3b exists.
+- A revision whose time is not before the pair's, on a file whose version never
+  moves again, blocks its link until 3b offers a review.
 - No `Drive` adapter for Google exists.
 - Review and acknowledgement of a G8, linking an existing Aulora file, private
   and workspace link approval, and disconnect are not built.
