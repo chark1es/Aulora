@@ -18,8 +18,6 @@ pub struct Unheld {
 /// An owed item of a revision's own.
 #[derive(Clone, Copy, Debug)]
 pub struct Item {
-    /// The newest file version known when it was opened.
-    pub since: i64,
     /// A pull has run since, and left the revision behind.
     pub settled: bool,
 }
@@ -56,19 +54,18 @@ pub fn older(revision: &Unheld, base: &Base, windows: &[Window]) -> bool {
 }
 
 /// Whether a revision that a pull left behind may be newer than the pair, so
-/// that a push would go over it knowingly. Time only raises the doubt. A head
-/// read at a higher version that names another revision ends it.
-pub fn doubtful(revision: &Unheld, item: Item, base: &Base, newest: Option<(i64, &str)>) -> bool {
+/// that a push would go over it knowingly. Time only raises the doubt. For one
+/// that was head, a later head that is another ends it. One that was only listed
+/// has no version to compare, so no head read says anything about it: the read
+/// may be stale, whatever its version.
+pub fn doubtful(revision: &Unheld, base: &Base, newest: Option<(i64, &str)>) -> bool {
     if before(revision.modified.as_deref(), base.modified.as_deref()) {
         return false;
     }
-    let since = revision
-        .versions
-        .iter()
-        .copied()
-        .max()
-        .unwrap_or(item.since);
-    !newest.is_some_and(|(version, head)| version > since && head != revision.id)
+    let Some(last) = revision.versions.iter().max() else {
+        return true;
+    };
+    !newest.is_some_and(|(version, head)| version > *last && head != revision.id)
 }
 
 /// Whether one RFC 3339 time is known to come before another.

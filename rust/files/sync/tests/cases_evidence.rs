@@ -361,10 +361,11 @@ async fn listed_only(world: &World, time: &str) -> String {
     let old = world.fake.edit_timed(&world.drive_file, &pdf(X), time);
     let mut state = world.fake.state();
     let file = state.files.get_mut(&world.drive_file).unwrap();
-    // As it would be had the edit come before P.
-    file.revisions.swap(0, 1);
-    file.past.truncate(1);
-    file.version = file.past[0].1;
+    // As it would be had the edit come before the head.
+    let last = file.revisions.len() - 1;
+    file.revisions.swap(last - 1, last);
+    file.past.pop();
+    file.version = file.past.last().unwrap().1;
     state.logs.clear();
     old
 }
@@ -422,9 +423,9 @@ both!(
 );
 
 // push -> pull -> push ends: the pull settles what stopped the push, for good
-// if time puts it before the pair, else until the head is seen at a new version.
+// if time puts it before the pair, else until it or something later is imported.
 both!(
-    r12_a_listed_revision_with_a_later_time_blocks_until_a_newer_head,
+    r12_a_listed_revision_with_a_later_time_blocks_whatever_the_version,
     |shared| {
         let world = World::single(shared).await;
         let extra = listed_only(&world, "2099-12-31T23:59:59.999Z").await;
@@ -433,12 +434,60 @@ both!(
         assert_eq!(status.state, LinkState::Blocked, "{status:?}");
         assert_eq!(world.fake.calls(Kind::Final), 0);
         assert!(owed_by_name(&world, &extra).await);
-        // Any change moves the version, and the head is still P.
+        // Any change moves the version. The read that names P may still be stale.
         world.fake.touch(&world.drive_file);
         world.sync().await;
         let status = world.status().await;
-        assert_eq!((status.state, status.revision), (LinkState::Active, save));
+        assert_eq!(status.state, LinkState::Blocked, "{status:?}");
+        assert_ne!(status.revision, save);
+    }
+);
+
+both!(
+    r12_a_later_save_in_drive_lifts_the_block_and_leaves_it_owed,
+    |shared| {
+        let world = World::single(shared).await;
+        world.push(U).await;
+        let soon = rfc3339(world.clock.now() + MINUTE);
+        let extra = listed_only(&world, &soon).await;
+        world.clock.advance(61 * MINUTE);
+        world.sync().await;
+        assert_eq!(world.status().await.state, LinkState::Blocked);
+        world.fake.edit(&world.drive_file, &pdf("synthetic-later"));
+        world.sync().await;
+        let next = world.push("synthetic-U2").await;
+        let status = world.status().await;
+        assert_eq!((status.state, status.revision), (LinkState::Active, next));
         assert!(owed_by_name(&world, &extra).await, "still owed");
+    }
+);
+
+// A rename moves the version just before the edit, and every head read since is
+// one change behind: P, at a version nobody had seen when the edit was listed.
+both!(
+    r12_a_stale_read_at_a_higher_version_does_not_clear_a_listed_edit,
+    |shared| {
+        let world = World::single(shared).await;
+        world.fake.state().changes_lag_ms = 30 * MINUTE;
+        let file = world.drive_file.clone();
+        world.when(Kind::List, Side::Before, move |fake| {
+            fake.touch(&file);
+            fake.edit(&file, &pdf(X));
+            for _ in 0..60 {
+                fake.fault(Kind::Head, 0, Effect::Stale(1));
+            }
+        });
+        world.push(U).await;
+        let edit = world.fake.revisions_of(&world.drive_file)[1].clone();
+        assert_eq!(world.fake.calls(Kind::Final), 0, "Drive's head is the edit");
+        let status = world.status().await;
+        assert_eq!(status.state, LinkState::Blocked, "{status:?}");
+        world.fake.state().faults.clear();
+        world.fake.settle();
+        world.clock.advance(61 * MINUTE);
+        world.sync().await;
+        assert!(imported(&world, &edit).await, "{:?}", world.status().await);
+        world.check().await;
     }
 );
 

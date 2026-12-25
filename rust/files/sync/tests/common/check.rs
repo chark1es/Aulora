@@ -229,6 +229,14 @@ fn truth(world: &World) -> (Vec<Write>, BTreeSet<String>) {
     (own.cloned().collect(), state.disclosed.clone())
 }
 
+/// When Drive says a revision was made. The fake writes every time in one form.
+fn time_of(world: &World, revision: &str) -> String {
+    let state = world.fake.state();
+    let revisions = &state.files[&world.drive_file].revisions;
+    let found = revisions.iter().find(|r| r.id == revision);
+    found.expect("a revision of the file").modified.clone()
+}
+
 async fn nothing_lost(world: &World, records: &Records) -> Check {
     let (history, disclosed) = truth(world);
     for (at, write) in history.iter().enumerate() {
@@ -261,6 +269,21 @@ async fn nothing_lost(world: &World, records: &Records) -> Check {
                 write.revision,
                 records.heard(&other.revision, session)
             );
+            // Known before the chunk left, and not known to be older than P: a
+            // record is no excuse for going over it.
+            let known = records.first_seen.get(&other.revision);
+            if known.is_some_and(|(seq, _)| *seq <= session.floor_seq) {
+                let (p, x) = (time_of(world, &base), time_of(world, &other.revision));
+                if x >= p && std::env::var("SIM_SEED").is_ok() {
+                    dump(world).await;
+                }
+                ensure!(
+                    x < p,
+                    "{} was known to be no older than {base}, and {} went over it",
+                    other.revision,
+                    write.revision
+                );
+            }
         }
     }
     Ok(())
@@ -432,7 +455,7 @@ pub async fn dump(world: &World) {
          FROM drive_pushes WHERE link_id=$1",
         "SELECT concat_ws(' ', id, state, operation, md5, boundary_drive_revision, floor_seq, retired)
          FROM drive_sessions WHERE link_id=$1",
-        "SELECT concat_ws(' ', kind, subject, detail, at, closed_at, since_version, settled)
+        "SELECT concat_ws(' ', kind, subject, detail, at, closed_at, settled)
          FROM drive_owed WHERE link_id=$1",
         "SELECT concat_ws(' ', state, reason, at, closed_at) FROM drive_halts WHERE link_id=$1",
         "SELECT concat_ws(' ', reason, detail, operation) FROM drive_gaps WHERE link_id=$1",

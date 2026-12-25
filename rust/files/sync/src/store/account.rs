@@ -29,14 +29,14 @@ impl Facts {
     }
 }
 
-type UnheldRow = (String, Vec<i64>, Option<String>, Option<i64>, Option<bool>);
+type UnheldRow = (String, Vec<i64>, Option<String>, Option<bool>);
 
 async fn facts(db: &mut PgConnection, link: &str) -> Result<Facts, Error> {
     let unheld = sqlx::query_as::<_, UnheldRow>(
         "SELECT r.revision_id,
            ARRAY(SELECT DISTINCT o.version FROM drive_observations o WHERE o.link_id=$1
              AND o.revision_id=r.revision_id AND o.version IS NOT NULL),
-           r.modified_time, w.since_version, w.settled
+           r.modified_time, w.settled
          FROM drive_revisions r LEFT JOIN drive_owed w ON w.link_id=$1 AND w.kind='revision'
            AND w.subject=r.revision_id AND w.closed_at IS NULL
          WHERE r.link_id=$1 AND r.imported IS NULL AND r.attributed_to IS NULL
@@ -74,13 +74,12 @@ async fn facts(db: &mut PgConnection, link: &str) -> Result<Facts, Error> {
     })
 }
 
-fn unheld_of((id, versions, modified, since, settled): UnheldRow) -> Unheld {
-    let item = since.zip(settled);
+fn unheld_of((id, versions, modified, settled): UnheldRow) -> Unheld {
     Unheld {
         id,
         versions,
         modified,
-        item: item.map(|(since, settled)| Item { since, settled }),
+        item: settled.map(|settled| Item { settled }),
     }
 }
 
@@ -95,12 +94,9 @@ pub(crate) async fn account(db: &mut PgConnection, link: &str, at: i64) -> Resul
     for revision in &facts.unheld {
         match (facts.explained(revision), revision.item) {
             (true, Some(_)) => close_item(db, link, &revision.id, at).await?,
-            (false, None) => {
-                let since = newest.map_or(facts.base.version, |(version, _)| version);
-                open_item(db, link, revision, since, at).await?;
-            }
+            (false, None) => open_item(db, link, revision, at).await?,
             (false, Some(item)) if item.settled => {
-                doubt |= account::doubtful(revision, item, &facts.base, newest);
+                doubt |= account::doubtful(revision, &facts.base, newest);
             }
             _ => {}
         }
@@ -180,7 +176,7 @@ pub(crate) async fn owe_since(
     at: i64,
 ) -> Result<(), Error> {
     for revision in unexplained(db, link, floor).await? {
-        open_item(db, link, &revision, 0, at).await?;
+        open_item(db, link, &revision, at).await?;
     }
     // No pull settles them under that rule.
     sqlx::query("UPDATE drive_owed SET settled=true WHERE link_id=$1 AND kind='revision'")
@@ -281,22 +277,20 @@ async fn open_item(
     db: &mut PgConnection,
     link: &str,
     revision: &Unheld,
-    since: i64,
     at: i64,
 ) -> Result<(), Error> {
     let detail = serde_json::json!({
         "revision": revision.id, "versions": revision.versions, "modified": revision.modified,
     });
     sqlx::query(
-        "INSERT INTO drive_owed(link_id,kind,subject,detail,at,since_version)
-         VALUES ($1,'revision',$2,$3,$4,$5) ON CONFLICT (link_id,kind,subject)
-         DO UPDATE SET closed_at=NULL, settled=false, since_version=excluded.since_version",
+        "INSERT INTO drive_owed(link_id,kind,subject,detail,at)
+         VALUES ($1,'revision',$2,$3,$4) ON CONFLICT (link_id,kind,subject)
+         DO UPDATE SET closed_at=NULL, settled=false",
     )
     .bind(link)
     .bind(&revision.id)
     .bind(detail.to_string())
     .bind(at)
-    .bind(since)
     .execute(db)
     .await?;
     Ok(())

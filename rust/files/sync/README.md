@@ -68,8 +68,7 @@ crash falls between seeing a revision and owing it.
                         ▼
                owed, settled ─▶ blocks pushes only while it may be newer than
                         │       the pair: its time is not known to be before the
-                        │       pair's, and no head above every version known
-                        │       when it was seen has named another
+                        │       pair's, and it was not head below a later head
                         ▼
             closed once imported, a candidate, or older by E2
 ```
@@ -79,8 +78,9 @@ and never between the base of one of our own pushes and that push's completion.
 What was head in there, our write may have displaced.
 
 A push that a pull follows is stopped again only by a revision nobody had seen,
-or by a block that only a higher file version lifts. Each takes a new change in
-Drive, and the push job's ten minutes bound the rest.
+or by a block, and a blocked link sends nothing. The push job's ten minutes bound
+the rest. A head read never clears a revision that was only listed: a listing has
+no version to compare with, and the read may be stale whatever its version.
 
 ## Two workers and the ledger
 
@@ -181,7 +181,7 @@ state is the worst of the open ones.
 | State | Meaning | What closes it in 3a |
 | --- | --- | --- |
 | `active` | Pushes and pulls go on | |
-| `blocked` | No pushes; pulls go on. A revision that may be newer than the pair, an uninspected interval, or an ID contradiction | The first closes when the revision is imported or shown not to be head. An interval closes once every candidate has been imported and it has no gap. The rest needs step 4 (3b) |
+| `blocked` | No pushes; pulls go on. A revision that may be newer than the pair, an uninspected interval, or an ID contradiction | The first closes when that revision or a later one is imported, or, if it was once head, when a later head is another. An interval closes once every candidate has been imported and it has no gap. The rest needs step 4 (3b) |
 | `stopped` | Nothing moves: G8, divergence, lost access, the file gone or moved, content the log refuses, a changed audience | Only the audience: `approve_audience` with the audience `status` showed an editor, refused if it has changed since. It closes that reason and no other. G8 review and delivery are later slices |
 
 A notice is the reason of a paused job. It stays until a later job of the same

@@ -48,24 +48,21 @@ fn r12_a_head_inside_one_of_our_pushes_is_not_excused() {
 }
 
 #[test]
-fn a_revision_left_behind_is_doubted_until_a_newer_head_is_another() {
-    let item = Item {
-        since: 40,
-        settled: true,
-    };
-    let doubt = |x: &Unheld, modified, newest| doubtful(x, item, &base(modified), newest);
+fn a_revision_left_behind_is_doubted_unless_something_newer_is_known() {
+    let doubt = |x: &Unheld, modified, newest| doubtful(x, &base(modified), newest);
     let listed = seen("x", &[], Some(T2));
     assert!(doubt(&listed, Some(T1), Some((40, "p"))));
     assert!(doubt(&listed, Some(T2), Some((40, "p"))), "a tie");
     assert!(doubt(&listed, None, Some((40, "p"))), "no time to compare");
-    assert!(!doubt(&listed, Some(T1), Some((41, "p"))));
-    assert!(doubt(&listed, Some(T1), Some((41, "x"))), "it is head");
+    let stale = "a read at a higher version may be stale all the same";
+    assert!(doubt(&listed, Some(T1), Some((90, "p"))), "{stale}");
     let earlier = seen("x", &[], Some(T1));
     assert!(!doubt(&earlier, Some(T2), Some((40, "p"))));
-    // Its own sighting as head counts for more than when the item was opened.
+    // What was head has a version to compare.
     let head = seen("x", &[44], None);
     assert!(doubt(&head, None, Some((42, "p"))));
     assert!(!doubt(&head, None, Some((46, "y"))));
+    assert!(doubt(&head, None, Some((46, "x"))), "it is head again");
 }
 
 #[test]

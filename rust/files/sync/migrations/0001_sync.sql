@@ -269,9 +269,8 @@ CREATE TABLE drive_owed (
     at bigint NOT NULL,
     closed_at bigint,
     -- For a revision that nothing accounts for (R12), opened with its first
-    -- sighting: the newest file version known then, and whether a pull has run
-    -- since and left it behind. Until one has, no push sends.
-    since_version bigint,
+    -- sighting: whether a pull has run since and left it behind. Until one has,
+    -- no push sends.
     settled boolean NOT NULL DEFAULT false,
     UNIQUE (link_id, kind, subject)
 );
