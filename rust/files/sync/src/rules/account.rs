@@ -2,9 +2,9 @@
 //! decides nothing here: a listing carries no version and a head read may be
 //! stale, so "recorded earlier" never means "older".
 
-/// A revision that is neither imported, nor one of our own pushes', nor the
-/// original, nor from the history that was there at linking, nor a candidate of
-/// a push interval.
+/// A revision whose bytes are not in the log: neither imported nor captured, nor
+/// one of our own pushes', nor the original, nor from the history that was there
+/// at linking.
 #[derive(Clone, Debug, Default)]
 pub struct Unheld {
     pub id: String,
@@ -13,6 +13,41 @@ pub struct Unheld {
     pub modified: Option<String>,
     /// Its own open item, if it has one.
     pub item: Option<Item>,
+    /// The push whose interval it is a candidate of, and whether that interval
+    /// is still open, which then names it.
+    pub candidate_of: Option<String>,
+    pub in_interval: bool,
+    /// The gap that ended the attempts to capture it.
+    pub lost: Option<String>,
+    /// It matches a session's digest, so it may be our own.
+    pub matched: bool,
+}
+
+/// Whether something still has to be done about a revision, and whether that
+/// something is a person's or Drive's rather than a capture's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standing {
+    /// Nothing is owed: E2 shows it older, or a gap says for good why its bytes
+    /// are not here.
+    Closed,
+    /// Owed. No gap has ended the attempts.
+    Owed,
+    /// A gap ended the attempts, and it may be newer than the pair. The gap does
+    /// not make it safe to go over, so it stays owed.
+    Doubted,
+}
+
+/// What a durable gap leaves of a revision. G2 says Drive no longer has it, and
+/// Drive never deletes a head, so nothing can be gone over any more. Every other
+/// reason leaves the revision where it was.
+pub fn standing(explained: bool, lost: Option<&str>, doubtful: bool) -> Standing {
+    match lost {
+        _ if explained => Standing::Closed,
+        None => Standing::Owed,
+        Some("G2") => Standing::Closed,
+        Some(_) if doubtful => Standing::Doubted,
+        Some(_) => Standing::Closed,
+    }
 }
 
 /// An owed item of a revision's own.

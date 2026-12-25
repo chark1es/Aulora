@@ -21,6 +21,8 @@ pub struct Conflict {
     pub id: i64,
     pub base: i64,
     pub tip: i64,
+    /// The push that displaced it, if this was recovered from Drive.
+    pub branch: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -122,14 +124,19 @@ impl<S: ObjectStore> Files<S> {
     pub async fn conflicts(&self, actor: &Actor, file: &str) -> Result<Vec<Conflict>, Error> {
         let mut db = tx::snapshot(&self.pool).await?;
         actor.access(&mut db, file, false).await?;
-        let rows = sqlx::query_as::<_, (i64, i64, i64)>(
-            "SELECT id,base,tip FROM conflicts WHERE file_id=$1 AND resolved_by IS NULL
+        let rows = sqlx::query_as::<_, (i64, i64, i64, Option<String>)>(
+            "SELECT id,base,tip,branch FROM conflicts WHERE file_id=$1 AND resolved_by IS NULL
              ORDER BY id",
         )
         .bind(file)
         .fetch_all(&mut *db)
         .await?;
-        let conflict = |(id, base, tip)| Conflict { id, base, tip };
+        let conflict = |(id, base, tip, branch)| Conflict {
+            id,
+            base,
+            tip,
+            branch,
+        };
         Ok(rows.into_iter().map(conflict).collect())
     }
 

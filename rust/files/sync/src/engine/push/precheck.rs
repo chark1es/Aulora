@@ -11,7 +11,7 @@ use crate::{
         budget::Phase,
         pull::{self, Precheck, Seen},
     },
-    store::{self, LinkState, Passed, Push, Source},
+    store::{self, Link, LinkState, Passed, Push, Source},
 };
 use aulora_files::{Holder, ObjectStore};
 use sqlx::PgConnection;
@@ -39,14 +39,22 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         Ok(Err(Stop::Pause("the Drive head did not settle")))
     }
 
-    /// Drain, then authority and the queued head, as they are now.
+    async fn still_clear(&self, link: &Link, push: &Push) -> Result<Result<(), Stop>, Error> {
+        let mut db = self.pool.acquire().await?;
+        self.clear(&mut db, &link.id, push).await
+    }
+
+    /// Drain, then authority and the queued head, as they are now. The drain uses
+    /// the grant too, so whether it still may be used is asked before.
     async fn revalidate(&self, claim: &Claim, push: &Push) -> Result<Result<(), Stop>, Error> {
         let link = &claim.link;
         let budget = claim.budget(Phase::Before);
+        let clear = self.still_clear(link, push).await?;
+        if clear.is_err() {
+            return Ok(clear);
+        }
         self.drain(&Log::of(link), budget).await?;
-        let mut db = self.pool.acquire().await?;
-        let clear = self.clear(&mut db, &link.id, push).await?;
-        drop(db);
+        let clear = self.still_clear(link, push).await?;
         if clear.is_err() {
             return Ok(clear);
         }

@@ -4,6 +4,8 @@
 
 pub mod account;
 pub mod budget;
+pub mod capture;
+pub mod place;
 pub mod proof;
 pub mod pull;
 pub mod session;
@@ -28,6 +30,21 @@ pub const REREADS_MS: [i64; 3] = [250, 500, 1000];
 /// The full-bytes reconciliation (K14).
 pub const FULL_BYTES_MS: i64 = 15 * 60_000;
 pub const FULL_BYTES_PROBE_MS: i64 = 60_000;
+/// New pins are asked for only below this many (D17 rule 5).
+pub const PIN_HEADROOM: usize = 180;
+/// Drive's own limit on pinned revisions of a file (fact B).
+pub const PIN_LIMIT: usize = 200;
+/// With this many unpinned, the next upload may purge old ones early (fact C).
+pub const EARLY_PURGE: usize = 100;
+/// How long a revision that was only listed waits before a pin is spent on it:
+/// Drive may only be slow to show it as head.
+pub const GRACE_MS: i64 = 60_000;
+/// Before the second and the third attempt at a capture.
+pub const LOOK_AGAIN_MS: [i64; 2] = [60_000, 10 * 60_000];
+/// Before looking again at what cannot be captured for now.
+pub const NOT_NOW_MS: i64 = 60 * 60_000;
+/// The same while the link may not be worked on at all.
+pub const BARRED_MS: i64 = 24 * 60 * 60_000;
 /// Watch retirement (R7).
 pub const WATCH_MS: i64 = 7 * 24 * 60 * 60_000;
 

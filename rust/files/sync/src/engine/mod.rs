@@ -2,9 +2,13 @@
 
 mod access;
 mod call;
+mod capture;
+mod cleanup;
 mod drain;
+mod inspect;
 mod link;
 mod observe;
+mod pin;
 mod planted;
 mod pull;
 mod push;
@@ -12,9 +16,11 @@ mod status;
 mod watch;
 mod worker;
 
+#[cfg(feature = "synthetic")]
+pub use cleanup::SyntheticDrive;
 pub use link::Pick;
 pub use planted::Planted;
-pub use status::LinkStatus;
+pub use status::{Capture, GapNote, LinkStatus, Pins};
 pub use worker::Outcome;
 
 use crate::{

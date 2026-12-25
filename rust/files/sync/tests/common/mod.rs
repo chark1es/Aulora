@@ -9,7 +9,7 @@ pub mod runner;
 pub mod services;
 
 #[allow(unused_imports)]
-pub use fake::{Effect, Failure, Fake, Kind, Lie, Side, State, Writer, rfc3339};
+pub use fake::{Effect, Failure, Fake, Kind, Lie, PinRequest, Side, State, Writer, rfc3339};
 #[allow(unused_imports)]
 pub use hold::Hold;
 #[allow(unused_imports)]

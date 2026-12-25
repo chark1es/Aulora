@@ -1,6 +1,5 @@
-//! The calls the plan allows on Drive, and nothing else: no `drives.list`, pin,
-//! delete or permission call. Each carries its deadline and shared-drive
-//! context. `all_drives` is `supportsAllDrives` as it goes on the wire; the
+//! The calls the plan allows on Drive, and nothing else: no `drives.list`, delete
+//! or permission call. Each carries its deadline and shared-drive context. `all_drives` is `supportsAllDrives` as it goes on the wire; the
 //! revision methods have no such parameter (fact T), so they take none.
 
 use serde::{Deserialize, Serialize};
@@ -151,6 +150,22 @@ impl DriveError {
 
 pub type Reply<T> = Result<T, DriveError>;
 
+/// An adapter to one Drive. It cannot delete a revision, and a pin can only be
+/// set: whatever Aulora does on a live grant, it takes nothing out of a file's
+/// history (D17 rule 3).
+///
+/// ```compile_fail,E0599
+/// # use aulora_sync::{Call, Drive};
+/// async fn deletes<D: Drive>(drive: &D, call: &Call) {
+///     let _ = drive.delete_revision(call, "file", "revision").await;
+/// }
+/// ```
+/// ```no_run
+/// # use aulora_sync::{Call, Drive};
+/// async fn reads<D: Drive>(drive: &D, call: &Call) {
+///     let _ = drive.revision(call, "file", "revision").await;
+/// }
+/// ```
 pub trait Drive: Send + Sync + 'static {
     /// Every chunk before the last must be a multiple of this many bytes.
     fn chunk_multiple(&self) -> u64;
@@ -184,6 +199,34 @@ pub trait Drive: Send + Sync + 'static {
         file: &str,
         page: Option<&str>,
     ) -> impl Future<Output = Reply<RevisionPage>> + Send;
+
+    /// `revisions.get` of `id,modifiedTime,md5Checksum,size,keepForever,
+    /// lastModifyingUser`.
+    fn revision(
+        &self,
+        call: &Call,
+        file: &str,
+        revision: &str,
+    ) -> impl Future<Output = Reply<RevisionMeta>> + Send;
+
+    /// `revisions.get?alt=media`, refusing anything over `max` bytes. Drive
+    /// serves only pinned revisions (fact D).
+    fn download_revision(
+        &self,
+        call: &Call,
+        file: &str,
+        revision: &str,
+        max: usize,
+    ) -> impl Future<Output = Reply<Vec<u8>>> + Send;
+
+    /// `revisions.update` with `keepForever=true`. Nobody can take it back
+    /// (fact E), and it says nothing of who set the flag (D17).
+    fn pin_revision(
+        &self,
+        call: &Call,
+        file: &str,
+        revision: &str,
+    ) -> impl Future<Output = Reply<RevisionMeta>> + Send;
 
     fn start_page_token(
         &self,

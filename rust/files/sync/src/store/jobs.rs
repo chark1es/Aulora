@@ -8,6 +8,10 @@ pub enum JobKind {
     Drain,
     FullBytes,
     Retire,
+    /// Step 4: list, place and pin what a push displaced.
+    Inspect,
+    /// Fetch one pinned revision into the log.
+    Capture,
 }
 
 impl JobKind {
@@ -18,6 +22,8 @@ impl JobKind {
             Self::Drain => "drain",
             Self::FullBytes => "full_bytes",
             Self::Retire => "retire",
+            Self::Inspect => "inspect",
+            Self::Capture => "capture",
         }
     }
 
@@ -27,6 +33,8 @@ impl JobKind {
             "pull" => Self::Pull,
             "drain" => Self::Drain,
             "full_bytes" => Self::FullBytes,
+            "inspect" => Self::Inspect,
+            "capture" => Self::Capture,
             _ => Self::Retire,
         }
     }
@@ -44,6 +52,8 @@ pub(crate) struct Job {
     pub deadline: i64,
     pub operation: Option<String>,
     pub asked: i32,
+    /// For a capture.
+    pub revision: Option<String>,
 }
 
 pub(crate) struct NewJob<'a> {
@@ -60,7 +70,8 @@ pub(crate) async fn enqueue(db: &mut PgConnection, job: NewJob<'_>) -> Result<()
     sqlx::query(
         "INSERT INTO drive_jobs(kind,link_id,session_id,not_before,deadline,queued)
          VALUES ($1,$2,$3,$4,$5,$6)
-         ON CONFLICT (link_id, kind, (coalesce(session_id,''))) WHERE state = 'queued'
+         ON CONFLICT (link_id, kind, (coalesce(session_id,'')), (coalesce(revision_id,'')))
+         WHERE state = 'queued'
          DO UPDATE SET asked=drive_jobs.asked+1",
     )
     .bind(job.kind.as_str())
@@ -72,6 +83,72 @@ pub(crate) async fn enqueue(db: &mut PgConnection, job: NewJob<'_>) -> Result<()
     .execute(db)
     .await?;
     Ok(())
+}
+
+/// Queue the capture of one pinned revision, unless it is queued already.
+pub(crate) async fn enqueue_capture(
+    db: &mut PgConnection,
+    link: &str,
+    revision: &str,
+    now: i64,
+    deadline: i64,
+) -> Result<(), Error> {
+    sqlx::query(
+        "INSERT INTO drive_jobs(kind,link_id,revision_id,not_before,deadline)
+         VALUES ('capture',$1,$2,$3,$4) ON CONFLICT DO NOTHING",
+    )
+    .bind(link)
+    .bind(revision)
+    .bind(now)
+    .bind(deadline)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Claim a capture, or its next `lease` if it is this worker's already. The
+/// generation it runs under, or nothing if another worker has it.
+pub(crate) async fn claim_job(
+    db: &mut PgConnection,
+    job: i64,
+    now: i64,
+    lease_until: i64,
+) -> Result<Option<i64>, Error> {
+    Ok(sqlx::query_scalar(
+        "UPDATE drive_jobs SET generation=generation+1, lease_until=$3
+         WHERE id=$1 AND state='queued' AND not_before<=$2 AND lease_until<=$2
+         RETURNING generation",
+    )
+    .bind(job)
+    .bind(now)
+    .bind(lease_until)
+    .fetch_optional(db)
+    .await?)
+}
+
+/// Whether a capture is still this worker's. Changes the row, so that a commit of
+/// the log whose snapshot is older than a takeover starts again. The caller holds
+/// the link's lock.
+pub(crate) async fn hold_job(
+    db: &mut PgConnection,
+    job: i64,
+    generation: i64,
+    lease_until: i64,
+) -> Result<(), Error> {
+    let held = sqlx::query(
+        "UPDATE drive_jobs SET lease_until=greatest(lease_until,$3)
+         WHERE id=$1 AND generation=$2 AND state='queued'",
+    )
+    .bind(job)
+    .bind(generation)
+    .bind(lease_until)
+    .execute(db)
+    .await?;
+    if held.rows_affected() == 1 {
+        Ok(())
+    } else {
+        Err(Error::Stale)
+    }
 }
 
 pub(crate) async fn enqueue_drain(
@@ -139,14 +216,16 @@ pub(crate) async fn load_job(db: &mut PgConnection, id: i64) -> Result<Option<Jo
         deadline: row.try_get("deadline")?,
         operation: row.try_get("operation")?,
         asked: row.try_get("asked")?,
+        revision: row.try_get("revision_id")?,
     }))
 }
 
-/// The next due job whose link nobody holds.
+/// The next due job whose link nobody holds. A capture has a claim of its own.
 pub(crate) async fn due(db: &mut PgConnection, now: i64) -> Result<Option<i64>, Error> {
     Ok(sqlx::query_scalar(
         "SELECT j.id FROM drive_jobs j LEFT JOIN drive_links l ON l.id=j.link_id
-         WHERE j.state='queued' AND j.not_before<=$1 AND (l.id IS NULL OR l.lease_until<=$1)
+         WHERE j.state='queued' AND j.not_before<=$1 AND j.lease_until<=$1
+         AND (l.id IS NULL OR j.kind='capture' OR l.lease_until<=$1)
          ORDER BY j.not_before, j.id LIMIT 1",
     )
     .bind(now)

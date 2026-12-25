@@ -211,10 +211,8 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         .await?;
         if open {
             let gap = Gap {
-                link,
-                operation: None,
-                reason: "G7",
-                detail: "one version with two heads",
+                revision: Some(&head.revision),
+                ..Gap::of(link, None, "G7", "one version with two heads")
             };
             store::record_gap(db, gap, entry.at).await?;
         }

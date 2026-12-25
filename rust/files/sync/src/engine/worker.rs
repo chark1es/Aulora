@@ -1,7 +1,11 @@
 //! Durable jobs under a fenced claim on their link. A dead worker's claim
 //! expires, and whoever takes over starts from what was journalled.
 
-use super::{Engine, call::Budget, drain::Log};
+use super::{
+    Engine,
+    call::{Budget, Held},
+    drain::Log,
+};
 use crate::{
     Drive, Error,
     rules::{LEASE_MS, PUSH_DEADLINE_MS, budget::Phase, session::Event, watch},
@@ -35,7 +39,7 @@ impl Claim {
             job: self.job.id,
             counter: Counter::Provider(phase),
             deadline: self.job.deadline,
-            claim: Some((&self.link.id, self.generation)),
+            claim: Held::Link(&self.link.id, self.generation),
         }
     }
 }
@@ -55,6 +59,10 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let kind = job.kind;
         let outcome = match job.link.clone() {
             None => self.run_drain(job).await?,
+            Some(link) if kind == JobKind::Capture => match self.run_capture(job, &link).await? {
+                Some(outcome) => outcome,
+                None => return Ok(None),
+            },
             Some(link) => match self.claim(job, &link, worker).await? {
                 Some(claim) => self.run_claimed(claim).await?,
                 None => return Ok(None),
@@ -107,7 +115,8 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             JobKind::Pull => self.run_pull(&claim).await,
             JobKind::FullBytes => self.run_full_bytes(&claim).await,
             JobKind::Retire => self.run_retire(&claim).await,
-            JobKind::Drain => Err(Error::Invalid("a drain has no link")),
+            JobKind::Inspect => self.run_inspect(&claim).await,
+            JobKind::Drain | JobKind::Capture => Err(Error::Invalid("no job of a claimed link")),
         };
         match self.close(&claim, ran).await {
             // A newer claim owns the job now.
@@ -193,7 +202,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
                     job: job.id,
                     counter: Counter::Provider(Phase::Job),
                     deadline: job.deadline,
-                    claim: None,
+                    claim: Held::Nothing,
                 };
                 match self.drain(&log, budget).await {
                     Ok(()) => Outcome::Done,
@@ -225,10 +234,13 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         Ok(())
     }
 
-    /// Queue what has become due: pushes of unpushed saves, periodic rereads
-    /// and watch retirements.
+    /// Queue what has become due: pushes of unpushed saves, inspections, periodic
+    /// rereads and watch retirements. Lets go of bytes that no inspection or
+    /// branch needs any more.
     pub async fn schedule(&self) -> Result<(), Error> {
         self.schedule_pushes().await?;
+        self.schedule_inspections().await?;
+        self.release_held().await?;
         let now = self.now();
         let stale = sqlx::query_scalar::<_, String>(
             "SELECT id FROM drive_links WHERE pulled_at<=$1 AND drive_state(id)<>'stopped'
@@ -304,7 +316,8 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     /// The time the earliest queued job becomes runnable.
     pub async fn next_due(&self) -> Result<Option<i64>, Error> {
         Ok(sqlx::query_scalar(
-            "SELECT min(greatest(j.not_before, coalesce(l.lease_until,0))) FROM drive_jobs j
+            "SELECT min(greatest(j.not_before, j.lease_until,
+               CASE WHEN j.kind='capture' THEN 0 ELSE coalesce(l.lease_until,0) END)) FROM drive_jobs j
              LEFT JOIN drive_links l ON l.id=j.link_id WHERE j.state='queued'",
         )
         .fetch_one(&self.pool)
@@ -332,7 +345,7 @@ async fn takeover(db: &mut PgConnection, link: &str, lease_until: i64) -> Result
 /// A pull or drain asked for again while it ran is queued anew, whether it
 /// finished or paused: what prompted the second request may have come after it
 /// looked. The new job has a budget and a deadline of its own.
-async fn record_outcome(
+pub(crate) async fn record_outcome(
     db: &mut PgConnection,
     job: &Job,
     outcome: &Outcome,

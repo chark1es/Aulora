@@ -1,12 +1,7 @@
 //! The invariants, judged from the fake's true history against what the engine
 //! recorded. The engine never reads that history.
 
-use super::{World, Writer, fake::Write};
-use sha2::{Digest, Sha256};
-use std::collections::{BTreeSet, HashMap, HashSet};
-
-type Check = Result<(), String>;
-
+// Before the modules, which use it too.
 macro_rules! ensure {
     ($holds:expr, $($why:tt)*) => {
         if !$holds {
@@ -14,6 +9,19 @@ macro_rules! ensure {
         }
     };
 }
+
+mod captures;
+mod dump;
+
+#[allow(unused_imports)]
+pub use captures::recovered;
+pub use dump::dump;
+
+use super::{World, Writer, fake::Write};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+type Check = Result<(), String>;
 
 /// What the engine recorded for one link.
 struct Records {
@@ -28,6 +36,13 @@ struct Records {
     attributed: HashMap<String, String>,
     /// The details of everything still owed.
     owed: Vec<String>,
+    /// Drive revision to the Aulora revision with its recovered bytes.
+    held: HashMap<String, i64>,
+    /// The gaps that name a revision whose bytes are not coming.
+    lost: HashSet<String>,
+    /// When the bytes of a revision were captured, or Drive had said for the last
+    /// time that it was gone. From then on it may be gone over.
+    excused: HashMap<String, i64>,
     /// The operations that a G8 names.
     doubted: HashSet<String>,
     annotated: HashSet<String>,
@@ -44,6 +59,8 @@ struct Session {
     operation: String,
     /// The newest ledger row when its final chunk was first recorded.
     floor_seq: i64,
+    /// When its last payload was recorded.
+    sent_at: i64,
     /// When its watch could end.
     watched_until: i64,
 }
@@ -70,6 +87,24 @@ async fn records(world: &World) -> Records {
         owed: world
             .texts("SELECT detail FROM drive_owed WHERE link_id=$1 AND closed_at IS NULL")
             .await,
+        held: pairs(
+            world,
+            "SELECT revision_id,held FROM drive_revisions WHERE link_id=$1 AND held IS NOT NULL",
+        )
+        .await,
+        lost: ids(
+            world,
+            "SELECT revision_id FROM drive_gaps WHERE link_id=$1 AND revision_id IS NOT NULL
+             AND reason IN ('G2','G3','G4','G5','G6')",
+        )
+        .await,
+        excused: pairs(
+            world,
+            "SELECT revision_id,min(at) FROM (SELECT revision_id,at FROM drive_captures
+               WHERE link_id=$1 UNION ALL SELECT revision_id,at FROM drive_gaps
+               WHERE link_id=$1 AND reason='G2') AS e GROUP BY 1",
+        )
+        .await,
         doubted: ids(
             world,
             "SELECT operation FROM drive_gaps
@@ -109,19 +144,21 @@ async fn first_seen(world: &World) -> HashMap<String, (i64, i64)> {
 }
 
 async fn sessions(world: &World) -> HashMap<String, Session> {
-    let rows: Vec<(String, String, i64, i64)> = sqlx::query_as(
-        "SELECT id, operation, floor_seq, greatest(created_at,payload_at,status_at)
+    let rows: Vec<(String, String, i64, i64, i64)> = sqlx::query_as(
+        "SELECT id, operation, floor_seq, coalesce(payload_at,0),
+           greatest(created_at,payload_at,status_at)
          FROM drive_sessions WHERE link_id=$1",
     )
     .bind(&world.link)
     .fetch_all(&world.base.pool)
     .await
     .unwrap();
-    let session = |(id, operation, floor_seq, last)| {
+    let session = |(id, operation, floor_seq, sent_at, last)| {
         let watched_until = last + aulora_sync::rules::WATCH_MS;
         let session = Session {
             operation,
             floor_seq,
+            sent_at,
             watched_until,
         };
         (id, session)
@@ -178,11 +215,14 @@ impl Records {
                 .is_some_and(|operation| self.doubted.contains(operation))
     }
 
-    /// Whether another writer's revision is in the log, or something still owed
-    /// names it. A gap or a halt that does not is no record of it.
+    /// Whether another writer's revision is in the log, or something still owed or
+    /// a gap that says why it is not names it. No other gap or halt is a record.
     fn says(&self, revision: &str) -> bool {
         let named = format!("\"{revision}\"");
-        self.imports.contains_key(revision) || self.owed.iter().any(|d| d.contains(&named))
+        self.imports.contains_key(revision)
+            || self.held.contains_key(revision)
+            || self.lost.contains(revision)
+            || self.owed.iter().any(|d| d.contains(&named))
     }
 
     /// When Aulora first heard of what it then went over.
@@ -234,7 +274,7 @@ fn time_of(world: &World, revision: &str) -> String {
     let state = world.fake.state();
     let revisions = &state.files[&world.drive_file].revisions;
     let found = revisions.iter().find(|r| r.id == revision);
-    found.expect("a revision of the file").modified.clone()
+    found.expect("a revision of the file").made.clone()
 }
 
 async fn nothing_lost(world: &World, records: &Records) -> Check {
@@ -269,10 +309,13 @@ async fn nothing_lost(world: &World, records: &Records) -> Check {
                 write.revision,
                 records.heard(&other.revision, session)
             );
-            // Known before the chunk left, and not known to be older than P: a
-            // record is no excuse for going over it.
+            // Known before the chunk left, and not known to be older than P: only
+            // its bytes in the log excuse going over it, or that Drive had said it
+            // was gone.
             let known = records.first_seen.get(&other.revision);
-            if known.is_some_and(|(seq, _)| *seq <= session.floor_seq) {
+            let excused = records.excused.get(&other.revision);
+            let excused = excused.is_some_and(|at| *at <= session.sent_at);
+            if !excused && known.is_some_and(|(seq, _)| *seq <= session.floor_seq) {
                 let (p, x) = (time_of(world, &base), time_of(world, &other.revision));
                 if x >= p && std::env::var("SIM_SEED").is_ok() {
                     dump(world).await;
@@ -425,7 +468,8 @@ pub async fn invariants(world: &World) -> Check {
     pair_and_imports(world, &records)?;
     proofs_and_echoes(world, &records).await?;
     revisions_kept(world, &records).await?;
-    nothing_lost(world, &records).await
+    nothing_lost(world, &records).await?;
+    captures::judged(world, &records).await
 }
 
 /// At the end of a history, with every reread behind it: an active link has
@@ -437,39 +481,4 @@ pub async fn matched(world: &World) -> Check {
         "never matched against a session: {left:?}"
     );
     Ok(())
-}
-
-/// Everything behind a failure, when one seed is replayed.
-pub async fn dump(world: &World) {
-    for write in world.fake.state().history.iter() {
-        eprintln!("write {write:?}");
-    }
-    eprintln!("disclosed {:?}", world.fake.state().disclosed);
-    eprintln!("now {}", world.clock.now());
-    eprintln!("logs {:?}", world.fake.state().logs);
-    for query in [
-        "SELECT concat_ws(' ', seq, source, revision_id, md5, version, operation, at)
-         FROM drive_observations WHERE link_id=$1 ORDER BY seq",
-        "SELECT concat_ws(' ', operation, phase, base_drive_revision, first_sent_seq, last_sent_seq,
-           base_version, completed_version, may_have_written, reply, session_id)
-         FROM drive_pushes WHERE link_id=$1",
-        "SELECT concat_ws(' ', id, state, operation, md5, boundary_drive_revision, floor_seq, retired)
-         FROM drive_sessions WHERE link_id=$1",
-        "SELECT concat_ws(' ', kind, subject, detail, at, closed_at, settled)
-         FROM drive_owed WHERE link_id=$1",
-        "SELECT concat_ws(' ', state, reason, at, closed_at) FROM drive_halts WHERE link_id=$1",
-        "SELECT concat_ws(' ', reason, detail, operation) FROM drive_gaps WHERE link_id=$1",
-        "SELECT concat_ws(' ', pair_drive_revision, pair_version, pair_revision,
-           generation, worker, lease_until) FROM drive_links WHERE id=$1",
-        "SELECT concat_ws(' ', id, kind, state, operation, not_before, deadline, retries, asked, why)
-         FROM drive_jobs WHERE link_id=$1 ORDER BY id",
-        "SELECT concat_ws(' ', revision_id, first_seq, modified_time, linked, imported,
-           attributed_to, candidate_of)
-         FROM drive_revisions WHERE link_id=$1",
-    ] {
-        eprintln!("--- {}", &query[..60]);
-        for row in world.texts(query).await {
-            eprintln!("{row}");
-        }
-    }
 }

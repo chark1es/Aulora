@@ -20,6 +20,8 @@ pub(crate) struct Session {
     pub completion_known: bool,
     pub floor_seq: i64,
     pub boundary_revision: Option<String>,
+    /// The same pair's Aulora side.
+    pub boundary: Option<i64>,
     pub payload_at: Option<i64>,
     pub status_at: Option<i64>,
     pub sends: Sends,
@@ -56,6 +58,7 @@ fn session(row: &PgRow) -> Result<Session, sqlx::Error> {
         completion_known: row.try_get("completion_known")?,
         floor_seq: row.try_get("floor_seq")?,
         boundary_revision: row.try_get("boundary_drive_revision")?,
+        boundary: row.try_get("boundary_revision")?,
         payload_at: row.try_get("payload_at")?,
         status_at: row.try_get("status_at")?,
         sends: Sends {

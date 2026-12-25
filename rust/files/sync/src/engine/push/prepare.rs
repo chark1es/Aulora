@@ -109,6 +109,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             base_revision: &link.pair.drive_revision,
             base_md5: &link.pair.content.md5,
             base_version: link.pair_version,
+            base: link.pair.revision,
             deadline: claim.job.deadline,
         };
         store::insert_push(&mut db, push).await?;

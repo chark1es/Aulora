@@ -5,7 +5,7 @@ use crate::common::*;
 use rand::Rng;
 use rand_chacha::ChaCha8Rng;
 
-const KINDS: [Kind; 10] = [
+const KINDS: [Kind; 13] = [
     Kind::Metadata,
     Kind::Head,
     Kind::Download,
@@ -16,6 +16,9 @@ const KINDS: [Kind; 10] = [
     Kind::Chunk,
     Kind::Final,
     Kind::Status,
+    Kind::Revision,
+    Kind::Pin,
+    Kind::Media,
 ];
 
 const FAILURES: [Failure; 7] = [
@@ -39,7 +42,9 @@ fn effect(kind: Kind, rng: &mut ChaCha8Rng) -> Effect {
         (Kind::Final | Kind::Chunk, 2 | 3) => Effect::Accept(rng.random_range(0..3) * 16),
         (Kind::Final | Kind::Status, 4) => Effect::NoBody,
         (Kind::Final | Kind::Status, 5) if rng.random_bool(0.4) => Effect::Body(lie),
-        (Kind::Head, 0 | 1) => Effect::Stale(rng.random_range(1..3)),
+        (Kind::Head | Kind::Download, 0 | 1) => Effect::Stale(rng.random_range(1..3)),
+        (Kind::Media, 0) => Effect::Garble,
+        (Kind::Media, 1) => Effect::Truncate,
         (_, 0..=6) => Effect::Fail(failure),
         _ => Effect::Lose(failure),
     }
@@ -48,9 +53,10 @@ fn effect(kind: Kind, rng: &mut ChaCha8Rng) -> Effect {
 /// Faults, mostly around the final chunk and what follows it.
 pub fn arm(world: &World, rng: &mut ChaCha8Rng) {
     for _ in 0..rng.random_range(1..4) {
-        let kind = match rng.random_range(0..10) {
+        let kind = match rng.random_range(0..13) {
             0..4 => Kind::Final,
             4..6 => Kind::Status,
+            6..9 => *pick(rng, &[Kind::Revision, Kind::Pin, Kind::Media]),
             _ => *pick(rng, &KINDS),
         };
         let skip = match kind {

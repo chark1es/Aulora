@@ -33,6 +33,7 @@ pub(crate) struct Push {
     pub queued_size: u64,
     pub base_revision: String,
     pub base_md5: String,
+    pub base: i64,
     pub deadline: i64,
     /// The newest ledger row when the final chunk was first recorded, and last.
     pub first_sent_seq: i64,
@@ -49,6 +50,8 @@ pub(crate) struct NewPush<'a> {
     pub base_revision: &'a str,
     pub base_md5: &'a str,
     pub base_version: i64,
+    /// P on the Aulora side.
+    pub base: i64,
     pub deadline: i64,
 }
 
@@ -56,8 +59,8 @@ pub(crate) struct NewPush<'a> {
 pub(crate) async fn insert_push(db: &mut PgConnection, push: NewPush<'_>) -> Result<(), Error> {
     sqlx::query(
         "INSERT INTO drive_pushes(operation,link_id,phase,queued_revision,queued_md5,queued_size,
-         base_drive_revision,base_md5,base_version,deadline)
-         VALUES ($1,$2,'preparing',$3,$4,$5,$6,$7,$8,$9)",
+         base_drive_revision,base_md5,base_version,base_revision,deadline)
+         VALUES ($1,$2,'preparing',$3,$4,$5,$6,$7,$8,$9,$10)",
     )
     .bind(push.operation)
     .bind(push.link)
@@ -67,6 +70,7 @@ pub(crate) async fn insert_push(db: &mut PgConnection, push: NewPush<'_>) -> Res
     .bind(push.base_revision)
     .bind(push.base_md5)
     .bind(push.base_version)
+    .bind(push.base)
     .bind(push.deadline)
     .execute(db)
     .await?;
@@ -88,6 +92,7 @@ pub(crate) async fn load_push(db: &mut PgConnection, operation: &str) -> Result<
         queued_size: row.try_get::<i64, _>("queued_size")? as u64,
         base_revision: row.try_get("base_drive_revision")?,
         base_md5: row.try_get("base_md5")?,
+        base: row.try_get("base_revision")?,
         deadline: row.try_get("deadline")?,
         first_sent_seq: row
             .try_get::<Option<i64>, _>("first_sent_seq")?
@@ -129,10 +134,31 @@ pub(crate) async fn mark_sending(
     Ok(())
 }
 
+/// The final chunk that was just recorded was never handed to Drive, by the worker
+/// that recorded it. If it was the first, nothing of this push can have committed.
+pub(crate) async fn mark_unsent(db: &mut PgConnection, operation: &str) -> Result<(), Error> {
+    sqlx::query(
+        "UPDATE drive_pushes p SET phase='preparing', may_have_written=false,
+         first_sent_seq=NULL, last_sent_seq=NULL WHERE operation=$1 AND phase='sending'
+         AND (SELECT count(*) FROM drive_windows w WHERE w.operation=$1 AND sent_at IS NOT NULL)=1",
+    )
+    .bind(operation)
+    .execute(&mut *db)
+    .await?;
+    sqlx::query(
+        "UPDATE drive_windows SET sent_at=NULL WHERE operation=$1 AND precheck_seq=
+         (SELECT max(precheck_seq) FROM drive_windows WHERE operation=$1 AND sent_at IS NOT NULL)",
+    )
+    .bind(operation)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 /// What is known of whether a push wrote to Drive, and up to which version.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Wrote {
-    /// It cannot have (K7).
+    /// It has not (K7), or bytes are missing and nothing can be in flight (R7).
     Nothing,
     /// It completed, at this version.
     By(i64),

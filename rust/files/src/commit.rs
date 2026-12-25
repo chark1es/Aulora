@@ -2,8 +2,8 @@
 //! files, grants, file heads by ID, objects by key, streams by ID.
 
 use crate::{
-    Actor, Attach, Command, Create, Error, Files, Holder, Import, ObjectStore, Receipt, Save,
-    Staged,
+    Actor, Attach, Capture, Command, Create, Error, Files, Holder, Import, ObjectStore, Receipt,
+    Save, Staged,
     payload::Content,
     receipt::{claim, record},
     tx,
@@ -82,6 +82,20 @@ impl<S: ObjectStore> Files<S> {
         attach: &dyn Attach,
     ) -> Result<Receipt, Error> {
         let command = Command::Import(command);
+        self.submit_with(&holder.0, &command, Some(bytes), Some(attach))
+            .await
+    }
+
+    /// Append an older remote revision on its push's branch, and leave the head
+    /// where it is.
+    pub async fn capture(
+        &self,
+        holder: &Holder,
+        command: Capture,
+        bytes: &[u8],
+        attach: &dyn Attach,
+    ) -> Result<Receipt, Error> {
+        let command = Command::Capture(command);
         self.submit_with(&holder.0, &command, Some(bytes), Some(attach))
             .await
     }

@@ -420,12 +420,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     pub(super) async fn g8(&self, claim: &Claim, push: &Push, detail: &str) -> Result<(), Error> {
         let at = self.now();
         let (mut db, _) = self.fenced(claim).await?;
-        let gap = Gap {
-            link: &claim.link.id,
-            operation: Some(&push.operation),
-            reason: "G8",
-            detail,
-        };
+        let gap = Gap::of(&claim.link.id, Some(&push.operation), "G8", detail);
         store::record_gap(&mut db, gap, at).await?;
         if let Some(session) = &push.session {
             let row = store::load_session(&mut db, session).await?;

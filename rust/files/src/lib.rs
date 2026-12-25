@@ -32,9 +32,11 @@ pub use policy::{Clock, Policy, SystemClock};
 pub use read::{Alert, ByteStream, Conflict, Revision};
 pub use receipt::Receipt;
 pub use restore::Restored;
-pub use retention::{Expired, Hold, hold_in, release_in};
+pub use retention::{Expired, Hold, hold_in, lock_file, release_in};
 pub use s3::S3;
-pub use stage::{Choice, Command, Create, Fork, Import, Member, Resolve, Save, Side, Staged};
+pub use stage::{
+    Capture, Choice, Command, Create, Fork, Import, Member, Resolve, Save, Side, Staged,
+};
 pub use store::{ObjectStore, StoreError};
 pub use subscribe::{Event, EventKind, Subscription};
 

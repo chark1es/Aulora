@@ -163,6 +163,10 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             Probe::Inert => {
                 let (mut db, _) = self.fenced(claim).await?;
                 store::advance(&mut db, &session.id, Event::FoundInert).await?;
+                // Bytes are missing and nothing is on its way: it has written
+                // nothing. A stale worker's send that lands all the same is
+                // matched by its digest, which opens the window again (L5).
+                store::mark_wrote(&mut db, &session.operation, Wrote::Nothing).await?;
                 self.commit(db, "move the session").await?;
                 Ok(Settled::Clear)
             }
@@ -213,12 +217,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     ) -> Result<(), Error> {
         let at = self.now();
         let (mut db, _) = self.fenced(claim).await?;
-        let gap = Gap {
-            link: &claim.link.id,
-            operation: Some(&session.operation),
-            reason: "G8",
-            detail,
-        };
+        let gap = Gap::of(&claim.link.id, Some(&session.operation), "G8", detail);
         store::record_gap(&mut db, gap, at).await?;
         let why = format!("G8: {detail}");
         store::halt(&mut db, &claim.link.id, LinkState::Stopped, &why, at).await?;

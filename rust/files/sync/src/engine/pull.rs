@@ -330,7 +330,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         match action {
             Action::Unchanged => return self.left_behind(claim).await,
             Action::Contradiction => {
-                let why = "G7: a revision ID returned other bytes";
+                let why = "G7: the pair's own revision returned other bytes";
                 self.stop(claim, why).await?;
                 return Ok(Pulled::Finished);
             }

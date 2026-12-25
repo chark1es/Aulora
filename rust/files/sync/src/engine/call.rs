@@ -15,8 +15,18 @@ pub(crate) struct Budget<'a> {
     pub job: i64,
     pub counter: Counter,
     pub deadline: i64,
-    /// The link and generation the job runs under. A drain has none.
-    pub claim: Option<(&'a str, i64)>,
+    pub claim: Held<'a>,
+}
+
+/// What a job runs under: a worker that has lost it spends nothing of the job's.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Held<'a> {
+    /// A drain, which any worker may run beside another.
+    Nothing,
+    /// The link's claim, and its generation.
+    Link(&'a str, i64),
+    /// The claim of a capture on its own job.
+    Job(&'a str, i64),
 }
 
 /// The names a probe is given around one kind of provider call.
@@ -63,9 +73,15 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             return Ok(false);
         }
         let mut db = self.begin().await?;
-        // A stale worker spends nothing of the job's.
-        if let Some((link, generation)) = budget.claim {
-            store::lock_link(&mut db, link, generation).await?;
+        match budget.claim {
+            Held::Nothing => {}
+            Held::Link(link, generation) => {
+                store::lock_link(&mut db, link, generation).await?;
+            }
+            Held::Job(link, generation) => {
+                store::lock_ledger(&mut db, link).await?;
+                store::hold_job(&mut db, budget.job, generation, 0).await?;
+            }
         }
         let drawn = store::draw(&mut db, budget.job, budget.counter).await?;
         db.commit().await?;

@@ -69,10 +69,16 @@ pub(crate) async fn store_traversal(
     .await?)
 }
 
-/// Both head reads around this traversal showed one version.
-pub(crate) async fn mark_stable(db: &mut PgConnection, traversal: i64) -> Result<(), Error> {
-    sqlx::query("UPDATE drive_traversals SET stable=true WHERE id=$1")
+/// Both head reads around this traversal showed one version, and the later one
+/// named `head`.
+pub(crate) async fn mark_stable(
+    db: &mut PgConnection,
+    traversal: i64,
+    head: &str,
+) -> Result<(), Error> {
+    sqlx::query("UPDATE drive_traversals SET stable=true, head=$2 WHERE id=$1")
         .bind(traversal)
+        .bind(head)
         .execute(db)
         .await?;
     Ok(())
@@ -100,29 +106,56 @@ pub(crate) async fn traversals(
 pub(crate) struct Gap<'a> {
     pub link: &'a str,
     pub operation: Option<&'a str>,
-    /// `G7` or `G8`.
+    /// `G1` to `G8`.
     pub reason: &'a str,
     pub detail: &'a str,
+    /// The revision it is about, if it is about one.
+    pub revision: Option<&'a str>,
+    /// What the step itself saw, besides the ledger.
+    pub seen: serde_json::Value,
 }
 
-/// A durable gap, with the link, target, base and every observation behind it.
+impl<'a> Gap<'a> {
+    /// About a link or one of its pushes as a whole.
+    pub fn of(link: &'a str, operation: Option<&'a str>, reason: &'a str, detail: &'a str) -> Self {
+        Self {
+            link,
+            operation,
+            reason,
+            detail,
+            revision: None,
+            seen: serde_json::Value::Null,
+        }
+    }
+}
+
+/// A durable gap, with the target, the base it was judged against, the window of
+/// its push and every observation since that base. Each is recorded once.
 pub(crate) async fn record_gap(db: &mut PgConnection, gap: Gap<'_>, at: i64) -> Result<(), Error> {
     sqlx::query(
-        "INSERT INTO drive_gaps(link_id,operation,reason,detail,at,evidence)
-         SELECT $1,$2,$3,$4,$5, json_build_object('target', l.drive_file_id,
-           'base', json_build_object('revision', l.pair_revision, 'drive', l.pair_drive_revision),
+        "INSERT INTO drive_gaps(link_id,operation,reason,detail,at,revision_id,evidence)
+         SELECT $1,$2,$3,$4,$5,$6, json_build_object('target', l.drive_file_id,
+           'base', json_build_object('revision', coalesce(p.base_revision, l.pair_revision),
+             'drive', coalesce(p.base_drive_revision, l.pair_drive_revision)),
+           'window', (SELECT json_build_object('checked', min(w.checked_at),
+             'answered', max(w.answered_at)) FROM drive_windows w WHERE w.operation=$2),
+           'seen', $7::json,
            'observations', (SELECT json_agg(json_build_object('seq', o.seq, 'source', o.source,
               'revision', o.revision_id, 'md5', o.md5, 'version', o.version, 'at', o.at,
               'modifiedTime', o.modified_time) ORDER BY o.seq)
             FROM drive_observations o WHERE o.link_id=$1 AND o.seq>=(SELECT first_seq
-              FROM drive_revisions WHERE link_id=$1 AND revision_id=l.pair_drive_revision)))::text
-         FROM drive_links l WHERE l.id=$1",
+              FROM drive_revisions WHERE link_id=$1 AND revision_id=coalesce(
+                p.base_drive_revision, l.pair_drive_revision))))::text
+         FROM drive_links l LEFT JOIN drive_pushes p ON p.operation=$2 WHERE l.id=$1
+         ON CONFLICT DO NOTHING",
     )
     .bind(gap.link)
     .bind(gap.operation)
     .bind(gap.reason)
     .bind(gap.detail)
     .bind(at)
+    .bind(gap.revision)
+    .bind(gap.seen.to_string())
     .execute(db)
     .await?;
     Ok(())
@@ -152,7 +185,7 @@ pub(crate) async fn under_review(db: &mut PgConnection, operation: &str) -> Resu
     .await?)
 }
 
-/// Record what a later slice must do for this link.
+/// Record what has to be looked at, or is left to a later slice.
 pub(crate) async fn owe(
     db: &mut PgConnection,
     link: &str,
@@ -162,8 +195,10 @@ pub(crate) async fn owe(
     at: i64,
 ) -> Result<(), Error> {
     sqlx::query(
-        "INSERT INTO drive_owed(link_id,kind,subject,detail,at) VALUES ($1,$2,$3,$4,$5)
-         ON CONFLICT DO NOTHING",
+        "INSERT INTO drive_owed AS o (link_id,kind,subject,detail,at) VALUES ($1,$2,$3,$4,$5)
+         ON CONFLICT (link_id,kind,subject) DO UPDATE SET closed_at=NULL, inspected=false,
+           tries=0, look_at=0, detail=excluded.detail, at=excluded.at
+         WHERE o.closed_at IS NOT NULL",
     )
     .bind(link)
     .bind(kind)

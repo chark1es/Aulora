@@ -53,6 +53,14 @@ pub fn lag(state: &mut State, rng: &mut ChaCha8Rng) {
     state.stale_reads = *pick(rng, &[0, 0, 1, 4, 9]);
     state.listing_lag_ms = *pick(rng, &[0, 0, 0, MINUTE, 9 * DAY]);
     state.ties = rng.random_bool(0.1);
+    // What replies about one revision and its pin may not show yet, and what an
+    // upload may take away.
+    state.pin_lag_ms = *pick(rng, &[0, 0, 2_000, 90_000]);
+    state.unknown_reads = *pick(rng, &[0, 0, 1, 4]);
+    state.old_copies = *pick(rng, &[0, 0, 1, 3]);
+    state.stale_downloads = rng.random_bool(0.3);
+    state.pins_touch = rng.random_bool(0.3);
+    state.purge_at = *pick(rng, &[100, 100, 100, 7]);
 }
 
 pub fn pick<'a, T>(rng: &mut ChaCha8Rng, of: &'a [T]) -> &'a T {
@@ -74,6 +82,21 @@ async fn edit(world: &World, rng: &mut ChaCha8Rng) {
         _ => pdf(&text(rng)),
     };
     world.fake.edit(&world.drive_file, &bytes);
+}
+
+/// Someone in Drive pins a revision, or deletes one that is not the head.
+fn keep_or_purge(world: &World, rng: &mut ChaCha8Rng) {
+    let file = &world.drive_file;
+    let head = world.fake.head_of(file);
+    let revision = pick(rng, &world.fake.revisions_of(file)).clone();
+    if world.fake.state().files[file].rev(&revision).gone {
+        return;
+    }
+    if rng.random_bool(0.6) {
+        world.fake.pin(file, &revision);
+    } else if revision != head {
+        world.fake.purge(file, &revision);
+    }
 }
 
 /// The bytes a stale worker of an inert session would still hold (L5).
@@ -175,7 +198,8 @@ async fn step(world: &mut World, rng: &mut ChaCha8Rng) {
             world.fake.hide(pick(rng, &revisions));
         }
         93..94 => world.fake.state().hidden.clear(),
-        94..96 => stale_send(world, rng).await,
+        94 => keep_or_purge(world, rng),
+        95 => stale_send(world, rng).await,
         96..97 => world.fake.release_held(),
         97 => lose_access(world, rng).await,
         98 => lose_access_mid_push(world, rng).await,
@@ -219,6 +243,11 @@ pub async fn after_the_watches(world: &World) -> Result<(), String> {
     world.clock.advance(61 * MINUTE);
     world.sync().await;
     check::invariants(world).await?;
+    // What is only put off, such as by a head that could not be pulled, has its
+    // turn again within the hour.
+    world.clock.advance(61 * MINUTE);
+    world.sync().await;
+    check::recovered(world).await?;
     check::matched(world).await
 }
 

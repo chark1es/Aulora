@@ -62,6 +62,13 @@ impl Encoding {
                 self.text(c.drive_file.as_bytes());
                 self.text(c.remote_revision.as_bytes());
             }
+            // Nor where it hangs: that is judged when it commits.
+            Command::Capture(c) => {
+                self.text(b"capture");
+                self.text(c.link.as_bytes());
+                self.text(c.drive_file.as_bytes());
+                self.text(c.remote_revision.as_bytes());
+            }
             Command::Resolve(c) => {
                 self.text(b"resolve");
                 for number in [c.conflict, c.head, c.tip] {

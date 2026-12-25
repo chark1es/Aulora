@@ -1,6 +1,7 @@
 //! Two-way Drive sync, server side: links, the observation ledger, discovery
-//! through Changes, pull, and in-place push with proven commit (M0d slice 3a).
-//! See the README for the design and what is left to later slices.
+//! through Changes, pull, in-place push with proven commit (M0d slice 3a), and
+//! the recovery of what a push displaced (3b). See the README for the design and
+//! what is left to later slices.
 
 mod drive;
 mod engine;
@@ -11,7 +12,11 @@ pub use drive::{
     Call, Change, ChangePage, ChangesQuery, Chunk, CompletedFile, Drive, DriveError, Head,
     Metadata, Reply, RevisionMeta, RevisionPage, SessionUri, UploadReply,
 };
-pub use engine::{Engine, Ids, LinkStatus, Outcome, Pick, Planted, Setup, Time};
+#[cfg(feature = "synthetic")]
+pub use engine::SyntheticDrive;
+pub use engine::{
+    Capture, Engine, GapNote, Ids, LinkStatus, Outcome, Pick, Pins, Planted, Setup, Time,
+};
 pub use store::{JobKind, LinkState};
 
 use sqlx::PgPool;

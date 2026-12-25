@@ -4,7 +4,7 @@
 use super::{
     Engine,
     access::audience,
-    call::{Budget, point},
+    call::{Budget, Held, point},
     drain::Log,
     observe::{contradiction, take},
 };
@@ -122,6 +122,7 @@ impl NewLink<'_> {
         take(db, entry, &[Obs::head(head)]).await?;
         store::set_imported(db, self.id, drive_file, &head.revision, revision, None).await?;
         store::account(db, self.id, self.at).await?;
+        store::note_history(db, self.id, listing, self.at).await?;
         sqlx::query("UPDATE drive_revisions SET checked=true WHERE link_id=$1")
             .bind(self.id)
             .execute(&mut *db)
@@ -371,7 +372,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             job: 0,
             counter: Counter::Probe,
             deadline: 0,
-            claim: None,
+            claim: Held::Nothing,
         };
         let token = self.start_token(&log, budget).await?;
         sqlx::query("INSERT INTO drive_cursors VALUES ($1,$2,$3) ON CONFLICT DO NOTHING")

@@ -2,7 +2,7 @@
 
 use super::{
     Effect, Failure, Fake, Kind, Side,
-    state::{Entry, File, Grant, State},
+    state::{Entry, File, Grant, Rev, State},
 };
 use aulora_sync::{
     Call, Change, ChangePage, ChangesQuery, Chunk, Drive, DriveError, Head, Metadata, Reply,
@@ -32,7 +32,7 @@ impl Fake {
 
     /// The file, if the grant reaches it. Asking for one it never held is a
     /// call outside the plan.
-    fn reach(&self, call: &Call, file: &str) -> Result<File, DriveError> {
+    pub(super) fn reach(&self, call: &Call, file: &str) -> Result<File, DriveError> {
         let state = self.state();
         let Some(grant) = state.grants.get(&call.grant) else {
             drop(state);
@@ -79,7 +79,7 @@ impl Fake {
         }
     }
 
-    fn disclose(&self, revision: &str) {
+    pub(super) fn disclose(&self, revision: &str) {
         self.state().disclosed.insert(revision.into());
     }
 
@@ -118,13 +118,23 @@ impl Fake {
         };
         let head = self.leave(Kind::Head, effect, head)?;
         self.disclose(&head.revision);
+        self.state().shown_heads.insert(head.revision.clone());
         Ok(head)
     }
 
     fn download_now(&self, call: &Call, file: &str, all: bool, max: usize) -> Reply<Vec<u8>> {
         let effect = self.enter(Kind::Download)?;
         let found = self.files_call(call, file, all)?;
-        let bytes = found.head_rev().bytes.clone();
+        // The copy that serves the bytes need not be the one that answered before.
+        let lagging = found.stale_left > 0 && self.state().stale_downloads;
+        let back = match effect {
+            Some(Effect::Stale(back)) => Some(found.past.len().saturating_sub(back + 1)),
+            _ => lagging.then_some(found.stale_at),
+        };
+        let bytes = match back.map(|at| &found.past[at]) {
+            Some((revision, _)) => found.rev(revision).bytes.clone(),
+            None => found.head_rev().bytes.clone(),
+        };
         if bytes.len() > max {
             return Err(DriveError::Unreadable);
         }
@@ -139,19 +149,18 @@ impl Fake {
             self.violate(format!("the wrong shared-drive context listing {file}"));
         }
         let now = self.clock.now();
-        let state = self.state();
+        let mut state = self.state();
+        let shown = |s: &State, r: &Rev| !s.hidden.contains(&r.id) && r.listed_from <= now;
+        for left_out in found.revisions.iter().filter(|r| !r.gone) {
+            if !shown(&state, left_out) {
+                state.note("left out", &left_out.id);
+            }
+        }
         let mut entries: Vec<RevisionMeta> = found
             .revisions
             .iter()
-            .filter(|r| !r.gone && !state.hidden.contains(&r.id) && r.listed_from <= now)
-            .map(|r| RevisionMeta {
-                id: r.id.clone(),
-                modified_time: r.modified.clone(),
-                md5: super::state::md5_hex(&r.bytes),
-                size: r.bytes.len() as u64,
-                keep_forever: false,
-                last_user: r.user.clone(),
-            })
+            .filter(|r| !r.gone && shown(&state, r))
+            .map(|r| r.entry(now))
             .collect();
         let (order, size) = (state.order, state.page_size.max(1));
         drop(state);
@@ -284,6 +293,24 @@ impl Drive for Fake {
         page: Option<&str>,
     ) -> Reply<RevisionPage> {
         self.list_now(call, file, page)
+    }
+
+    async fn revision(&self, call: &Call, file: &str, revision: &str) -> Reply<RevisionMeta> {
+        self.revision_now(call, file, revision)
+    }
+
+    async fn download_revision(
+        &self,
+        call: &Call,
+        file: &str,
+        revision: &str,
+        max: usize,
+    ) -> Reply<Vec<u8>> {
+        self.media_now(call, file, revision, max)
+    }
+
+    async fn pin_revision(&self, call: &Call, file: &str, revision: &str) -> Reply<RevisionMeta> {
+        self.pin_now(call, file, revision)
     }
 
     async fn start_page_token(

@@ -126,18 +126,22 @@ CREATE TABLE file_heads (
     FOREIGN KEY (revision_id, file_id) REFERENCES revisions (id, file_id)
 );
 
--- A stale-save branch: it forked at `base` and ends at `tip`.
+-- A branch that waits for a person: it forked at `base` and ends at `tip`.
 CREATE TABLE conflicts (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     file_id text NOT NULL,
     base bigint NOT NULL,
     tip bigint NOT NULL,
     resolved_by bigint,
+    -- The push whose captures these are; null for a stale save. Captures that
+    -- nothing puts in order are tips of their own under one name.
+    branch text,
     FOREIGN KEY (base, file_id) REFERENCES revisions (id, file_id),
     FOREIGN KEY (tip, file_id) REFERENCES revisions (id, file_id),
     FOREIGN KEY (resolved_by, file_id) REFERENCES revisions (id, file_id)
 );
 CREATE UNIQUE INDEX open_tips ON conflicts (file_id, tip) WHERE resolved_by IS NULL;
+CREATE INDEX open_branches ON conflicts (branch) WHERE resolved_by IS NULL;
 
 -- No foreign keys: the receipt is claimed before any policy lock is taken.
 CREATE TABLE save_receipts (

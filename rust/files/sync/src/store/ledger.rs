@@ -17,6 +17,8 @@ pub(crate) enum Source {
     UploadResponse,
     StatusQuery,
     Changes,
+    /// `revisions.get`, or the reply to a pin.
+    Revision,
 }
 
 impl Source {
@@ -30,6 +32,7 @@ impl Source {
             Self::UploadResponse => "upload_response",
             Self::StatusQuery => "status_query",
             Self::Changes => "changes",
+            Self::Revision => "revision",
         }
     }
 }
@@ -106,6 +109,35 @@ pub(crate) async fn lock_ledger(db: &mut PgConnection, link: &str) -> Result<(),
     Ok(())
 }
 
+/// Note that this transaction adds observations. The log's own commits judge by a
+/// snapshot older than their lock on the link; changing the row makes one that
+/// missed this start again, so that it never judges by less than there is.
+pub(crate) async fn note_observing(db: &mut PgConnection, link: &str) -> Result<(), Error> {
+    sqlx::query("UPDATE drive_links SET observed=observed+1 WHERE id=$1")
+        .bind(link)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// What a complete listing held: revisions, and how many of them are pinned.
+pub(crate) async fn note_history(
+    db: &mut PgConnection,
+    link: &str,
+    listing: &[RevisionMeta],
+    at: i64,
+) -> Result<(), Error> {
+    let pinned = listing.iter().filter(|r| r.keep_forever).count();
+    sqlx::query("UPDATE drive_links SET listed=$2, listed_pinned=$3, listed_at=$4 WHERE id=$1")
+        .bind(link)
+        .bind(i32::try_from(listing.len()).unwrap_or(i32::MAX))
+        .bind(i32::try_from(pinned).unwrap_or(i32::MAX))
+        .bind(at)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
 /// The newest row of a link's ledger. Under its lock, every row there is.
 pub(crate) async fn last_seq(db: &mut PgConnection, link: &str) -> Result<i64, Error> {
     Ok(
@@ -164,13 +196,16 @@ pub(crate) async fn observe(
     .bind(&obs.last_user)
     .fetch_one(&mut *db)
     .await?;
+    // Seen again after Drive said it was gone, that was no proof. Pinned by
+    // somebody after Aulora could not pin it, it can be read after all.
     let contradicts = sqlx::query_scalar::<_, bool>(
-        "INSERT INTO drive_revisions(link_id,revision_id,first_seq,md5,size,modified_time)
-         VALUES ($1,$2,$3,$4,$5,$6)
+        "INSERT INTO drive_revisions AS r (link_id,revision_id,first_seq,md5,size,modified_time,
+           seen_over) VALUES ($1,$2,$3,$4,$5,$6,(SELECT pair_revision FROM drive_links WHERE id=$1))
          ON CONFLICT (link_id,revision_id) DO UPDATE SET
-         md5=coalesce(drive_revisions.md5, excluded.md5),
-         size=coalesce(drive_revisions.size, excluded.size),
-         modified_time=coalesce(drive_revisions.modified_time, excluded.modified_time)
+         md5=coalesce(r.md5, excluded.md5), size=coalesce(r.size, excluded.size),
+         modified_time=coalesce(r.modified_time, excluded.modified_time),
+         lost=CASE WHEN r.lost='G2' OR (r.lost IN ('G3','G5') AND $7) THEN NULL ELSE r.lost END,
+         tries=CASE WHEN r.lost='G2' OR (r.lost IN ('G3','G5') AND $7) THEN 0 ELSE r.tries END
          RETURNING coalesce(md5<>$4, false) OR coalesce(size<>$5, false)",
     )
     .bind(entry.link)
@@ -179,6 +214,7 @@ pub(crate) async fn observe(
     .bind(&obs.md5)
     .bind(size)
     .bind(&obs.modified_time)
+    .bind(obs.keep_forever.unwrap_or(false))
     .fetch_one(db)
     .await?;
     Ok(Recorded {

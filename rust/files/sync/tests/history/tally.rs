@@ -13,7 +13,7 @@ pub async fn count(world: &World) {
         status
             .gaps
             .iter()
-            .map(|(reason, detail)| format!("{reason} {detail}")),
+            .map(|gap| format!("{} {}", gap.reason, gap.detail)),
     );
     seen.extend(status.owed.iter().map(|(kind, ..)| format!("owed {kind}")));
     seen.extend(
@@ -23,6 +23,14 @@ pub async fn count(world: &World) {
             .into_iter()
             .map(|s| format!("session {s}")),
     );
+    if !status.captures.is_empty() {
+        seen.push("captured".into());
+    }
+    let chained = "SELECT count(*) FROM drive_captures WHERE link_id=$1 AND after_revision>0";
+    if world.count(chained).await > 0 {
+        seen.push("captured in proven order".into());
+    }
+    seen.extend(status.pins.kept.iter().map(|(_, why)| format!("pin {why}")));
     if !world.fake.aulora_writes(&world.drive_file).is_empty() {
         seen.push("Aulora committed".into());
     }

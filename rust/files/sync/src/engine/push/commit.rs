@@ -16,7 +16,7 @@ use crate::{
         pull::{Content, Pair},
         session::{self, Event, State},
     },
-    store::{self, Gap, INTERVAL, LinkState, Push, Source, Wrote},
+    store::{self, Gap, INTERVAL, Link, LinkState, Push, Source, Wrote},
 };
 use aulora_files::{Hold, ObjectStore};
 use sqlx::PgConnection;
@@ -149,7 +149,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         store::set_imported(&mut db, &link.id, file, &proven.head, aulora, by).await?;
         store::mark_wrote(&mut db, operation, Wrote::By(proven.version)).await?;
         self.reconciled(&mut db, &push).await?;
-        self.owe_interval(&mut db, &link.id, &push, &proven).await?;
+        self.owe_interval(&mut db, &link, &push, &proven).await?;
         store::end_push(&mut db, operation).await?;
         // Recording what Drive already did needs nobody's access, but the link
         // goes no further without it.
@@ -178,29 +178,29 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         Ok(())
     }
 
-    /// Candidates, an unstable S_a or a missing P need step 4, which is not
-    /// built: say so, and push no more.
+    /// Candidates, an unstable S_a or a missing P need step 4: owe it, keep what
+    /// it needs, and push no more until it is over.
     async fn owe_interval(
         &self,
         db: &mut PgConnection,
-        link: &str,
+        link: &Link,
         push: &Push,
         proven: &Proven,
     ) -> Result<(), Error> {
+        let (file, link) = (&link.file, link.id.as_str());
         if proven.candidates.is_empty() && proven.gaps.is_empty() {
             return Ok(());
         }
         let at = self.now();
         for detail in &proven.gaps {
-            let gap = Gap {
-                link,
-                operation: Some(&push.operation),
-                reason: "G7",
-                detail,
-            };
+            let gap = Gap::of(link, Some(&push.operation), "G7", detail);
             store::record_gap(db, gap, at).await?;
         }
-        store::mark_candidates(db, link, &push.operation, &proven.candidates).await?;
+        for needed in [push.base, push.queued_revision] {
+            self.hold_for(db, file, needed, &push.operation).await?;
+        }
+        let candidates = &proven.candidates;
+        store::mark_candidates(db, link, &push.operation, candidates, at).await?;
         let detail = serde_json::json!({
             "base": push.base_revision, "head": proven.head,
             "candidates": proven.candidates, "gaps": proven.gaps,

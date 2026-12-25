@@ -31,6 +31,14 @@ CREATE TABLE drive_links (
     worker text,
     lease_until bigint NOT NULL DEFAULT 0,
     pulled_at bigint NOT NULL,
+    -- Counts the transactions that added observations. A transaction whose
+    -- snapshot is older than its lock on this row starts again.
+    observed bigint NOT NULL DEFAULT 0,
+    -- What the last complete listing held. Each is a lower bound: a listing may
+    -- leave anything out (fact H).
+    listed int NOT NULL DEFAULT 0,
+    listed_pinned int NOT NULL DEFAULT 0,
+    listed_at bigint NOT NULL DEFAULT 0,
     UNIQUE (workspace, file_id, drive_file_id)
 );
 -- Why a link does not go on. Each reason is opened and closed by itself.
@@ -64,7 +72,7 @@ CREATE TABLE drive_observations (
     seq bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     link_id text NOT NULL REFERENCES drive_links,
     source text NOT NULL CHECK (source IN ('link','precheck','snapshot','head','in_window',
-        'upload_response','status_query','changes')),
+        'upload_response','status_query','changes','revision')),
     operation text,
     at bigint NOT NULL,
     revision_id text NOT NULL,
@@ -99,6 +107,16 @@ CREATE TABLE drive_revisions (
     -- Matched against every session digest (R7).
     checked boolean NOT NULL DEFAULT false,
     annotation text,
+    -- The common Aulora revision when it was first seen.
+    seen_over bigint REFERENCES revisions,
+    -- The Aulora revision with its verified bytes, other than by a pull or a
+    -- push: a capture, or what the session it matches had queued.
+    held bigint REFERENCES revisions,
+    -- The gap that ended the attempts to capture it, G2 to G6.
+    lost text CHECK (lost IN ('G2','G3','G4','G5','G6')),
+    -- Failed attempts, and when the next one may start.
+    tries int NOT NULL DEFAULT 0,
+    look_at bigint NOT NULL DEFAULT 0,
     PRIMARY KEY (link_id, revision_id)
 );
 -- An import happens once per remote revision.
@@ -123,7 +141,10 @@ CREATE TABLE drive_jobs (
     grant_id text REFERENCES drive_grants,
     log text,
     session_id text,
-    kind text NOT NULL CHECK (kind IN ('push','pull','drain','full_bytes','retire')),
+    -- For a capture: the revision whose bytes it fetches.
+    revision_id text,
+    kind text NOT NULL CHECK (kind IN ('push','pull','drain','full_bytes','retire','inspect',
+        'capture')),
     state text NOT NULL DEFAULT 'queued' CHECK (state IN ('queued','done','paused')),
     not_before bigint NOT NULL,
     deadline bigint NOT NULL,
@@ -139,11 +160,15 @@ CREATE TABLE drive_jobs (
     queued bigint,
     -- Why it paused.
     why text,
+    -- A capture runs beside the link's other jobs, under a claim of its own.
+    generation bigint NOT NULL DEFAULT 0,
+    lease_until bigint NOT NULL DEFAULT 0,
     CHECK (state <> 'paused' OR why IS NOT NULL),
+    CHECK ((kind = 'capture') = (revision_id IS NOT NULL)),
     CHECK ((kind = 'drain') = (link_id IS NULL))
 );
-CREATE UNIQUE INDEX drive_jobs_one ON drive_jobs (link_id, kind, coalesce(session_id,''))
-    WHERE state = 'queued';
+CREATE UNIQUE INDEX drive_jobs_one ON drive_jobs (link_id, kind, coalesce(session_id,''),
+    coalesce(revision_id,'')) WHERE state = 'queued';
 CREATE UNIQUE INDEX drive_drain_one ON drive_jobs (grant_id, log)
     WHERE state = 'queued' AND kind = 'drain';
 
@@ -160,6 +185,8 @@ CREATE TABLE drive_pushes (
     queued_size bigint NOT NULL,
     base_drive_revision text NOT NULL,
     base_md5 text NOT NULL,
+    -- P on the Aulora side: what this push's captures hang off.
+    base_revision bigint NOT NULL REFERENCES revisions,
     -- The version that confirmed the base.
     base_version bigint NOT NULL,
     deadline bigint NOT NULL,
@@ -185,13 +212,15 @@ CREATE TABLE drive_windows (
     answered_at bigint,
     PRIMARY KEY (operation, precheck_seq)
 );
--- Every complete post-commit traversal (R2), across restarts and workers.
+-- Every complete post-commit traversal (R2, R14), across restarts and workers.
 -- Written with its last page.
 CREATE TABLE drive_traversals (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     operation text NOT NULL REFERENCES drive_pushes,
     -- Set once the closing head read shows the version of the opening one.
     stable boolean NOT NULL DEFAULT false,
+    -- What that read named as head, so after everything in the listing was there.
+    head text,
     -- The entries, as JSON.
     listing text NOT NULL
 );
@@ -251,18 +280,103 @@ CREATE TABLE drive_gaps (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     link_id text NOT NULL REFERENCES drive_links,
     operation text,
-    reason text NOT NULL CHECK (reason IN ('G7','G8')),
+    -- The revision it is about, if it is about one.
+    revision_id text,
+    reason text NOT NULL CHECK (reason IN ('G1','G2','G3','G4','G5','G6','G7','G8')),
     detail text NOT NULL,
     evidence text NOT NULL,
     at bigint NOT NULL
 );
 CREATE INDEX drive_gaps_link ON drive_gaps (link_id);
--- What a later slice must still do. Nothing here does it.
+-- Once each, however often a crash or a second worker repeats the step. A G8 is
+-- an event, and each has its own review.
+CREATE UNIQUE INDEX drive_gaps_once ON drive_gaps (link_id, coalesce(operation,''), reason, detail,
+    coalesce(revision_id,'')) WHERE reason <> 'G8';
+CREATE FUNCTION refuse_gap_change() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION 'gaps are permanent';
+END
+$$;
+CREATE TRIGGER drive_gaps_kept BEFORE UPDATE OR DELETE ON drive_gaps
+    FOR EACH ROW EXECUTE FUNCTION refuse_gap_change();
+
+-- What is known of each pin on a revision of a Drive file (D17). It belongs to
+-- the file, not to a link, so that unlinking and linking again keep it.
+CREATE TABLE drive_pins (
+    drive_file_id text NOT NULL,
+    revision_id text NOT NULL,
+    -- intended: a request was journalled, and nothing has shown the flag since.
+    -- external: pinned before any intent. unattributed: Aulora asked and the flag
+    -- was then set, which does not say by whom. owned: only a synthetic adapter
+    -- can prove that.
+    state text NOT NULL CHECK (state IN ('intended','external','unattributed','owned')),
+    reason text CHECK (reason IN ('acked-unproven','lost-ack','error-then-true')),
+    -- What the last request got: nothing yet, no usable answer, or an error.
+    answer text CHECK (answer IN ('lost','error')),
+    link_id text NOT NULL REFERENCES drive_links,
+    operation text,
+    writer text,
+    -- The flag as read before the intent.
+    prior boolean NOT NULL,
+    -- The pinned revisions counted before the intent, a lower bound.
+    counted int,
+    -- Requests journalled.
+    asked int NOT NULL DEFAULT 0,
+    at bigint NOT NULL,
+    settled_at bigint,
+    -- Drive no longer has the revision.
+    gone_at bigint,
+    -- A synthetic cleanup's intent to delete it.
+    deleting_at bigint,
+    PRIMARY KEY (drive_file_id, revision_id),
+    CHECK ((state = 'unattributed') = (reason IS NOT NULL) OR state = 'owned')
+);
+-- No attribution improves by itself: a retry or an inference proves nothing.
+CREATE FUNCTION refuse_pin_promotion() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'DELETE' OR (OLD.state <> 'intended' AND NEW.state <> OLD.state
+        AND NEW.state <> 'owned')
+        OR (OLD.state = 'intended' AND NEW.state = 'external')
+        OR (NEW.state = 'owned' AND OLD.state <> 'owned'
+            AND current_setting('aulora.synthetic', true) IS DISTINCT FROM 'on') THEN
+        RAISE EXCEPTION 'a pin''s attribution is never promoted';
+    END IF;
+    RETURN NEW;
+END
+$$;
+CREATE TRIGGER drive_pins_kept BEFORE UPDATE OR DELETE ON drive_pins
+    FOR EACH ROW EXECUTE FUNCTION refuse_pin_promotion();
+-- What each cleanup decided about a pin, and why.
+CREATE TABLE drive_pin_audit (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    drive_file_id text NOT NULL,
+    revision_id text NOT NULL,
+    what text NOT NULL,
+    at bigint NOT NULL,
+    UNIQUE (drive_file_id, revision_id, what)
+);
+-- Revisions recovered into the log beside its head, each once.
+CREATE TABLE drive_captures (
+    link_id text NOT NULL REFERENCES drive_links,
+    revision_id text NOT NULL,
+    -- The branch in the log, and where in it.
+    branch text NOT NULL,
+    base_revision bigint NOT NULL REFERENCES revisions,
+    after_revision bigint REFERENCES revisions,
+    captured bigint NOT NULL REFERENCES revisions,
+    -- R14 and R15's answer and what it rests on, as JSON.
+    placement text NOT NULL,
+    -- Who Drive says last changed it, if anyone.
+    last_user text,
+    at bigint NOT NULL,
+    PRIMARY KEY (link_id, revision_id)
+);
+-- What is still to be looked at, or left to a later slice (`delivery`).
 CREATE TABLE drive_owed (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     link_id text NOT NULL REFERENCES drive_links,
     kind text NOT NULL CHECK (kind IN ('interval','inspection','retired_inspection',
-        'revision','delivery')),
+        'contradiction','revision','delivery')),
     -- The operation, session or revision it belongs to.
     subject text NOT NULL,
     detail text NOT NULL,
@@ -272,5 +386,11 @@ CREATE TABLE drive_owed (
     -- sighting: whether a pull has run since and left it behind. Until one has,
     -- no push sends.
     settled boolean NOT NULL DEFAULT false,
+    -- For the others: whether an inspection has listed the file since, and what
+    -- became of its attempts.
+    inspected boolean NOT NULL DEFAULT false,
+    tries int NOT NULL DEFAULT 0,
+    look_at bigint NOT NULL DEFAULT 0,
     UNIQUE (link_id, kind, subject)
 );
+CREATE INDEX drive_owed_open ON drive_owed (link_id) WHERE closed_at IS NULL;

@@ -17,6 +17,12 @@ pub enum Kind {
     /// The chunk that ends the upload.
     Final,
     Status,
+    /// `revisions.get`.
+    Revision,
+    /// `revisions.update`.
+    Pin,
+    /// `revisions.get?alt=media`.
+    Media,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,7 +67,9 @@ pub enum Effect {
     /// The request takes effect and the reply is lost.
     Lose(Failure),
     /// The sender times out, and the bytes take effect later (A6).
-    Late { ms: i64 },
+    Late {
+        ms: i64,
+    },
     /// Every byte is held and nothing commits: 308 with a full `Range`.
     Hold,
     /// Only this many bytes of the chunk arrive: 308.
@@ -70,6 +78,9 @@ pub enum Effect {
     NoBody,
     /// A head read answers with the state from this many writes ago.
     Stale(usize),
+    /// A download has other bytes of the same length, or fewer.
+    Garble,
+    Truncate,
     /// A 2xx whose body does not describe the upload (A4, K2).
     Body(Lie),
 }

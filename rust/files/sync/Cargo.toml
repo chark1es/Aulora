@@ -20,9 +20,11 @@ tokio = { version = "1", features = ["rt-multi-thread", "time", "macros", "sync"
 [features]
 # Deliberate bugs, to show that the simulation catches them. Test builds only.
 planted = []
+# An adapter that can delete revisions, for D17's cleanup. Never on a live grant.
+synthetic = []
 
 [dev-dependencies]
-aulora-sync = { path = ".", features = ["planted"] }
+aulora-sync = { path = ".", features = ["planted", "synthetic"] }
 rand = "0.9"
 rand_chacha = "0.9"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }

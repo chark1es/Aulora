@@ -8,7 +8,7 @@ fn seen(id: &str, versions: &[i64], modified: Option<&str>) -> Unheld {
         id: id.into(),
         versions: versions.into(),
         modified: modified.map(Into::into),
-        item: None,
+        ..Unheld::default()
     }
 }
 
@@ -92,4 +92,15 @@ fn times_are_compared_as_instants() {
         );
     }
     assert!(!before(None, Some(T2)));
+}
+
+#[test]
+fn a_gap_closes_what_cannot_be_newer_and_what_is_gone() {
+    assert_eq!(standing(false, None, true), Standing::Owed);
+    assert_eq!(standing(false, Some("G2"), true), Standing::Closed);
+    assert_eq!(standing(false, Some("G5"), false), Standing::Closed);
+    for reason in ["G3", "G4", "G5", "G6"] {
+        assert_eq!(standing(false, Some(reason), true), Standing::Doubted);
+    }
+    assert_eq!(standing(true, Some("G3"), true), Standing::Closed);
 }
