@@ -372,3 +372,6 @@ Each takes the side that cannot lose a version or write to Drive on a guess.
 - The ledger is read whole for each proof, and grows without bound.
 - A displaced revision that no reply ever names cannot be recorded (I19). Nor can
   one that only a process which then died was told of, until Drive shows it again.
+- An edit made while the file is being linked is taken for history if the listing
+  shows it, its client gave it a time no later than the original's, and every head
+  read up to the first push is stale (R12, rule 3). It then goes unrecorded.

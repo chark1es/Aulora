@@ -207,9 +207,11 @@ The [provisional defaults](#provisional-budgets-and-bounds) below give every ret
   - **Pushes.** A push does not send while a revision is unexplained and no pull has run since. It checks before opening a session, after S_b, at the pre-check and in the transaction that records each payload send, under the link's lock. It queues a pull instead.
   - **Pulls.** A pull that ends leaves the item open, in the transaction that moves the pair or in one of its own. The item then blocks pushes only while the revision may be newer than the pair: its `modifiedTime` is not known to be before the pair's, and no head read at a version above every one known when it was seen has named another revision.
   - **Candidates.** Every unexplained revision that is known when a push commits, is not excluded as later than U (R14) and was not owed before the send is a candidate of that push. First seen later, whether or not a watch is open, it is owed by its own item.
-  - **Time** only raises a doubt. It never excludes or orders (R15, R17).
+  - **Time** only raises a doubt, except in rule 3. It never excludes or orders a candidate (R15, R17).
   - **It ends.** A pull settles every revision seen by then. So a push that a pull follows can be stopped again only by a revision never seen before, or by a block that only a higher `version` lifts. Each needs a new change in Drive, and the push deadline bounds the attempts.
-  - **What remains.** A displaced revision that Drive never shows us in any reply (I19).
+  - **What remains.** Two cases go unrecorded:
+    - a displaced revision that Drive never shows us in any reply (I19);
+    - an edit made while the file is being linked, if the linking traversal lists it, every head read up to the first push is stale, and its client set a `modifiedTime` no later than the original's (fact W). Rule 3 then takes it for history. This is the one place where a time explains a revision, because nothing else separates a file's past from an edit that Drive has listed and not yet shown as head.
 - **R13 · In-window head reads.** While the final chunk is in flight, read the head about once a second. These reads are best-effort and never overlap. They are skipped while the project or user is rate-limited, and they draw nothing from the retry budget. A new head observed at a version above v_pc is E2 evidence that it came after P. Below v_c, it also came before U. These reads only add evidence. They never delay the final chunk.
 - **R14 · Placement.** Each candidate X is decided by these rules:
   - **Before U.** Proven when h_a = U, because a later revision would be head (A2). Also proven when E2 shows X as head at a version below v_c.
@@ -657,11 +659,11 @@ Each round's re-check list is retired now that review is complete. Across rounds
 | Push deadline | States that the time before the final pre-check is bounded too. |
 | I10, I21, I22, K2, Ex4 c, Ex8 step 8, Ex9, fixtures (n) and (o) | Follow from these. |
 
-R14 to R18, the council's decisions and every other rule stand. Time still never excludes or orders.
+R14 to R18, the council's decisions and every other rule stand. Time still never excludes or orders a candidate. Rule 3 of R12 uses it once, at linking.
 
 **What it costs.** A push that meets an unexplained revision waits for one pull. A link stays blocked, visibly, while Drive lists a revision whose time is not before the pair's and shows no newer head.
 
-**What remains.** A displaced revision that no reply ever names (I19).
+**What remains.** A displaced revision that no reply ever names (I19), and an edit made during linking whose client gave it an old time, while every head read is stale (R12).
 
 ## Corrections to the plan
 
