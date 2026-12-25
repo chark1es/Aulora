@@ -75,8 +75,15 @@ LibreOffice judges the Office edits.
 not cancelled. That covers the rest of M0d, M0f and M0g, the Drive, Google editor
 and Office rows of M4, and connecting `rust/files` to the server. D4 and D12–D17
 stand for when it resumes. Checkpoint B stays open.
-[What’s left](whats-left.md) lists the paused work, the remaining work and the
-decision needed on what starts next.
+[What’s left](whats-left.md) lists the paused and the remaining work.
+
+### App work before Checkpoint B, 24 December 2026
+
+**Owner decision · 24 December 2026.** M1, M2 and M3 may start before Checkpoint B
+and before the M0 sign-off, in that order. This is an exception to the order below.
+Checkpoint B stays open, and nothing in M0 counts as passed. GPUI speed on reference
+hardware and message latency between real desktops remain open risks, so run
+Checkpoint B as early as possible.
 
 ## What “all Rust” covers
 

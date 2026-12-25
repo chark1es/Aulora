@@ -35,7 +35,7 @@ Convex. Nothing from the rebuild has shipped.
 It isn't cancelled. The merged code stays, and its tests still run in CI when
 `rust/files` changes.
 
-This document reads the pause as covering:
+The pause covers:
 
 - **Google Drive:** sync, the file picker, and editing Google Docs, Sheets and
   Slides. That's the rest of M0d, all of M0f and M0g, and the Drive rows of M4.
@@ -71,20 +71,17 @@ sync to anyone's real files before 3b is done.** Other known gaps are in
 [the backlog](../../rust/BACKLOG.md#drive-sync-m0d-slice-3a) and in
 [the sync README](../../rust/files/sync/README.md).
 
-## Decide this first
+## What to do next
 
-The plan stops most new work until Checkpoint B passes, and M1 waits for the end of
-M0. With Drive paused, M0 can't finish as written. So the plan needs the owner's
-answer to one question:
+**Owner decision, 24 December 2026.** Work on the real app may start before M0 is
+finished, the same way M0d was allowed to start early. Checkpoint B stays open, and
+nothing counts as passed until it is.
 
-**May work on the real app start before M0 is finished?**
+The risk is that the desktop renderer or message speed turns out too slow on real
+computers after more has been built on them. Running Checkpoint B early limits that
+risk.
 
-The recommendation is yes, the same way M0d was allowed to start early: Checkpoint B
-stays open, and nothing counts as passed until it is. The risk is that the desktop
-renderer or message speed turns out too slow on real computers after more has been
-built on them. Running Checkpoint B early limits that risk.
-
-If the answer is yes, this order needs no Drive, no Microsoft and no extra hardware:
+This order needs no Drive, no Microsoft and no extra hardware:
 
 1. **Finish the desktop shell (M1).** Light theme, complete tabs and split screen,
    restoring windows, right-to-left text and emoji, and long message lists.
@@ -92,8 +89,6 @@ If the answer is yes, this order needs no Drive, no Microsoft and no extra hardw
    verification, permissions, encryption keys, and the move off Convex.
 3. **Chat (M3).** Channels, direct messages, threads, reactions, attachments,
    search, people and notifications.
-
-Add the decision to [the architecture document](architecture.md) before starting.
 
 ## Needed from the owner
 
