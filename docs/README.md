@@ -5,6 +5,7 @@ Start with the repository [README](../README.md) or the [public documentation](.
 Current contributor and maintainer guides:
 
 - [Project audit, mobile parity, and remaining work](project-status.md)
+- [What's left in the Rust rebuild](rust-redesign/whats-left.md)
 - [Development setup](development.md)
 - [Environment classification and ownership](environment.md)
 - [Convex performance and upgrades](convex/README.md)
