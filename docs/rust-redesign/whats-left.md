@@ -1,0 +1,185 @@
+# What's left in the Rust rebuild
+
+Written 24 December 2026, when the work moved to another machine. Start here.
+The full plan is in [the architecture decision](architecture.md), and every
+feature is listed in [the feature audit](feature-audit.md).
+
+## Where things stand
+
+The rebuild is still in its first milestone, M0, which proves the risky parts
+before the full app gets built. The released app is still 1.x, in TypeScript with
+Convex. Nothing from the rebuild has shipped.
+
+**In the Rust desktop app today:**
+
+| Part | State |
+| --- | --- |
+| Layout, tabs, split panes, server switcher, Jump palette, keyboard control | Works, on sample data |
+| One test conversation | Works live against the Rust server: sending, retrying, reconnecting, unread messages |
+| Document pane, call bar | Sample content, read-only |
+| Meetings, kanban, notes, GitHub, calendar, Drive | Icons only |
+| iOS, Android, web | Not started |
+
+**On the server side:**
+
+| Part | Where | State |
+| --- | --- | --- |
+| Message server and sync | `rust/server`, `rust/crates/sync` | Merged. Speed measured on Linux only |
+| Import from 1.9.1 | `rust/import`, `rust/m0c` | Merged. Tested on made-up data only |
+| File history, Office edits, PDF highlights | `rust/files` | Merged, not connected to the server or the app |
+| Drive sync, first part | `rust/files/sync` | Merged. Tested only against a fake Drive, never Google |
+
+## Paused: Drive and Microsoft
+
+**Owner decision, 24 December 2026.** Drive and Microsoft integration is paused.
+It isn't cancelled. The merged code stays, and its tests still run in CI when
+`rust/files` changes.
+
+This document reads the pause as covering:
+
+- **Google Drive:** sync, the file picker, and editing Google Docs, Sheets and
+  Slides. That's the rest of M0d, all of M0f and M0g, and the Drive rows of M4.
+- **Microsoft Office:** editing Word, Excel and PowerPoint files, and checking the
+  results in Microsoft Office.
+- **Connecting `rust/files` to the server.** Nearly all of it serves the two above.
+  Encrypted chat attachments are separate work, in M3.
+
+Google Calendar and GitHub are not paused. The PDF work is finished as far as it
+goes, and waits with the rest of `rust/files`.
+
+### Picking it up again
+
+1. **Drive sync, slice 3b:** bring back Drive versions that an Aulora save
+   replaced. It was stopped partway and is **not ready to merge**. The code is on
+   the branch `chark1es/files-drive-captures`, so don't delete that branch. It
+   compiles, but some tests fail, and most of its own tests aren't written.
+   [Its handover note][slice-3b] has the state, the decisions and the next steps in
+   order.
+2. **Drive sync, slice 4:** the conflicted copy, resolving conflicts, notices,
+   access changes, disconnecting, and reviewing a stopped link.
+3. **Integration:** move `rust/files` into the server with routes, licences and
+   CI. Make the four [harness fixes](../../rust/BACKLOG.md#checkpoint-b-harness-problems)
+   in the same change, then record the M0b benchmark once.
+4. **Against the real services:** a Google adapter, the picker, live sync tests, and
+   Office files opened in Microsoft Office. These need the accounts and the
+   computer listed below.
+
+Until 3b exists, a link where two people save at the same moment stops pushing and
+says why. The replaced Drive version is recorded by name, but its contents aren't
+fetched, and Drive usually deletes old versions after 30 days. So **don't connect
+sync to anyone's real files before 3b is done.** Other known gaps are in
+[the backlog](../../rust/BACKLOG.md#drive-sync-m0d-slice-3a) and in
+[the sync README](../../rust/files/sync/README.md).
+
+## Decide this first
+
+The plan stops most new work until Checkpoint B passes, and M1 waits for the end of
+M0. With Drive paused, M0 can't finish as written. So the plan needs the owner's
+answer to one question:
+
+**May work on the real app start before M0 is finished?**
+
+The recommendation is yes, the same way M0d was allowed to start early: Checkpoint B
+stays open, and nothing counts as passed until it is. The risk is that the desktop
+renderer or message speed turns out too slow on real computers after more has been
+built on them. Running Checkpoint B early limits that risk.
+
+If the answer is yes, this order needs no Drive, no Microsoft and no extra hardware:
+
+1. **Finish the desktop shell (M1).** Light theme, complete tabs and split screen,
+   restoring windows, right-to-left text and emoji, and long message lists.
+2. **Accounts and server (M2).** Sign-in, two-factor, password reset, email
+   verification, permissions, encryption keys, and the move off Convex.
+3. **Chat (M3).** Channels, direct messages, threads, reactions, attachments,
+   search, people and notifications.
+
+Add the decision to [the architecture document](architecture.md) before starting.
+
+## Needed from the owner
+
+| What | What it's for | Needed now? |
+| --- | --- | --- |
+| Mac, Windows and Linux desktops, and a server on the same wired network | Checkpoint B. Follow [the session runner](../../rust/checkpoint_b/README.md) | Yes, the sooner the better |
+| Screen-reader and text-input checks on those computers | Evidence still owed from the first desktop tests (M0a) | Same day as Checkpoint B |
+| Answers to the [open product questions](feature-audit.md#open-questions-for-the-product-owner) | Each one before the feature it affects | As they come up |
+| A choice about Drive's 200 protected versions per file. Keeping replaced versions uses them up for good, and a busy file could run out | Drive sync, slice 3b | No, paused |
+| A Google test project with two test accounts | Live Drive sync and the picker | No, paused |
+| A Windows computer with Microsoft Office | Checking edited Office files | No, paused |
+
+## Everything left, by milestone
+
+| Milestone | Left to do |
+| --- | --- |
+| M0 · Prove the risky parts | Checkpoint B on real computers. The two-device call test (M0e), which waits for Checkpoint B. Paused: the rest of M0d, M0f and M0g. Then the owner's sign-off |
+| M1 · Desktop shell and import | Light theme, tabs, splits, detaching and restoring windows, accessibility on all three systems, importing real data |
+| M2 · Accounts, sync and migration | Sign-in and recovery, permissions, keys, the 1.x bridge, clean installs, upgrades and rollback |
+| M3 · Chat and meetings | Channels, messages, threads, files, search, notifications, calls, screen sharing, meetings, transcripts |
+| M4 · Work screens | Kanban, notes, GitHub, Google Calendar, and viewing images, text and code. Paused: Drive, Google editors, Office |
+| M5 · Administration and rehearsal | Workspace and server admin, licensing, bots and webhooks, installers, backups, a full rehearsal |
+| M6 · iOS | The whole app |
+| M7, M8 · Android | A two-week trial first, then the whole app |
+| M9 · Web and guests | The web app and guest calls |
+| M10 · Release 2.0 | Final bridge release, distribution, cutover |
+
+[The plan](architecture.md#milestones-through-release) has the details and the
+conditions for each one. Its week ranges are for one person.
+
+## Carry on from another machine
+
+**Set up**
+
+1. Clone with full history. The benchmark checks need it.
+2. Install rustup (it picks the pinned Rust version by itself), Docker, and Python
+   3.12 or newer, 3.13 on Windows. On Linux also install the packages in
+   [the Rust README](../../rust/README.md).
+3. Start the app from `rust/` with `cargo run --locked -p aulora-desktop`. It opens
+   on sample data and needs no server.
+4. `rust/files` is a workspace of its own. Its tests need Postgres and MinIO. Start
+   them as [its workflow](../../.github/workflows/rust-files.yml) does.
+
+**Know before changing code**
+
+- **The benchmark goes stale.** Any change under `rust/apps`, `rust/crates`,
+  `rust/server`, `rust/m0b`, `rust/licenses`, `rust/.cargo`, or to the root Rust
+  manifests and toolchain file, outdates the recorded M0b series. CI's desktop job
+  then fails its strict check until a new one is recorded. Finish all the changes
+  first, then record once, on a quiet computer, with
+  [the series script](../../rust/m0b/series.sh).
+- **Use merge commits,** never squash. The benchmark's records point at commits.
+- **The required check isn't enough.** It doesn't cover `files`, `identity` or the
+  three desktop builds. Check those by hand before merging.
+- **The design is frozen** at
+  [01g Ember Loam](../../mockups/rust-app/01g-ember-loam.html). Changes to it are
+  logged in [the design audit](../../mockups/rust-app/DESIGN-AUDIT.md).
+- **Smaller problems** are in [the backlog](../../rust/BACKLOG.md).
+
+**How the work has been done**
+
+- One lead delegates, reviews, decides and merges. Claude Opus 5.6 at high effort
+  implements.
+- After interface work, Claude Opus 5.5 at high effort audits the design. The
+  implementer applies its findings.
+- When a pull request is complete, three models review it once: DeepSeek V4.1
+  Flash, GPT 6.3 Astra (high) and Claude Opus 5.5 (high). One round of fixes and one
+  short re-check follow. After that, only blockers are fixed.
+- Astra's provider has stopped several of its reviews as a possible security risk,
+  even with a brief about correctness only. Say so in the pull request when it
+  happens.
+- Implement everything, then build and test once. Run one heavy job at a time.
+
+**What reviews kept finding**
+
+- An answer that is missing or uncertain means refuse and record. It's never proof.
+- Fakes and test judges were kinder than the real thing. Most serious bugs hid there.
+- One worker passing says little. Test two at once.
+- A test counts only once it has been seen failing without the fix.
+- Try parsers on a large set of real public files, not just on fixtures.
+
+**Not in Git**
+
+The lead's private notes, review scripts and public sample files stayed on the old
+machine. Every bug they found has a test in the repository, so nothing here depends
+on them. Accounts, keys and the address of the owner's Linux test server aren't
+written down. Ask the owner.
+
+[slice-3b]: https://github.com/chark1es/Aulora/blob/4eaea940515d713345b8156e37c27d67d6720dbe/rust/files/sync/SLICE-3B.md

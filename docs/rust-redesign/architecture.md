@@ -69,6 +69,15 @@ memory-unsafe parser there. The server appends an incremental update with safe
 Rust of its own, and PDFium judges the result from a locked-down container, as
 LibreOffice judges the Office edits.
 
+### Drive and Microsoft pause, 24 December 2026
+
+**Owner decision · 24 December 2026.** Drive and Microsoft integration is paused,
+not cancelled. That covers the rest of M0d, M0f and M0g, the Drive, Google editor
+and Office rows of M4, and connecting `rust/files` to the server. D4 and D12–D17
+stand for when it resumes. Checkpoint B stays open.
+[What’s left](whats-left.md) lists the paused work, the remaining work and the
+decision needed on what starts next.
+
 ## What “all Rust” covers
 
 Write Aulora views, callbacks, services, jobs, migrations and install/update logic in Rust. Keep platform declarations, SQL, signing metadata and assets separate. Generate reproducible bindings from Rust declarations with no product logic. Keep file editing and conflict resolution inside Aulora. Use the system browser for provider authorization and Google Picker.
