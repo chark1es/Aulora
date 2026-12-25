@@ -19,6 +19,15 @@ impl<S: ObjectStore> Files<S> {
             Command::Create(_) => self.apply_create(db, publication, access).await,
             Command::Save(c) => self.apply_save(db, publication, c, access).await,
             Command::Resolve(c) => self.apply_resolve(db, publication, c, access).await,
+            Command::Import(c) => {
+                let save = Save {
+                    file: c.file.clone(),
+                    save: c.save.clone(),
+                    epoch: 0,
+                    base: c.base,
+                };
+                self.apply_save(db, publication, &save, access).await
+            }
         }
     }
 
@@ -52,6 +61,7 @@ impl<S: ObjectStore> Files<S> {
     ) -> Result<Receipt, Error> {
         let staged = publication.staged.ok_or(Error::StageLost)?;
         let head = lock_head(db, &save.file).await?;
+        publication.lock_attached(db).await?;
         sqlx::query("SELECT 1 FROM revisions WHERE id=$1 AND file_id=$2")
             .bind(save.base)
             .bind(&save.file)

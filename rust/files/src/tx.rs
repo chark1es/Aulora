@@ -7,7 +7,7 @@ const ATTEMPTS: u32 = 10;
 /// Run a transaction again after a serialization failure or deadlock, with
 /// bounded jitter. The caller reuses its IDs.
 // Plain closures, not `async` ones, so that callers' futures stay `Send`.
-pub(crate) async fn retry<T, F>(mut run: impl FnMut() -> F) -> Result<T, Error>
+pub async fn retry<T, F>(mut run: impl FnMut() -> F) -> Result<T, Error>
 where
     F: Future<Output = Result<T, Error>>,
 {
@@ -24,7 +24,7 @@ where
     }
 }
 
-pub(crate) async fn serializable(pool: &PgPool) -> Result<Transaction<'static, Postgres>, Error> {
+pub async fn serializable(pool: &PgPool) -> Result<Transaction<'static, Postgres>, Error> {
     let mut tx = pool.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
         .execute(&mut *tx)
@@ -34,7 +34,7 @@ pub(crate) async fn serializable(pool: &PgPool) -> Result<Transaction<'static, P
 
 /// For transactions that lock and then read: each statement after the lock sees
 /// what the holder committed, whatever the pool's default isolation is.
-pub(crate) async fn read_committed(pool: &PgPool) -> Result<Transaction<'static, Postgres>, Error> {
+pub async fn read_committed(pool: &PgPool) -> Result<Transaction<'static, Postgres>, Error> {
     let mut tx = pool.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
         .execute(&mut *tx)
@@ -52,7 +52,7 @@ pub(crate) async fn snapshot(pool: &PgPool) -> Result<Transaction<'static, Postg
 
 /// Share the gate for the rest of the transaction, so that a restore waits for
 /// this writer.
-pub(crate) async fn gate(db: &mut PgConnection) -> Result<(), Error> {
+pub async fn gate(db: &mut PgConnection) -> Result<(), Error> {
     let open = sqlx::query_scalar::<_, bool>("SELECT writes_open FROM gate FOR SHARE")
         .fetch_one(db)
         .await?;

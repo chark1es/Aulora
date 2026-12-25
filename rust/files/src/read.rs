@@ -1,6 +1,6 @@
 //! Authorized reads. A missing file and a refused one answer alike.
 
-use crate::{Actor, Error, Files, ObjectStore, tx};
+use crate::{Actor, Error, Files, Holder, ObjectStore, tx};
 use sqlx::PgConnection;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,6 +65,20 @@ async fn one(db: &mut PgConnection, file: &str, id: i64) -> Result<Revision, Err
 }
 
 impl<S: ObjectStore> Files<S> {
+    pub async fn head_for(&self, holder: &Holder, file: &str) -> Result<Revision, Error> {
+        self.head(&holder.0, file).await
+    }
+
+    /// A revision's bytes, for a background job acting for `holder`.
+    pub async fn bytes_for(
+        &self,
+        holder: &Holder,
+        file: &str,
+        revision: i64,
+    ) -> Result<ByteStream<S>, Error> {
+        self.bytes(&holder.0, file, revision).await
+    }
+
     pub async fn head(&self, actor: &Actor, file: &str) -> Result<Revision, Error> {
         let mut db = tx::snapshot(&self.pool).await?;
         actor.access(&mut db, file, false).await?;

@@ -1,0 +1,51 @@
+//! Two-way Drive sync, server side: links, the observation ledger, discovery
+//! through Changes, pull, and in-place push with proven commit (M0d slice 3a).
+//! See the README for the design and what is left to later slices.
+
+mod drive;
+mod engine;
+pub mod rules;
+mod store;
+
+pub use drive::{
+    Call, Change, ChangePage, ChangesQuery, Chunk, CompletedFile, Drive, DriveError, Head,
+    Metadata, Reply, RevisionMeta, RevisionPage, SessionUri, UploadReply,
+};
+pub use engine::{Engine, Ids, LinkStatus, Outcome, Pick, Planted, Setup, Time};
+pub use store::{JobKind, LinkState};
+
+use sqlx::PgPool;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("database: {0}")]
+    Db(#[from] sqlx::Error),
+    #[error("file log: {0}")]
+    Files(#[from] aulora_files::Error),
+    #[error("Drive: {0}")]
+    Drive(#[from] DriveError),
+    /// Another worker holds the link now. This one stops where it is.
+    #[error("the claim is stale")]
+    Stale,
+    #[error("{0}")]
+    Invalid(&'static str),
+}
+
+/// Apply the sync tables on top of the file log's schema, once.
+pub async fn migrate(pool: &PgPool) -> Result<(), Error> {
+    aulora_files::migrate(pool).await?;
+    let mut tx = aulora_files::tx::read_committed(pool).await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('aulora-sync-schema'))")
+        .execute(&mut *tx)
+        .await?;
+    let applied = sqlx::query_scalar::<_, bool>("SELECT to_regclass('drive_links') IS NOT NULL")
+        .fetch_one(&mut *tx)
+        .await?;
+    if !applied {
+        sqlx::raw_sql(include_str!("../migrations/0001_sync.sql"))
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}

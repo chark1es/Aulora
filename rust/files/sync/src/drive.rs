@@ -1,0 +1,227 @@
+//! The calls the plan allows on Drive, and nothing else: no `drives.list`, pin,
+//! delete or permission call. Each carries its deadline and shared-drive
+//! context. `all_drives` is `supportsAllDrives` as it goes on the wire; the
+//! revision methods have no such parameter (fact T), so they take none.
+
+use serde::{Deserialize, Serialize};
+use std::fmt;
+
+#[derive(Clone, Debug)]
+pub struct Call {
+    /// The opaque reference of the grant the request is made with.
+    pub grant: String,
+    /// The adapter closes the connection when this has passed (R0).
+    pub timeout_ms: i64,
+    /// The shared drive the target lives in.
+    pub shared_drive: Option<String>,
+}
+
+/// An upload session's address. Treated like a token.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SessionUri(pub String);
+
+impl fmt::Debug for SessionUri {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SessionUri(<redacted>)")
+    }
+}
+
+/// `files.get` of `id,headRevisionId,md5Checksum,size,version`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Head {
+    pub id: String,
+    pub revision: String,
+    pub md5: String,
+    pub size: u64,
+    pub version: i64,
+}
+
+/// What linking and each job check before writing.
+#[derive(Clone, Debug)]
+pub struct Metadata {
+    pub name: String,
+    pub drive_id: Option<String>,
+    pub trashed: bool,
+    /// `capabilities.canModifyContent`.
+    pub can_modify: bool,
+    /// A Docs, Sheets or Slides file, which is never pushed (U1).
+    pub google_native: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RevisionMeta {
+    pub id: String,
+    pub modified_time: String,
+    pub md5: String,
+    pub size: u64,
+    pub keep_forever: bool,
+    pub last_user: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct RevisionPage {
+    pub revisions: Vec<RevisionMeta>,
+    pub next: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ChangesQuery<'a> {
+    pub page_token: &'a str,
+    pub drive_id: Option<&'a str>,
+    pub all_drives: bool,
+    pub include_items_from_all_drives: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Change {
+    pub file_id: String,
+    pub removed: bool,
+    /// The file's state when the page was read, or earlier (A9).
+    pub head: Option<Head>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ChangePage {
+    pub changes: Vec<Change>,
+    pub next: Option<String>,
+    pub new_start: Option<String>,
+}
+
+/// The File body of a completed upload.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompletedFile {
+    pub id: String,
+    pub revision: String,
+    pub md5: String,
+    pub size: u64,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UploadReply {
+    /// 200 or 201. A status reply may come without a body (A5).
+    Done(Option<CompletedFile>),
+    /// 308, with the bytes the server holds (the end of `Range`, plus one).
+    Incomplete { received: u64 },
+}
+
+/// One `PUT` of bytes to a session.
+#[derive(Debug)]
+pub struct Chunk<'a> {
+    pub offset: u64,
+    pub total: u64,
+    pub bytes: &'a [u8],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum DriveError {
+    #[error("not found")]
+    NotFound,
+    /// 403 `userRateLimitExceeded` or `rateLimitExceeded`, or 429.
+    #[error("rate limited")]
+    RateLimited,
+    #[error("server error")]
+    Server,
+    #[error("transport failure")]
+    Transport,
+    #[error("timed out")]
+    Timeout,
+    /// A reply that could not be read.
+    #[error("unreadable reply")]
+    Unreadable,
+    /// A page token that no longer works.
+    #[error("page token expired")]
+    PageExpired,
+    /// 401 or a permission 403: the grant no longer reaches the file.
+    #[error("access denied")]
+    Denied,
+    /// Any other non-retryable 4xx.
+    #[error("request refused ({0})")]
+    Refused(u16),
+}
+
+impl DriveError {
+    pub fn retryable(self) -> bool {
+        matches!(
+            self,
+            Self::RateLimited | Self::Server | Self::Transport | Self::Timeout | Self::Unreadable
+        )
+    }
+}
+
+pub type Reply<T> = Result<T, DriveError>;
+
+pub trait Drive: Send + Sync + 'static {
+    /// Every chunk before the last must be a multiple of this many bytes.
+    fn chunk_multiple(&self) -> u64;
+
+    fn metadata(
+        &self,
+        call: &Call,
+        file: &str,
+        all_drives: bool,
+    ) -> impl Future<Output = Reply<Metadata>> + Send;
+
+    fn head(
+        &self,
+        call: &Call,
+        file: &str,
+        all_drives: bool,
+    ) -> impl Future<Output = Reply<Head>> + Send;
+
+    /// `files.get?alt=media`, refusing anything over `max` bytes.
+    fn download(
+        &self,
+        call: &Call,
+        file: &str,
+        all_drives: bool,
+        max: usize,
+    ) -> impl Future<Output = Reply<Vec<u8>>> + Send;
+
+    fn list_revisions(
+        &self,
+        call: &Call,
+        file: &str,
+        page: Option<&str>,
+    ) -> impl Future<Output = Reply<RevisionPage>> + Send;
+
+    fn start_page_token(
+        &self,
+        call: &Call,
+        drive_id: Option<&str>,
+        all_drives: bool,
+    ) -> impl Future<Output = Reply<String>> + Send;
+
+    fn list_changes(
+        &self,
+        call: &Call,
+        query: &ChangesQuery<'_>,
+    ) -> impl Future<Output = Reply<ChangePage>> + Send;
+
+    /// Open a resumable `files.update` session on the same file ID.
+    fn start_upload(
+        &self,
+        call: &Call,
+        file: &str,
+        all_drives: bool,
+        length: u64,
+    ) -> impl Future<Output = Reply<SessionUri>> + Send;
+
+    /// `session` is Aulora's own ID for the session. It is not sent.
+    fn send_chunk(
+        &self,
+        call: &Call,
+        session: &str,
+        uri: &SessionUri,
+        chunk: Chunk<'_>,
+    ) -> impl Future<Output = Reply<UploadReply>> + Send;
+
+    /// An empty `PUT` with `Content-Range: bytes */<total>`.
+    fn upload_status(
+        &self,
+        call: &Call,
+        session: &str,
+        uri: &SessionUri,
+        total: u64,
+    ) -> impl Future<Output = Reply<UploadReply>> + Send;
+}

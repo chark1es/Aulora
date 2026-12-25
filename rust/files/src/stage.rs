@@ -67,11 +67,27 @@ pub struct Resolve {
     pub choice: Choice,
 }
 
+/// A revision read from a linked Drive file, appended off the link's common
+/// base. Its identity is the remote revision, so it is imported once however
+/// often it is read, whatever the base has become.
+#[derive(Clone, Debug, Serialize)]
+pub struct Import {
+    pub file: String,
+    /// `sync:` then lower-case letters and digits, which no caller's save ID can be.
+    pub save: String,
+    pub link: String,
+    pub drive_file: String,
+    pub remote_revision: String,
+    /// The common Aulora revision. A head that moved past it makes a sibling.
+    pub base: i64,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub enum Command {
     Create(Create),
     Save(Save),
     Resolve(Resolve),
+    Import(Import),
 }
 
 /// An object committed to the database before its upload.
@@ -111,6 +127,16 @@ fn save_id(text: &str) -> Result<(), Error> {
     }
 }
 
+fn import_id(text: &str) -> Result<(), Error> {
+    let plain = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    match text.strip_prefix("sync:") {
+        Some(rest) if (1..=59).contains(&rest.len()) && rest.bytes().all(plain) => Ok(()),
+        _ => Err(Error::Invalid(
+            "import IDs are sync: and lower-case letters or digits",
+        )),
+    }
+}
+
 fn name(text: &str) -> Result<(), Error> {
     if text.trim().is_empty() || text.len() > 255 || text.chars().any(char::is_control) {
         Err(Error::Invalid("file name"))
@@ -125,6 +151,7 @@ impl Command {
             Self::Create(c) => &c.file,
             Self::Save(c) => &c.file,
             Self::Resolve(c) => &c.file,
+            Self::Import(c) => &c.file,
         }
     }
 
@@ -133,6 +160,7 @@ impl Command {
             Self::Create(c) => &c.save,
             Self::Save(c) => &c.save,
             Self::Resolve(c) => &c.save,
+            Self::Import(c) => &c.save,
         }
     }
 
@@ -141,6 +169,8 @@ impl Command {
             Self::Create(c) => c.epoch,
             Self::Save(c) => c.epoch,
             Self::Resolve(c) => c.epoch,
+            // Only a background job imports, and it has no session.
+            Self::Import(_) => 0,
         }
     }
 
@@ -157,14 +187,17 @@ impl Command {
     /// Whether the caller brings the bytes. A fork copies stored ones.
     pub(crate) fn carries_bytes(&self) -> bool {
         match self {
-            Self::Create(_) | Self::Save(_) => true,
+            Self::Create(_) | Self::Save(_) | Self::Import(_) => true,
             Self::Resolve(r) => matches!(r.choice, Choice::Merged),
         }
     }
 
     pub(crate) fn validate(&self) -> Result<(), Error> {
         file_id(self.file())?;
-        save_id(self.save())?;
+        match self {
+            Self::Import(_) => import_id(self.save())?,
+            _ => save_id(self.save())?,
+        }
         if let Self::Create(c) = self {
             name(&c.name)?;
         }

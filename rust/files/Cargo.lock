@@ -113,6 +113,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-sync"
+version = "0.1.0"
+dependencies = [
+ "aulora-files",
+ "aulora-sync",
+ "md-5 0.10.6",
+ "rand 0.9.5",
+ "rand_chacha 0.9.0",
+ "reqwest",
+ "rusty-s3",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx",
+ "thiserror",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
 name = "autocfg"
 version = "1.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

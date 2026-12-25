@@ -7,7 +7,7 @@ publish = false
 # A workspace of its own: `rust/`'s manifest and lockfile are inputs to a
 # recorded latency series. See the README.
 [workspace]
-members = ["documents", "pdf"]
+members = ["documents", "pdf", "sync"]
 
 [dependencies]
 aulora-documents = { path = "documents" }

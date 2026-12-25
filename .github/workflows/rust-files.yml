@@ -57,11 +57,14 @@ jobs:
     needs: changes
     if: needs.changes.outputs.relevant == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 40
     env:
       # Where the edits' before and after files are kept for the checks below.
       AULORA_DOCUMENTS_OUT: /tmp/aulora-office-cases
       AULORA_PDF_OUT: /tmp/aulora-pdf-cases
+      # Seeded Drive sync histories: enough for the coverage floor.
+      SIM_HISTORIES: 1000
+      SIM_INTERLEAVED: 100
       # Public test credentials for containers that live for this job only.
       AULORA_FILES_DATABASE_URL: postgres://postgres:fixture@127.0.0.1:55433/postgres
       AULORA_FILES_S3_ENDPOINT: http://127.0.0.1:59000
@@ -80,9 +83,13 @@ jobs:
           workspaces: rust/files
       - name: Start Postgres and MinIO
         run: |
-          docker run -d --name files-pg -p 127.0.0.1:55433:5432 -e POSTGRES_PASSWORD=fixture \
+          # Statistics for some hundreds of test databases outgrow the default
+          # 64 MB. No test needs the server to survive a power cut, and waiting for
+          # the disk at each commit takes most of the time.
+          docker run -d --name files-pg --shm-size=512m \
+            -p 127.0.0.1:55433:5432 -e POSTGRES_PASSWORD=fixture \
             postgres:17.11@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f \
-            -c max_connections=500
+            -c max_connections=500 -c fsync=off -c full_page_writes=off
           docker run -d --name files-s3 -p 127.0.0.1:59000:9000 \
             -e MINIO_ROOT_USER=fixture -e MINIO_ROOT_PASSWORD=fixture-secret --tmpfs /data:mode=1777 \
             sourcemation/minio@sha256:538065d2dd0ef360fe3f22f25d2384e6bae9075b6d2603cb5587193bd73e6276 \

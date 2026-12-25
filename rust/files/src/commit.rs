@@ -2,7 +2,8 @@
 //! files, grants, file heads by ID, objects by key, streams by ID.
 
 use crate::{
-    Actor, Command, Create, Error, Files, ObjectStore, Receipt, Save, Staged,
+    Actor, Attach, Command, Create, Error, Files, Holder, Import, ObjectStore, Receipt, Save,
+    Staged,
     payload::Content,
     receipt::{claim, record},
     tx,
@@ -20,11 +21,19 @@ pub(crate) struct Publication<'a> {
     pub command: &'a Command,
     pub payload: Vec<u8>,
     pub staged: Option<&'a Staged>,
+    pub attach: Option<&'a dyn Attach>,
 }
 
 impl Publication<'_> {
     fn content(&self) -> Content<'_> {
         self.command.content(self.staged)
+    }
+
+    pub(crate) async fn lock_attached(&self, db: &mut sqlx::PgConnection) -> Result<(), Error> {
+        match self.attach {
+            Some(attach) => attach.lock(db).await,
+            None => Ok(()),
+        }
     }
 }
 
@@ -50,6 +59,33 @@ impl<S: ObjectStore> Files<S> {
             .await
     }
 
+    /// Create a file and write the caller's own rows in the same transaction.
+    pub async fn create_with(
+        &self,
+        actor: &Actor,
+        command: Create,
+        bytes: &[u8],
+        attach: &dyn Attach,
+    ) -> Result<Receipt, Error> {
+        let command = Command::Create(command);
+        self.submit_with(actor, &command, Some(bytes), Some(attach))
+            .await
+    }
+
+    /// Append a remote revision off the common base, as a sibling if the head
+    /// has moved past it.
+    pub async fn import(
+        &self,
+        holder: &Holder,
+        command: Import,
+        bytes: &[u8],
+        attach: &dyn Attach,
+    ) -> Result<Receipt, Error> {
+        let command = Command::Import(command);
+        self.submit_with(&holder.0, &command, Some(bytes), Some(attach))
+            .await
+    }
+
     /// Save over the opened revision: stage, upload and publish.
     pub async fn save(&self, actor: &Actor, command: Save, bytes: &[u8]) -> Result<Receipt, Error> {
         self.submit(actor, &Command::Save(command), Some(bytes))
@@ -62,6 +98,16 @@ impl<S: ObjectStore> Files<S> {
         command: &Command,
         content: Option<&[u8]>,
     ) -> Result<Receipt, Error> {
+        self.submit_with(actor, command, content, None).await
+    }
+
+    async fn submit_with(
+        &self,
+        actor: &Actor,
+        command: &Command,
+        content: Option<&[u8]>,
+        attach: Option<&dyn Attach>,
+    ) -> Result<Receipt, Error> {
         // A lost acknowledgement costs no second upload.
         if let Some(done) = self.replay(actor, command, content).await? {
             return Ok(done);
@@ -70,8 +116,8 @@ impl<S: ObjectStore> Files<S> {
             return Err(Error::Expired);
         }
         // One fresh key if the first stage expired under us.
-        let result = match self.attempt(actor, command, content).await {
-            Err(Error::StageLost) => self.attempt(actor, command, content).await,
+        let result = match self.attempt(actor, command, content, attach).await {
+            Err(Error::StageLost) => self.attempt(actor, command, content, attach).await,
             result => result,
         };
         match result {
@@ -103,6 +149,7 @@ impl<S: ObjectStore> Files<S> {
         actor: &Actor,
         command: &Command,
         content: Option<&[u8]>,
+        attach: Option<&dyn Attach>,
     ) -> Result<Receipt, Error> {
         let copy;
         let bytes = match content {
@@ -120,7 +167,8 @@ impl<S: ObjectStore> Files<S> {
             }
             None => None,
         };
-        self.publish(actor, command, staged.as_ref()).await
+        self.publish_with(actor, command, staged.as_ref(), attach)
+            .await
     }
 
     /// Publish a verified stage, or a resolution that needs none.
@@ -130,12 +178,23 @@ impl<S: ObjectStore> Files<S> {
         command: &Command,
         staged: Option<&Staged>,
     ) -> Result<Receipt, Error> {
+        self.publish_with(actor, command, staged, None).await
+    }
+
+    async fn publish_with(
+        &self,
+        actor: &Actor,
+        command: &Command,
+        staged: Option<&Staged>,
+        attach: Option<&dyn Attach>,
+    ) -> Result<Receipt, Error> {
         command.validate()?;
         let publication = Publication {
             actor,
             command,
             payload: command.payload(actor, command.content(staged)),
             staged,
+            attach,
         };
         let receipt = tx::retry(|| self.commit(&publication)).await?;
         self.probe("committed").await;
@@ -166,6 +225,9 @@ impl<S: ObjectStore> Files<S> {
         }
         let receipt = self.apply(&mut db, publication, &access).await?;
         record(&mut db, command, &receipt).await?;
+        if let Some(attach) = publication.attach {
+            attach.record(&mut db, &receipt).await?;
+        }
         self.probe("before_commit").await;
         match db.commit().await {
             Ok(()) => Ok(receipt),

@@ -1,0 +1,210 @@
+use crate::{Error, rules::budget::Phase};
+use sqlx::{PgConnection, Row};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JobKind {
+    Push,
+    Pull,
+    Drain,
+    FullBytes,
+    Retire,
+}
+
+impl JobKind {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Push => "push",
+            Self::Pull => "pull",
+            Self::Drain => "drain",
+            Self::FullBytes => "full_bytes",
+            Self::Retire => "retire",
+        }
+    }
+
+    fn parse(text: &str) -> Self {
+        match text {
+            "push" => Self::Push,
+            "pull" => Self::Pull,
+            "drain" => Self::Drain,
+            "full_bytes" => Self::FullBytes,
+            _ => Self::Retire,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Job {
+    pub id: i64,
+    pub link: Option<String>,
+    pub grant: Option<String>,
+    pub log: Option<String>,
+    pub session: Option<String>,
+    pub kind: JobKind,
+    pub not_before: i64,
+    pub deadline: i64,
+    pub operation: Option<String>,
+    pub asked: i32,
+}
+
+pub(crate) struct NewJob<'a> {
+    pub kind: JobKind,
+    pub link: &'a str,
+    pub session: Option<&'a str>,
+    pub not_before: i64,
+    pub deadline: i64,
+    pub queued: Option<i64>,
+}
+
+/// Queue a job unless the same one is queued already.
+pub(crate) async fn enqueue(db: &mut PgConnection, job: NewJob<'_>) -> Result<(), Error> {
+    sqlx::query(
+        "INSERT INTO drive_jobs(kind,link_id,session_id,not_before,deadline,queued)
+         VALUES ($1,$2,$3,$4,$5,$6)
+         ON CONFLICT (link_id, kind, (coalesce(session_id,''))) WHERE state = 'queued'
+         DO UPDATE SET asked=drive_jobs.asked+1",
+    )
+    .bind(job.kind.as_str())
+    .bind(job.link)
+    .bind(job.session)
+    .bind(job.not_before)
+    .bind(job.deadline)
+    .bind(job.queued)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+pub(crate) async fn enqueue_drain(
+    db: &mut PgConnection,
+    grant: &str,
+    log: &str,
+    now: i64,
+    deadline: i64,
+) -> Result<(), Error> {
+    sqlx::query(
+        "INSERT INTO drive_jobs(kind,grant_id,log,not_before,deadline)
+         VALUES ('drain',$1,$2,$3,$4)
+         ON CONFLICT (grant_id, log) WHERE state = 'queued' AND kind = 'drain'
+         DO UPDATE SET asked=drive_jobs.asked+1",
+    )
+    .bind(grant)
+    .bind(log)
+    .bind(now)
+    .bind(deadline)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Queue a pull or drain like the one just closed, for a request that came
+/// while it ran.
+pub(crate) async fn ask_again(
+    db: &mut PgConnection,
+    job: &Job,
+    now: i64,
+    deadline: i64,
+) -> Result<(), Error> {
+    if !matches!(job.kind, JobKind::Pull | JobKind::Drain) {
+        return Ok(());
+    }
+    sqlx::query(
+        "INSERT INTO drive_jobs(kind,link_id,grant_id,log,not_before,deadline)
+         VALUES ($1,$2,$3,$4,$5,$6)",
+    )
+    .bind(job.kind.as_str())
+    .bind(&job.link)
+    .bind(&job.grant)
+    .bind(&job.log)
+    .bind(now)
+    .bind(deadline)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+pub(crate) async fn load_job(db: &mut PgConnection, id: i64) -> Result<Option<Job>, Error> {
+    let row = sqlx::query("SELECT * FROM drive_jobs WHERE id=$1 AND state='queued'")
+        .bind(id)
+        .fetch_optional(db)
+        .await?;
+    let Some(row) = row else { return Ok(None) };
+    Ok(Some(Job {
+        id: row.try_get("id")?,
+        link: row.try_get("link_id")?,
+        grant: row.try_get("grant_id")?,
+        log: row.try_get("log")?,
+        session: row.try_get("session_id")?,
+        kind: JobKind::parse(row.try_get("kind")?),
+        not_before: row.try_get("not_before")?,
+        deadline: row.try_get("deadline")?,
+        operation: row.try_get("operation")?,
+        asked: row.try_get("asked")?,
+    }))
+}
+
+/// The next due job whose link nobody holds.
+pub(crate) async fn due(db: &mut PgConnection, now: i64) -> Result<Option<i64>, Error> {
+    Ok(sqlx::query_scalar(
+        "SELECT j.id FROM drive_jobs j LEFT JOIN drive_links l ON l.id=j.link_id
+         WHERE j.state='queued' AND j.not_before<=$1 AND (l.id IS NULL OR l.lease_until<=$1)
+         ORDER BY j.not_before, j.id LIMIT 1",
+    )
+    .bind(now)
+    .fetch_optional(db)
+    .await?)
+}
+
+/// Which counter a retry comes out of.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Counter {
+    Provider(Phase),
+    /// The R7 status queries before a push.
+    Probe,
+}
+
+/// Take one retry, if the budget still has one.
+pub(crate) async fn draw(
+    db: &mut PgConnection,
+    job: i64,
+    counter: Counter,
+) -> Result<Option<i32>, Error> {
+    let (column, limit) = match counter {
+        Counter::Provider(Phase::After) => ("post_retries", Phase::After.limit()),
+        Counter::Provider(phase) => ("retries", phase.limit()),
+        Counter::Probe => ("probe_retries", Phase::Job.limit()),
+    };
+    // The column is one of three literals above.
+    Ok(sqlx::query_scalar(&format!(
+        "UPDATE drive_jobs SET {column}={column}+1 WHERE id=$1 AND {column}<$2 RETURNING {column}"
+    ))
+    .bind(job)
+    .bind(limit)
+    .fetch_optional(db)
+    .await?)
+}
+
+pub(crate) async fn set_operation(
+    db: &mut PgConnection,
+    job: i64,
+    operation: &str,
+) -> Result<(), Error> {
+    sqlx::query("UPDATE drive_jobs SET operation=$2 WHERE id=$1")
+        .bind(job)
+        .bind(operation)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+pub(crate) async fn set_deadline(
+    db: &mut PgConnection,
+    job: i64,
+    deadline: i64,
+) -> Result<(), Error> {
+    sqlx::query("UPDATE drive_jobs SET deadline=$2 WHERE id=$1")
+        .bind(job)
+        .bind(deadline)
+        .execute(db)
+        .await?;
+    Ok(())
+}
