@@ -98,7 +98,7 @@ both!(k2_a_head_known_at_the_pre_check_is_g8, |shared| {
     let world = World::new(shared).await;
     world.fake.fault(Kind::Final, 0, Effect::Body(Lie::OldHead));
     world.push(U).await;
-    unproven(&world, "U unidentified: head known at the pre-check").await;
+    unproven(&world, "U unidentified: head known before the send").await;
 });
 
 both!(k2_a_body_with_other_bytes_is_g8, |shared| {
@@ -150,13 +150,15 @@ both!(
             world.count(prechecks).await >= 2,
             "both pre-checks are recorded"
         );
-        // R1 is judged by the final pre-check, "older than P" by the first send's.
-        let bounds = "SELECT count(*) FROM drive_pushes p WHERE p.link_id=$1
-        AND precheck_seq=(SELECT max(precheck_seq) FROM drive_windows w
+        // What was there before U is judged by the first send (R2), and whether
+        // the named head was, by the last (R1).
+        let sends = "SELECT count(*) FROM drive_pushes p WHERE p.link_id=$1
+        AND first_sent_seq>=(SELECT min(precheck_seq) FROM drive_windows w
             WHERE w.operation=p.operation AND w.sent_at IS NOT NULL)
-        AND cutoff_seq<(SELECT min(precheck_seq) FROM drive_windows w
-            WHERE w.operation=p.operation AND w.sent_at IS NOT NULL)";
-        assert_eq!(world.count(bounds).await, 1);
+        AND last_sent_seq>=(SELECT max(precheck_seq) FROM drive_windows w
+            WHERE w.operation=p.operation AND w.sent_at IS NOT NULL)
+        AND first_sent_seq<last_sent_seq";
+        assert_eq!(world.count(sends).await, 1);
         committed(&world).await;
     }
 );
@@ -178,8 +180,8 @@ both!(k5_a_session_is_resumed_twice_and_no_more, |shared| {
     assert_eq!(world.fake.calls(Kind::Final), 3);
     let status = world.status().await;
     assert_eq!(
-        status.notice.as_deref(),
-        Some("the upload did not finish after two resumes")
+        status.notices,
+        ["the upload did not finish after two resumes"]
     );
     assert!(world.fake.aulora_writes(&world.drive_file).is_empty());
     assert_eq!(world.session_states().await, ["outstanding"]);
@@ -198,7 +200,7 @@ both!(k6_a_308_over_a_new_head_abandons_and_pulls, |shared| {
     assert_eq!(world.session_states().await, ["outstanding"]);
     let status = world.status().await;
     assert!(
-        status.reason.as_deref().unwrap().starts_with("diverged"),
+        status.reasons.iter().any(|r| r.starts_with("diverged")),
         "{status:?}"
     );
     assert_eq!(world.owed().await, ["delivery"]);
@@ -436,7 +438,7 @@ both!(k14_the_next_push_waits_and_a_late_2xx_is_g8, |shared| {
     let status = world.status().await;
     assert_eq!(status.state, LinkState::Stopped);
     assert_eq!(world.gaps().await, ["G8 suspected late completion"]);
-    assert_eq!(world.owed().await, ["inspection"]);
+    assert_eq!(world.owed().await, ["revision", "inspection"]);
     world.check().await;
 });
 
@@ -449,8 +451,8 @@ both!(
         assert!(world.die_at("call status query", 0).await);
         let status = world.status().await;
         assert_eq!(
-            status.notice.as_deref(),
-            Some("Drive holds every byte but has not committed them")
+            status.notices,
+            ["Drive holds every byte but has not committed them"]
         );
         assert_eq!(world.session_states().await, ["outstanding"]);
     }

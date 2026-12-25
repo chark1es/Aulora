@@ -52,19 +52,27 @@ pub(crate) async fn record_answered(
     Ok(())
 }
 
+/// Keep a complete traversal, in the transaction of its last page and so under
+/// the link's lock. It is evidence whether or not its bracket holds.
 pub(crate) async fn store_traversal(
     db: &mut PgConnection,
     operation: &str,
-    n: i32,
-    stable: bool,
     listing: &[RevisionMeta],
-) -> Result<(), Error> {
+) -> Result<i64, Error> {
     let listing = serde_json::to_string(listing).map_err(|_| Error::Invalid("listing"))?;
-    sqlx::query("INSERT INTO drive_traversals VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING")
-        .bind(operation)
-        .bind(n)
-        .bind(stable)
-        .bind(listing)
+    Ok(sqlx::query_scalar(
+        "INSERT INTO drive_traversals(operation,listing) VALUES ($1,$2) RETURNING id",
+    )
+    .bind(operation)
+    .bind(listing)
+    .fetch_one(db)
+    .await?)
+}
+
+/// Both head reads around this traversal showed one version.
+pub(crate) async fn mark_stable(db: &mut PgConnection, traversal: i64) -> Result<(), Error> {
+    sqlx::query("UPDATE drive_traversals SET stable=true WHERE id=$1")
+        .bind(traversal)
         .execute(db)
         .await?;
     Ok(())
@@ -76,7 +84,7 @@ pub(crate) async fn traversals(
     operation: &str,
 ) -> Result<(Vec<Vec<RevisionMeta>>, bool), Error> {
     let rows = sqlx::query_as::<_, (bool, String)>(
-        "SELECT stable,listing FROM drive_traversals WHERE operation=$1 ORDER BY n",
+        "SELECT stable,listing FROM drive_traversals WHERE operation=$1 ORDER BY id",
     )
     .bind(operation)
     .fetch_all(db)
@@ -106,7 +114,8 @@ pub(crate) async fn record_gap(db: &mut PgConnection, gap: Gap<'_>, at: i64) -> 
            'observations', (SELECT json_agg(json_build_object('seq', o.seq, 'source', o.source,
               'revision', o.revision_id, 'md5', o.md5, 'version', o.version, 'at', o.at,
               'modifiedTime', o.modified_time) ORDER BY o.seq)
-            FROM drive_observations o WHERE o.link_id=$1 AND o.seq>=l.pair_seq))::text
+            FROM drive_observations o WHERE o.link_id=$1 AND o.seq>=(SELECT first_seq
+              FROM drive_revisions WHERE link_id=$1 AND revision_id=l.pair_drive_revision)))::text
          FROM drive_links l WHERE l.id=$1",
     )
     .bind(gap.link)
@@ -131,6 +140,16 @@ pub(crate) async fn has_gap(
             .fetch_one(db)
             .await?,
     )
+}
+
+/// Whether a push waits for the review of a G8, which needs its bytes.
+pub(crate) async fn under_review(db: &mut PgConnection, operation: &str) -> Result<bool, Error> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM drive_gaps WHERE operation=$1 AND reason='G8')",
+    )
+    .bind(operation)
+    .fetch_one(db)
+    .await?)
 }
 
 /// Record what a later slice must do for this link.

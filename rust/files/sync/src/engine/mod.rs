@@ -8,14 +8,19 @@ mod observe;
 mod planted;
 mod pull;
 mod push;
+mod status;
 mod watch;
 mod worker;
 
-pub use link::{LinkStatus, Pick};
+pub use link::Pick;
 pub use planted::Planted;
+pub use status::LinkStatus;
 pub use worker::Outcome;
 
-use crate::{Drive, Error};
+use crate::{
+    Drive, Error,
+    store::{self, Link},
+};
 use aulora_files::{Clock, Files, KeyProvider, ObjectStore, Probe};
 use sqlx::{PgPool, Postgres, Transaction};
 use std::{
@@ -109,6 +114,11 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         !self.planted(Planted::UnorderedLedger)
     }
 
+    /// Two planted bugs take what was recorded first for older.
+    fn by_seq(&self) -> bool {
+        self.planted(Planted::OlderBySeq) || !self.ordered()
+    }
+
     async fn probe(&self, point: &'static str) {
         if let Some(probe) = &self.probe {
             probe(point).await;
@@ -130,6 +140,17 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let mut db = aulora_files::tx::read_committed(&self.pool).await?;
         aulora_files::tx::gate(&mut db).await?;
         Ok(db)
+    }
+
+    /// The same, holding the claim's link (position 5 of the lock order) as it is
+    /// now. `Stale` if another worker has the link.
+    async fn fenced(
+        &self,
+        claim: &worker::Claim,
+    ) -> Result<(Transaction<'static, Postgres>, Link), Error> {
+        let mut db = self.begin().await?;
+        let link = store::lock_link(&mut db, &claim.link.id, claim.generation).await?;
+        Ok((db, link))
     }
 
     async fn commit(

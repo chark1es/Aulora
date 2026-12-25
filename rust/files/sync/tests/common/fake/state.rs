@@ -19,6 +19,8 @@ pub struct Rev {
     pub user: Option<String>,
     /// Deleted or auto-purged (facts B and C).
     pub gone: bool,
+    /// Listings leave it out until then (fact H).
+    pub listed_from: i64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -34,6 +36,10 @@ pub struct File {
     pub google: bool,
     /// The head after each change, for replica lag.
     pub past: Vec<(String, i64)>,
+    /// How many more head reads a lagging replica answers, and from which of
+    /// `past`.
+    pub stale_left: u32,
+    pub stale_at: usize,
 }
 
 impl File {
@@ -61,6 +67,14 @@ impl File {
             size: rev.bytes.len() as u64,
             version,
         }
+    }
+
+    /// A write or change that the next `reads` head reads do not show yet.
+    pub fn lag(&mut self, reads: u32) {
+        if self.stale_left == 0 {
+            self.stale_at = self.past.len().saturating_sub(2);
+        }
+        self.stale_left = self.stale_left.max(reads);
     }
 
     pub fn head(&self) -> Head {
@@ -112,6 +126,7 @@ pub struct Write {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Entry {
     pub seq: u64,
+    pub at: i64,
     pub file: String,
     pub removed: bool,
     pub then: Option<Head>,
@@ -170,6 +185,34 @@ pub struct State {
     pub final_in_flight: bool,
     /// Log tokens issued before this are expired.
     pub oldest_token: u64,
+    /// How long the Changes log takes to show an entry. No page and no token
+    /// goes past one that it does not show yet.
+    pub changes_lag_ms: i64,
+    /// The most head reads in a row that miss a write.
+    pub stale_reads: u32,
+    /// How long listings may leave a new revision out, for one write in three.
+    pub listing_lag_ms: i64,
+    /// Whether two writes may share a `modifiedTime`.
+    pub ties: bool,
+}
+
+impl State {
+    /// The log as far as Drive shows it, and the token after that.
+    pub fn shown(&self, log: &str, now: i64) -> (Vec<&Entry>, u64) {
+        let entries = self.logs.get(log).map_or(&[][..], Vec::as_slice);
+        let late = |e: &&Entry| e.at + self.changes_lag_ms > now;
+        let shown = entries.iter().take_while(|e| !late(e)).collect();
+        let next = entries.iter().find(late).map_or(self.next_seq, |e| e.seq);
+        (shown, next)
+    }
+
+    /// The same for the same write, whatever else happens.
+    pub fn chance(&self, of: u64) -> u64 {
+        self.next_id
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            .rotate_left(17)
+            % of
+    }
 }
 
 impl Default for State {
@@ -199,6 +242,10 @@ impl Default for State {
             reply_latency_ms: 0,
             final_in_flight: false,
             oldest_token: 0,
+            changes_lag_ms: 0,
+            stale_reads: 0,
+            listing_lag_ms: 0,
+            ties: false,
         }
     }
 }

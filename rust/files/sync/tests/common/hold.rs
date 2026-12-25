@@ -59,6 +59,17 @@ impl World {
         (engine.with_probe(probe), hold)
     }
 
+    /// Return once the rows of `query` satisfy `enough`.
+    pub async fn until(&self, query: &str, enough: impl Fn(&[String]) -> bool) {
+        for _ in 0..2000 {
+            if enough(&self.texts(query).await) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("never came: {query}");
+    }
+
     /// Return once a transaction of this database waits on another's lock.
     pub async fn blocked(&self) {
         let waiting = "SELECT count(*) FROM pg_stat_activity

@@ -1,0 +1,481 @@
+//! What a link has seen and what it says about it: every revision is accounted
+//! for or owed by name (R12), and the proof of U rests on the ledger as it is
+//! when the pair moves. Names are the findings of the review of #159.
+
+mod common;
+
+use aulora_sync::LinkState;
+use common::*;
+use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+
+const U: &str = "synthetic-U";
+const X: &str = "someone's work in Drive";
+
+async fn owed_by_name(world: &World, revision: &str) -> bool {
+    let owed = world.status().await.owed;
+    owed.iter()
+        .any(|(kind, of, _)| kind == "revision" && of == revision)
+}
+
+async fn imported(world: &World, revision: &str) -> bool {
+    let held = "SELECT remote_revision_id FROM drive_imports WHERE link_id=$1";
+    world.texts(held).await.iter().any(|r| r == revision)
+}
+
+// One worker: the baseline lists an edit that its closing head read, the
+// pre-check and a slow Changes log all miss.
+both!(
+    a1_a_listing_ahead_of_a_stale_head_stops_the_push,
+    |shared| {
+        let world = World::single(shared).await;
+        world.fake.state().changes_lag_ms = 30 * MINUTE;
+        let file = world.drive_file.clone();
+        world.when(Kind::List, Side::Before, move |fake| {
+            fake.edit(&file, &pdf(X));
+            for _ in 0..8 {
+                fake.fault(Kind::Head, 0, Effect::Stale(1));
+            }
+        });
+        world.push(U).await;
+        let edit = world.fake.revisions_of(&world.drive_file)[1].clone();
+        assert_eq!(world.fake.calls(Kind::Final), 0, "the push knew of it");
+        world.fake.settle();
+        world.sync().await;
+        assert!(imported(&world, &edit).await, "{:?}", world.status().await);
+        world.check().await;
+    }
+);
+
+// Two workers: the listing belongs to a pull that lost its claim, and its row
+// commits just before the pre-check's stale read is asked for.
+both!(a1_a_stale_workers_listing_stops_the_push, |shared| {
+    let world = World::single(shared).await;
+    world.push("synthetic-old").await;
+    world.after_the_watch().await;
+    let pushed = world.fake.calls(Kind::Final);
+    world.clock.advance(61 * MINUTE);
+    world.engine.schedule().await.unwrap();
+    let (old, listing) = world.held("call list revisions", 0).await;
+    let (new, checking) = world.held("call metadata", 1).await;
+    let stale = async { old.run_next("worker-a").await.unwrap() };
+    let pusher = async {
+        listing.reached().await;
+        world.clock.advance(3 * MINUTE);
+        world.engine.run_next("worker-b").await.unwrap();
+        world.save(&pdf(U)).await;
+        world.engine.schedule().await.unwrap();
+        new.run_next("worker-b").await.unwrap()
+    };
+    let edit = async {
+        checking.reached().await;
+        let edit = world.fake.edit(&world.drive_file, &pdf(X));
+        world.fake.fault(Kind::Head, 0, Effect::Stale(1));
+        listing.release();
+        let seen = "SELECT revision_id FROM drive_observations WHERE link_id=$1";
+        world.until(seen, |rows| rows.contains(&edit)).await;
+        checking.release();
+        edit
+    };
+    let (_, _, edit) = tokio::join!(stale, pusher, edit);
+    assert_eq!(world.fake.calls(Kind::Final), pushed);
+    world.sync().await;
+    assert!(imported(&world, &edit).await, "{:?}", world.status().await);
+    world.check().await;
+});
+
+// The last look, under the lock: a page listed by a worker that lost its claim
+// commits after the pre-check has passed.
+both!(
+    a1_a_listing_recorded_after_the_pre_check_stops_the_send,
+    |shared| {
+        let world = World::single(shared).await;
+        world.push("synthetic-old").await;
+        let pushed = world.fake.calls(Kind::Final);
+        world.clock.advance(61 * MINUTE);
+        world.engine.schedule().await.unwrap();
+        let (old, listing) = world.held("call list revisions", 0).await;
+        let (new, checked) = world.held("recorded the pre-check", 0).await;
+        let stale = async { old.run_next("worker-a").await.unwrap() };
+        let pusher = async {
+            listing.reached().await;
+            world.clock.advance(3 * MINUTE);
+            world.engine.run_next("worker-b").await.unwrap();
+            world.save(&pdf(U)).await;
+            world.engine.schedule().await.unwrap();
+            new.run_next("worker-b").await.unwrap()
+        };
+        let edit = async {
+            checked.reached().await;
+            let edit = world.fake.edit(&world.drive_file, &pdf(X));
+            listing.release();
+            let seen = "SELECT revision_id FROM drive_observations WHERE link_id=$1";
+            world.until(seen, |rows| rows.contains(&edit)).await;
+            checked.release();
+            edit
+        };
+        let (_, _, edit) = tokio::join!(stale, pusher, edit);
+        assert_eq!(world.fake.calls(Kind::Final), pushed);
+        world.sync().await;
+        assert!(imported(&world, &edit).await, "{:?}", world.status().await);
+        world.check().await;
+    }
+);
+
+both!(a2_an_edit_first_listed_after_the_watch_is_owed, |shared| {
+    let world = World::single(shared).await;
+    let file = world.drive_file.clone();
+    world.when(Kind::Final, Side::Before, move |fake| {
+        let edit = fake.edit(&file, &pdf(X));
+        fake.hide(&edit);
+    });
+    world.push(U).await;
+    let edit = world.fake.revisions_of(&world.drive_file)[1].clone();
+    world.after_the_watch().await;
+    assert!(world.owed().await.is_empty(), "Drive never showed it");
+    world.fake.list_everything();
+    world.clock.advance(61 * MINUTE);
+    world.run().await;
+    assert!(owed_by_name(&world, &edit).await);
+    // It was there before U by its own time, so pushes go on.
+    let next = world.push("synthetic-U2").await;
+    let status = world.status().await;
+    assert_eq!((status.state, status.revision), (LinkState::Active, next));
+    world.check().await;
+});
+
+/// U is in no listing until the first complete one is over.
+async fn omitted_once(world: &World) {
+    let file = world.drive_file.clone();
+    world.when(Kind::Final, Side::After, move |fake| {
+        fake.hide(&fake.head_of(&file));
+    });
+}
+
+async fn u_is_ambiguous(world: &World) {
+    let gaps = world.gaps().await;
+    assert!(
+        gaps.iter().any(|g| g.contains("named head is missing")),
+        "{gaps:?}"
+    );
+    assert_eq!(world.status().await.state, LinkState::Stopped);
+    world.check().await;
+}
+
+both!(
+    a5_a_traversal_outlives_a_crash_after_its_last_page,
+    |shared| {
+        let mut world = World::single(shared).await;
+        omitted_once(&world).await;
+        world.save(&pdf(U)).await;
+        // The head read that would close the bracket.
+        assert!(world.die_at("call head", 5).await);
+        world.fake.state().hidden.clear();
+        world.run().await;
+        u_is_ambiguous(&world).await;
+    }
+);
+
+both!(a5_a_traversal_outlives_a_failed_closing_read, |shared| {
+    let world = World::single(shared).await;
+    world.fake.state().page_size = 100;
+    let (file, listings) = (world.drive_file.clone(), AtomicU32::new(0));
+    world.fake.set_hook(move |fake, kind, side| {
+        if kind != Kind::List || fake.calls(Kind::Final) == 0 {
+            return;
+        }
+        match (side, listings.fetch_add(1, SeqCst)) {
+            // The first bracket moves, so there is a second traversal.
+            (_, 1) => fake.touch(&file),
+            // That one omits U, and its closing read cannot be made.
+            (_, 2) => fake.hide(&fake.head_of(&file)),
+            (_, 3) => fake.fault(Kind::Head, 0, Effect::Fail(Failure::Refused)),
+            _ => {}
+        }
+    });
+    world.push(U).await;
+    u_is_ambiguous(&world).await;
+});
+
+/// Rewrite the bytes of the file's newest revision, as only a fake can.
+fn rewrite(fake: &Fake, file: &str, text: &str) {
+    let mut state = fake.state();
+    let revisions = &mut state.files.get_mut(file).unwrap().revisions;
+    revisions.last_mut().unwrap().bytes = pdf(text);
+}
+
+async fn u_was_sighted_with_other_bytes(world: &World) {
+    let gaps = world.gaps().await;
+    let g8 = "G8 session completed, U unidentified: head sighted with other bytes";
+    assert!(gaps.iter().any(|g| g == g8), "{gaps:?}");
+    assert_eq!(world.status().await.state, LinkState::Stopped);
+}
+
+both!(a8_u_sighted_with_other_bytes_is_g8, |shared| {
+    let world = World::single(shared).await;
+    let (file, reads) = (world.drive_file.clone(), AtomicU32::new(0));
+    world.fake.set_hook(move |fake, kind, side| {
+        // The first head read after the commit.
+        if kind == Kind::Head && fake.calls(Kind::Final) > 0 && reads.fetch_add(1, SeqCst) < 2 {
+            let text = if side == Side::Before {
+                "other bytes"
+            } else {
+                U
+            };
+            rewrite(fake, &file, text);
+        }
+    });
+    world.push(U).await;
+    u_was_sighted_with_other_bytes(&world).await;
+});
+
+// The same sighting, by another worker, after this one has judged the reply.
+both!(d2_the_reply_is_judged_again_as_the_pair_moves, |shared| {
+    let world = World::single(shared).await;
+    world.save(&pdf(U)).await;
+    world.engine.schedule().await.unwrap();
+    let (worker, held) = world.held("stored a traversal", 0).await;
+    let push = async { worker.run_next("worker-a").await.unwrap() };
+    let other = async {
+        held.reached().await;
+        rewrite(&world.fake, &world.drive_file, "other bytes");
+        world.engine.poll().await.unwrap();
+        world.engine.run_next("worker-b").await.unwrap();
+        rewrite(&world.fake, &world.drive_file, U);
+        held.release();
+    };
+    tokio::join!(push, other);
+    u_was_sighted_with_other_bytes(&world).await;
+});
+
+// The overtaken worker's complete listing, without U, is stored while the other
+// one waits to move the pair.
+both!(d1_a_stale_workers_traversal_counts_against_u, |shared| {
+    let world = World::single(shared).await;
+    world.fake.state().page_size = 100;
+    omitted_once(&world).await;
+    world.save(&pdf(U)).await;
+    world.engine.schedule().await.unwrap();
+    // At linking none, then the baseline's listing, then the first after U.
+    let (old, listed) = world.held("answer list revisions", 1).await;
+    let (new, proving) = world.held("stored a traversal", 0).await;
+    let first = async { old.run_next("worker-a").await.unwrap() };
+    let second = async {
+        listed.reached().await;
+        world.fake.state().hidden.clear();
+        world.clock.advance(200_000);
+        new.run_next("worker-b").await.unwrap()
+    };
+    let order = async {
+        proving.reached().await;
+        // Moving the pair starts with the file's head.
+        let mut head = world.base.pool.begin().await.unwrap();
+        sqlx::query("SELECT 1 FROM file_heads WHERE file_id=$1 FOR UPDATE")
+            .bind(&world.file)
+            .execute(&mut *head)
+            .await
+            .unwrap();
+        proving.release();
+        world.blocked().await;
+        listed.release();
+        let stored =
+            "SELECT t.id::text FROM drive_traversals t JOIN drive_pushes p USING (operation)
+                      WHERE p.link_id=$1";
+        world.until(stored, |rows| rows.len() == 2).await;
+        head.commit().await.unwrap();
+    };
+    tokio::join!(first, second, order);
+    u_is_ambiguous(&world).await;
+});
+
+// A page that shows the edit is fetched while the chunk is on its way, and
+// written down once the pair is at U.
+both!(
+    o1_a_page_recorded_after_the_pair_moved_is_owed_at_once,
+    |shared| {
+        let world = World::single(shared).await;
+        world.save(&pdf(U)).await;
+        world.engine.schedule().await.unwrap();
+        let (first, sending) = world.held("call final chunk", 0).await;
+        let (second, fetched) = world.held("answer list changes", 0).await;
+        let push = async {
+            first.run_next("worker-a").await.unwrap();
+            fetched.release();
+        };
+        let other = async {
+            sending.reached().await;
+            let edit = world.fake.edit(&world.drive_file, &pdf(X));
+            world.fake.hide(&edit);
+            // Nor does the read beside the chunk see it.
+            let failed = Effect::Fail(Failure::Server);
+            world.fake.fault(Kind::Head, 0, failed);
+            second.poll().await.unwrap();
+            let drain = async { second.run_next("worker-b").await.unwrap() };
+            let order = async {
+                fetched.reached().await;
+                sending.release();
+            };
+            tokio::join!(drain, order);
+            edit
+        };
+        let ((), edit) = tokio::join!(push, other);
+        assert!(
+            owed_by_name(&world, &edit).await,
+            "{:?}",
+            world.status().await
+        );
+        world.run().await;
+        world.check().await;
+    }
+);
+
+// E2 puts X below the pair by now, but it was our own write that went over it.
+both!(
+    r12_a_head_inside_one_of_our_pushes_is_owed_however_old,
+    |shared| {
+        let world = World::single(shared).await;
+        let file = world.drive_file.clone();
+        world.when(Kind::Final, Side::Before, move |fake| {
+            let edit = fake.edit(&file, &pdf(X));
+            fake.hide(&edit);
+        });
+        world.push(U).await;
+        let (edit, version) = world.fake.state().files[&world.drive_file].past[1].clone();
+        world.fake.edit(&world.drive_file, &pdf("synthetic-later"));
+        world.sync().await;
+        assert!(world.owed().await.is_empty(), "Drive never showed it");
+        // A late entry shows the state at that change (A9).
+        world.fake.report(&world.drive_file, &edit, version);
+        world.sync().await;
+        assert!(
+            owed_by_name(&world, &edit).await,
+            "{:?}",
+            world.status().await
+        );
+        assert_eq!(world.status().await.state, LinkState::Active);
+        world.check().await;
+    }
+);
+
+/// Drive lists an edit and never shows it as head, with this time.
+async fn listed_only(world: &World, time: &str) -> String {
+    let old = world.fake.edit_timed(&world.drive_file, &pdf(X), time);
+    let mut state = world.fake.state();
+    let file = state.files.get_mut(&world.drive_file).unwrap();
+    // As it would be had the edit come before P.
+    file.revisions.swap(0, 1);
+    file.past.truncate(1);
+    file.version = file.past[0].1;
+    state.logs.clear();
+    old
+}
+
+// R23: nothing is unexplained here, and yet P is not head any more.
+both!(
+    r23_a_known_revision_that_is_head_again_stops_the_send,
+    |shared| {
+        let world = World::single(shared).await;
+        let original = world.fake.head_of(&world.drive_file);
+        world.fake.edit(&world.drive_file, &pdf(X));
+        world.sync().await;
+        world.save(&pdf(U)).await;
+        world.engine.schedule().await.unwrap();
+        let (worker, held) = world.held("recorded the pre-check", 0).await;
+        let push = async { worker.run_next("worker-a").await.unwrap() };
+        let other = async {
+            held.reached().await;
+            let version = world.fake.state().files[&world.drive_file].version;
+            world.fake.report(&world.drive_file, &original, version + 2);
+            world.engine.poll().await.unwrap();
+            world.engine.run_next("worker-b").await.unwrap();
+            held.release();
+        };
+        tokio::join!(push, other);
+        assert_eq!(world.fake.calls(Kind::Final), 0);
+    }
+);
+
+// Every head read after the commit is stale, so an edit made after U cannot be
+// told from one that U went over. The pull that brings it leaves nothing owed.
+both!(
+    r12_an_interval_closes_once_its_candidates_are_imported,
+    |shared| {
+        let world = World::single(shared).await;
+        let file = world.drive_file.clone();
+        world.when(Kind::Final, Side::After, move |fake| {
+            fake.edit(&file, &pdf(X));
+            for _ in 0..3 {
+                fake.fault(Kind::Head, 0, Effect::Stale(1));
+            }
+        });
+        world.save(&pdf(U)).await;
+        world.engine.schedule().await.unwrap();
+        world.engine.run_next("worker-a").await.unwrap();
+        assert_eq!(world.owed().await, ["interval"]);
+        assert_eq!(world.status().await.state, LinkState::Blocked);
+        world.sync().await;
+        let status = world.status().await;
+        assert_eq!(status.state, LinkState::Active, "{status:?}");
+        assert!(status.owed.is_empty());
+        assert_eq!(world.head_bytes().await, pdf(X));
+        world.check().await;
+    }
+);
+
+// push -> pull -> push ends: the pull settles what stopped the push, for good
+// if time puts it before the pair, else until the head is seen at a new version.
+both!(
+    r12_a_listed_revision_with_a_later_time_blocks_until_a_newer_head,
+    |shared| {
+        let world = World::single(shared).await;
+        let extra = listed_only(&world, "2099-12-31T23:59:59.999Z").await;
+        let save = world.push(U).await;
+        let status = world.status().await;
+        assert_eq!(status.state, LinkState::Blocked, "{status:?}");
+        assert_eq!(world.fake.calls(Kind::Final), 0);
+        assert!(owed_by_name(&world, &extra).await);
+        // Any change moves the version, and the head is still P.
+        world.fake.touch(&world.drive_file);
+        world.sync().await;
+        let status = world.status().await;
+        assert_eq!((status.state, status.revision), (LinkState::Active, save));
+        assert!(owed_by_name(&world, &extra).await, "still owed");
+    }
+);
+
+both!(
+    r12_a_listed_revision_with_an_earlier_time_costs_one_pull,
+    |shared| {
+        let world = World::single(shared).await;
+        let extra = listed_only(&world, "2020-01-01T00:00:00.000Z").await;
+        let save = world.push(U).await;
+        let status = world.status().await;
+        assert_eq!((status.state, status.revision), (LinkState::Active, save));
+        assert_eq!(world.fake.calls(Kind::StartUpload), 2);
+        assert!(owed_by_name(&world, &extra).await);
+    }
+);
+
+// The times are not needed for what is there when the file is linked.
+both!(r12_history_at_linking_is_explained, |shared| {
+    let shape = Shape {
+        shared,
+        chunk: 4096,
+        ..Shape::default()
+    };
+    let world = World::prepared(Base::new().await, shape, |fake| {
+        let file = fake.state().files.keys().next().unwrap().clone();
+        fake.edit(&file, &pdf("synthetic-P2"));
+        fake.edit_timed(&file, &pdf("synthetic-P3"), "2098-01-01T00:00:00Z");
+        // After the head by its own time: not taken for history.
+        let odd = fake.state().files[&file].revisions[1].id.clone();
+        let mut state = fake.state();
+        let revisions = &mut state.files.get_mut(&file).unwrap().revisions;
+        let odd = revisions.iter_mut().find(|r| r.id == odd).unwrap();
+        odd.modified = "2099-01-01T00:00:00Z".into();
+    })
+    .await;
+    let odd = world.fake.revisions_of(&world.drive_file)[1].clone();
+    let owed = world.status().await.owed;
+    assert_eq!(owed.len(), 1);
+    assert_eq!(owed[0].1, odd);
+});

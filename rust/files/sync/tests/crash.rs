@@ -79,7 +79,7 @@ impl Scenario {
 #[derive(Debug, PartialEq, Eq)]
 struct Outcomes {
     state: LinkState,
-    reason: Option<String>,
+    reasons: Vec<String>,
     drive: Vec<u8>,
     aulora: Vec<u8>,
     paired: Vec<u8>,
@@ -97,7 +97,7 @@ async fn outcomes(world: &World) -> Outcomes {
     let imports = "SELECT count(*) FROM drive_imports WHERE link_id=$1";
     Outcomes {
         state: status.state,
-        reason: status.reason,
+        reasons: status.reasons,
         drive: world.fake.head_bytes(&world.drive_file),
         aulora: world.head_bytes().await,
         paired: world.bytes(status.revision).await,

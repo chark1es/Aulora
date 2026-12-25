@@ -3,6 +3,7 @@
 
 use super::super::{
     Engine, Planted,
+    access::unusable,
     call::Budget,
     pull::move_pair,
     worker::{Claim, Outcome},
@@ -11,36 +12,17 @@ use crate::{
     Drive, Error, RevisionMeta,
     rules::{
         budget::Phase,
-        proof::{self, Bound, Identity, Queued},
+        proof::{self, Completion, Identity, Queued},
         pull::{Content, Pair},
         session::{self, Event, State},
     },
-    store::{self, Gap, LinkState, Push, Source},
+    store::{self, Gap, INTERVAL, LinkState, Push, Source, Wrote},
 };
 use aulora_files::{Hold, ObjectStore};
 use sqlx::PgConnection;
 
-impl<D: Drive, S: ObjectStore> Engine<D, S> {
-    /// `bound`, with E2 taken away by the planted bug.
-    fn older_than(&self, push: &Push) -> Bound {
-        let mut bound = bound(push);
-        if !self.ordered() {
-            bound.version = i64::MAX;
-        }
-        bound
-    }
-}
-
-/// Where "older than P" ends for this push.
-fn bound(push: &Push) -> Bound {
-    Bound {
-        seq: push.cutoff_seq,
-        version: push.precheck_version,
-    }
-}
-
 /// The bytes this push queued, as the rules compare them.
-pub(super) fn queued<'a>(claim: &'a Claim, push: &'a Push) -> Queued<'a> {
+fn queued<'a>(claim: &'a Claim, push: &'a Push) -> Queued<'a> {
     Queued {
         target: &claim.link.drive_file,
         md5: &push.queued_md5,
@@ -48,53 +30,84 @@ pub(super) fn queued<'a>(claim: &'a Claim, push: &'a Push) -> Queued<'a> {
     }
 }
 
-/// What the proof established.
-pub(super) struct Proven {
-    pub head: String,
-    pub version: i64,
-    pub traversals: Vec<Vec<RevisionMeta>>,
-    pub stable: bool,
+/// R1 and R3 on the stored reply against the ledger as it is now: the head it
+/// names and its version, or why U is unidentified.
+pub(super) async fn reply_of(
+    db: &mut PgConnection,
+    claim: &Claim,
+    push: &Push,
+) -> Result<Result<(String, i64), String>, Error> {
+    let ledger = store::sightings(db, &claim.link.id).await?;
+    let queued = queued(claim, push);
+    let judged = proof::completion(push.reply.as_ref(), &queued, push.last_sent_seq, &ledger);
+    Ok(match judged {
+        Completion::Proven { head, version } => Ok((head, version)),
+        Completion::Unidentified(why) => Err(format!("session completed, U unidentified: {why}")),
+    })
 }
 
-/// What of the interval P–U cannot be taken as settled.
-struct Interval {
+/// What the proof established.
+struct Proven {
+    head: String,
+    version: i64,
+    /// Seen, accounted for by nothing, and not proven later than U.
     candidates: Vec<String>,
     gaps: Vec<&'static str>,
 }
 
 impl<D: Drive, S: ObjectStore> Engine<D, S> {
-    /// R2, then R12, over the ledger as it stands under the link's lock. A
-    /// sighting that another worker commits later is not this push's to judge;
-    /// one that committed before is never missed.
+    /// R1–R3, R2 and R12 over the reply, the traversals and the ledger as they
+    /// stand under the link's lock. Whatever another worker commits later is
+    /// accounted for by itself; nothing that committed before is missed.
     async fn judge(
         &self,
         db: &mut PgConnection,
         claim: &Claim,
         push: &Push,
-        proven: &Proven,
-    ) -> Result<Result<Interval, &'static str>, Error> {
+    ) -> Result<Result<Proven, String>, Error> {
+        let named = match &push.reply {
+            Some(reply) if self.planted(Planted::AcceptByContent) => {
+                Ok((reply.revision.clone(), reply.version))
+            }
+            _ => reply_of(db, claim, push).await?,
+        };
+        let (head, version) = match named {
+            Ok(named) => named,
+            Err(why) => return Ok(Err(why)),
+        };
+        let (listings, stable) = store::traversals(db, &push.operation).await?;
         let ledger = store::sightings(db, &claim.link.id).await?;
-        let bound = self.older_than(push);
         let queued = queued(claim, push);
-        let listings = &proven.traversals;
-        let identity = proof::identity(&proven.head, &queued, bound, listings, &ledger);
-        match identity {
+        let first = push.first_sent_seq;
+        match proof::identity(&head, &queued, first, &listings, &ledger) {
             Identity::Ambiguous(why) if !self.planted(Planted::AcceptByContent) => {
-                return Ok(Err(why));
+                return Ok(Err(format!("U identity ambiguous: {why}")));
             }
             _ => {}
         }
-        let base = &push.base_revision;
-        let candidates = proof::candidates(base, &proven.head, proven.version, bound, &ledger);
+        let floor = if self.by_seq() { first } else { 0 };
+        let unexplained = store::unexplained(db, &claim.link.id, floor).await?;
+        let candidates = unexplained
+            .into_iter()
+            // Later than U by E2, or owed since before the send.
+            .filter(|r| !r.versions.iter().any(|v| *v > version))
+            .filter(|r| r.id != head && !r.item.is_some_and(|item| item.settled))
+            .map(|r| r.id)
+            .collect();
         let mut gaps = Vec::new();
-        if !proven.stable {
+        if !stable {
             gaps.push("unstable listing");
         }
-        let has_base = |t: &Vec<RevisionMeta>| t.iter().any(|r| r.id == *base);
+        let has_base = |t: &Vec<RevisionMeta>| t.iter().any(|r| r.id == push.base_revision);
         if !listings.last().is_some_and(has_base) {
             gaps.push("missing boundary");
         }
-        Ok(Ok(Interval { candidates, gaps }))
+        Ok(Ok(Proven {
+            head,
+            version,
+            candidates,
+            gaps,
+        }))
     }
 
     /// The pair moves to U, unless U's identity is in doubt: then nothing has
@@ -102,14 +115,24 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     pub(super) async fn commit_push(
         &self,
         claim: &Claim,
-        push: &Push,
-        proven: Proven,
-    ) -> Result<Result<(), &'static str>, Error> {
-        let link = &claim.link;
-        // Recording what Drive already did needs nobody's access.
+        operation: &str,
+    ) -> Result<Result<(), String>, Error> {
+        let mut db = self.begin().await?;
+        // The file's head, then the link.
+        let pending = Hold::PendingDelivery;
+        aulora_files::release_in(&mut db, &claim.link.file, pending, operation).await?;
+        let link = store::lock_link(&mut db, &claim.link.id, claim.generation).await?;
+        let push = store::load_push(&mut db, operation).await?;
+        let proven = match self.judge(&mut db, claim, &push).await? {
+            Ok(proven) => proven,
+            Err(why) => {
+                db.rollback().await?;
+                return Ok(Err(why));
+            }
+        };
         let digest = sqlx::query_scalar("SELECT digest FROM revisions WHERE id=$1")
             .bind(push.queued_revision)
-            .fetch_one(&self.pool)
+            .fetch_one(&mut *db)
             .await?;
         let pair = Pair {
             revision: push.queued_revision,
@@ -120,28 +143,22 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
                 size: push.queued_size,
             },
         };
-        let mut db = self.begin().await?;
-        // The file's head, then the link.
-        let pending = Hold::PendingDelivery;
-        aulora_files::release_in(&mut db, &link.file, pending, &link.id).await?;
-        store::lock_link(&mut db, &link.id, claim.generation).await?;
-        let interval = match self.judge(&mut db, claim, push, &proven).await? {
-            Ok(interval) => interval,
-            Err(why) => {
-                db.rollback().await?;
-                return Ok(Err(why));
-            }
-        };
-        move_pair(&mut db, link, &pair, bound(push)).await?;
-        let file = &link.drive_file;
-        let aulora = push.queued_revision;
-        let op = Some(push.operation.as_str());
-        store::set_imported(&mut db, &link.id, file, &proven.head, aulora, op).await?;
-        self.reconciled(&mut db, push).await?;
-        self.owe_interval(&mut db, claim, push, &proven, &interval)
-            .await?;
-        store::end_push(&mut db, &push.operation).await?;
-        store::set_notice(&mut db, &link.id, None).await?;
+        move_pair(&mut db, &link, &pair, proven.version).await?;
+        let (file, aulora) = (&link.drive_file, push.queued_revision);
+        let by = Some(operation);
+        store::set_imported(&mut db, &link.id, file, &proven.head, aulora, by).await?;
+        store::mark_wrote(&mut db, operation, Wrote::By(proven.version)).await?;
+        self.reconciled(&mut db, &push).await?;
+        self.owe_interval(&mut db, &link.id, &push, &proven).await?;
+        store::end_push(&mut db, operation).await?;
+        // Recording what Drive already did needs nobody's access, but the link
+        // goes no further without it.
+        if let Some(why) = unusable(&mut db, &link).await? {
+            store::halt(&mut db, &link.id, LinkState::Stopped, why, self.now()).await?;
+        }
+        if !self.by_seq() {
+            store::account(&mut db, &link.id, self.now()).await?;
+        }
         self.commit(db, "commit the push").await?;
         Ok(Ok(()))
     }
@@ -166,17 +183,15 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     async fn owe_interval(
         &self,
         db: &mut PgConnection,
-        claim: &Claim,
+        link: &str,
         push: &Push,
         proven: &Proven,
-        interval: &Interval,
     ) -> Result<(), Error> {
-        if interval.candidates.is_empty() && interval.gaps.is_empty() {
+        if proven.candidates.is_empty() && proven.gaps.is_empty() {
             return Ok(());
         }
-        let link = &claim.link.id;
         let at = self.now();
-        for detail in &interval.gaps {
+        for detail in &proven.gaps {
             let gap = Gap {
                 link,
                 operation: Some(&push.operation),
@@ -185,14 +200,14 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             };
             store::record_gap(db, gap, at).await?;
         }
+        store::mark_candidates(db, link, &push.operation, &proven.candidates).await?;
         let detail = serde_json::json!({
             "base": push.base_revision, "head": proven.head,
-            "candidates": interval.candidates, "gaps": interval.gaps,
+            "candidates": proven.candidates, "gaps": proven.gaps,
         })
         .to_string();
         store::owe(db, link, "interval", &push.operation, &detail, at).await?;
-        let why = "interval P–U not inspected";
-        store::halt(db, link, LinkState::Blocked, why).await
+        store::halt(db, link, LinkState::Blocked, INTERVAL, at).await
     }
 
     /// Step 6: only a fresh head shows U is still current. Anything else is an
@@ -201,6 +216,9 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let mut db = self.pool.acquire().await?;
         let link = store::load_link(&mut db, &claim.link.id).await?;
         drop(db);
+        if link.grant_revoked {
+            return Ok(Outcome::Done);
+        }
         let budget = Budget {
             deadline: claim.job.deadline.max(self.now() + 60_000),
             ..claim.budget(Phase::After)

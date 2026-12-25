@@ -1,7 +1,6 @@
-//! R7: matching new revisions against permanent session digests, and what
-//! retirement must still capture.
+//! R7: matching new revisions against permanent session digests.
 
-use super::{WATCH_MS, proof::Bound};
+use super::WATCH_MS;
 
 /// A session's digest and how long ago its watch started.
 #[derive(Clone, Debug)]
@@ -53,38 +52,6 @@ pub fn retirement_due(payload_at: Option<i64>, status_at: Option<i64>, created_a
         .max()
         .unwrap_or(created_at)
         + WATCH_MS
-}
-
-/// One revision of a retirement traversal, as the ledger knows it.
-#[derive(Clone, Debug)]
-pub struct Unresolved {
-    pub revision: String,
-    pub first_seq: i64,
-    /// The highest file version at which it was seen as head.
-    pub top_version: Option<i64>,
-    pub imported: bool,
-    pub attributed: bool,
-}
-
-/// What retirement must capture or gap before the watch ends: everything not
-/// proven older than the stored boundary and never imported.
-pub fn retirement_captures(
-    boundary_revision: &str,
-    boundary: Bound,
-    listed: &[Unresolved],
-) -> Vec<String> {
-    listed
-        .iter()
-        .filter(|r| {
-            // Seen as head above the boundary's version: newer by E2.
-            let after = r.top_version.is_some_and(|v| v > boundary.version);
-            r.revision != boundary_revision
-                && (r.first_seq > boundary.seq || after)
-                && !r.imported
-                && !r.attributed
-        })
-        .map(|r| r.revision.clone())
-        .collect()
 }
 
 #[cfg(test)]

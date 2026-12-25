@@ -3,8 +3,10 @@
 
 use super::{
     Engine,
+    access::unusable,
     call::{context, point},
     drain::Log,
+    observe::About,
     worker::{Claim, Outcome},
 };
 use crate::{
@@ -12,14 +14,12 @@ use crate::{
     rules::{
         FULL_BYTES_PROBE_MS, MARGIN_MS, REQUEST_MS,
         budget::{self, Phase},
-        proof::Bound,
         session::{self, Event, Probe, State},
-        watch::{self, Unresolved},
+        watch,
     },
-    store::{self, Counter, Gap, LinkState, Mark, NewJob, Obs, Session, Source},
+    store::{self, Counter, Gap, LinkState, Mark, NewJob, Obs, Session, Source, Wrote},
 };
-use aulora_files::ObjectStore;
-use sqlx::PgConnection;
+use aulora_files::{Hold, ObjectStore};
 
 /// What stands between a link and its next push.
 pub(crate) enum Settled {
@@ -56,7 +56,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         session: &str,
         until: i64,
     ) -> Result<Settled, Error> {
-        let mut db = self.pool.acquire().await?;
+        let (mut db, _) = self.fenced(claim).await?;
         let job = NewJob {
             kind: store::JobKind::FullBytes,
             link: &claim.link.id,
@@ -68,13 +68,21 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         store::enqueue(&mut db, job).await?;
         let deadline = until + crate::rules::PUSH_DEADLINE_MS;
         store::set_deadline(&mut db, claim.job.id, deadline).await?;
+        self.commit(db, "wait for the full-bytes session").await?;
         let next = (self.now() + FULL_BYTES_PROBE_MS).min(until + 1);
         Ok(Settled::Wait(next))
     }
 
-    /// One status query on a session, with its fence.
-    async fn ask(&self, claim: &Claim, session: &Session) -> Result<Reply<UploadReply>, Error> {
-        self.fence_status(claim, &session.id).await?;
+    /// One status query on a session, with its fence. A disconnected grant is
+    /// refused here as Drive would refuse it.
+    pub(crate) async fn ask(
+        &self,
+        claim: &Claim,
+        session: &Session,
+    ) -> Result<Reply<UploadReply>, Error> {
+        if !self.fence_status(claim, &session.id).await? {
+            return Ok(Err(DriveError::Denied));
+        }
         let uri = self.uri(session)?;
         let call = context(&claim.link, REQUEST_MS);
         let request = self
@@ -96,9 +104,8 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
                 Err(DriveError::NotFound) => return self.expired(claim, session).await,
                 Err(error) if error.retryable() => {
                     let budget = super::call::Budget {
-                        job: claim.job.id,
                         counter: Counter::Probe,
-                        deadline: claim.job.deadline,
+                        ..claim.budget(Phase::Job)
                     };
                     if !self.back_off(budget).await? {
                         let why = "pre-push status queries kept failing";
@@ -124,15 +131,11 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         if !session::gone_without_commit(&session.sends, session.size) {
             return self.lost(claim, session, "the session is gone").await;
         }
-        self.step_session(claim, &session.id, Event::Gone).await?;
+        let (mut db, _) = self.fenced(claim).await?;
+        store::advance(&mut db, &session.id, Event::Gone).await?;
+        store::mark_wrote(&mut db, &session.operation, Wrote::Nothing).await?;
+        self.commit(db, "reconcile a session that is gone").await?;
         Ok(Settled::Clear)
-    }
-
-    async fn step_session(&self, claim: &Claim, id: &str, event: Event) -> Result<(), Error> {
-        let mut db = self.begin().await?;
-        store::lock_link(&mut db, &claim.link.id, claim.generation).await?;
-        store::advance(&mut db, id, event).await?;
-        self.commit(db, "move the session").await
     }
 
     /// A 308 before another push: full, in flight, or inert.
@@ -145,8 +148,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let now = self.now();
         let probe = session::probe(&session.sends, received, session.size, now);
         let until = now + crate::rules::FULL_BYTES_MS;
-        let mut db = self.begin().await?;
-        store::lock_link(&mut db, &claim.link.id, claim.generation).await?;
+        let (mut db, _) = self.fenced(claim).await?;
         store::record_range(&mut db, &session.id, received, now).await?;
         if probe == Probe::FullBytes {
             store::mark_session(&mut db, &session.id, Mark::FullUntil(until)).await?;
@@ -159,8 +161,9 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
                 Ok(Settled::Wait(flight.max(session.sends.prior_lease_until)))
             }
             Probe::Inert => {
-                self.step_session(claim, &session.id, Event::FoundInert)
-                    .await?;
+                let (mut db, _) = self.fenced(claim).await?;
+                store::advance(&mut db, &session.id, Event::FoundInert).await?;
+                self.commit(db, "move the session").await?;
                 Ok(Settled::Clear)
             }
         }
@@ -196,6 +199,9 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         store::lock_link(&mut db, &link.id, claim.generation).await?;
         store::mark_session(&mut db, &session.id, Mark::CompletionKnown).await?;
         self.late(&mut db, link, session, &detail).await?;
+        if !self.by_seq() {
+            store::account(&mut db, &link.id, self.now()).await?;
+        }
         self.commit(db, "record a late completion").await
     }
 
@@ -206,8 +212,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         detail: &str,
     ) -> Result<(), Error> {
         let at = self.now();
-        let mut db = self.begin().await?;
-        store::lock_link(&mut db, &claim.link.id, claim.generation).await?;
+        let (mut db, _) = self.fenced(claim).await?;
         let gap = Gap {
             link: &claim.link.id,
             operation: Some(&session.operation),
@@ -216,7 +221,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         };
         store::record_gap(&mut db, gap, at).await?;
         let why = format!("G8: {detail}");
-        store::halt(&mut db, &claim.link.id, LinkState::Stopped, &why).await?;
+        store::halt(&mut db, &claim.link.id, LinkState::Stopped, &why, at).await?;
         store::mark_session(&mut db, &session.id, Mark::CompletionKnown).await?;
         self.commit(db, "record G8").await
     }
@@ -254,12 +259,12 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
                 self.commit(db, "record the range").await?;
             }
             Err(error) => {
-                let mut db = self.pool.acquire().await?;
+                let (mut db, _) = self.fenced(claim).await?;
                 let drawn = match error.retryable() {
                     true => store::draw(&mut db, claim.job.id, Counter::Probe).await?,
                     false => None,
                 };
-                drop(db);
+                db.commit().await?;
                 let Some(used) = drawn else {
                     let why = "completion unknown: the full-bytes session cannot be queried";
                     self.session_g8(claim, &session, why).await?;
@@ -271,8 +276,9 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         Ok(Outcome::Again(next.min(until)))
     }
 
-    /// Seven days on: catch up, traverse once, match, and capture what was never
-    /// imported before the watch ends.
+    /// Seven days on: catch up, traverse once and match before the watch ends.
+    /// What the traversal shows and nothing accounts for is owed from then on,
+    /// whether or not anything is watched (R12).
     pub(crate) async fn run_retire(&self, claim: &Claim) -> Result<Outcome, Error> {
         let id = claim
             .job
@@ -295,68 +301,38 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         if self.now() > claim.job.deadline {
             return Ok(Outcome::Paused("the retirement's deadline passed".into()));
         }
+        let mut db = self.pool.acquire().await?;
+        let link = store::load_link(&mut db, &claim.link.id).await?;
+        let refused = unusable(&mut db, &link).await?;
+        drop(db);
+        if let Some(why) = refused {
+            return self.give_up(claim, why).await;
+        }
         let budget = claim.budget(Phase::Job);
         self.drain(&Log::of(&claim.link), budget).await?;
-        let listing = self.traverse(&claim.link, budget, None).await?;
-        let listed: Vec<&str> = listing.iter().map(|r| r.id.as_str()).collect();
-        self.retire(claim, &session, &listed).await?;
+        self.traverse(&claim.link, budget, About::default()).await?;
+        self.retire(claim, &session).await?;
         Ok(Outcome::Done)
     }
 
-    async fn retire(&self, claim: &Claim, session: &Session, listed: &[&str]) -> Result<(), Error> {
+    async fn retire(&self, claim: &Claim, session: &Session) -> Result<(), Error> {
         let link = &claim.link;
+        let (operation, hold) = (&session.operation, Hold::PendingDelivery);
         let mut db = self.begin().await?;
+        // The file's head, then the link.
+        aulora_files::release_in(&mut db, &link.file, hold, operation).await?;
         // A match is G8 while the watch is open, so whatever is in the ledger
         // when it closes is matched first, in the same transaction (R7).
         self.match_in(&mut db, claim, None).await?;
-        // The traversal, and everything seen before that never was imported.
-        let known = unresolved(&mut db, &link.id).await?;
-        let boundary = session.boundary_revision.as_deref().unwrap_or_default();
-        let version = session.boundary_version.unwrap_or(0);
-        let bound = Bound {
-            seq: session.boundary_seq.unwrap_or(0),
-            version: if self.ordered() { version } else { i64::MAX },
-        };
-        let captures = watch::retirement_captures(boundary, bound, &known);
-        if captures.is_empty() {
-            store::mark_session(&mut db, &session.id, Mark::Retired).await?;
-        } else {
-            let detail = serde_json::json!({
-                "from": boundary, "captures": captures, "listed": listed,
-            })
-            .to_string();
-            let at = self.now();
-            store::owe(&mut db, &link.id, "retirement", &session.id, &detail, at).await?;
-            let why = "revisions to capture before a session's watch can end";
-            store::halt(&mut db, &link.id, LinkState::Blocked, why).await?;
-            store::mark_session(&mut db, &session.id, Mark::RetireOwed).await?;
+        if self.by_seq() {
+            store::owe_since(&mut db, &link.id, session.floor_seq, self.now()).await?;
         }
+        // Whoever reviews a G8 needs the bytes the push carried.
+        if store::under_review(&mut db, operation).await? {
+            let queued = store::load_push(&mut db, operation).await?.queued_revision;
+            aulora_files::hold_in(&mut db, &link.file, queued, hold, operation).await?;
+        }
+        store::mark_session(&mut db, &session.id, Mark::Retired).await?;
         self.commit(db, "retire the watch").await
     }
-}
-
-/// Every revision ever seen, with what became of it.
-async fn unresolved(db: &mut PgConnection, link: &str) -> Result<Vec<Unresolved>, Error> {
-    let seen = sqlx::query_as::<_, (String, i64, Option<i64>, bool, bool)>(
-        "SELECT r.revision_id, r.first_seq,
-           (SELECT max(o.version) FROM drive_observations o
-            WHERE o.link_id=r.link_id AND o.revision_id=r.revision_id),
-           r.imported IS NOT NULL, r.attributed_to IS NOT NULL
-         FROM drive_revisions r WHERE r.link_id=$1 ORDER BY r.first_seq",
-    )
-    .bind(link)
-    .fetch_all(db)
-    .await?;
-    Ok(seen
-        .into_iter()
-        .map(
-            |(revision, first_seq, top_version, imported, attributed)| Unresolved {
-                revision,
-                first_seq,
-                top_version,
-                imported,
-                attributed,
-            },
-        )
-        .collect())
 }

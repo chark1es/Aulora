@@ -89,7 +89,7 @@ both!(l1_a_late_2xx_before_another_push_is_g8, |shared| {
         "{:?}",
         world.gaps().await
     );
-    assert_eq!(world.owed().await, ["inspection"]);
+    assert_eq!(world.owed().await, ["revision", "inspection"]);
     assert_eq!(world.fake.calls(Kind::StartUpload), 1, "no second push");
     world.check().await;
 });
@@ -191,7 +191,7 @@ both!(
 );
 
 both!(
-    n_opus_stale_u1_displaces_b_then_retirement_captures_it,
+    n_opus_stale_u1_displaces_b_which_stays_owed_past_the_watch,
     |shared| {
         let (world, first) = inert_then_committed(shared).await;
         let b = world.fake.edit(&world.drive_file, &pdf("synthetic-B"));
@@ -200,15 +200,15 @@ both!(
         // Down for a while, then catch up and retire.
         world.after_the_watch().await;
         assert!(late_detected(&world.gaps().await), "U1 is G8");
-        let captures = world
-            .texts("SELECT detail FROM drive_owed WHERE link_id=$1 AND kind='retirement'")
-            .await;
-        assert!(captures.iter().any(|d| d.contains(&b)), "{captures:?}");
+        let owed = world.status().await.owed;
+        let named = |r: &str| {
+            owed.iter()
+                .any(|(kind, to, _)| kind == "revision" && to == r)
+        };
+        assert!(named(&b), "{owed:?}");
         let unretired = "SELECT count(*) FROM drive_sessions WHERE link_id=$1 AND NOT retired";
-        assert!(
-            world.count(unretired).await >= 1,
-            "not before B is captured"
-        );
+        assert_eq!(world.count(unretired).await, 0, "B is owed without a watch");
+        world.check().await;
     }
 );
 
@@ -235,7 +235,7 @@ both!(
         );
         assert_eq!(
             world.owed().await,
-            ["retired_inspection", "retired_inspection"]
+            ["revision", "retired_inspection", "retired_inspection"]
         );
         assert_eq!(world.status().await.state, LinkState::Active);
         assert!(world.gaps().await.is_empty());
@@ -268,23 +268,31 @@ both!(
     }
 );
 
-both!(n_retirement_captures_a_coalesced_revision, |shared| {
-    let world = World::new(shared).await;
-    world.push(U).await;
-    let b = world.fake.edit(&world.drive_file, &pdf("synthetic-B"));
-    world.fake.edit(&world.drive_file, &pdf("synthetic-C"));
-    world.sync().await;
-    assert_eq!(world.head_bytes().await, pdf("synthetic-C"));
-    world.after_the_watch().await;
-    assert_eq!(world.owed().await, ["retirement"]);
-    let detail = world
-        .texts("SELECT detail FROM drive_owed WHERE link_id=$1")
-        .await;
-    assert!(detail[0].contains(&b), "{detail:?}");
-    let status = world.status().await;
-    assert_eq!(status.state, LinkState::Blocked, "{status:?}");
-    world.check().await;
-});
+// Drive users displaced B themselves, and no pull saw it as head. It is owed by
+// name, and pushes go on.
+both!(
+    n_a_coalesced_revision_is_owed_and_blocks_nothing,
+    |shared| {
+        let world = World::new(shared).await;
+        world.push(U).await;
+        let b = world.fake.edit(&world.drive_file, &pdf("synthetic-B"));
+        world.fake.edit(&world.drive_file, &pdf("synthetic-C"));
+        world.sync().await;
+        assert_eq!(world.head_bytes().await, pdf("synthetic-C"));
+        world.after_the_watch().await;
+        let status = world.status().await;
+        assert_eq!(status.state, LinkState::Active, "{status:?}");
+        let owed: Vec<_> = status
+            .owed
+            .iter()
+            .map(|(k, of, _)| (k.as_str(), of))
+            .collect();
+        assert_eq!(owed, [("revision", &b)]);
+        let next = world.push("synthetic-U2").await;
+        assert_eq!(world.status().await.revision, next);
+        world.check().await;
+    }
+);
 
 /// One worker is held at `point` while the lease runs out and another takes
 /// over; then it goes on.

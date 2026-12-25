@@ -3,18 +3,22 @@
 
 use super::super::{
     Engine, Planted,
-    call::{context, point},
     worker::{Claim, Outcome},
 };
-use super::{commit::Proven, prepare::Stop, send::Final};
+use super::{
+    prepare::Stop,
+    send::{Final, Sent},
+};
 use crate::{
     CompletedFile, Drive, DriveError, Error, Reply, UploadReply,
     rules::{
-        FULL_BYTES_MS, REQUEST_MS, RESUMES,
+        FULL_BYTES_MS, RESUMES,
         budget::Phase,
         session::{self, Event, State},
     },
-    store::{self, Gap, LinkState, Mark, NewJob, Obs, Passed, Push, PushPhase, Session, Source},
+    store::{
+        self, Gap, LinkState, Mark, NewJob, Obs, Passed, Push, PushPhase, Session, Source, Wrote,
+    },
 };
 use aulora_files::ObjectStore;
 
@@ -97,8 +101,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     }
 
     async fn move_session(&self, claim: &Claim, id: &str, event: Event) -> Result<(), Error> {
-        let mut db = self.begin().await?;
-        store::lock_link(&mut db, &claim.link.id, claim.generation).await?;
+        let (mut db, _) = self.fenced(claim).await?;
         store::advance(&mut db, id, event).await?;
         self.commit(db, "move the session").await
     }
@@ -153,18 +156,20 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         if head.md5 != push.queued_md5 {
             return Ok(false);
         }
-        let proven = Proven {
-            head: head.revision,
+        let named = CompletedFile {
+            id: head.id,
+            revision: head.revision,
+            md5: head.md5,
+            size: head.size,
             version: head.version,
-            traversals: Vec::new(),
-            stable: true,
         };
-        Ok(self.commit_push(claim, push, proven).await?.is_ok())
+        self.completed(claim, push, Some(&named), Source::HeadRead)
+            .await?;
+        Ok(self.commit_push(claim, &push.operation).await?.is_ok())
     }
 
     async fn range(&self, claim: &Claim, session: &str, received: u64) -> Result<(), Error> {
-        let mut db = self.begin().await?;
-        store::lock_link(&mut db, &claim.link.id, claim.generation).await?;
+        let (mut db, _) = self.fenced(claim).await?;
         store::record_range(&mut db, session, received, self.now()).await?;
         self.commit(db, "record the range").await
     }
@@ -175,13 +180,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             let why = "completion unknown: the push deadline passed";
             return self.unknown(claim, push, why).await;
         }
-        self.fence_status(claim, &session.id).await?;
-        let uri = self.uri(session)?;
-        let call = context(&claim.link, REQUEST_MS);
-        let request = self
-            .drive
-            .upload_status(&call, &session.id, &uri, session.size);
-        match self.once(point!("status query"), request).await {
+        match self.ask(claim, session).await? {
             Ok(reply) => Ok(Flow::Go(Next::Reply(Ok(reply), Via::Status))),
             Err(DriveError::NotFound) => self.gone(claim, push, &session.id).await,
             Err(error) if error.retryable() => {
@@ -213,9 +212,9 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             let why = "completion unknown: the session is gone";
             return self.unknown(claim, push, why).await;
         }
-        let mut db = self.begin().await?;
-        store::lock_link(&mut db, &claim.link.id, claim.generation).await?;
+        let (mut db, _) = self.fenced(claim).await?;
         store::advance(&mut db, session, Event::Gone).await?;
+        store::mark_wrote(&mut db, &push.operation, Wrote::Nothing).await?;
         store::end_push(&mut db, &push.operation).await?;
         self.commit(db, "reconcile a session that is gone").await?;
         Ok(Flow::End(Outcome::Done))
@@ -242,32 +241,51 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             }
             Err(error) => return Err(error),
         };
-        let uri = self.uri(session)?;
-        let start = self.final_start(push.queued_size).max(received);
-        let checked = self.resume_check(claim, push, session, &bytes, received);
-        let passed = match checked.await {
-            Ok(Ok(passed)) => passed,
-            Ok(Err(why)) => return Ok(Flow::End(self.not_resumed(claim, push, why).await?)),
+        let why = match self.resumed(claim, push, session, &bytes, received).await {
+            Ok(Ok(reply)) => return Ok(Flow::Go(Next::Reply(reply, Via::Final))),
+            Ok(Err(why)) => why,
             // A fresh check that cannot be made fails like any other (K6).
-            Err(Error::Drive(_)) => {
-                let why = Stop::Pause("the fresh check before a resume failed");
-                return Ok(Flow::End(self.not_resumed(claim, push, why).await?));
-            }
+            Err(Error::Drive(_)) => Stop::Pause("the fresh check before a resume failed"),
             Err(error) => return Err(error),
         };
+        Ok(Flow::End(self.not_resumed(claim, push, why).await?))
+    }
+
+    /// The fresh check and the send, with another pre-check if R24's window
+    /// passed in between. A session whose send was refused is not left active.
+    async fn resumed(
+        &self,
+        claim: &Claim,
+        push: &Push,
+        session: &Session,
+        bytes: &[u8],
+        received: u64,
+    ) -> Result<Result<Reply<UploadReply>, Stop>, Error> {
+        let uri = self.uri(session)?;
         let last = Final {
             session: &session.id,
             uri: &uri,
-            bytes: &bytes,
-            offset: start,
+            bytes,
+            offset: self.final_start(push.queued_size).max(received),
         };
-        match self
-            .send_final(claim, &push.operation, &last, passed)
-            .await?
-        {
-            Some(reply) => Ok(Flow::Go(Next::Reply(reply, Via::Final))),
-            None => Ok(Flow::Go(Next::Query)),
+        let mut checked = self
+            .resume_check(claim, push, session, bytes, received)
+            .await?;
+        for _ in 0..3 {
+            let passed = match checked {
+                Ok(passed) => passed,
+                Err(why) => return Ok(Err(why)),
+            };
+            match self
+                .send_final(claim, &push.operation, &last, passed)
+                .await?
+            {
+                Sent::Answered(reply) => return Ok(Ok(reply)),
+                Sent::Refused(why) => return Ok(Err(why)),
+                Sent::TooLate => checked = self.precheck(claim, push).await?,
+            }
         }
+        Ok(Err(Stop::Pause("the pre-check window kept passing")))
     }
 
     /// Return the session to `active`, send what precedes the final chunk, and
@@ -283,8 +301,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         if let Err(why) = self.precheck(claim, push).await? {
             return Ok(Err(why));
         }
-        let mut db = self.begin().await?;
-        store::lock_link(&mut db, &claim.link.id, claim.generation).await?;
+        let (mut db, _) = self.fenced(claim).await?;
         if session.state == State::Outstanding {
             store::advance(&mut db, &session.id, Event::Resume).await?;
         }
@@ -293,7 +310,14 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let uri = self.uri(session)?;
         let end = self.final_start(push.queued_size);
         if let Err(why) = self
-            .send_prefix(claim, &session.id, &uri, bytes, received.min(end), end)
+            .send_prefix(
+                claim,
+                (&push.operation, &session.id),
+                &uri,
+                bytes,
+                received.min(end),
+                end,
+            )
             .await?
         {
             return Ok(Err(why));
@@ -309,7 +333,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             Stop::Changed => self.drive_changed(claim).await?,
             Stop::Pause(why) => Outcome::Paused(why.into()),
             Stop::Halt(why) => {
-                self.stop(&claim.link, claim.generation, why).await?;
+                self.stop(claim, why).await?;
                 Outcome::Done
             }
         })
@@ -321,8 +345,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         push: &Push,
         fresh_failed: bool,
     ) -> Result<(), Error> {
-        let mut db = self.begin().await?;
-        store::lock_link(&mut db, &claim.link.id, claim.generation).await?;
+        let (mut db, _) = self.fenced(claim).await?;
         if let Some(session) = &push.session {
             let event = if fresh_failed {
                 Event::FreshCheckFailed
@@ -345,8 +368,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     ) -> Result<Outcome, Error> {
         let now = self.now();
         let until = now + FULL_BYTES_MS;
-        let mut db = self.begin().await?;
-        store::lock_link(&mut db, &claim.link.id, claim.generation).await?;
+        let (mut db, _) = self.fenced(claim).await?;
         store::advance(&mut db, session, Event::FullBytes).await?;
         store::mark_session(&mut db, session, Mark::FullUntil(until)).await?;
         let job = NewJob {
@@ -359,8 +381,6 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         };
         store::enqueue(&mut db, job).await?;
         store::end_push(&mut db, &push.operation).await?;
-        let notice = "Drive holds every byte but has not committed them";
-        store::set_notice(&mut db, &claim.link.id, Some(notice)).await?;
         self.commit(db, "start the full-bytes reconciliation")
             .await?;
         Ok(Outcome::Done)
@@ -374,7 +394,6 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         body: Option<&CompletedFile>,
         source: Source,
     ) -> Result<(), Error> {
-        let mut seq = None;
         if let Some(file) = body.filter(|f| f.id == claim.link.drive_file) {
             let obs = Obs {
                 revision: file.revision.clone(),
@@ -385,25 +404,22 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
                 keep_forever: None,
                 last_user: None,
             };
-            let recorded = self
-                .record(&claim.link, source, Some(&push.operation), &[obs])
+            self.record(&claim.link, source, Some(&push.operation), &[obs])
                 .await?;
-            seq = Some(recorded.seq);
         }
-        let mut db = self.begin().await?;
-        store::lock_link(&mut db, &claim.link.id, claim.generation).await?;
-        store::store_reply(&mut db, &push.operation, body, seq).await?;
+        let (mut db, _) = self.fenced(claim).await?;
+        store::store_reply(&mut db, &push.operation, body).await?;
         if let Some(session) = &push.session {
             store::mark_session(&mut db, session, Mark::CompletionKnown).await?;
         }
         self.commit(db, "store the completion reply").await
     }
 
-    /// G8: the last committed pair stays, nothing is resent, and it shows.
+    /// G8: the last committed pair stays, nothing is resent, and it shows. The
+    /// queued bytes stay held for the review.
     pub(super) async fn g8(&self, claim: &Claim, push: &Push, detail: &str) -> Result<(), Error> {
         let at = self.now();
-        let mut db = self.begin().await?;
-        store::lock_link(&mut db, &claim.link.id, claim.generation).await?;
+        let (mut db, _) = self.fenced(claim).await?;
         let gap = Gap {
             link: &claim.link.id,
             operation: Some(&push.operation),
@@ -421,7 +437,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             store::advance(&mut db, session, event).await?;
         }
         let why = format!("G8: {detail}");
-        store::halt(&mut db, &claim.link.id, LinkState::Stopped, &why).await?;
+        store::halt(&mut db, &claim.link.id, LinkState::Stopped, &why, at).await?;
         store::end_push(&mut db, &push.operation).await?;
         self.commit(db, "record G8").await
     }

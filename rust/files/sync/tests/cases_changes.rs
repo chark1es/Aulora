@@ -60,7 +60,7 @@ both!(c3_one_version_with_two_heads_pauses_the_pull, |shared| {
     world.fake.report(&file, &p, version);
     world.sync().await;
     let status = world.status().await;
-    assert_eq!(status.notice.as_deref(), Some("one version with two heads"));
+    assert_eq!(status.notices, ["one version with two heads"]);
     assert_eq!(imports(&world).await, 1);
     world.check().await;
 });

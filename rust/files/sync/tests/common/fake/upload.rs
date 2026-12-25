@@ -164,7 +164,7 @@ impl Fake {
     /// The body as a reply states it: the upload's own revision, or, if Drive
     /// reports state at reply time, whatever is head by then (A4).
     fn body(&self, uri: &str) -> CompletedFile {
-        let mut state = self.state();
+        let state = self.state();
         let session = state.sessions[uri].clone();
         let mut body = session.committed.clone().expect("completed");
         if state.body_names_latest {
@@ -177,7 +177,6 @@ impl Fake {
                 version: head.version,
             };
         }
-        state.disclosed.insert(body.revision.clone());
         body
     }
 

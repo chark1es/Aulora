@@ -331,11 +331,13 @@ both!(a_link_halted_after_the_pre_check_sends_nothing, |shared| {
     let other = async {
         a.reached().await;
         // As a stale worker's ID contradiction does.
-        sqlx::query("UPDATE drive_links SET status='blocked', reason='G7' WHERE id=$1")
-            .bind(&world.link)
-            .execute(&world.base.pool)
-            .await
-            .unwrap();
+        sqlx::query(
+            "INSERT INTO drive_halts(link_id,state,reason,at) VALUES ($1,'blocked','G7',0)",
+        )
+        .bind(&world.link)
+        .execute(&world.base.pool)
+        .await
+        .unwrap();
         a.release();
     };
     tokio::join!(push, other);

@@ -11,8 +11,11 @@ pub enum Planted {
     CursorBeforeJobs,
     /// Trust the first head read of a pull: no second one to check the bytes.
     TrustFirstRead,
-    /// Nothing that makes the ledger safe with two workers: no lock before an
-    /// insert, no second look before the final send, and "older" judged by the
-    /// pre-check's own row, whatever E2 says.
+    /// The rule R12 first had: whatever is in the ledger when the final chunk
+    /// leaves is older than the push's base. Nothing else is looked for but at
+    /// the commit and when the watch retires.
+    OlderBySeq,
+    /// The same, with nothing that makes the ledger safe with two workers: no
+    /// lock before an insert, and no second look before the final send.
     UnorderedLedger,
 }

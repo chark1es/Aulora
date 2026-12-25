@@ -2,8 +2,8 @@
 //! read a head that is still P with m_P (R23). Nothing later closes the window
 //! (R24).
 
-use super::super::{Engine, drain::Log, worker::Claim};
-use super::prepare::Stop;
+use super::super::{Engine, access::barred, drain::Log, worker::Claim};
+use super::{PAST_DEADLINE, prepare::Stop};
 use crate::{
     Drive, Error,
     rules::{
@@ -14,6 +14,7 @@ use crate::{
     store::{self, LinkState, Passed, Push, Source},
 };
 use aulora_files::{Holder, ObjectStore};
+use sqlx::PgConnection;
 
 impl<D: Drive, S: ObjectStore> Engine<D, S> {
     pub(super) async fn precheck(
@@ -43,19 +44,46 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let link = &claim.link;
         let budget = claim.budget(Phase::Before);
         self.drain(&Log::of(link), budget).await?;
-        // A G7 or a late completion may have halted the link since the push
-        // began: nothing more goes to Drive then.
         let mut db = self.pool.acquire().await?;
-        if store::load_link(&mut db, &link.id).await?.state != LinkState::Active {
-            return Ok(Err(Stop::Pause("the link was halted during the push")));
-        }
+        let clear = self.clear(&mut db, &link.id, push).await?;
         drop(db);
+        if clear.is_err() {
+            return Ok(clear);
+        }
         if let Some(why) = self.refusal(link, budget, true).await? {
             return Ok(Err(Stop::Halt(why)));
         }
         let holder = Holder::new(&link.holder);
-        if self.files.head_for(&holder, &link.file).await?.id != push.queued_revision {
-            return Ok(Err(Stop::Pause("a newer save replaced the queued one")));
+        match self.files.head_for(&holder, &link.file).await {
+            Ok(head) if head.id == push.queued_revision => Ok(Ok(())),
+            Ok(_) => Ok(Err(Stop::Pause("a newer save replaced the queued one"))),
+            Err(aulora_files::Error::Denied) => Ok(Err(Stop::Halt(
+                "the grant holder can no longer read the file",
+            ))),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Whether anything may go to Drive for this push, by what is recorded now.
+    /// The fence asks under the link's lock, where nothing can be missed.
+    pub(super) async fn clear(
+        &self,
+        db: &mut PgConnection,
+        link: &str,
+        push: &Push,
+    ) -> Result<Result<(), Stop>, Error> {
+        let now = store::load_link(db, link).await?;
+        if let Some(why) = barred(db, &now).await? {
+            return Ok(Err(Stop::Halt(why)));
+        }
+        if now.state != LinkState::Active {
+            return Ok(Err(Stop::Pause("the link was halted during the push")));
+        }
+        if self.now() >= push.deadline {
+            return Ok(Err(Stop::Pause(PAST_DEADLINE)));
+        }
+        if store::unsettled(db, link).await? {
+            return Ok(Err(Stop::Changed));
         }
         Ok(Ok(()))
     }
@@ -68,11 +96,6 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     ) -> Result<(Precheck, Passed), Error> {
         let link = &claim.link;
         let budget = claim.budget(Phase::Before);
-        // Everything committed by now was seen before this read was asked
-        // for, so what it does not name as head is older than it (R12).
-        let mut db = self.pool.acquire().await?;
-        let cutoff = store::last_seq(&mut db, &link.id).await?;
-        drop(db);
         let (head, recorded) = self
             .read_head(link, budget, Source::Precheck, Some(&push.operation))
             .await?;
@@ -87,7 +110,6 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         // Timed from the response (R24), not from when it was written down.
         let passed = Passed {
             seq: recorded.seq,
-            cutoff: if self.ordered() { cutoff } else { recorded.seq },
             version: seen.version,
             at: recorded.at,
         };
@@ -100,9 +122,9 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         push: &Push,
         passed: Passed,
     ) -> Result<Result<Passed, Stop>, Error> {
-        let mut db = self.pool.acquire().await?;
+        let (mut db, _) = self.fenced(claim).await?;
         store::record_precheck(&mut db, &push.operation, passed.seq, passed.at).await?;
-        drop(db);
+        db.commit().await?;
         self.probe("recorded the pre-check").await;
         if self.match_digests(claim, Some(&push.operation)).await? {
             return Ok(Err(Stop::Pause("a late completion was found")));

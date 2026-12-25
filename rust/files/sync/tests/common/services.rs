@@ -265,7 +265,8 @@ impl Base {
     pub async fn retire_all(&self) {
         sqlx::raw_sql(
             "UPDATE drive_jobs SET state='done';
-             UPDATE drive_links SET status='stopped', reason=coalesce(reason,'set aside');
+             INSERT INTO drive_halts(link_id,state,reason,at) SELECT id,'stopped','set aside',0
+               FROM drive_links ON CONFLICT DO NOTHING;
              UPDATE drive_sessions SET retired=true;",
         )
         .execute(&self.pool)

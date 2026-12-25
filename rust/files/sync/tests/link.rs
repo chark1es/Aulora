@@ -29,10 +29,7 @@ fn again(world: &World, file: &str) -> Pick {
 async fn stopped(world: &World, why: &str) {
     let status = world.status().await;
     assert_eq!(status.state, LinkState::Stopped, "{status:?}");
-    assert!(
-        status.reason.as_deref().unwrap().contains(why),
-        "{status:?}"
-    );
+    assert!(status.reasons.iter().any(|r| r.contains(why)), "{status:?}");
 }
 
 both!(
@@ -122,10 +119,7 @@ both!(a_head_that_never_holds_still_pauses_the_pull, |shared| {
     });
     world.sync().await;
     let status = world.status().await;
-    assert_eq!(
-        status.notice.as_deref(),
-        Some("the Drive file kept changing")
-    );
+    assert_eq!(status.notices, ["the Drive file kept changing"]);
     assert_eq!(imports(&world).await, 1);
     world.check().await;
 });
@@ -261,7 +255,7 @@ both!(a_push_draws_three_retries_before_the_commit, |shared| {
     world.push(U).await;
     assert_eq!(world.fake.calls(Kind::StartUpload), 4);
     let status = world.status().await;
-    assert!(status.notice.is_some(), "{status:?}");
+    assert!(!status.notices.is_empty(), "{status:?}");
     // The pause holds until someone asks again or a newer save arrives.
     world.run().await;
     assert_eq!(world.fake.calls(Kind::StartUpload), 4);
@@ -295,7 +289,7 @@ both!(a_push_that_cannot_start_in_time_pauses, |shared| {
     world.clock.advance(11 * MINUTE);
     world.run().await;
     let status = world.status().await;
-    assert!(status.notice.unwrap().contains("deadline"));
+    assert!(status.notices.iter().any(|n| n.contains("deadline")));
     assert_eq!(world.fake.calls(Kind::StartUpload), 0);
 });
 
@@ -353,7 +347,14 @@ both!(r24_a_window_that_keeps_passing_sends_nothing, |shared| {
     slow_scheduler(&mut world, 9).await;
     world.push(U).await;
     assert_eq!(world.fake.calls(Kind::Final), 0);
-    assert!(world.status().await.notice.unwrap().contains("window"));
+    assert!(
+        world
+            .status()
+            .await
+            .notices
+            .iter()
+            .any(|n| n.contains("window"))
+    );
 });
 
 both!(

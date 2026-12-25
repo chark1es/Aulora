@@ -3,8 +3,10 @@
 
 use super::{
     Engine, Planted,
+    access::barred,
     drain::download_context,
     link::md5_hex,
+    observe::About,
     worker::{Claim, Outcome},
 };
 use crate::{
@@ -12,7 +14,6 @@ use crate::{
     engine::call::point,
     rules::{
         budget::Phase,
-        proof::Bound,
         pull::{self, Action, Content, Order, Pair},
     },
     store::{self, Link, LinkState, Source},
@@ -34,9 +35,6 @@ struct Remote {
     head: Head,
     bytes: Vec<u8>,
     content: Content,
-    /// What was committed before the second head read was asked for, and the
-    /// version it gave.
-    bound: Bound,
 }
 
 /// What an import's transaction writes besides the revision.
@@ -45,6 +43,8 @@ struct Imported<'a> {
     generation: i64,
     remote: &'a Remote,
     at: i64,
+    /// True only for a planted bug.
+    by_seq: bool,
 }
 
 impl Imported<'_> {
@@ -56,20 +56,25 @@ impl Imported<'_> {
         if receipt.is_sibling() {
             // Both sides changed: the pair stays frozen (slice 4 delivers).
             let why = "diverged: the Drive edit is kept beside the Aulora head";
-            store::halt(db, &link.id, LinkState::Stopped, why).await?;
+            store::halt(db, &link.id, LinkState::Stopped, why, self.at).await?;
             let detail = serde_json::json!({
                 "aulora_base": link.pair.revision, "aulora_head": receipt.head,
                 "drive_branch": revision, "drive_revision": drive,
             })
             .to_string();
-            return store::owe(db, &link.id, "delivery", drive, &detail, self.at).await;
+            store::owe(db, &link.id, "delivery", drive, &detail, self.at).await?;
+        } else {
+            let pair = Pair {
+                revision,
+                drive_revision: drive.clone(),
+                content: self.remote.content.clone(),
+            };
+            move_pair(db, link, &pair, self.remote.head.version).await?;
         }
-        let pair = Pair {
-            revision,
-            drive_revision: drive.clone(),
-            content: self.remote.content.clone(),
-        };
-        move_pair(db, link, &pair, self.remote.bound).await
+        if !self.by_seq {
+            store::settle(db, &link.id, self.at).await?;
+        }
+        Ok(())
     }
 }
 
@@ -79,7 +84,11 @@ impl Attach for Imported<'_> {
             let now = store::lock_link(db, &self.link.id, self.generation)
                 .await
                 .map_err(log_error)?;
-            if now.pair.revision != self.link.pair.revision {
+            // Whoever may read the file, and whether the grant may be used, can
+            // change while the bytes come. The next attempt says what did.
+            let refused = barred(db, &now).await.map_err(log_error)?;
+            let halted = now.state == LinkState::Stopped;
+            if halted || refused.is_some() || now.pair.revision != self.link.pair.revision {
                 return Err(aulora_files::Error::Moved);
             }
             Ok(())
@@ -106,11 +115,11 @@ pub(crate) async fn move_pair(
     db: &mut PgConnection,
     link: &Link,
     pair: &Pair,
-    bound: Bound,
+    version: i64,
 ) -> Result<(), Error> {
     aulora_files::release_in(db, &link.file, Hold::CommonBase, &link.id).await?;
     aulora_files::hold_in(db, &link.file, pair.revision, Hold::CommonBase, &link.id).await?;
-    store::set_pair(db, &link.id, pair, bound).await
+    store::set_pair(db, &link.id, pair, version).await
 }
 
 impl<D: Drive, S: ObjectStore> Engine<D, S> {
@@ -139,7 +148,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         }
         let budget = claim.budget(Phase::Job);
         if let Some(why) = self.refusal(link, budget, false).await? {
-            self.stop(link, claim.generation, why).await?;
+            self.stop(claim, why).await?;
             return Ok(Outcome::Done);
         }
         let mut last = "";
@@ -156,11 +165,19 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     async fn pull_once(&self, claim: &Claim) -> Result<Pulled, Error> {
         let link = &claim.link;
         let budget = claim.budget(Phase::Job);
+        let mut db = self.pool.acquire().await?;
+        let now = store::load_link(&mut db, &link.id).await?;
+        if now.state == LinkState::Stopped {
+            return Ok(Pulled::Finished);
+        }
+        if let Some(why) = barred(&mut db, &now).await? {
+            self.stop(claim, why).await?;
+            return Ok(Pulled::Finished);
+        }
+        drop(db);
         let (first, recorded) = self.read_head(link, budget, Source::HeadRead, None).await?;
-        // A watched link's history is read too: a late completion may sit
-        // behind a newer head (L3).
-        if self.has_sessions(&link.id).await? {
-            self.traverse(link, budget, None).await?;
+        if self.history_matters(&link.id).await? {
+            self.traverse(link, budget, About::default()).await?;
         }
         if self.match_digests(claim, None).await? {
             return Ok(Pulled::Finished);
@@ -175,16 +192,16 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             && first.md5 == pair.content.md5
             && first.size == pair.content.size
         {
-            return Ok(Pulled::Finished);
+            return self.left_behind(claim).await;
         }
         if self.regressed(link, &first.revision).await? {
             let why = "the Drive head went back to an older revision";
-            self.stop(link, claim.generation, why).await?;
+            self.stop(claim, why).await?;
             return Ok(Pulled::Finished);
         }
         if first.size > self.files.max_bytes() as u64 {
             let why = "the Drive content was refused: file is too large";
-            self.stop(link, claim.generation, why).await?;
+            self.stop(claim, why).await?;
             return Ok(Pulled::Finished);
         }
         let Some(remote) = self.stable_bytes(claim, first).await? else {
@@ -193,13 +210,31 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         self.apply(claim, remote).await
     }
 
-    async fn has_sessions(&self, link: &str) -> Result<bool, Error> {
-        Ok(
-            sqlx::query_scalar("SELECT EXISTS (SELECT FROM drive_sessions WHERE link_id=$1)")
-                .bind(link)
-                .fetch_one(&self.pool)
-                .await?,
+    /// The head is still the pair's. Whatever else was seen is left behind, on
+    /// record; while Drive may only be slow to show it as head, look again.
+    async fn left_behind(&self, claim: &Claim) -> Result<Pulled, Error> {
+        if self.by_seq() {
+            return Ok(Pulled::Finished);
+        }
+        let (mut db, link) = self.fenced(claim).await?;
+        let doubt = store::settle(&mut db, &link.id, self.now()).await?;
+        self.commit(db, "settle what a pull left behind").await?;
+        Ok(match doubt {
+            true => Pulled::Again("Drive lists a revision that is not its head yet"),
+            false => Pulled::Finished,
+        })
+    }
+
+    /// A watched link's history is read too: a late completion may sit behind a
+    /// newer head (L3). So is one with a revision left to explain, for the times.
+    async fn history_matters(&self, link: &str) -> Result<bool, Error> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM drive_sessions WHERE link_id=$1) OR EXISTS
+             (SELECT FROM drive_owed WHERE link_id=$1 AND kind='revision' AND closed_at IS NULL)",
         )
+        .bind(link)
+        .fetch_one(&self.pool)
+        .await?)
     }
 
     pub(crate) async fn order_of(
@@ -248,15 +283,12 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
                 md5: first.md5.clone(),
                 size: first.size,
             };
-            let bound = self.bound_now(&link.id, first.version).await?;
             return Ok(Some(Remote {
                 head: first,
                 bytes,
                 content,
-                bound,
             }));
         }
-        let cutoff = self.bound_now(&link.id, 0).await?;
         let (second, _) = self.read_head(link, budget, Source::HeadRead, None).await?;
         let same = second.revision == first.revision && second.md5 == first.md5;
         if !same || md5_hex(&bytes) != first.md5 || bytes.len() as u64 != first.size {
@@ -267,24 +299,11 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             md5: first.md5.clone(),
             size: first.size,
         };
-        let bound = Bound {
-            version: second.version,
-            ..cutoff
-        };
         Ok(Some(Remote {
             head: second,
             bytes,
             content,
-            bound,
         }))
-    }
-
-    /// What the ledger has committed so far, to be taken before the head read
-    /// whose answer it bounds (R12).
-    async fn bound_now(&self, link: &str, version: i64) -> Result<Bound, Error> {
-        let mut db = self.pool.acquire().await?;
-        let seq = store::last_seq(&mut db, link).await?;
-        Ok(Bound { seq, version })
     }
 
     /// The Aulora head's content, as classification compares it.
@@ -309,29 +328,50 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let drive = &remote.head.revision;
         let action = pull::classify(&link.pair, local_head, &local, drive, &remote.content);
         match action {
-            Action::Unchanged => {}
+            Action::Unchanged => return self.left_behind(claim).await,
             Action::Contradiction => {
                 let why = "G7: a revision ID returned other bytes";
-                self.stop(link, claim.generation, why).await?;
+                self.stop(claim, why).await?;
+                return Ok(Pulled::Finished);
             }
             Action::SameAsPair => {
-                self.converge(claim, &remote, link.pair.revision).await?;
+                let moved = self.converge(claim, &remote, link.pair.revision).await?;
+                if !moved {
+                    return Ok(Pulled::Again("the link changed during the pull"));
+                }
             }
-            Action::Converged => self.converge(claim, &remote, local_head).await?,
+            Action::Converged => {
+                if !self.converge(claim, &remote, local_head).await? {
+                    return Ok(Pulled::Again("the link changed during the pull"));
+                }
+            }
             Action::Import | Action::Diverged => {
-                return self.import(claim, &holder, &remote).await;
+                let done = self.import(claim, &holder, &remote).await?;
+                if !matches!(done, Pulled::Finished) {
+                    return Ok(done);
+                }
             }
+        }
+        // The pair moved, and something listed may be newer still: once more.
+        let mut db = self.pool.acquire().await?;
+        if store::has_halt(&mut db, &link.id, store::DOUBT).await? {
+            self.queue_pull(&mut db, &link.id).await?;
         }
         Ok(Pulled::Finished)
     }
 
-    /// Both sides hold these bytes already: only the pair moves.
-    async fn converge(&self, claim: &Claim, remote: &Remote, aulora: i64) -> Result<(), Error> {
+    /// Both sides hold these bytes already: only the pair moves. False if the
+    /// link may not go on any more.
+    async fn converge(&self, claim: &Claim, remote: &Remote, aulora: i64) -> Result<bool, Error> {
         let link = &claim.link;
         let mut db = self.begin().await?;
         aulora_files::release_in(&mut db, &link.file, Hold::CommonBase, &link.id).await?;
         aulora_files::hold_in(&mut db, &link.file, aulora, Hold::CommonBase, &link.id).await?;
-        store::lock_link(&mut db, &link.id, claim.generation).await?;
+        let now = store::lock_link(&mut db, &link.id, claim.generation).await?;
+        if now.state == LinkState::Stopped || barred(&mut db, &now).await?.is_some() {
+            db.rollback().await?;
+            return Ok(false);
+        }
         let drive = &remote.head.revision;
         store::set_imported(&mut db, &link.id, &link.drive_file, drive, aulora, None).await?;
         let pair = Pair {
@@ -339,8 +379,12 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             drive_revision: drive.clone(),
             content: remote.content.clone(),
         };
-        store::set_pair(&mut db, &link.id, &pair, remote.bound).await?;
-        self.commit(db, "move the pair").await
+        store::set_pair(&mut db, &link.id, &pair, remote.head.version).await?;
+        if !self.by_seq() {
+            store::settle(&mut db, &link.id, self.now()).await?;
+        }
+        self.commit(db, "move the pair").await?;
+        Ok(true)
     }
 
     /// Through the log's guarded commit, once for each remote revision.
@@ -369,6 +413,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             generation: claim.generation,
             remote,
             at: self.now(),
+            by_seq: self.by_seq(),
         };
         self.probe("import").await;
         let done = self
@@ -378,10 +423,12 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         self.probe("imported").await;
         match done {
             Ok(_) => Ok(Pulled::Finished),
-            Err(aulora_files::Error::Moved) => Ok(Pulled::Again("the pair moved")),
+            Err(aulora_files::Error::Moved) => {
+                Ok(Pulled::Again("the link changed during the pull"))
+            }
             Err(aulora_files::Error::Invalid(why)) => {
                 let why = format!("the Drive content was refused: {why}");
-                self.stop(link, claim.generation, &why).await?;
+                self.stop(claim, &why).await?;
                 Ok(Pulled::Finished)
             }
             Err(error) => Err(error.into()),

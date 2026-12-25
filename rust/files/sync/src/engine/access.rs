@@ -4,6 +4,7 @@
 use super::{
     Engine,
     call::{Budget, point, request},
+    worker::Claim,
 };
 use crate::{
     Drive, DriveError, Error,
@@ -43,23 +44,45 @@ pub(crate) async fn can_export(
     .await?)
 }
 
+/// Why a link just read may not use its holder's grant, if anything.
+pub(crate) async fn unusable(
+    db: &mut PgConnection,
+    link: &Link,
+) -> Result<Option<&'static str>, Error> {
+    if link.grant_revoked {
+        return Ok(Some("the grant was disconnected"));
+    }
+    if !can_export(db, &link.file, &link.holder).await? {
+        return Ok(Some("the grant holder can no longer edit the file"));
+    }
+    Ok(None)
+}
+
+/// Why no bytes may cross a link just read, if anything. Everything here can
+/// change while a job runs, so whatever acts on it asks under the link's lock.
+pub(crate) async fn barred(
+    db: &mut PgConnection,
+    link: &Link,
+) -> Result<Option<&'static str>, Error> {
+    if let Some(why) = unusable(db, link).await? {
+        return Ok(Some(why));
+    }
+    let changed = audience(db, &link.file).await? != link.audience;
+    Ok(changed.then_some(AUDIENCE))
+}
+
 impl<D: Drive, S: ObjectStore> Engine<D, S> {
     /// Why this link may not be worked on now, if anything.
     pub(crate) async fn refusal(
         &self,
         link: &Link,
-        budget: Budget,
+        budget: Budget<'_>,
         writing: bool,
     ) -> Result<Option<&'static str>, Error> {
-        if link.grant_revoked {
-            return Ok(Some("the grant was disconnected"));
-        }
         let mut db = self.pool.acquire().await?;
-        if !can_export(&mut db, &link.file, &link.holder).await? {
-            return Ok(Some("the grant holder can no longer edit the file"));
-        }
-        if audience(&mut db, &link.file).await? != link.audience {
-            return Ok(Some(AUDIENCE));
+        let now = store::load_link(&mut db, &link.id).await?;
+        if let Some(why) = barred(&mut db, &now).await? {
+            return Ok(Some(why));
         }
         drop(db);
         let call = request(link);
@@ -80,15 +103,9 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     }
 
     /// Stop the link visibly, keeping the pair.
-    pub(crate) async fn stop(
-        &self,
-        link: &Link,
-        generation: i64,
-        reason: &str,
-    ) -> Result<(), Error> {
-        let mut db = self.begin().await?;
-        store::lock_link(&mut db, &link.id, generation).await?;
-        store::halt(&mut db, &link.id, LinkState::Stopped, reason).await?;
+    pub(crate) async fn stop(&self, claim: &Claim, reason: &str) -> Result<(), Error> {
+        let (mut db, link) = self.fenced(claim).await?;
+        store::halt(&mut db, &link.id, LinkState::Stopped, reason, self.now()).await?;
         self.commit(db, "stop the link").await
     }
 }

@@ -51,37 +51,3 @@ fn r7_retires_seven_days_after_the_last_request_of_either_kind() {
     assert_eq!(retirement_due(Some(9), Some(5), 1), 9 + WATCH_MS);
     assert_eq!(retirement_due(None, None, 1), 1 + WATCH_MS);
 }
-
-#[test]
-fn retirement_captures_what_was_never_imported_after_the_boundary() {
-    let seen = |revision: &str, first_seq, imported, attributed| Unresolved {
-        revision: revision.into(),
-        first_seq,
-        top_version: None,
-        imported,
-        attributed,
-    };
-    let listed = [
-        seen("boundary", 5, true, false),
-        seen("older", 4, false, false),
-        seen("committing", 5, false, false),
-        seen("b", 6, false, false),
-        seen("u", 7, false, true),
-        seen("c", 8, true, false),
-    ];
-    let bound = Bound {
-        seq: 5,
-        version: 40,
-    };
-    assert_eq!(retirement_captures("boundary", bound, &listed), ["b"]);
-    let after = Unresolved {
-        top_version: Some(41),
-        ..seen("moved", 4, false, false)
-    };
-    let not = Unresolved {
-        top_version: Some(40),
-        ..seen("same", 4, false, false)
-    };
-    let got = retirement_captures("boundary", bound, &[after, not]);
-    assert_eq!(got, ["moved"], "R14: newer by E2, whatever its row");
-}

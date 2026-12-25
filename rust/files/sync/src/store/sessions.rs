@@ -20,8 +20,6 @@ pub(crate) struct Session {
     pub completion_known: bool,
     pub floor_seq: i64,
     pub boundary_revision: Option<String>,
-    pub boundary_seq: Option<i64>,
-    pub boundary_version: Option<i64>,
     pub payload_at: Option<i64>,
     pub status_at: Option<i64>,
     pub sends: Sends,
@@ -58,8 +56,6 @@ fn session(row: &PgRow) -> Result<Session, sqlx::Error> {
         completion_known: row.try_get("completion_known")?,
         floor_seq: row.try_get("floor_seq")?,
         boundary_revision: row.try_get("boundary_drive_revision")?,
-        boundary_seq: row.try_get("boundary_seq")?,
-        boundary_version: row.try_get("boundary_version")?,
         payload_at: row.try_get("payload_at")?,
         status_at: row.try_get("status_at")?,
         sends: Sends {
@@ -144,8 +140,6 @@ pub(crate) async fn advance(db: &mut PgConnection, id: &str, event: Event) -> Re
         "UPDATE drive_sessions s SET state=$2,
          boundary_revision=coalesce(s.boundary_revision, l.pair_revision),
          boundary_drive_revision=coalesce(s.boundary_drive_revision, l.pair_drive_revision),
-         boundary_seq=coalesce(s.boundary_seq, l.pair_seq),
-         boundary_version=coalesce(s.boundary_version, l.pair_version),
          previous_head=coalesce(s.previous_head, (SELECT revision_id FROM drive_observations o
             WHERE o.link_id=l.id AND o.version IS NOT NULL ORDER BY o.seq DESC LIMIT 1))
          FROM drive_links l WHERE s.id=$1 AND l.id=s.link_id",
@@ -223,7 +217,6 @@ pub(crate) enum Mark {
     Resumed,
     FullUntil(i64),
     Retired,
-    RetireOwed,
 }
 
 pub(crate) async fn mark_session(db: &mut PgConnection, id: &str, mark: Mark) -> Result<(), Error> {
@@ -234,7 +227,6 @@ pub(crate) async fn mark_session(db: &mut PgConnection, id: &str, mark: Mark) ->
         Mark::Resumed => ("resumes=resumes+1", 0),
         Mark::FullUntil(at) => ("full_until=coalesce(full_until,$2)", at),
         Mark::Retired => ("retired=true", 0),
-        Mark::RetireOwed => ("retire_owed=true", 0),
     };
     // `set` is one of the literals above.
     let query = format!("UPDATE drive_sessions SET {set} WHERE id=$1 AND $2::bigint IS NOT NULL");

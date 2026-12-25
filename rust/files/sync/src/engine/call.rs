@@ -11,10 +11,12 @@ use std::sync::atomic::Ordering::SeqCst;
 
 /// Where a call's retries come from, and when the job must have ended.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Budget {
+pub(crate) struct Budget<'a> {
     pub job: i64,
     pub counter: Counter,
     pub deadline: i64,
+    /// The link and generation the job runs under. A drain has none.
+    pub claim: Option<(&'a str, i64)>,
 }
 
 /// The names a probe is given around one kind of provider call.
@@ -56,15 +58,20 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     }
 
     /// Draw one retry and wait, or say that there is none left.
-    pub(crate) async fn back_off(&self, budget: Budget) -> Result<bool, Error> {
+    pub(crate) async fn back_off(&self, budget: Budget<'_>) -> Result<bool, Error> {
         if self.now() >= budget.deadline {
             return Ok(false);
         }
-        let mut db = self.pool.acquire().await?;
-        let Some(used) = store::draw(&mut db, budget.job, budget.counter).await? else {
+        let mut db = self.begin().await?;
+        // A stale worker spends nothing of the job's.
+        if let Some((link, generation)) = budget.claim {
+            store::lock_link(&mut db, link, generation).await?;
+        }
+        let drawn = store::draw(&mut db, budget.job, budget.counter).await?;
+        db.commit().await?;
+        let Some(used) = drawn else {
             return Ok(false);
         };
-        drop(db);
         self.probe("drew a retry").await;
         let wait = budget::backoff_ms(used - 1, self.ids.next());
         self.time.sleep(wait).await;
@@ -74,7 +81,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     /// A read that is retried on rate limits, transient failures and timeouts.
     pub(crate) async fn call<T, F, R>(
         &self,
-        budget: Budget,
+        budget: Budget<'_>,
         point: Point,
         request: F,
     ) -> Result<T, Error>

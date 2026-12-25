@@ -19,31 +19,37 @@ CREATE TABLE drive_links (
     grant_id text NOT NULL REFERENCES drive_grants,
     drive_id text,
     audience text NOT NULL,
-    -- blocked: no push, pulls go on. stopped: nothing moves.
-    status text NOT NULL DEFAULT 'active' CHECK (status IN ('active','blocked','stopped')),
-    reason text,
-    -- The first reason for a block, kept while something else stops the link.
-    blocked_by text,
-    -- Why the last job paused; cleared when one succeeds.
-    notice text,
     pair_revision bigint NOT NULL REFERENCES revisions,
     pair_drive_revision text NOT NULL,
     pair_md5 text NOT NULL,
     pair_size bigint NOT NULL,
     pair_sha bytea NOT NULL,
-    -- The newest ledger row committed before the read that confirmed the pair's
-    -- Drive revision as head was asked for. Only what was seen by then is
-    -- proven older (R12).
-    pair_seq bigint NOT NULL,
-    -- The file version that confirmed it: a head seen above this is newer (E2).
+    -- The file version that confirmed the pair's Drive revision as head. A
+    -- revision seen as head only below it is older (E2, R12).
     pair_version bigint NOT NULL,
     generation bigint NOT NULL DEFAULT 0,
     worker text,
     lease_until bigint NOT NULL DEFAULT 0,
     pulled_at bigint NOT NULL,
-    UNIQUE (workspace, file_id, drive_file_id),
-    CHECK (status = 'active' OR reason IS NOT NULL)
+    UNIQUE (workspace, file_id, drive_file_id)
 );
+-- Why a link does not go on. Each reason is opened and closed by itself.
+-- blocked: no push, pulls go on. stopped: nothing moves.
+CREATE TABLE drive_halts (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    link_id text NOT NULL REFERENCES drive_links,
+    state text NOT NULL CHECK (state IN ('blocked','stopped')),
+    reason text NOT NULL,
+    at bigint NOT NULL,
+    closed_at bigint
+);
+CREATE UNIQUE INDEX drive_halts_open ON drive_halts (link_id, reason) WHERE closed_at IS NULL;
+-- The worst of the open reasons.
+CREATE FUNCTION drive_state(link text) RETURNS text LANGUAGE sql STABLE AS $$
+    SELECT CASE WHEN bool_or(state='stopped') THEN 'stopped' WHEN count(*)>0 THEN 'blocked'
+        ELSE 'active' END
+    FROM drive_halts WHERE link_id=$1 AND closed_at IS NULL
+$$;
 -- Further grants that picked the same pair. Only the link's own writes.
 CREATE TABLE drive_link_grants (
     link_id text NOT NULL REFERENCES drive_links,
@@ -70,6 +76,8 @@ CREATE TABLE drive_observations (
     last_user text
 );
 CREATE INDEX drive_observations_link ON drive_observations (link_id, revision_id);
+CREATE INDEX drive_observations_head ON drive_observations (link_id, version)
+    WHERE version IS NOT NULL;
 -- One row for each revision ever seen, with what became of it.
 CREATE TABLE drive_revisions (
     link_id text NOT NULL REFERENCES drive_links,
@@ -83,6 +91,11 @@ CREATE TABLE drive_revisions (
     attributed_to text,
     -- The Aulora revision holding its bytes.
     imported bigint REFERENCES revisions,
+    -- In the listing taken when the file was linked, and no newer than the
+    -- original by its time.
+    linked boolean NOT NULL DEFAULT false,
+    -- The push whose interval it is a candidate of (R12).
+    candidate_of text,
     -- Matched against every session digest (R7).
     checked boolean NOT NULL DEFAULT false,
     annotation text,
@@ -124,6 +137,9 @@ CREATE TABLE drive_jobs (
     asked int NOT NULL DEFAULT 0,
     -- For a push: the Aulora revision it carries.
     queued bigint,
+    -- Why it paused.
+    why text,
+    CHECK (state <> 'paused' OR why IS NOT NULL),
     CHECK ((kind = 'drain') = (link_id IS NULL))
 );
 CREATE UNIQUE INDEX drive_jobs_one ON drive_jobs (link_id, kind, coalesce(session_id,''))
@@ -144,17 +160,20 @@ CREATE TABLE drive_pushes (
     queued_size bigint NOT NULL,
     base_drive_revision text NOT NULL,
     base_md5 text NOT NULL,
+    -- The version that confirmed the base.
+    base_version bigint NOT NULL,
     deadline bigint NOT NULL,
-    -- The final pre-check's row: a head known by then is not U (R1).
-    precheck_seq bigint,
-    -- Of the first final send, and never moved by a resume: the newest row
-    -- committed before its pre-check was asked for, and the version that read.
-    -- Together they bound what is older than P (R12).
-    cutoff_seq bigint,
-    precheck_version bigint,
+    -- The newest ledger row when the final chunk was recorded, first and last.
+    -- What had been seen by then was there before the chunk left, so it is not
+    -- U (R1, R2). It says nothing of what is older than P.
+    first_sent_seq bigint,
+    last_sent_seq bigint,
+    -- The final chunk may have left, and nothing has proven it committed
+    -- nothing. A revision that was head since the base may be displaced by it.
+    may_have_written boolean NOT NULL DEFAULT false,
+    completed_version bigint,
     -- The completion body, or null when the reply had none.
     reply text,
-    reply_seq bigint,
     snapshot_attempts int NOT NULL DEFAULT 0
 );
 -- Every pre-check, with what was measured around the final chunk (R24).
@@ -166,15 +185,17 @@ CREATE TABLE drive_windows (
     answered_at bigint,
     PRIMARY KEY (operation, precheck_seq)
 );
--- Every complete post-commit traversal (R2), across restarts.
+-- Every complete post-commit traversal (R2), across restarts and workers.
+-- Written with its last page.
 CREATE TABLE drive_traversals (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     operation text NOT NULL REFERENCES drive_pushes,
-    n int NOT NULL,
-    stable boolean NOT NULL,
-    -- The bracketing head reads and the entries, as JSON.
-    listing text NOT NULL,
-    PRIMARY KEY (operation, n)
+    -- Set once the closing head read shows the version of the opening one.
+    stable boolean NOT NULL DEFAULT false,
+    -- The entries, as JSON.
+    listing text NOT NULL
 );
+CREATE INDEX drive_traversals_push ON drive_traversals (operation);
 
 -- R0 and R7. Rows are permanent: a digest is matched for ever.
 CREATE TABLE drive_sessions (
@@ -192,8 +213,6 @@ CREATE TABLE drive_sessions (
     -- The last committed pair when it left `active`.
     boundary_revision bigint,
     boundary_drive_revision text,
-    boundary_seq bigint,
-    boundary_version bigint,
     previous_head text,
     -- The last payload-bearing request: when, until when, and which bytes.
     payload_at bigint,
@@ -209,8 +228,6 @@ CREATE TABLE drive_sessions (
     -- The full-bytes deadline (K14).
     full_until bigint,
     retired boolean NOT NULL DEFAULT false,
-    -- Retirement found something to capture and waits for it.
-    retire_owed boolean NOT NULL DEFAULT false,
     created_at bigint NOT NULL
 );
 CREATE FUNCTION refuse_session_loss() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -245,10 +262,16 @@ CREATE TABLE drive_owed (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     link_id text NOT NULL REFERENCES drive_links,
     kind text NOT NULL CHECK (kind IN ('interval','inspection','retired_inspection',
-        'retirement','delivery')),
-    -- The operation or session it belongs to.
+        'revision','delivery')),
+    -- The operation, session or revision it belongs to.
     subject text NOT NULL,
     detail text NOT NULL,
     at bigint NOT NULL,
+    closed_at bigint,
+    -- For a revision that nothing accounts for (R12), opened with its first
+    -- sighting: the newest file version known then, and whether a pull has run
+    -- since and left it behind. Until one has, no push sends.
+    since_version bigint,
+    settled boolean NOT NULL DEFAULT false,
     UNIQUE (link_id, kind, subject)
 );

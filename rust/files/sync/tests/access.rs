@@ -23,10 +23,7 @@ fn again(world: &World, file: &str) -> Pick {
 async fn stopped(world: &World, why: &str) {
     let status = world.status().await;
     assert_eq!(status.state, LinkState::Stopped, "{status:?}");
-    assert!(
-        status.reason.as_deref().unwrap().contains(why),
-        "{status:?}"
-    );
+    assert!(status.reasons.iter().any(|r| r.contains(why)), "{status:?}");
 }
 
 both!(a_disconnected_grant_stops_the_link, |shared| {
@@ -56,7 +53,7 @@ both!(a_holder_who_may_no_longer_edit_stops_the_link, |shared| {
         .unwrap();
     world.run().await;
     let reason: String = world
-        .texts("SELECT reason FROM drive_links WHERE id=$1")
+        .texts("SELECT reason FROM drive_halts WHERE link_id=$1")
         .await
         .remove(0);
     assert!(reason.contains("no longer edit"), "{reason}");
@@ -237,7 +234,7 @@ both!(an_approved_audience_does_not_lift_another_block, |shared| {
     let world = World::single(shared).await;
     world.edit_when(Kind::Final, Side::Before, "synthetic-B");
     world.push(U).await;
-    let why = world.status().await.reason;
+    let why = world.status().await.reasons;
     assert_eq!(world.status().await.state, LinkState::Blocked, "{why:?}");
     read_by_vera(&world).await;
     world.clock.advance(61 * MINUTE);
@@ -256,7 +253,7 @@ both!(an_approved_audience_does_not_lift_another_block, |shared| {
         LinkState::Blocked,
         "the interval is still owed"
     );
-    assert_eq!(status.reason, why);
+    assert_eq!(status.reasons, why);
     let again = engine.approve_audience(&world.mira, link, &reviewed).await;
     assert!(again.is_err(), "nothing waits for review");
 });

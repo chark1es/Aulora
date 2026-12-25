@@ -1,16 +1,21 @@
-//! Linking a picked file, and what a person may see and do about a link. One
-//! authority per workspace, Aulora file and Drive file.
+//! Linking a picked file. One authority per workspace, Aulora file and Drive
+//! file.
 
 use super::{
     Engine,
-    access::{AUDIENCE, audience},
+    access::audience,
     call::{Budget, point},
     drain::Log,
+    observe::{contradiction, take},
 };
 use crate::{
     Call, Drive, Error, Head, RevisionMeta,
-    rules::{REQUEST_MS, pull::Content},
-    store::{self, Counter, Entry, LinkState, Obs, Source},
+    rules::{
+        REQUEST_MS,
+        account::{before, readable},
+        pull::Content,
+    },
+    store::{self, Counter, Entry, Obs, Source},
 };
 use aulora_files::{Actor, Attach, Create, Format, Member, ObjectStore, Receipt, Step};
 use md5::{Digest, Md5};
@@ -25,23 +30,6 @@ pub struct Pick {
     pub file: String,
     /// The confirmed readers and editors.
     pub access: Vec<Member>,
-}
-
-/// What an editor sees about a link.
-#[derive(Clone, Debug)]
-pub struct LinkStatus {
-    pub state: LinkState,
-    pub reason: Option<String>,
-    pub notice: Option<String>,
-    /// Who reads and edits the file now, to be handed to `approve_audience`.
-    /// Only for those who may approve it: the file's editors.
-    pub audience: Option<String>,
-    pub revision: i64,
-    pub drive_revision: String,
-    /// `(G7 | G8, detail)`.
-    pub gaps: Vec<(String, String)>,
-    /// `(kind, subject, detail)` for what a later slice must do.
-    pub owed: Vec<(String, String, String)>,
 }
 
 /// A stable read of a Drive file before it is linked.
@@ -67,9 +55,9 @@ impl NewLink<'_> {
         let audience = audience(db, &self.pick.file).await?;
         sqlx::query(
             "INSERT INTO drive_links(id,workspace,file_id,drive_file_id,grant_id,drive_id,
-             audience,pair_revision,pair_drive_revision,pair_md5,pair_size,pair_sha,pair_seq,
-             pulled_at,pair_version) SELECT $1,f.workspace,f.id,$3,$4,$5,$6,$7,$8,$9,$10,$11,0,
-             $12,$13 FROM files f WHERE f.id=$2",
+             audience,pair_revision,pair_drive_revision,pair_md5,pair_size,pair_sha,pulled_at,
+             pair_version) SELECT $1,f.workspace,f.id,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13
+             FROM files f WHERE f.id=$2",
         )
         .bind(self.id)
         .bind(&self.pick.file)
@@ -89,8 +77,8 @@ impl NewLink<'_> {
         self.observe(db, revision).await
     }
 
-    /// The history seen now is older than the pair: it goes in before the
-    /// head read that confirms the pair (R12).
+    /// The history that is there now, and the head. What the listing shows with
+    /// a time after the original's is not taken for history (R12).
     async fn observe(&self, db: &mut PgConnection, revision: i64) -> Result<(), Error> {
         let entry = Entry {
             link: self.id,
@@ -98,23 +86,34 @@ impl NewLink<'_> {
             operation: None,
             at: self.at,
             ordered: true,
+            by_seq: false,
         };
-        for listed in &self.original.listing {
-            store::observe(db, entry, &Obs::listed(listed)).await?;
+        let (head, listing) = (&self.original.head, &self.original.listing);
+        let drive_file = &self.pick.drive_file;
+        for listed in listing {
+            let recorded = store::observe(db, entry, &Obs::listed(listed)).await?;
+            if recorded.contradicts {
+                contradiction(db, entry, &listed.id).await?;
+            }
         }
-        let head = &self.original.head;
-        let confirmed = store::observe(db, entry, &Obs::head(head)).await?;
-        sqlx::query("UPDATE drive_links SET pair_seq=$2 WHERE id=$1")
-            .bind(self.id)
-            .bind(confirmed.seq)
-            .execute(&mut *db)
-            .await?;
+        let time = |id: &str| {
+            let found = listing.iter().find(|r| r.id == id);
+            found.map(|r| r.modified_time.as_str())
+        };
+        let original = time(&head.revision);
+        let known = original.is_some_and(readable);
+        let there = |r: &&RevisionMeta| {
+            known && readable(&r.modified_time) && !before(original, Some(&r.modified_time))
+        };
+        let history: Vec<String> = listing.iter().filter(there).map(|r| r.id.clone()).collect();
+        store::mark_linked(db, self.id, &history).await?;
+        take(db, entry, &[Obs::head(head)]).await?;
+        store::set_imported(db, self.id, drive_file, &head.revision, revision, None).await?;
+        store::account(db, self.id, self.at).await?;
         sqlx::query("UPDATE drive_revisions SET checked=true WHERE link_id=$1")
             .bind(self.id)
             .execute(&mut *db)
             .await?;
-        let drive_file = &self.pick.drive_file;
-        store::set_imported(db, self.id, drive_file, &head.revision, revision, None).await?;
         let file = &self.pick.file;
         let hold = aulora_files::Hold::CommonBase;
         aulora_files::hold_in(db, file, revision, hold, self.id).await?;
@@ -354,6 +353,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             job: 0,
             counter: Counter::Probe,
             deadline: 0,
+            claim: None,
         };
         let token = self.start_token(&log, budget).await?;
         sqlx::query("INSERT INTO drive_cursors VALUES ($1,$2,$3) ON CONFLICT DO NOTHING")
@@ -363,93 +363,6 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             .execute(&self.pool)
             .await?;
         Ok(())
-    }
-
-    pub async fn status(&self, actor: &Actor, link: &str) -> Result<LinkStatus, Error> {
-        let mut db = self.pool.acquire().await?;
-        let found = store::load_link(&mut db, link).await?;
-        self.files.head(actor, &found.file).await?;
-        let gaps =
-            sqlx::query_as("SELECT reason,detail FROM drive_gaps WHERE link_id=$1 ORDER BY id")
-                .bind(link)
-                .fetch_all(&mut *db)
-                .await?;
-        let owed = sqlx::query_as(
-            "SELECT kind,subject,detail FROM drive_owed WHERE link_id=$1 ORDER BY id",
-        )
-        .bind(link)
-        .fetch_all(&mut *db)
-        .await?;
-        let editor = super::access::can_export(&mut db, &found.file, &actor.member).await?;
-        let audience = match editor {
-            true => Some(audience(&mut db, &found.file).await?),
-            false => None,
-        };
-        Ok(LinkStatus {
-            audience,
-            state: found.state,
-            reason: found.reason,
-            notice: found.notice,
-            revision: found.pair.revision,
-            drive_revision: found.pair.drive_revision,
-            gaps,
-            owed,
-        })
-    }
-
-    /// An editor asks for a paused push to be tried again.
-    pub async fn retry(&self, actor: &Actor, link: &str) -> Result<(), Error> {
-        let found = self.editable(actor, link).await?;
-        sqlx::query("UPDATE drive_jobs SET state='done' WHERE link_id=$1 AND state='paused'")
-            .bind(&found)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
-    }
-
-    /// An editor lets sync go on with the audience they reviewed, as `status`
-    /// gave it. Refused if it has changed since. A block that was there before
-    /// stays.
-    pub async fn approve_audience(
-        &self,
-        actor: &Actor,
-        link: &str,
-        reviewed: &str,
-    ) -> Result<(), Error> {
-        let id = self.editable(actor, link).await?;
-        let mut db = self.begin().await?;
-        let file = store::load_link(&mut db, &id).await?.file;
-        if audience(&mut db, &file).await? != reviewed {
-            return Err(Error::Invalid("the audience changed: review it again"));
-        }
-        // A grant that changes from here on differs from what is stored, and
-        // stops the link again.
-        let approved = sqlx::query(
-            "UPDATE drive_links SET audience=$3, reason=blocked_by,
-             status=CASE WHEN blocked_by IS NULL THEN 'active' ELSE 'blocked' END
-             WHERE id=$1 AND reason=$2",
-        )
-        .bind(&id)
-        .bind(AUDIENCE)
-        .bind(reviewed)
-        .execute(&mut *db)
-        .await?;
-        if approved.rows_affected() == 0 {
-            return Err(Error::Invalid("no audience is waiting for review"));
-        }
-        self.commit(db, "approve the audience").await
-    }
-
-    /// The link's ID, if the actor may edit its file.
-    async fn editable(&self, actor: &Actor, link: &str) -> Result<String, Error> {
-        let mut db = self.pool.acquire().await?;
-        let found = store::load_link(&mut db, link).await?;
-        self.files.head(actor, &found.file).await?;
-        if super::access::can_export(&mut db, &found.file, &actor.member).await? {
-            Ok(found.id)
-        } else {
-            Err(aulora_files::Error::Denied.into())
-        }
     }
 }
 

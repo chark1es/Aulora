@@ -104,16 +104,21 @@ impl Fake {
     fn head_now(&self, call: &Call, file: &str, all_drives: bool) -> Reply<Head> {
         let effect = self.enter(Kind::Head)?;
         let found = self.files_call(call, file, all_drives)?;
-        let head = match effect {
-            Some(Effect::Stale(back)) => {
-                let at = found.past.len().saturating_sub(back + 1);
-                let (revision, version) = &found.past[at];
-                found.head_as(revision, *version)
-            }
-            _ => found.head(),
+        let lagging = found.stale_left > 0;
+        if let Some(file) = self.state().files.get_mut(file).filter(|_| lagging) {
+            file.stale_left -= 1;
+        }
+        let back = match effect {
+            Some(Effect::Stale(back)) => Some(found.past.len().saturating_sub(back + 1)),
+            _ => lagging.then_some(found.stale_at),
         };
+        let head = match back.map(|at| &found.past[at]) {
+            Some((revision, version)) => found.head_as(revision, *version),
+            None => found.head(),
+        };
+        let head = self.leave(Kind::Head, effect, head)?;
         self.disclose(&head.revision);
-        self.leave(Kind::Head, effect, head)
+        Ok(head)
     }
 
     fn download_now(&self, call: &Call, file: &str, all: bool, max: usize) -> Reply<Vec<u8>> {
@@ -133,11 +138,12 @@ impl Fake {
         if call.shared_drive != found.drive {
             self.violate(format!("the wrong shared-drive context listing {file}"));
         }
+        let now = self.clock.now();
         let state = self.state();
         let mut entries: Vec<RevisionMeta> = found
             .revisions
             .iter()
-            .filter(|r| !r.gone && !state.hidden.contains(&r.id))
+            .filter(|r| !r.gone && !state.hidden.contains(&r.id) && r.listed_from <= now)
             .map(|r| RevisionMeta {
                 id: r.id.clone(),
                 modified_time: r.modified.clone(),
@@ -158,16 +164,18 @@ impl Fake {
         let to = entries.len().min(from + size);
         let next = (to < entries.len()).then(|| to.to_string());
         let revisions = entries[from.min(to)..to].to_vec();
-        for entry in &revisions {
+        let page = self.leave(Kind::List, effect, RevisionPage { revisions, next })?;
+        for entry in &page.revisions {
             self.disclose(&entry.id);
         }
-        self.leave(Kind::List, effect, RevisionPage { revisions, next })
+        Ok(page)
     }
 
     fn start_token_now(&self, call: &Call, drive: Option<&str>, all: bool) -> Reply<String> {
         let effect = self.enter(Kind::StartToken)?;
         self.check_log(call, drive, all);
-        let token = format!("{}:{}", drive.unwrap_or("user"), self.state().next_seq);
+        let log = drive.unwrap_or("user");
+        let token = format!("{log}:{}", self.state().shown(log, self.clock.now()).1);
         self.leave(Kind::StartToken, effect, token)
     }
 
@@ -187,31 +195,41 @@ impl Fake {
             return Err(DriveError::PageExpired);
         }
         let visible = &state.grants[&call.grant].files;
-        let entries: Vec<_> = state
-            .logs
-            .get(log)
+        let (shown, after) = state.shown(log, self.clock.now());
+        let entries: Vec<_> = shown
             .into_iter()
-            .flatten()
             .filter(|e| e.seq >= from && (e.removed || visible.contains(&e.file)))
             .collect();
-        let (changes, next, new_start) = page_of(&state, log, &entries);
+        let (changes, next, new_start) = page_of(&state, log, &entries, after);
         drop(state);
-        for change in &changes {
-            if let Some(head) = &change.head {
-                self.disclose(&head.revision);
-            }
-        }
         let page = ChangePage {
             changes,
             next,
             new_start,
         };
-        self.leave(Kind::Changes, effect, page)
+        let page = self.leave(Kind::Changes, effect, page)?;
+        for change in &page.changes {
+            if let Some(head) = &change.head {
+                self.disclose(&head.revision);
+            }
+        }
+        Ok(page)
+    }
+
+    /// What a delivered reply to a session's request names.
+    fn told(&self, reply: Reply<UploadReply>) -> Reply<UploadReply> {
+        if let Ok(UploadReply::Done(Some(body))) = &reply
+            // A body for another file says nothing about this one.
+            && self.state().files.contains_key(&body.id)
+        {
+            self.disclose(&body.revision);
+        }
+        reply
     }
 }
 
 /// One page of a log's entries, with the token that continues it.
-fn page_of(state: &State, log: &str, entries: &[&Entry]) -> Page {
+fn page_of(state: &State, log: &str, entries: &[&Entry], after: u64) -> Page {
     let size = state.page_size.max(1);
     let changes: Vec<Change> = entries
         .iter()
@@ -228,7 +246,7 @@ fn page_of(state: &State, log: &str, entries: &[&Entry]) -> Page {
         .collect();
     let more = entries.len() > size;
     let next = more.then(|| format!("{log}:{}", entries[size].seq));
-    let new_start = (!more).then(|| format!("{log}:{}", state.next_seq));
+    let new_start = (!more).then(|| format!("{log}:{after}"));
     (changes, next, new_start)
 }
 
@@ -319,7 +337,7 @@ impl Drive for Fake {
         {
             return Err(Failure::Timeout.into());
         }
-        reply
+        self.told(reply)
     }
 
     async fn upload_status(
@@ -330,6 +348,6 @@ impl Drive for Fake {
         total: u64,
     ) -> Reply<UploadReply> {
         let _ = self.audit(session, false).await;
-        self.status_now(call, session, uri, total)
+        self.told(self.status_now(call, session, uri, total))
     }
 }

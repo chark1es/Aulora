@@ -2,6 +2,7 @@
 //! reads a clock, a database or Drive. Each names the rule or case of
 //! [the gate](../../../../../docs/rust-redesign/drive-sync-gate.md) it is.
 
+pub mod account;
 pub mod budget;
 pub mod proof;
 pub mod pull;

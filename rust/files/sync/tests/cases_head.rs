@@ -20,7 +20,7 @@ async fn interval(world: &World) -> String {
 async fn owes(world: &World, queued: i64, candidates: &[&String]) {
     let status = world.status().await;
     assert_eq!(status.state, LinkState::Blocked, "{status:?}");
-    assert_eq!(status.reason.as_deref(), Some("interval P–U not inspected"));
+    assert_eq!(status.reasons, ["interval P–U not inspected"]);
     let detail = interval(world).await;
     for id in candidates {
         assert!(detail.contains(id.as_str()), "{id} in {detail}");
@@ -77,7 +77,7 @@ both!(
         let world = World::new(shared).await;
         let file = world.drive_file.clone();
         world.when(Kind::Final, Side::Before, move |fake| {
-            fake.edit_timed(&file, &pdf("synthetic-B"), "t99999999999999999999");
+            fake.edit_timed(&file, &pdf("synthetic-B"), "2099-12-31T23:59:59.999Z");
         });
         let queued = world.push(U).await;
         owes(&world, queued, &[&revision_of(&world, "synthetic-B")]).await;
@@ -139,7 +139,7 @@ both!(ex3_d_a_later_head_is_imported_off_u, |shared| {
 });
 
 both!(ex3_i8_a_member_later_by_time_is_still_owed, |shared| {
-    later_head(shared, Some("t99999999999999999999")).await;
+    later_head(shared, Some("2099-12-31T23:59:59.999Z")).await;
 });
 
 both!(i1_no_candidates_leaves_nothing_owed, |shared| {
@@ -205,8 +205,8 @@ both!(i13_no_stable_baseline_sends_no_final_chunk, |shared| {
     let status = world.status().await;
     assert_eq!(status.state, LinkState::Active);
     assert_eq!(
-        status.notice.as_deref(),
-        Some("no stable baseline: the file kept changing")
+        status.notices,
+        ["no stable baseline: the file kept changing"]
     );
     assert!(world.gaps().await.is_empty());
     // It begins again at step 1 when asked, with the file quiet.
@@ -309,7 +309,7 @@ both!(
         world.push(U).await;
         assert_eq!(world.fake.calls(Kind::Final), 0);
         let status = world.status().await;
-        assert!(status.reason.unwrap().contains("trash"));
+        assert!(status.reasons.iter().any(|r| r.contains("trash")));
     }
 );
 

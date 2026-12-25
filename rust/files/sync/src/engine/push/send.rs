@@ -13,7 +13,7 @@ use crate::{
         LEASE_MS, PUSH_DEADLINE_MS, WINDOW_MS, send_timeout,
         session::{self, Fence, Request, Verdict},
     },
-    store::{self, Link, LinkState, Mark, Obs, Passed, PushPhase, Source},
+    store::{self, Link, Mark, Obs, Passed, PushPhase, Source},
 };
 use aulora_files::ObjectStore;
 use sqlx::PgConnection;
@@ -27,6 +27,15 @@ pub(super) struct Final<'a> {
     pub offset: u64,
 }
 
+/// What came of a final chunk.
+pub(super) enum Sent {
+    Answered(Reply<UploadReply>),
+    /// Something was recorded that forbids it. Nothing left.
+    Refused(Stop),
+    /// More than R24's window went by since the pre-check. Nothing left.
+    TooLate,
+}
+
 impl<D: Drive, S: ObjectStore> Engine<D, S> {
     /// Reread the claim and the session: send only with a current generation, a
     /// lease covering the request and its margin, and a state that allows it.
@@ -37,7 +46,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         session: &str,
         timeout_ms: i64,
         request: Request,
-    ) -> Result<LinkState, Error> {
+    ) -> Result<Link, Error> {
         let link = store::lock_link(db, &claim.link.id, claim.generation).await?;
         let row = store::load_session(db, session).await?;
         let mut fence = Fence {
@@ -58,91 +67,98 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
                 .await?;
         }
         match session::fence(&fence, request) {
-            Verdict::Send => Ok(link.state),
+            Verdict::Send => Ok(link),
             Verdict::Stale | Verdict::Renew => Err(Error::Stale),
             Verdict::Forbidden => Err(Error::Invalid("the session allows no such request")),
         }
     }
 
-    /// Fence a payload send and record its start before it is made. `window`
-    /// also records the pre-check the final chunk goes out against, and says
-    /// no, recording nothing, if the link has since been halted or the ledger
-    /// has learned of another head (R23).
+    /// Fence a payload send and record its start before it is made, or say why
+    /// nothing may go to Drive and record nothing. `window` is the pre-check a
+    /// final chunk goes out against: the ledger must know of no other head at
+    /// its version or later (R23).
     pub(super) async fn fence_payload(
         &self,
         claim: &Claim,
-        session: &str,
+        operation: &str,
         bytes: Range<u64>,
-        window: Option<(&str, Passed)>,
-    ) -> Result<bool, Error> {
+        window: Option<Passed>,
+    ) -> Result<Result<(), Stop>, Error> {
         let timeout_ms = send_timeout(bytes.end - bytes.start);
         let mut db = self.begin().await?;
-        let state = self
-            .fence(&mut db, claim, session, timeout_ms, Request::Payload)
+        // Under the link's lock from here, so whatever another worker has
+        // recorded by now is seen: a halt, a new revision, another head.
+        let link = store::lock_link(&mut db, &claim.link.id, claim.generation).await?;
+        let push = store::load_push(&mut db, operation).await?;
+        let session = push.session.as_deref();
+        let session = session.ok_or(Error::Invalid("no session"))?;
+        self.fence(&mut db, claim, session, timeout_ms, Request::Payload)
             .await?;
-        if let Some((operation, passed)) = window.filter(|_| self.ordered()) {
-            // Under the link's lock, so whatever another worker has recorded
-            // by now is seen: a halt, or another head.
-            let push = store::load_push(&mut db, operation).await?;
-            let link = &claim.link.id;
-            let (base, md5) = (&push.base_revision, &push.base_md5);
-            if state != LinkState::Active
-                || store::head_moved(&mut db, link, passed.version, base, md5).await?
-            {
+        if self.ordered() {
+            let mut clear = self.clear(&mut db, &link.id, &push).await?;
+            if let Some(passed) = window.filter(|_| clear.is_ok()) {
+                let (base, md5) = (&push.base_revision, &push.base_md5);
+                if store::head_moved(&mut db, &link.id, passed.version, base, md5).await? {
+                    clear = Err(Stop::Changed);
+                }
+            }
+            if clear.is_err() {
                 db.rollback().await?;
-                return Ok(false);
+                self.probe("refused the send").await;
+                return Ok(clear);
             }
         }
         let now = self.now();
         store::record_payload(&mut db, session, now, now + timeout_ms, bytes).await?;
-        if let Some((operation, passed)) = window {
-            let push = store::load_push(&mut db, operation).await?;
+        if let Some(passed) = window {
+            let seq = store::last_seq(&mut db, &link.id).await?;
             if push.phase == PushPhase::Preparing {
                 // Only the first send's floor: a resume must not raise it.
-                let floor = Mark::Floor(passed.cutoff);
-                store::mark_session(&mut db, session, floor).await?;
+                store::mark_session(&mut db, session, Mark::Floor(seq)).await?;
             }
             let deadline = passed.at + PUSH_DEADLINE_MS;
-            store::mark_sending(&mut db, operation, passed, deadline).await?;
+            store::mark_sending(&mut db, operation, seq, deadline).await?;
             store::record_sent(&mut db, operation, passed.seq, now).await?;
         }
         self.commit(db, "record a payload send").await?;
+        Ok(Ok(()))
+    }
+
+    /// Fence a status query and note when it was made. False if the grant was
+    /// disconnected: its credential is not used again.
+    pub(crate) async fn fence_status(&self, claim: &Claim, session: &str) -> Result<bool, Error> {
+        let mut db = self.begin().await?;
+        let timeout = crate::rules::REQUEST_MS;
+        let link = self
+            .fence(&mut db, claim, session, timeout, Request::Status)
+            .await?;
+        if link.grant_revoked {
+            db.rollback().await?;
+            return Ok(false);
+        }
+        store::mark_session(&mut db, session, Mark::Status(self.now())).await?;
+        self.commit(db, "record a status query").await?;
         Ok(true)
     }
 
-    /// Fence a status query and note when it was made.
-    pub(crate) async fn fence_status(&self, claim: &Claim, session: &str) -> Result<(), Error> {
-        let mut db = self.begin().await?;
-        let timeout = crate::rules::REQUEST_MS;
-        self.fence(&mut db, claim, session, timeout, Request::Status)
-            .await?;
-        store::mark_session(&mut db, session, Mark::Status(self.now())).await?;
-        self.commit(db, "record a status query").await
-    }
-
     /// Send the last chunk right after its pre-check, reading the head about
-    /// once a second while it is in flight. Nothing, if the window passed or
-    /// the head is known to have moved.
+    /// once a second while it is in flight.
     pub(super) async fn send_final(
         &self,
         claim: &Claim,
         operation: &str,
         last: &Final<'_>,
         passed: Passed,
-    ) -> Result<Option<Reply<UploadReply>>, Error> {
+    ) -> Result<Sent, Error> {
         let link = &claim.link;
         let total = last.bytes.len() as u64;
         let timeout = send_timeout(total - last.offset);
-        let window = Some((operation, passed));
-        let clear = self
-            .fence_payload(claim, last.session, last.offset..total, window)
-            .await?;
-        if !clear {
-            self.probe("refused the send").await;
-            return Ok(None);
+        let fenced = self.fence_payload(claim, operation, last.offset..total, Some(passed));
+        if let Err(why) = fenced.await? {
+            return Ok(Sent::Refused(why));
         }
         if self.now() - passed.at > WINDOW_MS {
-            return Ok(None);
+            return Ok(Sent::TooLate);
         }
         let call = context(link, timeout);
         let chunk = Chunk {
@@ -169,7 +185,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         };
         let mut db = self.pool.acquire().await?;
         store::record_answered(&mut db, operation, self.now()).await?;
-        Ok(Some(reply))
+        Ok(Sent::Answered(reply))
     }
 
     /// One best-effort read, a second after the last. It draws no retry and is
@@ -209,8 +225,10 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
                 bytes,
                 offset,
             };
-            if let Some(reply) = self.send_final(claim, operation, &last, passed).await? {
-                return self.settle(claim, operation, reply).await;
+            match self.send_final(claim, operation, &last, passed).await? {
+                Sent::Answered(reply) => return self.settle(claim, operation, reply).await,
+                Sent::Refused(why) => return self.not_sent(claim, operation, why).await,
+                Sent::TooLate => {}
             }
         }
         let why = Stop::Pause("the pre-check window kept passing");

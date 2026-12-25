@@ -5,7 +5,7 @@ use super::{Engine, call::Budget, drain::Log};
 use crate::{
     Drive, Error,
     rules::{LEASE_MS, PUSH_DEADLINE_MS, budget::Phase, session::Event, watch},
-    store::{self, Counter, Job, JobKind, Link, NewJob},
+    store::{self, Counter, Job, JobKind, Link, LinkState, NewJob},
 };
 use aulora_files::ObjectStore;
 use sqlx::PgConnection;
@@ -30,11 +30,12 @@ pub(crate) struct Claim {
 }
 
 impl Claim {
-    pub fn budget(&self, phase: Phase) -> Budget {
+    pub fn budget(&self, phase: Phase) -> Budget<'_> {
         Budget {
             job: self.job.id,
             counter: Counter::Provider(phase),
             deadline: self.job.deadline,
+            claim: Some((&self.link.id, self.generation)),
         }
     }
 }
@@ -135,8 +136,8 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
 
     /// Stop the link. A watch that could not be retired stays open, with its
     /// job paused: a finished one would be scheduled again at once.
-    async fn give_up(&self, claim: &Claim, why: &str) -> Result<Outcome, Error> {
-        self.stop(&claim.link, claim.generation, why).await?;
+    pub(crate) async fn give_up(&self, claim: &Claim, why: &str) -> Result<Outcome, Error> {
+        self.stop(claim, why).await?;
         Ok(match claim.job.kind {
             JobKind::Retire => Outcome::Paused(format!("the watch cannot be retired: {why}")),
             _ => Outcome::Done,
@@ -145,10 +146,12 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
 
     /// Record the outcome and release the claim, if it is still ours.
     async fn finish(&self, claim: &Claim, outcome: &Outcome) -> Result<(), Error> {
-        let mut db = self.begin().await?;
-        store::lock_link(&mut db, &claim.link.id, claim.generation).await?;
-        if claim.job.kind == JobKind::Pull && matches!(outcome, Outcome::Done) {
-            store::set_notice(&mut db, &claim.link.id, None).await?;
+        let (mut db, link) = self.fenced(claim).await?;
+        // Whatever this job saw and nothing accounts for, a pull looks at next.
+        let again = matches!(outcome, Outcome::Again(_)) || claim.job.kind == JobKind::Pull;
+        if !again && link.state != LinkState::Stopped && store::unsettled(&mut db, &link.id).await?
+        {
+            self.queue_pull(&mut db, &link.id).await?;
         }
         record_outcome(&mut db, &claim.job, outcome, self.now()).await?;
         if claim.job.kind == JobKind::Pull && !matches!(outcome, Outcome::Again(_)) {
@@ -190,6 +193,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
                     job: job.id,
                     counter: Counter::Provider(Phase::Job),
                     deadline: job.deadline,
+                    claim: None,
                 };
                 match self.drain(&log, budget).await {
                     Ok(()) => Outcome::Done,
@@ -208,7 +212,8 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     pub async fn poll(&self) -> Result<(), Error> {
         let logs = sqlx::query_as::<_, (String, String)>(
             "SELECT DISTINCT l.grant_id, coalesce(l.drive_id,'user') FROM drive_links l
-             JOIN drive_grants g ON g.id=l.grant_id WHERE l.status<>'stopped' AND NOT g.revoked",
+             JOIN drive_grants g ON g.id=l.grant_id
+             WHERE drive_state(l.id)<>'stopped' AND NOT g.revoked",
         )
         .fetch_all(&self.pool)
         .await?;
@@ -226,7 +231,8 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         self.schedule_pushes().await?;
         let now = self.now();
         let stale = sqlx::query_scalar::<_, String>(
-            "SELECT id FROM drive_links WHERE status<>'stopped' AND pulled_at<=$1 ORDER BY id",
+            "SELECT id FROM drive_links WHERE pulled_at<=$1 AND drive_state(id)<>'stopped'
+             ORDER BY id",
         )
         .bind(now - REREAD_MS)
         .fetch_all(&self.pool)
@@ -244,7 +250,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     async fn schedule_pushes(&self) -> Result<(), Error> {
         let unpushed = sqlx::query_as::<_, (String, i64)>(
             "SELECT l.id, h.revision_id FROM drive_links l JOIN file_heads h USING (file_id)
-             WHERE l.status='active' AND h.revision_id<>l.pair_revision AND NOT EXISTS
+             WHERE h.revision_id<>l.pair_revision AND drive_state(l.id)='active' AND NOT EXISTS
              (SELECT FROM drive_jobs j WHERE j.link_id=l.id AND j.kind='push' AND
               (j.state='queued' OR (j.state='paused' AND j.queued=h.revision_id)))
              ORDER BY l.id",
@@ -270,7 +276,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     async fn schedule_retirement(&self) -> Result<(), Error> {
         let watched = sqlx::query_as::<_, (String, String, Option<i64>, Option<i64>, i64)>(
             "SELECT id,link_id,payload_at,status_at,created_at FROM drive_sessions s
-             WHERE NOT retired AND NOT retire_owed AND state<>'active' AND NOT EXISTS
+             WHERE NOT retired AND state<>'active' AND NOT EXISTS
              (SELECT FROM drive_jobs j WHERE j.session_id=s.id AND j.kind='retire'
               AND j.state<>'done')
              ORDER BY id",
@@ -332,10 +338,10 @@ async fn record_outcome(
     outcome: &Outcome,
     now: i64,
 ) -> Result<(), Error> {
-    let (state, not_before) = match outcome {
-        Outcome::Done => ("done", job.not_before),
-        Outcome::Again(at) => ("queued", *at),
-        Outcome::Paused(_) => ("paused", job.not_before),
+    let (state, not_before, why) = match outcome {
+        Outcome::Done => ("done", job.not_before, None),
+        Outcome::Again(at) => ("queued", *at, None),
+        Outcome::Paused(why) => ("paused", job.not_before, Some(why)),
     };
     // Lock first and read after, so that an ask that is committing counts.
     let asked = sqlx::query_scalar::<_, i32>(
@@ -345,15 +351,13 @@ async fn record_outcome(
     .fetch_optional(&mut *db)
     .await?;
     let Some(asked) = asked else { return Ok(()) };
-    sqlx::query("UPDATE drive_jobs SET state=$2, not_before=$3 WHERE id=$1")
+    sqlx::query("UPDATE drive_jobs SET state=$2, not_before=$3, why=$4 WHERE id=$1")
         .bind(job.id)
         .bind(state)
         .bind(not_before)
+        .bind(why)
         .execute(&mut *db)
         .await?;
-    if let (Outcome::Paused(why), Some(link)) = (outcome, job.link.as_deref()) {
-        store::set_notice(db, link, Some(why)).await?;
-    }
     if asked != job.asked && state != "queued" {
         store::ask_again(db, job, now, now + PUSH_DEADLINE_MS).await?;
     }

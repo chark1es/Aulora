@@ -9,7 +9,7 @@ pub mod runner;
 pub mod services;
 
 #[allow(unused_imports)]
-pub use fake::{Effect, Failure, Fake, Kind, Lie, Side, Writer};
+pub use fake::{Effect, Failure, Fake, Kind, Lie, Side, State, Writer, rfc3339};
 #[allow(unused_imports)]
 pub use hold::Hold;
 #[allow(unused_imports)]
@@ -311,7 +311,25 @@ impl World {
         };
         self.restart().await;
         dying.die(&self.base, "dying").await;
+        self.forget().await;
         reached
+    }
+
+    /// What a dead process was told and never wrote down is lost with it: only
+    /// what the ledger has can be asked of Aulora.
+    pub async fn forget(&self) {
+        // Another history on this database may have used the same IDs.
+        let files: Vec<String> = self.fake.state().files.keys().cloned().collect();
+        let written: Vec<String> = sqlx::query_scalar(
+            "SELECT r.revision_id FROM drive_revisions r JOIN drive_links l ON l.id=r.link_id
+             WHERE l.drive_file_id=ANY($1)",
+        )
+        .bind(files)
+        .fetch_all(&self.base.pool)
+        .await
+        .unwrap();
+        let mut state = self.fake.state();
+        state.disclosed.retain(|r| written.contains(r));
     }
 
     /// The names of the probe points a run passes.
@@ -466,7 +484,7 @@ impl World {
     }
 
     pub async fn owed(&self) -> Vec<String> {
-        self.texts("SELECT kind FROM drive_owed WHERE link_id=$1 ORDER BY id")
+        self.texts("SELECT kind FROM drive_owed WHERE link_id=$1 AND closed_at IS NULL ORDER BY id")
             .await
     }
 

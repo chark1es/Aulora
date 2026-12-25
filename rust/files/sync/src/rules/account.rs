@@ -1,0 +1,143 @@
+//! R12: what accounts for each revision a link has ever seen. Record order
+//! decides nothing here: a listing carries no version and a head read may be
+//! stale, so "recorded earlier" never means "older".
+
+/// A revision that is neither imported, nor one of our own pushes', nor the
+/// original, nor from the history that was there at linking, nor a candidate of
+/// a push interval.
+#[derive(Clone, Debug, Default)]
+pub struct Unheld {
+    pub id: String,
+    /// Every file version at which it was seen as head.
+    pub versions: Vec<i64>,
+    pub modified: Option<String>,
+    /// Its own open item, if it has one.
+    pub item: Option<Item>,
+}
+
+/// An owed item of a revision's own.
+#[derive(Clone, Copy, Debug)]
+pub struct Item {
+    /// The newest file version known when it was opened.
+    pub since: i64,
+    /// A pull has run since, and left the revision behind.
+    pub settled: bool,
+}
+
+/// The versions between which one of our own writes landed, or may have. What
+/// was head in there may have been displaced by it, not by someone in Drive.
+#[derive(Clone, Copy, Debug)]
+pub struct Window {
+    /// The version that confirmed the push's base.
+    pub from: i64,
+    /// The version its completion stated, if one did.
+    pub to: Option<i64>,
+}
+
+impl Window {
+    fn holds(&self, version: i64) -> bool {
+        self.from < version && self.to.is_none_or(|to| version < to)
+    }
+}
+
+/// The common pair's Drive side.
+#[derive(Clone, Debug)]
+pub struct Base {
+    /// The version that confirmed it as head.
+    pub version: i64,
+    pub modified: Option<String>,
+}
+
+/// Proven older than the pair by E2 alone: head only below the version that
+/// confirmed the pair, and never where a write of ours may have displaced it.
+pub fn older(revision: &Unheld, base: &Base, windows: &[Window]) -> bool {
+    let below = |v: &i64| *v < base.version && !windows.iter().any(|w| w.holds(*v));
+    !revision.versions.is_empty() && revision.versions.iter().all(below)
+}
+
+/// Whether a revision that a pull left behind may be newer than the pair, so
+/// that a push would go over it knowingly. Time only raises the doubt. A head
+/// read at a higher version that names another revision ends it.
+pub fn doubtful(revision: &Unheld, item: Item, base: &Base, newest: Option<(i64, &str)>) -> bool {
+    if before(revision.modified.as_deref(), base.modified.as_deref()) {
+        return false;
+    }
+    let since = revision
+        .versions
+        .iter()
+        .copied()
+        .max()
+        .unwrap_or(item.since);
+    !newest.is_some_and(|(version, head)| version > since && head != revision.id)
+}
+
+/// Whether one RFC 3339 time is known to come before another.
+pub fn before(a: Option<&str>, b: Option<&str>) -> bool {
+    matches!((a.and_then(instant), b.and_then(instant)), (Some(a), Some(b)) if a < b)
+}
+
+/// Whether a time can be compared at all.
+pub fn readable(text: &str) -> bool {
+    instant(text).is_some()
+}
+
+/// Seconds and nanoseconds since 1970, or nothing for what cannot be read.
+fn instant(text: &str) -> Option<(i64, u32)> {
+    let digits = |from: usize, to: usize| -> Option<i64> {
+        let part = text.get(from..to)?;
+        let plain = part.bytes().all(|b| b.is_ascii_digit());
+        plain.then(|| part.parse().ok()).flatten()
+    };
+    let marks = [(4, b'-'), (7, b'-'), (10, b'T'), (13, b':'), (16, b':')];
+    let bytes = text.as_bytes();
+    if marks.iter().any(|(at, mark)| bytes.get(*at) != Some(mark)) {
+        return None;
+    }
+    let (year, month, day) = (digits(0, 4)?, digits(5, 7)?, digits(8, 10)?);
+    let (hour, minute, second) = (digits(11, 13)?, digits(14, 16)?, digits(17, 19)?);
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 {
+        return None;
+    }
+    let mut rest = text.get(19..)?;
+    let mut nanos = 0;
+    if let Some(fraction) = rest.strip_prefix('.') {
+        let end = fraction.bytes().take_while(u8::is_ascii_digit).count();
+        if !(1..=9).contains(&end) {
+            return None;
+        }
+        nanos = fraction[..end].parse::<u32>().ok()? * 10_u32.pow(9 - end as u32);
+        rest = &fraction[end..];
+    }
+    let at = days(year, month, day) * 86_400 + hour * 3600 + minute * 60 + second;
+    Some((at - offset(rest)?, nanos))
+}
+
+/// `Z`, or `±hh:mm`, in seconds.
+fn offset(text: &str) -> Option<i64> {
+    if text == "Z" {
+        return Some(0);
+    }
+    let sign = match text.as_bytes().first()? {
+        b'+' => 1,
+        b'-' => -1,
+        _ => return None,
+    };
+    let (hours, minutes) = text.get(1..)?.split_once(':')?;
+    let two = |part: &str| -> Option<i64> {
+        let plain = part.len() == 2 && part.bytes().all(|b| b.is_ascii_digit());
+        plain.then(|| part.parse().ok()).flatten()
+    };
+    Some(sign * (two(hours)? * 3600 + two(minutes)? * 60))
+}
+
+/// Days since 1970 in the Gregorian calendar.
+fn days(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let of_era = year.rem_euclid(400);
+    let leap = of_era / 4 - of_era / 100;
+    year.div_euclid(400) * 146_097 + of_era * 365 + leap + of_year - 719_468
+}
+
+#[cfg(test)]
+mod tests;

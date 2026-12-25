@@ -7,6 +7,7 @@ use super::super::{
     call::{context, point, request},
     drain::Log,
     link::md5_hex,
+    observe::About,
     worker::{Claim, Outcome},
 };
 use crate::{
@@ -31,13 +32,15 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let link = &claim.link;
         let budget = claim.budget(Phase::Before);
         if let Some(why) = self.refusal(link, budget, true).await? {
-            self.stop(link, claim.generation, why).await?;
+            self.stop(claim, why).await?;
             return Ok(Outcome::Done);
         }
         self.drain(&Log::of(link), budget).await?;
         let (head, _) = self.read_head(link, budget, Source::HeadRead, None).await?;
         let base = &link.pair;
-        if head.revision != base.drive_revision || head.md5 != base.content.md5 {
+        let moved = head.revision != base.drive_revision || head.md5 != base.content.md5;
+        // What nothing accounts for may be an edit this push would go over.
+        if moved || self.unsettled(claim).await? {
             return self.drive_changed(claim).await;
         }
         let holder = Holder::new(&link.holder);
@@ -63,15 +66,21 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     /// Pull and reclassify. The job stays, under its own deadline, so that a
     /// file that never holds still cannot keep making new ones.
     pub(super) async fn drive_changed(&self, claim: &Claim) -> Result<Outcome, Error> {
-        let mut db = self.begin().await?;
-        store::lock_link(&mut db, &claim.link.id, claim.generation).await?;
-        self.queue_pull(&mut db, &claim.link.id).await?;
+        let (mut db, link) = self.fenced(claim).await?;
+        self.queue_pull(&mut db, &link.id).await?;
         sqlx::query("UPDATE drive_jobs SET operation=NULL WHERE id=$1")
             .bind(claim.job.id)
             .execute(&mut *db)
             .await?;
         self.commit(db, "queue the pull").await?;
         Ok(Outcome::Again(self.now() + 2000))
+    }
+
+    /// Whether a revision was seen that nothing accounts for and no pull has
+    /// looked at.
+    pub(super) async fn unsettled(&self, claim: &Claim) -> Result<bool, Error> {
+        let mut db = self.pool.acquire().await?;
+        store::unsettled(&mut db, &claim.link.id).await
     }
 
     async fn abandon_current(&self, claim: &Claim, operation: &str) -> Result<(), Error> {
@@ -87,10 +96,9 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let operation = self.id();
         let md5 = md5_hex(bytes);
         let mut db = self.begin().await?;
-        let holder = &link.id;
+        // Held for this operation until it commits, or its session's watch ends.
         let hold = aulora_files::Hold::PendingDelivery;
-        aulora_files::release_in(&mut db, &link.file, hold, holder).await?;
-        aulora_files::hold_in(&mut db, &link.file, queued, hold, holder).await?;
+        aulora_files::hold_in(&mut db, &link.file, queued, hold, &operation).await?;
         store::lock_link(&mut db, &link.id, claim.generation).await?;
         let push = NewPush {
             operation: &operation,
@@ -100,6 +108,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             queued_size: bytes.len() as u64,
             base_revision: &link.pair.drive_revision,
             base_md5: &link.pair.content.md5,
+            base_version: link.pair_version,
             deadline: claim.job.deadline,
         };
         store::insert_push(&mut db, push).await?;
@@ -121,7 +130,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         drop(db);
         let start = self.final_start(push.queued_size);
         if let Err(why) = self
-            .send_prefix(claim, &session, &uri, bytes, 0, start)
+            .send_prefix(claim, (&push.operation, &session), &uri, bytes, 0, start)
             .await?
         {
             return self.not_sent(claim, &push.operation, why).await;
@@ -144,7 +153,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             Stop::Changed => self.drive_changed(claim).await,
             Stop::Pause(why) => Ok(Outcome::Paused(why.into())),
             Stop::Halt(why) => {
-                self.stop(&claim.link, claim.generation, why).await?;
+                self.stop(claim, why).await?;
                 Ok(Outcome::Done)
             }
         }
@@ -167,8 +176,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             digest: push.queued_md5.as_bytes(),
         };
         let sealed = aulora_files::seal(&*self.keys, &binding, uri.0.as_bytes())?.0;
-        let mut db = self.begin().await?;
-        store::lock_link(&mut db, &link.id, claim.generation).await?;
+        let (mut db, _) = self.fenced(claim).await?;
         let new = NewSession {
             id: &id,
             link: &link.id,
@@ -205,7 +213,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     pub(super) async fn send_prefix(
         &self,
         claim: &Claim,
-        session: &str,
+        (operation, session): (&str, &str),
         uri: &SessionUri,
         bytes: &[u8],
         mut offset: u64,
@@ -215,8 +223,10 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         while offset < end {
             let next = end.min(offset + self.chunk);
             let timeout = send_timeout(next - offset);
-            self.fence_payload(claim, session, offset..next, None)
-                .await?;
+            let fenced = self.fence_payload(claim, operation, offset..next, None);
+            if let Err(why) = fenced.await? {
+                return Ok(Err(why));
+            }
             let call = context(link, timeout);
             let chunk = Chunk {
                 offset,
@@ -234,11 +244,20 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         Ok(Ok(()))
     }
 
-    /// S_b: a stable snapshot with head P, or no final chunk (R10, I13).
+    /// S_b: a stable snapshot with head P and nothing unexplained in it, or no
+    /// final chunk (R10, I13).
     async fn baseline(&self, claim: &Claim, push: &Push) -> Result<Result<(), Stop>, Error> {
         for _ in 0..SNAPSHOT_ATTEMPTS {
             let budget = claim.budget(Phase::Before);
-            let found = self.snapshot(&claim.link, budget, &push.operation).await?;
+            let about = About {
+                operation: Some(&push.operation),
+                committed: false,
+            };
+            let found = self.snapshot(&claim.link, budget, about).await?;
+            // The listing may run ahead of both head reads.
+            if self.unsettled(claim).await? {
+                return Ok(Err(Stop::Changed));
+            }
             if found.stable {
                 let base = found.head.revision == push.base_revision;
                 return Ok(if base { Ok(()) } else { Err(Stop::Changed) });

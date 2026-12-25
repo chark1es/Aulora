@@ -34,9 +34,9 @@ pub(crate) struct Push {
     pub base_revision: String,
     pub base_md5: String,
     pub deadline: i64,
-    pub precheck_seq: i64,
-    pub cutoff_seq: i64,
-    pub precheck_version: i64,
+    /// The newest ledger row when the final chunk was first recorded, and last.
+    pub first_sent_seq: i64,
+    pub last_sent_seq: i64,
     pub reply: Option<CompletedFile>,
 }
 
@@ -48,6 +48,7 @@ pub(crate) struct NewPush<'a> {
     pub queued_size: u64,
     pub base_revision: &'a str,
     pub base_md5: &'a str,
+    pub base_version: i64,
     pub deadline: i64,
 }
 
@@ -55,7 +56,8 @@ pub(crate) struct NewPush<'a> {
 pub(crate) async fn insert_push(db: &mut PgConnection, push: NewPush<'_>) -> Result<(), Error> {
     sqlx::query(
         "INSERT INTO drive_pushes(operation,link_id,phase,queued_revision,queued_md5,queued_size,
-         base_drive_revision,base_md5,deadline) VALUES ($1,$2,'preparing',$3,$4,$5,$6,$7,$8)",
+         base_drive_revision,base_md5,base_version,deadline)
+         VALUES ($1,$2,'preparing',$3,$4,$5,$6,$7,$8,$9)",
     )
     .bind(push.operation)
     .bind(push.link)
@@ -64,6 +66,7 @@ pub(crate) async fn insert_push(db: &mut PgConnection, push: NewPush<'_>) -> Res
     .bind(push.queued_size as i64)
     .bind(push.base_revision)
     .bind(push.base_md5)
+    .bind(push.base_version)
     .bind(push.deadline)
     .execute(db)
     .await?;
@@ -86,11 +89,10 @@ pub(crate) async fn load_push(db: &mut PgConnection, operation: &str) -> Result<
         base_revision: row.try_get("base_drive_revision")?,
         base_md5: row.try_get("base_md5")?,
         deadline: row.try_get("deadline")?,
-        precheck_seq: row.try_get::<Option<i64>, _>("precheck_seq")?.unwrap_or(0),
-        cutoff_seq: row.try_get::<Option<i64>, _>("cutoff_seq")?.unwrap_or(0),
-        precheck_version: row
-            .try_get::<Option<i64>, _>("precheck_version")?
+        first_sent_seq: row
+            .try_get::<Option<i64>, _>("first_sent_seq")?
             .unwrap_or(0),
+        last_sent_seq: row.try_get::<Option<i64>, _>("last_sent_seq")?.unwrap_or(0),
         reply: reply.and_then(|r| serde_json::from_str(&r).ok()),
     })
 }
@@ -100,33 +102,61 @@ pub(crate) async fn load_push(db: &mut PgConnection, operation: &str) -> Result<
 pub(crate) struct Passed {
     /// Its row in the ledger.
     pub seq: i64,
-    /// The newest row committed before the head was asked for.
-    pub cutoff: i64,
     pub version: i64,
     /// When the response came.
     pub at: i64,
 }
 
-/// The final chunk is about to leave, against this pre-check. A resume moves the
-/// row R1 is judged by, and nothing else: what was seen since the first send is
-/// not proven older than P.
+/// The final chunk is about to leave. `seq` is the newest row of the ledger,
+/// read under its lock. From here until something proves otherwise, the push may
+/// have written to Drive. The deadline counts from the first pre-check.
 pub(crate) async fn mark_sending(
     db: &mut PgConnection,
     operation: &str,
-    passed: Passed,
+    seq: i64,
     deadline: i64,
 ) -> Result<(), Error> {
     sqlx::query(
-        "UPDATE drive_pushes SET precheck_seq=$2, cutoff_seq=coalesce(cutoff_seq,$3),
-         precheck_version=coalesce(precheck_version,$4),
-         deadline=CASE WHEN phase='preparing' THEN $5 ELSE deadline END, phase='sending'
-         WHERE operation=$1",
+        "UPDATE drive_pushes SET last_sent_seq=$2, first_sent_seq=coalesce(first_sent_seq,$2),
+         deadline=CASE WHEN phase='preparing' THEN $3 ELSE deadline END, phase='sending',
+         may_have_written=true WHERE operation=$1",
     )
     .bind(operation)
-    .bind(passed.seq)
-    .bind(passed.cutoff)
-    .bind(passed.version)
+    .bind(seq)
     .bind(deadline)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// What is known of whether a push wrote to Drive, and up to which version.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Wrote {
+    /// It cannot have (K7).
+    Nothing,
+    /// It completed, at this version.
+    By(i64),
+    /// Bytes like its own turned up late: when they landed is not known.
+    Sometime,
+}
+
+pub(crate) async fn mark_wrote(
+    db: &mut PgConnection,
+    operation: &str,
+    wrote: Wrote,
+) -> Result<(), Error> {
+    let (may, version) = match wrote {
+        Wrote::Nothing => (false, None),
+        Wrote::By(version) => (true, Some(version)),
+        Wrote::Sometime => (true, None),
+    };
+    sqlx::query(
+        "UPDATE drive_pushes SET may_have_written=$2,
+         completed_version=coalesce($3,completed_version) WHERE operation=$1",
+    )
+    .bind(operation)
+    .bind(may)
+    .bind(version)
     .execute(db)
     .await?;
     Ok(())
@@ -136,17 +166,13 @@ pub(crate) async fn store_reply(
     db: &mut PgConnection,
     operation: &str,
     reply: Option<&CompletedFile>,
-    seq: Option<i64>,
 ) -> Result<(), Error> {
     let body = reply.and_then(|r| serde_json::to_string(r).ok());
-    sqlx::query(
-        "UPDATE drive_pushes SET phase='completed', reply=$2, reply_seq=$3 WHERE operation=$1",
-    )
-    .bind(operation)
-    .bind(body)
-    .bind(seq)
-    .execute(db)
-    .await?;
+    sqlx::query("UPDATE drive_pushes SET phase='completed', reply=$2 WHERE operation=$1")
+        .bind(operation)
+        .bind(body)
+        .execute(db)
+        .await?;
     Ok(())
 }
 

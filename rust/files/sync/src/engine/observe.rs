@@ -9,21 +9,89 @@ use super::{
 use crate::{
     Drive, DriveError, Error, Head, RevisionMeta,
     rules::watch::{self, Match, New},
-    store::{self, Entry, Gap, Link, LinkState, Obs, Recorded, Session, Source},
+    store::{self, Entry, Gap, Link, LinkState, Obs, Recorded, Session, Source, Wrote},
 };
 use aulora_files::ObjectStore;
+use sqlx::PgConnection;
 use std::collections::HashSet;
 
 /// A traversal between two head reads (R9).
 pub(crate) struct Snapshot {
     pub head: Head,
-    pub listing: Vec<RevisionMeta>,
     pub stable: bool,
 }
 
+/// What a traversal is for.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct About<'a> {
+    pub operation: Option<&'a str>,
+    /// After that push's completion: evidence for R2.
+    pub committed: bool,
+}
+
+/// Add observations inside the caller's transaction, which holds the ledger's
+/// lock or has none to hold. A known ID with other bytes is G7 "ID contradiction"
+/// (R20), and what nothing accounts for is owed from here on (R12).
+pub(crate) async fn take(
+    db: &mut PgConnection,
+    entry: Entry<'_>,
+    seen: &[Obs],
+) -> Result<Recorded, Error> {
+    let mut last = Recorded {
+        seq: 0,
+        at: entry.at,
+        contradicts: false,
+    };
+    for obs in seen {
+        last = store::observe(db, entry, obs).await?;
+        if last.contradicts {
+            contradiction(db, entry, &obs.revision).await?;
+        }
+    }
+    if !seen.is_empty() && !entry.by_seq {
+        store::account(db, entry.link, entry.at).await?;
+    }
+    Ok(last)
+}
+
+/// One gap for each revision, however often it is read again.
+pub(crate) async fn contradiction(
+    db: &mut PgConnection,
+    entry: Entry<'_>,
+    revision: &str,
+) -> Result<(), Error> {
+    let detail = format!("ID contradiction: {revision}");
+    let gap = Gap {
+        link: entry.link,
+        operation: entry.operation,
+        reason: "G7",
+        detail: &detail,
+    };
+    if !store::has_gap(db, entry.link, &detail).await? {
+        store::record_gap(db, gap, entry.at).await?;
+    }
+    let why = "G7: a revision ID returned other bytes";
+    store::halt(db, entry.link, LinkState::Blocked, why, entry.at).await
+}
+
 impl<D: Drive, S: ObjectStore> Engine<D, S> {
-    /// Add observations in one transaction. A known ID with other bytes is G7
-    /// "ID contradiction" (R20).
+    pub(crate) fn entry<'a>(
+        &self,
+        link: &'a str,
+        source: Source,
+        operation: Option<&'a str>,
+    ) -> Entry<'a> {
+        Entry {
+            link,
+            source,
+            operation,
+            at: self.now(),
+            ordered: self.ordered(),
+            by_seq: self.by_seq(),
+        }
+    }
+
+    /// Add observations in one transaction.
     pub(crate) async fn record(
         &self,
         link: &Link,
@@ -31,42 +99,12 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         operation: Option<&str>,
         seen: &[Obs],
     ) -> Result<Recorded, Error> {
-        let at = self.now();
-        let entry = Entry {
-            link: &link.id,
-            source,
-            operation,
-            at,
-            ordered: self.ordered(),
-        };
+        let entry = self.entry(&link.id, source, operation);
         let mut db = self.begin().await?;
-        let mut last = Recorded {
-            seq: 0,
-            at,
-            contradicts: false,
-        };
-        let mut contradicted = None;
-        for obs in seen {
-            last = store::observe(&mut db, entry, obs).await?;
-            if last.contradicts {
-                contradicted = Some(obs.revision.as_str());
-            }
+        if self.ordered() {
+            store::lock_ledger(&mut db, &link.id).await?;
         }
-        // Once for each revision, however often it is read again.
-        if let Some(revision) = contradicted {
-            let detail = format!("ID contradiction: {revision}");
-            let gap = Gap {
-                link: &link.id,
-                operation,
-                reason: "G7",
-                detail: &detail,
-            };
-            if !store::has_gap(&mut db, &link.id, &detail).await? {
-                store::record_gap(&mut db, gap, at).await?;
-            }
-            let why = "G7: a revision ID returned other bytes";
-            store::halt(&mut db, &link.id, LinkState::Blocked, why).await?;
-        }
+        let last = take(&mut db, entry, seen).await?;
         self.commit(db, "record observations").await?;
         Ok(last)
     }
@@ -75,7 +113,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     pub(crate) async fn read_head(
         &self,
         link: &Link,
-        budget: Budget,
+        budget: Budget<'_>,
         source: Source,
         operation: Option<&str>,
     ) -> Result<(Head, Recorded), Error> {
@@ -93,13 +131,14 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         Ok((head, recorded))
     }
 
-    /// Every page, in one pass. Each page is recorded as it comes.
+    /// Every page, in one pass. Each page is recorded as it comes, and the whole
+    /// with the last one if it is evidence for R2: then this gives its row.
     async fn pages(
         &self,
         link: &Link,
-        budget: Budget,
-        operation: Option<&str>,
-    ) -> Result<Vec<RevisionMeta>, Error> {
+        budget: Budget<'_>,
+        about: About<'_>,
+    ) -> Result<Option<i64>, Error> {
         let call = request(link);
         let mut listing = Vec::new();
         let mut ids = HashSet::new();
@@ -110,24 +149,51 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
                 .list_revisions(&call, &link.drive_file, page.as_deref());
             let found = self.once(point!("list revisions"), request).await?;
             let seen: Vec<Obs> = found.revisions.iter().map(Obs::listed).collect();
-            if !seen.is_empty() {
-                self.record(link, Source::Snapshot, operation, &seen)
-                    .await?;
-            }
             for entry in found.revisions {
                 if ids.insert(entry.id.clone()) {
                     listing.push(entry);
                 }
             }
             page = found.next;
-            if page.is_none() || self.now() >= budget.deadline {
-                break;
+            let whole = page.is_none().then_some(listing.as_slice());
+            let stored = self.record_page(link, about, &seen, whole).await?;
+            if page.is_none() {
+                return Ok(stored);
+            }
+            if self.now() >= budget.deadline {
+                return Err(DriveError::Timeout.into());
             }
         }
-        match page {
-            None => Ok(listing),
-            Some(_) => Err(DriveError::Timeout.into()),
+    }
+
+    /// One page and, with a push's last one, the traversal it completes. Nothing
+    /// can lose the traversal once its last page is known (R2, K12).
+    async fn record_page(
+        &self,
+        link: &Link,
+        about: About<'_>,
+        seen: &[Obs],
+        whole: Option<&[RevisionMeta]>,
+    ) -> Result<Option<i64>, Error> {
+        let entry = self.entry(&link.id, Source::Snapshot, about.operation);
+        let mut db = self.begin().await?;
+        if self.ordered() {
+            store::lock_ledger(&mut db, &link.id).await?;
         }
+        take(&mut db, entry, seen).await?;
+        let evidence = about.operation.filter(|_| about.committed).zip(whole);
+        let stored = match evidence {
+            Some((operation, listing)) => {
+                Some(store::store_traversal(&mut db, operation, listing).await?)
+            }
+            None => None,
+        };
+        let step = match stored {
+            Some(_) => "store a traversal",
+            None => "record observations",
+        };
+        self.commit(db, step).await?;
+        Ok(stored)
     }
 
     /// A complete traversal. A page error or expired token restarts it from the
@@ -135,11 +201,11 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     pub(crate) async fn traverse(
         &self,
         link: &Link,
-        budget: Budget,
-        operation: Option<&str>,
-    ) -> Result<Vec<RevisionMeta>, Error> {
+        budget: Budget<'_>,
+        about: About<'_>,
+    ) -> Result<Option<i64>, Error> {
         loop {
-            match self.pages(link, budget, operation).await {
+            match self.pages(link, budget, about).await {
                 Err(Error::Drive(e)) if e.retryable() || e == DriveError::PageExpired => {
                     if !self.back_off(budget).await? {
                         return Err(e.into());
@@ -155,18 +221,20 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     pub(crate) async fn snapshot(
         &self,
         link: &Link,
-        budget: Budget,
-        operation: &str,
+        budget: Budget<'_>,
+        about: About<'_>,
     ) -> Result<Snapshot, Error> {
-        let op = Some(operation);
+        let op = about.operation;
         let (before, _) = self.read_head(link, budget, Source::Snapshot, op).await?;
-        let listing = self.traverse(link, budget, op).await?;
+        let stored = self.traverse(link, budget, about).await?;
         let (head, _) = self.read_head(link, budget, Source::Snapshot, op).await?;
-        Ok(Snapshot {
-            stable: before.version == head.version,
-            head,
-            listing,
-        })
+        let stable = before.version == head.version;
+        if let Some(id) = stored.filter(|_| stable) {
+            let mut db = self.begin().await?;
+            store::mark_stable(&mut db, id).await?;
+            self.commit(db, "mark the traversal stable").await?;
+        }
+        Ok(Snapshot { stable, head })
     }
 
     /// Match revisions not yet matched against the link's digests. The push in
@@ -193,7 +261,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     /// was new, and whether it blocked the link.
     pub(crate) async fn match_in(
         &self,
-        db: &mut sqlx::PgConnection,
+        db: &mut PgConnection,
         claim: &Claim,
         current: Option<&str>,
     ) -> Result<(bool, bool), Error> {
@@ -225,12 +293,16 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             blocked |= found.iter().any(|(_, m)| *m == Match::Late);
             self.record_matches(db, link, &revision.id, &found).await?;
         }
+        // A match widens what those pushes may have displaced.
+        if !self.by_seq() {
+            store::account(db, &link.id, self.now()).await?;
+        }
         Ok((true, blocked))
     }
 
     async fn record_matches(
         &self,
-        db: &mut sqlx::PgConnection,
+        db: &mut PgConnection,
         link: &Link,
         revision: &str,
         found: &[(&Session, Match)],
@@ -249,6 +321,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             } else {
                 note = note.or(Some("possible late completion (retired session)"));
                 let kind = "retired_inspection";
+                store::mark_wrote(db, &session.operation, Wrote::Sometime).await?;
                 store::owe(db, &link.id, kind, &subject, &detail, at).await?;
             }
         }
@@ -259,12 +332,13 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     /// inspection from the stored boundary is owed (L1, L3, L4).
     pub(crate) async fn late(
         &self,
-        db: &mut sqlx::PgConnection,
+        db: &mut PgConnection,
         link: &Link,
         session: &Session,
         detail: &str,
     ) -> Result<(), Error> {
         let at = self.now();
+        store::mark_wrote(db, &session.operation, Wrote::Sometime).await?;
         let gap = Gap {
             link: &link.id,
             operation: Some(&session.operation),
@@ -273,7 +347,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         };
         store::record_gap(db, gap, at).await?;
         let why = "G8: suspected late completion";
-        store::halt(db, &link.id, LinkState::Stopped, why).await?;
+        store::halt(db, &link.id, LinkState::Stopped, why, at).await?;
         store::owe(db, &link.id, "inspection", &session.id, detail, at).await
     }
 }

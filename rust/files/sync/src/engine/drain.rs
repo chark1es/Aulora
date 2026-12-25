@@ -4,11 +4,12 @@
 use super::{
     Engine, Planted,
     call::{Budget, context, point},
+    observe::take,
 };
 use crate::{
     Call, Change, ChangesQuery, Drive, DriveError, Error,
     rules::{PUSH_DEADLINE_MS, REQUEST_MS, pull},
-    store::{self, Entry, Gap, Link, NewJob, Obs, Source},
+    store::{self, Gap, Link, NewJob, Obs, Source},
 };
 use aulora_files::ObjectStore;
 use sqlx::PgConnection;
@@ -57,7 +58,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         )
     }
 
-    pub(crate) async fn start_token(&self, log: &Log, budget: Budget) -> Result<String, Error> {
+    pub(crate) async fn start_token(&self, log: &Log, budget: Budget<'_>) -> Result<String, Error> {
         let call = log.call();
         self.call(budget, point!("start page token"), || {
             self.drive
@@ -68,7 +69,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
 
     /// Take a new token, then reconcile every linked ID: what happened before
     /// the token is not in the log.
-    async fn restart_log(&self, log: &Log, budget: Budget) -> Result<(), Error> {
+    async fn restart_log(&self, log: &Log, budget: Budget<'_>) -> Result<(), Error> {
         let token = self.start_token(log, budget).await?;
         let mut db = self.begin().await?;
         // Links, their jobs, then the cursor: the order of a page.
@@ -105,7 +106,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     }
 
     /// Drain a log to its end.
-    pub(crate) async fn drain(&self, log: &Log, budget: Budget) -> Result<(), Error> {
+    pub(crate) async fn drain(&self, log: &Log, budget: Budget<'_>) -> Result<(), Error> {
         let Some(mut token) = self.cursor(log).await? else {
             return self.restart_log(log, budget).await;
         };
@@ -191,15 +192,8 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let Some(head) = change.head.as_ref().filter(|_| !change.removed) else {
             return Ok(());
         };
-        let at = self.now();
-        let entry = Entry {
-            link,
-            source: Source::Changes,
-            operation: None,
-            at,
-            ordered: self.ordered(),
-        };
-        let recorded = store::observe(db, entry, &Obs::head(head)).await?;
+        let entry = self.entry(link, Source::Changes, None);
+        let recorded = take(db, entry, &[Obs::head(head)]).await?;
         let newest = store::newest_head(db, link, recorded.seq).await?;
         let seen = pull::Seen {
             version: head.version,
@@ -222,7 +216,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
                 reason: "G7",
                 detail: "one version with two heads",
             };
-            store::record_gap(db, gap, at).await?;
+            store::record_gap(db, gap, entry.at).await?;
         }
         Ok(())
     }

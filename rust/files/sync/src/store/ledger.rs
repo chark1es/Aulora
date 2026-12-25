@@ -79,8 +79,10 @@ pub(crate) struct Entry<'a> {
     pub source: Source,
     pub operation: Option<&'a str>,
     pub at: i64,
-    /// False only for the planted bug.
+    /// False only for a planted bug.
     pub ordered: bool,
+    /// True only for a planted bug.
+    pub by_seq: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -104,7 +106,7 @@ pub(crate) async fn lock_ledger(db: &mut PgConnection, link: &str) -> Result<(),
     Ok(())
 }
 
-/// The newest row of a link's ledger that is committed.
+/// The newest row of a link's ledger. Under its lock, every row there is.
 pub(crate) async fn last_seq(db: &mut PgConnection, link: &str) -> Result<i64, Error> {
     Ok(
         sqlx::query_scalar("SELECT coalesce(max(seq),0) FROM drive_observations WHERE link_id=$1")
@@ -134,6 +136,7 @@ pub(crate) async fn head_moved(
     .await?)
 }
 
+/// Add one row. Only `observe::take` calls this: it also accounts for the revision.
 pub(crate) async fn observe(
     db: &mut PgConnection,
     entry: Entry<'_>,
@@ -186,21 +189,19 @@ pub(crate) async fn observe(
 }
 
 pub(crate) async fn sightings(db: &mut PgConnection, link: &str) -> Result<Vec<Sighting>, Error> {
-    let rows = sqlx::query_as::<_, (i64, String, Option<String>, Option<i64>, Option<i64>)>(
-        "SELECT seq,revision_id,md5,size,version FROM drive_observations
-         WHERE link_id=$1 ORDER BY seq",
+    let rows = sqlx::query_as::<_, (i64, String, Option<String>, Option<i64>)>(
+        "SELECT seq,revision_id,md5,size FROM drive_observations WHERE link_id=$1 ORDER BY seq",
     )
     .bind(link)
     .fetch_all(db)
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(seq, revision, md5, size, version)| Sighting {
+        .map(|(seq, revision, md5, size)| Sighting {
             seq,
             revision,
             md5,
             size: size.map(|s| s as u64),
-            version,
         })
         .collect())
 }

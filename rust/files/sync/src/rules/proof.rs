@@ -1,5 +1,4 @@
-//! R1–R3 and R12: whether a reply proves completion, which revision is U, and
-//! what remains unexplained between P and U.
+//! R1–R3: whether a reply proves completion, and which revision is U.
 
 use crate::drive::{CompletedFile, RevisionMeta};
 use std::collections::BTreeSet;
@@ -19,35 +18,6 @@ pub struct Sighting {
     pub revision: String,
     pub md5: Option<String>,
     pub size: Option<u64>,
-    /// The file version, where this row saw the revision as head.
-    pub version: Option<i64>,
-}
-
-/// Where "older" ends: what the ledger had committed before the confirming
-/// read was asked for, and the version that read gave.
-#[derive(Clone, Copy, Debug)]
-pub struct Bound {
-    pub seq: i64,
-    pub version: i64,
-}
-
-/// The revisions proven older than a bound: seen at or before it, and never as
-/// head at a version above it, which by E2 puts them after it (R12, R14).
-fn older(bound: Bound, ledger: &[Sighting]) -> BTreeSet<&str> {
-    let after = seen_above(bound.version, ledger);
-    ledger
-        .iter()
-        .filter(|s| s.seq <= bound.seq && !after.contains(s.revision.as_str()))
-        .map(|s| s.revision.as_str())
-        .collect()
-}
-
-fn seen_above(version: i64, ledger: &[Sighting]) -> BTreeSet<&str> {
-    ledger
-        .iter()
-        .filter(|s| s.version.is_some_and(|v| v > version))
-        .map(|s| s.revision.as_str())
-        .collect()
 }
 
 impl Sighting {
@@ -69,11 +39,13 @@ pub enum Completion {
     Unidentified(&'static str),
 }
 
-/// Judge a 2xx reply bound to the push's own session.
+/// Judge a 2xx reply bound to the push's own session. `sent_seq` is the newest
+/// row when the final chunk was last recorded: what had been seen by then was
+/// there before that chunk left.
 pub fn completion(
     body: Option<&CompletedFile>,
     queued: &Queued<'_>,
-    precheck_seq: i64,
+    sent_seq: i64,
     ledger: &[Sighting],
 ) -> Completion {
     use Completion::Unidentified;
@@ -87,8 +59,8 @@ pub fn completion(
         return Unidentified("other bytes");
     }
     for seen in ledger.iter().filter(|s| s.revision == body.revision) {
-        if seen.seq <= precheck_seq {
-            return Unidentified("head known at the pre-check");
+        if seen.seq <= sent_seq {
+            return Unidentified("head known before the send");
         }
         if seen.differs(queued) {
             return Unidentified("head sighted with other bytes");
@@ -108,19 +80,24 @@ pub enum Identity {
 }
 
 /// R2: every complete post-commit traversal lists H with the queued bytes, and
-/// no other revision unseen before the pre-check has them, in any observation.
+/// no other revision unseen before the final chunk was first recorded has them,
+/// in any observation.
 pub fn identity(
     head: &str,
     queued: &Queued<'_>,
-    precheck: Bound,
+    first_sent_seq: i64,
     traversals: &[Vec<RevisionMeta>],
     ledger: &[Sighting],
 ) -> Identity {
     use Identity::Ambiguous;
-    let old = older(precheck, ledger);
+    let there: BTreeSet<&str> = ledger
+        .iter()
+        .filter(|s| s.seq <= first_sent_seq)
+        .map(|s| s.revision.as_str())
+        .collect();
     if ledger
         .iter()
-        .any(|s| s.revision != head && !old.contains(s.revision.as_str()) && s.has(queued))
+        .any(|s| s.revision != head && !there.contains(s.revision.as_str()) && s.has(queued))
     {
         return Ambiguous("another unseen revision has the same bytes");
     }
@@ -136,27 +113,6 @@ pub fn identity(
         n if n < traversals.len() => Ambiguous("the named head is missing from a traversal"),
         _ => Identity::Accepted,
     }
-}
-
-/// R12 and R14: revisions seen that are neither P nor U, that are not proven
-/// older than the pre-check, and that E2 does not place after U. Step 4 must
-/// capture each; none is excluded for being missing from a listing or for its
-/// time.
-pub fn candidates(
-    base: &str,
-    head: &str,
-    completed_version: i64,
-    precheck: Bound,
-    ledger: &[Sighting],
-) -> Vec<String> {
-    let old = older(precheck, ledger);
-    let later = seen_above(completed_version, ledger);
-    let found: BTreeSet<&str> = ledger
-        .iter()
-        .map(|s| s.revision.as_str())
-        .filter(|id| *id != base && *id != head && !old.contains(id) && !later.contains(id))
-        .collect();
-    found.into_iter().map(str::to_owned).collect()
 }
 
 #[cfg(test)]

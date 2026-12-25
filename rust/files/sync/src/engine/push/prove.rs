@@ -1,18 +1,15 @@
-//! R1–R3 on the stored reply, then R2 over complete post-commit traversals
-//! (R11).
+//! R1–R3 on the stored reply, then complete post-commit traversals for R2 (R11).
+//! What they prove is judged where the pair moves.
 
 use super::super::{
     Engine,
+    observe::About,
     worker::{Claim, Outcome},
 };
-use super::commit::{Proven, queued};
+use super::commit::reply_of;
 use crate::{
     Drive, Error,
-    rules::{
-        SNAPSHOT_ATTEMPTS,
-        budget::Phase,
-        proof::{self, Completion},
-    },
+    rules::{SNAPSHOT_ATTEMPTS, budget::Phase},
     store::{self, Push},
 };
 use aulora_files::ObjectStore;
@@ -21,31 +18,18 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     pub(super) async fn prove(&self, claim: &Claim, operation: &str) -> Result<Outcome, Error> {
         let mut db = self.pool.acquire().await?;
         let push = store::load_push(&mut db, operation).await?;
-        let ledger = store::sightings(&mut db, &claim.link.id).await?;
+        // A reply that names no U needs no traversal to refuse it.
+        let named = reply_of(&mut db, claim, &push).await?;
         drop(db);
-        let queued = queued(claim, &push);
-        let judged = proof::completion(push.reply.as_ref(), &queued, push.precheck_seq, &ledger);
-        let (head, version) = match judged {
-            Completion::Proven { head, version } => (head, version),
-            Completion::Unidentified(why) => {
-                let detail = format!("session completed, U unidentified: {why}");
-                self.g8(claim, &push, &detail).await?;
-                return Ok(Outcome::Done);
+        let refused = match named {
+            Err(why) => Some(why),
+            Ok(_) => {
+                self.post_commit(claim, &push).await?;
+                self.commit_push(claim, operation).await?.err()
             }
         };
-        self.post_commit(claim, &push).await?;
-        let mut db = self.pool.acquire().await?;
-        let (traversals, stable) = store::traversals(&mut db, operation).await?;
-        drop(db);
-        let proven = Proven {
-            head,
-            version,
-            traversals,
-            stable,
-        };
-        if let Err(why) = self.commit_push(claim, &push, proven).await? {
-            let detail = format!("U identity ambiguous: {why}");
-            self.g8(claim, &push, &detail).await?;
+        if let Some(why) = refused {
+            self.g8(claim, &push, &why).await?;
             return Ok(Outcome::Done);
         }
         self.converge_after(claim).await
@@ -61,22 +45,26 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         drop(db);
         let mut budget = claim.budget(Phase::After);
         budget.deadline = push.deadline;
+        let about = About {
+            operation: Some(&push.operation),
+            committed: true,
+        };
         while self.now() <= push.deadline {
-            let mut db = self.pool.acquire().await?;
-            let n = store::count_snapshot(&mut db, &push.operation).await?;
-            drop(db);
+            let (mut db, link) = self.fenced(claim).await?;
+            // Its credential is not used again: R2 is judged on what there is.
+            let n = match link.grant_revoked {
+                true => i32::MAX,
+                false => store::count_snapshot(&mut db, &push.operation).await?,
+            };
+            db.commit().await?;
             if n > SNAPSHOT_ATTEMPTS {
                 break;
             }
-            let found = match self.snapshot(&claim.link, budget, &push.operation).await {
+            let found = match self.snapshot(&claim.link, budget, about).await {
                 Ok(found) => found,
                 Err(Error::Drive(_)) => break,
                 Err(error) => return Err(error),
             };
-            let mut db = self.pool.acquire().await?;
-            let listing = &found.listing;
-            store::store_traversal(&mut db, &push.operation, n, found.stable, listing).await?;
-            drop(db);
             self.probe("stored a traversal").await;
             if found.stable {
                 break;

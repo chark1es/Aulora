@@ -1,9 +1,6 @@
 use crate::{
     Error,
-    rules::{
-        proof::Bound,
-        pull::{Content, Pair},
-    },
+    rules::pull::{Content, Pair},
 };
 use sqlx::{PgConnection, Row, postgres::PgRow};
 
@@ -37,10 +34,11 @@ pub(crate) struct Link {
     pub grant_revoked: bool,
     pub drive_id: Option<String>,
     pub audience: String,
+    /// The worst of the open halts.
     pub state: LinkState,
-    pub reason: Option<String>,
-    pub notice: Option<String>,
     pub pair: Pair,
+    /// The version that confirmed the pair's Drive revision as head.
+    pub pair_version: i64,
     pub generation: i64,
     pub lease_until: i64,
 }
@@ -57,7 +55,7 @@ impl Link {
 }
 
 fn link(row: &PgRow) -> Result<Link, sqlx::Error> {
-    let state: String = row.try_get("status")?;
+    let state: String = row.try_get("state")?;
     Ok(Link {
         id: row.try_get("id")?,
         file: row.try_get("file_id")?,
@@ -73,8 +71,6 @@ fn link(row: &PgRow) -> Result<Link, sqlx::Error> {
             "blocked" => LinkState::Blocked,
             _ => LinkState::Stopped,
         },
-        reason: row.try_get("reason")?,
-        notice: row.try_get("notice")?,
         pair: Pair {
             revision: row.try_get("pair_revision")?,
             drive_revision: row.try_get("pair_drive_revision")?,
@@ -84,21 +80,23 @@ fn link(row: &PgRow) -> Result<Link, sqlx::Error> {
                 sha: row.try_get("pair_sha")?,
             },
         },
+        pair_version: row.try_get("pair_version")?,
         generation: row.try_get("generation")?,
         lease_until: row.try_get("lease_until")?,
     })
 }
 
-const LINK: &str = "SELECT l.*, g.reference, g.member, g.revoked FROM drive_links l
-    JOIN drive_grants g ON g.id=l.grant_id WHERE l.id=$1";
+const LINK: &str = "SELECT l.*, drive_state(l.id) AS state, g.reference, g.member, g.revoked
+    FROM drive_links l JOIN drive_grants g ON g.id=l.grant_id WHERE l.id=$1";
+
+pub(crate) async fn find_link(db: &mut PgConnection, id: &str) -> Result<Option<Link>, Error> {
+    let row = sqlx::query(LINK).bind(id).fetch_optional(db).await?;
+    Ok(row.as_ref().map(link).transpose()?)
+}
 
 pub(crate) async fn load_link(db: &mut PgConnection, id: &str) -> Result<Link, Error> {
-    let row = sqlx::query(LINK)
-        .bind(id)
-        .fetch_optional(db)
-        .await?
-        .ok_or(Error::Invalid("unknown link"))?;
-    Ok(link(&row)?)
+    let found = find_link(db, id).await?;
+    found.ok_or(Error::Invalid("unknown link"))
 }
 
 /// Lock the link row (position 5 in the lock order) and check the claim. Never
@@ -109,12 +107,10 @@ pub(crate) async fn lock_link(
     id: &str,
     generation: i64,
 ) -> Result<Link, Error> {
-    let row = sqlx::query(&format!("{LINK} FOR NO KEY UPDATE OF l"))
-        .bind(id)
-        .fetch_optional(db)
-        .await?
-        .ok_or(Error::Invalid("unknown link"))?;
-    let link = link(&row)?;
+    super::lock_ledger(db, id).await?;
+    // A statement of its own: one that waited for the lock would still see the
+    // grant and the halts as they were before it.
+    let link = load_link(db, id).await?;
     if link.generation != generation {
         return Err(Error::Stale);
     }
@@ -126,59 +122,65 @@ pub(crate) async fn set_pair(
     db: &mut PgConnection,
     link: &str,
     pair: &Pair,
-    bound: Bound,
+    version: i64,
 ) -> Result<(), Error> {
     sqlx::query(
         "UPDATE drive_links SET pair_revision=$2, pair_drive_revision=$3, pair_md5=$4,
-         pair_size=$5, pair_seq=$6, pair_sha=$7,
-         pair_version=$8 WHERE id=$1",
+         pair_size=$5, pair_sha=$6, pair_version=$7 WHERE id=$1",
     )
     .bind(link)
     .bind(pair.revision)
     .bind(&pair.drive_revision)
     .bind(&pair.content.md5)
     .bind(pair.content.size as i64)
-    .bind(bound.seq)
     .bind(&pair.content.sha)
-    .bind(bound.version)
+    .bind(version)
     .execute(db)
     .await?;
     Ok(())
 }
 
-/// Block or stop a link. A stopped link stays stopped, and keeps its reason; a
-/// block is remembered through a stop, so that lifting one leaves the other.
+/// Open a reason why the link does not go on, unless it is open already.
 pub(crate) async fn halt(
     db: &mut PgConnection,
     link: &str,
     state: LinkState,
     reason: &str,
+    at: i64,
 ) -> Result<(), Error> {
+    // The import's transaction has one snapshot, taken before it gets the
+    // link's lock. Changing the row makes it start again.
+    sqlx::query("UPDATE drive_links SET generation=generation WHERE id=$1")
+        .bind(link)
+        .execute(&mut *db)
+        .await?;
     sqlx::query(
-        "UPDATE drive_links l SET
-         blocked_by=CASE WHEN $2='blocked' THEN coalesce(blocked_by,$3) ELSE blocked_by END,
-         status=CASE WHEN worse THEN $2 ELSE status END,
-         reason=CASE WHEN worse THEN $3 ELSE reason END
-         FROM (SELECT id AS link, status='active' OR (status='blocked' AND $2='stopped') AS worse
-               FROM drive_links WHERE id=$1 FOR NO KEY UPDATE) now WHERE l.id=now.link",
+        "INSERT INTO drive_halts(link_id,state,reason,at) VALUES ($1,$2,$3,$4)
+         ON CONFLICT (link_id,reason) WHERE closed_at IS NULL DO NOTHING",
     )
     .bind(link)
     .bind(state.as_str())
     .bind(reason)
+    .bind(at)
     .execute(db)
     .await?;
     Ok(())
 }
 
-pub(crate) async fn set_notice(
+/// Close one reason, and no other. Says whether it was open.
+pub(crate) async fn lift(
     db: &mut PgConnection,
     link: &str,
-    notice: Option<&str>,
-) -> Result<(), Error> {
-    sqlx::query("UPDATE drive_links SET notice=$2 WHERE id=$1")
-        .bind(link)
-        .bind(notice)
-        .execute(db)
-        .await?;
-    Ok(())
+    reason: &str,
+    at: i64,
+) -> Result<bool, Error> {
+    let closed = sqlx::query(
+        "UPDATE drive_halts SET closed_at=$3 WHERE link_id=$1 AND reason=$2 AND closed_at IS NULL",
+    )
+    .bind(link)
+    .bind(reason)
+    .bind(at)
+    .execute(db)
+    .await?;
+    Ok(closed.rows_affected() > 0)
 }
