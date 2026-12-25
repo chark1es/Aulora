@@ -1,0 +1,131 @@
+//! Everyday two-way use: saves on both sides, a passing Drive error, a write
+//! that takes a moment to show, and now and then two people at once. A rule
+//! that is safe because nothing ever syncs is no use, so this counts how often
+//! a link ends blocked or stopped.
+//!
+//! `SIM_ORDINARY` sets how many; `SIM_PROMPT=1` has Drive show everything at
+//! once.
+
+mod common;
+
+use common::{
+    runner::{seeds, setting},
+    *,
+};
+use rand::{Rng, SeedableRng};
+use rand_chacha::ChaCha8Rng;
+use std::{collections::BTreeMap, sync::Mutex};
+
+static ENDS: Mutex<BTreeMap<String, u64>> = Mutex::new(BTreeMap::new());
+
+fn count(what: String) {
+    *ENDS.lock().unwrap().entry(what).or_default() += 1;
+}
+
+async fn linked(base: Base, seed: u64, rng: &mut ChaCha8Rng) -> World {
+    base.retire_all().await;
+    let shape = Shape {
+        shared: rng.random_bool(0.5),
+        chunk: 4096,
+        seed,
+        bug: None,
+    };
+    let world = World::shaped(base, shape).await;
+    let mut state = world.fake.state();
+    state.page_size = 100;
+    state.order = rng.random_range(0..3);
+    state.coalesce = rng.random_bool(0.8);
+    state.final_latency_ms = [0, 1_500][rng.random_range(0..2)];
+    if setting("SIM_PROMPT").is_none() {
+        state.changes_lag_ms = [0, 5_000, MINUTE][rng.random_range(0..3)];
+        state.stale_reads = rng.random_range(0..4);
+    }
+    drop(state);
+    world
+}
+
+/// Something one of them does, and the sync after it. `race`: somebody saves in
+/// Drive just while Aulora's save is on its way.
+async fn step(world: &World, rng: &mut ChaCha8Rng, text: &str, race: bool) {
+    // Drive is asked for changes far more often than people save.
+    world.clock.advance(rng.random_range(MINUTE..15 * MINUTE));
+    world.sync().await;
+    if race {
+        world.edit_when(Kind::Final, Side::Before, &format!("race-{text}"));
+    }
+    if race || rng.random_bool(0.5) {
+        world.save(&pdf(&format!("aulora-{text}"))).await;
+    } else {
+        for again in 0..rng.random_range(1..4) {
+            let bytes = pdf(&format!("drive-{text}-{again}"));
+            world.fake.edit(&world.drive_file, &bytes);
+            world.clock.advance(rng.random_range(1_000..20_000));
+        }
+    }
+    if rng.random_bool(0.1) {
+        let kinds = [Kind::Head, Kind::List, Kind::Changes, Kind::Final];
+        let kind = kinds[rng.random_range(0..kinds.len())];
+        let fails = Effect::Fail(Failure::Server);
+        world.fake.fault(kind, 0, fails);
+    }
+    world.sync().await;
+    world.fake.clear_hook();
+}
+
+/// A day of it, then a week in which the watches end.
+async fn week(base: Base, seed: u64) -> Result<(), String> {
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    let world = linked(base, seed, &mut rng).await;
+    let steps = rng.random_range(10..20);
+    // One history in ten has two people at the file in the same second.
+    let race = rng.random_bool(0.1).then(|| rng.random_range(0..steps));
+    let kind = if race.is_some() { "a race" } else { "no race" };
+    for at in 0..steps {
+        step(&world, &mut rng, &format!("{seed}-{at}"), race == Some(at)).await;
+    }
+    world.fake.state().faults.clear();
+    world.clock.advance(61 * MINUTE);
+    world.sync().await;
+    count(format!(
+        "{kind}: {:?} after a day",
+        world.status().await.state
+    ));
+    world.clock.advance(8 * DAY);
+    world.sync().await;
+    let status = world.status().await;
+    count(format!("{kind}: {:?} after nine", status.state));
+    for reason in status.reasons {
+        count(format!("{kind}: {reason}"));
+    }
+    if !status.notices.is_empty() {
+        count(format!("{kind}: with a notice after nine"));
+    }
+    check::invariants(&world).await
+}
+
+#[test]
+fn everyday_use_keeps_syncing() {
+    let histories = setting("SIM_ORDINARY").unwrap_or(60);
+    let failures = seeds(1, histories, None, 10, Base::new, week);
+    let ends = ENDS.lock().unwrap();
+    for (what, n) in ends.iter() {
+        println!("  {n:5} {what}");
+    }
+    assert!(
+        failures.is_empty(),
+        "{:?}",
+        &failures[..failures.len().min(5)]
+    );
+    let of = |what: &str| ends.get(what).copied().unwrap_or(0);
+    let (alive, blocked, stopped) = (
+        of("no race: Active after nine"),
+        of("no race: Blocked after nine"),
+        of("no race: Stopped after nine"),
+    );
+    let halted = blocked + stopped;
+    assert!(
+        halted * 20 <= alive + halted,
+        "{halted} of {} links with no race stopped syncing",
+        alive + halted
+    );
+}

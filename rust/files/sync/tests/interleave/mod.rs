@@ -247,6 +247,7 @@ impl Run {
                     let dead = self.rig.workers[nth].clone();
                     dead.die(&self.rig.base, app).await;
                     self.rig.workers[nth] = self.rig.base.named(app).await;
+                    self.worlds[0].forget().await;
                     slots[at] = self.worker(nth).await;
                 }
             }
@@ -420,13 +421,10 @@ impl Run {
         for world in &self.worlds {
             history::settled(world).await?;
         }
-        self.worlds[0].clock.advance(8 * DAY);
-        self.worlds[0].sync().await;
+        // Both links share the clock and the log.
+        history::after_the_watches(&self.worlds[0]).await?;
         self.judge().await?;
-        for world in &self.worlds {
-            check::matched(world).await?;
-        }
-        Ok(())
+        check::matched(&self.worlds[1]).await
     }
 }
 
@@ -457,6 +455,7 @@ pub async fn run(
         // ledger like any other writer.
         state.final_latency_ms = *pick(&mut rng, &[0, 0, 2_500]);
         state.reply_latency_ms = *pick(&mut rng, &[0, 0, 2_500]);
+        history::lag(&mut state, &mut rng);
     }
     let mut run = Run {
         rig,

@@ -37,8 +37,22 @@ async fn start(base: Base, seed: u64, bug: Option<Planted>, rng: &mut ChaCha8Rng
     state.body_names_latest = rng.random_bool(0.1);
     state.final_latency_ms = *pick(rng, &[0, 0, 2_500, 8_000]);
     state.reply_latency_ms = *pick(rng, &[0, 0, 2_500]);
+    lag(&mut state, rng);
     drop(state);
     world
+}
+
+/// Drive promises nothing about how soon a write shows. By seed, the Changes
+/// log lags, several head reads in a row miss it, and listings leave it out for
+/// a while, even past the watch. `SIM_PROMPT=1` has it show everything at once.
+pub fn lag(state: &mut State, rng: &mut ChaCha8Rng) {
+    if runner::setting("SIM_PROMPT").is_some() {
+        return;
+    }
+    state.changes_lag_ms = *pick(rng, &[0, 0, 20_000, 3 * MINUTE, 20 * MINUTE]);
+    state.stale_reads = *pick(rng, &[0, 0, 1, 4, 9]);
+    state.listing_lag_ms = *pick(rng, &[0, 0, 0, MINUTE, 9 * DAY]);
+    state.ties = rng.random_bool(0.1);
 }
 
 pub fn pick<'a, T>(rng: &mut ChaCha8Rng, of: &'a [T]) -> &'a T {
@@ -174,14 +188,13 @@ async fn step(world: &mut World, rng: &mut ChaCha8Rng) {
 pub async fn settled(world: &World) -> Result<(), String> {
     world.fake.state().faults.clear();
     world.fake.clear_hook();
+    world.fake.settle();
     world.clock.advance(5 * MINUTE);
     world.run().await;
     world.sync().await;
     check::invariants(world).await?;
     let status = world.status().await;
-    let paused = "SELECT count(*) FROM drive_jobs WHERE link_id=$1 AND state='paused'";
-    let quiet = status.notice.is_none() && world.count(paused).await == 0;
-    if status.state == LinkState::Active && quiet {
+    if status.state == LinkState::Active && status.notices.is_empty() {
         let drive = world.fake.head_bytes(&world.drive_file);
         let aulora = world.head_bytes().await;
         if drive != aulora || world.bytes(status.revision).await != aulora {
@@ -191,6 +204,19 @@ pub async fn settled(world: &World) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The watches retire, and only then does Drive list the last of what it left
+/// out. An ordinary reread finds it (R12).
+pub async fn after_the_watches(world: &World) -> Result<(), String> {
+    world.clock.advance(8 * DAY);
+    world.sync().await;
+    check::invariants(world).await?;
+    world.fake.list_everything();
+    world.clock.advance(61 * MINUTE);
+    world.sync().await;
+    check::invariants(world).await?;
+    check::matched(world).await
 }
 
 pub async fn run(base: Base, seed: u64, bug: Option<Planted>) -> Result<(), String> {
@@ -207,11 +233,7 @@ pub async fn run(base: Base, seed: u64, bug: Option<Planted>) -> Result<(), Stri
         faults::race(&mut world, &mut rng).await;
     }
     settled(&world).await?;
-    // And the watches retire.
-    world.clock.advance(8 * DAY);
-    world.sync().await;
-    check::invariants(&world).await?;
-    check::matched(&world).await?;
+    after_the_watches(&world).await?;
     if bug.is_none() {
         tally::count(&world).await;
     }

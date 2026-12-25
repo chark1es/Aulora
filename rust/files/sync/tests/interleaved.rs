@@ -26,9 +26,9 @@ const REQUIRED: [&str; 11] = [
     "a worker died",
 ];
 
-/// Threads for each test here. All three run at once, one of them two histories
+/// Threads for each test here. All five run at once, one of them two histories
 /// to a thread, and each history holds up to 20 of the server's 500 connections.
-const THREADS: u64 = 5;
+const THREADS: u64 = 3;
 
 fn run(
     first: u64,
@@ -70,14 +70,30 @@ fn interleaved_histories_keep_every_invariant() {
     }
 }
 
-/// Only the loss itself counts: a planted bug may break other things too.
-#[test]
-fn catches_a_ledger_that_two_workers_can_misorder() {
-    let bug = Some(Planted::UnorderedLedger);
-    let failures = run(1, 4000, bug, Some("with no record"));
+/// Only the loss itself counts: a planted bug may break other things too. The
+/// search starts not far below the first seed that shows it.
+fn caught(bug: Planted, from: u64, looking_for: &str) {
+    let failures = run(from, 4000, Some(bug), Some(looking_for));
     let first = failures.iter().min_by_key(|f| f.0);
     let (seed, why) = first.expect("the lost edit was never found");
-    println!("UnorderedLedger caught at SIM_SEED={seed}: {why}");
+    println!("{bug:?} caught at SIM_SEED={seed}: {why}");
+}
+
+#[test]
+fn catches_a_ledger_that_two_workers_can_misorder() {
+    caught(Planted::UnorderedLedger, 1, "with no record");
+}
+
+/// A1, as in the other simulation.
+#[test]
+fn catches_taking_an_earlier_row_for_an_older_revision() {
+    caught(Planted::OlderBySeq, 61, "first seen before the send");
+}
+
+/// A2.
+#[test]
+fn catches_looking_for_nothing_after_the_watch() {
+    caught(Planted::OlderBySeq, 1, "first seen after the watch");
 }
 
 /// Each seed twice at once, on several threads: the same choices and the same

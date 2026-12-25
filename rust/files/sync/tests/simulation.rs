@@ -1,7 +1,8 @@
 //! Seeded histories mixing local saves, Drive edits at every point of a push,
 //! faults, crashes and time, each judged from the fake's true history.
 //!
-//! `SIM_HISTORIES` sets how many; `SIM_SEED` replays one.
+//! `SIM_HISTORIES` sets how many and `SIM_FIRST` from where; `SIM_SEED` replays
+//! one.
 
 mod common;
 
@@ -20,7 +21,7 @@ const REQUIRED: [&str; 14] = [
     "owed interval",
     "owed delivery",
     "owed inspection",
-    "owed retirement",
+    "owed revision",
     "G8 suspected late completion",
     "G8 U identity ambiguous",
     "G8 session completed, U unidentified",
@@ -28,14 +29,18 @@ const REQUIRED: [&str; 14] = [
     "session inert",
 ];
 
-/// Run seeds from `first`, on one database for each thread. With a bug planted,
-/// the first failure ends the run.
-fn run(first: u64, count: u64, bug: Option<Planted>) -> Vec<(u64, String)> {
+/// Run seeds from `first`, on one database for each thread. With `looking_for`,
+/// the first failure that says so ends the run.
+fn run(
+    first: u64,
+    count: u64,
+    bug: Option<Planted>,
+    looking_for: Option<&str>,
+) -> Vec<(u64, String)> {
     let history = move |base: Base, seed| async move {
         base.retire_all().await;
         history::run(base, seed, bug).await
     };
-    let looking_for = bug.map(|_| "");
     runner::seeds(first, count, looking_for, 10, Base::new, history)
 }
 
@@ -43,9 +48,12 @@ fn run(first: u64, count: u64, bug: Option<Planted>) -> Vec<(u64, String)> {
 fn seeded_histories_keep_every_invariant() {
     let (first, count) = match setting("SIM_SEED") {
         Some(seed) => (seed, 1),
-        None => (1, setting("SIM_HISTORIES").unwrap_or(1000)),
+        None => (
+            setting("SIM_FIRST").unwrap_or(1),
+            setting("SIM_HISTORIES").unwrap_or(1000),
+        ),
     };
-    let failures = run(first, count, None);
+    let failures = run(first, count, None, None);
     for (seed, why) in failures.iter().take(10) {
         eprintln!("SIM_SEED={seed}: {why}");
     }
@@ -54,7 +62,7 @@ fn seeded_histories_keep_every_invariant() {
         "{} of {count} histories failed",
         failures.len()
     );
-    println!("{count} histories, no invariant broken");
+    println!("{count} histories from {first}, no invariant broken");
     let reached = history::tally::REACHED.lock().unwrap();
     for (what, histories) in reached.iter() {
         println!("  {histories:5} {what}");
@@ -71,8 +79,8 @@ fn seeded_histories_keep_every_invariant() {
 
 /// The simulation is only proof of anything if it fails for a broken engine. The
 /// search starts not far below the first seed that shows the bug.
-fn caught(bug: Planted, from: u64) {
-    let failures = run(from, 4000, Some(bug));
+fn caught(bug: Planted, from: u64, looking_for: &str) {
+    let failures = run(from, 4000, Some(bug), Some(looking_for));
     let first = failures.iter().min_by_key(|f| f.0);
     let (seed, why) = first.unwrap_or_else(|| panic!("{bug:?} was never caught"));
     println!("{bug:?} caught at SIM_SEED={seed}: {why}");
@@ -80,20 +88,33 @@ fn caught(bug: Planted, from: u64) {
 
 #[test]
 fn catches_accepting_u_by_content() {
-    caught(Planted::AcceptByContent, 1);
+    caught(Planted::AcceptByContent, 1, "");
 }
 
 #[test]
 fn catches_resending_after_a_lost_reply() {
-    caught(Planted::ResendAfterLost, 1);
+    caught(Planted::ResendAfterLost, 1, "");
 }
 
 #[test]
 fn catches_saving_the_cursor_before_the_jobs() {
-    caught(Planted::CursorBeforeJobs, 1501);
+    caught(Planted::CursorBeforeJobs, 701, "");
 }
 
 #[test]
 fn catches_trusting_the_first_read_of_a_pull() {
-    caught(Planted::TrustFirstRead, 1);
+    caught(Planted::TrustFirstRead, 1, "");
+}
+
+/// A1: the revision was in the ledger, by a listing or a slow page, while every
+/// head read before the send missed it.
+#[test]
+fn catches_taking_an_earlier_row_for_an_older_revision() {
+    caught(Planted::OlderBySeq, 31, "first seen before the send");
+}
+
+/// A2: nothing showed it until the watch had retired.
+#[test]
+fn catches_looking_for_nothing_after_the_watch() {
+    caught(Planted::OlderBySeq, 471, "first seen after the watch");
 }
