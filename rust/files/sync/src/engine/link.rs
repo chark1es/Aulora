@@ -38,6 +38,8 @@ struct Original {
     head: Head,
     listing: Vec<RevisionMeta>,
     bytes: Vec<u8>,
+    /// Every other answer, those of abandoned attempts first.
+    seen: Vec<Obs>,
 }
 
 /// The link's rows, written with the first revision.
@@ -77,8 +79,9 @@ impl NewLink<'_> {
         self.observe(db, revision).await
     }
 
-    /// The history that is there now, and the head. What the listing shows with
-    /// a time after the original's is not taken for history (R12).
+    /// The history that is there now, the head, and whatever else was seen on
+    /// the way. What the listing shows with a time after the original's is not
+    /// taken for history (R12).
     async fn observe(&self, db: &mut PgConnection, revision: i64) -> Result<(), Error> {
         let entry = Entry {
             link: self.id,
@@ -90,10 +93,11 @@ impl NewLink<'_> {
         };
         let (head, listing) = (&self.original.head, &self.original.listing);
         let drive_file = &self.pick.drive_file;
-        for listed in listing {
-            let recorded = store::observe(db, entry, &Obs::listed(listed)).await?;
+        let listed = listing.iter().map(Obs::listed);
+        for obs in self.original.seen.iter().cloned().chain(listed) {
+            let recorded = store::observe(db, entry, &obs).await?;
             if recorded.contradicts {
-                contradiction(db, entry, &listed.id).await?;
+                contradiction(db, entry, &obs.revision).await?;
             }
         }
         let time = |id: &str| {
@@ -102,8 +106,16 @@ impl NewLink<'_> {
         };
         let original = time(&head.revision);
         let known = original.is_some_and(readable);
+        // Of what was head on the way, its version says more than its time.
+        let was_head = |id: &str| {
+            let mut heads = self.original.seen.iter().filter(|o| o.version.is_some());
+            heads.any(|o| o.revision == id)
+        };
         let there = |r: &&RevisionMeta| {
-            known && readable(&r.modified_time) && !before(original, Some(&r.modified_time))
+            known
+                && !was_head(&r.id)
+                && readable(&r.modified_time)
+                && !before(original, Some(&r.modified_time))
         };
         let history: Vec<String> = listing.iter().filter(there).map(|r| r.id.clone()).collect();
         store::mark_linked(db, self.id, &history).await?;
@@ -279,9 +291,12 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         self.first_token(pick, reference, meta.drive_id.as_deref())
             .await?;
         let shared = meta.drive_id.is_some();
+        // An attempt that is given up may have shown what the next one does not.
+        let mut seen = Vec::new();
         for _ in 0..3 {
             let request = self.drive.head(&call, &pick.drive_file, shared);
             let before = self.once(point!("head"), request).await?;
+            seen.push(Obs::head(&before));
             let listing = self.list_all(&call, &pick.drive_file).await?;
             let size = before.size;
             if size > self.files.max_bytes() as u64 {
@@ -305,9 +320,12 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
                     head,
                     listing,
                     bytes,
+                    seen,
                 };
                 return Ok((original, meta.drive_id));
             }
+            seen.extend(listing.iter().map(Obs::listed));
+            seen.push(Obs::head(&head));
         }
         Err(Error::Invalid("the Drive file kept changing"))
     }

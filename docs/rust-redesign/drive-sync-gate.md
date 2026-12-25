@@ -200,7 +200,7 @@ The [provisional defaults](#provisional-budgets-and-bounds) below give every ret
 - **R12 · Every revision is accounted for** (corrected 24 December 2026). Every revision a link has ever seen, in any observation, is at each commit one of:
   1. imported, attributed to one of our pushes by R1–R2, or the original;
   2. proven older by E2: seen as head, only at versions below the one that confirmed the pair, and at none inside the window of a push of ours. That window runs from the version that confirmed the push's base to its v_c. It has no upper end while the push may have written and no reply proved at which version. A head inside it may have been displaced by us, whatever the pair is by now;
-  3. listed in the complete traversal taken when the file was linked, with a `modifiedTime` not after the original's;
+  3. listed in the complete traversal taken when the file was linked, with a `modifiedTime` not after the original's, and not seen as head on the way. Linking may take several attempts. What every one of them saw goes into the ledger with the link;
   4. recorded: a candidate of a push interval, or an owed item of its own.
 
   Anything else is unexplained, and the transaction that records its first sighting opens an owed item that names it. The item closes when 1, 2 or 4 comes to hold. Never exclude a revision because a listing omits it, because of its time, or because its row came before another.

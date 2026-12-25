@@ -479,3 +479,68 @@ both!(r12_history_at_linking_is_explained, |shared| {
     assert_eq!(owed.len(), 1);
     assert_eq!(owed[0].1, odd);
 });
+
+// The first attempt to link is shown an edit as head and starts over. Every
+// answer after that comes from a copy that has not seen it.
+async fn abandoned_attempt(shared: bool, listed: bool) {
+    let shape = Shape {
+        shared,
+        chunk: 4096,
+        ..Shape::default()
+    };
+    let world = World::prepared(Base::new().await, shape, |fake| {
+        let file = fake.state().files.keys().next().unwrap().clone();
+        fake.state().changes_lag_ms = 30 * MINUTE;
+        fake.fault(Kind::Head, 2, Effect::Stale(1));
+        for _ in 0..12 {
+            fake.fault(Kind::Head, 0, Effect::Stale(1));
+        }
+        let downloads = AtomicU32::new(0);
+        fake.set_hook(move |fake, kind, side| {
+            if kind != Kind::Download {
+                return;
+            }
+            match (side, downloads.fetch_add(1, SeqCst)) {
+                (Side::Before, 0) => {
+                    // As long as P, which is what the download allows.
+                    let bytes = pdf("synthetic-X");
+                    let edit = fake.edit_timed(&file, &bytes, "2020-01-01T00:00:00.000Z");
+                    if !listed {
+                        fake.hide(&edit);
+                    }
+                }
+                // The old copy serves the old bytes too.
+                (_, 2 | 3) => {
+                    let mut state = fake.state();
+                    state.files.get_mut(&file).unwrap().revisions.swap(0, 1);
+                }
+                _ => {}
+            }
+        });
+    })
+    .await;
+    world.fake.clear_hook();
+    let edit = world.fake.revisions_of(&world.drive_file)[1].clone();
+    assert!(owed_by_name(&world, &edit).await);
+    world.push(U).await;
+    assert_eq!(world.fake.calls(Kind::Final), 0, "it was seen as head");
+    world.fake.state().faults.clear();
+    world.fake.settle();
+    world.fake.list_everything();
+    world.clock.advance(61 * MINUTE);
+    world.sync().await;
+    assert!(imported(&world, &edit).await, "{:?}", world.status().await);
+    world.check().await;
+}
+
+both!(
+    r12_what_an_abandoned_attempt_to_link_saw_is_kept,
+    |shared| {
+        abandoned_attempt(shared, false).await;
+    }
+);
+
+// Its client gave it a time before the original's.
+both!(r12_a_head_seen_while_linking_is_not_history, |shared| {
+    abandoned_attempt(shared, true).await;
+});
