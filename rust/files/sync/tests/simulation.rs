@@ -98,7 +98,7 @@ fn catches_resending_after_a_lost_reply() {
 
 #[test]
 fn catches_saving_the_cursor_before_the_jobs() {
-    caught(Planted::CursorBeforeJobs, 701, "");
+    caught(Planted::CursorBeforeJobs, 1891, "");
 }
 
 #[test]
