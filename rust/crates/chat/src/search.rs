@@ -4,7 +4,8 @@ use super::{Chat, DIRECTORY, ME, Message};
 use std::{ops::Range, sync::Arc};
 
 /// A snapshot of matching rows in reading order. Clones share the row numbers
-/// but navigate independently. Appending to a history leaves these indices valid.
+/// but navigate independently. Sends and edits leave these indices valid, but an
+/// edit can change which rows match, so search again after one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Matches {
     rows: Arc<[usize]>,
@@ -51,7 +52,7 @@ impl Matches {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SearchHit {
     pub conversation: usize,
-    /// Index into this conversation's append-only history for this session.
+    /// Index into this conversation's history for this session. Rows never move.
     pub message: Option<usize>,
     pub preview: Option<String>,
     matches: Option<Matches>,
@@ -277,6 +278,26 @@ mod tests {
         let newest = chat.search_hits("packing list").pop().unwrap();
         assert_eq!(newest.message, Some(chat.messages().len() - 1));
         assert_eq!(newest.preview.as_deref(), Some("You: Updated packing list"));
+    }
+
+    #[test]
+    fn an_edit_changes_what_search_and_the_directory_find() {
+        let mut chat = Chat::default();
+        chat.open(1);
+        chat.edit("northern loop".into());
+        chat.send();
+        let sent = chat.messages().len() - 1;
+        assert!(chat.replace_sent(sent, "northern loop", "southern ridge".into()));
+        assert!(
+            !chat
+                .search_hits("northern")
+                .iter()
+                .any(|h| h.conversation == 1)
+        );
+        let hit = chat.search_hits("southern").pop().unwrap();
+        assert_eq!((hit.conversation, hit.message), (1, Some(sent)));
+        assert_eq!(hit.preview.as_deref(), Some("You: southern ridge"));
+        assert_eq!(chat.preview(1).as_deref(), Some("You: southern ridge"));
     }
 
     #[test]
