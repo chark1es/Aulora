@@ -205,7 +205,8 @@ On a device or emulator:
   a row opens and how stepping moves between matches. Scrolling to a match and its
   highlight, the match controls, opening a chat, searching, sending, keeping drafts
   across Back, rotation, process recreation and cold launches still need verification
-  on Android.
+  on physical Android devices. On an x86_64 emulator, the selected chat, draft
+  and pending reply survived process death and a cold launch.
 - The file keeps up to 256 recent sends per conversation within 64 KiB.
   Android's saved state has a separate size limit. Older messages can be
   missing after process death or a cold launch. A crash loses whatever changed

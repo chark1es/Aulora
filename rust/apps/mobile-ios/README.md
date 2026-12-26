@@ -2,7 +2,7 @@
 
 The first piece of the Rust iOS app: a conversation list and a chat, in native
 UIKit through [objc2](https://docs.rs/objc2). It runs offline on the sample
-conversations in [`aulora-chat`](../../crates/chat). There is no account or network,
+conversations in [`aulora-chat`](../../crates/chat/src/lib.rs). There is no account or network,
 and messages you send reach nobody. Drafts, pending replies, recent sent messages and
 the open chat are kept on the device and come back the next time you open the app. Each screen
 says "Offline" once, under its title. VoiceOver reads the full explanation there.

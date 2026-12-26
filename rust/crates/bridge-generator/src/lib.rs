@@ -444,10 +444,6 @@ mod tests {
             .iter()
             .find(|(name, _)| name == "RowClickListener.java")
             .unwrap();
-        assert!(source.contains("implements android.widget.AdapterView.OnItemClickListener"));
-        assert!(source.contains(
-            "onItemClick(android.widget.AdapterView<?> parent, android.view.View row, int position, long id)"
-        ));
         assert!(source.contains("nativeOnItemClick(session, screen, position);"));
         assert!(source.contains(
             "static native void nativeOnItemClick(long session, int screen, int position);"

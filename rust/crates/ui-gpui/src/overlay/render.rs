@@ -424,10 +424,12 @@ impl Shell {
             })
             .max_h(w.viewport_size().height - s(60))
             .overflow_y_scroll()
+            .when_some(p.scroll.as_ref(), |x, scroll| x.track_scroll(scroll))
             .px_2()
             .pb_2()
             .children(items.iter().copied().enumerate().map(|(i, item)| {
                 col()
+                    .flex_none()
                     .when(i == 0 || items[i - 1].group() != item.group(), |x| {
                         x.when(i > 0, |x| x.mt_1())
                             .child(group_heading(colors, item.group()))

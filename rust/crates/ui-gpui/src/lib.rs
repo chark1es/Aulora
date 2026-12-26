@@ -303,7 +303,7 @@ impl Shell {
         let query = input::field(cx, "query", "Jump to");
         cx.observe(&query, |this, _, cx| {
             if let Some(popup) = &mut this.popup {
-                popup.index = 0;
+                popup.reset_results();
             }
             cx.notify()
         })
@@ -381,7 +381,11 @@ impl Shell {
     fn observe_work(&self, cx: &mut Context<Self>) {
         cx.observe(&self.reactions, |_, _, cx| cx.notify()).detach();
         cx.observe(&self.boards, Self::work_changed).detach();
-        cx.observe(&self.notes, Self::work_changed).detach();
+        cx.observe(&self.notes, |shell, notes, cx| {
+            shell.refresh_note_editors(cx);
+            shell.work_changed(notes, cx);
+        })
+        .detach();
         cx.observe(&self.schedules, Self::work_changed).detach();
     }
     fn work_changed<T: 'static>(&mut self, _: Entity<T>, cx: &mut Context<Self>) {

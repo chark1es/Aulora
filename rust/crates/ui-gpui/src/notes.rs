@@ -39,6 +39,7 @@ const fn words(section: Section) -> Words {
 
 /// The entry in the edit field.
 struct Edit {
+    server: usize,
     entry: EntryId,
     /// What Escape puts back.
     before: SharedString,

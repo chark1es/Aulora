@@ -83,7 +83,7 @@ struct Cargo {
     scroll: Option<Scroll>,
 }
 
-enum Scroll {
+pub(super) enum Scroll {
     /// A Design message by its ID, and the offset within it.
     Message(usize, Pixels),
     Row(ListOffset),
@@ -440,7 +440,7 @@ impl Shell {
     }
 
     /// `None` at the newest message, so that the tab keeps following it.
-    fn scroll_of(&self, tab: Tab) -> Option<Scroll> {
+    pub(super) fn scroll_of(&self, tab: Tab) -> Option<Scroll> {
         let views = &self.views;
         match views.routes[&tab] {
             DESIGN => {
@@ -458,7 +458,7 @@ impl Shell {
         }
     }
 
-    fn scroll_like(&self, tab: Tab, scroll: Scroll) {
+    pub(super) fn scroll_like(&self, tab: Tab, scroll: Scroll) {
         match scroll {
             Scroll::Message(id, offset_in_item) => {
                 let index = self

@@ -80,6 +80,29 @@ fn an_entry_is_edited_in_place_and_escape_restores_it() {
 }
 
 #[test]
+fn a_peer_edit_replaces_a_pending_deletion_and_becomes_the_escape_baseline() {
+    let (mut view, shell) = open();
+    let item = entry(&view, &shell, Section::Packing, 1);
+    focus(&mut view, &shell, |v, cx| v.handles(item, cx).text);
+    for (text, keys) in [
+        ("Spare batteries AA", "enter"),
+        ("Spare batteries AAA", "! escape"),
+    ] {
+        press(&mut view, "enter ctrl-a backspace");
+        view.update(|_, cx| {
+            let notes = shell.read(cx).notes.clone();
+            notes.update(cx, |notes, cx| {
+                assert!(notes[0].edit(item, text));
+                cx.notify()
+            });
+        });
+        settle(&mut view);
+        press(&mut view, keys);
+        assert_eq!(texts(&view, &shell, Section::Packing)[1], text);
+    }
+}
+
+#[test]
 fn clearing_a_field_removes_an_entry_only_on_enter() {
     let (mut view, shell) = open();
     let before = texts(&view, &shell, Section::Itinerary);

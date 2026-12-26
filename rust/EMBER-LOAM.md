@@ -130,7 +130,7 @@ All state here is synthetic. A reader pass, a physical IME pass and the
 | --- | --- | --- |
 | I-1 | Focus-in and pointer capture select the pane, rail tile, strip and label. The splitter is independent. | Native announcements need reader testing. The paper selection is a visual sample. |
 | I-2 | Jump shortcuts and focus return from a field, tab or menu. | Selection ownership and link routing require an editable document. |
-| I-3 | The palette’s Insert link result returns focus. The read-only toolbar disables the action. | Link editing and validation require rich text. The composer is a single-line input. |
+| I-3 | Jump omits link insertion for the read-only roadmap. | Link editing and validation require rich text. The composer is a single-line input. |
 | I-4 | Server, account, composer and tab menus with checked states, wrapping arrows, Home, End, type-ahead, Escape, a second click on the button and window deactivation. | Status, devices, settings, sign-out and joining servers are fixture entries. Real OS transitions and pointer dismissal still need platform tests. |
 | I-5 | One Add to message menu, with focus return. | Upload, Drive sharing and recording require media and transport. |
 | I-6 | Jump and New tab, groups, filtering, modal keyboard routing, mode switches, search transition, tab reuse and creation, history and committed text drafts. | Asynchronous loading, read tracking, live search results, rich drafts and durable state need product data and storage. The shell does in-place navigation within Chat. |

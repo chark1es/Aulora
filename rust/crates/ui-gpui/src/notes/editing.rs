@@ -1,5 +1,32 @@
 use super::*;
 
+impl View {
+    // Each window has its own field. A peer may have changed the entry
+    // while this field was blank or still composing. Adopt its text as the
+    // new Escape baseline before processing the next edit or deletion.
+    fn refresh_edit(&mut self, notes: &Entity<[Notes; SERVERS.len()]>, cx: &mut Context<Shell>) {
+        let Some(edit) = &mut self.editing else {
+            return;
+        };
+        let Some(entry) = notes.read(cx)[edit.server].get(edit.entry) else {
+            return;
+        };
+        let seen = edit.seen.trim();
+        let expected = if seen.is_empty() {
+            edit.before.as_ref()
+        } else {
+            seen
+        };
+        if entry.text() == expected || self.field.read(cx).marked_range.is_some() {
+            return;
+        }
+        let text = SharedString::from(entry.text().to_owned());
+        edit.before = text.clone();
+        edit.seen = text.clone();
+        self.field.update(cx, |field, cx| field.restore(text, cx));
+    }
+}
+
 impl Shell {
     pub(super) fn toggle_note(&mut self, entry: EntryId, cx: &mut Context<Self>) {
         let server = self.server;
@@ -56,6 +83,7 @@ impl Shell {
         let text = SharedString::from(old.text().to_owned());
         let view = self.views.notes.get_mut(&tab).unwrap();
         view.editing = Some(Edit {
+            server: self.server,
             entry,
             before: text.clone(),
             seen: text.clone(),
@@ -69,12 +97,19 @@ impl Shell {
         cx.notify()
     }
 
+    pub(crate) fn refresh_note_editors(&mut self, cx: &mut Context<Self>) {
+        for view in self.views.notes.values_mut() {
+            view.refresh_edit(&self.notes, cx);
+        }
+    }
+
     /// Copies a committed change from the edit field to the note. While the
     /// field is blank the note keeps the text from before the edit.
     pub(super) fn sync_note(&mut self, tab: Tab, cx: &mut Context<Self>) {
         let Some(view) = self.views.notes.get_mut(&tab) else {
             return;
         };
+        view.refresh_edit(&self.notes, cx);
         let field = view.field.read(cx);
         if field.marked_range.is_some() {
             return;
@@ -89,12 +124,11 @@ impl Shell {
         } else {
             content
         };
-        let entry = edit.entry;
-        self.write_note(entry, &text, cx)
+        let (server, entry) = (edit.server, edit.entry);
+        self.write_note(server, entry, &text, cx)
     }
 
-    fn write_note(&self, entry: EntryId, text: &str, cx: &mut Context<Self>) {
-        let server = self.server;
+    fn write_note(&self, server: usize, entry: EntryId, text: &str, cx: &mut Context<Self>) {
         self.notes.update(cx, |notes, cx| {
             if notes[server].edit(entry, text) {
                 cx.notify()
@@ -140,7 +174,7 @@ impl Shell {
             // Leave a later change from another window alone.
             let notes = &self.notes.read(cx)[self.server];
             if !save && notes.get(edit.entry).is_some_and(|x| x.text() == typed) {
-                self.write_note(edit.entry, &edit.before, cx);
+                self.write_note(edit.server, edit.entry, &edit.before, cx);
             }
             self.focus_note(tab, edit.entry, w, cx);
         }

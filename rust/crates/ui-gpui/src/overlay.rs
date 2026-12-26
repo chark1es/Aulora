@@ -157,6 +157,15 @@ pub(super) struct Popup {
     last: Instant,
 }
 impl Popup {
+    pub(super) fn reset_results(&mut self) {
+        if self.menu.is_none() {
+            self.index = 0;
+            if let Some(scroll) = &self.scroll {
+                scroll.scroll_to_item(0);
+            }
+        }
+    }
+
     fn type_ahead(&mut self, key: &str, prefix: bool, items: &[Item]) {
         let n = items.len();
         if !prefix || self.prefix == key {
@@ -482,7 +491,7 @@ impl Shell {
             index: 0,
             handles: vec![],
             items: vec![],
-            scroll: None,
+            scroll: Some(ScrollHandle::new()),
             prefix: String::new(),
             last: Instant::now(),
         };
@@ -579,13 +588,13 @@ impl Shell {
             }
             _ => {}
         }
-        if let Some(p) = &self.popup
-            && let Some(handle) = p.handles.get(p.index)
-        {
+        if let Some(p) = &self.popup {
             if let Some(scroll) = &p.scroll {
                 scroll.scroll_to_item(p.index);
             }
-            w.focus(handle, cx)
+            if let Some(handle) = p.handles.get(p.index) {
+                w.focus(handle, cx)
+            }
         }
         cx.notify();
         true
@@ -594,3 +603,28 @@ impl Shell {
 mod render;
 #[cfg(test)]
 pub(crate) use render::TEST_RING;
+
+#[cfg(test)]
+#[core::prelude::v1::test]
+fn jump_scrolls_to_the_wrapped_selection_and_back_on_filtering() {
+    let (mut view, shell) = crate::tests::shell();
+    view.simulate_resize(size(px(1100.), px(540.)));
+    view.update(|w, cx| shell.update(cx, |s, cx| s.palette(false, w, cx)));
+    view.simulate_keystrokes("a up");
+    view.run_until_parked();
+    let scroll = view.read(|cx| {
+        shell
+            .read(cx)
+            .popup
+            .as_ref()
+            .unwrap()
+            .scroll
+            .clone()
+            .unwrap()
+    });
+    assert!(scroll.offset().y < px(0.));
+    assert!(scroll.offset().y + scroll.max_offset().y <= px(8.));
+    view.simulate_keystrokes("backspace");
+    view.run_until_parked();
+    assert_eq!(scroll.offset().y, px(0.));
+}

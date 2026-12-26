@@ -132,6 +132,22 @@ fn show_and_close_preserve_both_stacks() {
 }
 
 #[test]
+fn reopen_design_keeps_the_message_and_offset() {
+    let (mut v, s) = shell();
+    let top = ListOffset {
+        item_ix: 125,
+        offset_in_item: px(8.),
+    };
+    v.update(|_, cx| s.read(cx).views.timelines[&DESIGN].list.scroll_to(top));
+    v.shell_keys("ctrl-w ctrl-shift-t");
+    v.update(|_, cx| {
+        let shell = s.read(cx);
+        let tab = shell.workspace.current().active();
+        assert_eq!(shell.views.timelines[&tab].list.logical_scroll_top(), top);
+    });
+}
+
+#[test]
 fn reopen_restores_the_tab_and_history_only_on_its_own_server() {
     let (mut v, s) = shell();
     v.update(|w, cx| s.update(cx, |s, cx| s.navigate(GENERAL, w, cx)));

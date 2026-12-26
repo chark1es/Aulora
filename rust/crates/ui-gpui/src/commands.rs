@@ -8,7 +8,7 @@ pub(super) struct ClosedTab {
     index: usize,
     hidden: bool,
     history: Option<(Vec<Tab>, Vec<Tab>)>,
-    scroll: Option<ListOffset>,
+    scroll: Option<transfer::Scroll>,
 }
 
 pub(super) fn other(p: Pane) -> Pane {
@@ -126,16 +126,11 @@ impl Shell {
             self.saved_ratio = *ratio;
         }
         if remember {
-            let scroll = self
-                .views
-                .editors
-                .get(&tab)
-                .filter(|editor| editor.draft.1 == self.views.routes[&tab])
-                .and_then(|editor| editor.local_list.as_ref())
-                .and_then(|list| {
-                    let top = list.logical_scroll_top();
-                    (top.item_ix < list.item_count()).then_some(top)
-                });
+            let scroll = if self.live.is_none() {
+                self.scroll_of(tab)
+            } else {
+                None
+            };
             let closed = &mut self.views.closed[self.server];
             if closed.len() == 10 {
                 closed.remove(0);
@@ -196,10 +191,8 @@ impl Shell {
         if let Some(history) = closed.history {
             self.views.history.insert(tab, history);
         }
-        if let Some(top) = closed.scroll
-            && let Some(list) = &self.views.editors[&tab].local_list
-        {
-            list.scroll_to(top);
+        if let Some(scroll) = closed.scroll {
+            self.scroll_like(tab, scroll);
         }
         let pane = closed.pane.unwrap_or_else(|| self.workspace.focused());
         self.place_tab(tab, pane, closed.index, w, cx);
