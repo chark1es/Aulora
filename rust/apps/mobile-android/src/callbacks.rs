@@ -13,6 +13,7 @@ use std::{
     collections::HashMap,
     path::Path,
     rc::Rc,
+    time::{Duration, Instant},
 };
 
 use aulora_chat::{Chat, SessionFile};
@@ -25,7 +26,7 @@ use jni::{
 };
 
 use crate::{
-    android::{Activity, Bundle, Context, SpikeActivity, View, ViewGroup},
+    android::{Activity, Bundle, Context, SpikeActivity, View, ViewConfiguration, ViewGroup},
     edit::Edit,
     saved::{Saved, Store, Thread},
     screen::{
@@ -50,6 +51,8 @@ pub struct Session {
     pub chat: RefCell<Chat>,
     /// Belongs to the open conversation. Leaving that always ends it first.
     pub edit: RefCell<Option<Edit>>,
+    /// Until then, a tap may be the second half of a double tap on Save or Cancel.
+    guarded_until: Cell<Option<Instant>>,
     store: Store,
     pub search: RefCell<Search>,
     pub screen: Cell<jint>,
@@ -185,13 +188,17 @@ impl Session {
         views.editing(env, self, &edit)
     }
 
-    /// Does nothing without an edit, such as for the second tap of a double tap.
+    /// Does nothing without an edit, such as for a second tap that began before
+    /// the editor went away. Saving the same text is the same as Cancel.
     fn save_edit(&self, env: &mut Env) -> Result<()> {
         self.take_text(env)?;
         let edit = self.edit.borrow().clone();
         let Some(edit) = edit else {
             return Ok(());
         };
+        if edit.is_unchanged() {
+            return self.cancel_edit(env);
+        }
         if !edit.save(&mut self.chat.borrow_mut()) {
             let reason = if edit.is_blank() {
                 screen::BLANK
@@ -214,12 +221,25 @@ impl Session {
         }
     }
 
+    /// Send is now where Save was. Cancel reply, or a message, is where Cancel was.
     fn end_edit(&self, env: &mut Env, saved: bool) -> Result<()> {
         let views = self.views.borrow().clone();
-        match views {
-            Some(views) => views.edit_ended(env, saved),
-            None => Ok(()),
+        if let Some(views) = views {
+            views.edit_ended(env, saved)?;
         }
+        // The second tap starts within the first of these. Android reports it when
+        // the finger lifts, which for a tap is within the second.
+        let wait = ViewConfiguration::get_double_tap_timeout(env)?
+            + ViewConfiguration::get_long_press_timeout(env)?;
+        let wait = Duration::from_millis(wait.unsigned_abs().into());
+        self.guarded_until.set(Some(Instant::now() + wait));
+        Ok(())
+    }
+
+    fn just_ended_edit(&self) -> bool {
+        self.guarded_until
+            .get()
+            .is_some_and(|until| Instant::now() < until)
     }
 
     fn keep_editing(&self, env: &mut Env, reason: &str) -> Result<()> {
@@ -323,6 +343,7 @@ pub fn on_create<'local>(
         activity: env.new_global_ref(&activity)?,
         chat: RefCell::new(chat),
         edit: RefCell::new(edit),
+        guarded_until: Cell::default(),
         store,
         search: RefCell::default(),
         screen: Cell::new(0),
@@ -516,6 +537,11 @@ pub fn on_click<'local>(
         return Ok(());
     };
     match button.get_id(env)? {
+        // What a double tap on Save or Cancel can reach. Any of these could use up
+        // or replace the draft or reply, or open another edit.
+        SEND_BUTTON | CANCEL_BUTTON | MESSAGE_ROW | EDIT_BUTTON if session.just_ended_edit() => {
+            Ok(())
+        }
         BACK_BUTTON => session.back(env),
         SEND_BUTTON => session.send(env),
         CLEAR_BUTTON => session.clear_search(env),

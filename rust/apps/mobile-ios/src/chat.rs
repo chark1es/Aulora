@@ -65,15 +65,17 @@ struct Views {
 
 pub struct ChatIvars {
     index: usize,
-    /// The search that opened this chat, to match again after an edit.
-    query: String,
+    /// The search that opened this chat at a message, until a send. Edits match
+    /// against it again, even after one has left no matches. Never hold a
+    /// borrow across a UIKit call.
+    query: RefCell<Option<String>>,
     views: OnceCell<Views>,
     /// Table height at the last layout, to keep the newest message in view
     /// when the keyboard or composer takes space.
     table_height: Cell<CGFloat>,
-    /// The messages matching the search that opened this chat, until a send.
-    /// The current one is highlighted. Leaving the chat drops this controller,
-    /// and the matches with it. Never hold a borrow across a UIKit call.
+    /// The messages matching `query`, if any. The current one is highlighted.
+    /// Leaving the chat drops this controller, and the matches with it. Never
+    /// hold a borrow across a UIKit call.
     matches: RefCell<Option<Matches>>,
     /// The current match while layout changes should keep it in view, which
     /// ends once the reader scrolls.
@@ -163,6 +165,7 @@ define_class!(
             if !with_chat(|chat| chat.selected() == Some(self.ivars().index) && chat.send()) {
                 return;
             }
+            self.ivars().query.replace(None);
             self.ivars().matches.replace(None);
             self.ivars().held.set(None);
             self.navigationItem().setRightBarButtonItems(None);
@@ -329,7 +332,8 @@ impl ChatController {
         let message = matches.as_ref().map(Matches::current);
         let this = Self::alloc(mtm).set_ivars(ChatIvars {
             index,
-            query,
+            // A title or draft match opens the chat without a search.
+            query: RefCell::new(matches.is_some().then_some(query)),
             views: OnceCell::new(),
             table_height: Cell::new(0.),
             matches: RefCell::new(matches),
@@ -644,19 +648,22 @@ impl ChatController {
 
     /// Searches this chat again after an edit, which can add or remove a match.
     /// Stays on the current match if it still is one. Otherwise moves to the
-    /// nearest older match, or the oldest left.
+    /// nearest older match, or the oldest left. With no current match, starts at
+    /// the newest.
     fn refresh_matches(&self) {
-        let Some(old) = self.matched() else { return };
         let ivars = self.ivars();
+        let query = ivars.query.borrow().clone();
+        let Some(query) = query else { return };
+        let old = self.matched();
         // `replace_sent` checked that this conversation is the open one.
-        let mut matches = with_chat(|chat| chat.selected_matches(&ivars.query));
-        if let Some(matches) = &mut matches {
+        let mut matches = with_chat(|chat| chat.selected_matches(&query));
+        if let (Some(matches), Some(old)) = (&mut matches, old) {
             while matches.current() > old && matches.position() > 1 {
                 matches.step(false);
             }
         }
         ivars.matches.replace(matches);
-        if self.matched() != Some(old) {
+        if self.matched() != old {
             // The reader is looking at the message they edited.
             ivars.held.set(None);
         }

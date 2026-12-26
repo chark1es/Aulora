@@ -153,6 +153,12 @@ bind! { View => "android.view.View",
         fn set_visibility(visibility: jint),
     },
 }
+bind! { ViewConfiguration => "android.view.ViewConfiguration",
+    methods {
+        static fn get_double_tap_timeout() -> jint,
+        static fn get_long_press_timeout() -> jint,
+    },
+}
 bind! { ViewGroup => "android.view.ViewGroup",
     is_instance_of = { View },
     methods {

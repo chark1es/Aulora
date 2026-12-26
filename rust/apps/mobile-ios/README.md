@@ -109,9 +109,10 @@ On other systems the binary only prints a pointer to this file, which keeps
   the next visit to the background.
 - **After an edit**, the message and the list's previews and search results update. In a
   chat opened from a message match, the matches are searched again, so the highlight,
-  count and arrows can change or go away. Quotes that other messages or a pending reply
+  count and arrows can change, go away or come back. That search lasts until you send or
+  leave, even while nothing matches it. Quotes that other messages or a pending reply
   already copied keep the old wording.
-- **Long messages** open whole. A sent reply can be over the 4,000-unit limit once its
+- **Long messages** open whole. A sent reply can be over 4,000 UTF-16 units once its
   quote is added, so its limit when editing is its original length.
 - **Colors** are chosen by role, such as `color(|p| p.text)`. UIKit picks the
   palette from `aulora-tokens` and updates the views itself. A `CGColor` doesn't
@@ -232,15 +233,20 @@ Nothing here has an automated UI test. In the simulator, check that:
     cancel. The draft and the reply stay both times, and in every other chat. With the
     draft half composed in Japanese or Chinese, choosing Edit keeps the composed text.
 39. Edit a sent reply. Its quote line is there and can be changed. Then paste 4,000
-    characters into the composer, send them as a reply and edit that. Nothing is cut
-    off when it opens. Replace a character in the middle and save, and the end of the
-    message is still there. It can't be made longer than it was.
+    plain letters, which are 4,000 UTF-16 units, into the composer, send them as a reply
+    and edit that. Nothing is cut off when it opens. Replace a character in the middle
+    and save, and the end of the message is still there. It can't be made longer than it
+    was.
 40. Edit with Japanese or Chinese text half composed and choose Save. All of it is saved.
 41. Edit the newest message and go back. The list shows the new text, unless the chat has
     a draft. Search finds the new words and no longer finds the old ones.
 42. Open a chat from a search with several matches and edit the highlighted message so it
-    no longer matches. The highlight moves to another match and the count goes down. With
-    a single match, the highlight goes away. An edit that still matches keeps its place.
+    no longer matches. The highlight moves to another match and the count goes down. Edit
+    it back: the count goes up and the highlight stays where it is. An edit that still
+    matches keeps its place. Then edit the matches away one by one until there is no
+    highlight, count or arrows, and edit one back: its highlight returns. Edit a second
+    one back, and the count and arrows return. Send a message, then edit one to match:
+    nothing is highlighted. The same goes for a chat opened from a title or draft match.
 43. Save an edit, go to the Home Screen, close the app from the app switcher and open it.
     The edited text is there.
 44. In VoiceOver, swipe up or down on a message you sent to reach Edit. The sheet reads

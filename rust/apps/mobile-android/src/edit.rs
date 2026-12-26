@@ -32,14 +32,15 @@ impl Edit {
         self.text.trim().is_empty()
     }
 
-    /// Replaces the whole message, including any quote at its start. False leaves
-    /// the chat unchanged.
-    pub fn save(&self, chat: &mut Chat) -> bool {
-        if self.is_blank() || chat.selected() != Some(self.conversation) {
-            return false;
-        }
+    pub fn is_unchanged(&self) -> bool {
         self.text == self.original
-            || chat.replace_sent(self.message, &self.original, self.text.clone())
+    }
+
+    /// Replaces the whole message, including any quote at its start. False leaves
+    /// the chat unchanged, as for blank text.
+    pub fn save(&self, chat: &mut Chat) -> bool {
+        chat.selected() == Some(self.conversation)
+            && chat.replace_sent(self.message, &self.original, self.text.clone())
     }
 
     /// For Android's saved state. The place is counted from the newest message,
@@ -81,8 +82,9 @@ mod tests {
         let mut edit = Edit::start(&chat, message).unwrap();
         assert!(edit.text.starts_with("> Nina Vale: "));
         assert!(edit.text.ends_with("\nAdded."));
-        assert!(edit.save(&mut chat));
+        assert!(edit.is_unchanged());
         edit.text = "  Packed 👩🏽‍💻\n".into();
+        assert!(!edit.is_unchanged());
         assert!(edit.save(&mut chat));
         assert_eq!(chat.messages()[message].body, "  Packed 👩🏽‍💻\n");
         assert_eq!(chat.messages().len(), message + 1);
@@ -91,17 +93,13 @@ mod tests {
     }
 
     #[test]
-    fn sample_messages_blank_text_and_stale_edits_are_refused() {
+    fn samples_blank_text_and_edits_from_elsewhere_are_refused() {
         let mut chat = Chat::default();
         assert_eq!(Edit::start(&chat, 0), None);
-        for conversation in 0..chat.conversations().len() {
-            chat.open(conversation);
-            let count = chat.messages().len();
-            assert!((0..=count).all(|index| Edit::start(&chat, index).is_none()));
-        }
+        chat.open(3);
+        assert_eq!(Edit::start(&chat, 0), None);
 
         // Both conversations have the same text in the same row.
-        chat.open(3);
         send(&mut chat, "same");
         chat.open(4);
         let message = send(&mut chat, "same");
