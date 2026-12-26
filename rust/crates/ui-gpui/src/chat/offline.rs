@@ -17,7 +17,12 @@ pub(super) fn message_actions(
 ) -> [Control; 2] {
     let original = body.clone();
     [
-        strip_control(colors, id("Reply"), "Reply", "reply").on_click(move |_, w, cx| {
+        strip_control(colors, id("Reply"), "Reply", "reply").on_click(move |e, w, cx| {
+            // Closing an edit can move this under the second click of a
+            // double click, which would replace the pending reply.
+            if e.click_count() > 1 {
+                return;
+            }
             let _ = shell.update(cx, |s, cx| {
                 let quote = aulora_chat::Message {
                     author,

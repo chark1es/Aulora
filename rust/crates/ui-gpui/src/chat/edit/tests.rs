@@ -18,6 +18,20 @@ fn sent(s: &mut Shell, cx: &mut Context<Shell>) -> (Tab, drafts::DraftKey, usize
     (tab, key, s.views.local_history[&key].messages().len() - 1)
 }
 
+/// Where focus goes when an edit of the last message closes.
+fn closed_focus(s: &Shell, tab: Tab) -> String {
+    if s.views.routes[&tab] == DESIGN {
+        s.views.timelines[&tab]
+            .rows
+            .last()
+            .unwrap()
+            .base
+            .to_string()
+    } else {
+        view_id(tab, "local-history").to_string()
+    }
+}
+
 fn body(s: &Shell, key: drafts::DraftKey, index: usize) -> &str {
     &s.views.local_history[&key].messages()[index].body
 }
@@ -46,10 +60,16 @@ fn every_conversation_edits_its_sent_message_from_the_keyboard() {
         press(&mut v, "enter");
         assert_eq!(focused(&mut v), view_id(tab, "composer.edit").to_string());
         type_text(&mut v, "x");
+        // A held Enter repeats without a release. X11 reports each repeat as
+        // a new press. Then it is pressed again.
+        v.simulate_keystrokes("enter enter enter");
         press(&mut v, "enter");
-        assert_eq!(focused(&mut v), view_id(tab, "composer").to_string());
+        press(&mut v, "enter");
+        let target = v.update(|_, cx| closed_focus(shell.read(cx), tab));
+        assert_eq!(focused(&mut v), target);
         v.update(|_, cx| {
             let s = shell.read(cx);
+            assert_eq!(s.views.local_history[&key].messages().len(), index + 1);
             assert_eq!(body(s, key, index), "> Theo Park: Maps\nSent herex");
             assert!(s.views.edits.is_empty());
             assert_eq!(s.editor(tab).read(cx).content, "Draft");
@@ -117,12 +137,43 @@ fn blank_text_is_refused_and_escape_keeps_the_message() {
         .unwrap();
     assert_eq!(save["aria"]["role_description"], "disabled");
     press(&mut v, "escape");
-    assert_eq!(focused(&mut v), view_id(tab, "composer").to_string());
+    let target = v.update(|_, cx| closed_focus(shell.read(cx), tab));
+    assert_eq!(focused(&mut v), target);
     v.update(|_, cx| {
         let s = shell.read(cx);
         assert!(s.views.edits.is_empty());
         assert_eq!(body(s, key, index), "> Theo Park: Maps\nSent here");
     });
+}
+
+#[test]
+fn saving_without_a_change_closes_silently() {
+    for route in [GENERAL, DESIGN] {
+        let (mut v, shell) = shell();
+        let (tab, key, index) = v.update(|w, cx| {
+            shell.update(cx, |s, cx| {
+                s.navigate(route, w, cx);
+                let (tab, key, index) = sent(s, cx);
+                s.start_edit(tab, key, index, w, cx);
+                (tab, key, index)
+            })
+        });
+        v.run_until_parked();
+        v.simulate_keystrokes("enter enter");
+        press(&mut v, "enter");
+        let target = v.update(|_, cx| closed_focus(shell.read(cx), tab));
+        assert_eq!(focused(&mut v), target);
+        v.update(|_, cx| {
+            let s = shell.read(cx);
+            assert!(s.views.edits.is_empty());
+            // Still the send's announcement.
+            assert_eq!(s.feedback.announcement, "Message added");
+            let history = &s.views.local_history[&key];
+            assert_eq!((history.edits(), history.messages().len()), (0, index + 1));
+            assert_eq!(s.editor(tab).read(cx).content, "Draft");
+            assert_eq!(s.views.replies[&key], "> Liv Chen: Next\n");
+        });
+    }
 }
 
 #[test]

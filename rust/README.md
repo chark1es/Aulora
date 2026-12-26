@@ -74,8 +74,9 @@ Use `--timings` on a build to see which dependencies take time.
   press Enter or Send. Hover or tab to a message to reply or copy it.
   Choose the pencil on a message you sent locally. You can change the
   quote separately or clear it to remove it. Enter saves and Escape
-  cancels while you're editing. Your draft and pending reply stay in the
-  composer. Saving updates the message across windows on the same server.
+  cancels while you're editing. Either way, focus returns to the edited row
+  in Design or the message list in other chats. Your draft and pending reply
+  stay in the composer. Saving updates the message across windows on the same server.
   If another window changed it first, copy your edit before cancelling
   and reopening the message.
   Reply shows a preview above the draft. Cancel keeps the text. Sending

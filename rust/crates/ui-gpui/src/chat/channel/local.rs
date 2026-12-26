@@ -330,7 +330,24 @@ fn a_pointer_replies_and_copies_from_the_top_right_of_a_row() {
     v.run_until_parked();
     let copied = v.read_from_clipboard().and_then(|item| item.text());
     assert_eq!(copied.as_deref(), Some("Row 18"));
-    v.simulate_click(copy - point(s(7), px(0.)), Modifiers::default());
+    let reply = copy - point(s(7), px(0.));
+    // The second click of a double click that began on something else.
+    v.simulate_event(MouseDownEvent {
+        button: MouseButton::Left,
+        position: reply,
+        modifiers: Modifiers::default(),
+        click_count: 2,
+        first_mouse: false,
+    });
+    v.simulate_event(MouseUpEvent {
+        button: MouseButton::Left,
+        position: reply,
+        modifiers: Modifiers::default(),
+        click_count: 2,
+    });
+    v.run_until_parked();
+    v.update(|_, cx| assert!(shell.read(cx).views.replies.is_empty()));
+    v.simulate_click(reply, Modifiers::default());
     v.run_until_parked();
     v.update(|w, cx| {
         let s = shell.read(cx);

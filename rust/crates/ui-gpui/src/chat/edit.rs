@@ -186,6 +186,9 @@ impl Shell {
         cx.notify();
     }
 
+    /// Focus goes to the edited Design row, or to the list of a local
+    /// conversation. Enter does nothing on either. In the composer, a held or
+    /// second Enter would send the draft.
     fn close_edit(
         &mut self,
         tab: Tab,
@@ -193,13 +196,30 @@ impl Shell {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.views.edits.remove(&(tab, key));
-        w.focus(&self.editor(tab).focus_handle(cx), cx);
+        let Some(edit) = self.views.edits.remove(&(tab, key)) else {
+            return;
+        };
         cx.notify();
+        // The tab may show another conversation by now.
+        if self.views.editors.get(&tab).is_none_or(|e| e.draft != key) {
+            return;
+        }
+        let target = if key.1 == DESIGN {
+            let view = &self.views.timelines[&tab];
+            let index = self.messages.len() + edit.index;
+            view.list.scroll_to_reveal_item(index);
+            view.rows.get(index).map(|row| &row.focus)
+        } else {
+            self.views.previews.get(&tab)
+        };
+        if let Some(target) = target {
+            w.focus(target, cx);
+        }
     }
 
     /// Replaces the message unless it has changed since the edit began. A
-    /// refused edit stays open with its text.
+    /// refused edit stays open with its text. Without a change there is
+    /// nothing to save, so the edit just closes.
     pub(crate) fn save_edit(
         &mut self,
         tab: Tab,
@@ -214,6 +234,9 @@ impl Shell {
             return;
         }
         let (index, before, body) = (edit.index, edit.before.clone(), edit.body(cx));
+        if body == *before {
+            return self.close_edit(tab, key, w, cx);
+        }
         let saved = if let Some(group) = self.shared_chat.clone() {
             // The group has the latest text, even before this window sees it.
             let saved = group.update(cx, |shared, cx| shared.edit(key, index, &before, body, cx));
@@ -260,17 +283,37 @@ impl Shell {
         cx.stop_propagation()
     }
 
+    fn edit_status(&self, tab: Tab, stale: bool) -> Control {
+        let colors = self.colors();
+        let (status, color) = if stale {
+            (
+                "This message has changed. Cancel, then edit it again.",
+                colors.text,
+            )
+        } else {
+            ("Editing message", colors.text_muted)
+        };
+        div()
+            .id("edit-status")
+            .stable(view_id(tab, "edit-status"))
+            .role(Role::Status)
+            // VoiceOver reads the value, others the label.
+            .aria_label(status)
+            .aria_value(status)
+            .a11y_synthetic_children(|b| b.parent_node().set_live(accesskit::Live::Polite))
+            .flex_1()
+            .min_w_0()
+            .text_size(fs(FontSize::Tiny))
+            .text_color(c(color))
+            .child(status)
+    }
+
     pub(super) fn edit_panel(&self, tab: Tab, w: &Window, cx: &Context<Self>) -> Option<Control> {
         let key = self.views.editors.get(&tab)?.draft;
         let edit = self.views.edits.get(&(tab, key))?;
         let colors = self.colors();
         let current = self.views.local_history[&key].messages().get(edit.index);
         let stale = current.is_none_or(|message| *message.body != *edit.before);
-        let status = if stale {
-            "This message has changed. Cancel, then edit it again."
-        } else {
-            "Editing message"
-        };
         let focused = edit.fields().any(|f| f.focus_handle(cx).is_focused(w));
         let save = view_id(tab, "Save edit");
         Some(
@@ -293,27 +336,7 @@ impl Shell {
                 .child(
                     row()
                         .gap_1()
-                        .child(
-                            div()
-                                .id("edit-status")
-                                .stable(view_id(tab, "edit-status"))
-                                .role(Role::Status)
-                                // VoiceOver reads the value, others the label.
-                                .aria_label(status)
-                                .aria_value(status)
-                                .a11y_synthetic_children(|b| {
-                                    b.parent_node().set_live(accesskit::Live::Polite)
-                                })
-                                .flex_1()
-                                .min_w_0()
-                                .text_size(fs(FontSize::Tiny))
-                                .text_color(c(if stale {
-                                    colors.text
-                                } else {
-                                    colors.text_muted
-                                }))
-                                .child(status),
-                        )
+                        .child(self.edit_status(tab, stale))
                         .child(
                             button(colors, "Cancel edit", "x")
                                 .stable(view_id(tab, "Cancel edit"))

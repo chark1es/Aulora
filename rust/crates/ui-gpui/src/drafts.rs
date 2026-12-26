@@ -556,21 +556,17 @@ mod tests {
         assert_eq!(windows.len(), 2);
         for route in [GENERAL, DESIGN] {
             let key = (0, route);
-            cx.update(|cx| {
+            let index = cx.update(|cx| {
                 first.update(cx, |s, cx| {
-                    s.editor(route)
-                        .update(cx, |f, cx| f.restore("Old map".into(), cx));
+                    let field = s.editor(route).clone();
+                    field.update(cx, |f, cx| f.restore("Old map".into(), cx));
                     s.send_message(route, cx);
-                    s.editor(route)
-                        .update(cx, |f, cx| f.restore("Draft".into(), cx));
+                    field.update(cx, |f, cx| f.restore("Draft".into(), cx));
                     s.set_reply(route, Some("> Theo Park: The loop\n".into()), cx);
+                    s.views.local_history[&key].messages().len() - 1
                 })
             });
             cx.run_until_parked();
-            let index = cx.read(|cx| {
-                let views = &second.read(cx).views;
-                views.local_history[&key].messages().len() - 1
-            });
             for (window, text) in windows.iter().zip(["New map", "Stale map"]) {
                 window
                     .update(cx, |s, w, cx| {
@@ -606,16 +602,11 @@ mod tests {
                 });
             }
             // The refused text is still there to copy.
-            let open = |window: &WindowHandle<Shell>, cx: &mut TestAppContext| {
-                window
-                    .update(cx, |s, _, cx| {
-                        let field = s.edit_fields(route).last();
-                        field.map(|f| f.read(cx).content.to_string())
-                    })
-                    .unwrap()
-            };
-            assert_eq!(open(&windows[0], cx), None);
-            assert_eq!(open(&windows[1], cx).as_deref(), Some("Stale map"));
+            cx.read(|cx| {
+                assert!(first.read(cx).edit_fields(route).next().is_none());
+                let field = second.read(cx).edit_fields(route).last().unwrap();
+                assert_eq!(field.read(cx).content, "Stale map");
+            });
         }
     }
 
