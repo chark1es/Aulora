@@ -238,6 +238,8 @@ jobs:
     if: github.event_name == 'pull_request' && github.event.number == 161
     runs-on: ubuntu-22.04
     timeout-minutes: 150
+    env:
+      RUSTUP_TOOLCHAIN: "1.100.0"
     defaults:
       run:
         working-directory: rust
@@ -252,9 +254,13 @@ jobs:
           python-version: "3.12"
       - name: Prepare the isolated runner
         run: |
+          export RUSTUP_HOME="$RUNNER_TEMP/series-rustup"
+          echo "RUSTUP_HOME=$RUSTUP_HOME" >> "$GITHUB_ENV"
           sudo apt-get update
           sudo apt-get install -y build-essential pkg-config libfontconfig-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwayland-dev xvfb xauth mesa-vulkan-drivers dbus-daemon postgresql-client x11-utils
-          rustup toolchain install 1.100.0 --profile minimal
+          rustup toolchain install 1.100.0 --profile minimal --component clippy,rustfmt
+          cargo --version
+          rustc -Vv
           python -m pip install -r m0b/requirements.txt
           docker pull postgres:17.11
           if [[ ! -d /tmp/.X11-unix ]]; then sudo install -d -m 1777 /tmp/.X11-unix; fi
