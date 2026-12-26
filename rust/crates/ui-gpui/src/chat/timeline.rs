@@ -75,11 +75,15 @@ impl Row {
         Self {
             focus: cx.focus_handle().tab_stop(true),
             more: Opener::new(cx),
-            label: format!("{}, {}. {}", PEOPLE[msg.author].1, msg.time, msg.body).into(),
+            label: Self::label(msg),
             timestamp: timestamp.into(),
             base: base.into(),
             ids,
         }
+    }
+
+    fn label(msg: &Message) -> SharedString {
+        format!("{}, {}. {}", PEOPLE[msg.author].1, msg.time, msg.body).into()
     }
 
     pub(super) fn id(&self, name: &str) -> SharedString {
@@ -123,6 +127,11 @@ impl Timeline {
         self.list
             .splice_focusable(index..index, [Some(row.focus.clone())]);
         self.rows.insert(index, row);
+    }
+    /// Follow an edited message. Its row keeps its focus and place.
+    pub(super) fn update(&mut self, index: usize, msg: &Message) {
+        self.rows[index].label = Row::label(msg);
+        self.list.remeasure_items(index..index + 1);
     }
 }
 

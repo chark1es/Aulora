@@ -1,6 +1,8 @@
 use super::*;
 
 mod channel;
+mod edit;
+pub(super) use edit::{Edit, Unfinished};
 mod offline;
 pub(super) use offline::Reactions;
 mod live;
@@ -225,11 +227,25 @@ impl Shell {
             .or_else(|| self.design_tail[self.server].get(index - self.messages.len()))
     }
 
-    /// All Design views render the same sample history. Append only the
-    /// server's new local rows, including to tabs in inactive workspaces.
-    pub(super) fn sync_design(&mut self, server: usize, cx: &App) {
+    /// All Design views render the same sample history. Update only the
+    /// server's edited and new local rows, including in inactive workspaces.
+    pub(super) fn sync_design(&mut self, server: usize, edited: bool, cx: &App) {
         let tail = &mut self.design_tail[server];
         let history = &self.views.local_history[&(server, DESIGN)];
+        // Sends only append, so compare the older rows just for an edit.
+        let shown = if edited { tail.len() } else { 0 };
+        let rows = tail.iter_mut().zip(history.messages()).take(shown);
+        for (index, (row, sent)) in rows.enumerate() {
+            if *row.body == *sent.body {
+                continue;
+            }
+            row.body = sent.body.clone().into();
+            for timeline in self.views.timelines.values_mut() {
+                if timeline.server == server {
+                    timeline.update(self.messages.len() + index, row);
+                }
+            }
+        }
         for sent in history.messages().iter().skip(tail.len()) {
             let row = Message {
                 // 1000 and 1001 are reserved for the reader diagnostics.

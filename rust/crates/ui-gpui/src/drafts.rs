@@ -55,6 +55,23 @@ impl SharedChat {
         }
         sent
     }
+
+    /// Replace a sent message, unless it no longer reads `expected`.
+    pub(super) fn edit(
+        &mut self,
+        key: DraftKey,
+        index: usize,
+        expected: &str,
+        body: String,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let history = self.histories.get_mut(&key);
+        let edited = history.is_some_and(|h| h.replace_sent(index, expected, body));
+        if edited {
+            cx.notify()
+        }
+        edited
+    }
 }
 
 pub(super) struct Editor {
@@ -112,18 +129,18 @@ impl Shell {
             .filter(|(key, value)| self.views.drafts.get(*key) != Some(*value))
             .map(|(key, value)| (*key, value.clone()))
             .collect();
-        // Histories only grow, so the length identifies a new message.
         let mut histories = Vec::new();
         for (&key, history) in &shared.histories {
             if let Some(old) = self.views.local_history.get_mut(&key) {
-                if old.messages().len() == history.messages().len() {
+                let edits = old.edits();
+                if !old.catch_up(history) {
                     continue;
                 }
-                old.catch_up(history);
+                histories.push((key, edits != old.edits()));
             } else {
                 self.views.local_history.insert(key, history.clone());
+                histories.push((key, true));
             }
-            histories.push(key);
         }
         if self.views.replies != shared.replies {
             self.views.replies.clone_from(&shared.replies);
@@ -133,8 +150,8 @@ impl Shell {
         for (key, value) in drafts {
             self.apply_draft(key, value, cx);
         }
-        for key in histories {
-            self.sync_lists(key, cx);
+        for (key, edited) in histories {
+            self.sync_lists(key, edited, cx);
         }
         cx.notify()
     }
@@ -165,18 +182,28 @@ impl Shell {
         cx.notify();
     }
 
-    /// Match every list of this conversation to its history. Appended rows
-    /// leave each view's scroll position alone.
-    pub(super) fn sync_lists(&mut self, key: DraftKey, cx: &App) {
+    /// Match every list of this conversation to its history. Appended and
+    /// edited rows leave each view's scroll position alone. Without `edited`,
+    /// this only looks at the new rows.
+    pub(super) fn sync_lists(&mut self, key: DraftKey, edited: bool, cx: &App) {
         self.lookup.dirty = true;
+        if edited {
+            for find in self.views.finds.values_mut() {
+                find.dirty = true;
+            }
+        }
         if key.1 == DESIGN {
-            self.sync_design(key.0, cx);
+            self.sync_design(key.0, edited, cx);
             return;
         }
         let count = self.views.local_history[&key].messages().len();
         for editor in self.views.editors.values().filter(|e| e.draft == key) {
             if let Some(list) = &editor.local_list {
                 let old = list.item_count();
+                if edited {
+                    // An edited row can wrap differently.
+                    list.remeasure_items(0..old.min(count));
+                }
                 if old != count {
                     list.splice(old.min(count)..old, count.saturating_sub(old));
                 }
@@ -515,6 +542,81 @@ mod tests {
         cx.run_until_parked();
         assert!(bodies(cx, &first).ends_with(&["one".into(), "two".into()]));
         assert_eq!(bodies(cx, &first), bodies(cx, &second));
+    }
+
+    #[test]
+    fn edits_reach_other_windows_and_a_stale_one_is_refused() {
+        let (mut v, first, second) = pair();
+        let cx = &mut v.cx;
+        let windows: Vec<_> = cx
+            .windows()
+            .into_iter()
+            .filter_map(|window| window.downcast::<Shell>())
+            .collect();
+        assert_eq!(windows.len(), 2);
+        for route in [GENERAL, DESIGN] {
+            let key = (0, route);
+            cx.update(|cx| {
+                first.update(cx, |s, cx| {
+                    s.editor(route)
+                        .update(cx, |f, cx| f.restore("Old map".into(), cx));
+                    s.send_message(route, cx);
+                    s.editor(route)
+                        .update(cx, |f, cx| f.restore("Draft".into(), cx));
+                    s.set_reply(route, Some("> Theo Park: The loop\n".into()), cx);
+                })
+            });
+            cx.run_until_parked();
+            let index = cx.read(|cx| {
+                let views = &second.read(cx).views;
+                views.local_history[&key].messages().len() - 1
+            });
+            for (window, text) in windows.iter().zip(["New map", "Stale map"]) {
+                window
+                    .update(cx, |s, w, cx| {
+                        s.start_edit(route, key, index, w, cx);
+                        let field = s.edit_fields(route).last().unwrap().clone();
+                        field.update(cx, |f, cx| f.restore(text.into(), cx));
+                    })
+                    .unwrap();
+            }
+            // Both save in one update, before either sees the other's.
+            cx.update(|cx| {
+                for window in &windows {
+                    window
+                        .update(cx, |s, w, cx| s.save_edit(route, key, w, cx))
+                        .unwrap();
+                }
+            });
+            cx.run_until_parked();
+            for shell in [&first, &second] {
+                cx.read(|cx| {
+                    let s = shell.read(cx);
+                    let messages = s.views.local_history[&key].messages();
+                    assert_eq!(messages.len(), index + 1);
+                    assert_eq!(messages[index].body, "New map");
+                    if route == DESIGN {
+                        let row = s.messages.len() + index;
+                        assert_eq!(s.design_message(row).unwrap().body, "New map");
+                    }
+                    assert!(s.message_matches(route, "old map").is_none());
+                    assert!(s.message_matches(route, "new map").is_some());
+                    assert_eq!(s.editor(route).read(cx).content, "Draft");
+                    assert!(s.views.replies.contains_key(&key));
+                });
+            }
+            // The refused text is still there to copy.
+            let open = |window: &WindowHandle<Shell>, cx: &mut TestAppContext| {
+                window
+                    .update(cx, |s, _, cx| {
+                        let field = s.edit_fields(route).last();
+                        field.map(|f| f.read(cx).content.to_string())
+                    })
+                    .unwrap()
+            };
+            assert_eq!(open(&windows[0], cx), None);
+            assert_eq!(open(&windows[1], cx).as_deref(), Some("Stale map"));
+        }
     }
 
     #[test]

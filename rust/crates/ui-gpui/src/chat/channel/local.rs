@@ -41,7 +41,7 @@ impl Shell {
             if !history.send(&mut draft) {
                 return;
             }
-            self.sync_lists(key, cx);
+            self.sync_lists(key, false, cx);
         }
         if let Some(list) = &self.views.editors[&tab].local_list {
             list.scroll_to_end();
@@ -123,7 +123,7 @@ impl Shell {
                 list(state.clone(), move |index, w, cx| {
                     let focus = w
                         .use_keyed_state(("local-actions", index), cx, |_, cx| {
-                            [(); 2].map(|()| cx.focus_handle().tab_stop(true))
+                            [(); 3].map(|()| cx.focus_handle().tab_stop(true))
                         })
                         .read(cx)
                         .clone();
@@ -144,12 +144,12 @@ impl Shell {
             .into_any_element()
     }
 
-    /// `focus` holds the handles of Reply and Copy message.
+    /// `focus` holds the handles of Edit message, Reply and Copy message.
     fn local_message(
         &self,
         tab: Tab,
         index: usize,
-        focus: &[FocusHandle; 2],
+        focus: &[FocusHandle; 3],
         shell: WeakEntity<Self>,
         focused: bool,
     ) -> Control {
@@ -158,13 +158,20 @@ impl Shell {
         let author = messages[index].author;
         let body: SharedString = messages[index].body.clone().into();
         let base = format!("{}.{index}", view_id(tab, "local-message"));
+        let edit = self.edit_action(
+            tab,
+            index,
+            shell.clone(),
+            format!("{base}.Edit message").into(),
+        );
         let [reply, copy] =
             offline::message_actions(colors, tab, shell, author, body.clone(), |name| {
                 format!("{base}.{name}").into()
             });
         let strip = actions(colors, false)
-            .child(reply.track_focus(&focus[0]))
-            .child(copy.track_focus(&focus[1]));
+            .children(edit.map(|edit| edit.track_focus(&focus[0])))
+            .child(reply.track_focus(&focus[1]))
+            .child(copy.track_focus(&focus[2]));
         div()
             .flex()
             .id(("local-message", index))
@@ -275,8 +282,9 @@ fn every_local_conversation_replies_to_and_copies_sample_and_sent_rows() {
         assert!(rows.len() > 1, "{route:?} has a sample row and a sent row");
         for (index, message) in rows.iter().enumerate() {
             let id = format!("{}.{index}", view_id(tab, "local-message"));
-            // Each row after this one has two stops.
-            for _ in 0..=2 * (rows.len() - 1 - index) {
+            // Each row after this one has two stops, and the sent row a third.
+            let later = rows.len() - 1 - index;
+            for _ in 0..=2 * later + usize::from(later > 0) {
                 v.simulate_keystrokes("shift-tab");
             }
             assert_eq!(focused(&mut v), format!("{id}.Copy message"));

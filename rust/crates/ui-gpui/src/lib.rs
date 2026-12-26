@@ -189,6 +189,7 @@ struct Views {
     drafts: HashMap<drafts::DraftKey, SharedString>,
     replies: HashMap<drafts::DraftKey, SharedString>,
     local_history: HashMap<drafts::DraftKey, aulora_chat::History>,
+    edits: HashMap<(Tab, drafts::DraftKey), chat::Edit>,
     papers: HashMap<Tab, document::Paper>,
     history: HashMap<Tab, (Vec<Tab>, Vec<Tab>)>,
     closed: [Vec<commands::ClosedTab>; SERVERS.len()],

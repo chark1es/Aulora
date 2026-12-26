@@ -160,3 +160,34 @@ fn calendar_search_does_not_change_the_date_of_a_pending_event() {
         assert_eq!(found.day, entry.date);
     });
 }
+
+#[test]
+fn find_and_search_follow_an_edited_message() {
+    for route in [GENERAL, DESIGN] {
+        let (mut v, shell) = shell();
+        v.update(|w, cx| shell.update(cx, |s, cx| s.navigate(route, w, cx)));
+        keys(&mut v, "z e b r a enter ctrl-f z e b r a");
+        let tab = v.update(|_, cx| shell.read(cx).workspace.current().active());
+        assert_eq!(position(&mut v, &shell, tab).2, 1);
+        for (text, count) in [("Stripes", 0), ("Zebra zebra", 1)] {
+            v.update(|w, cx| {
+                shell.update(cx, |s, cx| {
+                    let key = (0, route);
+                    let index = s.views.local_history[&key].messages().len() - 1;
+                    s.start_edit(tab, key, index, w, cx);
+                    let field = s.edit_fields(tab).last().unwrap().clone();
+                    field.update(cx, |f, cx| f.restore(text.into(), cx));
+                    s.save_edit(tab, key, w, cx);
+                })
+            });
+            v.run_until_parked();
+            v.update(|_, cx| {
+                let s = shell.read(cx);
+                let found = s.views.finds[&tab].matches.as_ref();
+                assert_eq!(found.map_or(0, Matches::len), count);
+                let result = s.conversation_result(route, "zebra");
+                assert_eq!(result.map_or(0, |row| row.matches), count);
+            });
+        }
+    }
+}

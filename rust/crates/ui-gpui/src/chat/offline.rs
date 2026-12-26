@@ -41,14 +41,21 @@ impl Shell {
         let colors = self.colors();
         let shell = self.views.timelines[&tab].shell.clone();
         let msg = self.design_message(index).unwrap();
-        actions(colors, msg.id == 997).children(message_actions(
-            colors,
-            tab,
-            shell,
-            PEOPLE[msg.author].1,
-            msg.body.clone(),
-            |name| info.id(name),
-        ))
+        // Sent rows follow the fixture, which their history leaves out.
+        let edit = index.checked_sub(self.messages.len()).and_then(|sent| {
+            let id = format!("{}.Edit message", info.base);
+            self.edit_action(tab, sent, shell.clone(), id.into())
+        });
+        actions(colors, msg.id == 997)
+            .children(edit)
+            .children(message_actions(
+                colors,
+                tab,
+                shell,
+                PEOPLE[msg.author].1,
+                msg.body.clone(),
+                |name| info.id(name),
+            ))
     }
 
     pub(super) fn reaction_buttons(&self, msg: &Message, info: &Row, cx: &App) -> Div {

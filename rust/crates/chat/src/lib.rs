@@ -134,6 +134,12 @@ impl History {
         &self.messages
     }
 
+    /// How many edits this copy includes. If `catch_up` leaves it alone, rows
+    /// were only appended.
+    pub fn edits(&self) -> u64 {
+        self.edits
+    }
+
     /// Update a window's copy from the shared history it was cloned from, and
     /// return whether any row changed. Rows are only appended or edited in
     /// place, so existing rows are compared only after an edit. Make every

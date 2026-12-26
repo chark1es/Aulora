@@ -19,6 +19,8 @@ pub(crate) enum Form {
         defaults: (SharedString, usize, bool),
         fields: [SharedString; 4],
     },
+    /// Message edits, also in conversations the tab has left.
+    Messages(Vec<(drafts::DraftKey, chat::Unfinished)>),
 }
 
 impl Shell {
@@ -28,6 +30,7 @@ impl Shell {
             .get(&tab)
             .map(|e| &e.field)
             .into_iter()
+            .chain(self.edit_fields(tab))
             .chain(
                 self.views
                     .boards
@@ -80,7 +83,13 @@ impl Shell {
                     fields: v.fields().map(text),
                 }
             }
-            _ => return None,
+            _ => {
+                let edits = self.unfinished_edits(tab, cx);
+                if edits.is_empty() {
+                    return None;
+                }
+                Form::Messages(edits)
+            }
         })
     }
 
@@ -126,6 +135,12 @@ impl Shell {
                 v.defaults = defaults.clone();
                 for (field, text) in v.fields().into_iter().zip(fields) {
                     fill(field, text);
+                }
+            }
+            Form::Messages(edits) => {
+                for (key, unfinished) in edits {
+                    let edit = chat::Edit::new(tab, unfinished.clone(), cx);
+                    self.views.edits.insert((tab, *key), edit);
                 }
             }
         }

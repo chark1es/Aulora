@@ -2,6 +2,28 @@ use super::*;
 
 mod local;
 
+/// The box around the composer, and around an edit above it.
+pub(super) fn composer_frame(colors: Colors, id: &'static str, focused: bool) -> Control {
+    col()
+        .id(id)
+        .flex_none()
+        .mx_6()
+        .mb_4()
+        .pl_4()
+        .pr_3()
+        .py_2()
+        .gap_2()
+        .bg(c(colors.surface_2))
+        .rounded(s(2))
+        .border_1()
+        .border_color(c(colors.control))
+        .when(focused, |x| {
+            x.border_color(c(colors.focus)).shadow(vec![
+                BoxShadow::new(px(0.), px(0.), c(colors.focus).into()).spread_radius(px(1.)),
+            ])
+        })
+}
+
 impl Shell {
     fn directory_toggle(&self, tab: Tab, dock: bool, cx: &Context<Self>) -> Control {
         let colors = self.colors();
@@ -104,24 +126,7 @@ impl Shell {
         let colors = self.colors();
         let input = self.editor(tab);
         let handle = input.focus_handle(cx);
-        col()
-            .id("composer")
-            .flex_none()
-            .mx_6()
-            .mb_4()
-            .pl_4()
-            .pr_3()
-            .py_2()
-            .gap_2()
-            .bg(c(colors.surface_2))
-            .rounded(s(2))
-            .border_1()
-            .border_color(c(colors.control))
-            .when(handle.is_focused(w), |x| {
-                x.border_color(c(colors.focus)).shadow(vec![
-                    BoxShadow::new(px(0.), px(0.), c(colors.focus).into()).spread_radius(px(1.)),
-                ])
-            })
+        composer_frame(colors, "composer", handle.is_focused(w))
             .on_mouse_down(MouseButton::Left, move |_, w, cx| w.focus(&handle, cx))
             .when(self.can_send(tab), |x| {
                 x.on_key_down(cx.listener(move |this, e: &KeyDownEvent, w, cx| {
@@ -211,6 +216,7 @@ impl Shell {
             return chat
                 .children(self.find_bar(tab, cx))
                 .child(self.local_messages(tab, cx))
+                .children(self.edit_panel(tab, w, cx))
                 .child(self.composer(tab, w, cx));
         }
         if route != DESIGN {
@@ -241,6 +247,7 @@ impl Shell {
                     .map(|x| x.child(spacer()).children(self.latest(tab, cx)))
                     .unwrap_or_else(|| self.typing_status(tab)),
             )
+            .children(self.edit_panel(tab, w, cx))
             .child(self.composer(tab, w, cx))
     }
 }
