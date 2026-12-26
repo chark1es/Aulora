@@ -134,7 +134,8 @@ define_class!(
                 && let Some(navigation) = self.navigationController()
                 && select(hit.conversation)
             {
-                let chat = ChatController::new(hit.conversation, hit.matches(), self.mtm());
+                let (query, matches) = (self.query(), hit.matches());
+                let chat = ChatController::new(hit.conversation, query, matches, self.mtm());
                 navigation.pushViewController_animated(&chat, true);
             }
         }
@@ -192,16 +193,19 @@ impl DirectoryController {
         self.setDefinesPresentationContext(true);
     }
 
+    fn query(&self) -> String {
+        self.navigationItem()
+            .searchController()
+            .and_then(|search| search.searchBar().text())
+            .map(|query| query.to_string())
+            .unwrap_or_default()
+    }
+
     /// Searches again and redraws every row. Returns whether different
     /// conversations match, which a new preview alone doesn't change. An empty
     /// query matches every conversation.
     fn refresh(&self) -> bool {
-        let query = self
-            .navigationItem()
-            .searchController()
-            .and_then(|search| search.searchBar().text())
-            .map(|query| query.to_string())
-            .unwrap_or_default();
+        let query = self.query();
         let rows = with_chat(|chat| chat.search_hits(&query));
         let conversations = rows.iter().map(|hit| hit.conversation);
         let old = self.ivars().rows.borrow();
