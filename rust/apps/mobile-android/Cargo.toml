@@ -1,0 +1,16 @@
+[package]
+name = "aulora-mobile-android"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+aulora-chat = { path = "../../crates/chat" }
+aulora-tokens = { path = "../../crates/tokens" }
+jni = "=0.22.5"
+
+[build-dependencies]
+aulora-bridge-generator = { path = "../../crates/bridge-generator" }

@@ -18,6 +18,11 @@ impl Shell {
         };
         self.announce(message, cx)
     }
+    /// For changes already visible on screen, announce without a second visual cue.
+    pub(crate) fn speak(&mut self, message: &'static str, cx: &mut Context<Self>) {
+        self.announce(message, cx);
+        self.feedback.toast = None;
+    }
     pub(crate) fn announce(&mut self, message: &'static str, cx: &mut Context<Self>) {
         let feedback = &mut self.feedback;
         feedback.generation += 1;
@@ -92,6 +97,9 @@ impl Shell {
         if self.popup.is_some() && self.popup_key(key, m, w, cx) {
             return true;
         }
+        if self.popup.is_none() && self.lookup_key(key, m, w, cx) {
+            return true;
+        }
         if plain
             && matches!(key, "up" | "down")
             && let Some(menu) = self.focused_opener(w)
@@ -126,6 +134,8 @@ impl Shell {
         let mac = cfg!(target_os = "macos");
         let plain = m == Modifiers::default();
         match key {
+            "n" if modified(m, true) && self.shared_chat.is_some() => self.move_to_window(cx),
+            "t" if modified(m, true) => self.reopen_tab(w, cx),
             "tab" if exact(m, true, false, m.shift, false) => self.cycle(m.shift, w, cx),
             "pageup" | "pagedown" if !mac && modified(m, false) => {
                 self.cycle(key == "pageup", w, cx)
@@ -168,15 +178,34 @@ impl Shell {
     pub(crate) fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let m = e.keystroke.modifiers;
         let key = e.keystroke.key.as_str();
+        let active = self.workspace.current().active();
         if (cfg!(windows) && m.control && m.alt)
-            || [
-                self.editor(self.workspace.current().active()),
-                &self.query,
-                &self.search,
-            ]
-            .into_iter()
-            .chain(self.views.filters.get(&self.workspace.current().active()))
-            .any(|f| f.focus_handle(cx).is_focused(w) && f.read(cx).marked_range.is_some())
+            || [self.editor(active), &self.query, &self.search]
+                .into_iter()
+                .chain(self.views.filters.get(&active))
+                .chain(
+                    self.views
+                        .boards
+                        .get(&active)
+                        .into_iter()
+                        .flat_map(board::View::fields),
+                )
+                .chain(
+                    self.views
+                        .notes
+                        .get(&active)
+                        .into_iter()
+                        .flat_map(notes::View::fields),
+                )
+                .chain(
+                    self.views
+                        .schedules
+                        .get(&active)
+                        .into_iter()
+                        .flat_map(schedule::View::fields),
+                )
+                .chain(self.views.finds.get(&active).map(|find| &find.field))
+                .any(|f| f.focus_handle(cx).is_focused(w) && f.read(cx).marked_range.is_some())
         {
             return;
         }

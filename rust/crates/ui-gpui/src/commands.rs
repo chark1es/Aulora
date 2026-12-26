@@ -1,5 +1,16 @@
 use super::*;
 
+/// Keep navigation state only. Editors and messages belong to the conversation,
+/// so a reopened tab picks up any changes made in another pane.
+pub(super) struct ClosedTab {
+    route: Tab,
+    pane: Option<Pane>,
+    index: usize,
+    hidden: bool,
+    history: Option<(Vec<Tab>, Vec<Tab>)>,
+    scroll: Option<transfer::Scroll>,
+}
+
 pub(super) fn other(p: Pane) -> Pane {
     if p == CHAT { DRIVE } else { CHAT }
 }
@@ -33,7 +44,7 @@ impl Shell {
         self.views.routes.insert(tab, route);
         if feature(route) == DESIGN {
             self.openers.insert(Menu::Compose(tab), Opener::new(cx));
-            let filter = input::field(cx, "filter", "Find a conversation");
+            let filter = input::field(cx, "filter", "Filter conversations");
             filter.update(cx, |f, _| f.id = chat::view_id(tab, "filter"));
             cx.observe(&filter, |_, _, cx| cx.notify()).detach();
             self.views.filters.insert(tab, filter);
@@ -42,8 +53,22 @@ impl Shell {
                 .insert(tab, cx.focus_handle().tab_stop(true));
             self.prepare_editor(tab, route, cx);
         }
-        if route == ROADMAP {
-            self.views.papers.insert(tab, document::Paper::new(cx));
+        match route {
+            ROADMAP => {
+                self.views.papers.insert(tab, document::Paper::new(cx));
+            }
+            BOARD => {
+                self.views.boards.insert(tab, board::View::new(tab, cx));
+            }
+            NOTES => {
+                self.views.notes.insert(tab, notes::View::new(tab, cx));
+            }
+            CALENDAR | MEETINGS => {
+                self.views
+                    .schedules
+                    .insert(tab, schedule::View::new(tab, cx));
+            }
+            _ => {}
         }
         tab
     }
@@ -68,6 +93,7 @@ impl Shell {
     fn forget_tab(&mut self, tab: Tab) {
         self.mru.retain(|x| *x != tab);
         self.views.hidden.remove(&tab);
+        self.views.finds.remove(&tab);
         self.views.editors.remove(&tab);
         self.openers.remove(&Menu::Compose(tab));
         self.views.filters.remove(&tab);
@@ -79,14 +105,18 @@ impl Shell {
         if tab != ROADMAP {
             self.views.papers.remove(&tab);
         }
+        self.views.boards.remove(&tab);
+        self.views.notes.remove(&tab);
+        self.views.schedules.remove(&tab);
         self.views.previews.remove(&tab);
+        self.views.reviews.remove(&tab);
         if tab.0 > 10 {
             self.views.tabs.remove(&tab);
             self.views.closes.remove(&tab);
             self.views.routes.remove(&tab);
         }
     }
-    fn close_tab(&mut self, tab: Tab, w: &Window, cx: &App) -> FocusHandle {
+    fn close_tab(&mut self, tab: Tab, remember: bool, w: &Window, cx: &App) -> FocusHandle {
         let owner = self.workspace.root().owner(tab).unwrap();
         let old = self.workspace.root().leaf(owner).unwrap();
         let index = old.tabs().iter().position(|x| *x == tab).unwrap();
@@ -95,8 +125,29 @@ impl Shell {
         if let Node::Split { ratio, .. } = self.workspace.root() {
             self.saved_ratio = *ratio;
         }
-        self.views.history.remove(&tab);
+        if remember {
+            let scroll = if self.live.is_none() {
+                self.scroll_of(tab)
+            } else {
+                None
+            };
+            let closed = &mut self.views.closed[self.server];
+            if closed.len() == 10 {
+                closed.remove(0);
+            }
+            closed.push(ClosedTab {
+                route: self.views.routes[&tab],
+                pane: Some(owner),
+                index,
+                hidden: self.views.hidden.contains(&tab),
+                history: self.views.history.remove(&tab),
+                scroll,
+            });
+        } else {
+            self.views.history.remove(&tab);
+        }
         if !self.workspace.close(tab) {
+            self.views.finds.remove(&tab);
             self.detached = true;
             return self.open_button.clone();
         }
@@ -107,7 +158,11 @@ impl Shell {
             return self.restore(cx);
         }
         if !active {
-            return self.views.tabs[&leaf.tabs()[index.min(leaf.tabs().len() - 1)]].clone();
+            // Stay in the same visible slot, or the one to its left when
+            // the wider neighbour still doesn't fit after the close.
+            let visible = self.capacity(leaf, self.pane_width(owner, w));
+            let next = navigation::tabs::visible_index(leaf, visible, index.min(visible - 1));
+            return self.views.tabs[&leaf.tabs()[next]].clone();
         }
         if let Some(&last) = self.mru.iter().find(|x| leaf.tabs().contains(x)) {
             self.workspace.activate(owner, last);
@@ -125,6 +180,23 @@ impl Shell {
             .cloned()
             .unwrap_or_else(|| self.target(self.workspace.current().active(), cx))
     }
+    pub(super) fn reopen_tab(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(closed) = self.views.closed[self.server].pop() else {
+            return;
+        };
+        let tab = self.allocate(closed.route, cx);
+        if closed.hidden {
+            self.views.hidden.insert(tab);
+        }
+        if let Some(history) = closed.history {
+            self.views.history.insert(tab, history);
+        }
+        if let Some(scroll) = closed.scroll {
+            self.scroll_like(tab, scroll);
+        }
+        let pane = closed.pane.unwrap_or_else(|| self.workspace.focused());
+        self.place_tab(tab, pane, closed.index, w, cx);
+    }
     pub(super) fn command(&mut self, cmd: Command, w: &mut Window, cx: &mut Context<Self>) {
         self.directory_overlay = None;
         let target = match cmd {
@@ -138,13 +210,17 @@ impl Shell {
             }
             Command::Move(tab, pane, at) => {
                 if let Some(from) = self.workspace.root().owner(tab) {
+                    if from != pane {
+                        self.remember_divider(tab);
+                    }
                     self.memory.remove(&from);
                 }
                 self.memory.remove(&pane);
                 self.workspace.move_tab(tab, pane, at);
                 self.views.tabs[&tab].clone()
             }
-            Command::Close(tab) => self.close_tab(tab, w, cx),
+            Command::Close(tab) => self.close_tab(tab, true, w, cx),
+            Command::MovedOut(tab) => self.close_tab(tab, false, w, cx),
             Command::Activate(tab) | Command::SelectTab(tab) => {
                 let p = self
                     .workspace
@@ -162,6 +238,13 @@ impl Shell {
                 }
             }
         };
+        // A later split can reuse a collapsed pane's slot. Forget it as
+        // soon as the pane disappears, including after a drag between panes.
+        for tab in &mut self.views.closed[self.server] {
+            tab.pane = tab
+                .pane
+                .filter(|p| self.workspace.root().leaf(*p).is_some());
+        }
         self.update_conversation(w);
         w.focus(&target, cx);
         cx.notify()
@@ -173,6 +256,7 @@ impl Shell {
             let history = self.views.history.entry(tab).or_default();
             history.0.push(old);
             history.1.clear();
+            self.views.finds.remove(&tab);
             self.prepare_editor(tab, route, cx);
             self.views.routes.insert(tab, route);
         }
@@ -187,6 +271,7 @@ impl Shell {
         let (from, to) = if forward { (next, back) } else { (back, next) };
         if let Some(route) = from.pop() {
             to.push(self.views.routes[&tab]);
+            self.views.finds.remove(&tab);
             self.prepare_editor(tab, route, cx);
             self.views.routes.insert(tab, route);
             self.command(Command::Activate(tab), w, cx)
@@ -252,21 +337,27 @@ impl Shell {
     }
     fn open_route(&mut self, route: Tab, to: Pane, w: &mut Window, cx: &mut Context<Self>) {
         let origin = self.workspace.current().active();
-        let from = self.workspace.focused();
         let tab = self.allocate(route, cx);
         if self.views.hidden.contains(&origin) {
             self.views.hidden.insert(tab);
         }
-        if self.detached {
-            self.workspace = Workspace::new(from, tab);
-            self.detached = false;
-        } else if let Some(leaf) = self.workspace.root().leaf(to) {
-            let at = leaf
-                .tabs()
+        let at = self.workspace.root().leaf(to).map_or(0, |leaf| {
+            leaf.tabs()
                 .iter()
                 .position(|x| *x == leaf.active())
                 .unwrap()
-                + 1;
+                + 1
+        });
+        self.place_tab(tab, to, at, w, cx);
+    }
+    fn place_tab(&mut self, tab: Tab, to: Pane, at: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let from = self.workspace.focused();
+        if self.detached {
+            // The empty pane retained its last tab only as a layout placeholder.
+            self.forget_tab(self.workspace.current().active());
+            self.workspace = Workspace::new(from, tab);
+            self.detached = false;
+        } else if self.workspace.root().leaf(to).is_some() {
             self.workspace.activate(to, tab);
             self.workspace.move_tab(tab, to, at);
         } else {
@@ -312,12 +403,16 @@ impl Shell {
                 empty: self.detached,
             },
         );
+        self.lookup = lookup::Search::default();
         self.server = index;
         self.saved_ratio = next.ratio;
         self.detached = next.empty;
         self.update_conversation(w);
         self.directory_overlay = None;
-        let name = SERVERS[index].1;
+        self.focus_server(w, cx)
+    }
+    pub(super) fn focus_server(&self, w: &mut Window, cx: &mut Context<Self>) {
+        let name = SERVERS[self.server].1;
         w.set_window_title(&format!("Aulora · {name}"));
         self.search.update(cx, |f, cx| {
             f.reset(w, cx);

@@ -35,6 +35,7 @@ impl EntityInputHandler for TextInput {
     ) {
         self.selected_range = self.range_from_utf16(&range_utf16);
         self.selection_reversed = false;
+        self.leading = false;
         window.notify_text_selection_changed(&self.focus_handle);
         cx.notify();
     }
@@ -90,6 +91,7 @@ impl EntityInputHandler for TextInput {
                 .into();
         self.selected_range = range.start + new_text.len()..range.start + new_text.len();
         self.selection_reversed = false;
+        self.leading = false;
         if !new_text.is_empty()
             && let Some(r) = &mut self.replay
         {
@@ -140,6 +142,7 @@ impl EntityInputHandler for TextInput {
             })
             .unwrap_or_else(|| range.start + new_text.len()..range.start + new_text.len());
         self.selection_reversed = false;
+        self.leading = false;
 
         window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
@@ -157,15 +160,27 @@ impl EntityInputHandler for TextInput {
             return None;
         }
         let range = self.range_from_utf16(&range_utf16);
+        let line = VisualLine::new(last_layout);
+        let (left, right) = if range.is_empty() {
+            // Match the painted caret. Elsewhere use the start of the text that
+            // follows, so a candidate window opens where a composition begins.
+            let caret = if self.selected_range == range {
+                self.caret()
+            } else {
+                Caret {
+                    offset: range.start,
+                    leading: true,
+                }
+            };
+            let x = line.x(caret);
+            (x, x)
+        } else {
+            let spans = line.spans(&range);
+            (spans.first()?.start, spans.last()?.end)
+        };
         Some(Bounds::from_corners(
-            point(
-                self.text_x + last_layout.x_for_index(range.start),
-                bounds.top(),
-            ),
-            point(
-                self.text_x + last_layout.x_for_index(range.end),
-                bounds.bottom(),
-            ),
+            point(self.text_x + left, bounds.top()),
+            point(self.text_x + right, bounds.bottom()),
         ))
     }
 
@@ -176,8 +191,29 @@ impl EntityInputHandler for TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<Bounds<Pixels>> {
-        self.bounds_for_range(range_utf16, bounds, window, cx)
+        let range = self.range_from_utf16(&range_utf16);
+        if range.is_empty() {
+            return self
+                .bounds_for_range(range_utf16, bounds, window, cx)
+                .into_iter()
+                .collect();
+        }
+        let Some(line) = self
+            .last_layout
+            .as_ref()
+            .filter(|line| line.text == self.content)
+        else {
+            return vec![];
+        };
+        VisualLine::new(line)
+            .fragments(&range)
             .into_iter()
+            .map(|part| {
+                Bounds::from_corners(
+                    point(self.text_x + part.start, bounds.top()),
+                    point(self.text_x + part.end, bounds.bottom()),
+                )
+            })
             .collect()
     }
 
@@ -193,7 +229,7 @@ impl EntityInputHandler for TextInput {
         if last_layout.text != self.content {
             return None;
         }
-        let utf8_index = last_layout.closest_index_for_x(point.x - self.text_x);
-        Some(self.offset_to_utf16(utf8_index))
+        let caret = VisualLine::new(last_layout).hit(point.x - self.text_x);
+        Some(self.offset_to_utf16(caret.offset))
     }
 }

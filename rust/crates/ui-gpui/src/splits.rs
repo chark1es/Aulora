@@ -3,6 +3,10 @@
 use super::*;
 use Branch::{First, Second};
 use aulora_workspace::{Branch, MAX_LEAVES};
+
+#[cfg(test)]
+mod tests;
+
 const PATHS: [&[Branch]; 7] = [
     &[],
     &[First],
@@ -33,6 +37,15 @@ pub(super) struct Columns {
     pub splits: [Option<Split>; 7],
 }
 impl Columns {
+    fn new(root: &Node, width: f32) -> Self {
+        let mut layout = Self {
+            panes: [(CHAT, 0.); MAX_LEAVES],
+            count: 0,
+            splits: [None; 7],
+        };
+        layout.add(root, 0, 0., width);
+        layout
+    }
     fn add(&mut self, node: &Node, index: usize, x: f32, width: f32) {
         match node {
             Node::Leaf(leaf) => {
@@ -73,13 +86,8 @@ impl Columns {
 }
 impl Shell {
     pub(super) fn columns(&self, width: f32) -> Columns {
-        let mut layout = Columns {
-            panes: [(CHAT, 0.); MAX_LEAVES],
-            count: 0,
-            splits: [None; 7],
-        };
         let root = self.workspace.root();
-        layout.add(root, 0, 0., width);
+        let mut layout = Columns::new(root, width);
         // The untouched servers-on composition gives Drive 560 of 1320 px.
         // Never write this display constraint into the server’s saved ratio.
         if self.server_list
@@ -123,6 +131,41 @@ impl Shell {
         cx.notify();
         true
     }
+    /// An ID for one more pane, unless all of them are open.
+    pub(super) fn free_pane(&self) -> Option<Pane> {
+        let root = self.workspace.root();
+        (0..MAX_LEAVES as u64)
+            .map(Pane)
+            .find(|p| root.leaf(*p).is_none())
+    }
+    /// Moving the last tab out of another pane releases its slot, even
+    /// when all four panes were occupied before the drag.
+    pub(super) fn split_slot(&self, tab: Tab, to: Pane) -> Option<Pane> {
+        let root = self.workspace.root();
+        root.leaf(to)?;
+        let from = root.owner(tab)?;
+        let empties = root.leaf(from)?.tabs().len() == 1;
+        if empties && from == to {
+            return None;
+        }
+        self.free_pane().or(empties.then_some(from))
+    }
+
+    /// Keep the sole divider when a move collapses a two-pane layout.
+    pub(super) fn remember_divider(&mut self, tab: Tab) {
+        if let Node::Split {
+            first,
+            second,
+            ratio,
+            ..
+        } = self.workspace.root()
+            && let (Node::Leaf(left), Node::Leaf(right)) = (&**first, &**second)
+            && (left.tabs() == [tab] || right.tabs() == [tab])
+        {
+            self.saved_ratio = *ratio;
+        }
+    }
+
     pub(super) fn split_tab(
         &mut self,
         tab: Tab,
@@ -131,17 +174,13 @@ impl Shell {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let root = self.workspace.root();
-        let Some(from) = root.owner(tab) else { return };
-        if from == to && root.leaf(from).unwrap().tabs().len() == 1 {
-            return;
-        }
-        let Some(id) = (0..MAX_LEAVES as u64)
-            .map(Pane)
-            .find(|p| root.leaf(*p).is_none())
-        else {
+        let Some(from) = self.workspace.root().owner(tab) else {
             return;
         };
+        let Some(id) = self.split_slot(tab, to) else {
+            return;
+        };
+        self.remember_divider(tab);
         self.workspace.close(tab);
         self.workspace
             .split_leaf(to, id, tab, Axis::Horizontal, self.saved_ratio, before);
@@ -149,7 +188,8 @@ impl Shell {
         self.command(Command::SelectTab(tab), w, cx);
     }
     pub(super) fn drop_zone(&self, p: Pane, before: bool, cx: &Context<Self>) -> Control {
-        div()
+        let colors = self.colors();
+        let edge = div()
             .id(("edge", usize::from(before)))
             .absolute()
             .top(s(10))
@@ -157,13 +197,11 @@ impl Shell {
             .w(s(10))
             .when(before, |x| x.left_0())
             .when(!before, |x| x.right_0())
-            .drag_over::<Tab>(|x, _, _, _| {
-                x.bg(c(t::ACCENT_SOFT))
+            .drag_over::<DragTab>(move |x, _, _, _| {
+                x.bg(c(colors.accent_soft))
                     .border_2()
-                    .border_color(c(t::ACCENT))
-            })
-            .on_drop(
-                cx.listener(move |this, tab: &Tab, w, cx| this.split_tab(*tab, p, before, w, cx)),
-            )
+                    .border_color(c(colors.accent))
+            });
+        transfer::accept(edge, Landing::Split(p, before), cx)
     }
 }

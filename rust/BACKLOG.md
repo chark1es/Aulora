@@ -9,6 +9,15 @@ on reference hardware with and without background load. Evaluate coalescing
 message inserts per frame, raising render priority and using GPU rendering
 on real hardware in place of the software renderer.
 
+## Missing Xvfb screen samples in the native client benchmark
+
+All [twelve attempts on Ubuntu 22.04](evidence/m0b/README.md) recorded
+painted rows but no screen samples. The separate Ubuntu 24.04 CI diagnostic
+recorded both. Before using these runners for latency comparisons, check
+whether the frame marker reaches the Xvfb root window and whether the
+[frame sampler](crates/ui-gpui/src/chat/live.rs) samples it at the expected
+coordinates. Preserve the registered trial limits and report missing samples.
+
 ## File revision log (M0d)
 
 From the reviews of [the file log](files/README.md). Not built.

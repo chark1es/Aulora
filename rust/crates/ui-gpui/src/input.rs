@@ -3,19 +3,25 @@
 //! caret scrolling and composer-specific key bindings.
 mod editing;
 mod render;
+mod visual;
 use super::SemanticId;
 use gpui::accesskit::{self, TextPosition, TextSelection};
-use std::{cell::RefCell, ops::Range, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    ops::Range,
+    rc::Rc,
+};
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, FocusHandle, Focusable, GlobalElementId, KeyBinding, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine,
     SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill,
-    point, prelude::*, px, relative, rgb, rgba, size,
+    point, prelude::*, px, relative, size,
 };
 
 use unicode_segmentation::*;
+use visual::{Caret, VisualLine};
 
 actions!(
     text_input,
@@ -48,39 +54,76 @@ pub(super) struct TextInput {
     focus_handle: FocusHandle,
     pub(super) content: SharedString,
     pub(super) placeholder: SharedString,
+    label: Option<SharedString>,
     pub(super) id: SharedString,
     selected_range: Range<usize>,
     selection_reversed: bool,
+    /// The caret draws before the next grapheme, not after the previous one.
+    /// See [`Caret`].
+    leading: bool,
     pub(super) marked_range: Option<Range<usize>>,
     last_layout: Option<ShapedLine>,
     viewport: Option<Bounds<Pixels>>,
     text_x: Pixels,
     is_selecting: bool,
+    colors: Cell<super::Colors>,
 }
 
 impl TextInput {
     fn left(&mut self, _: &Left, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selected_range.is_empty() {
-            self.move_to(self.previous_boundary(self.cursor_offset()), window, cx);
-        } else {
-            self.move_to(self.selected_range.start, window, cx)
-        }
+        self.move_across(false, window, cx);
     }
 
     fn right(&mut self, _: &Right, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selected_range.is_empty() {
-            self.move_to(self.next_boundary(self.selected_range.end), window, cx);
-        } else {
-            self.move_to(self.selected_range.end, window, cx)
-        }
+        self.move_across(true, window, cx);
     }
 
     fn select_left(&mut self, _: &SelectLeft, window: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(self.previous_boundary(self.cursor_offset()), window, cx);
+        self.select_across(false, window, cx);
     }
 
     fn select_right(&mut self, _: &SelectRight, window: &mut Window, cx: &mut Context<Self>) {
-        self.select_to(self.next_boundary(self.cursor_offset()), window, cx);
+        self.select_across(true, window, cx);
+    }
+
+    fn select_across(&mut self, right: bool, window: &Window, cx: &mut Context<Self>) {
+        let line = self.visual_line(window);
+        let caret = if self.selected_range.is_empty() {
+            let (anchor, focus) = line.start_selection(self.caret(), right);
+            self.selected_range = anchor.offset..anchor.offset;
+            self.selection_reversed = false;
+            focus
+        } else {
+            let Some(focus) = line.extend(&self.selected_range, self.selection_reversed, right)
+            else {
+                return;
+            };
+            focus
+        };
+        self.select_to(caret, window, cx);
+    }
+
+    /// The arrow keys follow the screen, whichever way the text reads.
+    fn move_across(&mut self, right: bool, window: &Window, cx: &mut Context<Self>) {
+        let line = self.visual_line(window);
+        let caret = if self.selected_range.is_empty() {
+            line.step(self.caret(), right)
+        } else {
+            line.end(&self.selected_range, right)
+        };
+        self.move_to(caret, window, cx);
+    }
+
+    /// The order of the current text on screen. A key can arrive before an edit
+    /// is painted, so shape the text again when the last layout is out of date.
+    fn visual_line(&self, window: &Window) -> VisualLine {
+        if self.content.is_empty() {
+            return VisualLine::default();
+        }
+        match &self.last_layout {
+            Some(line) if line.text == self.content => VisualLine::new(line),
+            _ => VisualLine::new(&render::shape(self, window)),
+        }
     }
 
     pub(super) fn select_all(
@@ -135,9 +178,9 @@ impl TextInput {
         window.request_virtual_keyboard();
 
         if event.modifiers.shift {
-            self.select_to(self.index_for_mouse_position(event.position), window, cx);
+            self.select_to(self.caret_for_mouse_position(event.position), window, cx);
         } else {
-            self.move_to(self.index_for_mouse_position(event.position), window, cx)
+            self.move_to(self.caret_for_mouse_position(event.position), window, cx)
         }
     }
 
@@ -152,7 +195,7 @@ impl TextInput {
         cx: &mut Context<Self>,
     ) {
         if self.is_selecting {
-            self.select_to(self.index_for_mouse_position(event.position), window, cx);
+            self.select_to(self.caret_for_mouse_position(event.position), window, cx);
         }
     }
 
@@ -192,9 +235,11 @@ impl TextInput {
         }
     }
 
-    fn move_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
+    fn move_to(&mut self, caret: impl Into<Caret>, window: &Window, cx: &mut Context<Self>) {
+        let Caret { offset, leading } = caret.into();
         self.selected_range = offset..offset;
         self.selection_reversed = false;
+        self.leading = leading;
         window.notify_text_selection_changed(&self.focus_handle);
         cx.notify()
     }
@@ -207,24 +252,33 @@ impl TextInput {
         }
     }
 
-    fn index_for_mouse_position(&self, position: Point<Pixels>) -> usize {
+    fn caret(&self) -> Caret {
+        Caret {
+            offset: self.cursor_offset(),
+            leading: self.leading,
+        }
+    }
+
+    fn caret_for_mouse_position(&self, position: Point<Pixels>) -> Caret {
         if self.content.is_empty() {
-            return 0;
+            return Caret::from(0);
         }
 
         let (Some(bounds), Some(line)) = (self.viewport.as_ref(), self.last_layout.as_ref()) else {
-            return 0;
+            return Caret::from(0);
         };
         if position.y < bounds.top() {
-            return 0;
+            return Caret::from(0);
         }
         if position.y > bounds.bottom() {
-            return self.content.len();
+            return self.content.len().into();
         }
-        line.closest_index_for_x(position.x - self.text_x)
+        VisualLine::new(line).hit(position.x - self.text_x)
     }
 
-    fn select_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
+    fn select_to(&mut self, caret: impl Into<Caret>, window: &Window, cx: &mut Context<Self>) {
+        let Caret { offset, leading } = caret.into();
+        self.leading = leading;
         if self.selection_reversed {
             self.selected_range.start = offset
         } else {
@@ -321,6 +375,7 @@ impl TextInput {
         self.content = "".into();
         self.selected_range = 0..0;
         self.selection_reversed = false;
+        self.leading = false;
         self.marked_range = None;
         self.last_layout = None;
         self.viewport = None;
@@ -336,7 +391,19 @@ impl Focusable for TextInput {
     }
 }
 
-pub(super) fn input(cx: &mut App, placeholder: &'static str) -> Entity<TextInput> {
+/// Keep the destination in the accessible name without repeating the heading
+/// inside the visible composer.
+pub(super) fn composer(cx: &mut App, label: impl Into<SharedString>) -> Entity<TextInput> {
+    let field = field(cx, "composer", "Message");
+    field.update(cx, |input, _| input.label = Some(label.into()));
+    field
+}
+
+pub(super) fn field(
+    cx: &mut App,
+    id: &'static str,
+    placeholder: &'static str,
+) -> Entity<TextInput> {
     cx.new(|cx| TextInput {
         // Initialize the local IME fixture.
         // nosemgrep: rust.lang.security.args.args
@@ -346,15 +413,29 @@ pub(super) fn input(cx: &mut App, placeholder: &'static str) -> Entity<TextInput
         focus_handle: cx.focus_handle().tab_stop(true),
         content: "".into(),
         placeholder: placeholder.into(),
-        id: "composer".into(),
+        id: id.into(),
+        label: None,
         selected_range: 0..0,
         selection_reversed: false,
+        leading: false,
         marked_range: None,
         last_layout: None,
         viewport: None,
         text_x: px(0.),
         is_selecting: false,
+        colors: Cell::new(aulora_tokens::Scheme::Dark.palette()),
     })
+}
+
+/// The field, to draw with `colors`. A field is its own view, so its parent
+/// passes the palette on every frame and a field made later follows it too.
+pub(super) fn themed(
+    field: &Entity<TextInput>,
+    colors: super::Colors,
+    cx: &App,
+) -> Entity<TextInput> {
+    field.read(cx).colors.set(colors);
+    field.clone()
 }
 
 pub(super) fn bind(cx: &mut App) {
@@ -379,15 +460,6 @@ pub(super) fn bind(cx: &mut App) {
     ]);
 }
 
-pub(super) fn field(
-    cx: &mut App,
-    id: &'static str,
-    placeholder: &'static str,
-) -> Entity<TextInput> {
-    let field = input(cx, placeholder);
-    field.update(cx, |this, _| this.id = id.into());
-    field
-}
 impl TextInput {
     pub(super) fn restore(&mut self, value: SharedString, cx: &mut Context<Self>) {
         if self.content == value || self.marked_range.is_some() {
@@ -397,6 +469,7 @@ impl TextInput {
         let end = self.content.len();
         self.selected_range = end..end;
         self.selection_reversed = false;
+        self.leading = false;
         self.last_layout = None;
         cx.notify()
     }

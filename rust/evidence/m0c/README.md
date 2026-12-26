@@ -1,14 +1,14 @@
 # Identity-100 Linux diagnostic
 
-The [run](diagnostic/runs.json) used release build
-`4e32ad738b758edbadc7d1f51cb59ebc8a06dfe2` on WSL2 and Docker Desktop.
-This is a single local diagnostic. The three reference Linux + Host runs
-for Checkpoint B are outstanding. See the [runbook](../../m0c/README.md)
-for the tagged source, test-only Better Auth schema extension, local issuer,
-storage and clock details. The source stack installed its dependencies from
-the `v1.9.1` lockfile in a temporary directory. The operator observed that
-the recording checkout had no installed JavaScript dependencies. The archive
-does not prove it.
+The [diagnostic](diagnostic/runs.json) used release build
+`04f370515346788db3fd4fca6e1e5f202136da70` on an Ubuntu 24.04 GitHub
+Actions runner. The [CI job](https://github.com/chark1es/Aulora/actions/runs/51905883595/job/160479781092)
+uploaded the verified diagnostic before detecting that the previous archive
+was stale. The three reference Linux + Host runs for Checkpoint B remain
+outstanding. See the [runbook](../../m0c/README.md) for the tagged source,
+test-only Better Auth schema extension, local issuer, storage and clock
+details. The source stack installed its dependencies from the `v1.9.1`
+lockfile in a temporary directory.
 
 **Checkpoint B dependency.** In 1.x, better-auth 1.6.33 writes lockout
 fields absent from the @convex-dev/better-auth 0.12.5 schema. This affects
@@ -23,7 +23,7 @@ The [canonical fixture](fixture.json) has SHA-256
 `91e8a3c6b016b6701ede5614461608fe5cf08aded479d0e78ab25d3c2c1a6fb4`.
 The native Convex snapshot included 60 sessions. The logical export and
 all accepted importer inputs matched SHA-256
-`81e8983f8d0ff48defb514b8b6dfd6e4a0ff2920fde8f4deb53dfdce6bd40bcc`.
+`e03998416ff7975765e8cc044231a346a8801ae735a8b605ba14953327a81065`.
 A changed email failed the digest check. Updating the manifest digest
 as well failed at the durable checkpoint with `changed export`. Both
 attempts left the cursor and identity count at 50. Resume started at 50.

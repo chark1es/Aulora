@@ -1,0 +1,162 @@
+use super::*;
+use crate::tests::shell;
+use core::prelude::v1::test;
+
+fn keys(v: &mut VisualTestContext, keys: &str) {
+    let keys = if cfg!(target_os = "macos") {
+        keys.replace("ctrl-", "cmd-").replace("f3", "cmd-g")
+    } else {
+        keys.to_owned()
+    };
+    v.simulate_keystrokes(&keys);
+    v.run_until_parked();
+}
+
+fn position(v: &mut VisualTestContext, shell: &Entity<Shell>, tab: Tab) -> (usize, usize, usize) {
+    v.update(|w, cx| {
+        let shell = shell.read(cx);
+        let find = &shell.views.finds[&tab];
+        assert!(find.field.focus_handle(cx).is_focused(w));
+        let matches = find.matches.as_ref().unwrap();
+        (matches.current(), matches.position(), matches.len())
+    })
+}
+
+#[test]
+fn find_wraps_inside_one_pane_and_restores_focus_and_query() {
+    let (mut v, shell) = shell();
+    keys(&mut v, "ctrl-f m a p s");
+    let (_, last, count) = position(&mut v, &shell, DESIGN);
+    assert_eq!(last, count);
+    assert!(count > 1);
+    keys(&mut v, "enter");
+    let (row, first, _) = position(&mut v, &shell, DESIGN);
+    assert_eq!(first, 1);
+    v.update(|_, cx| shell.update(cx, |s, cx| s.reader_message(false, cx)));
+    v.run_until_parked();
+    assert_eq!(position(&mut v, &shell, DESIGN), (row + 1, 1, count));
+    keys(&mut v, "shift-enter");
+    assert_eq!(position(&mut v, &shell, DESIGN).1, count);
+    keys(&mut v, "escape");
+    v.update(|w, cx| {
+        let shell = shell.read(cx);
+        assert!(shell.input.focus_handle(cx).is_focused(w));
+        assert!(shell.find_query(DESIGN).is_none());
+    });
+    keys(&mut v, "ctrl-f");
+    assert_eq!(position(&mut v, &shell, DESIGN).1, count);
+    keys(&mut v, "p d f");
+    assert_eq!(position(&mut v, &shell, DESIGN).0, 997);
+    keys(&mut v, "f6 ctrl-f m a p");
+    assert_eq!(position(&mut v, &shell, ROADMAP), (0, 1, 4));
+    keys(&mut v, "f3");
+    assert_eq!(position(&mut v, &shell, ROADMAP), (3, 2, 4));
+    v.update(|_, cx| assert_eq!(shell.read(cx).find_query(DESIGN), Some("pdf")));
+}
+
+#[test]
+fn title_bar_search_opens_old_messages_and_preserves_a_draft() {
+    let (mut v, shell) = shell();
+    v.update(|w, cx| shell.update(cx, |s, cx| s.navigate(GENERAL, w, cx)));
+    keys(&mut v, "d r a f t ctrl-shift-f p a c k i n g enter");
+    assert_eq!(position(&mut v, &shell, DESIGN), (0, 1, 1));
+    keys(&mut v, "escape");
+    v.update(|w, cx| {
+        let s = shell.read(cx);
+        let composer = s.editor(DESIGN);
+        assert_eq!(composer.read(cx).content.as_ref(), "draft");
+        assert!(composer.focus_handle(cx).is_focused(w));
+        assert!(!s.snapshot().unwrap().contains("packing"));
+    });
+}
+
+#[test]
+fn local_history_and_search_are_scoped_to_the_server() {
+    let (mut v, shell) = shell();
+    v.update(|w, cx| shell.update(cx, |s, cx| s.navigate(Tab(12), w, cx)));
+    keys(&mut v, "z e b r a enter");
+    v.update(|w, cx| {
+        shell.update(cx, |s, cx| {
+            let hit = s.conversation_result(Tab(12), "zebra").unwrap();
+            assert_eq!(hit.matches, 1);
+            s.switch_server(1, w, cx);
+            assert!(s.conversation_result(Tab(12), "zebra").is_none());
+            assert_eq!(
+                s.conversation_result(GENERAL, "packing").unwrap().matches,
+                1
+            );
+        })
+    });
+}
+
+#[test]
+fn changing_work_results_keep_the_selected_record_and_follow_its_server() {
+    let (mut v, shell) = shell();
+    keys(&mut v, "ctrl-shift-f z e b r a");
+    let boards = v.update(|_, cx| shell.read(cx).boards.clone());
+    let add = |v: &mut VisualTestContext, title: &str| {
+        v.update(|_, cx| {
+            boards.update(cx, |boards, cx| {
+                cx.notify();
+                boards[0].add(aulora_board::Column::Todo, title).unwrap()
+            })
+        })
+    };
+    let first = add(&mut v, "Zebra crossing");
+    v.run_until_parked();
+    add(&mut v, "Zebra stripes");
+    v.run_until_parked();
+    keys(&mut v, "enter");
+    assert_eq!(
+        crate::tests::focused(&mut v),
+        format!("board.1.card.{}", first.0)
+    );
+    v.update(|w, cx| shell.update(cx, |s, cx| s.switch_server(1, w, cx)));
+    keys(&mut v, "ctrl-shift-f z e b r a");
+    v.update(|_, cx| assert!(shell.read(cx).lookup.rows.is_empty()));
+}
+
+#[test]
+fn work_search_reveals_note_past_meeting_and_roadmap_passage() {
+    let (mut v, shell) = shell();
+    keys(&mut v, "ctrl-shift-f j a c k e t enter");
+    assert_eq!(crate::tests::focused(&mut v), "notes.3.10.text");
+    keys(&mut v, "ctrl-shift-f r e u s e enter");
+    v.update(|_, cx| {
+        let s = shell.read(cx);
+        let tab = s.workspace.current().active();
+        assert_eq!(s.views.routes[&tab], MEETINGS);
+        let view = &s.views.schedules[&tab];
+        assert!(view.past);
+        let entry = s.schedules.read(cx)[0].entry(view.open.unwrap()).unwrap();
+        assert!(entry.notes.contains("reuse"));
+    });
+    keys(&mut v, "ctrl-shift-f s i g n a l enter");
+    assert_eq!(position(&mut v, &shell, ROADMAP), (3, 1, 1));
+}
+
+#[test]
+fn calendar_search_does_not_change_the_date_of_a_pending_event() {
+    let (mut v, shell) = shell();
+    let original = v.update(|w, cx| {
+        shell.update(cx, |s, cx| {
+            s.visit(CALENDAR, false, false, false, w, cx);
+            let tab = s.workspace.current().active();
+            let view = s.views.schedules.get_mut(&tab).unwrap();
+            // Even a closed form with only the time changed has a draft.
+            view.fields()[3].update(cx, |f, cx| f.restore("14:00".into(), cx));
+            tab
+        })
+    });
+    keys(&mut v, "ctrl-shift-f c h a r g e enter");
+    v.update(|_, cx| {
+        let s = shell.read(cx);
+        let view = &s.views.schedules[&original];
+        assert_eq!(view.day, aulora_schedule::TODAY);
+        assert_eq!(view.fields()[3].read(cx).content.as_ref(), "14:00");
+        let found = &s.views.schedules[&s.workspace.current().active()];
+        let entry = s.schedules.read(cx)[0].entry(found.open.unwrap()).unwrap();
+        assert!(entry.title.contains("charge"));
+        assert_eq!(found.day, entry.date);
+    });
+}

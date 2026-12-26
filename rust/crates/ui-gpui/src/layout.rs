@@ -61,6 +61,7 @@ impl Shell {
             })
     }
     fn divider(&self, split: splits::Split, w: &Window, cx: &mut Context<Self>) -> Control {
+        let colors = self.colors();
         let focused = self.split_handle(split.index).is_focused(w);
         let mut bar = self
             .divider_control(split, cx)
@@ -87,11 +88,11 @@ impl Shell {
                 div()
                     .h_full()
                     .w(px(1.))
-                    .bg(c(t::BORDER))
-                    .group_hover("divider", |x| x.w(s(1)).bg(c(t::CONTROL)))
+                    .bg(c(colors.border))
+                    .group_hover("divider", |x| x.w(s(1)).bg(c(colors.control)))
                     .when(
                         focused || self.resizing.is_some_and(|s| s.index == split.index),
-                        |x| x.w(s(1)).bg(c(t::CONTROL)),
+                        |x| x.w(s(1)).bg(c(colors.control)),
                     ),
             );
         for (action, delta) in [
@@ -137,34 +138,32 @@ impl Shell {
             }))
             .child(self.strip(leaf, width, w, cx))
             .child(self.tab_content(tab, width, w, cx))
-            .when(
-                cx.has_active_drag()
-                    && self.columns(self.width(w)).count < aulora_workspace::MAX_LEAVES,
-                |x| {
-                    x.child(self.drop_zone(id, true, cx))
-                        .child(self.drop_zone(id, false, cx))
-                },
-            )
+            .when(cx.has_active_drag(), |x| {
+                x.child(self.drop_zone(id, true, cx))
+                    .child(self.drop_zone(id, false, cx))
+            })
     }
     fn tab_content(&self, tab: Tab, width: f32, w: &Window, cx: &Context<Self>) -> Div {
+        let colors = self.colors();
         let route = self.views.routes[&tab];
         if self.detached {
-            return col()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .child("Nothing is open in this pane")
-                .child(
-                    control("open", "Open a conversation or document")
-                        .track_focus(&self.open_button)
-                        .h(s(8))
-                        .child("Open a conversation or document")
-                        .on_click(cx.listener(|this, _, w, cx| this.palette(true, w, cx))),
-                );
+            return col().flex_1().items_center().justify_center().child(
+                control(colors, "open", "Open a conversation or document")
+                    .track_focus(&self.open_button)
+                    .px_3()
+                    .bg(c(colors.surface_2))
+                    .hover(|x| x.bg(c(colors.surface_3)))
+                    .h(s(8))
+                    .child("Open a conversation or document")
+                    .on_click(cx.listener(|this, _, w, cx| this.palette(true, w, cx))),
+            );
         }
-        if route == ROADMAP {
-            return self.document(tab, w, cx);
+        match route {
+            ROADMAP => return self.document(tab, w, cx),
+            BOARD => return self.board(tab, width, w, cx),
+            NOTES => return self.notes(tab, width, w, cx),
+            CALENDAR | MEETINGS => return self.schedule(tab, width, w, cx),
+            _ => {}
         }
         if feature(route) == DESIGN {
             let dock = width >= t::DIRECTORY_WIDTH + t::CONVERSATION_MIN;
@@ -185,7 +184,7 @@ impl Shell {
                             .left_0()
                             .bottom_0()
                             .occlude()
-                            .shadow(elevation())
+                            .shadow(elevation(colors))
                             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                                 this.directory_overlay = None;
                                 cx.notify()
@@ -193,25 +192,7 @@ impl Shell {
                     )
                 });
         }
-        self.preview(tab)
-    }
-    pub(super) fn preview(&self, tab: Tab) -> Div {
-        let name = navigation::title(self.views.routes[&tab]);
-        col().flex_1().p_3().child(
-            col()
-                .id("preview")
-                .stable(format!("preview.{}", tab.0))
-                .track_focus(&self.views.previews[&tab])
-                .role(Role::Article)
-                .aria_label(name)
-                .focus(|x| x.shadow(ring()))
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .child(heading(name))
-                .child(label("Preview unavailable in this shell").text_color(c(t::TEXT_MUTED))),
-        )
+        self.preview(tab, cx)
     }
     pub(super) fn pane_width(&self, p: Pane, w: &Window) -> f32 {
         let width = self.width(w);
@@ -271,13 +252,14 @@ impl Shell {
             .children(resize_edges())
     }
     fn application(&self, body: Div, w: &mut Window, cx: &Context<Self>) -> Control {
+        let colors = self.colors();
         col()
             .id("aulora")
             .role(Role::Application)
             .aria_label("Aulora")
             .size_full()
-            .bg(c(t::BG))
-            .text_color(c(t::TEXT))
+            .bg(c(colors.bg))
+            .text_color(c(colors.text))
             .font_family(t::BODY)
             .text_size(fs(FontSize::Ui))
             .line_height(px(20.))
@@ -299,11 +281,12 @@ impl Shell {
             // First, so its listener runs before any row's.
             .child(Self::alt_press_watch(cx))
             .child(self.background(body, w, cx))
+            .children(self.search_panel(w, cx))
             .when_some(self.popup.as_ref(), |x, p| x.child(self.overlay(p, w, cx)))
             .child(self.live_region(w, cx))
             .children(self.arrival_status())
             .when_some(self.feedback.toast, |x, message| {
-                x.child(Self::toast(message))
+                x.child(Self::toast(colors, message))
             })
     }
 }
@@ -313,6 +296,7 @@ impl Shell {
     /// marker, if any.
     fn begin_frame(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         self.dismiss_abandoned_menu(w, cx);
+        self.refresh_lookup(w, cx);
         self.expect_message_button();
         self.settle_pages(w, cx);
         self.live_frame(w, cx)

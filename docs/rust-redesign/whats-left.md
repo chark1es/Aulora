@@ -1,6 +1,6 @@
 # What's left in the Rust rebuild
 
-Written 24 December 2026, when the work moved to another machine. Start here.
+Updated 26 December 2026. Start here.
 The full plan is in [the architecture decision](architecture.md), and every
 feature is listed in [the feature audit](feature-audit.md).
 
@@ -10,15 +10,23 @@ The rebuild is still in its first milestone, M0, which proves the risky parts
 before the full app gets built. The released app is still 1.x, in TypeScript with
 Convex. Nothing from the rebuild has shipped.
 
-**In the Rust desktop app today:**
+**Rust clients today**
 
 | Part | State |
 | --- | --- |
-| Layout, tabs, split panes, server switcher, Jump palette, keyboard control | Works, on sample data |
+| Tabs with per-server reopen history, hidden panes in All tabs, splits, server switcher, Jump and keyboard control | Works, on sample data |
+| Offline desktop restart | Move tabs between windows on one server by drag or Jump. Quit restores up to eight windows with size, position where supported, server, splits and tabs. Drafts and messages stay in memory |
+| Themes | Dark, light and follow system persist on desktop. Platform checks remain |
+| Offline conversations | Sample channels and direct messages share per-server drafts and local sends. Reply and Copy work in all ten chats. Design also supports reaction toggles and opening the sample guide |
+| Workspace search | Jump to a message, draft, roadmap passage, card, note, sample review, meeting or calendar entry. Find steps through matching messages and roadmap blocks |
 | One test conversation | Works live against the Rust server: sending, retrying, reconnecting, unread messages |
-| Document pane, call bar | Sample content, read-only |
-| Meetings, kanban, notes, GitHub, calendar, Drive | Icons only |
-| iOS, Android, web | Not started |
+| Roadmap, field guide and call bar | Sample content. Document content is read-only |
+| Board and Notes | Add, move and filter cards. Edit itinerary and packing entries, check off items. Changes last for the desktop session |
+| Calendar and Meetings | Inspect and add entries to a shared sample schedule. No invitations or provider sync |
+| For you and GitHub | Inbox links to chats and an expandable sample review queue. No GitHub account connection |
+| Drive | Integration paused |
+| [iOS](../../rust/apps/mobile-ios/README.md) and [Android](../../rust/apps/mobile-android/README.md) | Offline previews with ten conversations, quoted replies, system themes, search with navigation among matching messages, message copying and an on-device cache of drafts, pending quotes, recent sends and the selected chat. Android is still a spike |
+| Web | Not started |
 
 **On the server side:**
 
@@ -81,10 +89,13 @@ The risk is that the desktop renderer or message speed turns out too slow on rea
 computers after more has been built on them. Running Checkpoint B early limits that
 risk.
 
-This order needs no Drive, no Microsoft and no extra hardware:
+This work can proceed without Drive or Microsoft:
 
-1. **Finish the desktop shell (M1).** Light theme, complete tabs and split screen,
-   restoring windows, right-to-left text and emoji, and long message lists.
+1. **Finish the desktop shell (M1).** Exercise long lists on each OS. Automated checks cover the horizontal split layouts through four panes, including compact mode.
+   Check window placement and tab dragging across physical
+   displays, mixed-direction selections, emoji, native input methods and
+   screen-reader announcements on each platform. The current caret model infers
+   direction from shaped glyph positions and divides ligatures evenly.
 2. **Accounts and server (M2).** Sign-in, two-factor, password reset, email
    verification, permissions, encryption keys, and the move off Convex.
 3. **Chat (M3).** Channels, direct messages, threads, reactions, attachments,
@@ -106,13 +117,13 @@ This order needs no Drive, no Microsoft and no extra hardware:
 | Milestone | Left to do |
 | --- | --- |
 | M0 · Prove the risky parts | Checkpoint B on real computers. The two-device call test (M0e), which waits for Checkpoint B. Paused: the rest of M0d, M0f and M0g. Then the owner's sign-off |
-| M1 · Desktop shell and import | Light theme, tabs, splits, detaching and restoring windows, accessibility on all three systems, importing real data |
+| M1 · Desktop shell and import | Platform checks for themes, tabs, splits, cross-window dragging and multiple displays, accessibility on all three systems, importing real data |
 | M2 · Accounts, sync and migration | Sign-in and recovery, permissions, keys, the 1.x bridge, clean installs, upgrades and rollback |
 | M3 · Chat and meetings | Channels, messages, threads, files, search, notifications, calls, screen sharing, meetings, transcripts |
-| M4 · Work screens | Kanban, notes, GitHub, Google Calendar, and viewing images, text and code. Paused: Drive, Google editors, Office |
+| M4 · Work screens | Persist and sync boards and notes, connect GitHub and Google Calendar, add image, text and code viewers. Paused: Drive, Google editors, Office |
 | M5 · Administration and rehearsal | Workspace and server admin, licensing, bots and webhooks, installers, backups, a full rehearsal |
-| M6 · iOS | The whole app |
-| M7, M8 · Android | A two-week trial first, then the whole app |
+| M6 · iOS | Validate UIKit on Apple hardware, add live data and the remaining screens and services |
+| M7, M8 · Android | Complete the two-device trial, including RecyclerView, TalkBack, lifecycle and audio, before committing to the full app |
 | M9 · Web and guests | The web app and guest calls |
 | M10 · Release 2.0 | Final bridge release, distribution, cutover |
 

@@ -21,13 +21,13 @@ impl Endpoint {
         .inset_0()
     }
 }
-fn paint_endpoints(w: &mut Window, anchor: Bounds<Pixels>, tick: Bounds<Pixels>) {
+fn paint_endpoints(colors: Colors, w: &mut Window, anchor: Bounds<Pixels>, tick: Bounds<Pixels>) {
     w.paint_quad(quad(
         anchor,
         s(1),
         transparent_black(),
         px(2.),
-        c(t::THREAD_INK),
+        c(colors.thread_ink),
         BorderStyle::Solid,
     ));
     w.paint_quad(quad(
@@ -35,7 +35,7 @@ fn paint_endpoints(w: &mut Window, anchor: Bounds<Pixels>, tick: Bounds<Pixels>)
         s(1),
         transparent_black(),
         px(3.),
-        c(t::THREAD),
+        c(colors.thread),
         BorderStyle::Solid,
     ));
 }
@@ -70,6 +70,7 @@ impl Shell {
         }
     }
     pub(super) fn connector(&self, w: &Window) -> impl IntoElement {
+        let colors = self.colors();
         let tick = self.tick.clone();
         let anchor = self.anchor.clone();
         tick.0.set(None);
@@ -91,7 +92,7 @@ impl Shell {
                 if !visible || !(focused || hovered || anchor.contains(&mouse)) {
                     return;
                 }
-                paint_endpoints(w, anchor, tick);
+                paint_endpoints(colors, w, anchor, tick);
                 if (page.left() - log.right()).abs() > px(1.) {
                     return;
                 }
@@ -112,7 +113,7 @@ impl Shell {
                     point(end.x - s(7), end.y),
                 );
                 if let Ok(path) = path.build() {
-                    w.paint_path(path, c(t::THREAD))
+                    w.paint_path(path, c(colors.thread))
                 }
             },
         )
@@ -121,13 +122,13 @@ impl Shell {
     }
 }
 
-pub(super) fn fold(background: Color, units: u16) -> impl IntoElement {
+pub(super) fn fold(colors: Colors, background: Color, units: u16) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |bounds, _, w, _| {
             let [top, bottom] = fold_paths(bounds);
             w.paint_path(top, c(background));
-            w.paint_path(bottom, c(t::RULE));
+            w.paint_path(bottom, c(colors.rule));
         },
     )
     .absolute()

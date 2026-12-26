@@ -1,6 +1,8 @@
 use super::*;
 
 mod channel;
+mod offline;
+pub(super) use offline::Reactions;
 mod live;
 pub(crate) use live::CANNOT_MARK;
 pub(super) use live::Connection;
@@ -22,11 +24,12 @@ pub(super) use timeline::Timeline;
 const ROW_PADDING: Pixels = px(12.);
 /// The height of the New line and the date rule.
 const RULE_HEIGHT: Pixels = px(t::space(4));
-const PEOPLE: [(&str, &str); 4] = [
+pub(super) const PEOPLE: [(&str, &str); 5] = [
     ("mira", "Mira Solen"),
     ("theo", "Theo Park"),
     ("eli", "Eli Rowan"),
     ("nina", "Nina Vale"),
+    ("liv", "Liv Chen"),
 ];
 const HISTORY: [&str; 5] = [
     "Looks good!",
@@ -35,30 +38,13 @@ const HISTORY: [&str; 5] = [
     "Can we make one more pass at the trailhead signs?",
     "Let’s check the northern loop with the guides. We should pack spare batteries and a paper copy of the chart. I’ll take a route recording for the elevation comparison and share it after the hike.",
 ];
-const TODAY: [(&str, &str); 4] = [
-    (
-        "10:14 AM",
-        "The new field guide is ready! I used the cover palette for the maps.",
-    ),
-    (
-        "10:24 AM",
-        "The contour lines are much easier to read now. Can we test the offline maps on the July field trip?",
-    ),
-    (
-        "10:26 AM",
-        "Yes, let’s move the beta up a week. @Nina could you update the roadmap while we’re on the call?",
-    ),
-    (
-        "10:28 AM",
-        "Done! July 12 gives us six days to test before we head out.",
-    ),
-];
+const TODAY: [&str; 4] = ["10:14 AM", "10:24 AM", "10:26 AM", "10:28 AM"];
 pub(super) struct Message {
-    id: usize,
-    author: usize,
+    pub(super) id: usize,
+    pub(super) author: usize,
     time: SharedString,
-    body: SharedString,
-    attachment: bool,
+    pub(super) body: SharedString,
+    pub(super) attachment: bool,
     reactions: bool,
 }
 pub(super) fn fixture() -> Vec<Message> {
@@ -75,7 +61,9 @@ pub(super) fn fixture() -> Vec<Message> {
             reactions: seed.is_multiple_of(7),
         });
     }
-    for (author, (time, body)) in TODAY.into_iter().enumerate() {
+    for (author, time) in TODAY.into_iter().enumerate() {
+        let (name, body) = aulora_chat::DESIGN.sample_messages()[author];
+        debug_assert_eq!(name, PEOPLE[author].1);
         messages.push(Message {
             id: 996 + author,
             author,
@@ -87,18 +75,22 @@ pub(super) fn fixture() -> Vec<Message> {
     }
     messages
 }
-fn rule(new: bool) -> Div {
+fn rule(colors: Colors, new: bool) -> Div {
     let line = || {
         spacer()
             .h(px(1.))
-            .bg(c(if new { t::ACCENT } else { t::BORDER }))
+            .bg(c(if new { colors.accent } else { colors.border }))
     };
     row()
         .h(RULE_HEIGHT)
         .when(!new, |x| x.mt_4().mb_1())
         .px_6()
         .gap_3()
-        .text_color(c(if new { t::ACCENT } else { t::TEXT_MUTED }))
+        .text_color(c(if new {
+            colors.accent
+        } else {
+            colors.text_muted
+        }))
         .child(line())
         .child(
             tiny(if new { "New" } else { "Today, June 24" })
@@ -114,8 +106,8 @@ fn rule(new: bool) -> Div {
 /// description "separator". AT-SPI turns any role description into an
 /// Extended role, and UIA already reports Separator, so other platforms
 /// keep the plain role.
-fn new_line(info: &Row, i: usize) -> Control {
-    let line = rule(true)
+fn new_line(colors: Colors, info: &Row, i: usize) -> Control {
+    let line = rule(colors, true)
         .id(("new-line", i))
         .stable(format!("{}.new", info.base))
         .role(Role::Splitter)
@@ -135,40 +127,11 @@ fn new_line(info: &Row, i: usize) -> Control {
 /// Focus and list navigation speak a row's name, never its children, so
 /// the first unseen message names the New line itself.
 const NEW_PREFIX: &str = "New messages. ";
-fn reaction(info: &Row, name: &'static str, count: &'static str) -> Control {
-    let pressed = name == "heart";
-    let spoken = match name {
-        "heart" => "Heart, 6, including you",
-        "flame" => "Flame, 3",
-        _ => "Eyes, 2",
-    };
-    control(name, spoken)
-        .stable(info.id(name))
-        .aria_toggled(if pressed {
-            Toggled::True
-        } else {
-            Toggled::False
-        })
-        .hover(|x| x.bg(c(t::SURFACE_3)).text_color(c(t::TEXT)))
-        .h(s(7))
-        .rounded(s(2))
-        .px_2()
-        .gap_1()
-        .border_color(c(t::BORDER))
-        .text_color(c(t::RAIL_TEXT))
-        .font_weight(weight(Weight::Semibold))
-        .when(pressed, |x| {
-            x.bg(c(t::SURFACE_3))
-                .border_color(c(t::TEXT_MUTED))
-                .text_color(c(t::TEXT))
-        })
-        .child(art(name).size(s(4)))
-        .child(tiny(count))
-}
-fn attachment(info: &Row) -> Control {
-    control("guide", "Download Ridgeline field guide.pdf")
+pub(super) const GUIDE_NAME: &str = "Ridgeline field guide.pdf";
+fn attachment(colors: Colors, info: &Row, name: StyledText) -> Control {
+    control(colors, "guide", "Open Ridgeline field guide.pdf")
         .stable(info.id("guide"))
-        .hover(|x| x.bg(c(t::SHADE)))
+        .hover(|x| x.bg(c(colors.shade)))
         .h(s(16))
         .w_full()
         .max_w(px(344.))
@@ -177,35 +140,38 @@ fn attachment(info: &Row) -> Control {
         .gap_3()
         .rounded(s(1))
         .border_0()
-        .bg(c(t::PAPER))
-        .text_color(c(t::INK))
+        .bg(c(colors.paper))
+        .text_color(c(colors.ink))
         .child(art("valley").w(s(10)).h(s(12)).rounded(s(1)))
-        .child(
-            col()
-                .child(label("Ridgeline field guide.pdf").font_weight(weight(Weight::Semibold)))
-                .child(tiny("PDF, 4.8 MB").text_color(c(t::INK_MUTED))),
-        )
+        .child(col().child(div().child(name).font_weight(weight(Weight::Semibold))))
         .child(spacer())
-        .child(icon("download").mr_2().text_color(c(t::INK)))
-        .child(thread::fold(t::CHAT, 3))
+        .child(thread::fold(colors, colors.chat, 3))
 }
-fn actions(i: usize, info: &Row, more: Control) -> Div {
+/// `split` is the fixture row with two timestamps, whose strip sits lower.
+fn actions(colors: Colors, split: bool) -> Div {
     row()
         .absolute()
         .right_0()
-        .when(i != 997, |x| x.top_0())
-        .when(i == 997, |x| x.bottom(s(8)))
-        .bg(c(t::SURFACE_3))
-        .when(i != 997, |x| x.rounded_bl(s(1)))
-        .when(i == 997, |x| x.rounded_l(s(1)))
-        .child(strip_button(info, "React", "react"))
-        .child(strip_button(info, "Reply", "reply"))
-        .child(more)
+        .when(!split, |x| x.top_0())
+        .when(split, |x| x.bottom(s(8)))
+        .bg(c(colors.surface_3))
+        .when(!split, |x| x.rounded_bl(s(1)))
+        .when(split, |x| x.rounded_l(s(1)))
 }
-fn strip_button(info: &Row, name: &'static str, glyph: &str) -> Control {
+/// Shows a strip on its row's hover or focus. It stays in the accessibility
+/// tree and the Tab order while transparent.
+fn discover(strip: Div, focused: bool) -> Div {
+    strip.when(!focused, |x| {
+        x.opacity(0.).group_hover("message", |x| x.opacity(1.))
+    })
+}
+fn strip_button(colors: Colors, info: &Row, name: &'static str, glyph: &str) -> Control {
+    strip_control(colors, info.id(name), name, glyph)
+}
+fn strip_control(colors: Colors, stable: SharedString, name: &'static str, glyph: &str) -> Control {
     // The strip is surface 3, so the generic surface 3 hover would vanish.
-    tinted_button(name, glyph, t::SURFACE_2)
-        .stable(info.id(name))
+    tinted_button(colors, name, glyph, colors.surface_2)
+        .stable(stable)
         .rounded_none()
 }
 
@@ -246,58 +212,70 @@ impl Shell {
             timeline.insert(tab, index, &msg, cx);
         }
         self.messages.insert(index, msg);
+        self.lookup.dirty = true;
         cx.notify();
     }
-    fn message_text(msg: &Message) -> StyledText {
-        StyledText::new(msg.body.clone()).with_highlights(msg.body.match_indices("@Nina").map(
-            |(start, name)| {
-                (
-                    start..start + name.len(),
-                    HighlightStyle {
-                        color: Some(c(t::TEXT).into()),
-                        background_color: Some(c(t::SURFACE_3).into()),
-                        font_weight: Some(weight(Weight::Semibold)),
-                        ..Default::default()
-                    },
-                )
-            },
-        ))
+    pub(super) fn design_len(&self) -> usize {
+        self.messages.len() + self.design_tail[self.server].len()
     }
-    fn reactions(msg: &Message, info: &Row) -> Div {
-        row()
-            .mt_1()
-            .gap_2()
-            .when(msg.attachment, |x| {
-                x.child(reaction(info, "heart", "6"))
-                    .child(reaction(info, "flame", "3"))
-            })
-            .when(!msg.attachment, |x| x.child(reaction(info, "eyes", "2")))
-            .when(msg.id != 999, |x| {
-                x.child(button("Add reaction", "react").stable(info.id("Add reaction")))
-            })
+
+    pub(super) fn design_message(&self, index: usize) -> Option<&Message> {
+        self.messages
+            .get(index)
+            .or_else(|| self.design_tail[self.server].get(index - self.messages.len()))
     }
-    fn replies(info: &Row) -> Control {
-        control("replies", "4 replies")
-            .stable(info.id("replies"))
-            .mt_1()
-            .ml(-s(2))
-            .px_2()
-            .hover(|x| x.bg(c(t::SURFACE_3)))
-            .justify_start()
-            .h(s(7))
-            .gap_2()
-            .text_color(c(t::TEXT))
-            .child(tiny("4 replies").font_weight(weight(Weight::Semibold)))
-            .child(
-                tiny("from Theo, Nina and Liv")
-                    .font_weight(weight(Weight::Medium))
-                    .text_color(c(t::RAIL_TEXT)),
+
+    /// All Design views render the same sample history. Append only the
+    /// server's new local rows, including to tabs in inactive workspaces.
+    pub(super) fn sync_design(&mut self, server: usize, cx: &App) {
+        let tail = &mut self.design_tail[server];
+        let history = &self.views.local_history[&(server, DESIGN)];
+        for sent in history.messages().iter().skip(tail.len()) {
+            let row = Message {
+                // 1000 and 1001 are reserved for the reader diagnostics.
+                id: 1002 + tail.len(),
+                author: 2,
+                body: sent.body.clone().into(),
+                time: "Local".into(),
+                attachment: false,
+                reactions: false,
+            };
+            for (&tab, timeline) in &mut self.views.timelines {
+                if timeline.server == server {
+                    timeline.insert(tab, self.messages.len() + tail.len(), &row, cx);
+                }
+            }
+            tail.push(row);
+        }
+    }
+
+    fn message_text(&self, tab: Tab, index: usize, msg: &Message) -> StyledText {
+        let colors = self.colors();
+        let marks = msg.body.match_indices("@Nina").map(|(start, name)| {
+            (
+                start..start + name.len(),
+                HighlightStyle {
+                    color: Some(c(colors.text).into()),
+                    background_color: Some(c(colors.surface_3).into()),
+                    font_weight: Some(weight(Weight::Semibold)),
+                    ..Default::default()
+                },
             )
-            .child(tiny("Last reply 10:22 AM").text_color(c(t::TEXT_MUTED)))
+        });
+        let found = self.found_ranges(tab, index, &msg.body, false);
+        let text = StyledText::new(msg.body.clone());
+        if found.is_empty() {
+            text.with_highlights(marks)
+        } else if !msg.body.contains("@Nina") {
+            text.with_highlights(found)
+        } else {
+            text.with_highlights(lookup::layered(&marks.collect::<Vec<_>>(), &found))
+        }
     }
     fn thread_tick(&self, tab: Tab) -> Control {
+        let colors = self.colors();
         let shell = self.views.timelines[&tab].shell.clone();
-        control("tick", "Go to comment in Q3 roadmap")
+        control(colors, "tick", "Go to comment in Q3 roadmap")
             .stable(self.views.timelines[&tab].tick_id.clone())
             .track_focus(&self.views.timelines[&tab].tick)
             .absolute()
@@ -310,7 +288,7 @@ impl Shell {
                     .size(s(2))
                     .rounded_full()
                     .border_2()
-                    .border_color(c(t::THREAD)),
+                    .border_color(c(colors.thread)),
             )
             .when(tab == DESIGN, |x| x.child(self.tick.marker()))
             .on_click(move |_, w, cx| {
@@ -318,6 +296,7 @@ impl Shell {
             })
     }
     fn message_body(&self, tab: Tab, index: usize, msg: &Message) -> Div {
+        let colors = self.colors();
         let i = msg.id;
         div()
             .text_size(fs(FontSize::Copy))
@@ -325,28 +304,41 @@ impl Shell {
             .when_some(self.visible_marker(tab, index), |x, marker| {
                 x.relative().child(marker)
             })
-            .when(i != 997, |x| x.child(Self::message_text(msg)))
+            .when(i != 997, |x| x.child(self.message_text(tab, index, msg)))
             .when(i == 997, |x| {
-                x.child("The contour lines are much easier to read now.")
-                    .child(
-                        div()
-                            .relative()
-                            .mt_2()
-                            .child(
-                                tiny("10:25")
-                                    .absolute()
-                                    .left(-s(22))
-                                    .text_color(c(t::TEXT_MUTED)),
-                            )
-                            .child(self.thread_tick(tab))
-                            .child("Can we test the offline maps on the July field trip?"),
-                    )
+                // The fixture presents two timestamps in one message. Clip
+                // hits after matching so a phrase can span both lines.
+                let split = msg.body.find(". ").expect("two fixture sentences") + 1;
+                let hits = self.found_ranges(tab, index, &msg.body, false);
+                let part = |start: usize, end: usize| {
+                    let ranges = hits.iter().filter_map(|(hit, style)| {
+                        let a = hit.start.max(start);
+                        let b = hit.end.min(end);
+                        (a < b).then(|| (a - start..b - start, *style))
+                    });
+                    StyledText::new(msg.body[start..end].to_owned()).with_highlights(ranges)
+                };
+                x.child(part(0, split)).child(
+                    div()
+                        .relative()
+                        .mt_2()
+                        .child(
+                            tiny("10:25")
+                                .absolute()
+                                .left(-s(22))
+                                .text_color(c(colors.text_muted)),
+                        )
+                        .child(self.thread_tick(tab))
+                        .child(part(split + 1, msg.body.len())),
+                )
             })
     }
-    fn message_content(&self, tab: Tab, index: usize, info: &Row) -> Div {
-        let msg = &self.messages[index];
+    fn message_content(&self, tab: Tab, index: usize, info: &Row, cx: &App) -> Div {
+        let colors = self.colors();
+        let msg = self.design_message(index).unwrap();
         let i = msg.id;
         let (image, name) = PEOPLE[msg.author];
+        let shell = self.views.timelines[&tab].shell.clone();
         div()
             .flex()
             .px_6()
@@ -359,7 +351,7 @@ impl Shell {
                     .flex_none()
                     .line_height(s(5))
                     .text_right()
-                    .text_color(c(t::TEXT_MUTED)),
+                    .text_color(c(colors.text_muted)),
             )
             .child(avatar(image, 9))
             .child(
@@ -371,21 +363,34 @@ impl Shell {
                         row()
                             .gap_2()
                             .child(
-                                label(name)
+                                div()
+                                    .child(self.found_text(tab, index, name, false))
                                     .line_height(s(5))
                                     .font_weight(weight(Weight::Semibold)),
                             )
                             .children(self.live_status(tab, index)),
                     )
                     .child(self.message_body(tab, index, msg))
-                    .when(msg.attachment, |x| x.child(attachment(info)))
-                    .when(msg.reactions, |x| x.child(Self::reactions(msg, info)))
-                    .when(msg.attachment, |x| x.child(Self::replies(info))),
+                    .when(msg.attachment, |x| {
+                        x.child(
+                            attachment(colors, info, self.found_text(tab, index, GUIDE_NAME, true))
+                                .on_click(move |_, w, cx| {
+                                    let _ = shell.update(cx, |s, cx| {
+                                        s.visit(GUIDE, false, false, false, w, cx)
+                                    });
+                                }),
+                        )
+                    })
+                    .when(msg.reactions, |x| {
+                        x.child(self.reaction_buttons(msg, info, cx))
+                    })
+                    .when(msg.attachment, |x| x.child(self.replies(tab, i, info))),
             )
     }
 
     fn message_row(&self, tab: Tab, index: usize) -> Control {
-        let msg = &self.messages[index];
+        let colors = self.colors();
+        let msg = self.design_message(index).unwrap();
         let i = msg.id;
         let view = &self.views.timelines[&tab];
         let info = &view.rows[index];
@@ -403,7 +408,7 @@ impl Shell {
             .track_focus(&info.focus)
             .role(Role::ListItem)
             .aria_label(label)
-            .aria_size_of_set(self.messages.len())
+            .aria_size_of_set(self.design_len())
             .aria_position_in_set(index + 1)
             .w_full()
             .on_key_down(move |e, w, cx| {
@@ -414,36 +419,40 @@ impl Shell {
                     cx.stop_propagation()
                 }
             })
-            .when(i == 996, |x| x.child(rule(false)))
-            .when(i == 999 || new, |x| x.child(new_line(info, i)))
+            .when(i == 996, |x| x.child(rule(colors, false)))
+            .when(i == 999 || new, |x| x.child(new_line(colors, info, i)))
     }
     fn message(&self, tab: Tab, index: usize, w: &Window, cx: &App) -> Control {
-        let i = self.messages[index].id;
+        let colors = self.colors();
+        let i = self.design_message(index).unwrap().id;
         let info = &self.views.timelines[&tab].rows[index];
         let handle = &info.focus;
         // An open message menu keeps its row's strip in view.
         let focused = handle.contains_focused(w, cx) || self.menu() == Some(Menu::Message(tab, i));
-        let more = self
-            .live_more_button(tab, i, info)
-            .unwrap_or_else(|| strip_button(info, "More actions", "more"));
+        let buttons = if let Some(more) = self.live_more_button(tab, i, info) {
+            actions(colors, i == 997)
+                .child(strip_button(colors, info, "React", "react"))
+                .child(strip_button(colors, info, "Reply", "reply"))
+                .child(more)
+        } else {
+            self.offline_actions(tab, index, info)
+        };
         let ring = handle.is_focused(w) && w.last_input_was_keyboard();
         self.message_row(tab, index).child(
             div()
                 .relative()
                 .group("message")
-                .hover(|x| x.bg(c(t::SURFACE_2)))
-                .when(focused, |x| x.bg(c(t::SURFACE_2)))
+                .hover(|x| x.bg(c(colors.surface_2)))
+                .when(focused, |x| x.bg(c(colors.surface_2)))
                 .when(ring, |x| {
                     x.shadow(vec![
-                        BoxShadow::new(px(0.), px(0.), c(t::FOCUS).into())
+                        BoxShadow::new(px(0.), px(0.), c(colors.focus).into())
                             .spread_radius(px(2.))
                             .inset(),
                     ])
                 })
-                .child(self.message_content(tab, index, info))
-                .child(actions(i, info, more).when(!focused, |x| {
-                    x.opacity(0.).group_hover("message", |x| x.opacity(1.))
-                }))
+                .child(self.message_content(tab, index, info, cx))
+                .child(discover(buttons, focused))
                 .map(|x| self.live_alt_click(x, tab, i)),
         )
     }

@@ -116,8 +116,14 @@ impl Step {
             ("composer", shell.input.focus_handle(cx)),
             ("divider", shell.divider.clone()),
             ("paper", shell.views.papers[&ROADMAP].focus.clone()),
-            ("Undo", shell.views.papers[&ROADMAP].formatting[0].clone()),
-            ("Redo", shell.views.papers[&ROADMAP].formatting[1].clone()),
+            (
+                "find-document",
+                shell.views.papers[&ROADMAP].tools[0].clone(),
+            ),
+            (
+                "copy-document",
+                shell.views.papers[&ROADMAP].tools[1].clone(),
+            ),
             ("tab.1", shell.views.tabs[&BOARD].clone()),
             ("tab.0", shell.views.tabs[&DESIGN].clone()),
         ]

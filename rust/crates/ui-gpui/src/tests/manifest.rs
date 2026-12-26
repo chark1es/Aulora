@@ -113,15 +113,17 @@ fn actual_state(a: &Value, role: &str) -> String {
     let mut states = vec![];
     match a["role_description"].as_str() {
         Some("disabled") => states.push("disabled"),
-        Some("disabled-listbox") => states.push("disabled-listbox"),
         Some("hidden") => states.push("hidden"),
         Some("modal") => states.push("modal"),
         Some("Polite") => states.push("polite"),
         _ => {}
     }
     if role == "Heading" {
-        assert_eq!(a["level"], 1);
-        states.push("level1");
+        states.push(match a["level"].as_u64() {
+            Some(1) => "level1",
+            Some(2) => "level2",
+            other => panic!("unexpected heading level {other:?}"),
+        });
     }
     if let Some(v) = a["selected"].as_bool() {
         states.push(if v { "selected" } else { "unselected" });
@@ -356,7 +358,6 @@ fn check_popup(v: &mut VisualTestContext, state: &str) -> Vec<String> {
 fn popovers_and_modal_commands() {
     for (menu, state) in [
         (Menu::Servers, "switcher"),
-        (Menu::Elsewhere, "elsewhere"),
         (Menu::Account, "accountMenu"),
         (Menu::Compose(DESIGN), "composeMenu"),
         (Menu::Tabs(CHAT), "leftTabs"),
@@ -385,7 +386,6 @@ fn popovers_and_modal_commands() {
         ("ctrl-t", "newTab"),
         ("ctrl-k t a b", "tabCommands"),
         ("ctrl-k s e a r c h", "searchCommand"),
-        ("ctrl-k l i n k", "linkCommand"),
     ] {
         let (mut v, _shell) = shell();
         v.shell_keys(keys);

@@ -35,7 +35,7 @@ fn palette_cycles_from_focused_button_and_obeys_modality() {
 #[test]
 fn switcher_and_account() {
     let (mut v, s) = shell();
-    v.simulate_click(point(px(180.), px(24.)), Modifiers::default());
+    v.simulate_click(point(px(84.), px(24.)), Modifiers::default());
     assert_focus(&mut v, "menu.0");
     v.shell_keys("up");
     assert_focus(&mut v, "menu.5");
@@ -132,6 +132,64 @@ fn show_and_close_preserve_both_stacks() {
 }
 
 #[test]
+fn reopen_design_keeps_the_message_and_offset() {
+    let (mut v, s) = shell();
+    let top = ListOffset {
+        item_ix: 125,
+        offset_in_item: px(8.),
+    };
+    v.update(|_, cx| s.read(cx).views.timelines[&DESIGN].list.scroll_to(top));
+    v.shell_keys("ctrl-w ctrl-shift-t");
+    v.update(|_, cx| {
+        let shell = s.read(cx);
+        let tab = shell.workspace.current().active();
+        assert_eq!(shell.views.timelines[&tab].list.logical_scroll_top(), top);
+    });
+}
+
+#[test]
+fn reopen_restores_the_tab_and_history_only_on_its_own_server() {
+    let (mut v, s) = shell();
+    v.update(|w, cx| s.update(cx, |s, cx| s.navigate(GENERAL, w, cx)));
+    v.run_until_parked();
+    v.shell_keys("m a p ctrl-w ctrl-shift-2 ctrl-shift-t");
+    v.update(|_, cx| {
+        let shell = s.read(cx);
+        assert_eq!(
+            shell.views.routes[&shell.workspace.current().active()],
+            INBOX
+        );
+    });
+    // The second server has just one tab. Reopen it from the empty pane.
+    v.shell_keys("ctrl-w ctrl-k r e o p e n enter");
+    v.update(|_, cx| {
+        let shell = s.read(cx);
+        assert!(!shell.detached);
+        assert_eq!(
+            shell.views.routes[&shell.workspace.current().active()],
+            INBOX
+        );
+    });
+    v.shell_keys("ctrl-shift-1 ctrl-shift-t");
+    v.update(|_, cx| {
+        let shell = s.read(cx);
+        let leaf = shell.workspace.current();
+        let tab = leaf.active();
+        assert_eq!(leaf.tabs(), [tab, BOARD, THEO, NOTES]);
+        assert_eq!(shell.views.routes[&tab], GENERAL);
+        assert_eq!(shell.editor(tab).read(cx).content, "map");
+    });
+    v.shell_keys("alt-left");
+    v.update(|_, cx| {
+        let shell = s.read(cx);
+        assert_eq!(
+            shell.views.routes[&shell.workspace.current().active()],
+            DESIGN
+        );
+    });
+}
+
+#[test]
 fn four_leaf_limit_and_collapse() {
     let (mut v, s) = shell();
     v.shell_keys("alt-2 alt-shift-down");
@@ -192,12 +250,12 @@ fn palette_reveals_folded_tabs_and_wraps() {
 
 #[test]
 fn menu_shortcuts_and_typeahead() {
-    let (mut view, _) = shell();
+    let (mut view, _shell) = shell();
     view.simulate_click(point(px(32.), px(866.)), Modifiers::default());
     view.shell_keys("s");
     assert_focus(&mut view, "menu.6");
     view.shell_keys("s");
-    assert_focus(&mut view, "menu.7");
+    assert_focus(&mut view, "menu.10");
     view.shell_keys("ctrl-tab");
     assert_focus(&mut view, "tab.1");
 }
@@ -217,6 +275,9 @@ fn clipboard_line_endings_are_single_spaces() {
 #[test]
 fn duplicate_roadmap_scrolls_only_the_focused_copy() {
     let (mut v, s) = shell();
+    // Leave less vertical space than the full document in either pane.
+    v.simulate_resize(size(px(1440.), px(620.)));
+    v.run_until_parked();
     v.update(|w, cx| s.update(cx, |s, cx| s.show_other(DRIVE, w, cx)));
     v.run_until_parked();
     v.shell_keys("down");
@@ -231,7 +292,7 @@ fn duplicate_roadmap_scrolls_only_the_focused_copy() {
     });
     let frame = tree(&mut v);
     let nodes = manifest::controls(&frame);
-    for id in ["paper", "anchor", "formatting", "Undo"] {
+    for id in ["paper", "anchor", "document-tools", "find-document"] {
         assert!(nodes.contains_key(id));
         assert!(nodes.contains_key(format!("{id}.view.11").as_str()));
     }
@@ -240,11 +301,11 @@ fn duplicate_roadmap_scrolls_only_the_focused_copy() {
     v.update(|w, cx| w.focus(&s.read(cx).views.papers[&ROADMAP].focus.clone(), cx));
     v.run_until_parked();
     v.shell_keys("shift-tab");
-    assert_focus(&mut v, "Undo");
+    assert_focus(&mut v, "find-document");
     v.update(|w, cx| w.focus(&s.read(cx).views.papers[&Tab(11)].focus.clone(), cx));
     v.run_until_parked();
     v.shell_keys("shift-tab");
-    assert_focus(&mut v, "Redo.view.11");
+    assert_focus(&mut v, "copy-document.view.11");
     v.shell_keys("tab tab");
     assert_focus(&mut v, "anchor.view.11");
     v.update(|w, cx| assert!(!s.read(cx).views.papers[&ROADMAP].anchor.is_focused(w)));
@@ -346,7 +407,7 @@ fn back_exhausts_the_seeded_history_and_forward_restores_design() {
     let (mut view, shell) = shell();
     for (button, route) in [("Back", GENERAL), ("Forward", DESIGN)] {
         view.update(|w, cx| w.focus(&shell.read(cx).divider.clone(), cx));
-        view.shell_keys("tab tab tab");
+        view.shell_keys("tab tab");
         assert_focus(&mut view, button);
         press(&mut view, "enter");
         assert_focus(&mut view, "composer");
@@ -359,51 +420,48 @@ fn back_exhausts_the_seeded_history_and_forward_restores_design() {
 }
 
 #[test]
-fn read_only_toolbar_is_one_stop_and_never_edits_or_announces() {
+fn reply_is_separate_from_the_draft_and_only_sent_with_text() {
     let (mut view, shell) = shell();
+    view.shell_keys("shift-tab shift-tab");
+    assert_focus(&mut view, "row.999.Reply");
+    press(&mut view, "enter");
+    assert_focus(&mut view, "composer");
+    press(&mut view, "enter");
+    view.update(|_, cx| {
+        let s = shell.read(cx);
+        assert!(s.editor(DESIGN).read(cx).content.is_empty());
+        assert!(s.views.replies.contains_key(&(0, DESIGN)));
+        assert_eq!(s.design_len(), 1000);
+    });
+    view.shell_keys("o k enter");
+    view.update(|_, cx| {
+        let s = shell.read(cx);
+        let sent = s.design_message(1000).unwrap();
+        assert!(sent.body.starts_with("> Nina Vale: "));
+        assert!(sent.body.ends_with("\nok"));
+        assert!(s.views.replies.is_empty());
+    });
+}
+
+#[test]
+fn document_tools_share_one_tab_stop_and_act_on_the_paper() {
+    let (mut view, _shell) = shell();
     view.shell_keys("f6 shift-tab");
-    let frame = tree(&mut view);
-    let controls = manifest::controls(&frame);
-    let reason = "Read only. Editing isn't available for this document.";
-    assert_eq!(controls["formatting"]["description"], reason);
-    assert_eq!(controls["formatting"]["orientation"], "Horizontal");
-    for name in [
-        "Undo",
-        "Redo",
-        "Paragraph",
-        "Bold",
-        "Italic",
-        "Underline",
-        "Insert link",
-        "Bulleted list",
-    ] {
-        assert_focus(&mut view, name);
-        assert_eq!(controls[name]["description"], reason);
-        for key in ["space", "enter"] {
-            press(&mut view, key);
-            assert_focus(&mut view, name);
-        }
-        view.shell_keys("right");
-    }
-    assert_focus(&mut view, "Undo");
-    view.shell_keys("left");
-    assert_focus(&mut view, "Bulleted list");
+    assert_focus(&mut view, "find-document");
+    press(&mut view, "enter");
+    assert_focus(&mut view, "find.view.4");
+    view.shell_keys("escape right");
+    assert_focus(&mut view, "copy-document");
+    press(&mut view, "enter");
+    view.update(|_, cx| {
+        let text = cx.read_from_clipboard().unwrap().text().unwrap();
+        assert!(text.starts_with("Q3 roadmap"));
+        assert!(text.contains("Download the full map pack"));
+    });
+    view.shell_keys("tab shift-tab");
+    assert_focus(&mut view, "copy-document");
     view.shell_keys("home");
-    assert_focus(&mut view, "Undo");
-    view.shell_keys("end left tab");
-    assert_focus(&mut view, "paper");
-    view.shell_keys("shift-tab");
-    assert_focus(&mut view, "Insert link");
-    view.shell_keys("shift-tab");
-    assert_focus(&mut view, "Document options");
-    view.shell_keys("tab");
-    assert_focus(&mut view, "Insert link");
-    view.update(|_, cx| assert_eq!(shell.read(cx).feedback.generation, 0));
-    let frame = tree(&mut view);
-    let controls = manifest::controls(&frame);
-    assert_eq!(controls["Bold"]["toggled"], "True");
-    assert_eq!(controls["Italic"]["toggled"], "False");
-    assert_eq!(controls["Underline"]["toggled"], "False");
+    assert_focus(&mut view, "find-document");
 }
 
 #[test]
@@ -415,8 +473,14 @@ fn closing_the_last_tab_forgets_history_and_blocks_both_shortcuts() {
         assert_eq!(shell.workspace.current().tabs(), &[DESIGN]);
         assert!(shell.views.history.contains_key(&DESIGN));
     });
+    let (open, step) = if cfg!(target_os = "macos") {
+        ("cmd-f", "cmd-g")
+    } else {
+        ("ctrl-f", "f3")
+    };
+    view.shell_keys(open);
     view.shell_keys("ctrl-w");
-    for key in ["", "alt-left", "alt-right"] {
+    for key in ["", "alt-left", "alt-right", step] {
         if !key.is_empty() {
             view.shell_keys(key);
         }
@@ -428,4 +492,63 @@ fn closing_the_last_tab_forgets_history_and_blocks_both_shortcuts() {
             assert_eq!(shell.views.routes[&DESIGN], DESIGN);
         });
     }
+}
+
+#[test]
+fn find_in_an_empty_board_window_keeps_keyboard_navigation() {
+    let (mut view, shell) = shell();
+    view.update(|w, cx| {
+        shell.update(cx, |s, cx| {
+            s.workspace = Workspace::new(CHAT, BOARD);
+            s.command(Command::Close(BOARD), w, cx);
+        })
+    });
+    view.shell_keys(if cfg!(target_os = "macos") {
+        "cmd-f"
+    } else {
+        "ctrl-f"
+    });
+    assert_focus(&mut view, "open");
+    view.shell_keys("ctrl-k");
+    assert_focus(&mut view, "query");
+}
+
+#[test]
+fn narrow_tabs_reach_the_hidden_pane_and_follow_resize() {
+    let (mut v, s) = shell();
+    let open = |v: &mut VisualTestContext| {
+        v.update(|w, cx| s.update(cx, |s, cx| s.open_menu(Menu::Tabs(CHAT), None, w, cx)));
+        v.run_until_parked();
+    };
+    v.simulate_resize(size(px(680.), px(810.)));
+    v.run_until_parked();
+    open(&mut v);
+    v.shell_keys("end enter");
+    assert_focus(&mut v, "tab.5");
+    v.update(|_, cx| assert_eq!(s.read(cx).workspace.focused(), DRIVE));
+    v.shell_keys("f6");
+    open(&mut v);
+    v.simulate_resize(size(px(704.), px(810.)));
+    v.run_until_parked();
+    v.update(|_, cx| assert!(s.read(cx).menu().is_none()));
+    open(&mut v);
+    v.shell_keys("end enter");
+    assert_focus(&mut v, "tab.3");
+    v.update(|_, cx| {
+        assert_eq!(
+            s.read(cx).workspace.root().leaf(DRIVE).unwrap().active(),
+            GUIDE
+        )
+    });
+}
+
+#[test]
+fn closing_beside_a_folded_tab_keeps_keyboard_focus_on_the_strip() {
+    let (mut v, s) = shell();
+    v.simulate_resize(size(px(640.), px(810.)));
+    v.run_until_parked();
+    v.update(|w, cx| w.focus(&s.read(cx).views.tabs[&THEO].clone(), cx));
+    v.shell_keys("ctrl-w");
+    assert_focus(&mut v, "tab.1");
+    v.update(|_, cx| assert_eq!(s.read(cx).workspace.current().active(), DESIGN));
 }

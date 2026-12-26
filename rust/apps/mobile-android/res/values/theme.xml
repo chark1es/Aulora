@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Only what Android draws before Rust starts, or by itself: the launch window,
+     system bars, cursor and selection handles. values-night has the dark half.
+     A test checks both files' colors against aulora-tokens. -->
+<resources>
+    <style name="Base" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+    <style name="EmberLoam" parent="@style/Base">
+        <item name="android:windowBackground">@color/bg</item>
+        <item name="android:colorAccent">@color/accent</item>
+        <item name="android:colorControlActivated">@color/accent</item>
+        <item name="android:textColorHighlight">@color/accent_soft</item>
+        <!-- The app's own background shows through, so no scrim is needed. -->
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:enforceNavigationBarContrast">false</item>
+    </style>
+    <color name="bg">#efece6</color>
+    <color name="accent">#b0400f</color>
+    <color name="accent_soft">#f9dccb</color>
+</resources>

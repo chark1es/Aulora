@@ -69,9 +69,10 @@ impl Shell {
         id: usize,
         info: &Row,
     ) -> Option<Control> {
+        let colors = self.colors();
         self.live.as_ref()?;
         let menu = Menu::Message(tab, id);
-        let button = crate::chat::strip_button(info, "More actions", "more");
+        let button = crate::chat::strip_button(colors, info, "More actions", "more");
         let expanded = self.menu() == Some(menu);
         let shell = self.views.timelines[&tab].shell.clone();
         Some(menu_button(button, menu, &info.more, expanded, shell))

@@ -1,0 +1,133 @@
+//! Move unfinished fields along with the tab, without saving their contents
+//! in the window layout or reusing a text field bound to the source window.
+use super::*;
+
+#[derive(Clone, PartialEq)]
+pub(crate) enum Form {
+    Board {
+        adding: Option<aulora_board::Column>,
+        fields: [SharedString; 2],
+    },
+    Notes([SharedString; 2]),
+    Schedule {
+        day: aulora_schedule::Date,
+        open: Option<aulora_schedule::EntryId>,
+        past: bool,
+        adding: bool,
+        length: usize,
+        meeting: bool,
+        defaults: (SharedString, usize, bool),
+        fields: [SharedString; 4],
+    },
+}
+
+impl Shell {
+    pub(crate) fn composing_in(&self, tab: Tab, cx: &App) -> bool {
+        self.views
+            .editors
+            .get(&tab)
+            .map(|e| &e.field)
+            .into_iter()
+            .chain(
+                self.views
+                    .boards
+                    .get(&tab)
+                    .into_iter()
+                    .flat_map(board::View::fields),
+            )
+            .chain(
+                self.views
+                    .notes
+                    .get(&tab)
+                    .into_iter()
+                    .flat_map(notes::View::fields),
+            )
+            .chain(
+                self.views
+                    .schedules
+                    .get(&tab)
+                    .into_iter()
+                    .flat_map(schedule::View::fields),
+            )
+            .any(|f| f.read(cx).marked_range.is_some())
+    }
+
+    pub(crate) fn form(&self, tab: Tab, cx: &App) -> Option<Form> {
+        let text = |f: &Entity<input::TextInput>| f.read(cx).content.clone();
+        Some(match self.views.routes[&tab] {
+            BOARD => {
+                let v = &self.views.boards[&tab];
+                Form::Board {
+                    adding: v.adding,
+                    fields: v.fields().map(text),
+                }
+            }
+            NOTES => {
+                // Existing rows have already committed their edits to the shared note.
+                let [a, b, _] = self.views.notes[&tab].fields();
+                Form::Notes([text(a), text(b)])
+            }
+            CALENDAR | MEETINGS => {
+                let v = &self.views.schedules[&tab];
+                Form::Schedule {
+                    day: v.day,
+                    open: v.open,
+                    past: v.past,
+                    adding: v.adding,
+                    length: v.length,
+                    meeting: v.meeting,
+                    defaults: v.defaults.clone(),
+                    fields: v.fields().map(text),
+                }
+            }
+            _ => return None,
+        })
+    }
+
+    pub(crate) fn apply_form(&mut self, tab: Tab, form: &Form, cx: &mut Context<Self>) {
+        let mut fill = |field: &Entity<input::TextInput>, value: &SharedString| {
+            field.update(cx, |f, cx| f.restore(value.clone(), cx));
+        };
+        match form {
+            Form::Board { adding, fields } => {
+                let v = self.views.boards.get_mut(&tab).unwrap();
+                v.adding = *adding;
+                for (field, text) in v.fields().into_iter().zip(fields) {
+                    fill(field, text);
+                }
+                if let Some(column) = adding {
+                    v.fields()[1].update(cx, |f, _| {
+                        f.placeholder = format!("New card in {}", column.title()).into()
+                    });
+                }
+            }
+            Form::Notes(fields) => {
+                for (field, text) in self.views.notes[&tab].fields().into_iter().zip(fields) {
+                    fill(field, text);
+                }
+            }
+            Form::Schedule {
+                day,
+                open,
+                past,
+                adding,
+                length,
+                meeting,
+                defaults,
+                fields,
+            } => {
+                let v = self.views.schedules.get_mut(&tab).unwrap();
+                v.day = *day;
+                v.open = *open;
+                v.past = *past;
+                v.adding = *adding;
+                v.length = *length;
+                v.meeting = *meeting;
+                v.defaults = defaults.clone();
+                for (field, text) in v.fields().into_iter().zip(fields) {
+                    fill(field, text);
+                }
+            }
+        }
+    }
+}

@@ -1,2 +1,4 @@
 [alias]
 xtask = "run --locked -p aulora-inventory --"
+# Keep the quick model and text tests independent of GPUI and its build lock.
+client-test = "test --locked --target-dir target/quick -p aulora-board -p aulora-notes -p aulora-schedule -p aulora-chat -p aulora-text-layout -p aulora-tokens -p aulora-workspace -p aulora-bridge-generator -p aulora-preferences"

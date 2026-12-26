@@ -1,13 +1,198 @@
 //! A committed draft belongs to a server and conversation. Keep native
 //! preedit, selection and the input handler local to each view.
+//!
+//! Offline windows also share a [`SharedChat`]. Each shell keeps its own copy
+//! in `Views` and updates that copy together with its editors and list states,
+//! so a frame never pairs one window's rows with another's scroll position.
 use super::*;
 pub(super) type DraftKey = (usize, Tab);
+
+/// Committed offline chat state for a group of windows. Every member holds a
+/// strong handle and the group holds none, so any window can close first.
+#[derive(Default)]
+pub(super) struct SharedChat {
+    drafts: HashMap<DraftKey, SharedString>,
+    replies: HashMap<DraftKey, SharedString>,
+    histories: HashMap<DraftKey, aulora_chat::History>,
+}
+
+impl SharedChat {
+    /// Add what only the joining window has. Existing group state wins.
+    fn adopt(&mut self, views: &Views, cx: &mut Context<Self>) {
+        for (key, value) in &views.drafts {
+            self.drafts.entry(*key).or_insert_with(|| value.clone());
+        }
+        for (key, quote) in &views.replies {
+            self.replies.entry(*key).or_insert_with(|| quote.clone());
+        }
+        for (key, history) in &views.local_history {
+            self.histories
+                .entry(*key)
+                .or_insert_with(|| history.clone());
+        }
+        cx.notify()
+    }
+
+    /// `initial` is the sender's copy, used when no window has sent here yet.
+    pub(super) fn send(
+        &mut self,
+        key: DraftKey,
+        initial: &aulora_chat::History,
+        draft: &mut String,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let history = self.histories.entry(key).or_insert_with(|| initial.clone());
+        // Consume the current group target with the send. A second window
+        // might send before observing a change or cancellation.
+        if !draft.trim().is_empty()
+            && let Some(quote) = self.replies.remove(&key)
+        {
+            draft.insert_str(0, &quote);
+        }
+        let sent = history.send(draft);
+        if sent {
+            cx.notify()
+        }
+        sent
+    }
+}
+
 pub(super) struct Editor {
     pub draft: DraftKey,
     pub field: Entity<input::TextInput>,
+    pub local_list: Option<ListState>,
+    /// The committed text this field last took or published. It tells a
+    /// cancelled composition apart from an edit when the draft has moved on.
+    base: SharedString,
     _subscription: Subscription,
 }
+impl Editor {
+    /// Take the committed draft, unless a composition is still open here.
+    fn accept(&mut self, value: &SharedString, cx: &mut App) {
+        let composing = self.field.update(cx, |f, cx| {
+            f.restore(value.clone(), cx);
+            f.marked_range.is_some()
+        });
+        if !composing {
+            self.base = value.clone();
+        }
+    }
+}
 impl Shell {
+    /// Share offline drafts and messages with other windows. `None` starts a
+    /// group, unless this shell already has one. A shell opened later should
+    /// join before it restores its layout. Live shells never join.
+    pub(super) fn join_chat(&mut self, group: Option<Entity<SharedChat>>, cx: &mut Context<Self>) {
+        if self.live.is_some()
+            || (self.shared_chat.is_some() && (group.is_none() || group == self.shared_chat))
+        {
+            return;
+        }
+        let group = group.unwrap_or_else(|| cx.new(|_| SharedChat::default()));
+        let views = &self.views;
+        group.update(cx, |shared, cx| shared.adopt(views, cx));
+        cx.observe(&group, |this, group, cx| {
+            // Ignore a group this shell has since left.
+            if this.shared_chat.as_ref() == Some(&group) {
+                this.pull_chat(&group, cx)
+            }
+        })
+        .detach();
+        self.pull_chat(&group, cx);
+        self.shared_chat = Some(group);
+    }
+
+    /// Copy only what differs. The sender's own notification finds nothing to
+    /// do, which ends the round trip.
+    pub(super) fn pull_chat(&mut self, group: &Entity<SharedChat>, cx: &mut Context<Self>) {
+        let shared = group.read(cx);
+        let drafts: Vec<_> = shared
+            .drafts
+            .iter()
+            .filter(|(key, value)| self.views.drafts.get(*key) != Some(*value))
+            .map(|(key, value)| (*key, value.clone()))
+            .collect();
+        // Histories only grow, so the length identifies a new message.
+        let mut histories = Vec::new();
+        for (&key, history) in &shared.histories {
+            if let Some(old) = self.views.local_history.get_mut(&key) {
+                if old.messages().len() == history.messages().len() {
+                    continue;
+                }
+                old.catch_up(history);
+            } else {
+                self.views.local_history.insert(key, history.clone());
+            }
+            histories.push(key);
+        }
+        if self.views.replies != shared.replies {
+            self.views.replies.clone_from(&shared.replies);
+        } else if drafts.is_empty() && histories.is_empty() {
+            return;
+        }
+        for (key, value) in drafts {
+            self.apply_draft(key, value, cx);
+        }
+        for key in histories {
+            self.sync_lists(key, cx);
+        }
+        cx.notify()
+    }
+
+    /// The quote and text belong to the same conversation. Only the text
+    /// enters the single-line editor, so cancelling never touches preedit.
+    pub(super) fn set_reply(
+        &mut self,
+        tab: Tab,
+        quote: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        let key = self.views.editors[&tab].draft;
+        let apply = |replies: &mut HashMap<DraftKey, SharedString>| {
+            if let Some(value) = &quote {
+                replies.insert(key, value.clone());
+            } else {
+                replies.remove(&key);
+            }
+        };
+        if let Some(group) = &self.shared_chat {
+            group.update(cx, |shared, cx| {
+                apply(&mut shared.replies);
+                cx.notify();
+            });
+        }
+        apply(&mut self.views.replies);
+        cx.notify();
+    }
+
+    /// Match every list of this conversation to its history. Appended rows
+    /// leave each view's scroll position alone.
+    pub(super) fn sync_lists(&mut self, key: DraftKey, cx: &App) {
+        self.lookup.dirty = true;
+        if key.1 == DESIGN {
+            self.sync_design(key.0, cx);
+            return;
+        }
+        let count = self.views.local_history[&key].messages().len();
+        for editor in self.views.editors.values().filter(|e| e.draft == key) {
+            if let Some(list) = &editor.local_list {
+                let old = list.item_count();
+                if old != count {
+                    list.splice(old.min(count)..old, count.saturating_sub(old));
+                }
+            }
+        }
+    }
+
+    fn apply_draft(&mut self, draft: DraftKey, value: SharedString, cx: &mut Context<Self>) {
+        // Store it first. The fields' own observers compare against it.
+        self.lookup.dirty = true;
+        self.views.drafts.insert(draft, value.clone());
+        for editor in self.views.editors.values_mut().filter(|e| e.draft == draft) {
+            editor.accept(&value, cx);
+        }
+    }
+
     fn editor_field(
         &self,
         tab: Tab,
@@ -17,16 +202,13 @@ impl Shell {
         if tab == DESIGN && route == DESIGN {
             self.input.clone()
         } else {
-            let field = input::input(cx, "Message");
             let prefix = if matches!(route, THEO | Tab(15..=17)) {
                 "Message "
             } else {
                 "Message #"
             };
-            field.update(cx, |f, _| {
-                f.id = chat::view_id(tab, "composer");
-                f.placeholder = format!("{prefix}{}", navigation::title(route)).into()
-            });
+            let field = input::composer(cx, format!("{prefix}{}", navigation::title(route)));
+            field.update(cx, |f, _| f.id = chat::view_id(tab, "composer"));
             field
         }
     }
@@ -35,7 +217,19 @@ impl Shell {
             return;
         }
         if route == DESIGN && !self.views.timelines.contains_key(&tab) {
-            let mut timeline = chat::Timeline::new(tab, &self.messages, cx);
+            if self.live.is_none() {
+                self.views
+                    .local_history
+                    .entry((self.server, DESIGN))
+                    .or_default();
+            }
+            let mut timeline = chat::Timeline::new(
+                tab,
+                self.server,
+                &self.messages,
+                &self.design_tail[self.server],
+                cx,
+            );
             if self.live.is_some() {
                 for (index, row) in timeline.rows.iter_mut().enumerate() {
                     row.label = self.delivery_label(index);
@@ -52,9 +246,23 @@ impl Shell {
         {
             return;
         }
+        let local_list = if self.live.is_none() && route != DESIGN {
+            let history = self.views.local_history.entry(draft).or_insert_with(|| {
+                fixture::conversation(route)
+                    .map(|c| c.history())
+                    .unwrap_or_default()
+            });
+            Some(ListState::new(
+                history.messages().len(),
+                ListAlignment::Bottom,
+                px(120.),
+            ))
+        } else {
+            None
+        };
         let field = self.editor_field(tab, route, cx);
         let value = self.views.drafts.get(&draft).cloned().unwrap_or_default();
-        field.update(cx, |f, cx| f.restore(value, cx));
+        field.update(cx, |f, cx| f.restore(value.clone(), cx));
         let subscription = cx.observe(&field, move |this, field, cx| {
             this.sync_draft(field, draft, cx)
         });
@@ -63,6 +271,8 @@ impl Shell {
             Editor {
                 draft,
                 field,
+                local_list,
+                base: value,
                 _subscription: subscription,
             },
         );
@@ -70,6 +280,11 @@ impl Shell {
     pub(super) fn purge_design(&mut self, cx: &mut Context<Self>) {
         // The synthetic Design stream is shared by all fixture server views.
         self.views.drafts.retain(|(_, route), _| *route != DESIGN);
+        for editor in self.views.editors.values_mut() {
+            if editor.draft.1 == DESIGN {
+                editor.base = SharedString::default();
+            }
+        }
         for field in self
             .views
             .editors
@@ -94,20 +309,38 @@ impl Shell {
             return;
         }
         let input = field.read(cx);
-        if input.marked_range.is_some() || self.views.drafts.get(&draft) == Some(&input.content) {
+        if input.marked_range.is_some() {
             return;
         }
         let value = input.content.clone();
-        self.views.drafts.insert(draft, value.clone());
-        for editor in self
+        let current = self.views.drafts.get(&draft).cloned();
+        let Some(editor) = self
             .views
             .editors
-            .values()
-            .filter(|e| e.draft == draft && e.field != field)
-        {
-            editor
-                .field
-                .update(cx, |f, cx| f.restore(value.clone(), cx));
+            .values_mut()
+            .find(|e| e.draft == draft && e.field == field)
+        else {
+            return;
+        };
+        let unchanged = std::mem::replace(&mut editor.base, value.clone()) == value;
+        if current.as_ref() == Some(&value) {
+            return;
+        }
+        if unchanged {
+            // A composition was cancelled after the draft changed in another
+            // view. Catch up instead of publishing the old text again.
+            if let Some(current) = current {
+                editor.accept(&current, cx);
+                cx.notify();
+            }
+            return;
+        }
+        self.apply_draft(draft, value.clone(), cx);
+        if let Some(group) = &self.shared_chat {
+            group.update(cx, |shared, cx| {
+                shared.drafts.insert(draft, value);
+                cx.notify();
+            });
         }
         cx.notify()
     }
@@ -116,5 +349,212 @@ impl Shell {
             .editors
             .get(&tab)
             .map_or(&self.input, |e| &e.field)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    fn open(cx: &mut TestAppContext, group: Option<Entity<SharedChat>>) -> Entity<Shell> {
+        let window = cx.open_window(size(px(1440.), px(900.)), Shell::new);
+        window
+            .update(cx, |shell, _, cx| {
+                shell.join_chat(group, cx);
+                cx.entity()
+            })
+            .unwrap()
+    }
+
+    fn pair() -> (VisualTestContext, Entity<Shell>, Entity<Shell>) {
+        let (mut v, first) = crate::tests::shell();
+        let group = v.update(|_, cx| {
+            first.update(cx, |s, cx| {
+                s.join_chat(None, cx);
+                s.shared_chat.clone()
+            })
+        });
+        let second = open(&mut v.cx, group);
+        (v, first, second)
+    }
+
+    /// Change the field as an input method would, then let observers settle.
+    fn input(
+        cx: &mut TestAppContext,
+        shell: &Entity<Shell>,
+        text: &'static str,
+        marked: Option<std::ops::Range<usize>>,
+    ) {
+        cx.update(|cx| {
+            let field = shell.read(cx).editor(GENERAL).clone();
+            field.update(cx, |f, cx| {
+                f.marked_range = None;
+                f.restore(text.into(), cx);
+                f.marked_range = marked;
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+    }
+
+    fn send(cx: &mut TestAppContext, shell: &Entity<Shell>) {
+        cx.update(|cx| shell.update(cx, |s, cx| s.send_message(GENERAL, cx)));
+        cx.run_until_parked();
+    }
+
+    fn text(cx: &TestAppContext, shell: &Entity<Shell>) -> String {
+        cx.read(|cx| {
+            let field = shell.read(cx).editor(GENERAL);
+            field.read(cx).content.to_string()
+        })
+    }
+
+    /// The message bodies, after checking that the list has a row for each.
+    fn bodies(cx: &TestAppContext, shell: &Entity<Shell>) -> Vec<String> {
+        cx.read(|cx| {
+            let views = &shell.read(cx).views;
+            let messages = views.local_history[&(0, GENERAL)].messages();
+            let list = views.editors[&GENERAL].local_list.as_ref().unwrap();
+            assert_eq!(list.item_count(), messages.len());
+            messages.iter().map(|m| m.body.clone()).collect()
+        })
+    }
+
+    #[test]
+    fn design_sends_follow_the_server_across_windows_and_new_views() {
+        let (mut v, first, second) = pair();
+        let cx = &mut v.cx;
+        cx.update(|cx| {
+            first.update(cx, |s, cx| {
+                s.set_reply(DESIGN, Some("> Theo Park: The loop\n".into()), cx);
+                s.editor(DESIGN)
+                    .update(cx, |f, cx| f.restore("Local switchbacks".into(), cx));
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            second.update(cx, |s, cx| {
+                assert!(s.views.replies.contains_key(&(0, DESIGN)));
+                s.send_message(DESIGN, cx);
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert!(first.read(cx).views.replies.is_empty());
+            second.update(cx, |s, cx| {
+                let n = s.messages.len();
+                assert_eq!(
+                    s.design_message(n).unwrap().body,
+                    "> Theo Park: The loop\nLocal switchbacks"
+                );
+                assert!(s.views.replies.is_empty());
+                assert_eq!(s.design_len(), n + 1);
+                assert_eq!(s.views.timelines[&DESIGN].list.item_count(), n + 1);
+                assert_eq!(
+                    s.message_matches(DESIGN, "local switchbacks")
+                        .unwrap()
+                        .current(),
+                    n
+                );
+                let duplicate = s.allocate(DESIGN, cx);
+                assert_eq!(s.views.timelines[&duplicate].list.item_count(), n + 1);
+                s.server = 1;
+                let other = s.allocate(DESIGN, cx);
+                assert_eq!(s.views.timelines[&other].list.item_count(), n);
+                assert!(s.design_message(n).is_none());
+            })
+        });
+    }
+
+    #[test]
+    fn windows_share_committed_drafts_and_messages_but_not_scroll() {
+        let (mut v, first, second) = pair();
+        let cx = &mut v.cx;
+        input(cx, &first, "map", None);
+        assert_eq!(text(cx, &second), "map");
+        input(cx, &second, "maps", None);
+        assert_eq!(text(cx, &first), "maps");
+
+        let list = cx.read(|cx| {
+            let views = &second.read(cx).views;
+            views.editors[&GENERAL].local_list.clone().unwrap()
+        });
+        list.scroll_to(ListOffset::default());
+        send(cx, &first);
+        assert_eq!(bodies(cx, &first).last().unwrap(), "maps");
+        assert_eq!(bodies(cx, &first), bodies(cx, &second));
+        assert_eq!(list.logical_scroll_top().item_ix, 0);
+        assert!(text(cx, &first).is_empty() && text(cx, &second).is_empty());
+
+        // Another server keeps its own copy of the same conversation.
+        cx.update(|cx| {
+            second.update(cx, |s, cx| {
+                s.server = 1;
+                let tab = s.allocate(GENERAL, cx);
+                let history = s.views.local_history[&(1, GENERAL)].messages();
+                assert_ne!(history.last().unwrap().body, "maps");
+                assert!(s.editor(tab).read(cx).content.is_empty());
+            })
+        });
+    }
+
+    #[test]
+    fn sends_from_two_windows_in_one_update_keep_both_messages() {
+        let (mut v, first, second) = pair();
+        let cx = &mut v.cx;
+        cx.update(|cx| {
+            for (shell, body) in [(&first, "one"), (&second, "two")] {
+                shell.update(cx, |s, cx| {
+                    s.editor(GENERAL)
+                        .update(cx, |f, cx| f.restore(body.into(), cx));
+                    s.send_message(GENERAL, cx);
+                });
+            }
+        });
+        cx.run_until_parked();
+        assert!(bodies(cx, &first).ends_with(&["one".into(), "two".into()]));
+        assert_eq!(bodies(cx, &first), bodies(cx, &second));
+    }
+
+    #[test]
+    fn preedit_stays_in_its_window_and_cancelling_does_not_revive_a_sent_draft() {
+        let (mut v, first, second) = pair();
+        let cx = &mut v.cx;
+        input(cx, &first, "map", None);
+        input(cx, &second, "mapか", Some(3..6));
+        assert_eq!(text(cx, &first), "map");
+        send(cx, &first);
+        assert_eq!(text(cx, &second), "mapか");
+        assert_eq!(bodies(cx, &first), bodies(cx, &second));
+        // Cancelling puts back the text from before the composition.
+        input(cx, &second, "map", None);
+        assert!(text(cx, &first).is_empty() && text(cx, &second).is_empty());
+
+        // Committed text is an edit, so the later commit wins.
+        input(cx, &second, "か", Some(0..3));
+        input(cx, &first, "x", None);
+        input(cx, &second, "か", None);
+        assert_eq!(text(cx, &first), "か");
+        assert_eq!(text(cx, &second), "か");
+    }
+
+    #[test]
+    fn group_outlives_the_first_window() {
+        let (mut v, first, second) = pair();
+        input(&mut v.cx, &first, "map", None);
+        v.update(|w, _| w.remove_window());
+        drop(first);
+        let cx = &mut v.cx;
+        cx.run_until_parked();
+        send(cx, &second);
+        input(cx, &second, "next", None);
+        let group = cx.read(|cx| second.read(cx).shared_chat.clone());
+        let third = open(cx, group);
+        assert_eq!(text(cx, &third), "next");
+        assert_eq!(bodies(cx, &third).last().unwrap(), "map");
+        send(cx, &third);
+        assert_eq!(bodies(cx, &second).last().unwrap(), "next");
+        assert_eq!(bodies(cx, &second), bodies(cx, &third));
     }
 }

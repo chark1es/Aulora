@@ -4,7 +4,7 @@
 use super::*;
 // The parent callback runs immediately after its child prepaints. Use the
 // current shaped line, including the scroll offset, never the previous paint.
-type RunLayout = Rc<RefCell<Option<(ShapedLine, Bounds<Pixels>)>>>;
+type RunLayout = Rc<RefCell<Option<(VisualLine, Bounds<Pixels>)>>>;
 
 fn boundaries(text: &str) -> Vec<usize> {
     let mut bytes = vec![];
@@ -21,36 +21,67 @@ fn boundaries(text: &str) -> Vec<usize> {
     bytes
 }
 
+/// One run of `text` that reads in a single direction. `bytes` holds the
+/// boundaries of its characters. AccessKit measures from the run's reading edge.
 fn text_run(
     text: &str,
-    line: &ShapedLine,
+    line: &VisualLine,
     bounds: Bounds<Pixels>,
     scale: f32,
     bytes: &[usize],
 ) -> accesskit::Node {
+    let run = bytes[0]..bytes[bytes.len() - 1];
+    let (extent, rtl) = line.extent(&run);
     let mut node = accesskit::Node::new(accesskit::Role::TextRun);
-    node.set_value(text);
-    node.set_text_direction(accesskit::TextDirection::LeftToRight);
-    let offsets: Vec<_> = bytes
+    node.set_value(&text[run]);
+    node.set_text_direction(if rtl {
+        accesskit::TextDirection::RightToLeft
+    } else {
+        accesskit::TextDirection::LeftToRight
+    });
+    let (positions, widths): (Vec<_>, Vec<_>) = bytes[..bytes.len() - 1]
         .iter()
-        .map(|&i| line.x_for_index(i).as_f32() * scale)
-        .collect();
+        .map(|&i| {
+            let character = line.character(i);
+            let position = if rtl {
+                extent.end - character.end
+            } else {
+                character.start - extent.start
+            };
+            (
+                position.as_f32() * scale,
+                (character.end - character.start).as_f32() * scale,
+            )
+        })
+        .unzip();
     node.set_character_lengths(
         bytes
             .windows(2)
             .map(|p| (p[1] - p[0]) as u8)
             .collect::<Vec<_>>(),
     );
-    node.set_character_positions(&offsets[..offsets.len() - 1]);
-    node.set_character_widths(offsets.windows(2).map(|p| p[1] - p[0]).collect::<Vec<_>>());
-    let x0 = bounds.left().as_f32() * scale;
+    node.set_character_positions(positions);
+    node.set_character_widths(widths);
     node.set_bounds(accesskit::Rect {
-        x0: x0.into(),
-        x1: (x0 + offsets.last().unwrap()).into(),
+        x0: ((bounds.left() + extent.start).as_f32() * scale).into(),
+        x1: ((bounds.left() + extent.end).as_f32() * scale).into(),
         y0: (bounds.top().as_f32() * scale).into(),
         y1: (bounds.bottom().as_f32() * scale).into(),
     });
     node
+}
+
+/// Source ranges that each read in one direction, with their character
+/// boundaries.
+fn run_boundaries(text: &str, runs: Vec<Range<usize>>) -> Vec<Vec<usize>> {
+    runs.into_iter()
+        .map(|run| {
+            boundaries(&text[run.clone()])
+                .into_iter()
+                .map(|i| run.start + i)
+                .collect()
+        })
+        .collect()
 }
 
 struct TextElement {
@@ -62,46 +93,23 @@ struct PrepaintState {
     bounds: Bounds<Pixels>,
     line: Option<ShapedLine>,
     cursor: Option<PaintQuad>,
-    selection: Option<PaintQuad>,
+    selection: Vec<PaintQuad>,
+    /// Where the text being composed draws.
+    marked: Vec<Range<Pixels>>,
 }
 
-fn marked_runs(run: TextRun, marked_range: Option<&Range<usize>>) -> Vec<TextRun> {
-    if let Some(marked_range) = marked_range {
-        vec![
-            TextRun {
-                len: marked_range.start,
-                ..run.clone()
-            },
-            TextRun {
-                len: marked_range.end - marked_range.start,
-                underline: Some(UnderlineStyle {
-                    color: Some(run.color),
-                    thickness: px(1.0),
-                    wavy: false,
-                }),
-                ..run.clone()
-            },
-            TextRun {
-                len: run.len - marked_range.end,
-                ..run
-            },
-        ]
-        .into_iter()
-        .filter(|run| run.len > 0)
-        .collect()
-    } else {
-        vec![run]
-    }
-}
-
-fn shape(input: &TextInput, window: &Window) -> ShapedLine {
+pub(super) fn shape(input: &TextInput, window: &Window) -> ShapedLine {
     let content = input.content.clone();
     let style = window.text_style();
 
     let (display_text, text_color) = if content.is_empty() {
         (
-            input.placeholder.clone(),
-            rgb(aulora_tokens::TEXT_MUTED.0).into(),
+            if input.id == "search" {
+                "Search".into()
+            } else {
+                input.placeholder.clone()
+            },
+            crate::c(input.colors.get().text_muted).into(),
         )
     } else {
         (content, style.color)
@@ -115,46 +123,67 @@ fn shape(input: &TextInput, window: &Window) -> ShapedLine {
         underline: None,
         strikethrough: None,
     };
-    let runs = marked_runs(run, input.marked_range.as_ref());
     let font_size = style.font_size.to_pixels(window.rem_size());
     window
         .text_system()
-        .shape_line(display_text, font_size, &runs, None)
+        .shape_line(display_text, font_size, &[run], None)
 }
 fn selection_quads(
-    line: &ShapedLine,
+    colors: crate::Colors,
+    line: &VisualLine,
     bounds: Bounds<Pixels>,
     cursor_pos: Pixels,
     selected_range: Range<usize>,
-) -> (Option<PaintQuad>, Option<PaintQuad>) {
+) -> (Vec<PaintQuad>, Option<PaintQuad>) {
     if selected_range.is_empty() {
         (
-            None,
+            vec![],
             Some(fill(
                 Bounds::new(
                     point(bounds.left() + cursor_pos, bounds.top()),
                     size(px(2.), bounds.bottom() - bounds.top()),
                 ),
-                rgb(aulora_tokens::ACCENT.0),
+                crate::c(colors.accent),
             )),
         )
     } else {
-        (
-            Some(fill(
-                Bounds::from_corners(
-                    point(
-                        bounds.left() + line.x_for_index(selected_range.start),
-                        bounds.top(),
+        // One selection can cover separate places in mixed-direction text.
+        let quads = line
+            .spans(&selected_range)
+            .into_iter()
+            .map(|span| {
+                fill(
+                    Bounds::from_corners(
+                        point(bounds.left() + span.start, bounds.top()),
+                        point(bounds.left() + span.end, bounds.bottom()),
                     ),
-                    point(
-                        bounds.left() + line.x_for_index(selected_range.end),
-                        bounds.bottom(),
-                    ),
-                ),
-                rgba(0xff9b6855),
-            )),
-            None,
-        )
+                    crate::ca(colors.field_selection),
+                )
+            })
+            .collect();
+        (quads, None)
+    }
+}
+/// GPUI's own underline walks glyphs in source order and paints the wrong text
+/// when they run right to left. Its position and style are otherwise the same.
+fn paint_marked(
+    spans: Vec<Range<Pixels>>,
+    line: &ShapedLine,
+    origin: Point<Pixels>,
+    window: &mut Window,
+) {
+    let y = gpui::underline_y_offset(window.line_height(), line.ascent, line.descent);
+    let style = UnderlineStyle {
+        color: Some(window.text_style().color),
+        thickness: px(1.0),
+        wavy: false,
+    };
+    for span in spans {
+        window.paint_underline(
+            point(origin.x + span.start, origin.y + y),
+            span.end - span.start,
+            &style,
+        );
     }
 }
 impl Element for TextElement {
@@ -193,18 +222,34 @@ impl Element for TextElement {
     ) -> Self::PrepaintState {
         let input = self.input.read(cx);
         let selected_range = input.selected_range.clone();
-        let cursor = input.cursor_offset();
         let line = shape(input, window);
-        let cursor_pos = line.x_for_index(cursor);
+        // An empty field shapes its placeholder, which has no caret stops.
+        let visual = if input.content.is_empty() {
+            VisualLine::default()
+        } else {
+            VisualLine::new(&line)
+        };
+        let cursor_pos = visual.x(input.caret());
+        let marked = input
+            .marked_range
+            .as_ref()
+            .map_or_else(Vec::new, |range| visual.spans(range));
         let mut bounds = bounds;
         bounds.origin.x -= (cursor_pos + px(2.) - bounds.size.width).max(px(0.));
-        let (selection, cursor) = selection_quads(&line, bounds, cursor_pos, selected_range);
-        self.layout.replace(Some((line.clone(), bounds)));
+        let (selection, cursor) = selection_quads(
+            input.colors.get(),
+            &visual,
+            bounds,
+            cursor_pos,
+            selected_range,
+        );
+        self.layout.replace(Some((visual, bounds)));
         PrepaintState {
             bounds,
             line: Some(line),
             cursor,
             selection,
+            marked,
         }
     }
 
@@ -225,7 +270,7 @@ impl Element for TextElement {
             ElementInputHandler::new(viewport, self.input.clone()),
             cx,
         );
-        if let Some(selection) = prepaint.selection.take() {
+        for selection in prepaint.selection.drain(..) {
             window.paint_quad(selection)
         }
         let line = prepaint.line.take().unwrap();
@@ -238,6 +283,12 @@ impl Element for TextElement {
             cx,
         )
         .unwrap();
+        paint_marked(
+            std::mem::take(&mut prepaint.marked),
+            &line,
+            bounds.origin,
+            window,
+        );
 
         if focus_handle.is_focused(window)
             && let Some(cursor) = prepaint.cursor.take()
@@ -283,7 +334,7 @@ impl TextInput {
             .when(self.id == "query", |x| {
                 x.role(gpui::Role::EditableComboBox).aria_expanded(true)
             })
-            .aria_label(self.placeholder.clone())
+            .aria_label(self.label.as_ref().unwrap_or(&self.placeholder).clone())
             .aria_placeholder(self.placeholder.clone())
             .aria_value(self.content.clone())
     }
@@ -296,11 +347,16 @@ impl TextInput {
             s.anchor.character_index, s.focus.character_index
         ));
     }
-    fn selection_anchor(&self) -> usize {
-        if self.selection_reversed {
-            self.selected_range.end
+    fn selection_anchor(&self) -> Caret {
+        if self.selected_range.is_empty() {
+            self.caret()
+        } else if self.selection_reversed {
+            self.selected_range.end.into()
         } else {
-            self.selected_range.start
+            Caret {
+                offset: self.selected_range.start,
+                leading: true,
+            }
         }
     }
     fn accessible_editor(
@@ -310,56 +366,95 @@ impl TextInput {
         cx: &Context<Self>,
     ) -> crate::Control {
         let text = self.content.clone();
-        let focus = self.cursor_offset();
+        let focus = self.caret();
         let anchor = self.selection_anchor();
         let entity = cx.weak_entity();
-        let run_id = Rc::new(std::cell::Cell::new(None));
-        let expected_id = run_id.clone();
+        let runs: Rc<RefCell<Vec<AccessibleRun>>> = Rc::default();
+        let current_runs = runs.clone();
+        let current_text = text.clone();
         self.editor(cx)
             .a11y_synthetic_children(move |builder| {
                 let Some((line, bounds)) = current.take() else {
                     return;
                 };
-                let bytes = boundaries(&text);
-                let node = builder.synthetic_node_id("draft");
-                run_id.set(Some(node));
-                let position = |offset| TextPosition {
-                    node,
-                    character_index: bytes.partition_point(|&i| i < offset),
-                };
-                let selection = TextSelection {
-                    anchor: position(anchor),
-                    focus: position(focus),
-                };
-                let run = text_run(&text, &line, bounds, scale, &bytes);
-                builder.push_child(node, run);
+                // Assistive technology reads runs in source order. Each run has
+                // one direction, so mixed text needs several.
+                let shown: Vec<_> = run_boundaries(&text, line.runs())
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, bytes)| {
+                        let id = if i == 0 {
+                            builder.synthetic_node_id("draft")
+                        } else {
+                            builder.synthetic_node_id(("draft", i))
+                        };
+                        (id, bytes)
+                    })
+                    .collect();
+                for (i, (id, bytes)) in shown.iter().enumerate() {
+                    let mut run = text_run(&text, &line, bounds, scale, bytes);
+                    if let Some(previous) = i.checked_sub(1) {
+                        run.set_previous_on_line(shown[previous].0);
+                    }
+                    if let Some((next, _)) = shown.get(i + 1) {
+                        run.set_next_on_line(*next);
+                    }
+                    builder.push_child(*id, run);
+                }
                 let parent = builder.parent_node();
-                parent.set_text_selection(selection);
+                parent.set_text_selection(TextSelection {
+                    anchor: text_position(&shown, anchor),
+                    focus: text_position(&shown, focus),
+                });
                 #[cfg(test)]
                 Self::describe_selection(parent);
+                runs.replace(shown);
             })
             .on_a11y_action(accesskit::Action::SetTextSelection, move |data, w, cx| {
                 let Some(accesskit::ActionData::SetTextSelection(s)) = data else {
                     return;
                 };
-                if Some(s.anchor.node) != expected_id.get() || s.anchor.node != s.focus.node {
+                let runs = current_runs.borrow();
+                let (Some(anchor), Some(focus)) =
+                    (text_caret(&runs, &s.anchor), text_caret(&runs, &s.focus))
+                else {
                     return;
-                }
+                };
                 let _ = entity.update(cx, |field, cx| {
-                    field.select_characters(s, w, cx);
+                    // These offsets belong to the text in the last frame.
+                    if field.content == current_text {
+                        field.move_to(anchor, w, cx);
+                        field.select_to(focus, w, cx);
+                    }
                 });
             })
     }
-    fn select_characters(&mut self, s: &TextSelection, w: &Window, cx: &mut Context<Self>) {
-        let bytes = boundaries(&self.content);
-        if let (Some(&anchor), Some(&focus)) = (
-            bytes.get(s.anchor.character_index),
-            bytes.get(s.focus.character_index),
-        ) {
-            self.move_to(anchor, w, cx);
-            self.select_to(focus, w, cx);
-        }
+}
+
+type AccessibleRun = (accesskit::NodeId, Vec<usize>);
+
+/// Where runs meet, `leading` picks the later one, as it does for the caret.
+fn text_position(runs: &[AccessibleRun], caret: Caret) -> TextPosition {
+    let i = runs
+        .iter()
+        .position(|(_, bytes)| {
+            let end = bytes[bytes.len() - 1];
+            caret.offset < end || (caret.offset == end && !caret.leading)
+        })
+        .unwrap_or(runs.len() - 1);
+    let (node, bytes) = &runs[i];
+    TextPosition {
+        node: *node,
+        character_index: bytes.partition_point(|&i| i < caret.offset),
     }
+}
+
+fn text_caret(runs: &[AccessibleRun], position: &TextPosition) -> Option<Caret> {
+    let (_, bytes) = runs.iter().find(|(node, _)| *node == position.node)?;
+    Some(Caret {
+        offset: *bytes.get(position.character_index)?,
+        leading: position.character_index == 0,
+    })
 }
 impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -385,6 +480,26 @@ impl Render for TextInput {
 mod tests {
     use super::*;
     #[test]
+    fn a_field_made_after_a_theme_change_draws_with_it() {
+        let (mut view, shell) = crate::tests::shell();
+        view.update(|w, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.use_theme(aulora_tokens::Theme::Light, cx);
+                shell.navigate(crate::fixture::GENERAL, w, cx);
+            })
+        });
+        view.run_until_parked();
+        view.update(|w, cx| {
+            w.draw(cx).clear(cx);
+            let shell = shell.read(cx);
+            let made = shell.editor(shell.workspace.current().active());
+            assert!(*made != shell.input);
+            for field in [made, &shell.search] {
+                assert_eq!(field.read(cx).colors.get(), &aulora_tokens::LIGHT);
+            }
+        });
+    }
+    #[test]
     fn scrolled_draft_hit_and_run_geometry() {
         let (mut view, shell) = crate::tests::shell();
         let input = view.update(|w, cx| {
@@ -408,7 +523,7 @@ mod tests {
                 let bytes = boundaries(&field.content);
                 let run = text_run(
                     &field.content,
-                    line,
+                    &VisualLine::new(line),
                     Bounds::new(point(field.text_x, viewport.top()), viewport.size),
                     2.,
                     &bytes,
@@ -429,6 +544,217 @@ mod tests {
                     None
                 );
             })
+        });
+    }
+
+    fn draft(text: &str) -> (gpui::VisualTestContext, Entity<TextInput>) {
+        let (mut view, shell) = crate::tests::shell();
+        let input = view.update(|w, cx| {
+            let input = shell.read(cx).input.clone();
+            input.update(cx, |field, cx| {
+                field.replace_text_in_range(None, text, w, cx)
+            });
+            input
+        });
+        view.run_until_parked();
+        (view, input)
+    }
+
+    #[test]
+    fn arrows_follow_the_screen_in_right_to_left_text() {
+        let (mut view, input) = draft("אבג");
+        // Offsets are bytes. Each letter has two.
+        for (key, range) in [
+            ("home", 0..0),
+            ("right", 0..0),
+            ("left", 2..2),
+            ("shift-left", 2..4),
+            ("right", 2..2),
+            ("shift-left", 2..4),
+            ("left", 4..4),
+            ("left", 6..6),
+            ("left", 6..6),
+            ("right", 4..4),
+            ("end", 6..6),
+        ] {
+            view.simulate_keystrokes(key);
+            view.run_until_parked();
+            input.read_with(&view, |field, _| {
+                assert_eq!(field.selected_range, range, "{key}");
+            });
+        }
+        input.read_with(&view, |field, _| {
+            let line = VisualLine::new(field.last_layout.as_ref().unwrap());
+            let x = |offset: usize| line.x(offset.into());
+            assert!(x(0) > x(2) && x(2) > x(4) && x(4) > x(6));
+        });
+        // Deletion follows the text: backspace removes the letter before.
+        view.simulate_keystrokes("left right backspace");
+        input.read_with(&view, |field, _| assert_eq!(field.content.as_ref(), "אג"));
+        view.simulate_keystrokes("home delete");
+        input.read_with(&view, |field, _| assert_eq!(field.content.as_ref(), "ג"));
+    }
+
+    #[test]
+    fn shift_selects_the_letter_across_a_direction_change() {
+        let (mut view, input) = draft("aא");
+        view.simulate_keystrokes("home right shift-right");
+        input.read_with(&view, |field, _| {
+            assert_eq!(&field.content[field.selected_range.clone()], "א");
+        });
+        view.simulate_keystrokes("shift-left");
+        input.read_with(&view, |field, _| assert!(field.selected_range.is_empty()));
+        view.simulate_keystrokes("home shift-right shift-right");
+        input.read_with(&view, |field, _| assert_eq!(field.selected_range, 0..3));
+        view.simulate_keystrokes("shift-left");
+        input.read_with(&view, |field, _| assert_eq!(field.selected_range, 0..1));
+    }
+
+    #[test]
+    fn a_click_puts_the_caret_beside_the_letter_it_hits() {
+        let (mut view, input) = draft("abc אבג");
+        view.update(|w, cx| {
+            input.update(cx, |field, cx| {
+                let viewport = field.viewport.unwrap();
+                let line = VisualLine::new(field.last_layout.as_ref().unwrap());
+                for (byte, letter) in field.content.clone().char_indices() {
+                    let drawn = line.character(byte);
+                    let width = drawn.end - drawn.start;
+                    for (x, edge) in [
+                        (drawn.start + width * 0.25, drawn.start),
+                        (drawn.end - width * 0.25, drawn.end),
+                    ] {
+                        let at = point(field.text_x + x, viewport.center().y);
+                        let caret = field.caret_for_mouse_position(at);
+                        assert!((line.x(caret) - edge).abs() < px(0.01), "{letter}");
+                        field.move_to(caret, w, cx);
+                        assert_eq!(field.caret(), caret);
+                    }
+                }
+            })
+        });
+    }
+
+    #[test]
+    fn delete_removes_whole_emoji_and_accents() {
+        let parts = [
+            "👩\u{200d}👧\u{200d}👦",
+            "e\u{301}",
+            "👍🏽",
+            "🇫🇷",
+            "1\u{fe0f}\u{20e3}",
+        ];
+        let (mut view, input) = draft(&parts.concat());
+        for left in (0..parts.len()).rev() {
+            view.simulate_keystrokes("backspace");
+            input.read_with(&view, |field, _| {
+                assert_eq!(field.content.as_ref(), parts[..left].concat());
+            });
+        }
+        view.update(|w, cx| {
+            input.update(cx, |field, cx| {
+                field.replace_text_in_range(None, &parts.concat(), w, cx)
+            })
+        });
+        view.run_until_parked();
+        view.simulate_keystrokes("home");
+        for left in 1..=parts.len() {
+            view.simulate_keystrokes("shift-right delete");
+            input.read_with(&view, |field, _| {
+                assert_eq!(field.content.as_ref(), parts[left..].concat());
+            });
+        }
+    }
+
+    #[test]
+    fn composition_bounds_follow_right_to_left_text() {
+        let (mut view, input) = draft("אב");
+        view.update(|w, cx| {
+            input.update(cx, |field, cx| {
+                field.replace_and_mark_text_in_range(None, "גד", None, w, cx)
+            })
+        });
+        view.run_until_parked();
+        view.update(|w, cx| {
+            input.update(cx, |field, cx| {
+                let viewport = field.viewport.unwrap();
+                let width = field.last_layout.as_ref().unwrap().width();
+                let marked = field.bounds_for_range(2..4, viewport, w, cx).unwrap();
+                let near = |a: Pixels, b: Pixels| (a - b).abs() < px(0.01);
+                assert!(near(marked.left(), field.text_x));
+                assert!(marked.size.width > px(0.) && marked.size.width < width);
+                // The composition starts at its right edge and the caret is at
+                // its left edge.
+                let start = field.bounds_for_range(2..2, viewport, w, cx).unwrap();
+                assert!(near(start.left(), marked.right()));
+                let caret = field.bounds_for_range(4..4, viewport, w, cx).unwrap();
+                assert!(near(caret.left(), marked.left()));
+                assert_eq!(
+                    field.selection_bounds_for_range(2..4, viewport, w, cx),
+                    [marked]
+                );
+            })
+        });
+    }
+
+    #[test]
+    fn mixed_text_has_an_accessible_run_for_each_direction() {
+        let (mut view, _) = draft("abc אבג");
+        view.simulate_keystrokes("home");
+        view.run_until_parked();
+        let snapshot = crate::tests::tree(&mut view);
+        let nodes = &snapshot["nodes"];
+        let composer = &nodes[snapshot["gpui_focus"].as_str().unwrap()];
+        let values: Vec<_> = composer["children"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|id| nodes[id.as_str().unwrap()]["aria"]["value"].clone())
+            .collect();
+        assert_eq!(values, ["abc ", "אבג"]);
+    }
+
+    #[test]
+    fn right_to_left_runs_measure_from_their_right_edge() {
+        let (mut view, input) = draft("abc אבג");
+        view.update(|_, cx| {
+            let field = input.read(cx);
+            let line = VisualLine::new(field.last_layout.as_ref().unwrap());
+            let runs = run_boundaries(&field.content, line.runs());
+            assert_eq!(runs, [vec![0, 1, 2, 3, 4], vec![4, 6, 8, 10]]);
+            let bounds = Bounds::new(point(px(5.), px(0.)), size(px(300.), px(22.)));
+            let run = text_run(&field.content, &line, bounds, 2., &runs[1]);
+            assert_eq!(
+                run.text_direction(),
+                Some(accesskit::TextDirection::RightToLeft)
+            );
+            assert_eq!(run.character_lengths(), [2, 2, 2]);
+            let positions = run.character_positions().unwrap();
+            let widths = run.character_widths().unwrap();
+            assert_eq!(positions[0], 0.);
+            assert!(positions.is_sorted() && widths.iter().all(|w| *w > 0.));
+            let rect = run.bounds().unwrap();
+            let start = Caret {
+                offset: 4,
+                leading: true,
+            };
+            let right = (px(5.) + line.x(start)).as_f32() * 2.;
+            assert!((rect.x1 as f32 - right).abs() < 0.01);
+            assert!((rect.width() as f32 - positions[2] - widths[2]).abs() < 0.01);
+
+            let ids = [accesskit::NodeId(1), accesskit::NodeId(2)];
+            let runs: Vec<_> = ids.into_iter().zip(runs).collect();
+            for (offset, leading, node, character_index) in [
+                (0, false, 1, 0),
+                (4, false, 1, 4),
+                (4, true, 2, 0),
+                (10, true, 2, 3),
+            ] {
+                let position = text_position(&runs, Caret { offset, leading });
+                assert_eq!(position.node, accesskit::NodeId(node));
+                assert_eq!(position.character_index, character_index);
+                assert_eq!(text_caret(&runs, &position).unwrap().offset, offset);
+            }
         });
     }
 }

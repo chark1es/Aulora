@@ -1,11 +1,12 @@
 # Palette-test series on 23 December 2026
 
-Build [`f7175447`](current.txt) follows the
+Build [`f7175447`](https://github.com/chark1es/Aulora/commit/f717544705d669eaeab388c2c083dc2e15ddf4d5) follows the
 [Mark unread series](mark-unread.md). It changes one test file. Four
 read-state tests opened the palette with Ctrl+K, which does nothing on
 macOS. They now open it directly. Test files are part of `crates`, which is
 an input of the series, so the series was recorded again. The
-[recorded inputs](inputs.txt) differ from `33c4896a` in that file only, so
+[recorded inputs](https://github.com/chark1es/Aulora/blob/fd751ae173bb6e4fa8fabb971fcd109499ae89a5/rust/evidence/m0b/inputs.txt)
+differ from `33c4896a` in that file only, so
 the client code is the same.
 
 ## Registered series
