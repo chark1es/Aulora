@@ -26,19 +26,21 @@ use jni::{
 
 use crate::{
     android::{Activity, Bundle, Context, SpikeActivity, View, ViewGroup},
+    edit::Edit,
     saved::{Saved, Store, Thread},
     screen::{
-        self, BACK_BUTTON, CANCEL_BUTTON, CLEAR_BUTTON, MESSAGE_ROW, NEWER_BUTTON, OLDER_BUTTON,
-        Row, SEND_BUTTON, Style, Views,
+        self, BACK_BUTTON, CANCEL_BUTTON, CANCEL_EDIT_BUTTON, CLEAR_BUTTON, EDIT_BUTTON,
+        MESSAGE_ROW, NEWER_BUTTON, OLDER_BUTTON, Row, SAVE_BUTTON, SEND_BUTTON, Style, Views,
     },
     search::Search,
 };
 
 thread_local! {
     static SESSIONS: RefCell<HashMap<jlong, Rc<Session>>> = RefCell::default();
-    /// The whole chat, and whether its file is unread, on the way through a
-    /// rotation. Android creates the new activity right after the old one ends.
-    static RETAINED: RefCell<Option<(Chat, bool)>> = RefCell::default();
+    /// The whole chat, an unfinished edit, and whether the chat's file is unread,
+    /// on the way through a rotation. Android creates the new activity right after
+    /// the old one ends.
+    static RETAINED: RefCell<Option<(Chat, Option<Edit>, bool)>> = RefCell::default();
 }
 
 pub struct Session {
@@ -46,6 +48,8 @@ pub struct Session {
     pub activity: Global<Activity<'static>>,
     pub style: Style,
     pub chat: RefCell<Chat>,
+    /// Belongs to the open conversation. Leaving that always ends it first.
+    pub edit: RefCell<Option<Edit>>,
     store: Store,
     pub search: RefCell<Search>,
     pub screen: Cell<jint>,
@@ -62,21 +66,34 @@ fn current(id: jlong, screen: jint) -> Option<Rc<Session>> {
 }
 
 impl Session {
-    /// The text field owns the text while someone types. Read it before
-    /// anything that uses the draft or removes the field.
-    fn take_draft(&self, env: &mut Env) -> Result<()> {
+    /// A text field owns its text while someone types. Read the draft, and the
+    /// edit if there is one, before anything that uses them or removes the fields.
+    fn take_text(&self, env: &mut Env) -> Result<()> {
         let views = self.views.borrow().clone();
         if let Some(composer) = views.as_ref().and_then(|views| views.composer.as_ref()) {
             let text = composer.text(env)?;
             self.chat.borrow_mut().edit(text);
+            if self.editing() {
+                let text = composer.edited_text(env)?;
+                if let Some(edit) = self.edit.borrow_mut().as_mut() {
+                    edit.text = text;
+                }
+            }
         }
         Ok(())
     }
 
-    /// Leaves the conversation, or else the search. Android handles Back when
-    /// there is neither.
+    fn editing(&self) -> bool {
+        self.edit.borrow().is_some()
+    }
+
+    /// Ends an edit, or else leaves the conversation, or else the search. Android
+    /// handles Back when there is none of them.
     fn back(&self, env: &mut Env) -> Result<()> {
-        self.take_draft(env)?;
+        if self.editing() {
+            return self.cancel_edit(env);
+        }
+        self.take_text(env)?;
         let left = self.chat.borrow_mut().back();
         if left {
             self.search.borrow_mut().forget();
@@ -86,8 +103,13 @@ impl Session {
         }
     }
 
+    /// A tap can arrive after an edit has hidden Send, and must not use the draft
+    /// or the reply that are waiting behind it. The same goes for Cancel reply.
     fn send(&self, env: &mut Env) -> Result<()> {
-        self.take_draft(env)?;
+        if self.editing() {
+            return self.keep_editing(env, screen::EDIT_FIRST);
+        }
+        self.take_text(env)?;
         let sent = self.chat.borrow_mut().send();
         if sent {
             self.search.borrow_mut().forget();
@@ -102,6 +124,9 @@ impl Session {
     /// Starts a reply to the message at `position`. The draft isn't read or
     /// changed, so text that a keyboard is still composing stays as it is.
     fn reply(&self, env: &mut Env, position: jint) -> Result<()> {
+        if self.editing() {
+            return self.keep_editing(env, screen::EDIT_FIRST);
+        }
         let Ok(index) = usize::try_from(position) else {
             return Ok(());
         };
@@ -128,10 +153,79 @@ impl Session {
     }
 
     fn cancel_reply(&self, env: &mut Env) -> Result<()> {
+        if self.editing() {
+            return self.keep_editing(env, screen::EDIT_FIRST);
+        }
         self.chat.borrow_mut().cancel_reply();
         let views = self.views.borrow().clone();
         match views {
             Some(views) => views.reply_cancelled(env),
+            None => Ok(()),
+        }
+    }
+
+    /// Starts editing the message that `button` is in. Asks the list which one
+    /// that is now, because it reuses rows for others.
+    fn edit_row(&self, env: &mut Env, button: &View) -> Result<()> {
+        if self.editing() {
+            return self.keep_editing(env, screen::EDIT_FIRST);
+        }
+        let views = self.views.borrow().clone();
+        let Some(views) = views else {
+            return Ok(());
+        };
+        let position = views.position(env, button)?;
+        let edit = usize::try_from(position)
+            .ok()
+            .and_then(|index| Edit::start(&self.chat.borrow(), index));
+        let Some(edit) = edit else {
+            return Ok(());
+        };
+        self.edit.replace(Some(edit.clone()));
+        views.editing(env, self, &edit)
+    }
+
+    /// Does nothing without an edit, such as for the second tap of a double tap.
+    fn save_edit(&self, env: &mut Env) -> Result<()> {
+        self.take_text(env)?;
+        let edit = self.edit.borrow().clone();
+        let Some(edit) = edit else {
+            return Ok(());
+        };
+        if !edit.save(&mut self.chat.borrow_mut()) {
+            let reason = if edit.is_blank() {
+                screen::BLANK
+            } else {
+                screen::NOT_SAVED
+            };
+            return self.keep_editing(env, reason);
+        }
+        self.edit.replace(None);
+        // The message may not match any more. As after Send, the results
+        // themselves are searched again on the way back to them.
+        self.search.borrow_mut().forget();
+        self.end_edit(env, true)
+    }
+
+    fn cancel_edit(&self, env: &mut Env) -> Result<()> {
+        match self.edit.replace(None) {
+            Some(_) => self.end_edit(env, false),
+            None => Ok(()),
+        }
+    }
+
+    fn end_edit(&self, env: &mut Env, saved: bool) -> Result<()> {
+        let views = self.views.borrow().clone();
+        match views {
+            Some(views) => views.edit_ended(env, saved),
+            None => Ok(()),
+        }
+    }
+
+    fn keep_editing(&self, env: &mut Env, reason: &str) -> Result<()> {
+        let views = self.views.borrow().clone();
+        match views {
+            Some(views) => views.keep_editing(env, self, reason),
             None => Ok(()),
         }
     }
@@ -201,26 +295,34 @@ pub fn on_create<'local>(
 ) -> Result<()> {
     let activity = env.cast_local::<Activity>(activity)?;
     let file = session_file(env, &activity);
-    let (store, chat) = if let Some((chat, unread)) = RETAINED.take() {
-        (Store::resume(file, unread), chat)
+    let (store, chat, edit) = if let Some((chat, edit, unread)) = RETAINED.take() {
+        (Store::resume(file, unread), chat, edit)
     } else if state.is_null() {
-        Store::load(file)
+        let (store, chat) = Store::load(file);
+        (store, chat, None)
     } else {
         let key = env.new_string(UNREAD)?;
         let unread = state.get_int(env, &key, 0)? != 0;
         let saved = read(env, &state)?;
-        if unread {
+        let (store, chat) = if unread {
             (Store::resume(file, true), saved.restore())
         } else {
             let (store, cached) = Store::load(file);
             (store, saved.recover(&cached))
-        }
+        };
+        // Absent without an edit, and in state from an older version.
+        let edit = get_strings(env, &state, EDIT)?
+            .try_into()
+            .ok()
+            .and_then(|saved| Edit::from_saved(&chat, saved));
+        (store, chat, edit)
     };
     let session = Rc::new(Session {
         id,
         style: Style::load(env, &activity)?,
         activity: env.new_global_ref(&activity)?,
         chat: RefCell::new(chat),
+        edit: RefCell::new(edit),
         store,
         search: RefCell::default(),
         screen: Cell::new(0),
@@ -271,7 +373,7 @@ fn store(env: &mut Env, id: jlong) -> Result<()> {
     let replaced = SESSIONS.with_borrow(|sessions| sessions.keys().any(|&other| other > id));
     match session(id) {
         Some(session) if !replaced => {
-            session.take_draft(env)?;
+            session.take_text(env)?;
             session.store.save(&session.chat.borrow());
             Ok(())
         }
@@ -289,9 +391,14 @@ pub fn on_save_instance_state<'local>(
     let Some(session) = session(id) else {
         return Ok(());
     };
-    session.take_draft(env)?;
+    session.take_text(env)?;
     let saved = Saved::capture(&session.chat.borrow());
     write(env, &state, &saved)?;
+    let edit = session.edit.borrow().clone();
+    if let Some(edit) = edit {
+        let saved = edit.to_saved(&session.chat.borrow());
+        put_strings(env, &state, EDIT, &saved.each_ref().map(String::as_str))?;
+    }
     let key = env.new_string(UNREAD)?;
     state.put_int(env, &key, session.store.unread().into())
 }
@@ -307,7 +414,8 @@ pub fn on_destroy<'local>(
     if let Some(session) = ended
         && session.activity.is_changing_configurations(env)?
     {
-        RETAINED.set(Some((session.chat.take(), session.store.unread())));
+        let (chat, edit) = (session.chat.take(), session.edit.take());
+        RETAINED.set(Some((chat, edit, session.store.unread())));
     }
     Ok(())
 }
@@ -345,10 +453,12 @@ pub fn get_view<'local>(
         let chat = session.chat.borrow();
         let search = session.search.borrow();
         let index = position as usize;
-        if chat.selected().is_some() {
+        let reading = chat.selected().is_some();
+        let row = if reading {
             chat.messages().get(index).map(|message| Row {
                 conversation: false,
                 found: search.found() == Some(index),
+                editable: chat.can_edit(index),
                 first: message.author,
                 second: message.body.clone(),
             })
@@ -356,12 +466,17 @@ pub fn get_view<'local>(
             search.hit(index).map(|hit| Row {
                 conversation: true,
                 found: false,
+                editable: false,
                 first: chat.conversations()[hit.conversation].title,
                 second: hit.preview.clone().unwrap_or_default(),
             })
-        }
-    }
-    .unwrap_or_default();
+        };
+        // The two kinds of row hold different views, so keep the kind.
+        row.unwrap_or_else(|| Row {
+            conversation: !reading,
+            ..Row::default()
+        })
+    };
     session.style.row(env, &session, recycled, &parent, &row)
 }
 
@@ -408,6 +523,9 @@ pub fn on_click<'local>(
         NEWER_BUTTON => session.step(env, true),
         CANCEL_BUTTON => session.cancel_reply(env),
         MESSAGE_ROW => session.reply_to_row(env, &button),
+        EDIT_BUTTON => session.edit_row(env, &button),
+        SAVE_BUTTON => session.save_edit(env),
+        CANCEL_EDIT_BUTTON => session.cancel_edit(env),
         _ => Ok(()),
     }
 }
@@ -494,6 +612,7 @@ pub fn on_global_layout<'local>(
 const SELECTED: &str = "selected";
 const DRAFTS: &str = "drafts";
 const UNREAD: &str = "unread";
+const EDIT: &str = "edit";
 
 fn write(env: &mut Env, bundle: &Bundle, saved: &Saved) -> Result<()> {
     let key = env.new_string(SELECTED)?;
