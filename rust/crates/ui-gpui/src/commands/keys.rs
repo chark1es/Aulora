@@ -183,6 +183,7 @@ impl Shell {
             || [self.editor(active), &self.query, &self.search]
                 .into_iter()
                 .chain(self.views.filters.get(&active))
+                .chain(self.edit_fields(active))
                 .chain(
                     self.views
                         .boards

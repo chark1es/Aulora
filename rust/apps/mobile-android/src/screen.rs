@@ -14,7 +14,7 @@ use jni::{
 };
 use tokens::{Color, Palette, Scheme, Size};
 
-use crate::{android::*, callbacks::Session, search::Summary};
+use crate::{android::*, callbacks::Session, edit::Edit, search::Summary};
 
 pub const BACK_BUTTON: jint = 1;
 pub const SEND_BUTTON: jint = 2;
@@ -24,10 +24,15 @@ pub const NEWER_BUTTON: jint = 5;
 pub const CANCEL_BUTTON: jint = 6;
 /// A tap on a message, which starts a reply.
 pub const MESSAGE_ROW: jint = 7;
+/// In the row of each message added on this device.
+pub const EDIT_BUTTON: jint = 8;
+pub const SAVE_BUTTON: jint = 9;
+pub const CANCEL_EDIT_BUTTON: jint = 10;
 
 /// The server rejects longer messages (`MAX_BODY` in aulora-protocol). Android
 /// counts UTF-16 units, so this is never the looser of the two. It covers what
-/// someone types, not the short quote that a reply adds.
+/// someone types, not the short quote that a reply adds. Editing a message that
+/// is already longer can't make it any longer.
 const MAX_BODY: jint = 4000;
 
 const OFFLINE: &str = "Offline";
@@ -37,7 +42,13 @@ const CANCELLED: &str = "Reply cancelled";
 /// Spoken by TalkBack after Send. On screen, the new message or the focused
 /// field already shows what happened.
 const ADDED: &str = "Message added";
-const BLANK: &str = "Write a message first";
+pub const BLANK: &str = "Write a message first";
+const EDITING: &str = "Editing your message";
+const SAVED: &str = "Message changed";
+const EDIT_CANCELLED: &str = "Edit cancelled";
+/// Spoken when an edit has to end before something else can start.
+pub const EDIT_FIRST: &str = "Save or cancel your edit first";
+pub const NOT_SAVED: &str = "Couldn’t change the message";
 /// Spoken by TalkBack after a long press. On screen, Android shows what was copied.
 const COPIED: &str = "Message copied";
 const NOT_COPIED: &str = "Couldn’t copy the message";
@@ -122,6 +133,16 @@ struct Anchor {
     steps: Option<Steps>,
 }
 
+impl Anchor {
+    fn hide_steps(&self, env: &mut Env) -> Result<()> {
+        let Some(steps) = &self.steps else {
+            return Ok(());
+        };
+        let bar: &View = steps.bar.as_ref();
+        bar.set_visibility(env, GONE)
+    }
+}
+
 /// Moves between matches, when there is more than one.
 struct Steps {
     bar: Global<LinearLayout<'static>>,
@@ -141,15 +162,22 @@ pub struct Row {
     pub conversation: bool,
     /// The message that the search matched.
     pub found: bool,
+    /// A message with an Edit button.
+    pub editable: bool,
     pub first: &'static str,
     pub second: String,
 }
 
+/// The message field and, in its place during an edit, the editor. Each has its
+/// own text, so the draft and its reply wait out an edit untouched.
 pub struct Composer {
+    compose: Global<LinearLayout<'static>>,
     field: Global<EditText<'static>>,
     /// The reply preview and its Cancel button, shown only during a reply.
     reply: Global<LinearLayout<'static>>,
     preview: Global<TextView<'static>>,
+    editor: Global<LinearLayout<'static>>,
+    edited: Global<EditText<'static>>,
 }
 
 impl Composer {
@@ -157,6 +185,26 @@ impl Composer {
         let field: &TextView = self.field.as_ref();
         let text = field.get_text(env)?;
         to_string(env, &text)
+    }
+
+    /// Means nothing unless there is an edit.
+    pub fn edited_text(&self, env: &mut Env) -> Result<String> {
+        let field: &TextView = self.edited.as_ref();
+        let text = field.get_text(env)?;
+        to_string(env, &text)
+    }
+
+    fn open_editor(&self, env: &mut Env, edit: &Edit) -> Result<()> {
+        let field: &TextView = self.edited.as_ref();
+        // First, because Android also cuts text that is set from here.
+        limit(env, field, edit_limit(&edit.original))?;
+        set_text(env, field, &edit.text)?;
+        self.edited.set_selection(env, units(&edit.text))?;
+        swap(env, &self.compose, &self.editor, &self.edited)
+    }
+
+    fn close_editor(&self, env: &mut Env) -> Result<()> {
+        swap(env, &self.editor, &self.compose, &self.field)
     }
 
     fn hide_reply(&self, env: &mut Env) -> Result<()> {
@@ -203,12 +251,51 @@ impl Views {
         reply.set_visibility(env, VISIBLE)?;
         let field: &View = composer.field.as_ref();
         field.request_focus(env)?;
-        let context: &Context = session.activity.as_ref();
-        let name = env.new_string(INPUT_METHOD_SERVICE)?;
-        let service = context.get_system_service(env, &name)?;
-        env.cast_local::<InputMethodManager>(service)?
-            .show_soft_input(env, field, 0)?;
+        show_keyboard(env, session, field)?;
         let spoken = env.new_string(preview)?;
+        field.announce_for_accessibility(env, &spoken)
+    }
+
+    /// Puts the editor in place of the message field.
+    pub fn editing(&self, env: &mut Env, session: &Session, edit: &Edit) -> Result<()> {
+        let (Some(composer), Some(anchor)) = (&self.composer, &self.anchor) else {
+            return Ok(());
+        };
+        // The editor and the keyboard are about to resize the list.
+        anchor.held.set(Some(edit.message));
+        self.list
+            .set_transcript_mode(env, TRANSCRIPT_MODE_DISABLED)?;
+        composer.open_editor(env, edit)?;
+        self.keep_editing(env, session, EDITING)
+    }
+
+    /// Goes to the editor, whose text stays as it is, and reads out `spoken`.
+    pub fn keep_editing(&self, env: &mut Env, session: &Session, spoken: &str) -> Result<()> {
+        let Some(composer) = &self.composer else {
+            return Ok(());
+        };
+        let field: &View = composer.edited.as_ref();
+        field.request_focus(env)?;
+        show_keyboard(env, session, field)?;
+        let spoken = env.new_string(spoken)?;
+        field.announce_for_accessibility(env, &spoken)
+    }
+
+    /// Brings back the message field, with the changed message if there is one.
+    pub fn edit_ended(&self, env: &mut Env, saved: bool) -> Result<()> {
+        let Some(composer) = &self.composer else {
+            return Ok(());
+        };
+        composer.close_editor(env)?;
+        if saved {
+            if let Some(anchor) = &self.anchor {
+                anchor.hide_steps(env)?;
+            }
+            let adapter: &BaseAdapter = self.adapter.as_ref();
+            adapter.notify_data_set_changed(env)?;
+        }
+        let spoken = env.new_string(if saved { SAVED } else { EDIT_CANCELLED })?;
+        let field: &View = composer.field.as_ref();
         field.announce_for_accessibility(env, &spoken)
     }
 
@@ -243,10 +330,7 @@ impl Views {
                 anchor.held.set(None);
                 self.list
                     .set_transcript_mode(env, TRANSCRIPT_MODE_ALWAYS_SCROLL)?;
-                if let Some(steps) = &anchor.steps {
-                    let bar: &View = steps.bar.as_ref();
-                    bar.set_visibility(env, GONE)?;
-                }
+                anchor.hide_steps(env)?;
             }
             let adapter: &BaseAdapter = self.adapter.as_ref();
             adapter.notify_data_set_changed(env)?;
@@ -391,6 +475,10 @@ pub fn show(env: &mut Env, session: &Session) -> Result<()> {
         let reply = chat.replying_to().map(reply_preview);
         (title, draft, reply, query, search.found(), search.place())
     };
+    let edit = session.edit.borrow().clone();
+    // Where to start reading. After a rotation there is no match, but there can
+    // still be an edit.
+    let held = edit.as_ref().map(|edit| edit.message).or(found);
     let style = &session.style;
     let context: &Context = session.activity.as_ref();
     let adapter = RowAdapter::new(env, session.id, screen)?;
@@ -445,14 +533,18 @@ pub fn show(env: &mut Env, session: &Session) -> Result<()> {
         // Messages take clicks, but focus stays with the list.
         list.set_items_can_focus(env, false)?;
         list.set_stack_from_bottom(env, true)?;
-        let mode = if found.is_some() {
+        let mode = if held.is_some() {
             TRANSCRIPT_MODE_DISABLED
         } else {
             TRANSCRIPT_MODE_ALWAYS_SCROLL
         };
         list.set_transcript_mode(env, mode)?;
         let reply = reply.as_deref();
-        Some(style.composer(env, context, &root, &draft, reply, &click)?)
+        let composer = style.composer(env, context, &root, &draft, reply, &click)?;
+        if let Some(edit) = &edit {
+            composer.open_editor(env, edit)?;
+        }
+        Some(composer)
     } else {
         let divider = ColorDrawable::new(env, argb(style.palette.border))?;
         list.set_divider(env, &divider)?;
@@ -481,7 +573,7 @@ pub fn show(env: &mut Env, session: &Session) -> Result<()> {
         Some(Anchor {
             listener: env.new_global_ref(&listener)?,
             height: Cell::new(0),
-            held: Cell::new(found),
+            held: Cell::new(held),
             steps,
         })
     } else {
@@ -497,8 +589,8 @@ pub fn show(env: &mut Env, session: &Session) -> Result<()> {
     })));
     let rows: &BaseAdapter = adapter.as_ref();
     list.set_adapter(env, rows)?;
-    if let Some(message) = found {
-        // Before the list is attached, so that its first frame is at the match.
+    if let Some(message) = held {
+        // Before the list is attached, so that its first frame is at the message.
         // Attaching can also switch it to touch mode, where the last row that
         // `set_adapter` just selected would win over this one.
         style.scroll_to(env, &list, message)?;
@@ -733,7 +825,7 @@ impl Style {
         field.set_hint(env, &hint)?;
         field.set_hint_text_color(env, argb(self.palette.text_muted))?;
         set_text(env, field, text)?;
-        edit.set_selection(env, text.encode_utf16().count() as jint)?;
+        edit.set_selection(env, units(text))?;
         let view: &View = edit.as_ref();
         let fill = argb(self.palette.surface_1);
         let focused = self.rounded(env, fill, Some((2., self.palette.focus)))?;
@@ -828,43 +920,73 @@ impl Style {
         reply: Option<&str>,
         click: &ButtonListener,
     ) -> Result<Composer> {
-        let (reply, preview) = self.reply_bar(env, context, reply, click)?;
-        add(env, root, &reply, MATCH_PARENT, WRAP_CONTENT, 0.)?;
-        let bar = LinearLayout::new(env, context)?;
-        bar.set_gravity(env, GRAVITY_BOTTOM)?;
-        self.pad(env, bar.as_ref(), 2, 1)?;
-        let edit = self.field(env, context, "Message", draft, MESSAGE_INPUT, IME_OPTIONS)?;
-        let field: &TextView = edit.as_ref();
-        field.set_max_lines(env, 5)?;
-        let limit = LengthFilter::new(env, MAX_BODY)?;
-        let filters = JObjectArray::<InputFilter>::new(env, 1, &limit)?;
-        field.set_filters(env, &filters)?;
-        add(env, &bar, &edit, 0, WRAP_CONTENT, 1.)?;
-        self.gap(env, context, &bar)?;
-        let send = self.button(
-            env,
-            context,
-            SEND_BUTTON,
-            "Send",
-            Some(self.palette.accent),
-            click,
-        )?;
-        add(env, &bar, &send, WRAP_CONTENT, WRAP_CONTENT, 0.)?;
-        add(env, root, &bar, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+        let compose = LinearLayout::new(env, context)?;
+        compose.set_orientation(env, VERTICAL)?;
+        let cancel = (CANCEL_BUTTON, "Cancel reply");
+        let preview = reply.unwrap_or_default();
+        let (bar, preview) = self.cue(env, context, preview, cancel, click)?;
+        if reply.is_none() {
+            let bar: &View = bar.as_ref();
+            bar.set_visibility(env, GONE)?;
+        }
+        add(env, &compose, &bar, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+        let field = self.field(env, context, "Message", draft, MESSAGE_INPUT, IME_OPTIONS)?;
+        limit(env, field.as_ref(), MAX_BODY)?;
+        let send = (SEND_BUTTON, "Send");
+        self.field_bar(env, context, &compose, &field, send, click)?;
+        add(env, root, &compose, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+
+        let editor = LinearLayout::new(env, context)?;
+        editor.set_orientation(env, VERTICAL)?;
+        let cancel = (CANCEL_EDIT_BUTTON, "Cancel edit");
+        let (cue, _) = self.cue(env, context, EDITING, cancel, click)?;
+        add(env, &editor, &cue, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+        let edited = self.field(env, context, "Edit message", "", MESSAGE_INPUT, IME_OPTIONS)?;
+        let save = (SAVE_BUTTON, "Save");
+        self.field_bar(env, context, &editor, &edited, save, click)?;
+        let view: &View = editor.as_ref();
+        view.set_visibility(env, GONE)?;
+        add(env, root, &editor, MATCH_PARENT, WRAP_CONTENT, 0.)?;
         Ok(Composer {
-            field: env.new_global_ref(&edit)?,
-            reply: env.new_global_ref(&reply)?,
+            compose: env.new_global_ref(&compose)?,
+            field: env.new_global_ref(&field)?,
+            reply: env.new_global_ref(&bar)?,
             preview: env.new_global_ref(&preview)?,
+            editor: env.new_global_ref(&editor)?,
+            edited: env.new_global_ref(&edited)?,
         })
     }
 
-    /// Names the message being replied to, above the message field. Hidden until
-    /// there is one.
-    fn reply_bar<'local>(
+    /// Adds `field` to `parent`, with its button beside it.
+    fn field_bar(
+        &self,
+        env: &mut Env,
+        context: &Context,
+        parent: &LinearLayout,
+        field: &EditText,
+        (id, label): (jint, &str),
+        click: &ButtonListener,
+    ) -> Result<()> {
+        let bar = LinearLayout::new(env, context)?;
+        bar.set_gravity(env, GRAVITY_BOTTOM)?;
+        self.pad(env, bar.as_ref(), 2, 1)?;
+        let text: &TextView = field.as_ref();
+        text.set_max_lines(env, 5)?;
+        add(env, &bar, field, 0, WRAP_CONTENT, 1.)?;
+        self.gap(env, context, &bar)?;
+        let button = self.button(env, context, id, label, Some(self.palette.accent), click)?;
+        add(env, &bar, &button, WRAP_CONTENT, WRAP_CONTENT, 0.)?;
+        add(env, parent, &bar, MATCH_PARENT, WRAP_CONTENT, 0.)
+    }
+
+    /// Says what the field below it is for, with a Cancel button that TalkBack
+    /// reads as `label`.
+    fn cue<'local>(
         &self,
         env: &mut Env<'local>,
         context: &Context,
-        reply: Option<&str>,
+        text: &str,
+        (id, label): (jint, &str),
         click: &ButtonListener,
     ) -> Result<(LinearLayout<'local>, TextView<'local>)> {
         let bar = LinearLayout::new(env, context)?;
@@ -872,22 +994,19 @@ impl Style {
         let view: &View = bar.as_ref();
         view.set_background_color(env, argb(self.palette.accent_soft))?;
         self.pad(env, view, 2, 0)?;
-        let preview = self.text(env, context, Size::Ui, self.palette.text, &self.body)?;
-        self.pad(env, preview.as_ref(), 2, 1)?;
-        preview.set_max_lines(env, 2)?;
+        let cue = self.text(env, context, Size::Ui, self.palette.text, &self.body)?;
+        self.pad(env, cue.as_ref(), 2, 1)?;
+        cue.set_max_lines(env, 2)?;
         let end = TruncateAt::end(env)?;
-        preview.set_ellipsize(env, &end)?;
-        set_text(env, &preview, reply.unwrap_or_default())?;
-        add(env, &bar, &preview, 0, WRAP_CONTENT, 1.)?;
-        let cancel = self.button(env, context, CANCEL_BUTTON, "Cancel", None, click)?;
-        let label = env.new_string("Cancel reply")?;
+        cue.set_ellipsize(env, &end)?;
+        set_text(env, &cue, text)?;
+        add(env, &bar, &cue, 0, WRAP_CONTENT, 1.)?;
+        let cancel = self.button(env, context, id, "Cancel", None, click)?;
+        let label = env.new_string(label)?;
         let button: &View = cancel.as_ref();
         button.set_content_description(env, &label)?;
         add(env, &bar, &cancel, WRAP_CONTENT, WRAP_CONTENT, 0.)?;
-        if reply.is_none() {
-            view.set_visibility(env, GONE)?;
-        }
-        Ok((bar, preview))
+        Ok((bar, cue))
     }
 
     /// A conversation or a message, reusing `recycled` when Android offers one.
@@ -905,10 +1024,18 @@ impl Style {
         } else {
             env.cast_local::<ViewGroup>(recycled)?
         };
-        let top = row.get_child_at(env, 0)?;
+        let beside_edit;
+        let texts = if content.conversation {
+            &row
+        } else {
+            let texts = row.get_child_at(env, 0)?;
+            beside_edit = env.cast_local::<ViewGroup>(texts)?;
+            &beside_edit
+        };
+        let top = texts.get_child_at(env, 0)?;
         let top = env.cast_local::<TextView>(top)?;
         set_text(env, &top, first)?;
-        let bottom = row.get_child_at(env, 1)?;
+        let bottom = texts.get_child_at(env, 1)?;
         let bottom = env.cast_local::<TextView>(bottom)?;
         set_text(env, &bottom, second)?;
         if !content.conversation {
@@ -916,7 +1043,9 @@ impl Style {
             let spoken = env.new_string(format!("{label}{first}: {second}"))?;
             let view: &View = row.as_ref();
             view.set_content_description(env, &spoken)?;
-            // Every time, because a recycled row may have shown the match.
+            // Both every time, because a recycled row may have shown another message.
+            let edit = row.get_child_at(env, 1)?;
+            edit.set_visibility(env, if content.editable { VISIBLE } else { GONE })?;
             if content.found {
                 let border = Some((1., self.palette.accent_text));
                 let mark = self.rounded(env, argb(self.palette.accent_soft), border)?;
@@ -938,9 +1067,8 @@ impl Style {
         let parent: &View = parent.as_ref();
         let context = parent.get_context(env)?;
         let row = LinearLayout::new(env, &context)?;
-        row.set_orientation(env, VERTICAL)?;
         let view: &View = row.as_ref();
-        let (name, body) = if conversation {
+        if conversation {
             self.pad(env, view, 4, 2)?;
             view.set_minimum_height(env, self.px(TARGET))?;
             let name = self.text(env, &context, Size::Copy, self.palette.text, &self.strong)?;
@@ -949,7 +1077,9 @@ impl Style {
             preview.set_single_line(env, true)?;
             let end = TruncateAt::end(env)?;
             preview.set_ellipsize(env, &end)?;
-            (name, preview)
+            row.set_orientation(env, VERTICAL)?;
+            add(env, &row, &name, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+            add(env, &row, &preview, MATCH_PARENT, WRAP_CONTENT, 0.)?;
         } else {
             self.pad(env, view, 4, 2)?;
             let name = self.text(
@@ -967,8 +1097,8 @@ impl Style {
             }
             let screen = session.screen.get();
             view.set_id(env, MESSAGE_ROW)?;
-            let reply = ButtonListener::new(env, session.id, screen)?;
-            view.set_on_click_listener(env, &reply)?;
+            let click = ButtonListener::new(env, session.id, screen)?;
+            view.set_on_click_listener(env, &click)?;
             // Being clickable would also make it focusable, and then the list
             // ignores Enter.
             view.set_focusable(env, false)?;
@@ -980,10 +1110,23 @@ impl Style {
             let mask = self.rounded(env, argb(self.palette.text), None)?;
             let touch = ripple(env, self.palette.text, &Drawable::null(), mask.as_ref())?;
             view.set_foreground(env, &touch)?;
-            (name, body)
-        };
-        add(env, &row, &name, MATCH_PARENT, WRAP_CONTENT, 0.)?;
-        add(env, &row, &body, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+            let texts = LinearLayout::new(env, &context)?;
+            texts.set_orientation(env, VERTICAL)?;
+            add(env, &texts, &name, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+            add(env, &texts, &body, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+            add(env, &row, &texts, 0, WRAP_CONTENT, 1.)?;
+            let edit = self.button(env, &context, EDIT_BUTTON, "Edit", None, &click)?;
+            let text: &TextView = edit.as_ref();
+            // The theme would reserve 88 dp of the message's width.
+            text.set_min_width(env, self.px(TARGET))?;
+            let label = env.new_string("Edit message")?;
+            let button: &View = edit.as_ref();
+            button.set_content_description(env, &label)?;
+            // As for the row, or Enter on this message would stop working.
+            // TalkBack still finds the button, because it is clickable.
+            button.set_focusable(env, false)?;
+            add(env, &row, &edit, WRAP_CONTENT, WRAP_CONTENT, 0.)?;
+        }
         Ok(row.into())
     }
 }
@@ -1023,6 +1166,43 @@ fn ripple<'local>(
 ) -> Result<RippleDrawable<'local>> {
     let color = ColorStateList::value_of(env, (0x3300_0000 | color.0) as jint)?;
     RippleDrawable::new(env, &color, content, mask)
+}
+
+/// Shows `new` in place of `old`, and moves to its `field`.
+fn swap(env: &mut Env, old: &LinearLayout, new: &LinearLayout, field: &EditText) -> Result<()> {
+    let new: &View = new.as_ref();
+    new.set_visibility(env, VISIBLE)?;
+    // Before the field or button that has focus disappears.
+    let field: &View = field.as_ref();
+    field.request_focus(env)?;
+    let old: &View = old.as_ref();
+    old.set_visibility(env, GONE)
+}
+
+fn show_keyboard(env: &mut Env, session: &Session, field: &View) -> Result<()> {
+    let context: &Context = session.activity.as_ref();
+    let name = env.new_string(INPUT_METHOD_SERVICE)?;
+    let service = context.get_system_service(env, &name)?;
+    env.cast_local::<InputMethodManager>(service)?
+        .show_soft_input(env, field, 0)?;
+    Ok(())
+}
+
+/// The length of `text` as Android counts it.
+fn units(text: &str) -> jint {
+    text.encode_utf16().count() as jint
+}
+
+/// A reply's quote can take a sent message past the usual limit, so the editor
+/// always has room for the whole original.
+fn edit_limit(original: &str) -> jint {
+    MAX_BODY.max(units(original))
+}
+
+fn limit(env: &mut Env, field: &TextView, max: jint) -> Result<()> {
+    let limit = LengthFilter::new(env, max)?;
+    let filters = JObjectArray::<InputFilter>::new(env, 1, &limit)?;
+    field.set_filters(env, &filters)
 }
 
 fn set_text(env: &mut Env, view: &TextView, text: &str) -> Result<()> {
@@ -1078,6 +1258,20 @@ mod tests {
         {
             assert_eq!(reply_preview(&message(body)), expected);
         }
+    }
+
+    #[test]
+    fn the_editor_has_room_for_a_full_message_and_its_quote() {
+        let mut chat = aulora_chat::Chat::default();
+        chat.open(1);
+        chat.reply_to(0);
+        // Two UTF-16 units each, so this fills the message field exactly.
+        chat.edit("🗺".repeat(MAX_BODY as usize / 2));
+        assert!(chat.send());
+        let body = &chat.messages().last().unwrap().body;
+        assert!(units(body) > MAX_BODY);
+        assert_eq!(edit_limit(body), units(body));
+        assert_eq!(edit_limit("short"), MAX_BODY);
     }
 
     #[test]

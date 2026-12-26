@@ -3,6 +3,7 @@
 
 mod android;
 mod callbacks;
+mod edit;
 mod saved;
 mod screen;
 mod search;

@@ -95,6 +95,7 @@ impl Shell {
         self.views.hidden.remove(&tab);
         self.views.finds.remove(&tab);
         self.views.editors.remove(&tab);
+        self.views.edits.retain(|(owner, _), _| *owner != tab);
         self.openers.remove(&Menu::Compose(tab));
         self.views.filters.remove(&tab);
         self.views.collapsed.retain(|(id, _)| *id != tab);

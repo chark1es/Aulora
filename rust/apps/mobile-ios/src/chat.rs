@@ -1,9 +1,10 @@
 //! One conversation: its messages above a native composer.
 use std::cell::{Cell, OnceCell, RefCell};
+use std::rc::Rc;
 
 use aulora_chat::Matches;
 use aulora_tokens as tokens;
-use objc2::rc::Retained;
+use objc2::rc::{Retained, Weak};
 use objc2::runtime::{NSObjectProtocol, ProtocolObject, Sel};
 use objc2::{
     ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
@@ -30,7 +31,7 @@ use objc2_ui_kit::{
 
 use crate::app::{select, with_chat};
 use crate::theme::{color, label, string, text};
-use crate::{copy, header};
+use crate::{copy, edit, header};
 
 /// Every supported iOS device is 64-bit.
 type CGFloat = f64;
@@ -57,19 +58,24 @@ struct Views {
     /// Ends the messages at the reply, or at the composer. One is active.
     above_reply: Retained<NSLayoutConstraint>,
     above_composer: Retained<NSLayoutConstraint>,
-    /// "2/5" in the navigation bar, when there's more than one match.
-    position: Option<Retained<UILabel>>,
+    /// "2/5" in the navigation bar, when there's more than one match. Never
+    /// hold a borrow across a UIKit call.
+    position: RefCell<Option<Retained<UILabel>>>,
 }
 
 pub struct ChatIvars {
     index: usize,
+    /// The search that opened this chat at a message, until a send. Edits match
+    /// against it again, even after one has left no matches. Never hold a
+    /// borrow across a UIKit call.
+    query: RefCell<Option<String>>,
     views: OnceCell<Views>,
     /// Table height at the last layout, to keep the newest message in view
     /// when the keyboard or composer takes space.
     table_height: Cell<CGFloat>,
-    /// The messages matching the search that opened this chat, until a send.
-    /// The current one is highlighted. Leaving the chat drops this controller,
-    /// and the matches with it. Never hold a borrow across a UIKit call.
+    /// The messages matching `query`, if any. The current one is highlighted.
+    /// Leaving the chat drops this controller, and the matches with it. Never
+    /// hold a borrow across a UIKit call.
     matches: RefCell<Option<Matches>>,
     /// The current match while layout changes should keep it in view, which
     /// ends once the reader scrolls.
@@ -120,17 +126,8 @@ define_class!(
             }
             if let Some(row) = self.ivars().held.get() {
                 self.show_match(row);
-                let path = NSIndexPath::indexPathForRow_inSection(row as NSInteger, 0);
-                if let Some(cell) = self.views().table.cellForRowAtIndexPath(&path) {
-                    // Start VoiceOver on the match, not at the top of the screen.
-                    // SAFETY: a constant, posted with the element to focus.
-                    unsafe {
-                        UIAccessibilityPostNotification(
-                            UIAccessibilityScreenChangedNotification,
-                            Some(&cell),
-                        );
-                    }
-                }
+                // Start VoiceOver on the match, not at the top of the screen.
+                self.focus_voice_over_on_message(row);
             }
         }
 
@@ -168,6 +165,7 @@ define_class!(
             if !with_chat(|chat| chat.selected() == Some(self.ivars().index) && chat.send()) {
                 return;
             }
+            self.ivars().query.replace(None);
             self.ivars().matches.replace(None);
             self.ivars().held.set(None);
             self.navigationItem().setRightBarButtonItems(None);
@@ -233,7 +231,7 @@ define_class!(
         ) -> Option<Retained<UIContextMenuConfiguration>> {
             let row = path.row() as usize;
             with_chat(|chat| chat.messages().get(row).map(|message| string(&message.body)))
-                .map(|body| copy::menu(body, self.mtm()))
+                .map(|body| copy::menu(body, self.edit_action(row), self.mtm()))
         }
     }
 
@@ -256,13 +254,11 @@ define_class!(
     }
 
     unsafe impl UITextViewDelegate for ChatController {
-        // UITextView reports ranges in UTF-16, the same unit as Android's
-        // LengthFilter. Reject an overlong paste before it replaces the draft.
+        // The same limit as Android's LengthFilter. Reject an overlong paste
+        // before it replaces the draft.
         #[unsafe(method(textView:shouldChangeTextInRange:replacementText:))]
         fn allow_edit(&self, view: &UITextView, range: NSRange, replacement: &NSString) -> bool {
-            let len = view.text().len_utf16();
-            let added = replacement.len_utf16();
-            added <= range.length || len.saturating_sub(range.length).saturating_add(added) <= 4000
+            edit::fits(view, range, replacement, edit::LIMIT)
         }
 
         #[unsafe(method(textViewDidChange:))]
@@ -314,8 +310,9 @@ define_class!(
             cell.setAccessibilityValue(value, self.mtm());
             let hint = ns_string!("Replies to this message.");
             cell.setAccessibilityHint(Some(hint), self.mtm());
-            // Replaces the action for the message this cell showed before.
-            let actions = NSArray::from_retained_slice(&[copy::action(body, self.mtm())]);
+            // Replaces the actions for the message this cell showed before.
+            let edit = self.edit_action(path.row() as usize);
+            let actions = copy::actions(body, edit, self.mtm());
             cell.setAccessibilityCustomActions(Some(&actions), self.mtm());
             cell.setSelectionStyle(UITableViewCellSelectionStyle::None);
             cell
@@ -325,10 +322,18 @@ define_class!(
 
 impl ChatController {
     /// Opens at the current match, highlighted, or at the newest message.
-    pub fn new(index: usize, matches: Option<Matches>, mtm: MainThreadMarker) -> Retained<Self> {
+    /// `query` is the search that found `matches`.
+    pub fn new(
+        index: usize,
+        query: String,
+        matches: Option<Matches>,
+        mtm: MainThreadMarker,
+    ) -> Retained<Self> {
         let message = matches.as_ref().map(Matches::current);
         let this = Self::alloc(mtm).set_ivars(ChatIvars {
             index,
+            // A title or draft match opens the chat without a search.
+            query: RefCell::new(matches.is_some().then_some(query)),
             views: OnceCell::new(),
             table_height: Cell::new(0.),
             matches: RefCell::new(matches),
@@ -490,7 +495,7 @@ impl ChatController {
             reply_text,
             above_reply,
             above_composer,
-            position: self.add_match_controls(),
+            position: RefCell::new(self.add_match_controls()),
         };
         assert!(
             self.ivars().views.set(views).is_ok(),
@@ -565,6 +570,106 @@ impl ChatController {
                 Some(&self.views().composer),
             );
         }
+    }
+
+    /// Does nothing if the message is scrolled out of view.
+    pub fn focus_voice_over_on_message(&self, row: usize) {
+        let path = NSIndexPath::indexPathForRow_inSection(row as NSInteger, 0);
+        if let Some(cell) = self.views().table.cellForRowAtIndexPath(&path) {
+            // SAFETY: a constant, posted with the element to focus.
+            unsafe {
+                UIAccessibilityPostNotification(
+                    UIAccessibilityScreenChangedNotification,
+                    Some(&cell),
+                );
+            }
+        }
+    }
+
+    /// Whether message `row` is one of your own sends, in this controller's
+    /// conversation. Sample messages never are.
+    fn can_edit(&self, row: usize) -> bool {
+        with_chat(|chat| chat.selected() == Some(self.ivars().index) && chat.can_edit(row))
+    }
+
+    /// Edit for message `row`, if it can be edited. Rows are only ever added at
+    /// the end, so the number keeps meaning the same message. The cell that
+    /// holds this belongs to the controller, so the reference back is weak.
+    fn edit_action(&self, row: usize) -> Option<copy::Run> {
+        self.can_edit(row).then(|| -> copy::Run {
+            let this = Weak::new(self);
+            Rc::new(move || {
+                if let Some(this) = this.load() {
+                    this.edit_message(row);
+                }
+            })
+        })
+    }
+
+    fn edit_message(&self, row: usize) {
+        // The chat can have changed since the menu opened.
+        if !self.can_edit(row) {
+            return;
+        }
+        // The keyboard is about to move to the editor.
+        self.commit_draft();
+        let body = with_chat(|chat| chat.messages().get(row).map(|m| m.body.clone()));
+        if let Some(body) = body {
+            edit::show(self, row, body);
+        }
+    }
+
+    /// Saves an edit, but only into this controller's conversation, and only if
+    /// the message still reads `expected`. The draft and reply stay as they are.
+    pub fn replace_sent(&self, row: usize, expected: &str, replacement: String) -> bool {
+        let index = self.ivars().index;
+        let replaced = with_chat(|chat| {
+            chat.selected() == Some(index) && chat.replace_sent(row, expected, replacement)
+        });
+        if !replaced {
+            return false;
+        }
+        let old = self.matched();
+        self.refresh_matches();
+        // The message itself, and the highlight if it moved. Each row once.
+        let mut rows = vec![row];
+        rows.extend(old);
+        rows.extend(self.matched());
+        rows.sort_unstable();
+        rows.dedup();
+        let paths: Vec<_> = rows
+            .into_iter()
+            .map(|row| NSIndexPath::indexPathForRow_inSection(row as NSInteger, 0))
+            .collect();
+        let table = &self.views().table;
+        table.reconfigureRowsAtIndexPaths(&NSArray::from_retained_slice(&paths));
+        true
+    }
+
+    /// Searches this chat again after an edit, which can add or remove a match.
+    /// Stays on the current match if it still is one. Otherwise moves to the
+    /// nearest older match, or the oldest left. With no current match, starts at
+    /// the newest.
+    fn refresh_matches(&self) {
+        let ivars = self.ivars();
+        let query = ivars.query.borrow().clone();
+        let Some(query) = query else { return };
+        let old = self.matched();
+        // `replace_sent` checked that this conversation is the open one.
+        let mut matches = with_chat(|chat| chat.selected_matches(&query));
+        if let (Some(matches), Some(old)) = (&mut matches, old) {
+            while matches.current() > old && matches.position() > 1 {
+                matches.step(false);
+            }
+        }
+        ivars.matches.replace(matches);
+        if self.matched() != old {
+            // The reader is looking at the message they edited.
+            ivars.held.set(None);
+        }
+        self.navigationItem().setRightBarButtonItems(None);
+        let position = self.add_match_controls();
+        self.views().position.replace(position);
     }
 
     /// Puts "2/5" and the older and newer buttons in the navigation bar,
@@ -650,10 +755,11 @@ impl ChatController {
         table.reconfigureRowsAtIndexPaths(&NSArray::from_retained_slice(&rows));
         self.show_match(new);
 
-        let (Some(position), Some(current)) = (&views.position, self.position()) else {
+        let position = views.position.borrow().clone();
+        let (Some(position), Some(current)) = (position, self.position()) else {
             return;
         };
-        show_position(position, current, self.mtm());
+        show_position(&position, current, self.mtm());
         let text = format!("{} of {}", current.0, current.1);
         // VoiceOver stays on the button, ready for another step, so read the
         // match out from here.

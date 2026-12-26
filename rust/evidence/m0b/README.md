@@ -1,7 +1,25 @@
 # M0b Linux diagnostics · 17–26 December 2026
 
-The latest [registered series](xvfb/fe8b7570/operator.log) covers native
-client build [`fe8b7570`](inputs.txt). The [Ubuntu 22.04 runner](https://github.com/chark1es/Aulora/actions/runs/51908314406/job/160487587742)
+The latest [registered series](xvfb/9f0d40d0/operator.log) covers offline
+message editing in client build [`9f0d40d0`](inputs.txt).
+The [Ubuntu 24.04 runner](https://github.com/chark1es/Aulora/actions/runs/51924544602/job/160539401200)
+denied the private mount setup before the series started. The
+[Ubuntu 22.04 runner](https://github.com/chark1es/Aulora/actions/runs/51924640153/job/160539795535)
+ran the unchanged [series plan](../../m0b/series.sh). All six attempts per
+direction passed the quiet-host gate and failed during capture with
+`ExceptionGroup`. Neither direction has a p95, median or qualifying result.
+
+In each [Mira](supplemental/9f0d40d0/mira/1/traces.json) and
+[Theo](supplemental/9f0d40d0/theo/1/traces.json) trial, each client recorded
+1,000 deliveries, 1,000 distinct painted message IDs and zero Xvfb screen
+samples. All six observer requests per trial were denied. The
+[separate Linux diagnostic](https://github.com/chark1es/Aulora/actions/runs/51924640153/job/160539818819)
+recorded 1,000 displays per client with no duplicates. That single run
+does not establish presentation latency for the registered series.
+The retained pair from `f7175447` remains historical.
+
+The previous [registered series](xvfb/fe8b7570/operator.log) covers native
+client build `fe8b7570`. The [Ubuntu 22.04 runner](https://github.com/chark1es/Aulora/actions/runs/51908314406/job/160487587742)
 ran the unchanged [series plan](../../m0b/series.sh). All twelve trials
 passed the quiet-host gate and failed during capture with `ExceptionGroup`.
 Mira completed 0 of 6 attempts and Theo completed 0 of 6. Neither direction
@@ -629,7 +647,8 @@ was current. The [runbook](../../m0b/README.md) describes the rule. Run
 `python -B m0b/provenance.py --build --verify --strict` from rust/ on the capture
 host with full Git history to verify the traces and executables. Adding
 `--require-retained` passed when `f7175447` was current. It fails on
-`fe8b7570` because neither direction produced a qualifying capture.
+both `fe8b7570` and `9f0d40d0` because neither direction produced a
+qualifying capture.
 These are local diagnostics, so a dedicated runner is still needed for
 Checkpoint B.
 See the [runbook](../../server/README.md) for capture and reference checks.

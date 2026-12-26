@@ -8,6 +8,8 @@ mod copy;
 #[cfg(target_os = "ios")]
 mod directory;
 #[cfg(target_os = "ios")]
+mod edit;
+#[cfg(target_os = "ios")]
 mod header;
 #[cfg(target_os = "ios")]
 mod session;

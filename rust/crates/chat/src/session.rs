@@ -276,6 +276,25 @@ mod tests {
     }
 
     #[test]
+    fn an_edited_message_comes_back_in_place_and_stays_editable() {
+        let mut chat = Chat::default();
+        chat.open(1);
+        let sent = chat.messages().len();
+        for body in ["one", "two"] {
+            chat.edit(body.into());
+            chat.send();
+        }
+        chat.edit("unsent".into());
+        let edited = "> Nina Vale: Maps\n  مرحبا 🗺️ ";
+        assert!(chat.replace_sent(sent, "one", edited.into()));
+        let mut restored = decode(&encode(&chat).unwrap()).unwrap();
+        assert_eq!(restored.messages(), chat.messages());
+        assert_eq!(restored.draft(), "unsent");
+        assert!(!restored.can_edit(sent - 1));
+        assert!(restored.replace_sent(sent, edited, "again".into()));
+    }
+
+    #[test]
     fn failed_save_keeps_the_previous_cache_and_bad_input_cannot_change_threads() {
         let path = std::env::temp_dir().join(format!("aulora-chat-{}", std::process::id()));
         let file = SessionFile::new(path.join("sample"));

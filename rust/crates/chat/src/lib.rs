@@ -99,7 +99,14 @@ const ME: &str = "Eli Rowan";
 /// In split views several editors can target the same history. Callers
 /// supply committed text only and keep the native selection in the view.
 #[derive(Clone, Default)]
-pub struct History(Vec<Message>);
+pub struct History {
+    messages: Vec<Message>,
+    /// The leading sample rows, which nobody can edit. Every later row was
+    /// sent here.
+    seeded: usize,
+    /// How many edits this copy includes. See [`History::catch_up`].
+    edits: u64,
+}
 
 impl Conversation {
     pub fn sample_messages(&self) -> &'static [(&'static str, &'static str)] {
@@ -107,37 +114,81 @@ impl Conversation {
     }
 
     pub fn history(&self) -> History {
-        History(
-            self.seed
+        History {
+            messages: self
+                .seed
                 .iter()
                 .map(|&(author, body)| Message {
                     author,
                     body: body.into(),
                 })
                 .collect(),
-        )
+            seeded: self.seed.len(),
+            edits: 0,
+        }
     }
 }
 
 impl History {
     pub fn messages(&self) -> &[Message] {
-        &self.0
+        &self.messages
     }
 
-    /// A window already displaying a prefix of this same append-only
-    /// conversation needs to copy only the new rows.
-    pub fn catch_up(&mut self, source: &Self) {
-        let seen = self.0.len();
-        if let Some(new) = source.0.get(seen..) {
-            self.0.extend_from_slice(new);
+    /// How many edits this copy includes. If `catch_up` leaves it alone, rows
+    /// were only appended.
+    pub fn edits(&self) -> u64 {
+        self.edits
+    }
+
+    /// Update a window's copy from the shared history it was cloned from, and
+    /// return whether any row changed. Rows are only appended or edited in
+    /// place, so existing rows are compared only after an edit. Make every
+    /// edit in the shared history: copies edited apart can have equal counts.
+    pub fn catch_up(&mut self, source: &Self) -> bool {
+        let Some(new) = source.messages.get(self.messages.len()..) else {
+            return false;
+        };
+        let mut changed = !new.is_empty();
+        if self.edits != source.edits {
+            self.edits = source.edits;
+            for (old, current) in self.messages.iter_mut().zip(&source.messages) {
+                if old != current {
+                    old.clone_from(current);
+                    changed = true;
+                }
+            }
         }
+        self.messages.extend_from_slice(new);
+        changed
+    }
+
+    /// Whether this row was sent here. Sample rows never are, even those by
+    /// the same author.
+    pub fn can_edit(&self, index: usize) -> bool {
+        (self.seeded..self.messages.len()).contains(&index)
+    }
+
+    /// Replace the whole stored body, including any quote, exactly as given.
+    /// `expected` is the body the edit started from. Refuses a blank
+    /// replacement, or a row that has changed since.
+    pub fn replace_sent(&mut self, index: usize, expected: &str, replacement: String) -> bool {
+        if !self.can_edit(index) || replacement.trim().is_empty() {
+            return false;
+        }
+        let body = &mut self.messages[index].body;
+        if body.as_str() != expected {
+            return false;
+        }
+        *body = replacement;
+        self.edits += 1;
+        true
     }
 
     pub fn send(&mut self, draft: &mut String) -> bool {
         if draft.trim().is_empty() {
             return false;
         }
-        self.0.push(Message {
+        self.messages.push(Message {
             author: ME,
             body: std::mem::take(draft),
         });
@@ -295,6 +346,22 @@ impl Chat {
             thread.draft.insert_str(0, &original.quote());
         }
         thread.history.send(&mut thread.draft)
+    }
+
+    /// See [`History::can_edit`]. False when no conversation is open.
+    pub fn can_edit(&self, index: usize) -> bool {
+        self.selected
+            .is_some_and(|i| self.threads[i].history.can_edit(index))
+    }
+
+    /// Edits a message in the open conversation. Its draft and pending reply
+    /// stay as they are. See [`History::replace_sent`].
+    pub fn replace_sent(&mut self, index: usize, expected: &str, replacement: String) -> bool {
+        self.selected.is_some_and(|i| {
+            self.threads[i]
+                .history
+                .replace_sent(index, expected, replacement)
+        })
     }
 }
 
@@ -491,6 +558,77 @@ mod tests {
             let quote = chat.replying_to().unwrap().quote();
             assert_eq!(quote, format!("> {author}: Thanks!\n"));
         }
+    }
+
+    #[test]
+    fn only_an_unchanged_sent_message_can_be_replaced() {
+        let mut chat = Chat::default();
+        assert!(!chat.can_edit(0));
+        assert!(!chat.replace_sent(0, "", "text".into()));
+        chat.open(2);
+        // Eli wrote this sample row, but not in this session.
+        let sample = chat.messages()[1].clone();
+        assert_eq!(sample.author, ME);
+        assert!(!chat.can_edit(1));
+        assert!(!chat.replace_sent(1, &sample.body, "text".into()));
+
+        let sent = chat.messages().len();
+        chat.reply_to(0);
+        chat.edit("first".into());
+        chat.send();
+        chat.edit("unsent".into());
+        chat.reply_to(sent);
+        let reply = chat.replying_to().cloned();
+        let original = chat.messages()[sent].body.clone();
+        assert!(original.starts_with("> Theo Park: "));
+        assert!(chat.can_edit(sent) && !chat.can_edit(sent + 1));
+        assert!(!chat.replace_sent(sent + 1, &original, "text".into()));
+        assert!(!chat.replace_sent(sent, "first", "text".into()));
+        assert!(!chat.replace_sent(sent, &original, " \n\u{2003}".into()));
+        assert_eq!(chat.messages()[sent].body, original);
+
+        let edited = "  مرحبا 👩🏽‍💻\nsecond line  ";
+        assert!(chat.replace_sent(sent, &original, edited.into()));
+        assert!(!chat.replace_sent(sent, &original, "stale".into()));
+        assert_eq!(chat.messages()[sent].body, edited);
+        assert_eq!(chat.messages().len(), sent + 1);
+        assert_eq!(chat.draft(), "unsent");
+        assert_eq!(chat.replying_to().cloned(), reply);
+
+        // The same row number in another conversation is another message.
+        chat.open(1);
+        assert!(!chat.can_edit(sent));
+        assert!(!chat.replace_sent(sent, edited, "text".into()));
+    }
+
+    #[test]
+    fn catching_up_copies_edits_and_new_messages() {
+        let mut shared = GENERAL.history();
+        let first = shared.messages().len();
+        for body in ["one", "two"] {
+            shared.send(&mut body.to_string());
+        }
+        let mut window = shared.clone();
+        assert!(!window.catch_up(&shared));
+
+        // An edit alone leaves the length unchanged.
+        assert!(shared.replace_sent(first, "one", "ONE".into()));
+        assert!(window.catch_up(&shared));
+        assert_eq!(window.messages(), shared.messages());
+        assert!(!window.catch_up(&shared));
+
+        assert!(shared.replace_sent(first + 1, "two", "TWO".into()));
+        shared.send(&mut "three".to_string());
+        assert!(window.catch_up(&shared));
+        assert_eq!(window.messages(), shared.messages());
+        shared.send(&mut "four".to_string());
+        assert!(window.catch_up(&shared));
+        assert_eq!(window.messages(), shared.messages());
+        assert!(!window.can_edit(first - 1) && window.can_edit(first));
+        // An empty history has no sample rows to protect.
+        let mut empty = History::default();
+        empty.send(&mut "sent".to_string());
+        assert!(empty.can_edit(0));
     }
 
     #[test]

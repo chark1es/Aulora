@@ -17,7 +17,7 @@ Convex. Nothing from the rebuild has shipped.
 | Tabs with per-server reopen history, hidden panes in All tabs, splits, server switcher, Jump and keyboard control | Works, on sample data |
 | Offline desktop restart | Move tabs between windows on one server by drag or Jump. Quit restores up to eight windows with size, position where supported, server, splits and tabs. Drafts and messages stay in memory |
 | Themes | Dark, light and follow system persist on desktop. Platform checks remain |
-| Offline conversations | Sample channels and direct messages share per-server drafts and local sends. Reply and Copy work in all ten chats. Design also supports reaction toggles and opening the sample guide |
+| Offline conversations | Sample channels and direct messages share per-server drafts and local sends. All ten chats support Reply, Copy and editing messages you sent locally. Design also supports reaction toggles and opening the sample guide |
 | Workspace search | Jump to a message, draft, roadmap passage, card, note, sample review, meeting or calendar entry. Find steps through matching messages and roadmap blocks |
 | One test conversation | Works live against the Rust server: sending, retrying, reconnecting, unread messages |
 | Roadmap, field guide and call bar | Sample content. Document content is read-only |
@@ -25,7 +25,7 @@ Convex. Nothing from the rebuild has shipped.
 | Calendar and Meetings | Inspect and add entries to a shared sample schedule. No invitations or provider sync |
 | For you and GitHub | Inbox links to chats and an expandable sample review queue. No GitHub account connection |
 | Drive | Integration paused |
-| [iOS](../../rust/apps/mobile-ios/README.md) and [Android](../../rust/apps/mobile-android/README.md) | Offline previews with ten conversations, quoted replies, system themes, search with navigation among matching messages, message copying and an on-device cache of drafts, pending quotes, recent sends and the selected chat. Android is still a spike |
+| [iOS](../../rust/apps/mobile-ios/README.md) and [Android](../../rust/apps/mobile-android/README.md) | Offline previews with ten conversations, quoted replies, system themes, search with navigation among matching messages, copying and editing local sends. Each device caches drafts, pending quotes, recent sends and the selected chat. Android is still a spike |
 | Web | Not started |
 
 **On the server side:**

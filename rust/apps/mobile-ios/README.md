@@ -24,6 +24,13 @@ the draft in its own chat. Sending adds a short plain-text quote above your text
 Touch and hold a message to copy its text, without the sender. VoiceOver has the same
 Copy action on each message.
 
+Messages you sent also have Edit, in the same menu and as a VoiceOver action. It opens
+the whole message in a sheet, including any quote, with Save and Cancel. Save changes
+the message in place and is off while the text is blank or unchanged. Cancel discards
+the edit without asking. Your draft and pending reply stay as they were either way. The
+sample messages can't be edited, including the ones from Eli Rowan, the name you send
+under.
+
 Colors follow the system's light or dark setting, including while the app is open.
 
 ## Run it in the simulator
@@ -59,7 +66,8 @@ On other systems the binary only prints a pointer to this file, which keeps
 | `src/session.rs` | Restoring the saved session at launch, and saving it in the background |
 | `src/directory.rs` | The conversation list, its previews and search, and closing a chat once back finishes |
 | `src/chat.rs` | Messages, replies, moving between matches, the composer, sending and drafts |
-| `src/copy.rs` | Copying a message, from its long-press menu or VoiceOver |
+| `src/copy.rs` | A message's long-press menu and VoiceOver actions, and copying |
+| `src/edit.rs` | The sheet that edits a message you sent |
 | `src/header.rs` | Each screen's title and its "Offline" cue |
 | `src/theme.rs` | Light and dark Ember Loam colors, and Dynamic Type text |
 
@@ -91,6 +99,21 @@ On other systems the binary only prints a pointer to this file, which keeps
   selected part. The app's own code never reads the clipboard, and writes to it only
   when you choose Copy. Like any copied text, it can reach your other Apple devices
   through Universal Clipboard.
+- **Editing** works on rows `Chat::can_edit` allows, which are the ones added on this
+  device. The sheet holds the chat that opened it, the row and the original text.
+  `ChatController::replace_sent` saves only if that chat is still open and the message
+  still has that text. Otherwise the sheet stays open and says it couldn't save, so you
+  can copy your text.
+- **An edit in progress** is only in the sheet. It never enters the draft or the saved
+  session, so it's lost if iOS closes the app. A saved edit is in the session file from
+  the next visit to the background.
+- **After an edit**, the message and the list's previews and search results update. In a
+  chat opened from a message match, the matches are searched again, so the highlight,
+  count and arrows can change, go away or come back. That search lasts until you send or
+  leave, even while nothing matches it. Quotes that other messages or a pending reply
+  already copied keep the old wording.
+- **Long messages** open whole. A sent reply can be over 4,000 UTF-16 units once its
+  quote is added, so its limit when editing is its original length.
 - **Colors** are chosen by role, such as `color(|p| p.text)`. UIKit picks the
   palette from `aulora-tokens` and updates the views itself. A `CGColor` doesn't
   update, so don't store one.
@@ -200,6 +223,37 @@ Nothing here has an automated UI test. In the simulator, check that:
 35. In VoiceOver, a message's hint says it can be replied to. Double-tapping moves to the
     composer, which reads "Reply to" and the sender. "Cancel reply" returns to the
     composer, which reads "Message" and the chat's title.
+36. Send a message, touch and hold it, and choose Edit. The sheet shows the whole
+    message. Change it and save. It changes in place, with nothing added to the chat. Do
+    the same in a direct message. Sample messages offer only Copy, including those from
+    Eli Rowan.
+37. Save is off for blank text and until something changes. Cancel leaves the message as
+    it was, and swiping the sheet down doesn't close it.
+38. With a draft and a pending reply waiting, edit a message and save, then edit again and
+    cancel. The draft and the reply stay both times, and in every other chat. With the
+    draft half composed in Japanese or Chinese, choosing Edit keeps the composed text.
+39. Edit a sent reply. Its quote line is there and can be changed. Then paste 4,000
+    plain letters, which are 4,000 UTF-16 units, into the composer, send them as a reply
+    and edit that. Nothing is cut off when it opens. Replace a character in the middle
+    and save, and the end of the message is still there. It can't be made longer than it
+    was.
+40. Edit with Japanese or Chinese text half composed and choose Save. All of it is saved.
+41. Edit the newest message and go back. The list shows the new text, unless the chat has
+    a draft. Search finds the new words and no longer finds the old ones.
+42. Open a chat from a search with several matches and edit the highlighted message so it
+    no longer matches. The highlight moves to another match and the count goes down. Edit
+    it back: the count goes up and the highlight stays where it is. An edit that still
+    matches keeps its place. Then edit the matches away one by one until there is no
+    highlight, count or arrows, and edit one back: its highlight returns. Edit a second
+    one back, and the count and arrows return. Send a message, then edit one to match:
+    nothing is highlighted. The same goes for a chat opened from a title or draft match.
+43. Save an edit, go to the Home Screen, close the app from the app switcher and open it.
+    The edited text is there.
+44. In VoiceOver, swipe up or down on a message you sent to reach Edit. The sheet reads
+    its title, Cancel, Save and the text. Closing it returns to the message if it's in
+    view.
+45. The sheet is readable in light and dark and at the largest text sizes, and its text
+    stays above the keyboard in portrait and landscape.
 
 ## Not here yet
 

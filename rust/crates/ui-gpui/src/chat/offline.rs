@@ -17,7 +17,12 @@ pub(super) fn message_actions(
 ) -> [Control; 2] {
     let original = body.clone();
     [
-        strip_control(colors, id("Reply"), "Reply", "reply").on_click(move |_, w, cx| {
+        strip_control(colors, id("Reply"), "Reply", "reply").on_click(move |e, w, cx| {
+            // Closing an edit can move this under the second click of a
+            // double click, which would replace the pending reply.
+            if e.click_count() > 1 {
+                return;
+            }
             let _ = shell.update(cx, |s, cx| {
                 let quote = aulora_chat::Message {
                     author,
@@ -41,14 +46,21 @@ impl Shell {
         let colors = self.colors();
         let shell = self.views.timelines[&tab].shell.clone();
         let msg = self.design_message(index).unwrap();
-        actions(colors, msg.id == 997).children(message_actions(
-            colors,
-            tab,
-            shell,
-            PEOPLE[msg.author].1,
-            msg.body.clone(),
-            |name| info.id(name),
-        ))
+        // Sent rows follow the fixture, which their history leaves out.
+        let edit = index.checked_sub(self.messages.len()).and_then(|sent| {
+            let id = format!("{}.Edit message", info.base);
+            self.edit_action(tab, sent, shell.clone(), id.into())
+        });
+        actions(colors, msg.id == 997)
+            .children(edit)
+            .children(message_actions(
+                colors,
+                tab,
+                shell,
+                PEOPLE[msg.author].1,
+                msg.body.clone(),
+                |name| info.id(name),
+            ))
     }
 
     pub(super) fn reaction_buttons(&self, msg: &Message, info: &Row, cx: &App) -> Div {

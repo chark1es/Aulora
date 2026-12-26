@@ -14,6 +14,12 @@ the message above your text. Until you send or cancel, the reply waits with the 
 its own conversation. Touch and hold a message to copy its whole text, without
 the sender.
 
+Messages you sent have an Edit button, in every conversation. The sample messages don't.
+Edit puts the whole message in an editor in place of the message field, including the
+quote at the start of a reply. Save changes the message where it is. Cancel or Back
+leaves it as it was, and so does Save if you changed nothing. Your draft and pending
+reply return unchanged either way.
+
 The app has no network permission. “Offline” under each screen's title is the
 reminder that nothing is delivered.
 
@@ -54,6 +60,7 @@ that it creates under `target/android-spike`, so never distribute the APK.
 | [bridge-generator](../../crates/bridge-generator/src/lib.rs) | Writes all the Java, the matching Rust declarations and the shrinker rules from one table |
 | `src/android.rs` | Typed bindings for the Android classes in use |
 | `src/callbacks.rs` | Handles each Android callback and owns the sessions |
+| `src/edit.rs` | Holds an unfinished edit and saves it only to the message it started from |
 | `src/screen.rs` | Builds the views from Ember Loam tokens |
 | `src/search.rs` | Maps rows in the filtered list to conversations, and steps through the matching messages in the open one |
 | `res/values`, `res/values-night` | Light and dark launch window, system bars and cursor |
@@ -123,6 +130,31 @@ that it creates under `target/android-spike`, so never distribute the APK.
 - TalkBack offers “Copy message” as the long-press action on each message, by
   double-tapping and holding. It then reads “Message copied”, or “Couldn’t copy the
   message” if Android refuses.
+- An edit has its own text field, so it never reads or writes the draft or the pending
+  reply. It remembers its conversation, row and original text, and Save does nothing if
+  any of them no longer match. Leaving the conversation always ends the edit first.
+- Save refuses blank text and keeps the editor open. The editor allows 4,000 UTF-16
+  units, or the length of the original if a quote made that longer, so opening a message
+  never cuts it. Most letters are one unit and most emoji are two or more.
+- While an edit is open, tapping a message or another Edit button returns to the editor.
+  So does a late tap on the hidden Send or Cancel reply, which leaves the draft and
+  reply alone. Copying and the match controls still work.
+- When an edit ends, the message field returns in the same place. Send, Cancel reply,
+  and taps on messages and their Edit buttons are ignored for Android's double-tap
+  timeout plus its touch-and-hold delay, usually under a second. A double tap on Save or
+  Cancel then can't send the draft or change the reply. Back, scrolling, typing, copying
+  and the match controls work at once.
+- Saving a change removes the highlight and match controls, like sending. Save without a
+  change is the same as Cancel, so they stay. The results are searched again when you go
+  back to them. The changed message goes into the session file at the next pause or stop.
+- Rotation keeps an unfinished edit. Process death keeps it only if its message is still
+  among those restored from saved state and the session file. If the message was too old
+  to keep, the edit is lost with it. A cold launch always drops the edit, and keeps the
+  original message if the file still has it. Replies already sent keep the quote they were sent with.
+- TalkBack reaches “Edit message” as a separate button after the message. It reads
+  “Editing your message”, “Message changed” or “Edit cancelled”, and says why when Save
+  is refused. Save without a change reads “Edit cancelled”. The Cancel button reads
+  “Cancel edit”.
 
 ## Check match navigation by hand
 
@@ -194,6 +226,43 @@ On a device or emulator:
 8. Repeat steps 1 and 6 in landscape and with the largest system font size. The title,
    match controls, preview and Cancel stay readable and don't overlap.
 
+## Check editing by hand
+
+On a device or emulator:
+
+1. Open each conversation. No sample message has an Edit button. Send a message in each:
+   only that message has one. Fill several screens and scroll both ways: the buttons stay
+   on your own messages, and Edit opens the message it is on.
+2. Reply to a message and send it. Then type a draft, start another reply and press Edit
+   on the sent one. The editor holds the quote and your text, and the message stays in
+   view. Change both and press Save. The message changes in place, and the draft and
+   pending reply are back.
+3. Edit again and press Cancel, then edit and use Back. The message stays as it was, and
+   Back doesn't leave the conversation until the edit has ended.
+4. Clear the editor, or leave only spaces, and press Save. The editor stays open and the
+   message is unchanged.
+5. Type a draft and start a reply, then edit a sent message and double-tap Save. Try it
+   quickly, then with the taps up to about a quarter of a second apart. The message
+   changes once, nothing is sent, and the draft and reply are still there. Do the same
+   with Cancel. Repeat Cancel with no pending reply, and with five lines in the editor
+   and a one-line draft: no reply starts or changes and no other edit opens. Try each
+   with the keyboard open and closed. Wait a second: Send, Cancel reply, tapping a
+   message and Edit all work.
+6. Fill the message field to its limit in a reply and send it. Edit it, change one
+   character near the start and save. Copy it and compare: the end isn't cut.
+7. Start an edit and tap another message, then another Edit button. The first edit and its
+   text stay.
+8. Send two messages with the same word, search for it and open the result. Edit one and
+   press Save without changing it: the highlight and controls stay, and ↑ and ↓ still
+   work. Edit it again and change the word. The highlight and controls go. Go back: the
+   results no longer show that message, and a search for the new word finds it.
+9. Type part of an edit and rotate, then repeat with “Don't keep activities” on. The edit,
+   draft and pending reply stay. Save, close the app from Recents and open it: the changed
+   message is there. Close it during another edit: the original message is there.
+10. With TalkBack on, find “Edit message”, save one edit, save another without a change
+    and cancel a third. It reads “Message changed” only for the first. Repeat steps 2, 4
+    and 5 in both themes, in landscape and with the largest system font size.
+
 ## Limits
 
 - This does not pass M7. That also needs signed release builds on two devices, and
@@ -220,8 +289,11 @@ On a device or emulator:
   is highlighted, not the matching words. TalkBack's focus doesn't move to it.
 - Replying hasn't been tried on a device. The quote is plain text at the start of the
   message: it doesn't link to the original, and it is part of what search, copying and
-  the directory's preview see. The 4,000-character limit applies to what you type, so
-  a reply can be slightly longer than the server would accept.
+  the directory's preview see. The limit of 4,000 UTF-16 units applies to what you
+  type, so a reply can be slightly longer than the server would accept.
+- Editing hasn't been tried on a device. A hardware keyboard can't reach the Edit button
+  in a message, but can use the editor. An edited message isn't marked as edited, and
+  there is no undo.
 - Copying hasn't been tried on a device. It takes the whole message, with no way to
   select part of one, and only touch, a mouse or an accessibility service can start
   it, not a hardware keyboard. Android's preview can cover part of the message field

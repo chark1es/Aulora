@@ -111,10 +111,12 @@ define_class!(
     unsafe impl UIWindowSceneDelegate for SceneDelegate {}
 );
 
-fn window(scene: &UIWindowScene, mtm: MainThreadMarker) -> Retained<UIWindow> {
-    let directory = DirectoryController::new(mtm);
-    let navigation = UINavigationController::initWithRootViewController(mtm.alloc(), &directory);
-
+/// A navigation stack with the Ember Loam bar.
+pub fn navigation(
+    root: &UIViewController,
+    mtm: MainThreadMarker,
+) -> Retained<UINavigationController> {
+    let navigation = UINavigationController::initWithRootViewController(mtm.alloc(), root);
     let appearance = UINavigationBarAppearance::new(mtm);
     appearance.configureWithOpaqueBackground();
     appearance.setBackgroundColor(Some(&color(|p| p.rail)));
@@ -122,12 +124,18 @@ fn window(scene: &UIWindowScene, mtm: MainThreadMarker) -> Retained<UIWindow> {
     bar.setStandardAppearance(&appearance);
     bar.setCompactAppearance(Some(&appearance));
     bar.setScrollEdgeAppearance(Some(&appearance));
+    navigation
+}
+
+fn window(scene: &UIWindowScene, mtm: MainThreadMarker) -> Retained<UIWindow> {
+    let directory = DirectoryController::new(mtm);
+    let navigation = navigation(&directory, mtm);
 
     // Return to the open conversation when iOS reconnects the scene.
     if let Some(index) = with_chat(|chat| chat.selected()) {
         let stack: [Retained<UIViewController>; 2] = [
             Retained::into_super(Retained::into_super(directory)),
-            Retained::into_super(ChatController::new(index, None, mtm)),
+            Retained::into_super(ChatController::new(index, String::new(), None, mtm)),
         ];
         navigation.setViewControllers_animated(&NSArray::from_retained_slice(&stack), false);
     }

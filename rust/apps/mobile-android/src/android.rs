@@ -153,6 +153,12 @@ bind! { View => "android.view.View",
         fn set_visibility(visibility: jint),
     },
 }
+bind! { ViewConfiguration => "android.view.ViewConfiguration",
+    methods {
+        static fn get_double_tap_timeout() -> jint,
+        static fn get_long_press_timeout() -> jint,
+    },
+}
 bind! { ViewGroup => "android.view.ViewGroup",
     is_instance_of = { View },
     methods {
@@ -197,6 +203,7 @@ bind! { TextView => "android.widget.TextView",
         fn set_ime_options(options: jint),
         fn set_input_type(kind: jint),
         fn set_max_lines(lines: jint),
+        fn set_min_width(width: jint),
         fn set_single_line(single: jboolean),
         fn set_text(text: JCharSequence),
         fn set_text_color(color: jint),

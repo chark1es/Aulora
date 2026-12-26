@@ -692,6 +692,45 @@ mod tests {
     }
 
     #[test]
+    fn unsaved_message_edits_move_with_their_tab() {
+        let (mut first, mut second) = pair();
+        first.change(|s, w, cx| {
+            for route in [GENERAL, DESIGN] {
+                s.navigate(route, w, cx);
+                let composer = s.editor(DESIGN).clone();
+                composer.update(cx, |f, cx| f.restore("Sent".into(), cx));
+                s.send_message(DESIGN, cx);
+                let key = (0, route);
+                let index = s.views.local_history[&key].messages().len() - 1;
+                s.start_edit(DESIGN, key, index, w, cx);
+                let fields: Vec<_> = s.edit_fields(DESIGN).cloned().collect();
+                for field in fields {
+                    field.update(cx, |f, cx| f.restore("Unsaved".into(), cx));
+                }
+            }
+        });
+        first.change(|s, w, cx| s.move_to_next_window(w, cx));
+        second.change(|s, w, cx| {
+            let tab = s.workspace.current().active();
+            assert_eq!(s.edit_fields(tab).count(), 2);
+            for field in s.edit_fields(tab) {
+                assert_eq!(field.read(cx).content, "Unsaved");
+            }
+            assert_eq!(s.design_message(1000).unwrap().body, "Sent");
+            s.save_edit(tab, (0, DESIGN), w, cx);
+            // The conversation behind this one kept its own.
+            s.navigate(GENERAL, w, cx);
+            s.save_edit(tab, (0, GENERAL), w, cx);
+        });
+        first.change(|s, _, _| {
+            assert!(s.edit_fields(DESIGN).next().is_none());
+            assert_eq!(s.design_message(1000).unwrap().body, "Unsaved");
+            let general = s.views.local_history[&(0, GENERAL)].messages();
+            assert_eq!(general.last().unwrap().body, "Unsaved");
+        });
+    }
+
+    #[test]
     fn only_current_tabs_of_the_same_server_move() {
         let (mut first, mut second) = pair();
         let drag = first.change(|s, w, cx| DragTab {

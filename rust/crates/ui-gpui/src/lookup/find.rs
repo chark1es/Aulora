@@ -35,6 +35,8 @@ pub(crate) struct Find {
     origin: Option<FocusHandle>,
     query: String,
     count: usize,
+    /// A message changed in place, so the count alone can't tell.
+    pub dirty: bool,
     first_id: Option<usize>,
     pub(super) matches: Option<Matches>,
 }
@@ -66,6 +68,7 @@ impl Shell {
                 origin: None,
                 query: String::new(),
                 count: 0,
+                dirty: false,
                 first_id: None,
                 matches: None,
             }
@@ -118,7 +121,7 @@ impl Shell {
         let route = self.views.routes[&tab];
         let count = self.message_count(route);
         let changed = query != find.query;
-        if !changed && count == find.count {
+        if !changed && !find.dirty && count == find.count {
             return;
         }
         let mut matches = if route == ROADMAP {
@@ -130,7 +133,7 @@ impl Shell {
         } else {
             self.message_matches(route, &query)
         };
-        // Local history only appends. The Design reader diagnostic can
+        // Local rows never move. The Design reader diagnostic can
         // also insert older messages ahead of the original first row.
         let first_id = if route == DESIGN {
             self.messages.first().map(|m| m.id)
@@ -154,6 +157,7 @@ impl Shell {
         let find = self.views.finds.get_mut(&tab).unwrap();
         find.query = query;
         find.count = count;
+        find.dirty = false;
         find.first_id = first_id;
         find.matches = matches;
         if changed {
