@@ -1,11 +1,26 @@
-# M0b Linux diagnostics · 17–23 December 2026
+# M0b Linux diagnostics · 17–26 December 2026
 
-The [latest registered series](palette-tests.md) covers build `f7175447`,
+The latest [registered series](xvfb/fe8b7570/operator.log) covers native
+client build [`fe8b7570`](inputs.txt). The [Ubuntu 22.04 runner](https://github.com/chark1es/Aulora/actions/runs/51908314406/job/160487587742)
+ran the unchanged [series plan](../../m0b/series.sh). All twelve trials
+passed the quiet-host gate and failed during capture with `ExceptionGroup`.
+Mira completed 0 of 6 attempts and Theo completed 0 of 6. Neither direction
+has a p95, median or retained result for this build.
+
+The [attempt ledger](attempts.json) includes every trial in order. The
+[Mira](supplemental/fe8b7570/mira/1/traces.json) and
+[Theo](supplemental/fe8b7570/theo/1/traces.json) traces show 1,000 deliveries
+and distinct painted message IDs per client and six observer denials per
+trial. Neither client recorded any Xvfb screen samples. The traces cannot
+establish presentation latency or the cause of the missing samples.
+The retained pair below is historical. Physical qualification remains open.
+
+The [palette-test series](palette-tests.md) covers build `f7175447`,
 which only changes how four read-state tests open the palette. Mira trial 1
 and Theo trial 1 were clean, so each direction completed 3 of 3 attempts,
 and the two form the retained pair in the top-level sender directories. No
-launch failed before the gate. Strict verification passes with and
-without `--require-retained`. The `33c4896a` pair is archived under
+launch failed before the gate. Strict verification passed with and
+without `--require-retained` while that build was current. The `33c4896a` pair is archived under
 `supplemental/33c4896a`.
 
 The [Mark unread series](mark-unread.md) covers build `33c4896a`,
