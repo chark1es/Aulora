@@ -29,7 +29,6 @@
 # palettes have no button opener. The combobox is expanded in the dialog.
 # A trapped dialog wraps the entire declared background in [inert].
 !switcher initial server -
-!elsewhere initial elsewhere -
 !accountMenu initial account -
 !composeMenu initial Add_to_message -
 !leftTabs initial strip.0.down -
@@ -38,18 +37,15 @@
 !newTab initial - query
 !tabCommands initial - query
 !searchCommand initial - query
-!linkCommand initial - query
 
 [inert]
 background|Group|-|hidden|Workspace
 [chrome]
-+otherServers serverChrome
++serverChrome
 [emptyHistory]
-+otherServers switchServer
++switchServer
 Back|Button|-|disabled
 +chromeEnd
-[otherServers]
-elsewhere|Button|FC|collapsed|Other servers: North Bay, 2 mentions. Open Trail, unread
 [serverChrome]
 +switchServer
 Back|Button|FC|-
@@ -82,10 +78,9 @@ Deafen|Button|FC|off
 Leave call|Button|FC|-
 account|Button|FC|collapsed|Eli Rowan, Online. Account and status
 [channels]
-filter|TextInput|FS|empty|Find a conversation
+filter|TextInput|FS|empty|Filter conversations
 For you|Button|FC|$active.inbox|For you, 4 items addressed to you
 Channels|Button|FC|expanded
-Browse or create channels|Button|F|-
 general|Button|FC|$active.general|general, unread
 announcements|Button|FC|unselected
 design-review|Button|FC|$active.design-review|design-review, call in progress
@@ -93,7 +88,6 @@ engineering|Button|FC|unselected|engineering, 2 mentions
 product|Button|FC|unselected
 studio-leads|Button|FC|unselected|studio-leads, private
 Direct messages|Button|FC|expanded
-New message|Button|F|-
 Mira Solen|Button|FC|unselected|Mira Solen, Online
 Theo Park|Button|FC|unselected|Theo Park, Online, 1 direct message
 Nina Vale|Button|FC|unselected|Nina Vale, Online
@@ -125,62 +119,55 @@ strip.0.down|Button|FC|collapsed|All tabs
 [generalBody]
 Toggle conversations|Button|FC|expanded
 heading.general|Heading|-|level1|general
-+details
+local-history|List|F|-|general messages
+local-message.0|ListItem|-|-|Nina Vale, The packing list is in Notes. Please add anything we missed.
+local-message.0.Reply|Button|FC|-|Reply
+local-message.0.Copy message|Button|FC|-|Copy message
+local-message.1|ListItem|-|-|Mira Solen, I’ll bring spare batteries and a paper map.
+local-message.1.Reply|Button|FC|-|Reply
+local-message.1.Copy message|Button|FC|-|Copy message
 composer|TextInput|FS|empty|Message #general
-+tools
+Send|Button|-|disabled
 [chatHead]
 Toggle conversations|Button|FC|expanded
 heading.design|Heading|-|level1|design-review
-+details
-leave|Button|FC|-|Leave call
 timeline|List|-|-|Design messages
-[details]
-Channel details|Button|F|-
-members|Button|F|-|12 members
-Pinned messages|Button|F|-
-Search messages|Button|FC|-
-Channel actions|Button|F|-
 [today]
-+mira
++previous mira
 +theo
 row.998|ListItem|F|-|Eli Rowan, 10:26 AM. Yes, let’s move the beta up a week. @Nina could you update the roadmap while we’re on the call?
 +actions.998
 row.999|ListItem|F|-|New messages. Nina Vale, 10:28 AM. Done! July 12 gives us six days to test before we head out.
 row.999.new|Splitter|-|-|New messages
-row.999.eyes|Button|F|off|Eyes, 2
+row.999.eyes|Button|FC|off|Eyes, 2
 +actions.999
 [history]
 row.993|ListItem|F|-|Theo Park, June 23 · 16:30. Can we make one more pass at the trailhead signs?
 +actions.993
 row.994|ListItem|F|-|Mira Solen, June 23 · 17:00. Let’s check the northern loop with the guides. We should pack spare batteries and a paper copy of the chart. I’ll take a route recording for the elevation comparison and share it after the hike.
 +actions.994
++previous mira theo
+[previous]
 row.995|ListItem|F|-|Theo Park, June 23 · 17:30. Let’s check the northern loop with the guides. We should pack spare batteries and a paper copy of the chart. I’ll take a route recording for the elevation comparison and share it after the hike.
-+actions.995 mira
++actions.995
 [theo]
 row.997|ListItem|F|-|Theo Park, 10:24 AM. The contour lines are much easier to read now. Can we test the offline maps on the July field trip?
 tick|Button|FC|-|Go to comment in Q3 roadmap
 +actions.997
 [mira]
 row.996|ListItem|F|-|Mira Solen, 10:14 AM. The new field guide is ready! I used the cover palette for the maps.
-row.996.guide|Button|F|-|Download Ridgeline field guide.pdf
-row.996.heart|Button|F|on|Heart, 6, including you
-row.996.flame|Button|F|off|Flame, 3
-row.996.Add reaction|Button|F|-|Add reaction
-row.996.replies|Button|F|-|4 replies
+row.996.guide|Button|FC|-|Open Ridgeline field guide.pdf
+row.996.heart|Button|FC|on|Heart, 6, including you
+row.996.flame|Button|FC|off|Flame, 3
+row.996.replies|Button|FC|collapsed|4 replies
 +actions.996
 [actions]
-row.%.React|Button|F|-|React
-row.%.Reply|Button|F|-|Reply
-row.%.More actions|Button|F|-|More actions
+row.%.Reply|Button|FC|-|Reply
+row.%.Copy message|Button|FC|-|Copy message
 [composer]
 incoming|Status|-|polite|
 composer|TextInput|FS|empty|Message #design-review
-+tools
-[tools]
 Add to message|Button|FC|collapsed
-Format|Button|F|-
-Emoji|Button|F|-
-Mention|Button|F|-
 Send|Button|-|disabled
 [driveTabs]
 tab.4|Tab|FC|$drive.4|Q3 roadmap
@@ -191,29 +178,75 @@ strip.1.plus|Button|FC|-|New tab
 strip.1.split|Button|FC|-|Show in the other pane
 strip.1.down|Button|FC|collapsed|All tabs
 [paper]
-Comments|Button|F|-
-share|Button|F|-|Share
-Document options|Button|F|-
-formatting|Toolbar|-|-|Formatting
-Undo|Button|F|disabled
-Redo|Button|A|disabled
-Paragraph|Button|A|disabled-listbox
-Bold|Button|A|disabled-on
-Italic|Button|A|disabled-off
-Underline|Button|A|disabled-off
-Insert link|Button|A|disabled
-Bulleted list|Button|A|disabled
-Read only|Status|-|-
+document-tools|Toolbar|-|-|Document tools
+find-document|Button|FC|-|Find in document
+copy-document|Button|AC|-|Copy document text
 paper|Article|F|-|Q3 roadmap, read only
 anchor|Button|FC|-|Go to Theo Park’s message at 10:25
 Confirm the test route with our trail guides|CheckBox|-|disabled-on
 Download the full map pack on both mobile platforms|CheckBox|-|disabled-off
-Zoom out|Button|F|-
-Zoom in|Button|F|-
 [boardBody]
 preview.1|Article|F|-|Launch board
+board.1.filter|TextInput|FS|empty|Filter cards
+board.1.status|Status|-|polite-This session only|This session only
+board.1.todo.add|Button|FC|collapsed|Add a card to To do
+board.1.todo|List|-|-|To do, 3 cards
+board.1.card.0|ListItem|-|-|Test offline maps on the July field trip, Theo Park
+board.1.card.0.forward|Button|FC|-|Move Test offline maps on the July field trip to In progress
+board.1.card.1|ListItem|-|-|Confirm the test route with our trail guides, Nina Vale
+board.1.card.1.forward|Button|FC|-|Move Confirm the test route with our trail guides to In progress
+board.1.card.2|ListItem|-|-|Write the beta release notes, Eli Rowan
+board.1.card.2.forward|Button|FC|-|Move Write the beta release notes to In progress
+board.1.doing.add|Button|FC|collapsed|Add a card to In progress
+board.1.doing|List|-|-|In progress, 2 cards
+board.1.card.3|ListItem|-|-|Make the northern loop easier to read, Theo Park
+board.1.card.3.back|Button|FC|-|Move Make the northern loop easier to read to To do
+board.1.card.3.forward|Button|FC|-|Move Make the northern loop easier to read to Done
+board.1.card.4|ListItem|-|-|Move the beta to July 12 on the roadmap, Nina Vale
+board.1.card.4.back|Button|FC|-|Move Move the beta to July 12 on the roadmap to To do
+board.1.card.4.forward|Button|FC|-|Move Move the beta to July 12 on the roadmap to Done
+board.1.done.add|Button|FC|collapsed|Add a card to Done
+board.1.done|List|-|-|Done, 2 cards
+board.1.card.5|ListItem|-|-|Publish the new field guide, Mira Solen
+board.1.card.5.back|Button|FC|-|Move Publish the new field guide to In progress
+board.1.card.6|ListItem|-|-|Match the maps to the cover palette, Mira Solen
+board.1.card.6.back|Button|FC|-|Move Match the maps to the cover palette to In progress
 [notesBody]
-preview.3|Article|F|-|Field trip itinerary and packing list
+preview.3|Article|F|-|Field trip itinerary and packing list|Offline · This session only
+notes.3.itinerary|Heading|-|level2|Itinerary
+notes.3.itinerary.list|List|-|-|Itinerary
+notes.3.0.row|ListItem|-|-|Sat July 18, 8:00 · Meet at the north trailhead
+notes.3.0.text|Button|FC|-|Edit Sat July 18, 8:00 · Meet at the north trailhead
+notes.3.1.row|ListItem|-|-|Sat 9:30 · Walk the northern loop with offline maps
+notes.3.1.text|Button|FC|-|Edit Sat 9:30 · Walk the northern loop with offline maps
+notes.3.2.row|ListItem|-|-|Sat 17:00 · Set up camp by the river
+notes.3.2.text|Button|FC|-|Edit Sat 17:00 · Set up camp by the river
+notes.3.3.row|ListItem|-|-|Sun July 19, 9:00 · Check the switchbacks against the paper map
+notes.3.3.text|Button|FC|-|Edit Sun July 19, 9:00 · Check the switchbacks against the paper map
+notes.3.4.row|ListItem|-|-|Sun 14:00 · Drive back
+notes.3.4.text|Button|FC|-|Edit Sun 14:00 · Drive back
+notes.3.itinerary.add|TextInput|FS|empty|Add to itinerary
+notes.3.packing|Heading|-|level2|Packing list
+notes.3.packing.list|List|-|-|Packing list
+notes.3.5.row|ListItem|-|-|Paper map of the northern loop
+notes.3.5.packed|CheckBox|FC|on|Paper map of the northern loop
+notes.3.5.text|Button|FC|-|Edit Paper map of the northern loop
+notes.3.6.row|ListItem|-|-|Spare batteries
+notes.3.6.packed|CheckBox|FC|on|Spare batteries
+notes.3.6.text|Button|FC|-|Edit Spare batteries
+notes.3.7.row|ListItem|-|-|Phone with the full map pack
+notes.3.7.packed|CheckBox|FC|off|Phone with the full map pack
+notes.3.7.text|Button|FC|-|Edit Phone with the full map pack
+notes.3.8.row|ListItem|-|-|First aid kit
+notes.3.8.packed|CheckBox|FC|off|First aid kit
+notes.3.8.text|Button|FC|-|Edit First aid kit
+notes.3.9.row|ListItem|-|-|Water filter
+notes.3.9.packed|CheckBox|FC|off|Water filter
+notes.3.9.text|Button|FC|-|Edit Water filter
+notes.3.10.row|ListItem|-|-|Rain jacket
+notes.3.10.packed|CheckBox|FC|off|Rain jacket
+notes.3.10.text|Button|FC|-|Edit Rain jacket
+notes.3.packing.add|TextInput|FS|empty|Add to packing list
 [guideBody]
 preview.5|Article|F|-|Ridgeline field guide.pdf
 [end]
@@ -228,8 +261,6 @@ right|Group|A|-|Right pane
 left|Group|A|-|Left pane, focused
 [focusedRight]
 right|Group|A|-|Right pane, focused
-[elsewhere]
-+switcher
 [switcher]
 menu|Menu|-|-|Servers
 menu.0|MenuItemRadio|FC|on|Ridgeline Studio
@@ -247,9 +278,12 @@ menu.3|MenuItemRadio|FC|off|Do not disturb
 menu.4|MenuItemRadio|FC|off|Invisible
 menu.5|MenuItem|FC|-|Microphone
 menu.6|MenuItem|FC|-|Speaker
-menu.7|MenuItemCheckBox|FC|off|Show server list
-menu.8|MenuItem|FC|-|Settings
-menu.9|MenuItem|FC|-|Sign out
+menu.7|MenuItemRadio|FC|on|Dark theme
+menu.8|MenuItemRadio|FC|off|Light theme
+menu.9|MenuItemRadio|FC|off|Match system theme
+menu.10|MenuItemCheckBox|FC|off|Show server list
+menu.11|MenuItem|FC|-|Settings
+menu.12|MenuItem|FC|-|Sign out
 [composeMenu]
 menu|Menu|-|-|Add to message
 menu.0|MenuItem|FC|-|Upload a file
@@ -300,12 +334,7 @@ option.1|ListBoxOption|C|unselected|Previous tab
 palette|Dialog|-|modal|Jump to
 query|EditableComboBox|FS|expanded-search|Jump to a conversation, document or server
 results|ListBox|-|-|Results
-option.0|ListBoxOption|C|selected|Search messages
-[linkCommand]
-palette|Dialog|-|modal|Jump to
-query|EditableComboBox|FS|expanded-link|Jump to a conversation, document or server
-results|ListBox|-|-|Results
-option.0|ListBoxOption|C|selected|Insert link
+option.0|ListBoxOption|C|selected|Search workspace
 [liveJumpDown]
 latest|Button|FC|-|20 new messages. Jump to new messages|Escape marks this conversation as read
 [liveJumpUp]

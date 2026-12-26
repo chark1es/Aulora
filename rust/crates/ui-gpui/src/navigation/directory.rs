@@ -1,17 +1,12 @@
 use super::*;
 impl Shell {
-    fn disclosure(
-        &self,
-        tab: Tab,
-        name: &'static str,
-        add: &'static str,
-        cx: &Context<Self>,
-    ) -> Div {
+    fn disclosure(&self, tab: Tab, name: &'static str, cx: &Context<Self>) -> Div {
+        let colors = self.colors();
         let key = (tab, name);
         let expanded = !self.views.collapsed.contains(&key);
         // 01g `.group-head .listhead`: a full-width button with the shared
         // surface 3 hover; the chevron follows the label's ink.
-        let toggle = control(name, name)
+        let toggle = control(colors, name, name)
             .stable(chat::view_id(tab, name))
             .aria_expanded(expanded)
             .group("disclosure")
@@ -20,12 +15,12 @@ impl Shell {
             .h_full()
             .gap_2()
             .px_2()
-            .hover(|x| x.bg(c(t::SURFACE_3)).text_color(c(t::TEXT)))
+            .hover(|x| x.bg(c(colors.surface_3)).text_color(c(colors.text)))
             .child(
-                icon(if expanded { "down" } else { "right" })
+                icon(colors, if expanded { "down" } else { "right" })
                     .size(s(3))
-                    .text_color(c(t::TEXT_MUTED))
-                    .group_hover("disclosure", |x| x.text_color(c(t::TEXT))),
+                    .text_color(c(colors.text_muted))
+                    .group_hover("disclosure", |x| x.text_color(c(colors.text))),
             )
             .child(tiny(name).font_weight(weight(Weight::Semibold)))
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -37,11 +32,11 @@ impl Shell {
         row()
             .h(s(8))
             .mt_3()
-            .text_color(c(t::TEXT_MUTED))
+            .text_color(c(colors.text_muted))
             .child(toggle)
-            .child(muted_button(add, "plus").stable(chat::view_id(tab, add)))
     }
     fn directory_item(&self, tab: Tab, route: Tab, active: Tab, cx: &Context<Self>) -> Control {
+        let colors = self.colors();
         let name = title(route);
         // The live conversation shows unread messages like general does.
         let unread = route == DESIGN && self.live_unread();
@@ -62,7 +57,7 @@ impl Shell {
         } else {
             text.into()
         };
-        let item = control(name, text)
+        let item = control(colors, name, text)
             .stable(chat::view_id(tab, name))
             .aria_selected(route == active)
             .w_full()
@@ -71,11 +66,14 @@ impl Shell {
             .gap_3()
             .px_2()
             .font_weight(weight(Weight::Medium))
-            .hover(|x| x.bg(c(t::SURFACE_2)))
-            .when(route == active, selected_item)
+            .hover(|x| x.bg(c(colors.surface_2)))
+            .when(route == active, |x| selected_item(colors, x))
             .when(
                 matches!(route, GENERAL | THEO | INBOX | Tab(12)) || unread,
-                |x| x.font_weight(weight(Weight::Bold)).text_color(c(t::TEXT)),
+                |x| {
+                    x.font_weight(weight(Weight::Bold))
+                        .text_color(c(colors.text))
+                },
             )
             .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
                 let m = e.modifiers();
@@ -85,9 +83,15 @@ impl Shell {
                     this.navigate(route, w, cx)
                 }
             }));
-        Self::decorate_item(item, route, name, self.call)
+        Self::decorate_item(colors, item, route, name, self.call)
     }
-    fn decorate_item(item: Control, route: Tab, name: &'static str, call: bool) -> Control {
+    fn decorate_item(
+        colors: Colors,
+        item: Control,
+        route: Tab,
+        name: &'static str,
+        call: bool,
+    ) -> Control {
         let image = match route {
             THEO => "theo",
             Tab(15) => "mira",
@@ -95,61 +99,68 @@ impl Shell {
             Tab(17) => "liv",
             _ => "",
         };
-        item.when(!image.is_empty(), |x| x.child(presence(image, 5)))
+        item.when(!image.is_empty(), |x| x.child(presence(colors, image, 5)))
             .when(image.is_empty(), |x| {
                 x.child(
-                    icon(match route {
-                        INBOX => "at",
-                        Tab(14) => "lock",
-                        _ => "hash",
-                    })
-                    .text_color(c(t::TEXT_MUTED)),
+                    icon(
+                        colors,
+                        match route {
+                            INBOX => "at",
+                            Tab(14) => "lock",
+                            _ => "hash",
+                        },
+                    )
+                    .text_color(c(colors.text_muted)),
                 )
             })
             .child(name)
             .child(spacer())
             .when(image == "liv", |x| x.child(label("Away")))
-            .when(route == GENERAL, |x| x.child(dot()))
+            .when(route == GENERAL, |x| x.child(dot(colors)))
             .when(route == DESIGN && call, |x| {
-                x.child(icon("wave").text_color(c(t::SECONDARY)))
+                x.child(icon(colors, "wave").text_color(c(colors.secondary)))
             })
             .when(matches!(route, INBOX | THEO | Tab(12)), |x| {
                 x.child(
-                    badge(if route == INBOX {
-                        "4"
-                    } else if route == THEO {
-                        "1"
-                    } else {
-                        "2"
-                    })
+                    badge(
+                        colors,
+                        if route == INBOX {
+                            "4"
+                        } else if route == THEO {
+                            "1"
+                        } else {
+                            "2"
+                        },
+                    )
                     .mr(-s(1)),
                 )
             })
     }
     fn directory_filter(&self, tab: Tab, w: &Window, cx: &App) -> Div {
+        let colors = self.colors();
         div()
             .h(s(12))
             .p_2()
             .border_b_1()
-            .border_color(c(t::BORDER))
+            .border_color(c(colors.border))
             .child(
                 row()
                     .h(s(8))
                     .px_2()
                     .gap_2()
-                    .bg(c(t::BG))
+                    .bg(c(colors.bg))
                     .border_1()
-                    .border_color(c(t::CONTROL))
+                    .border_color(c(colors.control))
                     .rounded(s(1))
                     .when(
                         self.views.filters[&tab].focus_handle(cx).is_focused(w),
-                        |x| x.shadow(ring()),
+                        |x| x.shadow(ring(colors)),
                     )
-                    .child(icon("search"))
-                    .child(spacer().child(self.views.filters[&tab].clone())),
+                    .child(spacer().child(input::themed(&self.views.filters[&tab], colors, cx))),
             )
     }
     pub(crate) fn directory(&self, tab: Tab, w: &Window, cx: &Context<Self>) -> Control {
+        let colors = self.colors();
         let query = self.views.filters[&tab].read(cx).content.to_lowercase();
         let items = |routes: &[Tab]| {
             col().children(
@@ -167,8 +178,8 @@ impl Shell {
             .flex_none()
             .h_full()
             .w(px(t::DIRECTORY_WIDTH))
-            .bg(c(t::SURFACE_1))
-            .text_color(c(t::RAIL_TEXT))
+            .bg(c(colors.surface_1))
+            .text_color(c(colors.rail_text))
             .child(self.directory_filter(tab, w, cx))
             .child(
                 col()
@@ -177,7 +188,7 @@ impl Shell {
                     .px_2()
                     .pt_4()
                     .child(items(&[INBOX]))
-                    .child(self.disclosure(tab, "Channels", "Browse or create channels", cx))
+                    .child(self.disclosure(tab, "Channels", cx))
                     .when(!self.views.collapsed.contains(&(tab, "Channels")), |x| {
                         x.child(items(&[
                             GENERAL,
@@ -188,10 +199,7 @@ impl Shell {
                             Tab(14),
                         ]))
                     })
-                    .child(
-                        self.disclosure(tab, "Direct messages", "New message", cx)
-                            .mt_4(),
-                    )
+                    .child(self.disclosure(tab, "Direct messages", cx).mt_4())
                     .when(
                         !self.views.collapsed.contains(&(tab, "Direct messages")),
                         |x| x.child(items(&[Tab(15), THEO, Tab(16), Tab(17)])),

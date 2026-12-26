@@ -1,4 +1,4 @@
-# Aulora Rust rebuild · M0a through M0c
+# Aulora Rust rebuild
 
 Run commands in `rust/`. Rustup selects Rust 1.100.0. The desktop uses
 [GPUI](https://docs.rs/gpui/0.3.0/gpui/) and
@@ -23,9 +23,96 @@ cargo deny check licenses
 cargo xtask license-drift
 ```
 
+## Native client previews
+
+See the [desktop workspace](../mockups/rust-app/shots/gpui-workspace.png),
+[Launch board](../mockups/rust-app/shots/gpui-launch-board.png) and
+[restored Android reply](../mockups/rust-app/shots/android-pending-reply.png).
+
+Run `cargo client-test` from this directory for the fast edit loop. It tests
+nine small crates for chat, boards, notes, scheduling, tokens, workspace layout,
+text layout, preferences and Android bridge generation. They use `target/quick` and need only two
+Unicode libraries, so they can run independently of GPUI.
+Run `cargo test --locked -p aulora-ui-gpui` for desktop behavior.
+Use `--timings` on a build to see which dependencies take time.
+
+- **Desktop** starts in dark mode on first launch. Choose `light`, `dark` or
+  `match system` from the account menu or Jump. The preview saves this choice
+  in its own [config directory](EMBER-LOAM.md#light-theme).
+  Use **Move tab to new window** in Jump or Mod+Shift+N (Cmd on Mac,
+  Ctrl elsewhere) to detach the active tab into a separate offline window.
+  The command is available when the current server has at least two tabs.
+  Drag a tab onto a tab strip or pane edge in another offline window on
+  the same server. **Move tab to next window** in Jump also works without
+  a mouse. Window placement and drag targeting depend on the platform.
+  On macOS keep both windows on the same display. On Wayland the destination
+  is inferred from pointer entry immediately after release. When overlapping
+  windows have no known stacking order, use Jump.
+  Up to eight windows share themes, committed drafts and locally sent
+  messages per server. Each has its own focus, history and scroll positions.
+  Moving a tab to another window carries its reply target, unfinished cards,
+  new note entries and calendar or meeting form in memory.
+  **Quit Aulora** in Jump reopens all remaining windows on the next launch.
+  Closing an individual window removes it from that set. Closing the last
+  window saves it. Windows reopen at their last normal size and position,
+  adjusted to fit the available display. Wayland chooses its own positions.
+  It remembers the selected server and pane, directory visibility, the
+  last 16 destinations in each direction per chat tab and the top message
+  in Design when available. A window with over 64 tabs resets to the default.
+  Use Mod+Shift+F to search the offline workspace. Choose a result with the
+  arrow keys and Enter to go to a chat, roadmap passage, card, note, review
+  request, meeting or calendar entry. A search that would change the day of
+  a calendar draft opens another tab. Mod+F opens Find in a conversation
+  or the roadmap. Enter advances one message or document block and Shift+Enter
+  goes back. F3 and Shift+F3 work outside the field (Cmd+G and Cmd+Shift+G on
+  Mac). Escape closes Find.
+  Left and Right follow glyphs on screen. Shift+Arrow selects one grapheme at
+  a time and keeps the selection contiguous in text order. In mixed-direction
+  text it can stop where the reading direction changes. Use Shift+click to
+  choose a farther endpoint. Home, End and deletion follow text order.
+  In offline mode, open a sample channel or direct message, type a message and
+  press Enter or Send. Hover or tab to a message to reply or copy it.
+  Reply shows a preview above the draft. Cancel keeps the text. Sending
+  adds the quote. In the short conversations, Shift+Tab from the composer
+  reaches the last visible message’s actions. Use Up, Down, Page Up,
+  Page Down, Home and End to scroll. In Design you can also toggle an
+  existing reaction, expand replies or open the sample guide.
+  Use the server name to switch workspaces. Other servers’ badges appear
+  in the menu and the optional server list.
+- **Offline work screens** share changes across windows on the same server.
+  Add, move and filter cards on the Launch board. In Notes, edit the trip
+  itinerary and check off packing items. Calendar and Meetings share one
+  schedule, with June 24, 2026 as the sample day. Select a day or add an
+  entry. Meetings has a filter and a Past toggle. No invitations are sent.
+  For you opens the relevant chat or review queue. GitHub shows two sample
+  review requests with expandable details. The field guide is an illustrated
+  sample, not a PDF viewer. These screens have no external accounts or sync.
+  Desktop drafts, local messages and work screen edits disappear on quit.
+- **[iOS simulator](apps/mobile-ios/README.md)** uses UIKit and Rust. Run
+  `apps/mobile-ios/simulator.sh` on an Apple silicon Mac with Xcode.
+- **[Android experiment](apps/mobile-android/README.md)** uses Android Views
+  with generated Java and JNI bindings. On Linux with the SDK and NDK, run
+  `apps/mobile-android/build.sh` for arm64 or add `x86_64` for an emulator.
+
+Both phone apps follow the system theme. Search filters the directory as you
+type. A matching draft takes priority. Otherwise the row previews the newest
+message matching the text or sender. Tap to scroll to that message and highlight
+it until you send or go back. When several messages match, use the arrows to
+step through them. Title-only matches open at the latest message. Long-press a
+message to copy it on Android or choose Copy from the context menu on iOS.
+Tap a message to reply. Each conversation keeps its pending quote until
+you send or cancel it. Cancel keeps your text. When backgrounded, the
+previews save drafts, pending quotes, the selected chat and recent local
+messages in app-private storage. They discard the search text. The app can
+read both earlier cache versions. Older builds cannot read this new format.
+Use sample text only. The app does not encrypt this cache.
+Neither preview connects to a server or replaces an installed
+1.x client. Their shared [chat state](crates/chat/src/lib.rs) has no platform
+dependencies. Desktop uses the same sample messages and local history.
+
 ## Private Design stream · M0b
 
-The shell defaults to the unchanged offline fixture. Leave `M0B_ORIGIN`
+The shell starts offline by default. Leave `M0B_ORIGIN`
 unset for every M0a run. The [server runbook](server/README.md) covers
 the opt-in synthetic composer, Linux harness, D11 and six-direction
 reference procedure. The [Linux diagnostics](evidence/m0b/README.md)
@@ -79,6 +166,14 @@ Ridgeline Studio with a 1,000-message Chat view and the read-only Q3 roadmap.
   [workspace](crates/workspace/src/lib.rs) allows four leaves. Mod+W closes
   a tab. Closing a pane's last tab removes that split. Closing the last
   tab in the window leaves an empty pane with an open button.
+- When the panes no longer fit side by side, **All tabs** lists the hidden
+  panes below the current tabs. Choose a tab to switch panes. Widen the
+  window to bring back the split.
+- Mod+Shift+T or **Reopen closed tab** in Jump restores up to ten tabs per
+  server during this session. Each returns to its original position or the
+  focused pane if its pane closed. It keeps its navigation history, directory
+  visibility and current conversation draft. Offline chat also keeps the
+  scroll position unless the view was following the latest message.
 - Drag a divider or focus it and use Left/Right for 16 px steps and Home/End
   for the limits. The directory docks when Chat has 224 px for it and at
   least 520 px left for the conversation. Use Toggle conversations to open
@@ -86,8 +181,8 @@ Ridgeline Studio with a 1,000-message Chat view and the read-only Q3 roadmap.
   collapse or restore that group in the current tab.
 - Wheel over either pane. Use Up/Down on messages and Up/Down or Page Up/Down
   on the seeded paper. Local text drafts follow a conversation within a
-  server for this session. Calls, unread counts, sending, sharing and
-  editing are synthetic fixtures. Feature previews carry no external data.
+  server for this session. In the offline sample, calls, unread counts,
+  sharing and document editing are synthetic fixtures.
 
 **Owner decision · 17 December 2026.** The owner waived Checkpoint A
 (“Skip that step”) and authorized M0b to start now. M0a reference-hardware
@@ -738,9 +833,9 @@ awk -F, 'NR>1 && ($12!="true" || $13!="true") {bad=1} END {exit (bad || NR!=612)
 ```
 
 Require all 611 observations across 100 cycles and the tail. After the
-cycles, verify Shift+Tab from the paper reaches Undo, Right reaches Redo
-and Tab returns to the paper. Shift+Tab must restore Redo before Left
-selects Undo. Tab and F6 return to the paper and composer. Check focus,
+cycles, verify Shift+Tab from the paper reaches Find in document, Right reaches Copy document text
+and Tab returns to the paper. Shift+Tab must restore Copy document text before Left
+selects Find in document. Tab and F6 return to the paper and composer. Check focus,
 the alternating 808/840 widths, tab order and surviving active ID. Pointer
 coordinates and pane widths allow ±0.5 logical pixels. Action, focus and tab
 checks are exact. Sends follow cumulative deadlines from the initial focus
@@ -788,7 +883,7 @@ cp "$raw/ime.tsv" "$run/"
   and discrepancies in the corresponding state directory.
 
 ```sh
-for state in initial scrolled general board notes roadmap guide reorder close servers switcher elsewhere accountMenu composeMenu leftTabs rightTabs palette newTab tabCommands searchCommand linkCommand caret live enter space; do
+for state in initial scrolled general board notes roadmap guide reorder close servers switcher accountMenu composeMenu leftTabs rightTabs palette newTab tabCommands searchCommand caret live enter space; do
   dest="$run/reader/$state"
   mkdir -p "$run/reader"
   mkdir "$dest"
@@ -848,7 +943,7 @@ entries. Policy checking covers published metadata. Packaging still requires
 inspection of the actual binaries and bundled native libraries. Maintain the
 non-crate records by hand and keep planned components out of distributions.
 
-The SVGs come from [Ember Loam](../mockups/rust-app/01-ember-loam.html) and
+The copy icon is original to the native client. The other SVGs come from [Ember Loam](../mockups/rust-app/01-ember-loam.html) and
 [01g](../mockups/rust-app/01g-ember-loam.html).
 Static [DM Sans](crates/ui-gpui/assets/fonts/dmsans-OFL.txt) and
 [Space Grotesk](crates/ui-gpui/assets/fonts/spacegrotesk-OFL.txt) faces from

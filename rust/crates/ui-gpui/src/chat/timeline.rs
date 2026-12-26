@@ -3,6 +3,8 @@ mod paging;
 pub(super) use paging::Paging;
 
 pub(crate) struct Timeline {
+    pub server: usize,
+    pub(super) thread: Option<usize>,
     pub list: ListState,
     pub(super) tail_focused: bool,
     pub rows: Vec<Row>,
@@ -55,13 +57,13 @@ impl Row {
         let mut ids = HashMap::with_capacity(if msg.attachment || msg.reactions {
             9
         } else {
-            3
+            4
         });
-        for name in ["React", "Reply", "More actions"] {
+        for name in ["React", "Reply", "More actions", "Copy message"] {
             ids.insert(name, format!("{base}.{name}").into());
         }
         if msg.attachment || msg.reactions {
-            for name in ["heart", "flame", "eyes", "Add reaction", "guide", "replies"] {
+            for name in ["heart", "flame", "eyes", "guide", "replies"] {
                 ids.insert(name, format!("{base}.{name}").into());
             }
         }
@@ -86,11 +88,23 @@ impl Row {
 }
 
 impl Timeline {
-    pub(crate) fn new(tab: Tab, messages: &[Message], cx: &Context<Shell>) -> Self {
-        let rows: Vec<_> = messages.iter().map(|m| Row::new(tab, m, cx)).collect();
+    pub(crate) fn new(
+        tab: Tab,
+        server: usize,
+        messages: &[Message],
+        tail: &[Message],
+        cx: &Context<Shell>,
+    ) -> Self {
+        let rows: Vec<_> = messages
+            .iter()
+            .chain(tail)
+            .map(|m| Row::new(tab, m, cx))
+            .collect();
         let list = ListState::new(0, ListAlignment::Bottom, px(120.));
         list.splice_focusable(0..0, rows.iter().map(|r| Some(r.focus.clone())));
         Self {
+            server,
+            thread: None,
             list,
             tail_focused: false,
             rows,

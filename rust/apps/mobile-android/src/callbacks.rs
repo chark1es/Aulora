@@ -1,0 +1,550 @@
+//! What Rust does with each Android callback. The generated bridge calls these.
+//!
+//! Android calls all of them on its main thread, so sessions live there and
+//! nothing is shared. A session is dropped with its activity. Each navigation
+//! starts a new screen, and a callback from an earlier one does nothing.
+//!
+//! Changing a view can call straight back in here (setting an adapter asks for
+//! its count, and setting text reports a change), so no `RefCell` stays borrowed
+//! across a call to Android.
+
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    path::Path,
+    rc::Rc,
+};
+
+use aulora_chat::{Chat, SessionFile};
+use jni::{
+    Env,
+    errors::Result,
+    objects::{JCharSequence, JClass, JObjectArray, JString},
+    refs::{Global, IntoAuto as _, Reference as _},
+    sys::{jboolean, jint, jlong},
+};
+
+use crate::{
+    android::{Activity, Bundle, Context, SpikeActivity, View, ViewGroup},
+    saved::{Saved, Store, Thread},
+    screen::{
+        self, BACK_BUTTON, CANCEL_BUTTON, CLEAR_BUTTON, MESSAGE_ROW, NEWER_BUTTON, OLDER_BUTTON,
+        Row, SEND_BUTTON, Style, Views,
+    },
+    search::Search,
+};
+
+thread_local! {
+    static SESSIONS: RefCell<HashMap<jlong, Rc<Session>>> = RefCell::default();
+    /// The whole chat, and whether its file is unread, on the way through a
+    /// rotation. Android creates the new activity right after the old one ends.
+    static RETAINED: RefCell<Option<(Chat, bool)>> = RefCell::default();
+}
+
+pub struct Session {
+    pub id: jlong,
+    pub activity: Global<Activity<'static>>,
+    pub style: Style,
+    pub chat: RefCell<Chat>,
+    store: Store,
+    pub search: RefCell<Search>,
+    pub screen: Cell<jint>,
+    pub views: RefCell<Option<Rc<Views>>>,
+}
+
+fn session(id: jlong) -> Option<Rc<Session>> {
+    SESSIONS.with_borrow(|sessions| sessions.get(&id).cloned())
+}
+
+/// The session, unless the screen that sent this callback has been replaced.
+fn current(id: jlong, screen: jint) -> Option<Rc<Session>> {
+    session(id).filter(|session| session.screen.get() == screen)
+}
+
+impl Session {
+    /// The text field owns the text while someone types. Read it before
+    /// anything that uses the draft or removes the field.
+    fn take_draft(&self, env: &mut Env) -> Result<()> {
+        let views = self.views.borrow().clone();
+        if let Some(composer) = views.as_ref().and_then(|views| views.composer.as_ref()) {
+            let text = composer.text(env)?;
+            self.chat.borrow_mut().edit(text);
+        }
+        Ok(())
+    }
+
+    /// Leaves the conversation, or else the search. Android handles Back when
+    /// there is neither.
+    fn back(&self, env: &mut Env) -> Result<()> {
+        self.take_draft(env)?;
+        let left = self.chat.borrow_mut().back();
+        if left {
+            self.search.borrow_mut().forget();
+            screen::show(env, self)
+        } else {
+            self.clear_search(env)
+        }
+    }
+
+    fn send(&self, env: &mut Env) -> Result<()> {
+        self.take_draft(env)?;
+        let sent = self.chat.borrow_mut().send();
+        if sent {
+            self.search.borrow_mut().forget();
+        }
+        let views = self.views.borrow().clone();
+        match views {
+            Some(views) => views.sent(env, sent),
+            None => Ok(()),
+        }
+    }
+
+    /// Starts a reply to the message at `position`. The draft isn't read or
+    /// changed, so text that a keyboard is still composing stays as it is.
+    fn reply(&self, env: &mut Env, position: jint) -> Result<()> {
+        let Ok(index) = usize::try_from(position) else {
+            return Ok(());
+        };
+        if !self.chat.borrow_mut().reply_to(index) {
+            return Ok(());
+        }
+        let views = self.views.borrow().clone();
+        match views {
+            Some(views) => views.replying(env, self, index),
+            None => Ok(()),
+        }
+    }
+
+    /// The row a message is in now, because the list reuses rows for others.
+    fn reply_to_row(&self, env: &mut Env, message: &View) -> Result<()> {
+        let views = self.views.borrow().clone();
+        match views {
+            Some(views) => {
+                let position = views.position(env, message)?;
+                self.reply(env, position)
+            }
+            None => Ok(()),
+        }
+    }
+
+    fn cancel_reply(&self, env: &mut Env) -> Result<()> {
+        self.chat.borrow_mut().cancel_reply();
+        let views = self.views.borrow().clone();
+        match views {
+            Some(views) => views.reply_cancelled(env),
+            None => Ok(()),
+        }
+    }
+
+    /// Goes to another match. The message field isn't touched, so the keyboard and
+    /// any text it is still composing stay as they are.
+    fn step(&self, env: &mut Env, newer: bool) -> Result<()> {
+        self.search.borrow_mut().step(newer);
+        let views = self.views.borrow().clone();
+        match views {
+            Some(views) => views.stepped(env, self),
+            None => Ok(()),
+        }
+    }
+
+    /// Copies the message in a row, and nothing but its text. Takes no focus, so
+    /// the message field and the keyboard stay as they are.
+    fn copy(&self, env: &mut Env, message: &View) -> Result<bool> {
+        let views = self.views.borrow().clone();
+        let Some(views) = views else {
+            return Ok(false);
+        };
+        // Asked now, because the list reuses its rows for other messages.
+        let position = views.position(env, message)?;
+        let body = usize::try_from(position).ok().and_then(|index| {
+            let chat = self.chat.borrow();
+            chat.messages()
+                .get(index)
+                .map(|message| message.body.clone())
+        });
+        match body {
+            Some(body) => screen::copy(env, &self.activity, message, &body),
+            None => Ok(false),
+        }
+    }
+
+    fn filter(&self, env: &mut Env, query: String) -> Result<()> {
+        let (before, after) = {
+            let mut search = self.search.borrow_mut();
+            let before = search.summary();
+            search.set(&self.chat.borrow(), query);
+            (before, search.summary())
+        };
+        let views = self.views.borrow().clone();
+        match views {
+            Some(views) => views.filtered(env, self, before, after),
+            None => Ok(()),
+        }
+    }
+
+    /// Emptying the field reports a change, which resets the filter.
+    fn clear_search(&self, env: &mut Env) -> Result<()> {
+        let views = self.views.borrow().clone();
+        match views {
+            Some(views) => views.clear_search(env),
+            None => Ok(()),
+        }
+    }
+}
+
+pub fn on_create<'local>(
+    env: &mut Env<'local>,
+    _: JClass<'local>,
+    id: jlong,
+    activity: SpikeActivity<'local>,
+    state: Bundle<'local>,
+) -> Result<()> {
+    let activity = env.cast_local::<Activity>(activity)?;
+    let file = session_file(env, &activity);
+    let (store, chat) = if let Some((chat, unread)) = RETAINED.take() {
+        (Store::resume(file, unread), chat)
+    } else if state.is_null() {
+        Store::load(file)
+    } else {
+        let key = env.new_string(UNREAD)?;
+        let unread = state.get_int(env, &key, 0)? != 0;
+        let saved = read(env, &state)?;
+        if unread {
+            (Store::resume(file, true), saved.restore())
+        } else {
+            let (store, cached) = Store::load(file);
+            (store, saved.recover(&cached))
+        }
+    };
+    let session = Rc::new(Session {
+        id,
+        style: Style::load(env, &activity)?,
+        activity: env.new_global_ref(&activity)?,
+        chat: RefCell::new(chat),
+        store,
+        search: RefCell::default(),
+        screen: Cell::new(0),
+        views: RefCell::default(),
+    });
+    SESSIONS.with_borrow_mut(|sessions| sessions.insert(id, session.clone()));
+    screen::show(env, &session)
+}
+
+/// In the app's private storage, and left out of backups and device transfers.
+fn session_file(env: &mut Env, activity: &Activity) -> Option<SessionFile> {
+    let context: &Context = activity.as_ref();
+    let directory = context
+        .get_no_backup_files_dir(env)
+        .and_then(|directory| directory.get_absolute_path(env))
+        .and_then(|path| path.try_to_string(env));
+    match directory {
+        Ok(directory) => Some(SessionFile::new(Path::new(&directory).join("session"))),
+        Err(_) => {
+            // The app still works without the file, so nothing is thrown.
+            env.exception_clear();
+            None
+        }
+    }
+}
+
+pub fn on_pause<'local>(
+    env: &mut Env<'local>,
+    _: JClass<'local>,
+    id: jlong,
+    _: SpikeActivity<'local>,
+) -> Result<()> {
+    store(env, id)
+}
+
+/// Saves again, in case the first try failed or a keyboard finished its text late.
+pub fn on_stop<'local>(
+    env: &mut Env<'local>,
+    _: JClass<'local>,
+    id: jlong,
+    _: SpikeActivity<'local>,
+) -> Result<()> {
+    store(env, id)
+}
+
+fn store(env: &mut Env, id: jlong) -> Result<()> {
+    // A finished activity can stop after its replacement has saved.
+    let replaced = SESSIONS.with_borrow(|sessions| sessions.keys().any(|&other| other > id));
+    match session(id) {
+        Some(session) if !replaced => {
+            session.take_draft(env)?;
+            session.store.save(&session.chat.borrow());
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+pub fn on_save_instance_state<'local>(
+    env: &mut Env<'local>,
+    _: JClass<'local>,
+    id: jlong,
+    _: SpikeActivity<'local>,
+    state: Bundle<'local>,
+) -> Result<()> {
+    let Some(session) = session(id) else {
+        return Ok(());
+    };
+    session.take_draft(env)?;
+    let saved = Saved::capture(&session.chat.borrow());
+    write(env, &state, &saved)?;
+    let key = env.new_string(UNREAD)?;
+    state.put_int(env, &key, session.store.unread().into())
+}
+
+pub fn on_destroy<'local>(
+    env: &mut Env<'local>,
+    _: JClass<'local>,
+    id: jlong,
+    _: SpikeActivity<'local>,
+) -> Result<()> {
+    // Dropped after the borrow ends, because it releases Java references.
+    let ended = SESSIONS.with_borrow_mut(|sessions| sessions.remove(&id));
+    if let Some(session) = ended
+        && session.activity.is_changing_configurations(env)?
+    {
+        RETAINED.set(Some((session.chat.take(), session.store.unread())));
+    }
+    Ok(())
+}
+
+pub fn get_count<'local>(
+    _: &mut Env<'local>,
+    _: JClass<'local>,
+    id: jlong,
+    screen: jint,
+) -> Result<jint> {
+    Ok(current(id, screen).map_or(0, |session| {
+        let chat = session.chat.borrow();
+        let count = match chat.selected() {
+            Some(_) => chat.messages().len(),
+            None => session.search.borrow().summary().matches,
+        };
+        count as jint
+    }))
+}
+
+pub fn get_view<'local>(
+    env: &mut Env<'local>,
+    _: JClass<'local>,
+    id: jlong,
+    screen: jint,
+    position: jint,
+    recycled: View<'local>,
+    parent: ViewGroup<'local>,
+) -> Result<View<'local>> {
+    let Some(session) = current(id, screen) else {
+        // Android requires a view, even from an adapter that is on its way out.
+        return screen::empty_row(env, &parent);
+    };
+    let row = {
+        let chat = session.chat.borrow();
+        let search = session.search.borrow();
+        let index = position as usize;
+        if chat.selected().is_some() {
+            chat.messages().get(index).map(|message| Row {
+                conversation: false,
+                found: search.found() == Some(index),
+                first: message.author,
+                second: message.body.clone(),
+            })
+        } else {
+            search.hit(index).map(|hit| Row {
+                conversation: true,
+                found: false,
+                first: chat.conversations()[hit.conversation].title,
+                second: hit.preview.clone().unwrap_or_default(),
+            })
+        }
+    }
+    .unwrap_or_default();
+    session.style.row(env, &session, recycled, &parent, &row)
+}
+
+pub fn on_item_click<'local>(
+    env: &mut Env<'local>,
+    _: JClass<'local>,
+    id: jlong,
+    screen: jint,
+    position: jint,
+) -> Result<()> {
+    let Some(session) = current(id, screen) else {
+        return Ok(());
+    };
+    let reading = session.chat.borrow().selected().is_some();
+    if reading {
+        // Enter on a hardware keyboard. Touch and TalkBack click the row itself.
+        return session.reply(env, position);
+    }
+    let opened = session
+        .search
+        .borrow_mut()
+        .open(&mut session.chat.borrow_mut(), position as usize);
+    if opened {
+        screen::show(env, &session)?;
+    }
+    Ok(())
+}
+
+pub fn on_click<'local>(
+    env: &mut Env<'local>,
+    _: JClass<'local>,
+    id: jlong,
+    screen: jint,
+    button: View<'local>,
+) -> Result<()> {
+    let Some(session) = current(id, screen) else {
+        return Ok(());
+    };
+    match button.get_id(env)? {
+        BACK_BUTTON => session.back(env),
+        SEND_BUTTON => session.send(env),
+        CLEAR_BUTTON => session.clear_search(env),
+        OLDER_BUTTON => session.step(env, false),
+        NEWER_BUTTON => session.step(env, true),
+        CANCEL_BUTTON => session.cancel_reply(env),
+        MESSAGE_ROW => session.reply_to_row(env, &button),
+        _ => Ok(()),
+    }
+}
+
+/// A long press on a message, or TalkBack's “Copy message”. Android vibrates if
+/// this returns true.
+pub fn on_long_click<'local>(
+    env: &mut Env<'local>,
+    _: JClass<'local>,
+    id: jlong,
+    screen: jint,
+    message: View<'local>,
+) -> Result<jboolean> {
+    match current(id, screen) {
+        Some(session) => session.copy(env, &message),
+        None => Ok(false),
+    }
+}
+
+pub fn on_text_changed<'local>(
+    env: &mut Env<'local>,
+    _: JClass<'local>,
+    id: jlong,
+    screen: jint,
+    text: JCharSequence<'local>,
+) -> Result<()> {
+    let Some(session) = current(id, screen) else {
+        return Ok(());
+    };
+    let query = screen::to_string(env, &text)?;
+    session.filter(env, query)
+}
+
+pub fn on_back_invoked<'local>(
+    env: &mut Env<'local>,
+    _: JClass<'local>,
+    id: jlong,
+    screen: jint,
+) -> Result<()> {
+    match current(id, screen) {
+        Some(session) => session.back(env),
+        None => Ok(()),
+    }
+}
+
+/// A touch starts a touch scroll. TalkBack's scroll actions start a smooth one,
+/// which Android reports as a fling. Going to a match reports neither.
+pub fn on_scroll_state_changed<'local>(
+    env: &mut Env<'local>,
+    _: JClass<'local>,
+    id: jlong,
+    screen: jint,
+    state: jint,
+) -> Result<()> {
+    const SCROLL_STATE_IDLE: jint = 0;
+    if state != SCROLL_STATE_IDLE
+        && let Some(session) = current(id, screen)
+    {
+        let views = session.views.borrow().clone();
+        if let Some(views) = views {
+            views.release(env)?;
+        }
+    }
+    Ok(())
+}
+
+/// Runs after each layout of a conversation.
+pub fn on_global_layout<'local>(
+    env: &mut Env<'local>,
+    _: JClass<'local>,
+    id: jlong,
+    screen: jint,
+) -> Result<()> {
+    let Some(session) = current(id, screen) else {
+        return Ok(());
+    };
+    let views = session.views.borrow().clone();
+    match views {
+        Some(views) => views.laid_out(env, &session.style),
+        None => Ok(()),
+    }
+}
+
+const SELECTED: &str = "selected";
+const DRAFTS: &str = "drafts";
+const UNREAD: &str = "unread";
+
+fn write(env: &mut Env, bundle: &Bundle, saved: &Saved) -> Result<()> {
+    let key = env.new_string(SELECTED)?;
+    bundle.put_int(env, &key, saved.selected.map_or(-1, |index| index as jint))?;
+    let drafts: Vec<&str> = saved.threads.iter().map(|t| t.draft.as_str()).collect();
+    put_strings(env, bundle, DRAFTS, &drafts)?;
+    for (index, thread) in saved.threads.iter().enumerate() {
+        let added: Vec<&str> = thread.added.iter().map(String::as_str).collect();
+        put_strings(env, bundle, &format!("added:{index}"), &added)?;
+        if let Some([author, excerpt]) = &thread.reply {
+            let reply = [author.as_str(), excerpt.as_str()];
+            put_strings(env, bundle, &format!("reply:{index}"), &reply)?;
+        }
+    }
+    Ok(())
+}
+
+fn read(env: &mut Env, bundle: &Bundle) -> Result<Saved> {
+    let key = env.new_string(SELECTED)?;
+    let selected = usize::try_from(bundle.get_int(env, &key, -1)?).ok();
+    let mut threads = Vec::new();
+    for (index, draft) in get_strings(env, bundle, DRAFTS)?.into_iter().enumerate() {
+        let added = get_strings(env, bundle, &format!("added:{index}"))?;
+        // Absent without a reply, and in state from an older version.
+        let reply = get_strings(env, bundle, &format!("reply:{index}"))?;
+        threads.push(Thread {
+            draft,
+            reply: reply.try_into().ok(),
+            added,
+        });
+    }
+    Ok(Saved { selected, threads })
+}
+
+fn put_strings(env: &mut Env, bundle: &Bundle, key: &str, values: &[&str]) -> Result<()> {
+    let key = env.new_string(key)?;
+    let array = JObjectArray::<JString>::new(env, values.len(), JString::null())?;
+    for (index, value) in values.iter().enumerate() {
+        let value = env.new_string(value)?.auto();
+        array.set_element(env, index, &value)?;
+    }
+    bundle.put_string_array(env, &key, &array)
+}
+
+fn get_strings(env: &mut Env, bundle: &Bundle, key: &str) -> Result<Vec<String>> {
+    let key = env.new_string(key)?;
+    let array = bundle.get_string_array(env, &key)?;
+    if array.is_null() {
+        return Ok(Vec::new());
+    }
+    (0..array.len(env)?)
+        .map(|index| array.get_element(env, index)?.auto().try_to_string(env))
+        .collect()
+}

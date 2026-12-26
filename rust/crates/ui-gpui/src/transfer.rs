@@ -1,0 +1,798 @@
+//! Moves a tab into another open window, by dragging or by command.
+//!
+//! A platform sends every move and the release of a drag to the window it
+//! started in, also over another window. [`watch`] passes them on to the window
+//! underneath, so its own drop targets answer. Wayland never says where windows
+//! are. There, the pointer enters the window underneath right after the
+//! release, and the target it enters takes the tab.
+//!
+//! Only offline windows that share drafts trade tabs. Live and diagnostic
+//! windows never join such a group.
+use super::*;
+mod forms;
+pub(crate) use forms::Form;
+use std::time::Duration;
+
+/// How long a tab let go on Wayland waits for the pointer to enter a window.
+const HANDOVER: Duration = Duration::from_millis(200);
+/// Outside every window, so that one no longer shows a drag that left it.
+const AWAY: Point<Pixels> = point(px(-10_000.), px(-10_000.));
+
+/// Tab ids are local to a window, and can coincide across windows.
+#[derive(Clone)]
+pub(super) struct DragTab {
+    pub source: WeakEntity<Shell>,
+    pub window: AnyWindowHandle,
+    pub server: usize,
+    pub tab: Tab,
+}
+
+impl DragTab {
+    /// Whether the tab is still where the drag found it and `target` can take
+    /// it. Neither shell may be updating.
+    fn fits(&self, target: &WeakEntity<Shell>, landing: Landing, cx: &App) -> bool {
+        let (Some(source), Some(target)) = (self.source.upgrade(), target.upgrade()) else {
+            return false;
+        };
+        let from = source.read(cx);
+        let local = source == target;
+        let destination = target.read(cx);
+        if let Landing::Split(pane, _) = landing {
+            let available = if local {
+                from.split_slot(self.tab, pane)
+            } else {
+                destination.free_pane()
+            };
+            if available.is_none() {
+                return false;
+            }
+        }
+        from.holds(self)
+            && (local || from.can_give(self.tab, cx) && destination.shares_server(from))
+    }
+}
+
+/// Where a tab lands in the window that takes it.
+#[derive(Clone, Copy)]
+pub(super) enum Landing {
+    At(Pane, usize),
+    Split(Pane, bool),
+    /// Next to the active tab.
+    Beside,
+}
+
+/// GPUI shows the value of a drag only to its drop targets, so keep a copy.
+#[derive(Default)]
+struct Dragging(Option<Carry>);
+impl Global for Dragging {}
+
+struct Carry {
+    tab: DragTab,
+    over: Option<AnyWindowHandle>,
+    /// Set once the tab was let go and waits for the pointer to enter a window.
+    expiry: Option<Task<()>>,
+}
+
+/// What a tab takes along. Drafts and messages are already shared.
+struct Cargo {
+    form: Option<Form>,
+    route: Tab,
+    hidden: bool,
+    collapsed: Vec<&'static str>,
+    history: Option<(Vec<Tab>, Vec<Tab>)>,
+    scroll: Option<Scroll>,
+}
+
+enum Scroll {
+    /// A Design message by its ID, and the offset within it.
+    Message(usize, Pixels),
+    Row(ListOffset),
+    Page(Point<Pixels>),
+}
+
+/// The other windows with a shell, in a stable order.
+fn others(here: AnyWindowHandle, cx: &App) -> Vec<AnyWindowHandle> {
+    let mut windows = cx.windows();
+    windows.retain(|window| *window != here && window.downcast::<Shell>().is_some());
+    windows
+}
+
+fn inside(at: Point<Pixels>, w: &Window) -> bool {
+    Bounds::new(Point::default(), w.viewport_size()).contains(&at)
+}
+
+/// Dispatches an event to a window other than the one being updated.
+fn forward(to: AnyWindowHandle, event: PlatformInput, cx: &mut App) {
+    let _ = to.update(cx, |_, w, cx| {
+        w.dispatch_event(event, cx);
+    });
+    // The other window's handlers must not end the dispatch in this one.
+    cx.propagate();
+}
+
+/// Draws every window without the drag and its drop targets.
+fn refresh(cx: &mut App) {
+    for window in cx.windows() {
+        if window.downcast::<Shell>().is_some() {
+            let _ = window.update(cx, |_, w, _| w.refresh());
+        }
+    }
+}
+
+fn finish(cx: &mut App) {
+    cx.default_global::<Dragging>().0 = None;
+    refresh(cx);
+}
+
+/// Call when GPUI starts dragging `tab`.
+pub(super) fn begin(tab: &DragTab, cx: &mut App) {
+    let shared = |shell: Entity<Shell>| shell.read(cx).shared_chat.is_some();
+    if !tab.source.upgrade().is_some_and(shared) {
+        return;
+    }
+    let here = tab.window;
+    cx.default_global::<Dragging>().0 = Some(Carry {
+        tab: tab.clone(),
+        over: None,
+        expiry: None,
+    });
+    // GPUI draws the dragged tab at the last pointer position of any window
+    // that redraws. Move it out of the others, which also shows their edges
+    // as drop targets.
+    cx.defer(move |cx| {
+        for window in others(here, cx) {
+            let away = MouseMoveEvent {
+                position: AWAY,
+                pressed_button: Some(MouseButton::Left),
+                ..Default::default()
+            };
+            forward(window, PlatformInput::MouseMove(away), cx);
+        }
+    });
+}
+
+/// Draw this once in each window that shares its chat.
+pub(super) fn watch() -> impl IntoElement {
+    let listen = |_, _, w: &mut Window, _: &mut App| {
+        w.on_mouse_event(|event: &MouseMoveEvent, phase, w, cx| {
+            if phase == DispatchPhase::Capture {
+                moved(event, w, cx)
+            }
+        });
+        w.on_mouse_event(|event: &MouseUpEvent, phase, w, cx| {
+            if phase == DispatchPhase::Capture {
+                released(event, w, cx)
+            }
+        });
+    };
+    canvas(|_, _, _| (), listen).absolute().size_0()
+}
+
+fn moved(event: &MouseMoveEvent, w: &Window, cx: &mut App) {
+    let Some(carry) = cx.try_global::<Dragging>().and_then(|d| d.0.as_ref()) else {
+        return;
+    };
+    if carry.expiry.is_some() {
+        // A drop target under the pointer claims the tab before this runs.
+        if inside(event.position, w) {
+            cx.defer(finish);
+        }
+        return;
+    }
+    if carry.tab.window != w.window_handle() {
+        return;
+    }
+    let before = carry.over;
+    if !cx.has_active_drag() {
+        cx.defer(finish);
+        return;
+    }
+    let under = beneath(event.position, w, cx);
+    let over = under.map(|(window, _)| window);
+    if let Some(carry) = &mut cx.default_global::<Dragging>().0 {
+        carry.over = over;
+    }
+    let left = before
+        .filter(|_| before != over)
+        .map(|window| (window, AWAY));
+    for (window, position) in left.into_iter().chain(under) {
+        let event = MouseMoveEvent {
+            position,
+            ..event.clone()
+        };
+        forward(window, PlatformInput::MouseMove(event), cx);
+    }
+}
+
+fn released(event: &MouseUpEvent, w: &Window, cx: &mut App) {
+    let here = w.window_handle();
+    let ours = |carry: &&Carry| carry.tab.window == here && carry.expiry.is_none();
+    let carry = cx.try_global::<Dragging>().and_then(|d| d.0.as_ref());
+    let Some(tab) = carry.filter(ours).map(|carry| carry.tab.clone()) else {
+        return;
+    };
+    let dropped = cx.has_active_drag() && event.button == MouseButton::Left;
+    if dropped && hides_places(cx) && !inside(event.position, w) {
+        return await_entry(tab, cx);
+    }
+    if dropped && let Some((window, position)) = beneath(event.position, w, cx) {
+        let event = MouseUpEvent {
+            position,
+            ..event.clone()
+        };
+        forward(window, PlatformInput::MouseUp(event), cx);
+    }
+    cx.defer(finish);
+}
+
+fn hides_places(cx: &App) -> bool {
+    cx.compositor_name() == "Wayland"
+}
+
+fn await_entry(tab: DragTab, cx: &mut App) {
+    let expiry = cx.spawn(async move |cx| {
+        cx.background_executor().timer(HANDOVER).await;
+        cx.update(|cx| cx.defer(finish));
+    });
+    cx.default_global::<Dragging>().0 = Some(Carry {
+        tab,
+        over: None,
+        expiry: Some(expiry),
+    });
+}
+
+/// Takes the tab that was let go just before the pointer entered this window.
+fn claim(w: &Window, cx: &mut App) -> Option<DragTab> {
+    let carry = cx.try_global::<Dragging>()?.0.as_ref()?;
+    if carry.expiry.is_none() || carry.tab.window == w.window_handle() {
+        return None;
+    }
+    let tab = carry.tab.clone();
+    cx.defer(finish);
+    cx.default_global::<Dragging>().0 = None;
+    Some(tab)
+}
+
+/// The window in front at a position in this one, unless that is this one, and
+/// the same position in its coordinates.
+fn beneath(
+    at: Point<Pixels>,
+    w: &Window,
+    cx: &mut App,
+) -> Option<(AnyWindowHandle, Point<Pixels>)> {
+    if hides_places(cx) {
+        return None;
+    }
+    let here = w.window_handle();
+    // Windows can scale each display differently. Its origins are only
+    // comparable in device pixels.
+    let screen = (w.bounds().origin + at) * w.scale_factor();
+    let display = w.display(cx).map(|display| display.id());
+    let mut hits = Vec::new();
+    for window in others(here, cx) {
+        let hit = window.update(cx, |_, w, cx| {
+            // macOS counts from the corner of each display and doesn't say how
+            // displays are arranged.
+            let comparable =
+                !cfg!(target_os = "macos") || w.display(cx).map(|display| display.id()) == display;
+            let at = screen * w.scale_factor().recip() - w.bounds().origin;
+            (comparable && w.visibility().is_visible() && inside(at, w)).then_some(at)
+        });
+        if let Ok(Some(at)) = hit {
+            hits.push((window, at));
+        }
+    }
+    if hits.is_empty() {
+        return None;
+    }
+    let own = inside(at, w);
+    let front = cx.window_stack().and_then(|stack| {
+        stack
+            .into_iter()
+            .find(|window| own && *window == here || hits.iter().any(|(hit, _)| hit == window))
+    });
+    match front {
+        Some(front) => hits.into_iter().find(|(window, _)| *window == front),
+        // Without an order, the press put this window in front, and dropping
+        // on one of several others would be a guess.
+        None if !own && hits.len() == 1 => hits.pop(),
+        None => None,
+    }
+}
+
+/// Makes an element take tabs from its own window and from others.
+pub(super) fn accept(target: Control, landing: Landing, cx: &Context<Shell>) -> Control {
+    let shell = cx.weak_entity();
+    let entered = shell.clone();
+    target
+        .can_drop(move |drag, _, cx| {
+            drag.downcast_ref::<DragTab>()
+                .is_some_and(|drag| drag.fits(&shell, landing, cx))
+        })
+        .on_drop(
+            cx.listener(move |this, drag: &DragTab, w, cx| this.drop_tab(drag, landing, w, cx)),
+        )
+        .on_mouse_move(move |_, w, cx| {
+            if let Some(drag) = claim(w, cx) {
+                let _ = entered.update(cx, |this, cx| this.drop_tab(&drag, landing, w, cx));
+            }
+        })
+}
+
+/// Moves the tab in one step, once neither window is updating. The source only
+/// lets go of a tab the other window has taken.
+fn transfer(drag: &DragTab, to: AnyWindowHandle, landing: Landing, cx: &mut App) {
+    let _ = drag.window.update(cx, |_, from, cx| {
+        let Some(source) = drag.source.upgrade() else {
+            return;
+        };
+        let taken = to.update(cx, |root, w, cx| {
+            let Ok(target) = root.downcast::<Shell>() else {
+                return false;
+            };
+            if !drag.fits(&target.downgrade(), landing, cx) {
+                return false;
+            }
+            let cargo = source.read(cx).pack(drag.tab, cx);
+            let taken = target.update(cx, |target, cx| target.unpack(cargo, landing, w, cx));
+            if taken {
+                w.activate_window();
+            }
+            taken
+        });
+        if matches!(taken, Ok(true)) {
+            source.update(cx, |source, cx| {
+                source.command(Command::MovedOut(drag.tab), from, cx)
+            });
+        }
+    });
+}
+
+impl Shell {
+    fn has_tab(&self, tab: Tab) -> bool {
+        !self.detached && self.workspace.root().owner(tab).is_some()
+    }
+
+    fn holds(&self, drag: &DragTab) -> bool {
+        self.server == drag.server && self.has_tab(drag.tab)
+    }
+
+    /// Text still being composed has no draft to share yet.
+    fn can_give(&self, tab: Tab, cx: &App) -> bool {
+        self.has_tab(tab) && !self.move_pending && !self.composing_in(tab, cx)
+    }
+
+    fn shares_server(&self, other: &Shell) -> bool {
+        self.shared_chat.is_some()
+            && self.shared_chat == other.shared_chat
+            && self.server == other.server
+    }
+
+    /// The window [`Self::move_to_next_window`] would use. `None` if no other
+    /// one shows this server or the active tab can't move now.
+    pub(super) fn next_window(&self, w: &Window, cx: &App) -> Option<AnyWindowHandle> {
+        if !self.can_give(self.workspace.current().active(), cx) {
+            return None;
+        }
+        let here = w.window_handle();
+        let mut windows = cx.windows();
+        let index = windows.iter().position(|window| *window == here)?;
+        windows.rotate_left(index);
+        windows.into_iter().skip(1).find(|window| {
+            window
+                .downcast::<Shell>()
+                .and_then(|window| window.read(cx).ok())
+                .is_some_and(|other| other.shares_server(self))
+        })
+    }
+
+    /// The keyboard's way to do what dragging does. The tab opens next to the
+    /// active one there and takes focus, so repeating this moves it further.
+    pub(super) fn move_to_next_window(&mut self, w: &Window, cx: &mut Context<Self>) {
+        let Some(to) = self.next_window(w, cx) else {
+            return;
+        };
+        let drag = DragTab {
+            source: cx.weak_entity(),
+            window: w.window_handle(),
+            server: self.server,
+            tab: self.workspace.current().active(),
+        };
+        cx.defer(move |cx| transfer(&drag, to, Landing::Beside, cx));
+    }
+
+    fn drop_tab(
+        &mut self,
+        drag: &DragTab,
+        landing: Landing,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if drag.source != cx.weak_entity() {
+            let (drag, to) = (drag.clone(), w.window_handle());
+            cx.defer(move |cx| transfer(&drag, to, landing, cx));
+        } else if self.holds(drag) {
+            match landing {
+                Landing::At(pane, index) => {
+                    self.command(Command::Move(drag.tab, pane, index), w, cx)
+                }
+                Landing::Split(pane, before) => self.split_tab(drag.tab, pane, before, w, cx),
+                Landing::Beside => {}
+            }
+        }
+    }
+
+    fn pack(&self, tab: Tab, cx: &App) -> Cargo {
+        let views = &self.views;
+        Cargo {
+            form: self.form(tab, cx),
+            route: views.routes[&tab],
+            hidden: views.hidden.contains(&tab),
+            collapsed: views
+                .collapsed
+                .iter()
+                .filter(|(owner, _)| *owner == tab)
+                .map(|(_, group)| *group)
+                .collect(),
+            history: views.history.get(&tab).cloned(),
+            scroll: self.scroll_of(tab),
+        }
+    }
+
+    /// `None` at the newest message, so that the tab keeps following it.
+    fn scroll_of(&self, tab: Tab) -> Option<Scroll> {
+        let views = &self.views;
+        match views.routes[&tab] {
+            DESIGN => {
+                let top = views.timelines.get(&tab)?.list.logical_scroll_top();
+                let message = self.design_message(top.item_ix)?;
+                Some(Scroll::Message(message.id, top.offset_in_item))
+            }
+            ROADMAP => Some(Scroll::Page(views.papers.get(&tab)?.scroll.offset())),
+            route => {
+                let editor = views.editors.get(&tab).filter(|e| e.draft.1 == route)?;
+                let list = editor.local_list.as_ref()?;
+                let top = list.logical_scroll_top();
+                (top.item_ix < list.item_count()).then_some(Scroll::Row(top))
+            }
+        }
+    }
+
+    fn scroll_like(&self, tab: Tab, scroll: Scroll) {
+        match scroll {
+            Scroll::Message(id, offset_in_item) => {
+                let index = self
+                    .messages
+                    .iter()
+                    .chain(&self.design_tail[self.server])
+                    .position(|message| message.id == id);
+                if let (Some(item_ix), Some(timeline)) = (index, self.views.timelines.get(&tab)) {
+                    timeline.list.scroll_to(ListOffset {
+                        item_ix,
+                        offset_in_item,
+                    });
+                }
+            }
+            Scroll::Row(top) => {
+                let editor = self.views.editors.get(&tab);
+                if let Some(list) = editor.and_then(|editor| editor.local_list.as_ref()) {
+                    list.scroll_to(top);
+                }
+            }
+            Scroll::Page(offset) => {
+                if let Some(paper) = self.views.papers.get(&tab) {
+                    paper.scroll.set_offset(offset);
+                }
+            }
+        }
+    }
+
+    /// Opens a tab from another window. False leaves this one's tabs alone.
+    fn unpack(
+        &mut self,
+        cargo: Cargo,
+        landing: Landing,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.dismiss(w, cx);
+        let tab = match landing {
+            Landing::At(pane, index) if !self.detached => {
+                if self.workspace.root().leaf(pane).is_none() {
+                    return false;
+                }
+                let tab = self.allocate(cargo.route, cx);
+                self.workspace.activate(pane, tab);
+                self.workspace.move_tab(tab, pane, index);
+                tab
+            }
+            Landing::Split(pane, before) if !self.detached => {
+                let Some(new) = self.free_pane() else {
+                    return false;
+                };
+                if self.workspace.root().leaf(pane).is_none() {
+                    return false;
+                }
+                let tab = self.allocate(cargo.route, cx);
+                self.workspace.split_leaf(
+                    pane,
+                    new,
+                    tab,
+                    Axis::Horizontal,
+                    self.saved_ratio,
+                    before,
+                );
+                tab
+            }
+            _ => {
+                self.visit(cargo.route, false, true, false, w, cx);
+                self.workspace.current().active()
+            }
+        };
+        if let Some(form) = cargo.form {
+            self.apply_form(tab, &form, cx);
+        }
+        if cargo.hidden {
+            self.views.hidden.insert(tab);
+        } else {
+            self.views.hidden.remove(&tab);
+        }
+        let groups = cargo.collapsed.into_iter().map(|group| (tab, group));
+        self.views.collapsed.extend(groups);
+        if let Some(history) = cargo.history {
+            self.views.history.insert(tab, history);
+        }
+        if let Some(scroll) = cargo.scroll {
+            self.scroll_like(tab, scroll);
+        }
+        // As in one window, a dropped tab gets the focus itself.
+        let select = match landing {
+            Landing::Beside => Command::Activate(tab),
+            _ => Command::SelectTab(tab),
+        };
+        self.command(select, w, cx);
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+    use std::{cell::Cell, rc::Rc};
+
+    const WIDTH: f32 = 1440.;
+    /// The second window's left edge, seen from the first.
+    const SECOND: f32 = 1500.;
+
+    struct Side {
+        view: VisualTestContext,
+        shell: Entity<Shell>,
+    }
+    impl Side {
+        fn change<R>(
+            &mut self,
+            f: impl FnOnce(&mut Shell, &mut Window, &mut Context<Shell>) -> R,
+        ) -> R {
+            let shell = self.shell.clone();
+            let result = self
+                .view
+                .update(|w, cx| shell.update(cx, |s, cx| f(s, w, cx)));
+            self.view.run_until_parked();
+            result
+        }
+        fn routes(&mut self, pane: Pane) -> Vec<Tab> {
+            self.change(|s, _, _| {
+                let leaf = s.workspace.root().leaf(pane).unwrap();
+                leaf.tabs().iter().map(|tab| s.views.routes[tab]).collect()
+            })
+        }
+        fn active(&mut self) -> (Pane, Tab) {
+            self.change(|s, _, _| {
+                let leaf = s.workspace.current();
+                (leaf.id, s.views.routes[&leaf.active()])
+            })
+        }
+        fn hold(&mut self, from: Point<Pixels>) {
+            let plain = Modifiers::default();
+            self.view
+                .simulate_mouse_down(from, MouseButton::Left, plain);
+            self.view
+                .simulate_mouse_move(from + at(20., 0.), MouseButton::Left, plain);
+        }
+        fn let_go(&mut self, to: Point<Pixels>) {
+            let plain = Modifiers::default();
+            self.view.simulate_mouse_move(to, MouseButton::Left, plain);
+            self.view.simulate_mouse_up(to, MouseButton::Left, plain);
+        }
+        fn drag(&mut self, from: Point<Pixels>, to: Point<Pixels>) {
+            self.hold(from);
+            self.let_go(to);
+        }
+    }
+    fn at(x: f32, y: f32) -> Point<Pixels> {
+        point(px(x), px(y))
+    }
+
+    /// Two windows side by side that share drafts.
+    fn pair() -> (Side, Side) {
+        let (view, shell) = crate::tests::shell();
+        let mut first = Side { view, shell };
+        first.change(|s, _, cx| s.join_desktop(None, cx));
+        let peer = first.shell.clone();
+        let opened = Rc::new(Cell::new(None));
+        let slot = opened.clone();
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                at(SECOND, 0.),
+                size(px(WIDTH), px(900.)),
+            ))),
+            ..Default::default()
+        };
+        first.view.update(|_, cx| {
+            cx.open_window(options, move |w, cx| {
+                let shell = cx.new(|cx| Shell::new(w, cx));
+                shell.update(cx, |s, cx| s.join_desktop(Some(&peer), cx));
+                slot.set(Some((w.window_handle(), shell.clone())));
+                shell
+            })
+            .detach()
+        });
+        first.view.run_until_parked();
+        let (window, shell) = opened.take().unwrap();
+        let view = VisualTestContext::from_window(window, &first.view.cx);
+        (first, Side { view, shell })
+    }
+
+    #[test]
+    fn dragging_between_windows_keeps_what_the_tab_showed() {
+        let (mut first, mut second) = pair();
+        first.change(|s, w, cx| {
+            s.navigate(GENERAL, w, cx);
+            s.views.hidden.insert(DESIGN);
+            let field = s.editor(DESIGN).clone();
+            field.update(cx, |f, cx| f.restore("map".into(), cx));
+        });
+        // The first tab of the second window's right pane.
+        first.drag(at(110., 70.), at(SECOND + 930., 70.));
+        assert_eq!(first.routes(CHAT), [BOARD, THEO, NOTES]);
+        assert_eq!(second.routes(DRIVE), [GENERAL, ROADMAP, GUIDE]);
+        assert_eq!(second.active(), (DRIVE, GENERAL));
+        second.change(|s, w, cx| {
+            let tab = s.workspace.current().active();
+            assert_eq!(s.editor(tab).read(cx).content, "map");
+            assert!(s.views.hidden.contains(&tab));
+            assert!(s.views.tabs[&tab].is_focused(w));
+            assert_eq!(s.views.history[&tab].0.last(), Some(&DESIGN));
+        });
+
+        first.change(|s, _, cx| {
+            let board = s.views.boards.get_mut(&BOARD).unwrap();
+            board.adding = Some(aulora_board::Column::Doing);
+            board.fields()[1].update(cx, |f, cx| f.restore("Unfinished".into(), cx));
+        });
+        // An edge only takes tabs once the other window knows of the drag.
+        first.drag(at(110., 70.), at(SECOND + WIDTH - 15., 400.));
+        assert_eq!(first.routes(CHAT), [THEO, NOTES]);
+        assert_eq!(second.active(), (Pane(2), BOARD));
+
+        second.change(|s, _, cx| {
+            let target = &s.views.boards[&s.workspace.current().active()];
+            assert_eq!(target.adding, Some(aulora_board::Column::Doing));
+            assert_eq!(target.fields()[1].read(cx).content, "Unfinished");
+        });
+
+        // Between the windows, nothing takes it.
+        first.drag(at(110., 70.), at(WIDTH + 30., 70.));
+        assert_eq!(first.routes(CHAT), [THEO, NOTES]);
+        first.view.update(|_, cx| {
+            assert!(!cx.has_active_drag());
+            assert!(cx.global::<Dragging>().0.is_none());
+        });
+    }
+
+    #[test]
+    fn only_current_tabs_of_the_same_server_move() {
+        let (mut first, mut second) = pair();
+        let drag = first.change(|s, w, cx| DragTab {
+            source: cx.weak_entity(),
+            window: w.window_handle(),
+            server: s.server,
+            tab: DESIGN,
+        });
+        let target = second.shell.downgrade();
+        let fits = |side: &mut Side| {
+            side.view
+                .update(|_, cx| drag.fits(&target, Landing::Beside, cx))
+        };
+        assert!(fits(&mut first));
+
+        first.change(|s, _, _| s.move_pending = true);
+        assert!(!fits(&mut first));
+        first.change(|s, _, cx| {
+            s.move_pending = false;
+            s.input.update(cx, |f, _| f.marked_range = Some(0..0));
+        });
+        assert!(!fits(&mut first));
+        first.change(|s, _, cx| s.input.update(cx, |f, _| f.marked_range = None));
+        assert!(fits(&mut first));
+
+        second.change(|s, w, cx| s.switch_server(1, w, cx));
+        assert!(!fits(&mut first));
+        first.drag(at(110., 70.), at(SECOND + 110., 70.));
+        assert_eq!(first.routes(CHAT), [DESIGN, BOARD, THEO, NOTES]);
+        assert_eq!(second.routes(CHAT), [INBOX]);
+        first.change(|s, w, cx| assert!(s.next_window(w, cx).is_none()));
+
+        // The drag began on the server the source has since left.
+        first.change(|s, w, cx| s.switch_server(1, w, cx));
+        assert!(!fits(&mut first));
+        for side in [&mut first, &mut second] {
+            side.change(|s, w, cx| s.switch_server(0, w, cx));
+        }
+        assert!(fits(&mut first));
+
+        // Live and diagnostic windows have no shared chat.
+        let group = second.change(|s, _, _| s.shared_chat.take());
+        assert!(!fits(&mut first));
+        second.change(|s, _, _| s.shared_chat = group);
+        first.change(|s, w, cx| s.command(Command::Close(DESIGN), w, cx));
+        assert!(!fits(&mut first));
+    }
+
+    #[test]
+    fn the_last_tab_moves_into_an_empty_window_and_back() {
+        let (mut first, mut second) = pair();
+        second.change(|s, w, cx| {
+            while !s.detached {
+                s.command(Command::Close(s.workspace.current().active()), w, cx);
+            }
+        });
+        first.change(|s, w, cx| s.move_to_next_window(w, cx));
+        assert_eq!(first.routes(CHAT), [BOARD, THEO, NOTES]);
+        assert_eq!(second.active().1, DESIGN);
+        second.change(|s, w, cx| {
+            assert!(!s.detached);
+            let tab = s.workspace.current().active();
+            assert_eq!(s.views.history[&tab].0, [GENERAL]);
+            s.move_to_next_window(w, cx);
+        });
+        assert!(second.change(|s, _, _| s.detached));
+        assert_eq!(first.active(), (CHAT, DESIGN));
+        assert_eq!(first.routes(CHAT).len(), 4);
+        second.change(|s, w, cx| assert!(s.next_window(w, cx).is_none()));
+        // The whole empty strip takes a tab, including the area past the plus.
+        first.drag(at(110., 70.), at(SECOND + 430., 70.));
+        assert_eq!(second.active().1, BOARD);
+    }
+
+    #[test]
+    fn a_window_the_pointer_enters_right_after_the_release_takes_the_tab() {
+        let (mut first, mut second) = pair();
+        for late in [true, false] {
+            first.hold(at(110., 70.));
+            // What a release outside the window does on Wayland.
+            first.view.update(|_, cx| {
+                let carry = cx.default_global::<Dragging>().0.take().unwrap();
+                await_entry(carry.tab, cx);
+            });
+            first.let_go(at(110., -50.));
+            if late {
+                first.view.executor().advance_clock(HANDOVER);
+                first.view.run_until_parked();
+            }
+            second.view.simulate_mouse_move(
+                at(290., 70.),
+                None::<MouseButton>,
+                Modifiers::default(),
+            );
+            if late {
+                assert_eq!(first.routes(CHAT), [DESIGN, BOARD, THEO, NOTES]);
+                assert_eq!(second.routes(CHAT), [DESIGN, BOARD, THEO, NOTES]);
+            }
+        }
+        assert_eq!(first.routes(CHAT), [BOARD, THEO, NOTES]);
+        assert_eq!(second.routes(CHAT), [DESIGN, DESIGN, BOARD, THEO, NOTES]);
+        assert_eq!(second.active(), (CHAT, DESIGN));
+    }
+}

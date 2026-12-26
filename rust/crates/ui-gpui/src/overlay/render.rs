@@ -1,8 +1,8 @@
 use super::*;
 // A disabled item stays focusable, so a reader can find it and hear why.
-fn unavailable(row: Control) -> Control {
+fn unavailable(colors: Colors, row: Control) -> Control {
     row.cursor_default()
-        .text_color(c(t::CONTROL))
+        .text_color(c(colors.control))
         .aria_description(chat::CANNOT_MARK)
         .a11y_synthetic_children(|builder| {
             #[cfg(test)]
@@ -19,9 +19,9 @@ fn menu_width(menu: Menu) -> Pixels {
 }
 // 01g `.popover .item:focus-visible`: a ring inside the item, shown once the
 // keyboard is in use.
-fn item_ring(style: StyleRefinement) -> StyleRefinement {
+fn item_ring(colors: Colors, style: StyleRefinement) -> StyleRefinement {
     let style = style.shadow(vec![
-        BoxShadow::new(px(0.), px(0.), c(t::FOCUS).into())
+        BoxShadow::new(px(0.), px(0.), c(colors.focus).into())
             .spread_radius(px(2.))
             .inset(),
     ]);
@@ -30,19 +30,23 @@ fn item_ring(style: StyleRefinement) -> StyleRefinement {
     let style = style.bg(TEST_RING);
     style
 }
-// Join and Jump sit under their own rules in the switcher.
+// Join and Jump sit under their own rules in the switcher. In the account
+// menu, rules keep the theme choice apart from the status choice.
 fn ruled(item: Item) -> bool {
-    matches!(item.action, Action::Jump) || item.label == "Join or create a server"
+    matches!(
+        item.action,
+        Action::Jump | Action::Setting | Action::UseTheme(Theme::Dark)
+    ) || item.label == "Join or create a server"
 }
 // 01g `.popover .sep`: full width, through the panel's padding.
-fn menu_rule(i: usize) -> Div {
+fn menu_rule(colors: Colors, i: usize) -> Div {
     div()
         .debug_selector(move || format!("menu.rule.{i}"))
         .h(px(1.))
         .flex_none()
         .my_1()
         .mx(-s(1))
-        .bg(c(t::BORDER))
+        .bg(c(colors.border))
 }
 fn modal(b: &mut A11ySubtreeBuilder) {
     let node = b.parent_node();
@@ -55,7 +59,7 @@ fn modal(b: &mut A11ySubtreeBuilder) {
 }
 // 01g `.account .who`: 12px inside the popover's 4px, so a 16px inset; `b`
 // is semibold.
-fn account_header(status: Control) -> Div {
+fn account_header(colors: Colors, status: Control) -> Div {
     row()
         .debug_selector(|| "menu.header".into())
         .mx(-s(1))
@@ -63,8 +67,8 @@ fn account_header(status: Control) -> Div {
         .px_4()
         .gap_3()
         .border_b_1()
-        .border_color(c(t::BORDER))
-        .child(navigation::presence("eli", 10))
+        .border_color(c(colors.border))
+        .child(navigation::presence(colors, "eli", 10))
         .child(
             col()
                 .child(label("Eli Rowan").font_weight(weight(Weight::Semibold)))
@@ -74,33 +78,33 @@ fn account_header(status: Control) -> Div {
                         .px_1()
                         .h(s(6))
                         .text_size(fs(FontSize::Tiny))
-                        .text_color(c(t::TEXT_MUTED)),
+                        .text_color(c(colors.text_muted)),
                 ),
         )
 }
 // 01g `.palette [role="presentation"]`.
-fn group_heading(name: &'static str) -> Div {
+fn group_heading(colors: Colors, name: &'static str) -> Div {
     tiny(name)
         .line_height(relative(1.4))
         .pt_2()
         .px_2()
         .pb_1()
         .font_weight(weight(Weight::Semibold))
-        .text_color(c(t::TEXT_MUTED))
+        .text_color(c(colors.text_muted))
 }
 // 01g `.palette-foot`: a 36px ruled strip.
-fn palette_footer(text: &'static str) -> Div {
+fn palette_footer(colors: Colors, text: &'static str) -> Div {
     row()
         .flex_none()
         .h(s(9))
         .px_4()
         .border_t_1()
-        .border_color(c(t::BORDER))
-        .child(tiny(text).text_color(c(t::TEXT_MUTED)))
+        .border_color(c(colors.border))
+        .child(tiny(text).text_color(c(colors.text_muted)))
 }
 // 01g `.popover`: 0 8px 24px, deeper than the action strip's elevation.
-fn popover_shadow() -> Vec<BoxShadow> {
-    vec![BoxShadow::new(px(0.), s(2), rgba(t::SHADOW_RGBA).into()).blur_radius(s(6))]
+fn popover_shadow(colors: Colors) -> Vec<BoxShadow> {
+    vec![BoxShadow::new(px(0.), s(2), ca(colors.shadow).into()).blur_radius(s(6))]
 }
 /// What a test sees painted behind a menu item that shows its ring.
 #[cfg(test)]
@@ -132,6 +136,7 @@ impl Shell {
             .left((button.right() - MESSAGE_MENU_WIDTH).max(s(2)))
     }
     fn menu_row(&self, p: &Popup, i: usize, item: Item, cx: &Context<Self>) -> Control {
+        let colors = self.colors();
         let id = item.label;
         let disabled = p.menu.is_some_and(|menu| self.disabled(menu));
         let row = row()
@@ -147,7 +152,11 @@ impl Shell {
             .stable(format!("menu.{i}"))
             .debug_selector(move || format!("menu.{i}"))
             .track_focus(&p.handles[i])
-            .focus_visible(item_ring)
+            .map(|row| match item.action {
+                Action::Tab(_, Some(group)) => row.aria_description(group),
+                _ => row,
+            })
+            .focus_visible(|x| item_ring(colors, x))
             .role(Role::MenuItem)
             .w_full()
             .h(s(10))
@@ -156,9 +165,9 @@ impl Shell {
             .gap_3()
             .map(|x| {
                 if disabled {
-                    unavailable(x)
+                    unavailable(colors, x)
                 } else {
-                    x.hover(|x| x.bg(c(t::SURFACE_3))).on_click(cx.listener(
+                    x.hover(|x| x.bg(c(colors.surface_3))).on_click(cx.listener(
                         move |this, e: &ClickEvent, w, cx| this.choose(item, e.modifiers(), w, cx),
                     ))
                 }
@@ -166,17 +175,16 @@ impl Shell {
         self.menu_content(row, p, i, item)
     }
     fn menu_content(&self, mut row: Control, p: &Popup, i: usize, item: Item) -> Control {
+        let colors = self.colors();
         let checked = match item.action {
-            Action::Server(j) => {
-                row = row.child(monogram(SERVERS[j].0));
-                Some(j == self.server)
-            }
-            Action::Tab(t) => Some(self.workspace.current().active() == t),
+            Action::Server(j) => Some(j == self.server),
+            Action::Tab(t, None) => Some(self.workspace.current().active() == t),
+            Action::UseTheme(theme) => Some(theme == self.theme),
             Action::Setting => {
                 row = row
                     .role(Role::MenuItemCheckBox)
                     .aria_toggled(self.server_list.into())
-                    .child(icon("side"));
+                    .child(icon(colors, "side"));
                 None
             }
             _ if p.menu == Some(Menu::Account) && (1..=4).contains(&i) => Some(i == 1),
@@ -185,18 +193,19 @@ impl Shell {
         self.menu_label(row, item, checked)
     }
     fn menu_label(&self, row: Control, item: Item, checked: Option<bool>) -> Control {
+        let colors = self.colors();
         let id = item.label;
         row.when(id == "Set a status message", |x| {
-            x.gap_1().child(icon("pen").size(s(3)))
+            x.gap_1().child(icon(colors, "pen").size(s(3)))
         })
         .when(id == "Join or create a server", |x| {
-            x.child(icon("plus").size(s(5)))
+            x.child(icon(colors, "plus").size(s(5)))
         })
         .when(matches!(item.action, Action::Jump), |x| {
             x.text_size(fs(FontSize::Tiny))
                 .justify_between()
                 .gap_1()
-                .text_color(c(t::TEXT_MUTED))
+                .text_color(c(colors.text_muted))
                 .child(id)
                 .child(if cfg!(target_os = "macos") {
                     "⌘K"
@@ -205,20 +214,25 @@ impl Shell {
                 })
         })
         .when(!matches!(item.action, Action::Jump), |x| {
-            x.child(id).child(spacer())
+            if matches!(item.action, Action::Tab(..)) {
+                x.child(label(id).min_w_0().truncate().flex_1())
+            } else {
+                x.child(id).child(spacer())
+            }
         })
         .when_some(checked, |x, v| {
             x.role(Role::MenuItemRadio)
                 .aria_toggled(v.into())
                 .when(v, |x| {
-                    x.font_weight(weight(Weight::Semibold)).child(icon("check"))
+                    x.font_weight(weight(Weight::Semibold))
+                        .child(icon(colors, "check"))
                 })
         })
         .when(matches!(item.action, Action::Server(1)), |x| {
-            x.child(navigation::badge("2"))
+            x.child(navigation::badge(colors, "2"))
         })
         .when(matches!(item.action, Action::Server(2)), |x| {
-            x.child(navigation::dot())
+            x.child(navigation::dot(colors))
         })
         .when(matches!(item.action, Action::Setting), |x| {
             x.child(if self.server_list { "On" } else { "Off" })
@@ -241,14 +255,15 @@ impl Shell {
         x
     }
     pub(crate) fn overlay(&self, p: &Popup, w: &Window, cx: &Context<Self>) -> Div {
+        let colors = self.colors();
         let panel = col()
             .absolute()
             .occlude()
             .rounded(s(2))
             .border_1()
-            .border_color(c(t::BORDER))
-            .bg(c(t::SURFACE_2))
-            .shadow(popover_shadow());
+            .border_color(c(colors.border))
+            .bg(c(colors.surface_2))
+            .shadow(popover_shadow(colors));
         if let Some(menu) = p.menu {
             return self.menu_panel(menu, panel, p, w, cx);
         }
@@ -257,11 +272,7 @@ impl Shell {
     fn place_menu(&self, menu: Menu, panel: Div, w: &Window) -> Div {
         let left = self.offset();
         match menu {
-            Menu::Servers | Menu::Elsewhere => {
-                panel
-                    .top(s(12))
-                    .left(if self.server_list { s(3) } else { s(13) })
-            }
+            Menu::Servers => panel.top(s(12)).left(s(4)),
             Menu::Account => panel.left(px(left) + s(2)).bottom(s(3)),
             Menu::Tabs(pane) => panel.top(s(22)).left(px(self.pane_start(pane, w)
                 + self.pane_width(pane, w)
@@ -289,6 +300,7 @@ impl Shell {
                 .w(menu_width(menu))
                 .max_h(w.viewport_size().height - s(24))
                 .overflow_y_scroll()
+                .when_some(p.scroll.as_ref(), |x, scroll| x.track_scroll(scroll))
                 .p_1()
                 .role(Role::Menu)
                 .aria_label(menu_name(menu))
@@ -303,14 +315,26 @@ impl Shell {
         )
     }
     fn menu_entries(&self, menu: Menu, p: &Popup, cx: &Context<Self>) -> Vec<AnyElement> {
+        let colors = self.colors();
         let mut entries = vec![];
-        for (i, item) in self.menu_items(menu).into_iter().enumerate() {
+        let mut group = None;
+        for (i, item) in p.items.iter().copied().enumerate() {
             if ruled(item) {
-                entries.push(menu_rule(i).into_any_element());
+                entries.push(menu_rule(colors, i).into_any_element());
             }
             let entry = self.menu_row(p, i, item, cx);
             entries.push(if menu == Menu::Account && i == 0 {
-                account_header(entry).into_any_element()
+                account_header(colors, entry).into_any_element()
+            } else if let Action::Tab(_, Some(name)) = item.action
+                && group != Some(name)
+            {
+                // Keep one scroll child per tab, including the first in a group.
+                group = Some(name);
+                col()
+                    .flex_none()
+                    .child(group_heading(colors, name))
+                    .child(entry)
+                    .into_any_element()
             } else {
                 entry.into_any_element()
             });
@@ -318,7 +342,8 @@ impl Shell {
         entries
     }
     fn palette_panel(&self, panel: Div, p: &Popup, w: &Window, cx: &Context<Self>) -> Div {
-        let items = self.results(p.new, cx);
+        let colors = self.colors();
+        let items = self.results(p.new, w, cx);
         let title = if p.new { "Open in new tab" } else { "Jump to" };
         let footer = if p.new {
             "Enter Open in new tab · Shift+Enter Other pane · Esc Close"
@@ -332,7 +357,7 @@ impl Shell {
             .justify_center()
             .items_start()
             .occlude()
-            .bg(rgba(t::SCRIM_RGBA))
+            .bg(ca(colors.scrim))
             .child(
                 div()
                     .id("scrim")
@@ -353,12 +378,13 @@ impl Shell {
                     .a11y_synthetic_children(modal)
                     .child(self.palette_field(w, cx))
                     .child(self.options(&items, p, w, cx))
-                    .child(palette_footer(footer)),
+                    .child(palette_footer(colors, footer)),
             )
     }
     // 01g `.palette-field`: an 8px inset, 48px frame on surface 1 that rings
     // while its input has focus.
     fn palette_field(&self, w: &Window, cx: &App) -> Div {
+        let colors = self.colors();
         let focused = self.query.focus_handle(cx).is_focused(w);
         row()
             .flex_none()
@@ -366,19 +392,24 @@ impl Shell {
             .m_2()
             .px_3()
             .gap_3()
-            .bg(c(t::SURFACE_1))
+            .bg(c(colors.surface_1))
             .border_1()
-            .border_color(c(if focused { t::FOCUS } else { t::CONTROL }))
+            .border_color(c(if focused {
+                colors.focus
+            } else {
+                colors.control
+            }))
             .rounded(s(1))
             .when(focused, |x| {
                 x.shadow(vec![
-                    BoxShadow::new(px(0.), px(0.), c(t::FOCUS).into()).spread_radius(px(1.)),
+                    BoxShadow::new(px(0.), px(0.), c(colors.focus).into()).spread_radius(px(1.)),
                 ])
             })
-            .child(icon("search").text_color(c(t::TEXT_MUTED)))
-            .child(spacer().child(self.query.clone()))
+            .child(icon(colors, "search").text_color(c(colors.text_muted)))
+            .child(spacer().child(input::themed(&self.query, colors, cx)))
     }
     fn options(&self, items: &[Item], p: &Popup, w: &Window, cx: &Context<Self>) -> Control {
+        let colors = self.colors();
         col()
             .id("results")
             .stable("results")
@@ -388,7 +419,7 @@ impl Shell {
                 x.child(
                     label("Nothing matches. Search message text instead.")
                         .p_2()
-                        .text_color(c(t::TEXT_MUTED)),
+                        .text_color(c(colors.text_muted)),
                 )
             })
             .max_h(w.viewport_size().height - s(60))
@@ -399,7 +430,7 @@ impl Shell {
                 col()
                     .when(i == 0 || items[i - 1].group() != item.group(), |x| {
                         x.when(i > 0, |x| x.mt_1())
-                            .child(group_heading(item.group()))
+                            .child(group_heading(colors, item.group()))
                     })
                     .child(self.option(i, item, i == p.index, cx))
             }))
@@ -407,15 +438,23 @@ impl Shell {
     // 01g `.palette [role="option"]`: 36px, 8px inset, surface 3 when hovered
     // or selected; the meta is regular and muted.
     fn option(&self, i: usize, item: Item, selected: bool, cx: &Context<Self>) -> Control {
+        let colors = self.colors();
+        let current = matches!(item.action, Action::UseTheme(theme) if theme == self.theme);
         row()
             .id(("option", i))
             .stable(format!("option.{i}"))
             .role(Role::ListBoxOption)
-            .aria_label(item.label)
+            .aria_label(if current {
+                SharedString::from(format!("{}, current", item.label))
+            } else {
+                SharedString::from(item.label)
+            })
             .aria_selected(selected)
-            .when(selected, |x| x.bg(c(t::SURFACE_3)).aria_active_descendant())
+            .when(selected, |x| {
+                x.bg(c(colors.surface_3)).aria_active_descendant()
+            })
             .cursor_pointer()
-            .hover(|x| x.bg(c(t::SURFACE_3)))
+            .hover(|x| x.bg(c(colors.surface_3)))
             .h(s(9))
             .px_2()
             .gap_3()
@@ -424,9 +463,9 @@ impl Shell {
             .child(item.label)
             .child(spacer())
             .child(
-                tiny(item.shortcut())
+                tiny(if current { "Current" } else { item.shortcut() })
                     .font_weight(weight(Weight::Regular))
-                    .text_color(c(t::TEXT_MUTED)),
+                    .text_color(c(colors.text_muted)),
             )
             .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
             .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
@@ -461,16 +500,16 @@ impl Shell {
             .absolute()
             .size(px(1.))
     }
-    pub(crate) fn toast(message: &'static str) -> Div {
+    pub(crate) fn toast(colors: Colors, message: &'static str) -> Div {
         div()
             .absolute()
             .child(message)
             .whitespace_nowrap()
             .bottom(s(6))
             .right(s(6))
-            .bg(c(t::SURFACE_3))
+            .bg(c(colors.surface_3))
             .border_1()
-            .border_color(c(t::CONTROL))
+            .border_color(c(colors.control))
             .p_3()
             .rounded(s(2))
     }

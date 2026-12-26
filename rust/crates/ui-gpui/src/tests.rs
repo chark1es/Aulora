@@ -14,6 +14,7 @@ impl ShellKeys for VisualTestContext {
                 .map(|key| match key {
                     "ctrl-k" => "cmd-k",
                     "ctrl-t" => "cmd-t",
+                    "ctrl-shift-t" => "cmd-shift-t",
                     "ctrl-w" => "cmd-w",
                     "ctrl-shift-m" => "cmd-shift-m",
                     "ctrl-shift-1" => "ctrl-cmd-1",
@@ -46,11 +47,25 @@ fn screenshot() {
         .open_window(size(px(1440.), px(900.)), Shell::open)
         .unwrap();
     cx.simulate_window_scale_factor_change(window.into(), 1.);
-    for state in ["initial", "switcher", "server-list"] {
+    for state in [
+        "initial",
+        "switcher",
+        "server-list",
+        "light",
+        "light-account",
+        "light-palette",
+    ] {
         window
             .update(&mut cx, |shell, w, cx| {
                 shell.dismiss(w, cx);
+                if state.starts_with("light") {
+                    shell.theme = Theme::Light;
+                    shell.server_list = false;
+                    cx.notify()
+                }
                 match state {
+                    "light-account" => shell.open_menu(Menu::Account, None, w, cx),
+                    "light-palette" => shell.palette(false, w, cx),
                     "switcher" => shell.open_menu(Menu::Servers, None, w, cx),
                     "server-list" => {
                         shell.server_list = true;
@@ -65,10 +80,10 @@ fn screenshot() {
             cx.run_until_parked();
             cx.update_window(window.into(), |_, w, cx| {
                 w.simulate_mouse_move(
-                    if state == "initial" {
+                    if matches!(state, "initial" | "light") {
                         point(px(573.), px(525.))
                     } else {
-                        point(px(180.), px(24.))
+                        point(px(84.), px(24.))
                     },
                     cx,
                 );
@@ -133,7 +148,18 @@ pub(super) fn shell() -> (VisualTestContext, Entity<Shell>) {
     (view, entity)
 }
 
-fn press(view: &mut VisualTestContext, key: &str) {
+pub(crate) fn type_text(v: &mut VisualTestContext, text: &str) {
+    for key in text.chars() {
+        v.simulate_keystrokes(&key.to_string());
+    }
+    v.run_until_parked();
+}
+pub(crate) fn focused(v: &mut VisualTestContext) -> String {
+    let tree = tree(v);
+    let node = &tree["nodes"][tree["gpui_focus"].as_str().unwrap()];
+    node["aria"]["tooltip"].as_str().unwrap().to_owned()
+}
+pub(crate) fn press(view: &mut VisualTestContext, key: &str) {
     view.shell_keys(key);
     view.simulate_event(KeyUpEvent {
         keystroke: Keystroke::parse_with_os(key, view.read(|cx| cx.platform_info().os)).unwrap(),
@@ -394,6 +420,17 @@ fn scoped_shortcuts_and_reopen() {
     });
     view.run_until_parked();
     assert_focus(&mut view, "paper.view.11");
+    // The new Roadmap split reused the old pane ID. Reopening the guide
+    // belongs in the focused pane, not in that unrelated new split.
+    view.shell_keys("f6 ctrl-shift-t");
+    view.update(|_, cx| {
+        let shell = shell.read(cx);
+        assert_eq!(shell.workspace.focused(), CHAT);
+        assert_eq!(
+            shell.views.routes[&shell.workspace.current().active()],
+            GUIDE
+        );
+    });
 }
 
 #[test]
@@ -447,3 +484,4 @@ fn feature_and_directory_destinations() {
 mod ember;
 pub(crate) mod openers;
 pub(crate) mod reader;
+mod theme;

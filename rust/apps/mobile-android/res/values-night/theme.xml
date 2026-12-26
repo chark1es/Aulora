@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Base" parent="@android:style/Theme.Material.NoActionBar" />
+    <color name="bg">#17181a</color>
+    <color name="accent">#ff9b68</color>
+    <color name="accent_soft">#49332a</color>
+</resources>

@@ -1982,3 +1982,15 @@ A re-check of `b76d6475..377dc396` found the remaining cases recorded under find
 | 13 README jump control | Council | Describes the current control. | `bf3b7722` | None, prose |
 | 14 Audit references | Council | `Shell::live_unread`, and the Edit message remark is 01g's. | `bf3b7722` | None, prose |
 | 15 Ring test matched any item | Council | The ring must be on the focused item's bounds. | `3516673e` | `check_rings` in `tests/openers.rs` |
+
+## Native chat cleanup, 25 December 2026
+
+In the Rust preview the rail owns the call timer and Leave call button.
+The channel banner names the participants. Search stays in the title bar
+and Jump. The directory and chat header omit inactive controls, and the
+composer drops unused formatting, mention and emoji buttons. The field
+shows “Message” and keeps the conversation name for screen readers.
+
+On phones the conversation list shows a draft or the latest message.
+A direct message from the person named in the title omits the repeated
+author. Each screen explains offline delivery once.

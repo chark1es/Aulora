@@ -339,6 +339,7 @@ impl Shell {
     }
 
     pub(in crate::chat) fn latest(&self, tab: Tab, cx: &Context<Self>) -> Option<Control> {
+        let colors = self.colors();
         let jump = self.jump_target(tab)?;
         let text = count_text(jump.count);
         let (name, glyph) = match jump.direction {
@@ -346,7 +347,7 @@ impl Shell {
             Direction::Up => ("Jump to earlier new messages", "up"),
         };
         let shell = cx.weak_entity();
-        let control = control("latest", format!("{text}. {name}"))
+        let control = control(colors, "latest", format!("{text}. {name}"))
             .stable(view_id(tab, "latest"))
             .debug_selector(|| view_id(tab, "latest").to_string())
             .track_focus(&self.views.timelines[&tab].latest)
@@ -354,13 +355,13 @@ impl Shell {
             .h(s(6))
             .px_2()
             .gap_1()
-            .bg(c(t::SURFACE_2))
+            .bg(c(colors.surface_2))
             // Graphite: 01g keeps Ember for focus and for-you items, and
             // these are plain unread messages.
-            .text_color(c(t::TEXT))
-            .hover(|x| x.bg(c(t::SURFACE_3)))
+            .text_color(c(colors.text))
+            .hover(|x| x.bg(c(colors.surface_3)))
             .child(tiny(text).font_weight(weight(Weight::Semibold)))
-            .child(icon(glyph))
+            .child(icon(colors, glyph))
             .on_click(cx.listener(move |shell, e: &ClickEvent, w, cx| {
                 shell.activate_latest(tab, e.is_keyboard(), w, cx)
             }));

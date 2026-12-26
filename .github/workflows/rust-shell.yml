@@ -74,7 +74,34 @@ jobs:
         shell: bash
         run: rm -rf -- target/qualification
       - run: cargo fmt --all --check
+      - name: Check mobile targets and client dependencies
+        if: runner.os == 'Linux'
+        run: |
+          rustup target add aarch64-apple-ios-sim aarch64-linux-android
+          check_phone() {
+            local tree
+            tree=$(cargo tree --locked -p "$1" --target "$2" -e normal,build --prefix none)
+            if grep -E '^(gpui|aulora-ui-gpui|aulora-server|aulora-import) ' <<<"$tree"; then
+              echo "Unexpected desktop or backend dependency in $1"
+              return 1
+            fi
+            cargo clippy --locked -p "$1" --target "$2" -- -D warnings
+          }
+          check_phone aulora-mobile-ios aarch64-apple-ios-sim
+          check_phone aulora-mobile-android aarch64-linux-android
+      - name: Package the iPhone simulator preview
+        if: runner.os == 'macOS' && runner.arch == 'ARM64'
+        run: apps/mobile-ios/simulator.sh --package
       - run: cargo build --workspace --all-targets --locked
+      - name: Compile generated Android callbacks against the SDK
+        if: runner.os == 'Linux'
+        run: |
+          out=$(mktemp -d)
+          platform=$(find "$ANDROID_HOME/platforms" -name android.jar | sort -V | tail -1)
+          test -f "$platform"
+          target/debug/aulora-bridge-generator aulora_mobile_android "$out"
+          mapfile -d '' -t sources < <(find "$out/java" -name '*.java' -print0)
+          javac --release 17 -Xlint:all -classpath "$platform" -d "$out/classes" "${sources[@]}"
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --all-targets --locked
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6

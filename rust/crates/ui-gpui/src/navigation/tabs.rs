@@ -37,27 +37,40 @@ impl Shell {
             cx.stop_propagation();
         }
     }
-    fn tab_title(button: Control, route: Tab) -> Control {
+    fn tab_title(colors: Colors, button: Control, route: Tab) -> Control {
         let name = title(route);
         button
-            .when(route == THEO, |x| x.child(presence("theo", 4)))
+            .when(route == THEO, |x| x.child(presence(colors, "theo", 4)))
             .when(route != THEO, |x| {
-                x.child(icon(if feature(route) == DESIGN {
-                    "hash"
-                } else {
-                    glyph(route)
-                }))
+                x.child(icon(
+                    colors,
+                    if feature(route) == DESIGN {
+                        "hash"
+                    } else {
+                        glyph(route)
+                    },
+                ))
             })
             .child(label(name).truncate())
     }
-    fn tab_button(&self, leaf: &Leaf, index: usize, tab: Tab, cx: &Context<Self>) -> Control {
+    fn tab_button(
+        &self,
+        leaf: &Leaf,
+        index: usize,
+        tab: Tab,
+        w: &Window,
+        cx: &Context<Self>,
+    ) -> Control {
+        let colors = self.colors();
         let focused = leaf.id == self.workspace.focused();
         let end = leaf.tabs().len();
         let active = tab == leaf.active();
         let route = self.views.routes[&tab];
         let name = title(route);
         Self::tab_title(
+            colors,
             control(
+                colors,
                 "activate",
                 if route == THEO {
                     "Theo Park, 1 direct message"
@@ -85,7 +98,11 @@ impl Shell {
                 Weight::Medium
             }))
             .when(active, |x| {
-                x.text_color(c(if focused { t::TEXT } else { t::RAIL_TEXT }))
+                x.text_color(c(if focused {
+                    colors.text
+                } else {
+                    colors.rail_text
+                }))
             }),
             route,
         )
@@ -97,16 +114,32 @@ impl Shell {
                 this.record("board", pos, w, cx);
             }
         }))
-        .on_drag(tab, move |_, _, _, cx| cx.new(|_| Drag(route)))
+        .on_drag(
+            DragTab {
+                source: cx.weak_entity(),
+                window: w.window_handle(),
+                server: self.server,
+                tab,
+            },
+            move |drag, _, _, cx| {
+                transfer::begin(drag, cx);
+                cx.new(|_| Drag(route, colors))
+            },
+        )
     }
     fn close_button(&self, tab: Tab, active: bool, w: &Window, cx: &Context<Self>) -> Control {
+        let colors = self.colors();
         let name = title(self.views.routes[&tab]);
-        control("close", format!("Close {name}"))
+        control(colors, "close", format!("Close {name}"))
             .stable(format!("close.{}", tab.0))
             .debug_selector(|| format!("close.{}", tab.0))
             .track_focus(&self.views.closes[&tab])
             .group("icon-button")
-            .hover(|x| x.opacity(1.).bg(c(t::SURFACE_3)).text_color(c(t::TEXT)))
+            .hover(|x| {
+                x.opacity(1.)
+                    .bg(c(colors.surface_3))
+                    .text_color(c(colors.text))
+            })
             .when(
                 !active
                     && !self.views.tabs[&tab].is_focused(w)
@@ -115,17 +148,18 @@ impl Shell {
             )
             .size(s(7))
             .child(
-                icon("x")
+                icon(colors, "x")
                     .size(s(3))
-                    .group_hover("icon-button", |x| x.text_color(c(t::TEXT))),
+                    .group_hover("icon-button", |x| x.text_color(c(colors.text))),
             )
             .on_click(cx.listener(move |this, _, w, cx| this.command(Command::Close(tab), w, cx)))
     }
     fn tab(&self, leaf: &Leaf, index: usize, tab: Tab, w: &Window, cx: &Context<Self>) -> Control {
+        let colors = self.colors();
         let focused = leaf.id == self.workspace.focused();
         let pane = leaf.id;
         let active = tab == leaf.active();
-        row()
+        let slot = row()
             .relative()
             .id(("tab", tab.0 as usize))
             .group("tab")
@@ -136,18 +170,20 @@ impl Shell {
             .when(active, |x| x.self_start().h(s(10)))
             .pr_1()
             .border_r_1()
-            .border_color(c(t::BORDER))
+            .border_color(c(colors.border))
             .when(active, |x| {
-                x.bg(c(if focused { t::CHAT } else { t::SURFACE_1 }))
+                x.bg(c(if focused {
+                    colors.chat
+                } else {
+                    colors.surface_1
+                }))
             })
             .when(!active, |x| {
-                x.hover(|x| x.bg(c(t::SURFACE_1)).text_color(c(t::TEXT)))
+                x.hover(|x| x.bg(c(colors.surface_1)).text_color(c(colors.text)))
             })
-            .drag_over::<Tab>(|x, _, _, _| x.border_l_2().border_color(c(t::ACCENT)))
-            .on_drop(cx.listener(move |this, source: &Tab, w, cx| {
-                this.command(Command::Move(*source, pane, index), w, cx)
-            }))
-            .child(self.tab_button(leaf, index, tab, cx))
+            .drag_over::<DragTab>(move |x, _, _, _| x.border_l_2().border_color(c(colors.accent)));
+        transfer::accept(slot, Landing::At(pane, index), cx)
+            .child(self.tab_button(leaf, index, tab, w, cx))
             .when(
                 self.views.routes[&tab] == THEO
                     && !active
@@ -155,10 +191,10 @@ impl Shell {
                     && !self.views.closes[&tab].is_focused(w),
                 |x| {
                     x.child(
-                        dot()
+                        dot(colors)
                             .absolute()
                             .right_4()
-                            .bg(c(t::ACCENT))
+                            .bg(c(colors.accent))
                             .group_hover("tab", |x| x.opacity(0.)),
                     )
                 },
@@ -166,7 +202,8 @@ impl Shell {
             .child(self.close_button(tab, active, w, cx))
     }
     fn new_tab_button(&self, pane: Pane, end: usize, cx: &Context<Self>) -> Control {
-        button("New tab", "plus")
+        let colors = self.colors();
+        let plus = button(colors, "New tab", "plus")
             .stable(
                 [
                     "strip.0.plus",
@@ -179,15 +216,14 @@ impl Shell {
                 this.workspace.focus(pane);
                 this.palette(true, w, cx)
             }))
-            .drag_over::<Tab>(|x, _, _, _| x.border_l_2().border_color(c(t::ACCENT)))
-            .on_drop(cx.listener(move |this, source: &Tab, w, cx| {
-                this.command(Command::Move(*source, pane, end), w, cx)
-            }))
+            .drag_over::<DragTab>(move |x, _, _, _| x.border_l_2().border_color(c(colors.accent)));
+        transfer::accept(plus, Landing::At(pane, end), cx)
     }
     fn strip_tools(&self, strip: Control, pane: Pane, cx: &Context<Self>) -> Control {
+        let colors = self.colors();
         strip
             .child(
-                button("Show in the other pane", "split")
+                button(colors, "Show in the other pane", "split")
                     .stable(
                         [
                             "strip.0.split",
@@ -200,7 +236,7 @@ impl Shell {
             )
             .child(
                 self.opener(
-                    button("All tabs", "down").stable(
+                    button(colors, "All tabs", "down").stable(
                         [
                             "strip.0.down",
                             "strip.1.down",
@@ -215,6 +251,7 @@ impl Shell {
             )
     }
     pub(crate) fn strip(&self, leaf: &Leaf, width: f32, w: &Window, cx: &Context<Self>) -> Control {
+        let colors = self.colors();
         let pane = leaf.id;
         let end = leaf.tabs().len();
         let visible = self.capacity(leaf, width);
@@ -237,10 +274,10 @@ impl Shell {
             .h(s(10))
             .flex_none()
             .relative()
-            .bg(c(t::BG))
+            .bg(c(colors.bg))
             .border_b_1()
-            .border_color(c(t::BORDER))
-            .text_color(c(t::TEXT_MUTED))
+            .border_color(c(colors.border))
+            .text_color(c(colors.text_muted))
             .when(!self.detached, |x| {
                 x.children((0..visible).map(|slot| {
                     let i = visible_index(leaf, visible, slot);
@@ -248,8 +285,21 @@ impl Shell {
                 }))
             })
             .child(self.new_tab_button(pane, end, cx))
-            .child(spacer())
+            .child(transfer::accept(
+                spacer()
+                    .h_full()
+                    .id(("strip-end", pane.0 as usize))
+                    .drag_over::<DragTab>(move |x, _, _, _| {
+                        x.border_l_2().border_color(c(colors.accent))
+                    }),
+                Landing::At(pane, end),
+                cx,
+            ))
             .when(!self.detached, |strip| self.strip_tools(strip, pane, cx))
+            // Exactly one strip on screen is focused.
+            .when(focused && self.shared_chat.is_some(), |x| {
+                x.child(transfer::watch())
+            })
             .when(focused, |x| {
                 x.child(
                     div()
@@ -258,7 +308,7 @@ impl Shell {
                         .left_0()
                         .w_full()
                         .h(px(2.))
-                        .bg(c(t::PANE_FOCUS)),
+                        .bg(c(colors.pane_focus)),
                 )
             })
     }

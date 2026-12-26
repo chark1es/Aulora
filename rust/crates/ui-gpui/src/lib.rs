@@ -1,5 +1,6 @@
 //! M0a desktop shell. Optional synthetic M0b stream.
 mod assets;
+mod board;
 mod chat;
 mod commands;
 mod document;
@@ -7,28 +8,44 @@ mod drafts;
 mod fixture;
 mod input;
 mod layout;
+mod lookup;
 mod navigation;
+mod notes;
 mod overlay;
+mod schedule;
 use overlay::{Menu, Opener, Popup};
+mod preview;
 mod replay;
+mod restore;
+pub use restore::MoveToWindow;
 mod splits;
 #[cfg(test)]
 mod tests;
+mod theme;
 mod thread;
 mod trace;
+mod transfer;
+use transfer::{DragTab, Landing};
 
+pub use theme::ThemeChosen;
 pub use trace::report_build_info;
 
 use assets::{art, icon};
-use aulora_tokens::{self as t, Color, Size as FontSize, Weight};
+use aulora_tokens::{self as t, Color, Scheme, Size as FontSize, Theme, Translucent, Weight};
 use aulora_workspace::{Axis, LeafId as Pane, Node, TabId as Tab, Workspace};
 use fixture::*;
 use gpui::{prelude::*, *};
 use std::collections::HashMap;
 
 type Control = Stateful<Div>;
+/// The palette a view draws with. Helpers take it as an argument, so no part
+/// of a window can draw another theme.
+type Colors = &'static t::Palette;
 fn c(color: Color) -> Rgba {
     rgb(color.0)
+}
+fn ca(color: Translucent) -> Rgba {
+    rgba(color.0)
 }
 fn s(units: u16) -> Pixels {
     px(t::space(units))
@@ -86,7 +103,7 @@ impl SemanticId for Control {
 fn mirror_id(node: &mut accesskit::Node) {
     node.set_tooltip(node.author_id().unwrap().to_owned());
 }
-fn control(id: &'static str, name: impl Into<SharedString>) -> Control {
+fn control(colors: Colors, id: &'static str, name: impl Into<SharedString>) -> Control {
     row()
         .id(id)
         .stable(id)
@@ -100,22 +117,22 @@ fn control(id: &'static str, name: impl Into<SharedString>) -> Control {
         .flex_none()
         .border_1()
         .border_color(transparent_black())
-        .focus_visible(|x| x.shadow(ring()))
+        .focus_visible(|x| x.shadow(ring(colors)))
 }
-fn ring() -> Vec<BoxShadow> {
-    [(4., t::FOCUS), (2., t::SURFACE_1)]
+fn ring(colors: Colors) -> Vec<BoxShadow> {
+    [(4., colors.focus), (2., colors.surface_1)]
         .map(|(spread, color)| {
             BoxShadow::new(px(0.), px(0.), c(color).into()).spread_radius(px(spread))
         })
         .into()
 }
-fn elevation() -> Vec<BoxShadow> {
-    vec![BoxShadow::new(px(0.), px(4.), rgba(t::SHADOW_RGBA).into()).blur_radius(px(8.))]
+fn elevation(colors: Colors) -> Vec<BoxShadow> {
+    vec![BoxShadow::new(px(0.), px(4.), ca(colors.shadow).into()).blur_radius(px(8.))]
 }
-fn button(id: &'static str, glyph: &str) -> Control {
-    tinted_button(id, glyph, t::SURFACE_3)
+fn button(colors: Colors, id: &'static str, glyph: &str) -> Control {
+    tinted_button(colors, id, glyph, colors.surface_3)
 }
-fn disabled_button(stable: SharedString, id: &'static str, glyph: &str) -> Control {
+fn disabled_button(colors: Colors, stable: SharedString, id: &'static str, glyph: &str) -> Control {
     row()
         .id(id)
         .stable(stable)
@@ -125,43 +142,30 @@ fn disabled_button(stable: SharedString, id: &'static str, glyph: &str) -> Contr
         .size(s(7))
         .flex_none()
         .justify_center()
-        .child(icon(glyph).text_color(c(t::CONTROL)))
+        .child(icon(colors, glyph).text_color(c(colors.control)))
 }
-fn tinted_button(id: &'static str, glyph: &str, hover: Color) -> Control {
-    ink_button(id, glyph, hover, t::RAIL_TEXT)
+fn tinted_button(colors: Colors, id: &'static str, glyph: &str, hover: Color) -> Control {
+    ink_button(colors, id, glyph, hover, colors.rail_text)
 }
-fn muted_button(id: &'static str, glyph: &str) -> Control {
-    ink_button(id, glyph, t::SURFACE_3, t::TEXT_MUTED)
+fn muted_button(colors: Colors, id: &'static str, glyph: &str) -> Control {
+    ink_button(colors, id, glyph, colors.surface_3, colors.text_muted)
 }
-fn ink_button(id: &'static str, glyph: &str, hover: Color, ink: Color) -> Control {
+fn ink_button(colors: Colors, id: &'static str, glyph: &str, hover: Color, ink: Color) -> Control {
     // GPUI SVGs keep their own color, so the glyph follows hover explicitly,
     // as 01g's currentColor icons do.
-    control(id, id)
+    control(colors, id, id)
         .group("icon-button")
-        .hover(|x| x.bg(c(hover)).text_color(c(t::TEXT)))
+        .hover(|x| x.bg(c(hover)).text_color(c(colors.text)))
         .size(s(7))
         .child(
-            icon(glyph)
+            icon(colors, glyph)
                 .text_color(c(ink))
-                .group_hover("icon-button", |x| x.text_color(c(t::TEXT))),
+                .group_hover("icon-button", |x| x.text_color(c(colors.text))),
         )
 }
 fn avatar(name: &str, units: u16) -> Img {
     art(name).size(s(units)).rounded_full()
 }
-fn portraits(names: &[&str], units: u16) -> Div {
-    // 01g .viewers: a 2px surface 1 cutout and a 4px overlap.
-    row().pl(s(1)).children(names.iter().map(|n| {
-        div()
-            .ml(-s(1))
-            .rounded_full()
-            .shadow(vec![
-                BoxShadow::new(px(0.), px(0.), c(t::SURFACE_1).into()).spread_radius(px(2.)),
-            ])
-            .child(avatar(n, units))
-    }))
-}
-
 pub fn init(cx: &mut App) {
     assets::fonts(cx);
     input::bind(cx);
@@ -174,18 +178,26 @@ struct Session {
 }
 #[derive(Default)]
 struct Views {
+    reviews: HashMap<Tab, usize>,
+    boards: HashMap<Tab, board::View>,
+    notes: HashMap<Tab, notes::View>,
+    schedules: HashMap<Tab, schedule::View>,
     tabs: HashMap<Tab, FocusHandle>,
     closes: HashMap<Tab, FocusHandle>,
     routes: HashMap<Tab, Tab>,
     editors: HashMap<Tab, drafts::Editor>,
     drafts: HashMap<drafts::DraftKey, SharedString>,
+    replies: HashMap<drafts::DraftKey, SharedString>,
+    local_history: HashMap<drafts::DraftKey, aulora_chat::History>,
     papers: HashMap<Tab, document::Paper>,
     history: HashMap<Tab, (Vec<Tab>, Vec<Tab>)>,
+    closed: [Vec<commands::ClosedTab>; SERVERS.len()],
     next_id: u64,
     toggles: HashMap<Tab, FocusHandle>,
     previews: HashMap<Tab, FocusHandle>,
     hidden: std::collections::HashSet<Tab>,
     filters: HashMap<Tab, Entity<input::TextInput>>,
+    finds: HashMap<Tab, lookup::Find>,
     collapsed: std::collections::HashSet<(Tab, &'static str)>,
     timelines: HashMap<Tab, chat::Timeline>,
 }
@@ -209,7 +221,13 @@ pub struct Shell {
     popup: Option<Popup>,
     query: Entity<input::TextInput>,
     search: Entity<input::TextInput>,
+    lookup: lookup::Search,
     views: Views,
+    shared_chat: Option<Entity<drafts::SharedChat>>,
+    boards: Entity<[aulora_board::Board; SERVERS.len()]>,
+    notes: Entity<[aulora_notes::Notes; SERVERS.len()]>,
+    schedules: Entity<[aulora_schedule::Schedule; SERVERS.len()]>,
+    move_pending: bool,
     openers: HashMap<Menu, Opener>,
     server: usize,
     sessions: HashMap<usize, Session>,
@@ -224,9 +242,15 @@ pub struct Shell {
     input: Entity<input::TextInput>,
     live: Option<chat::Connection>,
     messages: Vec<chat::Message>,
+    // Session sends follow the common fixture, separately for each server.
+    reactions: Entity<chat::Reactions>,
+    design_tail: [Vec<chat::Message>; SERVERS.len()],
     incoming: bool,
     prepended: bool,
     server_list: bool,
+    theme: Theme,
+    /// What the operating system uses, kept current for [`Theme::System`].
+    system: Scheme,
     resizing: Option<splits::Split>,
     nested: [FocusHandle; 6],
     trace: Option<trace::Trace>,
@@ -265,7 +289,6 @@ impl Shell {
     fn menu_handles(cx: &App) -> HashMap<Menu, Opener> {
         [
             Menu::Servers,
-            Menu::Elsewhere,
             Menu::Account,
             Menu::Tabs(CHAT),
             Menu::Tabs(DRIVE),
@@ -296,7 +319,7 @@ impl Shell {
     }
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let panes = Self::pane_handles(window, cx);
-        let input = input::input(cx, "Message #design-review");
+        let input = input::composer(cx, "Message #design-review");
         window.focus(&input.focus_handle(cx), cx);
         let live = chat::Connection::open(cx);
         let mut shell = Self {
@@ -309,8 +332,14 @@ impl Shell {
             open_button: cx.focus_handle().tab_stop(true),
             popup: None,
             query: Self::observe_popups(window, cx),
-            search: input::field(cx, "search", "Search Ridgeline Studio"),
+            search: Self::search_field(window, cx),
+            lookup: lookup::Search::default(),
             views: Views::default(),
+            shared_chat: None,
+            boards: cx.new(|_| Default::default()),
+            notes: cx.new(|_| Default::default()),
+            schedules: cx.new(|_| Default::default()),
+            move_pending: false,
             openers: Self::menu_handles(cx),
             server: 0,
             sessions: HashMap::new(),
@@ -323,16 +352,21 @@ impl Shell {
             divider: cx.focus_handle().tab_stop(true),
             tick: Default::default(),
             anchor: Default::default(),
+            reactions: cx.new(|_| Default::default()),
+            design_tail: Default::default(),
             messages: live.as_ref().map_or_else(chat::fixture, |_| vec![]),
             live,
             incoming: false,
             prepended: false,
             server_list: false,
+            theme: Theme::default(),
+            system: Self::observe_system(window, cx),
             resizing: None,
             nested: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             trace: trace::Trace::from_env(),
             observer: None,
         };
+        shell.observe_work(cx);
         for i in 0..=10 {
             shell.allocate(Tab(i), cx);
         }
@@ -342,6 +376,19 @@ impl Shell {
             .insert(DESIGN, (vec![GENERAL], Vec::new()));
         shell
     }
+    // Models are shared by the windows in this desktop session. Each tab
+    // keeps its own selection, filter, editor and scroll position.
+    fn observe_work(&self, cx: &mut Context<Self>) {
+        cx.observe(&self.reactions, |_, _, cx| cx.notify()).detach();
+        cx.observe(&self.boards, Self::work_changed).detach();
+        cx.observe(&self.notes, Self::work_changed).detach();
+        cx.observe(&self.schedules, Self::work_changed).detach();
+    }
+    fn work_changed<T: 'static>(&mut self, _: Entity<T>, cx: &mut Context<Self>) {
+        self.lookup.dirty = true;
+        cx.notify();
+    }
+
     fn offset(&self) -> f32 {
         t::RAIL_WIDTH
             + if self.server_list {

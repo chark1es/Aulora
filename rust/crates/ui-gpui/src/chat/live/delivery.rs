@@ -248,8 +248,9 @@ impl Shell {
 
     /// Shown beside the author name, where 01g keeps per-message metadata.
     pub(in crate::chat) fn live_status(&self, tab: Tab, index: usize) -> Option<Div> {
+        let colors = self.colors();
         let live = self.live.as_ref()?;
-        let muted = |text| Some(tiny(text).text_color(c(t::TEXT_MUTED)));
+        let muted = |text| Some(tiny(text).text_color(c(colors.text_muted)));
         match live.delivery(index) {
             Delivery::Sent => None,
             Delivery::Stalled => muted("Waiting for storage…"),
@@ -259,24 +260,25 @@ impl Shell {
             Delivery::Failed => Some(
                 row()
                     .gap_2()
-                    .child(tiny("Not sent").text_color(c(t::DANGER)))
+                    .child(tiny("Not sent").text_color(c(colors.danger)))
                     .child(self.retry_button(tab, index)),
             ),
         }
     }
 
     fn retry_button(&self, tab: Tab, index: usize) -> Control {
+        let colors = self.colors();
         let view = &self.views.timelines[&tab];
         let shell = view.shell.clone();
         let id = self.live.as_ref().unwrap().entries[index].id.clone();
-        control("retry", "Try again")
+        control(colors, "retry", "Try again")
             .stable(format!("{}.Try again", view.rows[index].base))
             // 24 px target inside the 20 px name line (WCAG 2.5.8).
             .h(s(6))
             .my(-px(2.))
             .px_1()
-            .text_color(c(t::ACCENT_TEXT))
-            .hover(|x| x.bg(c(t::SURFACE_3)).text_color(c(t::TEXT)))
+            .text_color(c(colors.accent_text))
+            .hover(|x| x.bg(c(colors.surface_3)).text_color(c(colors.text)))
             .child(tiny("Try again").font_weight(weight(Weight::Semibold)))
             .on_click(move |_, w, cx| {
                 let _ = shell.update(cx, |shell, cx| shell.retry(&id, tab, w, cx));
@@ -285,6 +287,7 @@ impl Shell {
 
     /// Takes the fixture typing line's place: live mode has no typing signal.
     pub(in crate::chat) fn link_status(&self) -> Option<Div> {
+        let colors = self.colors();
         let live = self.live.as_ref()?;
         let link = live.link;
         let text = match link {
@@ -304,9 +307,9 @@ impl Shell {
                 .px_6()
                 .flex_none()
                 .gap_2()
-                .text_color(c(t::TEXT_MUTED))
-                .when(text == STORAGE_BLOCKED, |x| x.text_color(c(t::DANGER)))
-                .when(link.denied(), |x| x.child(icon("lock")))
+                .text_color(c(colors.text_muted))
+                .when(text == STORAGE_BLOCKED, |x| x.text_color(c(colors.danger)))
+                .when(link.denied(), |x| x.child(icon(colors, "lock")))
                 .child(tiny(text)),
         )
     }
