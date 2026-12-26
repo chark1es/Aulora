@@ -648,16 +648,8 @@ impl ChatController {
     fn refresh_matches(&self) {
         let Some(old) = self.matched() else { return };
         let ivars = self.ivars();
-        let mut matches = with_chat(|chat| {
-            // A matching draft hides the messages, so search without it.
-            let draft = chat.draft().to_owned();
-            chat.edit(String::new());
-            let hits = chat.search_hits(&ivars.query);
-            chat.edit(draft);
-            hits.into_iter()
-                .find(|hit| hit.conversation == ivars.index)?
-                .matches()
-        });
+        // `replace_sent` checked that this conversation is the open one.
+        let mut matches = with_chat(|chat| chat.selected_matches(&ivars.query));
         if let Some(matches) = &mut matches {
             while matches.current() > old && matches.position() > 1 {
                 matches.step(false);

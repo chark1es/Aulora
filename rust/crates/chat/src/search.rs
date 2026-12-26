@@ -93,17 +93,7 @@ impl Chat {
                 }
                 let title_matches = title.to_lowercase().contains(&query);
                 let messages = thread.history.messages();
-                let rows = messages
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, message)| {
-                        // A direct conversation already names the sender in its title.
-                        let sender = message.author != title
-                            && message.author.to_lowercase().contains(&query);
-                        (sender || message.body.to_lowercase().contains(&query)).then_some(index)
-                    })
-                    .collect();
-                if let Some(matches) = Matches::new(rows) {
+                if let Some(matches) = message_matches(messages, title, &query) {
                     let index = matches.current();
                     let message = &messages[index];
                     let body = matching_text(&message.body, &query).unwrap_or(&message.body);
@@ -126,6 +116,18 @@ impl Chat {
             .collect()
     }
 
+    /// Matching messages in the open conversation, even when its draft also
+    /// matches. A blank query matches none.
+    pub fn selected_matches(&self, query: &str) -> Option<Matches> {
+        let index = self.selected?;
+        let query = query.trim().to_lowercase();
+        if query.is_empty() {
+            return None;
+        }
+        let messages = self.threads[index].history.messages();
+        message_matches(messages, DIRECTORY[index].title, &query)
+    }
+
     pub fn preview(&self, index: usize) -> Option<String> {
         let thread = self.threads.get(index)?;
         if !thread.draft.trim().is_empty() {
@@ -137,6 +139,20 @@ impl Chat {
             message.unquoted(),
         ))
     }
+}
+
+/// The caller passes a lowercase query that isn't empty.
+fn message_matches(messages: &[Message], title: &str, query: &str) -> Option<Matches> {
+    let rows = messages
+        .iter()
+        .enumerate()
+        .filter_map(|(index, message)| {
+            // A direct conversation already names the sender in its title.
+            let sender = message.author != title && message.author.to_lowercase().contains(query);
+            (sender || message.body.to_lowercase().contains(query)).then_some(index)
+        })
+        .collect();
+    Matches::new(rows)
 }
 
 fn prefix(message: &Message, title: &str) -> &'static str {
@@ -274,6 +290,9 @@ mod tests {
             draft.preview.as_deref(),
             Some("Draft: Updated packing list")
         );
+        // The open conversation still finds its messages behind that draft.
+        let behind = chat.selected_matches("packing list").unwrap();
+        assert_eq!((behind.current(), behind.len()), (0, 1));
         chat.send();
         let newest = chat.search_hits("packing list").pop().unwrap();
         assert_eq!(newest.message, Some(chat.messages().len() - 1));
