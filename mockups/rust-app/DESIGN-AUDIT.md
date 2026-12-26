@@ -1994,3 +1994,16 @@ shows “Message” and keeps the conversation name for screen readers.
 On phones the conversation list shows a draft or the latest message.
 A direct message from the person named in the title omits the repeated
 author. Each screen explains offline delivery once.
+
+## Editing offline messages, 26 December 2026
+
+The native previews offer Edit only on messages sent locally. The sample
+history includes messages from the preview user's own character, so the
+author's name alone cannot determine which rows show Edit. Save changes
+the existing row. Cancel leaves its text alone. Both keep the ordinary
+draft and any pending reply separate from the edit.
+
+Existing quotes keep the excerpt they captured. To check this, start a
+reply to a local message, type a draft, then edit the original. Check the
+updated message, the original excerpt in the reply preview and the draft
+before sending. Repeat with Cancel and with a blank replacement.

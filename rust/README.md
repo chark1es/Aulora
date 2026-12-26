@@ -50,8 +50,8 @@ Use `--timings` on a build to see which dependencies take time.
   windows have no known stacking order, use Jump.
   Up to eight windows share themes, committed drafts and locally sent
   messages per server. Each has its own focus, history and scroll positions.
-  Moving a tab to another window carries its reply target, unfinished cards,
-  new note entries and calendar or meeting form in memory.
+  Moving a tab to another window carries its reply target, unfinished message
+  edits, unfinished cards, new note entries and calendar or meeting form in memory.
   **Quit Aulora** in Jump reopens all remaining windows on the next launch.
   Closing an individual window removes it from that set. Closing the last
   window saves it. Windows reopen at their last normal size and position,
@@ -72,6 +72,12 @@ Use `--timings` on a build to see which dependencies take time.
   choose a farther endpoint. Home, End and deletion follow text order.
   In offline mode, open a sample channel or direct message, type a message and
   press Enter or Send. Hover or tab to a message to reply or copy it.
+  Choose the pencil on a message you sent locally. You can change the
+  quote separately or clear it to remove it. Enter saves and Escape
+  cancels while you're editing. Your draft and pending reply stay in the
+  composer. Saving updates the message across windows on the same server.
+  If another window changed it first, copy your edit before cancelling
+  and reopening the message.
   Reply shows a preview above the draft. Cancel keeps the text. Sending
   adds the quote. In the short conversations, Shift+Tab from the composer
   reaches the last visible message’s actions. Use Up, Down, Page Up,
@@ -96,12 +102,16 @@ Use `--timings` on a build to see which dependencies take time.
 
 Both phone apps follow the system theme. Search filters the directory as you
 type. A matching draft takes priority. Otherwise the row previews the newest
-message matching the text or sender. Tap to scroll to that message and highlight
-it until you send or go back. When several messages match, use the arrows to
-step through them. Title-only matches open at the latest message. Long-press a
-message to copy it on Android or choose Copy from the context menu on iOS.
+message matching the text or sender. Tap to scroll to that message and
+highlight it. When several messages match, use the arrows to step through
+them. Title-only matches open at the latest message. On Android, long-press
+to copy a message or tap Edit beside a local send. On iOS, touch and hold
+for Copy and, on a local send, Edit. Saving an edit updates the matches on
+iOS and ends highlighting on Android. Go back to see updated search results.
 Tap a message to reply. Each conversation keeps its pending quote until
-you send or cancel it. Cancel keeps your text. When backgrounded, the
+you send or cancel it. Cancel keeps your text. You can edit messages you
+sent on this device. Quotes already copied into replies keep the wording
+they had when you started the reply. When backgrounded, the
 previews save drafts, pending quotes, the selected chat and recent local
 messages in app-private storage. They discard the search text. The app can
 read both earlier cache versions. Older builds cannot read this new format.
