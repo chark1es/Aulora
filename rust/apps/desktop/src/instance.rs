@@ -83,7 +83,8 @@ impl Handed {
 }
 
 impl Waiting {
-    fn is_taken(self, patience: Duration) -> bool {
+    /// Waits for the answer. After a no, the other app never takes it.
+    fn taken_within(self, patience: Duration) -> bool {
         match self.taken.recv_timeout(patience) {
             Ok(()) => true,
             Err(mpsc::RecvTimeoutError::Disconnected) => false,
@@ -262,7 +263,7 @@ fn receive(mut stream: TcpStream, token: &str, events: &Sender<Handed>) -> io::R
     thread::Builder::new()
         .name("instance-answer".into())
         .spawn(move || {
-            if waiting.is_taken(BUSY) {
+            if waiting.taken_within(BUSY) {
                 // The sender can have been stopped since.
                 let _ = stream.write_all(b"ok\n");
             }
@@ -525,14 +526,14 @@ mod tests {
     fn a_link_is_opened_by_one_of_the_two() {
         let (taken, waiting) = handed(Event::Show, None);
         assert_eq!(taken.take(), Some(Event::Show));
-        assert!(waiting.is_taken(Duration::ZERO));
+        assert!(waiting.taken_within(Duration::ZERO));
         // Whoever gave up opens it, so the app must not, however late.
         let (late, waiting) = handed(Event::Show, None);
-        assert!(!waiting.is_taken(Duration::ZERO));
+        assert!(!waiting.taken_within(Duration::ZERO));
         assert_eq!(late.take(), None);
         let (dropped, waiting) = handed(Event::Show, None);
         drop(dropped);
-        assert!(!waiting.is_taken(BUSY));
+        assert!(!waiting.taken_within(BUSY));
     }
 
     #[test]
