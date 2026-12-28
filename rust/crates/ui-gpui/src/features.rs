@@ -123,6 +123,16 @@ pub trait Screen: 'static {
         self.draft(cx).is_some_and(|draft| !draft.trim().is_empty())
     }
 
+    /// What was open beside the object itself, and which part had the keyboard, in a word of the
+    /// screen's own. `focus` is what had it when the window closed to the tray. Nothing if a new
+    /// screen is the same by itself.
+    fn part(&self, _focus: Option<&FocusHandle>, _cx: &App) -> Option<String> {
+        None
+    }
+    /// Goes on from [`Self::part`] of the screen that this one takes the place of. It can be
+    /// called before there is anything in it.
+    fn come_back(&self, _part: &str, _cx: &mut App) {}
+
     /// Opens the screen's own Find. False leaves Mod+F without an effect.
     fn find(&self, _w: &mut Window, _cx: &mut App) -> bool {
         false
