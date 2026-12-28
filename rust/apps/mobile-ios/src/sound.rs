@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::ptr::{NonNull, null_mut};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-use aulora_media::audio;
+use aulora_media::audio::{self, Cue};
 use aulora_screens::calling::Sound;
 use aulora_ui_uikit::turn;
 use block2::RcBlock;
@@ -89,30 +89,22 @@ impl Bell {
     pub fn ring() -> Self {
         // iOS leaves it out where someone has turned vibrations off.
         AudioServicesPlaySystemSound(VIBRATION);
-        let data = NSData::with_bytes(&ringtone());
-        // SAFETY: the classes' own methods, with the types that they expect, on the main thread.
-        // Without a player, iOS returns nil, and the card is there without a sound.
-        let player = unsafe {
+        // SAFETY: the classes' own methods, with the types that they expect.
+        unsafe {
             let session: Retained<AnyObject> = msg_send![class!(AVAudioSession), sharedInstance];
             let _: Bool = msg_send![
                 &*session,
                 setCategory: AVAudioSessionCategoryAmbient,
                 error: null_mut::<*mut NSError>(),
             ];
-            let empty: Allocated<AnyObject> = msg_send![class!(AVAudioPlayer), alloc];
-            let player: Option<Retained<AnyObject>> = msg_send![
-                empty,
-                initWithData: &*data,
-                error: null_mut::<*mut NSError>(),
-            ];
-            if let Some(player) = &player {
-                // Again and again.
-                let () = msg_send![&**player, setNumberOfLoops: -1_isize];
-                let _: Bool = msg_send![&**player, play];
-            }
-            player
-        };
-        Self(player)
+        }
+        let count = u64::from(RATE * TENTHS / 10);
+        // Again and again.
+        Self(player(
+            (0..count).map(|at| audio::ringtone(at, RATE)),
+            1.,
+            -1,
+        ))
     }
 }
 
@@ -127,11 +119,48 @@ impl Drop for Bell {
     }
 }
 
-/// The ringtone once, as a WAV file with one channel of 16 bits.
-fn ringtone() -> Vec<u8> {
-    let count = RATE * TENTHS / 10;
-    let size = count * 2;
-    let mut wav = Vec::with_capacity(44 + size as usize);
+thread_local! {
+    /// What plays the last short sound. It would end with its player.
+    static CUE: RefCell<Option<Retained<AnyObject>>> = const { RefCell::new(None) };
+}
+
+/// Plays a short sound of a call, into what the call has set up. `volume` is up to 100.
+pub fn play(cue: Cue, volume: u8) {
+    let samples = (0..).map_while(|at| cue.sample(at, RATE));
+    CUE.set(player(samples, f32::from(volume.min(100)) / 100., 0));
+}
+
+/// Plays these samples now, and `again` more times, or until it is stopped with -1. Without a
+/// player from iOS, there is no sound.
+fn player(
+    samples: impl Iterator<Item = f32>,
+    volume: f32,
+    again: isize,
+) -> Option<Retained<AnyObject>> {
+    let data = NSData::with_bytes(&wav(samples));
+    // SAFETY: the class's own methods, with the types that they expect, on the main thread.
+    unsafe {
+        let empty: Allocated<AnyObject> = msg_send![class!(AVAudioPlayer), alloc];
+        let player: Option<Retained<AnyObject>> = msg_send![
+            empty,
+            initWithData: &*data,
+            error: null_mut::<*mut NSError>(),
+        ];
+        let player = player?;
+        let () = msg_send![&*player, setVolume: volume];
+        let () = msg_send![&*player, setNumberOfLoops: again];
+        let _: Bool = msg_send![&*player, play];
+        Some(player)
+    }
+}
+
+/// A WAV file with one channel of 16 bits.
+fn wav(samples: impl Iterator<Item = f32>) -> Vec<u8> {
+    let samples: Vec<u8> = samples
+        .flat_map(|sample| ((sample * f32::from(i16::MAX)) as i16).to_le_bytes())
+        .collect();
+    let size = samples.len() as u32;
+    let mut wav = Vec::with_capacity(44 + samples.len());
     wav.extend(b"RIFF");
     wav.extend((36 + size).to_le_bytes());
     wav.extend(b"WAVEfmt ");
@@ -145,10 +174,7 @@ fn ringtone() -> Vec<u8> {
     wav.extend(16_u16.to_le_bytes());
     wav.extend(b"data");
     wav.extend(size.to_le_bytes());
-    for at in 0..count {
-        let sample = audio::ringtone(at.into(), RATE) * f32::from(i16::MAX);
-        wav.extend((sample as i16).to_le_bytes());
-    }
+    wav.extend(samples);
     wav
 }
 

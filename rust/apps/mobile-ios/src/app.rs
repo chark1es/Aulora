@@ -1314,6 +1314,10 @@ impl App {
                     sound::ask(microphone);
                     continue;
                 }
+                Hint::Cue(cue, volume) => {
+                    sound::play(cue, volume);
+                    continue;
+                }
                 Hint::Tick => {
                     let mtm = window.window().mtm();
                     UISelectionFeedbackGenerator::new(mtm).selectionChanged();

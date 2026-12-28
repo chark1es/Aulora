@@ -12,6 +12,8 @@ use aulora_api::{
 };
 use aulora_calls::{Calls, MakeHosts, Service, words};
 use aulora_client_calls::stage::{Kind, Stage, Tile};
+/// A short sound in a call, which the app computes and plays.
+pub use aulora_media::audio::Cue;
 use aulora_media::{
     control::{CallKind, JoinTarget},
     engine::{CallView, Command, Engine, ParticipantView, Phase, TileKey},
@@ -67,15 +69,6 @@ pub struct Ringing {
     /// into another call.
     pub makes_sound: bool,
     pub buttons: Vec<Button>,
-}
-
-/// A short sound in a call.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Cue {
-    Joined,
-    Left,
-    /// This person is in the call now.
-    Connected,
 }
 
 /// What someone chose in a notice, until the calls of that account are here.
