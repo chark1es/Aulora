@@ -1,0 +1,295 @@
+//! The model behind the screens, with an account whose server is the test.
+
+use std::{fs, path::PathBuf};
+
+use aulora_api::{
+    attachments::PART,
+    files::{FilePlace, Shelf},
+};
+use aulora_drive::{Change, Fresh, Say, Take};
+use aulora_feature::{
+    Access, account,
+    fixtures::{Played, SERVER, id},
+};
+use gpui::{Context, Entity, TestAppContext};
+use serde_json::{Value, json};
+
+use crate::{
+    adding::Adding,
+    model::{Files, Heard, files},
+};
+
+struct Stage {
+    server: Entity<Played>,
+    access: Access,
+    files: Entity<Files>,
+}
+
+fn file(name: &str) -> Value {
+    json!({
+        "id": name, "name": format!("{name}.txt"), "format": "text",
+        "place": {"kind": "private"}, "owner": "mira", "people": [],
+        "revision": 1, "size": 3, "savedBy": "mira", "savedAt": 100, "createdAt": 1,
+        "canEdit": true, "canManage": true, "conflicts": 0, "lost": false, "deletedAt": null,
+    })
+}
+
+impl Stage {
+    fn new(cx: &mut TestAppContext) -> Self {
+        let server = cx.update(Played::start);
+        cx.run_until_parked();
+        let access = cx.update(|cx| account(SERVER, cx).unwrap());
+        let files = cx.update(|cx| files(&access, cx));
+        cx.run_until_parked();
+        Self {
+            server,
+            access,
+            files,
+        }
+    }
+
+    fn play(&self, cx: &mut TestAppContext, act: impl FnOnce(&mut Played, &mut Context<Played>)) {
+        self.server.update(cx, act);
+        cx.run_until_parked();
+    }
+
+    fn open_mine(&self, cx: &mut TestAppContext) {
+        self.files.update(cx, |files, cx| {
+            files.call(cx, |drive, now| drive.open_list(&Shelf::Mine, now));
+        });
+        cx.run_until_parked();
+    }
+
+    fn names(&self, cx: &mut TestAppContext) -> Vec<String> {
+        self.files.read_with(cx, |files, cx| {
+            let list = files.drive(cx).and_then(|drive| drive.list(&Shelf::Mine));
+            let files = list.map(|list| list.files()).unwrap_or_default();
+            files.iter().map(|file| file.id.to_string()).collect()
+        })
+    }
+}
+
+#[gpui::test]
+fn files_opened_after_the_connection_know_that_it_is_there(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let online = |cx: &mut TestAppContext| {
+        stage.files.read_with(cx, |files, cx| {
+            files.drive(cx).is_some_and(|drive| drive.is_online())
+        })
+    };
+    assert!(online(cx));
+    stage.play(cx, Played::cut);
+    assert!(!online(cx));
+    stage.play(cx, Played::reconnect);
+    assert!(online(cx));
+}
+
+#[gpui::test]
+fn all_tabs_share_the_files_of_an_account(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let again = cx.update(|cx| files(&stage.access, cx));
+    assert_eq!(again.entity_id(), stage.files.entity_id());
+    stage.open_mine(cx);
+    let page = json!({"files": [file("a")], "next": null});
+    stage.play(cx, |server, cx| {
+        server.snapshot("files:user:mira", 1, page, cx);
+    });
+    assert_eq!(stage.names(cx), ["a"]);
+    // Offline it stays, and says how old it is.
+    stage.play(cx, Played::cut);
+    stage.files.read_with(cx, |files, cx| {
+        let list = files.drive(cx).unwrap().list(&Shelf::Mine).unwrap();
+        assert!(matches!(list.fresh(), Fresh::Old(_)));
+    });
+    // Nothing of it is left once nobody is signed in.
+    stage.play(cx, Played::sign_out);
+    assert!(stage.names(cx).is_empty());
+}
+
+#[gpui::test]
+fn a_refusal_reaches_the_view(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    stage.open_mine(cx);
+    let page = json!({"files": [file("a")], "next": null});
+    stage.play(cx, |server, cx| {
+        server.snapshot("files:user:mira", 1, page, cx);
+    });
+    let heard = std::rc::Rc::new(std::cell::RefCell::new(vec![]));
+    let writes = heard.clone();
+    let _hears = cx.update(|cx| {
+        cx.subscribe(&stage.files, move |_, heard: &Heard, _| {
+            writes.borrow_mut().push(heard.0.clone());
+        })
+    });
+    let act = stage.files.update(cx, |files, cx| {
+        files.with(cx, |drive, now| drive.change(&id("a"), Change::Delete, now))
+    });
+    cx.run_until_parked();
+    let why = aulora_feature::fixtures::refusal(aulora_api::Code::Denied, "Not yours.");
+    stage.play(cx, |server, cx| server.failed("files.delete", why, cx));
+    let said = Say::Acted {
+        act: act.unwrap(),
+        result: Err("Not yours.".into()),
+    };
+    assert!(heard.borrow().contains(&said));
+    assert_eq!(stage.names(cx), ["a"]);
+}
+
+/// A folder of its own on this computer, which goes with the test.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new(name: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("aulora-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    fn file(&self, name: &str, bytes: &[u8]) -> PathBuf {
+        let path = self.0.join(name);
+        fs::write(&path, bytes).unwrap();
+        path
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+const PLACE: &[u8] = b"the boat house";
+
+/// A picture of one white point, whose camera wrote something into it.
+fn photo() -> Vec<u8> {
+    let mut all = b"\x89PNG\r\n\x1a\n".to_vec();
+    let notes = [b"MM\0*".as_slice(), PLACE].concat();
+    for (name, body) in [
+        (b"IHDR", b"\0\0\0\x01\0\0\0\x01\x08\0\0\0\0".to_vec()),
+        (b"eXIf", notes),
+        (
+            b"IDAT",
+            b"\x78\x01\x01\x02\0\xfd\xff\0\xff\x01\x01\x01\0".to_vec(),
+        ),
+        (b"IEND", vec![]),
+    ] {
+        all.extend((body.len() as u32).to_be_bytes());
+        all.extend(name);
+        all.extend(body);
+        // Nobody who takes notes out looks at the checksum.
+        all.extend([0; 4]);
+    }
+    all
+}
+
+impl Stage {
+    async fn add(
+        &self,
+        paths: Vec<PathBuf>,
+        place: FilePlace,
+        cx: &mut TestAppContext,
+    ) -> Option<Adding> {
+        let files = self.files.clone();
+        let adds = files.update(cx, |files, cx| files.add(paths, place, vec![], cx));
+        cx.run_until_parked();
+        adds.await
+    }
+
+    fn answer(&self, mut adding: Adding, take: Take, cx: &mut TestAppContext) -> Option<Adding> {
+        adding.answer(take);
+        let files = self.files.clone();
+        let left = files.update(cx, |files, cx| files.send(adding, cx));
+        cx.run_until_parked();
+        left
+    }
+
+    /// What is on its way, with its size.
+    fn uploads(&self, cx: &mut TestAppContext) -> Vec<(String, u64)> {
+        self.files.read_with(cx, |files, cx| {
+            let all = files.drive(cx).unwrap().uploads();
+            all.into_iter().map(|one| (one.name, one.size)).collect()
+        })
+    }
+
+    /// The server takes the next file and gets its only part.
+    fn sent(&self, cx: &mut TestAppContext) -> Vec<u8> {
+        let started = json!({"id": "up", "partSize": PART, "parts": 1});
+        self.play(cx, |server, cx| {
+            server.done("attachments.start", started, cx)
+        });
+        self.server.update(cx, Played::take_part)
+    }
+}
+
+fn channel() -> FilePlace {
+    FilePlace::Channel(id("general"))
+}
+
+#[gpui::test]
+async fn nothing_leaves_before_someone_says_whether_others_may_see_the_place(
+    cx: &mut TestAppContext,
+) {
+    let (stage, folder) = (Stage::new(cx), Folder::new("asks"));
+    let paths = vec![
+        folder.file("lake.png", &photo()),
+        folder.file("words.txt", b"tiles"),
+    ];
+    let asks = stage.add(paths, channel(), cx).await.unwrap();
+    assert!(stage.uploads(cx).is_empty());
+    stage.server.read_with(cx, |server, _| {
+        assert!(server.left("attachments.start").is_empty());
+    });
+    assert!(stage.answer(asks, Take::Clean, cx).is_none());
+    let uploads = stage.uploads(cx);
+    let names: Vec<&str> = uploads.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["lake.png", "words.txt"]);
+    assert!(uploads[0].1 < photo().len() as u64);
+    assert_eq!(uploads[1].1, 5);
+    // On this computer it still says so.
+    assert_eq!(fs::read(folder.0.join("lake.png")).unwrap(), photo());
+}
+
+/// What the server gets of the picture after this answer, and whether it says the place.
+async fn sends(take: Take, cx: &mut TestAppContext) -> (Vec<u8>, bool) {
+    let (stage, folder) = (Stage::new(cx), Folder::new(&format!("{take:?}")));
+    let paths = vec![folder.file("lake.png", &photo())];
+    let asks = stage.add(paths, channel(), cx).await.unwrap();
+    assert!(stage.answer(asks, take, cx).is_none());
+    let sent = stage.sent(cx);
+    let says = sent.windows(PLACE.len()).any(|part| part == PLACE);
+    (sent, says)
+}
+
+#[gpui::test]
+async fn a_cleaned_picture_leaves_without_its_place(cx: &mut TestAppContext) {
+    let (sent, says) = sends(Take::Clean, cx).await;
+    assert!(!says && sent.starts_with(b"\x89PNG") && sent.len() < photo().len());
+}
+
+#[gpui::test]
+async fn a_picture_leaves_as_it_is_if_someone_wants_that(cx: &mut TestAppContext) {
+    let (sent, says) = sends(Take::AsItIs, cx).await;
+    assert!(says && sent == photo());
+}
+
+#[gpui::test]
+async fn ones_own_files_are_added_without_a_question(cx: &mut TestAppContext) {
+    let (stage, folder) = (Stage::new(cx), Folder::new("own"));
+    let paths = vec![folder.file("lake.png", &photo())];
+    assert!(stage.add(paths, FilePlace::Private, cx).await.is_none());
+    assert_eq!(stage.sent(cx), photo());
+}
+
+#[gpui::test]
+async fn a_picture_that_cannot_be_cleaned_can_stay_out(cx: &mut TestAppContext) {
+    let (stage, folder) = (Stage::new(cx), Folder::new("damaged"));
+    let paths = vec![
+        folder.file("cut.png", &photo()[..40]),
+        folder.file("words.txt", b"tiles"),
+    ];
+    let asks = stage.add(paths, channel(), cx).await.unwrap();
+    assert!(stage.uploads(cx).is_empty());
+    assert!(stage.answer(asks, Take::Leave, cx).is_none());
+    assert_eq!(stage.uploads(cx), [("words.txt".to_owned(), 5)]);
+}
