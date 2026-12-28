@@ -81,7 +81,8 @@ impl Day {
         let root = self.view().expect("viewDidLoad has a view");
         root.setBackgroundColor(Some(&color(|p| p.surface_1)));
         let calendar = &self.ivars().calendar;
-        calendar.setTintColor(Some(&color(|p| p.accent)));
+        // SAFETY: a plain setter, and a view takes any color.
+        unsafe { calendar.setTintColor(Some(&color(|p| p.accent))) };
         calendar.setTranslatesAutoresizingMaskIntoConstraints(false);
         root.addSubview(calendar);
         let (safe, edge) = (root.safeAreaLayoutGuide(), f64::from(tokens::space(4)));
