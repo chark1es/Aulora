@@ -1,57 +1,8 @@
 name: Rust Android spike
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "rust/apps/mobile-android/**"
-      # The server, which the app signs in to on the emulator.
-      - "rust/backend/**"
-      - "rust/apps/mobile-ios/device/act.mjs"
-      - "rust/apps/mobile-ios/device/sections.mjs"
-      - "rust/web/tests/real/stage.mjs"
-      - "rust/crates/account/**"
-      - "rust/crates/api/**"
-      - "rust/crates/api-client/**"
-      - "rust/crates/bridge-generator/**"
-      - "rust/crates/chat/**"
-      - "rust/crates/client-chat/**"
-      - "rust/crates/client-files/**"
-      - "rust/crates/conversation/**"
-      - "rust/crates/screens/**"
-      - "rust/crates/storage/**"
-      - "rust/crates/tokens/**"
-      - "rust/crates/ui-android/**"
-      - "rust/crates/ui-gpui/assets/fonts/**"
-      - "rust/Cargo.lock"
-      - "rust/Cargo.toml"
-      - "rust/rust-toolchain.toml"
-      - ".github/workflows/rust-android.yml"
-  pull_request:
-    paths:
-      - "rust/apps/mobile-android/**"
-      # The server, which the app signs in to on the emulator.
-      - "rust/backend/**"
-      - "rust/apps/mobile-ios/device/act.mjs"
-      - "rust/apps/mobile-ios/device/sections.mjs"
-      - "rust/web/tests/real/stage.mjs"
-      - "rust/crates/account/**"
-      - "rust/crates/api/**"
-      - "rust/crates/api-client/**"
-      - "rust/crates/bridge-generator/**"
-      - "rust/crates/chat/**"
-      - "rust/crates/client-chat/**"
-      - "rust/crates/client-files/**"
-      - "rust/crates/conversation/**"
-      - "rust/crates/screens/**"
-      - "rust/crates/storage/**"
-      - "rust/crates/tokens/**"
-      - "rust/crates/ui-android/**"
-      - "rust/crates/ui-gpui/assets/fonts/**"
-      - "rust/Cargo.lock"
-      - "rust/Cargo.toml"
-      - "rust/rust-toolchain.toml"
-      - ".github/workflows/rust-android.yml"
+  # rust-tests.yml calls it, by a label or at night.
+  workflow_call:
   workflow_dispatch:
     inputs:
       faults:
@@ -231,7 +182,7 @@ jobs:
       - run: cargo build --locked -p aulora-backend --bin aulora
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: server
+          name: android-server
           path: rust/target/debug/aulora
           if-no-files-found: error
           retention-days: 7
@@ -274,7 +225,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: matrix.suite != 'trial'
         with:
-          name: server
+          name: android-server
           path: rust/target/server
       - name: Install the emulator
         run: |

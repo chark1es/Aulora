@@ -3,19 +3,12 @@ name: Rust import
 # Moves a synthetic 1.x export with 2 GiB of files, and says how fast that is and how much
 # memory it takes. rust-shell.yml tests everything else about the import.
 on:
-  pull_request:
-    paths:
-      - "rust/backend/src/import/**"
-      - "rust/backend/src/attachments/import*.rs"
-      - "rust/backend/src/attachments/drawing.rs"
-      - "rust/backend/src/attachments/storage.rs"
-      - "rust/backend/tests/import/**"
-      - "rust/crates/crypto/src/**"
-      - ".github/workflows/rust-import.yml"
+  # rust-tests.yml calls it, by a label or at night.
+  workflow_call:
   workflow_dispatch:
 
 concurrency:
-  group: rust-import-${{ github.ref }}
+  group: rust-import-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:

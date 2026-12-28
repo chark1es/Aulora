@@ -1,19 +1,8 @@
 name: Rust legacy adapter
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "rust/crates/legacy/**"
-      - "rust/Cargo.lock"
-      - "packages/core/src/well-known.ts"
-      - ".github/workflows/rust-legacy.yml"
-  pull_request:
-    paths:
-      - "rust/crates/legacy/**"
-      - "rust/Cargo.lock"
-      - "packages/core/src/well-known.ts"
-      - ".github/workflows/rust-legacy.yml"
+  # rust-tests.yml calls it, by a label or at night.
+  workflow_call:
   workflow_dispatch:
 
 concurrency:

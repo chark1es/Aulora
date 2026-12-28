@@ -17,7 +17,8 @@ on:
         default: 0a54f22cc10a1f704ec06d5cb95f731da065c042
 
 concurrency:
-  group: rust-devices-${{ github.ref }}
+  # Another label on the pull request must not end it.
+  group: rust-devices-${{ github.event.action == 'labeled' && github.event.label.name != 'rust-devices' && github.run_id || github.ref }}
   cancel-in-progress: true
 
 permissions:

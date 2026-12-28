@@ -6,31 +6,12 @@ name: Rust iPhone app with calls
 # Macs are few, and rust-ios.yml checks the app without LiveKit. So this is only for what calls
 # are made of.
 on:
-  push:
-    branches: [main]
-    paths:
-      - "rust/apps/mobile-ios/Cargo.toml"
-      - "rust/apps/mobile-ios/src/app.rs"
-      - "rust/apps/mobile-ios/src/call.rs"
-      - "rust/apps/mobile-ios/src/sound.rs"
-      - "rust/crates/calls/**"
-      - "rust/crates/media/**"
-      - "rust/crates/person/**"
-      - ".github/workflows/rust-ios-calls.yml"
-  pull_request:
-    paths:
-      - "rust/apps/mobile-ios/Cargo.toml"
-      - "rust/apps/mobile-ios/src/app.rs"
-      - "rust/apps/mobile-ios/src/call.rs"
-      - "rust/apps/mobile-ios/src/sound.rs"
-      - "rust/crates/calls/**"
-      - "rust/crates/media/**"
-      - "rust/crates/person/**"
-      - ".github/workflows/rust-ios-calls.yml"
+  # rust-tests.yml calls it, by a label or at night.
+  workflow_call:
   workflow_dispatch:
 
 concurrency:
-  group: rust-ios-calls-${{ github.ref }}
+  group: rust-ios-calls-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
