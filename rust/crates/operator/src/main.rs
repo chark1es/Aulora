@@ -405,3 +405,41 @@ fn update_now(updater: &Updater, folder: &Folder, args: &Args) -> anyhow::Result
     }
     updater.install()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(words: &[&str]) -> anyhow::Result<Args> {
+        Args::parse(words.iter().map(|word| (*word).to_owned()))
+    }
+
+    #[test]
+    fn a_value_that_looks_like_an_option_stays_a_value() {
+        let given = parse(&[
+            "install",
+            "--set",
+            "SMTP_PASSWORD=--synthetic",
+            "--set=TURN_SECRET=--yes",
+            "--local-images",
+            "--synthetic",
+        ])
+        .unwrap();
+        let options = given.options().unwrap();
+        assert_eq!(options.answers.get("SMTP_PASSWORD"), Some("--synthetic"));
+        assert_eq!(options.answers.get("TURN_SECRET"), Some("--yes"));
+        assert_eq!(options.local_images.as_deref(), Some("--synthetic"));
+        assert!(!options.unattended);
+        // These words go on to a program in a container, which would read an option.
+        for command in [
+            &["test-mail"][..],
+            &["restore"],
+            &["backup", "fetch"],
+            &["import"],
+        ] {
+            for word in ["--synthetic", "-x", "-"] {
+                assert!(parse(&[command, &[word]].concat()).is_err(), "{word}");
+            }
+        }
+    }
+}

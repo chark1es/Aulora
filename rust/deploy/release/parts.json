@@ -1,0 +1,49 @@
+{
+  "desktop": {
+    "ready": false,
+    "workflow": "rust-release-desktop.yml",
+    "files": [
+      "Aulora_{version}_darwin-aarch64.dmg",
+      "Aulora_{version}_darwin-aarch64.app.tar.gz",
+      "Aulora_{version}_darwin-aarch64.app.tar.gz.sig",
+      "Aulora_{version}_darwin-x86_64.dmg",
+      "Aulora_{version}_darwin-x86_64.app.tar.gz",
+      "Aulora_{version}_darwin-x86_64.app.tar.gz.sig",
+      "Aulora_{version}_x64-setup.exe",
+      "Aulora_{version}_x64-setup.exe.sig",
+      "Aulora_{version}_amd64.AppImage",
+      "Aulora_{version}_amd64.AppImage.sig",
+      "Aulora_{version}_amd64.deb",
+      "Aulora_{version}_amd64.deb.sig"
+    ],
+    "updates": {
+      "darwin-aarch64": "Aulora_{version}_darwin-aarch64.app.tar.gz",
+      "darwin-x86_64": "Aulora_{version}_darwin-x86_64.app.tar.gz",
+      "windows-x86_64": "Aulora_{version}_x64-setup.exe",
+      "linux-x86_64": "Aulora_{version}_amd64.AppImage",
+      "linux-x86_64-deb": "Aulora_{version}_amd64.deb"
+    },
+    "downloads": {
+      "Mac with an Apple chip": "Aulora_{version}_darwin-aarch64.dmg",
+      "Mac with an Intel chip": "Aulora_{version}_darwin-x86_64.dmg",
+      "Windows": "Aulora_{version}_x64-setup.exe",
+      "Linux (AppImage)": "Aulora_{version}_amd64.AppImage",
+      "Debian and Ubuntu": "Aulora_{version}_amd64.deb"
+    }
+  },
+  "android": {
+    "ready": false,
+    "workflow": "rust-release-android.yml",
+    "files": ["Aulora_{version}_android.apk", "Aulora_{version}_android.aab"]
+  },
+  "ios": {
+    "ready": false,
+    "workflow": "rust-release-ios.yml",
+    "files": ["Aulora_{version}_ios.ipa"]
+  },
+  "web": {
+    "ready": false,
+    "workflow": null,
+    "files": []
+  }
+}
