@@ -14,7 +14,7 @@ mod permissions;
 mod picker;
 mod roles;
 mod text;
-pub use admin::{Admin, administration, places_with};
+pub use admin::{Admin, administration, pages, places_with};
 pub use channels::{ChannelPeople, ChannelSettings, NewChannel};
 pub use join::Invitation;
 pub use model::{Standing, Workspace, chat_stream, workspace};

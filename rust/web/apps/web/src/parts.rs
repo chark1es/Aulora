@@ -59,11 +59,17 @@ part!(
     feature!(aulora_web_workspace::Invitation)
 );
 pub const ADMINISTRATION: aulora_web_workspace::Admin = aulora_web_workspace::Admin {
+    pages: ADMIN,
     server: SERVER,
     bots: BOTS,
     bot: BOT,
 };
-part!(admin, draw_admin, ADMIN, feature!(ADMINISTRATION));
+part!(admin, draw_admin, ADMIN, |shell, place| {
+    place.map_or_else(
+        || ().into_any(),
+        |place| aulora_web_workspace::pages(shell, place),
+    )
+});
 part!(server, draw_server, SERVER, |shell, place| {
     place.map_or_else(
         || ().into_any(),

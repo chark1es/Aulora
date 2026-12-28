@@ -16,7 +16,7 @@ fn features() -> Vec<Box<dyn View>> {
         Box::new(Later(aulora_web_workspace::Invitation, parts::INVITATION)),
         Box::new(Later(aulora_web_identity::Preferences, parts::PREFERENCES)),
         Box::new(Later(aulora_web_identity::Recovery, parts::RECOVERY)),
-        Box::new(Later(parts::ADMINISTRATION, parts::ADMIN)),
+        Box::new(parts::ADMINISTRATION),
     ]
 }
 
