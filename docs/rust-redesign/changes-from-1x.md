@@ -383,7 +383,7 @@ Also new: every emoji of Unicode with a search, skin tones and the last used one
 | A private note had no limit on the server. | New ones have at most 10,000 characters. Imported ones stay. | Nobody. The apps stopped at 1,000. | Nothing |
 | One person had one device for each push address. | Each session has one. Signing out, or someone else signing in on that device, ends its wakes. | People who share a browser | Nothing |
 
-Message alignment (D03) is still kept on the device and needs nothing from the server.
+Message alignment (D03) is still kept in the browser and needs nothing from the server. The desktop app doesn't have it yet.
 
 ## Board
 

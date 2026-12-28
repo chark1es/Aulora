@@ -13,7 +13,7 @@ use aulora_api::{
         CardSummary, ColumnOrder, Comment, CommentPage,
     },
 };
-use aulora_storage::{Change, Collection, DraftSave, Edge, Event, Record, Result, Store};
+use aulora_storage::{Change, Collection, DraftSave, Edge, Error, Event, Record, Result, Store};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{LIST, board_stream, card::FileInfo};
@@ -351,6 +351,34 @@ fn read(store: &Store, stream: &str) -> Option<Kept<Vec<Piece>>> {
         at: parse(&at)?,
         what,
     })
+}
+
+/// Whether this device has texts of boards or cards that nobody has saved, also if nobody has
+/// looked at a board since the start. New cards and comments that wait in the outbox aren't
+/// among them. Ask before all of it is deleted. Can wait for the disk.
+///
+/// # Errors
+///
+/// The store can't be read, or not all of it. Then there can be some.
+pub fn has_unsaved(store: &Store) -> Result<bool> {
+    let places = store.draft(LIST, PLACES)?.text;
+    if places.is_empty() {
+        return Ok(false);
+    }
+    let places: BTreeSet<(Id, Words)> =
+        serde_json::from_str(&places).map_err(|_| Error::Damaged("the places of texts"))?;
+    let mut trouble = None;
+    for (board, of) in places {
+        match store.draft(&board_stream(&board), &of.slot()) {
+            Ok(draft) if draft.text.is_empty() => {}
+            Ok(_) => return Ok(true),
+            // The store itself could be read. So access to this board has ended, and what is
+            // left of it is being erased.
+            Err(Error::Denied) => {}
+            Err(error) => trouble = Some(error),
+        }
+    }
+    trouble.map_or(Ok(false), Err)
 }
 
 /// Lives beside the store of one account.

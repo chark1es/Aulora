@@ -10,7 +10,7 @@ use aulora_api::{
     attachments::{PART, Variant},
 };
 use aulora_conversation::About;
-use aulora_media_kind::{Kind, Refused, kind};
+use aulora_media_kind::{Kind, Refused, look_at};
 
 use crate::{
     Client, Pane,
@@ -35,13 +35,12 @@ impl Track {
     /// Looks at a file that has arrived, and gives it the ending that a player goes by. Away
     /// from the main thread. If no player gets it, it says why.
     pub(crate) fn of(path: PathBuf) -> Result<Self, String> {
-        let found = File::open(&path).and_then(|mut file| kind(&mut file));
-        let kind = match found {
-            Ok(Ok(kind)) => kind,
-            Ok(Err(Refused::Unknown)) => return Err(UNKNOWN.into()),
-            Ok(Err(Refused::Elsewhere)) => return Err(ELSEWHERE.into()),
-            Err(_) => return Err(UNREAD.into()),
-        };
+        let mut file = File::open(&path).map_err(|_| UNREAD)?;
+        let kind = look_at(&mut file).map_err(|refused| match refused {
+            Refused::Unknown => UNKNOWN,
+            Refused::Elsewhere => ELSEWHERE,
+            Refused::Unread => UNREAD,
+        })?;
         let named = path.with_extension(kind.ending);
         std::fs::rename(&path, &named).map_err(|_| UNREAD)?;
         Ok(Self { path: named, kind })

@@ -14,9 +14,10 @@ use aulora_api::{
     access::{Page, Permission, Permissions},
     attachments::{Attachment, Get, GetLimits, Limits},
     chat::{
-        Anchor, Archive, ArchivePage, ChannelSnapshot, Delete, Edit, GetThread, History, Locate,
-        Located, MarkRead, Mentions, Message, MessagesById, Pin, Pins, Quote, React, Reaction,
-        Reactors, Replies, SendMessage, Sent, ThreadView, Unread, UnreadCounts, Window,
+        Anchor, Archive, ArchivePage, ChannelSnapshot, Delete, Edit, FollowThread, GetThread,
+        History, Locate, Located, MarkRead, Mentions, Message, MessagesById, Pin, Pins, Quote,
+        React, Reaction, Reactors, Replies, SendMessage, Sent, ThreadView, Unread, UnreadCounts,
+        Window,
     },
     identity::{Device, Session, Sessions, path},
     people::PeopleById,
@@ -80,6 +81,8 @@ pub(crate) struct Review {
     /// The number of the last event of each stream.
     heads: BTreeMap<String, i64>,
     read: BTreeMap<Id, i64>,
+    /// The threads that someone doesn't follow any more.
+    left: BTreeSet<Id>,
 }
 
 fn id(text: &str) -> Id {
@@ -501,10 +504,11 @@ impl Review {
                 let GetThread { thread, from, .. } = args(given)?;
                 let root = self.get(&thread)?.clone();
                 let replies = self.window(&root.channel, Some(&thread), from);
+                let following = !self.left.contains(&thread);
                 wire(&ThreadView {
                     root,
                     replies,
-                    following: true,
+                    following,
                 })
             }
             Locate::NAME => {
@@ -725,6 +729,14 @@ impl Review {
                 let changed = self.change(&message, |own| react(own, emoji, on));
                 self.tell_message(changed, out);
             }
+            FollowThread::NAME => {
+                let FollowThread { thread, following } = args(given)?;
+                if following {
+                    self.left.remove(&thread);
+                } else {
+                    self.left.insert(thread);
+                }
+            }
             MarkRead::NAME => {
                 let MarkRead { channel, seq } = args(given)?;
                 let read = self.read.entry(channel.clone()).or_default();
@@ -777,6 +789,8 @@ impl Review {
         };
         self.messages.push(message.clone());
         self.tell_message(Some(message), out);
+        // Whoever writes in a thread follows it again.
+        self.left.retain(|left| send.thread.as_ref() != Some(left));
         let root = send.thread.and_then(|root| self.count_replies(&root));
         self.tell_message(root, out);
         Ok(sent)

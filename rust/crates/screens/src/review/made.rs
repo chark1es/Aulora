@@ -267,7 +267,7 @@ pub fn sound() -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aulora_media_kind::kind;
+    use aulora_media_kind::look_at;
     use std::io::Cursor;
 
     /// The checksum of PNG and ZIP files.
@@ -288,7 +288,7 @@ mod tests {
     fn the_film_is_the_one_that_a_player_has_shown() {
         let film = film();
         assert_eq!((film.len(), checksum(&film)), (FILM_SIZE, FILM_SUM));
-        let found = kind(&mut Cursor::new(film)).unwrap().unwrap();
+        let found = look_at(&mut Cursor::new(film)).unwrap();
         assert_eq!(
             (found.ending, found.words().as_str()),
             ("mp4", "H.264 video")
@@ -299,7 +299,7 @@ mod tests {
     #[test]
     fn the_sound_is_quiet_and_as_long_as_it_says() {
         let sound = sound();
-        let found = kind(&mut Cursor::new(&sound)).unwrap().unwrap();
+        let found = look_at(&mut Cursor::new(&sound)).unwrap();
         assert_eq!((found.ending, found.is_film), ("wav", false));
         assert_eq!(sound.len(), 44 + 2 * (SAMPLES * SECONDS) as usize);
         let samples = sound[44..].as_chunks::<2>().0;

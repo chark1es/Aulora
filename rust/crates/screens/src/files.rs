@@ -614,6 +614,17 @@ impl Client {
         vec![]
     }
 
+    /// The app has put this file where other apps find it, and `text` says where. If it is one
+    /// that this app doesn't show, its screen offers to open it in another one from now on, until
+    /// something else is saved. [`Hint::OpenSaved`] asks for that.
+    pub fn saved(&mut self, account: u64, what: &What, text: &str) {
+        self.saved = match what {
+            What::Message(file, Variant::Original) => Some((account, file.clone())),
+            _ => None,
+        };
+        self.tell(text);
+    }
+
     /// Says on whatever is open what became of saving a file, which only the app knows.
     pub fn inform(&mut self, text: &str) {
         self.tell(text);
@@ -691,8 +702,14 @@ impl Client {
         };
         let file = File::new(id, about);
         let plays = matches!(file.kind, Some(Kind::Video | Kind::Sound));
+        // Never by its name: a program can have any. Whoever wants such a file finds it where
+        // it was saved.
+        let is_known = matches!(file.kind, Some(Kind::Pdf | Kind::Video | Kind::Sound));
+        let saved = self.saved.as_ref();
+        let opens = is_known && saved.is_some_and(|(own, one)| (*own, one) == (account, id));
         let more = match file.kind {
             None | Some(Kind::Picture | Kind::Video | Kind::Sound) => None,
+            Some(_) if opens => None,
             Some(Kind::Pdf) => Some(OF_PDF),
             Some(_) => Some(OF_OTHERS),
         };
@@ -714,13 +731,19 @@ impl Client {
             }
             Some(Stage::There) | None => {}
         }
-        if file.kind.is_some() {
-            let save = Action::SaveFile(account, id.clone());
-            buttons.push(if plays {
-                Button::other(save, "Save")
-            } else {
-                Button::main(save, "Save")
-            });
+        let save = Action::SaveFile(account, id.clone());
+        let open = Action::OpenSaved(account, id.clone());
+        match (opens, plays) {
+            (true, true) => buttons.push(Button::other(open, "Open")),
+            (true, false) => buttons.push(Button::main(open, "Open")),
+            _ => {}
+        }
+        if opens {
+            buttons.push(Button::other(save, "Save again"));
+        } else if plays {
+            buttons.push(Button::other(save, "Save"));
+        } else if file.kind.is_some() {
+            buttons.push(Button::main(save, "Save"));
         }
         View {
             shape: Shape {

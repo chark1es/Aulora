@@ -312,6 +312,8 @@ pub struct Client {
     also: BTreeSet<Room>,
     /// The last message in view in each room.
     lasts: BTreeMap<Room, i64>,
+    /// The file of a message that the app saved last, by its account.
+    saved: Option<(u64, Id)>,
     calling: Calling,
     /// Where the phone is.
     zone: Zone,
@@ -383,6 +385,7 @@ impl Client {
             sending: BTreeSet::new(),
             also: BTreeSet::new(),
             lasts: BTreeMap::new(),
+            saved: None,
             calling: Calling::default(),
             zone: Zone::default(),
             orders: vec![],
@@ -671,6 +674,7 @@ impl Client {
             } => {
                 // It has nothing to write down any more.
                 self.rested(number);
+                self.saved.take_if(|(own, _)| *own == number);
                 let ended = why == Gone::ByServer;
                 let ended = ended.then(|| format!("You were signed out of {name}."));
                 self.notice = why.farewell(&name).or(ended);
@@ -1028,7 +1032,16 @@ impl Client {
                 self.notice = None;
                 return self.jump(room, *jump, now);
             }
+            Action::Follow(room, on) => {
+                self.notice = None;
+                return self.follow_thread(room, *on, now);
+            }
             Action::Board(account, act) => return self.board_act(*account, act, now),
+            Action::OpenSaved(account, file) => {
+                self.notice = None;
+                self.hints.push(Hint::OpenSaved(*account, file.clone()));
+                return vec![];
+            }
             Action::SaveFile(account, file) => {
                 self.notice = None;
                 let hint = self.saving(*account, file);

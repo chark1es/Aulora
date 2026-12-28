@@ -1040,6 +1040,7 @@ impl Talk {
                 | Hint::Files(..)
                 | Hint::Open(_)
                 | Hint::Save { .. }
+                | Hint::OpenSaved(..)
                 | Hint::Shared(_)
                 | Hint::Choose(..)
                 | Hint::Microphone

@@ -111,6 +111,9 @@ screens, and nothing for it reaches the network. An app needs no code for this. 
 | `leave_reading`, `reading` | Where someone was in the list |
 | `Action::Message` | A tap on a row, with `Does::Choose`, and everything in the list that opens then |
 
+A thread has "Follow" or "Unfollow" among `Shape::buttons` once the server has said which. Whoever writes in one, or is
+named in a reply, follows it from then on, so the button can change by itself.
+
 After each call that returns something to do, an app also takes:
 
 - `errands()`, for `Stores::carry_out`. What `Stores::events` returns goes to `stored`. Neither waits for a disk.
@@ -234,6 +237,10 @@ player gets it, by [`aulora-media-kind`](../media-kind/README.md), and not its n
 4. Call `cannot_play` if the system's player gives up. Drop the player with its screen. The copy goes by itself.
 
 There is one at most, because the client has room for one.
+
+On a phone where a saved file is a file of its own, say so with `saved`. The screen of a film, a sound or a PDF then has
+"Open", and `Hint::OpenSaved` asks for another app that can show it. Android does this. An iPhone has the system's sheet,
+where someone chooses such an app at once.
 
 **Stopping.** `is_busy` says whether something is still on its way. Before the system stops the app, call `pause`, and
 wait for `Hint::Rested`. `go_on` is for when it doesn't stop after all.

@@ -149,6 +149,9 @@ pub enum Hint {
         mime: Option<String>,
         size: u64,
     },
+    /// Open the file that the app saved last in another app that can show it. It is this one of
+    /// a message, by its account. Only an app that calls [`Client::saved`] gets it.
+    OpenSaved(u64, Id),
     /// Add the files that another app shares to this conversation, as if they had been picked
     /// here. It comes once after [`Client::share`].
     Shared(Room),
@@ -936,6 +939,13 @@ impl Client {
         })
     }
 
+    pub(crate) fn follow_thread(&mut self, room: &Room, on: bool, now: Now) -> Vec<Do> {
+        let Some(root) = room.thread.clone() else {
+            return vec![];
+        };
+        self.with(room, now, |talk, now| talk.follow_thread(root, on, now))
+    }
+
     /// Whether the reply that someone writes goes to the channel too. Nothing where that can't
     /// be.
     pub(crate) fn also_there(&self, room: &Room, now: Now) -> Option<bool> {
@@ -1587,7 +1597,17 @@ impl Client {
                     let more = channel.map(|_| Button::other(more, "More"));
                     call.into_iter().chain(more).collect()
                 } else {
-                    vec![]
+                    // Before the thread is here, nobody knows which of the two it is.
+                    let known = thread.filter(|thread| thread.line.is_loaded());
+                    let follow = known.map(|thread| {
+                        let words = if thread.following {
+                            "Unfollow"
+                        } else {
+                            "Follow"
+                        };
+                        Button::other(Action::Follow(room.clone(), !thread.following), words)
+                    });
+                    follow.into_iter().collect()
                 },
                 goes_back: true,
                 is_list: true,

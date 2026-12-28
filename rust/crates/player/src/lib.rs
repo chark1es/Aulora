@@ -5,21 +5,16 @@
 //! [`View`] is what someone sees of that, for the chat, for Drive and for everything else.
 
 mod engine;
-mod shelf;
 #[cfg(any(target_os = "linux", target_os = "windows", test))]
 mod thread;
 mod view;
 
 use std::{fmt, fs::File, path::Path};
 
-use aulora_media_kind::Refused;
+pub use aulora_media_kind::{Coming, Kind, LocalCopy, Turn, clear};
+use aulora_media_kind::{Leash, Refused};
 
-pub use aulora_media_kind::{Kind, Turn};
-
-pub use self::{
-    shelf::{LocalCopy, clear},
-    view::{View, keep_lent, pause_all},
-};
+pub use self::view::{View, keep_lent, pause_all};
 
 /// What tests of screens need: files, and a player that does what they say.
 #[cfg(any(test, feature = "fixtures"))]
@@ -47,6 +42,16 @@ pub enum Problem {
     Broken,
     /// The copy on this computer can't be read.
     Unread,
+}
+
+impl From<Refused> for Problem {
+    fn from(refused: Refused) -> Self {
+        match refused {
+            Refused::Unknown => Self::Unknown,
+            Refused::Elsewhere => Self::Elsewhere,
+            Refused::Unread => Self::Unread,
+        }
+    }
 }
 
 impl fmt::Display for Problem {
@@ -169,11 +174,7 @@ fn fitting(wide: u32, high: u32) -> (u32, u32) {
 /// Why no player gets this file.
 pub fn look_at(path: &Path) -> Result<Kind, Problem> {
     let mut file = File::open(path).map_err(|_| Problem::Unread)?;
-    let found = aulora_media_kind::kind(&mut file).map_err(|_| Problem::Unread)?;
-    found.map_err(|refused| match refused {
-        Refused::Unknown => Problem::Unknown,
-        Refused::Elsewhere => Problem::Elsewhere,
-    })
+    Ok(aulora_media_kind::look_at(&mut file)?)
 }
 
 /// What someone wants of a player.
@@ -199,23 +200,57 @@ trait Engine {
     fn frame(&mut self) -> Option<Frame>;
 }
 
+/// What a player reads: a whole copy, or one that is still coming.
+#[derive(Clone)]
+pub enum Source {
+    Here(LocalCopy),
+    Coming(Coming),
+}
+
+#[cfg(any(test, feature = "fixtures"))]
+impl Source {
+    fn path(&self) -> Option<&Path> {
+        match self {
+            Self::Here(copy) => Some(copy.path()),
+            Self::Coming(coming) => coming.path(),
+        }
+    }
+}
+
+impl From<LocalCopy> for Source {
+    fn from(copy: LocalCopy) -> Self {
+        Self::Here(copy)
+    }
+}
+
+impl From<Coming> for Source {
+    fn from(coming: Coming) -> Self {
+        Self::Coming(coming)
+    }
+}
+
 /// Plays one file. It belongs to the interface's thread, and nothing in it waits. Ask it how
 /// far it is as often as you draw. It is silent as soon as it is dropped.
 pub struct Player {
+    /// It goes first, since the engine can't end while it waits for a part.
+    _leash: Option<Leash>,
     engine: Box<dyn Engine>,
     kind: Kind,
 }
 
 impl Player {
-    /// Opens a file that [`look_at`] knows, and doesn't begin to play.
+    /// Opens a file that [`look_at`] or [`Coming::look_at`] knows, and doesn't begin to play.
     ///
     /// # Errors
     ///
     /// If there is no player. What is wrong with the file is in [`Look::problem`] later.
-    pub fn open(path: &Path, kind: &Kind) -> Result<Self, Problem> {
-        let engine = engine::open(path, kind)?;
-        let kind = kind.clone();
-        Ok(Self { engine, kind })
+    pub fn open(source: &Source, kind: &Kind) -> Result<Self, Problem> {
+        let (engine, leash) = engine::open(source, kind)?;
+        Ok(Self {
+            _leash: leash,
+            engine,
+            kind: kind.clone(),
+        })
     }
 
     pub fn order(&mut self, order: Order) {
