@@ -94,6 +94,10 @@ A password reset makes no grant and signs nobody in.
 sets a fixed one of at least 16 characters. `OWNER_EMAIL` and `OWNER_PASSWORD` claim the server
 without anyone at a screen. Nobody else can join until an owner's test mail was accepted by a relay.
 
+A rejected claim is in the audit log as `setup.claim.rejected`, with the reason and the network address,
+and never with what was tried. An hour gets 20 entries, and the newest one counts the others as `more`.
+Tries on a server that has an owner aren't logged, as in 1.x.
+
 ## Mail
 
 An owner's settings, or `RESEND_API_KEY`, or `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`,
