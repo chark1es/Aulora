@@ -134,7 +134,8 @@ test("picked files, one's documents and notices are in one place", async ({ owne
   await expect(picks).toHaveCount(0);
 });
 
-test("a linked file says how its link stands", async ({ owner }) => {
+test("a linked file says how its link stands", async ({ owner, member }) => {
+  const theo = await member("Theo Park");
   const file = randomUUID().replaceAll("-", "");
   const once = { save: randomUUID(), epoch: Date.now() };
   const place = { kind: "private" };
@@ -161,8 +162,10 @@ test("a linked file says how its link stands", async ({ owner }) => {
   await expect(stands).toContainText("You can settle this in the desktop app.");
   // The server names no audience to anybody but the person whose account it is.
   link.audience = null;
+  link.holder = theo.user;
   link.waitingSince = NOW - 900_000;
   await page.reload();
-  await expect(stands).toContainText("Only the person whose Google account the link uses");
+  await expect(stands).toContainText("has to agree to them first. Ask Theo Park.");
+  await expect(stands).not.toContainText("You can settle this");
   await expect(stands).toContainText("A version of this file has waited since");
 });

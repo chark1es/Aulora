@@ -17,13 +17,14 @@ use aulora_api::{
     },
 };
 use aulora_client_files::{
-    link::{Standing, depth, standing, turn, waits_for_holder},
+    link::{Standing, asks_holder, depth, standing, turn},
     save::Work,
 };
 use aulora_web_client::{Link as Line, StreamUpdate, Subscription};
 use aulora_web_identity::{moment, run};
 use aulora_web_shell::{Route, Shell, piece};
 use aulora_web_ui::{Dialog, For, Show, once_drawn};
+use aulora_web_workspace::workspace;
 use leptos::{html, prelude::*, task::spawn_local};
 use serde_json::Value;
 
@@ -154,11 +155,13 @@ fn status(shell: Shell, linked: Linked) -> AnyView {
     });
     let one = |link: DriveLink| {
         let stands = standing(&link);
-        let settles = if waits_for_holder(&link) {
-            "Other people can use this file now. Only the person whose Google account the link uses \
-             can agree to that, in the desktop app."
-        } else {
-            "You can settle this in the desktop app."
+        // Only the person whose Google account it uses can go on in some cases. Their name can
+        // come later than the link.
+        let (asks, holder) = (asks_holder(&link), link.holder.clone());
+        let settles = move || match (asks, &holder) {
+            (None, _) => "You can settle this in the desktop app.".to_owned(),
+            (Some(why), Some(holder)) => format!("{why} Ask {}.", workspace().name(holder)),
+            (Some(why), None) => why.to_owned(),
         };
         let words = match stands {
             Standing::Synced => "Linked to Google Drive. Both are kept the same.",
