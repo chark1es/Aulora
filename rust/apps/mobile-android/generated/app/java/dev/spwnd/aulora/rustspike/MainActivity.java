@@ -47,6 +47,12 @@ public final class MainActivity extends android.app.Activity {
     }
     private static native void nativeOnActivityResult(long session, MainActivity self, int code, int result, android.content.Intent intent);
 
+    @Override public void onRequestPermissionsResult(int code, java.lang.String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(code, permissions, results);
+        nativeOnRequestPermissionsResult(session, this, code, permissions, results);
+    }
+    private static native void nativeOnRequestPermissionsResult(long session, MainActivity self, int code, java.lang.String[] permissions, int[] results);
+
     @Override public void dump(java.lang.String prefix, java.io.FileDescriptor file, java.io.PrintWriter writer, java.lang.String[] arguments) {
         nativeDump(session, this, writer);
     }

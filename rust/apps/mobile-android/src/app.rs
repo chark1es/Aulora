@@ -7,6 +7,7 @@ use std::{
     cell::{Cell, RefCell},
     ffi::OsStr,
     fs,
+    ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
     time::{SystemTime, UNIX_EPOCH},
@@ -16,7 +17,9 @@ use aulora_account::{Chance, Do, Now, thread::Net};
 use aulora_api::{Id, attachments::Variant, identity::Device};
 use aulora_screens::{
     Client,
+    calling::{Act, Call, Output, Sound},
     chat::{Board, Hint, Room, Said},
+    paper::{Page, Typing},
     pictures::{Key, Pictures},
     reacting::{Picker, Support, Tone},
     stores::Stores,
@@ -36,6 +39,7 @@ use jni::{
 
 use crate::{
     android::*,
+    call,
     files::{Chosen, Done, Files, Held, Saving},
     net::{self, PhoneKeys},
     ui,
@@ -53,6 +57,8 @@ const CONNECTIVITY_SERVICE: &str = "connectivity";
 const POWER_SERVICE: &str = "power";
 /// Marks the answer of the app where someone picks files.
 pub const PICK: jint = 1;
+/// The same for the picture of a profile.
+pub const PICK_PORTRAIT: jint = 2;
 const ACTION_OPEN_DOCUMENT: &str = "android.intent.action.OPEN_DOCUMENT";
 const CATEGORY_OPENABLE: &str = "android.intent.category.OPENABLE";
 const EXTRA_ALLOW_MULTIPLE: &str = "android.intent.extra.ALLOW_MULTIPLE";
@@ -68,6 +74,7 @@ const EXTRA_TEXT: &str = "android.intent.extra.TEXT";
 const NO_PICKER: &str = "No app on this phone can offer files.";
 const SAVING: &str = "Saving…";
 const SAVED: &str = "Saved in Downloads.";
+const NO_AUTHENTICATOR: &str = "No authenticator app is on this phone. Type the key into yours.";
 const NO_BROWSER: &str = "No app on this phone opens that link";
 
 thread_local! {
@@ -84,6 +91,8 @@ pub struct App {
     /// Where someone picks files for, while they are in another app, and where the camera app
     /// writes a photo if they take one instead.
     picking: RefCell<Option<(Room, Option<PathBuf>)>>,
+    /// Whose profile someone picks a picture for.
+    portrait: Cell<Option<u64>>,
     /// What another app shares, until someone has chosen where it goes.
     shared: RefCell<Vec<Held>>,
     /// For photos that are being taken. Empty after a start.
@@ -101,6 +110,8 @@ pub struct App {
     cursor: Cell<Option<Cursor>>,
     /// The same for the field of a conversation.
     writing: RefCell<Option<Writing>>,
+    /// And for a field of a text that stays.
+    field: RefCell<Option<(ui::At, usize, bool)>>,
     /// Where the list of messages has to go.
     moves: RefCell<Vec<Hint>>,
     /// Tells about the network for as long as the process lives.
@@ -193,10 +204,19 @@ pub fn start(env: &mut Env, activity: &Activity) -> Result<Rc<App>> {
         platform: "android".into(),
     };
     let (mut client, first) = Client::new(device, CHANCE, AUTHORITY);
+    client.version(VERSION);
     match emojis(env) {
         Ok(support) => client.draws_emojis(support),
         // Then all are offered, also those that this phone shows as a box.
         Err(_) => env.exception_clear(),
+    }
+    if let Some(own) = folder.as_deref().and_then(installation) {
+        let wake = net::waker(env, net::CALLS)?;
+        // This build has no engine, and whoever joins is told. It comes with LiveKit, in a build
+        // of its own.
+        client.with_calls(own, None, move || {
+            wake();
+        });
     }
     let app = Rc::new(App {
         client: RefCell::new(client),
@@ -205,10 +225,12 @@ pub fn start(env: &mut Env, activity: &Activity) -> Result<Rc<App>> {
         files,
         pictures: RefCell::default(),
         picking: RefCell::new(None),
+        portrait: Cell::new(None),
         shared: RefCell::default(),
         photos: photo_folder(env, context),
         timer: Timer::new(env)?,
         writing: RefCell::new(None),
+        field: RefCell::new(None),
         moves: RefCell::default(),
         windows: RefCell::default(),
         view: RefCell::new(None),
@@ -232,6 +254,20 @@ fn private_folder(env: &mut Env, context: &Context) -> Option<PathBuf> {
         env.exception_clear();
     }
     path.ok().map(PathBuf::from)
+}
+
+/// Names this installation, by which a server knows which seat in a call is this phone's. It goes
+/// with the app.
+fn installation(folder: &Path) -> Option<Id> {
+    let file = folder.join("installation");
+    let known = fs::read_to_string(&file).ok().and_then(Id::new);
+    known.or_else(|| {
+        let new: [u8; 16] = random()?;
+        let new: String = new.iter().map(|byte| format!("{byte:02x}")).collect();
+        // Without a place for it, it lasts as long as the app runs.
+        let _ = fs::write(&file, &new);
+        Id::new(new)
+    })
 }
 
 /// Which emojis this phone can draw. A sequence that it doesn't know falls apart into several
@@ -315,6 +351,8 @@ impl App {
         };
         self.carry_out(env, todo)?;
         self.draw(env)?;
+        // Also without an activity, because a call goes on without one.
+        call::follow(env, self)?;
         self.load_pictures(env)
     }
 
@@ -425,31 +463,46 @@ impl App {
             match hint {
                 Hint::Say(_)
                 | Hint::Copy(_)
+                | Hint::CopySecret(_)
+                | Hint::Authenticator(_)
+                | Hint::Picture(_)
                 | Hint::Open(_)
                 | Hint::Save { .. }
-                | Hint::Shared(_) => {
+                | Hint::Shared(_)
+                | Hint::Microphone => {
                     after.push(hint);
                 }
                 Hint::Rested => {}
                 to => self.moves.borrow_mut().push(to),
             }
         }
-        let same = window.shape.borrow().as_ref() == Some(&view.shape);
-        if same {
+        let old = window.shape.replace(Some(view.shape.clone()));
+        if old.is_some_and(|old| ui::is_same(&old, &view.shape)) {
             window.host.refresh(env)?;
         } else {
-            window.shape.replace(Some(view.shape.clone()));
             ui::show(env, &window.host, self, &view)?;
         }
+        // The call has all of that on its own screen.
+        let call = self.call().filter(|_| !view.shape.call);
+        let line = call.map(|call| call.line());
+        window.host.show_line(env, line.as_deref())?;
         let activity = &window.host.activity;
         for hint in after {
             let text = match hint {
-                Hint::Copy(text) if ui::set_clipboard(env, activity.as_ref(), &text).is_ok() => {
-                    COPIED.to_owned()
+                Hint::Copy(text) => copied(env, activity.as_ref(), &text, false).to_owned(),
+                Hint::CopySecret(text) => {
+                    copied(env, activity.as_ref(), text.expose(), true).to_owned()
                 }
-                Hint::Copy(_) => {
+                Hint::Authenticator(address) => {
+                    if open_page(env, activity.as_ref(), address.expose()).is_ok() {
+                        continue;
+                    }
                     env.exception_clear();
-                    NOT_COPIED.to_owned()
+                    NO_AUTHENTICATOR.to_owned()
+                }
+                Hint::Picture(account) => {
+                    self.choose_portrait(env, account)?;
+                    continue;
                 }
                 Hint::Open(address) => {
                     if open_page(env, activity.as_ref(), &address).is_ok() {
@@ -459,6 +512,10 @@ impl App {
                     NO_BROWSER.to_owned()
                 }
                 Hint::Say(text) => text,
+                Hint::Microphone => {
+                    call::ask_for_microphone(env, self, activity)?;
+                    continue;
+                }
                 Hint::Save {
                     account,
                     file,
@@ -563,6 +620,35 @@ impl App {
             }
         }
         self.add(env, &room, found)
+    }
+
+    fn choose_portrait(self: &Rc<Self>, env: &mut Env, account: u64) -> Result<()> {
+        let Some(window) = self.newest() else {
+            return Ok(());
+        };
+        if pick_picture(env, &window.host.activity).is_ok() {
+            self.portrait.set(Some(account));
+            return Ok(());
+        }
+        env.exception_clear();
+        self.run(env, |client, _| {
+            client.inform(NO_PICKER);
+            Vec::new()
+        })
+    }
+
+    /// Someone came back from picking a picture for their profile, if `is_done` with one.
+    pub fn portrait(&self, env: &mut Env, intent: &Intent, is_done: bool) -> Result<()> {
+        let (Some(window), Some(account)) = (self.newest(), self.portrait.take()) else {
+            return Ok(());
+        };
+        if is_done && !intent.is_null() {
+            let found = named(env, window.host.activity.as_ref(), intent)?;
+            if let Some(Held::App(from)) = found.into_iter().next() {
+                self.files.take_portrait(account, from);
+            }
+        }
+        Ok(())
     }
 
     /// Adds these files to what someone writes in this room.
@@ -728,6 +814,138 @@ impl App {
         (own == *room).then_some((cursor, keyboard))
     }
 
+    /// The call that someone is in, or what became of the last one.
+    pub fn call(&self) -> Option<Call> {
+        self.client.borrow().call()
+    }
+
+    /// The activity that is there, if there is one.
+    pub fn front(&self) -> Option<Rc<Host>> {
+        self.newest().map(|window| window.host.clone())
+    }
+
+    /// The engine has something to do or to show.
+    pub fn calls_work(self: &Rc<Self>, env: &mut Env) -> Result<()> {
+        self.run(env, |client, now| client.calls_work(now))
+    }
+
+    /// Something in the call that there is.
+    pub fn act_in_call(self: &Rc<Self>, env: &mut Env, act: Act) -> Result<()> {
+        match self.call() {
+            Some(call) => self.act(env, &Action::Call(call.account, act), &Typed::default()),
+            None => Ok(()),
+        }
+    }
+
+    /// Goes to the screen of the call.
+    pub fn open_call(self: &Rc<Self>, env: &mut Env) -> Result<()> {
+        match self.call() {
+            Some(call) => self.act(env, &Action::OpenCall(call.account), &Typed::default()),
+            None => Ok(()),
+        }
+    }
+
+    /// The call can't go on, and `why` is what someone reads about it.
+    pub fn leave_call(self: &Rc<Self>, env: &mut Env, why: Option<&str>) -> Result<()> {
+        self.act_in_call(env, Act::Leave)?;
+        self.run(env, |client, _| {
+            if let Some(why) = why {
+                client.inform(why);
+            }
+            Vec::new()
+        })
+    }
+
+    pub fn call_sound(self: &Rc<Self>, env: &mut Env, sound: Sound) -> Result<()> {
+        self.run(env, |client, now| client.call_sound(sound, now))
+    }
+
+    pub fn outputs(
+        self: &Rc<Self>,
+        env: &mut Env,
+        outputs: Vec<Output>,
+        current: Option<jint>,
+    ) -> Result<()> {
+        self.run(env, |client, _| {
+            client.outputs(outputs, current);
+            Vec::new()
+        })
+    }
+
+    pub fn microphone(self: &Rc<Self>, env: &mut Env, allowed: bool) -> Result<()> {
+        self.run(env, |client, now| client.microphone(allowed, now))
+    }
+
+    /// Whether the sentences about a transcript can be read now. Nothing is drawn, because that
+    /// is going on.
+    pub fn notice_shown(&self, shown: bool) {
+        self.client.borrow_mut().notice_shown(shown);
+    }
+
+    /// What someone writes on this screen. Nothing if that is gone.
+    pub fn page(&self, env: &mut Env, at: &ui::At) -> Result<Option<Page>> {
+        let now = now(env)?;
+        let client = self.client.borrow();
+        let page = at.as_ref();
+        Ok(page.and_then(|(account, paper)| client.page(*account, paper, now)))
+    }
+
+    /// Its fields were built, and have nothing in them yet.
+    pub fn page_is_new(&self, at: &ui::At) {
+        if let Some((account, paper)) = at {
+            self.client.borrow_mut().page_is_new(*account, paper);
+        }
+    }
+
+    /// The field has this now.
+    pub fn wrote(
+        self: &Rc<Self>,
+        env: &mut Env,
+        at: &ui::At,
+        field: usize,
+        typing: Typing,
+    ) -> Result<()> {
+        match at {
+            Some((account, paper)) => self.run(env, |client, now| {
+                client.wrote((*account, paper, field), typing, now)
+            }),
+            None => Ok(()),
+        }
+    }
+
+    /// Only the caret or the selection moved.
+    pub fn chose(&self, at: &ui::At, field: usize, chosen: Range<usize>) {
+        if let Some((account, paper)) = at {
+            let mut client = self.client.borrow_mut();
+            client.chose((*account, paper, field), chosen);
+        }
+    }
+
+    pub fn take_offer(
+        self: &Rc<Self>,
+        env: &mut Env,
+        at: &ui::At,
+        field: usize,
+        name: &str,
+    ) -> Result<()> {
+        match at {
+            Some((account, paper)) => self.run(env, |client, now| {
+                client.take_offer((*account, paper, field), name, now)
+            }),
+            None => Ok(()),
+        }
+    }
+
+    pub fn leave_field(&self, at: &ui::At, field: usize, keyboard: bool) {
+        self.field.replace(Some((at.clone(), field, keyboard)));
+    }
+
+    /// Where someone was writing on this screen, for an activity that takes over.
+    pub fn take_field(&self, at: &ui::At) -> Option<(usize, bool)> {
+        let (own, field, keyboard) = self.field.take()?;
+        (own == *at).then_some((field, keyboard))
+    }
+
     /// What a screen should show now.
     pub fn view(&self) -> Option<Described> {
         self.view.borrow().clone()
@@ -875,7 +1093,7 @@ impl App {
     /// Numbers for `adb shell dumpsys activity`.
     pub fn report(&self) -> impl Iterator<Item = (&'static str, u64)> {
         let own = self.client.borrow().report();
-        own.into_iter().chain(net::report())
+        own.into_iter().chain(net::report()).chain(call::report())
     }
 }
 
@@ -888,6 +1106,7 @@ fn tell(client: &mut Client, done: Done, now: Now) -> Vec<Do> {
         Done::Lost(account, file, lost) => return client.lost(account, file, lost, now),
         Done::Read(account, read, bytes) => return client.read(account, &read, bytes, now),
         Done::Wrote(account, load) => return client.wrote(account, load, now),
+        Done::Portrait(account, picture) => return client.portrait(account, picture, now),
         Done::Saved => client.inform(SAVED),
         Done::Unsaved(account, load, why) => {
             client.stop(account, load);
@@ -957,6 +1176,18 @@ fn pick(env: &mut Env, activity: &Activity, photo: Option<&Path>) -> Result<()> 
     activity.start_activity_for_result(env, &intent, PICK)
 }
 
+/// The same for one picture, without the camera.
+fn pick_picture(env: &mut Env, activity: &Activity) -> Result<()> {
+    let action = env.new_string(ACTION_OPEN_DOCUMENT)?;
+    let category = env.new_string(CATEGORY_OPENABLE)?;
+    let pictures = env.new_string("image/*")?;
+    let intent = Intent::new(env)?
+        .set_action(env, &action)?
+        .add_category(env, &category)?
+        .set_type(env, &pictures)?;
+    activity.start_activity_for_result(env, &intent, PICK_PORTRAIT)
+}
+
 /// `FileProvider` in the manifest knows the folder under this name.
 fn camera<'local>(
     env: &mut Env<'local>,
@@ -996,6 +1227,15 @@ fn limits(env: &mut Env, context: &Context) -> Result<(bool, bool)> {
         network.is_active_network_metered(env)?,
         power.is_power_save_mode(env)?,
     ))
+}
+
+/// Copies a text, and says what came of it.
+fn copied(env: &mut Env, context: &Context, text: &str, is_secret: bool) -> &'static str {
+    if ui::set_clipboard(env, context, text, is_secret).is_ok() {
+        return COPIED;
+    }
+    env.exception_clear();
+    NOT_COPIED
 }
 
 fn open_page(env: &mut Env, context: &Context, page: &str) -> Result<()> {

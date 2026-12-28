@@ -101,8 +101,8 @@ pub enum Hint {
     /// Open an authenticator app with this address. It has a key in it. If there is no such app,
     /// say that the key can be typed.
     Authenticator(Secret),
-    /// Let someone choose one picture for their profile, for
-    /// [`Helper::portrait`](crate::chores::Helper::portrait).
+    /// Let someone choose one picture for their profile. Make it ready with
+    /// [`portrait`](crate::chores::portrait), and hand it to [`Client::portrait`].
     Picture(u64),
     /// Open this address in the browser.
     Open(String),

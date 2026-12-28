@@ -246,11 +246,7 @@ impl Client {
     /// where its settings take one from an organization.
     pub fn new(device: Device, chance: Chance, authority: &'static str) -> (Self, Vec<Do>) {
         let log = Log {
-            app: format!(
-                "Aulora {} on {}",
-                env!("CARGO_PKG_VERSION"),
-                device.platform
-            ),
+            app: format!("Aulora on {}", device.platform),
             ..Log::default()
         };
         let (accounts, first) = Accounts::new(device, chance);
@@ -294,6 +290,12 @@ impl Client {
             now: Now { ticks: 0, unix: 0 },
         };
         (this, first)
+    }
+
+    /// Which version of the app this is, for a copy of the error log.
+    pub fn version(&mut self, version: &str) {
+        let named = format!("Aulora {version}");
+        self.log.app = self.log.app.replacen("Aulora", &named, 1);
     }
 
     /// Lets the accounts decide, and then goes where that leads.

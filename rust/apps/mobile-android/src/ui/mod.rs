@@ -1,9 +1,13 @@
-//! The kinds of screen that draw what `aulora-screens` describes: a form, a list, and the
-//! messages of a conversation.
+//! The kinds of screen that draw what `aulora-screens` describes: a form, a list, the messages
+//! of a conversation, all emojis, and texts that stay.
 
+mod call;
 mod emoji;
 mod form;
 mod list;
+mod paper;
+mod parts;
+mod row;
 mod talk;
 
 use std::rc::Rc;
@@ -20,14 +24,20 @@ const FIRST_BUTTON: jint = 100;
 
 const CLIPBOARD_SERVICE: &str = "clipboard";
 
+pub use paper::At;
+
 /// Replaces what the activity shows.
 pub fn show(env: &mut Env, host: &Host, app: &Rc<App>, view: &view::View) -> Result<()> {
     let app = app.clone();
     host.show(env, |env, number| {
         let screen: Rc<dyn Screen> = if let Some(room) = &view.shape.room {
             Rc::new(talk::Talk::new(env, host, app, view, room, number)?)
+        } else if view.shape.call {
+            Rc::new(call::CallScreen::new(env, host, app, view, number)?)
         } else if view.shape.emojis {
             Rc::new(emoji::Emojis::new(env, host, app, view, number)?)
+        } else if view.shape.paper.is_some() {
+            Rc::new(paper::PaperScreen::new(env, host, app, view, number)?)
         } else if view.shape.is_list {
             Rc::new(list::Rows::new(env, host, app, view, number)?)
         } else {
@@ -37,14 +47,34 @@ pub fn show(env: &mut Env, host: &Host, app: &Rc<App>, view: &view::View) -> Res
     })
 }
 
-/// Android can refuse, such as while the app isn't in front.
-pub fn set_clipboard(env: &mut Env, context: &Context, text: &str) -> Result<()> {
+/// Whether the open screen can go on with this shape. Buttons change in their place, because
+/// someone may be writing.
+pub fn is_same(old: &view::Shape, new: &view::Shape) -> bool {
+    old == new
+        || *old
+            == view::Shape {
+                buttons: old.buttons.clone(),
+                ..new.clone()
+            }
+}
+
+/// Android can refuse, such as while the app isn't in front. `is_secret` keeps what is copied
+/// out of the preview that Android shows of it.
+pub fn set_clipboard(env: &mut Env, context: &Context, text: &str, is_secret: bool) -> Result<()> {
+    // The value of `ClipDescription.EXTRA_IS_SENSITIVE`. Before Android 13, nothing reads it.
+    const SENSITIVE: &str = "android.content.extra.IS_SENSITIVE";
     let name = env.new_string(CLIPBOARD_SERVICE)?;
     let service = context.get_system_service(env, &name)?;
     let clipboard = env.cast_local::<ClipboardManager>(service)?;
     let label = env.new_string("Message")?;
     let text = env.new_string(text)?;
     let clip = ClipData::new_plain_text(env, &label, &text)?;
+    if is_secret {
+        let extras = PersistableBundle::new(env)?;
+        let name = env.new_string(SENSITIVE)?;
+        extras.put_boolean(env, &name, true)?;
+        clip.get_description(env)?.set_extras(env, &extras)?;
+    }
     clipboard.set_primary_clip(env, &clip)
 }
 
@@ -52,27 +82,6 @@ pub fn set_clipboard(env: &mut Env, context: &Context, text: &str) -> Result<()>
 fn written(env: &mut Env, host: &Host, at: i64, flags: jint) -> Result<String> {
     let context: &Context = host.activity.as_ref();
     DateUtils::format_date_time(env, context, at, flags)?.try_to_string(env)
-}
-
-/// The buttons of a screen, in `bar`. Each has the next number.
-fn add_buttons<'local>(
-    env: &mut Env<'local>,
-    host: &Host,
-    bar: &LinearLayout,
-    click: &ButtonListener,
-    buttons: &[view::Button],
-) -> Result<Vec<Button<'local>>> {
-    let context: &Context = host.activity.as_ref();
-    let mut added = Vec::new();
-    for (id, button) in (FIRST_BUTTON..).zip(buttons) {
-        let fill = button.main.then_some(host.style.palette.accent);
-        let built = host
-            .style
-            .button(env, context, id, &button.label, fill, click)?;
-        add(env, bar, &built, WRAP_CONTENT, WRAP_CONTENT, 0.)?;
-        added.push(built);
-    }
-    Ok(added)
 }
 
 /// Says what is happening. It takes no room while there is nothing to say.
@@ -96,4 +105,23 @@ fn say_status(env: &mut Env, line: &TextView, status: Option<&str>) -> Result<()
         set_text(env, line, status)?;
     }
     show_if(env, line.as_ref(), status.is_some())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_screen_stays_when_only_its_buttons_change() {
+        let old = view::Shape {
+            title: "general".into(),
+            buttons: vec![view::Button::other(view::Action::Retry, "Call")],
+            ..view::Shape::default()
+        };
+        let mut new = old.clone();
+        new.buttons[0].label = "Join call".into();
+        assert!(is_same(&old, &new));
+        new.title = "maps".into();
+        assert!(!is_same(&old, &new));
+    }
 }

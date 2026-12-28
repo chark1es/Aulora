@@ -4,6 +4,7 @@
 //! because all of it is here.
 use std::cell::{Cell, RefCell};
 use std::fs;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -15,30 +16,33 @@ use aulora_screens::{
     calling::{Call, Sound},
     chat::{Board, Hint, Room, Said},
     files::File as Shown,
+    paper::{At, Page, Paper, Typing},
     pictures::Key,
     reacting::{self, Cell as Emoji, Support, Tone},
     stores::Stores,
-    view::{Action, Kind, Open, Typed},
+    view::{Action, Face, Kind, Open, Typed},
 };
 use aulora_storage::VaultKeys;
 use aulora_ui_uikit::{saved::File, speech, theme, turn};
 use block2::RcBlock;
 use objc2::rc::{Retained, Weak};
 use objc2::runtime::{AnyObject, Bool};
-use objc2::{ClassType, MainThreadMarker, MainThreadOnly};
+use objc2::{ClassType, MainThreadMarker, MainThreadOnly, msg_send};
 use objc2_foundation::{
     NSArray, NSDictionary, NSError, NSItemProvider, NSNumber, NSSearchPathDirectory,
     NSSearchPathDomainMask, NSSearchPathForDirectoriesInDomains, NSString, NSURL,
-    NSURLIsExcludedFromBackupKey,
+    NSURLIsExcludedFromBackupKey, ns_string,
 };
 use objc2_ui_kit::{
     UIActivityType, UIActivityViewController, UIApplication, UIBackgroundTaskIdentifier,
-    UIBackgroundTaskInvalid, UIDevice, UIImage, UIPasteboard, UIWindowScene,
+    UIBackgroundTaskInvalid, UIDevice, UIImage, UIPasteboard, UIPasteboardOptionLocalOnly,
+    UIWindowScene,
 };
 
 use crate::scene::{self, Window};
 use crate::{
     emojis::Grid,
+    face,
     files::{Done, Files, Purpose},
     keychain::{Keychain, StoreSecrets},
     look::Look,
@@ -274,6 +278,7 @@ pub fn start(mtm: MainThreadMarker) -> Rc<App> {
         platform: "ios".into(),
     };
     let (mut client, first) = Client::new(device, CHANCE, AUTHORITY);
+    client.version(VERSION);
     let file = File::new(folder.join("open"));
     if let Some(place) = file.read() {
         client.resume(place);
@@ -340,6 +345,7 @@ fn news() {
                 Done::Lost(account, file, lost) => client.lost(account, file, lost, now),
                 Done::Read(account, read, bytes) => client.read(account, &read, bytes, now),
                 Done::Wrote(account, load) => client.wrote(account, load, now),
+                Done::Portrait(account, picture) => client.portrait(account, picture, now),
                 Done::Unsaved(why) => {
                     client.inform(&why);
                     vec![]
@@ -425,10 +431,25 @@ fn open_page(address: &str, mtm: MainThreadMarker) {
             speech::say("No app on this phone opens that link", mtm);
         }
     }
+    open_in(address, failed, mtm);
+}
+
+/// Nobody has to have such an app, so the screen itself says it too.
+fn open_authenticator(address: &str, mtm: MainThreadMarker) {
+    fn failed() {
+        if let Some(app) = running() {
+            app.inform("No authenticator app is on this phone. Type the key into yours.");
+        }
+    }
+    open_in(address, failed, mtm);
+}
+
+/// Opens an address in whichever app takes it.
+fn open_in(address: &str, failed: fn(), mtm: MainThreadMarker) {
     let Some(url) = NSURL::URLWithString(&NSString::from_str(address)) else {
         return failed();
     };
-    let opened = RcBlock::new(|opened: Bool| {
+    let opened = RcBlock::new(move |opened: Bool| {
         if !opened.as_bool() {
             failed();
         }
@@ -441,6 +462,21 @@ fn open_page(address: &str, mtm: MainThreadMarker) {
 fn copy(text: &str) {
     // SAFETY: takes any text.
     unsafe { UIPasteboard::generalPasteboard().setString(Some(&NSString::from_str(text))) };
+}
+
+/// The same for something that nobody else may see: it stays off the person's other devices.
+fn copy_secret(text: &str) {
+    let text = NSString::from_str(text);
+    let kind = ns_string!("public.utf8-plain-text");
+    let items = NSArray::from_retained_slice(&[NSDictionary::from_slices(&[kind], &[&*text])]);
+    let yes = NSNumber::new_bool(true);
+    let board = UIPasteboard::generalPasteboard();
+    // SAFETY: a constant on every iOS, and a method of UIPasteboard with what it expects: a
+    // list of items by their kinds, and an option whose value is a Boolean.
+    unsafe {
+        let options = NSDictionary::from_slices(&[UIPasteboardOptionLocalOnly], &[&*yes]);
+        let () = msg_send![&*board, setItems: &*items, options: &*options];
+    }
 }
 
 /// Whether the room that a hint is about is still open.
@@ -744,6 +780,49 @@ fn microphone(allowed: bool) {
     }
 }
 
+// Texts that stay, on a screen of their own.
+
+/// What the screen shows now. Nothing if there is no such text any more.
+pub fn page(account: u64, paper: &Paper) -> Option<Page> {
+    let app = running()?;
+    let client = app.client.borrow();
+    client.page(account, paper, now())
+}
+
+/// Its fields have just been built, and are empty.
+pub fn page_is_new(account: u64, paper: &Paper) {
+    if let Some(app) = running() {
+        app.client.borrow_mut().page_is_new(account, paper);
+    }
+}
+
+pub fn wrote_page(at: At<'_>, typing: Typing) {
+    if let Some(app) = running() {
+        app.run(|client, now| client.wrote_page(at, typing, now));
+    }
+}
+
+/// The field has what the client wanted there. Nothing is drawn, because that is going on.
+pub fn filled_page(at: At<'_>, typing: Typing) {
+    if let Some(app) = running() {
+        let todo = app.client.borrow_mut().wrote_page(at, typing, now());
+        app.carry_out(todo);
+    }
+}
+
+/// Nothing is drawn, because that can be going on.
+pub fn chose(at: At<'_>, chosen: Range<usize>) {
+    if let Some(app) = running() {
+        app.client.borrow_mut().chose(at, chosen);
+    }
+}
+
+pub fn take_offer(at: At<'_>, name: &str) {
+    if let Some(app) = running() {
+        app.run(|client, now| client.take_offer(at, name, now));
+    }
+}
+
 // Files in messages.
 
 /// Someone wants to add files to what they write here. `has` is how many it has already.
@@ -757,12 +836,14 @@ pub fn choose(room: &Room, from: pick::Origin, has: usize) {
     let window = app.window.borrow().clone();
     let Some(window) = window else { return };
     let most = MAX_ATTACHMENTS.saturating_sub(has);
-    match Sheet::new(from, room, most, window.window().mtm()) {
-        Some(sheet) => {
-            window.present(&sheet.sheet);
-            app.picking.replace(Some(sheet));
-        }
-        None => app.inform("This phone can’t show its photos here."),
+    let goal = pick::Goal::Message(room.clone());
+    app.pick(&window, from, goal, most);
+}
+
+/// Someone picked this for their profile.
+pub fn portrait(account: u64, photo: &NSItemProvider) {
+    if let Some(app) = running() {
+        app.files.take_portrait(account, pick::name(photo), photo);
     }
 }
 
@@ -867,10 +948,31 @@ pub fn preview(account: u64, file: &Shown) -> Preview {
         variant,
         side: SMALL,
     };
-    if let Some(image) = app.files.picture(&key) {
+    picture(&app, &key)
+}
+
+/// So many pixels has a point on the sharpest phones.
+const SHARP: f64 = 3.;
+
+/// Someone or something with this many points on each side, and whether their own picture is
+/// still coming.
+pub fn face(face: &Face, side: f64) -> (Retained<UIImage>, bool) {
+    let key = face.key((side * SHARP) as i32);
+    let found = running().zip(key).map(|(app, key)| picture(&app, &key));
+    let is_coming = matches!(found, Some(Preview::Coming));
+    let own = match found {
+        Some(Preview::Here(own)) => Some(own),
+        _ => None,
+    };
+    (face::draw(face, own, side), is_coming)
+}
+
+/// Asks for one that isn't there yet.
+fn picture(app: &App, key: &Key) -> Preview {
+    if let Some(image) = app.files.picture(key) {
         return Preview::Here(image);
     }
-    if app.files.small().borrow().has_failed(&key) {
+    if app.files.small().borrow().has_failed(key) {
         return Preview::Nothing;
     }
     // The list asks while it lays out its rows, and may not change then.
@@ -939,7 +1041,7 @@ fn visited(number: u64, address: Option<String>) {
     let ended = app.visit.take();
     app.run(|client, now| match address {
         Some(address) => client.returned(address, now),
-        None => client.act(&Action::Back, &Typed::default(), now),
+        None => client.visit_closed(now),
     });
     drop(ended);
 }
@@ -981,6 +1083,16 @@ impl App {
             todo
         });
         file
+    }
+
+    fn pick(&self, window: &Window, from: pick::Origin, goal: pick::Goal, most: usize) {
+        match Sheet::new(from, goal, most, window.window().mtm()) {
+            Some(sheet) => {
+                window.present(&sheet.sheet);
+                self.picking.replace(Some(sheet));
+            }
+            None => self.inform("This phone can’t show its photos here."),
+        }
     }
 
     /// Looks again soon how far photos are.
@@ -1125,7 +1237,13 @@ impl App {
         let mut after = Vec::new();
         for hint in hints {
             match hint {
-                Hint::Say(_) | Hint::Copy(_) | Hint::Open(_) | Hint::Save { .. } => {
+                Hint::Say(_)
+                | Hint::Copy(_)
+                | Hint::CopySecret(_)
+                | Hint::Authenticator(_)
+                | Hint::Picture(_)
+                | Hint::Open(_)
+                | Hint::Save { .. } => {
                     after.push(hint);
                 }
                 Hint::Rested => self.rest.end(),
@@ -1144,6 +1262,19 @@ impl App {
                 Hint::Copy(text) => {
                     copy(&text);
                     "Copied".to_owned()
+                }
+                Hint::CopySecret(text) => {
+                    copy_secret(text.expose());
+                    "Copied".to_owned()
+                }
+                Hint::Authenticator(address) => {
+                    open_authenticator(address.expose(), window.window().mtm());
+                    continue;
+                }
+                Hint::Picture(account) => {
+                    let goal = pick::Goal::Portrait(account);
+                    self.pick(&window, pick::Origin::Photos, goal, 1);
+                    continue;
                 }
                 Hint::Open(address) => {
                     open_page(&address, window.window().mtm());
