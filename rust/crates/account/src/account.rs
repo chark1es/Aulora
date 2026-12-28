@@ -559,6 +559,12 @@ impl Account {
         out
     }
 
+    /// See [`Lists::meets`].
+    pub(crate) fn meet(&mut self, people: Vec<Id>, tickets: &mut Tickets) -> Vec<Do> {
+        let needs = self.lists.meets(people).into_iter();
+        needs.filter_map(|need| self.ask(need, tickets)).collect()
+    }
+
     /// Asks what couldn't be answered before.
     pub(crate) fn retry(&mut self, tickets: &mut Tickets) -> Vec<Do> {
         let again = std::mem::take(&mut self.again);

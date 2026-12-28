@@ -533,7 +533,17 @@ impl Accounts {
         )
     }
 
-    fn new_id(&self) -> Option<Id> {
+    /// Finds out what these people are called, for [`Lists::person`](crate::Lists::person).
+    /// Call it with everyone whose name is on screen. Whoever is known costs nothing.
+    pub fn meet(&mut self, number: u64, people: Vec<Id>) -> Vec<Do> {
+        self.with(
+            |account| account.number == number,
+            |account, tickets| account.meet(people, tickets),
+        )
+    }
+
+    /// For something new, such as a message. Nothing if the system has no chance to give.
+    pub fn new_id(&self) -> Option<Id> {
         let bytes = (self.chance.bytes)()?;
         Id::new(hex(&bytes[..16]))
     }

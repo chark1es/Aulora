@@ -20,6 +20,9 @@ pub const WORKSPACE: &str = "workspace";
 /// The stream with names.
 pub const PEOPLE: &str = "people";
 
+/// Someone who has no name here any more.
+const FORMER: &str = "Former member";
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Standing {
     #[default]
@@ -337,6 +340,28 @@ impl Lists {
             .collect()
     }
 
+    /// Asks for the names of people that something else shows, such as those who wrote
+    /// messages. Each is asked for once, and stays current from then on.
+    pub(crate) fn meets(&mut self, people: impl IntoIterator<Item = Id>) -> Vec<Need> {
+        if self.standing != Standing::Member {
+            return vec![];
+        }
+        let new = people.into_iter();
+        let new: Vec<Id> = new
+            .filter(|person| self.asked.insert(person.clone()))
+            .collect();
+        new.chunks(MAX_LOOKUP)
+            .map(|some| Need::Names(some.to_vec()))
+            .collect()
+    }
+
+    /// What this person calls someone, also themselves. Nothing until it is known: see
+    /// [`Accounts::meet`](crate::Accounts::meet).
+    pub fn person(&self, user: &Id) -> Option<&str> {
+        let name = self.names.get(user)?;
+        Some(name.as_deref().unwrap_or(FORMER))
+    }
+
     /// What this person calls a channel: its name, or the others in it.
     pub fn title(&self, channel: &Channel) -> String {
         if let Some(name) = &channel.name {
@@ -347,7 +372,7 @@ impl Lists {
         let names: Vec<&str> = others
             .map(|person| match self.names.get(person) {
                 Some(Some(name)) => name,
-                Some(None) => "Former member",
+                Some(None) => FORMER,
                 None => "…",
             })
             .collect();
@@ -472,6 +497,29 @@ mod tests {
         let needs = lists.snapshot("user:mira", &user(true, &[], false));
         assert_eq!(needs, [Need::Follow(true)]);
         lists
+    }
+
+    #[test]
+    fn who_wrote_something_is_asked_for_once_and_forgotten_with_the_workspace() {
+        let mut lists = joined();
+        let all = [id("theo"), id("mira"), id("gone")];
+        assert_eq!(lists.meets(all.clone()), [Need::Names(all.to_vec())]);
+        assert!(lists.meets(all.clone()).is_empty());
+        assert_eq!(lists.person(&id("theo")), None);
+        let found = json!([
+            person("theo", "Theo Park", None),
+            person("mira", "Mira", None)
+        ]);
+        lists.found(&all, serde_json::from_value(found).unwrap());
+        for (user, name) in [("theo", "Theo Park"), ("mira", "Mira"), ("gone", FORMER)] {
+            assert_eq!(lists.person(&id(user)), Some(name));
+        }
+        // Another name comes by itself.
+        lists.event("profile", &person("theo", "Theo", None));
+        assert_eq!(lists.person(&id("theo")), Some("Theo"));
+        lists.lost();
+        assert_eq!(lists.person(&id("theo")), None);
+        assert!(lists.meets(all).is_empty(), "nobody may ask any more");
     }
 
     #[test]

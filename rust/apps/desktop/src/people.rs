@@ -10,6 +10,7 @@ use aulora_api::{
     identity::{Device, GetMe, Me},
 };
 use aulora_api_client::News;
+use aulora_conversation::{Back, Conversation, Drawer, Now as Clock, Out, Say, Slot, Talks};
 use aulora_storage::{
     Account as Owner, CLEAR_FAILED, KeyError, SecretVault, SystemVault, VaultKeys,
 };
@@ -17,8 +18,13 @@ use aulora_ui_gpui::{
     diagnostics::{Level, record},
     profile::{self, Presence, Profile, Server},
 };
-use gpui::{App, AppContext, Context, Entity, SharedString, WindowId};
-use std::{collections::BTreeMap, path::PathBuf};
+use gpui::{App, AppContext, Context, Entity, EventEmitter, SharedString, Task, WindowId};
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
 use zeroize::Zeroizing;
 
 /// What a server's minimum is compared with.
@@ -72,7 +78,27 @@ pub struct People {
     arrived: Option<(WindowId, SharedString)>,
     /// To say once.
     said: Vec<String>,
+    talking: BTreeMap<u64, Talking>,
+    /// What came of work on a store, in its order.
+    backs: async_channel::Sender<(u64, Vec<Back>)>,
 }
+
+/// The open conversations of one account.
+struct Talking {
+    talks: Talks,
+    /// Lives beside the store, and only the store's thread uses it.
+    drawer: Arc<Mutex<Drawer>>,
+    /// How many tabs show each.
+    views: BTreeMap<Id, usize>,
+    wake: Option<Task<()>>,
+}
+
+/// Something for the tabs that show a conversation of this account.
+pub struct Heard {
+    pub number: u64,
+    pub say: Say,
+}
+impl EventEmitter<Heard> for People {}
 
 /// Names the account in links, layouts and the column. It says nothing about whose it is.
 pub fn id_of(account: &Account) -> Option<SharedString> {
@@ -133,6 +159,7 @@ impl People {
         };
         // Fails only once the app is ending.
         let desk = Desk::new(setup, move |it| drop(sender.try_send(it)))?;
+        let (backs, came) = async_channel::unbounded();
         let people = cx.new(|_| Self {
             desk,
             names: BTreeMap::new(),
@@ -141,7 +168,23 @@ impl People {
             lifted: vec![],
             arrived: None,
             said: vec![],
+            talking: BTreeMap::new(),
+            backs,
         });
+        let this = people.downgrade();
+        cx.spawn(async move |cx| {
+            while let Ok((number, backs)) = came.recv().await {
+                let taken = this.update(cx, |this, cx| {
+                    this.talk(number, cx, |talks, accounts, now| {
+                        talks.back(accounts, backs, now)
+                    });
+                });
+                if taken.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
         let this = people.downgrade();
         cx.spawn(async move |cx| {
             while let Ok(happened) = happened.recv().await {
@@ -218,8 +261,164 @@ impl People {
         self.run(|accounts, now| accounts.act(act, now), cx);
     }
 
+    /// Lets the conversations of an account do something, and does what comes of it.
+    fn talk(
+        &mut self,
+        number: u64,
+        cx: &mut Context<Self>,
+        call: impl FnOnce(&mut Talks, &mut Accounts, Now) -> aulora_conversation::Step,
+    ) {
+        let Some(talking) = self.talking.get_mut(&number) else {
+            return;
+        };
+        let ((jobs, says, wake), step) = self.desk.ask(|accounts, now| {
+            let step = call(&mut talking.talks, accounts, now);
+            ((step.jobs, step.says, step.wake), step.dos)
+        });
+        if !jobs.is_empty() {
+            let (drawer, backs) = (talking.drawer.clone(), self.backs.clone());
+            self.desk.store(
+                number,
+                move |store| {
+                    // If one job broke off, the others are still good.
+                    let mut drawer = drawer.lock().unwrap_or_else(PoisonError::into_inner);
+                    let jobs = jobs.into_iter();
+                    jobs.flat_map(|job| drawer.run(store, job))
+                        .collect::<Vec<_>>()
+                },
+                move |came| {
+                    if !came.is_empty() {
+                        let _ = backs.try_send((number, came));
+                    }
+                },
+            );
+        }
+        talking.wake = wake.map(|after| {
+            cx.spawn(async move |this, cx| {
+                let pause = Duration::from_millis(after);
+                cx.background_executor().timer(pause).await;
+                let _ = this.update(cx, |this, cx| this.talk(number, cx, Talks::tick));
+            })
+        });
+        for say in says {
+            cx.emit(Heard { number, say });
+        }
+        self.follow(step, cx);
+    }
+
+    /// Everyone who is signed in can talk.
+    fn begin_talking(&mut self, cx: &mut Context<Self>) {
+        let all = self.accounts().all().iter();
+        let all: Vec<_> = all.map(|it| (it.number, it.kept.user.clone())).collect();
+        self.talking
+            .retain(|number, _| all.iter().any(|(here, _)| here == number));
+        for (number, me) in all {
+            if self.talking.contains_key(&number) {
+                continue;
+            }
+            let (talks, first) = Talks::new(number, me);
+            let talking = Talking {
+                talks,
+                drawer: Arc::default(),
+                views: BTreeMap::new(),
+                wake: None,
+            };
+            self.talking.insert(number, talking);
+            self.talk(number, cx, |_, _, _| first);
+        }
+    }
+
+    pub fn conversation(&self, number: u64, channel: &Id) -> Option<&Conversation> {
+        self.talking.get(&number)?.talks.get(channel)
+    }
+
+    /// What waits to be sent or failed, in every conversation of an account.
+    pub fn has_unsent(&self, number: u64) -> bool {
+        let talking = self.talking.get(&number);
+        talking.is_some_and(|talking| !talking.talks.unsent().is_empty())
+    }
+
+    /// A tab shows this conversation. Call [`Self::close`] when it no longer does.
+    pub fn open(&mut self, number: u64, channel: &Id, cx: &mut Context<Self>) {
+        let Some(talking) = self.talking.get_mut(&number) else {
+            return;
+        };
+        let views = talking.views.entry(channel.clone()).or_default();
+        *views += 1;
+        if *views == 1 {
+            self.talk(number, cx, |talks, accounts, now| {
+                talks.open(accounts, channel, now)
+            });
+        }
+    }
+
+    pub fn close(&mut self, number: u64, channel: &Id, cx: &mut Context<Self>) {
+        let Some(talking) = self.talking.get_mut(&number) else {
+            return;
+        };
+        let Some(views) = talking.views.get_mut(channel) else {
+            return;
+        };
+        *views -= 1;
+        if *views == 0 {
+            talking.views.remove(channel);
+            self.talk(number, cx, |talks, accounts, now| {
+                talks.close(accounts, channel, now)
+            });
+        }
+    }
+
+    /// Lets a tab use its conversation.
+    pub fn with(
+        &mut self,
+        number: u64,
+        channel: &Id,
+        cx: &mut Context<Self>,
+        call: impl FnOnce(&mut Conversation, Clock) -> Out,
+    ) {
+        self.talk(number, cx, |talks, accounts, now| {
+            talks.with(accounts, channel, now, call)
+        });
+    }
+
+    /// Sends what is written in a slot. False if it is empty or too long.
+    pub fn send(&mut self, number: u64, channel: &Id, slot: &Slot, cx: &mut Context<Self>) -> bool {
+        let Some(id) = self.accounts().new_id() else {
+            return false;
+        };
+        let mut sent = false;
+        self.with(number, channel, cx, |conversation, now| {
+            let out = conversation.send(slot, id, None, &Default::default(), now);
+            sent = out.is_ok();
+            out.unwrap_or_default()
+        });
+        sent
+    }
+
+    /// Tries a message again that the server refused.
+    pub fn retry(&mut self, number: u64, failed: Id, cx: &mut Context<Self>) {
+        if let Some(id) = self.accounts().new_id() {
+            self.talk(number, cx, |talks, _, now| talks.retry(failed, id, now));
+        }
+    }
+
+    /// Gives up a message that the server refused.
+    pub fn discard(&mut self, number: u64, failed: Id, cx: &mut Context<Self>) {
+        self.talk(number, cx, |talks, _, now| talks.discard(failed, now));
+    }
+
+    /// Finds out what these people are called.
+    pub fn meet(&mut self, number: u64, people: Vec<Id>, cx: &mut Context<Self>) {
+        self.run(|accounts, _| accounts.meet(number, people), cx);
+    }
+
     fn follow(&mut self, step: Step, cx: &mut Context<Self>) {
         for told in step.told {
+            if let Told::News { number, .. } | Told::Answer { number, .. } = &told {
+                self.talk(*number, cx, |talks, accounts, now| {
+                    talks.told(accounts, &told, now)
+                });
+            }
             self.take(told, cx);
         }
         for trouble in step.trouble {
@@ -241,6 +440,7 @@ impl People {
     fn take(&mut self, told: Told, cx: &mut Context<Self>) {
         match told {
             Told::Ready { lost } => {
+                self.begin_talking(cx);
                 if self.accounts().all().is_empty() && self.accounts().enter().is_none() {
                     self.begin(cx);
                 }
@@ -249,6 +449,7 @@ impl People {
                 }
             }
             Told::SignedIn { number, removed } => {
+                self.begin_talking(cx);
                 let account = self.accounts().account(number);
                 let id = account.and_then(id_of);
                 self.arrived = self.adding.take().zip(id);
@@ -263,6 +464,7 @@ impl People {
                 by_server,
             } => {
                 self.names.remove(&number);
+                self.talking.remove(&number);
                 if self.accounts().all().is_empty() && self.accounts().enter().is_none() {
                     self.begin(cx);
                 }
