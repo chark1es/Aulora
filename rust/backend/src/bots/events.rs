@@ -7,7 +7,7 @@
 use super::{answer, store};
 use crate::{
     Caller, Ctx, Error, Happening, MessageHook, Result, Run, State, View,
-    access::readable_channels, chat::messages_for, stored_id,
+    access::readable_channels, chat::messages_for, http::Body, stored_id,
 };
 use aulora_api::{
     Code, Id,
@@ -15,7 +15,7 @@ use aulora_api::{
     chat::Message,
 };
 use aulora_crypto::{Context, scope};
-use axum::{Json, extract::State as Shared, http::StatusCode, response::Response};
+use axum::{extract::State as Shared, http::StatusCode, response::Response};
 use std::collections::HashMap;
 
 /// Of the answer. Raise it if an old bot would read a new answer wrongly.
@@ -237,7 +237,7 @@ pub(super) async fn poll(state: &State, caller: &Caller, wanted: Ask) -> Result<
 pub(super) async fn ask(
     Shared(state): Shared<State>,
     caller: Caller,
-    Json(wanted): Json<Ask>,
+    Body(wanted): Body<Ask>,
 ) -> Result<Response> {
     let events = poll(&state, &caller, wanted).await?;
     Ok(answer(StatusCode::OK, serde_json::to_value(events)?))

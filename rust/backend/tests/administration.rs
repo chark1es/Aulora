@@ -11,6 +11,7 @@ use aulora_api::{
 };
 use aulora_backend::{execute, modules, query, run_next, start};
 use aulora_operator::settings::{SETTINGS, To};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
 use std::time::Duration;
 use support::{
@@ -644,8 +645,19 @@ async fn a_regular_look_joins_no_call() {
         return;
     };
     office.drain().await;
-    // It asks LiveKit's API for its rooms and does nothing else there.
-    assert_eq!(office.net.take("/ListRooms").len(), 1);
+    // It asks LiveKit's API for its rooms. So does the sweep of calls, whose
+    // token has no subject.
+    let looks = office.net.take("/ListRooms");
+    let from_checkup = looks.iter().filter(|asked| {
+        let token = asked.bearer.as_deref().unwrap();
+        let claims = URL_SAFE_NO_PAD.decode(token.split('.').nth(1).unwrap());
+        let claims: Value = serde_json::from_slice(&claims.unwrap()).unwrap();
+        claims["sub"] == "doctor"
+    });
+    assert_eq!(from_checkup.count(), 1);
+    // Nobody does anything else there.
+    let mut others = office.net.take("").into_iter();
+    assert!(!others.any(|asked| asked.url.starts_with(LIVEKIT)));
     let seen = overview(&office).await;
     assert_eq!(about(&seen, "calls")[0].0, Level::Ok);
     let relay = about(&seen, "call relay");

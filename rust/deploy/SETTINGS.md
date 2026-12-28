@@ -158,22 +158,6 @@ They live in the `.env` file next to `compose.yaml`. After a change run `docker 
 | `TRANSCRIBER_URL` | http://transcriber:8787 | Where the server reaches the transcriber. |
 | `SUMMARY_ALLOWED_HOSTS` |  | Hosts in the own network that may write summaries of meetings, as `host` or `host:port` with commas between them. Without a port only 80 and 443. |
 
-## Bots and connections
-
-| Setting | Default | What it does |
-| --- | --- | --- |
-| `GITHUB_APP_CLIENT_ID` |  | A GitHub App of your own for repositories and boards. `GITHUB_CLIENT_ID` is only for signing in. |
-| `GITHUB_APP_CLIENT_SECRET` 🔒 |  | Its secret. |
-| `GITHUB_APP_SLUG` |  | Its name in GitHub's addresses, to show people where to install it. |
-| `GITHUB_APP_WEBHOOK_SECRET` 🔒 |  | The secret of its webhook. Without it the server asks GitHub every 15 minutes. |
-| `GOOGLE_CALENDAR_CLIENT_ID` |  | A Google client for calendars. |
-| `GOOGLE_CALENDAR_CLIENT_SECRET` 🔒 |  | Its secret. |
-| `GOOGLE_CALENDAR_PUSH` | on | `off` for a server that Google can't reach. It then reads calendars every 10 minutes. |
-| `GOOGLE_DRIVE_CLIENT_ID` |  | A Google client for Drive. It must be in a project of its own, because Google revokes a whole project at once. |
-| `GOOGLE_DRIVE_CLIENT_SECRET` 🔒 |  | Its secret. |
-| `AULORA_HOSTED_BOTS` | false | `true` lets this server run the bots of its members, with a bot runner. |
-| `BOT_RUNNER_TOKEN` 🔒 |  | The secret that the server shares with the bot runner. |
-
 ## Push notifications
 
 | Setting | Default | What it does |
@@ -187,6 +171,27 @@ They live in the `.env` file next to `compose.yaml`. After a change run `docker 
 | `PUSH_RELAY_TOKEN` 🔒 |  | The token for it. |
 | `PUSH_RELAY_ENABLED` | true | `false` wakes no phones, although a relay is set up. |
 | `AULORA_SERVER_ID` | the public address | The name of this server in a wake. Phones learn it from the server. |
+
+## Connected accounts
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `GITHUB_APP_CLIENT_ID` |  | A GitHub App of your own. Without it, an owner can register one in the app. It isn't the one for signing in. |
+| `GITHUB_APP_CLIENT_SECRET` 🔒 |  | Its secret. |
+| `GITHUB_APP_SLUG` |  | Its name in GitHub's addresses. It shows people where to install the app. |
+| `GITHUB_APP_WEBHOOK_SECRET` 🔒 |  | The secret of its webhook. Without it the server asks GitHub every 15 minutes. |
+| `GOOGLE_CALENDAR_CLIENT_ID` |  | Connecting Google Calendar. |
+| `GOOGLE_CALENDAR_CLIENT_SECRET` 🔒 |  | Connecting Google Calendar. |
+| `GOOGLE_CALENDAR_PUSH` | on | `off` if Google can't reach this server. It then reads calendars every 10 minutes. |
+| `GOOGLE_DRIVE_CLIENT_ID` |  | Connecting Google Drive. It needs a Google Cloud project of its own. |
+| `GOOGLE_DRIVE_CLIENT_SECRET` 🔒 |  | Connecting Google Drive. |
+
+## Bots
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `AULORA_HOSTED_BOTS` | false | `true` lets a bot runner use this server, together with the token below. The runner isn't part of this deployment. |
+| `BOT_RUNNER_TOKEN` 🔒 |  | The token that the runner shows. |
 
 ## Backups
 

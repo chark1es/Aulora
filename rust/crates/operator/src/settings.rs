@@ -84,8 +84,9 @@ const DATABASE: &str = "Database";
 const OBJECTS: &str = "File storage";
 const CALLS: &str = "Calls";
 const MEETINGS: &str = "Meetings";
-const LINKS: &str = "Bots and connections";
 const PUSH: &str = "Push notifications";
+const CONNECTED: &str = "Connected accounts";
+const BOTS: &str = "Bots";
 const BACKUPS: &str = "Backups";
 const UPDATES: &str = "Versions and updates";
 const LICENSE: &str = "Commercial license";
@@ -785,77 +786,6 @@ pub const SETTINGS: &[Setting] = &[
         "Hosts in the own network that may write summaries of meetings, as `host` or `host:port` with commas between them. Without a port only 80 and 443.",
     ),
     set(
-        LINKS,
-        "GITHUB_APP_CLIENT_ID",
-        "",
-        SERVER,
-        "A GitHub App of your own for repositories and boards. `GITHUB_CLIENT_ID` is only for signing in.",
-    ),
-    secret(LINKS, "GITHUB_APP_CLIENT_SECRET", "", SERVER, "Its secret."),
-    set(
-        LINKS,
-        "GITHUB_APP_SLUG",
-        "",
-        SERVER,
-        "Its name in GitHub's addresses, to show people where to install it.",
-    ),
-    secret(
-        LINKS,
-        "GITHUB_APP_WEBHOOK_SECRET",
-        "",
-        SERVER,
-        "The secret of its webhook. Without it the server asks GitHub every 15 minutes.",
-    ),
-    set(
-        LINKS,
-        "GOOGLE_CALENDAR_CLIENT_ID",
-        "",
-        SERVER,
-        "A Google client for calendars.",
-    ),
-    secret(
-        LINKS,
-        "GOOGLE_CALENDAR_CLIENT_SECRET",
-        "",
-        SERVER,
-        "Its secret.",
-    ),
-    set(
-        LINKS,
-        "GOOGLE_CALENDAR_PUSH",
-        "on",
-        SERVER,
-        "`off` for a server that Google can't reach. It then reads calendars every 10 minutes.",
-    ),
-    set(
-        LINKS,
-        "GOOGLE_DRIVE_CLIENT_ID",
-        "",
-        SERVER,
-        "A Google client for Drive. It must be in a project of its own, because Google revokes a whole project at once.",
-    ),
-    secret(
-        LINKS,
-        "GOOGLE_DRIVE_CLIENT_SECRET",
-        "",
-        SERVER,
-        "Its secret.",
-    ),
-    set(
-        LINKS,
-        "AULORA_HOSTED_BOTS",
-        "false",
-        SERVER,
-        "`true` lets this server run the bots of its members, with a bot runner.",
-    ),
-    secret(
-        LINKS,
-        "BOT_RUNNER_TOKEN",
-        "",
-        SERVER,
-        "The secret that the server shares with the bot runner.",
-    ),
-    set(
         PUSH,
         "VAPID_PUBLIC_KEY",
         "generated",
@@ -911,6 +841,83 @@ pub const SETTINGS: &[Setting] = &[
         "the public address",
         SERVER,
         "The name of this server in a wake. Phones learn it from the server.",
+    ),
+    set(
+        CONNECTED,
+        "GITHUB_APP_CLIENT_ID",
+        "",
+        SERVER,
+        "A GitHub App of your own. Without it, an owner can register one in the app. It isn't the one for signing in.",
+    ),
+    secret(
+        CONNECTED,
+        "GITHUB_APP_CLIENT_SECRET",
+        "",
+        SERVER,
+        "Its secret.",
+    ),
+    set(
+        CONNECTED,
+        "GITHUB_APP_SLUG",
+        "",
+        SERVER,
+        "Its name in GitHub's addresses. It shows people where to install the app.",
+    ),
+    secret(
+        CONNECTED,
+        "GITHUB_APP_WEBHOOK_SECRET",
+        "",
+        SERVER,
+        "The secret of its webhook. Without it the server asks GitHub every 15 minutes.",
+    ),
+    set(
+        CONNECTED,
+        "GOOGLE_CALENDAR_CLIENT_ID",
+        "",
+        SERVER,
+        "Connecting Google Calendar.",
+    ),
+    secret(
+        CONNECTED,
+        "GOOGLE_CALENDAR_CLIENT_SECRET",
+        "",
+        SERVER,
+        "Connecting Google Calendar.",
+    ),
+    set(
+        CONNECTED,
+        "GOOGLE_CALENDAR_PUSH",
+        "on",
+        SERVER,
+        "`off` if Google can't reach this server. It then reads calendars every 10 minutes.",
+    ),
+    set(
+        CONNECTED,
+        "GOOGLE_DRIVE_CLIENT_ID",
+        "",
+        SERVER,
+        "Connecting Google Drive. It needs a Google Cloud project of its own.",
+    ),
+    secret(
+        CONNECTED,
+        "GOOGLE_DRIVE_CLIENT_SECRET",
+        "",
+        SERVER,
+        "Connecting Google Drive.",
+    ),
+    set(
+        BOTS,
+        "AULORA_HOSTED_BOTS",
+        "false",
+        SERVER,
+        "`true` lets a bot runner use this server, together with the token below. The runner isn't part of this deployment.",
+    ),
+    secret(
+        BOTS,
+        "BOT_RUNNER_TOKEN",
+        "",
+        SERVER,
+        "The token that the runner shows.",
     ),
     set(
         BACKUPS,

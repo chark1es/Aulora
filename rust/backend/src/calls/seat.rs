@@ -103,7 +103,7 @@ impl Handle for StayInCall {
         let Some((_, before)) = call.alone else {
             return Ok(SeatState::Held);
         };
-        store::count_down(ctx, &mut call);
+        store::count_down(ctx, &mut call).await?;
         if call
             .alone
             .is_some_and(|(_, after)| after - before < SMALLEST_STAY_MS)

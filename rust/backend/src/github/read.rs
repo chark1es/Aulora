@@ -10,6 +10,7 @@ use super::{
 use crate::{
     Caller, Error, Request, Result, State,
     connections::{Access, GITHUB_API, Trouble, Whose, call, configured, open, seal, still},
+    http::Body,
     limit, stored_id,
 };
 use aulora_api::{
@@ -252,7 +253,7 @@ pub(super) trait Live: Fetch {
 pub(super) async fn fetch<F: Live>(
     Shared(state): Shared<State>,
     caller: Caller,
-    Json(wire): Json<F>,
+    Body(wire): Body<F>,
 ) -> Result<Json<F::Output>> {
     {
         let mut db = state.pool().acquire().await?;

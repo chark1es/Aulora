@@ -6,7 +6,7 @@
 //! Every other name is refused with a message that says why. The bridge is for
 //! the time of 2.x: a new program should use the ordinary addresses.
 use super::{answer, events, store};
-use crate::{Caller, Error, Result, State, command, new_id, stored_id, view};
+use crate::{Caller, Error, Result, State, command, http::Body, new_id, stored_id, view};
 use aulora_api::{
     Call, Code, Command, Id, Query,
     access::{Access, Channels, Cursor, MemberView, Members, Page},
@@ -17,7 +17,6 @@ use aulora_api::{
     },
 };
 use axum::{
-    Json,
     extract::{Path, State as Shared},
     http::StatusCode,
     response::Response,
@@ -42,7 +41,7 @@ pub(super) async fn call(
     Shared(state): Shared<State>,
     Path(kind): Path<String>,
     caller: Result<Caller>,
-    Json(wanted): Json<Wanted>,
+    Body(wanted): Body<Wanted>,
 ) -> Response {
     let result = match caller {
         Ok(caller) => run(&state, &caller, &kind, wanted).await,

@@ -320,24 +320,6 @@ pub struct Events {
     pub missed: bool,
 }
 
-macro_rules! requests {
-    ($kind:ident: $($(#[$note:meta])* $name:ident($wire:literal) -> $output:ty {
-        $($(#[$field_note:meta])* $field:ident: $type:ty,)*
-    })*) => {$(
-        $(#[$note])*
-        #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-        #[serde(rename_all = "camelCase", deny_unknown_fields)]
-        pub struct $name {
-            $($(#[$field_note])* pub $field: $type,)*
-        }
-        impl $kind for $name {
-            const NAME: &'static str = $wire;
-            type Output = $output;
-        }
-    )*};
-}
-pub(crate) use requests;
-
 // All of these need `ManageBots`.
 requests! { Command:
     /// It starts switched off and without any permission.

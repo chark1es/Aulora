@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{
     Address, Answer, Caller, Ctx, Error, Handle, Request, Result, State, View, access,
-    http::cookie,
+    http::{Body, cookie},
     identity::{Params, confirmed, cookie_name, digest, secret, send_back, valid_tx, visit_cookie},
     limit, stored_id,
 };
@@ -185,7 +185,7 @@ fn return_named(name: &str) -> Return {
 pub(super) async fn start(
     Shared(state): Shared<State>,
     caller: Caller,
-    Json(wire): Json<StartApp>,
+    Body(wire): Body<StartApp>,
 ) -> Result<Json<Started>> {
     if !valid_tx(&wire.tx)
         || wire

@@ -17,7 +17,7 @@ use super::{
 };
 use crate::{
     Address, Caller, Ctx, Error, Result, State, access,
-    http::cookie,
+    http::{Body, cookie},
     identity::{
         Params, Private, cookie_name, derived, digest, parse_challenge, provider_error, redirect,
         secret, send_back, valid_tx, visit_cookie,
@@ -76,7 +76,7 @@ fn access_name(access: Access) -> &'static str {
 pub(super) async fn start(
     Shared(state): Shared<State>,
     caller: Caller,
-    Json(wire): Json<Start>,
+    Body(wire): Body<Start>,
 ) -> Result<Json<Started>> {
     if provider::configured(&state, wire.service).await?.is_none() {
         return Err(Trouble::NotConfigured.into());
@@ -389,7 +389,7 @@ async fn give_back(state: &State, service: Service, gift: &Gift) -> Result<()> {
 pub(super) async fn collect(
     Shared(state): Shared<State>,
     caller: Caller,
-    Json(wire): Json<Collect>,
+    Body(wire): Body<Collect>,
 ) -> Result<Response> {
     let row = sqlx::query_as::<_, (String, String, String, i64)>(
         "UPDATE connection_visits SET collected = true WHERE code_hash = $1 AND challenge = $2

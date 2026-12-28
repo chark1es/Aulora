@@ -9,7 +9,6 @@ pub(crate) mod seams;
 mod tests;
 mod visit;
 
-#[allow(unused_imports)] // `operations` shows it to operators.
 pub(crate) use app::setup;
 pub(crate) use aulora_api::connections::Access;
 pub(crate) use grant::{Answer, Token, Trouble, Whose, call, still};
