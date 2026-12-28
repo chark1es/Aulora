@@ -64,7 +64,7 @@ pub fn icon(colors: super::Colors, name: &str) -> Svg {
     svg()
         .data(bytes)
         .text_color(super::c(colors.rail_text))
-        .size(px(16.))
+        .size(super::d(16.))
         .flex_none()
 }
 

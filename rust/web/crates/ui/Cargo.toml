@@ -1,0 +1,32 @@
+[package]
+name = "aulora-web-ui"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+js-sys.workspace = true
+leptos.workspace = true
+wasm-bindgen.workspace = true
+
+[dependencies.web-sys]
+workspace = true
+features = [
+    "CompositionEvent",
+    "CssStyleDeclaration",
+    "DomRect",
+    "Element",
+    "Event",
+    "EventTarget",
+    "FocusEvent",
+    "FocusOptions",
+    "HtmlElement",
+    "HtmlInputElement",
+    "HtmlTextAreaElement",
+    "KeyboardEvent",
+    "ResizeObserver",
+    "ResizeObserverEntry",
+    "ScrollIntoViewOptions",
+    "ScrollLogicalPosition",
+    "SubmitEvent",
+]

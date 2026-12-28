@@ -3,7 +3,7 @@
 use crate::value::ObjectId;
 
 /// A rectangle in default user space, corners in order.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Rect {
     pub left: f64,
     pub bottom: f64,
@@ -45,7 +45,7 @@ impl Rect {
 /// A page as the file states it, inheritance resolved. Boxes are in default
 /// user space, whose unit is `user_unit` points; `rotate` turns the page
 /// clockwise when it is shown.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Page {
     /// From zero, in the order shown.
     pub number: usize,

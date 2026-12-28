@@ -28,7 +28,11 @@ pub fn conversation(route: Tab) -> Option<&'static aulora_chat::Conversation> {
         .find(|c| c.title.trim_start_matches('#') == title)
 }
 
-pub const fn feature(route: Tab) -> Tab {
+/// The rail tile a route belongs to.
+pub fn feature(route: Tab) -> Tab {
+    if let Some(home) = features::family(route) {
+        return home;
+    }
     match route {
         GUIDE => ROADMAP,
         BOARD | NOTES | ROADMAP | MEETINGS | GITHUB | CALENDAR => route,
@@ -52,6 +56,8 @@ pub enum Command {
     Activate(Tab),
     SelectTab(Tab),
     Close(Tab),
+    /// Close without asking the screen, which has already dealt with its work.
+    Discard(Tab),
     MovedOut(Tab),
     Move(Tab, Pane, usize),
 }

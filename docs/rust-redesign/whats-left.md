@@ -18,6 +18,8 @@ Convex. Nothing from the rebuild has shipped.
 | Tabs with per-server reopen history, hidden panes in All tabs, splits, server switcher, Jump and keyboard control | Works, on sample data |
 | Offline desktop restart | Move tabs between windows on one server by drag or Jump. Quit restores up to eight windows with size, position where supported, server, splits and tabs. Drafts and messages stay in memory |
 | Themes | Dark, light and follow system persist on desktop. Platform checks remain |
+| Desktop shell services | Text size from 80% to 250%, reduced motion, tray and close-to-background, macOS menus, `aulora://` links, one running app, context menus and a redacted diagnostics log. Built and tested in CI, not yet tried on real desktops |
+| [Adding a feature](../../rust/crates/ui-gpui/README.md) | A feature registers one module and gets tabs, links and restart. It can replace its sample screen with live data |
 | Offline conversations | Sample channels and direct messages share per-server drafts and local sends. All ten chats support Reply, Copy and editing messages you sent locally. Design also supports reaction toggles and opening the sample guide |
 | Workspace search | Jump to a message, draft, roadmap passage, card, note, sample review, meeting or calendar entry. Find steps through matching messages and roadmap blocks |
 | One test conversation | Works live against the Rust server: sending, retrying, reconnecting, unread messages |
@@ -35,8 +37,8 @@ Convex. Nothing from the rebuild has shipped.
 | --- | --- | --- |
 | Message server and sync | `rust/server`, `rust/crates/sync` | Merged. Speed measured on Linux only |
 | Import from 1.9.1 | `rust/import`, `rust/m0c` | Merged. Tested on made-up data only |
-| File history, Office edits, PDF highlights | `rust/files` | Merged, not connected to the server or the app |
-| Drive sync, first part | `rust/files/sync` | Merged. Tested only against a fake Drive, never Google |
+| File history, and engines that read and edit Word, Excel, PowerPoint, PDF, images and text | `rust/files` | Merged, not connected to the server or the app. No result has been opened in Microsoft Office yet |
+| Drive sync, and an adapter for Google Drive | `rust/files/sync` | Merged. Tested only against fakes, never Google |
 
 ## Drive and Microsoft
 
@@ -63,25 +65,23 @@ goes, and waits with the rest of `rust/files`.
 ### Picking it up again
 
 1. **Drive sync, slice 3b:** bring back Drive versions that an Aulora save
-   replaced. It was stopped partway and is **not ready to merge**. The code is on
-   the branch `chark1es/files-drive-captures`, so don't delete that branch. It
-   compiles, but some tests fail, and most of its own tests aren't written.
-   [Its handover note][slice-3b] has the state, the decisions and the next steps in
-   order.
+   replaced. Built and tested against the fake Drive in
+   [#164](https://github.com/chark1es/Aulora/pull/164). It continues the paused
+   branch, whose [handover note][slice-3b] records where it stood.
 2. **Drive sync, slice 4:** the conflicted copy, resolving conflicts, notices,
-   access changes, disconnecting, and reviewing a stopped link.
+   access changes, disconnecting, and reviewing a stopped link. Built and tested
+   against the fake Drive in [#182](https://github.com/chark1es/Aulora/pull/182).
 3. **Integration:** move `rust/files` into the server with routes, licences and
    CI. Make the four [harness fixes](../../rust/BACKLOG.md#checkpoint-b-harness-problems)
    in the same change, then record the M0b benchmark once.
-4. **Against the real services:** a Google adapter, the picker, live sync tests, and
-   Office files opened in Microsoft Office. These need the accounts and the
+4. **Against the real services:** the picker, live tests of the
+   [Google adapter](../../rust/files/sync/google/README.md#owed-live), and Office
+   files opened in Microsoft Office. These need the accounts and the
    computer listed below.
 
-Until 3b exists, a link where two people save at the same moment stops pushing and
-says why. The replaced Drive version is recorded by name, but its contents aren't
-fetched, and Drive usually deletes old versions after 30 days. So **don't connect
-sync to anyone's real files before 3b is done.** Other known gaps are in
-[the backlog](../../rust/BACKLOG.md#drive-sync-m0d-slice-3a) and in
+**Don't connect sync to anyone's real files before slice 4 and a live test.** Known
+gaps are in
+[the backlog](../../rust/BACKLOG.md#drive-sync-m0d-slices-3a-3b-and-4) and in
 [the sync README](../../rust/files/sync/README.md).
 
 ## What to do next
@@ -113,7 +113,7 @@ This work can proceed without Drive or Microsoft:
 | Mac, Windows and Linux desktops, and a server on the same wired network | Checkpoint B. Follow [the session runner](../../rust/checkpoint_b/README.md) | Yes, the sooner the better |
 | Screen-reader and text-input checks on those computers | Evidence still owed from the first desktop tests (M0a) | Same day as Checkpoint B |
 | Answers to the [open product questions](feature-audit.md#open-questions-for-the-product-owner) | Each one before the feature it affects | As they come up |
-| A choice about Drive's 200 protected versions per file. Keeping replaced versions uses them up for good, and a busy file could run out | Drive sync, slice 3b | No, paused |
+| A choice about Drive's 200 protected versions per file. Keeping replaced versions uses them up for good: [6 a day on a busy test file](../../rust/files/sync/README.md#what-a-busy-file-costs-in-pins), so it runs out in 16 to 30 such days | Drive sync, slice 3b | Before real files are linked |
 | A Google test project with two test accounts | Live Drive sync and the picker | No, paused |
 | A Windows computer with Microsoft Office | Checking edited Office files | No, paused |
 

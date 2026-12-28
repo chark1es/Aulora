@@ -38,7 +38,7 @@ impl Shell {
         }
     }
     fn tab_title(colors: Colors, button: Control, route: Tab) -> Control {
-        let name = title(route);
+        let name = features::title_of(route);
         button
             .when(route == THEO, |x| x.child(presence(colors, "theo", 4)))
             .when(route != THEO, |x| {
@@ -66,14 +66,14 @@ impl Shell {
         let end = leaf.tabs().len();
         let active = tab == leaf.active();
         let route = self.views.routes[&tab];
-        let name = title(route);
+        let name = features::title_of(route);
         Self::tab_title(
             colors,
             control(
                 colors,
                 "activate",
                 if route == THEO {
-                    "Theo Park, 1 direct message"
+                    "Theo Park, 1 direct message".into()
                 } else {
                     name
                 },
@@ -114,6 +114,13 @@ impl Shell {
                 this.record("board", pos, w, cx);
             }
         }))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, e: &MouseDownEvent, w, cx| {
+                this.open_tab_menu(tab, e.position, w, cx);
+                cx.stop_propagation();
+            }),
+        )
         .on_drag(
             DragTab {
                 source: cx.weak_entity(),
@@ -129,7 +136,7 @@ impl Shell {
     }
     fn close_button(&self, tab: Tab, active: bool, w: &Window, cx: &Context<Self>) -> Control {
         let colors = self.colors();
-        let name = title(self.views.routes[&tab]);
+        let name = features::title_of(self.views.routes[&tab]);
         control(colors, "close", format!("Close {name}"))
             .stable(format!("close.{}", tab.0))
             .debug_selector(|| format!("close.{}", tab.0))
@@ -165,7 +172,7 @@ impl Shell {
             .group("tab")
             .h_full()
             .flex_none()
-            .w(px(tab_width(self.views.routes[&tab])))
+            .w(d(tab_width(self.views.routes[&tab])))
             // 01g .tab.current covers the strip's bottom rule, joining the pane.
             .when(active, |x| x.self_start().h(s(10)))
             .pr_1()
@@ -344,7 +351,7 @@ pub(crate) fn visible_index(leaf: &Leaf, n: usize, i: usize) -> usize {
         i
     }
 }
-fn tab_width(route: Tab) -> f32 {
+pub(crate) fn tab_width(route: Tab) -> f32 {
     t::space(match route {
         DESIGN => 40,
         BOARD => 39,

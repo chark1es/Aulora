@@ -4,13 +4,15 @@
 use std::ops::Range;
 
 /// An object's number and generation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub struct ObjectId {
     pub number: u32,
     pub generation: u16,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) enum Value {
     Null,
     Bool(bool),
@@ -24,20 +26,20 @@ pub(crate) enum Value {
     Ref(ObjectId),
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Item {
     pub value: Value,
     pub span: Range<usize>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Array {
     pub items: Vec<Item>,
     /// From `[` to after `]`.
     pub span: Range<usize>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Dict {
     pub entries: Vec<(Vec<u8>, Item)>,
     /// From `<<` to after `>>`.

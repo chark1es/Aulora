@@ -3,6 +3,8 @@
 
 mod common;
 mod fixtures;
+#[path = "fixtures/values.rs"]
+mod values;
 
 use aulora_documents::{Document, Format, Limits};
 use common::*;
