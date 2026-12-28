@@ -72,18 +72,21 @@ test("a board with 500 cards opens and moves", async ({ owner }) => {
   await expect(heading(page)).toHaveText("Not available");
 });
 
-test("a library with 2,000 notes opens and is filed", async ({ owner }) => {
+test("a library with 2,000 notes opens and is filed", async ({ owner, member }) => {
   test.setTimeout(240_000);
   await owner.run("access.set_addon", { addon: "notes", enabled: true });
   const folder = await owner.run("notes.create_folder", { name: "Everything" });
   // Other tests can have left a few.
   const { notes, next } = await owner.ask("notes.list", {});
   expect(next).toBeNull();
+  // Four people write them, because one alone would have to wait for the server's limit.
+  const people = [];
+  for (const name of ["Theo", "Ada", "Juno", "Ravi"]) people.push(await member(`${name} Park`));
   const made = [];
   await all(
     Array.from({ length: NOTES - notes.length }, (_, n) => async () => {
       made.push(
-        await patiently(owner, "notes.create", {
+        await patiently(people[n % people.length], "notes.create", {
           title: `Note number ${n}`,
           body: `Line ${n}`,
           folder,
@@ -101,14 +104,24 @@ test("a library with 2,000 notes opens and is filed", async ({ owner }) => {
   );
   expect(opened).toBeLessThan(5_000);
   await expect(place).toContainText(String(NOTES), { timeout: 30_000 });
-  await took(
+  const filed = await took(
     "notes-2000-folder-ms",
     () => view(page).getByRole("button", { name: /^Everything/ }).click(),
     view(page).getByRole("heading", { name: "Everything", level: 2 }),
   );
-  await expect(view(page).getByRole("list", { name: "Everything" }).getByRole("link")).toHaveCount(
-    made.length,
-  );
+  expect(filed).toBeLessThan(3_000);
+  // The rows come as somebody goes on, and in the end each note is there.
+  const rows = view(page).getByRole("list", { name: "Everything" }).getByRole("link");
+  await expect(rows).toHaveCount(100);
+  await expect
+    .poll(
+      async () => {
+        await rows.last().scrollIntoViewIfNeeded();
+        return rows.count();
+      },
+      { timeout: 60_000, intervals: [50] },
+    )
+    .toBe(made.length);
   await all(made.map((note) => () => patiently(owner, "notes.delete", { note })));
-  await owner.run("notes.delete_folder", { folder });
+  await patiently(owner, "notes.delete_folder", { folder });
 });

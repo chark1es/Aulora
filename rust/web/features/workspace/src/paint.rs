@@ -10,20 +10,17 @@ use aulora_api::{
 use aulora_client_avatars::{person, svg};
 use aulora_web_client::Link;
 use aulora_web_shell::{Shell, pause};
-use aulora_web_ui::{Face, for_good};
-use js_sys::{Array, JsString};
-use leptos::{html, prelude::*, task::spawn_local};
+use aulora_web_ui::{Face, for_good, when_near};
+use js_sys::JsString;
+use leptos::{prelude::*, task::spawn_local};
 use std::{
     cell::Cell,
     collections::{BTreeMap, BTreeSet},
-    rc::Rc,
     time::Duration,
 };
-use wasm_bindgen::{JsCast, closure::Closure};
+use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{
-    Blob, IntersectionObserver, IntersectionObserverEntry, IntersectionObserverInit, Response, Url,
-};
+use web_sys::{Blob, Response, Url};
 
 /// What is known of somebody's picture.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -276,49 +273,4 @@ fn drawn(seed: &str) -> String {
     }
     let seed = JsString::from(seed).normalize("NFC").to_lower_case();
     svg(&String::from(seed))
-}
-
-/// Runs `then` once, as soon as an element is on screen or nearly.
-fn when_near(node: NodeRef<html::Span>, then: impl Fn() + 'static) {
-    type Held = (IntersectionObserver, Closure<dyn FnMut(Array)>);
-    let held = StoredValue::new_local(None::<Held>);
-    let then = Rc::new(then);
-    Effect::new(move |_| {
-        let Some(element) = node.get() else { return };
-        if held.with_value(Option::is_some) {
-            return;
-        }
-        let near = then.clone();
-        let hear = Closure::<dyn FnMut(Array)>::new(move |entries: Array| {
-            let on_screen = entries.iter().any(|entry| {
-                let entry: IntersectionObserverEntry = entry.unchecked_into();
-                entry.is_intersecting()
-            });
-            if on_screen {
-                held.try_update_value(|held| {
-                    if let Some((observer, _)) = held {
-                        observer.disconnect();
-                    }
-                });
-                near();
-            }
-        });
-        let options = IntersectionObserverInit::new();
-        options.set_root_margin("200px");
-        let hears = hear.as_ref().unchecked_ref();
-        match IntersectionObserver::new_with_options(hears, &options) {
-            Ok(observer) => {
-                observer.observe(&element);
-                held.set_value(Some((observer, hear)));
-            }
-            Err(_) => then(),
-        }
-    });
-    on_cleanup(move || {
-        held.try_update_value(|held| {
-            if let Some((observer, _)) = held.take() {
-                observer.disconnect();
-            }
-        });
-    });
 }

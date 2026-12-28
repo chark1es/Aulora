@@ -13,12 +13,12 @@ use aulora_api::{
 use aulora_client_notes::{Branch, Order, Which};
 use aulora_web_identity::moment;
 use aulora_web_shell::{Route, Shell};
-use aulora_web_ui::{Choice, For, Show, empty, fresh_id, icon, icons};
+use aulora_web_ui::{Choice, For, Show, empty, fresh_id, icon, icons, when_near};
 use aulora_web_workspace::workspace;
 use leptos::{ev::DragEvent, prelude::*};
 
-/// So many notes are drawn at once. The others follow, so that the page answers meanwhile
-/// also if there are thousands.
+/// So many notes are drawn at once, and as many again whenever somebody comes near the end.
+/// Thousands of rows would hold up everything else, also the way to another folder.
 const STEP: usize = 100;
 
 pub fn library(shell: Shell) -> AnyView {
@@ -81,14 +81,21 @@ pub fn library(shell: Shell) -> AnyView {
     let drawn = RwSignal::new((list.get_untracked(), STEP));
     let most =
         move || list.with(|list| drawn.with(|(of, count)| if of == list { *count } else { STEP }));
-    Effect::new(move |_| {
-        let (place, count) = (list.get(), most());
-        if count < notes.with(Vec::len) {
-            request_animation_frame(move || {
-                drawn.try_set((place, count + STEP));
+    // Each step has an end of its own, because one is only noticed once.
+    let end = move || {
+        let count = most();
+        (count < notes.with(Vec::len)).then(|| {
+            let node = NodeRef::new();
+            when_near(node, move || {
+                drawn.try_set((list.get_untracked(), count + STEP));
             });
-        }
-    });
+            view! {
+                <span class="hint" node_ref=node>
+                    "More notes follow."
+                </span>
+            }
+        })
+    };
     let some = move || {
         let most = most();
         notes.with(|notes| notes.iter().take(most).cloned().collect::<Vec<_>>())
@@ -175,6 +182,7 @@ pub fn library(shell: Shell) -> AnyView {
                                 children=row
                             />
                         </ul>
+                        {end}
                         <Show when=coming>
                             <p class="hint" role="status">
                                 "Loading older notes…"
