@@ -16,6 +16,7 @@ mod stream;
 mod tests;
 mod timer;
 
+pub(crate) use cards::may_see_card;
 // The files feature will call them.
 #[allow(unused_imports)]
 pub(crate) use files::{

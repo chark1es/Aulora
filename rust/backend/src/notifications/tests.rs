@@ -6,7 +6,7 @@ use crate::{
     support::{Fixture, call, server_with},
 };
 use aulora_api::{
-    Client, Code, Command, Id, Query, Server, access as rights, notifications::*, people,
+    Client, Code, Command, Id, Query, Server, access as rights, board, notifications::*, people,
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as URL};
 use ring::{
@@ -1093,4 +1093,152 @@ async fn without_settings_nothing_is_kept_or_promised() {
     let expected = json!({"webKey": null, "relay": false, "server": crate::support::ORIGIN});
     assert_eq!(settings, expected);
     server.close().await;
+}
+
+/// Boards had no notices in 1.x. What is meant for someone wakes them, and the
+/// comments on a card that they follow stay quiet.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_card_wakes_whom_it_is_for_and_hardly_anyone_else() {
+    const HOUR: i64 = 60 * MINUTE;
+    let Some(world) = world().await else {
+        return;
+    };
+    // They look at boards, edit cards and comment.
+    let rights: i64 = (1 << 30) | (1 << 31) | (1 << 32);
+    world
+        .sql(&format!(
+            "UPDATE roles SET permissions = permissions | {rights};
+             UPDATE workspace SET settings = '{{\"addons\":[\"kanban\"]}}'"
+        ))
+        .await;
+    world.browsers(&["owner", "mira", "theo", "zoe"]).await;
+    let new = board::CreateBoard {
+        name: "Launch".into(),
+        private: true,
+        members: vec![id("mira"), id("theo")],
+    };
+    let on = world.run("owner", new).await.unwrap();
+    let new = board::CreateCard {
+        board: on.clone(),
+        column: "todo".into(),
+        title: "Secret".into(),
+        github_link: None,
+    };
+    let card = world.run("theo", new).await.unwrap();
+    let woken = async || {
+        drain(&world.server.state).await;
+        world.services.take()
+    };
+    let nobody: [&str; 0] = [];
+    let assign = |revision, users: &[&str]| board::UpdateCard {
+        assignees: Some(users.iter().map(|user| id(user)).collect()),
+        ..board::UpdateCard::new(card.clone(), revision)
+    };
+    let say = |mentions: &[&str]| board::AddComment {
+        card: card.clone(),
+        body: "Secret".into(),
+        mentions: mentions.iter().map(|user| id(user)).collect(),
+    };
+    world
+        .run("theo", assign(0, &["mira", "theo"]))
+        .await
+        .unwrap();
+    assert_eq!(woken().await, ["mira"]);
+
+    // One comment is heard, the next ones within the hour aren't. Another
+    // person's hour is their own.
+    world.run("theo", say(&[])).await.unwrap();
+    assert_eq!(woken().await, ["mira"]);
+    world.run("owner", say(&[])).await.unwrap();
+    assert_eq!(woken().await, ["theo"]);
+    world.run("owner", say(&[])).await.unwrap();
+    assert_eq!(woken().await, nobody);
+    // A mention doesn't wait, and nobody hears of a board that they can't see.
+    world.run("owner", say(&["mira", "zoe"])).await.unwrap();
+    assert_eq!(woken().await, ["mira"]);
+    world.server.advance(HOUR);
+    world.run("owner", say(&[])).await.unwrap();
+    assert_eq!(woken().await, ["mira", "theo"]);
+
+    // Do Not Disturb silences comments without any setting. So does the level
+    // for mentions.
+    let choice = people::Choice::Dnd;
+    world
+        .run("mira", people::SetStatus { choice })
+        .await
+        .unwrap();
+    let level = SetLevel {
+        channel: None,
+        level: Some(Level::Mentions),
+    };
+    world.run("theo", level).await.unwrap();
+    world.server.advance(HOUR);
+    world.run("owner", say(&[])).await.unwrap();
+    assert_eq!(woken().await, nobody);
+    world.run("owner", say(&["mira", "theo"])).await.unwrap();
+    assert_eq!(woken().await, ["mira", "theo"]);
+
+    // What isn't true any more when the wake would leave doesn't wake.
+    world.run("owner", say(&["mira", "theo"])).await.unwrap();
+    let share = board::ShareBoard {
+        board: on,
+        revision: 0,
+        private: true,
+        members: vec![id("theo")],
+    };
+    world.run("owner", share).await.unwrap();
+    assert_eq!(woken().await, ["theo"]);
+    world.run("owner", say(&["theo"])).await.unwrap();
+    world
+        .run("owner", board::DeleteCard { card: card.clone() })
+        .await
+        .unwrap();
+    assert_eq!(woken().await, nobody);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wake_about_a_card_opens_it_only_while_one_may_see_it() {
+    let Some(world) = world().await else {
+        return;
+    };
+    let rights: i64 = (1 << 30) | (1 << 31) | (1 << 32);
+    world
+        .sql(&format!(
+            "UPDATE roles SET permissions = permissions | {rights};
+             UPDATE workspace SET settings = '{{\"addons\":[\"kanban\"]}}'"
+        ))
+        .await;
+    let token = world.device("mira", web("mira")).await;
+    let new = board::CreateBoard {
+        name: "Launch".into(),
+        private: true,
+        members: vec![id("mira")],
+    };
+    let on = world.run("owner", new).await.unwrap();
+    let new = board::CreateCard {
+        board: on.clone(),
+        column: "todo".into(),
+        title: "x".into(),
+        github_link: None,
+    };
+    let card = world.run("owner", new).await.unwrap();
+    let assign = board::UpdateCard {
+        assignees: Some(vec![id("mira")]),
+        ..board::UpdateCard::new(card.clone(), 0)
+    };
+    world.run("owner", assign).await.unwrap();
+    drain(&world.server.state).await;
+    let ask = async || world.ask(&token, GetWake { wake: None }).await.unwrap();
+    let woken = ask().await.unwrap();
+    assert_eq!((woken.kind, woken.subject), (NoticeKind::Card, card));
+    let share = board::ShareBoard {
+        board: on,
+        revision: 0,
+        private: true,
+        members: vec![],
+    };
+    world.run("owner", share).await.unwrap();
+    assert_eq!(ask().await, None);
+    world.server.close().await;
 }

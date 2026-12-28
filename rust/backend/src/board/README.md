@@ -38,6 +38,20 @@ A board that someone can't see is `not_found`, whatever they ask. What they see 
 `boards`, `board:<id>` and `card:<id>`, with the events that the wire types describe. Stored events hold
 only IDs. A reader who couldn't see a private board gets an event without data for it.
 
+## Notices
+
+1.x told nobody. [`notices::tell`](notices.rs) puts `board.assigned`, `board.mentioned` and
+`board.commented` on `user:<id>`, with a `Notice` of IDs, for the devices that are connected. It wakes the
+others through [notifications](../notifications/README.md), by each person's own preferences.
+
+| What | Whom | Wakes |
+| --- | --- | --- |
+| Assigned, mentioned | That person | Like a mention in a channel |
+| A comment | The people on the card and who made it | **Quiet by default:** once an hour for each card and person, and never in Do Not Disturb or at the level "mentions". Muting the workspace silences it too |
+
+Nobody hears of what they did themselves, or of a board that they can't see when the wake leaves. An edited
+comment tells nobody. Deleting a card takes its wakes back.
+
 ## Search
 
 Titles and descriptions are sealed, and there is no index of their words. The database filters by board,
@@ -49,17 +63,20 @@ empty and still have a `next`.
 | Package | What to connect |
 | --- | --- |
 | Files | Call [`may_upload`](files.rs) before taking bytes, and `file_uploaded` in the transaction that finishes the upload. Call `may_download` for every download: `false` means that it isn't a file of a board. A periodic job takes `released_files`, deletes the bytes and then calls `forget_released`. The job for abandoned uploads asks `is_shown`: does any card show this file? If not, it deletes the upload and calls `upload_deleted`, all in one transaction. Meanwhile nobody can attach the file. How old an upload has to be is for that job to decide: a client attaches it right after uploading. |
-| Notifications | [`notices::tell`](notices.rs) is the one place that says whom to tell. Now it puts `board.assigned`, `board.mentioned` and `board.commented` on `user:<id>`, with a `Notice` of IDs. Those reach only connected devices, so call the durable inbox there. Ask again whether the person may see the card before showing its text. |
+| Notifications | Connected. See [notices](#notices). It asks `may_see_card` just before a wake leaves. |
 | Connections and GitHub | A card stores addresses that `aulora_api::board::github_link` can read, and nothing else about them. `CreateCard` takes one, for a card made from an issue. Tokens (`kanbanGithub` in 1.x) aren't here. |
 | Everyone | `Link` names a channel, message, meeting, note, card or Drive file. Nobody checks the target when it is saved. The client asks the target's feature, which checks the reader. |
 
 ## Import from 1.x
 
-Every row fits with its ID, and sealed values move as they are.
+[`import.rs`](import.rs) takes every row with its ID and time, and moves sealed values as they are.
 
 | 1.x | Here |
 | --- | --- |
-| `kanbanBoards` | `boards`, with `_creationTime` as `created_at` and revision 0. `memberIds` go to `board_members`. A board with `deleted` was only waiting for its cleanup. |
-| `kanbanCards` | `cards`. `fileIds` go to `card_files`, after `board_files`. An archived card with a timer has none here. If a person has more than one timer, keep the oldest. |
-| `kanbanComments`, `kanbanActivity` | `card_comments` with `_creationTime` as `at`, and `card_activity` |
-| `files.kanbanBoardId` | `board_files` |
+| `kanbanBoards` | `boards` with revision 0, and `memberIds` in `board_members` without deleted accounts. A board with `deleted` was only waiting for its cleanup, and stays behind with its cards. |
+| `kanbanCards` | `cards`, and `fileIds` in `card_files`. A timer whose owner couldn't start it any more, or who has another one, stops with the time until the freeze. |
+| `kanbanComments`, `kanbanActivity` | `card_comments` and `card_activity` |
+| `files.kanbanBoardId` | `board_files`. The rest of the file is for the files feature, which must take the same rows. |
+
+Verification compares every row. It also asks for every person which boards they see, and compares that with
+the rule of 1.x on the lists in the export.
