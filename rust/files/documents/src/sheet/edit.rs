@@ -14,7 +14,7 @@ use super::{
     write::{self, Added, New},
 };
 use crate::{
-    Edit, Outline, Plan, Refusal,
+    Edit, Expected, Outline, Plan, Refusal,
     parts::Parts,
     xml::{Ns, Splices, Xml},
 };
@@ -50,7 +50,7 @@ fn normal(content: &CellContent) -> CellContent {
 }
 
 /// The style a cell that doesn't exist yet shows: its row's, else its column's.
-fn inherited(xml: &Xml, grid: &Grid, row: u32, col: u32) -> u32 {
+pub(crate) fn inherited(xml: &Xml, grid: &Grid, row: u32, col: u32) -> u32 {
     let number = |node, name: &str| {
         xml.attribute(node, name)
             .and_then(|v| v.parse::<u32>().ok())
@@ -464,7 +464,8 @@ pub(crate) fn plan(parts: &Parts, main: usize, edits: &[Edit]) -> Result<Option<
     Ok(Some(Plan {
         replace,
         remove: removed.into_iter().collect(),
+        add: Vec::new(),
         stale_caches: stale.parts,
-        expected: Outline::Sheets(expected(now, &changes, &stale.cells)),
+        expected: Expected::Outline(Outline::Sheets(expected(now, &changes, &stale.cells))),
     }))
 }
