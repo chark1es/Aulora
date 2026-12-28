@@ -63,6 +63,11 @@ android {
             keepDebugSymbols.add('**/*.so')
         }
     }
+    // The plugin would add a list of the libraries that only Google can read.
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
+    }
     lint {
         // It reads Java and Kotlin, and the only Java is generated and reviewed.
         checkReleaseBuilds = false
