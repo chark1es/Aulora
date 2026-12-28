@@ -131,10 +131,10 @@ pub struct Sheet {
 }
 
 impl Sheet {
-    /// Lets someone pick up to `most` files. For a profile there is only the photo library, and
-    /// Drive takes no films.
+    /// Lets someone pick up to `most` files. For a profile there is only the photo library, without
+    /// films.
     pub fn new(from: Origin, goal: Goal, most: usize, mtm: MainThreadMarker) -> Option<Self> {
-        let has_films = !matches!(goal, Goal::Portrait(_) | Goal::Drive(..));
+        let has_films = !matches!(goal, Goal::Portrait(_));
         let chooser = Chooser::alloc(mtm).set_ivars(goal);
         // SAFETY: NSObject's initializer.
         let chooser: Retained<Chooser> = unsafe { msg_send![super(chooser), init] };
