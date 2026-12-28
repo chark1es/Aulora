@@ -382,3 +382,63 @@ fn others_are_not_loaded_while_the_app_is_in_the_background() {
     look(&mut phone);
     assert_eq!(Arc::strong_count(&kept), 2);
 }
+
+#[test]
+fn a_small_window_keeps_its_one_picture_in_the_background() {
+    let (mut phone, _) = connected();
+    let mut call = fixtures::call(3, &[("theo", 1), ("mira", 4), ("ana", 1)]);
+    for at in [0, 2] {
+        call["participants"][at]["media"]["camera"] = true.into();
+    }
+    phone.changed(call);
+    let pictures = |phone: &Phone| -> Vec<TileKey> {
+        let stage = phone.client.call().unwrap().stage.into_iter();
+        stage.filter_map(|one| one.picture).collect()
+    };
+    phone.until("both pictures", |phone| pictures(phone).len() == 2);
+    let has_button = |phone: &Phone| {
+        let buttons = phone.client.call().unwrap().buttons();
+        buttons.iter().any(|(act, _)| *act == Act::Float)
+    };
+    assert!(!has_button(&phone), "this app has no such window yet");
+    phone.client.with_small_window();
+    assert!(has_button(&phone));
+    let kept = [Arc::new(()), Arc::new(())];
+    let look = |phone: &mut Phone| {
+        let all = pictures(phone);
+        let wanted: Vec<_> = all.iter().map(|tile| (tile.clone(), (320, 240))).collect();
+        phone.client.see(&wanted, |tile| {
+            let at = all.iter().position(|own| own == tile).unwrap();
+            let own = Arc::clone(&kept[at]);
+            Box::new(move |_: Planes<'_>| {
+                let _ = &own;
+            })
+        });
+    };
+    let loaded = || kept.each_ref().map(|own| Arc::strong_count(own) == 2);
+    look(&mut phone);
+    assert_eq!(loaded(), [true, true]);
+    phone.client.floats(true);
+    phone.call(|client, now| client.shown(false, now));
+    assert_eq!(loaded(), [true, false]);
+    look(&mut phone);
+    assert_eq!(loaded(), [true, false]);
+    // The workspace turns such windows off, because something is wrong with them.
+    let mut about = workspace(&[], &[])["workspace"].take();
+    about["pipVideoEnabled"] = false.into();
+    phone.tell("workspace", "workspace", about.clone());
+    assert!(!phone.client.may_float() && !has_button(&phone));
+    look(&mut phone);
+    assert_eq!(loaded(), [false, false]);
+    about["pipVideoEnabled"] = true.into();
+    phone.tell("workspace", "workspace", about);
+    assert!(phone.client.may_float() && has_button(&phone));
+    look(&mut phone);
+    assert_eq!(loaded(), [true, false]);
+    // Somebody closes it while they are in another app.
+    phone.client.floats(false);
+    assert_eq!(loaded(), [false, false]);
+    phone.call(|client, now| client.shown(true, now));
+    look(&mut phone);
+    assert_eq!(loaded(), [true, true]);
+}
