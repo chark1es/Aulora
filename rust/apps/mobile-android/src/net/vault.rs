@@ -27,12 +27,24 @@ const KEY: &str = "aulora.accounts.v1";
 const CIPHER: &str = "AES/GCM/NoPadding";
 /// Sealed with it, so that a file of another kind can't pass for this one.
 const PURPOSE: &[u8] = b"aulora accounts v1";
+const OWN: Sealing = Sealing {
+    key: KEY,
+    purpose: PURPOSE,
+};
 const TAG_BITS: jint = 128;
 
 // Values of public constants in the Android SDK.
 const PURPOSE_ENCRYPT_AND_DECRYPT: jint = 1 | 2;
 const ENCRYPT_MODE: jint = 1;
 const DECRYPT_MODE: jint = 2;
+
+/// One key in Android's key store, and what it is for. Something that was sealed for
+/// another purpose doesn't open.
+#[derive(Clone, Copy)]
+pub(super) struct Sealing<'a> {
+    pub key: &'a str,
+    pub purpose: &'a [u8],
+}
 
 /// The key store is a service of its own, and can be busy for a moment.
 const PAUSES: [Duration; 2] = [Duration::from_millis(150), Duration::from_millis(600)];
@@ -62,7 +74,7 @@ impl thread::Vault for Vault {
             sealed => sealed.map_err(|_| Unopened::Busy)?,
         };
         let (nonce, sealed) = split(&sealed).ok_or(Unopened::Lost)?;
-        let opened = match patiently(|| with_env(|env| open(env, nonce, sealed)), is_final) {
+        let opened = match patiently(|| with_env(|env| open(env, OWN, nonce, sealed)), is_final) {
             Ok(opened) => opened.ok_or(Unopened::Lost)?,
             Err(thrown) if is_final(&thrown) => return Err(Unopened::Lost),
             Err(_) => return Err(Unopened::Busy),
@@ -80,7 +92,7 @@ impl thread::Vault for Vault {
         };
         if saved.accounts.is_empty() && saved.visit.is_none() {
             // Without its key, a copy of the file is worth nothing.
-            let _ = with_env(forget);
+            let _ = with_env(|env| forget(env, KEY));
             self.holds.clear();
             return fs::remove_file(file).is_ok() || !file.exists();
         }
@@ -88,7 +100,7 @@ impl thread::Vault for Vault {
             return false;
         };
         let sealed = patiently(
-            || with_env(|env| seal(env, text.expose().as_bytes())),
+            || with_env(|env| seal(env, OWN, text.expose().as_bytes())),
             |_| false,
         );
         if sealed.is_ok_and(|sealed| replace(file, &sealed).is_ok()) {
@@ -106,7 +118,7 @@ impl thread::Vault for Vault {
 }
 
 /// Tries again after a pause, unless the reason is `last`.
-fn patiently<T>(
+pub(super) fn patiently<T>(
     mut attempt: impl FnMut() -> std::result::Result<T, Vec<String>>,
     last: impl Fn(&[String]) -> bool,
 ) -> std::result::Result<T, Vec<String>> {
@@ -122,7 +134,7 @@ fn patiently<T>(
 /// Whether the key can't be used any more or doesn't fit the file, so that trying again
 /// can't help. `UnrecoverableKeyException` isn't here, because Android also throws that when
 /// its key store doesn't answer.
-fn is_final(thrown: &[String]) -> bool {
+pub(super) fn is_final(thrown: &[String]) -> bool {
     let gone = [
         "javax.crypto.AEADBadTagException",
         "android.security.keystore.KeyPermanentlyInvalidatedException",
@@ -145,7 +157,7 @@ fn join(nonce: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
     Some([&[length], nonce, sealed].concat())
 }
 
-fn split(data: &[u8]) -> Option<(&[u8], &[u8])> {
+pub(super) fn split(data: &[u8]) -> Option<(&[u8], &[u8])> {
     let (length, rest) = data.split_first()?;
     rest.split_at_checked((*length).into())
 }
@@ -158,14 +170,14 @@ fn store<'local>(env: &mut Env<'local>) -> Result<KeyStore<'local>> {
 }
 
 /// Null if there is none.
-fn key<'local>(env: &mut Env<'local>) -> Result<Key<'local>> {
+fn key<'local>(env: &mut Env<'local>, name: &str) -> Result<Key<'local>> {
     let store = store(env)?;
-    let name = env.new_string(KEY)?;
+    let name = env.new_string(name)?;
     store.get_key(env, &name, JCharArray::null())
 }
 
-fn new_key<'local>(env: &mut Env<'local>) -> Result<SecretKey<'local>> {
-    let name = env.new_string(KEY)?;
+fn new_key<'local>(env: &mut Env<'local>, name: &str) -> Result<SecretKey<'local>> {
+    let name = env.new_string(name)?;
     let mode = env.new_string("GCM")?;
     let modes = JObjectArray::<JString>::new(env, 1, &mode)?;
     let padding = env.new_string("NoPadding")?;
@@ -187,15 +199,16 @@ fn cipher<'local>(env: &mut Env<'local>) -> Result<Cipher<'local>> {
     Cipher::get_instance(env, &name)
 }
 
-fn seal(env: &mut Env, data: &[u8]) -> Result<Vec<u8>> {
-    let mut key = key(env)?;
+/// Makes the key if there is none.
+pub(super) fn seal(env: &mut Env, by: Sealing, data: &[u8]) -> Result<Vec<u8>> {
+    let mut key = key(env, by.key)?;
     if key.is_null() {
-        key = new_key(env)?.into();
+        key = new_key(env, by.key)?.into();
     }
     let cipher = cipher(env)?;
     // The key store picks the nonce, a new one each time.
     cipher.start(env, ENCRYPT_MODE, &key)?;
-    let purpose = env.byte_array_from_slice(PURPOSE)?;
+    let purpose = env.byte_array_from_slice(by.purpose)?;
     cipher.bind_to(env, &purpose)?;
     let data = env.byte_array_from_slice(data)?;
     let sealed = cipher.do_final(env, &data)?;
@@ -206,8 +219,13 @@ fn seal(env: &mut Env, data: &[u8]) -> Result<Vec<u8>> {
 }
 
 /// Nothing if there is no key.
-fn open(env: &mut Env, nonce: &[u8], sealed: &[u8]) -> Result<Option<Vec<u8>>> {
-    let key = key(env)?;
+pub(super) fn open(
+    env: &mut Env,
+    by: Sealing,
+    nonce: &[u8],
+    sealed: &[u8],
+) -> Result<Option<Vec<u8>>> {
+    let key = key(env, by.key)?;
     if key.is_null() {
         return Ok(None);
     }
@@ -215,16 +233,17 @@ fn open(env: &mut Env, nonce: &[u8], sealed: &[u8]) -> Result<Option<Vec<u8>>> {
     let parameters = GcmParameterSpec::new(env, TAG_BITS, &nonce)?;
     let cipher = cipher(env)?;
     cipher.start_with(env, DECRYPT_MODE, &key, &parameters)?;
-    let purpose = env.byte_array_from_slice(PURPOSE)?;
+    let purpose = env.byte_array_from_slice(by.purpose)?;
     cipher.bind_to(env, &purpose)?;
     let sealed = env.byte_array_from_slice(sealed)?;
     let opened = cipher.do_final(env, &sealed)?;
     env.convert_byte_array(&opened).map(Some)
 }
 
-fn forget(env: &mut Env) -> Result<()> {
+/// Without it, whatever was sealed with it is worth nothing.
+pub(super) fn forget(env: &mut Env, name: &str) -> Result<()> {
     let store = store(env)?;
-    let name = env.new_string(KEY)?;
+    let name = env.new_string(name)?;
     store.delete_entry(env, &name)
 }
 

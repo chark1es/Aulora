@@ -818,12 +818,14 @@ dependencies = [
  "aulora-bridge-generator",
  "aulora-chat",
  "aulora-screens",
+ "aulora-storage",
  "aulora-tokens",
  "aulora-ui-android",
  "getrandom 0.3.4",
  "jni",
  "rustls",
  "serde_json",
+ "zeroize",
 ]
 
 [[package]]
