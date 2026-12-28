@@ -133,6 +133,15 @@ closes: attachments in messages show only as a number today.
 desktop app. Picking a file is required too, but Google's picker is a script that our policy doesn't allow. It needs
 a page of its own, as the GitHub App's form has.
 
+## Emojis
+
+`client-emoji` (#248) has the list, the search, skin tones, `:codes:` and what someone used last. The web draws it:
+
+- The picker, the names and the suggestions for codes are a part of their own. It is loaded when somebody opens the
+  picker or begins a code. The menu of a message keeps six, which need no list.
+- It replaces the 24 emojis in `features/chat/src/actions.rs`. Both of its notices have to be shown in the client.
+- What this browser can't draw is left out of the picker, and never out of the reactions of others.
+
 ## Rules for all of them
 
 - **Nothing typed gets lost.** It is a draft in the encrypted store until the server has confirmed it, under the same
