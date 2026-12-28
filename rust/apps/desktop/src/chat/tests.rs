@@ -54,13 +54,13 @@ fn message(seq: i64, author: &str, body: &str) -> Message {
 }
 
 /// Mira's app, with a window on the channel `general`.
-struct Stage {
-    desktop: Rc<Desktop>,
+pub(crate) struct Stage {
+    pub(crate) desktop: Rc<Desktop>,
     people: Entity<People>,
-    window: WindowHandle<Shell>,
+    pub(crate) window: WindowHandle<Shell>,
     socket: u64,
     /// What went to the server on the connection.
-    frames: Vec<Value>,
+    pub(crate) frames: Vec<Value>,
     /// Requests that wait for an answer: ticket and path.
     asked: Vec<(u64, String)>,
     /// Parts of files on their way to the server: ticket and bytes.
@@ -71,7 +71,7 @@ struct Stage {
 }
 
 impl Stage {
-    fn new(cx: &mut TestAppContext) -> Self {
+    pub(crate) fn new(cx: &mut TestAppContext) -> Self {
         let (desktop, events) = start(cx);
         // The store has a thread of its own.
         cx.executor().allow_parking();
@@ -143,12 +143,12 @@ impl Stage {
     }
 
     /// The account's name in the shell.
-    fn server(&self, cx: &mut TestAppContext) -> SharedString {
+    pub(crate) fn server(&self, cx: &mut TestAppContext) -> SharedString {
         cx.update(|cx| id_of(&self.people.read(cx).accounts().all()[0]).unwrap())
     }
 
     /// Until `done`, which can depend on the store's thread.
-    fn wait(
+    pub(crate) fn wait(
         &mut self,
         what: &str,
         cx: &mut TestAppContext,
@@ -176,7 +176,7 @@ impl Stage {
         panic!("{what} never came. The server got {:?}", self.frames);
     }
 
-    fn happens(&self, event: Event, cx: &mut TestAppContext) {
+    pub(crate) fn happens(&self, event: Event, cx: &mut TestAppContext) {
         cx.update(|cx| {
             self.people
                 .update(cx, |people, cx| people.hear_of(event, cx))
@@ -184,12 +184,12 @@ impl Stage {
         cx.run_until_parked();
     }
 
-    fn hear(&self, frame: Server, cx: &mut TestAppContext) {
+    pub(crate) fn hear(&self, frame: Server, cx: &mut TestAppContext) {
         let socket = self.socket;
         self.happens(Event::Received { socket, frame }, cx);
     }
 
-    fn snapshot(&self, stream: &str, head: i64, data: Value, cx: &mut TestAppContext) {
+    pub(crate) fn snapshot(&self, stream: &str, head: i64, data: Value, cx: &mut TestAppContext) {
         let stream = stream.to_owned();
         let frame = Server::Snapshot {
             stream: stream.clone(),
@@ -202,7 +202,7 @@ impl Stage {
     }
 
     /// The channel has these messages, and Mira has read up to `read`.
-    fn has(&self, messages: Vec<Message>, read: i64, cx: &mut TestAppContext) {
+    pub(crate) fn has(&self, messages: Vec<Message>, read: i64, cx: &mut TestAppContext) {
         let window = Messages {
             messages,
             older: false,
@@ -212,7 +212,7 @@ impl Stage {
         self.snapshot("chat:general", 10, data, cx);
     }
 
-    fn event(&self, seq: i64, message: &Message, cx: &mut TestAppContext) {
+    pub(crate) fn event(&self, seq: i64, message: &Message, cx: &mut TestAppContext) {
         let frame = Server::Event {
             stream: "chat:general".into(),
             seq,
@@ -223,7 +223,7 @@ impl Stage {
     }
 
     /// Waits for a question of this kind, and answers all of them.
-    fn answer(&mut self, query: &str, answer: &Value, cx: &mut TestAppContext) {
+    pub(crate) fn answer(&mut self, query: &str, answer: &Value, cx: &mut TestAppContext) {
         let path = format!("/{query}");
         self.wait(query, cx, |this, _| {
             this.asked.iter().any(|(_, to)| to.ends_with(&path))
@@ -246,13 +246,13 @@ impl Stage {
         }
     }
 
-    fn name_everyone(&mut self, cx: &mut TestAppContext) {
+    pub(crate) fn name_everyone(&mut self, cx: &mut TestAppContext) {
         let all = json!([fixtures::person("theo", "Theo Park", None)]);
         self.answer("people.by_id", &all, cx);
     }
 
     /// The server says where a message is that a tab goes to.
-    fn locate(&mut self, message: Message, root: Message, cx: &mut TestAppContext) {
+    pub(crate) fn locate(&mut self, message: Message, root: Message, cx: &mut TestAppContext) {
         let first = root.clone();
         let next = super::tests::message(first.seq + 1, "theo", "See you there");
         let window = Messages {
@@ -270,7 +270,7 @@ impl Stage {
     }
 
     /// Everything that a screen reader finds in the window.
-    fn page(&self, cx: &mut TestAppContext) -> String {
+    pub(crate) fn page(&self, cx: &mut TestAppContext) -> String {
         let mut view = VisualTestContext::from_window(self.window.into(), cx);
         view.update(|w, cx| {
             w.simulate_next_frame(cx);
@@ -278,7 +278,7 @@ impl Stage {
         })
     }
 
-    fn press(&self, keys: &'static str, cx: &mut TestAppContext) {
+    pub(crate) fn press(&self, keys: &'static str, cx: &mut TestAppContext) {
         let mut view = VisualTestContext::from_window(self.window.into(), cx);
         for key in keys.split(' ') {
             view.simulate_keystrokes(key);
@@ -290,7 +290,7 @@ impl Stage {
     }
 
     /// The name of what has the keyboard.
-    fn focused(&self, cx: &mut TestAppContext) -> String {
+    pub(crate) fn focused(&self, cx: &mut TestAppContext) -> String {
         let page: Value = serde_json::from_str(&self.page(cx)).unwrap();
         let focus = page["gpui_focus"].as_str().unwrap_or_default();
         let label = page["nodes"][focus]["aria"]["label"].as_str();
@@ -298,7 +298,7 @@ impl Stage {
     }
 
     /// Goes on with Tab until something with this name has the keyboard.
-    fn tab_to(&self, name: &str, cx: &mut TestAppContext) {
+    pub(crate) fn tab_to(&self, name: &str, cx: &mut TestAppContext) {
         let mut passed = vec![];
         for _ in 0..60 {
             let here = self.focused(cx);
@@ -312,7 +312,7 @@ impl Stage {
     }
 
     /// The operations with this name that went out.
-    fn left(&self, name: &str) -> Vec<&Value> {
+    pub(crate) fn left(&self, name: &str) -> Vec<&Value> {
         let own = self.frames.iter().filter(|frame| frame["name"] == name);
         own.collect()
     }
