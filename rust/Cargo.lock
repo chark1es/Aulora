@@ -575,6 +575,7 @@ dependencies = [
  "rand 0.9.5",
  "reqwest",
  "ring",
+ "rustls-native-certs",
  "rusty-s3",
  "serde",
  "serde_json",
@@ -582,6 +583,7 @@ dependencies = [
  "sqlx",
  "subtle",
  "tokio",
+ "tokio-rustls",
  "tokio-tungstenite",
  "url",
 ]

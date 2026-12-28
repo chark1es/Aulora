@@ -6,16 +6,25 @@
 //! LiveKit answers only within a call, so this joins an empty room of its own
 //! and introduces itself with a made-up session description.
 use super::doctor::livekit_token;
+use ::ring::hmac;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::{SinkExt, StreamExt};
 use md5::{Digest, Md5};
-use ring::hmac;
 use serde_json::json;
 use std::{
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
     time::Duration,
 };
-use tokio::{net::UdpSocket, time::timeout};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpStream, UdpSocket},
+    time::timeout,
+};
+use tokio_rustls::{
+    TlsConnector,
+    client::TlsStream,
+    rustls::{ClientConfig, RootCertStore, crypto::ring, pki_types::ServerName},
+};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 const COOKIE: u32 = 0x2112_a442;
@@ -47,6 +56,98 @@ pub(super) struct LiveKit<'a> {
     pub url: &'a str,
     pub key: &'a str,
     pub secret: &'a str,
+}
+
+/// One of the relay's addresses, as clients get them.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Address {
+    pub host: String,
+    pub port: u16,
+    pub tls: bool,
+}
+
+/// The way to the relay.
+enum Link {
+    Datagrams(UdpSocket),
+    /// Messages follow each other without a gap. `rest` is what came of the
+    /// next one, so giving up in between loses nothing.
+    Stream {
+        stream: Box<TlsStream<TcpStream>>,
+        rest: Vec<u8>,
+    },
+}
+
+impl Link {
+    async fn open(to: &Address) -> Result<Self, String> {
+        let silent = || "it can't be reached. Open its port and check its name".to_owned();
+        let found = tokio::net::lookup_host((to.host.as_str(), to.port)).await;
+        let relay = found
+            .ok()
+            .and_then(|mut all| all.find(SocketAddr::is_ipv4))
+            .ok_or("its name leads nowhere")?;
+        if !to.tls {
+            let socket = UdpSocket::bind("0.0.0.0:0").await.map_err(|_| silent())?;
+            socket.connect(relay).await.map_err(|_| silent())?;
+            return Ok(Self::Datagrams(socket));
+        }
+        let connected = timeout(Duration::from_secs(5), TcpStream::connect(relay)).await;
+        let stream = connected.map_err(|_| silent())?.map_err(|_| silent())?;
+        // The same authorities as for every other request of the server.
+        let mut roots = RootCertStore::empty();
+        roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
+        let config = ClientConfig::builder_with_provider(ring::default_provider().into())
+            .with_safe_default_protocol_versions()
+            .map_err(|_| "this server speaks no TLS")?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let name = ServerName::try_from(to.host.clone()).map_err(|_| "its name is invalid")?;
+        let secured = TlsConnector::from(std::sync::Arc::new(config)).connect(name, stream);
+        let secured = timeout(Duration::from_secs(5), secured).await;
+        match secured {
+            Ok(Ok(stream)) => Ok(Self::Stream {
+                stream: Box::new(stream),
+                rest: Vec::new(),
+            }),
+            _ => Err(format!(
+                "it offers no encrypted connection with a valid certificate for {}",
+                to.host
+            )),
+        }
+    }
+
+    async fn send(&mut self, packet: &Packet) -> std::io::Result<()> {
+        match self {
+            Self::Datagrams(socket) => socket.send(&packet.0).await.map(drop),
+            Self::Stream { stream, .. } => {
+                stream.write_all(&packet.0).await?;
+                stream.flush().await
+            }
+        }
+    }
+
+    /// The next whole message.
+    async fn receive(&mut self) -> std::io::Result<Vec<u8>> {
+        match self {
+            Self::Datagrams(socket) => {
+                let mut buffer = vec![0; 2048];
+                let length = socket.recv(&mut buffer).await?;
+                buffer.truncate(length);
+                Ok(buffer)
+            }
+            Self::Stream { stream, rest } => loop {
+                if let Some(length) = rest.get(2..4) {
+                    let length = 20 + usize::from(u16::from_be_bytes([length[0], length[1]]));
+                    if rest.len() >= length {
+                        let next = rest.split_off(length);
+                        return Ok(std::mem::replace(rest, next));
+                    }
+                }
+                if stream.read_buf(rest).await? == 0 {
+                    return Err(std::io::ErrorKind::UnexpectedEof.into());
+                }
+            },
+        }
+    }
 }
 
 type Id = [u8; 12];
@@ -139,7 +240,7 @@ fn credentials(secret: &str, now: i64) -> (String, String) {
 }
 
 struct Turn {
-    socket: UdpSocket,
+    link: Link,
     name: String,
     realm: Vec<u8>,
     nonce: Vec<u8>,
@@ -147,22 +248,20 @@ struct Turn {
 }
 
 /// Asks until an answer to this very question comes. UDP loses packets.
-async fn exchange(socket: &UdpSocket, id: &Id, packet: &Packet) -> Result<Vec<u8>, String> {
-    let silent = || "it doesn't answer. Open its port for UDP".to_owned();
-    let mut buffer = vec![0; 2048];
+async fn exchange(link: &mut Link, id: &Id, packet: &Packet) -> Result<Vec<u8>, String> {
+    let silent = || "it doesn't answer. Open its port, also in the firewall".to_owned();
     for _ in 0..3 {
-        socket.send(&packet.0).await.map_err(|_| silent())?;
+        link.send(packet).await.map_err(|_| silent())?;
         let answer = timeout(Duration::from_secs(1), async {
             loop {
-                let length = socket.recv(&mut buffer).await?;
-                if head(&buffer[..length]).is_some_and(|(_, answered)| answered == id) {
-                    return std::io::Result::Ok(length);
+                let message = link.receive().await?;
+                if head(&message).is_some_and(|(_, answered)| answered == id) {
+                    return std::io::Result::Ok(message);
                 }
             }
         });
-        if let Ok(Ok(length)) = answer.await {
-            buffer.truncate(length);
-            return Ok(buffer);
+        if let Ok(Ok(message)) = answer.await {
+            return Ok(message);
         }
     }
     Err(silent())
@@ -177,11 +276,11 @@ fn refusal(answer: &[u8]) -> u16 {
 
 impl Turn {
     /// Takes an address at the relay.
-    async fn allocate(socket: UdpSocket, secret: &str, now: i64) -> Result<Self, String> {
+    async fn allocate(mut link: Link, secret: &str, now: i64) -> Result<Self, String> {
         let transport = [17, 0, 0, 0];
         let id = rand::random();
         let first = Packet::new(ALLOCATE, &id).with(TRANSPORT, &transport);
-        let answer = exchange(&socket, &id, &first).await?;
+        let answer = exchange(&mut link, &id, &first).await?;
         let (Some(realm), Some(nonce)) = (attribute(&answer, REALM), attribute(&answer, NONCE))
         else {
             return Err("it asked for no sign-in, so it isn't the relay that belongs here".into());
@@ -191,12 +290,12 @@ impl Turn {
         for part in [name.as_bytes(), b":", realm, b":", password.as_bytes()] {
             key.update(part);
         }
-        let turn = Self {
+        let mut turn = Self {
             name,
             realm: realm.to_vec(),
             nonce: nonce.to_vec(),
             key: key.finalize().to_vec(),
-            socket,
+            link,
         };
         let answer = turn.ask(ALLOCATE, &[(TRANSPORT, &transport)]).await?;
         match head(&answer) {
@@ -208,7 +307,7 @@ impl Turn {
         }
     }
 
-    async fn ask(&self, kind: u16, attributes: &[(u16, &[u8])]) -> Result<Vec<u8>, String> {
+    async fn ask(&mut self, kind: u16, attributes: &[(u16, &[u8])]) -> Result<Vec<u8>, String> {
         let id = rand::random();
         let packet = attributes
             .iter()
@@ -219,11 +318,11 @@ impl Turn {
             .with(REALM, &self.realm)
             .with(NONCE, &self.nonce)
             .signed(&self.key);
-        exchange(&self.socket, &id, &packet).await
+        exchange(&mut self.link, &id, &packet).await
     }
 
     /// Lets the relay pass packets to and from this address.
-    async fn permit(&self, peer: SocketAddrV4) -> Result<(), String> {
+    async fn permit(&mut self, peer: SocketAddrV4) -> Result<(), String> {
         let answer = self.ask(PERMIT, &[(PEER, &masked(peer))]).await?;
         match head(&answer) {
             Some((kind, _)) if kind == PERMIT | SUCCESS => Ok(()),
@@ -237,20 +336,18 @@ impl Turn {
     }
 
     /// Sends the question through the relay until LiveKit's answer comes back.
-    async fn carry(&self, peer: SocketAddrV4, question: &Packet, id: &Id) -> bool {
-        let mut buffer = vec![0; 2048];
+    async fn carry(&mut self, peer: SocketAddrV4, question: &Packet, id: &Id) -> bool {
         for _ in 0..16 {
             let packet = Packet::new(SEND, &rand::random())
                 .with(PEER, &masked(peer))
                 .with(DATA, &question.0);
-            if self.socket.send(&packet.0).await.is_err() {
+            if self.link.send(&packet).await.is_err() {
                 return false;
             }
             let answer = timeout(Duration::from_millis(500), async {
-                while let Ok(length) = self.socket.recv(&mut buffer).await {
-                    let came = &buffer[..length];
-                    let from_peer = head(came).is_some_and(|(kind, _)| kind == DATA_CAME);
-                    let inner = attribute(came, DATA).filter(|_| from_peer);
+                while let Ok(came) = self.link.receive().await {
+                    let from_peer = head(&came).is_some_and(|(kind, _)| kind == DATA_CAME);
+                    let inner = attribute(&came, DATA).filter(|_| from_peer);
                     let answers = |inner: &[u8]| {
                         head(inner).is_some_and(|(kind, answered)| {
                             // A refusal of our role comes from LiveKit too.
@@ -270,7 +367,7 @@ impl Turn {
         false
     }
 
-    async fn release(&self) {
+    async fn release(&mut self) {
         // It would end by itself after ten minutes.
         let _ = self.ask(REFRESH, &[(LIFETIME, &[0; 4])]).await;
     }
@@ -350,9 +447,9 @@ fn letters(count: usize) -> String {
 
 /// Sends data through the relay to LiveKit and back. Returns the address that
 /// it reached, or what is wrong in words that follow the relay's name. It speaks
-/// no TLS, so it needs a LiveKit in a network of our own.
+/// no TLS with LiveKit, so that has to be in a network of our own.
 pub(super) async fn try_out(
-    relay: (String, u16),
+    relay: &Address,
     secret: &str,
     livekit: &LiveKit<'_>,
     now: i64,
@@ -411,15 +508,7 @@ pub(super) async fn try_out(
         .signed(theirs.password.as_bytes())
         .fingerprinted();
 
-    let unknown = || "its name leads nowhere".to_owned();
-    let found = tokio::net::lookup_host(relay).await;
-    let relay = found
-        .ok()
-        .and_then(|mut all| all.find(SocketAddr::is_ipv4))
-        .ok_or_else(unknown)?;
-    let socket = UdpSocket::bind("0.0.0.0:0").await.map_err(|_| unknown())?;
-    socket.connect(relay).await.map_err(|_| unknown())?;
-    let turn = Turn::allocate(socket, secret, now).await?;
+    let mut turn = Turn::allocate(Link::open(relay).await?, secret, now).await?;
     let result = match turn.permit(peer).await {
         Ok(()) if turn.carry(peer, &question, &id).await => Ok(peer.into()),
         Ok(()) => Err(format!(
@@ -541,17 +630,17 @@ mod tests {
     async fn turn(allowed: Ipv4Addr) -> Result<Turn, String> {
         let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         socket.connect(relay(allowed).await).await.unwrap();
-        Turn::allocate(socket, "north", 0).await
+        Turn::allocate(Link::Datagrams(socket), "north", 0).await
     }
 
     #[tokio::test]
     async fn an_address_is_not_enough() {
         let question = Packet::new(BINDING, &[9; 12]);
-        let good = turn(*PEER_ADDRESS.ip()).await.unwrap();
+        let mut good = turn(*PEER_ADDRESS.ip()).await.unwrap();
         good.permit(PEER_ADDRESS).await.unwrap();
         assert!(good.carry(PEER_ADDRESS, &question, &[9; 12]).await);
         // This one gives out addresses too, and passes nothing on.
-        let strict = turn(Ipv4Addr::new(10, 0, 0, 1)).await.unwrap();
+        let mut strict = turn(Ipv4Addr::new(10, 0, 0, 1)).await.unwrap();
         let refused = strict.permit(PEER_ADDRESS).await.unwrap_err();
         assert!(refused.contains("192.168.1.20") && refused.contains("NODE_IP"));
     }

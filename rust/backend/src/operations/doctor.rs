@@ -2,7 +2,7 @@
 //! wrong and what to do.
 use super::{
     backup,
-    relay::{self, LiveKit},
+    relay::{self, Address, LiveKit},
     store::Store,
 };
 use crate::{Outbound, Request, State, mail};
@@ -48,7 +48,7 @@ pub(super) async fn examine(state: &State) -> Vec<Finding> {
         storage(state),
         push(state, &outbound),
         calls(state, &outbound),
-        relay(state),
+        relays(state),
     );
     let mut findings = vec![version(state)];
     findings.extend(database(state).await);
@@ -56,7 +56,8 @@ pub(super) async fn examine(state: &State) -> Vec<Finding> {
     findings.push(queue(state).await);
     findings.push(stored);
     findings.push(smtp(state).await);
-    findings.extend([relayed, livekit, turn]);
+    findings.extend([relayed, livekit]);
+    findings.extend(turn);
     findings.push(backups(state).await);
     findings
 }
@@ -295,68 +296,80 @@ async fn calls(state: &State, outbound: &Outbound) -> Finding {
     }
 }
 
-/// The host and port of a `turn:` address.
-fn turn_target(address: &str) -> Option<(String, u16)> {
-    let rest = address.trim().strip_prefix("turn:")?;
+/// The addresses of `TURN_URLS` that can be tried: over UDP, and over TLS,
+/// which gets through where nothing else does.
+fn relay_address(url: &str) -> Option<Address> {
+    let url = url.trim();
+    let (rest, tls, port) = match url.strip_prefix("turns:") {
+        Some(rest) => (rest, true, 5349),
+        None => (url.strip_prefix("turn:")?, false, 3478),
+    };
     let (target, query) = rest.split_once('?').unwrap_or((rest, ""));
-    // This speaks UDP only.
-    if query.contains("transport=tcp") {
+    let other = if tls {
+        "transport=udp"
+    } else {
+        "transport=tcp"
+    };
+    if query.contains(other) {
         return None;
     }
-    match target.rsplit_once(':') {
-        Some((host, port)) => Some((host.to_owned(), port.parse().ok()?)),
-        None => Some((target.to_owned(), 3478)),
-    }
+    let (host, port) = match target.rsplit_once(':') {
+        Some((host, port)) => (host, port.parse().ok()?),
+        None => (target, port),
+    };
+    let host = host.to_owned();
+    Some(Address { host, port, tls })
 }
 
-async fn relay(state: &State) -> Finding {
+async fn relays(state: &State) -> Vec<Finding> {
+    const WHAT: &str = "call relay";
     let Some(list) = state.env().get("TURN_URLS") else {
-        return finding(
-            "call relay",
+        return vec![finding(
+            WHAT,
             Level::Off,
             "TURN_URLS isn't set, so calls fail on networks that block UDP or direct connections",
-        );
+        )];
     };
-    let Some(target) = list.split(',').find_map(turn_target) else {
-        return finding(
-            "call relay",
+    let addresses: Vec<Address> = list.split(',').filter_map(relay_address).collect();
+    if addresses.is_empty() {
+        return vec![finding(
+            WHAT,
             Level::Warning,
-            "TURN_URLS has no turn: address over UDP, so it can't be checked from here",
-        );
-    };
+            "TURN_URLS has no turn: address over UDP and no turns: address, so nothing can be \
+             checked from here",
+        )];
+    }
     let Some(secret) = state.env().get("TURN_SECRET") else {
-        return finding(
-            "call relay",
-            Level::Broken,
-            "TURN_SECRET isn't set, so nobody gets in",
-        );
+        let why = "TURN_SECRET isn't set, so nobody gets in";
+        return vec![finding(WHAT, Level::Broken, why)];
     };
     let Some(livekit) = livekit(state) else {
-        return finding(
-            "call relay",
-            Level::Warning,
-            "it has nothing to do, because LiveKit isn't set up",
-        );
+        let why = "it has nothing to do, because LiveKit isn't set up";
+        return vec![finding(WHAT, Level::Warning, why)];
     };
-    let name = format!("{}:{}", target.0, target.1);
     if !livekit.url.starts_with("http://") {
-        return finding(
-            "call relay",
+        return vec![finding(
+            WHAT,
             Level::Warning,
-            format!(
-                "{name} wasn't tried, because that needs a LiveKit that LIVEKIT_API_URL reaches \
-                 over plain http, such as the bundled one"
+            "it wasn't tried, because that needs a LiveKit that LIVEKIT_API_URL reaches over \
+             plain http, such as the bundled one",
+        )];
+    }
+    let mut findings = Vec::new();
+    for address in &addresses {
+        let way = if address.tls { "TLS" } else { "UDP" };
+        let name = format!("{}:{} over {way}", address.host, address.port);
+        let tried = relay::try_out(address, secret, &livekit, state.now()).await;
+        findings.push(match tried {
+            Ok(peer) => finding(
+                WHAT,
+                Level::Ok,
+                format!("{name} carries data to LiveKit at {peer} and back"),
             ),
-        );
+            Err(why) => finding(WHAT, Level::Broken, format!("{name}: {why}")),
+        });
     }
-    match relay::try_out(target, secret, &livekit, state.now()).await {
-        Ok(peer) => finding(
-            "call relay",
-            Level::Ok,
-            format!("{name} carries data to LiveKit at {peer} and back"),
-        ),
-        Err(why) => finding("call relay", Level::Broken, format!("{name}: {why}")),
-    }
+    findings
 }
 
 async fn backups(state: &State) -> Finding {
@@ -427,17 +440,27 @@ mod tests {
 
     #[test]
     fn relay_addresses() {
-        assert_eq!(
-            turn_target("turn:a.example"),
-            Some(("a.example".into(), 3478))
-        );
-        assert_eq!(
-            turn_target(" turn:a.example:5000?transport=udp"),
-            Some(("a.example".into(), 5000))
-        );
-        assert_eq!(turn_target("turn:a.example?transport=tcp"), None);
-        assert_eq!(turn_target("turns:a.example:5349"), None);
-        assert_eq!(turn_target("stun:a.example"), None);
+        let address = |host: &str, port, tls| {
+            let host = host.to_owned();
+            Some(Address { host, port, tls })
+        };
+        for (url, expected) in [
+            ("turn:a.example", address("a.example", 3478, false)),
+            (
+                " turn:a.example:5000?transport=udp",
+                address("a.example", 5000, false),
+            ),
+            ("turns:a.example", address("a.example", 5349, true)),
+            (
+                "turns:a.example:443?transport=tcp",
+                address("a.example", 443, true),
+            ),
+            ("turn:a.example?transport=tcp", None),
+            ("turns:a.example?transport=udp", None),
+            ("stun:a.example", None),
+        ] {
+            assert_eq!(relay_address(url), expected, "{url}");
+        }
     }
 
     #[test]

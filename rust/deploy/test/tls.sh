@@ -6,13 +6,22 @@ trap logs ERR
 export SITE_URL=https://team.example.com
 
 step 'a certificate from an authority of this job'
-openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 \
-  -subj '/CN=team.example.com' -addext 'subjectAltName=DNS:team.example.com,DNS:convex.example.com' \
-  -keyout "$work/key.pem" -out "$work/chain.pem" 2>/dev/null
+curve=(-newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes)
+openssl req -x509 "${curve[@]}" -days 2 -subj '/CN=The authority of this job' \
+  -keyout "$work/authority.key" -out "$work/authority.pem" 2>/dev/null
+# issue <name>: a new key with a certificate for both addresses
+issue() {
+  openssl req "${curve[@]}" -subj '/CN=team.example.com' \
+    -keyout "$work/$1.key" -out "$work/$1.csr" 2>/dev/null
+  printf 'subjectAltName=DNS:team.example.com,DNS:convex.example.com' > "$work/names"
+  openssl x509 -req -in "$work/$1.csr" -CA "$work/authority.pem" -CAkey "$work/authority.key" \
+    -CAcreateserial -days 2 -extfile "$work/names" -out "$work/$1.pem" 2>/dev/null
+}
+issue first
 # This machine's own address, a private one, as in an office.
 node=$(hostname -I | cut -d' ' -f1)
 answers > "$work/answers"
-printf '%s\n' "NODE_IP=$node" "TURN_URLS='turn:$node:3478?transport=udp'" >> "$work/answers"
+printf '%s\n' "NODE_IP=$node" "TURN_URLS='turn:$node:3478?transport=udp,turns:team.example.com:5349?transport=tcp'" >> "$work/answers"
 cat >> "$work/answers" <<'SETTINGS'
 AULORA_HTTP_BIND=127.0.0.1:8080
 AULORA_HTTPS_BIND=127.0.0.1:8443
@@ -20,10 +29,19 @@ AULORA_LEGACY_HOSTS=convex.example.com
 AULORA_LEGACY_ORIGIN=https://convex.example.com:8443
 AULORA_OUTER_PROXIES=203.0.113.7
 SETTINGS
-clean_install --cert "$work/chain.pem" --key "$work/key.pem" --relay
+# The name leads nowhere real, and no system knows this authority.
+mkdir -p "$site"
+cat > "$site/compose.override.yaml" <<OVERRIDE
+services:
+  server:
+    extra_hosts: ["team.example.com:$node"]
+    environment: {SSL_CERT_FILE: /authority.pem}
+    volumes: ["$work/authority.pem:/authority.pem:ro"]
+OVERRIDE
+clean_install --cert "$work/first.pem" --key "$work/first.key" --relay
 
 ask() {
-  curl -sS --max-time 20 --cacert "$work/chain.pem" --resolve team.example.com:8443:127.0.0.1 \
+  curl -sS --max-time 20 --cacert "$work/authority.pem" --resolve team.example.com:8443:127.0.0.1 \
     --resolve convex.example.com:8443:127.0.0.1 "$@"
 }
 code() { ask -o /dev/null -w '%{http_code}' "$@"; }
@@ -60,7 +78,7 @@ for host in convex team; do
   grep -q ' 401' "$work/session"
   grep -qi '^access-control-allow-origin: tauri://localhost' "$work/session"
 done
-python3 -I "$here/legacy.py" convex.example.com 8443 "$work/chain.pem" 'Another name' > "$work/legacy" &
+python3 -I "$here/legacy.py" convex.example.com 8443 "$work/authority.pem" 'Another name' > "$work/legacy" &
 old=$!
 for _ in {1..60}; do
   if grep -q refused "$work/legacy"; then break; fi
@@ -85,7 +103,45 @@ grep -q 'LiveKit answers and knows the key' "$work/doctor"
 
 step "the relay carries data to LiveKit's private address"
 [ "$(setting TURN_EXTERNAL_IP)" = "$node" ]
-grep -qF "carries data to LiveKit at $node:7882 and back" "$work/doctor"
+grep -qF "$node:3478 over UDP carries data to LiveKit at $node:7882 and back" "$work/doctor"
+
+step 'and does so over TLS, for the strictest networks'
+relayed_over_tls() {
+  aulora doctor > "$work/doctor" || { cat "$work/doctor"; return 1; }
+  grep -qF "team.example.com:5349 over TLS carries data to LiveKit at $node:7882 and back" "$work/doctor"
+}
+relayed_over_tls
+# What a client of the relay sees, and what a file holds.
+offered() {
+  openssl s_client -connect "$node:5349" -servername team.example.com < /dev/null 2>/dev/null |
+    openssl x509 -noout -fingerprint -sha256
+}
+printed() { openssl x509 -noout -fingerprint -sha256 -in "$1"; }
+[ "$(offered)" = "$(printed "$work/first.pem")" ]
+
+step 'nobody else on this machine can read the key'
+[ "$(stat -c %a "$site/tls/tls.key")" = 600 ]
+[ "$(stat -c %u "$site/tls/tls.key")" = "$(id -u)" ]
+copies=$(docker volume inspect -f '{{.Mountpoint}}' aulora_certificates)
+sudo test -s "$copies/relay/tls.key" || fail 'the relay has no copy'
+# `nobody` has the number of the relay's user, and still can't get to its copy.
+for who in nobody daemon "$(id -un)"; do
+  if sudo -u "$who" cat "$copies/relay/tls.key" "$copies/proxy/tls.key" > /dev/null 2>&1; then
+    fail "$who can read a copy"
+  fi
+done
+for who in nobody daemon; do
+  if sudo -u "$who" cat "$site/tls/tls.key" > /dev/null 2>&1; then fail "$who can read the key"; fi
+done
+[ "$(sudo stat -c '%u %a' "$copies/relay/tls.key")" = '65534 400' ]
+[ "$(sudo stat -c '%u %a' "$copies/proxy/tls.key")" = '101 400' ]
+for service in proxy coturn; do
+  user=$(docker inspect -f '{{.Config.User}}' "$(compose ps -q $service)")
+  case $user in '' | 0 | 0:* | root*) fail "$service runs as root" ;; esac
+done
+# Neither can read what belongs to the other.
+if compose exec -T proxy cat /certs/relay/tls.key > /dev/null 2>&1; then fail 'the proxy reads it all'; fi
+if compose exec -T coturn cat /certs/proxy/tls.key > /dev/null 2>&1; then fail 'the relay reads it all'; fi
 
 step 'and to no other private address'
 inside() { docker inspect -f '{{range .NetworkSettings.Networks}}{{println .IPAddress}}{{end}}' "$(compose ps -q "$1")"; }
@@ -97,28 +153,44 @@ grep -qxF "$node 200" "$work/peers"
 [ "$(grep -c ' 403$' "$work/peers")" = "${#others[@]}" ] || fail 'the relay reaches more than LiveKit'
 
 step 'a relay that only gives out addresses is called broken, and a range opens nothing'
+cp "$site/compose.override.yaml" "$work/override"
 for wrong in '' '10.0.0.0-10.255.255.255' '0.0.0.0-255.255.255.255'; do
-  printf 'services: {coturn: {environment: {NODE_IP: "%s"}}}\n' "$wrong" > "$site/compose.override.yaml"
+  cp "$work/override" "$site/compose.override.yaml"
+  printf '  coturn: {environment: {NODE_IP: "%s"}}\n' "$wrong" >> "$site/compose.override.yaml"
   compose up -d coturn
   sleep 3
   if aulora doctor > "$work/doctor"; then fail 'the doctor saw nothing wrong'; fi
   grep "^BROKEN" "$work/doctor"
   grep -qF "refuses to pass anything on to LiveKit at $node" "$work/doctor"
 done
-rm -f -- "${site:?}/compose.override.yaml"
+cp "$work/override" "$site/compose.override.yaml"
 compose up -d coturn
 sleep 3
-aulora doctor | has 'carries data to LiveKit'
+relayed_over_tls
 
 step 'a renewed certificate, and a broken one'
-cp "$work/key.pem" "$work/other.pem"
-openssl ecparam -name prime256v1 -genkey -noout -out "$work/other.pem"
-if ctl reload-certificate --cert "$work/chain.pem" --key "$work/other.pem"; then
+issue second
+before=$(compose ps -q coturn)
+started=$(docker inspect -f '{{.State.StartedAt}}' "$before")
+if ctl reload-certificate --cert "$work/second.pem" --key "$work/first.key"; then
   fail 'it took a key of another certificate'
 fi
 ask https://team.example.com:8443/v2/config | has '"apiVersion":2'
-ctl reload-certificate --cert "$work/chain.pem" --key "$work/key.pem"
+[ "$(offered)" = "$(printed "$work/first.pem")" ]
+[ "$(sudo sha256sum < "$copies/relay/tls.key")" = "$(sha256sum < "$work/first.key")" ] ||
+  fail 'the refused key stayed in the copies'
+
+ctl reload-certificate --cert "$work/second.pem" --key "$work/second.key"
 ask https://team.example.com:8443/v2/config | has '"apiVersion":2'
+for _ in {1..20}; do
+  if [ "$(offered)" = "$(printed "$work/second.pem")" ]; then break; fi
+  sleep 1
+done
+[ "$(offered)" = "$(printed "$work/second.pem")" ] || fail 'the relay kept the old certificate'
+relayed_over_tls
+[ "$(docker inspect -f '{{.State.StartedAt}}' "$(compose ps -q coturn)")" = "$started" ] ||
+  fail 'the relay was restarted, which ends calls'
+[ "$(stat -c %a "$site/tls/tls.key")" = 600 ]
 
 step 'while the server is away, clients hear so'
 compose stop server

@@ -145,7 +145,7 @@ pub const SETTINGS: &[Setting] = &[
         NETWORK,
         "AULORA_TLS",
         "off",
-        &[To::Proxy],
+        &[To::Proxy, To::Turn],
         "`on` if the bundled proxy has the certificate, `off` if another proxy in front of it has.",
     ),
     set(
@@ -154,13 +154,6 @@ pub const SETTINGS: &[Setting] = &[
         "an empty volume",
         HOST,
         "A folder with `tls.crt` and `tls.key`. After a renewal run `auloractl reload-certificate`.",
-    ),
-    set(
-        NETWORK,
-        "AULORA_PROXY_USER",
-        "101:101",
-        HOST,
-        "The user and group that the proxy runs as. They must be able to read the certificate's key.",
     ),
     set(
         NETWORK,
@@ -661,7 +654,7 @@ pub const SETTINGS: &[Setting] = &[
         "TURN_URLS",
         "",
         SERVER,
-        "Relays for networks that block direct media, with commas between them, such as `turn:team.example.com:3478`.",
+        "Relays for networks that block direct media, with commas between them, such as `turn:team.example.com:3478`. The installer adds `turns:` on port 5349, over TLS, if the server has its own certificate.",
     ),
     secret(
         CALLS,

@@ -132,6 +132,14 @@ pub fn problems(env: &EnvFile) -> Vec<String> {
     if on("turn") && (get("TURN_SECRET").is_none() || get("TURN_URLS").is_none()) {
         problems.push("the call relay is on, and TURN_SECRET or TURN_URLS is missing".into());
     }
+    let secure = get("TURN_URLS").is_some_and(|urls| urls.contains("turns:"));
+    if on("turn") && secure && get("AULORA_TLS") != Some("on") {
+        problems.push(
+            "TURN_URLS offers a relay over TLS (turns:), and the bundled relay has a certificate \
+             only if AULORA_TLS is on"
+                .into(),
+        );
+    }
     let node = get("NODE_IP").map(|text| text.parse::<std::net::Ipv4Addr>());
     if let Some(Err(_)) = node {
         problems.push("NODE_IP must be one IPv4 address, such as 192.168.1.20".into());
