@@ -3,7 +3,7 @@
 //! here.
 use aulora_tokens::Theme;
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -46,6 +46,80 @@ impl ThemeFile {
             Theme::System => "system",
         };
         replace(&self.dir, "theme", &format!("{name}\n"))
+    }
+}
+
+/// Longer than every command with a shortcut of its own.
+const MAX_SETTINGS: usize = 8 * 1024;
+
+/// The preferences every window shares, as the interface hands them over.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedSettings {
+    /// Percent of the design size.
+    pub text_size: u16,
+    pub reduce_motion: bool,
+    pub quit_on_close: bool,
+    /// One `command chord` line for each changed shortcut.
+    pub keys: String,
+}
+
+impl Default for SavedSettings {
+    fn default() -> Self {
+        Self {
+            text_size: 100,
+            reduce_motion: false,
+            quit_on_close: false,
+            keys: String::new(),
+        }
+    }
+}
+
+/// One `name value` line for each preference. A line that is damaged or from
+/// another version keeps its default and leaves the others alone.
+pub struct SettingsFile {
+    dir: PathBuf,
+}
+
+impl SettingsFile {
+    /// `None` in the same cases as [`ThemeFile::for_this_run`].
+    pub fn for_this_run() -> Option<Self> {
+        Some(Self { dir: run_dir()? })
+    }
+
+    pub fn load(&self) -> io::Result<SavedSettings> {
+        let mut settings = SavedSettings::default();
+        let Some(saved) = read(&self.dir.join("settings"), MAX_SETTINGS)? else {
+            return Ok(settings);
+        };
+        for (name, value) in saved.lines().filter_map(|line| line.split_once(' ')) {
+            match name {
+                "text-size" => {
+                    settings.text_size = value.parse().unwrap_or(settings.text_size);
+                }
+                "reduce-motion" => settings.reduce_motion = value == "true",
+                "quit-on-close" => settings.quit_on_close = value == "true",
+                "key" => {
+                    settings.keys.push_str(value);
+                    settings.keys.push('\n');
+                }
+                _ => {}
+            }
+        }
+        Ok(settings)
+    }
+
+    pub fn save(&self, settings: &SavedSettings) -> io::Result<()> {
+        let mut contents = format!(
+            "text-size {}\nreduce-motion {}\nquit-on-close {}\n",
+            settings.text_size, settings.reduce_motion, settings.quit_on_close
+        );
+        for key in settings.keys.lines() {
+            contents.push_str(&format!("key {key}\n"));
+        }
+        if contents.len() > MAX_SETTINGS {
+            return Err(invalid("settings too long"));
+        }
+        replace(&self.dir, "settings", &contents)
     }
 }
 
@@ -259,14 +333,28 @@ fn replace(dir: &Path, name: &str, contents: &str) -> io::Result<()> {
 /// Diagnostic windows have a fixed command list even on hosts without
 /// a config directory. Ordinary windows may share state in memory there.
 pub fn diagnostic_run() -> bool {
-    // Count arguments only. Their contents are never used.
+    // Count arguments other than links. Their contents are never used.
     // nosemgrep: rust.lang.security.args-os.args-os
-    let arguments = std::env::args_os().skip(1).count();
+    let arguments = std::env::args_os()
+        .skip(1)
+        .filter(|argument| !is_link(argument))
+        .count();
     let names = std::env::vars_os().map(|(name, _)| name);
     diagnostic(arguments, names)
 }
 
-fn run_dir() -> Option<PathBuf> {
+/// The system starts the app with a link to open. That is an ordinary run.
+pub fn is_link(argument: &OsStr) -> bool {
+    const START: &str = "aulora://";
+    argument
+        .to_str()
+        .and_then(|text| text.get(..START.len()))
+        .is_some_and(|start| start.eq_ignore_ascii_case(START))
+}
+
+/// Where this run keeps its files, or `None` in the same cases as
+/// [`ThemeFile::for_this_run`].
+pub fn run_dir() -> Option<PathBuf> {
     if diagnostic_run() {
         return None;
     }
@@ -303,6 +391,53 @@ fn config_dir(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_survive_and_damage_costs_only_the_damaged_line() {
+        let scratch = Scratch::new("settings");
+        let file = SettingsFile {
+            dir: scratch.0.dir.clone(),
+        };
+        assert_eq!(file.load().unwrap(), SavedSettings::default());
+        let settings = SavedSettings {
+            text_size: 150,
+            reduce_motion: true,
+            quit_on_close: true,
+            keys: "find ctrl-j\njump none\n".into(),
+        };
+        file.save(&settings).unwrap();
+        assert_eq!(file.load().unwrap(), settings);
+        assert_eq!(scratch.files(), ["settings"]);
+        fs::write(
+            scratch.0.dir.join("settings"),
+            "text-size huge\nreduce-motion true\nfuture thing\nkey find ctrl-j\nquit-on-close\n",
+        )
+        .unwrap();
+        let read = file.load().unwrap();
+        assert_eq!(
+            read,
+            SavedSettings {
+                reduce_motion: true,
+                keys: "find ctrl-j\n".into(),
+                ..SavedSettings::default()
+            }
+        );
+        fs::write(scratch.0.dir.join("settings"), [b'x'; MAX_SETTINGS + 1]).unwrap();
+        assert!(file.load().is_err());
+    }
+
+    #[test]
+    fn a_link_is_not_a_diagnostic_argument() {
+        let none = || std::iter::empty::<OsString>();
+        let count = |args: &[&str]| args.iter().filter(|arg| !is_link(OsStr::new(arg))).count();
+        assert!(!diagnostic(count(&["aulora://open/RS/drive"]), none()));
+        assert!(!diagnostic(count(&["AULORA://open/RS/drive"]), none()));
+        assert!(diagnostic(
+            count(&["--reader", "aulora://open/RS/drive"]),
+            none()
+        ));
+        assert!(diagnostic(count(&["aulora:x"]), none()));
+    }
 
     /// A directory under `target` that is removed when the test ends.
     struct Scratch(ThemeFile);

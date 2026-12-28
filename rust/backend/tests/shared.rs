@@ -3,8 +3,8 @@ mod support;
 
 use aulora_api::{Code, Command, Id};
 use aulora_backend::{
-    Address, Cleanup, Ctx, Env, Error, Handle, HttpClient, Module, Outbound, Proxies, Reply,
-    Request, Result, Sending, State, execute,
+    Address, Cleanup, Ctx, Error, Handle, HttpClient, Module, Outbound, Proxies, Reply, Request,
+    Result, Sending, State, execute,
 };
 use axum::{Router, routing::get};
 use serde::{Deserialize, Serialize};
@@ -139,7 +139,7 @@ impl HttpClient for Fake {
 #[tokio::test(flavor = "multi_thread")]
 async fn features_see_the_settings_and_client_of_their_server() {
     let changed = server_with(vec![], |settings| {
-        settings.env = Env::new([("TEST_SETTING", "on")]);
+        settings.env = settings.env.with("TEST_SETTING", "on");
         settings.outbound = Outbound::new(Arc::new(Fake));
     });
     let Some(server) = changed.await else {

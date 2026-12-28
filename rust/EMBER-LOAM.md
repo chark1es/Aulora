@@ -59,11 +59,17 @@ themes. The dark values are 01g's, and dark stays the default.
   `dev.spwnd.aulora.rust-preview` under the system config directory.
   The [window layout](README.md#native-client-previews) uses sample route
   and message IDs. Drafts, search terms and message text stay in memory.
+  `settings` has the text size, reduced motion, closing behaviour and changed
+  shortcuts. `instance` lets a second start hand its link to the running app, and
+  `crash` holds a redacted report until the next start.
   On Linux that is `$XDG_CONFIG_HOME` or `~/.config`, on macOS
   `~/Library/Application Support`, and on Windows `%APPDATA%`. Missing or
   invalid theme choices fall back to dark. Launch arguments and environment
   variables starting with `M0B_` or `AULORA_` isolate diagnostic runs
   from both files.
+- **Text size.** Settings and Mod+= / Mod+− / Mod+0 draw everything from 80% to
+  250%, times the size the system asks for. The workspace folds as a narrower
+  window does.
 - **In code.** `aulora-tokens` has one typed `Palette` per scheme and no color
   constants. The shell passes its palette to every helper that draws. The token
   tests check contrast for both: 4.5 for text, 3 for focus, borders and status.
@@ -134,15 +140,15 @@ All state here is synthetic. A reader pass, a physical IME pass and the
 | I-4 | Server, account, composer and tab menus with checked states, wrapping arrows, Home, End, type-ahead, Escape, a second click on the button and window deactivation. | Status, devices, settings, sign-out and joining servers are fixture entries. Real OS transitions and pointer dismissal still need platform tests. |
 | I-5 | One Add to message menu, with focus return. | Upload, Drive sharing and recording require media and transport. |
 | I-6 | Jump and New tab, groups, filtering, modal keyboard routing, mode switches, search transition, tab reuse and creation, history and committed text drafts. | Asynchronous loading, read tracking, live search results, rich drafts and durable state need product data and storage. The shell does in-place navigation within Chat. |
-| I-7 | Tab cycling, platform alternatives, visible numbers and final logical tab. | Layout-specific scancodes and remapping need the native shortcut registry. |
+| I-7 | Tab cycling, platform alternatives, visible numbers and final logical tab, from the command registry. | Layout-specific scancodes need GPUI support. |
 | I-8 | Feature selection follows focus and looks through folded tabs. Modified and middle clicks can create views. | The server has fixture destinations and no durable last-used feature history. |
 | I-9 | Chat owns its directory, filter, visibility preference, overlay and 520 px conversation boundary. | Directory visibility persists per tab. Filters and disclosure state reset on launch. The full narrow overlay focus matrix remains open. |
 | I-10 | Reply and Copy on hover or focus in every offline conversation. Local sends also offer Edit. Virtual scrolling. In live Design, More actions and Alt+click offer [Mark unread](../mockups/rust-app/DESIGN-AUDIT.md#mark-unread-on-a-message-23-december-2026). | Dynamic lane placement at clipped edges needs variable media and font tests. React, Reply and Edit have no transport. Read state is in memory only. A window manager that takes Alt+click leaves the menu as the route. |
 | I-11 | Reserved close slots, All tabs with hidden panes, folded active tab reveal, logical cycling and reopening closed tabs. | Rebound accessible shortcuts require a registry. |
 | I-12 | GPU path between painted adjacent endpoints, clipping and hover or focus rings. | Only the seeded Chat-to-Drive direction is wired. The connector hides during drag and any popup. Reversed or missing views and partial occlusion need a general anchor resolver. |
 | I-13 | Input height and padding clicks focus the composer. | Physical selection and IME geometry remain part of native qualification. |
-| I-14 | Up to four horizontal workspace leaves, split and move, pane memory, adjustable dividers, closing and an empty final pane. | Jump and Mod+Shift+N detach tabs. Quit restores up to eight windows on available displays. Drag between offline windows on one server or use Jump. Physical display checks and native tray lifetime remain open. |
-| I-15 | Marked text takes priority, Windows Ctrl+Alt is excluded, local call toggles announce changes, palettes gate workspace commands. | The complete binding registry, system menu routing, zoom, reserved keys, layouts and rebinding require platform integration. F6 remains available for the cross-platform replay. |
+| I-14 | Up to four horizontal workspace leaves, split and move, pane memory, adjustable dividers, closing and an empty final pane. | Jump and Mod+Shift+N detach tabs. Quit restores up to eight windows on available displays. Drag between offline windows on one server or use Jump. Closing the last window keeps Aulora in the tray where there is one, and ends it otherwise, asking first during a call. Physical display and tray checks remain open. |
+| I-15 | Marked text takes priority, Windows Ctrl+Alt is excluded, local call toggles announce changes, palettes gate workspace commands. | [One registry](crates/workspace/src/commands.rs) holds every binding, with reserved chords, conflicts and rebinding. The macOS menu bar uses it. Rebinding has no screen yet, and layouts need scancodes. F6 remains available for the cross-platform replay. |
 | I-16 | Title-bar search, directory filtering and tab-local Find with counts and stepping in offline conversations and the roadmap. | Search covers offline board cards, notes, sample reviews and schedule entries. Live search remains open. |
 
 ## Open Rust test items
@@ -152,13 +158,13 @@ and feature Find remain in force.
 
 | Item | Status and reason |
 | --- | --- |
-| 1–2 | macOS Services, native menus, Dock and key equivalents require an Apple desktop and a rich editor. |
-| 3 | The in-call tray decision is deferred. The synthetic call has no background process, native tray, leave confirmation or remote participants. The last window exits. |
+| 1–2 | The menu bar, Services submenu, Dock menu and key equivalents are built and their contents tested. Behaviour needs a Mac. Insert Link needs a rich editor. |
+| 3 | Built: the tray menu, its order and check marks, closing to the tray, and the question before a call ends. Tests cover the rules, the menu and the StatusNotifierItem against a watcher on a private bus. Real trays need checks. The call is still synthetic. |
 | 4–6 | Search alternatives, modifier checks and menu deactivation are wired. Pinyin interception, OS-reserved chords, cross-window dragging and real read transitions require native input and a read model. |
 | 7 | Tree and action checks run locally. VoiceOver, NVDA, Narrator and Orca speech, including live status, require actual readers. Include Find count announcements. |
 | 8–10 | Layout switching, zoom, physical digits and numpad exclusion require native key identity and a command registry. |
 | 11 | GPUI tests exercise 20 compositions and shortcut suppression in the composer and palette. Native candidate selection and Find preedit remain open. |
-| 12 | Rebinding, conflict reporting and persistence require Settings and the registry. |
+| 12 | Tests cover rebinding, refused chords, conflicts and persistence in the registry. Settings only lists the shortcuts so far. |
 | 13 | Next tab and Previous tab appear on matching Jump queries only. Tests cover the focused tab, wrap, folded reveal and an empty pane. Labels use platform defaults until remapping exists. |
 | 14 | Tests cover repeated letters, menu shortcuts and switching modes. Return after asynchronous removal of an opener needs real loading. |
 | 15–17 | Content swaps synchronously. Committed text is shared by server and conversation in memory. Document views have separate scroll handles. Late loads, durable attachments, pending comments, live edits and independent selections need storage and editors. Duplicate Chat views share messages and keep separate timelines, focus targets and menu openers. |
@@ -169,4 +175,4 @@ and feature Find remain in force.
 | 22 | Narrow layouts fold tabs, hide the directory and show only the focused leaf below 320 px per leaf. Automated tests cover each horizontal tree through four panes, the compact threshold, focus cycling and restoration. Physical displays still need checks. |
 | 23–24 | The screenshots exercise the GPU connector and action strip. Dynamic media, reversed endpoints, font fallback and the full clipping matrix still need renderer tests. |
 | 25–26 | Test Find on live conversations and editable documents once available. Workspace search opens matching local work items. Provider and server search remain open. |
-| 27 | Outside-call tray detection, host changes, notifications and the quit setting require Windows Explorer and Linux StatusNotifier integration. No native tray is registered by this shell. |
+| 27 | Built: tray detection, host changes and the quit setting. A test follows a Linux host as it comes and goes. Windows Explorer restarts and real desktops need checks. |

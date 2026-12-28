@@ -1,0 +1,552 @@
+//! How a feature plugs into the shell. A feature is one module that says what
+//! it is called, which of its objects can be opened and how to draw one. The
+//! shell gives it tabs, splits, windows, links, Jump and restart for free.
+//! See "Adding a feature" in this crate's README.
+use super::*;
+use aulora_workspace::{Link, Restore, Route, valid_id};
+use std::{cell::RefCell, rc::Rc};
+
+/// What the shell shows for a feature before it draws anything itself.
+#[derive(Clone, Copy, Debug)]
+pub struct Manifest {
+    /// The first part of its routes. Taking the ID of a sample feature, such
+    /// as `board`, replaces the sample wherever the shell offers it.
+    pub id: &'static str,
+    /// The name in the rail and in Jump.
+    pub name: &'static str,
+    /// An icon from `assets`.
+    pub glyph: &'static str,
+}
+
+/// One feature, registered once for every window.
+pub trait Feature: 'static {
+    fn manifest(&self) -> Manifest;
+
+    /// The tab's title before its screen sets one. `None` refuses the route:
+    /// the feature has no such kind of object. Don't say here whether an
+    /// object exists or may be seen. The screen shows that once it knows.
+    fn title(&self, route: &Route) -> Option<SharedString>;
+
+    /// What a restart does with a tab on this route.
+    fn restore(&self, _route: &Route) -> Restore {
+        Restore::Reopen
+    }
+
+    /// More destinations for Jump. The feature's home is always there.
+    fn destinations(&self, _cx: &App) -> Vec<(SharedString, Route)> {
+        Vec::new()
+    }
+
+    /// Opens a view of its own for one tab. Two tabs on one route call this
+    /// twice and should share a model. The shell is being updated, so use
+    /// `host` only from events and rendering.
+    fn open(&self, route: &Route, host: Host, cx: &mut App) -> Rc<dyn Screen>;
+}
+
+/// One tab's view of a route. Dropped when the tab closes.
+pub trait Screen: 'static {
+    fn view(&self) -> AnyView;
+
+    /// Where the keyboard goes when the tab is chosen.
+    fn focus_handle(&self, cx: &App) -> FocusHandle;
+
+    /// A place to come back to, such as the ID of the top row. It is written
+    /// to disk, so it must be an ID and never content.
+    fn anchor(&self, _cx: &App) -> Option<String> {
+        None
+    }
+    /// Shows a place from [`Self::anchor`] or a link. It may no longer exist.
+    fn show(&self, _anchor: &str, _cx: &mut App) {}
+
+    /// Unsent input, kept in memory while the tab moves to another window.
+    fn draft(&self, _cx: &App) -> Option<SharedString> {
+        None
+    }
+    fn restore_draft(&self, _draft: &SharedString, _cx: &mut App) {}
+
+    /// Whether the tab may close now. A screen that would lose work returns
+    /// false, asks, and closes the tab itself with [`Host::close`].
+    fn may_close(&self, _w: &mut Window, _cx: &mut App) -> bool {
+        true
+    }
+
+    /// Opens the screen's own Find. False leaves Mod+F without an effect.
+    fn find(&self, _w: &mut Window, _cx: &mut App) -> bool {
+        false
+    }
+}
+
+/// Where [`Host::open`] puts a destination.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Place {
+    /// The tab that already shows it, or else a new one beside this one.
+    #[default]
+    Here,
+    NewTab,
+    /// The other pane, splitting the window if there is only one.
+    OtherPane,
+}
+
+/// A screen's way back to the shell and the tab it is in.
+#[derive(Clone)]
+pub struct Host {
+    shell: WeakEntity<Shell>,
+    server: usize,
+    tab: Tab,
+}
+
+impl Host {
+    /// The ID of the server this tab belongs to. It never changes.
+    pub fn server(&self, cx: &App) -> Option<SharedString> {
+        self.read(cx, |shell| {
+            let servers = &shell.profile.read(cx).servers;
+            Some(servers.get(self.server)?.id.clone())
+        })?
+    }
+
+    /// The palette of the tab's window.
+    pub fn colors(&self, cx: &App) -> &'static t::Palette {
+        self.shell
+            .read_with(cx, |shell, _| shell.colors())
+            .unwrap_or(Scheme::Dark.palette())
+    }
+
+    /// The accessibility ID of a control in this tab. Two tabs can show the
+    /// same screen side by side, so a screen's own names aren't enough.
+    pub fn control_id(&self, name: &str) -> SharedString {
+        format!("{name}.view.{}", self.tab.0).into()
+    }
+
+    /// Reads the shell, for the screens that belong to it.
+    pub(super) fn read<R>(&self, cx: &App, f: impl FnOnce(&Shell) -> R) -> Option<R> {
+        self.shell.read_with(cx, |shell, _| f(shell)).ok()
+    }
+
+    /// Opens a web or mail link in the browser. Anything else could start a
+    /// program, so it is ignored.
+    pub fn open_external(&self, url: &str, cx: &App) {
+        if external(url) {
+            cx.open_url(url);
+        }
+    }
+
+    pub fn set_title(&self, title: impl Into<SharedString>, cx: &mut App) {
+        let (tab, title) = (self.tab, title.into());
+        let _ = self.shell.update(cx, |shell, cx| {
+            if let Some(route) = shell.views.routes.get(&tab) {
+                set_title(*route, title);
+                cx.notify();
+            }
+        });
+    }
+
+    /// Follows a link inside the app. A route no feature takes does nothing.
+    pub fn open(&self, route: &Route, place: Place, w: &mut Window, cx: &mut App) {
+        let Some(route) = resolve(route) else { return };
+        let (host, w) = (self.clone(), w.window_handle());
+        cx.defer(move |cx| {
+            let _ = w.update(cx, |_, w, cx| {
+                host.shell.update(cx, |shell, cx| {
+                    if shell.server == host.server {
+                        let (new, across) = (place == Place::NewTab, place == Place::OtherPane);
+                        shell.visit(route, false, new, across, w, cx);
+                    }
+                })
+            });
+        });
+    }
+
+    /// Closes this tab without asking [`Screen::may_close`] again.
+    pub fn close(&self, w: &mut Window, cx: &mut App) {
+        let (host, w) = (self.clone(), w.window_handle());
+        cx.defer(move |cx| {
+            let _ = w.update(cx, |_, w, cx| {
+                host.shell.update(cx, |shell, cx| {
+                    if shell.workspace.root().owner(host.tab).is_some() {
+                        shell.command(Command::Discard(host.tab), w, cx);
+                    }
+                })
+            });
+        });
+    }
+
+    /// Says `message` once through the status region, with a toast.
+    pub fn announce(&self, message: &'static str, cx: &mut App) {
+        let _ = self
+            .shell
+            .update(cx, |shell, cx| shell.announce(message, cx));
+    }
+
+    /// The link that opens this route, for Copy link.
+    pub fn link(&self, route: &Route, at: Option<&str>, cx: &App) -> Option<Link> {
+        Link::new(&self.server(cx)?, route.clone(), at).ok()
+    }
+}
+
+/// The sample screens, by the number the shell knows them by. A feature that
+/// registers with the same first part takes its place.
+const SAMPLES: [(&str, &str); 18] = [
+    ("chat/channel/design-review", "design-review"),
+    ("board/board/launch", "Launch board"),
+    ("chat/direct/theo", "Theo Park"),
+    (
+        "notes/page/field-trip",
+        "Field trip itinerary and packing list",
+    ),
+    ("drive/file/q3-roadmap", "Q3 roadmap"),
+    ("drive/file/field-guide", "Ridgeline field guide.pdf"),
+    ("chat/channel/general", "general"),
+    ("meetings", "Meetings"),
+    ("github", "GitHub"),
+    ("calendar", "Calendar"),
+    ("chat", "For you"),
+    ("chat/channel/announcements", "announcements"),
+    ("chat/channel/engineering", "engineering"),
+    ("chat/channel/product", "product"),
+    ("chat/channel/studio-leads", "studio-leads"),
+    ("chat/direct/mira", "Mira Solen"),
+    ("chat/direct/nina", "Nina Vale"),
+    ("chat/direct/liv", "Liv Chen"),
+];
+/// Sample features whose home is one of their objects.
+const HOMES: [(&str, Tab); 3] = [("board", BOARD), ("notes", NOTES), ("drive", ROADMAP)];
+
+/// Numbers from here on stand for the routes of registered features, so that
+/// a route can be copied and compared like the sample ones.
+const FIRST: u64 = 1 << 32;
+
+#[derive(Default)]
+struct Registry {
+    features: Vec<Rc<dyn Feature>>,
+    /// The route of `FIRST + i`. Entries are never removed, since a tab, its
+    /// history or a closed tab can return to any of them.
+    routes: Vec<(Route, SharedString)>,
+    numbers: HashMap<Route, Tab>,
+}
+
+impl Registry {
+    fn feature(&self, id: &str) -> Option<&Rc<dyn Feature>> {
+        self.features.iter().find(|it| it.manifest().id == id)
+    }
+    fn add(&mut self, route: &Route, title: SharedString) -> Tab {
+        let tab = Tab(FIRST + self.routes.len() as u64);
+        self.routes.push((route.clone(), title));
+        self.numbers.insert(route.clone(), tab);
+        tab
+    }
+    fn entry(&self, tab: Tab) -> Option<&(Route, SharedString)> {
+        self.routes
+            .get(usize::try_from(tab.0.checked_sub(FIRST)?).ok()?)
+    }
+}
+
+thread_local! {
+    // The interface runs on one thread, and titles are needed without `App`.
+    static REGISTRY: RefCell<Registry> = RefCell::default();
+}
+
+/// Forgets every feature, for a new app on this thread, as in the tests.
+pub(super) fn reset() {
+    with(|registry| *registry = Registry::default());
+}
+
+/// A feature's own code never runs in here, so it is free to call back.
+fn with<R>(f: impl FnOnce(&mut Registry) -> R) -> R {
+    REGISTRY.with_borrow_mut(f)
+}
+
+/// Adds a feature before the first window opens. A second feature with the
+/// same ID is a mistake in the program.
+pub fn register(feature: impl Feature) {
+    with(|registry| {
+        let id = feature.manifest().id;
+        assert!(Route::home(id).is_ok(), "invalid feature ID");
+        assert!(registry.feature(id).is_none(), "feature {id} exists");
+        registry.features.push(Rc::new(feature));
+    })
+}
+
+fn feature_for(route: &Route) -> Option<Rc<dyn Feature>> {
+    with(|registry| registry.feature(route.feature()).cloned())
+}
+
+/// The shell's number for a route, if a feature or a sample screen takes it.
+pub(super) fn resolve(route: &Route) -> Option<Tab> {
+    if let Some(tab) = with(|registry| registry.numbers.get(route).copied()) {
+        return Some(tab);
+    }
+    if let Some(feature) = feature_for(route) {
+        let title = feature.title(route)?;
+        return Some(with(|registry| registry.add(route, title)));
+    }
+    let text = route.to_string();
+    let home = HOMES.iter().find(|(id, _)| *id == text);
+    home.map(|(_, tab)| *tab).or_else(|| {
+        let index = SAMPLES.iter().position(|(path, _)| *path == text)?;
+        Some(Tab(index as u64))
+    })
+}
+
+/// The typed route behind a number.
+pub(super) fn route_of(tab: Tab) -> Option<Route> {
+    if let Some((path, _)) = SAMPLES.get(tab.0 as usize) {
+        return path.parse().ok();
+    }
+    with(|registry| registry.entry(tab).map(|(route, _)| route.clone()))
+}
+
+/// Where a sample destination leads now: the home of the feature that has
+/// replaced it, if any.
+pub(super) fn current(tab: Tab) -> Tab {
+    let Some((path, _)) = SAMPLES.get(tab.0 as usize) else {
+        return tab;
+    };
+    let home = Route::home(path.split('/').next().unwrap_or_default()).ok();
+    home.filter(|home| feature_for(home).is_some())
+        .and_then(|home| resolve(&home))
+        .unwrap_or(tab)
+}
+
+pub(super) fn title_of(tab: Tab) -> SharedString {
+    if let Some((_, title)) = SAMPLES.get(tab.0 as usize) {
+        return (*title).into();
+    }
+    with(|registry| registry.entry(tab).map(|(_, title)| title.clone())).unwrap_or_default()
+}
+
+fn set_title(tab: Tab, title: SharedString) {
+    with(|registry| {
+        if let Some(index) = tab.0.checked_sub(FIRST)
+            && let Some(entry) = registry.routes.get_mut(index as usize)
+        {
+            entry.1 = title;
+        }
+    })
+}
+
+/// The rail tile of a registered feature's route, or its own home when it has
+/// no tile. `None` for a sample route.
+pub(super) fn family(tab: Tab) -> Option<Tab> {
+    let route = with(|registry| registry.entry(tab).map(|(route, _)| route.clone()))?;
+    let sample = FEATURES
+        .into_iter()
+        .find(|tile| SAMPLES[tile.0 as usize].0.split('/').next() == Some(route.feature()));
+    sample.or_else(|| resolve(&Route::home(route.feature()).ok()?))
+}
+
+pub(super) fn glyph_of(tab: Tab) -> Option<&'static str> {
+    with(|registry| {
+        let id = registry.entry(tab)?.0.feature().to_owned();
+        Some(registry.feature(&id)?.manifest().glyph)
+    })
+}
+
+/// What to write for a tab that is open when the window closes.
+pub(super) fn saved(tab: Tab) -> Option<String> {
+    let route = with(|registry| registry.entry(tab).map(|(route, _)| route.clone()))?;
+    let feature = feature_for(&route)?;
+    match feature.restore(&route) {
+        Restore::Reopen => Some(route.to_string()),
+        Restore::Home => Some(route.feature().to_owned()),
+        // Every pane needs a tab, so the inbox takes its place.
+        Restore::Discard => Some(INBOX.0.to_string()),
+    }
+}
+
+/// The homes of registered features, and the destinations they add to Jump.
+pub(super) fn destinations(cx: &App) -> Vec<(SharedString, Tab)> {
+    let features = with(|registry| registry.features.clone());
+    let mut all = Vec::new();
+    for feature in features {
+        let manifest = feature.manifest();
+        let home = Route::home(manifest.id).ok();
+        let entries = home.map(|route| (manifest.name.into(), route));
+        for (label, route) in entries.into_iter().chain(feature.destinations(cx)) {
+            all.extend(resolve(&route).map(|tab| (label, tab)));
+        }
+    }
+    all
+}
+
+/// Opens the screen for a tab on a registered feature's route.
+pub(super) fn open(
+    route: Tab,
+    tab: Tab,
+    server: usize,
+    cx: &mut Context<Shell>,
+) -> Option<Rc<dyn Screen>> {
+    let entry = with(|registry| registry.entry(route).map(|(route, _)| route.clone()))?;
+    let feature = feature_for(&entry)?;
+    let host = Host {
+        shell: cx.weak_entity(),
+        server,
+        tab,
+    };
+    Some(feature.open(&entry, host, cx))
+}
+
+impl Shell {
+    /// The screen for a tab, or `None` for a sample screen. A live server has
+    /// no sample screens, so what isn't registered yet says so.
+    pub(super) fn open_screen(
+        &self,
+        route: Tab,
+        tab: Tab,
+        cx: &mut Context<Self>,
+    ) -> Option<Rc<dyn Screen>> {
+        if let Some(screen) = open(route, tab, self.server, cx) {
+            return Some(screen);
+        }
+        self.server_info(cx).live.then(|| {
+            let host = Host {
+                shell: cx.weak_entity(),
+                server: self.server,
+                tab,
+            };
+            let focus = cx.focus_handle().tab_stop(true);
+            Rc::new(Unavailable(cx.new(|_| UnavailableView { host, focus }))) as Rc<dyn Screen>
+        })
+    }
+}
+
+struct Unavailable(Entity<UnavailableView>);
+struct UnavailableView {
+    host: Host,
+    focus: FocusHandle,
+}
+impl Screen for Unavailable {
+    fn view(&self) -> AnyView {
+        self.0.clone().into()
+    }
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.0.read(cx).focus.clone()
+    }
+}
+impl Render for UnavailableView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        const MESSAGE: &str = "This isn’t available on this server yet.";
+        let colors = self.host.colors(cx);
+        col()
+            .id("unavailable")
+            .stable(self.host.control_id("unavailable"))
+            .track_focus(&self.focus)
+            .role(Role::Group)
+            .aria_label(MESSAGE)
+            .focus_visible(|x| x.shadow(ring(colors)))
+            .size_full()
+            .items_center()
+            .justify_center()
+            .text_color(c(colors.text_muted))
+            .child(MESSAGE)
+    }
+}
+
+/// Whether the browser or mail app may open this address.
+fn external(url: &str) -> bool {
+    let scheme = url.split_once(':').map(|(scheme, _)| scheme);
+    scheme.is_some_and(|scheme| {
+        ["https", "http", "mailto"]
+            .iter()
+            .any(|known| scheme.eq_ignore_ascii_case(known))
+    }) && !url.contains(|c: char| c.is_control() || c.is_whitespace())
+}
+
+/// Why a link did not open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkError {
+    /// No profile for this server is signed in here.
+    UnknownServer,
+    /// This version has no such feature or kind of object.
+    UnknownRoute,
+}
+
+impl Shell {
+    /// Whether a tab in this window already shows the link's destination, so
+    /// that the app can raise the right window.
+    pub fn shows(&self, link: &Link, cx: &App) -> bool {
+        let Some(route) = resolve(&link.route) else {
+            return false;
+        };
+        let index = self.server_index(&link.server, cx);
+        let workspace = match index {
+            Some(server) if server == self.server => Some(&self.workspace),
+            Some(server) => self.sessions.get(&server).map(|it| &it.workspace),
+            None => None,
+        };
+        let empty = index == Some(self.server) && self.detached;
+        workspace.filter(|_| !empty).is_some_and(|workspace| {
+            self.views
+                .routes
+                .iter()
+                .any(|(tab, it)| *it == route && workspace.root().owner(*tab).is_some())
+        })
+    }
+
+    /// Opens a link's destination: in the tab that shows it if there is one,
+    /// also on another server, or else in a new tab.
+    pub fn follow_link(
+        &mut self,
+        link: &Link,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), LinkError> {
+        let index = self.server_index(&link.server, cx);
+        let server = index.ok_or(LinkError::UnknownServer);
+        let route = resolve(&link.route).ok_or(LinkError::UnknownRoute);
+        let (server, route) = match (server, route) {
+            (Ok(server), Ok(route)) => (server, route),
+            (Err(error), _) | (_, Err(error)) => {
+                self.announce(
+                    match error {
+                        LinkError::UnknownServer => "That link is for a server you haven’t added",
+                        LinkError::UnknownRoute => "This version of Aulora can’t open that link",
+                    },
+                    cx,
+                );
+                return Err(error);
+            }
+        };
+        self.dismiss(w, cx);
+        self.switch_server(server, w, cx);
+        self.visit(route, false, false, false, w, cx);
+        if let Some(at) = &link.at {
+            self.show_place(self.workspace.current().active(), at, cx);
+        }
+        Ok(())
+    }
+
+    pub(super) fn show_place(&mut self, tab: Tab, at: &str, cx: &mut Context<Self>) {
+        if let Some(screen) = self.views.screens.get(&tab).cloned() {
+            screen.show(at, cx);
+        } else if let Some(timeline) = self.views.timelines.get(&tab)
+            && let Ok(id) = at.parse::<usize>()
+            && let Some(index) = self.messages.iter().position(|m| m.id == id)
+        {
+            timeline.list.scroll_to(ListOffset {
+                item_ix: index,
+                offset_in_item: px(0.),
+            });
+            cx.notify();
+        }
+    }
+
+    /// The place to come back to after a restart.
+    pub(super) fn screen_anchor(&self, tab: Tab, cx: &App) -> Option<String> {
+        let anchor = self.views.screens.get(&tab)?.anchor(cx)?;
+        valid_id(&anchor).then_some(anchor)
+    }
+
+    /// Copies the link that opens the tab's destination.
+    pub(super) fn copy_link(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        let route = self.views.routes.get(&tab).copied().and_then(route_of);
+        let code = self.server_info(cx).id.clone();
+        let Some(link) = route.and_then(|route| Link::new(&code, route, None).ok()) else {
+            return;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(link.to_string()));
+        self.announce("Link copied", cx);
+    }
+}
+
+#[cfg(test)]
+mod tests;

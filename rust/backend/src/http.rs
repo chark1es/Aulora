@@ -15,13 +15,13 @@ use serde_json::Value;
 pub const COOKIE: &str = "__Host-aulora";
 const MAX_TOKEN: usize = 256;
 
-fn cookie(headers: &HeaderMap) -> Option<&str> {
+pub(crate) fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers
         .get_all(header::COOKIE)
         .iter()
         .filter_map(|value| value.to_str().ok())
         .flat_map(|value| value.split(';'))
-        .find_map(|pair| pair.trim().strip_prefix(COOKIE)?.strip_prefix('='))
+        .find_map(|pair| pair.trim().strip_prefix(name)?.strip_prefix('='))
 }
 
 /// The token of a request. Native clients send it as a bearer. A browser sends
@@ -34,7 +34,7 @@ fn token<'a>(headers: &'a HeaderMap, origin: &str) -> Option<&'a str> {
             if headers.get(header::ORIGIN)?.to_str().ok()? != origin {
                 return None;
             }
-            cookie(headers)?
+            cookie(headers, COOKIE)?
         }
     };
     (1..=MAX_TOKEN).contains(&token.len()).then_some(token)
