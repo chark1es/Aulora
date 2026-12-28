@@ -95,3 +95,11 @@ These were checked because they may look like changes.
 - Linking a file in a channel to Google Drive needs `ManageWorkspace`.
 - When the people who may use a linked file change, sync stops until somebody approves them.
 - A deleted file can be brought back for 30 days, by whoever may manage it.
+- Office files, PDFs, pictures and text can be edited on the server. When two people edit the same
+  version, both changes are kept if they are in different places. Otherwise the second person is told
+  and decides. They can always keep their version beside the other.
+- An animated GIF is only shown, because an edit would lose its animation.
+- Formulas are worked out as Excel does. The app says where LibreOffice shows something else, and
+  where a result can't be told.
+- Each file is read by a process of its own with up to 1 GiB of memory, and two run at once. An operator
+  with little memory can set `DOCUMENT_MEMORY_MB` lower. Large files are then refused sooner.

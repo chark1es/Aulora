@@ -37,7 +37,7 @@ Convex. Nothing from the rebuild has shipped.
 | --- | --- | --- |
 | Message server and sync | `rust/server`, `rust/crates/sync` | Merged. Speed measured on Linux only |
 | Import from 1.9.1 | `rust/import`, `rust/m0c` | Merged. Tested on made-up data only |
-| File history, and engines that read and edit Word, Excel, PowerPoint, PDF, images and text | `rust/files` | The history is in the server (`rust/backend/src/files`). The engines and the app aren't connected to it. No result has been opened in Microsoft Office yet |
+| File history, and engines that read and edit Word, Excel, PowerPoint, PDF, images and text | `rust/files` | The history and the engines are in the server (`rust/backend/src/files`). No app is connected to them yet. No result has been opened in Microsoft Office yet |
 | Drive sync, and an adapter for Google Drive | `rust/files/sync` | In the server, without accounts until the connections package. Tested only against fakes, never Google |
 
 ## Drive and Microsoft
