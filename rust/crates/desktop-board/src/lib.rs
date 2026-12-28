@@ -90,6 +90,14 @@ impl Feature for BoardFeature {
             .collect()
     }
 
+    /// Only for servers whose boards someone has looked at. On the others nothing is on its
+    /// way, and a model made for this question would connect them.
+    fn busy(&self, server: &str, cx: &App) -> Option<SharedString> {
+        let models = self.models.borrow();
+        let busy = models.get(server)?.read(cx).busy(cx);
+        busy.then(|| "Something on a board is still being saved.".into())
+    }
+
     fn open(&self, route: &Route, host: Host, cx: &mut App) -> Rc<dyn Screen> {
         let id = route.id().and_then(Id::new);
         let target = match (route.kind(), id) {
