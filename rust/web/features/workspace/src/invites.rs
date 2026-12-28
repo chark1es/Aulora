@@ -14,7 +14,7 @@ use aulora_client_settings::{
 };
 use aulora_web_identity::{moment, run};
 use aulora_web_shell::Shell;
-use aulora_web_ui::{Show, TextField};
+use aulora_web_ui::{Show, TextField, empties};
 use leptos::{prelude::*, task::spawn_local};
 
 const KINDS: &[(&str, &str)] = &[
@@ -111,9 +111,10 @@ fn form(shell: Shell, list: Paged<Invite>) -> AnyView {
             email: filled(email.get_untracked()).filter(|_| kind == InviteKind::Email),
             note: filled(note.get_untracked()),
         };
+        let sent = [email, own, note].map(empties);
         run(shell, command, move |_| {
-            for field in [email, own, note] {
-                field.try_set(String::new());
+            for empty in sent {
+                empty();
             }
             let link = ("The link", secret::invite_link(&origin(), &code));
             if kind == InviteKind::Code {
@@ -200,8 +201,9 @@ fn Addresses(shell: Shell) -> impl IntoView {
             pattern: pattern.get_untracked(),
             note: None,
         };
+        let empty = empties(pattern);
         run(shell, command, move |_| {
-            pattern.try_set(String::new());
+            empty();
             load();
         });
     };
