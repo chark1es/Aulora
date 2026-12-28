@@ -350,6 +350,8 @@ check_server() {
   step "no change of somebody else is made up" \
     "${run[@]}" testNoteTwoWrite 0/1 notes.update || true
   step "no draft is made up" "${run[@]}" testNoteStays 0/1 type || true
+  step "a note opens to be read if nobody wrote in it" \
+    "${run[@]}" testNoteOpens 0/1 edit || true
   step "a text doesn't grow by itself" "${run[@]}" testNoteGrows 0/1 type || true
   step "notes that nobody takes away stay" \
     "${run[@]}" testNoteLost 0/1 access.unassign_role || true
@@ -365,6 +367,7 @@ check_server() {
     testNoteWrite passed "a note is written, marked and read" \
     testNoteTwoWrite passed "two write in a note, and the cursor stays" \
     testNoteStays passed "a draft is there after the app was ended" \
+    testNoteOpens passed "a note opens in its fields, also if its text comes late" \
     testNoteGrows passed "a text grows while someone types, and the cursor stays" \
     testNoteLost passed "lost notes go, and the words for them stay" \
     testNoteTyping passed "a letter is as fast in a long note" \

@@ -3,12 +3,13 @@
 //! another one has left.
 
 use std::{
+    env, fs,
     thread::sleep,
     time::{Duration, Instant},
 };
 
 use crate::{
-    check::open,
+    check::{given, open},
     phone::{App, Element, Kind},
     server::{does, leaves_out, lists, once},
 };
@@ -141,6 +142,33 @@ pub fn stays() {
     sleep(Duration::from_secs(1));
     let app = open();
     holds(&app.element(Kind::Area, TEXT), "one two");
+}
+
+/// The app was ended in the fields of a note, and opens there again. iOS looks for what is on the
+/// page before the text has come from the disk, and has to find it all the same. That goes wrong
+/// only now and then if both are left to themselves, so the first start holds the disk.
+pub fn opens_late() {
+    let (app, _) = write("Late", "one");
+    if leaves_out("edit") {
+        app.element(Kind::Button, "Done").tap();
+        app.element(Kind::Row, "one").wait();
+    }
+    let hold = env::temp_dir().join(once("aulora-hold").replace(' ', "-"));
+    fs::write(&hold, "").expect("the runner has a folder of its own");
+    let app = App::open_held(&given("AULORA_APP"), &hold.to_string_lossy());
+    // The page itself, which has this title with its text and without it.
+    app.shows("Edit note");
+    let field = app.element(Kind::Area, TEXT);
+    let is_early = field.is_there();
+    fs::remove_file(&hold).expect("the file is still there");
+    assert!(
+        !is_early,
+        "the text came before anybody had looked, so this shows nothing"
+    );
+    holds(&field, "one");
+    for _ in 0..3 {
+        holds(&open().element(Kind::Area, TEXT), "one");
+    }
 }
 
 /// A text grows so long that it scrolls by itself, while Theo types. The focus and the cursor

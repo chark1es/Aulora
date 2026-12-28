@@ -131,6 +131,9 @@ same title as somebody else, and loses a board in the middle of a sentence. Andr
 
 **Notes** have theirs in [`notes.rs`](../../rust/apps/mobile-ios/device/notes.rs): writing with a button for Markdown and
 "Undo", somebody else who writes at the same time, a draft after the app was ended, a text that grows, and lost access.
+One opens a note before its text has come from the disk, which iOS once took for a page without anything on it. Left to
+luck, that happened in about two of nine starts. So the check holds the disk with a file whose name it gives the app in
+`AULORA_HOLD`, looks at the page, and lets go. Only a debug build knows of this.
 
 **A lesson from it:** a method in Apple's documentation isn't always in the class. `UITextField` passes everything
 about the keyboard on to something inside it, and `objc2` ends a debug build over that. `input` in `ui-uikit` sends

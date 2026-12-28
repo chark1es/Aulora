@@ -342,10 +342,37 @@ fn more_news(_: u64) {
     news();
 }
 
+/// Whether a check holds what comes from the disk, to look at the app before that. It does for as
+/// long as the file is there that `AULORA_HOLD` names. Only a build for checks knows of this.
+#[cfg(debug_assertions)]
+fn is_disk_held() -> bool {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static LOOKS: AtomicBool = AtomicBool::new(false);
+    fn again(_: u64) {
+        LOOKS.store(false, Ordering::Relaxed);
+        news();
+    }
+    let file = std::env::var_os("AULORA_HOLD");
+    let is_held = file.is_some_and(|file| Path::new(&file).exists());
+    if is_held && !LOOKS.swap(true, Ordering::Relaxed) {
+        turn::pause(200, 0, again);
+    }
+    is_held
+}
+
+#[cfg(not(debug_assertions))]
+fn is_disk_held() -> bool {
+    false
+}
+
 /// The network, a store or a file has something to say, or a pause is over.
 fn news() {
     let Some(app) = running() else { return };
-    let stored = app.stores.borrow().events();
+    let stored = if is_disk_held() {
+        vec![]
+    } else {
+        app.stores.borrow().events()
+    };
     let files = app.files.events(&app.client.borrow(), random);
     let left = app.past.found();
     let left_behind = app.past.left_behind();

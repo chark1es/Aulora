@@ -76,6 +76,7 @@ extern "C" fn register() {
         testNoteWrite: notes::writes,
         testNoteTwoWrite: notes::two_write,
         testNoteStays: notes::stays,
+        testNoteOpens: notes::opens_late,
         testNoteGrows: notes::grows,
         testNoteLost: notes::loses_them,
         testNoteTyping: notes::typing,
