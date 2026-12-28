@@ -42,14 +42,16 @@ impl Step {
 pub enum Disk {
     /// See [`Want::Read`].
     Read(Read),
+    /// See [`Want::Reserve`].
+    Reserve { load: u64, to: To, name: String },
     /// See [`Want::Write`].
     Write(Part),
     /// See [`Want::Look`].
-    Look { load: u64, to: To, name: String },
+    Look { load: u64, place: String },
     /// See [`Want::Free`].
     Free(String),
     /// See [`Want::Drop`].
-    Drop { to: To, name: String },
+    Drop { place: String },
 }
 
 struct Asking<'a>(&'a mut Accounts, u64);
@@ -258,9 +260,12 @@ impl Runner {
                 }
                 Want::Read(read) => step.disk.push(Disk::Read(read)),
                 Want::Write(part) => step.disk.push(Disk::Write(part)),
-                Want::Look { load, to, name } => step.disk.push(Disk::Look { load, to, name }),
+                Want::Reserve { load, to, name } => {
+                    step.disk.push(Disk::Reserve { load, to, name });
+                }
+                Want::Look { load, place } => step.disk.push(Disk::Look { load, place }),
                 Want::Free(source) => step.disk.push(Disk::Free(source)),
-                Want::Drop { to, name } => step.disk.push(Disk::Drop { to, name }),
+                Want::Drop { place } => step.disk.push(Disk::Drop { place }),
             }
         }
         step

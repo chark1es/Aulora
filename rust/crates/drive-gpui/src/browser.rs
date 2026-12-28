@@ -18,16 +18,16 @@ use aulora_client_files::{
     shelf::{Badge, badge},
     words::clean,
 };
-use aulora_drive::{Batch, Change, Drive, Fresh, Say, Stage, Take, To};
+use aulora_drive::{Batch, Change, Drive, Fresh, Rescued, Say, Stage, Take, To};
 use aulora_ui_gpui::{
     Field,
     features::{Host, Place},
     kit::{self, Kind, Row},
 };
 use gpui::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, ExternalPaths, FocusHandle,
-    Focusable, KeyDownEvent, Modifiers, PathPromptOptions, SharedString, Stateful, Subscription,
-    Window, div, prelude::*,
+    AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Div, Entity,
+    ExternalPaths, FocusHandle, Focusable, KeyDownEvent, Modifiers, PathPromptOptions,
+    SharedString, Stateful, Subscription, Window, div, prelude::*,
 };
 use jiff::tz::TimeZone;
 
@@ -35,6 +35,7 @@ use crate::{
     adding::{Adding, LEFT},
     managing::{Manages, Managing, frame},
     model::{Files, Heard, downloads},
+    open::UNKEPT,
     paper::Works,
     route_to,
     section::{Section, age, detail},
@@ -699,6 +700,61 @@ impl Browser {
         })
     }
 
+    /// Words that nobody received any more, from files that may not even have been open.
+    fn rescued(&self, drive: &Drive, cx: &Context<Self>) -> Vec<Div> {
+        let colors = self.host.colors(cx);
+        let row = |(at, own): (usize, &Rescued)| {
+            let name = own
+                .name
+                .as_deref()
+                .map(clean)
+                .filter(|name| !name.is_empty());
+            let name = name.unwrap_or_else(|| "a file".into());
+            let words =
+                format!("What you typed into {name} couldn’t be saved: you can’t use it any more.");
+            let (text, file) = (own.text.clone(), own.file.clone());
+            let copy = self.button(
+                &format!("rescued.{at}.copy"),
+                "Copy what I typed",
+                true,
+                cx,
+                {
+                    move |this, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                        this.say("Copied.", false);
+                        cx.notify();
+                    }
+                },
+            );
+            let away = self.button(
+                &format!("rescued.{at}.drop"),
+                "I don’t need it",
+                true,
+                cx,
+                {
+                    move |this, cx| {
+                        this.files.update(cx, |files, cx| {
+                            files.call(cx, |drive, now| drive.take_rescued(&file, now));
+                        });
+                        cx.notify();
+                    }
+                },
+            );
+            let id = self.id(&format!("rescued.{at}"));
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(kit::status(colors, id, words, true))
+                .child(
+                    kit::paragraph(self.id(&format!("rescued.{at}.text")), own.text.clone())
+                        .line_clamp(4),
+                )
+                .child(div().flex().flex_wrap().gap_2().child(copy).child(away))
+        };
+        drive.rescued().iter().enumerate().map(row).collect()
+    }
+
     /// What is on its way in either direction.
     fn moving(&self, drive: &Drive, cx: &Context<Self>) -> Vec<Div> {
         let colors = self.host.colors(cx);
@@ -1071,7 +1127,11 @@ impl Render for Browser {
                 .child(kit::status(colors, self.id("said"), words, problem).flex_1())
                 .children(self.drawn_undo(cx))
         });
-        let moving = self.moving(drive, cx);
+        let unkept = drive
+            .is_unkept()
+            .then(|| div().child(kit::status(colors, self.id("unkept"), UNKEPT, true)));
+        let first = self.rescued(drive, cx).into_iter().chain(unkept);
+        let moving: Vec<_> = first.chain(self.moving(drive, cx)).collect();
         page.child(self.side(account, colors, cx)).child(
             div()
                 .flex()

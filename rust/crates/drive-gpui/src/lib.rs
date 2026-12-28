@@ -72,7 +72,7 @@ impl Feature for DriveFeature {
 
     fn busy(&self, server: &str, cx: &App) -> Option<SharedString> {
         let number = account(server, cx)?.number();
-        is_changing(number, cx).then(|| "A change to a file is still on its way.".into())
+        is_changing(number, cx).map(SharedString::from)
     }
 
     fn open(&self, route: &Route, host: Host, cx: &mut App) -> Rc<dyn Screen> {

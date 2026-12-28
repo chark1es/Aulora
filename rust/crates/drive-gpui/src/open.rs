@@ -59,6 +59,9 @@ const APPROXIMATE: &str =
 const CHARTS: &str = "Charts in this file show the old numbers until Excel opens it.";
 const TOO_LARGE: &str = "This picture is too large to be shown. You can still save it.";
 pub const RESCUED: &str = "What you typed couldn’t be saved. It is in your clipboard.";
+/// Nothing is sent that a restart wouldn't know of.
+pub const UNKEPT: &str = "This computer can’t keep your changes right now, so they aren’t sent either. Is its disk full? \
+                          Aulora tries again by itself.";
 const BROKEN: &str = "This can’t be shown. You can still save the file.";
 
 /// What is beside the content.
@@ -403,6 +406,11 @@ impl FileView {
     // What someone does beside that.
 
     fn replace(&mut self, cx: &mut Context<Self>) {
+        // The one that they have before them now. Others can save while they choose.
+        let seen = self
+            .sheet(cx)
+            .and_then(|sheet| Some(sheet.file()?.revision));
+        let Some(seen) = seen else { return };
         let chosen = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -420,7 +428,7 @@ impl FileView {
                 (this.replacing, this.said) = (true, None);
                 let id = this.id.clone();
                 this.files
-                    .update(cx, |files, cx| files.replace(id, path, cx))
+                    .update(cx, |files, cx| files.replace((id, seen), path, cx))
             });
             let Ok(begun) = begun else { return };
             let asks = begun.await;
@@ -610,6 +618,10 @@ impl FileView {
                 .is_some_and(|it| it.approximate)
                 .then(|| APPROXIMATE.into()),
             sheet.has_stale_charts().then(|| CHARTS.into()),
+            files
+                .drive(cx)
+                .is_some_and(Drive::is_unkept)
+                .then(|| UNKEPT.into()),
             sheet
                 .is_behind()
                 .then(|| "There is a newer version. It is being loaded.".into()),

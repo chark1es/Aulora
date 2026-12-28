@@ -123,6 +123,29 @@ fn windows_hold_ids_only() -> Result<()> {
     Ok(())
 }
 
+/// One draft for each thing that is on its way, found again after a restart.
+#[test]
+fn all_drafts_of_a_stream_are_found() -> Result<()> {
+    let device = Device::new();
+    let mut store = device.open()?;
+    // More than one page of the backend, and one that is over.
+    for number in 0..300 {
+        let text = format!("job {number}");
+        let saved = store.save_draft("drive:work", &number.to_string(), 0, &text)?;
+        assert_eq!(saved, DraftSave::Saved(1));
+    }
+    let cleared = store.save_draft("drive:work", "7", 1, "")?;
+    assert_eq!(cleared, DraftSave::Saved(2));
+    let other = store.save_draft("file:plan", "changes", 0, "words")?;
+    assert_eq!(other, DraftSave::Saved(1));
+    drop(store);
+    let found = device.open()?.drafts("drive:work")?;
+    assert_eq!((found.texts.len(), found.damaged), (299, false));
+    assert!(!found.texts.contains(&"job 7".to_owned()));
+    assert!(found.texts.contains(&"job 299".to_owned()));
+    Ok(())
+}
+
 /// The unsaved changes of an open document, after a crash.
 #[test]
 fn a_draft_can_hold_a_whole_document() -> Result<()> {
