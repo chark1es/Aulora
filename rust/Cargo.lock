@@ -573,11 +573,15 @@ dependencies = [
  "anyhow",
  "aulora-api",
  "aulora-crypto",
+ "aulora-drive-sync",
+ "aulora-files",
+ "aulora-google-drive",
  "aulora-legacy",
  "aulora-operator",
  "axum",
  "base64 0.22.1",
  "futures-util",
+ "http-body",
  "httpdate",
  "jiff 0.2.46",
  "lettre",
@@ -597,6 +601,7 @@ dependencies = [
  "tokio-tungstenite",
  "unicode-normalization",
  "url",
+ "zeroize",
  "zip",
 ]
 
@@ -653,6 +658,61 @@ dependencies = [
  "tray-icon",
  "windows 0.62.2",
  "zbus 5.19.0",
+]
+
+[[package]]
+name = "aulora-documents"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "quick-xml",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "aulora-drive-sync"
+version = "0.1.0"
+dependencies = [
+ "aulora-files",
+ "md-5 0.10.6",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "aulora-files"
+version = "0.1.0"
+dependencies = [
+ "aulora-documents",
+ "chacha20poly1305",
+ "hmac 0.12.1",
+ "rand 0.9.5",
+ "reqwest",
+ "rusty-s3",
+ "serde",
+ "sha2 0.10.9",
+ "sqlx",
+ "thiserror 2.0.21",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
+name = "aulora-google-drive"
+version = "0.1.0"
+dependencies = [
+ "aulora-drive-sync",
+ "rand 0.9.5",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]

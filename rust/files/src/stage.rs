@@ -1,8 +1,7 @@
 //! Commands, and the stage that holds their bytes until they are published.
 
-use crate::{Actor, Error, Files, Format, ObjectStore, tx, upload::authorize};
+use crate::{Actor, Error, Files, Format, ObjectStore, tx};
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Member {
@@ -255,7 +254,7 @@ impl<S: ObjectStore> Files<S> {
                 .fork()
                 .map_or(command.file(), |f| &f.file)
                 .to_owned(),
-            digest: Sha256::digest(bytes).to_vec(),
+            digest: self.digests.content(bytes),
             length: bytes.len() as i64,
         };
         tx::retry(|| self.insert_stage(actor, command, &staged)).await?;
@@ -267,8 +266,16 @@ impl<S: ObjectStore> Files<S> {
         let mut db = tx::serializable(&self.pool).await?;
         tx::gate(&mut db).await?;
         let format = match command {
-            Command::Create(c) => actor.live(&mut db, true).await.map(|_| c.format)?,
-            _ => actor.editor(&mut db, command.file(), true).await?.format,
+            Command::Create(c) => self
+                .host
+                .live(&mut db, actor, true)
+                .await
+                .map(|_| c.format)?,
+            _ => {
+                self.editor(&mut db, actor, command.file(), true)
+                    .await?
+                    .format
+            }
         };
         db.commit().await?;
         Ok(format)
@@ -287,9 +294,9 @@ impl<S: ObjectStore> Files<S> {
             Command::Create(_) => None,
             _ => Some(command.file()),
         };
-        authorize(&mut db, actor, needs).await?;
+        self.authorize(&mut db, actor, needs).await?;
         sqlx::query(
-            "INSERT INTO objects(key,file_id,member,save_id,access_file,payload,digest,length,
+            "INSERT INTO file_objects(key,file_id,member,save_id,access_file,payload,digest,length,
              state,lease_until) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'staged',$9)",
         )
         .bind(&staged.key)
@@ -297,7 +304,7 @@ impl<S: ObjectStore> Files<S> {
         .bind(&actor.member)
         .bind(command.save())
         .bind(needs)
-        .bind(command.payload(actor, command.content(Some(staged))))
+        .bind(command.payload(&self.digests, actor, command.content(Some(staged))))
         .bind(&staged.digest)
         .bind(staged.length)
         .bind(self.clock.now_ms() + self.policy.lease_ms)
@@ -315,7 +322,5 @@ async fn check(format: Format, bytes: &[u8]) -> Result<(), Error> {
     tokio::task::spawn_blocking(move || format.check(&owned))
         .await
         .map_err(|_| Error::Invalid("content could not be checked"))?
-        // The main part's name is for the editors, which come later.
-        .map(drop)
         .map_err(Error::Invalid)
 }

@@ -38,7 +38,7 @@ pub(crate) use codes::CodeKey;
 pub(crate) use settings::{for_legacy, load as settings, require_addon, set_logo};
 #[allow(unused_imports)]
 pub(crate) use store::{
-    Member, allowed, change, effective, enter, look, member, members_among, participant,
+    Member, allowed, change, effective, enter, hold, look, member, members_among, participant,
     participates, readable_channels, readers_of, require, require_owner, viewers_of,
     visible_channels,
 };

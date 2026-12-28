@@ -27,7 +27,7 @@ use std::{
 /// One import or verification at a time on one database.
 const LOCK: i64 = 0x696d_706f_7274;
 /// What a migration writes by itself, and how to see that nobody used it.
-const SEEDED: [(&str, &str); 9] = [
+const SEEDED: [(&str, &str); 11] = [
     ("workspace", "id IS NOT NULL"),
     // The first server that starts writes its address here.
     (
@@ -45,6 +45,8 @@ const SEEDED: [(&str, &str); 9] = [
         "license",
         "key_hash IS NOT NULL OR attempted_at IS NOT NULL",
     ),
+    ("file_gate", "restored OR NOT writes_open"),
+    ("file_policy", "generation > 0"),
 ];
 const OWN: [&str; 5] = [
     "_sqlx_migrations",

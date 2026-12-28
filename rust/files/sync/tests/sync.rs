@@ -11,7 +11,11 @@ async fn ordinary(shared: bool) {
     world.run().await;
     let status = world.status().await;
     assert_eq!(status.revision, revision);
-    assert_eq!(status.state, aulora_sync::LinkState::Active, "{status:?}");
+    assert_eq!(
+        status.state,
+        aulora_drive_sync::LinkState::Active,
+        "{status:?}"
+    );
     assert_eq!(
         world.fake.head_bytes(&world.drive_file),
         pdf("synthetic-U, edited here")

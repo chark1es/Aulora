@@ -164,7 +164,7 @@ async fn two_expiries_expire_once() {
         .await;
     assert_eq!(first.len(), 2);
     assert_eq!(second, Vec::<i64>::new());
-    let logged = "SELECT count(*) FROM expiries";
+    let logged = "SELECT count(*) FROM file_expiries";
     assert_eq!(line.env.count(logged).await, 2);
     line.done().await;
 }

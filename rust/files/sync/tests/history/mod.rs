@@ -6,8 +6,8 @@ pub mod faults;
 pub mod tally;
 
 use crate::common::*;
+use aulora_drive_sync::{Grantee, LinkState, Planted, Role};
 use aulora_files::Choice;
-use aulora_sync::{Grantee, LinkState, Planted, Role};
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 

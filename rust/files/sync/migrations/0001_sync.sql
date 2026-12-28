@@ -4,8 +4,8 @@
 -- A grant is only an opaque reference: the token lives in the server's store.
 CREATE TABLE drive_grants (
     id text PRIMARY KEY,
-    workspace text NOT NULL REFERENCES workspaces,
-    member text NOT NULL REFERENCES members,
+    workspace text NOT NULL,
+    member text NOT NULL,
     reference text NOT NULL,
     -- The provider's account, as Drive itself named it. Only the same one may
     -- take the grant up again after a disconnect.
@@ -17,14 +17,14 @@ CREATE TABLE drive_grants (
 -- author in Drive is here.
 CREATE TABLE drive_accounts (
     account text PRIMARY KEY,
-    member text NOT NULL REFERENCES members,
+    member text NOT NULL,
     at bigint NOT NULL
 );
 
 -- One authority for one Aulora file and one Drive file.
 CREATE TABLE drive_links (
     id text PRIMARY KEY,
-    workspace text NOT NULL REFERENCES workspaces,
+    workspace text NOT NULL,
     file_id text NOT NULL REFERENCES files,
     drive_file_id text NOT NULL,
     grant_id text NOT NULL REFERENCES drive_grants,
@@ -33,9 +33,9 @@ CREATE TABLE drive_links (
     -- pushes of its own.
     copy_of text REFERENCES drive_links,
     -- Who linked it: the last to be told what nobody else can be.
-    owner text NOT NULL REFERENCES members,
+    owner text NOT NULL,
     audience text NOT NULL,
-    pair_revision bigint NOT NULL REFERENCES revisions,
+    pair_revision bigint NOT NULL REFERENCES file_revisions,
     pair_drive_revision text NOT NULL,
     pair_md5 text NOT NULL,
     pair_size bigint NOT NULL,
@@ -117,7 +117,7 @@ CREATE TABLE drive_revisions (
     -- The push that R1 and R2 attribute it to.
     attributed_to text,
     -- The Aulora revision holding its bytes.
-    imported bigint REFERENCES revisions,
+    imported bigint REFERENCES file_revisions,
     -- In the listing taken when the file was linked, and no newer than the
     -- original by its time.
     linked boolean NOT NULL DEFAULT false,
@@ -127,10 +127,10 @@ CREATE TABLE drive_revisions (
     checked boolean NOT NULL DEFAULT false,
     annotation text,
     -- The common Aulora revision when it was first seen.
-    seen_over bigint REFERENCES revisions,
+    seen_over bigint REFERENCES file_revisions,
     -- The Aulora revision with its verified bytes, other than by a pull or a
     -- push: a capture, or what the session it matches had queued.
-    held bigint REFERENCES revisions,
+    held bigint REFERENCES file_revisions,
     -- The gap that ended the attempts to capture it, G2 to G6.
     lost text CHECK (lost IN ('G2','G3','G4','G5','G6')),
     -- Failed attempts, and when the next one may start.
@@ -143,7 +143,7 @@ CREATE TABLE drive_imports (
     link_id text NOT NULL REFERENCES drive_links,
     drive_file_id text NOT NULL,
     remote_revision_id text NOT NULL,
-    revision_id bigint NOT NULL REFERENCES revisions,
+    revision_id bigint NOT NULL REFERENCES file_revisions,
     PRIMARY KEY (link_id, drive_file_id, remote_revision_id)
 );
 
@@ -199,13 +199,13 @@ CREATE TABLE drive_pushes (
     -- left. completed: the completion reply is stored.
     phase text NOT NULL CHECK (phase IN ('preparing','sending','completed','ended')),
     session_id text,
-    queued_revision bigint NOT NULL REFERENCES revisions,
+    queued_revision bigint NOT NULL REFERENCES file_revisions,
     queued_md5 text NOT NULL,
     queued_size bigint NOT NULL,
     base_drive_revision text NOT NULL,
     base_md5 text NOT NULL,
     -- P on the Aulora side: what this push's captures hang off.
-    base_revision bigint NOT NULL REFERENCES revisions,
+    base_revision bigint NOT NULL REFERENCES file_revisions,
     -- The version that confirmed the base.
     base_version bigint NOT NULL,
     deadline bigint NOT NULL,
@@ -382,9 +382,9 @@ CREATE TABLE drive_captures (
     revision_id text NOT NULL,
     -- The branch in the log, and where in it.
     branch text NOT NULL,
-    base_revision bigint NOT NULL REFERENCES revisions,
-    after_revision bigint REFERENCES revisions,
-    captured bigint NOT NULL REFERENCES revisions,
+    base_revision bigint NOT NULL REFERENCES file_revisions,
+    after_revision bigint REFERENCES file_revisions,
+    captured bigint NOT NULL REFERENCES file_revisions,
     -- R14 and R15's answer and what it rests on, as JSON.
     placement text NOT NULL,
     -- Who Drive says last changed it, if anyone.
@@ -422,16 +422,16 @@ CREATE TABLE drive_divergences (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     link_id text NOT NULL REFERENCES drive_links,
     -- The branch in the log that a person resolves.
-    conflict_id bigint NOT NULL REFERENCES conflicts,
+    conflict_id bigint NOT NULL REFERENCES file_conflicts,
     -- Drive's side: the branch's tip, and the head it was read from.
-    tip bigint NOT NULL REFERENCES revisions,
+    tip bigint NOT NULL REFERENCES file_revisions,
     drive_revision text NOT NULL,
     md5 text NOT NULL,
     size bigint NOT NULL,
     sha bytea NOT NULL,
     version bigint NOT NULL,
     -- The resolution's receipt, kept until the copy is dealt with too.
-    delivered bigint REFERENCES revisions,
+    delivered bigint REFERENCES file_revisions,
     delivered_drive text,
     delivered_md5 text,
     delivered_size bigint,
@@ -450,7 +450,7 @@ CREATE TABLE drive_copies (
     drive_file text NOT NULL UNIQUE,
     name text NOT NULL,
     -- What it is made with. Later content goes through ordinary pushes.
-    revision bigint NOT NULL REFERENCES revisions,
+    revision bigint NOT NULL REFERENCES file_revisions,
     created_at bigint,
     copy_link text UNIQUE REFERENCES drive_links,
     -- Why it is not delivered, if it is not.
@@ -494,7 +494,7 @@ CREATE TABLE drive_notice_items (
 -- One inbox entry for each member and notice, whatever roles they have in it.
 CREATE TABLE drive_notice_entries (
     notice_id bigint NOT NULL REFERENCES drive_notices,
-    member text NOT NULL REFERENCES members,
+    member text NOT NULL,
     -- The version of the notice that arrived.
     delivered int NOT NULL DEFAULT 0,
     tries int NOT NULL DEFAULT 0,
@@ -518,10 +518,10 @@ CREATE TABLE drive_notice_audit (
 CREATE TABLE drive_reviews (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     gap_id bigint NOT NULL REFERENCES drive_gaps,
-    member text NOT NULL REFERENCES members,
+    member text NOT NULL,
     decision text NOT NULL CHECK (decision IN ('reviewed','supplied','acknowledged')),
     -- The revision that holds supplied bytes.
-    revision bigint REFERENCES revisions,
+    revision bigint REFERENCES file_revisions,
     at bigint NOT NULL
 );
 CREATE INDEX drive_reviews_gap ON drive_reviews (gap_id);

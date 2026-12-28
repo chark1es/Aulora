@@ -29,7 +29,7 @@ pub struct Swept {
 const CLAIMABLE: &str = "(state='void'
     OR (state IN ('staged','verified') AND lease_until<=$1)
     OR (state='live' AND unreferenced_at<=$2))
-    AND NOT EXISTS (SELECT FROM object_refs r WHERE r.object_key=objects.key)";
+    AND NOT EXISTS (SELECT FROM file_object_refs r WHERE r.object_key=file_objects.key)";
 
 const BATCH: i64 = 100;
 
@@ -51,7 +51,7 @@ async fn exclude_backups(db: &mut PgConnection) -> Result<(), Error> {
 
 async fn backing_up(db: &mut PgConnection) -> Result<bool, Error> {
     Ok(
-        sqlx::query_scalar("SELECT EXISTS (SELECT FROM backups WHERE finished_at IS NULL)")
+        sqlx::query_scalar("SELECT EXISTS (SELECT FROM file_backups WHERE finished_at IS NULL)")
             .fetch_one(db)
             .await?,
     )
@@ -82,7 +82,7 @@ impl<S: ObjectStore> Files<S> {
         };
         self.probe("claimed").await;
         let claims = sqlx::query_scalar::<_, String>(
-            "SELECT key FROM objects WHERE state='claimed' ORDER BY key",
+            "SELECT key FROM file_objects WHERE state='claimed' ORDER BY key",
         )
         .fetch_all(&self.pool)
         .await?;
@@ -105,7 +105,7 @@ impl<S: ObjectStore> Files<S> {
         }
         let now = self.clock.now_ms();
         let keys = sqlx::query_scalar::<_, String>(&format!(
-            "SELECT key FROM objects WHERE {CLAIMABLE} ORDER BY key
+            "SELECT key FROM file_objects WHERE {CLAIMABLE} ORDER BY key
              FOR UPDATE SKIP LOCKED LIMIT $3"
         ))
         .bind(now)
@@ -114,7 +114,7 @@ impl<S: ObjectStore> Files<S> {
         .fetch_all(&mut *db)
         .await?;
         let claimed = sqlx::query(&format!(
-            "UPDATE objects SET state='claimed' WHERE key=ANY($3) AND {CLAIMABLE}"
+            "UPDATE file_objects SET state='claimed' WHERE key=ANY($3) AND {CLAIMABLE}"
         ))
         .bind(now)
         .bind(now - self.policy.backup_ms)
@@ -131,7 +131,7 @@ impl<S: ObjectStore> Files<S> {
         if backing_up(&mut db).await? {
             return Ok(Deletion::Skipped);
         }
-        let due = sqlx::query("SELECT 1 FROM objects WHERE key=$1 AND state=$2 FOR UPDATE")
+        let due = sqlx::query("SELECT 1 FROM file_objects WHERE key=$1 AND state=$2 FOR UPDATE")
             .bind(key)
             .bind(state)
             .fetch_optional(&mut *db)
@@ -143,7 +143,7 @@ impl<S: ObjectStore> Files<S> {
             return Ok(Deletion::Failed);
         }
         self.probe("deleting").await;
-        sqlx::query("UPDATE objects SET state='deleted' WHERE key=$1")
+        sqlx::query("UPDATE file_objects SET state='deleted' WHERE key=$1")
             .bind(key)
             .execute(&mut *db)
             .await?;
@@ -161,7 +161,7 @@ impl<S: ObjectStore> Files<S> {
         let mut db = tx::read_committed(&self.pool).await?;
         tx::gate(&mut db).await?;
         let rows = sqlx::query_as::<_, (String, String)>(
-            "SELECT key,state FROM objects WHERE key=ANY($1) ORDER BY key",
+            "SELECT key,state FROM file_objects WHERE key=ANY($1) ORDER BY key",
         )
         .bind(&listed)
         .fetch_all(&mut *db)
@@ -195,10 +195,11 @@ impl<S: ObjectStore> Files<S> {
     /// progress; nothing is deleted until every backup has finished.
     pub async fn begin_backup(&self) -> Result<i64, Error> {
         let mut db = self.exclusive().await?;
-        let id = sqlx::query_scalar("INSERT INTO backups(started_at) VALUES ($1) RETURNING id")
-            .bind(self.clock.now_ms())
-            .fetch_one(&mut *db)
-            .await?;
+        let id =
+            sqlx::query_scalar("INSERT INTO file_backups(started_at) VALUES ($1) RETURNING id")
+                .bind(self.clock.now_ms())
+                .fetch_one(&mut *db)
+                .await?;
         self.probe("before_backup_commit").await;
         db.commit().await?;
         Ok(id)
@@ -207,7 +208,7 @@ impl<S: ObjectStore> Files<S> {
     pub async fn finish_backup(&self, backup: i64) -> Result<(), Error> {
         let mut db = tx::read_committed(&self.pool).await?;
         tx::gate(&mut db).await?;
-        sqlx::query("UPDATE backups SET finished_at=$2 WHERE id=$1 AND finished_at IS NULL")
+        sqlx::query("UPDATE file_backups SET finished_at=$2 WHERE id=$1 AND finished_at IS NULL")
             .bind(backup)
             .bind(self.clock.now_ms())
             .execute(&mut *db)

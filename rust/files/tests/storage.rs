@@ -40,7 +40,7 @@ impl Pending {
     /// Nothing published, and nothing left behind.
     async fn gone(self) {
         self.env.consistent().await;
-        let published = "SELECT count(*) FROM revisions WHERE save_id<>'pad'";
+        let published = "SELECT count(*) FROM file_revisions WHERE save_id<>'pad'";
         assert_eq!(self.env.count(published).await, 1);
         assert_eq!(self.env.stored().await.len(), 1);
         self.env.drop_database().await;

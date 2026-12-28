@@ -111,7 +111,7 @@ async fn own(ctx: &mut Ctx, calendar: &Id) -> Result<Own> {
 impl Handle for Select {
     async fn run(self, ctx: &mut Ctx) -> Result<()> {
         let (user, now) = (ctx.user()?, ctx.now);
-        access::member(ctx.db(), &user, now).await?;
+        access::member(ctx.db(), &user, false, now).await?;
         let own = own(ctx, &self.calendar).await?;
         if self.selected && own.role == Role::FreeBusy {
             return Err(Error::invalid(
@@ -143,7 +143,7 @@ impl Handle for Select {
 impl Handle for Refresh {
     async fn run(self, ctx: &mut Ctx) -> Result<()> {
         let (user, now) = (ctx.user()?, ctx.now);
-        access::member(ctx.db(), &user, now).await?;
+        access::member(ctx.db(), &user, false, now).await?;
         limit::take(ctx.db(), now, &format!("calendar-refresh:{user}"), 3, 6).await?;
         let ids: Vec<String> = sqlx::query_scalar(
             "SELECT c.id FROM calendars c JOIN connections n ON n.id = c.connection_id

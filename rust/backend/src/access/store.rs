@@ -26,7 +26,7 @@ use std::{
 const POLICY: i64 = 0x6163_6365_7373;
 
 /// Policy can't change until this transaction ends.
-async fn hold(db: &mut PgConnection) -> Result<()> {
+pub(crate) async fn hold(db: &mut PgConnection) -> Result<()> {
     sqlx::query("SELECT pg_advisory_xact_lock_shared($1)")
         .bind(POLICY)
         .execute(db)
@@ -417,17 +417,11 @@ pub(crate) async fn enter(
     look(db, user, scope, now).await
 }
 
-/// Any member, for what needs no permission, such as someone's own accounts
-/// elsewhere. For a view or a job. It refuses outsiders.
-pub(crate) async fn member(db: &mut PgConnection, user: &Id, now: i64) -> Result<Member> {
-    look(db, user, &Scope::Workspace, now).await
-}
-
-/// [`member`] inside a command that takes part, so a timeout refuses it.
+/// [`member`] inside a command that takes part, so a timeout refuses it. The
+/// answer stays true until the commit.
 pub(crate) async fn participant(db: &mut PgConnection, user: &Id, now: i64) -> Result<Member> {
-    let member = enter(db, user, &Scope::Workspace, now).await?;
-    participates(&member, now)?;
-    Ok(member)
+    hold(db).await?;
+    member(db, user, true, now).await
 }
 
 /// [`require`] for a [`View`](crate::View), which sees one moment and needs no lock.
@@ -480,6 +474,22 @@ pub(crate) async fn require(
 ) -> Result<Member> {
     hold(db).await?;
     allowed(db, user, permission, scope, now).await
+}
+
+/// For what every member may do, whatever their roles say, such as someone's own
+/// accounts elsewhere. It refuses outsiders, and with `active` also a timeout. It
+/// takes no lock.
+pub(crate) async fn member(
+    db: &mut PgConnection,
+    user: &Id,
+    active: bool,
+    now: i64,
+) -> Result<Member> {
+    let member = look(db, user, &Scope::Workspace, now).await?;
+    if active {
+        participates(&member, now)?;
+    }
+    Ok(member)
 }
 
 /// For what only owners may do.
