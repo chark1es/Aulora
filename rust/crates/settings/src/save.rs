@@ -16,6 +16,7 @@ use aulora_api::{
     people::{GetProfile, GetStatus, Profile, SetBio, SetName, SetStatusText},
 };
 use aulora_api_client::{Secret, sign_in::Request};
+use aulora_client_settings::features::{PEOPLE_IN_A_CALL, people_in_a_call};
 
 use crate::{Field, Grants, Page, Settings, Step, UNCHANGED, Why, acts::Act, parse_rights, words};
 
@@ -269,7 +270,8 @@ impl Settings {
                 };
                 let saves = some(&[Field::Name, Field::About]);
                 add(Act::command(page, command), saves);
-                let limit = text(&Field::CallLimit).map(|text| whole_number(&text, NUMBER));
+                let limit = text(&Field::CallLimit);
+                let limit = limit.map(|text| people_in_a_call(&text).ok_or(PEOPLE_IN_A_CALL));
                 let days = text(&Field::AuditDays).map(|text| whole_number(&text, DAYS));
                 let command = UpdateSettings {
                     allowed_email_domains: text(&Field::Domains).map(|text| list(&text)),

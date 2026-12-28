@@ -133,6 +133,17 @@ pub struct NewInvite {
     pub note: Option<String>,
 }
 
+/// A bot that someone makes. It starts switched off, and without any right.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NewBot {
+    pub name: String,
+    /// Can be empty.
+    pub about: String,
+    pub language: Language,
+    /// The code that it begins with.
+    pub template: Template,
+}
+
 /// A secret that this device makes. The server keeps only what recognizes it.
 fn token(accounts: &Accounts, make: fn(&[u8; 32]) -> String) -> Option<Secret> {
     let random = accounts.random()?;
@@ -451,7 +462,8 @@ impl Settings {
         self.start(accounts, vec![Act::command(&page, command).then(then)], now)
     }
 
-    /// `days` is one of [`MCP_DAYS`](aulora_api::bots::MCP_DAYS), and no `bots` are all of them, also later ones.
+    /// `days` is one of [`MCP_DAYS`](aulora_api::bots::MCP_DAYS), and no `bots` are all of them,
+    /// also later ones.
     pub fn create_client_token(
         &mut self,
         accounts: &mut Accounts,
@@ -526,18 +538,12 @@ impl Settings {
         self.make(accounts, &Page::Channels, command, Page::Channel, now)
     }
 
-    pub fn create_bot(
-        &mut self,
-        accounts: &mut Accounts,
-        name: &str,
-        language: Language,
-        now: Now,
-    ) -> Step {
+    pub fn create_bot(&mut self, accounts: &mut Accounts, new: NewBot, now: Now) -> Step {
         let command = CreateBot {
-            name: name.to_owned(),
-            description: None,
-            language,
-            template: Template::Hello,
+            name: new.name,
+            description: filled(&new.about),
+            language: new.language,
+            template: new.template,
         };
         self.make(accounts, &Page::Bots, command, Page::Bot, now)
     }

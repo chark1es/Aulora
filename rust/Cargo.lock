@@ -1178,6 +1178,7 @@ dependencies = [
  "aulora-account",
  "aulora-api",
  "aulora-api-client",
+ "aulora-client-notes",
  "aulora-feature",
  "aulora-local-files",
  "aulora-settings",

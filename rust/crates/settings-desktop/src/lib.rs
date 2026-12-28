@@ -72,9 +72,12 @@ fn name(page: &Page) -> Option<&'static str> {
         Page::Backups => "backups",
         Page::Updates => "updates",
         Page::License => "license",
-        Page::Channel(_) | Page::Category(_) | Page::Role(_) | Page::Person(_) | Page::Bot(_) => {
-            return None;
-        }
+        Page::Channel(_)
+        | Page::Category(_)
+        | Page::Role(_)
+        | Page::Person(_)
+        | Page::Bot(_)
+        | Page::Revision(..) => return None,
     })
 }
 
@@ -91,6 +94,10 @@ pub(crate) fn route_to(page: &Page) -> Option<Route> {
         Page::Role(id) => ("role", id.as_str()),
         Page::Person(id) => ("member", id.as_str()),
         Page::Bot(id) => ("bot", id.as_str()),
+        Page::Revision(bot, revision) => {
+            let id = format!("{bot}.{revision}");
+            return Route::object(feature, "revision", &id).ok();
+        }
         other => ("page", name(other)?),
     };
     Route::object(feature, kind, id).ok()
@@ -105,6 +112,10 @@ pub(crate) fn page_at(route: &Route) -> Option<Page> {
     }
     if route.feature() != ADMINISTRATION {
         return None;
+    }
+    if route.kind() == Some("revision") {
+        let (bot, revision) = id.split_once('.')?;
+        return Some(Page::Revision(Id::new(bot)?, revision.parse().ok()?));
     }
     let id = Id::new(id)?;
     match route.kind()? {
@@ -172,6 +183,7 @@ mod tests {
             Page::Role(id()),
             Page::Person(id()),
             Page::Bot(id()),
+            Page::Revision(id(), 12),
         ]);
         let mut routes = vec![];
         for page in all {
@@ -186,6 +198,8 @@ mod tests {
             "account/role/x7",
             "administration/page/nothing",
             "administration/planet/x7",
+            "administration/revision/x7",
+            "administration/revision/x7.new",
         ] {
             assert_eq!(page_at(&bad.parse().unwrap()), None, "{bad}");
         }

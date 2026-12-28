@@ -11,6 +11,7 @@ use aulora_api::{
 };
 use aulora_settings::{
     Field, Page, Settings, Why,
+    variables::{Which, matches, source},
     words::{self, size},
 };
 use aulora_ui_gpui::kit::Kind;
@@ -234,14 +235,6 @@ pub fn storage(view: &mut View, form: &mut Form) {
     form.save(view);
 }
 
-fn source(source: Source) -> &'static str {
-    match source {
-        Source::Environment => "From the deployment",
-        Source::Owner => "Set here",
-        Source::Unset => "Not set",
-    }
-}
-
 /// A variable that is secret: whether it is set, and a field for another value.
 fn secret(view: &mut View, form: &mut Form, key: &str, page: Page, locked: bool) {
     if locked {
@@ -292,13 +285,40 @@ fn clear(key: &str, page: Page, set: bool, locked: bool) -> Vec<crate::form::But
 }
 
 pub fn variables(view: &mut View, form: &mut Form) {
-    let Some(Environment { locked, variables }) = form.answer(view, &GetEnvironment {}) else {
+    let Some(Environment {
+        locked,
+        mut variables,
+    }) = form.answer(view, &GetEnvironment {})
+    else {
         return;
     };
     if locked {
         form.why(Err(Why::Locked));
     } else {
         form.text("What is set here wins over the deployment, at once and on every server.");
+    }
+    form.own(view, "find", "Find a setting", None);
+    let mut all = Which::ALL.into_iter();
+    let which = all.find(|one| view.picked("which") == Some(one.words()));
+    let which = which.unwrap_or_default();
+    form.choice(
+        "which",
+        "Which ones",
+        &Which::ALL.map(|one| (one.words(), one.words())),
+        which.words(),
+        Ok(()),
+        |view, value, cx| {
+            view.pick("which", value.to_owned(), cx);
+        },
+    );
+    let text = view.value("find", form.cx);
+    variables.retain(|one| {
+        // Something that isn't saved never hides.
+        let written = form.written(view, &Field::Variable(one.key.clone()));
+        written.is_some_and(|written| written.changed) || matches(one, which, &text)
+    });
+    if variables.is_empty() {
+        form.status("none", "No setting is like that.", false);
     }
     let mut group = String::new();
     for one in variables {

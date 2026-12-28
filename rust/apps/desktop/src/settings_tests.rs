@@ -83,6 +83,8 @@ fn a_workspace_gets_another_name_with_the_keyboard_alone(cx: &mut TestAppContext
     assert!(stage.reads(note, cx), "{page}");
     let note = "Those whose address is on the list can join without one.";
     assert!(page.contains(note), "{page}");
+    let note = "Shared texts with folders, tags and all earlier versions.";
+    assert!(page.contains(note), "{page}");
     stage.tab_to("Name", cx);
     type_in(stage.window, " Ltd", cx);
     let page = stage.page(cx);
@@ -154,6 +156,86 @@ fn whoever_loses_a_right_keeps_only_their_own_words(cx: &mut TestAppContext) {
     assert!(page.contains("Ridgeline Ltd"), "{page}");
     assert!(page.contains("Your roles don’t allow this."), "{page}");
     assert!(!page.contains("Email domains"), "{page}");
+}
+
+/// Revision 1 of this bot runs, and an AI client has written the second one.
+fn bot() -> Value {
+    json!({
+        "id": "b1", "user": "bot-user", "name": "Weather", "description": null,
+        "language": "python", "enabled": true, "grants": "0", "channels": null,
+        "tokenHint": null, "createdBy": "mira", "createdAt": 1, "revision": 2, "deployed": 1,
+        "status": "running", "statusMessage": null, "statusAt": 1,
+    })
+}
+
+fn revision(number: i64) -> Value {
+    json!({"revision": number, "language": "python", "by": "mira", "mcp": number == 2, "at": 1})
+}
+
+#[gpui::test]
+fn whoever_deploys_a_bot_reads_first_what_is_different(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let manager = [Permission::ManageBots];
+    stage.snapshot("workspace", 2, workspace(false, &manager), cx);
+    stage.go("administration/bot/b1", cx);
+    let source = |number: i64| {
+        let code = format!("import aulora\nprint({number})");
+        json!({
+            "revision": revision(number), "env": [],
+            "files": [{"path": "main.py", "content": code}],
+        })
+    };
+    stage.answer("bots.list", &json!([bot()]), cx);
+    let runner = json!({"hosting": true, "online": true, "seenAt": 1});
+    stage.answer("bots.runner", &runner, cx);
+    stage.answer("bots.revisions", &json!([revision(2), revision(1)]), cx);
+    stage.answer("bots.source", &source(2), cx);
+    stage.page(cx);
+    stage.tab_to("Look at it: Revision 2", cx);
+    stage.press("enter", cx);
+    let ours = |(_, to): &(u64, String)| to.ends_with("/bots.source");
+    stage.wait("both revisions", cx, |this, _| {
+        this.asked.iter().filter(|one| ours(one)).count() == 2
+    });
+    let page = stage.page(cx);
+    assert!(!page.contains("Deploy this revision"), "{page}");
+    let asked: Vec<u64> = stage
+        .asked
+        .iter()
+        .filter(|one| ours(one))
+        .map(|one| one.0)
+        .collect();
+    stage.asked.retain(|one| !ours(one));
+    // They are asked in this order.
+    for (ticket, number) in asked.into_iter().zip([1, 2]) {
+        let reply = Reply {
+            status: 200,
+            body: source(number).to_string(),
+        };
+        let replied = Event::Replied {
+            ticket,
+            reply: Some(reply),
+            refused: None,
+        };
+        stage.happens(replied, cx);
+    }
+    let page = stage.page(cx);
+    for words in [
+        "Compared with revision 1, which runs now.",
+        "main.py, changed",
+        "Removed: print(1)",
+        "Added: print(2)",
+        "This bot has no rights yet.",
+    ] {
+        assert!(page.contains(words), "{words}: {page}");
+    }
+    stage.tab_to("Deploy this revision", cx);
+    stage.press("enter", cx);
+    stage.wait("the command", cx, |this, _| {
+        !this.left("bots.deploy").is_empty()
+    });
+    let command = stage.left("bots.deploy")[0];
+    assert_eq!(command["args"], json!({"bot": "b1", "revision": 2}));
 }
 
 /// A made-up photo whose camera has written down where it was.

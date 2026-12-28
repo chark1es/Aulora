@@ -25,9 +25,9 @@ pub use self::{
     acts::{How, Proving},
     asks::{Paged, Seen},
     form::{Field, Rescued, words_in},
-    making::{Enrolling, NewInvite, Reveal, Revealed},
+    making::{Enrolling, NewBot, NewInvite, Reveal, Revealed},
     page::{Area, Filter, Page},
     picture::Picture,
     save::EVERYWHERE,
-    settings::{Say, Settings, Step, Written},
+    settings::{Comparison, Say, Settings, Step, Written},
 };
