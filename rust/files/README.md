@@ -7,8 +7,9 @@ layer and no UI.
 
 The [`aulora-documents`](documents/src/lib.rs) crate makes
 [targeted edits to Word, Excel and PowerPoint files](#targeted-office-edits),
-and [`aulora-pdf`](pdf/src/lib.rs) adds
-[highlights to PDFs](#pdf-highlights). [`aulora-drive-sync`](sync/README.md) is the
+and [`aulora-pdf`](pdf/README.md) reads PDF pages and adds
+[highlights](#pdf-highlights), ink and comments. [`aulora-plain`](plain/README.md)
+edits images, text, Markdown, CSV and code. [`aulora-drive-sync`](sync/README.md) is the
 first part of two-way Google Drive sync, run only against a fake of Drive.
 
 The owner authorised starting this server work before Checkpoint B
@@ -47,8 +48,13 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo deny --config ../deny.toml check licenses
 ```
 
-Without `--workspace` Cargo tests only the log. `cargo test -p aulora-documents`
-and `-p aulora-pdf` need no services. `-p aulora-drive-sync` needs both.
+Without `--workspace` Cargo tests only the log. `cargo test -p aulora-documents`,
+`-p aulora-pdf` and `-p aulora-plain` need no services. `-p aulora-drive-sync` needs
+both. CI runs each of those engines in a job of its own.
+
+`./fuzz.sh ENGINE SECONDS` runs an engine's fuzz targets with a nightly compiler
+and `cargo-fuzz`. [CI](../../.github/workflows/rust-files-fuzz.yml) gives each a
+minute on a pull request and an hour twice a week.
 
 [The workflow](../../.github/workflows/rust-files.yml) has the pinned images and
 `docker run` lines.
@@ -372,6 +378,9 @@ refused is `xlsx-corrupted.xlsx`.
 
 ## Targeted Office edits
 
+[The model a client edits with, undo and structural edits](documents/README.md)
+build on what follows.
+
 `aulora-documents` takes a package's bytes and returns new ones. It has no
 database, network, clock or async code.
 
@@ -533,6 +542,49 @@ it alone.
 Excel's acceptance of an omitted calculation chain and of inline strings also
 needs that check.
 
+#### Results before a save
+
+`Document::calculate` works out the formulas that have no stored result, or all
+of them, for a client to show. **It writes nothing and never guesses.** An
+outcome is a value, or a sentence saying why the result can't be told: a function
+that isn't worked out, one that depends on the time or chance, an array formula,
+formulas that refer to each other in a circle, a range where one value is needed,
+or a place where programs differ. Such places are dates before March 1900, text
+that is a number only in some countries' settings, the order of text with marks
+in it, TRUE or FALSE compared with a number or text, looking up a near value in a
+range that isn't sorted, and roundings that hang on a number's last bits.
+
+It knows the operators and some 130 functions: arithmetic, sums, counts and
+averages with and without conditions, `SUMPRODUCT` over arrays, choices, lookups,
+text, dates and simple loans. Names, table columns and other sheets are followed.
+Where a formula without a result needs others, those are worked out first,
+however long the chain. `Limits::steps` bounds the work.
+
+**Where Microsoft documents what Excel does and LibreOffice does something else,
+the result is Excel's** and `Calculated::differs` names the rule. There are
+four, each with its source in
+[`calc/rules.rs`](documents/src/sheet/calc/rules.rs):
+
+| In Excel | Example | LibreOffice |
+| --- | --- | --- |
+| TRUE and FALSE are words where text is expected | `TRUE&"a"` is `TRUEa` | `1a` |
+| TRUE and FALSE in cells aren't numbers to `SUM`, `COUNT`, `ISNUMBER`, `SUMPRODUCT` and the like | `COUNT` passes over them | Counts them |
+| Text that is a number counts in `SUM`, `MAX` and the like when given by itself | `SUM(1,"3")` is 4 | An error |
+| `AND`, `OR` and `XOR` pass over text in an array | `AND({"x",TRUE})` is TRUE | An error |
+
+Microsoft's pages don't say what `TRUE=1` or `1<TRUE` gives, so such a result
+can't be told. Nor can `AVERAGE(3,TRUE)`: the function's own page says the TRUE
+isn't counted, and the reference for developers says it is. Nor can `IF("1",…)`
+and `NOT("TRUE")`, where text stands for TRUE or FALSE.
+
+`oracle/values.py` has LibreOffice work out the same formulas, some 210 chosen
+ones and 3,000 random ones, and compares: numbers to one part in 10^12. Of an
+error only that there is one is compared, since LibreOffice has some of its own.
+For a chosen formula under one of the four rules, what LibreOffice gives instead
+is written down in `results.rs` and must be exactly what it shows. A random one
+is left out and counted, and the run fails if those are more than one in twenty
+of the results compared. Excel itself has not been used.
+
 ### Limits
 
 | `Limits` | Default |
@@ -542,6 +594,7 @@ needs that check.
 | XML depth and elements parsed | 256, 3,000,000 |
 | Edits in a call | 10,000 |
 | Formula references followed | 500,000 |
+| Cells read and functions called in working out formulas | 20,000,000 |
 
 Each `outline` or `apply` has these to itself. Of the accepted corpus files, the
 heaviest call used 46% of the elements (1.4 million, a 28 MB workbook), 27% of
@@ -647,8 +700,6 @@ The other 40 were refused:
 ### Not covered
 
 - Word, Excel and PowerPoint have not opened any output.
-- Adding or removing paragraphs, runs, rows, columns, sheets or slides, and any
-  formatting change.
 - Text boxes, headers, footers, notes, comments, slide notes, layouts, masters.
 - Excel's data validation is not enforced, and ranges a protected sheet lets
   some users edit are treated as locked.
@@ -902,8 +953,8 @@ Not hidden in that result:
 
 - Adobe Acrobat, Preview and browser viewers have not opened any output, and
   printing was not checked. pdf.js was read, not run.
-- Extracting text, drawing ink, comments without a highlight, removing or
-  changing an annotation.
+- Removing or changing an annotation. Text, ink, comments and annotated copies
+  have [a page of their own](pdf/README.md).
 - A highlight is not entered in a tagged file's structure tree, and has no
   popup.
 - Turned quadrilaterals are checked in the appearance, not as PDFium would draw
@@ -954,7 +1005,14 @@ events, keys, settings and jobs that this needs. Sessions, access and revocation
 - **Alerts.** The rows of `file_jobs` aren't delivered. A stale save is announced on the
   file's stream.
 - **Load.** Hashing and sealing run on the async threads, for at most four files at once.
-- **Workspace.** `rust/files` keeps its own lockfile and workflow.
+- **Workspace.** `rust/files` keeps its own lockfile and workflow. What the server uses of
+  it is in `rust/Cargo.lock` and `rust/licenses/inventory.toml` too. `cargo deny` checks
+  the licenses of the rest, and nothing checks its inventory: `cargo xtask license-drift`
+  would call an entry for a crate that only this workspace uses stale. The three
+  `fuzz/Cargo.lock` files are for testing only and neither check covers them.
+- **Edits.** The document engines implement the server's `Editor`. Each edit runs away
+  from the async threads. A UI has to show refusals and `stale_caches`, and place
+  highlights from the pages that `aulora-pdf` reports.
 
 ## Limits of these slices
 

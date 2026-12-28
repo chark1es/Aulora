@@ -3,10 +3,11 @@
 //! no address: the two copies Word writes of them would drift apart.
 
 use crate::{
-    Edit, Outline, Plan, Refusal, TextChange,
+    Edit, Expected, Outline, Plan, Refusal, TextChange,
+    draft::append,
     parts::Parts,
     text::{self, Item, Runs},
-    xml::{Ns, Splices, Xml},
+    xml::{Ns, Splices, Xml, escape},
 };
 use std::collections::BTreeMap;
 
@@ -18,11 +19,24 @@ const OTHER: &str = "the range crosses something that isn't plain text";
 /// later one, so its depth carries across them.
 struct Walk<'a, 'x> {
     xml: &'a Xml<'x>,
-    found: Vec<Runs>,
+    found: Body,
     fields: usize,
 }
 
-type Lock = Option<&'static str>;
+pub(crate) type Lock = Option<&'static str>;
+
+/// What the walk finds, each list in document order: a paragraph's or table's
+/// address is its place there.
+#[derive(Default)]
+pub(crate) struct Body {
+    pub runs: Vec<Runs>,
+    /// The paragraphs' elements, and why all of one is locked.
+    pub paragraphs: Vec<(usize, Lock)>,
+    /// Why text typed into an empty paragraph would be locked: it may stand
+    /// between the marks of a field, such as a table of contents.
+    pub typing: Vec<Lock>,
+    pub tables: Vec<(usize, Lock)>,
+}
 
 impl Walk<'_, '_> {
     fn word(&self, node: usize) -> &str {
@@ -104,7 +118,11 @@ impl Walk<'_, '_> {
         for child in children {
             match self.word(child) {
                 "p" => self.paragraph(child, lock),
-                "tbl" | "sdtContent" | "customXml" => self.block(child, lock),
+                "tbl" => {
+                    self.found.tables.push((child, lock));
+                    self.block(child, lock);
+                }
+                "sdtContent" | "customXml" => self.block(child, lock),
                 "tr" => {
                     let tracked = self.tracked(child, &["ins", "del"]);
                     self.block(child, lock.or(tracked.then_some(TRACKED)));
@@ -122,8 +140,11 @@ impl Walk<'_, '_> {
 
     fn paragraph(&mut self, node: usize, lock: Lock) {
         let mut runs = Runs::default();
+        self.found.paragraphs.push((node, lock));
         self.inline(node, lock, &mut runs);
-        self.found.push(runs);
+        self.found.runs.push(runs);
+        let field = (self.fields > 0).then_some(FIELD);
+        self.found.typing.push(lock.or(field));
     }
 
     fn inline(&mut self, node: usize, lock: Lock, runs: &mut Runs) {
@@ -143,7 +164,10 @@ impl Walk<'_, '_> {
                 | "moveToRangeStart" | "moveToRangeEnd" => {}
                 _ => {
                     self.skipped(child);
-                    runs.0.push(Item::object(OTHER));
+                    runs.0.push(Item {
+                        element: Some(child),
+                        ..Item::object(OTHER)
+                    });
                 }
             }
         }
@@ -156,7 +180,7 @@ impl Walk<'_, '_> {
         let lock = lock.or(changed.map(|_| TRACKED));
         let children: Vec<usize> = self.xml.children(run).collect();
         for child in children {
-            let item = match self.word(child) {
+            let mut item = match self.word(child) {
                 "rPr" | "lastRenderedPageBreak" | "instrText" | "delInstrText" => continue,
                 "t" => self.text(child, lock),
                 "tab" => Item::fixed('\t', "the range crosses a tab"),
@@ -187,6 +211,8 @@ impl Walk<'_, '_> {
                     Item::object(OTHER)
                 }
             };
+            item.place = Some((run, child));
+            item.element = Some(child);
             runs.0.push(item);
         }
     }
@@ -200,10 +226,18 @@ impl Walk<'_, '_> {
         };
         Item {
             node: Some(node),
+            place: None,
+            element: Some(node),
             text: text.to_owned(),
             lock: lock.or((self.fields > 0).then_some(FIELD)),
         }
     }
+}
+
+/// Whether a locked stretch is one thing however many characters it has: a field
+/// or a tracked change can't be cut between two of them, as two pictures can.
+pub(crate) fn whole(reason: &str) -> bool {
+    [FIELD, TRACKED].contains(&reason)
 }
 
 /// The reason a control's property gives for leaving its content alone: what
@@ -226,13 +260,31 @@ fn shaped(ns: Ns, name: &str) -> Lock {
     })
 }
 
-fn paragraphs(xml: &Xml) -> Result<Vec<Runs>, Refusal> {
+/// Whether every field that starts under an element ends there, by the count that
+/// decides what else is locked.
+pub(crate) fn balanced(xml: &Xml, node: usize) -> bool {
+    // So many that no end is taken for one too many.
+    const OPEN: usize = usize::MAX / 4;
+    let mut walk = Walk {
+        xml,
+        found: Body::default(),
+        fields: OPEN,
+    };
+    if walk.word(node) == "p" {
+        walk.paragraph(node, None);
+    } else {
+        walk.block(node, None);
+    }
+    walk.fields == OPEN
+}
+
+pub(crate) fn body(xml: &Xml) -> Result<Body, Refusal> {
     let body = xml.child(0, Ns::Word, "body");
     let body = body.filter(|_| xml.is(0, Ns::Word, "document"));
     let body = body.ok_or(Refusal("the document has no body to edit"))?;
     let mut walk = Walk {
         xml,
-        found: Vec::new(),
+        found: Body::default(),
         fields: 0,
     };
     walk.block(body, None);
@@ -242,7 +294,7 @@ fn paragraphs(xml: &Xml) -> Result<Vec<Runs>, Refusal> {
 pub(crate) fn outline(parts: &Parts, main: usize) -> Result<Outline, Refusal> {
     let source = parts.text(main)?;
     let xml = Xml::parse(&source, parts)?;
-    let found = paragraphs(&xml)?;
+    let found = body(&xml)?.runs;
     Ok(Outline::Word(found.iter().map(Runs::paragraph).collect()))
 }
 
@@ -254,7 +306,7 @@ fn on(xml: &Xml, node: usize, attribute: &str) -> bool {
 }
 
 /// An edit that isn't tracked breaks the rules these settings state.
-fn allowed(parts: &Parts, main: usize) -> Result<(), Refusal> {
+pub(crate) fn allowed(parts: &Parts, main: usize) -> Result<(), Refusal> {
     let Some(settings) = parts.linked(&parts.name(main), "settings")? else {
         return Ok(());
     };
@@ -293,11 +345,17 @@ pub(crate) fn plan(parts: &Parts, main: usize, edits: &[Edit]) -> Result<Option<
     let wanted = grouped(edits)?;
     let source = parts.text(main)?;
     let xml = Xml::parse(&source, parts)?;
-    let found = paragraphs(&xml)?;
+    let body = body(&xml)?;
+    let found = &body.runs;
     let mut expected: Vec<_> = found.iter().map(Runs::paragraph).collect();
     let mut splices = Splices::default();
     for (index, changes) in wanted {
         let runs = found.get(index).ok_or(Refusal("no such paragraph"))?;
+        if let Some(text) = first(runs, body.typing[index], &changes)? {
+            typed(&xml, body.paragraphs[index].0, text, &mut splices)?;
+            expected[index].text = text.to_owned();
+            continue;
+        }
         let Some((rewrites, whole)) = runs.plan(&changes)? else {
             continue;
         };
@@ -313,9 +371,53 @@ pub(crate) fn plan(parts: &Parts, main: usize, edits: &[Edit]) -> Result<Option<
     Ok(Some(Plan {
         replace: vec![(main, splices.apply(&source)?)],
         remove: Vec::new(),
+        add: Vec::new(),
         stale_caches: Vec::new(),
-        expected: Outline::Word(expected),
+        expected: Expected::Outline(Outline::Word(expected)),
     }))
+}
+
+/// The text to give a paragraph that has no run to hold it, if that is what the
+/// changes ask.
+pub(crate) fn first<'c>(
+    runs: &Runs,
+    lock: Lock,
+    changes: &[&'c TextChange],
+) -> Result<Option<&'c str>, Refusal> {
+    let [change] = changes else { return Ok(None) };
+    let empty = runs.0.is_empty() && change.seen.is_empty() && change.end == 0;
+    if !empty || change.text.is_empty() {
+        return Ok(None);
+    }
+    text::new_text(&change.text)?;
+    match lock {
+        Some(reason) => Err(Refusal(reason)),
+        None => Ok(Some(&change.text)),
+    }
+}
+
+/// Puts the first run into a paragraph, formatted as its mark is.
+fn typed(xml: &Xml, paragraph: usize, text: &str, splices: &mut Splices) -> Result<(), Refusal> {
+    let p = xml.nodes[paragraph].prefix();
+    let mark = xml.path(paragraph, Ns::Word, &["pPr", "rPr"]);
+    let changed = mark.is_some_and(|m| {
+        let mut under = xml.children(m);
+        under.any(|n| xml.is(n, Ns::Word, "rPrChange") || tracks(xml, n))
+    });
+    if changed || mark.is_some_and(|m| xml.uncertain(m)) {
+        return Err(Refusal(TRACKED));
+    }
+    let format = mark.map_or("", |m| &xml.source[xml.nodes[m].span.clone()]);
+    let text = escape(text);
+    let made = format!("<{p}r>{format}<{p}t xml:space=\"preserve\">{text}</{p}t></{p}r>");
+    append(xml, paragraph, &made, splices);
+    Ok(())
+}
+
+/// Whether a paragraph mark's property says the mark was added or taken away.
+fn tracks(xml: &Xml, node: usize) -> bool {
+    let names = ["ins", "del", "moveFrom", "moveTo"];
+    names.iter().any(|name| xml.is(node, Ns::Word, name))
 }
 
 /// The paragraph as it must read: the new text, with each locked stretch moved

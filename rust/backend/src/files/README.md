@@ -44,8 +44,8 @@ again after every MiB.
 
 ## Seams for other packages
 
-**Document engines** ([PR #194](https://github.com/chark1es/Aulora/pull/194)) implement
-[`Editor`](edit.rs) and connect with `use_editors`. An editor gets bytes and edits and gives bytes. It
+**Document engines** ([`documents`](../../../files/documents/README.md), [`pdf`](../../../files/pdf/README.md)
+and [`plain`](../../../files/plain/README.md)) are not connected yet. They implement [`Editor`](edit.rs) and connect with `use_editors`. An editor gets bytes and edits and gives bytes. It
 does no I/O, and the same input has to give the same output, because a repeated edit is recognized
 by its content. Without an editor a file opens for viewing. Text needs none.
 

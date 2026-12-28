@@ -37,8 +37,8 @@ Convex. Nothing from the rebuild has shipped.
 | --- | --- | --- |
 | Message server and sync | `rust/server`, `rust/crates/sync` | Merged. Speed measured on Linux only |
 | Import from 1.9.1 | `rust/import`, `rust/m0c` | Merged. Tested on made-up data only |
-| File history, Office edits, PDF highlights | `rust/files` | The history is in the server (`rust/backend/src/files`). The editors and the app are not connected |
-| Drive sync | `rust/files/sync` | In the server, without Google accounts until the connections package. Tested only against a fake Drive, never Google |
+| File history, and engines that read and edit Word, Excel, PowerPoint, PDF, images and text | `rust/files` | The history is in the server (`rust/backend/src/files`). The engines and the app aren't connected to it. No result has been opened in Microsoft Office yet |
+| Drive sync, and an adapter for Google Drive | `rust/files/sync` | In the server, without accounts until the connections package. Tested only against fakes, never Google |
 
 ## Drive and Microsoft
 
@@ -69,12 +69,14 @@ goes, and waits with the rest of `rust/files`.
    [#164](https://github.com/chark1es/Aulora/pull/164). It continues the paused
    branch, whose [handover note][slice-3b] records where it stood.
 2. **Drive sync, slice 4:** the conflicted copy, resolving conflicts, notices,
-   access changes, disconnecting, and reviewing a stopped link.
+   access changes, disconnecting, and reviewing a stopped link. Built and tested
+   against the fake Drive in [#182](https://github.com/chark1es/Aulora/pull/182).
 3. **Integration:** move `rust/files` into the server with routes, licences and
    CI. Make the four [harness fixes](../../rust/BACKLOG.md#checkpoint-b-harness-problems)
    in the same change, then record the M0b benchmark once.
-4. **Against the real services:** a Google adapter, the picker, live sync tests, and
-   Office files opened in Microsoft Office. These need the accounts and the
+4. **Against the real services:** the picker, live tests of the
+   [Google adapter](../../rust/files/sync/google/README.md#owed-live), and Office
+   files opened in Microsoft Office. These need the accounts and the
    computer listed below.
 
 **Don't connect sync to anyone's real files before slice 4 and a live test.** Known

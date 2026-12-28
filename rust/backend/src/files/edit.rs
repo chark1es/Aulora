@@ -1,4 +1,4 @@
-//! The seam for the editors that change a file on the server (PR #194).
+//! The seam for the editors that change a file on the server.
 //!
 //! An editor takes the bytes of a version and a list of edits in words of its own, and
 //! gives the bytes of the next version. It does no I/O. The server loads and saves,
