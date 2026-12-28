@@ -697,7 +697,7 @@ impl Peer {
                 let rest = &wanted[found.len()..];
                 let same = rest.iter().take_while(|(name, _)| split(name).0 == kind);
                 let own = &rest[..same.count()];
-                match Self::read_beside(&mut view, &entry, own, &heads).await {
+                match Self::read_beside(&mut view, &entry, own, &heads, size).await {
                     Ok(batches) => {
                         for batch in batches {
                             size += batch.as_ref().map_or(0, Batch::size);
@@ -741,12 +741,15 @@ impl Peer {
         Batch::anew(stream, head, data)
     }
 
-    /// Many streams of one kind that is [`BESIDE`](crate::Stream::BESIDE) the others.
+    /// Many streams of one kind that is [`BESIDE`](crate::Stream::BESIDE) the others. As in
+    /// `read`, whose answer has `size` bytes already, these can be fewer than were wanted, but
+    /// never none.
     async fn read_beside(
         view: &mut View,
         entry: &StreamEntry,
         wanted: &[Wanted],
         heads: &HashMap<String, i64>,
+        mut size: usize,
     ) -> Result<Vec<Result<Batch>>> {
         let keys = wanted.iter().map(|(stream, _)| split(stream).1.to_owned());
         let keys: Vec<String> = keys.collect();
@@ -754,9 +757,14 @@ impl Peer {
         let head = |stream: &String| heads.get(stream).copied().unwrap_or(0);
         let mut found: Vec<Option<Result<Batch>>> = Vec::with_capacity(wanted.len());
         for (((stream, cursor), key), is_allowed) in wanted.iter().zip(&keys).zip(allowed) {
+            // Whoever was away for long has much to catch up on in each of them.
+            if !found.is_empty() && (size >= ENOUGH || view.began.elapsed() >= MOMENT) {
+                break;
+            }
             if is_allowed {
                 let head = head(stream);
                 let batch = Self::catch_up(view, entry, stream, key, *cursor, head).await?;
+                size += batch.as_ref().map_or(0, Batch::size);
                 found.push(batch.map(Ok));
                 continue;
             }
