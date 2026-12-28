@@ -161,13 +161,13 @@ Done: accounts, passwords, providers, second factors, sign-in and mail settings,
 settings and owners, members, roles, overrides, categories, channels, conversations, bots' accounts and
 permissions, bans, invites, the audit log, the key registry, messages, threads, reactions, read marks,
 scheduled calls, guest links, transcripts and their settings, bots with their code and tokens, webhooks,
-boards with their cards, comments and activity, and notes with their folders, tags and revisions.
+boards with their cards, comments and activity, notes with their folders, tags and revisions, and who had
+connected GitHub.
 
 | Feature | Still has to import |
 | --- | --- |
 | files | `_storage`, `files` (the board only notes which are its own), the logo in `server`, the limits in `instanceSettings` |
 | people | Profiles in `members`, `userNotes`, `devices`, `notificationPrefs`, the push relay in `instanceSettings` |
-| github | `kanbanGithub` |
 | admin | The licence in `server`, `licenseReportKeys`, `licenseActivity`, `licenseUsageMonths`, `backups`, the rest of `envOverrides` and `instanceSettings` |
 
 Everything else stays behind on purpose. `tables.rs` gives the reason for each table, and the report

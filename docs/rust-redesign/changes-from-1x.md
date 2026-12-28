@@ -173,7 +173,7 @@ Google Calendar is new in 2.0, so nothing changes there.
 
 | 1.x | 2.0 | Who notices | What an operator can do |
 | --- | --- | --- | --- |
-| People pasted a personal access token. | They connect through the operator's GitHub App. Pasted tokens aren't imported. | **Everyone who connected GitHub** has to do it once more. Links on cards stay. | Register a GitHub App from the server settings, with one button there and one at GitHub. Without one nobody can browse GitHub. Ask people to delete their old token on GitHub, because Aulora can't. |
+| People pasted a personal access token. | They connect through the operator's GitHub App. Pasted tokens aren't imported. Whoever had one sees that they have to connect again. | **Everyone who connected GitHub** has to do it once more. Links on cards stay. | Register a GitHub App from the server settings, with one button there and one at GitHub. Without one nobody can browse GitHub. The import's report names the people. Ask them to delete their old token on GitHub, because Aulora can't. |
 | A token reached every repository that it was made for. | The app sees only repositories whose owners installed it there. | People with repositories of an organization that hasn't installed the app. | Ask the organization to install it. |
 | All repositories came as one list, the last changed first. | The list is grouped by the account that owns them. | People who browse. | Nothing. |
 | Browsing needed the Board addon and `ViewKanban`. | GitHub is a section of its own. Every member can connect. | People without the Board. They can do more. | Leave out the settings to switch GitHub off. |

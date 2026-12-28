@@ -559,6 +559,16 @@ fn conversation(export: &mut Export, root: &Root) {
         export.row("messages", id, row);
     }
     talk(export, root);
+    // Pasted GitHub tokens, one of them twice and one of someone who is gone.
+    for (id, version, user) in [
+        ("kg1", "1", "mira"),
+        ("kg2", "2", "mira"),
+        ("kg3", "2", "long-gone"),
+    ] {
+        let sealed = root.seal(version, "kanban.github", user, "synthetic-pasted-value");
+        let row = json!({"userId": user, "tokenCiphertext": sealed});
+        export.row("kanbanGithub", id, row);
+    }
     let bytes = root.seal_file("1", "upload1", b"plan");
     export.objects.insert("object1".into(), bytes);
     export.row(

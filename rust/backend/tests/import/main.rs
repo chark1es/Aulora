@@ -8,6 +8,7 @@ mod content;
 mod damage;
 mod decisions;
 mod export;
+mod github;
 mod meetings;
 mod resume;
 mod rows;

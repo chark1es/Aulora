@@ -45,7 +45,7 @@ deleted, and of each reaction. An error refuses the change. Keep it short, and e
 | Webhooks | `post` with `Post::Text`, as [webhooks](../webhooks/README.md) do. It never names anyone |
 | Bots | They send the same commands as people, see [bots](../bots/README.md). A hook writes down what they may ask about |
 | Calls, meetings | `post` with `Post::Line`, a kind of your own and the ID that it speaks of. Clients draw it. People can't edit or pin it |
-| GitHub cards | On `Posted` and `Edited`, look for links in `body` and enqueue a job. Store the card by message ID. Emit an event of your own kind on `chat:<channel>` with IDs. It is passed on as stored |
+| GitHub cards | Done, in [`github/cards.rs`](../github/cards.rs). The server never looks a link up by itself, because the title may be private. Another feature with cards can work the same way: store them by message ID, and emit an event of your own kind on `chat:<channel>` with IDs. It is passed on as stored |
 | Licence | Count the author on `Posted` |
 | Whoever deletes channels | Call `channel_deleted` in the same transaction. Nothing deletes channels yet |
 

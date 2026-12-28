@@ -2,6 +2,7 @@
 //! jobs. The services are played by [`net`].
 mod app;
 mod calendar;
+mod chat;
 mod github;
 mod google;
 mod grants;
