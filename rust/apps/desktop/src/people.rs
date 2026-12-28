@@ -560,19 +560,8 @@ impl People {
         cx.notify();
     }
 
-    /// Takes over a part of what somebody chose in 1.x, once. Whoever has a choice of 2.0
-    /// already calls it too, and leaves what it returns. If it must not be lost to a full disk,
-    /// read it from [`Self::past`], save it, and only then call [`Self::past_chosen`].
-    pub fn take_past<T>(&mut self, part: Part, what: impl FnOnce(&Past) -> Option<T>) -> Option<T> {
-        let found = what(self.past.as_ref()?);
-        // Without anything there, a later 1.x can still leave something.
-        if found.is_some() {
-            self.past_chosen(part);
-        }
-        found
-    }
-
-    /// This part is saved in 2.0, or somebody has a choice of 2.0 already.
+    /// This part is saved in 2.0, or somebody has a choice of 2.0 already. Until then
+    /// [`Self::past`] offers it again after each start, so save it first.
     pub fn past_chosen(&mut self, part: Part) {
         let chosen = self.past.as_mut().map(|past| past.chosen(part));
         if let Some(Err(error)) = chosen {
@@ -582,7 +571,9 @@ impl People {
 
     /// How 1.x looked, if nobody has chosen anything here yet.
     pub fn take_past_theme(&mut self) -> Option<aulora_tokens::Theme> {
-        let theme = self.take_past(Part::Theme, Past::theme)?;
+        let theme = self.past.as_ref()?.theme()?;
+        // Before it is saved. Whoever loses that sees it at once, and has it back in a moment.
+        self.past_chosen(Part::Theme);
         Some(match theme {
             aulora_from_1x::Theme::System => aulora_tokens::Theme::System,
             aulora_from_1x::Theme::Dark => aulora_tokens::Theme::Dark,
@@ -590,6 +581,7 @@ impl People {
         })
     }
 
+    /// Nothing before it is read, and nothing for good if that fails.
     pub fn past(&self) -> Option<&Past> {
         self.past.as_ref()
     }

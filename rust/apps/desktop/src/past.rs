@@ -257,7 +257,7 @@ mod tests {
         desktop::tests::{start, windows},
     };
     use aulora_api::chat::{Located, Window as Messages};
-    use aulora_from_1x::{Past, Places};
+    use aulora_from_1x::{Part, Past, Places};
     use gpui::{TestAppContext, VisualTestContext};
     use serde_json::json;
     use std::path::PathBuf;
@@ -394,6 +394,42 @@ mod tests {
         }
         assert_eq!(left.open().work_of(&id("mira")).count(), 0);
         assert_eq!(left.open().work().count(), 2);
+    }
+
+    #[gpui::test]
+    fn what_was_handed_over_and_never_saved_is_offered_again(cx: &mut TestAppContext) {
+        let left = Left::new("again");
+        let voice = json!({"backgroundEffect": "blur"});
+        let sounds = json!({"enabled": false, "volume": 1, "events": {}});
+        let choices = json!({"format": "aulora-choices-handoff", "version": 1, "theme": null,
+            "messageAlignment": null, "voice": voice, "sounds": sounds});
+        let file = left.0.join("theirs/migration/v1/choices.json");
+        std::fs::write(file, choices.to_string()).unwrap();
+        let has = |people: &People| {
+            let past = people.past().unwrap();
+            let voice = past.voice().map(str::to_owned);
+            (voice, past.sounds().cloned())
+        };
+        let all = (Some(voice.to_string()), Some(sounds));
+        // The app ends before it has written its own file, and starts again.
+        for _ in 0..2 {
+            let people = cx.update(People::played);
+            let past = left.open();
+            people.update(cx, |people, cx| {
+                people.found_past(past, cx);
+                assert_eq!(has(people), all);
+                assert_eq!(has(people), all, "as often as somebody asks");
+            });
+        }
+        let people = cx.update(People::played);
+        let past = left.open();
+        people.update(cx, |people, cx| {
+            people.found_past(past, cx);
+            people.past_chosen(Part::Voice);
+            assert_eq!(has(people), (None, all.1.clone()));
+        });
+        assert_eq!(left.open().voice(), None);
+        assert_eq!(left.open().sounds(), all.1.as_ref());
     }
 
     #[gpui::test]
