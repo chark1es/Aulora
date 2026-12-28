@@ -84,9 +84,11 @@ jobs:
       - if: runner.os != 'Windows'
         run: |
           if [ -n "$UNSIGNED" ]; then export TEST_KEY=packages/key/update.pub; fi
+          failed=
           for part in $WHAT; do
-            bash rust/deploy/release/check-packages.sh "$part" packages/old packages/new "$VERSION"
+            bash rust/deploy/release/check-packages.sh "$part" packages/old packages/new "$VERSION" || failed="$failed $part"
           done
+          if [ -n "$failed" ]; then echo "::error::1.x can't take these:$failed"; exit 1; fi
       - if: runner.os == 'Windows'
         shell: pwsh
         run: ./rust/deploy/release/check-packages.ps1 -Old packages/old -New packages/new -Version $env:VERSION

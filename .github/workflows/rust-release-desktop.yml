@@ -8,6 +8,9 @@ name: Rust release part (Desktop)
 # packages, but signs them with a key that is made up for the run, and lets a real 1.x app
 # take them.
 #
+# Without the real identities, a system that fails stops no other: what is there is signed and
+# checked, and the run still fails. So one round shows everything.
+#
 # The jobs that compile see no secret. Only `mac-signed` and `signed` do, in the environment
 # of 1.x, and only if somebody asked the release workflow for that. Nothing is published here.
 on:
@@ -246,7 +249,7 @@ jobs:
 
   mac-unsigned:
     # For a pull request and a dry run. Gatekeeper refuses these on any other Mac.
-    if: ${{ !inputs.signed }}
+    if: ${{ !cancelled() && !inputs.signed }}
     needs: mac
     runs-on: macos-latest
     timeout-minutes: 30
@@ -325,7 +328,7 @@ jobs:
 
   unsigned:
     # The same as `signed`, with a key that ends with this run.
-    if: ${{ !inputs.signed }}
+    if: ${{ !cancelled() && !inputs.signed }}
     needs: [linux, windows, mac-unsigned]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -343,15 +346,17 @@ jobs:
           (cd apps/desktop && bunx tauri signer generate --ci --password "$GITHUB_RUN_ID" --write-keys "$RUNNER_TEMP/key/update" > /dev/null)
           TAURI_SIGNING_PRIVATE_KEY=$(cat "$RUNNER_TEMP/key/update")
           export TAURI_SIGNING_PRIVATE_KEY
-          rust/apps/desktop/packaging/signatures.sh "$VERSION" "$RUNNER_TEMP/packages"
           cp "$RUNNER_TEMP/key/update.pub" "$RUNNER_TEMP/public/"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          rust/apps/desktop/packaging/signatures.sh "$VERSION" "$RUNNER_TEMP/packages"
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-test-key
           path: ${{ runner.temp }}/public
           if-no-files-found: error
           retention-days: 3
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: part-desktop
           path: ${{ runner.temp }}/packages
@@ -388,7 +393,7 @@ jobs:
 
   check:
     # In a release, the release workflow does this itself with the files that go out.
-    if: ${{ inputs.version == '' }}
+    if: ${{ !cancelled() && inputs.version == '' }}
     needs: unsigned
     uses: ./.github/workflows/rust-release-packages.yml
     with:
@@ -398,7 +403,7 @@ jobs:
 
   exchange:
     # Whether 2.0 can replace itself with the next one, with the same code as in the app.
-    if: ${{ inputs.version == '' }}
+    if: ${{ !cancelled() && inputs.version == '' }}
     needs: unsigned
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
