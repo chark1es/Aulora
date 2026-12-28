@@ -1139,6 +1139,38 @@ mod tests {
         assert_eq!(View::fit(bounds(56., 400.), size), None);
     }
 
+    /// What the plan asks of the canvas: 100 of 100 shapes within 2 pixels at 100% zoom.
+    #[test]
+    fn a_hundred_shapes_are_where_the_file_says() {
+        // EMU in a pixel, at 96 to the inch.
+        const PIXEL: i64 = 9_525;
+        let size = (960 * PIXEL, 720 * PIXEL);
+        let bounds = Bounds {
+            origin: point(px(300.), px(40.)),
+            size: sized(px(960. + 2. * EDGE), px(720. + 2. * EDGE)),
+        };
+        let view = View::fit(bounds, size).unwrap();
+        for at in 0..100_i64 {
+            let place = Geometry {
+                x: (at % 10) * 91 * PIXEL + at * 7,
+                y: (at / 10) * 68 * PIXEL + at * 11,
+                width: (20 + at % 50) * PIXEL,
+                height: (15 + at % 40) * PIXEL,
+                ..Geometry::default()
+            };
+            let ends = (place.x + place.width, place.y + place.height);
+            let wanted = [(place.x, place.y), ends].map(|(x, y)| {
+                let pixels = |own: i64| (own as f64 / PIXEL as f64) as f32 + EDGE;
+                bounds.origin + point(px(pixels(x)), px(pixels(y)))
+            });
+            let corners = rules::corners(&place);
+            for (corner, wanted) in [corners[0], corners[2]].into_iter().zip(wanted) {
+                let off = view.on_screen(corner) - wanted;
+                assert!(off.x.abs() < px(0.5) && off.y.abs() < px(0.5), "{at}: {off:?}");
+            }
+        }
+    }
+
     #[test]
     fn what_is_cut_off_a_picture_lies_beside_its_shape() {
         let area = Bounds {
