@@ -12,6 +12,7 @@ mod library;
 mod list;
 mod model;
 mod page;
+mod settings;
 mod summary;
 mod time;
 mod transcript;

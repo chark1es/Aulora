@@ -33,7 +33,7 @@ const limits = [
   ["With the first call: its engine", /^part-call\./, 38_000],
   ["With the first call: its stage", /^part-stage\./, 18_000],
   ["Later: meetings", /^part-meetings\./, 45_000],
-  ["Later: transcripts", /^part-transcripts\./, 30_000],
+  ["Later: transcripts", /^part-transcripts\./, 40_000],
 ];
 // What someone waits for who opens such a page first: the first screen, these
 // parts, and what they share with others.

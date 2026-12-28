@@ -1,7 +1,10 @@
 //! Every transcript, the newest first, and a search through what was said.
-use crate::{model::on_change, time::moment};
-use aulora_api::transcripts::{
-    Hit, ListTranscripts, SearchCursor, SearchTranscripts, Transcript, TranscriptStatus,
+use crate::{model::on_change, settings::settings, time::moment};
+use aulora_api::{
+    access::Permission,
+    transcripts::{
+        Hit, ListTranscripts, SearchCursor, SearchTranscripts, Transcript, TranscriptStatus,
+    },
 };
 use aulora_client_calls::transcript::{LIBRARY, Shelf, at, length};
 use aulora_web_client::StreamUpdate;
@@ -51,6 +54,9 @@ pub fn library(shell: Shell) -> AnyView {
     let _kept = StoredValue::new_local(stream);
     let all = move || shelf.with(|shelf| shelf.as_ref().map_or(vec![], |s| s.all().to_vec()));
     let none = move || shelf.with(|shelf| shelf.as_ref().is_some_and(|s| s.all().is_empty()));
+    let service = Memo::new(move |_| {
+        shelf.with(|shelf| shelf.as_ref().and_then(|shelf| shelf.service().cloned()))
+    });
     let (more, busy) = (RwSignal::new(true), RwSignal::new(false));
     let older = move |_| {
         let last = shelf.with_untracked(|shelf| {
@@ -78,6 +84,9 @@ pub fn library(shell: Shell) -> AnyView {
         <section class="of-day">
             <h2>"Transcripts"</h2>
             <p role="status">{move || closed.get()}</p>
+            <Show when=|| {
+                workspace().can(Permission::ManageTranscription)
+            }>{settings(shell, service)}</Show>
             <Show when=none>
                 <p>"When somebody starts a transcript in a call, it appears here."</p>
             </Show>

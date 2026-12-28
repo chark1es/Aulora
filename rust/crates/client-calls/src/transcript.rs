@@ -4,8 +4,9 @@
 use aulora_api::{
     Id,
     transcripts::{
-        Library, Line, LiveTranscript, MAX_ITEM, MAX_ITEMS, MAX_OVERVIEW, Service, Summary,
-        SummaryStatus, Transcript, TranscriptChange, TranscriptDetail, TranscriptStatus,
+        Library, Line, LiveTranscript, MAX_ITEM, MAX_ITEMS, MAX_OVERVIEW, MAX_RETENTION_DAYS,
+        ModelStatus, Service, Summary, SummaryStatus, Transcript, TranscriptChange,
+        TranscriptDetail, TranscriptStatus,
     },
 };
 use serde::{Deserialize, de::DeserializeOwned};
@@ -266,6 +267,51 @@ pub fn obstacle(service: &Service) -> Option<&'static str> {
     (!service.ready).then_some("The transcriber has no speech model yet.")
 }
 
+/// How the program that listens stands, for whoever sets it up, and the name of the
+/// button that asks it to download its speech model.
+#[must_use]
+pub fn speech(service: &Service) -> (String, Option<&'static str>) {
+    if !service.installed {
+        let text =
+            "The transcriber isn’t running on this server. Whoever runs the server can add it.";
+        return (text.into(), None);
+    }
+    match service.model_status {
+        ModelStatus::NotInstalled => (
+            "The transcriber needs a speech model. It is a download of about 650 MB.".into(),
+            Some("Download the speech model"),
+        ),
+        ModelStatus::Downloading => {
+            let progress = service.progress.map(|percent| format!(" {percent} %"));
+            let text = format!(
+                "The speech model is being downloaded.{}",
+                progress.unwrap_or_default()
+            );
+            (text, None)
+        }
+        ModelStatus::Failed => {
+            let why = service
+                .error
+                .as_deref()
+                .unwrap_or("The reason isn’t known.");
+            let text = format!("The speech model couldn’t be downloaded. {why}");
+            (text, Some("Try again"))
+        }
+        ModelStatus::Ready if service.ready => ("Transcripts can be made.".into(), None),
+        ModelStatus::Ready => (
+            "The speech model is there, and the transcriber hasn’t loaded it yet.".into(),
+            Some("Download it again"),
+        ),
+    }
+}
+
+/// Reads for how many days a transcript is kept. Zero keeps it for good.
+pub fn retention(text: &str) -> Result<i64, &'static str> {
+    let days = text.trim().parse().ok();
+    days.filter(|days| (0..=MAX_RETENTION_DAYS).contains(days))
+        .ok_or("Enter a number of days from 0 to 3650. With 0, transcripts are kept for good.")
+}
+
 fn tidy(text: &str) -> Option<String> {
     let text = text.trim();
     (!text.is_empty()).then(|| text.to_owned())
@@ -321,7 +367,7 @@ pub fn corrected(summary: &Summary) -> Result<Summary, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aulora_api::transcripts::{ActionItem, Highlight, ModelStatus};
+    use aulora_api::transcripts::{ActionItem, Highlight};
     use serde_json::json;
 
     fn id(text: &str) -> Id {
@@ -481,6 +527,29 @@ mod tests {
         detail.transcript.summary = SummaryStatus::None;
         assert!(summary(&detail, 0).text.unwrap().contains("set up"));
         assert!(goes_to("ai.example").contains("ai.example"));
+    }
+
+    #[test]
+    fn whoever_sets_it_up_reads_what_is_missing() {
+        let mut one = service();
+        let button = |service: &Service| speech(service).1;
+        assert_eq!(speech(&one), ("Transcripts can be made.".into(), None));
+        one.ready = false;
+        assert!(button(&one).is_some());
+        one.model_status = ModelStatus::Downloading;
+        one.progress = Some(40);
+        assert!(speech(&one).0.ends_with("downloaded. 40 %"));
+        assert_eq!(button(&one), None);
+        one.model_status = ModelStatus::Failed;
+        one.error = Some("The disk is full.".into());
+        assert!(speech(&one).0.ends_with("The disk is full."));
+        assert_eq!(button(&one), Some("Try again"));
+        one.installed = false;
+        assert_eq!(button(&one), None);
+        assert_eq!((retention(" 30 "), retention("0")), (Ok(30), Ok(0)));
+        for text in ["", "-1", "3651", "soon"] {
+            assert!(retention(text).is_err(), "{text}");
+        }
     }
 
     #[test]

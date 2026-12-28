@@ -184,7 +184,7 @@ Most of a view's weight is generic code that the compiler writes again for each 
 | With the first call: its engine | 38 kB (now 35 kB) |
 | With the first call: its stage | 18 kB (now 15 kB) |
 | Later: meetings | 45 kB (not measured yet) |
-| Later: transcripts | 30 kB (not measured yet) |
+| Later: transcripts | 40 kB (not measured yet) |
 | Later: what calls, their stage and meetings share | 80 kB (60 kB before there were meetings) |
 | Later: boards | 80 kB (now 76 kB) |
 | Later: one card | 85 kB (now 81 kB) |
@@ -275,6 +275,8 @@ something newer was stored: see [`journal.rs`](crates/storage/src/journal.rs).
 `./build.sh <package> <name>` writes `dist/<name>`, with `parts` at the end for the released client, and `trial/build.sh` writes the trial to `dist/`.
 The [platform checks](tests/harness.spec.mjs) cover storage, the connection, the gate, the worker and
 the guest page. The [shell checks](tests/demo.spec.mjs) cover everything around the features.
+The [transcripts](tests/web-transcripts.spec.mjs) run in the released client with the fake server, because the
+real one has none without a transcriber.
 The released client runs with the real server and Postgres: a [stage](tests/real/stage.mjs) puts HTTPS, a
 mail relay and an identity provider around them, and can cut the connection or end a stream.
 `rust-web.yml` fails when any check fails in any browser.

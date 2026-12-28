@@ -1,7 +1,8 @@
 import { defineConfig, devices } from "@playwright/test";
 
-// CLIENT is the build in dist/ and the checks for it: harness or demo. The
-// released client runs with the real server: see real/.
+// CLIENT is the build in dist/ and the checks for it: harness, demo or web. The last
+// one is the released client, for what the real server can't show in a test. Everything
+// else about it runs with that server: see real/.
 
 const desktop = { width: 1280, height: 800 };
 const projects = (name, use) => [

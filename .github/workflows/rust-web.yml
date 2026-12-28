@@ -144,6 +144,7 @@ jobs:
           list() { (cd "$1" && "$OLDPWD/node_modules/.bin/playwright" test --list --reporter=list) || status=1; }
           CLIENT=harness list tests
           CLIENT=demo list tests
+          CLIENT=web list tests
           list tests/real
           list trial/tests
           exit "$status"
@@ -341,7 +342,7 @@ jobs:
           if [[ $BROWSER != firefox ]]; then projects+=(--project "$BROWSER-phone"); fi
           if [[ $BROWSER == chromium ]]; then projects+=(--project chromium-full); fi
           status=0
-          for client in harness demo; do
+          for client in harness demo web; do
             CLIENT=$client ../node_modules/.bin/playwright test "${projects[@]}" || status=1
           done
           exit $status

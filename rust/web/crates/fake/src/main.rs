@@ -297,6 +297,27 @@ async fn sync(State(shared): App, headers: HeaderMap, ws: WebSocketUpgrade) -> R
     })
 }
 
+/// Routes that take a secret, and so are no commands. A test answers them by the name
+/// `transcription.<name>`.
+async fn transcription(
+    State(shared): App,
+    UrlPath(name): UrlPath<String>,
+    headers: HeaderMap,
+    Json(args): Json<Value>,
+) -> Response {
+    if !signed_in(&shared, &headers) {
+        return sign_in_first();
+    }
+    let mut world = shared.world();
+    let name = format!("transcription.{name}");
+    world.log.push(json!({"route": name, "args": args}));
+    match world.script.answer(&name) {
+        Some(Ok(output)) => Json(output).into_response(),
+        Some(Err(failure)) => (StatusCode::BAD_REQUEST, Json(failure)).into_response(),
+        None => refuse(StatusCode::NOT_FOUND, Code::NotFound, "Nothing here."),
+    }
+}
+
 async fn transcribe(State(shared): App, ws: WebSocketUpgrade) -> Response {
     ws.on_upgrade(move |socket| transcriber::serve(socket, shared))
 }
@@ -651,6 +672,7 @@ async fn main() {
         .route(&format!("{QUERY}/{{name}}"), post(query))
         .route(SYNC, get(sync))
         .route("/v2/guest/{name}", post(guest))
+        .route("/v2/transcription/{name}", post(transcription))
         .route(aulora_api::transcripts::SOCKET, get(transcribe))
         .route("/test/evaluate.js", get(evaluate))
         .route("/test/{name}", post(control))
