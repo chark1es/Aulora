@@ -11,6 +11,7 @@ mod paper;
 mod parts;
 mod ring;
 mod row;
+mod stage;
 mod talk;
 
 use std::rc::Rc;
@@ -29,6 +30,7 @@ const CLIPBOARD_SERVICE: &str = "clipboard";
 
 pub use paper::At;
 pub use ring::{Card, spoken as ringing_spoken};
+pub use stage::Drawn;
 
 /// Replaces what the activity shows.
 pub fn show(env: &mut Env, host: &Host, app: &Rc<App>, view: &view::View) -> Result<()> {

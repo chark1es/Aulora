@@ -93,6 +93,12 @@ impl Meetings {
         self.planned.get(meeting).or_else(past)
     }
 
+    /// The calls of meetings that this person hosts, while they go on.
+    pub(crate) fn hosted_calls(&self) -> Vec<Id> {
+        let hosted = self.planned.all().iter().filter(|one| one.hosts);
+        hosted.filter_map(|one| one.call.clone()).collect()
+    }
+
     /// Whether someone waits at this door on this device.
     pub fn waits(&self, meeting: &Id) -> bool {
         self.waits.contains(meeting)
@@ -148,8 +154,7 @@ impl Meetings {
     /// Nothing may stay, here or on the device.
     pub(crate) fn close(&mut self, ctx: &mut Ctx<'_>) {
         if let Some(reader) = self.reader.take() {
-            let dos = ctx.accounts.unfollow(ctx.number, reader, ctx.now);
-            ctx.step.dos.extend(dos);
+            ctx.unfollow(reader);
         }
         *self = Self::default();
         ctx.step.jobs.push(Job::write(CACHE, String::new()));

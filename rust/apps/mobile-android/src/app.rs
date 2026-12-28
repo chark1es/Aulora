@@ -17,6 +17,8 @@ use std::{
 
 use aulora_account::{Chance, Do, Now, thread::Net};
 use aulora_api::{Id, attachments::Variant, identity::Device, notifications::PushTarget};
+use aulora_calls::MakeHosts;
+use aulora_media::{engine::TileKey, video::Planes};
 use aulora_screens::{
     Client, TURN,
     calling::{Act, Call, Output, Sound},
@@ -45,7 +47,8 @@ use crate::{
     files::{Chosen, Done, Files, Held, Saving},
     net::{self, PhoneKeys},
     notices::{self, Heard, Touch},
-    sounds, ui,
+    sounds,
+    ui::{self, Drawn},
 };
 
 /// What a server's minimum is compared with. Packages name the version of their release when
@@ -100,6 +103,11 @@ pub struct App {
     /// Where someone picks files for, while they are in another app, and where the camera app
     /// writes a photo if they take one instead.
     picking: RefCell<Option<(Room, Option<PathBuf>)>>,
+    /// The pictures of others in a call. They outlive the views, which Android makes anew when
+    /// someone turns the phone.
+    stage: RefCell<Vec<Rc<Drawn>>>,
+    /// How many there have been.
+    tiles: Cell<jlong>,
     /// Whose profile someone picks a picture for.
     portrait: Cell<Option<u64>>,
     /// What another app shares, until someone has chosen where it goes.
@@ -249,11 +257,12 @@ pub fn start(env: &mut Env, context: &Context) -> Result<Rc<App>> {
     }
     if let Some(own) = folder.as_deref().and_then(installation) {
         let wake = net::waker(env, net::CALLS)?;
-        // This build has no engine, and whoever joins is told. It comes with LiveKit, in a build
-        // of its own.
-        client.with_calls(own, None, move || {
+        client.with_calls(own, engine(env, context), move || {
             wake();
         });
+        if cfg!(feature = "calls") {
+            client.with_camera();
+        }
     }
     let own = notices::Files::new(folder.as_deref());
     client.use_notices(own.kept().as_deref(), notices::zone(env, unix())?);
@@ -265,6 +274,8 @@ pub fn start(env: &mut Env, context: &Context) -> Result<Rc<App>> {
         files,
         pictures: RefCell::default(),
         picking: RefCell::new(None),
+        stage: RefCell::default(),
+        tiles: Cell::new(0),
         portrait: Cell::new(None),
         shared: RefCell::default(),
         photos: photo_folder(env, &context),
@@ -298,6 +309,57 @@ fn private_folder(env: &mut Env, context: &Context) -> Option<PathBuf> {
         env.exception_clear();
     }
     path.ok().map(PathBuf::from)
+}
+
+/// Gives the engine its way to LiveKit and to the phone's sound. A build without it says that it
+/// can't make calls, and so does a phone on which libwebrtc can't start.
+#[cfg(all(feature = "calls", target_os = "android"))]
+fn engine(env: &mut Env, context: &Context) -> Option<MakeHosts> {
+    use std::sync::Arc;
+
+    use aulora_media::{
+        livekit::trust::trust,
+        phone::{Devices, hosts_with},
+    };
+
+    use crate::camera::{self, Cameras};
+
+    let started = context.get_application_context(env).and_then(|app| {
+        let vm = env.get_java_vm()?.get_raw();
+        // SAFETY: the VM lives as long as the process, and the context as long as this call,
+        // in which libwebrtc makes a reference of its own. This is the main thread, on which it
+        // finds its Java classes.
+        Ok(unsafe {
+            webrtc_sys::android::ffi::init_android_context(vm.cast(), app.as_raw() as usize)
+        })
+    });
+    if started.is_err() {
+        env.exception_clear();
+    }
+    let has_display = context
+        .get_application_context(env)
+        .and_then(|app| camera::begin(env, &app));
+    if has_display.is_err() {
+        // Then a picture stands as if the phone were upright.
+        env.exception_clear();
+    }
+    // LiveKit's SDK finds no certificate authorities on Android.
+    if !trust(net::AndroidTrust::for_calls) {
+        return None;
+    }
+    let hosts: MakeHosts = Box::new(|control| {
+        let devices = Devices {
+            camera: Some(Arc::new(Cameras)),
+            share: None,
+        };
+        hosts_with(control, devices)
+    });
+    started.unwrap_or(false).then_some(hosts)
+}
+
+#[cfg(not(all(feature = "calls", target_os = "android")))]
+fn engine(_: &mut Env, _: &Context) -> Option<MakeHosts> {
+    None
 }
 
 /// Nothing if there is no such file. One that can't be read isn't the same: then it's empty.
@@ -546,7 +608,8 @@ impl App {
                 | Hint::Save { .. }
                 | Hint::Shared(_)
                 | Hint::Tick
-                | Hint::Microphone => {
+                | Hint::Microphone
+                | Hint::Camera => {
                     after.push(hint);
                 }
                 Hint::Cue(cue, volume) => sounds::cue(cue, volume),
@@ -561,6 +624,10 @@ impl App {
         } else {
             ui::show(env, &window.host, self, &view)?;
             window.card.is_gone();
+        }
+        if !view.shape.call && !self.stage.borrow().is_empty() {
+            // Nobody sees them any more.
+            self.see(&[]);
         }
         // The call has all of that on its own screen.
         let call = self.call().filter(|_| !view.shape.call);
@@ -614,6 +681,10 @@ impl App {
                 }
                 Hint::Microphone => {
                     call::ask_for_microphone(env, self, activity)?;
+                    continue;
+                }
+                Hint::Camera => {
+                    call::ask_for_camera(env, self, activity)?;
                     continue;
                 }
                 Hint::Save {
@@ -680,16 +751,32 @@ impl App {
         let Some(window) = self.newest() else {
             return Ok(());
         };
+        self.picking.replace(Some((room.clone(), None)));
         let activity = &window.host.activity;
+        if !call::can_take_photo(env, activity)? && call::ask_for_photo(env, activity)? {
+            return Ok(());
+        }
+        self.attach_now(env)
+    }
+
+    /// The same, once it is known whether someone can take a photo.
+    pub fn attach_now(self: &Rc<Self>, env: &mut Env) -> Result<()> {
+        // Nobody waits for it if the process ended meanwhile.
+        let (Some(window), Some((room, _))) = (self.newest(), self.picking.take()) else {
+            return Ok(());
+        };
+        let activity = &window.host.activity;
+        let can = call::can_take_photo(env, activity)?;
         // Without a place for a photo there are still the files.
-        let photo = self.photos.as_ref().and_then(|folder| {
+        let photo = self.photos.as_ref().filter(|_| can).and_then(|folder| {
             let name = random::<16>()?.map(|byte| format!("{byte:02x}")).concat();
             Some(folder.join(name))
         });
         if pick(env, activity, photo.as_deref()).is_ok() {
-            self.picking.replace(Some((room.clone(), photo)));
+            let account = room.account;
+            self.picking.replace(Some((room, photo)));
             // The server says how large a file can be, while someone chooses.
-            return self.run(env, |client, now| client.choosing(room.account, now));
+            return self.run(env, |client, now| client.choosing(account, now));
         }
         env.exception_clear();
         self.run(env, |client, _| {
@@ -927,6 +1014,39 @@ impl App {
         self.client.borrow().call()
     }
 
+    /// These pictures of the call are on the screen now, in these sizes in pixels.
+    pub fn see(&self, wanted: &[(TileKey, (u32, u32))]) {
+        let all = self.stage.borrow().clone();
+        self.client.borrow_mut().see(wanted, |tile| {
+            match all.iter().find(|drawn| drawn.tile == *tile) {
+                Some(drawn) => drawn.sink(),
+                None => Box::new(|_: Planes<'_>| {}),
+            }
+        });
+        self.stage
+            .borrow_mut()
+            .retain(|drawn| wanted.iter().any(|(tile, _)| *tile == drawn.tile));
+    }
+
+    /// What draws the pictures of this tile, which may be there from an earlier view.
+    pub fn draws(&self, env: &mut Env, tile: &TileKey) -> Result<Rc<Drawn>> {
+        let mut stage = self.stage.borrow_mut();
+        if let Some(drawn) = stage.iter().find(|drawn| drawn.tile == *tile) {
+            return Ok(drawn.clone());
+        }
+        let last = self.tiles.get() + 1;
+        self.tiles.set(last);
+        let drawn = Rc::new(Drawn::new(env, last, tile.clone())?);
+        stage.push(drawn.clone());
+        Ok(drawn)
+    }
+
+    /// The same by its number.
+    pub fn drawn(&self, number: jlong) -> Option<Rc<Drawn>> {
+        let stage = self.stage.borrow();
+        stage.iter().find(|drawn| drawn.number == number).cloned()
+    }
+
     /// The activity that is there, if there is one.
     pub fn front(&self) -> Option<Rc<Host>> {
         self.newest().map(|window| window.host.clone())
@@ -998,6 +1118,10 @@ impl App {
 
     pub fn microphone(self: &Rc<Self>, env: &mut Env, allowed: bool) -> Result<()> {
         self.run(env, |client, now| client.microphone(allowed, now))
+    }
+
+    pub fn camera(self: &Rc<Self>, env: &mut Env, allowed: bool) -> Result<()> {
+        self.run(env, |client, now| client.camera(allowed, now))
     }
 
     /// Whether the sentences about a transcript can be read now. Nothing is drawn, because that

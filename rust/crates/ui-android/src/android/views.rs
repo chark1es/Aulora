@@ -91,6 +91,10 @@ bind! { FrameLayout => "android.widget.FrameLayout",
 bind! { FrameLayoutParams => "android.widget.FrameLayout$LayoutParams",
     is_instance_of = { LayoutParams },
     constructors { fn new(width: jint, height: jint, gravity: jint) },
+    methods {
+        fn set_margin_start(space: jint),
+        fn set_margins(left: jint, top: jint, right: jint, bottom: jint),
+    },
 }
 bind! { LinearLayout => "android.widget.LinearLayout",
     is_instance_of = { ViewGroup, View },

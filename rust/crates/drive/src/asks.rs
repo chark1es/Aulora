@@ -5,10 +5,9 @@ use aulora_api::{
     connections::{Connections, Disconnect},
     files::{
         Action, AddGoogle, Conflicts, Content, CopyGoogle, Create, Decide, Delete, Edit,
-        EditGoogle, GetGoogleFiles, GetLink, GetNotices, GetPageText, GetPages, GetPicked,
-        GetTerms, History, Import, Link, List, Move, New, Open, OpenGoogle, PreviewDisconnect,
-        ReadGoogle, RefreshCopy, RemoveGoogle, Rename, Resolve, Restore, Save, Search, Share,
-        Undelete, View,
+        EditGoogle, GetGoogleFiles, GetLink, GetNotices, GetPicked, GetTerms, History, Import,
+        Link, List, Move, New, Open, OpenGoogle, PreviewDisconnect, ReadGoogle, RefreshCopy,
+        RemoveGoogle, Rename, Resolve, Restore, Save, Search, Share, Undelete, View,
     },
 };
 use aulora_api_client::sign_in::Request;
@@ -96,7 +95,7 @@ macro_rules! orders {
 }
 
 orders! {
-    AddGoogle, CopyGoogle, Create, Decide, Edit, EditGoogle, GetLink, GetPageText, GetPages,
+    AddGoogle, CopyGoogle, Create, Decide, Edit, EditGoogle, GetLink,
     GetPicked, Import, Link, New, OpenGoogle, ReadGoogle, RefreshCopy, Resolve, Restore, Save,
     View,
 }

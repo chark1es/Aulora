@@ -854,6 +854,7 @@ dependencies = [
  "aulora-account",
  "aulora-api",
  "aulora-api-client",
+ "aulora-client-calls",
  "aulora-client-chat",
  "aulora-client-connections",
  "aulora-storage",
@@ -927,6 +928,7 @@ dependencies = [
  "aulora-from-1x",
  "aulora-local-files",
  "aulora-media",
+ "aulora-pdf-view",
  "aulora-people",
  "aulora-player",
  "aulora-preferences",
@@ -1053,6 +1055,7 @@ dependencies = [
  "aulora-drive",
  "aulora-feature",
  "aulora-local-files",
+ "aulora-pdf-view",
  "aulora-tokens",
  "aulora-ui-gpui",
  "aulora-workspace",
@@ -1211,6 +1214,7 @@ dependencies = [
 name = "aulora-media"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "block2 0.6.2",
  "cpal",
  "dispatch2",
@@ -1220,6 +1224,7 @@ dependencies = [
  "libpulse-simple-binding",
  "libwebrtc",
  "livekit",
+ "livekit-net",
  "livekit-signaling",
  "log",
  "nnnoiseless",
@@ -1232,6 +1237,7 @@ dependencies = [
  "objc2-core-video",
  "objc2-foundation 0.3.2",
  "objc2-screen-capture-kit",
+ "reqwest",
  "rtrb",
  "rustls",
  "serde",
@@ -1252,6 +1258,7 @@ dependencies = [
  "aulora-api",
  "aulora-api-client",
  "aulora-bridge-generator",
+ "aulora-calls",
  "aulora-chat",
  "aulora-client-notices",
  "aulora-media",
@@ -1261,8 +1268,10 @@ dependencies = [
  "aulora-ui-android",
  "getrandom 0.3.4",
  "jni 0.22.5",
+ "ndk-sys",
  "rustls",
  "serde_json",
+ "webrtc-sys",
  "zeroize",
 ]
 
@@ -1367,6 +1376,21 @@ dependencies = [
  "serde",
  "serde_json",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "aulora-pdf-view"
+version = "0.1.0"
+dependencies = [
+ "aulora-api",
+ "aulora-api-client",
+ "aulora-client-files",
+ "aulora-feature",
+ "aulora-local-files",
+ "aulora-ui-gpui",
+ "gpui",
+ "image",
+ "serde_json",
 ]
 
 [[package]]
@@ -1563,8 +1587,10 @@ version = "0.1.0"
 dependencies = [
  "aulora-account",
  "aulora-api",
+ "aulora-client-calls",
  "aulora-client-chat",
  "aulora-client-connections",
+ "aulora-client-files",
  "aulora-connections",
  "aulora-feature",
  "aulora-storage",
