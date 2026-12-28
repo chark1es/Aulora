@@ -116,7 +116,7 @@ test.beforeEach(async ({ server }) => {
 const seated = (generation = 7) => [person("mira", 1), eli(generation)];
 
 /** Opens the voice channel with Mira in it. */
-async function arrive(page, server, rust) {
+async function arrive(page, server, rust, site = "/") {
   const calls = new Calls(server, rust);
   await calls.list(calls.call([person("mira", 1)]));
   for (const name of ["calls.set_media", "calls.stay", "calls.report"]) {
@@ -136,7 +136,7 @@ async function arrive(page, server, rust) {
       rights: everything,
     },
   });
-  await start(page, "/chat/porch");
+  await start(page, `${site}chat/porch`);
   await expect(strip(page)).toBeVisible();
   return calls;
 }
@@ -1398,6 +1398,62 @@ test("the network is offered with its licence, and takes the browser's place", a
     enhancedNoiseSuppression: false,
     voiceIsolation: false,
   });
+});
+
+test("a new version waits for the end of the call", async ({ page, server, rust, browserName }) => {
+  test.skip(
+    browserName !== "chromium",
+    "It needs a worker and a Secure cookie on plain localhost together.",
+  );
+  const site = "http://localhost:38300/";
+  await start(page, site);
+  await expect.poll(() => page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
+  const calls = await arrive(page, server, rust, site);
+  await join(page, calls);
+  let loads = 0;
+  page.on("load", () => (loads += 1));
+  await server("release");
+  await page.evaluate(async () => (await navigator.serviceWorker.ready).update());
+  await expect(page.getByText(/A new version is ready/)).toBeVisible();
+  // There is no button that would end the call.
+  await expect(button(page, "Reload")).toHaveCount(0);
+  await button(page, "Reload after the call").click();
+  await expect(page.getByText("Aulora reloads once your call has ended.")).toBeVisible();
+  // Another line in the same call isn't its end.
+  await calls.says(0, "resuming");
+  await calls.says(0, "connected");
+  await page.waitForTimeout(1_500);
+  expect(loads).toBe(0);
+  await expect(bar(page)).toContainText("Porch");
+  const loaded = page.waitForEvent("load");
+  await button(bar(page), "Leave").click();
+  await loaded;
+  await expect(strip(page)).toBeVisible();
+  await expect(page.getByText(/A new version is ready|Aulora reloads/)).toHaveCount(0);
+});
+
+test("a new version that nobody asked for waits after the call too", async ({
+  page,
+  server,
+  rust,
+  browserName,
+}) => {
+  test.skip(browserName !== "chromium", "As above.");
+  const site = "http://localhost:38300/";
+  await start(page, site);
+  await expect.poll(() => page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
+  const calls = await arrive(page, server, rust, site);
+  await join(page, calls);
+  await server("release");
+  await page.evaluate(async () => (await navigator.serviceWorker.ready).update());
+  await expect(button(page, "Reload after the call")).toBeVisible();
+  let loads = 0;
+  page.on("load", () => (loads += 1));
+  await button(bar(page), "Leave").click();
+  await expect(bar(page)).toHaveCount(0);
+  // Only a click brings it, as without a call.
+  await expect(button(page, "Reload")).toBeVisible();
+  expect(loads).toBe(0);
 });
 
 test("signing out ends the call", async ({ page, server, rust }) => {

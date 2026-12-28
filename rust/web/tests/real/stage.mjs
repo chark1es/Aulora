@@ -19,6 +19,8 @@ const onlyCheck = args[0] === "--check";
 const [dist, certificate, key, binary] = onlyCheck ? [, , , args[1]] : args;
 const SITE = "https://localhost:38443";
 const SERVER = { host: "127.0.0.1", port: 38200 };
+/** livekit.sh starts it. */
+const LIVEKIT = { host: "127.0.0.1", port: 7880 };
 const PROVIDER = "http://localhost:38400";
 const MAIL = 38025;
 const FILES = 38390;
@@ -51,6 +53,8 @@ let server;
 /** The tests send more than a person does, so the limit is only there for one
  * that is about it. */
 let limited = false;
+/** Whether the server knows of LiveKit. Most tests are about one without calls. */
+let calls = false;
 function launch() {
   const own = spawn(binary, [], {
     stdio: ["ignore", "inherit", "inherit"],
@@ -78,6 +82,12 @@ function launch() {
       OIDC_CLIENT_ID: "aulora",
       OIDC_CLIENT_SECRET: "fixture-secret",
       ...(limited ? {} : { SEND_RATE_LIMIT: "100000" }),
+      // The key is the public test value of tests/call/livekit.yaml.
+      ...(calls && {
+        LIVEKIT_API_URL: `http://${LIVEKIT.host}:${LIVEKIT.port}`,
+        LIVEKIT_API_KEY: "fixture",
+        LIVEKIT_API_SECRET: "fixture-for-tests-only-0123456789",
+      }),
     },
   });
   own.on("exit", (code) => {
@@ -92,6 +102,15 @@ launch();
 async function limit(real) {
   if (limited === real) return;
   limited = real;
+  await relaunch();
+}
+/** The same with or without calls. */
+async function connect(on) {
+  if (calls === on) return;
+  calls = on;
+  await relaunch();
+}
+async function relaunch() {
   const old = server;
   const ended = new Promise((done) => old.once("exit", done));
   server = null;
@@ -319,6 +338,20 @@ const later = (go) => (slow ? setTimeout(go, slow) : go());
 /** What pages asked for since a test looked last, also in an outage. */
 let asked = [];
 const sockets = new Set();
+/** The lines to LiveKit, with whose they are, and who gets none now. */
+const lines = new Map();
+let out = null;
+/** The way to LiveKit, as the installer's proxy has it. */
+const toCalls = (request) => request.url.startsWith("/livekit/") && request.url.slice("/livekit".length);
+/** Whose grant it is. The seat is behind the `#`. */
+function whose(request) {
+  const grant = new URL(request.url, SITE).searchParams.get("access_token") ?? "";
+  try {
+    return JSON.parse(Buffer.from(grant.split(".")[1], "base64url").toString()).sub.split("#")[0];
+  } catch {
+    return "";
+  }
+}
 
 function file(path, response) {
   const wanted = normalize(join(dist, decodeURIComponent(path)));
@@ -337,6 +370,18 @@ function file(path, response) {
   const group = headers[name.startsWith("assets/") ? "assets/" : name] ?? {};
   response.writeHead(200, { ...group, "content-type": kinds[extname(found)] ?? "text/plain" });
   return response.end(readFileSync(found));
+}
+
+/** The engine asks LiveKit why a line didn't open. */
+function ask(request, response) {
+  if (outage === "all" || whose(request) === out) return request.socket.destroy();
+  const { method, headers } = request;
+  const onward = http.request({ ...LIVEKIT, method, path: toCalls(request), headers }, (answer) => {
+    response.writeHead(answer.statusCode, answer.headers);
+    answer.pipe(response);
+  });
+  onward.on("error", () => response.writeHead(502).end());
+  return request.pipe(onward);
 }
 
 function pass(request, response) {
@@ -398,6 +443,12 @@ async function control(name, request, response) {
   }
   if (name === "slow") slow = args.ms ?? 0;
   if (name === "limit") await limit(args.on);
+  if (name === "calls") await connect(args.on);
+  // Somebody's lines to LiveKit end, and new ones don't get through while they are out.
+  if (name === "drop") {
+    out = args.user ?? null;
+    for (const [line, user] of lines) if (user === out) line.destroy();
+  }
   if (name === "asked") {
     const list = asked;
     asked = [];
@@ -418,21 +469,32 @@ const front = https.createServer(
   (request, response) => {
     const { pathname } = new URL(request.url, SITE);
     if (pathname.startsWith("/test/")) return control(pathname.slice(6), request, response);
+    if (toCalls(request)) return ask(request, response);
     const answer = () => (served(pathname) ? pass(request, response) : file(pathname, response));
     // The tests' own requests don't say what kind they are, and are never slow.
     return request.headers["sec-fetch-mode"] ? later(answer) : answer();
   },
 );
 front.on("upgrade", (request, socket, head) => {
-  asked.push(request.url);
-  if (outage) return socket.destroy();
-  const onward = net.connect(SERVER.port, SERVER.host, () => {
-    const lines = [`GET ${request.url} HTTP/1.1`, `x-forwarded-for: ${somewhere()}`];
+  const path = toCalls(request);
+  const user = path && whose(request);
+  // Its address has the grant in it, which is no question of a page.
+  if (!path) asked.push(request.url);
+  if (outage || (path && user === out)) return socket.destroy();
+  const { host, port } = path ? LIVEKIT : SERVER;
+  const onward = net.connect(port, host, () => {
+    const said = [`GET ${path || request.url} HTTP/1.1`, `x-forwarded-for: ${somewhere()}`];
     for (let i = 0; i < request.rawHeaders.length; i += 2) {
-      lines.push(`${request.rawHeaders[i]}: ${request.rawHeaders[i + 1]}`);
+      said.push(`${request.rawHeaders[i]}: ${request.rawHeaders[i + 1]}`);
     }
-    onward.write(`${lines.join("\r\n")}\r\n\r\n`);
+    onward.write(`${said.join("\r\n")}\r\n\r\n`);
     onward.write(head);
+    if (path) {
+      lines.set(socket, user);
+      socket.pipe(onward);
+      onward.pipe(socket);
+      return;
+    }
     socket.on("data", (data) => {
       // All of them are as late as each other, so they stay in order.
       if (!mute) later(() => onward.write(data));
@@ -442,6 +504,7 @@ front.on("upgrade", (request, socket, head) => {
   });
   const end = () => {
     sockets.delete(socket);
+    lines.delete(socket);
     socket.destroy();
     onward.destroy();
   };

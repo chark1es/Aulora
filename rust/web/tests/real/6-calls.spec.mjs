@@ -1,5 +1,4 @@
-// Calls with the real server. It has no LiveKit here. With one, they are tried in
-// tests/call and in the server's own tests.
+// Calls with the real server, as long as it knows of no LiveKit. 21-call.spec.mjs has one.
 import { expect, test } from "./people.mjs";
 
 test("a server without LiveKit says that it has no calls", async ({ owner, member }) => {

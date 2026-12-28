@@ -497,6 +497,7 @@ fn notices(shell: Shell) -> impl IntoView {
         }
     });
     let update = shell.worker().update_ready();
+    let wanted = move || shell.worker().is_wanted();
     let unshown = shell.worker().unshown();
     let storage = shell.storage();
     let saving = shell.saving();
@@ -540,13 +541,18 @@ fn notices(shell: Shell) -> impl IntoView {
                     </button>
                 </p>
             </Show>
-            <Show when=move || update.get()>
+            <Show when=move || update.get() && !wanted()>
                 <p class="notice">
                     "A new version is ready. "
                     <button class="button" type="button" on:click=move |_| shell.worker().update()>
-                        "Reload"
+                        {move || {
+                            if shell.worker().is_held() { "Reload after the call" } else { "Reload" }
+                        }}
                     </button>
                 </p>
+            </Show>
+            <Show when=wanted>
+                <p class="notice">"Aulora reloads once your call has ended."</p>
             </Show>
         </div>
     }
