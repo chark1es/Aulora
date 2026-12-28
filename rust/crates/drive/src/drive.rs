@@ -361,7 +361,7 @@ impl Drive {
         let (act, known) = (self.hub.number(), known.as_ref());
         let refused = Changes::refusal(&self.hub, known, &change).is_some();
         if change.opens(known) && !refused {
-            self.passings.look(&mut self.hub, act, file, change);
+            self.passings.look(&mut self.hub, act, file, known, change);
         } else {
             self.changes.start(&mut self.hub, act, file, known, change);
         }

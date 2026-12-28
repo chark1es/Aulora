@@ -1,4 +1,4 @@
-//! Pictures that are here already, before somebody new can read them. The server looks at the
+//! Pictures, films and the like that are here already, before somebody new can read them. The server looks at the
 //! file first. If any version of it says where it was taken, or could, the person is asked, and
 //! until they have answered nothing changes. What is asked, `aulora-client-files` says.
 
@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use aulora_api::{
     Failure, Id,
-    files::{CopyClean, File, FilePlace, GetTells, Told},
+    files::{CopyClean, File, FilePlace, Format, GetTells, Told},
 };
 use aulora_client_files::{
     conflict::name_beside,
@@ -21,11 +21,13 @@ use crate::{
     words::refusal,
 };
 
-const UNSEEN: &str = "Nothing was shared, because nobody could look at this picture.";
+const UNSEEN: &str = "Nothing was shared, because nobody could look at this file.";
 const NO_NAME: &str = "Give the file a name first.";
 
 pub(crate) struct Passing {
     pub file: Id,
+    /// As far as this device knows it.
+    format: Format,
     pub change: Change,
     /// Nothing while the server looks.
     told: Option<Told>,
@@ -94,12 +96,22 @@ impl Passings {
     }
 
     pub fn asks(&self, act: u64) -> Option<Ask> {
-        ask(self.all.get(&act)?.told.as_ref()?)
+        let passing = self.all.get(&act)?;
+        ask(passing.told.as_ref()?, passing.format)
     }
 
-    pub fn look(&mut self, hub: &mut Hub, act: u64, file: &Id, change: Change) {
+    /// `known` is the file, if this device knows it.
+    pub fn look(
+        &mut self,
+        hub: &mut Hub,
+        act: u64,
+        file: &Id,
+        known: Option<&File>,
+        change: Change,
+    ) {
         let passing = Passing {
             file: file.clone(),
+            format: known.map_or(Format::Other, |known| known.format),
             change,
             told: None,
         };
@@ -128,7 +140,7 @@ impl Passings {
         let passing = self.all.get_mut(&act)?;
         match answer {
             Ok(told) if is_old(&told, newest) => self.again(hub, act),
-            Ok(told) if ask(&told).is_some() => {
+            Ok(told) if ask(&told, passing.format).is_some() => {
                 passing.told = Some(told);
                 hub.say(Say::Asks(act));
             }

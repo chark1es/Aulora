@@ -45,6 +45,8 @@ pub enum Why {
     /// This client has no editor.
     Elsewhere,
     NoPages,
+    /// Nothing here can show such a file.
+    NoPreview,
 }
 
 impl Why {
@@ -54,6 +56,7 @@ impl Why {
             Self::Server(why) => why,
             Self::Elsewhere => "You can change this file in the desktop app.",
             Self::NoPages => "Pages can't be shown here. Save the file to open it.",
+            Self::NoPreview => "Files of this kind have no preview. Save it to open it.",
         }
     }
 }
@@ -93,6 +96,7 @@ fn viewer(format: Format, name: &str, can: Can) -> Viewer {
             TextKind::Csv => Viewer::Grid,
             other => Viewer::Text(other),
         },
+        Format::Film | Format::Sound | Format::Other => Viewer::Nothing,
     }
 }
 
@@ -120,7 +124,10 @@ pub fn shown(opened: &Opened, user: &aulora_api::Id, can: Can) -> Shown {
     let edit = allowed && can.edit && viewer != Viewer::Nothing;
     let why = match (viewer, edit) {
         (_, true) => None,
-        (Viewer::Nothing, _) if opened.way != Way::Unsupported => Some(Why::NoPages),
+        (Viewer::Nothing, _) if opened.way != Way::Unsupported => Some(match file.format {
+            Format::Pdf => Why::NoPages,
+            _ => Why::NoPreview,
+        }),
         // What the server says goes before what this client can't.
         (_, false) if !allowed => server().or(Some(Why::Refused(Refusal::ReadOnly))),
         (_, false) => Some(Why::Elsewhere),
@@ -236,6 +243,14 @@ mod tests {
             (Viewer::Nothing, Some(Why::NoPages))
         );
         assert!(found.bytes);
+        // One that only a newer server knows more of.
+        let other = opened("a.blend", Format::Other);
+        let found = of(&other, DESKTOP);
+        assert_eq!(
+            (found.viewer, found.why),
+            (Viewer::Nothing, Some(Why::NoPreview))
+        );
+        assert!(found.bytes && !found.edit);
         let mut lost = opened("a.docx", Format::Docx);
         (lost.file.lost, lost.url, lost.way) = (true, None, Way::Unsupported);
         let found = of(&lost, DESKTOP);

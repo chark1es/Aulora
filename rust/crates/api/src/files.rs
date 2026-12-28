@@ -56,6 +56,14 @@ pub enum Format {
     Webp,
     /// Any UTF-8: plain text, Markdown, CSV or code. The name's ending says which.
     Text,
+    /// One that a player can begin with, by its bytes. The download says which kind.
+    Film,
+    /// The same.
+    Sound,
+    /// Everything else, and whatever a newer server knows more of. It has no preview. **Never open
+    /// it by itself:** a client offers to save it, with the same words as for any other file.
+    #[serde(other)]
+    Other,
 }
 
 /// Where a file belongs. In a channel, whoever sees the channel reads it, and whoever
@@ -611,8 +619,8 @@ pub enum PickedUse {
 }
 
 /// Copies a file that was picked in Drive into a new file here, with the name that it has
-/// there. Afterwards the two have nothing to do with each other. What isn't text, a
-/// picture, an Office file or a PDF is refused.
+/// there. Afterwards the two have nothing to do with each other. Every kind of file can be
+/// copied, except for Google's own.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Import {
@@ -1186,6 +1194,28 @@ mod tests {
             }
         ));
         assert_eq!(Save::PATH, "/v2/files/save");
+    }
+
+    #[test]
+    fn a_format_that_nobody_knows_yet_is_another_file() {
+        for (wire, format) in [
+            ("film", Format::Film),
+            ("text", Format::Text),
+            ("other", Format::Other),
+            ("hologram", Format::Other),
+        ] {
+            assert_eq!(
+                serde_json::from_value::<Format>(json!(wire)).unwrap(),
+                format
+            );
+        }
+        // One of them doesn't take the others of its list along.
+        let all: Vec<Format> = serde_json::from_value(json!(["pdf", "hologram"])).unwrap();
+        assert_eq!(all, [Format::Pdf, Format::Other]);
+        assert_eq!(
+            json!([Format::Sound, Format::Other]),
+            json!(["sound", "other"])
+        );
     }
 
     #[test]

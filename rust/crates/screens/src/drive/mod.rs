@@ -281,6 +281,9 @@ fn sort(file: &File) -> &'static str {
             TextKind::Code => "Code",
             TextKind::Text | TextKind::Markdown => "Text",
         },
+        Format::Film => "Video",
+        Format::Sound => "Sound",
+        Format::Other => "File",
     }
 }
 
@@ -296,7 +299,7 @@ fn mime(format: Format) -> Option<String> {
         Format::Jpeg => "image/jpeg",
         Format::Gif => "image/gif",
         Format::Webp => "image/webp",
-        Format::Text => return None,
+        Format::Text | Format::Film | Format::Sound | Format::Other => return None,
     };
     Some(mime.to_owned())
 }

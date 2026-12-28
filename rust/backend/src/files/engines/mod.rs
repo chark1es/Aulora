@@ -160,8 +160,14 @@ pub async fn examine_workers(state: &State) -> (WorkerHealth, String) {
 
 impl Editor for Engines {
     fn edits(&self, format: Format) -> bool {
-        // Its frames would be lost.
-        format != Format::Gif
+        match format {
+            Format::Docx | Format::Xlsx | Format::Pptx | Format::Pdf => true,
+            Format::Png | Format::Jpeg | Format::Webp | Format::Text => true,
+            // Its frames would be lost.
+            Format::Gif => false,
+            // No program on the server ever opens one of these.
+            Format::Film | Format::Sound | Format::Other => false,
+        }
     }
 
     fn view(&self, format: Format, kind: TextKind, bytes: &[u8]) -> Result<Vec<Vec<u8>>, Refusal> {
@@ -203,6 +209,9 @@ pub(super) fn blank(format: Format) -> Result<Vec<u8>, Refusal> {
         Format::Png | Format::Jpeg | Format::Gif | Format::Webp => {
             Err(Refusal::No("a picture can't be made empty".into()))
         }
+        Format::Film | Format::Sound | Format::Other => Err(Refusal::No(
+            "a file of this kind can't be made empty".into(),
+        )),
     }
 }
 

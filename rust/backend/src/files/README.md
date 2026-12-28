@@ -1,7 +1,7 @@
 # Files with a history
 
-Word, Excel, PowerPoint, PDF, pictures and text with every version they ever had, and the same files
-in Google Drive. The history is [`rust/files`](../../../files/README.md) and the sync
+Files of every kind with every version they ever had, and Office files and PDFs that are the same in
+Google Drive. The history is [`rust/files`](../../../files/README.md) and the sync
 [`rust/files/sync`](../../../files/sync/README.md). This module mounts both. The wire types and every
 address are in [`aulora_api::files`](../../../crates/api/src/files.rs).
 
@@ -16,7 +16,7 @@ address are in [`aulora_api::files`](../../../crates/api/src/files.rs).
 | [`list.rs`](list.rs), [`search.rs`](search.rs), [`stream.rs`](stream.rs) | Queries, finding by name, and live news |
 | [`native.rs`](native.rs) | Google Docs, Sheets and Slides: a list, a look, and copies |
 | [`live`](live/README.md) | Google Docs, Sheets and Slides read and edited in Google |
-| [`tells.rs`](tells.rs) | Whether a picture says where it was taken, and a copy that doesn't |
+| [`tells.rs`](tells.rs) | Whether a picture, a film or a sound says where it was taken, and a copy that doesn't |
 | [`picked.rs`](picked.rs) | What somebody picked in Drive, and copies of it |
 | [`drive.rs`](drive.rs), [`grants.rs`](grants.rs) | Google Drive, and the connection to it |
 | [`keep.rs`](keep.rs) | Retention, purging and deleted accounts |
@@ -32,6 +32,21 @@ address are in [`aulora_api::files`](../../../crates/api/src/files.rs).
 Everybody has to be a member of the workspace. A timeout leaves reading. An archived channel takes no
 changes from it. A server's owner has no way into a private file.
 
+## What a file is
+
+**The bytes decide,** and never what somebody claims or the ending of the name. A new file is kept as what the client
+takes it for if its bytes agree. Otherwise it becomes what they say: a picture, a PDF, a film or a sound, or else `other`.
+So nothing is turned away for its kind. A new version has to be of the file's kind. For `other` that is anything.
+
+| Kind | What the server does with it |
+| --- | --- |
+| Office files, PDFs, pictures, text | Shown and edited by [the engines](engines/README.md), in their own process |
+| `film`, `sound` | Handed out with the type that its first bytes name, as in messages. No program here opens it |
+| `other` | Only handed out to be saved, as `application/octet-stream`. No program here opens it, and no page shows it |
+
+Every download has `nosniff`, a policy under which no content can run anything, and the name without any other
+characters than plain ones, beside the whole one in its encoded form.
+
 ## Saving
 
 Content comes as an upload of [`attachments`](../attachments/README.md) for `Place::Own`. A `POST` then
@@ -45,9 +60,9 @@ roles, members and channels moves the one row of `file_policy` on, by triggers, 
 file's own readers moves `file_details.generation` on. A save that was allowed before then starts
 again and is checked again.
 
-At most four changes and sixteen downloads hold a whole file in memory at once. Others wait up to 30
-seconds. A file has at most 100 MB, or less if the upload limit is lower. A download checks access
-again after every MiB.
+At most four changes hold a whole file in memory at once, and sixteen downloads a part of about a MiB each. Others wait
+up to 30 seconds. A download checks access again after every MiB. A file has at most 100 MB, or less if the upload limit
+is lower: see [what it takes to raise that](../../../BACKLOG.md#larger-files-in-drive).
 
 ## Viewing and editing
 
@@ -198,7 +213,9 @@ here, the server does, so that no client has to fetch it for a question:
   open all of them. A picture that was cropped here says nothing any more, and its first version still can. Only
   people who may read the file get an answer.
 - `CopyClean` makes a new file of one version without that data. The caller has to be able to read the one and to
-  add files at the other's place. A picture that can't be cleaned for certain is refused.
+  add files at the other's place. A file that can't be cleaned for certain is refused.
+- Films and sounds are looked at too, and so is `other`, because a photo from a phone can be one, such as a HEIC. Whatever
+  can't say such things, such as an archive, brings no question.
 
 [`client-clean`](../../../crates/client-clean/README.md) does both. It is safe Rust without dependencies, reads at most
 256 KiB at once, and decodes nothing, so it runs in this process, away from the requests. At most 100 versions and
@@ -212,7 +229,8 @@ for good, what can't be detected, and that a conflicted copy can stay visible fo
 somebody who lost access. The link carries the ID of that text, and an old one is refused.
 
 What somebody picked is theirs alone. `GetPicked` asks Drive for each name and says whether the file can be
-linked, copied or neither. A pick ends after a day, and `Link` and `Import` refuse a file without one.
+linked, copied or neither. Only Office files and PDFs can be linked. Of every other kind there is only a copy, and
+`why` says so. A pick ends after a day, and `Link` and `Import` refuse a file without one.
 `Import` makes a copy that has nothing to do with Drive afterwards. A repeat of it gets the first answer, also
 if the file in Drive is another one by then. Google Docs, Sheets and Slides have [actions of their own](#google-docs-sheets-and-slides).
 
@@ -268,7 +286,7 @@ files first, and says where the next one goes on. Nothing opened is kept.
 
 ## Decisions
 
-- **The engine's tables are the server's**, in migrations 1300, 1301 and 1315, with the prefixes `file_` and
+- **The engine's tables are the server's**, in migrations 1300, 1301, 1315 and 1316, with the prefixes `file_` and
   `drive_`. Access is checked, the version written and the event sent in one transaction, foreign keys
   hold between them, and the serving role, backups and the installer need no special case.
 - **Digests are keyed.** Nobody can confirm from a copy of the database that a file is a certain known

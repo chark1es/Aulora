@@ -1361,7 +1361,7 @@ fn a_picture_that_nobody_could_look_at_stays_where_it_is() {
     let mut app = App::with_photo();
     let act = app.change("boat", open_channel());
     app.answer("GetTells", no(Code::RateLimited));
-    let why = "Nothing was shared, because nobody could look at this picture. No.";
+    let why = "Nothing was shared, because nobody could look at this file. No.";
     let result = Err(why.to_owned());
     assert!(app.says.contains(&Say::Acted { act, result }));
     assert_eq!(app.has("Move"), 0);
