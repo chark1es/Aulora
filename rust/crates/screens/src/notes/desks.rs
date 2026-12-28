@@ -701,17 +701,28 @@ impl Part for Desks {
             // The title of a note, or a name.
             both = one_line(both);
         }
+        let mut out = Outcome::default();
+        if let Paper::Note(note) = paper {
+            // Also if the word ends as it was. Nobody else gets half of one.
+            let is_half = is_composing && writes;
+            out.join(self.call(accounts, account, now, |book, now| {
+                book.composes(note, is_half, now)
+            }));
+        }
         if both == known || !writes {
-            return Outcome::default();
+            return out;
         }
         match paper {
-            Paper::Note(note) => self.call(accounts, account, now, |book, now| {
-                if field == 0 {
-                    book.typed_title(note, both, now)
-                } else {
-                    book.typed_body(note, both, now)
-                }
-            }),
+            Paper::Note(note) => {
+                out.join(self.call(accounts, account, now, |book, now| {
+                    if field == 0 {
+                        book.typed_title(note, both, now)
+                    } else {
+                        book.typed_body(note, both, now)
+                    }
+                }));
+                out
+            }
             Paper::NoteName(_) => {
                 let desk = self.desks.get_mut(&account);
                 if let Some(naming) = desk.and_then(|desk| desk.naming.as_mut()) {

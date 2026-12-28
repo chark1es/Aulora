@@ -614,6 +614,26 @@ fn a_word_that_is_being_composed_stays_in_its_field() {
 }
 
 #[test]
+fn half_a_word_leaves_the_phone_only_once_it_is_done() {
+    let a = note("a", 1, "maps");
+    let mut phone = Phone::with_notes(&[&a]);
+    phone.begin(&a);
+    let paper = paper("a");
+    let typing = |is_composing| Typing {
+        text: "maps ち".into(),
+        chosen: 6..6,
+        is_composing,
+    };
+    phone.reports(&paper, 1, typing(true));
+    phone.pass(10_000);
+    assert!(phone.left("notes.update").is_empty());
+    // It ends without another letter.
+    phone.reports(&paper, 1, typing(false));
+    phone.pass(1_500);
+    assert_eq!(phone.left("notes.update")[0]["args"]["body"], "maps ち");
+}
+
+#[test]
 fn a_field_that_was_built_anew_gets_its_text_back() {
     let a = note("a", 1, "bring maps");
     let mut phone = Phone::with_notes(&[&a]);
