@@ -1,17 +1,22 @@
 name: Rust import scale
 
-# How long the messages of a large history take to find their places, and how much
-# memory. Two sizes show whether the time grows faster than the history. It runs only
-# when that step changes, or by hand.
+# How long the messages of a large history take to be read, stored, connected and compared,
+# and how much memory and disk that needs. Two sizes show whether the time grows faster than
+# the history. It runs only when one of these steps changes, or by hand.
 on:
   pull_request:
     paths:
       - "rust/backend/src/chat/import.rs"
+      - "rust/backend/src/import/check.rs"
       - "rust/backend/src/import/run.rs"
+      - "rust/backend/src/import/source.rs"
       - "rust/backend/src/import/target.rs"
       - "rust/backend/migrations/0400_chat.sql"
       - "rust/backend/migrations/0401_message_imports.sql"
       - "rust/backend/migrations/0402_message_imports_written.sql"
+      - "rust/backend/migrations/1800_import.sql"
+      - "rust/backend/migrations/1801_import_notes_row.sql"
+      - "rust/backend/tests/import/export.rs"
       - "rust/backend/tests/import/scale.rs"
       - ".github/workflows/rust-import-scale.yml"
   workflow_dispatch:
@@ -30,7 +35,7 @@ permissions:
 jobs:
   messages:
     runs-on: ubuntu-24.04
-    timeout-minutes: 70
+    timeout-minutes: 100
     defaults:
       run:
         working-directory: rust
@@ -42,8 +47,16 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust
-          key: import-scale-v1
-      - run: cargo test --locked -p aulora-backend --test import --no-run
+          key: import-scale-v2
+      - name: Make room
+        # Five million messages need some 20 GB at once, with their export. Nothing here
+        # uses the SDKs that the machine comes with.
+        working-directory: /
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          df -h /
+      # Optimized as the real one, because this measures our own work too.
+      - run: cargo test --release --locked -p aulora-backend --test import --no-run
       - name: Start Postgres and watch its memory
         run: |
           # Docker Hub answers with an error now and then.
@@ -73,15 +86,17 @@ jobs:
           done
           EOF
           nohup bash "$RUNNER_TEMP/watch.sh" "$RUNNER_TEMP/peak" > /dev/null 2>&1 &
-      - name: Measure how the messages find their places
+      - name: Measure how the messages move
         # Less than the job has, so that the report below always gets its turn.
-        timeout-minutes: 45
+        timeout-minutes: 65
         env:
           AULORA_TEST_DATABASE_URL: postgres://postgres:fixture@127.0.0.1:55432/postgres
           AULORA_SCALE_MESSAGES: ${{ inputs.messages || '1000000,5000000' }}
+        # One after the other on one machine, because only its own times can be compared. A
+        # fault with the smaller history ends the run before the larger one begins.
         run: |
           set -o pipefail
-          cargo test --locked -p aulora-backend --test import -- --ignored --exact scale::the_time_grows_with_the_history_and_no_faster --nocapture 2>&1 | tee "$RUNNER_TEMP/scale.txt"
+          cargo test --release --locked -p aulora-backend --test import -- --ignored --exact scale::the_time_grows_with_the_history_and_no_faster --nocapture 2>&1 | tee "$RUNNER_TEMP/scale.txt"
       - name: Report, also after a failure, the limit or a cancellation
         if: always()
         run: |
@@ -93,6 +108,7 @@ jobs:
             echo "scale: Postgres needed at most $peak MiB of its own memory"
             nproc | sed 's/$/ processors/'
             free -m | sed -n 2p
+            df -h / | sed -n 2p
             echo
             echo 'Still running. A statement goes on for a while after its client is gone.'
             query "SELECT datname, backend_type, date_trunc('second', clock_timestamp() - query_start) AS since, wait_event, left(regexp_replace(query, '\s+', ' ', 'g'), 300) AS statement FROM pg_stat_activity WHERE state = 'active' AND pid <> pg_backend_pid() AND backend_type IN ('client backend', 'autovacuum worker') ORDER BY query_start"

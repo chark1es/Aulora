@@ -66,6 +66,25 @@ test.describe("without a service worker", () => {
     await expect(failed(page)).toHaveCount(0);
   });
 
+  test("a dialog that can't be loaded says so, and the next click opens it", async ({ owner }) => {
+    await stage(owner.context, "lose", { file: "part-dialogs" });
+    const page = await owner.open("/chat");
+    const list = page.getByRole("navigation", { name: "Channels" });
+    const button = list.getByRole("button", { name: "New channel" });
+    await button.click();
+    await expect(failed(page)).toBeVisible();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await stage(owner.context, "lose");
+    await button.click();
+    const name = page.getByRole("dialog").getByRole("textbox", { name: "Name" });
+    await expect(name).toBeFocused();
+    // It stays from then on, also without a connection.
+    await page.keyboard.press("Escape");
+    await stage(owner.context, "lose", { file: "part-" });
+    await button.click();
+    await expect(name).toBeFocused();
+  });
+
   test("a browser that is too old is told so", async ({ page }) => {
     await page.addInitScript(() => {
       // Safari 15 has none, and is the last one for macOS 10.15.

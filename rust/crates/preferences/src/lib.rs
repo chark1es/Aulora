@@ -40,6 +40,11 @@ impl ThemeFile {
         }
     }
 
+    /// Whether somebody has chosen one, also if it can't be read now.
+    pub fn is_saved(&self) -> bool {
+        self.dir.join("theme").exists()
+    }
+
     pub fn save(&self, theme: Theme) -> io::Result<()> {
         let name = match theme {
             Theme::Dark => "dark",
@@ -47,6 +52,32 @@ impl ThemeFile {
             Theme::System => "system",
         };
         replace(&self.dir, "theme", &format!("{name}\n"))
+    }
+}
+
+/// How this computer shows notices, as the interface hands it over. It holds nothing private.
+pub struct NoticesFile {
+    dir: PathBuf,
+}
+
+impl NoticesFile {
+    /// `None` in the same cases as [`ThemeFile::for_this_run`].
+    pub fn for_this_run() -> Option<Self> {
+        Some(Self { dir: run_dir()? })
+    }
+
+    /// For tests, which must stay out of the real config directory.
+    pub fn in_dir(dir: PathBuf) -> Self {
+        Self { dir }
+    }
+
+    /// Nothing if nothing was saved.
+    pub fn load(&self) -> io::Result<Option<String>> {
+        read(&self.dir.join("notices"), 4 * 1024)
+    }
+
+    pub fn save(&self, settings: &str) -> io::Result<()> {
+        replace(&self.dir, "notices", settings)
     }
 }
 
@@ -273,6 +304,22 @@ impl WindowFile {
         }
     }
 
+    /// Removes what was put aside, and what a crash left of a save. Call it when
+    /// something has to be gone from this computer, and never during a save.
+    pub fn clear_aside(&self) {
+        let Ok(files) = fs::read_dir(&self.dir) else {
+            return;
+        };
+        for file in files.flatten() {
+            let name = file.file_name();
+            let name = name.to_string_lossy();
+            let unfinished = name.starts_with("window.") && name.ends_with(".tmp");
+            if name == "window.old" || unfinished {
+                let _ = fs::remove_file(file.path());
+            }
+        }
+    }
+
     /// Whether the file has something that could be neither used nor put aside,
     /// so that it is left alone.
     pub fn is_kept(&self) -> bool {
@@ -447,12 +494,14 @@ pub fn run_dir() -> Option<PathBuf> {
 }
 
 /// M0a runs pass a flag, and M0b and the X11 smoke check set variables. Any
-/// argument counts, so a new diagnostic flag is isolated from the start.
+/// argument counts, so a new diagnostic flag is isolated from the start. Of the
+/// variables only these do: whoever runs a server can have its `AULORA_` settings
+/// around, and the app would keep nothing.
 fn diagnostic(arguments: usize, mut names: impl Iterator<Item = OsString>) -> bool {
     arguments > 0
         || names.any(|name| {
             let name = name.to_string_lossy();
-            name.starts_with("M0B_") || name.starts_with("AULORA_")
+            name.starts_with("M0B_") || name == "AULORA_X11_SMOKE"
         })
 }
 
@@ -837,6 +886,7 @@ mod tests {
         assert!(run(1, &["HOME"]));
         assert!(run(0, &["HOME", "M0B_ORIGIN"]));
         assert!(run(0, &["AULORA_X11_SMOKE"]));
+        assert!(!run(0, &["AULORA_SITE_URL", "AULORA_VERSION"]));
     }
 
     /// No other test here asks for the real directory.

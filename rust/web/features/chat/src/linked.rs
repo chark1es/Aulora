@@ -1,8 +1,8 @@
 //! What another feature draws under a message with a link that it knows. The chat only sees
 //! that there is one. Everything else is in a part, so the first screen stays small.
 use aulora_api::{Id, chat::Message};
-use aulora_web_shell::{Draw, Part, Shared, Shell};
-use leptos::{prelude::*, task::spawn_local};
+use aulora_web_shell::{Part, Shared, Shell, piece};
+use leptos::prelude::*;
 use std::cell::Cell;
 
 /// In the context of that part.
@@ -46,16 +46,9 @@ pub(crate) fn has_link(message: &Message) -> bool {
     text.contains("https://github.com/")
 }
 
-/// Nothing until the part is here. The message itself doesn't wait for it.
-#[component]
-pub(crate) fn Under(shell: Shell, message: RwSignal<Message>) -> impl IntoView {
+/// Drawn like attachments: by a part that the shell loads, so the first screen has no code
+/// for it.
+pub(crate) fn under(shell: Shell, message: RwSignal<Message>) -> AnyView {
     provide_context(Linked { message });
-    let draw = RwSignal::new(None::<Draw>);
-    let part = outside().cards;
-    spawn_local(async move {
-        if let Some(found) = part().await {
-            draw.try_set(Some(found));
-        }
-    });
-    move || draw.get().map(|draw| untrack(|| draw(shell, None)))
+    piece(shell, outside().cards, "github-cards")
 }

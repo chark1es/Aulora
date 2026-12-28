@@ -21,4 +21,13 @@ wasm-bindgen-futures = "0.4"
 
 [target.'cfg(target_family = "wasm")'.dependencies.web-sys]
 workspace = true
-features = ["Clipboard", "Crypto", "Location", "Navigator", "Window"]
+features = [
+    "Clipboard",
+    "Crypto",
+    "Document",
+    "Element",
+    "HtmlElement",
+    "Location",
+    "Navigator",
+    "Window",
+]

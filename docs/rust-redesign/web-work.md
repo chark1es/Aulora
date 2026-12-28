@@ -36,6 +36,10 @@ Rules without views, network or clock, for every client, in the way that `client
 | `crates/client-files` | An upload in parts with its pauses, a save that is sent again under the same ID, what each format offers, joining a view's parts |
 | `crates/client-chat` | `document` reads a longer text: headings, lists, checklists, quotes and code, by the rules of 1.x. Notes and cards use it. It returns data and never HTML |
 
+**A named link keeps its address in sight, in every client.** `[map](https://a.example)` reads as
+`map (https://a.example)`, because a name that hides where it leads is a gift for phishing. `document` does this, so no
+client may draw such a link in another way.
+
 The old crates `aulora-board` and `aulora-notes` hold sample data for the desktop shell. They aren't used here.
 
 ## Board
@@ -123,12 +127,34 @@ true, the page says that some characters can't be shown (`client_files::pages::M
 current one again. A conflict shows both versions with author and time, and points to the desktop app, which
 resolves it.
 
+**The place of a photo.** `client-clean` takes the place and other traces out of pictures, films and voices, in pieces, so
+a large film is never in memory. On messages and cards that always happens. If a file can't be cleaned for sure, the
+person decides. "My files" keep the original. When a file is added where others can open it, or a new version goes over
+such a file, one question comes for all files that were picked together, and only if one of them says something. When a
+file that is already here is moved or shared, the server looks at it and at its older versions (`GetTells`), and can
+share a clean copy (`CopyClean`). The original stays as it is, and the words say that there are two files then. That
+comes with server round 6.
+
 **5. Chat and cards** use the same uploads and the same viewer for pictures. With that, the client's oldest known gap
 closes: attachments in messages show only as a number today.
 
 **6. Drive.** Status of a link, its reasons and notices, and disconnecting. What needs a decision points to the
 desktop app. Picking a file is required too, but Google's picker is a script that our policy doesn't allow. It needs
 a page of its own, as the GitHub App's form has.
+
+**7. Writing on while a file is on its way.** In the first version a message stays in its field until its files have
+arrived, and holds up the next one. Before 2.0, after the files pages, it goes into the list at once with its own
+files, their progress and a question if there is one, and later messages go ahead of it, as in the other apps. A
+reload still loses what hasn't been uploaded, and the browser asks before that.
+
+## Emojis
+
+`client-emoji` (#248) has the list, the search, skin tones, `:codes:` and what someone used last. The web draws it:
+
+- The picker, the names and the suggestions for codes are a part of their own. It is loaded when somebody opens the
+  picker or begins a code. The menu of a message keeps six, which need no list.
+- It replaces the 24 emojis in `features/chat/src/actions.rs`. Both of its notices have to be shown in the client.
+- What this browser can't draw is left out of the picker, and never out of the reactions of others.
 
 ## Rules for all of them
 

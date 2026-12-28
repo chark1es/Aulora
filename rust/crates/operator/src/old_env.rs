@@ -5,6 +5,7 @@ use crate::{
     check,
     env_file::EnvFile,
     host::{Folder, Machine},
+    push_relay,
     settings::{
         self, CALLS, CHAT, CONNECTED, ENCRYPTION, LICENSE, MAIL, MOVE, OBJECTS, PUSH, SETTINGS,
         SIGN_IN, Setting,
@@ -71,10 +72,6 @@ const GONE: &[(&[&str], &str)] = &[
         "the relay takes the certificate in AULORA_TLS_DIR",
     ),
     (
-        &["APNS_KEY_ID", "FCM_PROJECT_ID"],
-        "this belongs to the push relay, which runs elsewhere",
-    ),
-    (
         &[
             "INVITE_RATE_LIMIT",
             "INVITE_RATE_WINDOW_MS",
@@ -117,6 +114,20 @@ fn own_transcriber(old: &EnvFile) -> bool {
     host.is_some_and(|host| host != "transcriber" && Some(host) != site)
 }
 
+/// Whether the old server's phones were woken by a relay on another machine. That one goes on.
+fn relay_elsewhere(old: &EnvFile) -> bool {
+    let site = old.get("SITE_URL").and_then(host);
+    let own = [
+        "push-relay",
+        "localhost",
+        "127.0.0.1",
+        "host.docker.internal",
+    ];
+    old.get(push_relay::URL)
+        .and_then(host)
+        .is_some_and(|host| !own.contains(&host.as_str()) && Some(host) != site)
+}
+
 /// Two ways to write the same thing are no difference.
 fn plain(name: &str, value: &str) -> String {
     let value = value.trim();
@@ -141,6 +152,12 @@ fn pairs(old: &EnvFile) -> Vec<(&'static str, &'static str)> {
     };
     let (livekit, relay) = (elsewhere("LIVEKIT_URL"), elsewhere("TURN_URLS"));
     let transcriber = own_transcriber(old);
+    // The keys of a relay that ran next to the old server, if this one can read them.
+    let pushed_from_afar = relay_elsewhere(old);
+    let (apple, google) = match pushed_from_afar {
+        true => (false, false),
+        false => push_relay::usable(old),
+    };
     let amazon = old.get("AULORA_EKM_PROVIDER") == Some("aws-kms");
     // No backup would be made here with a number that 1.x alone put up with.
     let within = |name: &str, range: std::ops::RangeInclusive<u32>| {
@@ -159,6 +176,10 @@ fn pairs(old: &EnvFile) -> Vec<(&'static str, &'static str)> {
             "BACKUP_RETENTION" => within(name, 1..=3650),
             "AULORA_AUTO_UPDATE" => true,
             "TRANSCRIBER_URL" | "TRANSCRIBER_TOKEN" => transcriber,
+            push_relay::URL => pushed_from_afar,
+            push_relay::TOKEN => pushed_from_afar || apple || google,
+            _ if name.starts_with("APNS_") => apple,
+            _ if name.starts_with("FCM_") => google,
             // They say something only about a server that wrote transcripts.
             _ if name.starts_with("TRANSCRIBER_") => old.get("TRANSCRIBER_TOKEN").is_some(),
             _ if name.starts_with("LIVEKIT_") => livekit,
@@ -259,6 +280,49 @@ fn instead(found: &Found) -> Option<String> {
         .then(|| format!("{name} is {default} here if you don't take it over. {help}"))
 }
 
+/// Phones that the old server's own relay woke, and that nothing wakes here.
+fn silent_phones(old: &EnvFile) -> Vec<String> {
+    if relay_elsewhere(old) {
+        return Vec::new();
+    }
+    let mut remarks = Vec::new();
+    let has = |name: &str| old.get(name).is_some();
+    let (apple, google) = push_relay::usable(old);
+    for (used, taken, phones, key) in [
+        (has("APNS_KEY_ID"), apple, "iPhones", "APNS_KEY_P8"),
+        (
+            has("FCM_PROJECT_ID"),
+            google,
+            "Android phones",
+            "FCM_SERVICE_ACCOUNT_JSON",
+        ),
+    ] {
+        if used && !taken {
+            remarks.push(format!(
+                "the old server had a push relay of its own for {phones}, and its key can't be \
+                 taken over, for example because it was in a file. Put the whole text of the key \
+                 into {key} here, the other settings next to it, and run auloractl push-relay on. \
+                 Until then these phones aren't woken"
+            ));
+        }
+    }
+    if has(push_relay::URL) && !has("APNS_KEY_ID") && !has("FCM_PROJECT_ID") {
+        remarks.push(format!(
+            "the old server's {} leads to the old machine. Without a push relay no phone is \
+             woken. Name one that goes on running, or see auloractl push-relay on",
+            push_relay::URL
+        ));
+    }
+    if old.get("UNIFIEDPUSH_ENABLED") == Some("1") {
+        remarks.push(
+            "the old server's push relay served UnifiedPush. The bundled one doesn't yet, so \
+             phones without Apple or Google aren't woken"
+                .into(),
+        );
+    }
+    remarks
+}
+
 /// What the old server had and nothing here takes over.
 fn remarks(old: &EnvFile, new: &EnvFile) -> Vec<String> {
     let mut remarks = Vec::new();
@@ -286,6 +350,7 @@ fn remarks(old: &EnvFile, new: &EnvFile) -> Vec<String> {
                 .into(),
         );
     }
+    remarks.extend(silent_phones(old));
     if old.get("BOT_RUNNER_ENABLED") != Some("false") && has("BOT_RUNNER_TOKEN") {
         remarks.push(
             "the old server could run bots that people wrote in it. This one runs none, and it \
@@ -429,6 +494,15 @@ pub fn run(
     for found in &taken {
         take(&mut env, found);
     }
+    // Unless this server has been given another one already.
+    let relay = !push_relay::elsewhere(&env)
+        && taken.iter().any(|found| {
+            let name = found.setting.name;
+            name.starts_with("APNS_") || name.starts_with("FCM_")
+        });
+    if relay {
+        push_relay::add(&mut env)?;
+    }
     keep_own_name(&mut env);
     let mut problems = check::problems(&env);
     problems.retain(|problem| !before.contains(problem));
@@ -439,6 +513,11 @@ pub fn run(
     );
     env.save(&folder.env())?;
     machine.say(&format!("Took over {}", names(taken.iter().copied())));
+    if relay {
+        machine.say(
+            "The push relay moves along. It starts with this server, and goes on waking phones",
+        );
+    }
     if !fresh {
         machine.say("What runs here has the old settings until you run auloractl install");
     }
@@ -550,12 +629,17 @@ LIVEKIT_API_SECRET=synthetic-livekit
             ("TRANSCRIBER_URL", "https://words.example.com"),
             ("S3_ENDPOINT_URL", "https://s3.example.com"),
             ("AULORA_EKM_PROVIDER", "aws-kms"),
+            ("APNS_KEY_P8", push_relay::tests::KEY),
+            ("FCM_SERVICE_ACCOUNT_JSON", push_relay::tests::ACCOUNT),
         ] {
             old.set(name, value);
         }
         let mut compared: BTreeSet<_> = pairs(&old).into_iter().map(|(_, old)| old).collect();
         old.set(KEY, "");
         old.set("AULORA_EKM_PROVIDER", "local");
+        compared.extend(pairs(&old).into_iter().map(|(_, old)| old));
+        // Either the address of a relay moves along, or its keys.
+        old.set(push_relay::URL, "https://push.example.com");
         compared.extend(pairs(&old).into_iter().map(|(_, old)| old));
         for (name, why) in &names {
             assert_eq!(compared.contains(name), why.is_none(), "{name}");
@@ -735,6 +819,52 @@ LIVEKIT_API_SECRET=synthetic-livekit
         run(&fake, &place.0, &path, &|_| true).unwrap();
         let env = place.0.load().unwrap();
         assert_eq!(check::root_key(&env), Some(OLDEST_KEY));
+    }
+
+    #[test]
+    fn a_push_relay_moves_along_or_it_says_who_stays_asleep() {
+        let (public, private) = push::new_keys().unwrap();
+        let mut old = EnvFile::parse(&format!(
+            "SITE_URL=https://team.example.com\nVAPID_PUBLIC_KEY={public}\n\
+             VAPID_PRIVATE_KEY={private}\nPUSH_RELAY_TOKEN=synthetic-relay\n"
+        ));
+        let moved = |old: &EnvFile| {
+            let place = installed(&[]);
+            let path = file(&place, &old.text());
+            let fake = Fake::new(|_| Ok(String::new()));
+            run(&fake, &place.0, &path, &|_| true).unwrap();
+            let said = fake.said.borrow().join("\n");
+            assert!(!said.contains("synthetic"), "{said}");
+            (place.0.load().unwrap(), said)
+        };
+        // One that runs elsewhere goes on, and nothing starts here.
+        old.set(push_relay::URL, "https://push.example.com");
+        old.set("APNS_KEY_ID", "k");
+        let (env, said) = moved(&old);
+        assert_eq!(env.get(push_relay::URL), Some("https://push.example.com"));
+        assert!(!check::has_profile(&env, push_relay::PROFILE));
+        assert!(!said.contains("woken") && env.get("APNS_KEY_ID").is_none());
+
+        // The old server's own, with a key in a file that didn't come along.
+        old.set(push_relay::URL, "http://push-relay:8790");
+        old.set("APNS_TEAM_ID", "t");
+        old.set("APNS_KEY_PATH", "/keys/a.p8");
+        old.set("UNIFIEDPUSH_ENABLED", "1");
+        let (env, said) = moved(&old);
+        assert_eq!(env.get(push_relay::URL), None);
+        assert!(!check::has_profile(&env, push_relay::PROFILE));
+        for part in ["for iPhones", "APNS_KEY_P8", "served UnifiedPush"] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+
+        // And with everything that it needs.
+        old.set("APNS_KEY_P8", push_relay::tests::KEY);
+        let (env, said) = moved(&old);
+        assert_eq!(env.get(push_relay::URL), Some("http://push-relay:8790"));
+        assert_eq!(env.get("PUSH_RELAY_TOKEN"), Some("synthetic-relay"));
+        assert_eq!(env.get("APNS_KEY_P8"), Some(push_relay::tests::KEY));
+        assert!(check::has_profile(&env, push_relay::PROFILE));
+        assert!(said.contains("The push relay moves along") && !said.contains("for iPhones"));
     }
 
     #[test]

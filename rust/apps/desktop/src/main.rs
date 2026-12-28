@@ -1,21 +1,29 @@
-mod account;
+#[cfg(test)]
+mod board_tests;
 mod body;
+mod calls;
 mod chat;
 mod desktop;
-mod disk;
+#[cfg(test)]
+mod drive_tests;
 mod instance;
 mod motion;
 #[cfg(test)]
 mod notes;
+mod notices;
+mod past;
 mod people;
-mod picture;
+mod saving;
 #[cfg(test)]
 mod services;
 mod session;
+#[cfg(test)]
+mod settings_tests;
 mod sign_in;
 mod spare;
 mod tray;
 mod trust;
+mod undrawn;
 mod window;
 mod workspace;
 
@@ -56,6 +64,8 @@ pub enum Event {
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     Tray(tray::Choice),
     ReducedMotion(bool),
+    /// Someone clicked on a notice, by its ID.
+    Notice(String),
     /// The system wants the app to end, and something would be lost.
     Quit,
     /// Someone logs out, and the desktop waits for an answer.
@@ -227,6 +237,11 @@ fn open(
         let result = opened.await;
         if let Err(error) = &result {
             report("windows", format!("Could not open a window: {error}"));
+            if cx.update(undrawn::give_up) {
+                return;
+            }
+        } else {
+            undrawn::opened();
         }
         if cx.update(|cx| windows.finish_opening(place, cx)) {
             return;

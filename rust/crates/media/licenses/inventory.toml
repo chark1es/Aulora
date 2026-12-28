@@ -492,8 +492,18 @@ win-x64 = "464c2aff2ff84f78e08c205a21cff82ef093a2532cf0bd800bb34347a0f0360c"
 win-arm64 = "c261d5a05b6f9ae0daca9dcfd2e55cf64ea34a013f452c14f923c71c9120c030"
 ios-device-arm64 = "bbfc180fa6eca3727ce69caec88a40835ef1871cab92f472e0e1b94f112c9aa8"
 ios-simulator-arm64 = "90416e5cccab74305f947eba02351a1c50f44dc787be774f6cf8ebd46b6aa30f"
+android-arm = "bd6386ed51032faef73bd796c2794a54cda296375d983637743cfcc63b1b1db2"
 android-arm64 = "7641a3e48fc13462a6cf1411e4fba21563c47c0087bc4806df105f5c05786a80"
 android-x64 = "a505a123f1a78861c1294868355da4b1efce55b6d74630dfd0bc787c46d0b514"
+
+# What only the archives for phones have besides the list below.
+[libwebrtc.libraries]
+android_sdk = "Apache-2.0"
+cpu_features = "Apache-2.0"
+ijar = "Apache-2.0"
+jni_zero = "BSD-3-Clause"
+kotlin_stdlib = "Apache-2.0"
+libunwind = "Apache-2.0 WITH LLVM-exception"
 
 # The same revision built by .github/workflows/webrtc-without-h264.yml, without
 # FFmpeg and OpenH264. Nothing uses it yet, and it has no archives until someone
@@ -608,7 +618,7 @@ source = "https://hub.docker.com/r/livekit/livekit-server"
 version = "v1.14.1@sha256:d5156d09b1053fd51a11d4cb568031185813044ea6a93a19363705fa270b1b3c"
 license = "Apache-2.0"
 notices = "LICENSE and NOTICE in the source repository"
-obligations = "Runs only in CI. The record that rust/licenses keeps for the shipped server stays planned."
+obligations = "Runs only in CI. rust/licenses has the entry for the one that operators run."
 review = "reviewed"
 included = false
 

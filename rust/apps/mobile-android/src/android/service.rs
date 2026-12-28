@@ -11,7 +11,9 @@ bind! { Service => "android.app.Service",
     },
 }
 
-bind! { Notification => "android.app.Notification", }
+bind! { Notification => "android.app.Notification",
+    fields { flags: jint },
+}
 
 bind! { NotificationAction => "android.app.Notification$Action", }
 
@@ -25,32 +27,71 @@ bind! { NotificationBuilder => "android.app.Notification$Builder",
     methods {
         fn add_action(action: NotificationAction) -> NotificationBuilder,
         fn build() -> Notification,
+        fn set_auto_cancel(goes: jboolean) -> NotificationBuilder,
         fn set_category(category: JString) -> NotificationBuilder,
+        fn set_color(color: jint) -> NotificationBuilder,
         fn set_content_intent(intent: PendingIntent) -> NotificationBuilder,
         fn set_content_text(text: JCharSequence) -> NotificationBuilder,
         fn set_content_title(title: JCharSequence) -> NotificationBuilder,
         #[jni(requires = since(31))]
         fn set_foreground_service_behavior(behavior: jint) -> NotificationBuilder,
+        fn set_group(group: JString) -> NotificationBuilder,
+        fn set_group_alert_behavior(behavior: jint) -> NotificationBuilder,
         fn set_ongoing(ongoing: jboolean) -> NotificationBuilder,
         fn set_small_icon(icon: jint) -> NotificationBuilder,
+        fn set_style(style: NotificationStyle) -> NotificationBuilder,
+        fn set_timeout_after(milliseconds: jlong) -> NotificationBuilder,
     },
 }
 
 bind! { NotificationChannel => "android.app.NotificationChannel",
     constructors { fn new(id: JString, name: JCharSequence, importance: jint) },
+    methods { fn set_sound(sound: Uri, attributes: AudioAttributes) },
+}
+
+// What gets an intent without a window.
+bind! { BroadcastReceiver => "android.content.BroadcastReceiver", }
+
+bind! { NotificationStyle => "android.app.Notification$Style", }
+
+bind! { BigTextStyle => "android.app.Notification$BigTextStyle",
+    is_instance_of = { NotificationStyle },
+    constructors { fn new() },
+    methods { fn big_text(text: JCharSequence) -> BigTextStyle },
+}
+
+bind! { RingtoneManager => "android.media.RingtoneManager",
+    methods { static fn get_default_uri(kind: jint) -> Uri },
+}
+
+bind! { TimeZone => "java.util.TimeZone",
+    methods {
+        static fn get_default() -> TimeZone,
+        fn get_offset(at: jlong) -> jint,
+    },
+}
+
+bind! { Map => "java.util.Map",
+    methods { fn get(key: JObject) -> JObject },
 }
 
 bind! { NotificationManager => "android.app.NotificationManager",
     methods {
         fn are_notifications_enabled() -> jboolean,
         fn create_notification_channel(channel: NotificationChannel),
+        fn cancel(tag: JString, id: jint),
         fn notify(id: jint, notification: Notification),
+        fn notify_tagged {
+            sig = (tag: JString, id: jint, notification: Notification),
+            name = "notify",
+        },
     },
 }
 
 bind! { PendingIntent => "android.app.PendingIntent",
     methods {
         static fn get_activity(context: Context, code: jint, intent: Intent, flags: jint) -> PendingIntent,
+        static fn get_broadcast(context: Context, code: jint, intent: Intent, flags: jint) -> PendingIntent,
         static fn get_service(context: Context, code: jint, intent: Intent, flags: jint) -> PendingIntent,
     },
 }

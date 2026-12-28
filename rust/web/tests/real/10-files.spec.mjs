@@ -1,0 +1,198 @@
+// Files with a history: their lists, one file, its versions and who sees it.
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { asSaved, expect, heading, stage, test, view } from "./people.mjs";
+import { png } from "./pictures.mjs";
+
+const press = (within, name) => within.getByRole("button", { name, exact: true }).click();
+const pick = (page, label, files) => view(page).getByLabel(label, { exact: true }).setInputFiles(files);
+const text = (name, body) => ({ name, mimeType: "text/plain", buffer: Buffer.from(body) });
+const link = (page, name) => view(page).getByRole("link", { name, exact: true });
+const shelf = (page, name) =>
+  view(page)
+    .getByRole("navigation", { name: "Lists of files" })
+    .getByRole("button", { name, exact: true });
+/** A name that no other test uses. */
+const fresh = (name, ending = "txt") => `${name} ${randomUUID().slice(0, 8)}.${ending}`;
+const content = (page) => view(page).getByRole("group", { name: "Text of the file" });
+
+/** Clicks and reads what the browser saves. */
+async function saved(page, button) {
+  const [download] = await Promise.all([page.waitForEvent("download"), button.click()]);
+  return { name: download.suggestedFilename(), body: readFileSync(await download.path(), "utf8") };
+}
+
+/** Puts a file into the list that is open, and opens it. Returns its ID. */
+async function added(page, file) {
+  await pick(page, "Add files", [file]);
+  await link(page, file.name).click();
+  await expect(heading(page)).toHaveText(file.name);
+  return page.url().split("/").at(-1);
+}
+
+test("a file gets versions, and an old one is made current again", async ({ owner }) => {
+  const page = await owner.open("/drive");
+  await expect(heading(page)).toHaveText("Files");
+  const name = fresh("Packing list");
+  await added(page, text(name, "Bring tar"));
+  await expect(content(page)).toHaveText("Bring tar");
+  await pick(page, "Upload a new version", [text("elsewhere.txt", "Bring tar and rope")]);
+  await expect(content(page)).toHaveText("Bring tar and rope");
+  await expect(heading(page)).toHaveText(name);
+  const file = await saved(page, view(page).getByRole("button", { name: "Save to disk" }).first());
+  expect(file).toEqual({ name: asSaved(name), body: "Bring tar and rope" });
+
+  await press(view(page), "Versions");
+  const versions = view(page).getByRole("list", { name: "Versions of this file" });
+  await expect(versions.getByRole("listitem")).toHaveCount(2);
+  await expect(versions.getByRole("listitem").first()).toContainText("Current");
+  const old = versions.getByRole("button", { name: /^Save version / }).last();
+  expect((await saved(page, old)).body).toBe("Bring tar");
+  await versions.getByRole("button", { name: /^Make version .* the current one$/ }).click();
+  await expect(content(page)).toHaveText("Bring tar");
+  await expect(versions.getByRole("listitem")).toHaveCount(3);
+});
+
+test("a file is shared, renamed, deleted and brought back", async ({ owner, member }) => {
+  const theo = await member("Theo Park");
+  const page = await owner.open("/drive");
+  const name = fresh("Route");
+  const id = await added(page, text(name, "Over the ridge"));
+  const theirs = await theo.open(`/drive/${id}`);
+  // Nobody hears that it exists.
+  await expect(heading(theirs)).toHaveText("Not available");
+
+  await owner.run("files.share", { file: id, people: [{ user: theo.user, edit: false }] });
+  await theirs.goto("/drive");
+  await link(theirs, name).click();
+  await expect(content(theirs)).toHaveText("Over the ridge");
+  // Only to read, and it says so.
+  await expect(view(theirs).getByText("You can read this file, but not change it.")).toBeVisible();
+  await expect(view(theirs).getByLabel("Upload a new version")).toHaveCount(0);
+  await expect(view(theirs).getByRole("button", { name: "Name, place and people" })).toHaveCount(0);
+
+  const dialog = page.getByRole("dialog");
+  await press(view(page), "Name, place and people");
+  await expect(dialog.getByRole("checkbox", { name: "Theo Park can change it" })).not.toBeChecked();
+  await dialog.getByRole("checkbox", { name: "Theo Park can change it" }).click();
+  await expect(view(theirs).getByLabel("Upload a new version")).toBeAttached();
+  const renamed = fresh("Long route");
+  await dialog.getByRole("textbox", { name: "Name", exact: true }).fill(renamed);
+  await press(dialog, "Rename");
+  for (const one of [page, theirs]) await expect(heading(one)).toHaveText(renamed);
+
+  await press(view(page), "Name, place and people");
+  await press(dialog, "Delete");
+  await press(page.getByRole("dialog", { name: "Delete this file?" }), "Delete");
+  // What was on screen goes away at once.
+  for (const one of [page, theirs]) await expect(heading(one)).toHaveText("Not available");
+  await expect(theirs.getByText("Over the ridge")).toHaveCount(0);
+  await page.goto("/drive");
+  await shelf(page, "Deleted").click();
+  await press(view(page), `Actions for ${renamed}`);
+  await press(dialog, "Bring it back");
+  await shelf(page, "My files").click();
+  await expect(link(page, renamed)).toBeVisible();
+});
+
+test("a channel's files are for whoever sees the channel", async ({ owner, member, newChannel }) => {
+  const [theo, nora] = [await member("Theo Park"), await member("Nora Lind")];
+  const maps = `maps-${randomUUID().slice(0, 8)}`;
+  await newChannel(maps, [theo]);
+  const channel = (page) =>
+    view(page)
+      .getByRole("navigation", { name: "Lists of files" })
+      .getByRole("button", { name: new RegExp(`^${maps}`) });
+  const page = await owner.open("/drive");
+  await channel(page).click();
+  const name = fresh("Map", "md");
+  // The list changes while the file is on its way. It goes where it was meant to.
+  await stage(owner.context, "outage", { on: true });
+  await pick(page, "Add files", [text(name, "# Over the ridge")]);
+  await shelf(page, "Recent").click();
+  await stage(owner.context, "outage", { on: false });
+  await expect(link(page, name)).toBeVisible({ timeout: 60_000 });
+  const theirs = await theo.open("/drive");
+  await channel(theirs).click();
+  await link(theirs, name).click();
+  await expect(view(theirs).getByRole("heading", { name: "Over the ridge" })).toBeVisible();
+  const file = theirs.url().split("/").at(-1);
+  const hers = await nora.open(`/drive/${file}`);
+  await expect(heading(hers)).toHaveText("Not available");
+});
+
+test("two versions of the same moment are both kept", async ({ owner, member }) => {
+  const theo = await member("Theo Park");
+  const page = await owner.open("/drive");
+  const name = fresh("Plan");
+  const id = await added(page, text(name, "First"));
+  await owner.run("files.share", { file: id, people: [{ user: theo.user, edit: true }] });
+  const theirs = await theo.open(`/drive/${id}`);
+  await expect(content(theirs)).toHaveText("First");
+  // Both leave before either has arrived.
+  await stage(owner.context, "hold", { path: "/v2/files/save" });
+  await pick(theirs, "Upload a new version", [text(name, "From Theo")]);
+  await expect(view(theirs).getByText("Saving…")).toBeVisible();
+  await pick(page, "Upload a new version", [text(name, "From Mira")]);
+  await expect(view(page).getByText("Saving…")).toBeVisible();
+  await stage(owner.context, "hold");
+  const decision = view(page).getByRole("region", { name: "A decision is needed" });
+  await expect(decision).toContainText("Both versions are kept");
+  const buttons = decision.getByRole("button", { name: /^Save version / });
+  await expect(buttons).toHaveCount(2);
+  const both = [await saved(page, buttons.first()), await saved(page, buttons.last())];
+  expect(both.map((one) => one.body).sort()).toEqual(["From Mira", "From Theo"]);
+});
+
+const SAYS = "GPSLatitude 61.2181N";
+const photo = (name) => ({
+  name,
+  mimeType: "image/png",
+  buffer: png(320, 200, ["tEXt", Buffer.from(`Comment\0${SAYS}`)]),
+});
+/** What the server has, by the button of the open file. */
+const says = async (page) => {
+  const button = view(page).getByRole("button", { name: "Save to disk" }).first();
+  return (await saved(page, button)).body.includes(SAYS);
+};
+
+test("a photo keeps its place where only its owner sees it, and asks before others do", async ({
+  owner,
+  member,
+  newChannel,
+}) => {
+  const theo = await member("Theo Park");
+  const huts = `huts-${randomUUID().slice(0, 8)}`;
+  await newChannel(huts, [theo]);
+  const page = await owner.open("/drive");
+  const question = view(page).getByRole("group", { name: "Question about the files" });
+  const own = photo(fresh("Own", "png"));
+  await added(page, own);
+  expect(await says(page)).toBe(true);
+
+  await page.goto("/drive");
+  const channel = view(page)
+    .getByRole("navigation", { name: "Lists of files" })
+    .getByRole("button", { name: new RegExp(`^${huts}`) });
+  await channel.click();
+  const [one, two] = [photo(fresh("Hut", "png")), photo(fresh("Roof", "png"))];
+  const plain = text(fresh("Notes"), "No place here");
+  await pick(page, "Add files", [one, two, plain]);
+  // One question for all of them. What says nothing doesn't wait for it.
+  await expect(question).toContainText("2 of these files say where they were taken or made.");
+  await expect(link(page, plain.name)).toBeVisible();
+  await expect(link(page, one.name)).toHaveCount(0);
+  await press(question, "Add without the place");
+  await expect(question).toHaveCount(0);
+  await expect(link(page, two.name)).toBeVisible();
+  await link(page, one.name).click();
+  await expect(heading(page)).toHaveText(one.name);
+  expect(await says(page)).toBe(false);
+
+  // A new version asks too, because others can open the file.
+  await pick(page, "Upload a new version", [one]);
+  await expect(question).toContainText("This picture says where it was taken.");
+  await press(question, "Add as it is");
+  await expect(view(page).getByText("Saving…")).toHaveCount(0);
+  await expect.poll(() => says(page)).toBe(true);
+});

@@ -151,7 +151,9 @@ async fn the_list_has_the_threads_that_concern_someone() {
     // A mention comes first, and then the latest reply.
     assert_eq!(list(&server, "theo").await, ["a*", "b"]);
     assert_eq!(list(&server, "mod").await, ["c", "b", "a"]);
-    assert!(list(&server, "mira").await.is_empty());
+    // Whoever began a thread follows it from the first reply on.
+    assert_eq!(list(&server, "mira").await, ["c", "b", "a"]);
+    assert_eq!(badge(&server, "mira").await, 0);
     assert_eq!(badge(&server, "theo").await, 1);
     // The first reply brings in whoever the first message named.
     server.advance(1);

@@ -3,25 +3,25 @@
 mod emoji;
 mod find;
 mod lane;
-mod naming;
 #[cfg(test)]
 pub(crate) mod tests;
 mod viewer;
 
 pub use self::find::FindView;
 use crate::{
-    body,
+    body, calls,
     people::{Heard, People},
+    workspace::place_of,
 };
-use aulora_api::{Id, chat::Message};
+use aulora_api::{Id, access::ChannelKind, chat::Message};
 use aulora_conversation::{Conversation, Now, Out, Place, Say, Thread};
 use aulora_ui_gpui::{
     features::Host,
     kit::{self, Kind},
 };
 use gpui::{
-    AnyElement, App, AppContext, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent,
-    SharedString, Subscription, Window, div, prelude::*,
+    AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, Focusable,
+    KeyDownEvent, SharedString, Subscription, Window, div, prelude::*,
 };
 use lane::{Lane, OpenPicture, OpenThread};
 use viewer::{Closed, Viewer};
@@ -135,6 +135,18 @@ impl ChatView {
             _ => return,
         }
         cx.notify();
+    }
+
+    /// The thread that is open beside the messages. Nothing at all while a picture is in the
+    /// place of both.
+    pub fn within(&self) -> Option<Vec<String>> {
+        if self.viewing.is_some() {
+            return None;
+        }
+        Some(match &self.side {
+            Some(Side::Thread(root, _)) => vec![root.to_string()],
+            Some(Side::Pins(_)) | None => vec![],
+        })
     }
 
     fn open_thread(&mut self, root: Id, cx: &mut Context<Self>) {
@@ -373,6 +385,18 @@ impl ChatView {
         let title = lists.zip(channel).map(|(lists, it)| lists.title(it));
         let topic = channel.and_then(|channel| channel.topic.clone());
         let topic = topic.filter(|topic| !topic.trim().is_empty());
+        let can_call = channel
+            .filter(|channel| channel.kind.is_direct() || channel.kind == ChannelKind::Voice);
+        let call = can_call.and_then(|channel| calls::route_to(&channel.id));
+        let call = call.map(|route| {
+            let host = self.host.clone();
+            kit::button(colors, self.id("call"), "Call", Kind::Other, true).on_click(
+                move |event: &ClickEvent, w, cx| {
+                    let place = place_of(event, cx);
+                    host.open(&route, place, w, cx);
+                },
+            )
+        });
         div()
             .flex()
             .flex_none()
@@ -391,6 +415,7 @@ impl ChatView {
                         topic.map(|topic| kit::note(colors, self.id("topic"), topic).truncate()),
                     ),
             )
+            .children(call)
             .child(
                 kit::button(colors, self.id("pinned"), "Pinned", Kind::Other, true)
                     .aria_label("Pinned messages")

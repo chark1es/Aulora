@@ -12,7 +12,7 @@ What the [interface](README.md) doesn't need to know.
 | Sharing rules and the call window's geometry | [share.rs](src/share.rs), [pip.rs](src/pip.rs) |
 | LiveKit and libwebrtc | [livekit.rs](src/livekit.rs) |
 | macOS, Windows and Linux devices | [desktop/](src/desktop/mod.rs) |
-| Foreground sound on phones | [phone.rs](src/phone.rs) |
+| Sound on phones | [phone.rs](src/phone.rs) |
 | Devices that aren't there, for tests | [synthetic.rs](src/synthetic.rs) |
 
 ## A workspace of its own

@@ -18,6 +18,7 @@ fn features() -> Vec<Box<dyn View>> {
         Box::new(Later(parts::LIBRARY, parts::NOTES)),
         Box::new(Later(parts::DAYS, parts::CALENDAR)),
         Box::new(Later(parts::GITHUB_PAGES, parts::GITHUB)),
+        Box::new(Later(parts::SHELVES, parts::FILES)),
         Box::new(Later(aulora_web_workspace::People, parts::PEOPLE)),
         Box::new(Later(aulora_web_workspace::Invitation, parts::INVITATION)),
         Box::new(Later(parts::SETTINGS, parts::PREFERENCES)),
@@ -29,7 +30,8 @@ fn features() -> Vec<Box<dyn View>> {
 /// Each part finds the ones before it.
 fn begin(shell: Shell) {
     aulora_web_identity::begin(shell, parts::VISIT);
-    aulora_web_workspace::begin(shell);
+    aulora_web_workspace::begin(shell, parts::DIALOGS);
+    aulora_web_attachments::begin(shell, parts::ATTACHMENTS);
     aulora_web_connections::begin(shell);
     aulora_web_chat::begin(shell, parts::GITHUB_CARDS);
     aulora_web_calls::begin(shell, facts(), parts::CALL_ENGINE);
@@ -90,9 +92,14 @@ pub fn start() {
             parts::CALENDAR_DIALOGS,
             parts::CALENDAR,
             parts::CARD,
+            parts::FILE,
+            parts::FILES,
             parts::NOTE,
             parts::NOTES,
             parts::BOARD,
+            parts::TRAY,
+            parts::ATTACHED,
+            parts::DIALOGS,
         ],
         ..Options::new(features(), sign_in)
     });

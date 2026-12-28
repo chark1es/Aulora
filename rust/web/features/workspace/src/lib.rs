@@ -6,13 +6,16 @@ mod admin;
 pub mod asked;
 mod bans;
 mod blocked;
+mod categories;
 mod channels;
+mod dialogs;
 mod features;
 mod invites;
 mod join;
 mod log;
 mod model;
 mod naming;
+mod order;
 mod people;
 mod permissions;
 mod picker;
@@ -20,15 +23,15 @@ mod roles;
 mod text;
 mod why;
 pub use admin::{Admin, administration, comings, pages, places_with};
-pub use channels::{ChannelPeople, ChannelSettings, NewChannel};
+pub use dialogs::{LateDialog, choose_people, dialog, late};
 pub use join::Invitation;
 pub use model::{Standing, Workspace, chat_stream, workspace};
 pub use naming::{Naming, Suggestions};
-pub use people::{People, Presence};
-pub use picker::{NewConversation, PeoplePicker};
+pub use order::LOOSE;
+pub use people::{OwnStatus, People, Presence};
 pub use text::{body, document, named};
 
-use aulora_web_shell::Shell;
+use aulora_web_shell::{Part, Shell};
 use aulora_web_ui::Show;
 use leptos::{prelude::*, task::spawn_local};
 
@@ -47,9 +50,10 @@ fn day_end(day: &str) -> Option<i64> {
     at.is_finite().then_some(at as i64)
 }
 
-/// Once, after `aulora_web_identity::begin`.
-pub fn begin(shell: Shell) {
-    model::begin(shell);
+/// Once, after `aulora_web_identity::begin`. `dialogs` is the part that draws
+/// [`dialog`].
+pub fn begin(shell: Shell, dialogs: Part) {
+    model::begin(shell, dialogs);
 }
 
 /// Above every view.

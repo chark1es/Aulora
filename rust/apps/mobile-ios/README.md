@@ -14,7 +14,11 @@ What is here draws that and carries it out, on the foundation of
 | [`scene.rs`](src/scene.rs) | What iOS reports about the window, and which stacks and screens are in it |
 | [`screen.rs`](src/screen.rs) | When a screen is still the same one, and the buttons in the bar |
 | [`form.rs`](src/form.rs), [`list.rs`](src/list.rs) | The two kinds of screen |
+| [`face.rs`](src/face.rs) | A person or a workspace in a row: a picture, or letters on a color, and whether they are there |
+| [`paper.rs`](src/paper.rs) | A page to write on: fields that others may change too, buttons, and rows below them |
 | [`talk.rs`](src/talk.rs), [`message.rs`](src/message.rs) | A conversation or a thread: its list, the field, and one message |
+| [`emojis.rs`](src/emojis.rs) | All emojis, to react with one |
+| [`call.rs`](src/call.rs), [`sound.rs`](src/sound.rs) | The screen of a call, and the phone's sound for it: the microphone's question, interruptions, and where the sound goes |
 | [`entry.rs`](src/entry.rs) | The field, which also takes a picture that someone pastes |
 | [`going.rs`](src/going.rs), [`tile.rs`](src/tile.rs), [`look.rs`](src/look.rs) | Files above the field, a file in a message, and one picture on a screen of its own |
 | [`pick.rs`](src/pick.rs), [`files.rs`](src/files.rs), [`image.rs`](src/image.rs) | The system's sheets for photos and documents, what becomes of a picked file, and reading and making pictures |
@@ -34,6 +38,10 @@ client keeps no password.
 
 Where someone is goes to a small file each time it changes, by addresses and IDs. The next start opens the same
 screens again.
+
+Calls need the feature `calls`, which brings LiveKit. Without it the app says that it can't make any.
+[`rust-ios-calls.yml`](../../../.github/workflows/rust-ios-calls.yml) builds it that way for real phones and says how
+large it is.
 
 The checks in [`device`](device/lib.rs) look at an app from outside, in Apple's test runner.
 [`prove.sh`](device/prove.sh) runs them on simulators, with the iOS versions that it is given.
@@ -113,7 +121,18 @@ rustup.
 
 The app is signed ad hoc, so it needs no Apple account, certificate or profile. Its
 bundle ID is `dev.spwnd.aulora.rust-preview`, so it installs beside the released
-app and never replaces it. Device builds and store signing aren't set up.
+app and never replaces it.
+
+## Notices
+
+[`notices.rs`](src/notices.rs) shows what the shared client wants to say. For a push, iOS starts a process of its own
+beside the app: [`push.rs`](src/push.rs), packaged as [`AuloraPush.appex`](ios/Push.plist). It asks the server what the push is about and
+hands iOS the text. It reads the sign-ins from the group `group.dev.spwnd.aulora` in the keychain and gets no key of a
+store, so it can't read any message that the phone has. The app and it leave each other files with IDs and times in the
+folder of the same group. A simulator has no group, so there each push shows its text without content.
+
+[package.sh](package.sh) builds the app for real phones, as it replaces 1.x. [The packages for
+phones](../../../docs/rust-redesign/phone-packages.md) says how, and who signs it.
 
 To type-check what the screens stand on without a Mac, run this from `rust/`. The app itself needs one,
 because its libraries for TLS have C code:

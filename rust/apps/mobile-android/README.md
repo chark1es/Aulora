@@ -1,7 +1,8 @@
 # The Android app
 
 Rust and native Android views. The app is being built in milestone M8, on what the [trial of
-M7](#the-trial-of-m7) showed. It installs as `dev.spwnd.aulora.rustspike`, next to the released app.
+M7](#the-trial-of-m7) showed. The preview installs as
+`dev.spwnd.aulora.preview`, next to the released app.
 
 | Part | State |
 | --- | --- |
@@ -15,10 +16,9 @@ M7](#the-trial-of-m7) showed. It installs as `dev.spwnd.aulora.rustspike`, next 
 
 ### Before a release
 
-- An app icon. There is none yet.
 - Targeting Android 17 (API 37), with the checks on it. The app targets API 36 now.
-- The statements for [Google Play](#what-google-play-asks) about sound in the background, with two videos.
-- The owner's key and the fingerprint of its certificate. See [Packaging](#packaging).
+- With calls: the statements for [Google Play](#what-google-play-asks) about sound in the background, with two videos.
+- Notices, and what [the packages for phones](../../../docs/rust-redesign/phone-packages.md) still wait for.
 
 ## Servers and certificates
 
@@ -43,6 +43,12 @@ can't be saved, it says that they won't last. An earlier file stays then, unless
 account that left this phone. Nothing is ever written in the clear.
 
 When the server ends a session, the account and everything that it showed disappear at once.
+
+## Emojis
+
+[`emoji`](src/ui/emoji.rs) draws all emojis in rows, with as many next to each other as fit the width and the phone's
+text size. A long press, or TalkBack's action for it, offers the skin tones of one, and the hand at the top changes it
+for all. At each start the app asks Android which emojis it can draw, and leaves out the others.
 
 ## Files in messages
 
@@ -86,11 +92,37 @@ an upload while the app is closed. It goes on at the next start.
 3. One background thread sends the requests, holds the live connections and writes the sealed file. It is
    `thread` in `aulora-account`, and [`net`](src/net/mod.rs) adds Android's key store and its judgement of
    certificates.
-4. [`ui`](src/ui/mod.rs) draws what is [described](../../crates/screens/src/view.rs): a form or a list. A new
-   form needs no Android code.
+4. [`ui`](src/ui/mod.rs) draws what is [described](../../crates/screens/src/view.rs). A new form or list needs
+   no Android code:
+
+   | In `Shape` | Drawn by |
+   | --- | --- |
+   | Nothing else, also a question before something happens | [`form`](src/ui/form.rs) |
+   | `is_list`, also one out of several | [`list`](src/ui/list.rs), with rows from [`row`](src/ui/row.rs): switches, ticks, people with their picture, pieces of a longer text |
+   | `paper` | [`paper`](src/ui/paper.rs): fields for texts that others may change too, and rows below them |
+   | `room`, `emojis`, `call` | [`talk`](src/ui/talk.rs), [`emoji`](src/ui/emoji.rs), [`call`](src/ui/call.rs) |
+
+   A screen stays while its shape does. Buttons can change on it, and everything outside of `Shape`. Any other
+   change builds a new screen, which takes the focus and the keyboard away.
 
 Each workspace keeps what is open in it, and each list its place, while someone is in another workspace.
 With more than one, every list has a button to switch. That lasts as long as the app's process.
+
+### During a call
+
+**This build has no call engine,** so it says that it can't make calls. The engine comes with LiveKit, in a build of
+its own. What Android needs around it is here already, and no call has gone through it yet:
+
+- [`call`](src/call.rs) keeps a service in the foreground with a notification: mute, leave, and a tap that opens the
+  call. Android would take the microphone away behind another app without it. The service and the listeners are those
+  of the trial.
+- Android is asked for the microphone when someone wants to be heard, and for notifications after that. Whoever
+  refuses the microphone can listen, and the service is then only for playback.
+- A phone call interrupts the call. Another app that keeps the sound ends it.
+- Every other screen has a line under its title that leads back to the call. It gives way to a keyboard together with
+  the title.
+- The sentences about a transcript stand above everything that scrolls. They count as shown only when all of their
+  lines have room.
 
 The rules for connections, signing in and addresses are the same on every platform and come from
 [`aulora-api-client`](../../crates/api-client/README.md).
@@ -205,7 +237,7 @@ rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-and
 apps/mobile-android/build.sh             # everything, for phones and the store
 apps/mobile-android/build.sh arm64-v8a   # only for a current phone, which is quicker
 ~/Android/Sdk/platform-tools/adb install -r target/android-spike/release/aulora-spike.apk
-~/Android/Sdk/platform-tools/adb shell am start -n dev.spwnd.aulora.rustspike/.MainActivity
+~/Android/Sdk/platform-tools/adb shell am start -n dev.spwnd.aulora.preview/dev.spwnd.aulora.MainActivity
 ```
 
 This is a release build: optimized, shrunk by R8, and not debuggable. `aulora-spike.aab`, beside the APK,
@@ -287,15 +319,16 @@ Android variants in another way:
    `releaseRuntimeClasspath` in [build.gradle](packaging/app/build.gradle), with a rule that takes `jvm` where a
    library has nothing else. That is what the plugin does today.
 
-**From outside**, with the same names as in today's release workflow: `BUILD_NUMBER` and
-`RELEASE_VERSION`, and for the owner's key `ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`,
-`ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. New is `ANDROID_CERT_SHA256`, the fingerprint of the owner's
-certificate. The checks compare that, and call every other key a test key. With `AULORA_RELEASE_BUILD=true`
-nothing is built unless all of them are there, and the checks refuse a test key.
+**Two forms.** Without an option it is the preview: `dev.spwnd.aulora.preview`, "Aulora Preview", with a test key and the
+trial of M7. `--ship` builds the one that replaces 1.x, and doesn't sign it. [sign.sh](sign.sh) does, and only it ever
+sees the owner's key. [The packages for phones](../../../docs/rust-redesign/phone-packages.md) has the whole way.
 
-Without a key, `build.sh` makes a test key and uses it again for later builds, so that a phone takes them as
-updates. CI keeps its own in the cache of the workflow, apart from yours. If that is ever dropped, remove the
-app from the phone once.
+The classes are in `dev.spwnd.aulora` in both, because the icon on people's home screens belongs to
+`dev.spwnd.aulora.MainActivity`. What the system has to know of a part that not every package has is in
+[manifests](manifests/calls.xml), and `build.sh` says which of them it adds.
+
+The test key is made once and used again for later builds, so that a phone takes them as updates. CI keeps its own in the
+cache of the workflow, apart from yours. If that is ever dropped, remove the app from the phone once.
 
 **Everything is pinned.** [gradle.lock](packaging/gradle.lock) has Gradle's own checksum.
 `packaging/gradle/verification-metadata.xml` has one for every plugin and library, also those that
@@ -322,8 +355,10 @@ the checks refuse a package that has it.
 **Phones without Google's services** run the app like any other. Only notices while it is closed need them. The
 checks with the real server switch those services off first.
 
-**Firebase Cloud Messaging** is in the app, for notices that arrive while it is closed. It does nothing yet:
-it needs a Firebase project, and until then it doesn't contact Google.
+**Firebase Cloud Messaging** brings notices while the app is closed, in [`notices.rs`](src/notices.rs) and
+[`push.rs`](src/callbacks/push.rs). A push has only IDs: the app asks its own server what it is about. Google hears of a phone
+only once someone wants notices from a server that has a relay. Without a Firebase project in the package it never does,
+and [google.py](google.py) brings the project's values into a release.
 [check-apk.sh](check-apk.sh) uses it to show that packaging works: its services are in the manifest, a class
 that only its own shrinker rules keep is there, and so is native code from a library. No class may name another
 that isn't there, because the shrinker doesn't say so. A real message needs the owner's project.

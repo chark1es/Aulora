@@ -53,7 +53,9 @@ server process.
   their own. `operations::Queue` reads the queue, also for `doctor`.
 - **Counting stops at 5,000 rows.** Larger tables show the checkup's last number, and jobs stop at 10,000.
 - **Owners hear about backups by mail:** at once when one fails or none was made for two days, then weekly
-  until it works. A server with `BACKUP_ENABLED=false` only shows a warning.
+  until it works. If an owner has turned the nightly ones off, or the deployment has with
+  `BACKUP_ENABLED=false`, it only shows a warning. The deployment's word is the last one:
+  `operations.switch_nights` is refused then, and `backups.canSwitch` in the overview says so.
 - **A restored copy leaves everyone alone.** It sends no such mail, and it tries the services that it depends
   on only when an owner asks.
 - **A list of what may change.** `CATALOG` has every variable that an owner may set here. Whatever could
@@ -85,5 +87,5 @@ server process.
 
 [`import.rs`](import.rs) moves the storage limits and four settings that an owner could change in 1.x and can
 still change here. 1.x ignored saved values for other variables, so none of them may come alive now. The push
-relay in the panel, the switch for nightly backups, `AULORA_ICE_SERVERS` and the list of old backups stay
+relay in the panel, `AULORA_ICE_SERVERS` and the list of old backups stay
 behind, and the report says why. A value that this server can't use is rejected, and must be entered again.

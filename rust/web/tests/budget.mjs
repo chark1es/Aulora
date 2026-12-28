@@ -39,12 +39,20 @@ const limits = [
   ["Later: GitHub under messages", /^part-github_cards\./, 28_000],
   ["Later: board", /^part-board\./, 80_000],
   ["Later: one card", /^part-card\./, 85_000],
+  // Of the list of channels and a channel's header, which the first screen had before.
+  ["Later: dialogs of channels", /^part-dialogs\./, 25_000],
   ["Later: calls", /^part-calls\./, 40_000],
   ["With the first call: its engine", /^part-call\./, 38_000],
   ["With the first call: its stage", /^part-stage\./, 18_000],
   ["Later: settings of a board", /^part-board_settings\./, 40_000],
+  ["Later: showing attachments", /^part-attached\./, 30_000],
+  // A third of it finds and takes out where and with what a photo, film or voice was
+  // made, in 13 formats. It comes with the first file that somebody picks.
+  ["Later: uploading", /^part-attach\./, 88_000],
   ["Later: the library of notes", /^part-notes\./, 45_000],
   ["Later: one note", /^part-note\./, 50_000],
+  ["Later: lists of files", /^part-files\./, 30_000],
+  ["Later: one file", /^part-file\./, 35_000],
 ];
 // What someone waits for who opens such a page first: the first screen, these
 // parts, and what they share with others.

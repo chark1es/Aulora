@@ -5,18 +5,23 @@ use crate::{
 };
 use aulora_api::{
     Id,
-    board::{Card, GithubTarget, Link, LinkKind, Priority, StartTimer, StopTimer, github_link},
+    attachments::Place,
+    board::{
+        AttachFile, Card, DetachFile, GithubTarget, Link, LinkKind, MAX_FILES, Priority,
+        StartTimer, StopTimer, github_link,
+    },
 };
 use aulora_client_board::{
     Change,
     day::{day_of, due_on, start_of},
-    tracked_ms,
+    links, tracked_ms,
 };
+use aulora_web_attachments::{Arrived, Pick, Tray, attached};
 use aulora_web_identity::run;
-use aulora_web_shell::Route;
+use aulora_web_shell::{Route, Shell};
 use aulora_web_ui::{Choice, Dialog, For, Show, TextField, Toggle, fresh_id};
-use aulora_web_workspace::{PeoplePicker, workspace};
-use leptos::prelude::*;
+use aulora_web_workspace::{choose_people, workspace};
+use leptos::{prelude::*, task::spawn_local};
 use std::{collections::BTreeSet, time::Duration};
 use web_sys::HtmlInputElement;
 
@@ -284,7 +289,7 @@ fn Chooser(whole: Whole, on_it: Memo<Vec<Id>>) -> impl IntoView {
     });
     move || match members.get() {
         Some(people) => list(people).into_any(),
-        None => view! { <PeoplePicker chosen /> }.into_any(),
+        None => choose_people(chosen, true),
     }
 }
 
@@ -454,8 +459,8 @@ fn github_name(url: &str) -> String {
     }
 }
 
-/// What it points to, and where that is. It never says more than the reader
-/// knows from elsewhere, because they may not be allowed to see it.
+/// What it points to, and where that is, as far as this page knows. What the
+/// reader may not see keeps this name.
 fn target(link: &Link) -> (String, Option<Route>) {
     let id = link.id.clone();
     match link.kind {
@@ -473,17 +478,31 @@ fn target(link: &Link) -> (String, Option<Route>) {
         }
         LinkKind::Meeting => ("A meeting".into(), Some(Route::Meeting(id))),
         LinkKind::Note => ("A note".into(), Some(Route::Note(id))),
-        // Its address needs its board, which the link doesn't have.
+        // Its address needs its board: see `look_up`.
         LinkKind::Card => ("Another card".into(), None),
         LinkKind::Drive => ("A file".into(), Some(Route::File(id))),
     }
+}
+
+/// The title, and an address that the link itself doesn't give. The server
+/// answers only for what the reader may see.
+async fn look_up(shell: Shell, link: Link) -> Option<(String, Option<Route>)> {
+    let (name, args) = links::question(&link)?;
+    let answer = shell.http().ask_as(name, args).await.ok()?;
+    let route = links::board(&answer)
+        .filter(|_| link.kind == LinkKind::Card)
+        .map(|board| Route::Card {
+            board,
+            card: link.id,
+        });
+    let title = links::title(link.kind, &answer).unwrap_or_default();
+    Some((title, route))
 }
 
 #[component]
 pub fn Links(whole: Whole) -> impl IntoView {
     let github = part(whole, |card| card.github_links.clone());
     let links = part(whole, |card| card.links.clone());
-    let files = part(whole, |card| card.files.len());
     let may = Memo::new(move |_| whole.may_edit());
     let address = RwSignal::new(String::new());
     let problem = RwSignal::new(None::<&'static str>);
@@ -500,14 +519,14 @@ pub fn Links(whole: Whole) -> impl IntoView {
         whole.apply(Change::GithubLink(url, true));
         address.set(String::new());
     };
-    let remove = move |name: String, change: Change| {
+    let remove = move |name: Signal<String>, change: Change| {
         let change = StoredValue::new(change);
         view! {
             <Show when=move || may.get()>
                 <button
                     class="link"
                     type="button"
-                    aria-label=format!("Remove the link to {name}")
+                    aria-label=move || format!("Remove the link to {}", name.get())
                     on:click=move |_| whole.apply(change.get_value())
                 >
                     "Remove"
@@ -522,26 +541,44 @@ pub fn Links(whole: Whole) -> impl IntoView {
                 <a href=url.clone() target="_blank" rel="noopener noreferrer">
                     {name.clone()}
                 </a>
-                {remove(name, Change::GithubLink(url, false))}
+                {remove(Signal::stored(name), Change::GithubLink(url, false))}
             </li>
         }
     };
     let inside = move |link: Link| {
-        let (name, route) = target(&link);
-        let shown = name.clone();
+        let known = StoredValue::new(link.clone());
+        let found = RwSignal::new(None::<(String, Option<Route>)>);
+        let asked = link.clone();
+        spawn_local(async move {
+            if let Some(answer) = look_up(whole.open.shell, asked).await {
+                found.try_set(Some(answer));
+            }
+        });
+        let target = Memo::new(move |_| {
+            let (name, route) = known.with_value(target);
+            match found.get() {
+                // One that can't be read has no title.
+                Some((title, better)) => {
+                    let title = if title.is_empty() { name } else { title };
+                    (title, better.or(route))
+                }
+                None => (name, route),
+            }
+        });
+        let name = Signal::derive(move || target.with(|(name, _)| name.clone()));
         view! {
             <li class="row">
-                {match route {
-                    Some(route) => view! { <a href=route.to_string()>{shown}</a> }.into_any(),
-                    None => view! { <span>{shown}</span> }.into_any(),
+                {move || match target.with(|(_, route)| route.clone()) {
+                    Some(route) => {
+                        view! { <a href=route.to_string()>{move || name.get()}</a> }.into_any()
+                    }
+                    None => view! { <span>{move || name.get()}</span> }.into_any(),
                 }}
                 {remove(name, Change::Link(link, false))}
             </li>
         }
     };
-    let none = move || {
-        !may.get() && github.with(Vec::is_empty) && links.with(Vec::is_empty) && files.get() == 0
-    };
+    let none = move || !may.get() && github.with(Vec::is_empty) && links.with(Vec::is_empty);
     let heading = fresh_id("links");
     view! {
         <Show when=move || !none()>
@@ -549,13 +586,12 @@ pub fn Links(whole: Whole) -> impl IntoView {
                 <h3 id=heading.clone()>"Links"</h3>
                 <ul role="list" class="rows" aria-labelledby=heading.clone()>
                     {move || github.get().into_iter().map(on_github).collect_view()}
-                    {move || links.get().into_iter().map(inside).collect_view()}
+                    <For
+                        each=move || links.get()
+                        key=|link| (link.kind as u8, link.id.clone())
+                        children=inside
+                    />
                 </ul>
-                <Show when=move || { files.get() > 0 }>
-                    <p class="hint">
-                        {move || format!("Files on this card: {}. They can't be opened here yet.", files.get())}
-                    </p>
-                </Show>
                 <Show when=move || may.get()>
                     <form class="inline" on:submit=add>
                         <TextField label="Address on GitHub" value=address required=false />
@@ -566,6 +602,47 @@ pub fn Links(whole: Whole) -> impl IntoView {
                     <p class="problem" role="alert">
                         {move || problem.get()}
                     </p>
+                </Show>
+            </section>
+        </Show>
+    }
+}
+
+/// The files on a card. Each is on it as soon as it has arrived.
+#[component]
+pub fn Files(whole: Whole) -> impl IntoView {
+    let shell = whole.open.shell;
+    let ids = part(whole, |card| card.files.clone());
+    let any = Memo::new(move |_| ids.with(|ids| !ids.is_empty()));
+    let may = Memo::new(move |_| whole.may_edit());
+    let adds = Memo::new(move |_| whole.may(|rights, card| rights.attach(card).is_ok()));
+    let add = Callback::new(move |file: Arrived| {
+        let (card, file) = (whole.id.get_value(), file.id);
+        run(shell, AttachFile { card, file }, |()| {});
+    });
+    let remove = Callback::new(move |file: Id| {
+        let card = whole.id.get_value();
+        run(shell, DetachFile { card, file }, |()| {});
+    });
+    let board = whole
+        .card
+        .with_untracked(|card| card.as_ref().map(|card| card.board.clone()));
+    let tray = Tray::new(board.map_or(Place::Own, Place::Board), MAX_FILES, Some(add));
+    let heading = fresh_id("files");
+    view! {
+        <Show when=move || any.get() || adds.get()>
+            <section
+                aria-labelledby=heading.clone()
+                on:drop=move |event| {
+                    if adds.get_untracked() {
+                        tray.dropped(&event);
+                    }
+                }
+            >
+                <h3 id=heading.clone()>"Files"</h3>
+                {move || any.get().then(|| attached(ids.into(), may.get().then_some(remove)))}
+                {tray.draw()} <Show when=move || adds.get()>
+                    <Pick tray />
                 </Show>
             </section>
         </Show>
