@@ -1,7 +1,7 @@
 //! Sessions: how they start, how they end, and how fresh their proof is.
 use super::{Client, MINUTE_MS, Private, factor, limited, password, secret};
 use crate::{
-    Answer, COOKIE, Caller, Ctx, Error, Handle, Result, Run, State, View,
+    Answer, COOKIE, Caller, Ctx, Error, Handle, Result, Run, State, View, licensing,
     session::{SESSION_MS, token_hash},
     stored_id,
 };
@@ -71,6 +71,7 @@ pub(super) async fn start(
     .bind(proof.name())
     .execute(ctx.db())
     .await?;
+    licensing::record(ctx.db(), user, now).await?;
     Ok(SignIn::Session {
         user: user.clone(),
         session,

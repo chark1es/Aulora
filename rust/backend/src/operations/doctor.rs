@@ -1,7 +1,7 @@
 //! Checks everything that a server depends on and says in plain words what is
 //! wrong and what to do.
 use super::{backup, store::Store};
-use crate::{Outbound, Request, State, mail};
+use crate::{Env, Outbound, Request, State, administration, mail};
 use aulora_crypto::KeyState;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ring::hmac;
@@ -13,7 +13,7 @@ const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) enum Level {
+pub(crate) enum Level {
     Ok,
     /// Works, and shouldn't stay like this.
     Warning,
@@ -23,7 +23,7 @@ pub(super) enum Level {
 }
 
 #[derive(Debug, Serialize)]
-pub(super) struct Finding {
+pub(crate) struct Finding {
     pub what: &'static str,
     pub level: Level,
     pub detail: String,
@@ -37,15 +37,19 @@ fn finding(what: &'static str, level: Level, detail: impl Into<String>) -> Findi
     }
 }
 
-pub(super) async fn examine(state: &State) -> Vec<Finding> {
+pub(crate) async fn examine(state: &State) -> Vec<Finding> {
     // A held server still has to find out what works, so this uses the real
     // network. It sends nothing that has an effect.
-    let outbound = Outbound::system();
+    let outbound = match state.held() {
+        Some(_) => Outbound::system(),
+        None => state.outbound().clone(),
+    };
+    let env = environment(state).await;
     let (stored, relayed, livekit, turn) = tokio::join!(
         storage(state),
-        push(state, &outbound),
+        push(state, &env, &outbound),
         calls(state, &outbound),
-        relay(state),
+        relay(&env),
     );
     let mut findings = vec![version(state)];
     findings.extend(database(state).await);
@@ -56,6 +60,15 @@ pub(super) async fn examine(state: &State) -> Vec<Finding> {
     findings.extend([relayed, livekit, turn]);
     findings.push(backups(state).await);
     findings
+}
+
+/// With what owners changed. Without a database it's what the deployment set.
+async fn environment(state: &State) -> Env {
+    let env = async {
+        let mut db = state.pool().acquire().await?;
+        administration::environment(state, &mut db).await
+    };
+    env.await.unwrap_or_else(|_| state.env().clone())
 }
 
 fn version(state: &State) -> Finding {
@@ -205,11 +218,15 @@ async fn smtp(state: &State) -> Finding {
     }
 }
 
-async fn push(state: &State, outbound: &Outbound) -> Finding {
-    let Some(address) = state.env().get("PUSH_RELAY_URL") else {
-        return finding("push relay", Level::Off, "PUSH_RELAY_URL isn't set");
+async fn push(state: &State, env: &Env, outbound: &Outbound) -> Finding {
+    let Some(relay) = administration::push_relay(env, &state.settings().origin) else {
+        return finding(
+            "push relay",
+            Level::Off,
+            "it is turned off, or PUSH_RELAY_URL and PUSH_RELAY_TOKEN aren't both set",
+        );
     };
-    let url = format!("{}/health", address.trim_end_matches('/'));
+    let url = format!("{}/health", relay.url);
     match outbound.send(Request::get(url)).await {
         Ok(reply) if reply.ok() => finding("push relay", Level::Ok, "answers"),
         Ok(reply) => finding(
@@ -323,8 +340,8 @@ async fn stun(target: (String, u16)) -> std::io::Result<bool> {
     Ok(false)
 }
 
-async fn relay(state: &State) -> Finding {
-    let Some(list) = state.env().get("TURN_URLS") else {
+async fn relay(env: &Env) -> Finding {
+    let Some(list) = env.get("TURN_URLS") else {
         return finding(
             "call relay",
             Level::Off,

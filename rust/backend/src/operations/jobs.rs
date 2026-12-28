@@ -1,7 +1,7 @@
 //! Looking at background work from the machine itself. Payloads are never
 //! shown, because they can hold private data.
 use anyhow::ensure;
-use sqlx::PgPool;
+use sqlx::{PgExecutor, PgPool};
 
 pub(super) async fn summary(pool: &PgPool, now: i64) -> anyhow::Result<Vec<String>> {
     let kinds: Vec<(String, i64, i64, i64, i64)> = sqlx::query_as(
@@ -43,18 +43,21 @@ pub(super) async fn dead(pool: &PgPool) -> anyhow::Result<Vec<String>> {
 
 /// Queues dead jobs again: one by its ID, or all of one kind.
 pub(super) async fn retry(pool: &PgPool, which: &str, now: i64) -> anyhow::Result<u64> {
+    let count = requeue(pool, which, now).await?;
+    ensure!(count > 0, "no dead job has the ID or kind {which}");
+    Ok(count)
+}
+
+/// The same inside a transaction. Answers how many there were.
+pub(crate) async fn requeue(db: impl PgExecutor<'_>, which: &str, now: i64) -> sqlx::Result<u64> {
     let done = sqlx::query(
         "UPDATE jobs SET state = 'queued', attempts = 0, error = NULL, run_at = $2
          WHERE state = 'dead' AND (id = $1 OR kind = $1)",
     )
     .bind(which)
     .bind(now)
-    .execute(pool)
+    .execute(db)
     .await?;
-    ensure!(
-        done.rows_affected() > 0,
-        "no dead job has the ID or kind {which}"
-    );
     Ok(done.rows_affected())
 }
 

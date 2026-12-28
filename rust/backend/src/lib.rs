@@ -8,6 +8,7 @@ mod support;
 
 mod access;
 mod address;
+mod administration;
 mod base;
 mod command;
 mod env;
@@ -18,6 +19,7 @@ mod identity;
 mod installation;
 mod jobs;
 mod keys;
+mod licensing;
 pub mod limit;
 mod mail;
 mod module;
@@ -74,6 +76,8 @@ pub fn modules() -> Vec<Module> {
         identity::module(),
         mail::module(),
         operations::module(),
+        administration::module(),
+        licensing::module(),
     ];
     modules.extend(rehearsal());
     modules

@@ -1,0 +1,319 @@
+//! Whether there is a backup to go back to. In 1.x they failed for months and
+//! nobody noticed, so this says it in plain words and also sends mail.
+use crate::{Env, Result};
+use aulora_api::{
+    administration::{Backups, Check, LastBackup, Level},
+    operations::BackupState,
+};
+use sqlx::PgConnection;
+
+const HOUR_MS: i64 = 60 * 60 * 1000;
+/// One night may be missed before it counts as broken.
+const OLD_MS: i64 = 48 * HOUR_MS;
+/// The runner looks every few seconds.
+const IGNORED_MS: i64 = HOUR_MS / 6;
+
+#[derive(Clone, Debug)]
+struct Run {
+    state: BackupState,
+    at: i64,
+    bytes: Option<i64>,
+    message: Option<String>,
+    one_disk: bool,
+    passed: Option<bool>,
+}
+
+/// What the runner's history says.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Facts {
+    nightly: bool,
+    /// The last one that ended, and the last one that can be restored.
+    last: Option<Run>,
+    good: Option<Run>,
+    /// The last trial restore that found everything.
+    checked_at: Option<i64>,
+    /// An owner asked, and no runner has answered.
+    ignored_since: Option<i64>,
+}
+
+type Row = (String, i64, Option<i64>, Option<String>, bool, Option<bool>);
+
+async fn newest(db: &mut PgConnection, states: &[&str]) -> Result<Option<Run>> {
+    let row = sqlx::query_as::<_, Row>(
+        "SELECT state, finished_at, bytes, message, one_disk, check_passed FROM backup_runs
+         WHERE state = ANY($1) AND finished_at IS NOT NULL ORDER BY finished_at DESC LIMIT 1",
+    )
+    .bind(states)
+    .fetch_optional(db)
+    .await?;
+    Ok(
+        row.map(|(state, at, bytes, message, one_disk, passed)| Run {
+            state: match state.as_str() {
+                "succeeded" => BackupState::Succeeded,
+                "incomplete" => BackupState::Incomplete,
+                _ => BackupState::Failed,
+            },
+            at,
+            bytes,
+            message,
+            one_disk,
+            passed,
+        }),
+    )
+}
+
+pub(super) async fn read(env: &Env, db: &mut PgConnection) -> Result<Facts> {
+    let good = ["succeeded", "incomplete"];
+    let (checked_at, ignored_since) = sqlx::query_as::<_, (Option<i64>, Option<i64>)>(
+        "SELECT max(checked_at) FILTER (WHERE check_passed),
+            CASE WHEN NOT bool_or(state = 'running')
+                THEN min(requested_at) FILTER (WHERE state = 'requested') END
+         FROM backup_runs",
+    )
+    .fetch_one(&mut *db)
+    .await?;
+    Ok(Facts {
+        nightly: env.get("BACKUP_ENABLED") != Some("false"),
+        last: newest(&mut *db, &["succeeded", "incomplete", "failed"]).await?,
+        good: newest(db, &good).await?,
+        checked_at,
+        ignored_since,
+    })
+}
+
+fn ago(ms: i64) -> String {
+    match ms.max(0) / (24 * HOUR_MS) {
+        0 => "today".into(),
+        1 => "yesterday".into(),
+        days => format!("{days} days ago"),
+    }
+}
+
+/// Everything that is wrong, or one line that says it's fine. `first_at` is
+/// when this server began to look, so that a new one isn't alarmed at once.
+pub(super) fn judge(facts: &Facts, first_at: i64, now: i64) -> Vec<Check> {
+    let mut checks = Vec::new();
+    let mut say = |level, detail: String| {
+        checks.push(Check {
+            what: "backups".into(),
+            level,
+            detail,
+        });
+    };
+    let failed = facts
+        .last
+        .as_ref()
+        .filter(|last| last.state == BackupState::Failed);
+    if let Some(last) = failed {
+        let reason = last.message.as_deref().unwrap_or("It didn't say why.");
+        say(
+            Level::Broken,
+            format!("The last backup failed ({}): {reason}", ago(now - last.at)),
+        );
+    }
+    if facts.ignored_since.is_some_and(|at| now - at >= IGNORED_MS) {
+        say(
+            Level::Broken,
+            "A backup was asked for and nothing makes it. Start the backup service.".into(),
+        );
+    }
+    if !facts.nightly {
+        say(
+            Level::Warning,
+            "No backup is made at night, because BACKUP_ENABLED is false.".into(),
+        );
+    }
+    match &facts.good {
+        None if facts.nightly && now - first_at >= OLD_MS => say(
+            Level::Broken,
+            "There is no backup. If the disk fails, everything is lost. Check that the backup \
+             service runs."
+                .into(),
+        ),
+        None => say(Level::Warning, "There is no backup yet.".into()),
+        Some(good) => {
+            if facts.nightly && now - good.at >= OLD_MS {
+                say(
+                    Level::Broken,
+                    format!(
+                        "Backups have stopped. The last good one was made {}. Check that the \
+                         backup service runs.",
+                        ago(now - good.at)
+                    ),
+                );
+            }
+            if good.passed == Some(false) {
+                say(
+                    Level::Broken,
+                    "The last backup failed its trial restore, so it may be useless. Make a new \
+                     one."
+                        .into(),
+                );
+            }
+            if good.state == BackupState::Incomplete {
+                say(
+                    Level::Warning,
+                    "The last backup is complete except for files that the server had already \
+                     lost."
+                        .into(),
+                );
+            }
+            if good.one_disk {
+                say(
+                    Level::Warning,
+                    "Every copy is on the disk that also holds the data. Keep one somewhere else \
+                     with BACKUP_S3_ENDPOINT_URL."
+                        .into(),
+                );
+            }
+            if facts.checked_at.is_none() {
+                say(
+                    Level::Warning,
+                    "No backup was ever tried. Run a trial restore.".into(),
+                );
+            }
+        }
+    }
+    if checks.is_empty() {
+        let at = facts.good.as_ref().map_or(now, |good| good.at);
+        checks.push(Check {
+            what: "backups".into(),
+            level: Level::Ok,
+            detail: format!("The last one was made {}.", ago(now - at)),
+        });
+    }
+    checks
+}
+
+pub(super) fn summary(facts: &Facts) -> Backups {
+    Backups {
+        nightly: facts.nightly,
+        last: facts.last.as_ref().map(|last| LastBackup {
+            state: last.state,
+            at: last.at,
+            bytes: last.bytes,
+            message: last.message.clone(),
+        }),
+        last_good_at: facts.good.as_ref().map(|good| good.at),
+        last_checked_at: facts.checked_at,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: i64 = 1_000 * HOUR_MS;
+
+    fn run(state: BackupState, at: i64) -> Run {
+        Run {
+            state,
+            at,
+            bytes: Some(1),
+            message: None,
+            one_disk: false,
+            passed: None,
+        }
+    }
+
+    fn healthy() -> Facts {
+        let good = run(BackupState::Succeeded, NOW - HOUR_MS);
+        Facts {
+            nightly: true,
+            last: Some(good.clone()),
+            good: Some(good),
+            checked_at: Some(1),
+            ignored_since: None,
+        }
+    }
+
+    fn levels(facts: &Facts, first_at: i64) -> Vec<Level> {
+        let checks = judge(facts, first_at, NOW);
+        checks.iter().map(|check| check.level).collect()
+    }
+
+    #[test]
+    fn a_recent_and_tried_backup_is_fine() {
+        assert_eq!(levels(&healthy(), 0), [Level::Ok]);
+    }
+
+    #[test]
+    fn a_failure_is_broken_even_after_a_good_one() {
+        let facts = Facts {
+            last: Some(Run {
+                message: Some("the disk is full".into()),
+                ..run(BackupState::Failed, NOW)
+            }),
+            ..healthy()
+        };
+        let checks = judge(&facts, 0, NOW);
+        assert_eq!(checks[0].level, Level::Broken);
+        assert!(checks[0].detail.contains("the disk is full"));
+    }
+
+    #[test]
+    fn backups_that_stopped_are_broken_after_two_days() {
+        let old = |age| Facts {
+            good: Some(run(BackupState::Succeeded, NOW - age)),
+            ..healthy()
+        };
+        assert_eq!(levels(&old(OLD_MS - 1), 0), [Level::Ok]);
+        assert_eq!(levels(&old(OLD_MS), 0), [Level::Broken]);
+    }
+
+    #[test]
+    fn a_new_server_has_two_days_for_its_first_backup() {
+        let none = Facts {
+            nightly: true,
+            ..Facts::default()
+        };
+        assert_eq!(levels(&none, NOW - OLD_MS + 1), [Level::Warning]);
+        assert_eq!(levels(&none, NOW - OLD_MS), [Level::Broken]);
+    }
+
+    #[test]
+    fn whoever_switched_them_off_is_reminded_and_not_alarmed() {
+        let off = Facts {
+            nightly: false,
+            good: Some(run(BackupState::Succeeded, 0)),
+            ..healthy()
+        };
+        assert_eq!(levels(&off, 0), [Level::Warning]);
+        let none = Facts::default();
+        assert_eq!(levels(&none, 0), [Level::Warning, Level::Warning]);
+    }
+
+    #[test]
+    fn weak_backups_are_named() {
+        let with = |change: fn(&mut Run)| {
+            let mut good = run(BackupState::Succeeded, NOW);
+            change(&mut good);
+            Facts {
+                good: Some(good),
+                ..healthy()
+            }
+        };
+        assert_eq!(
+            levels(&with(|r| r.passed = Some(false)), 0),
+            [Level::Broken]
+        );
+        assert_eq!(levels(&with(|r| r.one_disk = true), 0), [Level::Warning]);
+        let incomplete = with(|r| r.state = BackupState::Incomplete);
+        assert_eq!(levels(&incomplete, 0), [Level::Warning]);
+        let untried = Facts {
+            checked_at: None,
+            ..healthy()
+        };
+        assert_eq!(levels(&untried, 0), [Level::Warning]);
+    }
+
+    #[test]
+    fn a_request_that_nobody_takes_is_broken() {
+        let asked = |age| Facts {
+            ignored_since: Some(NOW - age),
+            ..healthy()
+        };
+        assert_eq!(levels(&asked(IGNORED_MS - 1), 0), [Level::Ok]);
+        assert_eq!(levels(&asked(IGNORED_MS), 0), [Level::Broken]);
+    }
+}

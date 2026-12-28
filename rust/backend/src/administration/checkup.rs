@@ -1,0 +1,156 @@
+//! Every half an hour the server counts its large tables, tries everything that
+//! it depends on, and tells owners by mail if backups fail.
+use super::{backups, changed, counts};
+use crate::{
+    Ctx, Handle, Job, Result, Run, State, access,
+    mail::{self, Letter},
+    operations,
+};
+use aulora_api::administration::{Check, CheckNow, Level};
+use serde::{Deserialize, Serialize};
+use sqlx::PgConnection;
+use std::time::Duration;
+
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+/// How often owners hear about the same trouble.
+const REMIND_MS: i64 = 7 * DAY_MS;
+
+/// These are read when an owner looks, so an older answer isn't kept.
+const LIVE: [&str; 3] = ["server", "jobs", "backups"];
+
+pub(super) struct Last {
+    /// When this server first looked at itself.
+    pub first_at: Option<i64>,
+    pub at: Option<i64>,
+    pub findings: Vec<Check>,
+}
+
+pub(super) async fn last(db: &mut PgConnection) -> Result<Last> {
+    let (first_at, at, findings) =
+        sqlx::query_as::<_, (Option<i64>, Option<i64>, serde_json::Value)>(
+            "SELECT first_at, at, findings FROM checkup",
+        )
+        .fetch_one(db)
+        .await?;
+    Ok(Last {
+        first_at,
+        at,
+        findings: serde_json::from_value(findings)?,
+    })
+}
+
+/// Tells every owner once when backups fail or stop, and then once a week.
+async fn alarm(run: &Run) -> Result<()> {
+    let mut ctx = run.begin().await?;
+    let (now, state) = (ctx.now, run.state.clone());
+    // The lock lets two servers mail only once.
+    let (first_at, mailed_at) = sqlx::query_as::<_, (i64, Option<i64>)>(
+        "UPDATE checkup SET first_at = coalesce(first_at, $1)
+         RETURNING first_at, backups_mailed_at",
+    )
+    .bind(now)
+    .fetch_one(ctx.db())
+    .await?;
+    let facts = backups::read(state.env(), ctx.db()).await?;
+    let mut troubles = backups::judge(&facts, first_at, now);
+    troubles.retain(|check| check.level == Level::Broken);
+    let mailed_at = if troubles.is_empty() {
+        None
+    } else if mailed_at.is_some_and(|at| now - at < REMIND_MS) {
+        mailed_at
+    } else if mail_owners(&mut ctx, &state, &troubles).await? {
+        Some(now)
+    } else {
+        // Nobody heard it, so it's tried again next time.
+        None
+    };
+    sqlx::query("UPDATE checkup SET backups_mailed_at = $1")
+        .bind(mailed_at)
+        .execute(ctx.db())
+        .await?;
+    ctx.commit().await
+}
+
+/// `false` if there is no mail or nobody to write to. A restored copy stays
+/// quiet, because the real server speaks for itself.
+async fn mail_owners(ctx: &mut Ctx, state: &State, troubles: &[Check]) -> Result<bool> {
+    if state.held().is_some() || mail::configured(state, ctx.db()).await.is_err() {
+        return Ok(false);
+    }
+    let owners: Vec<String> = sqlx::query_scalar(
+        "SELECT a.email FROM members m JOIN accounts a ON a.user_id = m.user_id
+         JOIN users u ON u.id = m.user_id WHERE m.owner AND u.disabled_at IS NULL
+         ORDER BY a.email",
+    )
+    .fetch_all(ctx.db())
+    .await?;
+    let details: Vec<&str> = troubles.iter().map(|check| check.detail.as_str()).collect();
+    let origin = &state.settings().origin;
+    let text = format!(
+        "The backups of your Aulora server need attention.\n\n{}\n\n\
+         The server settings in Aulora show the last backups. On the server's machine, the log \
+         of the backup service says more.\n\n{origin}",
+        details.join("\n\n")
+    );
+    for owner in &owners {
+        let letter = Letter::new(owner, "Your Aulora backups need attention", &text);
+        mail::enqueue(ctx, &letter).await?;
+    }
+    Ok(!owners.is_empty())
+}
+
+async fn look(run: &Run) -> Result<()> {
+    let state = &run.state;
+    alarm(run).await?;
+    {
+        let mut db = state.pool().acquire().await?;
+        counts::measure(&mut db, state.now()).await?;
+    }
+    // This talks to other servers, so nothing is locked meanwhile.
+    let mut findings = operations::examine(state).await;
+    findings.retain(|finding| !LIVE.contains(&finding.what));
+    let findings = serde_json::to_value(findings)?;
+    let mut ctx = run.begin().await?;
+    let now = ctx.now;
+    sqlx::query("UPDATE checkup SET findings = $1, at = $2")
+        .bind(findings)
+        .bind(now)
+        .execute(ctx.db())
+        .await?;
+    changed(&mut ctx, "overview");
+    ctx.commit().await
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Checkup {}
+impl Job for Checkup {
+    const KIND: &'static str = "administration.checkup";
+    const EVERY: Option<Duration> = Some(Duration::from_secs(30 * 60));
+
+    fn periodic() -> Option<Self> {
+        Some(Self {})
+    }
+
+    async fn run(self, run: &Run) -> Result<()> {
+        look(run).await
+    }
+}
+
+/// Once, because an owner asked.
+#[derive(Serialize, Deserialize)]
+pub(super) struct Now {}
+impl Job for Now {
+    const KIND: &'static str = "administration.checkup_now";
+
+    async fn run(self, run: &Run) -> Result<()> {
+        look(run).await
+    }
+}
+
+impl Handle for CheckNow {
+    async fn run(self, ctx: &mut Ctx) -> Result<()> {
+        let (user, now) = (ctx.user()?, ctx.now);
+        access::require_owner(ctx.db(), &user, now).await?;
+        ctx.enqueue(&Now {}, Some("now"), now).await
+    }
+}

@@ -1,0 +1,194 @@
+//! The monthly number of active people, sent every hour and once more after the
+//! month has ended. The licensing server gets a number, never who they were.
+use super::refresh::{report_context, server};
+use crate::{Answer, Job, Request, Result, Run, State, View, access, administration};
+use aulora_api::licensing::{GetUsage, Month};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::time::Duration;
+
+const BATCH: i64 = 5_000;
+/// The last command of a month may still be committing when the month is over.
+const GRACE_MS: i64 = 5 * 60 * 1000;
+/// Two years, for a few licenses. The rest follows an hour later.
+const MOST: i64 = 100;
+
+/// The count of a month `m`: what the rows say, or what was stored once they
+/// are gone.
+macro_rules! active {
+    () => {
+        "greatest(m.active_users, (SELECT count(*) FROM license_activity a
+            WHERE a.license_id = m.license_id AND a.month = m.month))"
+    };
+}
+
+struct Due {
+    license: String,
+    instance: String,
+    key: String,
+    month: String,
+    users: i64,
+    last: bool,
+}
+
+/// Every month that the licensing server hasn't closed, oldest first. A key
+/// that can't be opened leaves its months for later.
+async fn due(state: &State) -> Result<Vec<Due>> {
+    let current = super::month(state.now() - GRACE_MS);
+    let rows = sqlx::query_as::<_, (String, String, String, String, i64)>(concat!(
+        "SELECT m.license_id, k.instance_id, k.sealed, m.month, ",
+        active!(),
+        " FROM license_months m JOIN license_report_keys k ON k.license_id = m.license_id
+         WHERE NOT m.final_reported ORDER BY m.month, m.license_id LIMIT $1"
+    ))
+    .bind(MOST)
+    .fetch_all(state.pool())
+    .await?;
+    let mut due = Vec::with_capacity(rows.len());
+    for (license, instance, sealed, month, users) in rows {
+        match state.keys().open_string(&report_context(&license), &sealed) {
+            Ok(key) => due.push(Due {
+                last: month < current,
+                license,
+                instance,
+                key,
+                month,
+                users,
+            }),
+            Err(e) => eprintln!("a license's report key can't be opened: {e}"),
+        }
+    }
+    Ok(due)
+}
+
+enum Sent {
+    Accepted,
+    /// About this license only.
+    Refused,
+    /// Nobody is there, so the others can wait too.
+    Offline,
+}
+
+/// The request is that of 1.x.
+async fn send(state: &State, server: &str, due: &Due) -> Sent {
+    let body = json!({
+        "instanceId": due.instance, "licenseId": due.license, "month": due.month,
+        "activeUsers": due.users, "final": due.last,
+    });
+    let mut request = Request::post(
+        format!("{server}/api/v1/licenses/usage"),
+        "application/json",
+        body.to_string(),
+    )
+    .header("authorization", format!("Bearer {}", due.key));
+    request.timeout = Duration::from_secs(10);
+    request.max_reply = 64 * 1024;
+    match state.outbound().send(request).await {
+        Err(_) => Sent::Offline,
+        Ok(reply) if reply.ok() => {
+            let answer = serde_json::from_slice::<Value>(&reply.body);
+            if answer.is_ok_and(|answer| answer["accepted"] == true) {
+                Sent::Accepted
+            } else {
+                Sent::Refused
+            }
+        }
+        Ok(_) => Sent::Refused,
+    }
+}
+
+/// Notes that a report arrived. If someone became active in the meantime, it
+/// was about another number, and the next one counts.
+async fn accepted(run: &Run, due: &Due) -> Result<()> {
+    let mut ctx = run.begin().await?;
+    let now = ctx.now;
+    sqlx::query(concat!(
+        "UPDATE license_months m SET reported_at = $4, reported_users = $3, active_users = $3,
+            final_reported = $5
+         WHERE m.license_id = $1 AND m.month = $2 AND NOT m.final_reported AND $3 = ",
+        active!()
+    ))
+    .bind(&due.license)
+    .bind(&due.month)
+    .bind(due.users)
+    .bind(now)
+    .bind(due.last)
+    .execute(ctx.db())
+    .await?;
+    administration::changed(&mut ctx, "license");
+    ctx.commit().await
+}
+
+/// Forgets who was active in months that are closed. It looks at all of them,
+/// so it also finishes what a stopped server left.
+async fn forget(state: &State) -> Result<()> {
+    loop {
+        let done = sqlx::query(
+            "DELETE FROM license_activity WHERE ctid = ANY(ARRAY(
+                SELECT a.ctid FROM license_months m JOIN license_activity a
+                    ON a.license_id = m.license_id AND a.month = m.month
+                WHERE m.final_reported LIMIT $1))",
+        )
+        .bind(BATCH)
+        .execute(state.pool())
+        .await?;
+        if done.rows_affected() < BATCH as u64 {
+            return Ok(());
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Report {}
+impl Job for Report {
+    const KIND: &'static str = "licensing.report";
+    const EVERY: Option<Duration> = Some(Duration::from_secs(60 * 60));
+
+    fn periodic() -> Option<Self> {
+        Some(Self {})
+    }
+
+    /// What isn't delivered stays and is sent again. It depends on neither the
+    /// key that is saved now nor on a license that is still valid.
+    async fn run(self, run: &Run) -> Result<()> {
+        // A wrong address is shown with the license itself.
+        if let Ok(server) = server(run.state.env()) {
+            for due in due(&run.state).await? {
+                match send(&run.state, &server, &due).await {
+                    Sent::Accepted => accepted(run, &due).await?,
+                    Sent::Refused => {}
+                    Sent::Offline => break,
+                }
+            }
+        }
+        forget(&run.state).await
+    }
+}
+
+type Row = (String, String, i64, Option<i64>, Option<i64>, bool);
+
+impl Answer for GetUsage {
+    async fn run(self, view: &mut View) -> Result<Vec<Month>> {
+        let (user, now) = (view.caller.user.clone(), view.now);
+        access::require_owner(view.db(), &user, now).await?;
+        let rows = sqlx::query_as::<_, Row>(concat!(
+            "SELECT m.license_id, m.month, ",
+            active!(),
+            ", m.reported_at, m.reported_users, m.final_reported FROM license_months m
+             ORDER BY m.month DESC, m.license_id LIMIT 13"
+        ))
+        .fetch_all(view.db())
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| Month {
+                license_id: row.0,
+                month: row.1,
+                active_users: row.2,
+                reported_at: row.3,
+                reported_users: row.4,
+                final_reported: row.5,
+            })
+            .collect())
+    }
+}

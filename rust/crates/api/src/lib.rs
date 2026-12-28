@@ -6,9 +6,11 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
 pub mod access;
+pub mod administration;
 mod frame;
 mod id;
 pub mod identity;
+pub mod licensing;
 pub mod operations;
 pub use frame::{Client, Server};
 pub use id::Id;
