@@ -7,6 +7,7 @@ import { composeViews } from "./composer-view-props";
 import { useComposerAttachments } from "./use-composer-attachments";
 import { useComposerSend } from "./use-composer-send";
 import { useComposerTyping } from "./use-composer-typing";
+import { useDraftStorage } from "./use-draft-storage";
 import { DEFAULT_MASS_MENTION_HINT, useMentionHint } from "./use-mention-hint";
 import { useMentionSuggestions } from "./use-mention-suggestions";
 
@@ -100,5 +101,6 @@ export function useComposerModel(props: ComposerProps) {
   const resetFiles = attach.resetFiles;
   const stopTyping = typing.stop;
   useDraftLifecycle({ channelId, seed: props.seed, setValue, resetFiles, stopTyping, inputRef });
+  useDraftStorage(props.draft, value, setValue);
   return composeViews({ ...parts, sending, send });
 }
