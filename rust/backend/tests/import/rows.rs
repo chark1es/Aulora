@@ -387,3 +387,29 @@ async fn mail_that_was_switched_off_stays_behind_with_its_key() {
     assert!(report.verified, "{report}");
     world.close().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_report_about_very_many_rows_stays_small() {
+    let Some(world) = World::new().await else {
+        return;
+    };
+    moved(&world, &workspace()).await;
+    world
+        .sql(
+            "INSERT INTO import_notes SELECT 'chat', 'messages', 'gone-' || lpad(n::text, 6, '0'),
+                'unresolved', 'the quoted message is gone' FROM generate_series(1, 30000) n;
+             INSERT INTO import_notes SELECT 'chat', 'messages', 'odd-' || n, 'unresolved',
+                'a reason of its own ' || n FROM generate_series(1, 30000) n",
+        )
+        .await;
+    let report = world.verify(0).await.unwrap();
+    assert!(report.verified, "{report}");
+    assert!(report.count("unresolved") >= 60_000);
+    assert!(report.of_kind("unresolved").count() <= 20_000);
+    let text = report.to_string();
+    assert!(text.contains("gone-000005 and 29995 more"), "{text:.2000}");
+    assert!(text.contains("more, for other reasons"));
+    // The table has all of them, for whoever needs them.
+    assert!(world.count("import_notes WHERE kind = 'unresolved'").await >= 60_000);
+    world.close().await;
+}

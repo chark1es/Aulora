@@ -53,6 +53,45 @@ async fn wait(
     Ok(())
 }
 
+/// What waits for each of these attachments: the stored file, the variant and the seal.
+type Mapped = HashMap<String, Vec<(String, String, Option<String>)>>;
+
+async fn mapped(to: &mut Target, attachments: &[String]) -> Result<Mapped> {
+    let rows: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT attachment_id, storage_id, variant, record FROM attachment_imports
+         WHERE attachment_id = ANY($1)",
+    )
+    .bind(attachments)
+    .fetch_all(to.db())
+    .await?;
+    let mut mapped = Mapped::new();
+    for (attachment, storage, variant, record) in rows {
+        let own = mapped.entry(attachment).or_default();
+        own.push((storage, variant, record));
+    }
+    Ok(mapped)
+}
+
+/// The bytes are compared for each row of the mapping, so a row that is gone has to be
+/// noticed here. `expected` comes from the export.
+fn same_bytes(
+    to: &mut Target,
+    mapped: &Mapped,
+    id: &str,
+    attachment: &str,
+    expected: &[(&str, Variant, Option<String>)],
+) {
+    let own = mapped.get(attachment).map(Vec::as_slice);
+    let own = own.unwrap_or_default();
+    let is_there = |(storage, variant, record): &(&str, Variant, Option<String>)| {
+        own.iter()
+            .any(|(has, kind, seal)| has == storage && kind == variant.as_str() && seal == record)
+    };
+    if own.len() != expected.len() || !expected.iter().all(is_there) {
+        to.differs(id, "nobody knows any more which stored file it is");
+    }
+}
+
 fn ids<T>(rows: &[Old<T>]) -> Vec<Id> {
     rows.iter().filter_map(|old| Id::new(&*old.id)).collect()
 }
@@ -155,6 +194,8 @@ impl Import for Files {
 
     async fn compare(to: &mut Target, rows: Vec<Old<FileRow>>) -> Result<()> {
         let mut stored = found(to, &ids(&rows)).await?;
+        let files: Vec<String> = rows.iter().map(|old| old.id.clone()).collect();
+        let mapped = mapped(to, &files).await?;
         for Old {
             id,
             created_at,
@@ -179,6 +220,17 @@ impl Import for Files {
             if !new.ready || new.created_at != created_at {
                 to.differs(&id, "the file has another state or time");
             }
+            let upload = &row.sealed_storage_id;
+            let mut expected = vec![(
+                row.storage_id.as_str(),
+                Variant::Original,
+                Some(upload.clone()),
+            )];
+            if let Some(preview) = &row.thumbnail_storage_id {
+                let record = format!("{upload}:thumb");
+                expected.push((preview, Variant::Thumbnail, Some(record)));
+            }
+            same_bytes(to, &mapped, &id, &id, &expected);
         }
         Ok(())
     }
@@ -372,6 +424,11 @@ impl Import for Avatars {
             if !same || shown.as_deref() != wanted.first().map(Id::as_str) {
                 to.differs(&id, "the profile picture isn't the same");
             }
+            if let Some(avatar) = wanted.first().map(Id::to_string) {
+                let mapped = mapped(to, std::slice::from_ref(&avatar)).await?;
+                let expected = [(avatar.as_str(), Variant::Original, None)];
+                same_bytes(to, &mapped, &id, &avatar, &expected);
+            }
         }
         Ok(())
     }
@@ -448,6 +505,11 @@ impl Import for Logo {
             .await?;
             if !same {
                 to.differs(&id, "the logo isn't the same");
+            }
+            if let Some(logo) = row.logo_storage_id {
+                let mapped = mapped(to, std::slice::from_ref(&logo)).await?;
+                let expected = [(logo.as_str(), Variant::Original, None)];
+                same_bytes(to, &mapped, &id, &logo, &expected);
             }
         }
         Ok(())
