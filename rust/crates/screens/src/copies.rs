@@ -1,10 +1,10 @@
-//! Copies of the files that someone adds to a message, until the server has them. iOS lets
-//! the app read a picked file only for a moment, so it is copied first and read from there,
-//! a part at a time.
+//! Copies of the files that someone adds to a message, until the server has them. A phone lets
+//! an app read a picked file only for a moment, so it is copied first and read from there, a
+//! part at a time.
 //!
-//! They aren't in the sealed store, because a video doesn't fit there. iOS encrypts them with
-//! the phone's own key. Each account has a folder, so that signing out takes everything along.
-//! The folder has to be left out of backups.
+//! They aren't in the sealed store, because a video doesn't fit there. The phone encrypts them
+//! as it does all of the app's files. Each account has a folder, so that signing out takes
+//! everything along. The folder has to be private to the app, and left out of backups.
 //!
 //! All of this waits for the disk. Never call it on the main thread.
 
@@ -33,6 +33,10 @@ pub struct Copies {
 /// Names come back from a file on the disk, and never lead out of the folder.
 fn is_name(name: &str) -> bool {
     (8..=64).contains(&name.len()) && name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn too_large() -> io::Error {
+    io::Error::from(io::ErrorKind::FileTooLarge)
 }
 
 fn wrong() -> io::Error {
@@ -66,17 +70,59 @@ impl Copies {
         is_name(source).then(|| folder.join(source))
     }
 
-    /// Copies a file, and returns its name here and its size. `owner` is the name of the
-    /// account's store. `random` makes the name, so that no copy ever takes the place of
-    /// another.
-    pub fn take(&self, owner: &str, from: &Path, random: [u8; 16]) -> io::Result<(String, u64)> {
+    /// Copies what another app hands over, and returns its name here and its size. `owner` is
+    /// the name of the account's store. `random` makes the name, so that no copy ever takes the
+    /// place of another. Fails with [`io::ErrorKind::FileTooLarge`] after `most` bytes, because
+    /// a stream can be endless.
+    pub fn take(
+        &self,
+        owner: &str,
+        from: impl io::Read,
+        most: u64,
+        random: [u8; 16],
+    ) -> io::Result<(String, u64)> {
+        self.make(owner, random, |part| {
+            // One more, to tell a file that just fits from one that doesn't.
+            let mut from = from.take(most.saturating_add(1));
+            let size = io::copy(&mut from, &mut File::create(part)?)?;
+            if size > most {
+                Err(too_large())
+            } else {
+                Ok(size)
+            }
+        })
+    }
+
+    /// The same for a file with a path. Where the system can, both share their place on the
+    /// disk, and even a long video takes no time.
+    pub fn take_file(
+        &self,
+        owner: &str,
+        from: &Path,
+        most: u64,
+        random: [u8; 16],
+    ) -> io::Result<(String, u64)> {
+        self.make(owner, random, |part| {
+            if fs::metadata(from)?.len() > most {
+                return Err(too_large());
+            }
+            fs::copy(from, part)
+        })
+    }
+
+    fn make(
+        &self,
+        owner: &str,
+        random: [u8; 16],
+        copy: impl FnOnce(&Path) -> io::Result<u64>,
+    ) -> io::Result<(String, u64)> {
         let source: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
         let path = self.path(owner, &source).ok_or_else(wrong)?;
         fs::create_dir_all(path.parent().ok_or_else(wrong)?)?;
         // Before the file is there, so that nobody takes it for an old one.
         self.fresh().insert(source.clone());
         let part = path.with_extension(UNFINISHED);
-        let copied = fs::copy(from, &part).and_then(|size| {
+        let copied = copy(&part).and_then(|size| {
             fs::rename(&part, &path)?;
             Ok(size)
         });
@@ -150,12 +196,13 @@ impl Copies {
         folder.is_some_and(|folder| gone(fs::remove_dir_all(folder)))
     }
 
-    /// After a start: deletes everything of accounts that aren't here any more, such as when
-    /// the app ended while someone signed out.
-    pub fn keep_owners(&self, owners: &BTreeSet<String>) {
+    /// After a start: deletes everything of accounts that have no store any more, such as when
+    /// the app ended while someone signed out. An account whose session the server has ended
+    /// still has one, and goes on with its files after the next sign-in.
+    pub fn keep_owners(&self, has_store: impl Fn(&str) -> bool) {
         for entry in fs::read_dir(&self.root).into_iter().flatten().flatten() {
             let name = entry.file_name();
-            if !name.to_str().is_some_and(|name| owners.contains(name)) {
+            if !name.to_str().is_some_and(&has_store) {
                 let _ = fs::remove_dir_all(entry.path());
             }
         }
@@ -168,6 +215,7 @@ mod tests {
 
     const MIRA: &str = "0123456789abcdef";
     const THEO: &str = "fedcba9876543210";
+    const MOST: u64 = 100;
 
     /// The app's own folder, and one that belongs to another app.
     struct Phone(PathBuf);
@@ -205,7 +253,7 @@ mod tests {
     fn a_copy_is_read_in_parts_after_the_original_is_gone() {
         let (phone, content) = (Phone::new("parts"), b"a film in three parts");
         let (copies, picked) = (phone.copies(), phone.picked(content));
-        let (source, size) = copies.take(MIRA, &picked, [7; 16]).unwrap();
+        let (source, size) = copies.take_file(MIRA, &picked, MOST, [7; 16]).unwrap();
         assert_eq!(size, content.len() as u64);
         fs::remove_file(picked).unwrap();
         // Another run of the app finds it by its name.
@@ -228,7 +276,9 @@ mod tests {
     fn a_small_picture_goes_with_its_file() {
         let phone = Phone::new("small");
         let copies = phone.copies();
-        let (source, _) = copies.take(MIRA, &phone.picked(b"large"), [1; 16]).unwrap();
+        let (source, _) = copies
+            .take_file(MIRA, &phone.picked(b"large"), MOST, [1; 16])
+            .unwrap();
         copies.add_small(MIRA, &source, b"small").unwrap();
         assert_eq!(copies.read(MIRA, &source, true, 0..5).unwrap(), b"small");
         assert_eq!(copies.read(MIRA, &source, false, 0..5).unwrap(), b"large");
@@ -243,14 +293,15 @@ mod tests {
         let phone = Phone::new("start");
         let earlier = phone.copies();
         let picked = phone.picked(b"film");
-        let [kept, left] = [1, 2].map(|n| earlier.take(MIRA, &picked, [n; 16]).unwrap().0);
+        let [kept, left] =
+            [1, 2].map(|n| earlier.take_file(MIRA, &picked, MOST, [n; 16]).unwrap().0);
         earlier.add_small(MIRA, &left, b"small").unwrap();
         // The app ended in the middle of this one.
         let half = format!("{}.{UNFINISHED}", "ab".repeat(16));
         fs::write(phone.0.join("app").join(MIRA).join(half), b"fi").unwrap();
 
         let copies = phone.copies();
-        let (new, _) = copies.take(MIRA, &picked, [3; 16]).unwrap();
+        let (new, _) = copies.take_file(MIRA, &picked, MOST, [3; 16]).unwrap();
         copies.keep_only(MIRA, &BTreeSet::from([kept.clone()]));
         assert_eq!(phone.count(MIRA), 2);
         for source in [&kept, &new] {
@@ -264,13 +315,14 @@ mod tests {
         let copies = phone.copies();
         let picked = phone.picked(b"film");
         for owner in [MIRA, THEO] {
-            copies.take(owner, &picked, [1; 16]).unwrap();
+            copies.take_file(owner, &picked, MOST, [1; 16]).unwrap();
         }
         assert!(copies.clear(MIRA));
         assert_eq!((phone.count(MIRA), phone.count(THEO)), (0, 1));
-        // The app ended while Theo signed out.
-        phone.copies().keep_owners(&BTreeSet::from([MIRA.into()]));
-        assert_eq!(phone.count(THEO), 0);
+        copies.take_file(MIRA, &picked, MOST, [2; 16]).unwrap();
+        // The app ended while Theo signed out. Mira isn't signed in either, but has a store.
+        phone.copies().keep_owners(|owner| owner == MIRA);
+        assert_eq!((phone.count(MIRA), phone.count(THEO)), (1, 0));
     }
 
     #[test]
@@ -279,7 +331,10 @@ mod tests {
         let copies = phone.copies();
         let picked = phone.picked(b"film");
         for name in ["../other", "..", "", "/etc", "ABCDEF0123456789", "film.mov"] {
-            assert!(copies.take(name, &picked, [1; 16]).is_err(), "{name}");
+            assert!(
+                copies.take_file(name, &picked, MOST, [1; 16]).is_err(),
+                "{name}"
+            );
             assert_eq!(copies.read(MIRA, name, false, 0..1), None, "{name}");
             assert!(!copies.free(MIRA, name) && !copies.clear(name), "{name}");
         }
@@ -291,7 +346,23 @@ mod tests {
         let phone = Phone::new("missing");
         let copies = phone.copies();
         let missing = phone.0.join("other").join("missing");
-        assert!(copies.take(MIRA, &missing, [1; 16]).is_err());
+        assert!(copies.take_file(MIRA, &missing, MOST, [1; 16]).is_err());
         assert_eq!(phone.count(MIRA), 0);
+    }
+
+    #[test]
+    fn a_stream_is_copied_up_to_the_largest_size() {
+        let phone = Phone::new("stream");
+        let copies = phone.copies();
+        let (source, size) = copies.take(MIRA, &b"film"[..], 4, [1; 16]).unwrap();
+        assert_eq!(size, 4);
+        assert_eq!(copies.read(MIRA, &source, false, 0..4).unwrap(), b"film");
+        // An endless one, and a file that is one byte too large.
+        let endless = copies.take(MIRA, io::repeat(0), MOST, [2; 16]);
+        let large = copies.take_file(MIRA, &phone.picked(b"films"), 4, [3; 16]);
+        for refused in [endless, large] {
+            assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::FileTooLarge);
+        }
+        assert_eq!(phone.count(MIRA), 1);
     }
 }
