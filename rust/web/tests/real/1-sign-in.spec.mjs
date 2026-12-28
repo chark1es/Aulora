@@ -276,3 +276,20 @@ withPeople("other sessions are listed and ended, and signing out leaves nothing"
   await page.reload();
   await expect(title(page)).toHaveText("Sign in to Aulora");
 });
+
+test("everyone can read the licences, without an account", async ({ page }) => {
+  await start(page);
+  const opened = page.waitForEvent("popup");
+  await page.getByRole("link", { name: "Licences" }).click();
+  const licences = await opened;
+  await expect(licences).toHaveURL(`${SITE}/licences.html`);
+  await expect(title(licences)).toHaveText("Licences");
+  const leptos = licences.getByRole("listitem").filter({ hasText: /^leptos \d/ });
+  await expect(leptos).toContainText("MIT");
+  await leptos.getByRole("link", { name: /^text \d+$/ }).click();
+  await expect(licences.locator("section:target")).toBeInViewport();
+  await expect(licences.locator("section:target")).toContainText("Permission is hereby granted");
+  // Nothing is as wide as the longest line of a text.
+  const wide = () => document.documentElement.scrollWidth - document.documentElement.clientWidth;
+  expect(await licences.evaluate(wide)).toBe(0);
+});

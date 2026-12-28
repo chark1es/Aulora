@@ -7,6 +7,7 @@ use std::{
     cell::{Cell, RefCell},
     ffi::OsStr,
     fs,
+    io::ErrorKind,
     ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
@@ -16,13 +17,17 @@ use std::{
 
 use aulora_account::{Chance, Do, Now, thread::Net};
 use aulora_api::{Id, attachments::Variant, identity::Device, notifications::PushTarget};
+use aulora_calls::MakeHosts;
 use aulora_from_1x_phone::Store as OldStore;
+use aulora_media::{engine::TileKey, video::Planes};
 use aulora_screens::{
-    Client,
+    Client, TURN,
     arriving::Disk,
+    board::{Wall, Walled},
     calling::{Act, Call, Output, Sound},
     chat::{Board, Hint, Room, Said},
-    paper::{Page, Typing},
+    input::Change,
+    paper::{Format, Page, Typing},
     pictures::{Key, Pictures},
     reacting::{Picker, Support, Tone},
     stores::Stores,
@@ -46,7 +51,8 @@ use crate::{
     files::{Chosen, Done, Files, Held, Saving},
     net::{self, PhoneKeys},
     notices::{self, Heard, Touch},
-    ui,
+    sounds,
+    ui::{self, Drawn},
 };
 
 /// What a server's minimum is compared with. Packages name the version of their release when
@@ -93,6 +99,23 @@ thread_local! {
     static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) };
 }
 
+/// What files are for that someone picks.
+#[derive(Clone, Debug)]
+pub enum Goal {
+    Message(Room),
+    /// A card of a board, by its account.
+    Card(u64, Id),
+}
+
+impl Goal {
+    fn account(&self) -> u64 {
+        match self {
+            Self::Message(room) => room.account,
+            Self::Card(account, _) => *account,
+        }
+    }
+}
+
 pub struct App {
     client: RefCell<Client>,
     net: Net,
@@ -104,13 +127,20 @@ pub struct App {
     pictures: RefCell<Pictures<Global<Bitmap<'static>>>>,
     /// Where someone picks files for, while they are in another app, and where the camera app
     /// writes a photo if they take one instead.
-    picking: RefCell<Option<(Room, Option<PathBuf>)>>,
+    picking: RefCell<Option<(Goal, Option<PathBuf>)>>,
+    /// The pictures of others in a call. They outlive the views, which Android makes anew when
+    /// someone turns the phone.
+    stage: RefCell<Vec<Rc<Drawn>>>,
+    /// How many there have been.
+    tiles: Cell<jlong>,
     /// Whose profile someone picks a picture for.
     portrait: Cell<Option<u64>>,
     /// What another app shares, until someone has chosen where it goes.
     shared: RefCell<Vec<Held>>,
     /// For photos that are being taken. Empty after a start.
     photos: Option<PathBuf>,
+    /// What someone chose for calls on this phone.
+    tuning: Option<PathBuf>,
     /// Calls [`App::news`] when something wants to happen later, and when that is.
     timer: Timer,
     /// One for each activity that is there. A replacement can start before the old one
@@ -124,8 +154,8 @@ pub struct App {
     cursor: Cell<Option<Cursor>>,
     /// The same for the field of a conversation.
     writing: RefCell<Option<Writing>>,
-    /// And for a field of a text that stays.
-    field: RefCell<Option<(ui::At, usize, bool)>>,
+    /// And for a page of texts that stay. There is no field if nobody was in one.
+    field: RefCell<Option<(ui::At, Option<usize>, bool)>>,
     /// Where the list of messages has to go.
     moves: RefCell<Vec<Hint>>,
     context: Global<Context<'static>>,
@@ -144,18 +174,31 @@ struct Timer {
     handler: Global<Handler<'static>>,
     notice: Global<NetNotice<'static>>,
     at: Cell<Option<u64>>,
+    /// Comes for the rest of what a server has sent. It isn't `notice`, because another time for
+    /// that one takes it back, and nobody else wakes the app for the rest.
+    rest: Global<NetNotice<'static>>,
 }
 
 impl Timer {
     fn new(env: &mut Env) -> Result<Self> {
         let looper = Looper::get_main_looper(env)?;
         let handler = Handler::new(env, &looper)?;
-        let notice = NetNotice::new(env, 0, 0)?;
+        let notice = NetNotice::new(env, 0, net::NEWS)?;
+        let rest = NetNotice::new(env, 0, net::NEWS)?;
         Ok(Self {
             handler: env.new_global_ref(&handler)?,
             notice: env.new_global_ref(&notice)?,
             at: Cell::new(None),
+            rest: env.new_global_ref(&rest)?,
         })
+    }
+
+    /// Comes back for the rest after a moment for everything else, such as a tap. Only once,
+    /// however often this is called before.
+    fn come_back(&self, env: &mut Env) -> Result<()> {
+        self.handler.remove_callbacks(env, &self.rest)?;
+        let after = TURN.cast_signed();
+        self.handler.post_delayed(env, &self.rest, after).map(drop)
     }
 
     fn set(&self, env: &mut Env, at: Option<u64>) -> Result<()> {
@@ -176,6 +219,8 @@ struct Window {
     host: Rc<Host>,
     /// What its screen was built for.
     shape: RefCell<Option<Shape>>,
+    /// A call that rings, over all of it.
+    card: ui::Card,
 }
 
 fn random<const N: usize>() -> Option<[u8; N]> {
@@ -227,6 +272,9 @@ pub fn start(env: &mut Env, context: &Context) -> Result<Rc<App>> {
     };
     let (mut client, first) = Client::new(device, CHANCE, AUTHORITY);
     client.version(VERSION);
+    let tuning = folder.as_deref().map(|folder| folder.join("calls"));
+    let kept = tuning.as_deref().and_then(kept_calls);
+    client.use_call_settings(kept.as_deref());
     match emojis(env) {
         Ok(support) => client.draws_emojis(support),
         // Then all are offered, also those that this phone shows as a box.
@@ -234,11 +282,12 @@ pub fn start(env: &mut Env, context: &Context) -> Result<Rc<App>> {
     }
     if let Some(own) = folder.as_deref().and_then(installation) {
         let wake = net::waker(env, net::CALLS)?;
-        // This build has no engine, and whoever joins is told. It comes with LiveKit, in a build
-        // of its own.
-        client.with_calls(own, None, move || {
+        client.with_calls(own, engine(env, context), move || {
             wake();
         });
+        if cfg!(feature = "calls") {
+            client.with_camera();
+        }
     }
     let own = notices::Files::new(folder.as_deref());
     client.use_notices(own.kept().as_deref(), notices::zone(env, unix())?);
@@ -248,12 +297,15 @@ pub fn start(env: &mut Env, context: &Context) -> Result<Rc<App>> {
         net,
         stores: RefCell::new(stores),
         files,
-        past: past(env, folder.as_deref())?,
+        past: past(env, &context, folder.as_deref())?,
         pictures: RefCell::default(),
         picking: RefCell::new(None),
+        stage: RefCell::default(),
+        tiles: Cell::new(0),
         portrait: Cell::new(None),
         shared: RefCell::default(),
         photos: photo_folder(env, &context),
+        tuning,
         timer: Timer::new(env)?,
         writing: RefCell::new(None),
         field: RefCell::new(None),
@@ -283,6 +335,65 @@ fn private_folder(env: &mut Env, context: &Context) -> Option<PathBuf> {
         env.exception_clear();
     }
     path.ok().map(PathBuf::from)
+}
+
+/// Gives the engine its way to LiveKit and to the phone's sound. A build without it says that it
+/// can't make calls, and so does a phone on which libwebrtc can't start.
+#[cfg(all(feature = "calls", target_os = "android"))]
+fn engine(env: &mut Env, context: &Context) -> Option<MakeHosts> {
+    use std::sync::Arc;
+
+    use aulora_media::{
+        livekit::trust::trust,
+        phone::{Devices, hosts_with},
+    };
+
+    use crate::camera::{self, Cameras};
+
+    let started = context.get_application_context(env).and_then(|app| {
+        let vm = env.get_java_vm()?.get_raw();
+        // SAFETY: the VM lives as long as the process, and the context as long as this call,
+        // in which libwebrtc makes a reference of its own. This is the main thread, on which it
+        // finds its Java classes.
+        Ok(unsafe {
+            webrtc_sys::android::ffi::init_android_context(vm.cast(), app.as_raw() as usize)
+        })
+    });
+    if started.is_err() {
+        env.exception_clear();
+    }
+    let has_display = context
+        .get_application_context(env)
+        .and_then(|app| camera::begin(env, &app));
+    if has_display.is_err() {
+        // Then a picture stands as if the phone were upright.
+        env.exception_clear();
+    }
+    // LiveKit's SDK finds no certificate authorities on Android.
+    if !trust(net::AndroidTrust::for_calls) {
+        return None;
+    }
+    let hosts: MakeHosts = Box::new(|control| {
+        let devices = Devices {
+            camera: Some(Arc::new(Cameras)),
+            share: None,
+        };
+        hosts_with(control, devices)
+    });
+    started.unwrap_or(false).then_some(hosts)
+}
+
+#[cfg(not(all(feature = "calls", target_os = "android")))]
+fn engine(_: &mut Env, _: &Context) -> Option<MakeHosts> {
+    None
+}
+
+/// Nothing if there is no such file. One that can't be read isn't the same: then it's empty.
+fn kept_calls(file: &Path) -> Option<String> {
+    match fs::read_to_string(file) {
+        Err(error) if error.kind() == ErrorKind::NotFound => None,
+        read => Some(read.unwrap_or_default()),
+    }
 }
 
 /// Names this installation, by which a server knows which seat in a call is this phone's. It goes
@@ -329,17 +440,19 @@ fn draws(env: &mut Env, paint: &Paint, text: &str, width: f32) -> Result<bool> {
 /// Looks for what 1.x has left. This app took its place, so it has the same folders, beside the
 /// one for what stays out of backups. A push can start the app without a window. Then the sign-ins
 /// of 1.x go too if nothing is unsent, because nobody has to see anything before that.
-fn past(env: &mut Env, folder: Option<&Path>) -> Result<Option<Disk>> {
+fn past(env: &mut Env, context: &Context, folder: Option<&Path>) -> Result<Option<Disk>> {
     let Some((folder, all)) = folder.and_then(|folder| Some((folder, folder.parent()?))) else {
         return Ok(None);
     };
     let store = OldStore::of_android(&all.join("databases"));
+    // Android has always put it there, if it doesn't say.
+    let cache = cache_folder(env, context).unwrap_or_else(|| all.join("cache"));
     let wake = net::waker(env, net::NEWS)?;
-    Ok(Some(Disk::start(store, all.join("files"), folder, wake)))
+    let disk = Disk::start(store, all.join("files"), folder, cache, wake);
+    Ok(Some(disk))
 }
 
-/// For photos while they are being taken. What an earlier run left goes.
-fn photo_folder(env: &mut Env, context: &Context) -> Option<PathBuf> {
+fn cache_folder(env: &mut Env, context: &Context) -> Option<PathBuf> {
     let path = context
         .get_cache_dir(env)
         .and_then(|folder| folder.get_absolute_path(env))
@@ -347,7 +460,12 @@ fn photo_folder(env: &mut Env, context: &Context) -> Option<PathBuf> {
     if path.is_err() {
         env.exception_clear();
     }
-    let folder = PathBuf::from(path.ok()?).join("photos");
+    path.ok().map(PathBuf::from)
+}
+
+/// For photos while they are being taken. What an earlier run left goes.
+fn photo_folder(env: &mut Env, context: &Context) -> Option<PathBuf> {
+    let folder = cache_folder(env, context)?.join("photos");
     let _ = fs::remove_dir_all(&folder);
     Some(folder)
 }
@@ -394,6 +512,7 @@ impl App {
         self.draw(env)?;
         // Also without an activity, because a call goes on without one.
         call::follow(env, self)?;
+        self.follow_ring(env)?;
         self.load_pictures(env)
     }
 
@@ -500,6 +619,13 @@ impl App {
         }
     }
 
+    /// Has everything removed that 1.x still has of a deleted account.
+    fn forget_1x(&self, user: &Id, address: &str) {
+        if let Some(past) = &self.past {
+            past.forget(user.as_str(), address);
+        }
+    }
+
     fn draw(self: &Rc<Self>, env: &mut Env) -> Result<()> {
         let view = self.client.borrow_mut().view();
         self.view.replace(view.clone());
@@ -514,8 +640,12 @@ impl App {
             let hints = self.client.borrow_mut().hints();
             for hint in hints {
                 match hint {
+                    // Whoever listens hears who comes and goes.
+                    Hint::Cue(cue, volume) => sounds::cue(cue, volume),
+                    Hint::KeepCalls(text) => self.keep_calls(&text),
                     // Nobody has to see this, and it isn't said again in this run.
                     Hint::Leave1x { messages } => self.leave_1x(messages),
+                    Hint::Forget1x { user, address } => self.forget_1x(&user, &address),
                     hint if is_move(&hint) => self.moves.borrow_mut().push(hint),
                     _ => {}
                 }
@@ -538,12 +668,18 @@ impl App {
                 | Hint::Picture(_)
                 | Hint::Open(_)
                 | Hint::Save { .. }
+                | Hint::Choose(..)
                 | Hint::Shared(_)
                 | Hint::Store
-                | Hint::Microphone => {
+                | Hint::Tick
+                | Hint::Microphone
+                | Hint::Camera => {
                     after.push(hint);
                 }
+                Hint::Cue(cue, volume) => sounds::cue(cue, volume),
+                Hint::KeepCalls(text) => self.keep_calls(&text),
                 Hint::Leave1x { messages } => self.leave_1x(messages),
+                Hint::Forget1x { user, address } => self.forget_1x(&user, &address),
                 Hint::Rested => {}
                 to => self.moves.borrow_mut().push(to),
             }
@@ -553,12 +689,23 @@ impl App {
             window.host.refresh(env)?;
         } else {
             ui::show(env, &window.host, self, &view)?;
+            window.card.is_gone();
+        }
+        if !view.shape.call && !self.stage.borrow().is_empty() {
+            // Nobody sees them any more.
+            self.see(&[]);
         }
         // The call has all of that on its own screen.
         let call = self.call().filter(|_| !view.shape.call);
         let line = call.map(|call| call.line());
         window.host.show_line(env, line.as_deref())?;
         let activity = &window.host.activity;
+        let ringing = self.client.borrow().ringing();
+        let spoken = ringing.as_ref().map(ui::ringing_spoken);
+        let is_new = window.card.show(env, &window.host, self, ringing)?;
+        if let Some(spoken) = spoken.filter(|_| is_new) {
+            after.push(Hint::Say(spoken));
+        }
         for hint in after {
             let text = match hint {
                 Hint::Copy(text) => copied(env, activity.as_ref(), &text, false).to_owned(),
@@ -591,8 +738,19 @@ impl App {
                     NO_BROWSER.to_owned()
                 }
                 Hint::Say(text) => text,
+                Hint::Tick => {
+                    // A value of `HapticFeedbackConstants`. Android asks the person's settings.
+                    const CONTEXT_CLICK: jint = 6;
+                    let view = activity.get_window(env)?.get_decor_view(env)?;
+                    view.perform_haptic_feedback(env, CONTEXT_CLICK)?;
+                    continue;
+                }
                 Hint::Microphone => {
                     call::ask_for_microphone(env, self, activity)?;
+                    continue;
+                }
+                Hint::Camera => {
+                    call::ask_for_camera(env, self, activity)?;
                     continue;
                 }
                 Hint::Store => {
@@ -612,9 +770,14 @@ impl App {
                     self.save(env, account, &file, (name, mime))?;
                     continue;
                 }
+                // The phone's own app for files has the photos too.
+                Hint::Choose(account, card, _) => {
+                    self.attach(env, &Goal::Card(account, card))?;
+                    continue;
+                }
                 Hint::Shared(room) => {
                     let files = self.shared.take();
-                    self.add(env, &room, files)?;
+                    self.add(env, &Goal::Message(room), files)?;
                     continue;
                 }
                 _ => continue,
@@ -642,6 +805,31 @@ impl App {
         all
     }
 
+    pub fn wall(&self, account: u64, board: &Id) -> Option<Wall> {
+        self.client.borrow_mut().wall(account, board)
+    }
+
+    /// One card of a board.
+    pub fn walled(&self, account: u64, board: &Id, column: &str, at: usize) -> Option<Walled> {
+        self.client.borrow().walled(account, board, column, at)
+    }
+
+    pub fn show_column(
+        self: &Rc<Self>,
+        env: &mut Env,
+        (account, board): (u64, &Id),
+        column: &str,
+    ) -> Result<()> {
+        self.run(env, |client, _| {
+            client.show_column(account, board, column);
+            Vec::new()
+        })
+    }
+
+    pub fn choose_day(self: &Rc<Self>, env: &mut Env, day: &str) -> Result<()> {
+        self.run(env, |client, now| client.choose_day(day, now))
+    }
+
     pub fn board(&self, env: &mut Env, room: &Room) -> Result<Option<Board>> {
         let now = now(env)?;
         Ok(self.client.borrow_mut().board(room, now))
@@ -660,22 +848,36 @@ impl App {
         self.run(env, |client, now| client.send(room, now))
     }
 
-    /// Lets someone pick files for this room in the phone's own app for that, which has the
-    /// photos too.
-    pub fn attach(self: &Rc<Self>, env: &mut Env, room: &Room) -> Result<()> {
+    /// Lets someone pick files in the phone's own app for that, which has the photos too.
+    pub fn attach(self: &Rc<Self>, env: &mut Env, goal: &Goal) -> Result<()> {
         let Some(window) = self.newest() else {
             return Ok(());
         };
+        self.picking.replace(Some((goal.clone(), None)));
         let activity = &window.host.activity;
+        if !call::can_take_photo(env, activity)? && call::ask_for_photo(env, activity)? {
+            return Ok(());
+        }
+        self.attach_now(env)
+    }
+
+    /// The same, once it is known whether someone can take a photo.
+    pub fn attach_now(self: &Rc<Self>, env: &mut Env) -> Result<()> {
+        // Nobody waits for it if the process ended meanwhile.
+        let (Some(window), Some((goal, _))) = (self.newest(), self.picking.take()) else {
+            return Ok(());
+        };
+        let activity = &window.host.activity;
+        let can = call::can_take_photo(env, activity)?;
         // Without a place for a photo there are still the files.
-        let photo = self.photos.as_ref().and_then(|folder| {
+        let photo = self.photos.as_ref().filter(|_| can).and_then(|folder| {
             let name = random::<16>()?.map(|byte| format!("{byte:02x}")).concat();
             Some(folder.join(name))
         });
         if pick(env, activity, photo.as_deref()).is_ok() {
-            self.picking.replace(Some((room.clone(), photo)));
+            self.picking.replace(Some((goal.clone(), photo)));
             // The server says how large a file can be, while someone chooses.
-            return self.run(env, |client, now| client.choosing(room.account, now));
+            return self.run(env, |client, now| client.choosing(goal.account(), now));
         }
         env.exception_clear();
         self.run(env, |client, _| {
@@ -688,7 +890,7 @@ impl App {
     /// written the photo. `is_done` is false if they came back without anything.
     pub fn picked(self: &Rc<Self>, env: &mut Env, intent: &Intent, is_done: bool) -> Result<()> {
         // Nobody waits for it if the process ended meanwhile.
-        let (Some(window), Some((room, photo))) = (self.newest(), self.picking.take()) else {
+        let (Some(window), Some((goal, photo))) = (self.newest(), self.picking.take()) else {
             return Ok(());
         };
         let mut found = if is_done && !intent.is_null() {
@@ -705,7 +907,7 @@ impl App {
                 let _ = fs::remove_file(photo);
             }
         }
-        self.add(env, &room, found)
+        self.add(env, &goal, found)
     }
 
     fn choose_portrait(self: &Rc<Self>, env: &mut Env, account: u64) -> Result<()> {
@@ -737,23 +939,29 @@ impl App {
         Ok(())
     }
 
-    /// Adds these files to what someone writes in this room.
-    fn add(self: &Rc<Self>, env: &mut Env, room: &Room, found: Vec<Held>) -> Result<()> {
+    /// Adds these files to what someone writes, or to a card.
+    fn add(self: &Rc<Self>, env: &mut Env, goal: &Goal, found: Vec<Held>) -> Result<()> {
         let mut chosen = Vec::new();
         self.run(env, |client, now| {
             let mut todo = Vec::new();
-            let owner = client.owner(room.account).map(str::to_owned);
-            let most = client.largest(room.account);
+            let owner = client.owner(goal.account()).map(str::to_owned);
+            let most = client.largest(goal.account());
             for from in found {
                 let (Some(owner), Some(random)) = (&owner, random()) else {
                     break;
                 };
                 // Only the other thread asks what it is called.
-                let (file, out) = client.attach(room, "File".into(), now);
+                let name = "File".to_owned();
+                let (file, out) = match goal {
+                    Goal::Message(room) => client.attach(room, name, now),
+                    Goal::Card(account, card) => {
+                        (client.attach_to_card(*account, card, name), Vec::new())
+                    }
+                };
                 todo.extend(out);
                 let Some(file) = file else { break };
                 chosen.push(Chosen {
-                    account: room.account,
+                    account: goal.account(),
                     file,
                     owner: owner.clone(),
                     from,
@@ -789,6 +997,14 @@ impl App {
         let count = files.len();
         self.shared.replace(files);
         self.run(env, |client, now| client.share(text, count, now))
+    }
+
+    /// Whether a reply in a thread goes to its channel as well.
+    pub fn also(self: &Rc<Self>, env: &mut Env, room: &Room, on: bool) -> Result<()> {
+        self.run(env, |client, _| {
+            client.also(room, on);
+            Vec::new()
+        })
     }
 
     pub fn take_out(self: &Rc<Self>, env: &mut Env, room: &Room, file: u64) -> Result<()> {
@@ -905,9 +1121,58 @@ impl App {
         self.client.borrow().call()
     }
 
+    /// These pictures of the call are on the screen now, in these sizes in pixels.
+    pub fn see(&self, wanted: &[(TileKey, (u32, u32))]) {
+        let all = self.stage.borrow().clone();
+        self.client.borrow_mut().see(wanted, |tile| {
+            match all.iter().find(|drawn| drawn.tile == *tile) {
+                Some(drawn) => drawn.sink(),
+                None => Box::new(|_: Planes<'_>| {}),
+            }
+        });
+        self.stage
+            .borrow_mut()
+            .retain(|drawn| wanted.iter().any(|(tile, _)| *tile == drawn.tile));
+    }
+
+    /// What draws the pictures of this tile, which may be there from an earlier view.
+    pub fn draws(&self, env: &mut Env, tile: &TileKey) -> Result<Rc<Drawn>> {
+        let mut stage = self.stage.borrow_mut();
+        if let Some(drawn) = stage.iter().find(|drawn| drawn.tile == *tile) {
+            return Ok(drawn.clone());
+        }
+        let last = self.tiles.get() + 1;
+        self.tiles.set(last);
+        let drawn = Rc::new(Drawn::new(env, last, tile.clone())?);
+        stage.push(drawn.clone());
+        Ok(drawn)
+    }
+
+    /// The same by its number.
+    pub fn drawn(&self, number: jlong) -> Option<Rc<Drawn>> {
+        let stage = self.stage.borrow();
+        stage.iter().find(|drawn| drawn.number == number).cloned()
+    }
+
     /// The activity that is there, if there is one.
     pub fn front(&self) -> Option<Rc<Host>> {
         self.newest().map(|window| window.host.clone())
+    }
+
+    fn keep_calls(&self, text: &str) {
+        if let Some(file) = &self.tuning {
+            // Without any room left, it counts until the app ends.
+            let _ = net::replace(file, text.as_bytes());
+        }
+    }
+
+    /// Rings exactly while the client says so.
+    fn follow_ring(&self, env: &mut Env) -> Result<()> {
+        let ringing = self.client.borrow().ringing();
+        let host = self.front();
+        let context: Option<&Context> = host.as_ref().map(|host| host.activity.as_ref());
+        let is_loud = ringing.is_some_and(|ringing| ringing.makes_sound);
+        sounds::ring(env, context, is_loud)
     }
 
     /// The engine has something to do or to show.
@@ -962,6 +1227,10 @@ impl App {
         self.run(env, |client, now| client.microphone(allowed, now))
     }
 
+    pub fn camera(self: &Rc<Self>, env: &mut Env, allowed: bool) -> Result<()> {
+        self.run(env, |client, now| client.camera(allowed, now))
+    }
+
     /// Whether the sentences about a transcript can be read now. Nothing is drawn, because that
     /// is going on.
     pub fn notice_shown(&self, shown: bool) {
@@ -1007,6 +1276,13 @@ impl App {
         }
     }
 
+    /// What a button for Markdown changes in the field. Nothing while a word is being composed.
+    pub fn mark(&self, at: &ui::At, field: usize, format: Format) -> Option<Change> {
+        let (account, paper) = at.as_ref()?;
+        let mut client = self.client.borrow_mut();
+        client.mark((*account, paper, field), format)
+    }
+
     pub fn take_offer(
         self: &Rc<Self>,
         env: &mut Env,
@@ -1022,12 +1298,13 @@ impl App {
         }
     }
 
-    pub fn leave_field(&self, at: &ui::At, field: usize, keyboard: bool) {
+    pub fn leave_field(&self, at: &ui::At, field: Option<usize>, keyboard: bool) {
         self.field.replace(Some((at.clone(), field, keyboard)));
     }
 
     /// Where someone was writing on this screen, for an activity that takes over.
-    pub fn take_field(&self, at: &ui::At) -> Option<(usize, bool)> {
+    /// Nothing for a screen that someone has just opened.
+    pub fn take_field(&self, at: &ui::At) -> Option<(Option<usize>, bool)> {
         let (own, field, keyboard) = self.field.take()?;
         (own == *at).then_some((field, keyboard))
     }
@@ -1105,12 +1382,14 @@ impl App {
 
     /// The network or a store has something to say, or the timer is over.
     pub fn news(self: &Rc<Self>, env: &mut Env) -> Result<()> {
-        let (events, stored) = (self.net.events(), self.stores.borrow().events());
+        let stored = self.stores.borrow().events();
         let files = self.files.events();
         let left = self.past.as_ref().and_then(Disk::found);
+        let left_behind = self.past.as_ref().and_then(Disk::left_behind);
         // Whatever still has to wait sets it again.
         self.timer.at.set(None);
         let heard = notices::take();
+        let mut has_more = false;
         self.run(env, |client, now| {
             let mut todo = Vec::new();
             for heard in heard {
@@ -1129,9 +1408,9 @@ impl App {
                     }
                 }
             }
-            for event in events {
-                todo.extend(client.handle(event, now));
-            }
+            let (own, more) = client.hear_some(|most| self.net.some_events(most), now);
+            todo.extend(own);
+            has_more = more;
             for event in stored {
                 todo.extend(client.stored(event, now));
             }
@@ -1143,6 +1422,12 @@ impl App {
                     past.took_choices();
                 }
             }
+            if let Some(words) = left_behind {
+                client.say_left_behind(words);
+            }
+            if let Some((past, users)) = self.past.as_ref().zip(client.signed_in()) {
+                past.signed_in(users);
+            }
             for done in files {
                 if let Done::Shown(account, load, picture) = done {
                     self.pictures.borrow_mut().done(account, load, picture);
@@ -1152,7 +1437,11 @@ impl App {
             }
             todo.extend(client.tick(now));
             todo
-        })
+        })?;
+        if has_more {
+            self.timer.come_back(env)?;
+        }
+        Ok(())
     }
 
     pub fn network(self: &Rc<Self>, env: &mut Env, there: bool) -> Result<()> {
@@ -1165,6 +1454,11 @@ impl App {
     }
 
     pub fn shown(self: &Rc<Self>, env: &mut Env, shown: bool) -> Result<()> {
+        if shown {
+            // An activity that takes over has it by now. For the one that was there all the
+            // time, it would be old when someone opens the same page again.
+            drop(self.field.take());
+        }
         self.asked.set(None);
         if let Some(past) = self.past.as_ref().filter(|_| shown) {
             past.look();
@@ -1241,8 +1535,10 @@ impl App {
         self.windows.borrow_mut().push(Rc::new(Window {
             host,
             shape: RefCell::new(None),
+            card: ui::Card::default(),
         }));
         self.draw(env)?;
+        self.follow_ring(env)?;
         self.load_pictures(env)
     }
 
@@ -1444,4 +1740,23 @@ fn open_page(env: &mut Env, context: &Context, page: &str) -> Result<()> {
         .add_category(env, &category)?
         .set_data(env, &address)?;
     context.start_activity(env, &intent)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_that_can_not_be_read_are_not_the_same_as_none() {
+        let folder = std::env::temp_dir().join(format!("aulora-calls-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("calls");
+        assert_eq!(kept_calls(&file), None);
+        net::replace(&file, b"{}").unwrap();
+        assert_eq!(kept_calls(&file).as_deref(), Some("{}"));
+        // Not text any more.
+        net::replace(&file, &[0xff, 0xfe]).unwrap();
+        assert_eq!(kept_calls(&file).as_deref(), Some(""));
+        fs::remove_dir_all(folder).unwrap();
+    }
 }

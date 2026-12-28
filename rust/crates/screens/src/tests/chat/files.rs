@@ -2,10 +2,9 @@
 
 use aulora_account::Bytes;
 use aulora_api::attachments::Variant;
-use aulora_conversation::{Picked, Read};
 
 use super::*;
-use crate::files::{Chore, Fetched, Kind as Of, Lost, WARNING};
+use crate::files::{Chore, Fetched, Kind as Of, Lost, Picked, Read, WARNING};
 
 /// Smaller than one part.
 const CONTENT: &[u8] = b"sound";
@@ -147,6 +146,9 @@ fn a_file_goes_with_a_message_that_was_sent_before_it_was_there() {
         owner,
         source: "copy1".into(),
     };
+    // Until the server has the message, it can still need the file once more.
+    assert!(!phone.client.chores().contains(&free));
+    phone.done(&call, json!({"id": "m9", "seq": 9, "at": 0}));
     assert!(phone.client.chores().contains(&free));
 }
 

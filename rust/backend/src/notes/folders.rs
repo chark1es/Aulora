@@ -21,15 +21,15 @@ pub(super) async fn load(
     db: &mut PgConnection,
     wanted: Option<Vec<String>>,
 ) -> Result<Vec<Folder>> {
-    sqlx::query_as::<_, (String, Option<String>, String, i32)>(
-        "SELECT id, parent_id, name, position FROM note_folders
+    sqlx::query_as::<_, (String, Option<String>, String, i32, i64)>(
+        "SELECT id, parent_id, name, position, revision FROM note_folders
          WHERE $1::text[] IS NULL OR id = ANY($1) ORDER BY position, created_at, id",
     )
     .bind(wanted)
     .fetch_all(db)
     .await?
     .into_iter()
-    .map(|(id, parent, name, position)| {
+    .map(|(id, parent, name, position, revision)| {
         let id = stored_id(id)?;
         let name = content::open(state, scope::NOTE_FOLDER, &id, &name);
         Ok(Folder {
@@ -37,6 +37,7 @@ pub(super) async fn load(
             parent: parent.map(stored_id).transpose()?,
             name: name.unwrap_or_default(),
             position,
+            revision,
         })
     })
     .collect()
@@ -49,6 +50,22 @@ pub(super) async fn exists(ctx: &mut Ctx, folder: &Id) -> Result<()> {
         .await?
         .map(|_| ())
         .ok_or_else(Error::not_found)
+}
+
+/// Refuses to change a folder that isn't any more as the caller saw it. Hold the lock.
+async fn unchanged(ctx: &mut Ctx, folder: &Id, seen: i64) -> Result<()> {
+    let find = "SELECT revision FROM note_folders WHERE id = $1";
+    let revision: i64 = sqlx::query_scalar(find)
+        .bind(folder.as_str())
+        .fetch_optional(ctx.db())
+        .await?
+        .ok_or_else(Error::not_found)?;
+    if revision != seen {
+        return Err(Error::conflict(
+            "This folder was renamed or moved meanwhile. Look at it before you change it.",
+        ));
+    }
+    Ok(())
 }
 
 /// The place after the last folder with this parent.
@@ -98,29 +115,32 @@ impl Handle for CreateFolder {
 }
 
 impl Handle for RenameFolder {
-    async fn run(self, ctx: &mut Ctx) -> Result<()> {
+    async fn run(self, ctx: &mut Ctx) -> Result<i64> {
         enter(ctx, Permission::EditNotes).await?;
         let name = text(&self.name, "The name", MAX_FOLDER_NAME, false)?;
         hold(ctx, true).await?;
-        exists(ctx, &self.folder).await?;
+        unchanged(ctx, &self.folder, self.revision).await?;
         let now = ctx.now;
         let sealed = content::seal(&ctx.state, scope::NOTE_FOLDER, &self.folder, &name)?;
-        sqlx::query("UPDATE note_folders SET name = $2, updated_at = $3 WHERE id = $1")
-            .bind(self.folder.as_str())
-            .bind(sealed)
-            .bind(now)
-            .execute(ctx.db())
-            .await?;
+        let revision: i64 = sqlx::query_scalar(
+            "UPDATE note_folders SET name = $2, updated_at = $3, revision = revision + 1
+             WHERE id = $1 RETURNING revision",
+        )
+        .bind(self.folder.as_str())
+        .bind(sealed)
+        .bind(now)
+        .fetch_one(ctx.db())
+        .await?;
         changed(ctx, "folder", &self.folder);
-        Ok(())
+        Ok(revision)
     }
 }
 
 impl Handle for MoveFolder {
-    async fn run(self, ctx: &mut Ctx) -> Result<()> {
+    async fn run(self, ctx: &mut Ctx) -> Result<i64> {
         enter(ctx, Permission::EditNotes).await?;
         hold(ctx, true).await?;
-        exists(ctx, &self.folder).await?;
+        unchanged(ctx, &self.folder, self.revision).await?;
         if let Some(parent) = &self.parent {
             exists(ctx, parent).await?;
             // UNION drops repeats, so this ends even if a circle was imported.
@@ -140,17 +160,18 @@ impl Handle for MoveFolder {
         }
         let position = next_position(ctx, self.parent.as_ref(), &self.folder).await?;
         let now = ctx.now;
-        sqlx::query(
-            "UPDATE note_folders SET parent_id = $2, position = $3, updated_at = $4 WHERE id = $1",
+        let revision: i64 = sqlx::query_scalar(
+            "UPDATE note_folders SET parent_id = $2, position = $3, updated_at = $4,
+                revision = revision + 1 WHERE id = $1 RETURNING revision",
         )
         .bind(self.folder.as_str())
         .bind(self.parent.as_ref().map(Id::as_str))
         .bind(position)
         .bind(now)
-        .execute(ctx.db())
+        .fetch_one(ctx.db())
         .await?;
         changed(ctx, "folder", &self.folder);
-        Ok(())
+        Ok(revision)
     }
 }
 

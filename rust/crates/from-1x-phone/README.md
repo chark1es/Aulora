@@ -18,7 +18,7 @@ counts first for everybody.
 | `returned(ours, user)` | Somebody is signed in there, so the account isn't deleted. Nothing more of it is removed |
 
 All of them wait for the disk, so call them away from the main thread. `aulora-screens` takes the `Past`, and says with
-`Hint::Leave1x` when to call `leave`.
+`Hint::Leave1x` when to call `leave`, and with `Hint::Forget1x` when to call `forget`.
 
 ## What to hold to
 
@@ -44,6 +44,7 @@ and `forget_again` only after that.
 - An address with a path is another workspace on the same host, and stays with their common session.
 - Files that somebody opened have no owner in the cache, so all of them go. The server has them too. One that somebody
   else's unsent message names stays.
+- If the store couldn't be read before the deletion, `find` leaves the account out later.
 - A damaged or locked store stays as it is, and `Removal::Later` says that something is left.
 - 1.x kept its search index only in memory.
 

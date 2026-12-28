@@ -22,6 +22,8 @@ pub struct Leave {
     pub now: Vec<Next>,
     /// Call [`Post::due`] again after this time, if anything waits.
     pub again: Option<Duration>,
+    /// Something failed, so [`Post::unsent`] or [`Post::posted`] is another list.
+    pub changed: bool,
 }
 
 /// One for each account, beside its store.
@@ -57,7 +59,8 @@ impl Post {
         changed
     }
 
-    /// Saves a message, and clears the draft that it came from in the same step.
+    /// Saves a message, and clears the draft that it came from in the same step. `copy` is the
+    /// ID that a reply gets in the channel, if it goes there too once the server has it.
     ///
     /// # Errors
     ///
@@ -68,6 +71,7 @@ impl Post {
         shelf: &Shelf,
         id: &Id,
         message: &SendMessage,
+        copy: Option<&Id>,
         slot: Option<&Slot>,
     ) -> Result<(), &'static str> {
         // It can be in here from right before the app ended.
@@ -76,7 +80,7 @@ impl Post {
         }
         let source = slot.map(|slot| shelf.source(&message.channel, slot));
         let draft = source.as_ref().map(|(name, at)| (name.as_str(), *at));
-        let saved = outbox::save(store, id, message, draft);
+        let saved = outbox::save(store, id, message, copy, draft);
         self.refresh(store);
         saved.map_err(|error| words(&error))
     }
@@ -120,6 +124,7 @@ impl Post {
         let mut leave = Leave::default();
         if self.leaving.is_empty() {
             leave.now = self.rules.due(store, epoch, now);
+            leave.changed = self.refresh(store);
             let ids = leave.now.iter().map(|next| next.call.op.clone());
             self.leaving = ids.collect();
         }

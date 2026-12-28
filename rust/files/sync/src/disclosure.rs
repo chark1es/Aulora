@@ -32,6 +32,11 @@ pub fn before_linking() -> Vec<String> {
              Nothing new is added to the copy until they have lost it. If Drive refuses, the \
              person whose Drive account is used is told."
         ),
+        "Everybody who can change the file in Aulora changes it in Drive too, and Drive shows \
+         your name for it. If other people get to use it, for example because somebody comes into \
+         a private channel, nothing goes to Drive until you agree. In a channel that is open to \
+         the whole workspace nobody asks you, not even about people who join later."
+            .to_owned(),
     ]
 }
 
@@ -42,7 +47,14 @@ mod tests {
     #[test]
     fn it_names_every_bound_there_is() {
         let said = before_linking().join("\n");
-        for bound in ["200 places", "than 180", "100 versions", "90 minutes"] {
+        for bound in [
+            "200 places",
+            "than 180",
+            "100 versions",
+            "90 minutes",
+            "until you agree",
+            "who join later",
+        ] {
             assert!(said.contains(bound), "{bound}: {said}");
         }
     }

@@ -149,6 +149,8 @@ pub fn find(store: &Store, theirs: &Path, ours: &Path) -> io::Result<Left> {
     let is_read = read.try_exists()?;
     if !is_read {
         hand_over(store, theirs, ours)?;
+        // Somebody deleted their account while nobody could read the store.
+        gone::leave_out(ours)?;
     }
     let places = Places {
         data: Some(ours.to_owned()),

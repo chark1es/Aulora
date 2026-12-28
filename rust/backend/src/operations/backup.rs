@@ -1,6 +1,6 @@
 //! Backups: Postgres first, then the bucket, then a copy somewhere else.
 use super::{
-    archive::{self, Archive, FORMAT, Key, Manifest, Object, object_path},
+    archive::{self, Archive, FORMAT, Key, Manifest, Object, Run, object_path, surplus},
     database::Connection,
     store::{Digested, Store, digest_file},
 };
@@ -9,6 +9,7 @@ use anyhow::{Context, bail, ensure};
 use sqlx::{Connection as _, PgConnection, PgPool};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    io::Write,
     path::Path,
     sync::Mutex,
     time::Duration,
@@ -17,6 +18,10 @@ use std::{
 /// Whoever deletes stored objects must hold this lock, shared or alone, so
 /// that no object goes away while a backup copies the bucket.
 const LOCK: &str = "SELECT pg_try_advisory_lock(hashtextextended('aulora.backup', 0))";
+/// How long the backup service waits for the lock, because fetching a backup can take long, and
+/// how long somebody at the command line waits.
+const PATIENCE: Duration = Duration::from_secs(60 * 60);
+const SHORT: Duration = Duration::from_secs(60);
 const BEAT: Duration = Duration::from_secs(20);
 const SILENT_MS: i64 = 2 * 60 * 1000;
 /// The doctor writes and removes objects here.
@@ -30,7 +35,8 @@ pub(super) struct Reference {
 
 /// What the database says about stored objects. Each feature that stores some
 /// has a view `stored_objects_<feature>` with `key text`, `sha256 bytea` of the
-/// stored bytes and `bytes bigint`, so this list can't forget one.
+/// stored bytes and `bytes bigint`, so this list can't forget one. What was given up isn't
+/// in it, or every later backup would miss it again.
 pub(super) async fn references(
     db: &mut PgConnection,
 ) -> anyhow::Result<BTreeMap<String, Reference>> {
@@ -51,7 +57,26 @@ pub(super) async fn references(
                 .map(|(key, sha256, bytes)| (key, Reference { sha256, bytes })),
         );
     }
+    let given_up: Vec<String> = sqlx::query_scalar("SELECT key FROM objects_given_up")
+        .fetch_all(&mut *db)
+        .await?;
+    for key in given_up {
+        found.remove(&key);
+    }
     Ok(found)
+}
+
+/// Notes that these are gone for good, and that somebody knows.
+pub(super) async fn give_up(pool: &PgPool, keys: &[String], now: i64) -> anyhow::Result<()> {
+    sqlx::query(
+        "INSERT INTO objects_given_up SELECT key, $2 FROM unnest($1::text[]) AS key
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(keys)
+    .bind(now)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 impl Reference {
@@ -107,12 +132,75 @@ pub(super) struct Runner {
     current: Mutex<Option<String>>,
 }
 
+/// What the lists of one stored file take in memory while a backup is made, and what
+/// everything else does. Measured by a test below.
+const PER_FILE: u64 = 1000;
+const OTHERWISE: u64 = 50 * 1024 * 1024;
+
+/// Fails if the lists of so many files don't fit into the memory of this service. The kernel
+/// would end it in the middle, and nobody would know why.
+fn enough_memory(files: usize, limit: Option<u64>) -> anyhow::Result<()> {
+    let need = (OTHERWISE + files as u64 * PER_FILE).div_ceil(1024 * 1024);
+    let have = limit.map(|limit| limit / (1024 * 1024));
+    ensure!(
+        have.is_none_or(|have| need <= have),
+        "a backup of {files} stored files needs about {need} MB of memory, and this service may \
+         take {}. Set BACKUP_MEMORY_LIMIT={}m",
+        have.unwrap_or(0),
+        need.next_multiple_of(256)
+    );
+    Ok(())
+}
+
+fn memory_limit() -> Option<u64> {
+    aulora_operator::limits::Usage::here().and_then(|usage| usage.limit())
+}
+
 struct Done {
     name: String,
     bytes: i64,
+    /// Files that the backup doesn't have either.
     lost: usize,
+    /// Files that were still there at the backup before this one.
+    new: usize,
+    /// Files that the storage lost, and of which an earlier backup had a copy.
+    saved: usize,
     one_disk: bool,
     note: Option<String>,
+    kept: u64,
+    free: Option<u64>,
+    growing: u64,
+}
+
+/// What the backups take, in words for owners and operators, and whether that is too much for
+/// their disk.
+pub(crate) fn space(kept: i64, free: Option<i64>, growing: i64) -> (bool, String) {
+    let size = |bytes: i64| {
+        let mb = bytes as f64 / (1024.0 * 1024.0);
+        if mb < 1000.0 {
+            format!("{} MB", mb.ceil())
+        } else {
+            format!("{:.1} GB", mb / 1024.0)
+        }
+    };
+    let mut text = format!("All backups here take {}", size(kept));
+    if growing > 0 {
+        text.push_str(&format!(
+            ", and about {} more until the oldest ones go",
+            size(growing)
+        ));
+    }
+    let Some(free) = free else {
+        return (false, text + ".");
+    };
+    text.push_str(&format!(". {} are free on their disk.", size(free)));
+    let tight = free < growing.saturating_add(archive::SPARE as i64);
+    if tight {
+        text.push_str(
+            " That isn't enough. Lower BACKUP_RETENTION, or put BACKUP_PATH on a larger disk.",
+        );
+    }
+    (tight, text)
 }
 
 fn now() -> i64 {
@@ -171,24 +259,29 @@ impl Runner {
     async fn turn(&self) -> anyhow::Result<()> {
         self.bury_silent().await?;
         self.schedule().await?;
-        let claimed: Option<String> = sqlx::query_scalar(
+        let claimed: Option<(String, String)> = sqlx::query_as(
             "UPDATE backup_runs SET state = 'running', beat_at = $1 WHERE id = (
                 SELECT id FROM backup_runs WHERE state = 'requested' FOR UPDATE SKIP LOCKED)
                 AND NOT EXISTS (SELECT 1 FROM backup_runs WHERE state = 'running')
-             RETURNING id",
+             RETURNING id, trigger",
         )
         .bind(now())
         .fetch_optional(&self.pool)
         .await?;
-        if let Some(id) = claimed {
-            self.run(&id).await?;
+        if let Some((id, trigger)) = claimed {
+            let update = trigger == "update";
+            let done = self.run(&id, update, PATIENCE).await?;
+            if update {
+                // Coolify's, which has no `auloractl` to say which one has to stay.
+                self.archive.pin(&[done.name.as_str()])?;
+            }
         }
         Ok(())
     }
 
     /// Asks for the nightly backup if none has started since it was due. A
     /// machine that was off at night makes up for it. The deployment or an owner can have
-    /// turned these off.
+    /// turned these off, and a server without an owner has nothing to keep.
     pub async fn schedule(&self) -> anyhow::Result<()> {
         if !self.settings.enabled {
             return Ok(());
@@ -200,6 +293,7 @@ impl Runner {
                 SELECT 1 FROM backup_runs WHERE trigger = 'scheduled' AND requested_at >= $3)
                 AND NOT EXISTS (
                     SELECT 1 FROM installation WHERE nights_off_since IS NOT NULL)
+                AND EXISTS (SELECT 1 FROM workspace WHERE claimed_at IS NOT NULL)
              ON CONFLICT DO NOTHING",
         )
         .bind(new_id(now).as_str())
@@ -213,7 +307,8 @@ impl Runner {
     async fn bury_silent(&self) -> anyhow::Result<()> {
         sqlx::query(
             "UPDATE backup_runs SET state = 'failed', finished_at = $1,
-                message = 'The backup runner stopped before it was done.'
+                message = 'The backup runner stopped before it was done. If that happens again, '
+                    || 'it may need more memory: BACKUP_MEMORY_LIMIT.'
              WHERE state = 'running' AND coalesce(beat_at, 0) < $2",
         )
         .bind(now())
@@ -223,7 +318,9 @@ impl Runner {
         Ok(())
     }
 
-    /// One backup now, for the command line. Returns its name.
+    /// One backup now, for the command line. Returns its name. Before an update it fails if the
+    /// storage lost files since the backup before, because that is the moment to look for
+    /// them. The next one knows about them and goes on.
     pub async fn once(&self, trigger: &str) -> anyhow::Result<String> {
         self.bury_silent().await?;
         let id = new_id(now()).to_string();
@@ -240,7 +337,17 @@ impl Runner {
             started.rows_affected() == 1,
             "a backup is already running. Wait for it to finish"
         );
-        self.run(&id).await
+        let update = trigger == "update";
+        let done = self.run(&id, update, SHORT).await?;
+        ensure!(
+            !update || done.new == 0,
+            "{} stored files are missing or altered that were still whole at the backup before, \
+             and no earlier backup has them. `auloractl restore {}` names them. If they can't be \
+             had back, start the update again, and it goes on without them",
+            done.new,
+            done.name
+        );
+        Ok(done.name)
     }
 
     /// The process ends. Whoever makes the next backup needn't wait until this
@@ -258,12 +365,12 @@ impl Runner {
         Ok(())
     }
 
-    async fn run(&self, id: &str) -> anyhow::Result<String> {
+    async fn run(&self, id: &str, pin: bool, patience: Duration) -> anyhow::Result<Done> {
         if let Ok(mut current) = self.current.lock() {
             *current = Some(id.to_owned());
         }
         let result = tokio::select! {
-            result = self.perform() => result,
+            result = self.perform(pin, patience) => result,
             () = self.beat(id) => unreachable!("the beat never ends"),
         };
         let (state, done, message) = match &result {
@@ -274,12 +381,21 @@ impl Runner {
                 );
                 ("incomplete", Some(done), Some(message))
             }
+            Ok(done) if done.saved > 0 => {
+                let message = format!(
+                    "{} stored files are gone from the storage. This backup has them from an \
+                     earlier one, and a restore of it puts them back.",
+                    done.saved
+                );
+                ("succeeded", Some(done), Some(message))
+            }
             Ok(done) => ("succeeded", Some(done), done.note.clone()),
             Err(e) => ("failed", None, Some(format!("{e:#}"))),
         };
         sqlx::query(
             "UPDATE backup_runs SET state = $2, finished_at = $3, bytes = $4, name = $5,
-                one_disk = $6, message = $7 WHERE id = $1",
+                one_disk = $6, message = $7, lost_files = $8, kept_bytes = $9, free_bytes = $10,
+                growing_bytes = $11 WHERE id = $1",
         )
         .bind(id)
         .bind(state)
@@ -288,9 +404,13 @@ impl Runner {
         .bind(done.map(|done| done.name.as_str()))
         .bind(done.is_none_or(|done| done.one_disk))
         .bind(message.map(|text| text.chars().take(500).collect::<String>()))
+        .bind(done.map_or(0, |done| (done.lost + done.saved) as i64))
+        .bind(done.map(|done| done.kept as i64))
+        .bind(done.and_then(|done| done.free).map(|free| free as i64))
+        .bind(done.map(|done| done.growing as i64))
         .execute(&self.pool)
         .await?;
-        result.map(|done| done.name)
+        result
     }
 
     async fn beat(&self, id: &str) {
@@ -305,18 +425,25 @@ impl Runner {
         }
     }
 
-    async fn perform(&self) -> anyhow::Result<Done> {
-        // The lock lasts as long as this connection.
-        let mut lock = self.pool.acquire().await?.detach();
-        let alone: bool = sqlx::query_scalar(LOCK).fetch_one(&mut lock).await?;
-        ensure!(alone, "another backup or a cleanup is running");
-        let result = self.write().await;
+    async fn perform(&self, pin: bool, patience: Duration) -> anyhow::Result<Done> {
+        let lock = alone(&self.pool, patience).await?;
+        let mut result = self.write(pin).await;
+        if result.is_err() {
+            if self.archive.room(0).is_err() {
+                result = result.context("the disk with the backups is full");
+            }
+            // Half a backup is worth nothing, and may be what fills the disk.
+            let _ = self.archive.sweep();
+        }
         // Closing it here lets the next backup start at once.
         let _ = lock.close().await;
         result
     }
 
-    async fn write(&self) -> anyhow::Result<Done> {
+    async fn write(&self, pin: bool) -> anyhow::Result<Done> {
+        self.archive.sweep()?;
+        let earlier = self.archive.names()?.pop();
+        let earlier = earlier.and_then(|name| self.archive.manifest(&name).ok());
         // Two backups within a second must not share a name.
         let mut at = now();
         while self.archive.run(&archive::name(at)).exists() {
@@ -327,56 +454,96 @@ impl Runner {
         tokio::fs::create_dir_all(&partial)
             .await
             .context("the backup folder can't be written")?;
+        // The next dump is hardly smaller than the last one.
+        let dump = earlier.as_ref().map_or(0, |earlier| earlier.dump.bytes);
+        self.archive.room(dump)?;
+        let known: BTreeSet<String> = earlier
+            .iter()
+            .flat_map(Manifest::lost)
+            .map(str::to_owned)
+            .collect();
         let (mut manifest, wanted) = self.dump(&name, at, &partial).await?;
+        let mut saved = 0;
         if let Some(store) = &self.store {
-            self.copy(store, &mut manifest, &wanted).await?;
+            self.copy(store, earlier.as_ref(), &mut manifest, &wanted)
+                .await?;
+            // Each of these lists every file, and there are more to come.
+            drop(earlier);
+            saved = self.save(&mut manifest, &wanted).await?;
         } else if !wanted.is_empty() {
             bail!("the database names stored files, and S3_ENDPOINT_URL isn't set");
         }
+        drop(wanted);
         let file = partial.join("manifest.json");
-        tokio::fs::write(&file, serde_json::to_vec_pretty(&manifest)?).await?;
+        // Not as one text in memory, because it names every stored file.
+        let mut out = std::io::BufWriter::new(std::fs::File::create(&file)?);
+        serde_json::to_writer_pretty(&mut out, &manifest)?;
+        out.flush()?;
         for path in [&file, &partial] {
             std::fs::File::open(path)?.sync_all()?;
         }
+        if pin {
+            tokio::fs::write(partial.join(archive::PIN), "").await?;
+        }
         tokio::fs::rename(&partial, self.archive.run(&name)).await?;
         std::fs::File::open(self.archive.runs())?.sync_all()?;
-        let held = self.held().await?;
-        if let Some(off_site) = self.off_site.as_ref().filter(|_| !held) {
+        // Before the second copy, because a store that can't be reached must not fill the disk.
+        let old = self
+            .archive
+            .prune(self.settings.keep, manifest.workspace.as_deref());
+        let stays = self.stays().await?;
+        if let Some(off_site) = self.off_site.as_ref().filter(|_| stays.is_none()) {
             self.upload(off_site, &manifest)
                 .await
                 .with_context(|| format!("backup {name} is here, but its second copy failed"))?;
         }
-        let old = self.archive.prune(self.settings.keep)?;
+        let old = old?;
+        let lost = manifest.lost();
         let sizes: BTreeMap<&str, u64> = manifest
             .objects
             .values()
             .map(|object| (object.sha256.as_str(), object.bytes))
             .collect();
+        let (kept, free) = self.archive.space()?;
+        let runs = self.archive.names()?.len();
+        let missing = (2 * self.settings.keep - 1).saturating_sub(runs);
         let bytes = manifest.dump.bytes + sizes.values().sum::<u64>();
         Ok(Done {
             name,
             bytes: bytes.try_into().unwrap_or(i64::MAX),
-            lost: manifest.missing.len() + manifest.altered.len(),
-            note: match (&self.off_site, held) {
-                (Some(_), true) => Some("This is a copy, so its backups stay here.".into()),
+            kept,
+            free,
+            growing: missing as u64 * manifest.dump.bytes,
+            new: lost.iter().filter(|key| !known.contains(**key)).count(),
+            lost: lost.len(),
+            saved,
+            one_disk: self.one_disk() || (stays.is_some() && !self.settings.separate_disk),
+            note: match (&self.off_site, stays) {
+                (Some(_), Some(why)) => Some(format!("{why}, so its backups stay here.")),
                 _ => (!old.is_empty()).then(|| format!("Removed {} old backups.", old.len())),
             },
-            one_disk: self.one_disk() || (held && !self.settings.separate_disk),
         })
     }
 
-    /// Whether this is a copy of another server, or a rehearsal of the move from 1.x.
-    /// It has the same settings, and would push the real server's backups out of the
-    /// store off site.
-    pub(super) async fn held(&self) -> anyhow::Result<bool> {
-        let copy: bool = sqlx::query_scalar(
-            "SELECT held_since IS NOT NULL OR (origin IS NOT NULL AND origin <> $1)
+    /// Why no backup leaves this machine. A copy of another server, a rehearsal of the move
+    /// from 1.x, and a server that was only just installed have the same settings as the real
+    /// one, whose backups are in the store off site.
+    pub(super) async fn stays(&self) -> anyhow::Result<Option<&'static str>> {
+        let (copy, empty): (bool, bool) = sqlx::query_as(
+            "SELECT held_since IS NOT NULL OR (origin IS NOT NULL AND origin <> $1),
+                NOT EXISTS (SELECT 1 FROM workspace WHERE claimed_at IS NOT NULL)
              FROM installation",
         )
         .bind(&self.site)
         .fetch_one(&self.pool)
         .await?;
-        Ok(copy || import::is_rehearsal(&self.pool).await?)
+        Ok(if copy || import::is_rehearsal(&self.pool).await? {
+            Some("This is a copy")
+        } else if empty {
+            Some("This server has no owner yet")
+        } else {
+            None
+        })
     }
 
     /// Dumps Postgres, and reads what it says about files and keys in the same
@@ -395,6 +562,7 @@ impl Runner {
             .fetch_one(&mut *tx)
             .await?;
         let wanted = references(&mut tx).await?;
+        enough_memory(wanted.len(), memory_limit())?;
         let keys: Vec<(String, String, String, String)> = sqlx::query_as(
             "SELECT version, provider, kek_id, status FROM encryption_keys
              WHERE removed_at IS NULL ORDER BY version",
@@ -405,6 +573,9 @@ impl Runner {
             .fetch_one(&mut *tx)
             .await?;
         let origin: Option<String> = sqlx::query_scalar("SELECT origin FROM installation")
+            .fetch_one(&mut *tx)
+            .await?;
+        let workspace: Option<String> = sqlx::query_scalar("SELECT id FROM workspace")
             .fetch_one(&mut *tx)
             .await?;
         let file = folder.join("postgres.dump");
@@ -422,6 +593,7 @@ impl Runner {
             created_at: at,
             server_version: crate::VERSION.into(),
             origin: origin.unwrap_or_default(),
+            workspace,
             migration,
             dump: digest_file(&file).await?.into(),
             objects: BTreeMap::new(),
@@ -445,20 +617,26 @@ impl Runner {
     async fn copy(
         &self,
         store: &Store,
+        earlier: Option<&Manifest>,
         manifest: &mut Manifest,
         wanted: &BTreeMap<String, Reference>,
     ) -> anyhow::Result<()> {
         // A key is never written twice, so a file that an earlier run copied
         // needs no second download. If the copy went bad since, it does.
-        let earlier = self.archive.names()?.pop();
-        let earlier = earlier.and_then(|name| self.archive.manifest(&name).ok());
-        let earlier = earlier.map(|manifest| manifest.objects).unwrap_or_default();
-        for (key, size) in store.list("").await? {
-            if key.starts_with(PROBES) {
-                continue;
-            }
+        let copy_of = |key: &str, size: u64| {
+            let object = earlier.and_then(|earlier| earlier.objects.get(key));
+            object.filter(|object| object.bytes == size)
+        };
+        let mut there = store.list("").await?;
+        there.retain(|(key, _)| !key.starts_with(PROBES));
+        enough_memory(there.len(), memory_limit())?;
+        let more = there
+            .iter()
+            .filter(|(key, size)| copy_of(key, *size).is_none());
+        self.archive.room(more.map(|(_, size)| size).sum())?;
+        for (key, size) in there {
             let mut copied = None;
-            if let Some(object) = earlier.get(&key).filter(|object| object.bytes == size) {
+            if let Some(object) = copy_of(&key, size) {
                 let path = self.archive.object(&object.sha256);
                 if archive::holds(&path, &object.sha256, object.bytes).await? {
                     copied = Some(Digested {
@@ -493,6 +671,45 @@ impl Runner {
         Ok(())
     }
 
+    /// Looks in earlier backups for what the storage lost, and takes it over from there. Without
+    /// this, retention would delete the last copy of it. Returns how many files that were.
+    async fn save(
+        &self,
+        manifest: &mut Manifest,
+        wanted: &BTreeMap<String, Reference>,
+    ) -> anyhow::Result<usize> {
+        let mut lost: BTreeSet<String> = manifest.lost().into_iter().map(Into::into).collect();
+        let before = lost.len();
+        for name in self.archive.names()?.iter().rev() {
+            if lost.is_empty() {
+                break;
+            }
+            let Ok(earlier) = self.archive.manifest(name) else {
+                continue;
+            };
+            for key in lost.clone() {
+                let (Some(object), Some(reference)) = (earlier.objects.get(&key), wanted.get(&key))
+                else {
+                    continue;
+                };
+                let path = self.archive.object(&object.sha256);
+                if reference.matches(&object.sha256, object.bytes)
+                    && archive::holds(&path, &object.sha256, object.bytes).await?
+                {
+                    lost.remove(&key);
+                    let object = Object {
+                        referenced: true,
+                        ..object.clone()
+                    };
+                    manifest.objects.insert(key, object);
+                }
+            }
+        }
+        manifest.missing.retain(|key| lost.contains(key));
+        manifest.altered.retain(|key| lost.contains(key));
+        Ok(before - lost.len())
+    }
+
     async fn fetch(&self, store: &Store, key: &str) -> anyhow::Result<Option<Digested>> {
         let incoming = self.archive.runs().join("incoming.partial");
         tokio::fs::create_dir_all(&incoming).await?;
@@ -516,20 +733,19 @@ impl Runner {
     /// Sends a run off site, the manifest last, and prunes there too.
     async fn upload(&self, to: &Store, manifest: &Manifest) -> anyhow::Result<()> {
         to.create().await?;
-        let there: BTreeSet<String> = to
-            .list("objects/")
-            .await?
-            .into_iter()
-            .map(|(key, _)| key)
+        let there: BTreeMap<String, u64> = to.list("objects/").await?.into_iter().collect();
+        let objects = manifest.objects.values();
+        let objects: BTreeMap<&str, u64> = objects
+            .map(|object| (object.sha256.as_str(), object.bytes))
             .collect();
-        let digests: BTreeSet<&str> = manifest
-            .objects
-            .values()
-            .map(|object| object.sha256.as_str())
-            .collect();
-        for sha256 in digests {
+        for (sha256, bytes) in objects {
             let key = object_path(sha256);
-            if !there.contains(&key) {
+            let mut good = there.get(&key) == Some(&bytes);
+            if good && archive::looks_at(manifest.created_at, sha256) {
+                let read = to.digest(&key).await?;
+                good = read.is_some_and(|read| read.sha256 == sha256);
+            }
+            if !good {
                 to.send(&key, &self.archive.object(sha256)).await?;
             }
         }
@@ -538,25 +754,45 @@ impl Runner {
             let key = format!("runs/{}/{file}", manifest.name);
             to.send(&key, &folder.join(file)).await?;
         }
-        self.prune_off_site(to).await
+        self.prune_off_site(to, manifest.workspace.as_deref()).await
     }
 
-    async fn prune_off_site(&self, there: &Store) -> anyhow::Result<()> {
-        let mut names = off_site_names(there).await?;
-        let extra = names.len().saturating_sub(self.settings.keep);
-        for name in names.drain(..extra) {
+    /// Other servers can have backups in the same store, for example the one that this one
+    /// takes the place of. Only this server's own go.
+    async fn prune_off_site(&self, there: &Store, workspace: Option<&str>) -> anyhow::Result<()> {
+        let names = off_site_names(there).await?;
+        let scratch = self.archive.runs().join("off-site.partial");
+        tokio::fs::create_dir_all(&scratch).await?;
+        let (mut runs, mut unreadable) = (Vec::new(), false);
+        for name in &names {
+            let key = format!("runs/{name}/manifest.json");
+            let file = scratch.join(name);
+            there.fetch(&key, &file).await?.context("a run vanished")?;
+            let text = std::fs::File::open(&file)?;
+            match Run::read(name, text, workspace, self.archive.pinned(name)) {
+                Ok(run) => runs.push(run),
+                Err(_) => {
+                    eprintln!(
+                        "the second copy of {name} is damaged. No stored file is removed there \
+                         while it stays"
+                    );
+                    unreadable = true;
+                }
+            }
+        }
+        let old = surplus(&runs, self.settings.keep);
+        for name in &old {
             for file in ["manifest.json", "postgres.dump"] {
                 there.delete(&format!("runs/{name}/{file}")).await?;
             }
         }
-        let scratch = self.archive.runs().join("off-site.partial");
-        tokio::fs::create_dir_all(&scratch).await?;
-        let file = scratch.join("manifest.json");
+        if unreadable {
+            return Ok(tokio::fs::remove_dir_all(scratch).await?);
+        }
         let mut wanted = BTreeSet::new();
-        for name in &names {
-            let key = format!("runs/{name}/manifest.json");
-            there.fetch(&key, &file).await?.context("a run vanished")?;
-            let manifest: Manifest = serde_json::from_slice(&tokio::fs::read(&file).await?)
+        for name in names.iter().filter(|name| !old.contains(name)) {
+            let text = std::io::BufReader::new(std::fs::File::open(scratch.join(name))?);
+            let manifest: Manifest = serde_json::from_reader(text)
                 .with_context(|| format!("the second copy of {name} is damaged"))?;
             let objects = manifest.objects.into_values();
             wanted.extend(objects.map(|object| object_path(&object.sha256)));
@@ -582,6 +818,23 @@ impl Runner {
     }
 }
 
+/// Keeps everybody else from the backups, for as long as the connection lasts.
+async fn alone(pool: &PgPool, patience: Duration) -> anyhow::Result<PgConnection> {
+    let mut lock = pool.acquire().await?.detach();
+    let until = tokio::time::Instant::now() + patience;
+    while !sqlx::query_scalar::<_, bool>(LOCK)
+        .fetch_one(&mut lock)
+        .await?
+    {
+        ensure!(
+            tokio::time::Instant::now() < until,
+            "another backup or a cleanup is running"
+        );
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    Ok(lock)
+}
+
 /// Whole runs off site, oldest first.
 pub(super) async fn off_site_names(there: &Store) -> anyhow::Result<Vec<String>> {
     let mut names: Vec<String> = there
@@ -605,36 +858,188 @@ pub(super) async fn bring_back(env: &Env, name: &str) -> anyhow::Result<()> {
     );
     let there = Store::off_site(env)?.context("set BACKUP_S3_ENDPOINT_URL first")?;
     let archive = archive_of(env);
+    // A backup that ends meanwhile would remove what no whole run names yet.
+    let pool = Connection::from_env(env, "AULORA_BACKUP_DATABASE_URL")?
+        .pool()
+        .await?;
+    let lock = alone(&pool, PATIENCE).await?;
+    let result = bring(&there, &archive, name).await;
+    if result.is_err() {
+        let _ = archive.sweep();
+    }
+    let _ = lock.close().await;
+    result
+}
+
+async fn bring(there: &Store, archive: &Archive, name: &str) -> anyhow::Result<()> {
+    archive.sweep()?;
     let partial = archive.run(&format!("{name}.partial"));
     tokio::fs::create_dir_all(&partial).await?;
-    for file in ["postgres.dump", "manifest.json"] {
+    let mut dump = None;
+    for file in ["manifest.json", "postgres.dump"] {
         let key = format!("runs/{name}/{file}");
-        there
-            .fetch(&key, &partial.join(file))
-            .await?
-            .with_context(|| format!("there is no backup {name} off site"))?;
+        dump = there.fetch(&key, &partial.join(file)).await?;
+        ensure!(dump.is_some(), "there is no backup {name} off site");
     }
-    let manifest: Manifest =
-        serde_json::from_slice(&tokio::fs::read(partial.join("manifest.json")).await?)
-            .with_context(|| format!("the second copy of {name} is damaged"))?;
+    let damaged = || format!("the second copy of {name} is damaged");
+    let file = std::fs::File::open(partial.join("manifest.json"))?;
+    let file = std::io::BufReader::new(file);
+    let manifest: Manifest = serde_json::from_reader(file).with_context(damaged)?;
+    let sound = manifest.objects.values();
+    let sound = sound
+        .map(|object| &object.sha256)
+        .all(|s| archive::is_digest(s));
+    ensure!(
+        sound && dump.is_some_and(|dump| archive::File::from(dump) == manifest.dump),
+        damaged()
+    );
+    let mut lost = 0;
+    let incoming = partial.join("object");
     for object in manifest.objects.values() {
-        ensure!(
-            archive::is_digest(&object.sha256),
-            "the second copy of {name} is damaged"
-        );
         let to = archive.object(&object.sha256);
         if archive::holds(&to, &object.sha256, object.bytes).await? {
+            continue;
+        }
+        let fetched = there.fetch(&object_path(&object.sha256), &incoming).await?;
+        if fetched.is_none_or(|fetched| fetched.sha256 != object.sha256) {
+            // The rest is still worth having.
+            lost += 1;
             continue;
         }
         if let Some(folder) = to.parent() {
             tokio::fs::create_dir_all(folder).await?;
         }
-        // The restore checks every digest, so a wrong one is reported there.
-        there
-            .fetch(&object_path(&object.sha256), &to)
-            .await?
-            .context("a stored file is missing off site")?;
+        tokio::fs::rename(&incoming, to).await?;
     }
-    tokio::fs::rename(&partial, archive.run(name)).await?;
+    if incoming.exists() {
+        tokio::fs::remove_file(&incoming).await?;
+    }
+    let run = archive.run(name);
+    if archive.pinned(name) {
+        tokio::fs::write(partial.join(archive::PIN), "").await?;
+    }
+    if run.exists() {
+        // It was damaged here, or why would somebody fetch it?
+        tokio::fs::remove_dir_all(&run).await?;
+    }
+    tokio::fs::rename(&partial, run).await?;
+    if lost > 0 {
+        eprintln!(
+            "{lost} stored files are missing or damaged in the second copy too. `auloractl restore \
+             {name}` names them"
+        );
+    }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The process has to be its own, so CI runs this one alone.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "measures the memory of the whole process"]
+    fn the_lists_of_a_backup_take_what_the_guide_says() {
+        const FILES: usize = 300_000;
+        let root = std::env::temp_dir().join(format!("aulora-{:032x}", rand::random::<u128>()));
+        let archive = Archive::new(&root);
+        let key = |n: usize| format!("a/{n:052x}");
+        let sha = |n: usize| format!("{n:064x}");
+        let empty = |name: &str| Manifest {
+            format: FORMAT,
+            name: name.into(),
+            created_at: 0,
+            server_version: String::new(),
+            origin: String::new(),
+            workspace: Some("ours".into()),
+            migration: 0,
+            dump: archive::File {
+                sha256: sha(0),
+                bytes: 0,
+            },
+            objects: BTreeMap::new(),
+            missing: vec![],
+            altered: vec![],
+            keys: vec![],
+        };
+        let store = |manifest: &Manifest| {
+            let run = archive.run(&manifest.name);
+            std::fs::create_dir_all(&run).unwrap();
+            let file = std::fs::File::create(run.join("manifest.json")).unwrap();
+            let mut out = std::io::BufWriter::new(file);
+            serde_json::to_writer_pretty(&mut out, manifest).unwrap();
+            out.flush().unwrap();
+        };
+        let object = |n: usize| Object {
+            sha256: sha(n),
+            bytes: 1,
+            referenced: true,
+        };
+        let mut before = empty("20261227T030000Z");
+        before.objects = (0..FILES).map(|n| (key(n), object(n))).collect();
+        store(&before);
+        drop(before);
+
+        // The same steps as in `write`, with the same lists at the same time.
+        let earlier = archive.manifest("20261227T030000Z").unwrap();
+        let reference = |n: usize| Reference {
+            sha256: Some(sha(n)),
+            bytes: Some(1),
+        };
+        let wanted: BTreeMap<String, Reference> =
+            (0..FILES).map(|n| (key(n), reference(n))).collect();
+        let there: Vec<(String, u64)> = (0..FILES).map(|n| (key(n), 1)).collect();
+        let mut manifest = empty("20261228T030000Z");
+        for (key, _) in there {
+            let object = earlier.objects[&key].clone();
+            assert!(wanted[&key].matches(&object.sha256, object.bytes));
+            manifest.objects.insert(key, object);
+        }
+        drop(earlier);
+        drop(wanted);
+        store(&manifest);
+        archive.prune(7, Some("ours")).unwrap();
+        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        let peak = status.lines().find_map(|line| line.strip_prefix("VmHWM:"));
+        let peak = peak.unwrap().trim().trim_end_matches(" kB");
+        let peak = peak.parse::<u64>().unwrap() * 1024;
+        std::fs::remove_dir_all(root).unwrap();
+        let each = peak / FILES as u64;
+        println!(
+            "{FILES} files: {} MB, {each} bytes each",
+            peak / 1024 / 1024
+        );
+        assert!(
+            (PER_FILE / 2..=PER_FILE).contains(&each),
+            "{each} bytes each"
+        );
+    }
+
+    #[test]
+    fn too_many_files_for_the_memory_are_named_before_the_dump() {
+        const MB: u64 = 1024 * 1024;
+        assert!(enough_memory(480_000, Some(512 * MB)).is_ok());
+        assert!(enough_memory(5_000_000, None).is_ok());
+        let error = enough_memory(1_000_000, Some(512 * MB)).unwrap_err();
+        let error = error.to_string();
+        assert!(error.contains("BACKUP_MEMORY_LIMIT=1024m"), "{error}");
+    }
+
+    #[test]
+    fn a_disk_that_will_be_too_small_is_named_before_it_is_full() {
+        const MB: i64 = 1024 * 1024;
+        let (tight, text) = space(300 * MB, Some(5000 * MB), 1200 * MB);
+        assert!(
+            !tight && text.contains("take 300 MB, and about 1.2 GB more"),
+            "{text}"
+        );
+        assert!(text.contains("4.9 GB are free"), "{text}");
+        let (tight, text) = space(300 * MB, Some(1250 * MB), 1200 * MB);
+        assert!(tight && text.contains("BACKUP_RETENTION"), "{text}");
+        assert_eq!(
+            space(MB, None, 0),
+            (false, "All backups here take 1 MB.".into())
+        );
+    }
 }

@@ -346,6 +346,38 @@ async fn an_owner_turns_the_nightly_backups_off_and_on() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_failure_is_no_mail_any_more_once_the_nightly_backups_are_off() {
+    let Some(office) = office(&[]).await else {
+        return;
+    };
+    backup(&office, "failed", 0).await;
+    office.server.advance(HOUR);
+    office.drain().await;
+    assert_eq!(office.letters().len(), 2);
+    office
+        .run("mira", &SwitchNights { on: false })
+        .await
+        .unwrap();
+    office.server.advance(8 * DAY);
+    office.drain().await;
+    assert!(office.letters().is_empty());
+    // Whoever looks still sees it.
+    let off = overview(&office).await;
+    let (level, words) = about(&off, "backups").remove(0);
+    assert_eq!(level, Level::Warning);
+    assert!(words.contains("the disk is full"), "{words}");
+    // Switched on again, it is worth a mail again.
+    office
+        .run("mira", &SwitchNights { on: true })
+        .await
+        .unwrap();
+    office.server.advance(HOUR);
+    office.drain().await;
+    assert_eq!(office.letters().len(), 2);
+    office.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn bots_that_the_move_silenced_are_counted_until_they_are_off() {
     let Some(office) = office(&[]).await else {
         return;
@@ -454,8 +486,18 @@ async fn jobs_of_a_newer_version_are_named_and_not_late() {
     let left = "SELECT count(*) FROM jobs WHERE kind LIKE 'later.%'";
     assert_eq!(office.number(left).await, 2);
     office.server.advance(2 * HOUR);
+    // The periodic jobs of this version are late now, each lane by its name.
     let jobs = about(&overview(&office).await, "jobs");
-    assert_eq!((jobs[0].0, jobs[1].0), (Level::Broken, Level::Warning));
+    let level = |start: &str| {
+        let mut found = jobs.iter().filter(|(_, text)| text.starts_with(start));
+        found
+            .next()
+            .unwrap_or_else(|| panic!("{start}: {jobs:?}"))
+            .0
+    };
+    assert_eq!(level("Background work: behind"), Level::Broken);
+    assert_eq!(level("Work with other services"), Level::Warning);
+    assert_eq!(level("2 waiting"), Level::Warning);
     office.server.close().await;
 }
 

@@ -495,6 +495,13 @@ fn choices_that_nobody_can_read_are_told_from_none() {
     let phone = Phone::new("odd-choices");
     let store = phone.iphone(&[(VOICE, "{\"backgr")]);
     assert_eq!(choices(&phone, &store).as_deref(), Some(""));
+    // A longer value has a file of its own, and that one is gone.
+    let phone = Phone::new("gone-choices");
+    let long = json!({"backgroundEffect": "blur", "other": "x".repeat(2000)}).to_string();
+    let store = phone.iphone(&[(VOICE, &long)]);
+    let folder = phone.0.join("support/RCTAsyncLocalStorage_V1");
+    fs::remove_file(folder.join(iphone::name(VOICE))).unwrap();
+    assert_eq!(choices(&phone, &store).as_deref(), Some(""));
     let phone = Phone::new("lost-choices");
     let store = Store::of_android(&phone.0);
     fs::write(phone.0.join("RKStorage"), "no database".repeat(100)).unwrap();
@@ -730,4 +737,24 @@ fn a_workspace_on_the_same_host_stays_after_a_deletion() {
         // The other one has the same session, and nobody else has to sign in again.
         assert!(phone.has(TOKEN) && phone.has("for everybody"));
     }
+}
+
+#[test]
+fn an_account_deleted_before_the_store_could_be_read_is_never_offered() {
+    let phone = Phone::new("gone-first");
+    let store = phone.iphone(&borrowed(&two_people()));
+    let manifest = store.path().join("manifest.json");
+    let aside = phone.0.join("aside");
+    fs::rename(&manifest, &aside).unwrap();
+    fs::create_dir_all(&manifest).unwrap();
+    let (theirs, ours) = (phone.0.join("theirs"), phone.ours());
+    assert!(find(&store, &theirs, &ours).is_err());
+    assert_eq!(phone.forget(&store, "mira", "p1"), Removal::Later);
+    fs::remove_dir(&manifest).unwrap();
+    fs::rename(&aside, &manifest).unwrap();
+    let past = find(&store, &theirs, &ours).unwrap().past;
+    let users: Vec<_> = past.work().filter_map(|work| work.user.as_ref()).collect();
+    assert_eq!(users.len(), 1);
+    assert_eq!(users[0].as_str(), "theo");
+    assert_eq!(past.workspaces().len(), 1);
 }

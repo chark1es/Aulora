@@ -1,14 +1,22 @@
 //! What several screens have: a line that says something, the buttons, and the names that are
 //! offered while someone types.
 
-use std::cell::RefCell;
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+};
 
-use aulora_screens::{naming::Offer, text, view};
-use aulora_tokens::Palette;
+use aulora_screens::{naming::Offer, pictures::Key, text, view};
+use aulora_tokens::{Palette, space};
 use aulora_ui_android::{Host, widgets::*};
-use jni::{Env, errors::Result, refs::Global, sys::jint};
+use jni::{
+    Env,
+    errors::Result,
+    refs::Global,
+    sys::{jint, jlong},
+};
 
-use crate::android::*;
+use crate::{android::*, app::App};
 
 /// A line that takes no room while it has nothing to say. Setting the same text again would
 /// lay out the whole screen, and have it read out again.
@@ -48,6 +56,58 @@ impl Line {
     }
 }
 
+/// Pictures that aren't there yet, by the rows that wait for them.
+///
+/// A row that has scrolled away can come back as it was, without being filled again. So it
+/// goes on waiting until its picture has come, or until its view shows another row.
+#[derive(Default)]
+pub struct Waiting(RefCell<HashMap<jlong, (Key, Global<ImageView<'static>>)>>);
+
+impl Waiting {
+    pub fn forget(&self, row: jlong) {
+        let old = self.0.borrow_mut().remove(&row);
+        drop(old);
+    }
+
+    /// The view shows something else from now on.
+    pub fn release(&self, env: &mut Env, view: &ImageView) -> Result<()> {
+        // Not while it is borrowed, because these call Android.
+        let mut waiting = self.0.take();
+        let mut gone = Vec::new();
+        for (row, (_, own)) in &waiting {
+            if env.is_same_object(&**own, view)? {
+                gone.push(*row);
+            }
+        }
+        waiting.retain(|row, _| !gone.contains(row));
+        self.0.replace(waiting);
+        Ok(())
+    }
+
+    pub fn wait(&self, env: &mut Env, row: jlong, key: Key, view: &ImageView) -> Result<()> {
+        let view = env.new_global_ref(view)?;
+        let old = self.0.borrow_mut().insert(row, (key, view));
+        drop(old);
+        Ok(())
+    }
+
+    /// Puts those in place that have come. The rows stay as they are.
+    pub fn arrive(&self, env: &mut Env, app: &App) -> Result<()> {
+        let mut waiting = self.0.take();
+        let mut shown = Vec::new();
+        for (row, (key, view)) in &waiting {
+            if let Some(picture) = app.picture(key) {
+                view.set_image_bitmap(env, &**picture)?;
+                show_if(env, view.as_ref(), true)?;
+                shown.push(*row);
+            }
+        }
+        waiting.retain(|row, _| !shown.contains(row));
+        self.0.replace(waiting);
+        Ok(())
+    }
+}
+
 /// The buttons of a screen. They can change while it is open, and whoever is there keeps the
 /// focus and the keyboard.
 pub struct Buttons {
@@ -57,6 +117,37 @@ pub struct Buttons {
     first: jint,
     shown: RefCell<Vec<view::Button>>,
     views: RefCell<Vec<Global<Button<'static>>>>,
+    title: Option<Title>,
+}
+
+/// The title that the buttons stand beside, or below if they would leave it no room.
+struct Title {
+    header: Global<LinearLayout<'static>>,
+    under: Global<HorizontalScrollView<'static>>,
+    text: Global<TextView<'static>>,
+    words: String,
+    goes_back: bool,
+    are_below: Cell<bool>,
+}
+
+/// How wide a title is, in one line.
+#[derive(Clone, Copy)]
+struct Words {
+    all: f32,
+    /// The longest part of it that a line isn't broken in.
+    longest: f32,
+}
+
+/// Whether buttons can stand beside a title, with `rest` of the window for both. A title in one
+/// line needs nothing more. In two, all of it has to be there without a broken word, and it keeps
+/// two fifths of the window. Otherwise the line that the buttons get costs little: with large
+/// letters, two lines of a title are as high as one with the buttons below it.
+fn fit_beside(window: f32, rest: f32, buttons: f32, title: Words) -> bool {
+    /// How much of two lines is filled, because words don't end where the first line does.
+    const FILLED: f32 = 1.6;
+    let room = rest - buttons;
+    let in_two = title.longest <= room && title.all <= room * FILLED && room >= window * 0.4;
+    title.all <= room || in_two
 }
 
 impl Buttons {
@@ -82,7 +173,88 @@ impl Buttons {
             first,
             shown: RefCell::default(),
             views: RefCell::default(),
+            title: None,
         })
+    }
+
+    /// Beside the title of a screen. The first has the number `first`.
+    pub fn in_header(
+        env: &mut Env,
+        host: &Host,
+        number: jint,
+        (frame, heading): (&Frame, &Heading),
+        first: jint,
+    ) -> Result<Self> {
+        let title = Title {
+            header: env.new_global_ref(&frame.header)?,
+            under: env.new_global_ref(&frame.under)?,
+            text: env.new_global_ref(&frame.title)?,
+            words: heading.title.to_owned(),
+            goes_back: heading.goes_back,
+            are_below: Cell::new(false),
+        };
+        Ok(Self {
+            title: Some(title),
+            ..Self::new(env, host, number, &frame.header, (first, false))?
+        })
+    }
+
+    /// Large letters and a narrow phone can leave no room for the title.
+    fn arrange(&self, env: &mut Env, host: &Host) -> Result<()> {
+        let Some(title) = &self.title else {
+            return Ok(());
+        };
+        let style = &host.style;
+        let context: &Context = host.activity.as_ref();
+        let resources = context.get_resources(env)?;
+        let window = resources.get_display_metrics(env)?.width_pixels(env)?;
+        // What the header and the title have at their sides, and the way back.
+        let mut taken = 4 * style.px(space(2));
+        if title.goes_back {
+            taken += style.px(TARGET);
+        }
+        let mut buttons = 0.;
+        for button in self.views.borrow().iter() {
+            // Android has a least width of its own for a button, which is more than a short label
+            // needs. So the button says it itself.
+            const UNSPECIFIED: jint = 0;
+            let view: &View = button.as_ref();
+            view.measure(env, UNSPECIFIED, UNSPECIFIED)?;
+            buttons += view.get_measured_width(env)? as f32;
+        }
+        let mut words = Words {
+            all: width_of(env, &title.text, &title.words)?,
+            longest: 0.,
+        };
+        // Android goes on in the next line after a hyphen too.
+        for part in title.words.split_inclusive([' ', '-']) {
+            let width = width_of(env, &title.text, part.trim_end())?;
+            words.longest = words.longest.max(width);
+        }
+        let below =
+            buttons > 0. && !fit_beside(window as f32, (window - taken) as f32, buttons, words);
+        if title.are_below.replace(below) == below {
+            return Ok(());
+        }
+        let bar: &View = self.bar.as_ref();
+        let header: &ViewGroup = title.header.as_ref();
+        let under: &ViewGroup = title.under.as_ref();
+        let (from, to) = if below {
+            (header, under)
+        } else {
+            (under, header)
+        };
+        from.remove_view(env, bar)?;
+        if below {
+            let layout = LayoutParams::new(env, WRAP_CONTENT, WRAP_CONTENT)?;
+            to.add_view(env, bar, &layout)?;
+        } else {
+            add(env, &title.header, bar, WRAP_CONTENT, WRAP_CONTENT, 0.)?;
+        }
+        show_if(env, title.under.as_ref(), below)?;
+        host.set_under(below);
+        // Both lines give way to a keyboard together.
+        bar.request_apply_insets(env)
     }
 
     pub fn show(&self, env: &mut Env, host: &Host, new: &[view::Button]) -> Result<()> {
@@ -100,7 +272,7 @@ impl Buttons {
                     set_text(env, view.as_ref(), &new.label)?;
                 }
             }
-            return Ok(());
+            return self.arrange(env, host);
         }
         let group: &ViewGroup = self.bar.as_ref();
         group.remove_all_views(env)?;
@@ -119,7 +291,7 @@ impl Buttons {
             let built = env.new_global_ref(&built)?;
             self.views.borrow_mut().push(built);
         }
-        Ok(())
+        self.arrange(env, host)
     }
 
     /// What a tap on the control with this number does, if it is one of them.
@@ -137,6 +309,12 @@ impl Buttons {
         }
         Ok(())
     }
+}
+
+/// How wide a text is in one line, as this view writes it.
+fn width_of(env: &mut Env, view: &TextView, text: &str) -> Result<f32> {
+    let text = env.new_string(text)?;
+    view.get_paint(env)?.measure_text(env, &text)
 }
 
 /// As many names as there ever are.
@@ -161,6 +339,9 @@ impl Names {
         let context: &Context = host.activity.as_ref();
         let scroll = HorizontalScrollView::new(env, context)?;
         let line = LinearLayout::new(env, context)?;
+        // Android would line up their letters. A name or an emoji can have some from another
+        // font, and then the others would lose a pixel at the bottom.
+        line.set_baseline_aligned(env, false)?;
         let mut buttons = Vec::new();
         for id in (first..).take(NAMES as usize) {
             let button = host.style.button(env, context, id, "", None, click)?;
@@ -232,5 +413,27 @@ pub fn mark<'a>(palette: &Palette, one: &'a text::Mark) -> Mark<'a> {
                 Look::Colored(palette.accent_text, mine.then_some(palette.accent_soft))
             }
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A phone of 360 dp, with 80 of them taken by the way back and the edges. In dp.
+    #[test]
+    fn buttons_go_below_a_title_that_they_would_push_out() {
+        let fits = |buttons, all, longest| fit_beside(360., 280., buttons, Words { all, longest });
+        // “Join call” and “More”, in ordinary letters and in letters twice as large.
+        assert!(fits(132., 220., 90.));
+        assert!(!fits(232., 440., 180.));
+        // A short one needs no more than it has.
+        assert!(fits(232., 40., 40.));
+        // “Call” and “More” leave a name two lines in letters twice as large. With them below, it
+        // needs only one.
+        assert!(!fits(144., 150., 80.));
+        // In ordinary letters: a word that would be broken, and a title that would be cut off.
+        assert!(!fits(100., 200., 190.));
+        assert!(!fits(100., 330., 90.));
     }
 }

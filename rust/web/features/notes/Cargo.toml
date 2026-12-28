@@ -26,5 +26,6 @@ features = [
     "HtmlDocument",
     "HtmlTextAreaElement",
     "KeyboardEvent",
+    "Navigator",
     "Window",
 ]

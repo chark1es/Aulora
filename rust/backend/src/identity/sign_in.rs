@@ -119,9 +119,17 @@ pub(super) async fn password(
 ) -> Result<Response> {
     // An address that can't exist gets the answer of one that doesn't.
     let email = mail::address(&wire.email).unwrap_or_default();
-    let account_key = email_key(&state, "sign-in", &email)?;
-    limited(&state, &format!("sign-in:{}", address.as_str()), 30, 20).await?;
-    limited(&state, &account_key, 10, 2).await?;
+    // Three limits. The first is for one network, whatever it tries. The second is for one
+    // account from there. If it counted everybody's tries, a stranger could lock its owner
+    // out with a wrong password every half minute. The third is for one account from
+    // everywhere: far above what a person needs, and it leaves whoever has many addresses
+    // 30,000 guesses a day, against a password of at least eight characters.
+    let from = address.as_str();
+    let here = email_key(&state, "sign-in", &format!("{email} {from}"))?;
+    let everywhere = email_key(&state, "sign-in", &email)?;
+    limited(&state, &format!("sign-in:{from}"), 30, 20).await?;
+    limited(&state, &here, 10, 2).await?;
+    limited(&state, &everywhere, 200, 20).await?;
     let found: Option<(String, Option<String>)> = {
         let mut db = state.pool().acquire().await?;
         if !settings::load(&state, &mut db).await?.local() {
@@ -143,8 +151,9 @@ pub(super) async fn password(
     passwords::unchanged(&mut ctx, &user, Some(&stored)).await?;
     let sign_in = proven(&mut ctx, &user, Proof::Password, &wire.device).await?;
     // Only failures should add up.
-    sqlx::query("DELETE FROM rate_limits WHERE key = $1")
-        .bind(&account_key)
+    sqlx::query("DELETE FROM rate_limits WHERE key = $1 OR key = $2")
+        .bind(&here)
+        .bind(&everywhere)
         .execute(ctx.db())
         .await?;
     ctx.commit().await?;

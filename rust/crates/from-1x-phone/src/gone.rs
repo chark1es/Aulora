@@ -85,6 +85,16 @@ pub fn returned(ours: &Path, user: &str) -> io::Result<()> {
     save(ours, &gone)
 }
 
+/// Takes the deleted accounts out of our own copy, which was just made. Nobody has opened it yet.
+pub(crate) fn leave_out(ours: &Path) -> io::Result<()> {
+    let gone = list(ours)?;
+    if gone.is_empty() || remove(&gone, Some(&ours.join(FOLDER)), &[]) == Removal::Done {
+        Ok(())
+    } else {
+        Err(io::ErrorKind::ResourceBusy.into())
+    }
+}
+
 fn list(ours: &Path) -> io::Result<Vec<Gone>> {
     let text = text_of(&ours.join(FILE))?;
     let gone = text.and_then(|text| serde_json::from_str(&text).ok());

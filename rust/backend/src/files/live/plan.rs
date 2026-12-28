@@ -20,6 +20,7 @@ const PLACE: &str = "that place isn't in the document";
 const SEEN: &str = "the text there is another one";
 const LAST: &str = "a cell or a document has to keep one paragraph";
 const BEFORE_TABLE: &str = "Google keeps the paragraph in front of a table";
+const HOLDS: &str = "a picture beside the text would go with it. Remove that in Google";
 const UNEVEN: &str = "rows and columns of a table with merged cells can only be changed in Google";
 
 fn no<T>(why: &'static str) -> Result<T, Refusal> {
@@ -533,6 +534,9 @@ impl<'a> Plan<'a> {
 
     fn remove(&mut self, paragraph: usize, seen: &str) -> Result<(), Refusal> {
         let (spot, par) = self.paragraph(paragraph, seen)?;
+        if par.holds {
+            return no(HOLDS);
+        }
         let waits = |unit: &Unit| unit.lock.filter(|_| unit.letter != super::doc::OBJECT);
         if let Some(why) = par.units.iter().find_map(waits) {
             return no(why);
@@ -618,6 +622,9 @@ impl<'a> Plan<'a> {
             let request = json!({"tableCellLocation": cell, "insertBelow": row > 0});
             self.ask("insertTableRow", request);
         } else {
+            if grid.rows[row].iter().any(holds) {
+                return no(HOLDS);
+            }
             grid.rows.remove(row);
             let cell = self.cell(start, row, 0);
             self.ask("deleteTableRow", json!({"tableCellLocation": cell}));
@@ -654,6 +661,9 @@ impl<'a> Plan<'a> {
             let request = json!({"tableCellLocation": cell, "insertRight": column > 0});
             self.ask("insertTableColumn", request);
         } else {
+            if grid.rows.iter().any(|row| holds(&row[column])) {
+                return no(HOLDS);
+            }
             for row in &mut grid.rows {
                 row.remove(column);
             }
@@ -687,6 +697,15 @@ impl<'a> Plan<'a> {
         }
         no(PLACE)
     }
+}
+
+/// Whether pictures hang on anything in the cell that aren't shown here.
+fn holds(cell: &Cell) -> bool {
+    cell.body.iter().any(|node| match node {
+        Node::Paragraph(par) => par.holds,
+        Node::Table(grid) => grid.rows.iter().flatten().any(holds),
+        Node::Fixed(_) => false,
+    })
 }
 
 /// A cell as Google makes it.
