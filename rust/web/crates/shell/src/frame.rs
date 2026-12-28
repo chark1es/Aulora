@@ -1,5 +1,6 @@
 use crate::{Place, Shell, Storage, ThemePicker, View, shell::Phase};
 use aulora_web_client::{Gate, Link, OLD_SERVER, Owner, Route};
+use aulora_web_storage::Saving;
 use leptos::prelude::*;
 use std::time::Duration;
 
@@ -11,6 +12,26 @@ pub struct Options {
     /// The page for signing in. It calls [`Shell::signed_in`] once the server
     /// has set the session's cookie.
     pub sign_in: fn(Shell) -> AnyView,
+    /// Runs once, before anything is drawn. Features provide what they share
+    /// as contexts here. It outlives every account: follow [`Shell::account`].
+    pub begin: fn(Shell),
+    /// Drawn above the views while someone is signed in, for notices and
+    /// dialogs that belong to no view.
+    pub above: fn(Shell) -> AnyView,
+    /// Where `/` leads for someone who wasn't anywhere before.
+    pub start: Option<Route>,
+}
+
+impl Options {
+    pub fn new(features: Vec<Box<dyn View>>, sign_in: fn(Shell) -> AnyView) -> Self {
+        Self {
+            features,
+            sign_in,
+            begin: |_| {},
+            above: |_| ().into_any(),
+            start: None,
+        }
+    }
 }
 
 pub fn run(options: Options) {
@@ -18,13 +39,18 @@ pub fn run(options: Options) {
         leptos::logging::error!("{mistake}");
     }
     leptos::mount::mount_to_body(move || {
-        let shell = Shell::new(options.features);
+        let shell = Shell::new(options.features, options.start);
+        (options.begin)(shell);
         shell.begin();
-        frame(shell, options.sign_in)
+        frame(shell, options.sign_in, options.above)
     });
 }
 
-fn frame(shell: Shell, sign_in: fn(Shell) -> AnyView) -> impl IntoView {
+fn frame(
+    shell: Shell,
+    sign_in: fn(Shell) -> AnyView,
+    above: fn(Shell) -> AnyView,
+) -> impl IntoView {
     // A memo, so that a page isn't built again for the same phase.
     let phase = shell.phase();
     let storage = shell.storage();
@@ -45,9 +71,23 @@ fn frame(shell: Shell, sign_in: fn(Shell) -> AnyView) -> impl IntoView {
             }
             Phase::Blocked(gate) => blocked(shell, &gate),
             Phase::SignedOut => sign_in(shell),
-            Phase::Open => open(shell),
+            Phase::Open => open(shell, above),
         }}
+        {told(shell)}
         <p class="quiet" role="status">{move || announcement.get()}</p>
+    }
+}
+
+/// What [`Shell::tell`] said, wherever the reader is.
+fn told(shell: Shell) -> impl IntoView {
+    let told = shell.told();
+    view! {
+        <div class="told" role="status" hidden=move || told.with(Option::is_none)>
+            <p>{move || told.get()}</p>
+            <button class="button" type="button" on:click=move |_| told.set(None)>
+                "Dismiss"
+            </button>
+        </div>
     }
 }
 
@@ -89,7 +129,7 @@ fn blocked(shell: Shell, gate: &Gate) -> AnyView {
     .into_any()
 }
 
-fn open(shell: Shell) -> AnyView {
+fn open(shell: Shell, above: fn(Shell) -> AnyView) -> AnyView {
     let (route, kept) = (shell.route(), shell.kept());
     let current = Memo::new(move |_| route.with(|r| r.as_ref().map(Route::view)));
     let views = Memo::new(move |_| kept.with(|k| k.views().cloned().collect::<Vec<_>>()));
@@ -97,7 +137,8 @@ fn open(shell: Shell) -> AnyView {
         <a class="skip" href="#view">"Skip to content"</a>
         <div class="shell">
             {rail(shell)}
-            <div class="notices">{notices(shell)}</div>
+            <div class="notices">{notices(shell)} {above(shell)}</div>
+            {panes(shell)}
             <main id="view" class="views" tabindex="-1">
                 <For each=move || views.get() key=|view| view.to_string() let(view)>
                     {mounted(shell, view, current)}
@@ -172,9 +213,9 @@ fn home(shell: Shell) -> AnyView {
             <ul role="list" class="links">
                 {places(shell)
                     .into_iter()
-                    .map(|(label, home, ..)| {
+                    .map(|RailPlace { label, home, shown, .. }| {
                         view! {
-                            <li>
+                            <li hidden=move || !shown.get()>
                                 <a href=home.to_string()>{label}</a>
                             </li>
                         }
@@ -187,7 +228,33 @@ fn home(shell: Shell) -> AnyView {
     .into_any()
 }
 
-type RailPlace = (&'static str, Route, &'static str, Signal<crate::Badge>);
+/// The lists beside the views, of the features that have one.
+fn panes(shell: Shell) -> impl IntoView {
+    let route = shell.route();
+    let config = shell.config().get_untracked();
+    let current = Memo::new(move |_| route.with(|r| r.as_ref().map(Route::feature)));
+    shell
+        .features()
+        .iter()
+        .filter(|f| config.as_ref().is_some_and(|c| f.available(c)))
+        .filter_map(|f| Some((f.name(), f.pane(shell)?)))
+        .map(|(name, pane)| {
+            view! {
+                <div class="pane" hidden=move || current.get() != Some(name)>
+                    {pane}
+                </div>
+            }
+        })
+        .collect_view()
+}
+
+struct RailPlace {
+    label: &'static str,
+    home: Route,
+    name: &'static str,
+    badge: Signal<crate::Badge>,
+    shown: Signal<bool>,
+}
 
 /// The features that have a place on the rail here.
 fn places(shell: Shell) -> Vec<RailPlace> {
@@ -196,7 +263,15 @@ fn places(shell: Shell) -> Vec<RailPlace> {
         .features()
         .iter()
         .filter(|f| config.as_ref().is_some_and(|c| f.available(c)))
-        .filter_map(|f| Some((f.label()?, f.home(), f.name(), f.badge(shell))))
+        .filter_map(|f| {
+            Some(RailPlace {
+                label: f.label()?,
+                home: f.home(),
+                name: f.name(),
+                badge: f.badge(shell),
+                shown: f.shown(shell),
+            })
+        })
         .collect()
 }
 
@@ -208,11 +283,11 @@ fn rail(shell: Shell) -> impl IntoView {
             <ul role="list">
                 {places(shell)
                     .into_iter()
-                    .map(|(label, home, name, badge)| {
+                    .map(|RailPlace { label, home, name, badge, shown }| {
                         // One name, because spoken pieces get spaces between them.
                         let spoken = move || badge.get().describe().map(|b| format!("{label}, {b}"));
                         view! {
-                            <li>
+                            <li hidden=move || !shown.get()>
                                 <a
                                     href=home.to_string()
                                     aria-label=spoken
@@ -263,8 +338,14 @@ fn notices(shell: Shell) -> impl IntoView {
     let update = shell.worker().update_ready();
     let unshown = shell.worker().unshown();
     let storage = shell.storage();
+    let saving = shell.saving();
     view! {
         <div role="status">
+            <Show when=move || matches!(saving.get(), Saving::Failed(_))>
+                <p class="notice">
+                    "This browser can't store your work right now. Aulora keeps trying. Until then, closing the tab can lose what is unsent."
+                </p>
+            </Show>
             <Show when=move || late.get()>
                 <p class="notice">
                     "Reconnecting. What you send now waits. "

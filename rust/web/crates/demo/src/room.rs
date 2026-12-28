@@ -2,7 +2,7 @@
 //! pages, a composer and its draft.
 use aulora_api::{Command, Query};
 use aulora_storage::DraftSave;
-use aulora_web_client::Update;
+use aulora_web_client::StreamUpdate;
 use aulora_web_shell::{Feature, Place, Route, Shell, Storage, View};
 use aulora_web_ui::{Composer, Rows, Timeline};
 use leptos::{prelude::*, task::spawn_local};
@@ -76,7 +76,7 @@ fn room(shell: Shell, place: Place) -> impl IntoView {
     subscription.set_value(Some(shell.live().subscribe(
         STREAM,
         move |update| match update {
-            Update::Snapshot(data) => {
+            StreamUpdate::Snapshot { data, .. } => {
                 let Ok(page) = serde_json::from_value::<Messages>(data.clone()) else {
                     return;
                 };
@@ -88,7 +88,7 @@ fn room(shell: Shell, place: Place) -> impl IntoView {
                 });
                 rows.follow();
             }
-            Update::Event {
+            StreamUpdate::Event {
                 data: Some(data), ..
             } => {
                 let Ok(message) = serde_json::from_value::<Message>(data.clone()) else {

@@ -1,0 +1,332 @@
+// Puts the real server on a stage: a new database, HTTPS in front as an
+// installer has it, a mail relay that keeps every letter, an identity provider,
+// and faults on demand under /test/. For browser tests only.
+//
+// usage: stage.mjs <dist> <certificate> <key> <server binary>
+//        stage.mjs --check <server binary>, which ends once the server is ready
+// PG_CONTAINER names the Docker container with Postgres.
+import { execFileSync, spawn } from "node:child_process";
+import { createHash, createSign, generateKeyPairSync, randomBytes } from "node:crypto";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import http from "node:http";
+import https from "node:https";
+import net from "node:net";
+import { extname, join, normalize } from "node:path";
+
+const args = process.argv.slice(2);
+const onlyCheck = args[0] === "--check";
+const [dist, certificate, key, binary] = onlyCheck ? [, , , args[1]] : args;
+const SITE = "https://localhost:38443";
+const SERVER = { host: "127.0.0.1", port: 38200 };
+const PROVIDER = "http://localhost:38400";
+const MAIL = 38025;
+
+// The database, with an owner of the tables and a role that serves.
+
+const database = `web_${randomBytes(6).toString("hex")}`;
+const sql = (text, base = "postgres") =>
+  execFileSync(
+    "docker",
+    ["exec", "-i", process.env.PG_CONTAINER ?? "web-pg", "psql", "-qU", "postgres", "-d", base],
+    { input: `\\set ON_ERROR_STOP on\n${text}`, stdio: ["pipe", "inherit", "inherit"] },
+  );
+sql(`
+  DO $$ BEGIN
+    CREATE ROLE web_owner LOGIN PASSWORD 'fixture';
+    CREATE ROLE web_server LOGIN PASSWORD 'fixture';
+  EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+`);
+sql(`CREATE DATABASE ${database} OWNER web_owner;`);
+const url = (role) =>
+  `postgres://${role}:fixture@127.0.0.1:${process.env.PG_PORT ?? 55432}/${database}`;
+
+const server = spawn(binary, [], {
+  stdio: ["ignore", "inherit", "inherit"],
+  env: {
+    PATH: process.env.PATH,
+    HOME: process.env.HOME,
+    DATABASE_URL: url("web_server"),
+    AULORA_MIGRATION_DATABASE_URL: url("web_owner"),
+    AULORA_SITE_URL: SITE,
+    AULORA_LISTEN: `${SERVER.host}:${SERVER.port}`,
+    AULORA_TRUSTED_PROXIES: "127.0.0.1",
+    // Public test material: 32 zero bytes.
+    AULORA_ENCRYPTION_KEY: Buffer.alloc(32).toString("base64"),
+    SETUP_TOKEN: "fixture-setup-token",
+    AUTH_RATE_LIMIT_MAX: "100000",
+    SEND_RATE_LIMIT: "100000",
+    OIDC_DISPLAY_NAME: "Trail SSO",
+    OIDC_ISSUER: PROVIDER,
+    OIDC_DISCOVERY_URL: `${PROVIDER}/.well-known/openid-configuration`,
+    OIDC_CLIENT_ID: "aulora",
+    OIDC_CLIENT_SECRET: "fixture-secret",
+  },
+});
+server.on("exit", (code) => {
+  console.error(`the server ended with ${code}`);
+  process.exit(1);
+});
+for (const signal of ["SIGINT", "SIGTERM"]) {
+  process.on(signal, () => {
+    server.removeAllListeners("exit");
+    server.kill();
+    process.exit(0);
+  });
+}
+
+// Mail. It speaks just enough SMTP for one relay without encryption.
+
+const letters = [];
+net
+  .createServer((socket) => {
+    let text = "";
+    let letter = null;
+    const say = (line) => socket.write(`${line}\r\n`);
+    say("220 stage");
+    socket.on("error", () => {});
+    socket.on("data", (data) => {
+      text += data.toString("utf8");
+      for (;;) {
+        const mark = letter?.open ? "\r\n.\r\n" : "\r\n";
+        const end = text.indexOf(mark);
+        if (end < 0) return;
+        const line = text.slice(0, end);
+        text = text.slice(end + mark.length);
+        if (letter?.open) {
+          letters.push({ to: letter.to, body: readable(line) });
+          letter = null;
+          say("250 kept");
+          continue;
+        }
+        const verb = line.slice(0, 4).toUpperCase();
+        if (verb === "RCPT") letter = { to: /<(.*?)>/.exec(line)[1], open: false };
+        if (verb === "DATA") {
+          letter.open = true;
+          say("354 go on");
+        } else if (verb === "QUIT") {
+          say("221 bye");
+          socket.end();
+        } else {
+          say("250 ok");
+        }
+      }
+    });
+  })
+  .listen(MAIL, "127.0.0.1");
+
+/** The parts of a mail as text, whatever their encoding is. */
+function readable(mail) {
+  const parts = mail.split(/\r\n--[^\r\n]+/);
+  return parts
+    .map((part) => {
+      const [head, ...rest] = part.split("\r\n\r\n");
+      const body = rest.join("\r\n\r\n");
+      if (/base64/i.test(head)) return Buffer.from(body, "base64").toString("utf8");
+      if (/quoted-printable/i.test(head)) {
+        const bytes = body
+          .replace(/=\r\n/g, "")
+          .replace(/=([0-9A-F]{2})/g, (_, hex) => String.fromCharCode(Number.parseInt(hex, 16)));
+        return Buffer.from(bytes, "latin1").toString("utf8");
+      }
+      return part;
+    })
+    .join("\n");
+}
+
+// The identity provider. Whoever arrives is the person that a test chose.
+
+const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+let person = { sub: "sso-1", email: "sso@example.test", name: "Sam Vale", email_verified: true };
+const visits = new Map();
+const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
+const token = (claims) => {
+  const text = `${encode({ alg: "RS256", kid: "stage", typ: "JWT" })}.${encode(claims)}`;
+  return `${text}.${createSign("RSA-SHA256").update(text).sign(privateKey, "base64url")}`;
+};
+const json = (response, value, status = 200) => {
+  response.writeHead(status, { "content-type": "application/json" });
+  response.end(JSON.stringify(value));
+};
+const read = async (request) => {
+  const parts = [];
+  for await (const part of request) parts.push(part);
+  return Buffer.concat(parts);
+};
+http
+  .createServer(async (request, response) => {
+    const at = new URL(request.url, PROVIDER);
+    if (at.pathname === "/.well-known/openid-configuration") {
+      return json(response, {
+        issuer: PROVIDER,
+        authorization_endpoint: `${PROVIDER}/authorize`,
+        token_endpoint: `${PROVIDER}/token`,
+        jwks_uri: `${PROVIDER}/keys`,
+      });
+    }
+    if (at.pathname === "/keys") {
+      const own = { ...publicKey.export({ format: "jwk" }), kid: "stage", alg: "RS256", use: "sig" };
+      return json(response, { keys: [own] });
+    }
+    if (at.pathname === "/authorize") {
+      const get = (name) => at.searchParams.get(name);
+      const code = randomBytes(12).toString("hex");
+      visits.set(code, { nonce: get("nonce"), challenge: get("code_challenge"), person });
+      const back = new URL(get("redirect_uri"));
+      back.searchParams.set("code", code);
+      back.searchParams.set("state", get("state"));
+      response.writeHead(302, { location: back.href });
+      return response.end();
+    }
+    if (at.pathname === "/token") {
+      const form = new URLSearchParams((await read(request)).toString());
+      const visit = visits.get(form.get("code"));
+      visits.delete(form.get("code"));
+      const proof = createHash("sha256").update(form.get("code_verifier") ?? "").digest("base64url");
+      if (!visit || proof !== visit.challenge) return json(response, { error: "invalid_grant" }, 400);
+      const now = Math.floor(Date.now() / 1000);
+      const claims = { ...visit.person, iss: PROVIDER, aud: "aulora", nonce: visit.nonce };
+      return json(response, {
+        access_token: "fixture",
+        token_type: "Bearer",
+        id_token: token({ ...claims, iat: now, exp: now + 300 }),
+      });
+    }
+    return json(response, {}, 404);
+  })
+  .listen(38400, "127.0.0.1");
+
+// The front.
+
+const headers = onlyCheck ? {} : JSON.parse(readFileSync(join(dist, "headers.json"), "utf8"));
+const kinds = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".wasm": "application/wasm",
+  ".svg": "image/svg+xml",
+  ".ttf": "font/ttf",
+  ".webmanifest": "application/manifest+json",
+};
+const served = (path) =>
+  ["/v2/", "/api/auth/", "/health/"].some((start) => path.startsWith(start)) ||
+  path === "/.well-known/aulora-v2.json";
+/** The server believes this only because the stage is a trusted proxy. Each
+ * request seems to come from elsewhere, so that no test uses up a limit. */
+const somewhere = () => `10.${[...randomBytes(3)].join(".")}`;
+let outage = false;
+const sockets = new Set();
+
+function file(path, response) {
+  const wanted = normalize(join(dist, decodeURIComponent(path)));
+  const inside = wanted.startsWith(normalize(dist)) && existsSync(wanted);
+  let found = inside && statSync(wanted).isFile() ? wanted : null;
+  if (!found && /\.[^/]*$/.test(path)) {
+    response.writeHead(404);
+    return response.end();
+  }
+  found ??= join(dist, path === "/call/guest" ? "guest.html" : "index.html");
+  const name = found.slice(normalize(dist).length).replace(/^\//, "");
+  const group = headers[name.startsWith("assets/") ? "assets/" : name] ?? {};
+  response.writeHead(200, { ...group, "content-type": kinds[extname(found)] ?? "text/plain" });
+  return response.end(readFileSync(found));
+}
+
+function pass(request, response) {
+  if (outage) {
+    response.writeHead(502);
+    return response.end();
+  }
+  const onward = http.request(
+    {
+      ...SERVER,
+      method: request.method,
+      path: request.url,
+      headers: { ...request.headers, "x-forwarded-for": somewhere() },
+    },
+    (answer) => {
+      response.writeHead(answer.statusCode, answer.headers);
+      answer.pipe(response);
+    },
+  );
+  onward.on("error", () => {
+    if (!response.headersSent) response.writeHead(502);
+    response.end();
+  });
+  return request.pipe(onward);
+}
+
+/** A text frame as a server sends it. */
+function frame(value) {
+  const body = Buffer.from(JSON.stringify(value));
+  const head = body.length < 126 ? Buffer.from([0x81, body.length]) : Buffer.alloc(4);
+  if (body.length >= 126) {
+    head[0] = 0x81;
+    head[1] = 126;
+    head.writeUInt16BE(body.length, 2);
+  }
+  return Buffer.concat([head, body]);
+}
+
+async function control(name, request, response) {
+  const text = (await read(request)).toString();
+  const args = text ? JSON.parse(text) : {};
+  if (name === "mail") {
+    const own = letters.filter((letter) => letter.to === args.to);
+    return json(response, own.map((letter) => letter.body));
+  }
+  if (name === "person") person = args;
+  if (name === "outage") {
+    outage = args.on;
+    if (outage) for (const socket of sockets) socket.destroy();
+  }
+  // Says something to every page as if the server had. Only while it is quiet:
+  // a frame must not land inside another one.
+  if (name === "say") for (const socket of sockets) socket.write(frame(args));
+  return json(response, "ok");
+}
+
+const front = https.createServer(
+  onlyCheck ? {} : { cert: readFileSync(certificate), key: readFileSync(key) },
+  (request, response) => {
+    const { pathname } = new URL(request.url, SITE);
+    if (pathname.startsWith("/test/")) return control(pathname.slice(6), request, response);
+    return served(pathname) ? pass(request, response) : file(pathname, response);
+  },
+);
+front.on("upgrade", (request, socket, head) => {
+  if (outage) return socket.destroy();
+  const onward = net.connect(SERVER.port, SERVER.host, () => {
+    const lines = [`GET ${request.url} HTTP/1.1`, `x-forwarded-for: ${somewhere()}`];
+    for (let i = 0; i < request.rawHeaders.length; i += 2) {
+      lines.push(`${request.rawHeaders[i]}: ${request.rawHeaders[i + 1]}`);
+    }
+    onward.write(`${lines.join("\r\n")}\r\n\r\n`);
+    onward.write(head);
+    socket.pipe(onward).pipe(socket);
+    sockets.add(socket);
+  });
+  const end = () => {
+    sockets.delete(socket);
+    socket.destroy();
+    onward.destroy();
+  };
+  for (const one of [socket, onward]) one.on("error", end).on("close", end);
+  return onward;
+});
+
+// Only once the server answers, so that the tests start with everything there.
+for (let tries = 0; ; tries++) {
+  const ready = await fetch(`http://${SERVER.host}:${SERVER.port}/health/ready`).then(
+    (answer) => answer.ok,
+    () => false,
+  );
+  if (ready) break;
+  if (tries > 240) throw new Error("the server didn't start");
+  await new Promise((done) => setTimeout(done, 250));
+}
+if (onlyCheck) {
+  console.log("the server is ready");
+  process.kill(process.pid, "SIGTERM");
+} else {
+  front.listen(38443, "127.0.0.1");
+}

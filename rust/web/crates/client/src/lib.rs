@@ -6,9 +6,9 @@ mod feature;
 #[cfg(target_family = "wasm")]
 mod web;
 pub use aulora_api_client::{
-    Connection, Day, Effect, Fetch, Gate, Link, Name, News, OLD_SERVER, Reply, Restore, Route,
-    Section, check,
+    Connection, Day, Effect, Fetch, Gate, Link, Name, News, OLD_SERVER, Origin, Reply, Restore,
+    Route, Section, check, sign_in,
 };
 pub use feature::{Badge, Feature, Owner, mistakes, owner};
 #[cfg(target_family = "wasm")]
-pub use web::{Http, Live, Subscription, Update, new_id};
+pub use web::{Http, Live, StreamUpdate, Subscription, new_id};

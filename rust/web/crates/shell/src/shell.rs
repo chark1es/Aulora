@@ -1,12 +1,12 @@
 use crate::{Kept, View, worker::Worker};
-use aulora_api::{Config, Failure, Id};
-use aulora_storage::{Account, Store, Window};
+use aulora_api::{Code, Config, Failure, Id};
+use aulora_storage::{Account, Purged, Store, Window};
 use aulora_web_client::{Gate, Http, Link, Live, News, Owner, Restore, Route, check, owner};
-use aulora_web_storage::Local;
+use aulora_web_storage::{Local, Saving};
 use leptos::{prelude::*, task::spawn_local};
-use std::{collections::BTreeSet, rc::Rc, time::Duration};
+use std::{cell::Cell, collections::BTreeSet, rc::Rc, time::Duration};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
-use web_sys::{Element, HtmlAnchorElement, HtmlElement, MouseEvent};
+use web_sys::{Element, HtmlAnchorElement, HtmlElement, MouseEvent, VisibilityState};
 
 /// The version that a server's minimum is compared with.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -16,6 +16,10 @@ const LOOK_AGAIN: Duration = Duration::from_secs(30);
 const OPENING_LIMIT: Duration = Duration::from_secs(15);
 /// This client's one saved window, and the format of its text.
 const WINDOW: &str = "web";
+/// Nobody is at the device after this long without a touch. The server wants
+/// to know, for presence and for whether a phone rings.
+const AWAY: f64 = 5. * 60. * 1000.;
+const LOOK_ROUND: Duration = Duration::from_secs(15);
 const FORMAT: &str = "web:1 ";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -59,15 +63,20 @@ pub struct Shell {
     unsaved: RwSignal<BTreeSet<u64>>,
     next_hold: StoredValue<u64>,
     announcement: RwSignal<String>,
+    saving: RwSignal<Saving>,
+    told: RwSignal<Option<String>>,
+    start: StoredValue<Option<Route>>,
     worker: Worker,
 }
 
 fn here() -> Option<Route> {
-    Route::parse(&window().location().pathname().unwrap_or_default())
+    let place = window().location();
+    let (path, query) = (place.pathname().ok()?, place.search().ok()?);
+    Route::parse(&format!("{path}{query}"))
 }
 
 impl Shell {
-    pub(crate) fn new(features: Vec<Box<dyn View>>) -> Self {
+    pub(crate) fn new(features: Vec<Box<dyn View>>, start: Option<Route>) -> Self {
         Self {
             live: StoredValue::new_local(Live::new()),
             features: StoredValue::new_local(features.into()),
@@ -83,6 +92,9 @@ impl Shell {
             unsaved: RwSignal::new(BTreeSet::new()),
             next_hold: StoredValue::new(0),
             announcement: RwSignal::new(String::new()),
+            saving: RwSignal::new(Saving::Saved),
+            told: RwSignal::new(None),
+            start: StoredValue::new(start),
             worker: Worker::new(),
         }
     }
@@ -124,6 +136,20 @@ impl Shell {
         self.user.into()
     }
 
+    /// The account whose data can be used: someone is signed in, and the store
+    /// is open or known not to work. State that isn't part of a view starts
+    /// and ends with this.
+    pub fn account(&self) -> Signal<Option<Id>> {
+        let (user, storage) = (self.user, self.storage);
+        Signal::derive(move || user.get().filter(|_| storage.get() != Storage::Opening))
+    }
+
+    /// Whether what the reader wrote is safe. After `Saved`, ask the outbox
+    /// again what is due.
+    pub fn saving(&self) -> Signal<Saving> {
+        self.saving.into()
+    }
+
     pub fn link(&self) -> Signal<Link> {
         self.link.into()
     }
@@ -153,10 +179,22 @@ impl Shell {
         self.show(Some(route.clone()));
     }
 
+    /// Names the page after its heading again. Call it when the heading of the
+    /// view on screen changes.
+    pub fn retitle(&self) {
+        request_animation_frame(entitle);
+    }
+
     /// Has a screen reader say something that has no other element. Don't put
     /// private text here that isn't on screen.
     pub fn say(&self, text: impl Into<String>) {
         self.announcement.set(text.into());
+    }
+
+    /// Shows a message until the reader dismisses it, on every page. For a
+    /// refusal or a loss that nothing else on screen explains.
+    pub fn tell(&self, text: impl Into<String>) {
+        self.told.set(Some(text.into()));
     }
 
     /// While `unsaved` is true, the browser asks before it closes the page,
@@ -200,6 +238,8 @@ impl Shell {
         };
         let revoked = revoke.await;
         self.close();
+        // The next person begins at the start, and not where this one was.
+        self.replace(&Route::Home);
         self.phase.set(Phase::SignedOut);
         (cleared, revoked)
     }
@@ -216,6 +256,10 @@ impl Shell {
 
     pub(crate) fn announcement(&self) -> Signal<String> {
         self.announcement.into()
+    }
+
+    pub(crate) fn told(&self) -> RwSignal<Option<String>> {
+        self.told
     }
 
     pub(crate) fn worker(&self) -> Worker {
@@ -283,14 +327,39 @@ impl Shell {
                 }
             }
             News::Welcome { user, .. } => self.welcome(user.clone()),
-            News::Closed { stream, .. } => {
-                if let Some(local) = self.local() {
-                    // Access ended, so what was cached goes too. An unfinished
-                    // purge keeps the stream hidden and runs again later.
-                    let _ = local.with(|store| store.purge(&[stream.as_str()]));
-                }
+            // Only these two mean that access ended. A busy server also closes
+            // streams, and that must not cost anyone a draft.
+            News::Closed { stream, error }
+                if matches!(error.code, Code::Denied | Code::NotFound) =>
+            {
+                self.purge(&[stream.as_str()]);
             }
             _ => {}
+        }
+    }
+
+    /// Deletes what was stored for streams that this account may not read any
+    /// more, and says so if something unsent was among it. An unfinished purge
+    /// keeps a stream hidden and runs again later.
+    pub fn purge(&self, streams: &[&str]) {
+        let Some(local) = self.local() else { return };
+        self.lost(&local.with(|store| store.purge(streams)));
+    }
+
+    /// Deletes every stored stream that isn't in this list of all that this
+    /// account may read.
+    pub fn retain(&self, streams: &BTreeSet<&str>) {
+        let Some(local) = self.local() else { return };
+        self.lost(&local.with(|store| store.retain(streams)));
+    }
+
+    fn lost(&self, purged: &Purged) {
+        match purged.operations.len() {
+            0 => {}
+            1 => self.tell("An unsent message was deleted, because you can't open its channel."),
+            n => self.tell(format!(
+                "{n} unsent messages were deleted, because you can't open their channels."
+            )),
         }
     }
 
@@ -300,6 +369,7 @@ impl Shell {
         self.user.set(None);
         self.local.set_value(None);
         self.storage.set(Storage::Opening);
+        self.saving.set(Saving::Saved);
     }
 
     fn welcome(&self, user: Id) {
@@ -315,7 +385,7 @@ impl Shell {
         self.open_storage(user);
     }
 
-    fn account(user: &Id) -> Option<Account> {
+    fn store_of(user: &Id) -> Option<Account> {
         let origin = window().location().origin().ok()?;
         Account::new(&origin, user.as_str()).ok()
     }
@@ -333,7 +403,7 @@ impl Shell {
             OPENING_LIMIT,
         );
         spawn_local(async move {
-            let Some(account) = Self::account(&user) else {
+            let Some(account) = Self::store_of(&user) else {
                 shell.storage.set(Storage::MemoryOnly);
                 return;
             };
@@ -351,6 +421,8 @@ impl Shell {
                 return;
             };
             let _ = local.with(Store::authorize);
+            let saving = shell.saving;
+            local.on_saving(move |now| saving.set(now.clone()));
             let state = if local.memory_only().is_some() {
                 Storage::MemoryOnly
             } else {
@@ -372,7 +444,7 @@ impl Shell {
             let Some(user) = shell.user.get_untracked() else {
                 return;
             };
-            if let Some(account) = Self::account(&user)
+            if let Some(account) = Self::store_of(&user)
                 && Local::discard(&account).await.is_ok()
             {
                 // The views stay, with what was typed in them meanwhile.
@@ -393,7 +465,7 @@ impl Shell {
             .and_then(|windows| windows.into_iter().find(|(id, _)| id == WINDOW))
             .and_then(|(_, window)| Route::parse(window.layout.strip_prefix(FORMAT)?))
             .filter(|route| route.restore() == Restore::Reopen);
-        if let Some(route) = saved {
+        if let Some(route) = saved.or_else(|| self.start.get_value()) {
             self.replace(&route);
         }
     }
@@ -438,7 +510,29 @@ impl Shell {
         }
     }
 
+    /// Tells the server when nobody is here, and when someone is back.
+    fn notice_presence(&self) {
+        let live = self.live();
+        let touched = Rc::new(Cell::new(js_sys::Date::now()));
+        let last = touched.clone();
+        let look = Rc::new(move || {
+            let shown = document().visibility_state() == VisibilityState::Visible;
+            live.activity(shown && js_sys::Date::now() - last.get() < AWAY);
+        });
+        for event in ["pointerdown", "pointermove", "keydown", "wheel", "focus"] {
+            let (touched, look) = (touched.clone(), look.clone());
+            let _ = window_event_listener_untyped(event, move |_| {
+                touched.set(js_sys::Date::now());
+                look();
+            });
+        }
+        let shown = look.clone();
+        let _ = window_event_listener_untyped("visibilitychange", move |_| shown());
+        set_interval(move || look(), LOOK_ROUND);
+    }
+
     fn listen(&self) {
+        self.notice_presence();
         let shell = *self;
         // The shell lives as long as the page, and so do these.
         let _ = window_event_listener_untyped("popstate", move |_| {
@@ -503,7 +597,7 @@ fn followed(event: &MouseEvent) -> Option<Route> {
         // A link to a place in the present page.
         && link.hash().is_empty();
     (plain && ours)
-        .then(|| Route::parse(&link.pathname()))
+        .then(|| Route::parse(&format!("{}{}", link.pathname(), link.search())))
         .flatten()
 }
 

@@ -1,0 +1,161 @@
+import { randomUUID } from "node:crypto";
+import { expect, test as base } from "@playwright/test";
+
+export { expect };
+export const SITE = "https://localhost:38443";
+export const PASSWORD = "a-long-Fixture-passphrase-1";
+export const OWNER = { email: "owner@example.test", name: "Mira Solen" };
+export const phone = () => base.info().project.name.endsWith("-phone");
+export const measure = (name, value) =>
+  base.info().annotations.push({ type: `measure:${name}`, description: String(value) });
+
+/** Says something to the stage in front of the server. */
+export async function stage(context, name, body = {}) {
+  const answer = await context.request.post(`${SITE}/test/${name}`, { data: body });
+  expect(answer.ok()).toBe(true);
+  return answer.json();
+}
+
+/** The code of the newest letter to an address. */
+export async function mailed(context, to, pattern) {
+  let found;
+  await expect
+    .poll(async () => {
+      const letters = await stage(context, "mail", { to });
+      found = letters.map((letter) => pattern.exec(letter)?.[1]).filter(Boolean).at(-1);
+      return found;
+    })
+    .toBeTruthy();
+  return found;
+}
+export const CODE = /^\s*(\d{8})\s*$/m;
+
+/** Someone with a browser of their own. */
+export class Person {
+  constructor(context, user) {
+    this.context = context;
+    this.user = user;
+  }
+
+  async post(path, data) {
+    const answer = await this.context.request.post(`${SITE}${path}`, {
+      data,
+      headers: { origin: SITE },
+    });
+    const body = await answer.json();
+    if (!answer.ok()) throw new Error(`${path}: ${answer.status()} ${JSON.stringify(body)}`);
+    return body;
+  }
+  ask(name, args = {}) {
+    return this.post(`/v2/query/${name}`, args);
+  }
+  run(name, args = {}) {
+    return this.post("/v2/command", { op: randomUUID(), epoch: Date.now(), name, args });
+  }
+  say(channel, body, more = {}) {
+    return this.run("chat.send", { channel, body, ...more });
+  }
+
+  /** Opens an address of the client, and waits until the client runs. */
+  async open(path = "/") {
+    this.page = await this.context.newPage();
+    await this.page.goto(path);
+    await expect(this.page.locator("#starting")).toHaveCount(0, { timeout: 30_000 });
+    return this.page;
+  }
+}
+
+async function claim(owner) {
+  const setup = await (await owner.context.request.get(`${SITE}/v2/setup`)).json();
+  const { email, name } = OWNER;
+  if (setup.claimed) {
+    const found = await owner.post("/v2/auth/sign-in", { email, password: PASSWORD });
+    owner.user = found.user;
+  } else {
+    const claimed = await owner.post("/v2/setup/claim", {
+      token: "fixture-setup-token",
+      workspace: "Ridgeline",
+      email,
+      password: PASSWORD,
+      name,
+    });
+    owner.user = claimed.user;
+  }
+  if (!setup.complete) {
+    await owner.post("/v2/admin/mail", MAIL);
+    await owner.post("/v2/admin/mail/test", { to: email });
+  }
+}
+const MAIL = {
+  provider: "smtp",
+  sender: "Ridgeline <aulora@example.test>",
+  host: "127.0.0.1",
+  port: 38025,
+  tls: "none",
+};
+
+let count = 0;
+/** An address that no other test uses. */
+export const fresh = (name) => `${name}-${++count}-${Date.now().toString(36)}@example.test`;
+
+export const test = base.extend({
+  /** The first owner, signed in. */
+  owner: async ({ browser, contextOptions }, use) => {
+    const context = await browser.newContext(contextOptions);
+    const owner = new Person(context);
+    await claim(owner);
+    await use(owner);
+    await stage(context, "outage", { on: false });
+    await context.close();
+  },
+  /** Makes a new member with their own browser: `await member("Theo Park")`. */
+  member: async ({ browser, contextOptions, owner }, use) => {
+    const open = [];
+    await owner.run("access.update_settings", { signupEnabled: true, inviteOnly: false });
+    await use(async (name) => {
+      const context = await browser.newContext(contextOptions);
+      open.push(context);
+      const person = new Person(context);
+      const email = fresh(name.split(" ")[0].toLowerCase());
+      const { proof } = await person.post("/v2/auth/register", { email, password: PASSWORD, name });
+      const code = await mailed(context, email, CODE);
+      const found = await person.post("/v2/auth/verify", { proof, code });
+      Object.assign(person, { user: found.user, email });
+      return person;
+    });
+    for (const context of open) await context.close();
+  },
+  /** A new public channel, or a private one with these people. */
+  channel: async ({ owner }, use) => {
+    await use((name, members) =>
+      owner.run("access.create_channel", {
+        kind: "text",
+        name: `${name}-${++count}`,
+        private: !!members,
+        members: (members ?? []).map((one) => one.user),
+      }),
+    );
+  },
+});
+
+export const view = (page) => page.locator("[data-view]:not([inert])");
+export const heading = (page) => view(page).getByRole("heading", { level: 1 });
+export const messages = (page) => view(page).getByRole("list", { name: "Messages" });
+/** The row with this text. */
+export const row = (page, text) => messages(page).getByRole("listitem").filter({ hasText: text });
+export const composer = (page) => view(page).getByRole("textbox", { name: /^Message / });
+export async function write(page, text) {
+  await composer(page).fill(text);
+  await composer(page).press("Enter");
+}
+/** Opens the actions of a message and chooses one. */
+export async function choose(page, text, action) {
+  const own = row(page, text).last();
+  await own.getByRole("button", { name: /^Actions for/ }).click();
+  await page.getByRole("dialog").getByRole("button", { name: action, exact: true }).click();
+}
+/** Chooses something from the channel's own menu. */
+export async function menu(page, action) {
+  await view(page).getByRole("button", { name: "Channel menu" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: action, exact: true }).click();
+}
