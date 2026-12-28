@@ -204,7 +204,11 @@ impl Desks {
             Paper::Note(note) => seen.note_page(note),
             Paper::NoteName(name) => Some(seen.name_page(desk.naming_of(name)?)),
             // They belong to other sections.
-            Paper::Board(_) | Paper::Setting(..) | Paper::People(_) => None,
+            Paper::Board(_)
+            | Paper::Setting(..)
+            | Paper::People(_)
+            | Paper::Services(_)
+            | Paper::Drive(_) => None,
         }
     }
 }

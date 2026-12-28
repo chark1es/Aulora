@@ -315,11 +315,19 @@ fn whoever_asks_for_a_call_is_on_the_way_at_once() {
         // Whoever changes their mind isn't on the way any more.
         let leaves = stage.calls.send(first, Command::Leave, &stage.accounts);
         assert_eq!(leaves, Ok(()));
-        stage.until("the end", |this| {
-            let view = this.calls.view();
-            view.is_none_or(|(_, view)| view.phase == Phase::Idle)
-                .then_some(())
-        });
+        // The engine reads both later, and shows for a moment that somebody joins. Nobody may
+        // see that: another call that rings would be silent, as if they were in this one.
+        let is_in_none = |stage: &Stage| {
+            let view = stage.calls.view();
+            view.is_none_or(|(_, view)| view.phase == Phase::Idle && view.call.is_none())
+        };
+        let end = Instant::now() + Duration::from_millis(5);
+        while Instant::now() < end {
+            assert!(is_in_none(&stage));
+        }
+        let more = stage.calls.work(&mut stage.accounts, now());
+        stage.carry_out(more);
+        assert!(is_in_none(&stage));
     }
 }
 

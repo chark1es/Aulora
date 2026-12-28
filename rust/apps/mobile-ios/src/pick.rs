@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 use aulora_api::Id;
 use aulora_screens::chat::Room;
+use aulora_screens::drive::Goes;
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, class, define_class, msg_send};
@@ -34,6 +35,8 @@ pub enum Goal {
     Message(Room),
     /// A card of a board, by its account.
     Card(u64, Id),
+    /// The same for Drive.
+    Drive(u64, Goes),
     /// The picture of their profile, by its account.
     Portrait(u64),
 }
@@ -42,7 +45,7 @@ impl Goal {
     pub fn account(&self) -> u64 {
         match self {
             Self::Message(room) => room.account,
-            Self::Card(account, _) | Self::Portrait(account) => *account,
+            Self::Card(account, _) | Self::Drive(account, _) | Self::Portrait(account) => *account,
         }
     }
 }
@@ -128,16 +131,17 @@ pub struct Sheet {
 }
 
 impl Sheet {
-    /// Lets someone pick up to `most` files. For a profile there is only the photo library.
+    /// Lets someone pick up to `most` files. For a profile there is only the photo library, and
+    /// Drive takes no films.
     pub fn new(from: Origin, goal: Goal, most: usize, mtm: MainThreadMarker) -> Option<Self> {
-        let has_films = !matches!(goal, Goal::Portrait(_));
+        let has_films = !matches!(goal, Goal::Portrait(_) | Goal::Drive(..));
         let chooser = Chooser::alloc(mtm).set_ivars(goal);
         // SAFETY: NSObject's initializer.
         let chooser: Retained<Chooser> = unsafe { msg_send![super(chooser), init] };
         let sheet = match from {
             Origin::Photos => photos(&chooser, most, has_films)?,
             Origin::Camera => camera(&chooser, mtm),
-            Origin::Documents => documents(&chooser, mtm),
+            Origin::Documents => documents(&chooser, most > 1, mtm),
         };
         Some(Self {
             sheet,
@@ -206,12 +210,16 @@ fn camera(chooser: &Chooser, mtm: MainThreadMarker) -> Retained<UIViewController
 
 /// iOS copies what someone picks into the app's own temporary folder, and downloads it first
 /// if it has to. Folders can't be picked.
-fn documents(chooser: &Chooser, mtm: MainThreadMarker) -> Retained<UIViewController> {
+fn documents(
+    chooser: &Chooser,
+    several: bool,
+    mtm: MainThreadMarker,
+) -> Retained<UIViewController> {
     // SAFETY: a constant on every iOS.
     let any = NSArray::from_slice(&[unsafe { UTTypeData }]);
     let new = mtm.alloc();
     let sheet = UIDocumentPickerViewController::initForOpeningContentTypes_asCopy(new, &any, true);
-    sheet.setAllowsMultipleSelection(true);
+    sheet.setAllowsMultipleSelection(several);
     sheet.setDelegate(Some(ProtocolObject::from_ref(chooser)));
     Retained::into_super(sheet)
 }

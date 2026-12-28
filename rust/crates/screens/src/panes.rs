@@ -124,6 +124,11 @@ impl<W: Clone + Ord, P: PartialEq> Panes<W, P> {
         }
     }
 
+    /// Whether anything is open in any workspace.
+    pub fn has_any(&self) -> bool {
+        self.open.iter().any(|(_, panes)| !panes.is_empty())
+    }
+
     /// Leaves out the first one that `goes`, and everything on top of it.
     pub fn cut(&mut self, goes: impl Fn(&P) -> bool) {
         for (_, panes) in &mut self.open {

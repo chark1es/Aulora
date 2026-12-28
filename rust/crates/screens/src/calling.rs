@@ -2,7 +2,10 @@
 //! stage. `aulora-calls` runs the engine and has the words, and `aulora-client-calls` knows who
 //! stands where.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    mem,
+};
 
 use aulora_account::{Account, Do, Now};
 use aulora_api::{
@@ -229,6 +232,18 @@ impl Call {
         format!("{}.{shares} {how}", self.title)
     }
 
+    /// Whether each button is where it was in `old`. The one that says "Unmute" now is still the
+    /// same. Otherwise others came by themselves, such as those of a question: see
+    /// [`Came`](crate::aim::Came).
+    pub fn keeps_buttons(&self, old: &Self) -> bool {
+        let kinds = |call: &Self| {
+            let all = call.buttons().into_iter();
+            all.map(|(act, _)| mem::discriminant(&act))
+                .collect::<Vec<_>>()
+        };
+        kinds(self) == kinds(old)
+    }
+
     /// The buttons, the most important first. The app may draw them as signs with these names.
     pub fn buttons(&self) -> Vec<(Act, &'static str)> {
         if let Some(question) = &self.question {
@@ -285,6 +300,8 @@ pub(crate) struct Calling {
     notice_drawn: bool,
     /// Why the last thing that they did went nowhere.
     unsent: Option<&'static str>,
+    /// The meeting that they joined last, by its account. Any other call takes its place.
+    pub meeting: Option<(u64, Id)>,
     outputs: Vec<Output>,
     output: Option<i32>,
     /// The account whose call comes after the one that is being left.
@@ -480,11 +497,15 @@ impl Client {
         {
             return None;
         }
-        let channel = live.and_then(|live| live.channel.as_ref());
+        // The engine knows it from the answer already. The stream can say it later.
+        let channel = snapshot.and_then(|call| Id::new(call.channel.as_ref()?.0.as_str()));
         let stage = self.stage(account, &view);
         Some(Call {
             account: number,
-            title: title(account, channel),
+            title: match self.meeting_in(number, &view) {
+                Some(meeting) => meeting.title.clone(),
+                None => title(account, channel.as_ref()),
+            },
             state: match view.phase {
                 // What is wrong now comes first, because it passes.
                 Phase::Connected => trouble(&view).or_else(|| {
@@ -649,8 +670,10 @@ impl Client {
                 if self.calling.unsent.take().is_none() {
                     self.order(account, Command::Dismiss);
                 }
-                // Otherwise they stay in the one that they were in.
-                if self.call().is_none_or(|call| !call.goes_on) {
+                if self.call().is_some_and(|call| call.goes_on) {
+                    // They stay in the one that they were in.
+                    self.calling.meeting = None;
+                } else {
                     self.close_call(account);
                 }
             }
@@ -687,7 +710,11 @@ impl Client {
         }
     }
 
-    fn enter_call(&mut self, account: u64, target: JoinTarget) {
+    pub(crate) fn enter_call(&mut self, account: u64, target: JoinTarget) {
+        let meeting = match &target {
+            JoinTarget::Meeting { meeting, .. } => Id::new(meeting.0.as_str()),
+            JoinTarget::Channel { .. } | JoinTarget::Call(_) => None,
+        };
         self.calling.camera.forget();
         let joins_muted = self.calling.tuning.settings.join_muted;
         let settings = self.engine_settings();
@@ -702,6 +729,7 @@ impl Client {
         self.calling.unsent = sent.err().map(words::unsent);
         if sent.is_ok() {
             self.calling.next = is_switch.then_some(account);
+            self.calling.meeting = meeting.map(|meeting| (account, meeting));
             // The way in is behind them.
             self.panes
                 .cut_in(&account, |pane| matches!(pane, Pane::Before(_)));

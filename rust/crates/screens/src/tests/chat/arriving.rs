@@ -12,10 +12,10 @@ use crate::{
 };
 
 /// What 1.x left, in a folder for one test.
-struct Left(PathBuf);
+pub(super) struct Left(PathBuf);
 
 impl Left {
-    fn new(test: &str) -> Self {
+    pub(super) fn new(test: &str) -> Self {
         let name = format!("aulora-screens-1x-{test}-{}", std::process::id());
         let folder = std::env::temp_dir().join(name);
         let theirs = folder.join("theirs/migration/v1");
@@ -42,7 +42,7 @@ impl Left {
         Self(folder)
     }
 
-    fn open(&self) -> Past {
+    pub(super) fn open(&self) -> Past {
         let places = Places {
             data: Some(self.0.join("theirs")),
             web: None,
@@ -52,7 +52,7 @@ impl Left {
     }
 
     /// How many messages would be there after a restart.
-    fn count(&self) -> usize {
+    pub(super) fn count(&self) -> usize {
         self.open().work().count()
     }
 }
@@ -664,4 +664,21 @@ fn the_choices_of_1x_count_and_stay_until_everyone_has_them() {
         let sounds = phone.client.notice_settings().unwrap().sounds;
         assert!(!sounds.message && phone.client.call_settings().join_muted);
     }
+}
+
+#[test]
+fn a_workspace_that_this_version_cannot_open_is_not_lost_without_a_word() {
+    let left = Left::new("elsewhere");
+    let profiles = json!({"format": "aulora-profile-handoff", "version": 1,
+        "activeAddress": null, "profiles": [
+            {"address": "https://tiles.example.com", "name": "Acme"},
+            {"address": "https://tiles.example.com/team", "name": "Boats"}]});
+    let file = left.0.join("theirs/migration/v1/profiles.json");
+    std::fs::write(file, profiles.to_string()).unwrap();
+    let (mut client, _) = started(Ok(Saved::default()));
+    client.found_past(left.open(), NOW);
+    assert!(text(&mut client).contains("Boats was at https://tiles.example.com/team."));
+    let buttons = labels(&mut client);
+    assert!(buttons.contains(&"Acme (tiles.example.com)".to_owned()));
+    assert!(!buttons.iter().any(|label| label.contains("Boats")));
 }

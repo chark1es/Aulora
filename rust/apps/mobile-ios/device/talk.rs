@@ -86,19 +86,33 @@ pub fn reacts() {
     assert!(!bare.is_there(), "a row is read with the sign itself");
 }
 
-/// From the phone's library to everybody else. `photo.mjs` has made it, held sideways and with
-/// a place in it.
-pub fn sends_a_photo() {
+/// Fails if what others get of the photo of `photo.mjs` still says where it was taken, or isn't
+/// the same picture.
+pub fn is_without_place(photo: &[u8], sent: &[u8]) {
     const SECRETS: [&str; 2] = ["AuloraTestCamera", "AuloraTestPlace"];
     let has = |bytes: &[u8], word: &str| {
         let mut parts = bytes.windows(word.len());
         parts.any(|part| part == word.as_bytes())
     };
-    let photo = std::fs::read(given("AULORA_PHOTO")).expect("prove.sh has made a photo");
     assert!(
-        SECRETS.iter().all(|word| has(&photo, word)),
+        SECRETS.iter().all(|word| has(photo, word)),
         "the photo has no place to begin with"
     );
+    // The picture itself is as it was.
+    assert!(
+        sent.starts_with(&[0xff, 0xd8]) && sent.ends_with(&photo[photo.len() / 2..]),
+        "Mira gets another photo, in {} bytes",
+        sent.len()
+    );
+    for word in SECRETS {
+        assert!(!has(sent, word), "the photo still says {word}");
+    }
+}
+
+/// From the phone's library to everybody else. `photo.mjs` has made it, held sideways and with
+/// a place in it.
+pub fn sends_a_photo() {
+    let photo = std::fs::read(given("AULORA_PHOTO")).expect("prove.sh has made a photo");
     let own = once("The view from the hut");
     let app = open(LAKE);
     app.element(Kind::Area, "Message").tap();
@@ -128,15 +142,7 @@ pub fn sends_a_photo() {
     if leaves_out("cleaning") {
         sent.clone_from(&photo);
     }
-    // The picture itself is as it was.
-    assert!(
-        sent.starts_with(&[0xff, 0xd8]) && sent.ends_with(&photo[photo.len() / 2..]),
-        "Mira gets another photo, in {} bytes",
-        sent.len()
-    );
-    for word in SECRETS {
-        assert!(!has(&sent, word), "the photo still says {word}");
-    }
+    is_without_place(&photo, &sent);
 
     row.tap();
     let picture = opened(&app);

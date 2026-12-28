@@ -38,6 +38,7 @@ the accounts themselves, such as a name, is told to nobody.
 | `front(views)` | What is visible in the window that has the focus is another. Empty if none has it |
 | `touched(id)` | Someone clicked on a notice, or put it away. Returns the account and the `Place` to open |
 | `tell(account, route, title, words)` | The app itself has something to say that no server tells of. `take_back(account, route)` ends it, and so does the next start: say it again if it still holds |
+| `later(account, route, (title, words), at)` | What `tell` would show at that moment, for a system that takes notices beforehand. It changes nothing. Look again when settings, choices, the time zone or the thing itself change, and hand over all of them anew |
 | `declined(account, call)` | They don't want to answer a call, so it isn't a missed one |
 | `list(account, open)` | They have For you open. Only then it asks for the words of messages |
 | `see(account, entry)`, `see_all` | They marked an entry as seen, or all of them. It counts at once, and on every device |

@@ -1,7 +1,7 @@
 //! What a screen shows, as plain data. There are two kinds: a form, and a list. An app draws
 //! either one without knowing what it is about.
 
-use aulora_api::{Id, attachments::Variant, people::Status};
+use aulora_api::{Id, people::Status};
 use aulora_api_client::Secret;
 use aulora_client_avatars::{self as avatars, Drawing};
 use aulora_client_notices::{Cue, Place};
@@ -13,13 +13,13 @@ use crate::{
     calling::Act,
     channels,
     chat::{Does, Jump, Room},
-    notes,
+    drive, notes,
     paper::Paper,
     people,
-    pictures::Key,
+    pictures::{Key, What},
     prose::Prose,
     reacting::in_words,
-    setting,
+    services, setting,
     text::Mark,
 };
 
@@ -50,6 +50,8 @@ pub enum Kind {
     SearchNotes,
     /// The same for people. The keyboard waits for a tap, because the list is there without it.
     Find,
+    /// The same for files.
+    FindFile,
 }
 
 impl Kind {
@@ -69,6 +71,7 @@ impl Kind {
             Self::SearchCards => "Search cards",
             Self::SearchNotes => "Search notes",
             Self::Find => "Find by name",
+            Self::FindFile => "Find a file by name",
         }
     }
 
@@ -76,13 +79,13 @@ impl Kind {
     pub fn is_search(self) -> bool {
         matches!(
             self,
-            Self::Search | Self::SearchCards | Self::SearchNotes | Self::Find
+            Self::Search | Self::SearchCards | Self::SearchNotes | Self::Find | Self::FindFile
         )
     }
 
     /// Whether the keyboard opens with the screen.
     pub fn opens_keyboard(self) -> bool {
-        self != Self::Find
+        !matches!(self, Self::Find | Self::FindFile)
     }
 
     /// Whether nobody may read it over someone's shoulder.
@@ -171,6 +174,10 @@ pub enum Action {
     /// Something about people, or about channels beside what is said in them.
     People(u64, people::Act),
     Channels(u64, channels::Act),
+    /// Something about meetings, GitHub, or the accounts at other services.
+    Services(u64, services::Act),
+    /// Something about files.
+    Drive(u64, drive::Act),
     /// Everything that waits for someone in a workspace.
     OpenForYou(u64),
     /// Where an entry of that leads, with its own ID. It is seen then.
@@ -246,6 +253,16 @@ pub enum Spot {
     Members(u64),
     Threads(u64),
     ForYou(u64),
+    Meetings(u64),
+    /// The meetings that are over.
+    Past(u64),
+    GitHub(u64),
+    Repositories(u64),
+    Calendar(u64),
+    /// Where files are found, a list of them, and one that is open.
+    Drive(u64),
+    Files(u64),
+    File(u64),
     /// Where something from another app goes.
     Sharing,
     /// Unsent messages of 1.x: this account's, or everybody's.
@@ -265,7 +282,15 @@ impl Spot {
             | Self::Search(number)
             | Self::Members(number)
             | Self::Threads(number)
-            | Self::ForYou(number) => Some(number),
+            | Self::ForYou(number)
+            | Self::Meetings(number)
+            | Self::Past(number)
+            | Self::GitHub(number)
+            | Self::Repositories(number)
+            | Self::Calendar(number)
+            | Self::Drive(number)
+            | Self::Files(number)
+            | Self::File(number) => Some(number),
             Self::Earlier(number) => number,
         }
     }
@@ -287,7 +312,7 @@ pub struct Shape {
     /// [`Client::board`](crate::Client::board), and `rows` is empty.
     pub room: Option<Room>,
     /// The app loads and draws this picture, by its account, and lets someone make it larger.
-    pub picture: Option<(u64, Id)>,
+    pub picture: Option<(u64, What)>,
     /// Someone writes here, for this account. The app draws the fields and the buttons from
     /// [`Client::page`](crate::Client::page), and `rows` below them. `buttons` is empty.
     pub paper: Option<(u64, Paper)>,
@@ -361,9 +386,86 @@ pub struct Row {
     pub depth: u8,
     /// `detail` is a piece of a longer text, and looks like this.
     pub prose: Option<Prose>,
+    /// A picture as wide as the list. Nobody sees the words then. They are for a screen reader.
+    pub wide: Option<Wide>,
+    /// It is a row of a table, and all of its words are in here.
+    pub cells: Option<Cells>,
     /// How parts of `detail` look, such as the words that a search found. Only without `prose`,
     /// which has its own.
     pub marks: Vec<Mark>,
+}
+
+/// A picture as wide as the list, such as a page of a PDF.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Wide {
+    pub account: u64,
+    pub what: What,
+    /// Width and height, in any unit, so that its row is as high before it is there.
+    pub shape: (u32, u32),
+}
+
+impl Wide {
+    /// How high it is with this width.
+    pub fn height(&self, width: f64) -> f64 {
+        let (wide, high) = self.shape;
+        width * f64::from(high) / f64::from(wide.max(1))
+    }
+
+    /// The picture to load if it is this wide on the screen, in pixels.
+    pub fn key(&self, width: i32) -> Key {
+        let longest = self.height(f64::from(width)).max(f64::from(width));
+        Key {
+            account: self.account,
+            what: self.what.clone(),
+            side: longest as i32,
+        }
+    }
+}
+
+/// A row of a table. Its cells are beside each other, all of the same width.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cells {
+    /// Stands before the others, and needs little room. Nothing in a table that has none, and
+    /// empty above the numbers of the others.
+    pub number: Option<String>,
+    pub all: Vec<Cell>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cell {
+    /// What its column is called. Only a screen reader says it, because it is above.
+    pub label: String,
+    pub words: String,
+    pub is_strong: bool,
+    /// It stands at the end of its place, as numbers do.
+    pub is_end: bool,
+    /// There is more than these words, on a screen of its own.
+    pub is_cut: bool,
+}
+
+impl Cells {
+    pub(crate) fn is_cut(&self) -> bool {
+        self.all.iter().any(|cell| cell.is_cut)
+    }
+
+    /// Whoever can't see the table hears the columns too, and nothing of an empty cell.
+    pub fn spoken(&self) -> String {
+        let number = self.number.as_ref().filter(|number| !number.is_empty());
+        let number = number.map(|number| format!("Row {number}"));
+        let filled = self.all.iter().filter(|cell| !cell.words.is_empty());
+        let cells = filled.map(|cell| {
+            if cell.label.is_empty() || cell.label == cell.words {
+                cell.words.clone()
+            } else {
+                format!("{}: {}", cell.label, cell.words)
+            }
+        });
+        number
+            .into_iter()
+            .chain(cells)
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
 }
 
 impl Row {
@@ -372,6 +474,9 @@ impl Row {
     pub fn spoken(&self) -> String {
         if let Some(prose) = &self.prose {
             return prose.spoken(&self.detail);
+        }
+        if let Some(cells) = &self.cells {
+            return cells.spoken();
         }
         let waits = self.badge.as_ref().map(|badge| badge.spoken.as_str());
         let status = self.face.as_ref().and_then(Face::spoken);
@@ -470,9 +575,8 @@ impl Face {
         let (account, file) = self.picture.clone()?;
         Some(Key {
             account,
-            file,
             // The server has no small one of these.
-            variant: Variant::Original,
+            what: What::message(&file),
             side,
         })
     }

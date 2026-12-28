@@ -104,40 +104,16 @@ impl One {
         let Some(account) = cx.accounts.account(self.number) else {
             return;
         };
-        let (said, when) = self.words_of(saying, account);
-        let settings = &cx.shared.settings;
-        let name = cx.shared.many.then(|| account.name());
-        let (title, body) = said.within(settings.content, saying.kind, name);
-        let cue = match (saying.kind, saying.reason) {
-            (Kind::Ring, _) => Cue::Ring,
-            (_, Some(Reason::Message | Reason::Direct | Reason::Follow))
-            | (Kind::Message, None) => Cue::Message,
-            _ => Cue::Mention,
-        };
+        let mut notice = self.notice_of(saying, account, cx.shared);
         let ticks = cx.now.ticks;
         let rests = |last: u64| ticks < last + HUSH;
-        let hushed = cue != Cue::Ring && cx.shared.last_cue.is_some_and(rests);
-        let cue = (settings.sounds.has(cue) && !hushed).then_some(cue);
-        if cue.is_some() {
+        let is_ring = notice.cue == Some(Cue::Ring);
+        if !is_ring && cx.shared.last_cue.is_some_and(rests) {
+            notice.cue = None;
+        }
+        if notice.cue.is_some() {
             cx.shared.last_cue = Some(ticks);
         }
-        let group = match (&saying.place, saying.place.channel()) {
-            (Place::Thread { thread, .. }, _) => format!("thread:{thread}"),
-            (_, Some(channel)) => format!("channel:{channel}"),
-            _ => saying.id.split(':').next().unwrap_or_default().to_owned(),
-        };
-        let notice = Notice {
-            id: format!("{}{}", self.prefix, saying.id),
-            account: self.number,
-            kind: saying.kind,
-            place: saying.place.clone(),
-            title,
-            body,
-            when: when.filter(|_| settings.content == crate::Content::Full),
-            group: format!("{}{group}", self.prefix),
-            cue,
-            until: saying.until,
-        };
         self.decide(&saying.id, server);
         if let Some(book) = &mut self.book {
             book.show(Shown {
@@ -150,6 +126,43 @@ impl One {
         }
         done(saying, Outcome::Shown(Box::new(notice.clone())), cx.step);
         cx.step.shows.push(notice);
+    }
+
+    /// How it looks and sounds, by what someone chose. It changes nothing.
+    pub(super) fn notice_of(
+        &self,
+        saying: &Saying,
+        account: &dyn Known,
+        shared: &Shared,
+    ) -> Notice {
+        let (said, when) = self.words_of(saying, account);
+        let settings = &shared.settings;
+        let name = shared.many.then(|| account.name());
+        let (title, body) = said.within(settings.content, saying.kind, name);
+        let cue = match (saying.kind, saying.reason) {
+            (Kind::Ring, _) => Cue::Ring,
+            (_, Some(Reason::Message | Reason::Direct | Reason::Follow))
+            | (Kind::Message, None) => Cue::Message,
+            _ => Cue::Mention,
+        };
+        let cue = settings.sounds.has(cue).then_some(cue);
+        let group = match (&saying.place, saying.place.channel()) {
+            (Place::Thread { thread, .. }, _) => format!("thread:{thread}"),
+            (_, Some(channel)) => format!("channel:{channel}"),
+            _ => saying.id.split(':').next().unwrap_or_default().to_owned(),
+        };
+        Notice {
+            id: format!("{}{}", self.prefix, saying.id),
+            account: self.number,
+            kind: saying.kind,
+            place: saying.place.clone(),
+            title,
+            body,
+            when: when.filter(|_| settings.content == crate::Content::Full),
+            group: format!("{}{group}", self.prefix),
+            cue,
+            until: saying.until,
+        }
     }
 
     fn words_of(&self, saying: &Saying, account: &dyn Known) -> (Said, Option<i64>) {
