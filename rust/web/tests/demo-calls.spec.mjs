@@ -363,6 +363,12 @@ test("nothing on the stage moves under the pointer", async ({ page, server, rust
   test.skip(Boolean(project.use.hasTouch), "a finger is over nothing");
   const calls = await arrive(page, server, rust);
   const { stage, tiles } = await onStage(page, calls);
+  // What a browser says when the stage is drawn under a mouse at rest. That holds nothing.
+  await stage.getByRole("list").dispatchEvent("pointerenter", { pointerType: "mouse" });
+  await calls.change(calls.call(seated(), { sharer: "mira" }));
+  await expect(tiles).toHaveText([/Mira Solen's screen/, /Mira Solen/, /Eli Rowan/]);
+  await calls.change(calls.call(seated()));
+  await expect(tiles).toHaveText([/Mira Solen/, /Eli Rowan/]);
   await tiles.nth(1).hover();
   const before = await tiles.nth(1).boundingBox();
   await calls.change(

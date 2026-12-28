@@ -1,5 +1,5 @@
 use super::{
-    stage::{Kind, Place, Stage, Tile},
+    stage::{Kind, Place, Pointer, Stage, Tile},
     *,
 };
 use aulora_api::{
@@ -901,6 +901,23 @@ fn nothing_moves_under_the_pointer() {
     assert_eq!(places(&stage), all);
     assert_eq!(stage.front(), Some(&tile("cleo#1", Kind::Share)));
     assert!(!stage.has_news());
+}
+
+#[test]
+fn only_a_pointer_that_somebody_moves_holds_the_stage() {
+    let mut pointer = Pointer::default();
+    // The stage is drawn under it, and Safari tells of moves that nobody made.
+    assert_eq!(pointer.enters(), None);
+    assert_eq!(pointer.moves((40, 50)), None);
+    assert_eq!(pointer.moves((40, 50)), None);
+    assert_eq!(pointer.moves((41, 50)), Some(true));
+    assert_eq!(pointer.moves((42, 50)), None, "it holds already");
+    assert_eq!(pointer.leaves(), Some(false));
+    assert_eq!(pointer.leaves(), None);
+    // From beside the stage onto it.
+    assert_eq!(pointer.moves((0, 0)), None);
+    assert_eq!(pointer.enters(), None);
+    assert_eq!(pointer.moves((40, 50)), Some(true));
 }
 
 #[test]

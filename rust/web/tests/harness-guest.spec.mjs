@@ -273,6 +273,35 @@ test("in the call a guest sees who is there and leaves", async ({ page, server }
   expect(await visit.sent("leave")).toHaveLength(1);
 });
 
+test("only a mouse that somebody moves keeps the stage as it is", async ({
+  page,
+  server,
+}, { project }) => {
+  const visit = new Visit(server);
+  await ask(page, visit);
+  await visit.admits([person("ana-1", "Mira Solen"), ada]);
+  const stage = page.getByRole("list", { name: "In the call" });
+  const tiles = stage.getByRole("listitem");
+  await expect(tiles).toHaveCount(2);
+  // What a browser says when the stage is drawn under a mouse at rest.
+  await stage.dispatchEvent("pointerenter", { pointerType: "mouse" });
+  const media = { muted: false, deafened: false, camera: false, sharing: true };
+  const mira = person("ana-1", "Mira Solen", { media });
+  await visit.admits([mira, ada]);
+  await expect(page.locator(".seat.front")).toContainText("Mira Solen's screen");
+  await expect(tiles).toHaveCount(3);
+  if (project.use.hasTouch) return;
+  await page.mouse.move(0, 0);
+  await tiles.last().hover();
+  await visit.admits([mira, ada, person("cleo-1", "Cleo Hart")]);
+  const news = button(page, "Show who and what is new");
+  await expect(news).toBeVisible();
+  await expect(tiles).toHaveCount(3);
+  await page.mouse.move(0, 0);
+  await expect(tiles).toHaveCount(4);
+  await expect(news).toBeHidden();
+});
+
 test("a transcript is announced, and a voice can stay out of it", async ({ page, server }) => {
   const visit = new Visit(server);
   await ask(page, visit);
