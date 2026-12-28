@@ -151,6 +151,9 @@ jobs:
           $env:AULORACTL = "$PWD/target/debug/auloractl.exe"
           ./deploy/install.ps1 --help
           if ($LASTEXITCODE -ne 0) { exit 1 }
+          # As the guides say it. A fresh Windows has only this older one.
+          powershell -NoProfile -ExecutionPolicy Bypass -File deploy/install.ps1 --help
+          if ($LASTEXITCODE -ne 0) { exit 1 }
           $env:AULORACTL = ""
           pwsh ./deploy/install.ps1 --help
           if ($LASTEXITCODE -eq 0) { exit 1 }

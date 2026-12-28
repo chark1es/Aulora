@@ -51,7 +51,7 @@ old web view's store. So:
   uninstaller does, if somebody ticks the box for it.
 - The first page of the app says that there was an earlier one, that it may have unsent messages, and how to get them:
   install 1.9.2 over 2.0, open it once, and install 2.0 again. 2.0 looks for the files at every start.
-- The [download page](releasing-2.md#where-servers-and-apps-look) says before that to update to 1.9.2 first.
+- The [download page](releasing-2.md#where-servers-and-apps-look) asks people to send first what they have written.
 
 ## `profiles.json`
 

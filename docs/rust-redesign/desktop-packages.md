@@ -53,7 +53,8 @@ Names only. The values are in the environment `release-signing` since 1.x, and n
       | Mac with an Intel chip | macOS 10.15 | macOS 12 |
       | Mac with an Apple chip | macOS 11 | macOS 12 |
       | Linux | glibc of Ubuntu 22.04 | the same, and a driver for Vulkan or EGL |
-- [ ] One dry run on `main` with `signed`. After that `ready` in `parts.json` can become `true`
+- [ ] `"ready": true` in `parts.json`, and then one dry run on `main` with `signed`. A dry run leaves out what isn't
+      ready, so it can't come first. If it fails, set it back
 
 ## On every system
 

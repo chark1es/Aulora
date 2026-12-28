@@ -55,14 +55,14 @@ or with real accounts at Google, GitHub or Apple yet.**
 | --- | --- |
 | M0 · Prove the risky parts | Checkpoint B on real computers, the call between two devices (M0e), the live tests with Google (M0d, M0f), and the owner's sign-off |
 | M1 · Desktop shell and import | What needs real computers: frame times, screen readers, input methods, several displays. [Each demand and its test](desktop-gate.md), also for the desktop's part of M3 and M5 |
-| M2 · Accounts, sync and migration | The reviews' findings. The last release of 1.x in `RELEASE`, then a rehearsal with it |
+| M2 · Accounts, sync and migration | The reviews' findings. 2.0 doesn't wait for a move from 1.x. That needs its last release in `RELEASE`, and then a rehearsal with it |
 | M3 · Chat and meetings | The reviews' findings. Two real devices in a call, and a forced relay on a real network |
 | M4 · Work screens | The reviews' findings. Google Drive and Microsoft Office for real |
 | M5 · Administration and rehearsal | The reviews' findings. The desktop packages and their updates (#273, #278). The rehearsal with every client |
 | M6 · iOS, M8 · Android | The open pull requests in the table above, and then what they lack. Signed packages for the stores |
 | M7 · Android spike | Passed on emulators. [Two real phones](../../rust/apps/mobile-android/README.md) are still to come |
 | M9 · Web and guests | The open pull requests in the table above. The small window for calls, sharing sound, and backgrounds. [Its plan](web-work.md) |
-| M10 · Release 2.0 | 1.9.2 first, then [what a release needs](releasing-2.md#what-only-the-owner-can-provide). `desktop`, `android` and `ios` aren't ready in [`parts.json`](../../rust/deploy/release/parts.json), so nothing can go out yet |
+| M10 · Release 2.0 | [The first release, step by step](releasing-2.md#the-first-release-step-by-step), and [what only the owner can provide](releasing-2.md#what-only-the-owner-can-provide). Nothing of 1.x has to come before it. `desktop`, `android` and `ios` aren't ready in [`parts.json`](../../rust/deploy/release/parts.json), so nothing can go out yet |
 
 [The plan](architecture.md#milestones-through-release) has the details and the conditions for each one.
 After the fixes from the reviews, the benchmarks are [recorded once](execution.md#merging-and-review).

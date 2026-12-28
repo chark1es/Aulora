@@ -26,6 +26,12 @@ calls the latest release is still one of 1.x, so don't take it from there.
 sh install.sh
 ```
 
+On Windows:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File install.ps1
+```
+
 It fetches the program `auloractl`, checks it, and looks at the machine first: Docker, ports, space and
 memory. Then it asks:
 
