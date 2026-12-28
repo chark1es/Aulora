@@ -5,6 +5,7 @@
 
 #[cfg(target_os = "ios")]
 pub mod app;
+pub mod copies;
 #[cfg(target_os = "ios")]
 mod form;
 #[cfg(target_os = "ios")]
