@@ -11,13 +11,8 @@ use crate::{
 use aulora_api::{
     Id,
     access::Permission,
-    attachments,
-    chat::{
-        Anchor, FollowThread, Followed, GetThread, MAX_ATTACHMENTS, Message, SeeThreads,
-        ThreadPage, Threads,
-    },
+    chat::{Anchor, FollowThread, Followed, GetThread, Message, SeeThreads, ThreadPage, Threads},
 };
-use aulora_web_attachments::Tray;
 use aulora_web_identity::{act, run};
 use aulora_web_shell::{Route, Shell};
 use aulora_web_ui::{Show, Timeline};
@@ -90,11 +85,13 @@ pub fn ThreadPanel(room: Room, root: Id) -> impl IntoView {
     });
     let actions = Actions::new(room, true);
     let node = actions.writing;
-    let tray = Tray::new(
-        attachments::Place::Channel(room.id()),
-        MAX_ATTACHMENTS,
-        None,
-    );
+    // What waits for its files goes on without this view. What wasn't sent ends with it.
+    let tray = RwSignal::new(room.parcels.tray(room));
+    on_cleanup(move || {
+        if let Some(tray) = tray.try_get_untracked() {
+            tray.end();
+        }
+    });
     let attaches = Memo::new(move |_| {
         let channel = room.channel();
         channel.is_some_and(|channel| channel.permissions.has(Permission::AttachFiles))
@@ -120,7 +117,7 @@ pub fn ThreadPanel(room: Room, root: Id) -> impl IntoView {
             aria-labelledby="thread-title"
             on:drop=move |event| {
                 if attaches.get_untracked() {
-                    tray.dropped(&event);
+                    tray.get_untracked().dropped(&event);
                 }
             }
         >

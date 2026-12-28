@@ -167,6 +167,9 @@ anything in it. The rail's icons are in [`glyph`](crates/shell/src/frame.rs), by
   so a channel shows before the server answers. Older pages come from the store first.
 - **Sending.** The [outbox](features/chat/src/outbox.rs) stores a message and clears its draft in one step,
   then sends it under one ID until there is an answer, also after a reload.
+- **Files on their way.** A message whose files haven't all arrived [waits](features/chat/src/parcel.rs) above the
+  field with them, and later messages go ahead of it. Closing its thread stops nothing. A reload loses the files,
+  so the browser asks first, and the words come back into the field.
 - **Emojis.** [`aulora-client-emoji`](../crates/client-emoji/README.md) has the list. The
   [picker](features/workspace/src/emoji_picker.rs) and the list are a part that loads when someone opens the
   picker, types a `:code:`, or in the background. What stays in the first screen is

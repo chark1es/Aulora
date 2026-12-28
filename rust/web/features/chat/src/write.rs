@@ -1,6 +1,12 @@
 //! Writing: the composer with its draft, names to choose from, the message
 //! that is quoted, and what is still on its way.
-use crate::{actions::Actions, outbox::outbox, room::Room, when};
+use crate::{
+    actions::Actions,
+    outbox::outbox,
+    parcel::{Field, WaitingForFiles, Written, deliver},
+    room::Room,
+    when,
+};
 use aulora_api::{
     Id,
     access::{EVERYONE, Permission, Readers},
@@ -60,13 +66,15 @@ pub fn Writer(
     thread: Option<Id>,
     actions: Actions,
     node: NodeRef<Textarea>,
-    tray: Tray,
+    /// Of the next message. One that waits for its files has taken its own along.
+    tray: RwSignal<Tray>,
 ) -> impl IntoView {
     let shell = room.shell;
     let root = StoredValue::new(thread);
     let thread_id = move || root.get_value();
     let slot = thread_id().map(|id| id.to_string()).unwrap_or_default();
     let draft = Draft::new(shell, chat_stream(&room.id()), slot);
+    room.parcels.restore(room, thread_id().as_ref(), draft);
     let quoting = actions.quoting;
     let problem = RwSignal::new(None::<String>);
     let also = RwSignal::new(false);
@@ -158,32 +166,17 @@ pub fn Writer(
         }
     });
 
-    let waiting = tray.wish;
     let send = move |()| {
         let body = draft.text.with_untracked(|text| trimmed(text).to_owned());
-        let files = match untrack(move || tray.load()) {
-            Load::Ready(files) => files,
-            Load::Coming => {
-                waiting.set(true);
-                return;
-            }
-            // A second press takes it back. The effect below leads to the question.
-            Load::Asking => {
-                if waiting.get_untracked() {
-                    tray.take_back();
-                } else {
-                    waiting.set(true);
-                }
-                return;
-            }
-            Load::Stuck => {
-                problem.set(Some(STUCK.into()));
-                return;
-            }
-        };
+        let own = tray.get_untracked();
+        let load = untrack(|| own.load());
+        if load == Load::Stuck {
+            problem.set(Some(STUCK.into()));
+            return;
+        }
         match check(&body) {
             // Files need no words.
-            Err(Unsendable::Empty) if !files.is_empty() => {}
+            Err(Unsendable::Empty) if load != Load::Ready(vec![]) => {}
             Err(Unsendable::Empty) => return,
             Err(Unsendable::TooLong(over)) => {
                 problem.set(Some(format!("This is {over} characters too long.")));
@@ -200,36 +193,38 @@ pub fn Writer(
             body,
             thread: thread_id(),
             reply_to: quoting.with_untracked(|q| q.as_ref().map(|q| q.id.clone())),
-            attachments: files,
-        };
-        // A file belongs to one message, so the copy has only the words.
-        let copied = also.get_untracked() && message.thread.is_some();
-        let copied = copied && check(&message.body).is_ok();
-        let copy = copied.then(|| SendMessage {
-            thread: None,
-            reply_to: None,
             attachments: vec![],
-            ..message.clone()
-        });
-        let sent = draft.with_source(|source| outbox().send(message, source));
-        if let Err(text) = sent {
-            problem.set(Some(text));
-            return;
+        };
+        let also_there = also.get_untracked();
+        let mut trouble = None;
+        if let Load::Ready(files) = load {
+            let message = SendMessage {
+                attachments: files,
+                ..message
+            };
+            match draft.with_source(|source| deliver(message, also_there, source)) {
+                Ok(copy) => trouble = copy,
+                Err(text) => {
+                    problem.set(Some(text));
+                    return;
+                }
+            }
+            own.take();
+        } else {
+            // It waits on its own, and the next one can be written meanwhile.
+            let written = Written {
+                message,
+                also: also_there,
+                quoting: quoting.get_untracked(),
+            };
+            room.parcels.wait(room, own, written);
+            tray.set(room.parcels.tray(room));
         }
-        problem.set(None);
+        problem.set(trouble);
         naming.close();
         quoting.set(None);
         also.set(false);
         draft.text.set(String::new());
-        tray.take();
-        // No draft has this revision, so none is cleared for the copy.
-        if let Some(copy) = copy
-            && let Err(text) = outbox().send(copy, ("", u64::MAX))
-        {
-            problem.set(Some(format!(
-                "The reply is on its way, but not in the channel. {text}"
-            )));
-        }
         if let Some(line) = room
             .thread
             .get_untracked()
@@ -240,36 +235,6 @@ pub fn Writer(
             room.main.newest();
         }
     };
-    // Leads to a question when it begins to hold the message up, and to the next
-    // one after an answer. Not at other times: someone can be in the text.
-    Effect::new(move |before: Option<(bool, usize)>| {
-        let (wish, questions) = (waiting.get(), tray.questions());
-        let (wished, asked) = before.unwrap_or_default();
-        if wish && questions > 0 && (!wished || asked == 0 || questions < asked) {
-            tray.focus_question();
-        } else if wish && asked > 0 && questions == 0 {
-            // Its buttons are gone, and the focus with them.
-            if let Some(area) = node.get_untracked() {
-                let _ = area.focus();
-            }
-        }
-        (wish, questions)
-    });
-    // Otherwise half a sentence could leave with the last answer or the last file.
-    Effect::new(move |before: Option<String>| {
-        let text = draft.text.get();
-        if before.is_some_and(|before| before != text) {
-            tray.take_back();
-        }
-        text
-    });
-    Effect::new(move |_| {
-        let load = tray.load();
-        if waiting.get() && !matches!(load, Load::Coming | Load::Asking) {
-            waiting.set(false);
-            untrack(|| send(()));
-        }
-    });
     let attaches = Memo::new(move |_| {
         let channel = room.channel();
         channel.is_some_and(|channel| channel.permissions.has(Permission::AttachFiles))
@@ -298,12 +263,23 @@ pub fn Writer(
     };
     view! {
         <Waiting room thread=thread_id() />
+        <WaitingForFiles
+            room
+            thread=thread_id()
+            field=Field {
+                draft,
+                node,
+                tray,
+                quoting,
+                also,
+            }
+        />
         <div
             class="write"
             on:focusin=move |_| ask_readers()
             on:paste=move |event| {
                 if attaches.get_untracked() {
-                    tray.pasted(&event);
+                    tray.get_untracked().pasted(&event);
                 }
             }
         >
@@ -328,21 +304,7 @@ pub fn Writer(
                 )
             }}
             <Suggestions naming />
-            {tray.draw()}
-            <Show when=move || waiting.get()>
-                <p class="hint" role="status">
-                    {move || {
-                        if tray.load() == Load::Asking {
-                            "It is sent once you have answered the question about a file. "
-                        } else {
-                            "It is sent as soon as the files have arrived. "
-                        }
-                    }}
-                    <button class="link" type="button" on:click=move |_| tray.take_back()>
-                        "Don't send it yet"
-                    </button>
-                </p>
-            </Show>
+            {move || tray.get().draw()}
             {move || match refusal.get() {
                 Some(refusal) => {
                     view! { <p class="refused">{refusal.message()}</p> }.into_any()
@@ -387,7 +349,7 @@ pub fn Writer(
                                 />
                             </Show>
                             <Show when=move || attaches.get()>
-                                <Pick tray />
+                                {move || view! { <Pick tray=tray.get() /> }}
                             </Show>
                         </div>
                         <Show when=move || thread_id().is_some()>

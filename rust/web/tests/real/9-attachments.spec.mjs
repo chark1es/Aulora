@@ -71,6 +71,99 @@ test("a message waits for its files, also over an interruption", async ({ owner,
   expect(file.body.equals(body)).toBe(true);
 });
 
+/** The browser's own question, and what comes after it. */
+async function reload(page) {
+  const leave = (dialog) => dialog.accept();
+  page.on("dialog", leave);
+  await page.reload();
+  page.off("dialog", leave);
+}
+const film = (name, size = 9) => ({
+  name,
+  mimeType: "application/octet-stream",
+  buffer: randomBytes(size * 1024 * 1024),
+});
+const waiting = (page) => view(page).getByRole("list", { name: "Waiting for files" });
+
+test("later messages go ahead of one that waits for its files", async ({ owner, newChannel }) => {
+  const id = await newChannel("overtaking");
+  const page = await owner.open(`/chat/${id}`);
+  // Nothing of a file arrives until the test lets it through.
+  let letThrough;
+  const gate = new Promise((open) => (letThrough = open));
+  await owner.context.route(/\/v2\/attachments\//, async (route) => {
+    if (route.request().method() === "PUT") await gate;
+    await route.continue();
+  });
+  await pick(view(page), [film("first.bin", 1)]);
+  await write(page, "This one is large");
+  await expect(waiting(page).getByRole("listitem").first()).toContainText("This one is large");
+  // The field is free at once, also for another one with files.
+  await expect(composer(page)).toHaveValue("");
+  await write(page, "Meanwhile");
+  await expect(row(page, "Meanwhile")).toBeVisible();
+  await pick(view(page), [film("second.bin", 1)]);
+  await write(page, "And another");
+  await expect(waiting(page).getByText("It is sent as soon as the files have arrived.")).toHaveCount(2);
+  await composer(page).fill("half a thought");
+  // It can't go back into a field where somebody writes.
+  const change = waiting(page).getByRole("button", { name: "Change it" });
+  await expect(change).toHaveCount(0);
+  await composer(page).fill("");
+  await expect(change).toHaveCount(2);
+  const second = waiting(page).locator("> li").filter({ hasText: "And another" });
+  await second.getByRole("button", { name: "Discard" }).click();
+  await expect(second).toHaveCount(0);
+  await composer(page).fill("half a thought");
+  letThrough();
+  await expect(row(page, "This one is large").getByRole("list", { name: "Files" })).toContainText("first.bin");
+  await expect(waiting(page)).toHaveCount(0);
+  await expect(composer(page)).toHaveValue("half a thought");
+  const { messages: held } = await owner.ask("chat.history", { channel: id, from: { type: "newest" } });
+  expect(held.map((message) => message.body)).toEqual(["Meanwhile", "This one is large"]);
+});
+
+test("a reply waits for its files after its thread was closed", async ({ owner, newChannel }) => {
+  const id = await newChannel("closed-thread");
+  const root = await owner.say(id, "Where is the map?");
+  const page = await owner.open(`/chat/${id}/thread/${root.id}`);
+  const thread = view(page).getByRole("region", { name: "Thread" });
+  await stage(owner.context, "outage", { on: true });
+  await pick(thread, [film("map.bin", 1)]);
+  const reply = thread.getByRole("textbox", { name: /^Reply in the thread/ });
+  await reply.fill("Here it is");
+  await thread.getByRole("checkbox", { name: "Also send to the channel" }).check();
+  await reply.press("Enter");
+  await expect(thread.getByRole("list", { name: "Waiting for files" })).toContainText("Here it is");
+  await thread.getByRole("button", { name: "Close thread" }).click();
+  await expect(thread).toHaveCount(0);
+  await stage(owner.context, "outage", { on: false });
+  // The copy in the channel has only the words.
+  await expect(row(page, "Here it is")).toBeVisible({ timeout: 60_000 });
+  await row(page, "Where is the map?").getByRole("link", { name: /^1 reply/ }).click();
+  const replies = thread.getByRole("list", { name: "Replies" });
+  await expect(replies.getByRole("list", { name: "Files" })).toContainText("map.bin");
+});
+
+test("the words of a message that waited come back after a reload", async ({ owner, newChannel }) => {
+  const id = await newChannel("reloaded");
+  const page = await owner.open(`/chat/${id}`);
+  await expect(composer(page)).toBeVisible();
+  // The file never gets there.
+  await stage(owner.context, "hold", { path: "/v2/attachments/" });
+  await pick(view(page), [film("lost.bin", 1)]);
+  await write(page, "Words that stay");
+  await expect(waiting(page)).toContainText("Words that stay");
+  await composer(page).fill("And a draft");
+  await reload(page);
+  await expect(composer(page)).toHaveValue("And a draft\n\nWords that stay");
+  await expect(page.getByText(/^The files of a message were lost/)).toBeVisible();
+  // Only once.
+  await composer(page).fill("");
+  await page.reload();
+  await expect(composer(page)).toHaveValue("");
+});
+
 test("files are dropped and pasted, and removed before they are sent", async ({
   owner,
   newChannel,
@@ -185,20 +278,14 @@ test("a file that can't be cleaned waits for an answer", async ({ owner, newChan
   await expect(question("one.tif")).toBeFocused();
   const waits = view(page).getByText(/^It is sent once you have answered/);
   await expect(waits).toBeVisible();
-  // Escape takes it back, and so does a second press on Send. Nothing is lost.
+  // Escape takes it back into the field, with its files. Nothing is lost.
+  await expect(composer(page)).toHaveValue("");
   await page.keyboard.press("Escape");
   await expect(waits).toHaveCount(0);
   await expect(composer(page)).toHaveValue("Straight from the camera");
-  await composer(page).press("Enter");
-  await expect(question("one.tif")).toBeFocused();
-  await view(page).getByRole("button", { name: "Send", exact: true }).click();
-  await expect(waits).toHaveCount(0);
-  await composer(page).press("Enter");
-  await expect(question("one.tif")).toBeFocused();
-  // Whoever changes the text has to send it again: no half sentence leaves.
-  await composer(page).fill("Straight from the");
-  await expect(waits).toHaveCount(0);
-  await expect(page.getByText("The message isn't sent. It is still in the field.")).toHaveCount(1);
+  await expect(composer(page)).toBeFocused();
+  await expect(page.getByText("The message isn't sent. It is in the field again.")).toHaveCount(1);
+  await expect(question("two.tif")).toBeVisible();
   await composer(page).fill("Straight from the lake");
   await composer(page).press("Enter");
   await expect(question("one.tif")).toBeFocused();

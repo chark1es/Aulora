@@ -12,6 +12,7 @@ mod here;
 mod jump;
 mod line;
 mod outbox;
+mod parcel;
 mod room;
 mod row;
 mod search;
