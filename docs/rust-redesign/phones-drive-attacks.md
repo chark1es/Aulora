@@ -45,7 +45,7 @@ matters more here than on a computer.
 | Tried | Result | Shown by |
 | --- | --- | --- |
 | A name with a path, control characters, or letters that turn the direction, so that another ending is seen | Holds: every name goes through `clean`, on the screen and when it is saved | `client-files`, tests of `words`. That each place uses it: by reading |
-| A link in a Markdown file | Holds: it looks like one and does nothing. In messages only `http` and `https` count | By reading |
+| A link in a Markdown file | Holds: a tap on it does nothing, and only `http` and `https` count as links at all, also for a screen reader | By reading |
 | Something that runs, such as a macro or a script | Holds: a phone draws words, cells and pictures. There is no web view | By reading |
 | A page of a PDF | Holds: the server draws it, and the phone gets a picture of at most 16 MiB | By reading |
 | A picture that is larger than it says | Holds: both systems read the size first, and draw it no larger than 4096 on the iPhone and 2048 on Android | By reading |
