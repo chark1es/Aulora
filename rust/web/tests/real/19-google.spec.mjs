@@ -161,6 +161,8 @@ test("a linked file says how its link stands", async ({ owner }) => {
   await expect(stands).toContainText("You can settle this in the desktop app.");
   // The server names no audience to anybody but the person whose account it is.
   link.audience = null;
+  link.waitingSince = NOW - 900_000;
   await page.reload();
   await expect(stands).toContainText("Only the person whose Google account the link uses");
+  await expect(stands).toContainText("A version of this file has waited since");
 });

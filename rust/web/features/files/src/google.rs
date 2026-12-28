@@ -17,7 +17,7 @@ use aulora_api::{
     },
 };
 use aulora_client_files::{
-    link::{Standing, depth, standing, waits_for_holder},
+    link::{Standing, depth, standing, turn, waits_for_holder},
     save::Work,
 };
 use aulora_web_client::{Link as Line, StreamUpdate, Subscription};
@@ -168,6 +168,7 @@ fn status(shell: Shell, linked: Linked) -> AnyView {
         };
         // An ended link says nothing true about Google Drive any more.
         let history = (stands != Standing::Stopped).then(|| depth(&link.history));
+        let waiting = link.waiting_since.map(|since| turn(&moment(since)));
         let copy = link.copy.map(|copy| {
             format!(
                 "Your version is in Google Drive as “{}”, beside the other one.",
@@ -177,6 +178,7 @@ fn status(shell: Shell, linked: Linked) -> AnyView {
         let gaps = link.gaps.into_iter().filter(|gap| !gap.reviewed);
         let more = link.reasons.into_iter().chain(link.notices);
         let more = more
+            .chain(waiting)
             .chain(gaps.map(|gap| gap.detail))
             .chain(copy)
             .chain(history);
