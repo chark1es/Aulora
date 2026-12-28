@@ -89,7 +89,7 @@ pub const SETTINGS: &[Setting] = &[
         WORKSPACE,
         "AULORA_SITE_URL",
         "required",
-        KEYS,
+        FILES,
         "The public address, such as `https://team.example.com`, without a path. It must be https, except for localhost.",
     ),
     set(

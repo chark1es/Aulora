@@ -21,6 +21,8 @@ Backups, restores, updates and what an operator asks at the machine. The
 - **Restored copies are held.** `installation.held_since` gives the server an HTTP client that reaches
   nothing and stops the mail module. The address of the server is recorded too, so a copy that someone
   made by hand is also held when it starts at another address.
+- **A held copy never writes off site.** It has the real server's settings, and pruning would push that
+  server's backups out.
 - **Requests are rows that the runner claims,** with a beat. A silent one counts as failed after two
   minutes, and a missed night is made up for.
 - **The server never migrates in a deployment.** It checks the list of migrations and refuses a

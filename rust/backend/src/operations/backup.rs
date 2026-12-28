@@ -101,6 +101,8 @@ pub(super) struct Runner {
     store: Option<Store>,
     off_site: Option<Store>,
     settings: Settings,
+    /// The public address of the server that this belongs to.
+    site: String,
     /// The run that this process works on.
     current: Mutex<Option<String>>,
 }
@@ -109,6 +111,7 @@ struct Done {
     name: String,
     bytes: i64,
     lost: usize,
+    one_disk: bool,
     note: Option<String>,
 }
 
@@ -130,6 +133,11 @@ impl Runner {
             store: Store::of_server(env)?,
             off_site: Store::off_site(env)?,
             settings: Settings::from_env(env)?,
+            site: env
+                .get("AULORA_SITE_URL")
+                .context("set AULORA_SITE_URL")?
+                .trim_end_matches('/')
+                .to_owned(),
             current: Mutex::default(),
         })
     }
@@ -274,7 +282,7 @@ impl Runner {
         .bind(now())
         .bind(done.map(|done| done.bytes))
         .bind(done.map(|done| done.name.as_str()))
-        .bind(self.one_disk())
+        .bind(done.is_none_or(|done| done.one_disk))
         .bind(message.map(|text| text.chars().take(500).collect::<String>()))
         .execute(&self.pool)
         .await?;
@@ -328,7 +336,8 @@ impl Runner {
         }
         tokio::fs::rename(&partial, self.archive.run(&name)).await?;
         std::fs::File::open(self.archive.runs())?.sync_all()?;
-        if let Some(off_site) = &self.off_site {
+        let held = self.held().await?;
+        if let Some(off_site) = self.off_site.as_ref().filter(|_| !held) {
             self.upload(off_site, &manifest)
                 .await
                 .with_context(|| format!("backup {name} is here, but its second copy failed"))?;
@@ -344,8 +353,24 @@ impl Runner {
             name,
             bytes: bytes.try_into().unwrap_or(i64::MAX),
             lost: manifest.missing.len() + manifest.altered.len(),
-            note: (!old.is_empty()).then(|| format!("Removed {} old backups.", old.len())),
+            note: match (&self.off_site, held) {
+                (Some(_), true) => Some("This is a copy, so its backups stay here.".into()),
+                _ => (!old.is_empty()).then(|| format!("Removed {} old backups.", old.len())),
+            },
+            one_disk: self.one_disk() || (held && !self.settings.separate_disk),
         })
+    }
+
+    /// Whether this is a copy of another server. It has the same settings, and
+    /// would push the real server's backups out of the store off site.
+    async fn held(&self) -> anyhow::Result<bool> {
+        Ok(sqlx::query_scalar(
+            "SELECT held_since IS NOT NULL OR (origin IS NOT NULL AND origin <> $1)
+             FROM installation",
+        )
+        .bind(&self.site)
+        .fetch_one(&self.pool)
+        .await?)
     }
 
     /// Dumps Postgres, and reads what it says about files and keys in the same

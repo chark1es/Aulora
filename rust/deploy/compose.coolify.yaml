@@ -72,6 +72,7 @@ x-keys: &keys
   EKM_PROXY_TOKEN: ${EKM_PROXY_TOKEN:-}
 
 x-backups: &backups
+  AULORA_SITE_URL: ${AULORA_SITE_URL:?set the public address}
   BACKUP_DIR: /backup
   BACKUP_ENABLED: ${BACKUP_ENABLED:-true}
   BACKUP_HOUR_UTC: ${BACKUP_HOUR_UTC:-3}

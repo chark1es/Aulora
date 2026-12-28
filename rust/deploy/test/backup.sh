@@ -105,7 +105,7 @@ operator restore forget
 ctl go-live
 aulora test-mail owner@example.com
 
-step 'a second copy somewhere else, and a machine that lost its own'
+step 'a second copy somewhere else'
 docker run -d --name aulora-test-store --network aulora_out --network-alias elsewhere \
   -e MINIO_ROOT_USER=elsewhere -e MINIO_ROOT_PASSWORD=elsewhere-secret \
   sourcemation/minio@sha256:538065d2dd0ef360fe3f22f25d2384e6bae9075b6d2603cb5587193bd73e6276 server /data
@@ -122,6 +122,18 @@ name=$(newest)
 [ "$(sql "SELECT one_disk FROM backup_runs WHERE name = '$name'")" = f ]
 ctl backup list | has "$name (off site)"
 [ "$(ctl backup list | grep -vc 'off site')" -le 2 ] || fail 'old backups stay'
+
+step "a copy leaves the real server's store alone"
+sql "UPDATE installation SET held_since = 1, held_reason = 'it is a test'"
+sleep 1
+ctl backup
+copy=$(newest)
+[ "$copy" != "$name" ]
+if ctl backup list | has "$copy (off site)"; then fail 'the copy wrote off site'; fi
+ctl backup list | has "$name (off site)"
+sql "UPDATE installation SET held_since = NULL, held_reason = NULL"
+
+step 'a machine that lost its own backups'
 compose stop backup
 in_backups 'rm -rf /backup/runs /backup/objects'
 [ -z "$(newest)" ]
