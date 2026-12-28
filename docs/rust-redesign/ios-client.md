@@ -52,7 +52,7 @@ what only UIKit shows.
 | **6. Finding** | Search over people, conversations and messages, links to a message | 4 |
 | **7. Files** | Camera, photos, videos, documents and the clipboard, previews, PDFs, saving and sharing | 5 |
 | **8. Notices** | Push, badges over all workspaces, do not disturb, and the way from a notice to its message | 3, the relay, the owner's key |
-| **9. Voice** | Joining a call, mute, speaker, headset and Bluetooth, interruptions, taking over a seat. A call goes on when the phone is locked or another app is in front | 3, `crates/media` |
+| **9. Calls** | Everything that 1.x has, in [five parts](#calls): sound, others' pictures, the own camera, picture-in-picture, sharing the phone's screen | 3, `crates/media` |
 | **10. Board, Notes, GitHub, Calendar** | Each as a section of its own | 3, one after the other |
 | **11. Drive, meetings, moderation, bots' messages** | As in the [release matrix](feature-audit.md#platform-release-matrix) | 3 |
 | **12. The store** | In place over 1.x: profiles taken over, recovery file kept for Files, review mode, signed builds | all |
@@ -99,7 +99,25 @@ seven days. The other rows of the table are still to come.
 about the keyboard on to something inside it, and `objc2` ends a debug build over that. `input` in `ui-uikit` sends
 those messages.
 
-## Calls when the app isn't in front
+## Calls
+
+2.0 has everything in calls on phones that 1.x has. The audit had proposed to leave out cameras, screen capture and
+picture-in-picture, but the owner wants every feature. Each part is a pull request of its own, in this order:
+
+1. **Sound:** joining, mute, speaker, headset and Bluetooth, interruptions, taking over a seat, and going on when the
+   phone is locked.
+2. **Seeing others:** their cameras and shared screens, on the stage of `client-calls`. A shared screen can be made
+   larger, and each picture is only loaded as large as its tile.
+3. **The own camera,** front and back. It is off while the app is in the background, and the others see that.
+4. **Picture-in-picture** while another app is in front.
+5. **Sharing the phone's screen.** iOS runs this in a process of its own, a broadcast extension, which may use about
+   50 MB of memory and reaches the app only through a shared folder. A proposal comes before the work. If it can't be
+   done well for 2.0, the owner decides on this one point.
+
+`aulora-screens` describes the stage and its pictures from the first part on, for both phones, so that nothing is built
+twice.
+
+### When the app isn't in front
 
 A call goes on when the phone is locked or another app is in front, as it does in 1.x. This replaces the first plan,
 in which calls lasted only while the app was in front: iOS stops an app soon after someone leaves it, so locking the
@@ -110,7 +128,7 @@ phone would have ended the call. The decision has two parts.
 - The app's audio session is active only while a call or a recording runs, so iOS keeps the app running only then.
 - iOS shows its own sign for the microphone. The app never hides that something is being sent.
 - Whoever comes back to the app finds its line about the call, with a way into it.
-- A camera, once phones have one, pauses in the background, and the others see that it does.
+- The own camera pauses in the background, and the others see that it does.
 - Whoever refuses the microphone can still listen.
 - Android behaves the same, and has a notification for it.
 
@@ -123,7 +141,8 @@ Chinese App Store.
 
 ### For the App Store review
 
-For the review notes of the first build with calls:
+For the review notes of the first build with calls. Cameras, picture-in-picture and sharing need words of their own when
+they come:
 
 > Aulora declares the background mode "audio" for voice calls between members of a workspace. When someone is in a
 > call and locks the phone or opens another app, they go on hearing the others, and the others go on hearing them. The
