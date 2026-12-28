@@ -96,8 +96,7 @@ fn a_group_begins_with_whoever_is_chosen(cx: &mut TestAppContext) {
 fn everybody_is_listed_and_has_a_page_with_a_note(cx: &mut TestAppContext) {
     let mut stage = Stage::new(cx);
     stage.has(vec![message(1, "theo", "Hello")], 1, cx);
-    stage.tab_to("People", cx);
-    stage.press("enter", cx);
+    stage.go("people", cx);
     stage.page(cx);
     assert_eq!(stage.focused(cx), "Find people by name");
     let online = json!({"type": "online"});
