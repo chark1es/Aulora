@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+aulora-api-client = { path = "../api-client" }
 aulora-from-1x = { path = "../from-1x" }
 # The name of a value's own file on an iPhone is the MD5 of its key.
 md-5 = "0.10"
