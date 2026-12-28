@@ -134,7 +134,7 @@ fn a_window_from_the_tray_goes_on_where_the_last_one_left_off() {
                 let field = field(s, find(s, at));
                 assert_eq!(field.read(cx).content, text);
             }
-            assert!(s.unsaved(cx) && s.call_state().muted);
+            assert!(s.unsaved(cx) && s.call_state(cx).muted);
             s.reopen_tab(w, cx);
             let tab = s.workspace.current().active();
             assert_eq!(s.views.routes[&tab], THEO);

@@ -168,43 +168,43 @@ pub fn bind_menu_keys(cx: &mut App) {
 }
 
 impl Shell {
-    pub fn call_state(&self) -> CallState {
-        CallState {
-            active: self.call,
-            muted: self.muted,
-            deafened: self.deafened,
-        }
+    pub fn call_state(&self, cx: &App) -> CallState {
+        *self.call.read(cx)
     }
 
-    pub fn menu_state(&self) -> MenuState {
+    /// Changes the call for every window.
+    pub(super) fn change_call(
+        &mut self,
+        change: impl FnOnce(&mut CallState),
+        cx: &mut Context<Self>,
+    ) {
+        self.call.update(cx, |call, cx| {
+            change(call);
+            cx.notify();
+        });
+    }
+
+    pub fn menu_state(&self, cx: &App) -> MenuState {
         MenuState {
-            call: self.call_state(),
+            call: self.call_state(cx),
             tab_open: !self.detached,
         }
     }
 
     /// The tray's and the Dock's call commands, also without a window.
     pub fn call_command(&mut self, id: &str, cx: &mut Context<Self>) {
-        if !self.call {
+        if !self.call_state(cx).active {
             return;
         }
         match id {
             "mute" | "deafen" => self.call_key(id == "mute", cx),
             "leave-call" => {
-                self.call = false;
+                self.change_call(|call| *call = CallState::default(), cx);
                 self.feedback.toast = None;
                 cx.notify();
             }
             _ => {}
         }
-    }
-
-    /// Goes on with the call of a window that was closed to the background.
-    pub fn resume_call(&mut self, call: CallState, cx: &mut Context<Self>) {
-        self.call = call.active;
-        self.muted = call.muted;
-        self.deafened = call.deafened;
-        cx.notify();
     }
 }
 

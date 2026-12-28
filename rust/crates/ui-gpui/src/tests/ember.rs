@@ -75,7 +75,7 @@ fn preedit_precedes_commands() {
         v.shell_keys("ctrl-shift-m f6 ctrl-w escape enter");
         assert_focus(&mut v, if palette { "query" } else { "composer" });
         v.update(|w, cx| {
-            assert!(!s.read(cx).muted);
+            assert!(!s.read(cx).call_state(cx).muted);
             field.update(cx, |f, cx| f.replace_text_in_range(None, "確定", w, cx))
         });
     }

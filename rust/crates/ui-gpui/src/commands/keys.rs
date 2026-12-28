@@ -29,20 +29,23 @@ fn chord(key: &str, m: Modifiers) -> Option<Chord> {
 
 impl Shell {
     pub(crate) fn call_key(&mut self, mute: bool, cx: &mut Context<Self>) {
-        let message = if mute {
-            self.muted = !self.muted;
-            if self.muted {
-                "Microphone muted"
-            } else {
-                "Microphone on"
-            }
-        } else {
-            self.deafened = !self.deafened;
-            if self.deafened {
-                "Deafened"
-            } else {
-                "Sound on"
-            }
+        self.change_call(
+            |call| {
+                let switch = if mute {
+                    &mut call.muted
+                } else {
+                    &mut call.deafened
+                };
+                *switch = !*switch;
+            },
+            cx,
+        );
+        let call = self.call_state(cx);
+        let message = match (mute, call.muted, call.deafened) {
+            (true, true, _) => "Microphone muted",
+            (true, false, _) => "Microphone on",
+            (false, _, true) => "Deafened",
+            (false, _, false) => "Sound on",
         };
         self.announce(message, cx)
     }
@@ -133,7 +136,7 @@ impl Shell {
             "close-window" => cx.emit(CloseRequested),
             "minimize" => w.minimize_window(),
             "zoom-window" => w.zoom_window(),
-            "leave-call" if self.call => self.end_call(w, cx),
+            "leave-call" if self.call_state(cx).active => self.end_call(w, cx),
             "other-pane" => self.show_other(self.workspace.focused(), w, cx),
             "text-larger" | "text-smaller" | "text-reset" => {
                 let larger = (id != "text-reset").then_some(id == "text-larger");
@@ -153,7 +156,7 @@ impl Shell {
     /// open menu closes first (I-4).
     pub fn run_command(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) {
         if matches!(id, "mute" | "deafen") {
-            if self.call {
+            if self.call_state(cx).active {
                 self.call_key(id == "mute", cx);
             }
             return;
@@ -196,7 +199,8 @@ impl Shell {
         let command =
             chord(key, m).and_then(|it| settings::Settings::get(cx).keymap().command(&it));
         // Outside a call these keys are not bound (I-15).
-        let command = command.filter(|id| self.call || !matches!(*id, "mute" | "deafen"));
+        let in_call = self.call_state(cx).active;
+        let command = command.filter(|id| in_call || !matches!(*id, "mute" | "deafen"));
         self.arrow_pane = matches!(key, "left" | "right");
         match command {
             Some(id @ ("mute" | "deafen")) => {

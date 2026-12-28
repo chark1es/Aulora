@@ -517,10 +517,10 @@ impl Shell {
     }
 
     /// Goes on where a window that closed to the tray or the Dock left off:
-    /// its servers, tabs and closed tabs, with what was typed into them, and
-    /// its call. Call this after [`Self::join_desktop`] with the same shell.
+    /// its servers, tabs and closed tabs, with what was typed into them. Call
+    /// this after [`Self::join_desktop`] with the same shell, which brings the
+    /// call and the drafts.
     pub fn take_over(&mut self, parked: &Entity<Shell>, w: &mut Window, cx: &mut Context<Self>) {
-        self.resume_call(parked.read(cx).call_state(), cx);
         let old = parked.read(cx);
         let Some(layout) = old.window_layout(cx) else {
             return;
@@ -736,6 +736,40 @@ mod tests {
             assert!(!cx.has_active_drag());
             assert!(cx.global::<Dragging>().0.is_none());
         });
+    }
+
+    #[test]
+    fn every_window_shows_and_changes_the_same_call() {
+        let (mut first, mut second) = pair();
+        let label = |side: &mut Side| {
+            let page = crate::tests::tree(&mut side.view);
+            let nodes = crate::tests::manifest::controls(&page);
+            nodes.get("Mute").map(|it| it["toggled"].to_string())
+        };
+        second.view.simulate_accessibility_activation();
+        second.view.update(|w, cx| w.draw(cx).clear(cx));
+        assert_eq!(label(&mut first), label(&mut second));
+        second.change(|s, _, cx| s.call_key(true, cx));
+        first.change(|s, _, cx| {
+            assert!(s.call_state(cx).muted);
+            // Only the window it was done in says so.
+            assert_eq!(s.feedback.toast, None);
+            s.call_command("leave-call", cx);
+        });
+        second.change(|s, _, cx| assert_eq!(s.call_state(cx), CallState::default()));
+        assert_eq!((label(&mut first), label(&mut second)), (None, None));
+        // Nor does a new window start another one.
+        let window = first
+            .view
+            .cx
+            .open_window(size(px(WIDTH), px(900.)), Shell::new);
+        let peer = first.shell.clone();
+        window
+            .update(&mut first.view.cx, |s, _, cx| {
+                s.join_desktop(Some(&peer), cx);
+                assert!(!s.call_state(cx).active);
+            })
+            .unwrap();
     }
 
     #[test]

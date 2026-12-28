@@ -264,9 +264,8 @@ pub struct Shell {
     server: usize,
     sessions: HashMap<usize, Session>,
     directory_overlay: Option<Tab>,
-    call: bool,
-    muted: bool,
-    deafened: bool,
+    /// Shared by every window, like the profile. There is one call at a time.
+    call: Entity<CallState>,
     feedback: Feedback,
     divider: FocusHandle,
     tick: thread::Endpoint,
@@ -391,9 +390,11 @@ impl Shell {
             server: 0,
             sessions: HashMap::new(),
             directory_overlay: None,
-            call: true,
-            muted: false,
-            deafened: false,
+            // The sample starts in one.
+            call: cx.new(|_| CallState {
+                active: true,
+                ..Default::default()
+            }),
             feedback: Feedback::default(),
             input,
             divider: cx.focus_handle().tab_stop(true),
@@ -436,6 +437,7 @@ impl Shell {
     // keeps its own selection, filter, editor and scroll position.
     fn observe_work(&self, cx: &mut Context<Self>) {
         cx.observe(&self.reactions, |_, _, cx| cx.notify()).detach();
+        cx.observe(&self.call, |_, _, cx| cx.notify()).detach();
         cx.observe(&self.profile, |shell, _, cx| {
             shell.follow_profile(cx);
             cx.notify();

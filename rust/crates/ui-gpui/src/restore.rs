@@ -139,6 +139,7 @@ impl Shell {
                 self.theme = peer.theme;
                 self.reactions = peer.reactions.clone();
                 self.profile = peer.profile.clone();
+                self.call = peer.call.clone();
                 self.boards = peer.boards.clone();
                 self.notes = peer.notes.clone();
                 self.schedules = peer.schedules.clone();

@@ -499,7 +499,8 @@ impl Shell {
     pub(super) fn rail(&self, w: &Window, cx: &Context<Self>) -> Div {
         let colors = self.colors();
         let room = w.viewport_size().height.as_f32() / zoom() - t::space(12);
-        let compact = self.call && room < RAIL_PINNED + t::space(3) + TILE;
+        let in_call = self.call_state(cx).active;
+        let compact = in_call && room < RAIL_PINNED + t::space(3) + TILE;
         self.reveal_tile(room, w);
         let gap = if compact { s(2) } else { s(4) };
         col()
@@ -530,7 +531,7 @@ impl Shell {
                     )
                     .when(compact, |x| x.child(self.return_to_call(cx))),
             )
-            .when(self.call, |x| x.child(self.calls(compact, cx)))
+            .when(in_call, |x| x.child(self.calls(compact, cx)))
             .child(
                 self.opener(
                     control(colors, "account", {
@@ -567,6 +568,7 @@ impl Shell {
     }
     fn calls(&self, compact: bool, cx: &Context<Self>) -> Div {
         let colors = self.colors();
+        let state = self.call_state(cx);
         let size = if compact { s(9) } else { s(12) };
         let call = |id: &'static str, glyph: &str| {
             control(colors, id, id)
@@ -586,12 +588,12 @@ impl Shell {
             .when(!compact, |x| x.child(self.return_to_call(cx)))
             .child(
                 call("Mute", "mic")
-                    .aria_toggled(self.muted.into())
+                    .aria_toggled(state.muted.into())
                     .on_click(cx.listener(|this, _, _, cx| this.call_key(true, cx))),
             )
             .child(
                 call("Deafen", "headphones")
-                    .aria_toggled(self.deafened.into())
+                    .aria_toggled(state.deafened.into())
                     .on_click(cx.listener(|this, _, _, cx| this.call_key(false, cx))),
             )
             .child(call("Leave call", "hangup").on_click(cx.listener(Self::leave_call)))
@@ -600,7 +602,7 @@ impl Shell {
         self.end_call(w, cx);
     }
     pub(super) fn end_call(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.call = false;
+        self.change_call(|call| *call = CallState::default(), cx);
         self.feedback.toast = None;
         w.focus(&self.target(self.workspace.current().active(), cx), cx);
         cx.notify()

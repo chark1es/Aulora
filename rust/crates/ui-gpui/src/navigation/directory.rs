@@ -40,6 +40,7 @@ impl Shell {
         let name = title(route);
         // The live conversation shows unread messages like general does.
         let unread = route == DESIGN && self.live_unread();
+        let in_call = self.call_state(cx).active;
         let text = match route {
             INBOX => "For you, 4 items addressed to you",
             GENERAL => "general, unread",
@@ -48,7 +49,7 @@ impl Shell {
             THEO => "Theo Park, Online, 1 direct message",
             Tab(16) => "Nina Vale, Online",
             Tab(17) => "Liv Chen, Away",
-            DESIGN if self.call => "design-review, call in progress",
+            DESIGN if in_call => "design-review, call in progress",
             Tab(14) => "studio-leads, private",
             _ => name,
         };
@@ -83,7 +84,7 @@ impl Shell {
                     this.navigate(route, w, cx)
                 }
             }));
-        Self::decorate_item(colors, item, route, name, self.call)
+        Self::decorate_item(colors, item, route, name, in_call)
     }
     fn decorate_item(
         colors: Colors,

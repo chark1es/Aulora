@@ -179,12 +179,10 @@ impl Desktop {
         all
     }
 
-    /// The state of the call, whichever window has it.
+    /// The state of the call, which every window shares.
     fn call(&self, cx: &App) -> CallState {
-        self.shells()
-            .iter()
-            .map(|shell| shell.read(cx).call_state())
-            .find(|call| call.active)
+        self.peer()
+            .map(|shell| shell.read(cx).call_state(cx))
             .unwrap_or_default()
     }
 
@@ -419,11 +417,7 @@ impl Desktop {
     }
 
     fn call_command(&self, id: &str, cx: &mut App) {
-        let shell = self
-            .shells()
-            .into_iter()
-            .find(|shell| shell.read(cx).call_state().active);
-        if let Some(shell) = shell {
+        if let Some(shell) = self.peer() {
             shell.update(cx, |shell, cx| shell.call_command(id, cx));
         }
         self.refresh(cx);
@@ -434,7 +428,7 @@ impl Desktop {
     fn refresh(&self, cx: &mut App) {
         let tab_open = self
             .front(cx)
-            .and_then(|window| Some(window.read(cx).ok()?.menu_state().tab_open))
+            .and_then(|window| Some(window.read(cx).ok()?.menu_state(cx).tab_open))
             .unwrap_or_default();
         let state = MenuState {
             call: self.call(cx),
@@ -671,7 +665,6 @@ mod tests {
         // One of two windows.
         new_window(cx);
         let second = windows(&desktop, cx)[1];
-        second.update(cx, leave_call).unwrap();
         assert!(!close(first, cx));
         answer("Cancel", cx);
         assert_eq!(windows(&desktop, cx).len(), 2);
