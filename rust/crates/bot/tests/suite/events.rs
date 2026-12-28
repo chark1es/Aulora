@@ -146,7 +146,8 @@ async fn a_bot_runs_until_its_token_is_replaced() {
     fake.will(path::EVENTS, 200, page(2, false, events));
     fake.will(path::EVENTS, 401, failure("sign_in_required"));
     let heard = Arc::new(Mutex::new(Vec::new()));
-    let ended = fake.bot().run(|event| {
+    let bot = fake.bot();
+    let ended = bot.run(|event| {
         let heard = heard.clone();
         async move {
             if let Event::Message(message) = event {
