@@ -22,4 +22,4 @@ wasm-bindgen.workspace = true
 
 [target.'cfg(target_family = "wasm")'.dependencies.web-sys]
 workspace = true
-features = ["Blob", "Crypto", "Element", "HtmlAnchorElement", "HtmlDivElement", "HtmlElement", "Location", "Url", "Window"]
+features = ["Blob", "Crypto", "Element", "HtmlAnchorElement", "HtmlDivElement", "HtmlElement", "Location", "ScrollIntoViewOptions", "ScrollLogicalPosition", "Url", "Window"]
