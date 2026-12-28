@@ -338,13 +338,13 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 
 | Part | Limit, Brotli |
 | --- | --- |
-| First screen of the signed-in client, Wasm | 550 kB (now 545 kB) |
+| First screen of the signed-in client, Wasm | 583.3 kB (now 575 kB, and 550 kB again before 2.0) |
 | Guest page, Wasm | 82 kB (now 78 kB) |
 | Guest page, later: the call | 90 kB (now 85 kB, with the way of a voice to transcripts) |
 | Fonts | 120 kB (now 118 kB) |
 | When chosen: the noise network | 175 kB (now 170 kB) |
 | When chosen: what finds a person | 211 kB (now 205 kB) |
-| When chosen: what covers a room | 7 kB (not measured yet) |
+| When chosen: what covers a room | 7 kB (now 6 kB) |
 | Later: signing in | 32.5 kB (now 31.4 kB) |
 | Later: people and invites | 37 kB (now 35 kB) |
 | Later: settings, with groups and other servers | 48 kB (now 46 kB) |
@@ -370,9 +370,9 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Later: settings of a board | 20 kB (now 16 kB) |
 | Later: the library of notes | 45 kB (now 37 kB) |
 | Later: one note | 50 kB (now 41 kB) |
-| Later: calls | 44 kB (now 43 kB, with moderating) |
+| Later: calls | 58 kB (now 57 kB, with moderating) |
 | Later: choosing devices | 24 kB (now 23 kB) |
-| With the first call: its engine | 45 kB (now 44 kB, with voices and the gate) |
+| With the first call: its engine | 58.6 kB (now 58 kB, with voices and the gate) |
 | With the first call: its small window | 15 kB (now 14.5 kB) |
 | With the first call: its stage | 18 kB (now 14 kB) |
 | With the first transcript: the way of a voice | 9.5 kB (now 9 kB) |
@@ -389,19 +389,19 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Later: showing attachments | 30 kB (now 25 kB) |
 | Later: uploading | 20 kB (now 18 kB) |
 | Later: a whole folder | 22.5 kB (now 21 kB) |
-| Later: what these two share, with what takes places out of photos | 70 kB (now 68 kB) |
+| Later: what these two share, with what takes places out of photos | 71.7 kB (now 71 kB) |
 | Later: lists of files | 30 kB (now 28 kB) |
 | Later: the pages of a PDF | 26 kB (now 25 kB) |
 | Later: documents and slides | 22 kB (now 20 kB) |
-| Later: tables | 26 kB (now 24 kB) |
+| Later: tables | 27.3 kB (now 27 kB) |
 | Later: the versions of a file | 15.5 kB (now 14 kB) |
 | Later: name, place and people of a file | 22.5 kB (now 21 kB) |
 | Later: what a search for files finds | 9 kB (now 8 kB) |
-| Later: Google Drive | 36 kB (now 34 kB) |
+| Later: Google Drive | 37.6 kB (now 37 kB) |
 | Later: one file | 28 kB (now 26 kB) |
-| Later: notices | 110 kB (not measured with the others yet) |
-| Later: For you | 20 kB (not measured with the others yet) |
-| Later: settings of notices | 40 kB (not measured with the others yet) |
+| Later: notices | 110 kB (now 104 kB) |
+| Later: For you | 20 kB (now 15 kB) |
+| Later: settings of notices | 40 kB (now 24 kB) |
 | Later: dialogs of channels and messages | 48 kB (39 kB without the search for people) |
 
 What two parts have in common is a file of its own, which only those two load. So there is also a limit for
@@ -414,13 +414,24 @@ bigger parts use costs as much: a signal of `Option<&'static str>` brought 16 kB
 
 | Opened first | Limit, Brotli |
 | --- | --- |
-| Signing in | 660 kB (now 643 kB) |
-| One card, by its link, with its board | 750 kB (732 kB before choosing from GitHub) |
-| A call, by its link, with its stage and engine | 750 kB (now 714 kB) |
-| Something over the page of meetings, with that page | 750 kB (now at most 712 kB) |
-| Connected accounts, a group on the page of the settings | 750 kB (now 716 kB) |
-| An event in the calendar, over the days | 750 kB (now 742 kB) |
-| Any other page | 700 kB (now at most 687 kB, for a table) |
+| Signing in | 697.9 kB (now 688 kB) |
+| One card, by its link, with its board | 787.9 kB (now 776 kB) |
+| A call, by its link, with its stage and engine | 807.8 kB (now 796 kB) |
+| Something over the page of meetings, with that page | 750 kB (now at most 738 kB) |
+| Connected accounts, a group on the page of the settings | 787.3 kB (now 776 kB) |
+| An event in the calendar, over the days | 766.7 kB (now 755 kB) |
+| Settings of notices, a group on the page of the settings | 778.1 kB (now 767 kB) |
+| GitHub | 737.9 kB (now 727 kB) |
+| Administration | 733.5 kB (now 723 kB) |
+| Settings | 733.3 kB (now 722 kB) |
+| Calls, before one is open | 728.5 kB (now 718 kB) |
+| A table, by its link | 726.1 kB (now 715 kB) |
+| The rules of notices | 724.2 kB (now 713 kB) |
+| A dialog of a channel or message | 721.6 kB (now 711 kB) |
+| One bot, by its link | 717.3 kB (now 707 kB) |
+| Google Drive | 715.5 kB (now 705 kB) |
+| The calendar | 711.1 kB (now 701 kB) |
+| Any other page | 700 kB (now at most 698 kB, for a file with its dialog) |
 
 [`budget.mjs`](tests/budget.mjs) fails the job `size` above these. The build of the server's image is some bytes
 larger, and only names a part that is over. Near the limit, move something that the
