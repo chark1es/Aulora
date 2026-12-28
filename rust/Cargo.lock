@@ -647,6 +647,8 @@ name = "aulora-client-calls"
 version = "0.1.0"
 dependencies = [
  "aulora-api",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

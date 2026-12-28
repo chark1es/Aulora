@@ -2,20 +2,22 @@
 //! because a call belongs to the page and not to what is on screen.
 use crate::line::{Engine, Line, Open};
 use aulora_api::{
-    Code, Id,
+    Code, Command, Id, Query,
     calls::{
         CallChange, CallKind, Calls, DeclineCall, GetCall, GetGrant, GetRelay, Granted, JoinCall,
         LeaveCall, ReportConnected, SetMedia, StartCall, StayInCall,
     },
 };
-use aulora_client_calls::{Effect as Step, Line as Number, Off, Service, Session, Target};
+use aulora_client_calls::{
+    Effect as Step, Line as Number, Off, Service, Session, Target, entry, granted,
+};
 use aulora_web_call::{Mine, Over, Page, Sound, Source, State, Status, Track as Heard};
 use aulora_web_client::{Link, StreamUpdate, Subscription, new_id};
 use aulora_web_shell::{Shell, pause};
 use aulora_web_storage::Turn;
 use js_sys::{Array, Object, Reflect};
 use leptos::{prelude::*, task::spawn_local};
-use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::{
     cell::{Cell, RefCell},
@@ -132,6 +134,24 @@ fn read<T: DeserializeOwned>(data: &Value) -> Option<T> {
     T::deserialize(data).ok()
 }
 
+/// Runs whenever something that it reads changes. An effect for each use would have
+/// its own code.
+pub(crate) fn on_change(run: impl Fn() + 'static) {
+    fn start(run: Box<dyn Fn()>) {
+        Effect::new(move |_| run());
+    }
+    start(Box::new(run));
+}
+
+/// A question whose answer is read by `aulora-client-calls`.
+#[derive(Serialize, Deserialize)]
+struct Plain<Q>(Q);
+
+impl<Q: Query> Query for Plain<Q> {
+    const NAME: &'static str = Q::NAME;
+    type Output = Value;
+}
+
 /// The name of this tab for the server. A duplicated tab starts with the same
 /// one, so whoever comes second takes another.
 async fn tab() -> (Id, Option<Turn>) {
@@ -210,7 +230,7 @@ impl Desk {
         };
         let user = shell.account();
         let user = Memo::new(move |_| user.get());
-        Effect::new(move |_| {
+        on_change(move || {
             desk.clear();
             if let Some(user) = user.get() {
                 spawn_local(desk.start(user));
@@ -222,7 +242,7 @@ impl Desk {
             let ready = desk.read(|_| ()).is_some() && link.get() == Link::Online;
             (ready && (facts.switched_on)().is_some()).then(|| desk.round.get_value())
         });
-        Effect::new(move |_| {
+        on_change(move || {
             if follows.get().is_some() {
                 desk.follow();
             }
@@ -477,14 +497,16 @@ impl Desk {
         });
     }
 
-    fn run<C: aulora_api::Command>(
-        self,
-        command: C,
-        done: impl FnOnce(Option<C::Output>) + 'static,
-    ) {
+    fn run<C: Command>(self, command: &C, done: impl FnOnce(Option<Value>) + 'static) {
+        let args = serde_json::to_value(command).unwrap_or_default();
+        self.send(C::NAME, args, Box::new(done));
+    }
+
+    /// The same code for every command.
+    fn send(self, name: &'static str, args: Value, done: Box<dyn FnOnce(Option<Value>)>) {
         let live = self.shell.live();
         spawn_local(async move {
-            match live.run(&command).await {
+            match live.send(new_id(), name, args).await {
                 Ok(output) => done(Some(output)),
                 Err(failure) => {
                     // The page says by itself that nobody is signed in any more.
@@ -535,17 +557,17 @@ impl Desk {
                     camera: Some(media.camera),
                     sharing: Some(media.sharing),
                 };
-                self.run(command, |_| {});
+                self.run(&command, |_| {});
             }
             Step::Leave { call, generation } => {
-                self.run(LeaveCall { call, generation }, |_| {});
+                self.run(&LeaveCall { call, generation }, |_| {});
             }
-            Step::Decline(call) => self.run(DeclineCall { call }, |_| {}),
+            Step::Decline(call) => self.run(&DeclineCall { call }, |_| {}),
             Step::Stay { call, generation } => {
-                self.run(StayInCall { call, generation }, |_| {});
+                self.run(&StayInCall { call, generation }, |_| {});
             }
             Step::Report { call, generation } => {
-                self.run(ReportConnected { call, generation }, |_| {});
+                self.run(&ReportConnected { call, generation }, |_| {});
             }
         }
     }
@@ -556,8 +578,12 @@ impl Desk {
             .with_value(|session| session.as_ref().map(Session::client));
         let Some(client) = client else { return };
         let round = self.round.get_value();
-        let done = move |entry| {
+        let done = move |answer: Option<Value>| {
             if self.round.get_value() == round {
+                let entry = answer.as_ref().and_then(entry);
+                if answer.is_some() && entry.is_none() {
+                    self.shell.tell("The answer couldn't be read. Try again.");
+                }
                 self.act(|session, now| session.entered(ask, entry, now));
             }
         };
@@ -570,7 +596,7 @@ impl Desk {
                     client,
                     takeover,
                 };
-                self.run(command, done);
+                self.run(&command, done);
             }
             Target::Call(call) => {
                 let command = JoinCall {
@@ -578,7 +604,7 @@ impl Desk {
                     client,
                     takeover,
                 };
-                self.run(command, done);
+                self.run(&command, done);
             }
         }
     }
@@ -615,9 +641,9 @@ impl Desk {
                 return;
             };
             let http = self.shell.http();
-            let answer = http.ask(&GetGrant { call, generation }).await;
-            match answer {
-                Ok(Granted::Grant { grant }) => {
+            let answer = http.ask(&Plain(GetGrant { call, generation })).await;
+            match answer.map(|answer| granted(&answer)) {
+                Ok(Some(Granted::Grant { grant })) => {
                     // Without a relay it works in most networks.
                     let relay = http.ask(&GetRelay {}).await.ok().flatten();
                     let answer = Granted::Grant {
@@ -630,7 +656,7 @@ impl Desk {
                     });
                     return;
                 }
-                Ok(answer) => {
+                Ok(Some(answer)) => {
                     self.act(|session, _| session.granted(number, &answer));
                     return;
                 }
@@ -638,7 +664,7 @@ impl Desk {
                     self.with_line(number, |one| one.line.refuse());
                     return;
                 }
-                Err(_) => pause(Duration::from_secs(wait)).await,
+                Ok(None) | Err(_) => pause(Duration::from_secs(wait)).await,
             }
         }
     }
@@ -725,7 +751,7 @@ impl Page for Listener {
                 Mine::Lost => self.desk.trouble.set(Some(Trouble::Lost)),
                 // It may be sent again later, and is opened again then.
                 Mine::Refused => self.desk.microphone.set_value(None),
-                Mine::On | Mine::Muted | Mine::Off => {}
+                Mine::On | Mine::Muted | Mine::Off | Mine::Still => {}
             }
         }
     }

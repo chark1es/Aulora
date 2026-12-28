@@ -1,105 +1,114 @@
 //! One call at its own address: who is in it, and the way in. The stage with
 //! pictures will be here.
 use crate::{
-    desk::{Desk, desk},
+    desk::{Desk, desk, on_change},
     join::{administration, is_busy, leads_to_administration},
     text,
 };
-use aulora_api::calls::{Call, CallStatus, Participant};
-use aulora_client_calls::{Target, stopped};
+use aulora_api::{
+    Id,
+    calls::{CallStatus, Participant},
+};
+use aulora_client_calls::{Off, Target, stopped};
 use aulora_web_shell::{Place, Route, Shell};
+use aulora_web_ui::{For, Show};
 use leptos::{prelude::*, task::spawn_local};
+
+#[derive(Clone, Copy, PartialEq)]
+enum Shown {
+    Loading,
+    Unknown,
+    People,
+    Over,
+    /// The server stopped it, because there are no calls any more.
+    Stopped,
+}
 
 pub fn page(shell: Shell, place: Place) -> AnyView {
     let desk = desk();
     let Route::Call(id) = place.route.get_untracked() else {
         return ().into_any();
     };
-    let own = id.clone();
-    let call = Memo::new(move |_| desk.read(|session| session.find(&own).cloned()).flatten());
+    let id = StoredValue::new(id);
+    let call = move || {
+        desk.read(|session| id.with_value(|id| session.find(id).cloned()))
+            .flatten()
+    };
     // A call that has ended is forgotten soon, so an old link leads nowhere.
     let unknown = RwSignal::new(false);
-    let wanted = id.clone();
-    let ready = Memo::new(move |_| desk.read(|_| ()).is_some());
-    Effect::new(move |_| {
+    let missing = Memo::new(move |_| {
+        desk.read(|session| id.with_value(|id| session.find(id).is_none())) == Some(true)
+    });
+    on_change(move || {
         // Also when it goes away while someone looks at it.
-        if ready.get() && call.with(Option::is_none) {
-            let wanted = wanted.clone();
+        if missing.get() {
             spawn_local(async move {
-                let found = desk.ask(wanted).await;
+                let found = desk.ask(id.get_value()).await;
                 unknown.try_set(!found);
             });
         }
     });
-    let title = Memo::new(move |_| {
-        call.get()
-            .map_or_else(|| "Call".to_owned(), |call| text::title(desk, &call))
-    });
-    Effect::new(move |_| {
+    let title =
+        Memo::new(move |_| call().map_or_else(|| "Call".to_owned(), |c| text::title(desk, &c)));
+    on_change(move || {
         title.track();
         if place.visible.get() {
             shell.retitle();
         }
     });
-    let inside = {
-        let id = id.clone();
-        Memo::new(move |_| desk.read(|s| s.call().is_some_and(|call| call.id == id)) == Some(true))
-    };
-    let over = Memo::new(move |_| {
-        call.with(|call| {
-            call.as_ref()
-                .is_some_and(|call| call.status == CallStatus::Ended)
-        })
+    let shown = Memo::new(move |_| {
+        let was_stopped = desk.read(|session| id.with_value(|id| session.was_stopped(id)));
+        match call() {
+            _ if was_stopped == Some(true) => Shown::Stopped,
+            Some(call) if call.status == CallStatus::Ended => Shown::Over,
+            Some(_) => Shown::People,
+            None if unknown.get() => Shown::Unknown,
+            None => Shown::Loading,
+        }
     });
-    let known = Memo::new(move |_| call.with(Option::is_some));
-    let off = Memo::new(move |_| desk.off());
-    let was_stopped = {
-        let id = id.clone();
-        Memo::new(move |_| desk.read(|session| session.was_stopped(&id)) == Some(true))
+    let is_stopped = move || shown.get() == Shown::Stopped;
+    // The page says it already where the call was stopped.
+    let sentence = move || {
+        let off = desk.off().filter(|_| !is_stopped());
+        off.map_or("", Off::sentence).to_owned()
     };
-    let target = StoredValue::new(Target::Call(id));
+    let admin = move || {
+        desk.off()
+            .is_some_and(|off| leads_to_administration(desk, off))
+    };
+    let joinable = move || {
+        let inside = desk
+            .read(|session| id.with_value(|id| session.call().is_some_and(|call| call.id == *id)));
+        let goes_on = call().is_some_and(|call| call.status != CallStatus::Ended);
+        inside != Some(true) && goes_on && desk.off().is_none()
+    };
     view! {
         <div class="page">
             <h1>{move || title.get()}</h1>
-            {move || {
-                if was_stopped.get() {
-                    view! { <p>{move || stopped(off.get())}</p> }.into_any()
-                } else if over.get() {
-                    view! { <p>"This call has ended."</p> }.into_any()
-                } else if known.get() {
-                    people(desk, call).into_any()
-                } else if unknown.get() {
-                    view! {
-                        <p>"This call doesn't exist, or you can't open it any more."</p>
-                    }
-                        .into_any()
-                } else {
-                    view! { <p role="status">"Loading…"</p> }.into_any()
+            {move || match shown.get() {
+                Shown::Stopped => {
+                    view! { <p>{move || stopped(desk.off()).to_owned()}</p> }.into_any()
                 }
+                Shown::Over => view! { <p>"This call has ended."</p> }.into_any(),
+                Shown::People => people(desk, id),
+                Shown::Unknown => {
+                    view! { <p>"This call doesn't exist, or you can't open it any more."</p> }
+                        .into_any()
+                }
+                Shown::Loading => view! { <p role="status">"Loading…"</p> }.into_any(),
             }}
-            {move || {
-                off.get()
-                    .filter(|off| !was_stopped.get() || leads_to_administration(desk, *off))
-                    .map(|off| {
-                        view! {
-                            <p>
-                                {(!was_stopped.get()).then(|| off.sentence())} " "
-                                {leads_to_administration(desk, off).then(administration)}
-                            </p>
-                        }
-                    })
-            }}
-            <Show when=move || {
-                !inside.get() && !over.get() && known.get() && off.get().is_none()
-            }>
+            <Show when=move || desk.off().is_some() && (!is_stopped() || admin())>
+                <p>{move || sentence()} " " <Show when=admin>{administration()}</Show></p>
+            </Show>
+            <Show when=joinable>
                 <p>
                     <button
                         class="button primary"
                         type="button"
                         disabled=move || is_busy(desk)
-                        on:click=move |_| desk.join(target.get_value())
+                        on:click=move |_| desk.join(Target::Call(id.get_value()))
                     >
-                        {move || if is_busy(desk) { "Joining…" } else { "Join" }}
+                        {move || String::from(if is_busy(desk) { "Joining…" } else { "Join" })}
                     </button>
                 </p>
             </Show>
@@ -108,8 +117,14 @@ pub fn page(shell: Shell, place: Place) -> AnyView {
     .into_any()
 }
 
-fn people(desk: Desk, call: Memo<Option<Call>>) -> impl IntoView {
-    let rows = move || call.with(|call| call.as_ref().map_or(vec![], |c| c.participants.clone()));
+fn people(desk: Desk, id: StoredValue<Id>) -> AnyView {
+    let rows = move || {
+        desk.read(|session| {
+            let call = id.with_value(|id| session.find(id));
+            call.map_or(vec![], |call| call.participants.clone())
+        })
+        .unwrap_or_default()
+    };
     let key = |row: &Participant| {
         let media = row.media;
         (
@@ -127,33 +142,37 @@ fn people(desk: Desk, call: Memo<Option<Call>>) -> impl IntoView {
             </For>
         </ul>
     }
+    .into_any()
 }
 
-fn person(desk: Desk, row: Participant) -> impl IntoView {
+fn person(desk: Desk, row: Participant) -> AnyView {
     let me = desk.shell.user();
-    let (user, guest) = (row.user.clone(), row.guest.clone());
-    let own = {
-        let user = user.clone();
-        Memo::new(move |_| me.with(|me| me.as_ref() == Some(&user)))
-    };
-    let name = move || text::name(desk, &user, guest.as_ref());
     let state = if row.silenced {
-        Some("Muted by a moderator")
+        "Muted by a moderator"
     } else if row.media.deafened {
-        Some("Deafened")
+        "Deafened"
     } else if row.media.muted {
-        Some("Muted")
+        "Muted"
     } else {
-        None
+        ""
     };
-    let identity = row.identity;
+    let (user, guest, identity) = (row.user, row.guest, row.identity);
     let speaking = Memo::new(move |_| desk.voices.with(|voices| voices.contains_key(&identity)));
+    let name = move || {
+        let own = me.with(|me| me.as_ref() == Some(&user));
+        let name = text::name(desk, &user, guest.as_ref());
+        if own { format!("{name} (you)") } else { name }
+    };
     view! {
         <li class="row" class:speaking=move || speaking.get()>
-            <span>{name} {move || own.get().then_some(" (you)")}</span>
+            <span>{move || name()}</span>
             <span class="hint">
-                {state} {move || (state.is_none() && speaking.get()).then_some("Speaking")}
+                {move || {
+                    let speaks = state.is_empty() && speaking.get();
+                    String::from(if speaks { "Speaking" } else { state })
+                }}
             </span>
         </li>
     }
+    .into_any()
 }

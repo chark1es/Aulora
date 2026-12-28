@@ -12,6 +12,8 @@ the connection to LiveKit is, and answers with what to do. It has no network, no
   switched off. Say them where the button would be. A running call that the server stops then is `Stopped`, not `Ended`.
   Follow the stream `calls` from a new snapshot after each reconnect: a server that was set up in the meantime has no
   event about it.
+- **Two answers are read by hand** in [`answer`](src/answer.rs), because serde's code for them is large and the web
+  client has to load it.
 - **Sound is held back for three seconds** when a transcript begins, also for someone who enters later.
 - **Asked before anything is taken:** the seat from another device, or the way out of the present call.
 

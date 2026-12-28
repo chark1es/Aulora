@@ -11,7 +11,9 @@ use aulora_api::{
 };
 use std::collections::BTreeMap;
 
+mod answer;
 mod service;
+pub use answer::{entry, granted};
 pub use service::{Off, Service, stopped};
 
 /// How long before a call with one person in it ends the warning shows.

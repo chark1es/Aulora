@@ -1,7 +1,11 @@
 //! Somebody calls. It is said once, and the focus stays where it is.
-use crate::{desk::Desk, tone::Tone};
+use crate::{
+    desk::{Desk, on_change},
+    tone::Tone,
+};
 use aulora_api::{Id, calls::Call};
 use aulora_client_calls::Target;
+use aulora_web_ui::For;
 use leptos::prelude::*;
 
 fn sentence(desk: Desk, call: &Call) -> String {
@@ -14,7 +18,7 @@ fn sentence(desk: Desk, call: &Call) -> String {
     }
 }
 
-pub fn incoming(desk: Desk) -> impl IntoView {
+pub fn incoming(desk: Desk) -> AnyView {
     let calls = Memo::new(move |_| {
         let now = desk.clock.get();
         desk.read(|session| session.incoming(now).cloned().collect::<Vec<Call>>())
@@ -25,7 +29,7 @@ pub fn incoming(desk: Desk) -> impl IntoView {
     });
     let rings = Memo::new(move |_| calls.with(|calls| !calls.is_empty()));
     let tone = StoredValue::new_local(None::<Tone>);
-    Effect::new(move |_| {
+    on_change(move || {
         // Dropping it is silence.
         tone.set_value(rings.get().then(Tone::ring));
     });
@@ -60,4 +64,5 @@ pub fn incoming(desk: Desk) -> impl IntoView {
             </For>
         </div>
     }
+    .into_any()
 }

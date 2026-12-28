@@ -17,8 +17,8 @@ const limits = [
   ["Later: people and invites", /^part-people\./, 33_000],
   ["Later: settings", /^part-settings\./, 43_000],
   ["Later: administration", /^part-admin\./, 65_000],
-  ["Later: calls", /^part-calls\./, 60_000],
-  ["With the first call: its engine", /^part-call\./, 60_000],
+  ["Later: calls", /^part-calls\./, 70_000],
+  ["With the first call: its engine", /^part-call\./, 38_000],
   ["Later: what these share", /^part-chunk_/, 50_000],
 ];
 console.log("| part | brotli | limit |\n|---|---|---|");

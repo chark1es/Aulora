@@ -686,3 +686,51 @@ fn the_reason_is_said_as_it_is_now() {
     // They are back, so nothing may say that there are none.
     assert!(!texts[2].contains("because"));
 }
+
+#[test]
+fn answers_are_read_as_the_server_writes_them() {
+    let grant = Grant {
+        url: "wss://calls.test".into(),
+        token: "token".into(),
+        generation: 7,
+        room: 2,
+        expires_at: 5,
+        server_now: 4,
+        rights: Rights::default(),
+    };
+    for answer in [
+        Granted::Grant { grant },
+        Granted::Taken,
+        Granted::Gone,
+        Granted::Off,
+    ] {
+        let written = serde_json::to_value(&answer).unwrap();
+        assert_eq!(granted(&written), Some(answer));
+    }
+    let elsewhere = |channel| Entry::Elsewhere {
+        call: id("call"),
+        channel,
+    };
+    for answer in [
+        joined(call(3)).unwrap(),
+        elsewhere(Some(id("ch"))),
+        elsewhere(None),
+        Entry::Full,
+        Entry::Ended,
+        Entry::Off,
+    ] {
+        let written = serde_json::to_value(&answer).unwrap();
+        assert_eq!(entry(&written), Some(answer));
+    }
+    // What a newer server may say, and what isn't whole.
+    for text in [
+        r#"{"type":"later"}"#,
+        r#"{"type":"joined"}"#,
+        r#"{"type":"grant"}"#,
+        "{}",
+        "null",
+    ] {
+        let odd = serde_json::from_str(text).unwrap();
+        assert_eq!((entry(&odd), granted(&odd)), (None, None), "{text}");
+    }
+}
