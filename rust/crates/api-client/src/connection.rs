@@ -167,6 +167,15 @@ struct Stream {
     tries: u32,
     /// Ask for it again at this time.
     after: Option<u64>,
+    /// The server named that time, so nothing may be quicker.
+    firm: bool,
+}
+
+impl Stream {
+    /// Whether the server wants to be left alone about it for now.
+    fn has_to_wait(&self) -> bool {
+        self.firm && self.after.is_some()
+    }
 }
 
 pub struct Connection {
@@ -529,7 +538,10 @@ impl Connection {
                     for (name, stream) in &mut self.streams {
                         if stream.after.is_some_and(|at| now >= at) {
                             stream.after = None;
-                            out.push(subscribe(name, stream.cursor));
+                            stream.firm = false;
+                            if !stream.resting {
+                                out.push(subscribe(name, stream.cursor));
+                            }
                         }
                     }
                     self.send_due(now, &mut out);
@@ -577,10 +589,13 @@ impl Connection {
         } else {
             held.cursor = from;
         }
-        held.after = None;
         let mut out = vec![];
-        if self.link == Link::Online {
-            out.push(subscribe(stream, held.cursor));
+        // Otherwise it is asked for with everyone else's.
+        if !held.has_to_wait() {
+            held.after = None;
+            if self.link == Link::Online {
+                out.push(subscribe(stream, held.cursor));
+            }
         }
         (reader, out)
     }
@@ -615,7 +630,9 @@ impl Connection {
                 out.push(unsubscribe(name));
             }
             stream.resting = true;
-            stream.after = None;
+            if !stream.has_to_wait() {
+                stream.after = None;
+            }
             stream.leave.is_none()
         });
         out
@@ -625,7 +642,8 @@ impl Connection {
     pub fn foreground(&mut self, now: u64) -> Effects {
         let mut out = self.nudge(now);
         for (name, stream) in &mut self.streams {
-            if mem::take(&mut stream.resting) && self.link == Link::Online {
+            let rested = mem::take(&mut stream.resting);
+            if rested && self.link == Link::Online && !stream.has_to_wait() {
                 out.push(subscribe(name, stream.cursor));
             }
         }
@@ -807,14 +825,21 @@ impl Connection {
                     out.push(Effect::Send(Client::Activity { active: false }));
                 }
                 for (name, stream) in &mut self.streams {
+                    // A new connection is no reason to ask sooner than the
+                    // server said.
+                    if stream.has_to_wait() && stream.after > Some(now) {
+                        continue;
+                    }
                     stream.after = None;
+                    stream.firm = false;
                     if !stream.resting {
                         out.push(subscribe(name, stream.cursor));
                     }
                 }
-                // Whatever had no answer goes again under its own ID.
+                // Whatever had no answer goes again under its own ID. What waits
+                // for its time goes on waiting.
                 for p in &mut self.pending {
-                    p.after = Some(now);
+                    p.after.get_or_insert(now);
                 }
                 self.send_due(now, &mut out);
             }
@@ -867,10 +892,12 @@ impl Connection {
                         out.push(Effect::Tell(News::Closed { stream, error }));
                     }
                 } else if let Some(held) = self.streams.get_mut(&stream) {
-                    if !held.resting {
-                        // The server asks for at least this long.
-                        let least = error.retry_after_ms.unwrap_or(0);
-                        held.after = Some(now + pause(held.tries, self.random).max(least));
+                    // The server asks for at least this long.
+                    let least = error.retry_after_ms;
+                    if !held.resting || least.is_some() {
+                        let own = pause(held.tries, self.random);
+                        held.after = Some(now + own.max(least.unwrap_or(0)));
+                        held.firm = least.is_some();
                         held.tries += 1;
                     }
                     out.push(Effect::Tell(News::Delayed { stream, error }));
@@ -1557,6 +1584,48 @@ mod tests {
             output: json!(1),
         };
         assert_eq!(told(&c.received(done, 4 * PATIENCE + 1)).len(), 1);
+    }
+
+    #[test]
+    fn a_new_connection_doesnt_shorten_the_pause_that_the_server_asked_for() {
+        let limited = || Failure {
+            code: Code::RateLimited,
+            message: String::new(),
+            retry_after_ms: Some(60_000),
+        };
+        let mut c = online();
+        c.command(id("op-1"), "a.b", json!({}), 0);
+        follow(&mut c, None);
+        c.received(snapshot(4), 0);
+        let op = id("op-1");
+        c.received(
+            Server::Failed {
+                op,
+                error: limited(),
+            },
+            0,
+        );
+        let stream = "chat:a".to_owned();
+        c.received(
+            Server::Closed {
+                stream,
+                error: limited(),
+            },
+            0,
+        );
+        // Neither a connection, nor a view, nor a window makes it sooner.
+        c.closed(1000);
+        c.nudge(2000);
+        let mut out = c.received(welcome(2000), 3000);
+        out.extend(follow(&mut c, Some(4)));
+        c.background(&[]);
+        out.extend(c.foreground(4000));
+        out.extend(busy(&mut c, 5000, 59_000));
+        out.retain(|e| *e != Effect::Send(Client::Ping));
+        assert!(sent(&out).is_empty(), "{out:?}");
+        let out = busy(&mut c, 60_000, 60_000);
+        assert_eq!(commands(&out), ["op-1"]);
+        assert!(sent(&out).contains(&asks(Some(4))));
     }
 
     #[test]
