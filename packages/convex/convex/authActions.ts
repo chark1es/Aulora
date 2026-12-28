@@ -1,8 +1,8 @@
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { internalAction } from "./_generated/server";
 import { authComponent, createAuth, createSetupAuth } from "./auth";
+import { internalAction } from "./lib/functions";
 
 /**
  * Creates a local email/password credential through Better Auth for first-run

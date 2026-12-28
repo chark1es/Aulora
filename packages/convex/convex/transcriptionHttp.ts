@@ -1,7 +1,7 @@
 import type { HttpRouter } from "convex/server";
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
-import { type ActionCtx, httpAction } from "./_generated/server";
+import { type ActionCtx, httpAction } from "./lib/functions";
 
 /**
  * Transcriber → Convex ingest routes under `/transcription/*`.
