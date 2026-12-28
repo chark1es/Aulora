@@ -666,6 +666,13 @@ name = "aulora-chat"
 version = "0.1.0"
 
 [[package]]
+name = "aulora-client-avatars"
+version = "0.1.0"
+dependencies = [
+ "unicode-normalization",
+]
+
+[[package]]
 name = "aulora-client-board"
 version = "0.1.0"
 dependencies = [
