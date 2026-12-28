@@ -4,8 +4,8 @@
 //! compositor places the windows.
 use aulora_preferences::{SavedPlace, SavedWindow, WindowFile};
 use gpui::{
-    App, Bounds, DisplayId, Entity, Pixels, PlatformDisplay, Point, Size, WeakEntity, Window,
-    WindowId, point, px, size,
+    AnyWindowHandle, App, Bounds, DisplayId, Entity, Pixels, PlatformDisplay, Point, Size,
+    WeakEntity, Window, point, px, size,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -232,7 +232,7 @@ fn track(normal: &Cell<NormalBounds>, window: &Window, cx: &App) {
 }
 
 struct Entry<V: 'static> {
-    id: WindowId,
+    handle: AnyWindowHandle,
     view: WeakEntity<V>,
     normal: Rc<Cell<NormalBounds>>,
 }
@@ -242,28 +242,45 @@ struct Entry<V: 'static> {
 pub struct Windows<V: 'static> {
     entries: RefCell<Vec<Entry<V>>>,
     file: Option<WindowFile>,
-    snapshot: fn(&V) -> Option<String>,
+    snapshot: fn(&V, &App) -> Option<String>,
     /// One for each window the platform is still creating.
     opening: RefCell<Vec<Option<SavedPlace>>>,
+    /// Whether the app goes on without a window.
+    when_empty: RefCell<Option<WhenEmpty<V>>>,
 }
 
+/// Gets the last window's view, if a window has just closed.
+type WhenEmpty<V> = Rc<dyn Fn(Option<Entity<V>>, &mut App) -> bool>;
+
 impl<V: 'static> Windows<V> {
-    pub fn new(file: Option<WindowFile>, snapshot: fn(&V) -> Option<String>, cx: &App) -> Rc<Self> {
+    pub fn new(
+        file: Option<WindowFile>,
+        snapshot: fn(&V, &App) -> Option<String>,
+        cx: &App,
+    ) -> Rc<Self> {
         let windows = Rc::new(Self {
             entries: RefCell::default(),
             file,
             snapshot,
             opening: RefCell::default(),
+            when_empty: RefCell::default(),
         });
         let group = windows.clone();
         cx.on_window_closed(move |cx, closed| {
             let mut entries = group.entries.borrow_mut();
-            if entries.len() == 1 && entries[0].id == closed {
+            if entries.len() == 1 && entries[0].handle.window_id() == closed {
                 group.save(&entries, cx);
             }
-            entries.retain(|entry| entry.id != closed);
+            let mut view = None;
+            entries.retain(|entry| {
+                let open = entry.handle.window_id() != closed;
+                if !open {
+                    view = entry.view.upgrade();
+                }
+                open
+            });
             drop(entries);
-            if group.is_deserted(cx) {
+            if group.is_deserted(cx) && !group.goes_on(view, cx) {
                 cx.quit();
             }
         })
@@ -286,6 +303,29 @@ impl<V: 'static> Windows<V> {
             .iter()
             .filter_map(|e| e.view.upgrade())
             .collect()
+    }
+
+    /// Asks `f` before quitting because no window is left. Without this the
+    /// app ends with its last window.
+    pub fn when_empty(&self, f: impl Fn(Option<Entity<V>>, &mut App) -> bool + 'static) {
+        self.when_empty.replace(Some(Rc::new(f)));
+    }
+
+    fn goes_on(&self, view: Option<Entity<V>>, cx: &mut App) -> bool {
+        let when_empty = self.when_empty.borrow().clone();
+        when_empty.is_some_and(|f| f(view, cx))
+    }
+
+    pub fn handles(&self) -> Vec<AnyWindowHandle> {
+        self.entries.borrow().iter().map(|it| it.handle).collect()
+    }
+
+    /// The windows as the last save left them.
+    pub fn saved(&self) -> Vec<SavedWindow> {
+        self.file
+            .as_ref()
+            .and_then(|file| file.load().ok())
+            .unwrap_or_default()
     }
 
     pub fn count(&self) -> usize {
@@ -340,14 +380,14 @@ impl<V: 'static> Windows<V> {
     /// no window is left: the new one can be closed before its opener hears
     /// that it opened, and closing it doesn't quit while it still counts as
     /// opening.
-    pub fn finish_opening(&self, place: Option<SavedPlace>, cx: &App) -> bool {
+    pub fn finish_opening(&self, place: Option<SavedPlace>, cx: &mut App) -> bool {
         let mut opening = self.opening.borrow_mut();
         // Equal places are interchangeable.
         if let Some(index) = opening.iter().position(|it| *it == place) {
             opening.swap_remove(index);
         }
         drop(opening);
-        let deserted = self.is_deserted(cx);
+        let deserted = self.is_deserted(cx) && !self.goes_on(None, cx);
         if deserted {
             cx.quit();
         }
@@ -365,7 +405,7 @@ impl<V: 'static> Windows<V> {
                     width: size.width.as_f32().round() as u32,
                     height: size.height.as_f32().round() as u32,
                     place,
-                    layout: (self.snapshot)(view.read(cx)),
+                    layout: (self.snapshot)(view.read(cx), cx),
                 })
             })
             .collect();
@@ -387,7 +427,7 @@ impl<V: 'static> Windows<V> {
         });
 
         self.entries.borrow_mut().push(Entry {
-            id: window.window_handle().window_id(),
+            handle: window.window_handle(),
             view: view.downgrade(),
             normal,
         });
@@ -424,7 +464,9 @@ mod tests {
             WindowFile::in_dir(self.0.clone())
         }
         fn windows(&self, cx: &mut TestAppContext) -> Rc<Windows<View>> {
-            cx.update(|cx| Windows::new(Some(self.file()), |view: &View| Some(view.0.into()), cx))
+            cx.update(|cx| {
+                Windows::new(Some(self.file()), |view: &View, _| Some(view.0.into()), cx)
+            })
         }
     }
     impl Drop for Scratch {
@@ -525,7 +567,7 @@ mod tests {
                 layout: None,
             });
             cx.update(|cx| {
-                let windows = Windows::<View>::new(None, |_| None, cx);
+                let windows = Windows::<View>::new(None, |_, _| None, cx);
                 windows
                     .start_opening(saved.as_ref(), &[], default, cx)
                     .bounds

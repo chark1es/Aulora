@@ -1,0 +1,375 @@
+//! A feature as a later package would write it, in one place, against the
+//! whole shell.
+use super::*;
+use crate::tests::{focused, press, shell, tree};
+use core::prelude::v1::test;
+use std::cell::Cell;
+
+/// Stands in for a feature with live data. It replaces the sample Board.
+struct Boards {
+    id: &'static str,
+    opened: Rc<Cell<usize>>,
+    closable: Rc<Cell<bool>>,
+}
+impl Feature for Boards {
+    fn manifest(&self) -> Manifest {
+        Manifest {
+            id: self.id,
+            name: "Live boards",
+            glyph: "board",
+        }
+    }
+    fn title(&self, route: &Route) -> Option<SharedString> {
+        match route.kind() {
+            None => Some("Live boards".into()),
+            Some("card" | "preview" | "channel") => Some("Loading…".into()),
+            Some(_) => None,
+        }
+    }
+    fn restore(&self, route: &Route) -> Restore {
+        match route.kind() {
+            Some("preview") => Restore::Home,
+            _ => Restore::Reopen,
+        }
+    }
+    fn open(&self, route: &Route, host: Host, cx: &mut App) -> Rc<dyn Screen> {
+        self.opened.set(self.opened.get() + 1);
+        Rc::new(BoardScreen {
+            view: cx.new(|cx| BoardView {
+                focus: cx.focus_handle().tab_stop(true),
+                name: route.to_string().into(),
+                host,
+                place: None,
+                draft: None,
+            }),
+            closable: self.closable.clone(),
+        })
+    }
+}
+struct BoardScreen {
+    view: Entity<BoardView>,
+    closable: Rc<Cell<bool>>,
+}
+struct BoardView {
+    focus: FocusHandle,
+    name: SharedString,
+    host: Host,
+    place: Option<String>,
+    draft: Option<SharedString>,
+}
+impl Render for BoardView {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let host = self.host.clone();
+        div()
+            .id("live-board")
+            .stable(host.control_id("live-board"))
+            .track_focus(&self.focus)
+            .role(Role::Button)
+            .aria_label(self.name.clone())
+            .size_full()
+            .on_click(move |_, w, cx| {
+                host.open(&"board/card/9".parse().unwrap(), Place::OtherPane, w, cx)
+            })
+    }
+}
+impl Screen for BoardScreen {
+    fn view(&self) -> AnyView {
+        self.view.clone().into()
+    }
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.view.read(cx).focus.clone()
+    }
+    fn anchor(&self, cx: &App) -> Option<String> {
+        self.view.read(cx).place.clone()
+    }
+    fn show(&self, anchor: &str, cx: &mut App) {
+        self.view
+            .update(cx, |view, _| view.place = Some(anchor.to_owned()));
+    }
+    fn draft(&self, cx: &App) -> Option<SharedString> {
+        self.view.read(cx).draft.clone()
+    }
+    fn restore_draft(&self, draft: &SharedString, cx: &mut App) {
+        self.view
+            .update(cx, |view, _| view.draft = Some(draft.clone()));
+    }
+    fn may_close(&self, _: &mut Window, _: &mut App) -> bool {
+        self.closable.get()
+    }
+}
+
+struct Rig {
+    v: VisualTestContext,
+    s: Entity<Shell>,
+    opened: Rc<Cell<usize>>,
+    closable: Rc<Cell<bool>>,
+}
+fn rig() -> Rig {
+    let (v, s) = shell();
+    let (opened, closable) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(true)));
+    register(Boards {
+        id: "board",
+        opened: opened.clone(),
+        closable: closable.clone(),
+    });
+    Rig {
+        v,
+        s,
+        opened,
+        closable,
+    }
+}
+impl Rig {
+    fn follow(&mut self, link: &str) -> Result<(), LinkError> {
+        let link = link.parse().unwrap();
+        let s = self.s.clone();
+        let result = self
+            .v
+            .update(|w, cx| s.update(cx, |s, cx| s.follow_link(&link, w, cx)));
+        self.v.run_until_parked();
+        result
+    }
+    fn active(&mut self) -> Tab {
+        let s = self.s.clone();
+        self.v
+            .update(|_, cx| s.read(cx).workspace.current().active())
+    }
+    /// The name the active tab's screen gives itself.
+    fn screen(&mut self) -> String {
+        let id = format!("live-board.view.{}", self.active().0);
+        let page = tree(&mut self.v);
+        let nodes = crate::tests::manifest::controls(&page);
+        nodes[id.as_str()]["label"].as_str().unwrap().to_owned()
+    }
+    fn title(&mut self) -> String {
+        let tab = self.active();
+        let page = tree(&mut self.v);
+        let id = format!("tab.{}", tab.0);
+        let nodes = crate::tests::manifest::controls(&page);
+        nodes[id.as_str()]["label"].as_str().unwrap().to_owned()
+    }
+}
+
+#[test]
+fn a_registered_feature_takes_over_its_rail_tile() {
+    let mut rig = rig();
+    press(
+        &mut rig.v,
+        if cfg!(target_os = "macos") {
+            "alt-cmd-3"
+        } else {
+            "ctrl-3"
+        },
+    );
+    // The sample board's tab stays, as it is a different destination.
+    assert_eq!(rig.active(), BOARD);
+    let s = rig.s.clone();
+    rig.v.update(|w, cx| {
+        s.update(cx, |s, cx| {
+            s.command(Command::Close(BOARD), w, cx);
+            s.visit(BOARD, true, false, false, w, cx);
+        })
+    });
+    rig.v.run_until_parked();
+    let id = format!("live-board.view.{}", rig.active().0);
+    assert_eq!(focused(&mut rig.v), id);
+    assert_eq!(rig.title(), "Live boards");
+    let page = tree(&mut rig.v);
+    let nodes = crate::tests::manifest::controls(&page);
+    assert_eq!(nodes["Board"]["selected"], true);
+    assert_eq!(rig.opened.get(), 1);
+}
+
+#[test]
+fn links_reuse_a_tab_and_open_the_place_they_name() {
+    let mut rig = rig();
+    rig.follow("aulora://open/RS/board/card/7?at=comment-2")
+        .unwrap();
+    let first = rig.active();
+    rig.follow("aulora://open/RS/chat/channel/general").unwrap();
+    assert_ne!(rig.active(), first);
+    rig.follow("aulora://open/RS/board/card/7?at=comment-5")
+        .unwrap();
+    assert_eq!((rig.active(), rig.opened.get()), (first, 1));
+    let s = rig.s.clone();
+    rig.v.update(|_, cx| {
+        let s = s.read(cx);
+        assert_eq!(s.screen_anchor(first, cx).as_deref(), Some("comment-5"));
+        assert!(s.shows(&"aulora://open/RS/board/card/7".parse().unwrap(), cx));
+        assert!(!s.shows(&"aulora://open/RS/board/card/8".parse().unwrap(), cx));
+        assert!(!s.shows(&"aulora://open/NB/board/card/7".parse().unwrap(), cx));
+    });
+    // On another server the same object is another destination.
+    rig.follow("aulora://open/NB/board/card/7").unwrap();
+    assert_eq!(rig.opened.get(), 2);
+    rig.v.update(|_, cx| assert_eq!(s.read(cx).server, 1));
+}
+
+#[test]
+fn a_link_that_cannot_open_says_why_and_changes_nothing() {
+    let mut rig = rig();
+    let before = rig.active();
+    for (link, error) in [
+        ("aulora://open/XX/board/card/7", LinkError::UnknownServer),
+        ("aulora://open/RS/board/secret/7", LinkError::UnknownRoute),
+        ("aulora://open/RS/teleport", LinkError::UnknownRoute),
+    ] {
+        assert_eq!(rig.follow(link), Err(error), "{link}");
+        assert_eq!(rig.active(), before);
+        let s = rig.s.clone();
+        rig.v
+            .update(|_, cx| assert!(!s.read(cx).feedback.announcement.is_empty()));
+    }
+}
+
+#[test]
+fn a_restart_follows_each_routes_policy() {
+    let mut rig = rig();
+    rig.follow("aulora://open/RS/board/preview/tmp").unwrap();
+    rig.follow("aulora://open/RS/board/card/7?at=comment-2")
+        .unwrap();
+    let s = rig.s.clone();
+    let saved = rig.v.update(|_, cx| s.read(cx).snapshot(cx).unwrap());
+    assert!(saved.contains(" board/card/7:false:::comment-2"), "{saved}");
+    assert!(saved.contains(" board:false:::"), "{saved}");
+    assert!(!saved.contains("preview"), "{saved}");
+
+    let mut next = self::rig();
+    let s = next.s.clone();
+    next.v.update(|w, cx| {
+        s.update(cx, |s, cx| assert!(s.restore_layout(&saved, w, cx)));
+        let s = s.read(cx);
+        assert_eq!(s.snapshot(cx).unwrap(), saved);
+    });
+
+    // A version without the feature still opens the window.
+    let (mut v, s) = shell();
+    v.update(|w, cx| {
+        s.update(cx, |s, cx| assert!(s.restore_layout(&saved, w, cx)));
+        let s = s.read(cx);
+        let active = s.workspace.current().active();
+        assert_eq!(s.views.routes[&active], INBOX);
+    });
+}
+
+#[test]
+fn unsaved_work_keeps_its_tab_open_and_travels_with_it() {
+    let mut rig = rig();
+    rig.follow("aulora://open/RS/board/card/7").unwrap();
+    let tab = rig.active();
+    rig.closable.set(false);
+    let close = if cfg!(target_os = "macos") {
+        "cmd-w"
+    } else {
+        "ctrl-w"
+    };
+    press(&mut rig.v, close);
+    assert_eq!(rig.active(), tab);
+    let s = rig.s.clone();
+    rig.v.update(|_, cx| {
+        s.update(cx, |s, cx| {
+            let screen = s.views.screens[&tab].clone();
+            screen.restore_draft(&"half a thought".into(), cx);
+            let form = s.form(tab, cx).unwrap();
+            screen.restore_draft(&"".into(), cx);
+            s.apply_form(tab, &form, cx);
+            assert_eq!(screen.draft(cx).as_deref(), Some("half a thought"));
+        })
+    });
+    rig.closable.set(true);
+    press(&mut rig.v, close);
+    assert_ne!(rig.active(), tab);
+}
+
+#[test]
+fn a_screen_opens_other_destinations_and_renames_its_tab() {
+    let mut rig = rig();
+    rig.follow("aulora://open/RS/board/card/7").unwrap();
+    let s = rig.s.clone();
+    rig.v.update(|_, cx| {
+        let host = Host {
+            shell: s.downgrade(),
+            server: 0,
+            tab: s.read(cx).workspace.current().active(),
+        };
+        host.set_title("Print the maps", cx);
+        assert_eq!(host.server(cx).as_deref(), Some("RS"));
+        let route = "board/card/7".parse().unwrap();
+        let link = host.link(&route, None, cx).unwrap().to_string();
+        assert_eq!(link, "aulora://open/RS/board/card/7");
+    });
+    rig.v.run_until_parked();
+    assert_eq!(rig.title(), "Print the maps");
+    let from = rig.v.update(|_, cx| s.read(cx).workspace.focused());
+    press(&mut rig.v, "enter");
+    let to = rig.v.update(|_, cx| s.read(cx).workspace.focused());
+    assert_ne!(from, to);
+    assert_eq!(rig.title(), "Loading…");
+}
+
+#[test]
+fn every_sample_destination_has_a_route_that_leads_back_to_it() {
+    let (_v, _s) = shell();
+    for n in 0..SAMPLES.len() as u64 {
+        let route = route_of(Tab(n)).unwrap();
+        assert_eq!(resolve(&route), Some(Tab(n)), "{route}");
+        assert_eq!(title_of(Tab(n)), navigation::title(Tab(n)));
+        assert_eq!(current(Tab(n)), Tab(n));
+    }
+}
+
+#[test]
+fn only_web_and_mail_links_leave_the_app() {
+    for url in [
+        "https://example.com/a",
+        "HTTP://example.com",
+        "mailto:a@example.com",
+    ] {
+        assert!(external(url), "{url}");
+    }
+    for url in [
+        "file:///etc/passwd",
+        "javascript:x",
+        "smb://x",
+        "https:/\n/x",
+        "example.com",
+    ] {
+        assert!(!external(url), "{url}");
+    }
+}
+
+#[test]
+fn a_registered_chat_moves_between_conversations_in_one_tab() {
+    let mut rig = rig();
+    register(Boards {
+        id: "chat",
+        opened: rig.opened.clone(),
+        closable: rig.closable.clone(),
+    });
+    let s = rig.s.clone();
+    // The first live conversation takes the sample's place in the tab.
+    rig.follow("aulora://open/RS/chat/channel/one").unwrap();
+    let tab = rig.active();
+    assert_eq!(rig.screen(), "chat/channel/one");
+    rig.follow("aulora://open/RS/chat/channel/two").unwrap();
+    assert_eq!(
+        (rig.active(), rig.screen()),
+        (tab, "chat/channel/two".into())
+    );
+    let back = if cfg!(target_os = "macos") {
+        "cmd-["
+    } else {
+        "alt-left"
+    };
+    press(&mut rig.v, back);
+    assert_eq!(
+        (rig.active(), rig.screen()),
+        (tab, "chat/channel/one".into())
+    );
+    // Unsaved work stays where it is, and the next one gets its own tab.
+    rig.closable.set(false);
+    rig.follow("aulora://open/RS/chat/channel/three").unwrap();
+    assert_ne!(rig.active(), tab);
+    rig.v
+        .update(|_, cx| assert!(s.read(cx).workspace.root().owner(tab).is_some()));
+}

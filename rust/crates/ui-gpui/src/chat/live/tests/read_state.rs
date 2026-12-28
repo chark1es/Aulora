@@ -76,7 +76,7 @@ impl Rig {
         let gap = self.top_gap(index);
         let line = px(t::COPY_LINE);
         assert!(
-            gap >= ROW_PADDING + line && gap < ROW_PADDING + line * 2.,
+            gap >= row_padding() + line && gap < row_padding() + line * 2.,
             "row {index} starts {gap:?} down"
         );
     }

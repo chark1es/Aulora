@@ -327,6 +327,7 @@ fn virtualized_message_focus() {
 }
 
 pub(crate) mod manifest;
+mod screens;
 use manifest::check_manifest;
 
 fn select_destination(view: &mut VisualTestContext, shell: &Entity<Shell>, tab: Option<Tab>) {

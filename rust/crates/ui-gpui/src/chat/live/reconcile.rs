@@ -155,9 +155,13 @@ impl Shell {
             return;
         }
         // A conflict may reuse an operation ID with a different body.
-        let existing = live.entries.iter().zip(&self.messages).rposition(|(e, m)| {
-            e.author == row.author && e.id == row.id && m.body.as_ref() == row.body
-        });
+        let existing = if live.known.contains(&row.id) {
+            live.entries.iter().zip(&self.messages).rposition(|(e, m)| {
+                e.author == row.author && e.id == row.id && m.body.as_ref() == row.body
+            })
+        } else {
+            None
+        };
         if let Some(old) = existing {
             if seq == 0 || live.entries[old].seq != 0 {
                 return;
@@ -206,6 +210,7 @@ impl Shell {
             reactions: false,
         };
         live.next_id += 1;
+        live.known.insert(row.id.clone());
         live.entries.insert(
             index,
             Entry {
@@ -229,13 +234,14 @@ impl Shell {
         let entry = entries.remove(old);
         entries.insert(new, entry);
         let message = self.messages.remove(old);
+        let key = message.key();
         self.messages.insert(new, message);
         for view in self.views.timelines.values_mut() {
             let mut anchor = view.list.logical_scroll_top();
             let row = view.rows.remove(old);
             view.list.splice(old..old + 1, 0);
             view.list
-                .splice_focusable(new..new, [Some(row.focus.clone())]);
+                .splice_rows(new..new, [(key, Some(row.focus.clone()))]);
             view.rows.insert(new, row);
             // Splice adjusts other anchors, but resets one on the moved row.
             if anchor.item_ix == old {
