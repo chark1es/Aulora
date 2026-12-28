@@ -235,7 +235,7 @@ pub(super) fn insert(page: Text, filled: Vec<Filled>) -> Text {
 }
 
 /// In front of which letter a field is read: after what is left of it on its line, or before
-/// what is right of it, or after what is above it. Otherwise at the end.
+/// what is right of it, or after what is above it. Otherwise at the end. Never inside of a word.
 fn point(letters: &[(char, Place)], [left, top, right, bottom]: Place) -> usize {
     let (across, down) = ((left + right) / 2.0, (top + bottom) / 2.0);
     let mut before: Option<(f32, usize)> = None;
@@ -263,12 +263,35 @@ fn point(letters: &[(char, Place)], [left, top, right, bottom]: Place) -> usize 
             above = Some((low, index));
         }
     }
-    let behind = |(_, index): (f32, usize)| index + 1;
     before
-        .map(behind)
+        .map(|(_, index)| end(letters, index, false))
         .or(after.map(|(_, index)| index))
-        .or(above.map(behind))
+        // A field is often narrower than the words above it.
+        .or(above.map(|(_, index)| end(letters, index, true)))
         .unwrap_or(letters.len())
+}
+
+/// Behind the word that this letter is in, or behind all words that follow on its line without
+/// a gap as wide as the line is high.
+fn end(letters: &[(char, Place)], index: usize, words: bool) -> usize {
+    let mut last = index;
+    for (at, (letter, place)) in letters.iter().enumerate().skip(index + 1) {
+        let [from, high, to, low] = letters[last].1;
+        if letter.is_whitespace() || *place == NOWHERE {
+            if words && !matches!(letter, '\r' | '\n') {
+                continue;
+            }
+            break;
+        }
+        let middle = (place[1] + place[3]) / 2.0;
+        // Hebrew and Arabic go on to the left.
+        let gap = (place[0] - to).max(from - place[2]);
+        if !(high..=low).contains(&middle) || gap >= low - high {
+            break;
+        }
+        last = at;
+    }
+    last + 1
 }
 
 /// PDFium doesn't say where the letters of a field are. Each line gets the same part of the
@@ -380,6 +403,60 @@ mod tests {
         // A page can also have nothing else.
         let found = insert(page(&[]), vec![field("Hill", [0.0, 0.0, 9.0, 9.0])]);
         assert_eq!(found.text, "Hill");
+    }
+
+    /// Every letter of the page is still there, in its order and with its own place.
+    fn keeps(before: &Text, after: &Text) -> bool {
+        assert_eq!(after.boxes.len(), after.text.chars().count());
+        let mut all = after.text.chars().zip(&after.boxes);
+        let mut old = before.text.chars().zip(&before.boxes);
+        old.all(|letter| all.any(|other| other == letter))
+    }
+
+    #[test]
+    fn a_field_never_stands_inside_of_a_word() {
+        let page = page(&[
+            [line("First name", 0.0, 0.0), line("Birthday", 200.0, 0.0)].concat(),
+            line("Signature", 0.0, 50.0),
+        ]);
+        let filled = vec![
+            // Under the first letters of its words, and under the middle of one.
+            field("Mira", [0.0, 15.0, 30.0, 25.0]),
+            field("May", [220.0, 15.0, 240.0, 25.0]),
+            // On the word itself.
+            field("M", [40.0, 48.0, 50.0, 62.0]),
+        ];
+        let found = insert(page.clone(), filled);
+        assert_eq!(found.text, "First name Mira Birthday May\nSignature M");
+        assert!(keeps(&page, &found));
+    }
+
+    #[test]
+    fn letters_of_any_length_keep_their_places() {
+        // One, two, three and four bytes, and the last ones have two units in UTF-16.
+        let page = page(&[
+            [
+                line("Gr\u{f6}\u{df}e", 0.0, 0.0),
+                line("\u{4f4f}\u{6240}", 100.0, 0.0),
+            ]
+            .concat(),
+            line("\u{1f600}\u{1d49c}x", 0.0, 50.0),
+        ]);
+        let filled = vec![
+            field("\u{fc}\u{1f600}", [55.0, 0.0, 95.0, 10.0]),
+            field("\u{5c71}", [125.0, 0.0, 165.0, 10.0]),
+            field("\u{e9}1", [0.0, 65.0, 10.0, 75.0]),
+            field("end", [0.0, 80.0, 10.0, 90.0]),
+        ];
+        let found = insert(page.clone(), filled);
+        let should = "Gr\u{f6}\u{df}e \u{fc}\u{1f600} \u{4f4f}\u{6240} \u{5c71}\n\u{1f600}\u{1d49c}x \u{e9}1 end";
+        assert_eq!(found.text, should);
+        assert!(keeps(&page, &found));
+        // A search counts in letters, and finds the field and not what is beside it.
+        let at = found.text.chars().position(|letter| letter == '\u{5c71}');
+        assert_eq!(found.boxes[at.unwrap()], [125.0, 0.0, 165.0, 10.0]);
+        let at = found.text.chars().position(|letter| letter == '1');
+        assert_eq!(found.boxes[at.unwrap()], [5.0, 65.0, 10.0, 75.0]);
     }
 
     #[test]
