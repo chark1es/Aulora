@@ -27,6 +27,9 @@ const NOT_HERE: &str = "Something that isn’t shown here";
 pub struct Reads {
     pub file: StoredValue<Id>,
     pub revision: Memo<Option<i64>>,
+    /// Which version is on screen. It can be an older one while the newest is loaded, or if it
+    /// can't be.
+    pub seen: RwSignal<Option<i64>>,
 }
 
 /// What is there to draw.
@@ -62,6 +65,7 @@ impl Held {
 struct Paper {
     shell: Shell,
     file: StoredValue<Id>,
+    seen: RwSignal<Option<i64>>,
     /// It stays until a newer version is here as a whole.
     held: RwSignal<Option<Arc<Held>>>,
     /// Changes with what is held.
@@ -110,6 +114,7 @@ impl Paper {
             match reading.finish().and_then(Held::new) {
                 Some(held) => {
                     self.held.set(Some(Arc::new(held)));
+                    self.seen.set(Some(revision));
                     self.version.update(|version| *version += 1);
                 }
                 None => self.problem.set(Some(ODD.into())),
@@ -120,18 +125,27 @@ impl Paper {
 
 /// Draws the file that is in the context.
 pub fn paper(shell: Shell) -> AnyView {
-    let Some(Reads { file, revision }) = use_context() else {
+    let Some(Reads {
+        file,
+        revision,
+        seen,
+    }) = use_context()
+    else {
         return ().into_any();
     };
     let paper = Paper {
         shell,
         file,
+        seen,
         held: RwSignal::new(None),
         version: RwSignal::new(0),
         progress: RwSignal::new((0, None)),
         problem: RwSignal::new(None),
         round: StoredValue::new(0),
     };
+    on_cleanup(move || {
+        seen.try_set(None);
+    });
     Effect::new(move |_| {
         if let Some(revision) = revision.get() {
             paper.read(revision);

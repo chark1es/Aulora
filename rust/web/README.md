@@ -223,7 +223,9 @@ the message that quotes it.
   none, so it is read again when one's own files change, after a break, and once a minute while it is on screen.
 - **Saving.** Content goes up like an [attachment](features/attachments/src/tray.rs). Then
   [one request](features/files/src/saving.rs) makes a version of it. It is sent again under the same ID until there is
-  an answer, and the browser asks before the page is left meanwhile.
+  an answer, and the browser asks before the page is left meanwhile. Nothing of it is kept over a reload. It names the
+  version that was on screen when the button was pressed, so whoever saved since is never overwritten. If a file changes
+  on the disk while it is sent, the upload ends and says so. Only Chromium has been shown to notice that.
 - **The place of a photo.** One's own files stay as they are. Before others can open a new one, the tray
   [asks once](features/attachments/src/care.rs) about everything that was picked together.
 - **Pasting.** The tests paste a picture with the keys only in Chromium. In Firefox the test looks at what the

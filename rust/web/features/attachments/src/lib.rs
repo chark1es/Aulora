@@ -146,7 +146,7 @@ pub struct Arrived {
     pub id: Id,
     /// As it was called where it was picked.
     pub name: String,
-    /// What [`Tray::about`] said when it was picked.
+    /// What [`Tray::about`] said when the button was pressed, or when it was dropped or pasted.
     pub about: String,
     /// What [`Tray::care`] said then.
     pub care: Care,
@@ -163,6 +163,9 @@ pub struct Tray {
     /// Whatever its view has to remember about a file from when it was picked,
     /// such as the list that was open. It can be another one when it arrives.
     pub about: StoredValue<String>,
+    /// What it said when the button for picking was pressed. The dialog of the browser can
+    /// stay open for long, and what the person saw then is what counts.
+    pressed: StoredValue<Option<String>>,
     /// Counts for the files that are picked from now on.
     pub care: StoredValue<Care>,
     /// Picked, and not taken by the part yet.
@@ -210,6 +213,7 @@ impl Tray {
             most,
             each,
             about: StoredValue::new(String::new()),
+            pressed: StoredValue::new(None),
             care: StoredValue::new(Care::default()),
             picked: StoredValue::new_local(vec![]),
             news: RwSignal::new(0),
@@ -282,11 +286,23 @@ impl Tray {
         });
     }
 
+    /// For the field that opens the dialog of the browser.
+    fn chosen(&self, files: Option<FileList>) {
+        let pressed = self.pressed.try_update_value(Option::take).flatten();
+        self.add_for(files, pressed);
+    }
+
     fn add(&self, files: Option<FileList>) -> bool {
+        self.add_for(files, None)
+    }
+
+    fn add_for(&self, files: Option<FileList>, about: Option<String>) -> bool {
         let Some(files) = files.filter(|files| files.length() > 0) else {
             return false;
         };
-        let (about, care) = (self.about.get_value(), self.care.get_value());
+        let about = about.unwrap_or_else(|| self.about.get_value());
+        // Not from when the button was pressed: somebody can have shared the file since.
+        let care = self.care.get_value();
         self.picked.update_value(|picked| {
             let files = (0..files.length()).filter_map(|at| files.get(at));
             picked.extend(files.map(|file| Fresh {
@@ -348,9 +364,10 @@ pub fn Pick(
                 type="file"
                 multiple=many
                 accept=(!accept.is_empty()).then_some(accept)
+                on:click=move |_| tray.pressed.set_value(Some(tray.about.get_value()))
                 on:change=move |event| {
                     let field: HtmlInputElement = event_target(&event);
-                    tray.add(field.files());
+                    tray.chosen(field.files());
                     // The same file can be picked again.
                     field.set_value("");
                 }

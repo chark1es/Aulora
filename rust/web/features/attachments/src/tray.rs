@@ -23,6 +23,9 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{Blob, File};
 
+const CHANGED: &str = "This file has changed or is gone since it was picked. Remove it here, and pick \
+                       it again.";
+
 #[derive(Clone, Debug, PartialEq)]
 enum Stand {
     Beginning,
@@ -463,7 +466,8 @@ async fn begin(desk: Desk, row: Row, batch: Rc<Batch>) {
     job.pump();
 }
 
-async fn readable(file: &File) -> bool {
+/// Whether the browser still has it. It hasn't once the file has changed on the disk.
+async fn readable(file: &Blob) -> bool {
     let Ok(first) = file.slice_with_f64_and_f64(0., 1.) else {
         return false;
     };
@@ -615,13 +619,21 @@ impl Job {
                 let (from, to) = (part.bytes.start as f64, part.bytes.end as f64);
                 let bytes = whole.and_then(|all| all.slice_with_f64_and_f64(from, to).ok());
                 let Some(bytes) = bytes else {
-                    let why = "This file can't be read any more.".into();
-                    failed(Some(part.piece), Trouble::Refused(why));
+                    failed(Some(part.piece), Trouble::Refused(CHANGED.into()));
                     return;
                 };
                 match self.shell.http().put(&part.path, &bytes).await {
                     Ok(()) => self.upload.borrow_mut().arrived(part.piece),
-                    Err(failure) => failed(Some(part.piece), Trouble::of(failure.as_ref())),
+                    Err(failure) => {
+                        // It looks as if nobody answered, but sending it again never helps.
+                        let lost = failure.is_none() && !readable(&bytes).await;
+                        let trouble = if lost {
+                            Trouble::Refused(CHANGED.into())
+                        } else {
+                            Trouble::of(failure.as_ref())
+                        };
+                        failed(Some(part.piece), trouble);
+                    }
                 }
             }
             Next::Finish(finish) => match live.run(&finish).await {

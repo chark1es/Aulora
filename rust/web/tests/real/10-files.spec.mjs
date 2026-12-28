@@ -1,6 +1,8 @@
 // Files with a history: their lists, one file, its versions and who sees it.
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { asSaved, expect, heading, stage, test, view } from "./people.mjs";
 import { png } from "./pictures.mjs";
 
@@ -142,6 +144,62 @@ test("two versions of the same moment are both kept", async ({ owner, member }) 
   await expect(buttons).toHaveCount(2);
   const both = [await saved(page, buttons.first()), await saved(page, buttons.last())];
   expect(both.map((one) => one.body).sort()).toEqual(["From Mira", "From Theo"]);
+});
+
+test("whoever saves while someone chooses a file isn't overwritten", async ({ owner, member }) => {
+  const theo = await member("Theo Park");
+  const page = await owner.open("/drive");
+  const name = fresh("Plan");
+  const id = await added(page, text(name, "First"));
+  await owner.run("files.share", { file: id, people: [{ user: theo.user, edit: true }] });
+  const theirs = await theo.open(`/drive/${id}`);
+  // The dialog of the browser is open, and behind it the page goes on.
+  const [chooser] = await Promise.all([
+    page.waitForEvent("filechooser"),
+    view(page).getByLabel("Upload a new version", { exact: true }).click(),
+  ]);
+  await pick(theirs, "Upload a new version", [text(name, "From Theo")]);
+  await expect(content(page)).toHaveText("From Theo");
+  await chooser.setFiles([text(name, "From Mira")]);
+  const decision = view(page).getByRole("region", { name: "A decision is needed" });
+  await expect(decision).toContainText("Both versions are kept");
+  await expect(content(page)).toHaveText("From Theo");
+});
+
+test.describe("without a service worker", () => {
+  // It would send the parts, and the test couldn't stop them.
+  test.use({ serviceWorkers: "block" });
+
+  test("a file that changes on its way is never sent half old and half new", async ({
+    owner,
+    browserName,
+  }) => {
+    test.skip(browserName !== "chromium", "only Chromium is known to notice it here");
+    const folder = mkdtempSync(join(tmpdir(), "aulora-"));
+    try {
+      const name = fresh("Log", "txt");
+      const path = join(folder, name);
+      // Three parts.
+      writeFileSync(path, "a".repeat(9 * 1024 * 1024));
+      const page = await owner.open("/drive");
+      let stopped = 0;
+      const parts = /\/v2\/attachments\/[^/]+\/original\//;
+      await page.route(parts, (route) => {
+        stopped += 1;
+        return route.abort();
+      });
+      await view(page).getByLabel("Add files", { exact: true }).setInputFiles(path);
+      await expect.poll(() => stopped).toBeGreaterThan(0);
+      writeFileSync(path, "b".repeat(9 * 1024 * 1024));
+      await page.unroute(parts);
+      await expect(view(page).getByText(/^This file has changed or is gone/)).toBeVisible({
+        timeout: 30_000,
+      });
+      await expect(link(page, name)).toHaveCount(0);
+    } finally {
+      rmSync(folder, { recursive: true });
+    }
+  });
 });
 
 const SAYS = "GPSLatitude 61.2181N";

@@ -189,7 +189,9 @@ pub fn file(shell: Shell, place: Place, id: Id, paper: Part) -> AnyView {
         })
     });
 
-    // A new version goes over the one that was on screen when it was picked.
+    // A new version goes over the one that was on screen when the button was pressed. If
+    // somebody has saved since, both are kept.
+    let seen = RwSignal::new(None::<i64>);
     let add = Callback::new(move |new: Arrived| {
         let (Some(file), Ok(base)) = (page.id.try_get_value(), new.about.parse()) else {
             return;
@@ -215,7 +217,8 @@ pub fn file(shell: Shell, place: Place, id: Id, paper: Part) -> AnyView {
     });
     let tray = Tray::new(Upload::Own, 1, Some(add));
     Effect::new(move |_| {
-        let revision = revision.get().map(|revision| revision.to_string());
+        let revision = seen.get().or(revision.get());
+        let revision = revision.map(|revision| revision.to_string());
         tray.about.set_value(revision.unwrap_or_default());
     });
     Effect::new(move |_| {
@@ -298,7 +301,7 @@ pub fn file(shell: Shell, place: Place, id: Id, paper: Part) -> AnyView {
                 <Show when=move || waiting.get()>
                     <Undecided page past />
                 </Show>
-                <Content page revision paper />
+                <Content page revision seen paper />
                 <History page past saves changes />
                 <FileDialog shell file open done=Callback::new(move |()| page.load()) />
             </article>
@@ -388,17 +391,22 @@ fn Undecided(page: Page, past: Past) -> impl IntoView {
 
 /// What is in the current version, as far as this client can show it.
 #[component]
-fn Content(page: Page, revision: Memo<Option<i64>>, paper: Part) -> impl IntoView {
+fn Content(
+    page: Page,
+    revision: Memo<Option<i64>>,
+    seen: RwSignal<Option<i64>>,
+    paper: Part,
+) -> impl IntoView {
     let shell = page.shell;
     let user = shell.user();
-    let seen = Memo::new(move |_| {
+    let about = Memo::new(move |_| {
         let user = user.get()?;
         page.opened
             .with(|opened| Some(shown(opened.as_ref()?, &user, CAN)))
     });
-    let viewer = Memo::new(move |_| seen.with(|seen| Some(seen.as_ref()?.viewer)));
+    let viewer = Memo::new(move |_| about.with(|about| Some(about.as_ref()?.viewer)));
     let hints = move || {
-        let shown = seen.get()?;
+        let shown = about.get()?;
         let why = shown.why.map(|why| why.message().to_owned());
         let approximate = shown.approximate.then(|| APPROXIMATE.to_owned());
         let hint = |text: String| view! { <p class="hint">{text}</p> };
@@ -429,7 +437,11 @@ fn Content(page: Page, revision: Memo<Option<i64>>, paper: Part) -> impl IntoVie
         // These follow the versions by themselves, so whoever reads them keeps their place.
         Viewer::Word | Viewer::Workbook | Viewer::Deck | Viewer::Grid => {
             let file = page.id;
-            provide_context(Reads { file, revision });
+            provide_context(Reads {
+                file,
+                revision,
+                seen,
+            });
             Some(piece(shell, paper, "stack"))
         }
         Viewer::Pages(_) => Some(pages(Signal::derive(move || {
