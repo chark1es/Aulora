@@ -8,19 +8,27 @@ what each command does.
 | Date | Bridge | 2.0 | Result |
 | --- | --- | --- | --- |
 | 28 December 2026 | `10b5794e` | not yet a part of it | **Passed:** [run 52233304937][first] |
-| 28 December 2026 | `38dc3859` | `1b04b540` | **Every step passed but 12,** which stopped halfway because of a mistake in the rehearsal itself: [run 52246742236][second] |
+| 28 December 2026 | `38dc3859` | `1b04b540` | Every step passed but 12, which stopped halfway because of a mistake in the rehearsal itself: [run 52246742236][second] |
+| 28 December 2026 | `0fd174fe` | `c88d4db8` | **All 14 steps passed:** [run 52249118019][third] |
 
-**In the second run** the import was verified: no row was rejected, nothing differed, and nobody's access
-or sign-in changed. It moved 116 accounts, 630 messages and 6 stored files. Around the freeze there were
-178 requests: 85 were refused, 1 crossed the freeze, and none was lost or cut short. After the restore all
-85 tables were identical, and after the rollback the scheduled call had its job again.
+**What the last run has proven,** with an export of the real engine and the real Compose stacks:
 
-In step 12, people found everything of theirs up to and including the bot. The webhook then accepted its
-message, and the script failed while it read the answer a second time. **What comes after that has never
-run:** a message written on the new server, what 1.x apps are told, and the old addresses.
+- A 1.9.1 server gets to the bridge, freezes under load and exports. Of 220 requests around the freeze 99
+  were refused, 9 crossed it, and none was lost or cut short.
+- 2.0 takes that export. No row was rejected, nothing differed, and nobody's access or sign-in changed.
+- People sign in with their old password and second factor, and find 633 messages, 4 files, their boards,
+  notes, calls, rights and settings. Bans and private places hold.
+- 1.9.2 says "waiting" while the old server is frozen, and "ready" once its address leads to the new one.
+  Webhooks and guest links work at the old address.
+- Both ways back work: a new 1.x server from the export had the same 85 tables, and the old server went on
+  after it had been frozen and replaced.
+
+**What no run has shown** is [at the end](#what-it-doesnt-cover). Before a server that people use moves, go
+through [the first real move](first-move.md).
 
 [first]: https://github.com/chark1es/Aulora/actions/runs/52233304937
 [second]: https://github.com/chark1es/Aulora/actions/runs/52246742236
+[third]: https://github.com/chark1es/Aulora/actions/runs/52249118019
 
 ## Run it
 
@@ -358,14 +366,17 @@ unchanged, and the scheduled call has its job again.
 
 ## What it doesn't cover
 
-- Real devices, real Google, GitHub or Apple sign-in, email, push, calls and streaming.
+- **Real devices and the 2.0 apps.** Step 12 speaks to the server as they do, but shows no screen. The way
+  from a 1.9.2 app to the 2.0 app is only decided there, not taken.
+- Real Google, GitHub or Apple sign-in, email, push, calls and streaming.
 - The published bridge images, which don't exist yet. Repeat it with them at M10, without
   `BRIDGE_ALLOW_UNRELEASED`.
-- Large servers. Forty people and 600 messages say nothing about how long a big export or import takes.
+- **Large servers and very large channels.** Forty people and 600 messages say nothing about how long a big
+  export or import takes. A single channel is imported in one piece, and
+  [#240](https://github.com/chark1es/Aulora/pull/240) changes that for very large ones.
 - Remote key managers, Coolify and storage outside MinIO.
-- The 2.0 apps. Step 12 speaks to the server as they do, but shows no screen. Folder names, board
-  columns and the live updates of an open app are compared by the import only.
-- Signed 2.0 images, TLS and separate host names. `rust/deploy/test` covers those.
+- **Signed 2.0 images, TLS and separate host names.** `rust/deploy/test` covers those, but not in a move.
+- Folder names and board columns, which only the import compares, and the live updates of an open app.
 
 After a run, write the date, commit, result and link at the top, and correct whatever this page got
 wrong.
