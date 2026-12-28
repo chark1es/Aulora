@@ -439,20 +439,32 @@ impl Phone {
 
     /// The same in any app, for what does nothing for a screen reader. Whatever slides in is
     /// somewhere else by the time that a finger arrives, and beside a sheet the tap closes it. So
-    /// this waits a moment, and does nothing and says false if it moved or went meanwhile.
+    /// this waits a moment, and does nothing and says false if it moved or went meanwhile. The same
+    /// if a notification of the system lies on it, which would open instead. It goes by itself.
     pub fn tap(&self, node: &Node) -> Outcome<bool> {
+        const SYSTEM: &str = "com.android.systemui";
         sleep(Duration::from_millis(500));
-        let is_still_there = self.nodes(None)?.iter().any(|now| {
+        let nodes = self.nodes(None)?;
+        let (x, y) = node.bounds.center();
+        let is_covered = node.package != SYSTEM
+            && nodes.iter().any(|other| {
+                let at = other.bounds;
+                other.package == SYSTEM
+                    && other.clickable
+                    && (at.left..at.right).contains(&x)
+                    && (at.top..at.bottom).contains(&y)
+            });
+        let is_still_there = nodes.iter().any(|now| {
             now.package == node.package
                 && now.id == node.id
                 && now.label() == node.label()
                 && now.bounds == node.bounds
         });
-        if is_still_there {
-            let (x, y) = node.bounds.center();
+        let can_tap = is_still_there && !is_covered;
+        if can_tap {
             self.shell(&format!("input tap {x} {y}"))?;
         }
-        Ok(is_still_there)
+        Ok(can_tap)
     }
 
     pub fn open_conversation(&self, title: &str) -> Outcome {
