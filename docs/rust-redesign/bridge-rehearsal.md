@@ -25,7 +25,8 @@ under "2.0" the branch, tag or commit to import into. The workflow has to be on 
 shows it. The `bridge-rehearsal` artifact holds a log for each step, the manifest, the
 [report of the import](import.md#the-report) as `import-report.json`, and the container logs.
 
-If a step into 2.0 fails, steps 13 and 14 still run, because the way back must work then too.
+A second job builds 2.0 beside steps 1 to 9, and step 10 waits for it. If that or a step into 2.0
+fails, steps 13 and 14 still run, because the way back must work then too.
 
 **On a machine.** You need root, Docker with Compose 2.24, Git, Node.js 22.18 or newer, `openssl`,
 `curl`, 8 GB of free memory and 40 GB of disk. The commits you test must be on GitHub.
@@ -69,6 +70,7 @@ The `deploy.sh` of 1.9.1 stops with "Expected one engine image", so this install
 | If not | Do this |
 | --- | --- |
 | The images can't be pulled | The step stops. Check the network and run `clean`, then `start` |
+| `setup` says "unknown option '-" three times | 1.9.1 stops when a token that it generates starts with a dash, about once in 21 installs. The step tries again by itself, up to three times. Run `clean`, then `start` |
 | A port is in use | Stop whatever holds 13210, 13211, 15432, 18080, 19000 or 19001 |
 | `docker compose` can't read `.env` | You aren't root. `setup` takes ownership of that file. This also holds for a real server |
 
@@ -224,6 +226,7 @@ docker build -f rust/deploy/Dockerfile --target server --build-arg AULORA_VERSIO
 cargo build -p aulora-operator --locked        # auloractl, in the container of the compiler
 ```
 
+On GitHub another job does this, and `pack` and `unpack` bring the result to this machine.
 A real move downloads signed images and `auloractl` instead.
 
 **True afterwards:** `next-commit.txt` in the report names the commit of 2.0.

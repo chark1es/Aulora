@@ -130,6 +130,20 @@ start_next() {
 
 # --- steps -------------------------------------------------------------------
 
+# The setup of 1.9.1 stops when a token that it generates starts with "-", which
+# happens to one new server in 21. It has not saved any by then, so the next try
+# gets others. Later releases don't have this fault.
+first_start() {
+  local setup _
+  for _ in 1 2 3; do
+    if in_stack live docker compose up -d --no-build; then return 0; fi
+    setup="$(in_stack live docker compose logs --no-color setup)"
+    [[ "$setup" == *"error: unknown option '-"* ]] || return 1
+    say "a generated token starts with a dash; trying again"
+  done
+  return 1
+}
+
 step_start() {
   [ ! -e "$ROOT" ] || die "$ROOT exists; run the clean step first"
   mkdir -p "$REPORT"
@@ -147,7 +161,7 @@ step_start() {
   # As install.sh does it. The deploy.sh of 1.9.1 stops with "Expected one engine
   # image": its Compose call also lists the images of the engine's dependencies.
   in_stack live docker compose pull --quiet
-  in_stack live docker compose up -d --no-build
+  first_start || die "1.9.1 did not start; its log says why"
   # `setup` may have just made the tokens these two read.
   in_stack live docker compose up -d --no-deps --force-recreate bot-runner transcriber
   local web
@@ -230,6 +244,7 @@ step_verify() {
 # A branch on GitHub, a tag or a commit.
 step_build() {
   local ref="$NEXT_REF" rust target
+  mkdir -p "$REPORT"
   checkout "$ROOT/next" "$(bridge_ref)"
   if git -C "$ROOT/next" rev-parse --quiet --verify "origin/$ref^{commit}" > /dev/null; then
     ref="origin/$ref"
@@ -247,6 +262,21 @@ step_build() {
   docker run --rm -v "$ROOT/next:/src" -w /src/rust -e "RUSTUP_TOOLCHAIN=$rust" \
     "rust:$rust-slim-bookworm" cargo build -p aulora-operator --locked
   install -m 0755 "$ROOT/next/rust/target/debug/auloractl" "$ROOT/auloractl"
+}
+
+# From one machine to another, because the workflow builds 2.0 while 1.9.1 runs.
+step_pack() {
+  docker save -o "$ROOT/next-images.tar" \
+    "aulora-server:$NEXT_VERSION" "aulora-tools:$NEXT_VERSION" "aulora-proxy:$NEXT_VERSION"
+  tar -C "$ROOT" -czf "$ROOT/next.tar.gz" next-images.tar auloractl report/next-commit.txt
+  rm "$ROOT/next-images.tar"
+}
+
+step_unpack() {
+  tar -C "$ROOT" -xzf "$ROOT/next.tar.gz"
+  docker load -i "$ROOT/next-images.tar"
+  rm "$ROOT/next-images.tar" "$ROOT/next.tar.gz"
+  cat "$REPORT/next-commit.txt"
 }
 
 # As docs/moving-to-2.md tells operators who use the machine of the old server.
@@ -381,15 +411,15 @@ step_clean() {
     "$ROOT/next" "$SITE" "$REPORT"
   rm -f "$ROOT/owner-password" "$ROOT/state.json" "$ROOT/session.json" "$ROOT/load.json" \
     "$ROOT/load.stop" "$ROOT/export.sha256" "$ROOT/restored-export.sha256" "$ROOT/auloractl" \
-    "$ROOT/answers" "$ROOT/old.env" "$ROOT/verify.out"
+    "$ROOT/answers" "$ROOT/old.env" "$ROOT/verify.out" "$ROOT/next.tar.gz" "$ROOT/next-images.tar"
   if [ -d "$ROOT" ]; then rmdir "$ROOT"; fi
 }
 
 STEPS="start seed upgrade accounts prepare freeze frozen export verify build import moved restore unfreeze"
 step="${1:-}"
-case " $STEPS logs clean all " in
+case " $STEPS pack unpack logs clean all " in
   *" $step "*) ;;
-  *) echo "usage: bridge-rehearsal.sh <$(tr ' ' '|' <<< "$STEPS")|logs|clean|all>" >&2; exit 2 ;;
+  *) echo "usage: bridge-rehearsal.sh <$(tr ' ' '|' <<< "$STEPS")|pack|unpack|logs|clean|all>" >&2; exit 2 ;;
 esac
 if [ "$step" = all ]; then
   for each in $STEPS; do "${BASH_SOURCE[0]}" "$each"; done
