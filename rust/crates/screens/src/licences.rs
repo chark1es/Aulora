@@ -94,6 +94,7 @@ fn screen(title: String, spot: Option<Spot>, rows: Vec<Row>) -> View {
             is_list: true,
             spot,
             room: None,
+            picture: None,
         },
         status: None,
         busy: false,

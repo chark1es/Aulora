@@ -1,5 +1,7 @@
 //! Conversations, with a store in memory that answers at once.
 
+mod files;
+
 use aulora_api::{
     access::Permissions,
     chat::{ChannelSnapshot, Mentions, Message, Window},

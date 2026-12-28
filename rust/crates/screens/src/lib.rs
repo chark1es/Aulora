@@ -16,6 +16,7 @@ mod rooms;
 pub mod stores;
 pub mod text;
 pub mod view;
+mod words;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -35,6 +36,7 @@ use serde::{Deserialize, Serialize};
 pub use self::rooms::Errand;
 use self::{
     chat::{Hint, Room},
+    files::Fetching,
     finding::{Ahead, Finding},
     panes::Panes,
     rooms::Rooms,
@@ -68,6 +70,8 @@ enum Pane {
     Message(Room, Id),
     /// Whether to delete it.
     Delete(Room, Id),
+    /// A file of a message, by its account.
+    File(u64, Id),
     /// Words that couldn't be sent any more.
     Rescued,
     /// The search for messages.
@@ -160,6 +164,10 @@ pub struct Client {
     naming: BTreeSet<Room>,
     /// Where someone was in each room. Nothing means at its end.
     readings: BTreeMap<Room, Option<(i64, f32)>>,
+    /// How far the app is with files that it doesn't have yet.
+    fetching: Fetching,
+    /// The accounts that still write something down after [`Client::pause`].
+    resting: BTreeSet<u64>,
     /// By account, from conversations that are gone.
     rescued: Vec<(u64, String)>,
     hints: Vec<Hint>,
@@ -198,6 +206,8 @@ impl Client {
             carets: BTreeMap::new(),
             naming: BTreeSet::new(),
             readings: BTreeMap::new(),
+            fetching: BTreeMap::new(),
+            resting: BTreeSet::new(),
             rescued: vec![],
             hints: vec![],
             now: Now { ticks: 0, unix: 0 },
@@ -266,7 +276,8 @@ impl Client {
             Stored::Back { account, backs } => {
                 self.rooms.back(&mut self.accounts, account, backs, now)
             }
-            Stored::Unopened(_) => {
+            Stored::Unopened(account) => {
+                self.rooms.unopened.insert(account);
                 self.tell(UNOPENED);
                 vec![]
             }
@@ -303,8 +314,13 @@ impl Client {
                 self.panes.go(Some(number));
             }
             Told::Left {
-                name, by_server, ..
+                number,
+                name,
+                by_server,
+                ..
             } => {
+                // It has nothing to write down any more.
+                self.rested(number);
                 self.notice = by_server.then(|| format!("You were signed out of {name}."));
                 self.forget();
                 if self.accounts.all().is_empty() && self.accounts.enter().is_none() {
@@ -372,6 +388,7 @@ impl Client {
         self.spots
             .retain(|spot, _| spot.account().is_none_or(is_there));
         self.rescued.retain(|(number, _)| is_there(*number));
+        self.fetching.retain(|(number, _), _| is_there(*number));
     }
 
     /// Someone goes away from a list. `top` is its first row in view, and how much of that
@@ -544,6 +561,12 @@ impl Client {
                 self.notice = None;
                 return self.does(room, message, does, now);
             }
+            Action::SaveFile(account, file) => {
+                self.notice = None;
+                let hint = self.saving(*account, file);
+                self.hints.extend(hint);
+                return vec![];
+            }
             Action::CopyRescued => {
                 let here = self.panes.here();
                 let own = self.rescued.iter().filter(|(own, _)| Some(own) == here);
@@ -700,6 +723,7 @@ impl Client {
                 self.room(room, notice, status)
             }
             Pane::Message(room, message) => self.choices(room, message, self.now),
+            Pane::File(number, file) => self.file(*number, file, notice),
             Pane::Search => {
                 let number = account.number;
                 let (talks, finding) = (self.rooms.talks(number), self.finding.get(&number));
@@ -750,6 +774,7 @@ impl Client {
                 is_list: true,
                 spot: Some(Spot::Workspaces),
                 room: None,
+                picture: None,
             },
             status: notice,
             busy: false,
@@ -873,6 +898,7 @@ fn channels(
             is_list: true,
             spot: Some(Spot::Channels(account.number)),
             room: None,
+            picture: None,
         },
         status: notice.or(status).or(empty),
         busy: false,
@@ -934,6 +960,7 @@ fn joining(account: &Account, authority: &'static str) -> View {
             is_list: false,
             spot: None,
             room: None,
+            picture: None,
         },
         status,
         busy,
@@ -955,6 +982,7 @@ fn stuck() -> View {
             is_list: false,
             spot: None,
             room: None,
+            picture: None,
         },
         status: None,
         busy: false,
@@ -1014,6 +1042,7 @@ fn devices(account: &Account, numbers: &mut Numbers, several: bool) -> View {
             is_list: true,
             spot: Some(Spot::Devices(account.number)),
             room: None,
+            picture: None,
         },
         status: account.problem.clone().or(loading),
         busy: false,
@@ -1038,6 +1067,7 @@ fn ending(account: &Account, session: &str) -> View {
             is_list: false,
             spot: None,
             room: None,
+            picture: None,
         },
         status: None,
         busy: false,

@@ -1,12 +1,27 @@
 //! Files in messages, as words and shapes: those that are there, and those that somebody
-//! adds. Nothing here loads or sends one.
+//! adds. And what an app has to do for them, which are its [`Chore`]s.
+//! `aulora-conversation` decides what is sent and loaded when.
 
-use aulora_api::{Id, attachments::Attachment, chat::MAX_ATTACHMENTS};
-use aulora_client_files::{pages::Column, upload::State};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    hash::{DefaultHasher, Hash, Hasher},
+};
 
-const NAMELESS: &str = "File without a name";
-/// Longer names are shortened in their middle. File systems take 255 bytes.
-const LONGEST_NAME: usize = 120;
+use aulora_account::{Accounts, Bytes, Do, Now};
+use aulora_api::{Id, attachments::Variant, chat::Message};
+use aulora_client_files::pages::Column;
+use aulora_conversation::{About, Added, Going as Way, Part, Picked, Read, Slot, Step, Talks};
+
+pub use crate::words::{clean, size};
+use crate::{
+    Client,
+    chat::{Hint, Room},
+    view::{Action, Button, Shape, View},
+};
+
+const OF_PDF: &str = "This version can’t show a PDF from a message yet. Save it to open it.";
+const OF_OTHERS: &str = "Save it to open it in another app.";
+
 /// No side of a picture is longer than that. Whoever says so is wrong.
 const LONGEST_SIDE: u32 = 100_000;
 
@@ -45,16 +60,6 @@ impl Kind {
     }
 }
 
-/// What is known about a file of a message.
-#[derive(Clone, Copy, Debug)]
-pub enum Known<'a> {
-    /// The server hasn't answered yet.
-    Asked,
-    There(&'a Attachment),
-    /// It was deleted, or this person may not see it.
-    Gone,
-}
-
 /// One file of a message, as a row shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct File {
@@ -71,7 +76,7 @@ pub struct File {
 }
 
 impl File {
-    pub fn new(id: &Id, known: Known<'_>) -> Self {
+    pub fn new(id: &Id, about: About<'_>) -> Self {
         let empty = |name: &str| Self {
             id: id.clone(),
             kind: None,
@@ -80,10 +85,10 @@ impl File {
             shape: None,
             blurhash: None,
         };
-        let file = match known {
-            Known::Asked => return empty("Loading a file…"),
-            Known::Gone => return empty("This file isn’t here any more."),
-            Known::There(file) => file,
+        let file = match about {
+            About::Unknown => return empty("Loading a file…"),
+            About::Gone => return empty("This file isn’t here any more."),
+            About::Here(file) => file,
         };
         let kind = Kind::of(file.mime.as_deref());
         let is_picture = kind == Kind::Picture;
@@ -107,62 +112,6 @@ impl File {
     }
 }
 
-/// The name of a file that somebody else chose, to be shown and to save it under. It is
-/// one name and no path, isn't hidden, and shows its true ending on one line.
-pub fn clean(name: &str) -> String {
-    let harmful = |letter: char| {
-        (letter.is_control() && !letter.is_whitespace())
-            || matches!(letter, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
-            // These turn the direction of what follows, so that another ending is seen.
-            || matches!(letter, '\u{61c}' | '\u{200e}' | '\u{200f}')
-            || matches!(letter, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-            // Nobody sees these, and many of them push the ending out of sight.
-            || matches!(letter, '\u{200b}' | '\u{2060}' | '\u{feff}')
-            || matches!(letter, '\u{2800}' | '\u{3164}' | '\u{ffa0}')
-    };
-    let name: String = name.chars().filter(|letter| !harmful(*letter)).collect();
-    // The same goes for spaces and new lines.
-    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
-    let name = name.trim_matches(|letter: char| letter == '.' || letter.is_whitespace());
-    if name.is_empty() {
-        return NAMELESS.into();
-    }
-    if name.len() <= LONGEST_NAME {
-        return name.into();
-    }
-    // The ending says what it is, so it stays.
-    let ending = name.rfind('.').map_or("", |at| &name[at..]);
-    let ending = if ending.len() <= 16 { ending } else { "" };
-    let mut end = LONGEST_NAME - ending.len() - '…'.len_utf8();
-    while !name.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}…{ending}", &name[..end])
-}
-
-/// A size as both phones write it, in steps of a thousand.
-pub fn size(bytes: u64) -> String {
-    match bytes {
-        1 => return "1 byte".into(),
-        0..1000 => return format!("{bytes} bytes"),
-        _ => {}
-    }
-    let mut unit = 1000;
-    for name in ["kB", "MB", "GB"] {
-        let whole = bytes.saturating_add(unit / 2) / unit;
-        if whole < 1000 || name == "GB" {
-            let tenths = bytes.saturating_mul(10).saturating_add(unit / 2) / unit;
-            return if tenths < 100 && tenths % 10 != 0 {
-                format!("{}.{} {name}", tenths / 10, tenths % 10)
-            } else {
-                format!("{whole} {name}")
-            };
-        }
-        unit *= 1000;
-    }
-    unreachable!("the last unit takes everything")
-}
-
 /// Reads `1280x720`. The uploader measured it, so it can be anything.
 fn shape(text: &str) -> Option<(u32, u32)> {
     let (width, height) = text.split_once('x')?;
@@ -182,100 +131,89 @@ pub fn fit((wide, high): (u32, u32), width: f32, highest: f32, least: f32) -> (f
     (side(wide, width), side(high, highest))
 }
 
-/// Which of the files that somebody picked go into a message, and what to say about the
-/// others.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Taken {
-    /// The places of those that go in.
-    pub files: Vec<usize>,
-    pub problem: Option<String>,
+/// How far an app is with a file that it fetches from another app or from a cloud, or makes
+/// smaller.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Fetched {
+    /// In bytes, once it is known.
+    pub size: Option<u64>,
+    /// In hundredths, if whoever has it says so.
+    pub done: Option<u8>,
 }
 
-/// `there` files are in the message already. `picked` are names and sizes, and `most` is the
-/// largest size that the server takes. What isn't known yet goes in, and has to be asked
-/// about again once it is. The server decides in the end.
-pub fn take(there: usize, picked: &[(String, Option<u64>)], most: Option<u64>) -> Taken {
-    let is_large = |size: Option<u64>| size.zip(most).is_some_and(|(size, most)| size > most);
-    let (large, mut files): (Vec<usize>, Vec<usize>) =
-        (0..picked.len()).partition(|at| is_large(picked[*at].1));
-    let room = MAX_ATTACHMENTS.saturating_sub(there);
-    let is_full = files.len() > room;
-    files.truncate(room);
-    let mut problems = vec![];
-    if let (Some(first), Some(most)) = (large.first(), most) {
-        let what = match large.len() {
-            1 => format!("“{}” is too large.", clean(&picked[*first].0)),
-            count => format!("{count} files are too large."),
-        };
-        problems.push(format!("{what} This server takes up to {}.", size(most)));
-    }
-    if is_full {
-        problems.push(format!("A message takes up to {MAX_ATTACHMENTS} files."));
-    }
-    Taken {
-        files,
-        problem: (!problems.is_empty()).then(|| problems.join(" ")),
-    }
-}
+/// What is known of the files that apps are still fetching, by account and file.
+pub(crate) type Fetching = BTreeMap<(u64, u64), Fetched>;
 
-/// How far a file is that goes into a message.
-#[derive(Clone, Copy, Debug)]
-pub enum Stage<'a> {
-    /// The app fetches it from another app or a cloud, or makes it smaller.
-    Preparing {
-        /// In bytes, once it is known.
-        size: Option<u64>,
-        /// In hundredths, if whoever has it says so.
-        done: Option<u8>,
-    },
-    /// The phone couldn't read it, or not any more.
+/// Why an app couldn't get a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lost {
+    /// The phone can't read it, or not any more.
     Unreadable,
     /// It is somewhere else, and there was no way to fetch it. Another try can work.
     Unreachable,
-    Sending {
-        state: &'a State,
-        /// How many bytes the server has, and of how many.
-        sent: (u64, u64),
-    },
+    /// There is no room for a copy.
+    Full,
 }
 
-/// A file that is on its way into a message, above the field. Each can be taken out again,
-/// whatever its stage is.
-#[derive(Clone, Debug, PartialEq, Eq)]
+impl Lost {
+    fn why(self) -> &'static str {
+        match self {
+            Self::Unreadable => "This phone can’t read the file.",
+            Self::Unreachable => "It couldn’t be loaded. Check your connection, then add it again.",
+            Self::Full => "This phone has no room for it.",
+        }
+    }
+}
+
+/// A file on its way into a message, above the field or in a message that waits for it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Going {
+    /// For [`Client::take_out`] and [`Client::try_again`].
+    pub file: u64,
     pub name: String,
     pub detail: String,
     /// In hundredths, while it is under way.
     pub done: Option<u8>,
     /// It doesn't get there without this person.
     pub is_stuck: bool,
+    /// Another try can help. Otherwise it has to be chosen again, or taken out.
+    pub can_retry: bool,
 }
 
 impl Going {
-    pub fn new(name: &str, stage: Stage<'_>) -> Self {
-        let (detail, done, is_stuck) = match stage {
-            Stage::Preparing { size: all, done } => {
-                let done = done.map(|done| done.min(99));
-                let share = done.map(|done| format!("{done}%"));
-                let words = match (share, all.map(size)) {
-                    (Some(share), Some(all)) => format!("Preparing, {share} of {all}"),
-                    (Some(one), None) | (None, Some(one)) => format!("Preparing, {one}"),
+    fn new(added: &Added, fetched: Fetched) -> Self {
+        // It is only complete when the app or the server says so.
+        let share = |done: u64, all: u64| {
+            let share = u128::from(done) * 100 / u128::from(all.max(1));
+            share.min(99) as u8
+        };
+        let (detail, done) = match &added.going {
+            Way::Preparing => {
+                let done = fetched.done.map(|done| done.min(99));
+                let words = match (done, fetched.size.map(size)) {
+                    (Some(done), Some(all)) => format!("Preparing, {done}% of {all}"),
+                    (Some(done), None) => format!("Preparing, {done}%"),
+                    (None, Some(all)) => format!("Preparing, {all}"),
                     (None, None) => "Preparing".into(),
                 };
-                (words, done, false)
+                (words, done)
             }
-            Stage::Unreadable => ("This phone can’t read the file".into(), None, true),
-            Stage::Unreachable => {
-                let why = "It couldn’t be loaded. Check your connection, then add it again";
-                (why.into(), None, true)
+            Way::Sending { done, all, waits } => {
+                let share = share(*done, *all);
+                let word = if *waits { "Waiting" } else { "Sending" };
+                (format!("{word}, {share}% of {}", size(*all)), Some(share))
             }
-            Stage::Sending { state, sent } => sending(state, sent),
+            Way::There => (added.size.map(size).unwrap_or_default(), None),
+            Way::Failed(why) => (why.clone(), None),
         };
+        let is_stuck = matches!(added.going, Way::Failed(_));
         Self {
-            name: clean(name),
+            file: added.file,
+            name: clean(&added.name),
             detail,
             done,
             is_stuck,
+            can_retry: is_stuck && added.size.is_some(),
         }
     }
 
@@ -285,19 +223,255 @@ impl Going {
     }
 }
 
-fn sending(state: &State, (have, all): (u64, u64)) -> (String, Option<u8>, bool) {
-    // Only the server's answer makes it complete.
-    let share = u128::from(have) * 100 / u128::from(all.max(1));
-    let share = share.min(99) as u8;
-    let of = |words: &str| format!("{words}, {share}% of {}", size(all));
-    match state {
-        State::Running => (of("Sending"), Some(share), false),
-        State::Waiting(_) => (of("Trying again soon"), Some(share), false),
-        State::Paused => (of("Paused"), Some(share), false),
-        State::SignIn => ("Sign in to go on".into(), Some(share), true),
-        State::Done => (size(all), None, false),
-        State::Gone => ("It has to be sent again".into(), None, true),
-        State::Refused(why) => (why.clone(), None, true),
+pub(crate) fn going(fetching: &Fetching, account: u64, added: &[Added]) -> Vec<Going> {
+    let each = added.iter().map(|added| {
+        let fetched = fetching.get(&(account, added.file)).copied();
+        Going::new(added, fetched.unwrap_or_default())
+    });
+    each.collect()
+}
+
+/// Another number whenever these look different.
+pub(crate) fn look(going: &[Going]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    going.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Another number whenever more is known about the files of a message.
+pub(crate) fn seen(talks: &Talks, message: &Message) -> u64 {
+    let each = message.attachments.iter().map(|id| match talks.file(id) {
+        About::Unknown => 0_u64,
+        About::Here(_) => 1,
+        About::Gone => 1 << 8,
+    });
+    each.sum()
+}
+
+/// What an app has to do for files, away from the main thread and in this order. `owner`
+/// names the account's folder for the copies of picked files. They aren't in its store.
+#[derive(Debug, PartialEq)]
+pub enum Chore {
+    /// Read these bytes of a copy, and hand them to [`Client::read`].
+    Read {
+        account: u64,
+        owner: String,
+        read: Read,
+    },
+    /// Bytes for [`Client::load`]. Show or write them, and then call [`Client::wrote`]. None
+    /// follow if the account is gone.
+    Part { account: u64, part: Part },
+    /// Nobody needs this copy any more.
+    Free { owner: String, source: String },
+    /// Once after a start: delete every other copy of this account, but none that this run
+    /// has made. If its store can't be opened, nobody knows what is needed, and this doesn't
+    /// come.
+    KeepOnly {
+        owner: String,
+        sources: BTreeSet<String>,
+    },
+    /// Someone signed out. Delete all copies of this account. It doesn't come if the server
+    /// ended the session: the store stays then, with what still waits for its files.
+    Clear { owner: String },
+}
+
+impl Client {
+    /// What to do for files. Ask after every call that returns something to do.
+    pub fn chores(&mut self) -> Vec<Chore> {
+        std::mem::take(&mut self.rooms.chores)
+    }
+
+    /// Names the folder for the copies of this account, as its store is named.
+    pub fn owner(&self, account: u64) -> Option<&str> {
+        self.rooms.owner(account)
+    }
+
+    fn files(
+        &mut self,
+        account: u64,
+        now: Now,
+        change: impl FnOnce(&mut Talks, &mut Accounts) -> Step,
+    ) -> Vec<Do> {
+        let accounts = &mut self.accounts;
+        let change = |talks: &mut Talks| change(talks, accounts);
+        let mut out = self.rooms.act(account, now, change);
+        self.settled(&mut out, now);
+        out
+    }
+
+    /// Someone chose a file for the message that they write here. It shows at once. Then the
+    /// app makes a copy, and calls [`Client::picked`] or [`Client::lost`] with this number.
+    /// There is none if the message is full, which is said.
+    pub fn attach(&mut self, room: &Room, name: String, now: Now) -> (Option<u64>, Vec<Do>) {
+        let slot = self.slot(room);
+        if matches!(slot, Slot::Edit(_)) {
+            return (None, vec![]);
+        }
+        let mut file = None;
+        let out = self.files(room.account, now, |talks, accounts| {
+            let (added, step) = talks.add(accounts, &room.channel, &slot, name, now);
+            file = added;
+            step
+        });
+        (file, out)
+    }
+
+    /// How far the app is with a file. There is nothing to do about it but to draw.
+    pub fn fetching(&mut self, account: u64, file: u64, fetched: Fetched) {
+        if self.has(account) {
+            self.fetching.insert((account, file), fetched);
+        }
+    }
+
+    /// The app has a copy, from which it can read whenever a [`Chore::Read`] comes.
+    pub fn picked(&mut self, account: u64, file: u64, picked: Picked, now: Now) -> Vec<Do> {
+        self.fetching.remove(&(account, file));
+        self.files(account, now, |talks, accounts| {
+            talks.picked(accounts, file, picked, now)
+        })
+    }
+
+    pub fn lost(&mut self, account: u64, file: u64, lost: Lost, now: Now) -> Vec<Do> {
+        self.fetching.remove(&(account, file));
+        self.files(account, now, |talks, accounts| {
+            talks.lost(accounts, file, lost.why().into(), now)
+        })
+    }
+
+    /// If [`Going::can_retry`].
+    pub fn try_again(&mut self, account: u64, file: u64, now: Now) -> Vec<Do> {
+        self.files(account, now, |talks, accounts| {
+            talks.send_again(accounts, file, now)
+        })
+    }
+
+    /// Someone doesn't want this file in the message, whatever its state is.
+    pub fn take_out(&mut self, account: u64, file: u64, now: Now) -> Vec<Do> {
+        self.fetching.remove(&(account, file));
+        self.files(account, now, |talks, accounts| {
+            talks.remove(accounts, file, now)
+        })
+    }
+
+    /// What a [`Chore::Read`] found. Nothing if it can't be read any more.
+    pub fn read(&mut self, account: u64, read: &Read, bytes: Option<Bytes>, now: Now) -> Vec<Do> {
+        self.files(account, now, |talks, accounts| {
+            talks.read(accounts, read, bytes, now)
+        })
+    }
+
+    /// Loads a file of a message, or the small picture of it. [`Chore::Part`] brings the
+    /// bytes, under this number. There is none if the account is gone.
+    pub fn load(
+        &mut self,
+        account: u64,
+        file: &Id,
+        variant: Variant,
+        now: Now,
+    ) -> (Option<u64>, Vec<Do>) {
+        let mut load = None;
+        let out = self.files(account, now, |talks, accounts| {
+            let (number, step) = talks.load(accounts, file, variant, now);
+            load = Some(number);
+            step
+        });
+        (load, out)
+    }
+
+    /// The app is done with the last part, so the next one can come.
+    pub fn wrote(&mut self, account: u64, load: u64, now: Now) -> Vec<Do> {
+        self.files(account, now, |talks, accounts| {
+            talks.wrote(accounts, load, now)
+        })
+    }
+
+    /// Nobody wants the rest any more.
+    pub fn stop(&mut self, account: u64, load: u64) {
+        self.rooms.stop(account, load);
+    }
+
+    /// Whether anything is still being sent or loaded.
+    pub fn is_busy(&self) -> bool {
+        self.rooms.is_busy()
+    }
+
+    /// The system is about to stop the app. [`Hint::Rested`] says that everything is written
+    /// down.
+    pub fn pause(&mut self, now: Now) -> Vec<Do> {
+        let all = self.rooms.accounts();
+        self.resting = all.iter().copied().collect();
+        if all.is_empty() {
+            self.hints.push(Hint::Rested);
+        }
+        let mut out = vec![];
+        for account in all {
+            out.extend(self.files(account, now, |talks, accounts| talks.pause(accounts, now)));
+        }
+        out
+    }
+
+    /// The system lets the app go on after all.
+    pub fn go_on(&mut self, now: Now) -> Vec<Do> {
+        self.resting.clear();
+        let mut out = vec![];
+        for account in self.rooms.accounts() {
+            out.extend(self.files(account, now, |talks, accounts| talks.go_on(accounts, now)));
+        }
+        out
+    }
+
+    pub(crate) fn rested(&mut self, account: u64) {
+        if self.resting.remove(&account) && self.resting.is_empty() {
+            self.hints.push(Hint::Rested);
+        }
+    }
+
+    /// The hint for a button that saves this file.
+    pub(crate) fn saving(&self, account: u64, id: &Id) -> Option<Hint> {
+        let About::Here(about) = self.rooms.talks(account)?.file(id) else {
+            return None;
+        };
+        Some(Hint::Save {
+            account,
+            file: id.clone(),
+            name: clean(about.name.as_deref().unwrap_or_default()),
+            mime: about.mime.clone(),
+            size: about.size,
+        })
+    }
+
+    /// One file of a message on a screen of its own.
+    pub(crate) fn file(&self, account: u64, id: &Id, notice: Option<String>) -> View {
+        let talks = self.rooms.talks(account);
+        let about = talks.map_or(About::Gone, |talks| talks.file(id));
+        let file = File::new(id, about);
+        let more = match file.kind {
+            None | Some(Kind::Picture) => None,
+            Some(Kind::Pdf) => Some(OF_PDF),
+            Some(_) => Some(OF_OTHERS),
+        };
+        let text = more.map(|more| format!("{}\n\n{more}", file.detail));
+        let mut buttons = vec![];
+        if file.kind.is_some() {
+            let save = Action::SaveFile(account, id.clone());
+            buttons.push(Button::main(save, "Save"));
+        }
+        View {
+            shape: Shape {
+                title: file.name,
+                text: text.or(Some(file.detail).filter(|detail| !detail.is_empty())),
+                fields: vec![],
+                buttons,
+                goes_back: true,
+                is_list: false,
+                spot: None,
+                room: None,
+                picture: (file.kind == Some(Kind::Picture)).then(|| (account, id.clone())),
+            },
+            status: notice,
+            busy: false,
+            rows: vec![],
+        }
     }
 }
 
@@ -326,7 +500,7 @@ impl Page {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aulora_api::files::Pages;
+    use aulora_api::{attachments::Attachment, files::Pages};
 
     fn id() -> Id {
         Id::new("a1").unwrap()
@@ -350,68 +524,25 @@ mod tests {
     #[test]
     fn a_file_says_what_it_is_by_its_bytes_and_not_by_its_name() {
         let picture = attachment("Lake.png", "image/png");
-        let file = File::new(&id(), Known::There(&picture));
+        let file = File::new(&id(), About::Here(&picture));
         assert_eq!(file.kind, Some(Kind::Picture));
         assert_eq!(file.shape, Some((1280, 720)));
         assert_eq!(file.spoken(), "Lake.png, Picture, 2.4 MB");
         let photo = attachment("Lake.heic", "image/heic");
-        let file = File::new(&id(), Known::There(&photo));
+        let file = File::new(&id(), About::Here(&photo));
         assert_eq!(file.kind, Some(Kind::Picture));
         let program = attachment("Lake.png", "application/octet-stream");
-        let file = File::new(&id(), Known::There(&program));
+        let file = File::new(&id(), About::Here(&program));
         assert_eq!((file.kind, file.blurhash), (Some(Kind::Other), None));
     }
 
     #[test]
     fn a_file_that_is_not_there_can_not_be_opened() {
-        for known in [Known::Asked, Known::Gone] {
+        for known in [About::Unknown, About::Gone] {
             let file = File::new(&id(), known);
             assert_eq!(file.kind, None);
             assert_eq!(file.spoken(), file.name);
         }
-    }
-
-    #[test]
-    fn a_name_is_never_a_path_and_shows_its_true_ending() {
-        let names = [
-            ("../../etc/passwd", "etcpasswd"),
-            (".hidden", "hidden"),
-            ("bill\u{202e}fdp.exe", "billfdp.exe"),
-            ("a\nb\u{2028}c.txt", "a b c.txt"),
-            ("photo.jpg \u{2800}  \u{3000} .exe", "photo.jpg .exe"),
-            ("Größe 😀.txt", "Größe 😀.txt"),
-            ("..", NAMELESS),
-            ("", NAMELESS),
-        ];
-        for (name, cleaned) in names {
-            assert_eq!(clean(name), cleaned, "{name:?}");
-        }
-        let long = clean(&format!("{}.pdf", "ä".repeat(200)));
-        assert!(
-            long.len() <= LONGEST_NAME && long.ends_with("….pdf"),
-            "{long}"
-        );
-        let odd = clean(&"ä.".repeat(200));
-        assert!(odd.len() <= LONGEST_NAME, "{odd}");
-    }
-
-    #[test]
-    fn sizes_are_short() {
-        let sizes = [
-            (0, "0 bytes"),
-            (1, "1 byte"),
-            (999, "999 bytes"),
-            (1000, "1 kB"),
-            (1449, "1.4 kB"),
-            (999_499, "999 kB"),
-            (999_500, "1 MB"),
-            (25_000_000, "25 MB"),
-            (3_200_000_000, "3.2 GB"),
-        ];
-        for (bytes, text) in sizes {
-            assert_eq!(size(bytes), text);
-        }
-        assert!(size(u64::MAX).ends_with(" GB"));
     }
 
     #[test]
@@ -430,51 +561,38 @@ mod tests {
         assert_eq!(fit((100_000, 1), 300., 400., 48.), (300., 48.));
     }
 
-    #[test]
-    fn what_does_not_fit_is_said_and_the_rest_goes_in() {
-        let file = |name: &str, size| (name.to_owned(), size);
-        let picked = [
-            file("a", None),
-            file("film.mp4", Some(50)),
-            file("b", Some(5)),
-        ];
-        let taken = take(0, &picked, Some(10));
-        assert_eq!(taken.files, [0, 2]);
-        let problem = "“film.mp4” is too large. This server takes up to 10 bytes.";
-        assert_eq!(taken.problem.as_deref(), Some(problem));
-        let taken = take(MAX_ATTACHMENTS - 1, &picked, None);
-        assert_eq!(taken.files, [0]);
-        let problem = "A message takes up to 10 files.";
-        assert_eq!(taken.problem.as_deref(), Some(problem));
-        assert_eq!(take(0, &picked, None).problem, None);
+    fn on_its_way(going: Way, size: Option<u64>) -> Added {
+        Added {
+            file: 1,
+            name: "a.pdf".into(),
+            size,
+            going,
+        }
     }
 
     #[test]
     fn a_file_on_its_way_is_complete_only_when_the_server_says_so() {
-        let going = |state: State, have| {
-            let sent = (have, 2_000_000);
-            Going::new(
-                "a.pdf",
-                Stage::Sending {
-                    state: &state,
-                    sent,
-                },
-            )
+        let going = |going| Going::new(&on_its_way(going, Some(2_000_000)), Fetched::default());
+        let sending = |done, waits| {
+            let all = 2_000_000;
+            going(Way::Sending { done, all, waits })
         };
-        let half = going(State::Running, 1_000_000);
+        let half = sending(1_000_000, false);
         assert_eq!(half.spoken(), "a.pdf, Sending, 50% of 2 MB");
-        assert_eq!(going(State::Running, 2_000_000).done, Some(99));
-        assert_eq!(going(State::Done, 2_000_000).done, None);
-        assert!(going(State::Gone, 0).is_stuck);
-        assert!(!going(State::Waiting(5), 0).is_stuck);
-        let refused = going(State::Refused("The server is full.".into()), 0);
-        assert_eq!(refused.detail, "The server is full.");
+        assert_eq!(sending(0, true).detail, "Waiting, 0% of 2 MB");
+        assert_eq!(sending(2_000_000, false).done, Some(99));
+        let there = going(Way::There);
+        assert_eq!((there.done, there.detail.as_str()), (None, "2 MB"));
+        let failed = going(Way::Failed("The server is full.".into()));
+        assert_eq!(failed.detail, "The server is full.");
+        assert!(failed.is_stuck && failed.can_retry);
+        assert_ne!(look(&[half]), look(&[there]));
     }
 
     #[test]
     fn a_file_can_be_prepared_before_its_size_is_known() {
-        let going = |stage| Going::new("a.pdf", stage);
-        let preparing = |size, done| going(Stage::Preparing { size, done });
+        let preparing =
+            |size, done| Going::new(&on_its_way(Way::Preparing, None), Fetched { size, done });
         let early = preparing(None, None);
         assert_eq!(early.spoken(), "a.pdf, Preparing");
         assert!(!early.is_stuck);
@@ -484,7 +602,9 @@ mod tests {
         let fetched = preparing(Some(2000), Some(100));
         assert_eq!(fetched.detail, "Preparing, 99% of 2 kB");
         assert_eq!(fetched.done, Some(99));
-        assert!(going(Stage::Unreadable).is_stuck && going(Stage::Unreachable).is_stuck);
+        // Nobody has it, so it can only be chosen again.
+        let lost = on_its_way(Way::Failed(Lost::Unreadable.why().into()), None);
+        assert!(!Going::new(&lost, Fetched::default()).can_retry);
     }
 
     #[test]
