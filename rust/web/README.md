@@ -239,6 +239,23 @@ change of view (33 ms) and typing a letter (4 ms) stayed the same ([run
 The browser's own tables of letters serve the search. `url` has none for foreign letters in domain
 names, because the browser has written such a name in ASCII before the client sees it.
 
+## Browsers
+
+The client needs **Safari 16, Chrome or Edge 108, or Firefox 102**. [`boot.js`](crates/bundle/src/boot.js) looks before it
+loads anything, and says so in words. By MDN's compatibility data of 17 December 2026, these decide:
+
+| What | Safari | Chrome | Firefox |
+| --- | --- | --- | --- |
+| Wasm under a policy without `unsafe-eval` | 16 | 97 | 102 |
+| `AbortSignal.timeout` | 16 | 103, complete in 124 | 100 |
+| `dvh`, for the height of the page | 15.4 | 108 | 101 |
+| Web Locks, one tab at a time in the store | 15.4 | 69 | 96 |
+| `inert` | 15.5 | 102 | 112, but hidden views can't be reached before that either |
+| References in Wasm | 15.1 | 96 | 79 |
+
+Older ones than Safari 17, Chrome 114 and Firefox 125 draw tips below dialogs. CI runs only current engines, so nobody has
+tried the oldest ones.
+
 ## When the client fails
 
 A failure in the client's own code ends all of it, although the page still takes what people type. So the
