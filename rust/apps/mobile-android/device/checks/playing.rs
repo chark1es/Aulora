@@ -34,17 +34,16 @@ fn players(phone: &Phone) -> Outcome<Vec<Player>> {
     let user = user.ok_or_else(|| format!("Android doesn't know the app: {packages}"))?;
     let user = format!("u/pid:{user}/");
     let dump = phone.shell("dumpsys audio")?;
-    let own = dump.lines().filter(|line| {
-        line.contains("AudioPlaybackConfiguration piid:")
-            && line.contains("android.media.MediaPlayer")
-            && line.contains(&user)
-    });
-    let players = own.map(|line| {
-        let (_, rest) = line.split_once("piid:").unwrap_or_default();
-        Player {
+    let players = dump.lines().filter_map(|line| {
+        // Android 10 writes them in another way.
+        let new = line.split_once("AudioPlaybackConfiguration piid:");
+        let new = new.map(|(_, rest)| rest);
+        let rest = new.or_else(|| line.trim_start().strip_prefix("ID:"))?;
+        let is_own = rest.contains("android.media.MediaPlayer") && rest.contains(&user);
+        is_own.then(|| Player {
             id: rest.split(' ').next().unwrap_or_default().to_owned(),
-            is_started: line.contains("state:started"),
-        }
+            is_started: rest.contains("state:started"),
+        })
     });
     Ok(players.collect())
 }

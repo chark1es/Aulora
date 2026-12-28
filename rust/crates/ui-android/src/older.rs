@@ -33,6 +33,9 @@ pub fn hide_bars(env: &mut Env, window: &Window, hidden: bool) -> Result<()> {
         // Values of `WindowInsets.Type`: the status and the navigation bar.
         const BARS: jint = 0x1 | 0x2;
         const SHOW_FOR_A_MOMENT: jint = 2;
+        // It makes the window's content if there is none yet, as while a screen is created anew.
+        // Android would end the app over the next call otherwise.
+        window.get_decor_view(env)?;
         let bars = window.get_insets_controller(env)?;
         if bars.is_null() {
             return Ok(());

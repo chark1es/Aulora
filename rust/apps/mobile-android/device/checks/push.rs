@@ -67,8 +67,16 @@ fn is_woken(phone: &Phone) -> Outcome {
             "pm grant {APP} android.permission.POST_NOTIFICATIONS"
         ))?;
     }
-    // Whoever comes back may have allowed or installed something meanwhile.
+    // Whoever comes back may have allowed or installed something meanwhile. The app looks for that
+    // once it is in front again, so it has to have been away.
     phone.shell("input keyevent KEYCODE_HOME")?;
+    phone.until("the app behind the home screen", 20, || {
+        let all = phone.shell("dumpsys activity activities")?;
+        let own = format!("{APP} ");
+        let mut parts = all.split("packageName=");
+        let is_away = |part: &str| part.starts_with(&own) && part.contains("state=STOPPED");
+        Ok(parts.any(is_away).then_some(()))
+    })?;
     open(phone)?;
     let first = hears(phone, REGISTER, "")?;
     ensure!(
