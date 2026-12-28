@@ -1,6 +1,6 @@
 /* eslint-disable security/detect-non-literal-fs-filename -- Paths are an isolated temp fixture or this checkout, never request data. */
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -15,7 +15,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { readinessFixture, writeSnapshot } from "./snapshot-fixture.mjs";
+import { timestamp } from "../backup-plan.mjs";
+import { FREEZE, readinessFixture, writeSnapshot } from "./snapshot-fixture.mjs";
 
 const BRIDGE = fileURLToPath(new URL("../bridge.mjs", import.meta.url));
 const skip = process.platform === "win32";
@@ -28,6 +29,10 @@ const path = process.env.FAKE_STATE;
 const state = JSON.parse(fs.readFileSync(path, "utf8"));
 state.calls.push(command === "run" ? name : command + " " + name);
 let result = null;
+// Somebody unfreezes the server at this call, and freezes it again.
+if (state.refreeze?.at === (command === "run" ? name : command)) {
+  Object.assign(state.readiness.freeze, state.refreeze.to);
+}
 if (command === "export") {
   fs.copyFileSync(process.env.FAKE_SNAPSHOT, process.argv[process.argv.indexOf("--path") + 1]);
 } else if (command === "env") {
@@ -118,6 +123,7 @@ async function stack(run, { timeout = "30", ...changes } = {}) {
             AULORA_ENGINE_IMAGE: `engine@sha256:${"d".repeat(64)}`,
             BRIDGE_POLL_MS: "1",
             BRIDGE_DRAIN_TIMEOUT: timeout,
+            BACKUP_LOCK_WAIT: "0",
           },
         });
         child.stdout.on("data", (data) => {
@@ -463,6 +469,71 @@ test("a refused export leaves no private data behind", { skip }, async () => {
     },
     { readiness },
   );
+});
+
+test("an export belongs to one freeze from its beginning to its end", { skip }, async () => {
+  // The snapshot is always from FREEZE.
+  const cases = [
+    { begun: { id: "earlier", frozenAt: 1500 }, at: "export", to: FREEZE },
+    { begun: { ...FREEZE, frozenAt: 1500 }, at: "export", to: FREEZE },
+    { begun: FREEZE, at: "bridge:scanJobs", to: { id: "later", frozenAt: 3000 } },
+    { begun: FREEZE, at: "bridge:scanJobs", to: { id: null, phase: "open", frozenAt: null } },
+  ];
+  for (const { begun, at, to } of cases) {
+    const readiness = readinessFixture();
+    Object.assign(readiness.freeze, begun);
+    await stack(
+      async ({ bridge, directory }) => {
+        const result = await bridge("export");
+        assert.equal(result.status, 1, result.output);
+        assert.match(result.output, /unfrozen during the export/);
+        assert.deepEqual(readdirSync(join(directory, "backup", "bridge")), []);
+      },
+      { readiness, refreeze: { at, to } },
+    );
+  }
+});
+
+test("an export never touches the directory of another one", { skip }, async () => {
+  await stack(async ({ bridge, directory }) => {
+    const parent = join(directory, "backup", "bridge");
+    // Other exports have every second in which this one can begin.
+    const now = Date.now();
+    const others = Array.from({ length: 300 }, (_, second) => timestamp(now + second * 1000));
+    for (const other of others) {
+      mkdirSync(join(parent, other), { recursive: true });
+      writeFileSync(join(parent, other, "postgres.dump"), other);
+    }
+    const result = await bridge("export");
+    assert.equal(result.status, 1, result.output);
+    assert.match(result.output, /belongs to another export/);
+    assert.deepEqual(readdirSync(parent).sort(), others);
+    for (const other of others) {
+      assert.deepEqual(readdirSync(join(parent, other)), ["postgres.dump"]);
+      assert.equal(readFileSync(join(parent, other, "postgres.dump"), "utf8"), other);
+    }
+  });
+});
+
+test("an export waits for the lock that backups take", {
+  skip: skip || spawnSync("flock", ["--version"]).error !== undefined,
+}, async () => {
+  await stack(async ({ bridge, directory }) => {
+    const volume = join(directory, "backup");
+    mkdirSync(volume);
+    const backup = spawn("flock", [volume, "sh", "-c", "echo locked; cat"]);
+    const ended = new Promise((resolve) => backup.on("close", resolve));
+    await new Promise((resolve) => backup.stdout.once("data", resolve));
+    const early = await bridge("export");
+    assert.equal(early.status, 1, early.output);
+    assert.match(early.output, /waiting for a backup or an export/);
+    assert.match(early.output, /ERROR: another backup or export is still running/);
+    assert.deepEqual(readdirSync(join(volume, "bridge")), []);
+    backup.stdin.end();
+    await ended;
+    const result = await bridge("export");
+    assert.equal(result.status, 0, result.output);
+  });
 });
 
 test("gate sets and clears the minimum client version", { skip }, async () => {
