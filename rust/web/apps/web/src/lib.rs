@@ -66,6 +66,18 @@ fn facts() -> Facts {
         powers,
         transcribes: aulora_web_meetings::transcribes,
         reads: aulora_web_meetings::reads,
+        floats: || {
+            let about = workspace().about();
+            about.with(|about| about.as_ref().is_none_or(|about| about.pip_video_enabled))
+        },
+        lowers: || {
+            let about = workspace().about();
+            about.with(|about| {
+                about
+                    .as_ref()
+                    .is_none_or(|about| about.video_reduction_enabled)
+            })
+        },
         text: |id| aulora_web_meetings::along(id, parts::TEXT),
     }
 }

@@ -4,11 +4,11 @@ use jni::{
     Env,
     errors::Result,
     objects::JClass,
-    sys::{jint, jlong},
+    sys::{jboolean, jint, jlong},
 };
 
 use crate::{
-    android::{RowHolder, ViewGroup, ViewHolder},
+    android::{MotionEvent, RowHolder, ViewGroup, ViewHolder},
     diagnostics, host,
     widgets::empty_row,
 };
@@ -118,4 +118,19 @@ pub fn on_scrolled<'local>(
         Some((_, shown)) => shown.scrolled(env),
         None => Ok(()),
     }
+}
+
+pub fn on_intercept_touch_event<'local>(
+    env: &mut Env<'local>,
+    _: JClass<'local>,
+    id: jlong,
+    screen: jint,
+    touch: MotionEvent<'local>,
+) -> Result<jboolean> {
+    let Some((host, shown)) = host::current(id, screen) else {
+        return Ok(false);
+    };
+    let place = (touch.get_x(env)?, touch.get_y(env)?);
+    let action = touch.get_action_masked(env)?;
+    shown.touched(env, &host, action, place)
 }

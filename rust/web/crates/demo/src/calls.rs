@@ -44,6 +44,8 @@ thread_local! {
     static TOLD: RefCell<Option<Told>> = const { RefCell::new(None) };
     /// What the reader may do about others.
     static MODERATES: Cell<Powers> = const { Cell::new(Powers { silences: false, removes: false }) };
+    /// Whether the workspace allows a small window, and a camera that is made smaller.
+    static ALLOWS: Cell<Option<RwSignal<(bool, bool)>>> = const { Cell::new(None) };
     /// Whether the workspace wants calls.
     static SWITCHED_ON: Cell<bool> = const { Cell::new(true) };
 }
@@ -295,8 +297,11 @@ pub fn begin(shell: Shell) {
         powers: |_, _| MODERATES.get(),
         transcribes: || true,
         reads: || true,
+        floats: || ALLOWS.get().is_none_or(|allows| allows.get().0),
+        lowers: || ALLOWS.get().is_none_or(|allows| allows.get().1),
         text: |id| view! { <p>{format!("What is said in {id}")}</p> }.into_any(),
     };
+    ALLOWS.set(Some(RwSignal::new((true, true))));
     aulora_web_calls::begin(shell, facts, ENGINE, VOICE, COVER);
 }
 
@@ -342,6 +347,14 @@ pub fn calls_switched(on: bool) {
 #[wasm_bindgen]
 pub fn voice_is(what: String) {
     VOICE_IS.set(what);
+}
+
+/// Turns off what a workspace can turn off in an emergency.
+#[wasm_bindgen]
+pub fn calls_allowed(floats: bool, lowers: bool) {
+    if let Some(allows) = ALLOWS.get() {
+        allows.set((floats, lowers));
+    }
 }
 
 /// The same for the part that covers a room.

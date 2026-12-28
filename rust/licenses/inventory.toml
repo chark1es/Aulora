@@ -1,7 +1,7 @@
 # Registry records are locked checksums and published license expressions.
 # policy-checked denotes expression review against deny.toml, not a source audit.
 # Notice paths are relative to each exact Cargo package.
-assets_sha256 = "7d35bf258578b6a08d5472fe0a71a8c838c88cdea2afbfdee892092b58583968"
+assets_sha256 = "397da85e09d40b302f032bf7f0857ca5e48ca3203b3302835b0f1ef04dceb9ea"
 crates = [
   { name = "accesskit", version = "0.24.1", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "d3b7f7f85a7e5f68090000ed7622545829afd484d210358702ae4cb97dd0c320", license = "MIT OR Apache-2.0", notices = "Cargo.toml and upstream license text", obligations = "Retain license and attribution", review = "policy-checked" },
   { name = "accesskit_atspi_common", version = "0.19.1", source = "registry+https://github.com/rust-lang/crates.io-index", checksum = "023da0e5097f46df7092d5280b02efb9bbf8d93298daeced42652463e357d636", license = "MIT OR Apache-2.0", notices = "Cargo.toml and upstream license text", obligations = "Retain license and attribution", review = "policy-checked" },
@@ -883,7 +883,7 @@ review = "reviewed"
 
 [[component]]
 name = "Ember Loam"
-source = "mockups/rust-app/01-ember-loam.html and 01g-ember-loam.html (feature, waveform, headphones and hangup icons), plus the original copy icon in crates/ui-gpui/assets/copy.svg"
+source = "mockups/rust-app/01-ember-loam.html and 01g-ember-loam.html (feature, waveform, headphones and hangup icons), plus the original icons copy.svg, bell-off.svg and mic-off.svg in crates/ui-gpui/assets"
 version = "SVG set pinned by assets_sha256"
 license = "PolyForm-Noncommercial-1.0.0 OR LicenseRef-Aulora-Commercial"
 notices = "LICENSE and COMMERCIAL.md"

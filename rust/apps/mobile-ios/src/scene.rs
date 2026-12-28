@@ -1,26 +1,29 @@
 //! The delegates that iOS talks to, and the window with everything that is open in it.
 use std::cell::RefCell;
 
+use aulora_screens::calling::Ringing;
 use aulora_screens::view::{Action, Open, Typed, View};
 use aulora_ui_uikit::callback::action;
 use aulora_ui_uikit::deck::{Deck, Stack};
 use aulora_ui_uikit::theme::{color, letter};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol};
-use objc2::{ClassType, MainThreadMarker, MainThreadOnly, define_class};
-use objc2_foundation::{NSArray, NSData, NSError, NSPoint, NSRect, NSSize, ns_string};
+use objc2::{ClassType, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2_foundation::{NSArray, NSData, NSError, NSPoint, NSRect, NSSet, NSSize, ns_string};
 use objc2_ui_kit::{
     NSLayoutConstraint, NSObjectUIAccessibility, UIApplication, UIApplicationDelegate, UIButton,
-    UIButtonConfiguration, UIPopoverArrowDirection, UIResponder, UIScene, UISceneConnectionOptions,
-    UISceneDelegate, UISceneSession, UIView, UIViewController, UIWindow, UIWindowScene,
-    UIWindowSceneDelegate,
+    UIButtonConfiguration, UIOpenURLContext, UIPopoverArrowDirection, UIResponder, UIScene,
+    UISceneConnectionOptions, UISceneDelegate, UISceneSession, UIView, UIViewController, UIWindow,
+    UIWindowScene, UIWindowSceneDelegate,
 };
 
 use crate::app;
 use crate::call::CallScreen;
 use crate::form::Form;
 use crate::notices;
+use crate::ring::Card;
 use crate::screen::{self, Place};
+use crate::sound::Bell;
 use crate::talk::Talk;
 
 define_class!(
@@ -61,11 +64,24 @@ define_class!(
 
     unsafe impl UISceneDelegate for SceneDelegate {
         #[unsafe(method(scene:willConnectToSession:options:))]
-        fn connect(&self, scene: &UIScene, _: &UISceneSession, _: &UISceneConnectionOptions) {
+        fn connect(&self, scene: &UIScene, _: &UISceneSession, how: &UISceneConnectionOptions) {
             if let Some(scene) = scene.downcast_ref::<UIWindowScene>() {
                 let mtm = self.mtm();
                 app::start(mtm).connect(scene, mtm);
+                // A link that started the app comes only here. Apple says that this is never
+                // null, and without a link it is. The binding believes Apple, and ends the app.
+                // SAFETY: the property's own type, with room for null.
+                let links: Option<Retained<NSSet<UIOpenURLContext>>> =
+                    unsafe { msg_send![how, URLContexts] };
+                if let Some(links) = links {
+                    follow(&links);
+                }
             }
+        }
+
+        #[unsafe(method(scene:openURLContexts:))]
+        fn opened(&self, _: &UIScene, links: &NSSet<UIOpenURLContext>) {
+            follow(links);
         }
 
         #[unsafe(method(sceneDidDisconnect:))]
@@ -93,6 +109,16 @@ define_class!(
     unsafe impl UIWindowSceneDelegate for SceneDelegate {}
 );
 
+/// Any app can open any link with this app's scheme. The client decides what it means.
+fn follow(links: &NSSet<UIOpenURLContext>) {
+    // iOS opens one at a time.
+    let link = links.allObjects().firstObject();
+    let address = link.and_then(|link| link.URL().absoluteString());
+    if let Some(address) = address {
+        app::opened(address.to_string());
+    }
+}
+
 /// Info.plist names the second one.
 pub fn register() {
     let _ = SceneDelegate::class();
@@ -108,6 +134,9 @@ pub struct Window {
     deck: Retained<Deck>,
     /// What the line above everything says, with the account of its call.
     line: RefCell<Option<(u64, String)>>,
+    /// The call that rings, over everything, and its sound.
+    card: RefCell<Option<Card>>,
+    bell: RefCell<Option<Bell>>,
 }
 
 impl Window {
@@ -123,6 +152,8 @@ impl Window {
             window,
             deck,
             line: RefCell::new(None),
+            card: RefCell::new(None),
+            bell: RefCell::new(None),
         }
     }
 
@@ -245,10 +276,34 @@ impl Window {
         self.deck.set_bar(bar.as_deref());
     }
 
-    /// Whether the call's own screen is in front.
-    pub fn shows_call(&self) -> bool {
-        let top = self.deck.front().and_then(|stack| stack.screens().pop());
-        top.is_some_and(|top| top.downcast_ref::<CallScreen>().is_some())
+    /// Shows the call that rings over everything else, or takes it away.
+    pub fn show_ringing(&self, ringing: Option<&Ringing>) {
+        let is_loud = ringing.is_some_and(|ringing| ringing.makes_sound);
+        if is_loud != self.bell.borrow().is_some() {
+            // The old one ends first.
+            drop(self.bell.take());
+            self.bell.replace(is_loud.then(Bell::ring));
+        }
+        let old = self.card.take();
+        let card = match (old, ringing) {
+            (Some(old), Some(ringing)) if old.shows(ringing) => {
+                old.paint();
+                Some(old)
+            }
+            (old, ringing) => {
+                if let Some(old) = old {
+                    old.close();
+                }
+                ringing.map(|ringing| Card::new(ringing, &self.window))
+            }
+        };
+        self.card.replace(card);
+    }
+
+    /// The call's own screen, if it is in front.
+    pub fn call(&self) -> Option<Retained<CallScreen>> {
+        let top = self.deck.front()?.screens().pop()?;
+        top.downcast::<CallScreen>().ok()
     }
 
     /// Shows a sheet that iOS has made over everything else.

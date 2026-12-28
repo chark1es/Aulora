@@ -23,6 +23,7 @@ mod tells;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use drive::told;
 use edit::Editor;
 pub use engines::{WORKER, WorkerHealth, document_worker, examine_workers};
 pub(crate) use grants::{
@@ -38,7 +39,7 @@ use crate::{
         storage::{Fault, Storage},
     },
 };
-use aulora_api::{Code, Id, documents::TextKind, files as api};
+use aulora_api::{Code, Failure, Id, documents::TextKind, files as api};
 use aulora_crypto::{Context, Keyring};
 use aulora_files::{Clock, Files, KeyProvider, ObjectStore, Policy, StoreError};
 use sqlx::PgPool;
@@ -53,15 +54,21 @@ use zeroize::Zeroizing;
 /// The largest file with a history. All of it is in memory while it is checked, sealed
 /// or edited.
 const MAX_FILE: usize = 100 * 1024 * 1024;
-/// How many changes may hold a whole file in memory at once, sealed and plain.
+/// How many changes may hold a whole file in memory at once, sealed and plain, and how many of
+/// them one person has.
 const AT_ONCE: usize = 4;
+const AT_ONCE_EACH: usize = 2;
 /// And how many downloads run at once. Each has a part of about a megabyte in memory. A slow
-/// reader keeps its place, so changes don't wait here.
+/// reader keeps its place, so changes don't wait here, and nobody takes all of them.
 const DOWNLOADS: usize = 16;
+const DOWNLOADS_EACH: usize = 4;
 /// How much of what files hold is kept in memory, for the parts of a view that a client
 /// asks for next, and how long.
 const VIEWS: usize = 128 * 1024 * 1024;
 const VIEW_MS: i64 = 5 * 60 * 1000;
+/// So many versions that can't be shown are remembered too, so that nobody has an engine fail at
+/// the same one again and again.
+const UNVIEWED: usize = 1_000;
 /// How long a request waits for its place.
 const PATIENCE: Duration = Duration::from_secs(30);
 
@@ -88,6 +95,11 @@ pub fn module() -> Module {
             1313,
             "edits of google documents",
             include_str!("../../migrations/1313_google_edits.sql"),
+        )
+        .migration(
+            1314,
+            "entries of file notices",
+            include_str!("../../migrations/1314_file_notice_entries.sql"),
         )
         // The bytes of versions and what Drive's sync remembers are sealed with the
         // log's own keys. Those are sealed here, so nothing else has to change.
@@ -136,11 +148,13 @@ pub(crate) struct Cache {
     google: OnceLock<Arc<aulora_google_drive::GoogleDrive>>,
     grants: OnceLock<Arc<dyn Grants>>,
     editors: OnceLock<Vec<Arc<dyn Editor>>>,
-    changes: OnceLock<Arc<Semaphore>>,
-    downloads: OnceLock<Arc<Semaphore>>,
+    changes: OnceLock<Seats>,
+    downloads: OnceLock<Seats>,
     /// What is being done to a file right now, by name.
     turns: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
     views: Mutex<VecDeque<Seen>>,
+    /// Why a version can't be shown, and until when that is remembered.
+    unviewed: Mutex<VecDeque<(View, i64, Failure)>>,
     /// Google documents as somebody saw them.
     docs: Mutex<VecDeque<live::KeptDoc>>,
     windows: Mutex<VecDeque<live::KeptWindow>>,
@@ -175,11 +189,13 @@ impl Cache {
         self.grants.get()
     }
     /// A place among the changes that hold a whole file.
-    async fn room(&self) -> Result<OwnedSemaphorePermit> {
-        place(&self.changes, AT_ONCE).await
+    async fn room(&self, user: &Id) -> Result<Seat> {
+        let seats = || Seats::new(AT_ONCE, AT_ONCE_EACH);
+        self.changes.get_or_init(seats).take(user).await
     }
-    async fn download(&self) -> Result<OwnedSemaphorePermit> {
-        place(&self.downloads, DOWNLOADS).await
+    async fn download(&self, user: &Id) -> Result<Seat> {
+        let seats = || Seats::new(DOWNLOADS, DOWNLOADS_EACH);
+        self.downloads.get_or_init(seats).take(user).await
     }
 
     /// Waits until nobody else in this process does the same.
@@ -198,12 +214,33 @@ impl Cache {
         turn.map_err(|_| busy())
     }
 
-    /// What a version holds, if it was viewed a moment ago. The caller checks access.
-    fn viewed(&self, view: &View, now: i64) -> Option<Arc<Vec<Vec<u8>>>> {
+    /// What a version holds, if it was viewed a moment ago, or why that didn't work. The caller
+    /// checks access.
+    fn viewed(&self, view: &View, now: i64) -> Result<Option<Arc<Vec<Vec<u8>>>>> {
+        let mut unviewed = hold(&self.unviewed);
+        unviewed.retain(|(_, until, _)| *until > now);
+        if let Some((.., why)) = unviewed.iter().find(|(own, ..)| own == view) {
+            return Err(Error::Failure(why.clone()));
+        }
+        drop(unviewed);
         let mut views = hold(&self.views);
         views.retain(|seen| seen.until > now);
         let found = views.iter().find(|seen| seen.view == *view);
-        found.map(|seen| seen.parts.clone())
+        Ok(found.map(|seen| seen.parts.clone()))
+    }
+
+    /// Remembers a refusal that is the file's own. Another moment can bring anything else.
+    fn unviewed(&self, view: View, now: i64, why: Error) -> Error {
+        if let Error::Failure(failure) = &why
+            && failure.code == Code::Invalid
+        {
+            let mut unviewed = hold(&self.unviewed);
+            unviewed.push_back((view, now + VIEW_MS, failure.clone()));
+            if unviewed.len() > UNVIEWED {
+                unviewed.pop_front();
+            }
+        }
+        why
     }
 
     fn view(&self, view: View, now: i64, parts: Vec<Vec<u8>>) -> Arc<Vec<Vec<u8>>> {
@@ -223,11 +260,52 @@ impl Cache {
     }
 }
 
-async fn place(among: &OnceLock<Arc<Semaphore>>, most: usize) -> Result<OwnedSemaphorePermit> {
-    let places = among.get_or_init(|| Arc::new(Semaphore::new(most)));
-    match tokio::time::timeout(PATIENCE, places.clone().acquire_owned()).await {
-        Ok(place) => Ok(place.map_err(anyhow::Error::from)?),
-        Err(_) => Err(busy()),
+/// Places for what costs the server much. One person never has all of them, so that somebody who
+/// is slow, or means harm, doesn't stand in everybody's way.
+struct Seats {
+    all: Arc<Semaphore>,
+    each: usize,
+    own: Mutex<HashMap<Id, Weak<Semaphore>>>,
+}
+
+/// It is free again when this goes.
+struct Seat {
+    _own: OwnedSemaphorePermit,
+    _all: OwnedSemaphorePermit,
+}
+
+impl Seats {
+    fn new(all: usize, each: usize) -> Self {
+        Self {
+            all: Arc::new(Semaphore::new(all)),
+            each,
+            own: Mutex::default(),
+        }
+    }
+
+    fn of(&self, user: &Id) -> Arc<Semaphore> {
+        let mut own = hold(&self.own);
+        own.retain(|_, seats| seats.strong_count() > 0);
+        let known = own.get(user).and_then(Weak::upgrade);
+        known.unwrap_or_else(|| {
+            let seats = Arc::new(Semaphore::new(self.each));
+            own.insert(user.clone(), Arc::downgrade(&seats));
+            seats
+        })
+    }
+
+    async fn take(&self, user: &Id) -> Result<Seat> {
+        let wait = async {
+            // One's own first, so that nobody waits with a place of everybody's in hand.
+            let own = self.of(user).acquire_owned().await;
+            let all = self.all.clone().acquire_owned().await;
+            Ok::<_, Error>(Seat {
+                _own: own.map_err(anyhow::Error::from)?,
+                _all: all.map_err(anyhow::Error::from)?,
+            })
+        };
+        let seat = tokio::time::timeout(PATIENCE, wait).await;
+        seat.map_err(|_| busy())?
     }
 }
 

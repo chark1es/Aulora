@@ -179,7 +179,8 @@ impl Small {
 
     /// While a click is handled, or when the browser asks for it.
     fn begin(self, by_itself: bool) {
-        if self.is_open.get_untracked() {
+        // The browser can still ask for it where the workspace has turned it off.
+        if self.is_open.get_untracked() || !untrack(|| (self.desk.facts.floats)()) {
             return;
         }
         self.by_itself.set_value(by_itself);
@@ -489,20 +490,28 @@ pub fn small() -> AnyView {
             small.end();
         }
     });
+    let floats = Memo::new(move |_| (desk.facts.floats)());
+    on_change(move || {
+        if !floats.get() {
+            small.end();
+        }
+    });
     let handlers = StoredValue::new_local(register(small));
     on_cleanup(move || {
         handlers.with_value(|handlers| unregister(handlers));
         small.end();
     });
     view! {
-        <button
-            class="button"
-            type="button"
-            aria-pressed=move || small.is_open.get().to_string()
-            on:click=move |_| if small.is_open.get_untracked() { small.end() } else { small.begin(false) }
-        >
-            "Small window"
-        </button>
+        <Show when=move || floats.get()>
+            <button
+                class="button"
+                type="button"
+                aria-pressed=move || small.is_open.get().to_string()
+                on:click=move |_| if small.is_open.get_untracked() { small.end() } else { small.begin(false) }
+            >
+                "Small window"
+            </button>
+        </Show>
     }
     .into_any()
 }

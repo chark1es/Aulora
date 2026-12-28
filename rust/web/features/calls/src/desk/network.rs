@@ -17,6 +17,16 @@ impl Desk {
         let Some((Some(Link::Up), films)) = state else {
             return;
         };
+        if !untrack(|| (self.facts.lowers)()) {
+            // A camera that is off by this waits for its owner, who still reads why.
+            let is_lowered = self.network.with_value(Network::is_lowered);
+            if is_lowered && self.saving.get_untracked() != Some(Step::Off) {
+                self.network.set_value(Network::default());
+                self.each(|line| line.lower(false));
+                self.saving.set(None);
+            }
+            return;
+        }
         let is_poor = untrack(|| {
             self.weak
                 .with(|weak| weak.keys().any(|who| self.is_me(who)))

@@ -4,7 +4,7 @@ use crate::{
     desk::{Desk, can_share, on_change},
     text,
 };
-use aulora_client_calls::{Link, Notice, Session, Target, scribe::Scribing};
+use aulora_client_calls::{Link, Notice, Session, Target, UNRUNG, scribe::Scribing};
 use aulora_web_call::Trouble;
 use aulora_web_shell::{Part, Route};
 use aulora_web_ui::Show;
@@ -264,6 +264,9 @@ fn present(desk: Desk, small: Part) -> AnyView {
             }
         })}</div>
         <div role="status">
+            <Show when=move || is(|session| session.call().is_some_and(|call| call.unrung))>
+                <p class="notice">{UNRUNG}</p>
+            </Show>
             // Said once and not every second.
             <Show when=move || alone().is_some()>
                 <p class="notice">

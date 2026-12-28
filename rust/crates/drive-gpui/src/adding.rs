@@ -9,7 +9,7 @@ use aulora_api::{
 };
 use aulora_client_files::making;
 use aulora_conversation::Picked;
-use aulora_drive::{Doing, Finding, Source, Take, Telling};
+use aulora_drive::{Ask, Doing, Finding, Source, Take, Telling};
 use aulora_local_files::{disk, folder};
 use aulora_ui_gpui::kit::{self, Kind};
 use gpui::{Context, Div, FocusHandle, Role, SharedString, Stateful, Window, div, prelude::*};
@@ -75,8 +75,8 @@ pub struct Batch {
 /// What becomes of them.
 pub enum Goal {
     New(FilePlace, Vec<Person>),
-    /// A new version of this file.
-    Over(Id),
+    /// A new version of this file, over the one that somebody saw.
+    Over(Id, i64),
 }
 
 /// Files that somebody chose. None of them leaves before every question is answered.
@@ -134,48 +134,50 @@ impl Adding {
         act: fn(&mut V, Option<Take>, &mut Window, &mut Context<V>),
     ) -> Option<Stateful<Div>> {
         let ask = self.telling.ask()?;
-        let words = match &ask.name {
-            Some(name) => format!("{name}: {}", ask.text),
-            None => ask.text.clone(),
-        };
-        let answer = |(take, words): (Option<Take>, &'static str)| {
-            let name = match take {
-                Some(Take::Clean) => "ask.clean",
-                Some(Take::AsItIs) => "ask.as-it-is",
-                Some(Take::Leave) => "ask.leave",
-                None => "ask.cancel",
-            };
-            kit::button(colors, id(name), words, Kind::Other, true)
-                .on_click(cx.listener(move |this, _, w, cx| act(this, take, w, cx)))
-        };
-        let answers = ask.answers.map(|(take, words)| (Some(take), words));
-        let own = id("ask");
-        Some(
-            div()
-                .id(own.clone())
-                .accessibility_id(own)
-                .role(Role::Group)
-                .aria_label("Question about the files")
-                .track_focus(focus)
-                .flex()
-                .flex_col()
-                .flex_none()
-                .gap_2()
-                .mx_4()
-                .my_2()
-                .p_3()
-                .rounded(kit::space(1))
-                .bg(kit::color(colors.surface_2))
-                .child(kit::status(colors, id("ask.words"), words, true))
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_2()
-                        .children(answers.map(answer)),
-                ),
-        )
+        Some(question(&ask, colors, id, focus, cx, act))
     }
+}
+
+/// A question with its two answers. `act` hears `None` if somebody goes away from it.
+pub fn question<V: 'static>(
+    ask: &Ask,
+    colors: &'static aulora_tokens::Palette,
+    id: impl Fn(&str) -> SharedString,
+    focus: &FocusHandle,
+    cx: &Context<V>,
+    act: fn(&mut V, Option<Take>, &mut Window, &mut Context<V>),
+) -> Stateful<Div> {
+    let words = match &ask.name {
+        Some(name) => format!("{name}: {}", ask.text),
+        None => ask.text.clone(),
+    };
+    let answers = ask.answers.map(|(take, words)| {
+        let name = match take {
+            Take::Clean => "ask.clean",
+            Take::AsItIs => "ask.as-it-is",
+            Take::Leave => "ask.leave",
+        };
+        kit::button(colors, id(name), words, Kind::Other, true)
+            .on_click(cx.listener(move |this, _, w, cx| act(this, Some(take), w, cx)))
+    });
+    let own = id("ask");
+    div()
+        .id(own.clone())
+        .accessibility_id(own)
+        .role(Role::Group)
+        .aria_label("Question about the files")
+        .track_focus(focus)
+        .flex()
+        .flex_col()
+        .flex_none()
+        .gap_2()
+        .mx_4()
+        .my_2()
+        .p_3()
+        .rounded(kit::space(1))
+        .bg(kit::color(colors.surface_2))
+        .child(kit::status(colors, id("ask.words"), words, true))
+        .child(div().flex().flex_wrap().gap_2().children(answers))
 }
 
 fn source(picked: Picked) -> Source {

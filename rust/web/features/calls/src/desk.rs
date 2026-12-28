@@ -89,6 +89,11 @@ pub struct Facts {
     pub transcribes: fn() -> bool,
     /// Whether this person may read them.
     pub reads: fn() -> bool,
+    /// Whether the workspace allows a small window, and whether it allows a camera to be made
+    /// smaller or turned off for somebody with a poor connection. Both are for emergencies,
+    /// and hold during a call too.
+    pub floats: fn() -> bool,
+    pub lowers: fn() -> bool,
     /// Draws what is being said, by the ID of the transcript.
     pub text: fn(Id) -> AnyView,
 }

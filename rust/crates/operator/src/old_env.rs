@@ -174,7 +174,7 @@ fn pairs(old: &EnvFile) -> Vec<(&'static str, &'static str)> {
             OLDEST_KEY => check::root_key(old) == Some(OLDEST_KEY),
             "BACKUP_HOUR_UTC" => within(name, 0..=23),
             "BACKUP_RETENTION" => within(name, 1..=3650),
-            "AULORA_AUTO_UPDATE" => true,
+            "AULORA_AUTO_UPDATE" | "AULORA_UPDATE_CHANNEL" => true,
             "TRANSCRIBER_URL" | "TRANSCRIBER_TOKEN" => transcriber,
             push_relay::URL => pushed_from_afar,
             push_relay::TOKEN => pushed_from_afar || apple || google,
@@ -375,13 +375,6 @@ fn remarks(old: &EnvFile, new: &EnvFile) -> Vec<String> {
     }
     if old.get("AULORA_ENCRYPTION_ENABLED") == Some("false") {
         remarks.push("the old server stored content unencrypted. This one always encrypts".into());
-    }
-    if old.get("AULORA_UPDATE_CHANNEL") == Some("beta") {
-        remarks.push(
-            "the old server was offered unfinished versions too. This one is offered only \
-             finished ones"
-                .into(),
-        );
     }
     for (names, why) in GONE {
         let set: Vec<_> = names.iter().copied().filter(|name| has(name)).collect();

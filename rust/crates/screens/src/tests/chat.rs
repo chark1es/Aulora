@@ -1,12 +1,21 @@
 //! Conversations, with a store in memory that answers at once.
 
 mod alerts;
+mod arriving;
+mod board;
 mod calling;
+mod camera;
 mod channels;
 mod files;
+mod flood;
+mod lists;
+mod notes;
 mod own;
 mod people;
 mod reacting;
+mod reading;
+mod review;
+mod searching;
 mod sharing;
 
 use aulora_api::{
@@ -403,10 +412,14 @@ fn a_word_is_found_and_its_message_opened() {
     assert_eq!(body["messages"], json!(["m2", "m1"]));
     let (ticket, found) = (*ticket, json!([message(1, "theo"), message(2, "mira")]));
     phone.call(|client, now| client.handle(reply(ticket, 200, found), now));
-    let rows = view(&mut phone.client).rows;
-    assert_eq!(rows.len(), 2);
+    let mut rows = view(&mut phone.client).rows;
+    assert_eq!(rows.len(), 3);
+    assert_eq!((&*rows[0].title, rows[0].is_heading), ("Messages", true));
+    rows.remove(0);
     assert_eq!(rows[0].title, "You · general");
     assert_eq!((&*rows[1].detail, rows[1].at), ("text 1", Some(600_000)));
+    let marks = rows[1].marks.iter().map(|mark| (mark.from, mark.to));
+    assert_eq!(marks.collect::<Vec<_>>(), [(0, 4)]);
 
     // The channel was closed a moment ago, so its stream is still there.
     phone.client.hints();
@@ -415,7 +428,7 @@ fn a_word_is_found_and_its_message_opened() {
     assert_eq!(view(&mut phone.client).shape.room, Some(room.clone()));
     assert_eq!(phone.client.hints(), [Hint::Show(room, 1)]);
     phone.act(&Action::Back);
-    assert_eq!(view(&mut phone.client).rows.len(), 2);
+    assert_eq!(view(&mut phone.client).rows.len(), 3);
     phone.act(&Action::Back);
     assert!(phone.client.finding.is_empty() && phone.client.ahead.is_empty());
 }
@@ -448,6 +461,15 @@ fn the_index_is_filled_only_with_what_the_phone_can_spare() {
     phone.pass(SETTLE - 1);
     assert!(!reads(&mut phone));
     phone.pass(1);
+    // First it asks what is new. An older server doesn't know that question.
+    let ticket = {
+        let asked = sent(&phone.out);
+        let mut asked = asked.iter();
+        let asked = asked.find(|(_, path, _)| *path == "/v2/query/chat.heads");
+        asked.expect("the server is asked what is new").0
+    };
+    let refused = json!({"code": "not_found", "message": "Not here.", "retryAfterMs": null});
+    phone.call(|client, now| client.handle(reply(ticket, 404, refused), now));
     assert!(reads(&mut phone));
 
     // In the background nothing goes on, and nothing begins.
@@ -545,6 +567,47 @@ fn a_link_can_be_opened_from_the_list_too() {
 }
 
 #[test]
+fn a_channel_that_a_message_names_can_be_opened() {
+    let mut phone = Phone::new();
+    let channels = ["general", "plans"].map(|name| {
+        let mut channel = channel(name, "text", 0);
+        channel["permissions"] = json!(Permissions::ALL);
+        channel
+    });
+    phone.may(&[], &channels);
+    phone.act(&Action::OpenChannel(phone.account, id("general")));
+    let naming = Message {
+        body: Some("See #plans and #general".into()),
+        mentions: Mentions {
+            // Nobody here knows the last one.
+            channels: vec![id("plans"), id("general"), id("secret")],
+            ..Mentions::default()
+        },
+        ..message(1, "theo")
+    };
+    let window = Window {
+        messages: vec![naming],
+        older: false,
+        newer: false,
+    };
+    let data = serde_json::to_value(ChannelSnapshot { window, read: 0 }).unwrap();
+    phone.hear(snapshot("chat:general", data));
+    phone.does("m1", Does::Choose);
+    let rows = view(&mut phone.client).rows;
+    let opens = rows.iter().filter(|row| row.title.starts_with("Open #"));
+    let opens: Vec<_> = opens.collect();
+    assert_eq!(opens.len(), 1);
+    assert_eq!(opens[0].title, "Open #plans");
+    phone.act(&opens[0].tap.as_ref().unwrap().0);
+    let room = view(&mut phone.client).shape.room.unwrap();
+    assert_eq!(room.channel, id("plans"));
+    // The way back leads to the message, and not to its menu.
+    phone.act(&Action::Back);
+    let room = view(&mut phone.client).shape.room;
+    assert_eq!(room, Some(phone.room()));
+}
+
+#[test]
 fn only_what_someone_sees_counts_as_read() {
     let mut phone = Phone::with(vec![message(1, "theo"), message(2, "theo")]);
     let room = phone.room();
@@ -604,7 +667,7 @@ fn words_for_a_conversation_that_is_gone_can_be_copied() {
         },
     });
     let shown = view(&mut phone.client);
-    assert_eq!(shown.shape.title, "Not sent");
+    assert_eq!(shown.shape.title, "What you wrote");
     assert!(shown.shape.text.unwrap().ends_with("a thought"));
     phone.act(&Action::CopyRescued);
     assert_eq!(phone.client.hints(), [Hint::Copy("a thought".into())]);

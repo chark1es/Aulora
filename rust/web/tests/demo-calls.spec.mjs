@@ -1120,6 +1120,28 @@ test("on a poor connection the camera gets smaller and goes off, and that can be
   expect((await lowered()).at(-1)).toEqual(["lower", false]);
 });
 
+test("a workspace can turn off that a camera gets smaller, also during a call", async ({
+  page,
+  server,
+  rust,
+}) => {
+  const calls = await arrive(page, server, rust);
+  await join(page, calls);
+  const camera = button(page, "Camera");
+  await camera.click();
+  await calls.says(0, "poor", "eli#7");
+  const smaller = page.getByText(/so your camera sends a smaller picture/);
+  await expect(smaller).toBeVisible();
+  await rust("calls_allowed", true, false);
+  await expect(smaller).toHaveCount(0);
+  const lowered = (await calls.heard())[0].filter(([what]) => what === "lower");
+  expect(lowered).toEqual([["lower", true], ["lower", false]]);
+  // The connection is still poor, and longer than it takes to turn a camera off.
+  await page.waitForTimeout(11_000);
+  await expect(camera).toHaveAttribute("aria-pressed", "true");
+  await expect(smaller).toHaveCount(0);
+});
+
 test("what is said stands beside the stage, and can be read afterwards", async ({
   page,
   server,
@@ -1145,13 +1167,9 @@ test("what is said stands beside the stage, and can be read afterwards", async (
   await expect(page.getByText("What is said in u")).toBeVisible();
 });
 
-test("a small window shows whoever spoke last, and can mute and leave", async ({
-  page,
-  server,
-  rust,
-}) => {
-  // Only Chrome and Edge have it. An ordinary window behaves the same for the page.
-  await page.addInitScript(() => {
+/** A small window that a test can see: a real one isn't a page for Playwright. */
+const floating = (page) =>
+  page.addInitScript(() => {
     const requestWindow = async ({ width, height }) => {
       const small = window.open("about:blank", "small", `popup,width=${width},height=${height}`);
       // Firefox replaces the empty page of a new window once, a moment later.
@@ -1160,6 +1178,14 @@ test("a small window shows whoever spoke last, and can mute and leave", async ({
     };
     Object.defineProperty(window, "documentPictureInPicture", { value: { requestWindow } });
   });
+
+test("a small window shows whoever spoke last, and can mute and leave", async ({
+  page,
+  server,
+  rust,
+}) => {
+  // Only Chrome and Edge have it. An ordinary window behaves the same for the page.
+  await floating(page);
   const calls = await arrive(page, server, rust);
   await join(page, calls);
   await calls.change(calls.call([...seated(), person("theo", 9)]));
@@ -1198,6 +1224,25 @@ test("a small window shows whoever spoke last, and can mute and leave", async ({
   await button(other, "Leave").click();
   await gone;
   await expect(bar(page)).toHaveCount(0);
+});
+
+test("a workspace can turn the small window off, also while it is open", async ({
+  page,
+  server,
+  rust,
+}) => {
+  await floating(page);
+  const calls = await arrive(page, server, rust);
+  await join(page, calls);
+  const opened = page.waitForEvent("popup");
+  await button(page, "Small window").click();
+  const gone = (await opened).waitForEvent("close");
+  await rust("calls_allowed", false, true);
+  await gone;
+  await expect(button(page, "Small window")).toHaveCount(0);
+  await expect(bar(page)).toBeVisible();
+  await rust("calls_allowed", true, true);
+  await expect(button(page, "Small window")).toHaveAttribute("aria-pressed", "false");
 });
 
 test("a browser without small windows offers none", async ({ page, server, rust }) => {
