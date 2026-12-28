@@ -135,7 +135,7 @@ fn page(
         if !matches!(item.value, Value::Ref(found) if found == id) {
             return Err(FAILED);
         }
-        annotation(&new, id, &marks[i])?;
+        annotation(new, id, &marks[i])?;
     }
     Ok(())
 }

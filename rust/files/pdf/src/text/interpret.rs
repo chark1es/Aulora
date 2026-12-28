@@ -142,7 +142,7 @@ fn inherited(reader: &Reader, page: &Dict, key: &[u8]) -> Option<Dict> {
     None
 }
 
-pub(crate) fn page(reader: &Reader, id: ObjectId, out: &mut Collector) -> Result<(), Refusal> {
+pub(super) fn page(reader: &Reader, id: ObjectId, out: &mut Collector) -> Result<(), Refusal> {
     let Some(object) = reader.object(id)? else {
         return Ok(());
     };
