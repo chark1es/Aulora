@@ -5,6 +5,7 @@ use aulora_backend::{Caller, Clock, Module, Settings, State, new_id, start, toke
 use futures_util::{SinkExt, StreamExt};
 use sqlx::PgPool;
 use std::{
+    net::SocketAddr,
     sync::{
         Arc,
         atomic::{AtomicI64, Ordering},
@@ -30,6 +31,14 @@ pub struct Fixture {
 
 /// `None` without a test database. CI's quick job always has one.
 pub async fn server(modules: Vec<Module>) -> Option<Fixture> {
+    server_with(modules, |_| {}).await
+}
+
+/// For features that read settings or call other servers.
+pub async fn server_with(
+    modules: Vec<Module>,
+    change: impl FnOnce(&mut Settings),
+) -> Option<Fixture> {
     let url = match std::env::var("AULORA_TEST_DATABASE_URL") {
         Ok(url) => url,
         Err(_) => {
@@ -54,14 +63,16 @@ pub async fn server(modules: Vec<Module>) -> Option<Fixture> {
         .await
         .unwrap();
     let clock = Arc::new(AtomicI64::new(NOW));
-    let settings = Settings {
+    let mut settings = Settings {
         clock: Clock::Manual(clock.clone()),
         ..Settings::new(ORIGIN)
     };
+    change(&mut settings);
     let (router, state) = start(pool, settings, modules).await.unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap().to_string();
-    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let service = router.into_make_service_with_connect_info::<SocketAddr>();
+    tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
     Some(Fixture {
         state,
         address,
