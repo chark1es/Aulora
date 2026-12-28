@@ -18,6 +18,9 @@ pub struct Parts {
     pub channel: Part,
 }
 
+/// Ends the ringing of a call. The flag says that this person doesn't want to answer it.
+pub(crate) type Ringing = fn(&Id, bool);
+
 #[derive(Clone, Copy)]
 pub(crate) struct Start {
     parts: Parts,
@@ -25,9 +28,8 @@ pub(crate) struct Start {
     loading: StoredValue<bool>,
     /// Of the page. What the part makes lives as long as this.
     owner: StoredValue<Option<Owner>>,
-    /// Ends the ringing of a call, once the part is here. The flag says that this person doesn't
-    /// want to answer it.
-    pub ringing: StoredValue<Option<fn(&Id, bool)>>,
+    /// Once the part is here.
+    pub ringing: StoredValue<Option<Ringing>>,
     /// Draws what is above every view, once the part is here.
     pub above: Shared<Option<Draw>>,
     /// What waits in the chat, by what this person chose. Nothing before it is known.
