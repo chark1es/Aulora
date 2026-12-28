@@ -9,8 +9,13 @@ use serde::Serialize;
 use sqlx::PgPool;
 use std::{collections::BTreeMap, fmt};
 
-/// How many IDs the text names for one reason. The JSON has all of them.
+/// How many IDs the text names for one reason.
 const EXAMPLES: usize = 5;
+/// How many notes with one reason, and how many of one kind, are read from the database at
+/// most. A large workspace can have millions, such as messages with a quote that is gone.
+/// The others are counted, and all of them are in the table `import_notes`.
+const SAME: i64 = 1_000;
+const OF_A_KIND: i64 = 20_000;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Report {
@@ -26,7 +31,10 @@ pub struct Report {
     pub unknown: Vec<String>,
     /// Parts that no feature can import yet.
     pub missing: Vec<Missing>,
+    /// Not all of them if there are very many. See `counts`.
     pub notes: Vec<Entry>,
+    /// How many notes of each kind there are.
+    pub counts: BTreeMap<String, u64>,
     /// What a verification compared as a whole, one sentence each.
     pub compared: Vec<String>,
     /// How many rejected rows the operator accepts.
@@ -68,6 +76,8 @@ pub struct Entry {
     pub id: String,
     pub kind: String,
     pub message: String,
+    /// How many have the same reason, with this one.
+    pub same: u64,
 }
 
 type Counts = (String, String, i64, i64, i64, i64);
@@ -102,10 +112,27 @@ impl Report {
                 ((feature, table), [stored, passed, left, rejected])
             })
             .collect();
-        let notes = sqlx::query_as::<_, (String, String, String, String, String)>(
-            "SELECT feature, source, row_id, kind, message FROM import_notes
-             ORDER BY kind, feature, source, message, row_id",
+        let of_kinds: Vec<(String, i64)> =
+            sqlx::query_as("SELECT kind, count(*) FROM import_notes GROUP BY kind")
+                .fetch_all(pool)
+                .await?;
+        // The examples of each reason come first, and the most frequent reasons before others. So
+        // thousands of rows with a reason of their own don't hide what is wrong with most.
+        let notes = sqlx::query_as::<_, (String, String, String, String, String, i64)>(
+            "SELECT feature, source, row_id, kind, message, same FROM (
+                SELECT *, row_number() OVER (PARTITION BY kind
+                    ORDER BY nth > $3, same DESC, feature, source, message, nth) AS place
+                FROM (
+                    SELECT *, row_number() OVER (reason ORDER BY row_id) AS nth,
+                        count(*) OVER reason AS same
+                    FROM import_notes
+                    WINDOW reason AS (PARTITION BY kind, feature, source, message)
+                ) numbered WHERE nth <= $1
+             ) placed WHERE place <= $2 ORDER BY kind, feature, source, message, row_id",
         )
+        .bind(SAME)
+        .bind(OF_A_KIND)
+        .bind(EXAMPLES as i64)
         .fetch_all(pool)
         .await?;
         let tables = plan.steps.iter().map(|entry| {
@@ -152,13 +179,18 @@ impl Report {
             missing: missing.collect(),
             notes: notes
                 .into_iter()
-                .map(|(feature, table, id, kind, message)| Entry {
+                .map(|(feature, table, id, kind, message, same)| Entry {
                     feature,
                     table,
                     id,
                     kind,
                     message,
+                    same: same.unsigned_abs(),
                 })
+                .collect(),
+            counts: of_kinds
+                .into_iter()
+                .map(|(kind, count)| (kind, count.unsigned_abs()))
                 .collect(),
             compared: Vec::new(),
             accepted: 0,
@@ -169,6 +201,11 @@ impl Report {
         self.notes.iter().filter(move |note| note.kind == kind)
     }
 
+    /// How many there are, also of those that aren't in `notes`.
+    pub fn count(&self, kind: &str) -> u64 {
+        self.counts.get(kind).copied().unwrap_or(0)
+    }
+
     /// Rows that should have been stored and weren't.
     pub fn rejected(&self) -> u64 {
         self.tables.iter().map(|table| table.rejected).sum()
@@ -177,13 +214,13 @@ impl Report {
     /// Why the import can't be trusted yet. Empty if it can.
     pub fn blocking(&self) -> Vec<String> {
         let mut reasons = Vec::new();
-        let differences = self.of_kind("difference").count();
+        let differences = self.count("difference");
         if differences > 0 {
             reasons.push(format!(
                 "{differences} times the database doesn't hold what the export says"
             ));
         }
-        let changed = self.of_kind("changed").count();
+        let changed = self.count("changed");
         if changed > 0 {
             reasons.push(format!(
                 "{changed} times someone's access or sign-in isn't what it was"
@@ -207,28 +244,37 @@ impl Report {
     }
 }
 
-/// Notes with the same reason in one line, with some of the IDs.
-fn grouped(f: &mut fmt::Formatter<'_>, title: &str, notes: Vec<&Entry>) -> fmt::Result {
+/// Notes with the same reason in one line, with some of the IDs. `all` counts also those
+/// that weren't read.
+fn grouped(f: &mut fmt::Formatter<'_>, title: &str, notes: Vec<&Entry>, all: u64) -> fmt::Result {
     if notes.is_empty() {
         return Ok(());
     }
     writeln!(f, "\n{title}")?;
-    let mut groups: BTreeMap<(&str, &str), Vec<&str>> = BTreeMap::new();
+    // Two features can have the same to say about a table, and each counted its own.
+    type Group<'a> = (Vec<&'a str>, BTreeMap<&'a str, u64>);
+    let mut groups: BTreeMap<(&str, &str), Group<'_>> = BTreeMap::new();
     for note in notes {
-        groups
-            .entry((note.table.as_str(), note.message.as_str()))
-            .or_default()
-            .push(&note.id);
+        let reason = (note.table.as_str(), note.message.as_str());
+        let (ids, counts) = groups.entry(reason).or_default();
+        ids.push(&note.id);
+        counts.insert(&note.feature, note.same);
     }
-    for ((table, message), ids) in groups {
-        let shown = ids[..ids.len().min(EXAMPLES)].join(", ");
-        let more = match ids.len().saturating_sub(EXAMPLES) {
+    let mut told = 0;
+    for ((table, message), (ids, counts)) in groups {
+        let count: u64 = counts.values().sum();
+        told += count;
+        let shown = &ids[..ids.len().min(EXAMPLES)];
+        let more = match count.saturating_sub(shown.len() as u64) {
             0 => String::new(),
             more => format!(" and {more} more"),
         };
-        writeln!(f, "  {table}: {message}. {shown}{more}")?;
+        writeln!(f, "  {table}: {message}. {}{more}", shown.join(", "))?;
     }
-    Ok(())
+    match all.saturating_sub(told) {
+        0 => Ok(()),
+        more => writeln!(f, "  and {more} more, for other reasons"),
+    }
 }
 
 impl fmt::Display for Report {
@@ -293,7 +339,7 @@ impl fmt::Display for Report {
                 "Differences between the export and the database",
             ),
         ] {
-            grouped(f, title, self.of_kind(kind).collect())?;
+            grouped(f, title, self.of_kind(kind).collect(), self.count(kind))?;
         }
         if !self.compared.is_empty() {
             writeln!(f, "\nCompared")?;
@@ -323,7 +369,7 @@ impl fmt::Display for Report {
         if self.compared.is_empty() {
             return writeln!(
                 f,
-                "\nImported, but not verified. Run \"aulora import --verify <directory>\" now."
+                "\nImported, but not verified. Now run: auloractl import <folder> --verify"
             );
         }
         writeln!(f, "\nNot verified. The old server is still the real one.")?;

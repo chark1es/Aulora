@@ -4,19 +4,20 @@ use aulora_api::{
     Id,
     access::Permissions,
     bots::{
-        Bot, Bots, DeleteBot, Deploy, File, GetRunner, GetSource, Language, Logs, MCP_DAYS,
-        McpScope, McpTokens, Output, RestartBot, Revisions, RevokeMcpToken, RevokeToken, Runner,
-        SaveFiles, SetEnv, Setting, SwitchBot, Undeploy,
+        Bot, Bots, DeleteBot, GetRunner, GetSource, Language, Logs, MCP_DAYS, McpScope, McpTokens,
+        Output, RestartBot, Revisions, RevokeMcpToken, RevokeToken, Runner, SaveFiles, SetEnv,
+        Setting, SwitchBot, Template, Undeploy,
     },
     webhooks::{DeleteWebhook, UpdateWebhook, Webhooks},
 };
-use aulora_settings::{EVERYWHERE, Field, May, Page, parse_rights, words};
+use aulora_settings::{EVERYWHERE, Field, May, NewBot, Page, bot::is_path, parse_rights, words};
 use aulora_ui_gpui::kit::Kind;
 use std::rc::Rc;
 
 use super::{
     about,
     account::{change, revealed},
+    approve::look,
     called, may,
     people::rights,
 };
@@ -159,7 +160,23 @@ pub fn webhooks(view: &mut View, form: &mut Form) {
 
 const LANGUAGES: [(&str, &str); 2] = [("typescript", "TypeScript"), ("python", "Python")];
 
-fn runner(form: &mut Form, runner: &Runner) {
+fn language_key(language: Language) -> &'static str {
+    match language {
+        Language::Typescript => "typescript",
+        Language::Python => "python",
+    }
+}
+fn language_of(key: &str) -> Option<Language> {
+    let all = [Language::Typescript, Language::Python];
+    all.into_iter().find(|one| language_key(*one) == key)
+}
+
+const TEMPLATES: [(&str, &str); 2] = [
+    ("hello", "A bot that answers !ping"),
+    ("blank", "Nothing but the connection"),
+];
+
+pub fn runner(form: &mut Form, runner: &Runner) {
     let words = match (runner.hosting, runner.online) {
         (false, _) => "This server runs no bots. Run them elsewhere, with their API tokens.",
         (true, true) => "The bot runner is there.",
@@ -184,24 +201,35 @@ pub fn bots(view: &mut View, form: &mut Form) {
         }
         for bot in &bots {
             let to = Page::Bot(bot.id.clone());
-            form.link(bot.id.as_str(), bot.name.clone(), state(bot), to);
+            let face = form.face(view, &bot.user, 9);
+            form.link_with(face, bot.id.as_str(), bot.name.clone(), state(bot), to);
         }
     }
     if can.is_err() {
         return form.why(can);
     }
     form.section("New bot");
-    let make: Act = Rc::new(|view, w, cx| {
-        let name = view.take("bot", w, cx);
-        let language = match view.picked("language") {
-            Some("python") => Language::Python,
-            _ => Language::Typescript,
+    let make: Act = Rc::new(|view, _, cx| {
+        // They stay until the bot is there, with a page of its own.
+        let new = NewBot {
+            name: view.value("bot", cx),
+            about: view.value("about", cx),
+            language: view
+                .picked("language")
+                .and_then(language_of)
+                .unwrap_or(Language::Typescript),
+            template: match view.picked("template") {
+                Some("blank") => Template::Blank,
+                _ => Template::Hello,
+            },
         };
         view.drive(cx, |settings, accounts, now| {
-            settings.create_bot(accounts, &name, language, now)
+            settings.create_bot(accounts, new, now)
         });
     });
     form.own(view, "bot", "Name", Some(make.clone()));
+    let label = "Description, if you want";
+    form.own(view, "about", label, Some(make.clone()));
     let language = view.picked("language").unwrap_or("typescript").to_owned();
     form.choice(
         "language",
@@ -213,11 +241,25 @@ pub fn bots(view: &mut View, form: &mut Form) {
             view.pick("language", value.to_owned(), cx);
         },
     );
+    let template = view.picked("template").unwrap_or("hello").to_owned();
+    form.choice(
+        "template",
+        "Begin with",
+        &TEMPLATES,
+        &template,
+        Ok(()),
+        |view, value, cx| {
+            view.pick("template", value.to_owned(), cx);
+        },
+    );
     form.muted("It starts switched off, and without any right.");
     form.main("bot.make", "Make the bot", true, make);
 }
 
 fn state(bot: &Bot) -> String {
+    if bot.stands_still {
+        return words::STANDS_STILL.into();
+    }
     if !bot.enabled {
         return "Switched off".into();
     }
@@ -241,6 +283,9 @@ pub fn bot(view: &mut View, id: &Id, form: &mut Form) {
     };
     let can = may(view, form.cx, |rights| rights.bot(&bot));
     let name = bot.name.clone();
+    if bot.stands_still {
+        form.status("stands-still", words::STANDS_STILL, true);
+    }
     form.section("What it is");
     form.line(view, Field::Name, "Name", can);
     form.line(view, Field::About, "Description", can);
@@ -282,11 +327,9 @@ pub fn bot(view: &mut View, id: &Id, form: &mut Form) {
 
 fn hosting(view: &mut View, form: &mut Form, bot: &Bot, can: May) {
     form.section("Running it here");
-    let found = form.answer(view, &GetRunner {});
-    if let Some(found) = &found {
-        runner(form, found);
+    if let Some(found) = form.answer(view, &GetRunner {}) {
+        runner(form, &found);
     }
-    let hosts = found.is_some_and(|found| found.hosting);
     form.text(state(bot));
     match bot.deployed {
         Some(revision) => {
@@ -321,31 +364,26 @@ fn hosting(view: &mut View, form: &mut Form, bot: &Bot, can: May) {
             } else {
                 by
             };
-            let mut buttons = vec![];
-            if hosts && bot.deployed != Some(one.revision) {
-                let (bot, revision) = (bot.id.clone(), one.revision);
-                let id = format!("deploy.{revision}");
-                buttons.push(button(id, "Deploy", can, move |view, w, cx| {
-                    let bot = bot.clone();
-                    let deploy: Act = Rc::new(move |view, _, cx| {
-                        let bot = bot.clone();
-                        change(view, Deploy { bot, revision }, cx);
-                    });
-                    let question = format!("Run revision {revision}?");
-                    let detail = "This exact code runs then, with all of its variables and \
-                                  rights. Look at it first if somebody else made it.";
-                    view.ask(&question, detail, "Deploy", deploy, w, cx);
-                }));
-            }
+            let (own, revision) = (bot.id.clone(), one.revision);
+            let id = format!("look.{revision}");
+            let look = button(id, "Look at it", Ok(()), move |view, _, cx| {
+                look(view, &own, revision, cx);
+            });
             let row = format!("revision.{}", one.revision);
             let detail = format!("{} · by {by}", moment(one.at));
-            form.row(&row, format!("Revision {}", one.revision), detail, buttons);
+            form.row(
+                &row,
+                format!("Revision {}", one.revision),
+                detail,
+                vec![look],
+            );
         }
     }
 }
 
 fn token(view: &mut View, form: &mut Form, bot: &Bot, can: May) {
     form.section("API token");
+    form.muted(words::NOT_THROUGH_A_BOT);
     revealed(view, form);
     let (renew, revoke) = (bot.id.clone(), bot.id.clone());
     let mut buttons = vec![button("token.new", "New token", can, move |view, _, cx| {
@@ -382,6 +420,33 @@ fn code(view: &mut View, form: &mut Form, bot: &Bot, can: May) {
         return;
     };
     form.muted("Saving makes a new revision. It runs only once somebody deploys it.");
+    let (own, now) = (bot.id.clone(), language_key(source.revision.language));
+    form.choice(
+        "language",
+        "Language",
+        &LANGUAGES,
+        now,
+        can,
+        move |view, value, cx| {
+            let Some(language) = language_of(value).filter(|_| value != now) else {
+                return;
+            };
+            let command = SaveFiles {
+                bot: own.clone(),
+                files: vec![],
+                delete: vec![],
+                language: Some(language),
+            };
+            change(view, command, cx);
+        },
+    );
+    let entry = source.revision.language.entry();
+    if source.files.iter().any(|file| file.path == entry) {
+        form.muted(format!("It starts with {entry}."));
+    } else {
+        let words = format!("It starts with {entry}, and there is no such file. So it can’t run.");
+        form.status("entry", words, true);
+    }
     let open = view.picked("file").unwrap_or_default().to_owned();
     for file in &source.files {
         let shown = open == file.path;
@@ -418,24 +483,23 @@ fn code(view: &mut View, form: &mut Form, bot: &Bot, can: May) {
             let field = Field::File(file.path.clone());
             form.code(view, field, file.path.clone(), can);
             form.save(view);
+            if can.is_ok() {
+                rename(view, form, &bot.id, &file.path);
+            }
         }
     }
     if can.is_ok() {
         let own = bot.id.clone();
         let add: Act = Rc::new(move |view, w, cx| {
-            let path = view.take("path", w, cx).trim().to_owned();
-            let file = File {
-                path: path.clone(),
-                content: String::new(),
-            };
-            let command = SaveFiles {
-                bot: own.clone(),
-                files: vec![file],
-                delete: vec![],
-                language: None,
-            };
-            change(view, command, cx);
-            view.pick("file", path, cx);
+            let path = view.value("path", cx).trim().to_owned();
+            view.drive(cx, |settings, accounts, now| {
+                settings.add_file(accounts, &own, &path, now)
+            });
+            // What can't be a path stays there, to be corrected.
+            if is_path(&path) {
+                view.take("path", w, cx);
+                view.pick("file", path, cx);
+            }
         });
         form.own(
             view,
@@ -445,6 +509,25 @@ fn code(view: &mut View, form: &mut Form, bot: &Bot, can: May) {
         );
         form.main("file.add", "Add the file", true, add);
     }
+}
+
+fn rename(view: &mut View, form: &mut Form, bot: &Id, path: &str) {
+    let (bot, from) = (bot.clone(), path.to_owned());
+    let rename: Act = Rc::new(move |view, w, cx| {
+        let to = view.value("rename-file", cx).trim().to_owned();
+        let unsaved = view.is_unsaved(&Field::File(from.clone()), cx);
+        view.drive(cx, |settings, accounts, now| {
+            settings.rename_file(accounts, &bot, &from, &to, now)
+        });
+        // Otherwise nothing was renamed, and what was typed stays in sight.
+        if !unsaved && is_path(&to) {
+            view.take("rename-file", w, cx);
+            view.pick("file", to, cx);
+        }
+    });
+    let label = "Another name for this file, such as lib/words.ts";
+    form.own(view, "rename-file", label, Some(rename.clone()));
+    form.main("file.rename", "Rename the file", true, rename);
 }
 
 fn environment(view: &mut View, form: &mut Form, bot: &Bot, can: May) {
@@ -684,13 +767,22 @@ pub fn tokens(view: &mut View, form: &mut Form) {
             Some(own) => {
                 let names = bots.iter().filter(|bot| own.contains(&bot.id));
                 let names: Vec<&str> = names.map(|bot| bot.name.as_str()).collect();
-                names.join(", ")
+                if names.is_empty() {
+                    "bots that aren’t here any more".to_owned()
+                } else {
+                    names.join(", ")
+                }
             }
         };
         let used = one.last_used_at.map(moment);
         let used = used.map_or("never used".to_owned(), |at| format!("last used {at}"));
         let until = moment(one.expires_at);
-        let detail = format!("{can} {which} · by {by} · {used} · until {until}");
+        let until = if one.expires_at > view.server_time(form.cx) {
+            format!("until {until}")
+        } else {
+            format!("stopped working {until}")
+        };
+        let detail = format!("{can} {which} · by {by} · {used} · {until}");
         let id = one.id.clone();
         let revoke = button(
             format!("revoke.{id}"),

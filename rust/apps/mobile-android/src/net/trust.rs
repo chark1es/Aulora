@@ -33,14 +33,18 @@ use crate::android::*;
 /// How many certificates were judged, how many microseconds that took in all, and how
 /// many of them were judged on another thread than the network's.
 static CHECKS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+/// How many certificates of LiveKit were judged. That happens on the engine's own threads, so it
+/// isn't in the others.
+static CALLS: AtomicU64 = AtomicU64::new(0);
 
 /// The same, for `adb shell dumpsys activity`.
-pub fn report() -> [(&'static str, u64); 3] {
+pub fn report() -> [(&'static str, u64); 4] {
     let [checks, micros, elsewhere] = &CHECKS;
     [
         ("cert_checks", checks.load(Relaxed)),
         ("cert_micros", micros.load(Relaxed)),
         ("cert_elsewhere", elsewhere.load(Relaxed)),
+        ("cert_calls", CALLS.load(Relaxed)),
     ]
 }
 
@@ -57,6 +61,8 @@ fn measured<T>(judge: impl FnOnce() -> T) -> T {
 
 pub struct AndroidTrust {
     algorithms: WebPkiSupportedAlgorithms,
+    /// It judges LiveKit, and not the server.
+    is_for_calls: bool,
     /// Why the last certificate was refused. `rustls` would only pass on that it was.
     refused: Mutex<Option<Refusal>>,
 }
@@ -71,7 +77,18 @@ impl AndroidTrust {
     pub fn new(provider: &CryptoProvider) -> Self {
         Self {
             algorithms: provider.signature_verification_algorithms,
+            is_for_calls: false,
             refused: Mutex::new(None),
+        }
+    }
+
+    /// The same judge for LiveKit. It is one of its own, so that a refusal there never passes for
+    /// one of the server.
+    #[cfg(all(feature = "calls", target_os = "android"))]
+    pub fn for_calls(provider: &CryptoProvider) -> Self {
+        Self {
+            is_for_calls: true,
+            ..Self::new(provider)
         }
     }
 }
@@ -91,7 +108,13 @@ impl ServerCertVerifier for AndroidTrust {
         _: &[u8],
         _: UnixTime,
     ) -> std::result::Result<ServerCertVerified, Error> {
-        let verdict = measured(|| judge(end_entity, intermediates, server_name));
+        let judge = || judge(end_entity, intermediates, server_name);
+        let verdict = if self.is_for_calls {
+            CALLS.fetch_add(1, Relaxed);
+            judge()
+        } else {
+            measured(judge)
+        };
         let Err(refusal) = verdict else {
             return Ok(ServerCertVerified::assertion());
         };

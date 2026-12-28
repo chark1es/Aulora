@@ -1,14 +1,25 @@
 //! Notices, from the question whether someone wants them to the message that one leads to.
 
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    thread,
+    time::{Duration, Instant},
+};
+
 use aulora_api::notifications::PushTarget;
+use aulora_calls::{
+    MakeHosts,
+    fixtures::{Room as Seats, hosts},
+};
 use aulora_client_notices::{Cue, Notice, Outcome, Place};
 
 use super::*;
 use crate::{
     alerts::{Alert, Allowed},
     apart::{Apart, Ledgers},
+    calling::Act,
 };
-use std::{cell::RefCell, rc::Rc};
 
 fn target() -> PushTarget {
     PushTarget::Ios {
@@ -131,7 +142,10 @@ fn shown(alerts: &[Alert]) -> Vec<&Notice> {
 #[test]
 fn nobody_is_asked_if_no_server_can_wake_the_phone() {
     let mut phone = Phone::noticing(false, None);
-    assert_eq!(phone.above(), ["For you", "Members", "New conversation"]);
+    assert_eq!(
+        phone.above(),
+        ["For you", "Threads", "Drive", "Members", "New conversation"]
+    );
     phone.call(|client, now| client.allowed(Allowed::Yes, now));
     let asks = |alert: &Alert| matches!(alert, Alert::FindAddress | Alert::AskPermission);
     assert!(!phone.client.alerts().iter().any(asks));
@@ -146,6 +160,8 @@ fn someone_turns_notices_on_and_off_again() {
             "Turn on notifications",
             "Not now",
             "For you",
+            "Threads",
+            "Drive",
             "Members",
             "New conversation"
         ]
@@ -154,7 +170,10 @@ fn someone_turns_notices_on_and_off_again() {
     assert!(phone.client.alerts().contains(&Alert::AskPermission));
     // Only now does Apple hear of this phone, and then the server.
     phone.call(|client, now| client.allowed(Allowed::Yes, now));
-    assert_eq!(phone.above(), ["For you", "Members", "New conversation"]);
+    assert_eq!(
+        phone.above(),
+        ["For you", "Threads", "Drive", "Members", "New conversation"]
+    );
     assert_eq!(phone.client.alerts(), [Alert::FindAddress]);
     phone.call(|client, now| client.reachable_at(Some(target()), now));
     let asked = phone.serve(true);
@@ -195,10 +214,16 @@ fn a_phone_that_nobody_can_find_is_looked_for_again_later() {
 fn whoever_says_not_now_is_left_alone_after_a_restart_too() {
     let mut phone = Phone::noticing(true, None);
     phone.act(&Action::NoNotices);
-    assert_eq!(phone.above(), ["For you", "Members", "New conversation"]);
+    assert_eq!(
+        phone.above(),
+        ["For you", "Threads", "Drive", "Members", "New conversation"]
+    );
     let alerts = phone.client.alerts();
     let mut again = Phone::noticing(true, Some(kept(&alerts).unwrap()));
-    assert_eq!(again.above(), ["For you", "Members", "New conversation"]);
+    assert_eq!(
+        again.above(),
+        ["For you", "Threads", "Drive", "Members", "New conversation"]
+    );
     // The settings still lead to it. After a no, only the system's own ones help.
     again.call(|client, now| client.allowed(Allowed::No, now));
     again.client.alerts();
@@ -234,6 +259,28 @@ fn a_push_is_shown_once_and_leads_to_its_message() {
     // With the app put away it does.
     phone.call(|client, now| client.shown(false, now));
     assert_eq!(shown(&phone.push("w7")).len(), 1);
+}
+
+#[test]
+fn whoever_opens_an_entry_has_seen_it() {
+    let mut phone = Phone::noticing(true, None);
+    let entry = json!({"id": "e1", "kind": "missedCall", "subject": "c1", "channel": "general",
+        "deed": "missed", "by": "theo", "at": NOW.unix, "seen": false, "count": 3});
+    phone.hear(snapshot("for_you:mira", json!({"entries": [entry]})));
+    phone.pass(1_000);
+    phone.serve(true);
+    phone.act(&Action::OpenForYou(phone.account));
+    let shown = view(&mut phone.client);
+    assert_eq!(shown.rows[0].title, "3 missed calls from Theo Park");
+    assert!(shown.rows[0].badge.is_some());
+    let (open, _) = shown.rows[0].tap.clone().expect("a way to it");
+    phone.act(&open);
+    assert_eq!(view(&mut phone.client).shape.room, Some(phone.room()));
+    let sent = phone.left("notifications.see_for_you");
+    assert_eq!(
+        sent[0]["args"],
+        json!({"entries": ["e1"], "until": NOW.unix})
+    );
 }
 
 #[test]
@@ -299,6 +346,109 @@ fn a_call_can_be_declined_while_the_app_is_closed() {
     let other = "chat.example.org/theo/ring:c1";
     phone.call(|client, now| client.declined(other, Some(place), now));
     assert!(phone.left("calls.decline").is_empty());
+}
+
+/// Mira has allowed notices, is at the list of channels, and Theo calls.
+fn called(hosts: Option<MakeHosts>) -> Phone {
+    let mut phone = Phone::noticing(true, None);
+    phone.allow();
+    phone.client.with_calls(id("phone-1"), hosts, || {});
+    phone.call(Client::calls_work);
+    phone.hear(snapshot("calls", json!({"available": true, "calls": []})));
+    phone.client.alerts();
+    let call = json!({
+        "id": "c1", "channel": "general", "kind": "voice", "status": "ringing",
+        "initiator": "theo", "version": 1, "room": 1, "startedAt": 0, "ringing": ["mira"],
+        "sharer": null, "participants": [], "aloneDeadline": null,
+        "aloneTimeoutSeconds": null, "endedBecause": null, "transcript": null,
+        "putOut": null, "codecs": ["vp8"], "report": false, "serverNow": 0,
+    });
+    phone.tell("calls", "call", json!({"id": "c1", "call": call}));
+    phone.serve(true);
+    phone
+}
+
+/// The sound of each notice that the system gets now.
+fn cues(phone: &mut Phone) -> Vec<Option<Cue>> {
+    let alerts = phone.client.alerts();
+    shown(&alerts).iter().map(|notice| notice.cue).collect()
+}
+
+#[test]
+fn a_call_rings_in_the_app_or_in_its_notice() {
+    let mut phone = called(None);
+    assert!(phone.client.ringing().is_some());
+    assert_eq!(cues(&mut phone), [None]);
+    // Someone goes to another app while it rings, and comes back.
+    phone.call(|client, now| client.shown(false, now));
+    assert!(!phone.client.ringing().unwrap().makes_sound);
+    assert_eq!(cues(&mut phone), [Some(Cue::Ring)]);
+    phone.pass(1_000);
+    assert!(cues(&mut phone).is_empty());
+    phone.call(|client, now| client.shown(true, now));
+    let alerts = phone.client.alerts();
+    let ring = shown(&alerts)[0].clone();
+    // The one that rings goes first, or Android may repeat its sound.
+    let quiet = [Alert::Hide(ring.id.clone()), Alert::Show(Box::new(ring))];
+    assert!(alerts.windows(2).any(|two| two == quiet), "{alerts:?}");
+    assert_eq!(shown(&alerts)[0].cue, None);
+    // It isn't forgotten over that.
+    phone.call(|client, now| client.shown(false, now));
+    assert_eq!(cues(&mut phone), [Some(Cue::Ring)]);
+    phone.call(|client, now| client.shown(true, now));
+    // Once it is over, nothing begins again.
+    phone.call(|client, now| client.shown(false, now));
+    phone.client.alerts();
+    phone.pass(60_000);
+    assert!(cues(&mut phone).is_empty());
+}
+
+/// Goes on until Mira is in a call or isn't, for the engine too, which has threads of its own.
+fn in_call(phone: &mut Phone, wanted: bool) {
+    let end = Instant::now() + Duration::from_secs(20);
+    while phone.client.call().is_some_and(|call| call.is_on()) != wanted
+        || (wanted && phone.left("calls.start").is_empty())
+    {
+        assert!(Instant::now() < end, "the engine never got there");
+        thread::sleep(Duration::from_millis(5));
+        phone.call(Client::calls_work);
+    }
+    // The engine can have got there before the first look. It then wakes the app, as `wake` does.
+    phone.call(Client::calls_work);
+}
+
+#[test]
+fn a_second_call_rings_only_after_the_first() {
+    for in_front in [true, false] {
+        let mut phone = called(Some(hosts(Seats::default())));
+        let number = phone.account;
+        phone.act(&Action::Call(number, Act::Join(id("hall"))));
+        in_call(&mut phone, true);
+        phone.client.alerts();
+        phone.call(|client, now| client.shown(in_front, now));
+        // There is no sound, neither on the card nor in the notice.
+        phone.pass(4_000);
+        assert!(!phone.client.ringing().unwrap().makes_sound);
+        assert!(cues(&mut phone).iter().all(Option::is_none));
+        // Whoever leaves the first one can hear the second, where they are.
+        phone.act(&Action::Call(number, Act::Leave));
+        in_call(&mut phone, false);
+        assert_eq!(phone.client.ringing().unwrap().makes_sound, in_front);
+        let heard = cues(&mut phone).contains(&Some(Cue::Ring));
+        assert_eq!(heard, !in_front);
+    }
+}
+
+#[test]
+fn whoever_wants_no_ringtone_has_none_in_the_app_either() {
+    let mut phone = called(None);
+    // By then the app doesn't wait any more for what the server says about that.
+    phone.pass(4_000);
+    assert!(phone.client.ringing().unwrap().makes_sound);
+    let mut settings = phone.client.notice_settings().unwrap().clone();
+    settings.sounds.ring = false;
+    phone.call(|client, now| client.set_notices(settings, now));
+    assert!(!phone.client.ringing().unwrap().makes_sound);
 }
 
 #[test]

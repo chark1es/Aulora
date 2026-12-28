@@ -61,6 +61,24 @@ withNotes("a note is made, written and filed", async ({ owner, member, write }) 
   await expect(words(page)).toHaveValue("Bring **maps**");
   await words(page).press("ControlOrMeta+z");
   await expect(words(page)).toHaveValue("Bring maps");
+  await press(view(page), "Redo");
+  await expect(words(page)).toHaveValue("Bring **maps**");
+  await press(view(page), "Undo");
+  await expect(words(page)).toHaveValue("Bring maps");
+  // Keys as in 1.x, and what they choose is ready to be written over.
+  await words(page).press("ControlOrMeta+Shift+Digit7");
+  await expect(words(page)).toHaveValue("1. Bring maps");
+  await press(view(page), "Numbered list");
+  await expect(words(page)).toHaveValue("Bring maps");
+  await words(page).evaluate((area) => area.setSelectionRange(6, 10));
+  await words(page).press("ControlOrMeta+k");
+  await page.keyboard.type("https://a.example/map");
+  await expect(words(page)).toHaveValue("Bring [maps](https://a.example/map)");
+  await press(view(page), "Preview");
+  const preview = view(page).getByRole("region", { name: "Preview" });
+  await expect(preview).toHaveText("Bring maps (https://a.example/map)");
+  await expect(preview.getByRole("link")).toHaveAttribute("href", "https://a.example/map");
+  await press(view(page), "Preview");
   await words(page).fill("## Things\n\n- [ ] maps\n- [ ] **rope**");
   await press(view(page), "Done");
   await expect(view(page).getByRole("heading", { name: "Things" })).toBeVisible();
@@ -219,4 +237,50 @@ withNotes("notes are found by their words, and dragged into a folder", async ({ 
   await expect(view(page).getByText("You can't see any notes.")).toBeVisible();
   await expect(view(page).getByText(title)).toHaveCount(0);
   await owner.run("access.set_addon", { addon: "notes", enabled: true });
+});
+
+withNotes("a folder that someone else renamed is not renamed unseen", async ({ owner, write }) => {
+  await write("Anything");
+  const word = randomUUID().slice(0, 8);
+  const folder = await owner.run("notes.create_folder", { name: `Trips ${word}` });
+  const page = await owner.open("/notes");
+  await press(places(page), `Actions for the folder Trips ${word}`);
+  const dialog = page.getByRole("dialog");
+  const name = dialog.getByRole("textbox", { name: "Name" });
+  await name.fill(`Journeys ${word}`);
+  await owner.run("notes.rename_folder", { folder, revision: 0, name: `Walks ${word}` });
+  await expect(dialog.getByText(`Walks ${word}`)).toBeVisible();
+  await expect(name).toHaveValue(`Journeys ${word}`);
+  // The key does no more than the button, which isn't there now.
+  await name.press("Enter");
+  await expect(dialog.getByText(`Walks ${word}`)).toBeVisible();
+  await press(dialog, "Replace it with mine");
+  await expect(dialog).toHaveCount(0);
+  await expect(place(page, `Journeys ${word}`)).toBeVisible();
+  // One that hasn't seen that changes nothing.
+  const late = { folder, revision: 1, parent: null };
+  await expect(owner.run("notes.move_folder", late)).rejects.toThrow();
+  await owner.run("notes.delete_folder", { folder });
+});
+
+withNotes("a tag that someone else changed keeps what only they changed", async ({ owner, write }) => {
+  await write("Anything");
+  const word = randomUUID().slice(0, 8);
+  const tag = await owner.run("notes.create_tag", { name: `Soon ${word}`, color: "#c2410c" });
+  const page = await owner.open("/notes");
+  await press(places(page), `Actions for the tag Soon ${word}`);
+  const dialog = page.getByRole("dialog");
+  const name = dialog.getByRole("textbox", { name: "Name" });
+  await name.fill(`Later ${word}`);
+  const theirs = { tag, revision: 0, name: `Never ${word}`, color: "#1d4ed8" };
+  await owner.run("notes.update_tag", theirs);
+  await expect(dialog.getByText(`Never ${word}`)).toBeVisible();
+  await expect(name).toHaveValue(`Later ${word}`);
+  await press(dialog, "Replace it with mine");
+  await expect(dialog).toHaveCount(0);
+  await press(places(page), `Actions for the tag Later ${word}`);
+  await expect(dialog.getByLabel("Color")).toHaveValue("#1d4ed8");
+  await press(dialog, "Close");
+  await expect(owner.run("notes.update_tag", theirs)).rejects.toThrow();
+  await owner.run("notes.delete_tag", { tag });
 });

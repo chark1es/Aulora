@@ -8,6 +8,7 @@ use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_se
 use objc2_ui_kit::{UIPasteboard, UITextView};
 
 use crate::app;
+use crate::pick::Goal;
 
 pub struct EntryIvars {
     room: Room,
@@ -41,7 +42,8 @@ define_class!(
                 // SAFETY: the main thread asks. iOS lets the app read this without a question,
                 // because someone chose "Paste".
                 let found = unsafe { UIPasteboard::generalPasteboard().itemProviders() };
-                app::photos(&self.ivars().room, found.to_vec());
+                let goal = Goal::Message(self.ivars().room.clone());
+                app::photos(&goal, found.to_vec());
             } else {
                 // SAFETY: matches UIResponder's declaration, with the argument that came.
                 let _: () = unsafe { msg_send![super(self), paste: sender] };

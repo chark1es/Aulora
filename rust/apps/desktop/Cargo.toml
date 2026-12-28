@@ -23,17 +23,20 @@ aulora-api-client = { path = "../../crates/api-client" }
 aulora-calls = { path = "../../crates/calls" }
 aulora-client-chat = { path = "../../crates/client-chat" }
 aulora-client-notices = { path = "../../crates/notices" }
+aulora-client-update = { path = "../../crates/client-update" }
 aulora-conversation = { path = "../../crates/conversation" }
 aulora-desktop-board = { path = "../../crates/desktop-board" }
 aulora-drive-gpui = { path = "../../crates/drive-gpui" }
 aulora-desktop-notes = { path = "../../crates/desktop-notes" }
 aulora-feature = { path = "../../crates/feature" }
+aulora-pdf-view = { path = "../../crates/pdf-view" }
 aulora-desktop-people = { path = "../../crates/desktop-people" }
 aulora-people = { path = "../../crates/people" }
 aulora-from-1x = { path = "../../crates/from-1x" }
 aulora-player = { path = "../../crates/player" }
 aulora-for-you = { path = "../../crates/for-you" }
 aulora-media = { path = "../../crates/media", default-features = false }
+aulora-notices = { path = "../../licenses/notices" }
 aulora-preferences = { path = "../../crates/preferences" }
 aulora-prose = { path = "../../crates/prose" }
 aulora-settings-desktop = { path = "../../crates/settings-desktop" }
@@ -61,18 +64,20 @@ zbus = "5"
 # Whether the system asks for less motion or saves power, and the question before it quits.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAccessibility", "NSApplication", "NSDockTile", "NSResponder", "NSSound", "NSWorkspace"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSData", "NSProcessInfo", "NSString"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSAccessibility", "NSApplication", "NSDockTile", "NSResponder", "NSRunningApplication", "NSSound", "NSWorkspace"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSData", "NSEnumerator", "NSProcessInfo", "NSString"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.62", features = ["Networking_Connectivity", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_Shutdown", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Networking_Connectivity", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_Security", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_Shutdown", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 # The window that a mark on the taskbar belongs to. GPUI has it already.
 raw-window-handle = "0.6"
 tray-icon = { version = "0.27", default-features = false }
 
 [dev-dependencies]
+aulora-client-edit = { path = "../../crates/client-edit" }
 aulora-account = { path = "../../crates/account", features = ["fixtures"] }
 aulora-calls = { path = "../../crates/calls", features = ["fixtures"] }
 aulora-player = { path = "../../crates/player", features = ["fixtures"] }
 gpui = { workspace = true, features = ["test-support"] }
+gpui_renderer_wgpu = { version = "=0.3.0", features = ["test-support"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }

@@ -16,11 +16,15 @@ fn page(people: &[Value]) -> Value {
 
 /// Whoever is shown is asked about a moment later, together with others. That moment passes on
 /// the clock of the computer, and the timer for it on that of the test.
-fn answer_later(stage: &mut Stage, query: &str, answer: &Value, cx: &mut TestAppContext) {
-    let path = format!("/{query}");
+pub(crate) fn answer_later(
+    stage: &mut Stage,
+    query: &str,
+    answer: &Value,
+    cx: &mut TestAppContext,
+) {
     stage.wait(query, cx, |this, cx| {
         cx.executor().advance_clock(Duration::from_millis(50));
-        this.asked.iter().any(|(_, to)| to.ends_with(&path))
+        this.is_asked(query, answer)
     });
     stage.answer(query, answer, cx);
 }
@@ -131,10 +135,10 @@ fn everybody_is_listed_and_has_a_page_with_a_note(cx: &mut TestAppContext) {
         !this.left("people.write_note").is_empty()
     });
     let left = stage.left("people.write_note")[0].clone();
-    let note = json!({"about": "theo", "body": "Knows the boat house"});
+    let note = json!({"about": "theo", "body": "Knows the boat house", "seen": null});
     assert_eq!(left["args"], note);
     let op = id(left["op"].as_str().unwrap());
-    let output = Value::Null;
+    let output = json!(1_800_000_000_000_i64);
     stage.hear(Server::Done { op, output }, cx);
     assert!(!stage.page(cx).contains("Not saved yet."));
 
@@ -259,4 +263,25 @@ fn a_conversation_of_two_says_whether_the_other_one_is_there(cx: &mut TestAppCon
     theo["presence"]["text"] = json!({"text": "On the roof", "until": null});
     answer_later(&mut stage, "people.by_id", &json!([theo]), cx);
     assert!(stage.reads("Online · On the roof", cx));
+}
+
+#[gpui::test]
+fn jump_finds_someone_without_a_conversation(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.has(vec![], 0, cx);
+    let mac = cfg!(target_os = "macos");
+    stage.press(if mac { "cmd-k" } else { "ctrl-k" }, cx);
+    type_in(stage.window, "holm", cx);
+    assert!(!stage.page(cx).contains("Ana Holm"));
+    let ana = fixtures::person("ana", "Ana Holm", None);
+    answer_later(&mut stage, "people.directory", &page(&[ana]), cx);
+    let shown = stage.page(cx);
+    assert!(shown.contains("Profile of Ana Holm"), "{shown}");
+    stage.press("enter", cx);
+    // Her page asks for everything about her.
+    stage.wait("her profile", cx, |this, cx| {
+        this.page(cx);
+        let mut asked = this.asked.iter();
+        asked.any(|(_, to)| to.ends_with("/people.profile"))
+    });
 }

@@ -17,6 +17,7 @@ use aulora_screens::{
     Client,
     chores::{self, Done as Helped, Goal, Helper, Loaded, Picture, Source},
     copies::Kept,
+    drive::Copied,
     files::{Chore, Fetched, Lost, Picked, Read},
     pictures::{Key, Pictures},
     playing::Track,
@@ -35,7 +36,7 @@ use crate::pick;
 
 /// The longest side of a picture on a screen of its own, in pixels. Someone can make it four
 /// times as large as the screen shows it, and it still isn't larger than what iOS can draw.
-const LARGE: u32 = 4096;
+pub const LARGE: u32 = 4096;
 const NOT_A_PICTURE: &str = "This phone can’t show the picture. Save it to open it in another app.";
 
 const NO_PORTRAIT: &str = "The photo library didn’t hand over this picture. Try again.";
@@ -53,6 +54,11 @@ pub enum Done {
     Wrote(u64, u64),
     /// A film or a sound for iOS's player, or why there is none.
     Track(u64, u64, Result<Track, String>),
+    /// Someone has to be asked before this one leaves the app, and whether its place can be
+    /// taken out.
+    Holds(u64, u64, bool),
+    /// Something about a copy for Drive.
+    Copied(u64, Copied),
     /// For the profile of this account, or why there is none.
     Portrait(u64, Result<Picture, String>),
     /// For a screen with one picture, if that is still there.
@@ -425,7 +431,8 @@ impl Files {
     pub fn collect(&self, number: Number, owner: String, purpose: Purpose) {
         let goal = match purpose {
             Purpose::Small(_) => Goal::Memory,
-            Purpose::Large(_) | Purpose::Save(_) => Goal::File,
+            Purpose::Large(_) => Goal::File,
+            Purpose::Save(_) => Goal::Hand,
         };
         self.loads.borrow_mut().insert(number, purpose);
         self.helper.collect(number, owner, goal);
@@ -522,6 +529,12 @@ impl Files {
                     load,
                     what,
                 } => Some(Done::Track(account, load, what)),
+                Helped::Holds {
+                    account,
+                    load,
+                    can_clean,
+                } => Some(Done::Holds(account, load, can_clean)),
+                Helped::Copied { account, what } => Some(Done::Copied(account, what)),
                 Helped::Loaded {
                     account,
                     load,

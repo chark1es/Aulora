@@ -17,7 +17,7 @@ M7](#the-trial-of-m7) showed. The preview installs as
 ### Before a release
 
 - Targeting Android 17 (API 37), with the checks on it. The app targets API 36 now.
-- With calls: the statements for [Google Play](#what-google-play-asks) about sound in the background, with two videos.
+- With calls: the statements for [Google Play](#what-google-play-asks) about sound in the background and sharing the screen, with three videos.
 - Notices, and what [the packages for phones](../../../docs/rust-redesign/phone-packages.md) still wait for.
 
 ## Servers and certificates
@@ -100,7 +100,7 @@ an upload while the app is closed. It goes on at the next start.
    | Nothing else, also a question before something happens | [`form`](src/ui/form.rs) |
    | `is_list`, also one out of several | [`list`](src/ui/list.rs), with rows from [`row`](src/ui/row.rs): switches, ticks, people with their picture, pieces of a longer text |
    | `paper` | [`paper`](src/ui/paper.rs): fields for texts that others may change too, and rows below them |
-   | `room`, `emojis`, `call` | [`talk`](src/ui/talk.rs), [`emoji`](src/ui/emoji.rs), [`call`](src/ui/call.rs) |
+   | `room`, `emojis`, `call` | [`talk`](src/ui/talk.rs) with its rows from [`message`](src/ui/message.rs), [`emoji`](src/ui/emoji.rs), [`call`](src/ui/call.rs) |
 
    A screen stays while its shape does. Buttons can change on it, and everything outside of `Shape`. Any other
    change builds a new screen, which takes the focus and the keyboard away.
@@ -110,15 +110,40 @@ With more than one, every list has a button to switch. That lasts as long as the
 
 ### During a call
 
-**This build has no call engine,** so it says that it can't make calls. The engine comes with LiveKit, in a build of
-its own. What Android needs around it is here already, and no call has gone through it yet:
+**The usual build has no call engine,** so it says that it can't make calls. `build.sh --calls` adds it: LiveKit and
+libwebrtc, whose archive [`webrtc.py`](../../crates/media/webrtc.py) checks. The workflow *Rust Android app with calls*
+builds that for real phones and says how large it is. It also has an emulator with Android 16 call someone in a browser,
+through the real server and LiveKit ([call.rs](device/checks/call.rs)). **No real phone has made a call with it yet,**
+and `--ship` refuses it until there is a libwebrtc without H.264.
+
+libwebrtc has a Java half and a C++ half, which find each other by name:
+
+- [`build.rs`](build.rs) has the linker keep and export the C++ functions that Java calls.
+- [`webrtc.pro`](packaging/app/webrtc.pro) has the shrinker keep the Java classes that C++ looks for.
+- `check-apk.sh --calls` looks for both in the finished package.
+
+What Android needs around a call is in every build:
 
 - [`call`](src/call.rs) keeps a service in the foreground with a notification: mute, leave, and a tap that opens the
   call. Android would take the microphone away behind another app without it. The service and the listeners are those
   of the trial.
 - Android is asked for the microphone when someone wants to be heard, and for notifications after that. Whoever
   refuses the microphone can listen, and the service is then only for playback.
+- **Nobody answers a call by accident.** Everything that comes by itself waits 0.4 seconds for a finger
+  ([guard.rs](src/ui/guard.rs)): the card of a call that rings, the place where it lay once the caller has given up,
+  other buttons on the page of a call, and a screen that takes another's place without a tap, such as when the others
+  hang up. What counts is when the finger came down, and nobody gets a touch that came too early. What TalkBack presses
+  counts at once. `aulora-screens` decides it and has the tests.
+- **A call that rings** is a card over every screen ([`ring`](src/ui/ring.rs)), and what is below it stays usable.
+  It rings only while the app is in front. Behind another app the notice does that. Android's silent mode and "Do not
+  disturb" apply, and during a phone call it doesn't ring at all.
+- [`sounds`](src/sounds.rs) plays the ringtone and the short sounds of a call. They are computed in
+  [`aulora-media`](../../crates/media/README.md), so there are no files.
 - A phone call interrupts the call. Another app that keeps the sound ends it.
+- **Somebody can hide the app in the list of open apps** ([`hiding`](src/hiding.rs)). It is off at first, and belongs to
+  the phone. From Android 13 on, the activity says that no picture may be taken for that list. Older versions only know a
+  mark for the whole window, so it has it from the moment when something else is in front until somebody sees it again.
+  Pictures that people take in the app itself always work. The small window of a call never has the mark.
 - Every other screen has a line under its title that leads back to the call. It gives way to a keyboard together with
   the title.
 - The sentences about a transcript stand above everything that scrolls. They count as shown only when all of their
@@ -285,19 +310,34 @@ once calls are in the app,** because Google compares them with the app and with 
 > The person stops hearing the call as soon as the screen turns off or another app is in front, and misses what is said
 > to them.
 
+**Media projection.** Use case: *Screen sharing in a call*
+
+> Someone in a call can show the others the screen of their phone. They press a button, and Android asks each time what
+> may be seen. The service has this type only from their answer until they stop, and its notification then says that
+> others see the screen, with a button to stop. It also ends with the call. Nothing is stored.
+
+*If it is deferred or interrupted:*
+
+> The others see nothing of what the person is explaining to them at that moment, or go on seeing it after they stopped.
+
 **Videos,** one for each type, from a workspace with invented people and content:
 
 1. Microphone: open a channel, join the call, allow the microphone, speak, go to the home screen, show the notification,
    mute, leave.
 2. Playback: join without the microphone, hear somebody, turn the screen off and on again, leave from the notification.
+3. Media projection: in a call, press **Share screen**. Android's own question has to be readable, with what someone
+   chooses in it. Go to another app, and show on a second device in the same picture that the others see it. Open the
+   notification, which says "Others see your screen.", and press **Stop sharing** there. The second device shows that
+   the screen is gone, and Android's own sign for recording goes too. Nothing private may be on the phone's home
+   screen or in its notifications.
 
 The type for phone calls isn't used. It is for apps that hand their calls to Android's own calling, which 2.0 doesn't
-do. The camera has no type either: it pauses in the background.
+do. The camera has no type either: it goes off in the background, and stays on only while the call can be seen in the
+small window.
 
-**More comes with later parts of calls,** each with its own answers and video:
-
-- Sharing the phone's screen needs the type `mediaProjection`. Android asks the person before every start.
-- Picture-in-picture belongs to media playback, with the use case *Show Picture in Picture*.
+**The small window** belongs to media playback, which has a use case of its own for it: *Show Picture in Picture*. Choose
+that one as well, if the form allows several, and show the window in the second video: somebody else has their camera on,
+and it appears after going to the home screen.
 
 [play-services]: https://support.google.com/googleplay/android-developer/answer/13392821
 
@@ -352,6 +392,16 @@ such as `io.netty` and `io.grpc`, belong to Android's Gradle plugin and only bui
 The Android plugin would add a list of these libraries that only Google can read. That is switched off, and
 the checks refuse a package that has it.
 
+**Reminders of someone's own events** need no Google. The app gives them to Android as alarms, in
+[`reminders.rs`](src/reminders.rs), and all of them again at each start.
+
+- From Android 12 on they come in the ten minutes before their moment, because an exact alarm needs a permission that
+  new installs don't have.
+- While the phone sleeps deeply, they wait until it wakes up. One whose event has begun by then isn't shown.
+- After a restart of the phone, the same receiver sets them again as soon as someone has unlocked it. It needs neither
+  the rest of the app nor a network. They are in a file for that, sealed with a key from Android's key store.
+- After a "Force stop" there are none until someone opens Aulora. That is what Android means by it.
+
 **Phones without Google's services** run the app like any other. Only notices while it is closed need them. The
 checks with the real server switch those services off first.
 
@@ -372,21 +422,60 @@ doesn't have yet, include it.
 CI also starts the app itself, on the same versions of Android, with the server that this repository
 builds. [start.sh](device/server/start.sh) puts it on the stage of the web client's tests, with HTTPS and a
 certificate authority made for that run, and [people.mjs](device/server/people.mjs) fills it with a made-up
-workspace. The [checks](device/checks/server.rs) then do what a person does:
+workspace. [act.mjs](../mobile-ios/device/act.mjs) lets a check have somebody else do something while the app is open.
+The suite `faults` runs some of them once more, each without one step that it has to miss. Start the workflow by hand with
+`faults` for that, once for each new check and its entry in [`checks`](device/checks/mod.rs).
+
+The [checks](device/checks/server.rs) then do what a person does, also [on boards](device/checks/boards.rs):
 
 - An authority that the phone doesn't know, and a certificate for another address, are refused and explained.
 - A wrong password is explained. The right one leads to the channels and conversations, without the private
   channel of others. They are back after a restart, from what Android's key store sealed.
 - Without a network the app says so, and it goes on by itself once there is one again.
 - A message goes to the server, someone replies to it, and both are there after a restart, with a draft.
+- A card is made on a board, moved from its menu, and found in the next column with a swipe.
+- Somebody else changes the title that this person is writing, and both titles are there to choose from.
+- Somebody takes a board away while this person writes on it. The board goes, and the words stay for copying.
+- In a note, "Undo" takes back a mark for Markdown and leaves the words before it. A letter takes at most one
+  frame longer in 500 paragraphs than in a few words, and beside such a long text it still says "Saved". The log says
+  what a letter is made of: the way between the test and the app, the app's own work, and for each picture its layout,
+  recording and drawing. The wait for the next picture is in the whole time too.
 - After signing out nothing is left, also after a restart.
 - Someone outside the workspace pastes an invite, and the channels appear.
 - [People and channels](device/checks/people.rs): someone finds a member, keeps a private note about them, whose draft is
   there after a restart, and starts a conversation. A long press hides a channel, and its button brings it back. The
   owner makes a private channel, which nobody else sees.
+- [Drive](device/checks/drive.rs), with the files of [files.mjs](device/server/files.mjs): someone finds a table by its name,
+  and reads a few columns at a time and a whole row. A photo for a channel stays on the phone until they answer, and
+  what others get says nothing of its place. A file gets another name, opens without a connection after a restart, is
+  deleted and comes back. **Pages of a PDF aren't looked at,** because this server has nothing that draws them.
 
 Google's services are switched off for all of it. The report says how long Android took to judge each certificate, and the check fails if that ever happens
-outside the network thread.
+outside the network thread. LiveKit's are counted apart, because the call engine has threads of its own.
+
+### Calls
+
+[rust-android-calls.yml](../../../.github/workflows/rust-android-calls.yml) builds the app with LiveKit and has an
+emulator with Android 16 [call someone](device/checks/call.rs). The other person is
+[a browser with LiveKit's own client](device/server/mira.mjs), so a fault of our engine can't hide behind the same
+fault on the other side. LiveKit is behind TLS with the authority made for that run, as every phone meets it.
+
+- Someone calls from a conversation and allows the microphone. The other person comes into the same call.
+- Sound arrives there, stops being offered when the phone mutes, and comes again. Android plays the call's sound.
+- It goes on for ten seconds behind the home screen, where Android takes the microphone from other apps.
+- After leaving, the other person is alone, and the app holds neither the sound nor its service.
+- The very color of the other person's camera is on the screen, also after someone has turned the phone, and in the
+  small window that stays over other apps.
+- The phone's own camera stays off until Android's question is answered. The other person sees it from either side, the
+  right way up however the phone is held, and it goes off when someone leaves the app.
+- Android asks before the other person sees the phone's screen. They see it behind other apps too, and Android
+  itself says that nothing is recorded before or afterwards.
+- A call that comes in is answered on its card.
+- A tab and a whole screen that somebody shares from a browser are on the phone, in full, and black, white, a green
+  and a gray are what they were there.
+
+Every one of these is also looked at in its opposite state, so a check that always says yes would fail. Whether a tone
+can really be heard is only noted: the emulator's microphone has never heard anything, so that needs two phones.
 
 **Not covered yet:** signing in with a provider in the browser, the code from an authenticator, a new account,
 and a session that is ended from another device while the app is open. Host tests cover their rules.
@@ -433,6 +522,10 @@ The list covers what Rust calls. Themes, manifests and libraries have to be look
 | `src/model` | What the app knows and what each action does to it, without any Android types |
 | `src/screens` | One module for each screen |
 | `src/voice` | The foreground audio service and its audio thread |
+| `src/camera.rs` | The phone's two cameras for a call, through the NDK and without any Java |
+| `src/screen.rs` | Recording the phone's screen for a call, on a thread of its own |
+| `src/small.rs` | The small window that keeps a call over other apps |
+| `src/canvas.rs` | The pictures of others in a call, on their way from the engine to the screen. Neither the engine nor the main thread ever waits for a window |
 | `device` | The device tests, in an APK of their own |
 | `res/values`, `res/values-night` | Light and dark launch window, system bars and cursor |
 
@@ -472,6 +565,17 @@ write the function that the build then asks for.
 - Rows have ids that stay theirs. Older messages go in above without moving the page. If a
   row with keyboard focus scrolls away, the list holds the focus and gives it back when the
   row returns.
+- A tap counts for the row that somebody aimed at, in lists, conversations, boards and among the emojis. If rows moved
+  in the 0.4 seconds before the finger came down, such as when a message comes, somebody types, or the line about the
+  connection goes, it is the row that lay there before, and none if that one is gone. The button of a row and a long
+  press do the same. On a message that has moved, a tap on a link, a reaction or what it answers shows what one can do
+  with the message. `aulora-screens` decides it ([aim.rs](../../crates/screens/src/aim.rs)) and has the tests, and
+  [touches.rs](src/ui/touches.rs) tells it where the rows are. Android's own text opens links, so a touch that isn't
+  for one gets a mark on its way there.
+- A page with fields does the same for its rows and its buttons ([page.rs](src/ui/page.rs)), because "Saved" or another
+  line of text moves them, and one of the buttons can replace what somebody else wrote. A tap where a field was right
+  before counts for no button. While a finger is on the page, its rows and buttons also stay the same ones, and the
+  fields go on. So do questions before something is deleted, and the other forms.
 - The screen keeps clear of the system bars, the cutout and the keyboard. A keyboard can
   claim any height, so each screen says how much it needs at least: 56 dp for a field, and more
   for a bar above it. When there is no room for the title as well, it goes until the keyboard closes.

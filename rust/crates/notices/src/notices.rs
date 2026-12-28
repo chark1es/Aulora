@@ -13,7 +13,7 @@ use aulora_api_client::News;
 use aulora_client_chat::unread::Total;
 
 use crate::{
-    Back, Choices, Cue, Edit, Host, Inbox, Outcome, Place, Settings, Step, View,
+    Back, Choices, Cue, Edit, Host, Inbox, Notice, Outcome, Place, Settings, Step, View,
     account::{Cx, One, Shared},
     choices::{One as Single, split},
 };
@@ -113,7 +113,7 @@ impl Notices {
     pub fn back(&mut self, accounts: &mut dyn Host, back: Back, now: Now) -> Step {
         let mut step = Step::default();
         self.with(accounts, back.account, &mut step, now, |one, cx| {
-            one.opened(back.book, cx);
+            one.opened(back.book, *back.list, cx);
         });
         self.finish(accounts, step, now)
     }
@@ -253,6 +253,28 @@ impl Notices {
         self.finish(accounts, step, now)
     }
 
+    /// What [`Notices::tell`] would show at the moment `at`, by this device's clock, for a system
+    /// that takes a notice beforehand and shows it while the app is stopped. Nothing if this device
+    /// is quiet then, or if what the person chose keeps it back. It changes nothing.
+    ///
+    /// Look again whenever something of that is different, and hand over all of them anew: nobody
+    /// here takes them away. Before [`Choices::is_known`] nobody can say which there are.
+    pub fn later(
+        &self,
+        accounts: &dyn Host,
+        number: u64,
+        route: &str,
+        said: (&str, &str),
+        at: i64,
+        now: Now,
+    ) -> Option<Notice> {
+        let account = accounts.account(number)?;
+        let server = account.server_time(now.ticks).unwrap_or(now.unix);
+        let one = self.ones.get(&number)?;
+        let times = (at, at + (server - now.unix));
+        one.later(account, &self.shared, route, said, times)
+    }
+
     /// This person doesn't want to answer the call. So they didn't miss it.
     pub fn declined(&mut self, accounts: &mut dyn Host, number: u64, call: &Id, now: Now) -> Step {
         let mut step = Step::default();
@@ -272,7 +294,15 @@ impl Notices {
         self.finish(accounts, step, now)
     }
 
-    /// Marks one entry as seen. For a message that is the channel up to there.
+    /// Loads the next older threads, if [`Inbox::more_threads`] says that there are some. They
+    /// stay until [`Notices::list`] closes the list.
+    pub fn older(&mut self, accounts: &mut dyn Host, number: u64, now: Now) -> Step {
+        let mut step = Step::default();
+        self.with(accounts, number, &mut step, now, One::older);
+        self.finish(accounts, step, now)
+    }
+
+    /// Marks one entry as seen, on every device. For a message that is the channel up to there.
     pub fn see(&mut self, accounts: &mut dyn Host, number: u64, id: &str, now: Now) -> Step {
         let mut step = Step::default();
         let Some(one) = self.ones.get_mut(&number) else {
@@ -307,17 +337,15 @@ impl Notices {
     /// Marks everything as seen that is in the list now. What came since isn't among it.
     pub fn see_all(&mut self, accounts: &mut dyn Host, number: u64, now: Now) -> Step {
         let mut step = Step::default();
-        let server = server(accounts, number, now);
-        let (Some(one), Some(account)) = (self.ones.get_mut(&number), accounts.account(number))
-        else {
+        let Some(one) = self.ones.get_mut(&number) else {
             return self.finish(accounts, step, now);
         };
-        let others = one.new_others(account, server);
         let words = one.words.iter();
         let read: Vec<(Id, i64)> = words
             .filter_map(|(channel, (_, all))| Some((channel.clone(), all.last()?.seq)))
             .collect();
-        let threads = one.threads.iter().filter(|one| one.mentioned);
+        let threads = one.threads.iter().chain(one.older.iter().flatten());
+        let threads = threads.filter(|one| one.mentioned);
         let threads = threads.filter_map(|one| Some(one.root.replies.as_ref()?.last_at));
         let until = threads.max();
         for (channel, seq) in read {
@@ -326,9 +354,7 @@ impl Notices {
         if let Some(until) = until {
             mark(accounts, one, &SeeThreads { until }, now, &mut step);
         }
-        self.with(accounts, number, &mut step, now, |one, cx| {
-            one.see(&others, cx);
-        });
+        self.with(accounts, number, &mut step, now, One::see_rest);
         self.finish(accounts, step, now)
     }
 

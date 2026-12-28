@@ -4,7 +4,7 @@ use crate::{
     check,
     env_file::EnvFile,
     files,
-    host::{Folder, Machine, ask, ask_secret, download},
+    host::{Folder, Machine, ask, ask_secret, download, have},
     import, push,
     release::{self, Release},
     settings, transcriber,
@@ -14,10 +14,20 @@ use crate::{
 use anyhow::{Context, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ring::rand::{SecureRandom, SystemRandom};
-use std::{net::TcpListener, path::PathBuf};
+use std::{
+    net::{TcpListener, TcpStream},
+    path::PathBuf,
+    time::Duration,
+};
 
 /// What the server prints once it has made the account of `OWNER_EMAIL`.
 const OWNER_MADE: &str = "the owner's account was created";
+
+/// Where the bundled proxy listens if it has the certificate, for everybody.
+const OPEN: [(&str, &str); 2] = [
+    ("AULORA_HTTP_BIND", "0.0.0.0:80"),
+    ("AULORA_HTTPS_BIND", "0.0.0.0:443"),
+];
 
 /// The setup ran and the server isn't open yet.
 #[derive(Debug)]
@@ -184,7 +194,8 @@ fn encryption(text: &str) -> anyhow::Result<String> {
 const QUESTIONS: [Question; 5] = [
     Question {
         name: "AULORA_SITE_URL",
-        text: "The public address, such as https://team.example.com",
+        text: "The public address, such as https://team.example.com, or http://localhost:8080 to \
+               try it on this machine alone",
         default: "",
         check: check::site_url,
     },
@@ -196,15 +207,17 @@ const QUESTIONS: [Question; 5] = [
     },
     Question {
         name: "AULORA_EMAIL_FROM",
-        text: "The sender of the server's mail, such as Aulora <aulora@example.com>",
+        text: "Aulora sends invitations and new passwords by mail, through an account at any mail \
+               provider.\nThe sender, such as Aulora <aulora@example.com>",
         default: "",
-        check: anything,
+        check: check::sender,
     },
     Question {
         name: "SMTP_HOST",
-        text: "The host name of your mail relay",
+        text: "The provider's server for outgoing mail (SMTP), such as smtp.example.com. Add its \
+               port like :2525 if it isn't the usual one",
         default: "",
-        check: anything,
+        check: |text| check::mail_server(text).map(|_| text.trim().to_owned()),
     },
     Question {
         name: "SMTP_TLS",
@@ -299,10 +312,11 @@ fn complete(env: &mut EnvFile, unattended: bool, machine: &dyn Machine) -> anyho
             env.set("SMTP_PASSWORD", &ask_secret("Its password")?);
         }
     }
-    if let Some(site) = env.get("AULORA_SITE_URL") {
-        let site = check::site_url(site)?;
+    // What is wrong is named with all other problems.
+    if let Some(Ok(site)) = env.get("AULORA_SITE_URL").map(check::site_url) {
         env.set("AULORA_SITE_URL", &site);
     }
+    split_port(env);
     // What can't be read is named with all other problems.
     let codecs = env.get("LIVEKIT_VIDEO_CODECS").map(check::video_codecs);
     if let Some(Ok(form)) = codecs {
@@ -311,9 +325,32 @@ fn complete(env: &mut EnvFile, unattended: bool, machine: &dyn Machine) -> anyho
     Ok(())
 }
 
-/// Whether something else already listens there.
-fn port_is_free(bind: &str) -> bool {
-    TcpListener::bind(bind).is_ok()
+/// `SMTP_HOST` with a port behind it becomes two settings. If there is another port already,
+/// the check of the settings says so.
+fn split_port(env: &mut EnvFile) {
+    let host = env.get("SMTP_HOST").map(check::mail_server);
+    let Some(Ok((name, Some(port)))) = host else {
+        return;
+    };
+    let port = port.to_string();
+    if env.get("SMTP_PORT").is_none_or(|known| known == port) {
+        env.set("SMTP_HOST", &name);
+        env.set("SMTP_PORT", &port);
+    }
+}
+
+/// Whether something else already listens there. `None` if this program can't tell.
+fn is_taken(bind: &str) -> Option<bool> {
+    match TcpListener::bind(bind) {
+        Ok(_) => Some(false),
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => Some(true),
+        // Docker may open a low port, and this program may not. Then only an answer tells.
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            let to = bind.replacen("0.0.0.0", "127.0.0.1", 1).parse().ok()?;
+            Some(TcpStream::connect_timeout(&to, Duration::from_secs(1)).is_ok())
+        }
+        Err(_) => None,
+    }
 }
 
 /// Copies a renewed certificate and makes the proxy read it.
@@ -386,10 +423,7 @@ fn take_certificate(
     let to = std::path::absolute(&to)?;
     env.set("AULORA_TLS", "on");
     env.set("AULORA_TLS_DIR", &to.to_string_lossy());
-    for (name, value) in [
-        ("AULORA_HTTP_BIND", "0.0.0.0:80"),
-        ("AULORA_HTTPS_BIND", "0.0.0.0:443"),
-    ] {
+    for (name, value) in OPEN {
         if env.get(name).is_none() {
             env.set(name, value);
         }
@@ -446,6 +480,8 @@ impl Installer<'_> {
         if !old.is_empty() {
             machine.say("Using the settings that are already here");
             self.must_be_whole(&old)?;
+            // Starting what is half changed would let people in too early.
+            self.updater().undisturbed()?;
         }
         let mut env = old.clone();
         for name in options.answers.names() {
@@ -454,6 +490,10 @@ impl Installer<'_> {
                 "there is no setting called {name}"
             );
             env.set(name, options.answers.exact(name).unwrap_or_default());
+        }
+        // Nobody shall answer everything and then hear that it can't work here.
+        if !options.unattended {
+            self.look_around(&mut env, &old)?;
         }
         complete(&mut env, options.unattended, machine)?;
         if let Some(certificate) = &options.certificate {
@@ -478,15 +518,18 @@ impl Installer<'_> {
         if let Some(warning) = push::changed(&old, &env) {
             machine.say(warning);
         }
-        let problems = check::problems(&env);
+        let mut problems = check::problems(&env);
+        if env.get("OWNER_EMAIL").is_none() {
+            problems.push(
+                "OWNER_EMAIL is missing. The first owner and the test mail need an address".into(),
+            );
+        }
         if !problems.is_empty() {
             bail!("the settings aren't complete:\n- {}", problems.join("\n- "));
         }
-        if old.is_empty() {
-            self.alone(&env)?;
+        if options.unattended {
+            self.look_around(&mut env, &old)?;
         }
-        self.choose_images(&mut env)?;
-        self.ports(&env, &old)?;
         if let Some(why) = check::wrong_address(machine, &env) {
             machine.say(&format!("warning: {why}"));
         }
@@ -506,7 +549,7 @@ impl Installer<'_> {
             }
             env = header;
         }
-        files::write(&files::bundled(), self.folder.path())?;
+        files::write(&self.files(&env)?, self.folder.path())?;
         env.save(&self.folder.env())?;
         machine.say(&format!("Wrote {}", self.folder.env().display()));
         if options.no_start {
@@ -524,6 +567,19 @@ impl Installer<'_> {
         }
         self.start()?;
         self.open(env)
+    }
+
+    /// What can stand in the way on this machine, and the release.
+    fn look_around(&self, env: &mut EnvFile, old: &EnvFile) -> anyhow::Result<()> {
+        // On a second run, names, volumes and ports are taken by this very installation.
+        if old.is_empty() {
+            self.alone(env)?;
+            self.ports(env)?;
+            for warning in check::scarce(self.machine, 0) {
+                self.machine.say(&format!("warning: {warning}"));
+            }
+        }
+        self.choose_images(env)
     }
 
     fn runs(&self, service: &str) -> bool {
@@ -575,6 +631,19 @@ impl Installer<'_> {
                  this one, use its folder with --dir, because its .env has the passwords of its data"
             );
         }
+        // Without containers its data can still be there, and new passwords don't open it.
+        let volumes = ["volume", "ls", "--quiet", "--filter", &filter];
+        let volumes = self.machine.docker(&volumes, None)?;
+        if let Some(volume) = volumes.lines().next() {
+            bail!(
+                "the data of an earlier installation called {name} is still on this machine, for \
+                 example in the Docker volume {volume}. A new one would have other passwords and \
+                 couldn't open it. If you want it back, put its .env and compose.yaml into {}. If \
+                 it is another installation, add --set COMPOSE_PROJECT_NAME=aulora2. If nobody \
+                 needs it, look at `docker volume ls --filter {filter}` and remove those",
+                self.folder.path().display()
+            );
+        }
         Ok(())
     }
 
@@ -610,31 +679,55 @@ impl Installer<'_> {
         Ok(())
     }
 
+    /// They have to fit the images, and this program can be older or newer than those.
+    fn files(&self, env: &EnvFile) -> anyhow::Result<files::Files> {
+        let tools = env.get("AULORA_TOOLS_IMAGE");
+        let (None, Some(tools)) = (&self.options.local_images, tools) else {
+            return Ok(files::bundled());
+        };
+        have(self.machine, tools)?;
+        files::of_image(self.machine, tools)
+    }
+
     fn release(&self, env: &EnvFile) -> anyhow::Result<Release> {
         let own = env.get("AULORA_UPDATE_MANIFEST_URL");
-        let url = self.options.release.as_deref().or(own);
+        let own = self.options.release.as_deref().or(own);
         update::fetch(
             self.machine,
-            url.unwrap_or(release::MANIFEST_URL),
+            release::address(own, env.get("AULORA_UPDATE_CHANNEL")),
             env.get("AULORA_RELEASE_PUBLIC_KEY"),
         )
     }
 
-    fn ports(&self, env: &EnvFile, old: &EnvFile) -> anyhow::Result<()> {
-        // On a second run the ports are taken by this very installation.
-        if !old.is_empty() {
-            return Ok(());
-        }
-        for name in ["AULORA_HTTP_BIND", "AULORA_HTTPS_BIND"] {
+    fn ports(&self, env: &EnvFile) -> anyhow::Result<()> {
+        let options = self.options;
+        for (name, public) in OPEN {
             let default = settings::find(name).map_or("", |setting| setting.default);
+            let default = if options.certificate.is_some() {
+                public
+            } else {
+                default
+            };
             let bind = env.get(name).unwrap_or(default);
-            if !port_is_free(bind) {
-                let warning = format!(
-                    "{bind} is taken, or needs more rights than this program has. If the start \
-                     fails, set {name} to another address"
-                );
-                self.machine.say(&format!("warning: {warning}"));
-            }
+            let (address, port) = bind.rsplit_once(':').unwrap_or(("127.0.0.1", bind));
+            let port: u16 = port.parse().unwrap_or(8070);
+            let more = if port < 1024 { 8000 } else { 10 };
+            let another = format!("{address}:{}", port.checked_add(more).unwrap_or(8080));
+            let why = match is_taken(bind) {
+                Some(false) => continue,
+                Some(true) => format!(
+                    "another program listens at {bind}. Stop it, or let the server use another port, \
+                     for example with --set {name}={another}. A proxy in front has to \
+                     lead there then"
+                ),
+                None => format!(
+                    "this machine can't listen at {bind}. Set {name} to an address of its own and \
+                     a port, such as 127.0.0.1:8080"
+                ),
+            };
+            // Later it can be free.
+            ensure!(options.dry_run || options.no_start, "{why}");
+            self.machine.say(&format!("warning: {why}"));
         }
         Ok(())
     }
@@ -655,16 +748,16 @@ impl Installer<'_> {
     }
 
     fn start(&self) -> anyhow::Result<()> {
-        if self.options.local_images.is_none() {
+        // Images that somebody built or brought here are nowhere else, also at the next run.
+        // Compose fetches those of others by itself.
+        let env = self.folder.load()?;
+        let ours = env.get("AULORA_SERVER_IMAGE").unwrap_or_default();
+        if ours.contains("@sha256:") {
             self.machine.say("Downloading the images");
             download(self.machine, &["compose", "pull", "--quiet"])?;
         }
         self.machine.say("Starting. The first time takes a minute");
-        let updater = Updater {
-            machine: self.machine,
-            folder: self.folder,
-            progress: &|_| {},
-        };
+        let updater = self.updater();
         let started = self.machine.show(&["compose", "up", "-d"]);
         started.map_err(|e| updater.explained(e))?;
         updater.gate()
@@ -697,8 +790,9 @@ impl Installer<'_> {
             let token = self.server(&["setup-token"])?;
             if !token.is_empty() {
                 machine.say(&format!(
-                    "Your setup token, which works for a day:\n\n    {token}\n\nOpen the app, add \
-                     this server and enter it there."
+                    "Your setup token, which works for a day:\n\n    {token}\n\nOpen {} in a \
+                     browser, or add this server in the app, and enter it there.",
+                    env.get("AULORA_SITE_URL").unwrap_or_default()
                 ));
             } else {
                 machine.say(
@@ -719,17 +813,31 @@ impl Installer<'_> {
         if let Err(e) = self.server(&["test-mail", to]) {
             return Err(Unfinished(format!(
                 "The server runs, but its setup isn't complete, because it can't send mail:\n\
-                 {e:#}\nNobody else can join until it can. Correct the mail settings in {} and run \
-                 auloractl install again.",
+                 {e:#}\nNobody else can join until it can. Correct {} in {} and run auloractl \
+                 install again.",
+                if env.get("RESEND_API_KEY").is_some() {
+                    "RESEND_API_KEY or AULORA_EMAIL_FROM"
+                } else {
+                    "SMTP_HOST, SMTP_PORT, SMTP_TLS, SMTP_USER, SMTP_PASSWORD or AULORA_EMAIL_FROM"
+                },
                 self.folder.env().display()
             ))
             .into());
         }
         let site = env.get("AULORA_SITE_URL").unwrap_or_default();
+        machine.say("\nThe relay accepted the mail. Check that it arrived.");
+        machine.say(&match self.leads_here(&env) {
+            None => format!("Aulora runs at {site}"),
+            Some(why) => format!(
+                "The server runs, and nobody gets to it yet: {why}\n\
+                 {site} has to lead to this machine. If another proxy has the certificate, it passes \
+                 everything on to {}. If none has, run auloractl install with --cert and --key.\n\
+                 During a move from Aulora 1 this is right until you turn the address over.",
+                check::bound(&env)
+            ),
+        });
         machine.say(&format!(
-            "\nThe relay accepted the mail. Check that it arrived.\n\
-             Aulora runs at {site}\n\n\
-             Now:\n\
+            "\nNow:\n\
              - Keep a copy of {} from {} on another machine.\n\
              - Run auloractl check to see whether everything can be reached.\n\
              - Run auloractl service install, so that owners can update from the app.",
@@ -743,6 +851,19 @@ impl Installer<'_> {
             );
         }
         Ok(())
+    }
+
+    /// Why the public address doesn't lead to this server. A proxy may need a moment after its
+    /// start.
+    fn leads_here(&self, env: &EnvFile) -> Option<String> {
+        let until = self.machine.now() + 20_000;
+        loop {
+            match check::reached(self.machine, env) {
+                Ok(_) => return None,
+                Err(e) if self.machine.now() >= until => return Some(format!("{e:#}")),
+                Err(_) => self.machine.pause(Duration::from_secs(4)),
+            }
+        }
     }
 
     /// A copy and a rehearsal send nothing on purpose, so a letter that doesn't leave
@@ -771,13 +892,16 @@ impl Installer<'_> {
         ));
     }
 
-    fn gate(&self) -> anyhow::Result<()> {
+    fn updater(&self) -> Updater<'_> {
         Updater {
             machine: self.machine,
             folder: self.folder,
             progress: &|_| {},
         }
-        .gate()
+    }
+
+    fn gate(&self) -> anyhow::Result<()> {
+        self.updater().gate()
     }
 }
 
@@ -981,6 +1105,161 @@ mod tests {
         let mut options = answers(&[("COMPOSE_PROJECT_NAME", "aulora")]);
         options.no_start = true;
         run(&fake, &place.0, &options).unwrap();
+    }
+
+    #[test]
+    fn a_taken_port_stops_the_installation_before_the_download() {
+        let other = TcpListener::bind("127.0.0.1:0").unwrap();
+        let bind = other.local_addr().unwrap().to_string();
+        let mut options = answers(&[("AULORA_HTTP_BIND", &bind)]);
+        let place = Temporary::create();
+        let fake = docker(Rc::new(Cell::new(true)));
+        let error = run(&fake, &place.0, &options).unwrap_err().to_string();
+        assert!(
+            error.contains(&bind) && error.contains("--set AULORA_HTTP_BIND="),
+            "{error}"
+        );
+        assert!(!place.0.env().exists());
+        assert_eq!(fake.count("up -d"), 0);
+        // Before a move the old server can still have it.
+        options.no_start = true;
+        run(&fake, &place.0, &options).unwrap();
+        assert!(
+            fake.said
+                .borrow()
+                .join("\n")
+                .contains("another program listens")
+        );
+        assert_eq!(is_taken("192.0.2.1:8080"), None);
+    }
+
+    #[test]
+    fn the_data_of_an_earlier_installation_isnt_locked_out() {
+        let fake = Fake::new(|call| {
+            Ok(if call.starts_with("compose version") {
+                "2.30.1"
+            } else if call.starts_with("volume ls") {
+                "aulora_postgres\naulora_minio"
+            } else {
+                ""
+            }
+            .into())
+        });
+        let place = Temporary::create();
+        let error = run(&fake, &place.0, &answers(&[])).unwrap_err().to_string();
+        assert!(
+            error.contains("aulora_postgres") && error.contains(".env"),
+            "{error}"
+        );
+        assert!(!place.0.env().exists());
+    }
+
+    #[test]
+    fn the_end_says_whether_the_address_leads_here() {
+        let said = |leads: bool| {
+            let fake = docker(Rc::new(Cell::new(true)));
+            if leads {
+                let reply = crate::host::Reply {
+                    status: 200,
+                    location: None,
+                    body: br#"{"apiVersion": 2}"#.to_vec(),
+                };
+                let address = "https://team.example.com/v2/config".to_owned();
+                fake.replies.borrow_mut().insert(address, reply);
+            }
+            run(&fake, &Temporary::create().0, &answers(&[])).unwrap();
+            fake.said.take().join("\n")
+        };
+        assert!(said(true).contains("Aulora runs at https://team.example.com"));
+        let nowhere = said(false);
+        assert!(!nowhere.contains("Aulora runs at"));
+        assert!(nowhere.contains("nothing answers in time") && nowhere.contains("127.0.0.1:0"));
+        assert!(nowhere.contains("Keep a copy of AULORA_ENCRYPTION_KEY"));
+    }
+
+    #[test]
+    fn a_mail_server_with_a_port_becomes_two_settings() {
+        let place = Temporary::create();
+        let mut options = answers(&[("SMTP_HOST", "smtp.example.com:2525")]);
+        options.no_start = true;
+        let fake = docker(Rc::new(Cell::new(true)));
+        run(&fake, &place.0, &options).unwrap();
+        let env = place.0.load().unwrap();
+        assert_eq!(env.get("SMTP_HOST"), Some("smtp.example.com"));
+        assert_eq!(env.get("SMTP_PORT"), Some("2525"));
+        for (name, value, says) in [
+            ("SMTP_PORT", "465", "SMTP_PORT"),
+            ("SMTP_HOST", "https://smtp.example.com", "SMTP_HOST"),
+            ("AULORA_EMAIL_FROM", "Aulora", "AULORA_EMAIL_FROM"),
+            ("OWNER_EMAIL", "", "OWNER_EMAIL is missing"),
+        ] {
+            let mut given = options.clone();
+            given.answers.set(name, value);
+            let error = run(&fake, &Temporary::create().0, &given).unwrap_err();
+            assert!(error.to_string().contains(says), "{error:#}");
+        }
+    }
+
+    #[test]
+    fn a_repair_writes_the_files_of_the_version_that_runs() {
+        let place = Temporary::create();
+        let mut options = answers(&[]);
+        options.no_start = true;
+        run(&docker(Rc::new(Cell::new(true))), &place.0, &options).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(place.0.compose()).unwrap(),
+            files::bundled()["compose.yaml"]
+        );
+        // Since then another version came, as after an update from the app.
+        let mut env = place.0.load().unwrap();
+        env.set(
+            "AULORA_TOOLS_IMAGE",
+            "registry.example/tools@sha256:synthetic",
+        );
+        env.save(&place.0.env()).unwrap();
+        options.local_images = None;
+        for (has, pulls) in [(true, 0), (false, 1)] {
+            let fake = Fake::new(move |call| {
+                ensure!(has || !call.contains("image inspect"), "no such image");
+                Ok(if call.starts_with("compose version") {
+                    "2.30.1"
+                } else if call.ends_with("registry.example/tools@sha256:synthetic files") {
+                    r#"{"compose.yaml":"of that version"}"#
+                } else {
+                    ""
+                }
+                .into())
+            });
+            run(&fake, &place.0, &options).unwrap();
+            let written = std::fs::read_to_string(place.0.compose()).unwrap();
+            assert_eq!(written, "of that version");
+            assert_eq!(fake.count("pull --quiet"), pulls);
+        }
+    }
+
+    #[test]
+    fn images_that_were_brought_here_are_never_looked_for_elsewhere() {
+        let place = Temporary::create();
+        let first = docker(Rc::new(Cell::new(true)));
+        let mut options = answers(&[]);
+        run(&first, &place.0, &options).unwrap();
+        // Later nobody remembers that option.
+        options.local_images = None;
+        let fake = Fake::new(|call| {
+            Ok(if call.starts_with("compose version") {
+                "2.30.1"
+            } else if call.ends_with("aulora-tools:test files") {
+                r#"{"compose.yaml":"of that version"}"#
+            } else {
+                ""
+            }
+            .into())
+        });
+        run(&fake, &place.0, &options).unwrap();
+        assert_eq!(first.count("pull") + fake.count("pull"), 0);
+        assert!(fake.count("compose up -d") > 0);
+        let env = place.0.load().unwrap();
+        assert_eq!(env.get("AULORA_SERVER_IMAGE"), Some("aulora-server:test"));
     }
 
     #[test]

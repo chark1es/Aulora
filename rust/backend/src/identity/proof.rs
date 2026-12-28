@@ -57,7 +57,7 @@ fn is_code(state: &State, proof: &str, code: &str, known: &[u8]) -> Result<bool>
     Ok(same.map_err(anyhow::Error::from)?)
 }
 
-fn code_letter(email: &str, code: &str) -> Letter {
+fn code_letter(email: &str, code: &str, expires_at: i64) -> Letter {
     Letter::new(
         email,
         "Your Aulora code",
@@ -67,6 +67,7 @@ fn code_letter(email: &str, code: &str) -> Letter {
              the code to anyone."
         ),
     )
+    .until(expires_at)
 }
 
 fn taken_letter(email: &str) -> Letter {
@@ -113,7 +114,7 @@ pub(super) async fn ask(ctx: &mut Ctx, email: &str, purpose: Purpose<'_>) -> Res
     let letter = if taken {
         taken_letter(email)
     } else {
-        code_letter(email, &code)
+        code_letter(email, &code, expires_at)
     };
     mail::enqueue(ctx, &letter).await?;
     Ok(Mailed {
@@ -226,11 +227,11 @@ pub(super) async fn resend(
 ) -> Result<Json<()>> {
     let mut ctx = Ctx::begin(&state, None).await?;
     let (now, id, code) = (ctx.now, digest(&wire.proof), new_code());
-    let row: Option<(String, bool)> = sqlx::query_as(
+    let row: Option<(String, bool, i64)> = sqlx::query_as(
         "UPDATE email_proofs SET sent = sent + 1,
             code_hash = CASE WHEN code_hash IS NULL THEN NULL ELSE $3 END
          WHERE id = $1 AND expires_at > $2 AND sent < $4
-         RETURNING email, code_hash IS NOT NULL",
+         RETURNING email, code_hash IS NOT NULL, expires_at",
     )
     .bind(&id)
     .bind(now)
@@ -238,11 +239,12 @@ pub(super) async fn resend(
     .bind(MAX_SENT)
     .fetch_optional(ctx.db())
     .await?;
-    let (email, real) = row.ok_or_else(|| Error::conflict("Start again to get another code."))?;
+    let (email, real, expires_at) =
+        row.ok_or_else(|| Error::conflict("Start again to get another code."))?;
     // The same work for an address that has an account, so that the time
     // doesn't tell the two apart.
     let letter = if real {
-        code_letter(&email, &code)
+        code_letter(&email, &code, expires_at)
     } else {
         taken_letter(&email)
     };

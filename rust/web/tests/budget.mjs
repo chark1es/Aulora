@@ -1,11 +1,14 @@
 // Fails when a page has grown past what it may cost to download. If the first
 // screen comes near its limit, move something that it doesn't need into a part
 // (see apps/web/src/parts.rs) instead of raising this.
-// usage: budget.mjs <built client>
+// usage: budget.mjs <built client> [--warn]
+// `size` in rust-web.yml decides. The image of the proxy has a build of its own, which is
+// some bytes larger, so there it only warns: a server doesn't stay away for some bytes.
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { brotliCompressSync } from "node:zlib";
 
+const warns = process.argv[3] === "--warn";
 const assets = join(process.argv[2], "assets");
 const files = readdirSync(assets);
 const size = (name) => brotliCompressSync(readFileSync(join(assets, name))).length;
@@ -20,25 +23,48 @@ const limits = [
   ["First screen, Wasm", /^app\./, 550_000],
   ["Guest page, Wasm", /^guest\./, 60_000],
   ["Fonts", /\.ttf$/, 120_000],
-  ["Later: sign-in", /^part-sign_in\./, 30_000],
+  // The steps are shared with the apps. There one can also claim a server that nobody owns,
+  // which made this 31,440 in the image. What somebody waits for has its own limit: see
+  // "Sign-in" below.
+  ["Later: sign-in", /^part-sign_in\./, 32_500],
   // A person's page also says why they have each right, bans for a chosen time with a
   // reason, and removes a lost second factor.
   ["Later: people and invites", /^part-people\./, 37_000],
   // With their groups and the list of other servers, which took 8 kB.
   ["Later: settings", /^part-settings\./, 48_000],
+  ["Later: going somewhere by name", /^part-jump\./, 18_000],
+  ["Later: who is here", /^part-here\./, 32_000],
+  // For an account that isn't a member yet, and for whoever has an invite.
+  ["Later: joining", /^part-join\./, 12_000],
+  ["Later: one's threads, and filling the index", /^part-threads\./, 18_000],
+  // Half of it is the list: 1,923 emojis with their names, codes and search words.
+  ["Later: emojis", /^part-emoji\./, 66_000],
   ["Later: administration", /^part-admin\./, 47_000],
   ["Later: invites, bans and the log", /^part-comings\./, 45_000],
   ["Later: the server, for its owners", /^part-server\./, 51_500],
   ["Later: webhooks, bots and tokens", /^part-bots\./, 23_000],
   ["Later: one bot", /^part-bot\./, 65_500],
+  // All boards with the search in them. The board had them, and so did a link to a card.
+  ["Later: the list of boards", /^part-boards\./, 25_000],
   ["Later: board", /^part-board\./, 80_000],
+  // Forms and dialogs that a card had, and the choices of the filter.
+  ["Later: changing a card", /^part-board_tools\./, 27_000],
   ["Later: one card", /^part-card\./, 85_000],
+  // Of the list of channels, a channel's header and a message, which the first screen had
+  // before, and what a search for messages finds. The search for people is in it too.
+  ["Later: dialogs of channels and messages", /^part-dialogs\./, 45_000],
   ["Later: calls", /^part-calls\./, 40_000],
   ["With the first call: its engine", /^part-call\./, 38_000],
   ["With the first call: its stage", /^part-stage\./, 18_000],
-  ["Later: settings of a board", /^part-board_settings\./, 40_000],
+  ["Later: settings of a board", /^part-board_settings\./, 20_000],
+  ["Later: showing attachments", /^part-attached\./, 30_000],
+  // A third of it finds and takes out where and with what a photo, film or voice was
+  // made, in 13 formats. It comes with the first file that somebody picks.
+  ["Later: uploading", /^part-attach\./, 88_000],
   ["Later: the library of notes", /^part-notes\./, 45_000],
   ["Later: one note", /^part-note\./, 50_000],
+  ["Later: lists of files", /^part-files\./, 30_000],
+  ["Later: one file", /^part-file\./, 35_000],
 ];
 // What someone waits for who opens such a page first: the first screen, these
 // parts, and what they share with others.
@@ -74,7 +100,10 @@ const wanted = (name, all = new Set()) => {
 let over = false;
 const row = (name, bytes, limit) => {
   // Nothing found means that the names changed, and not that it is small.
-  over ||= bytes > limit || bytes === 0;
+  if (bytes > limit || bytes === 0) {
+    over = true;
+    console.error(`${warns ? "warning: " : ""}over the budget: ${name}, ${bytes} of ${limit}`);
+  }
   console.log(`| ${name} | ${bytes} | ${limit} |`);
 };
 console.log("| file | brotli | limit |\n|---|---|---|");
@@ -101,7 +130,4 @@ for (const file of sizes.keys()) {
   over = true;
   console.error(`${file} has no limit`);
 }
-if (over) {
-  console.error("over the budget");
-  process.exitCode = 1;
-}
+if (over && !warns) process.exitCode = 1;

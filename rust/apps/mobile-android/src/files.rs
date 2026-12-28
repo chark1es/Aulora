@@ -23,6 +23,7 @@ use aulora_account::Bytes;
 use aulora_api::attachments::MAX_THUMBNAIL;
 use aulora_screens::{
     chores::{self, Done as Helped, Goal, Helper, Loaded, Picture as Portrait, Source},
+    drive::Copied,
     files::{Chore, Fetched, File as Shown, Lost, Picked, Read},
     pictures::shrink,
     playing::Track,
@@ -89,6 +90,11 @@ pub enum Done {
     Wrote(u64, u64),
     /// A film or a sound for Android's player, or why there is none.
     Track(u64, u64, std::result::Result<Track, String>),
+    /// Someone has to be asked before this one leaves the app, and whether its place can be
+    /// taken out.
+    Holds(u64, u64, bool),
+    /// Something about a copy for Drive.
+    Copied(u64, Copied),
     /// For the profile of this account, or why there is none.
     Portrait(u64, std::result::Result<Portrait, String>),
     Saved,
@@ -233,6 +239,12 @@ impl Files {
                 load,
                 what,
             } => Done::Track(account, load, what),
+            Helped::Holds {
+                account,
+                load,
+                can_clean,
+            } => Done::Holds(account, load, can_clean),
+            Helped::Copied { account, what } => Done::Copied(account, what),
             Helped::Loaded {
                 account,
                 load,
@@ -267,7 +279,7 @@ impl Files {
                 .tell(Done::Unsaved(key.0, key.1, UNSAVED.to_owned()));
             return;
         };
-        helper.collect(key, saving.owner.clone(), Goal::File);
+        helper.collect(key, saving.owner.clone(), Goal::Hand);
         self.saves.borrow_mut().insert(key, saving);
     }
 

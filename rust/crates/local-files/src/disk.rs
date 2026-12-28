@@ -2,7 +2,7 @@
 //! from one.
 use crate::{
     cleaned::{self, Found},
-    names, picture,
+    names, outside, picture,
 };
 use aulora_account::Bytes;
 use aulora_api::attachments::Variant;
@@ -250,6 +250,7 @@ impl Save {
     /// The person has agreed in the dialog if there was a file with this name.
     pub fn finish(mut self) -> io::Result<()> {
         self.file.sync_all()?;
+        outside::mark(&self.part);
         fs::rename(&self.part, &self.target)?;
         self.holds = false;
         Ok(())

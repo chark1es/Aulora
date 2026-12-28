@@ -9,7 +9,11 @@ use aulora_api::{
         Target, UpdateSettings, UpdateWorkspace,
     },
 };
-use aulora_settings::{Field, Grants, May, Page, UNCHANGED, words};
+use aulora_settings::{
+    Field, Grants, May, Page, UNCHANGED,
+    features::{self, Equipment},
+    kept_out, words,
+};
 use aulora_ui_gpui::kit::Kind;
 use std::rc::Rc;
 
@@ -31,7 +35,7 @@ type Switch = (
 );
 
 /// Everything about joining and calls that is on or off.
-const SWITCHES: [Switch; 5] = [
+const SWITCHES: [Switch; 7] = [
     (
         "People can create an account",
         "Only on this server, and only with the domains below.",
@@ -77,6 +81,24 @@ const SWITCHES: [Switch; 5] = [
             ..UNCHANGED
         },
     ),
+    (
+        "Pictures in the small call window",
+        "Turn this off only if that window has a fault. It then shows names instead.",
+        |now| now.pip_video_enabled,
+        |on| UpdateSettings {
+            pip_video_enabled: Some(on),
+            ..UNCHANGED
+        },
+    ),
+    (
+        "Lower video on a poor connection",
+        "Turn this off only if cameras get worse or go off for no reason.",
+        |now| now.video_reduction_enabled,
+        |on| UpdateSettings {
+            video_reduction_enabled: Some(on),
+            ..UNCHANGED
+        },
+    ),
 ];
 
 pub fn workspace(view: &mut View, form: &mut Form) {
@@ -114,7 +136,8 @@ pub fn workspace(view: &mut View, form: &mut Form) {
     }
     form.save(view);
     if can.is_ok() {
-        picture(form, "Logo", &Page::Workspace, logo == Ok(true));
+        let now = form.logo(view);
+        picture(form, now, "Logo", &Page::Workspace, logo == Ok(true));
         form.guarded("icon", "Draw another icon", can, |view, _, cx| {
             // Any text gives an icon of its own, for as long as there is no logo.
             let seed = view.new_id(cx);
@@ -129,6 +152,13 @@ pub fn workspace(view: &mut View, form: &mut Form) {
 
     let Some(settings) = settings else { return };
     form.section("Joining and calls");
+    let model = view.model.clone();
+    let equipment = |form: &Form, ask: &dyn Fn(&Equipment) -> Option<String>| {
+        ask(&model.as_ref()?.read(form.cx).settings.equipment())
+    };
+    if let Some(reason) = equipment(form, &|server| server.no_calls()) {
+        form.status("no-calls", reason, false);
+    }
     for (words, note, read, write) in SWITCHES {
         form.switch(
             words,
@@ -143,9 +173,14 @@ pub fn workspace(view: &mut View, form: &mut Form) {
     }
     form.section("Parts of Aulora");
     form.muted("Whoever sees one of these also needs the rights for it.");
+    form.muted("Nothing is deleted when you switch one off. It is there again later.");
     for addon in words::ADDONS {
         let (name, on) = (words::addon(addon), settings.addons.contains(&addon));
-        form.switch(name, name, "", on, can, move |view, enabled, cx| {
+        // One that is on can always be switched off.
+        let lacks = equipment(form, &|server| server.lacks(addon)).filter(|_| !on);
+        let reason = can.err().map(|why| why.message()).or(lacks);
+        let note = features::about(addon);
+        form.switch_unless(name, name, note, on, reason, move |view, enabled, cx| {
             change(view, SetAddon { addon, enabled }, cx);
         });
     }
@@ -388,6 +423,7 @@ pub fn channel(view: &mut View, id: &Id, form: &mut Form) {
     if channel.private {
         members(view, id, can, form);
     }
+    out(view, id, can, form);
     overrides(view, can, form);
 
     form.section("Put it away");
@@ -422,7 +458,7 @@ fn members(view: &mut View, channel: &Id, can: May, form: &mut Form) {
             change(view, command, cx);
         });
         let name = called(view, person, form.cx);
-        form.row(person.as_str(), name, "", vec![remove]);
+        form.person(view, person, name, "", vec![remove]);
     }
     form.more(view, &question);
     let channel = channel.clone();
@@ -437,6 +473,56 @@ fn members(view: &mut View, channel: &Id, can: May, form: &mut Form) {
             change(view, AddChannelMember { channel, user }, cx);
         },
     );
+}
+
+/// Those who can't see this channel, whatever their roles allow.
+fn out(view: &mut View, channel: &Id, can: May, form: &mut Form) {
+    form.section("Kept out");
+    form.muted("They can’t see this channel, whatever their roles allow.");
+    let page = Page::Channel(channel.clone());
+    let known = view.model.as_ref().and_then(|model| {
+        let overrides = model.read(form.cx).settings.overrides(&page);
+        overrides.map(|overrides| kept_out(overrides))
+    });
+    let Some(people) = known else {
+        form.status("out.loading", "Loading…", false);
+        return;
+    };
+    if people.is_empty() {
+        form.muted("Nobody.");
+    }
+    let owners = about(view, form.cx, |account, _| {
+        let workspace = account.lists.workspace();
+        workspace.map_or(vec![], |workspace| workspace.owners.clone())
+    });
+    let owners = owners.unwrap_or_default();
+    let keep = |out: bool| {
+        let channel = channel.clone();
+        move |view: &mut View, user: Id, cx: &mut gpui::Context<View>| {
+            view.drive(cx, |settings, accounts, now| {
+                settings.keep_out(accounts, &channel, &user, out, now)
+            });
+        }
+    };
+    for person in &people {
+        let (act, user) = (keep(false), person.clone());
+        let id = format!("back.{person}");
+        let back = button(id, "Let them in again", can, move |view, _, cx| {
+            act(view, user.clone(), cx);
+        });
+        // Someone can become an owner afterwards.
+        let detail = if owners.contains(person) {
+            "An owner, so they see it all the same."
+        } else {
+            ""
+        };
+        let name = called(view, person, form.cx);
+        let face = form.face(view, person, 9);
+        form.row_with(face, &format!("out.{person}"), name, detail, vec![back]);
+    }
+    let without: Vec<Id> = people.into_iter().chain(owners).collect();
+    let field = ("keep-out", "Keep someone out");
+    choose_person(view, form, field, &without, can, keep(true));
 }
 
 /// Finds one of the people whose names are here, by a part of the name.
@@ -571,7 +657,11 @@ fn overrides(view: &mut View, can: May, form: &mut Form) {
             let next = if shown { String::new() } else { own.clone() };
             view.pick("override", next, cx);
         });
-        form.row(&key, name.clone(), detail, vec![toggle]);
+        let face = match target {
+            Target::Member(user) => form.face(view, user, 9),
+            Target::Role(_) => None,
+        };
+        form.row_with(face, &key, name.clone(), detail, vec![toggle]);
         if shown {
             each_right(&field, grants, can, form);
         }

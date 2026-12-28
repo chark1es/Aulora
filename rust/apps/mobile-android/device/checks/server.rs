@@ -2,17 +2,19 @@
 //! `device/server/people.mjs` has the same names.
 
 use std::{
+    io::{Read, Write},
+    net::TcpStream,
     thread::sleep,
     time::{Duration, Instant},
 };
 
 use super::{
     accessibility::{BUTTON, audit},
-    ensure,
+    ensure, leaves_out,
 };
 use crate::{
     android,
-    phone::{APP, MAIN, Node, Outcome, Phone},
+    phone::{ACTION_SCROLL_FORWARD, APP, Frame, MAIN, Node, Outcome, Phone, Typist},
 };
 
 pub(super) const SERVER: &str = "localhost:38443";
@@ -32,7 +34,7 @@ pub(super) const CHANNEL: &str = "north-ridge";
 /// Whether she is there stands after her name.
 pub(super) const HER_ROW: &str = "Mira Solen, ";
 /// Where `device/server/start.sh` puts it, Android calls it that too.
-const PHOTO: &str = "aulora-photo.jpg";
+pub(super) const PHOTO: &str = "aulora-photo.jpg";
 /// Where `start.sh` puts it.
 const KEPT: &str = "/sdcard/Pictures/aulora-photo.jpg";
 /// Where the app saves it, and where it can be picked too.
@@ -93,6 +95,37 @@ pub(super) fn press_button(phone: &Phone, label: &str) -> Outcome {
     phone.press_system(&format!("button “{label}”"), |node| {
         node.package == APP && node.class == BUTTON && node.enabled && node.label() == label
     })
+}
+
+/// Somebody else does something on the server while the app is open: `act.mjs` of the iPhone's
+/// checks says who there is and what `args` are, as JSON. Returns what the server returned.
+pub(super) fn does(who: &str, command: &str, args: &str) -> Outcome<String> {
+    if leaves_out(command) {
+        return Ok("null".into());
+    }
+    let body = format!(r#"{{"who": "{who}", "command": "{command}", "args": {args}}}"#);
+    let length = body.len();
+    let ask = || {
+        // `start.sh` leads it to the machine that has the emulator.
+        let mut line = TcpStream::connect("127.0.0.1:38444")?;
+        line.set_read_timeout(Some(Duration::from_secs(20)))?;
+        write!(
+            line,
+            "POST /act HTTP/1.0\r\nContent-Length: {length}\r\n\r\n{body}"
+        )?;
+        let mut answer = String::new();
+        // It ends the connection after its answer, so that is all there is to read.
+        line.read_to_string(&mut answer).map(|_| answer)
+    };
+    let answer = ask().map_err(|error| format!("act.mjs doesn’t answer: {error}"))?;
+    let (head, said) = answer
+        .split_once("\r\n\r\n")
+        .unwrap_or((answer.as_str(), ""));
+    ensure!(
+        head.split(' ').nth(1) == Some("200"),
+        "{who} can’t do {command}: {said}"
+    );
+    Ok(said.to_owned())
 }
 
 /// Presses the row that begins like this. What comes after it can change any moment.
@@ -216,6 +249,11 @@ pub fn writes(phone: &Phone) -> Outcome {
         "the reply is read as “{}”",
         reply.label()
     );
+    // What a finger finds in the row is in the menu too, for everyone else.
+    phone.press(reply.label())?;
+    phone.press("Go to the message it replies to")?;
+    field(phone, MESSAGE)?;
+    said(phone, "You", SECOND)?;
 
     // The next process shows it all from its own store, and the draft too.
     phone.set_text(MESSAGE, "And the maps")?;
@@ -240,7 +278,18 @@ pub fn writes(phone: &Phone) -> Outcome {
     phone.picture("search")?;
     phone.press(found.label())?;
     said(phone, "Mira Solen", FIRST)?;
-    field(phone, MESSAGE).map(drop)
+    field(phone, MESSAGE)?;
+
+    // It offers the same words again, and a tap puts them into the field.
+    phone.press("Back")?;
+    phone.set_text(SEARCH, "")?;
+    phone.press("october")?;
+    phone.until("the earlier words in the field", 10, || {
+        Ok((field(phone, SEARCH)? == "october").then_some(()))
+    })?;
+    phone
+        .find_start(&format!("Mira Solen · {CHANNEL}, {FIRST}, "))
+        .map(drop)
 }
 
 /// One emoji out of all, found by its name.
@@ -262,7 +311,7 @@ pub fn reacts(phone: &Phone) -> Outcome {
         let mut nodes = phone.app()?.into_iter();
         Ok(nodes.find(|node| {
             let label = node.label();
-            label.contains(FIRST) && label.contains("rocket 1 with yours")
+            label.contains(FIRST) && label.contains("rocket 1 reaction, with yours")
         }))
     })?;
     phone.picture("reaction")?;
@@ -277,22 +326,13 @@ pub fn reacts(phone: &Phone) -> Outcome {
 /// From Android's own app for files to the server and back. What comes back is what everyone
 /// else gets.
 pub fn sends_a_photo(phone: &Phone) -> Outcome {
-    // `device/server/photo.mjs` writes these into it.
-    const SECRETS: [&[u8]; 2] = [b"AuloraTestCamera", b"AuloraTestPlace"];
-    let contains = |bytes: &[u8], word: &[u8]| bytes.windows(word.len()).any(|part| part == word);
-    let original = phone.shell_bytes(&format!("cat {KEPT}"))?;
-    ensure!(
-        SECRETS.iter().all(|word| contains(&original, word)),
-        "the photo has no place to begin with, in {} bytes",
-        original.len()
-    );
     phone.shell(&format!("rm -f {SAVED}"))?;
 
     is_listed(phone)?;
     signed_in(phone)?;
     open_channel(phone)?;
     phone.press("Add files")?;
-    pick(phone)?;
+    pick(phone, "Add files")?;
     // It needs no words.
     phone.find_start(&format!("{PHOTO} · "))?;
     phone.picture("photo-added")?;
@@ -328,6 +368,20 @@ pub fn sends_a_photo(phone: &Phone) -> Outcome {
         picture.bounds
     );
 
+    saves_clean(phone)
+}
+
+/// Saves the photo that is open. What others get says nothing of its place.
+pub(super) fn saves_clean(phone: &Phone) -> Outcome {
+    // `device/server/photo.mjs` writes these into it.
+    const SECRETS: [&[u8]; 2] = [b"AuloraTestCamera", b"AuloraTestPlace"];
+    let contains = |bytes: &[u8], word: &[u8]| bytes.windows(word.len()).any(|part| part == word);
+    let original = phone.shell_bytes(&format!("cat {KEPT}"))?;
+    ensure!(
+        SECRETS.iter().all(|word| contains(&original, word)),
+        "the photo has no place to begin with, in {} bytes",
+        original.len()
+    );
     // The one that was picked can lie there. What is there afterwards has to be the app's.
     phone.shell(&format!("rm -f {SAVED}"))?;
     press_button(phone, "Save")?;
@@ -354,7 +408,7 @@ pub fn sends_a_photo(phone: &Phone) -> Outcome {
 
 /// Android's list of the photos on the phone has this one. `start.sh` waited for that, but only
 /// the list as it is now helps.
-fn is_listed(phone: &Phone) -> Outcome {
+pub(super) fn is_listed(phone: &Phone) -> Outcome {
     phone.until("the photo in Android’s list", 30, || {
         let query = "content query --uri content://media/external/images/media \
                      --projection _display_name";
@@ -379,8 +433,9 @@ fn scan(phone: &Phone, file: &str) -> Outcome {
 /// Picks the photo as a person does. Which app offers the files, and what stands before it,
 /// differs between versions. Their first page has the newest files, but it can stay empty
 /// although there are some, and then the menu doesn't offer the pictures either. The folder for
-/// downloads is always there, so it goes on to a copy in that one.
-fn pick(phone: &Phone) -> Outcome {
+/// downloads is always there, so it goes on to a copy in that one. `again` is the button that
+/// opened it.
+pub(super) fn pick(phone: &Phone, again: &str) -> Outcome {
     const PATIENCE: Duration = Duration::from_secs(8);
     let is_files = |node: &Node| node.package.contains("documentsui");
     // Since when the page that is open now had time to show it.
@@ -404,7 +459,7 @@ fn pick(phone: &Phone) -> Outcome {
         } else if alone.get_or_insert_with(Instant::now).elapsed() > PATIENCE {
             // Whatever was open closed without a photo. A person would try again.
             alone = None;
-            phone.press("Add files")?;
+            phone.press(again)?;
         }
         let step = if answer.is_some() {
             answer
@@ -505,7 +560,7 @@ pub fn signs_in(phone: &Phone) -> Outcome {
 
 /// Without Wi-Fi and mobile data Android says that there is no network. The server would still be
 /// in reach, and the app would find it again within a second, so the phone refuses that too.
-fn network(phone: &Phone, is_there: bool) -> Outcome {
+pub(super) fn network(phone: &Phone, is_there: bool) -> Outcome {
     let (word, what) = if is_there {
         ("enable", "back")
     } else {
@@ -566,7 +621,229 @@ pub(super) fn signed_in(phone: &Phone) -> Outcome {
     lists(phone)
 }
 
-/// Nothing of the account is left, also in the next process.
+/// Two buttons stand beside the title. With letters twice as large they would push it out, so
+/// they go below it.
+pub fn keeps_the_title(phone: &Phone) -> Outcome {
+    signed_in(phone)?;
+    let before = phone.find("Mira Solen")?.bounds.height();
+    phone.shell("settings put system font_scale 2.0")?;
+    // Android builds the screen anew for it, and a press on the old one would be lost.
+    phone.until("her name in larger letters", 15, || {
+        let mut nodes = phone.app()?.into_iter();
+        let name = nodes.find(|node| node.label() == "Mira Solen");
+        if name.is_none() {
+            // Fewer rows fit on the screen now.
+            phone.act(Some(APP), Node::is_list, ACTION_SCROLL_FORWARD, None)?;
+        }
+        Ok(name.filter(|name| name.bounds.height() > before))
+    })?;
+    press_row(phone, HER_ROW)?;
+    field(phone, MESSAGE)?;
+    // Only then the buttons are there.
+    phone.find("Call")?;
+    // "Send" can only be pressed then.
+    phone.set_text(MESSAGE, "On my way")?;
+    sending(phone, true)?;
+    audit(phone, "large text", &[("Call", BUTTON), ("More", BUTTON)])?;
+    // Only the picture needs that.
+    let _ = phone.uncovered("Mira Solen");
+    phone.picture("large-title")?;
+    let nodes = phone.app()?;
+    let window = nodes.first().ok_or("the app shows nothing")?.bounds;
+    let title = nodes.iter().find(|node| node.heading);
+    let title = title.ok_or("the conversation has no title")?;
+    let buttons = nodes.iter().filter(|node| node.class == BUTTON);
+    let places = buttons.map(|node| (node.label(), node.bounds));
+    let places: Vec<_> = places.collect();
+    ensure!(
+        title.bounds.width() * 5 >= window.width() * 2,
+        "“{}” has only {} of {} pixels, beside {places:?}",
+        title.label(),
+        title.bounds.width(),
+        window.width()
+    );
+    Ok(())
+}
+
+const TITLE: &str = "Title";
+const TEXT: &str = "Text, with Markdown";
+
+/// Theo makes a note, which opens in its text with the keyboard.
+fn makes_a_note(phone: &Phone, name: &str) -> Outcome {
+    /// See, make, change and delete notes: bits of `Permission` in `aulora-api`.
+    const RIGHTS: u64 = 0b1111 << 34;
+    // `sections.mjs` only lets him read them.
+    let rights = format!(r#"{{"role": "@notes", "permissions": "{RIGHTS}"}}"#);
+    does("mira", "access.set_role_permissions", &rights)?;
+    signed_in(phone)?;
+    let row = phone.find_start("Notes")?;
+    phone.press(row.label())?;
+    press_button(phone, "New note")?;
+    field(phone, TITLE)?;
+    phone.set_text(TITLE, name)?;
+    press_button(phone, "Create")?;
+    let text = phone.until("the text of the note", 20, || {
+        Ok(phone.app()?.into_iter().find(|node| node.hint == TEXT))
+    })?;
+    ensure!(text.text.is_empty(), "a new note has “{}” in it", text.text);
+    let title = field(phone, TITLE)?;
+    ensure!(title == name, "the note is called “{title}”");
+    phone.until("the cursor in the text", 10, || {
+        let mut nodes = phone.app()?.into_iter();
+        Ok(nodes
+            .find(|node| node.hint == TEXT && node.focused)
+            .map(drop))
+    })
+}
+
+/// Someone makes a note and writes in it: the first screen with fields that others can change
+/// too. What they typed stays through a rotation, and gets a mark for Markdown where the cursor
+/// is.
+pub fn writes_a_note(phone: &Phone) -> Outcome {
+    makes_a_note(phone, "Name of the note")?;
+    let buttons = [("Back", BUTTON), ("Undo", BUTTON), ("Bold", BUTTON)];
+    audit(phone, "a page", &buttons)?;
+    phone.picture("note-written")?;
+
+    let keyboard = phone.connect()?;
+    keyboard.commit("Bring ")?;
+    // The marks are one step, and the words before them another.
+    press_button(phone, "Bold")?;
+    holds(phone, TEXT, "Bring ****")?;
+    press_button(phone, "Undo")?;
+    holds(phone, TEXT, "Bring ")?;
+    press_button(phone, "Redo")?;
+    holds(phone, TEXT, "Bring ****")?;
+    press_button(phone, "Undo")?;
+    holds(phone, TEXT, "Bring ")?;
+    // Between the marks.
+    press_button(phone, "Bold")?;
+    keyboard.commit("maps")?;
+    holds(phone, TEXT, "Bring **maps**")?;
+    phone.rotate(1)?;
+    holds(phone, TEXT, "Bring **maps**")?;
+    phone.rotate(0)?;
+    holds(phone, TEXT, "Bring **maps**")?;
+    phone.find("Saved")?;
+
+    // The same words as rows, without the marks.
+    press_button(phone, "Done")?;
+    phone.find("Bring maps")?;
+    phone.picture("note-read")
+}
+
+/// How much longer a letter may take in a long note than in a short one: one frame at 60 pictures
+/// a second.
+const FRAME: f64 = 1000. / 60.;
+
+/// So many letters are typed each time.
+const LETTERS: &str = "along the ridge and down along the ridge and down along the ridge and down along the ridge and down ";
+
+/// What a letter takes, in milliseconds.
+struct Letter {
+    /// From the keyboard until the app answers it again. That is what a test can see. Android lets
+    /// nothing in between a change and the picture of it, so the wait for the next picture is in it.
+    whole: f64,
+    /// Asking the app something when it has nothing to do: what is between this and the app.
+    way: f64,
+    /// What the app itself does for it.
+    own: f64,
+    /// How many pictures there are for one, and what each takes.
+    pictures: f64,
+    each: Frame,
+}
+
+impl Letter {
+    fn measure(phone: &Phone, keyboard: &Typist) -> Outcome<Self> {
+        let count = LETTERS.len() as f64;
+        let millis = |begun: Instant| begun.elapsed().as_secs_f64() * 1000. / count;
+        let begun = Instant::now();
+        for _ in 0..LETTERS.len() {
+            keyboard.waits()?;
+        }
+        let way = millis(begun);
+        let before = phone.counters_of(MAIN)?["work_micros"];
+        phone.forget_frames()?;
+        let begun = Instant::now();
+        for letter in LETTERS.chars() {
+            keyboard.commit(letter.encode_utf8(&mut [0; 4]))?;
+            keyboard.waits()?;
+        }
+        let whole = millis(begun);
+        let frames = phone.frames()?;
+        let micros = phone.counters_of(MAIN)?["work_micros"].saturating_sub(before);
+        let all = frames.len() as f64;
+        let mean = |part: fn(&Frame) -> f64| frames.iter().map(part).sum::<f64>() / all;
+        Ok(Self {
+            whole,
+            way,
+            own: micros as f64 / 1000. / count,
+            pictures: all / count,
+            each: Frame {
+                layout: mean(|frame| frame.layout),
+                record: mean(|frame| frame.record),
+                draw: mean(|frame| frame.draw),
+            },
+        })
+    }
+
+    fn say(&self, phone: &Phone, place: &str) -> Outcome {
+        let Self {
+            whole,
+            way,
+            own,
+            pictures,
+            each,
+        } = self;
+        phone.note(&format!(
+            "a letter in {place}: {whole:.1} ms, of which {way:.1} there and back and {own:.1} in \
+             the app. {pictures:.2} pictures, each {:.1} layout, {:.1} recording, {:.1} drawing",
+            each.layout, each.record, each.draw
+        ))
+    }
+}
+
+/// Fails if letters take a frame longer in a note of 500 paragraphs than in an empty one. The time
+/// between this and the app is in both. The log says what a letter is made of.
+pub fn types_in_a_long_note(phone: &Phone) -> Outcome {
+    makes_a_note(phone, "The whole tour")?;
+    let keyboard = phone.connect()?;
+    // The first letters load what the next ones need.
+    Letter::measure(phone, &keyboard)?;
+    let short = Letter::measure(phone, &keyboard)?;
+    short.say(phone, "a few words")?;
+    ensure!(short.own > 0., "the app counts nothing that it does");
+    let paragraph = "\n\nFrom the hut along the ridge, and down to the lake before noon.";
+    keyboard.commit(&paragraph.repeat(500))?;
+    keyboard.waits()?;
+    phone.until("the long text in the field", 20, || {
+        Ok((field(phone, TEXT)?.len() > paragraph.len() * 500).then_some(()))
+    })?;
+    // It is saved after a pause, which would be in the time otherwise. What stands there now can
+    // still be about the letters before.
+    sleep(Duration::from_secs(3));
+    // In view, though the text fills more than the screen.
+    phone.find("Saved")?;
+    phone.picture("note-long")?;
+    let long = Letter::measure(phone, &keyboard)?;
+    long.say(phone, "500 paragraphs")?;
+    let more = long.whole - short.whole;
+    ensure!(
+        more < FRAME,
+        "a letter takes {more:.1} ms more in a long note"
+    );
+    Ok(())
+}
+
+fn holds(phone: &Phone, hint: &str, wanted: &str) -> Outcome {
+    let mut last = String::new();
+    let found = phone.until("text in the field", 10, || {
+        last = field(phone, hint)?;
+        Ok((last == wanted).then_some(()))
+    });
+    found.map_err(|_| format!("“{hint}” holds “{last}”, not “{wanted}”"))
+}
+
 /// This server has no calls, so nobody can come into one here. The button is there once the
 /// server has said so, and a press on it tells why, without taking away what someone writes.
 pub fn explains_calls(phone: &Phone) -> Outcome {
@@ -587,6 +864,62 @@ pub fn explains_calls(phone: &Phone) -> Outcome {
     phone.set_text(MESSAGE, "")
 }
 
+/// The last rows of a page can be below what is in view.
+fn to_the_end(phone: &Phone) -> Outcome {
+    phone.settled()?;
+    let count = phone.app()?.iter().find_map(|node| node.rows);
+    phone.scroll_to(count.ok_or("there is no list")? - 1)
+}
+
+/// How many colors the picture of the app has in Android's list of open apps. The app is in front
+/// again afterwards.
+fn in_open_apps(phone: &Phone, name: &str) -> Outcome<usize> {
+    phone.shell("input keyevent KEYCODE_HOME")?;
+    sleep(Duration::from_secs(2));
+    phone.shell("input keyevent KEYCODE_APP_SWITCH")?;
+    sleep(Duration::from_secs(3));
+    phone.picture(name)?;
+    let colors = phone.colors()?;
+    phone.shell("input keyevent KEYCODE_HOME")?;
+    sleep(Duration::from_secs(1));
+    open(phone)?;
+    to_the_end(phone)?;
+    Ok(colors)
+}
+
+/// Android's list of open apps shows nothing of the page, and in the app itself somebody can
+/// still take a picture of it.
+pub fn hides_itself(phone: &Phone) -> Outcome {
+    const HIDING: &str = "Hide Aulora in the app switcher";
+    /// A page with words has at least so many colors.
+    const WORDS: usize = 8;
+    signed_in(phone)?;
+    press_button(phone, "Account")?;
+    to_the_end(phone)?;
+    let shown = in_open_apps(phone, "open-apps-shown")?;
+    ensure!(
+        shown >= WORDS,
+        "the list of open apps has no page to begin with, only {shown} colors"
+    );
+    let turn = || phone.press(phone.find_start(HIDING)?.label());
+    if !leaves_out("hide") {
+        turn()?;
+    }
+    let hidden = in_open_apps(phone, "open-apps-hidden")?;
+    ensure!(
+        hidden < WORDS,
+        "the list of open apps still shows the page, in {hidden} colors"
+    );
+    let inside = phone.colors()?;
+    ensure!(
+        inside >= WORDS,
+        "nobody can take a picture in the app itself: it has {inside} colors"
+    );
+    // As it was, for the other checks.
+    turn()
+}
+
+/// Nothing of the account is left, also in the next process.
 pub fn signs_out(phone: &Phone) -> Outcome {
     signed_in(phone)?;
     press_button(phone, "Account")?;
@@ -598,6 +931,7 @@ pub fn signs_out(phone: &Phone) -> Outcome {
     })?;
     phone.press("Back")?;
     phone.settled()?;
+    to_the_end(phone)?;
     // Whoever looks for the end of their account finds a question first.
     phone.press("Delete account, For good, with everything that is only yours")?;
     phone.find("Delete your account?")?;
@@ -616,7 +950,9 @@ pub fn signs_out(phone: &Phone) -> Outcome {
     }
     press_button(phone, "Sign out")?;
     phone.find("Sign out of Ridgeline?")?;
-    press_button(phone, "Sign out")?;
+    if !leaves_out("sign out") {
+        press_button(phone, "Sign out")?;
+    }
     field(phone, ADDRESS)?;
     phone.shell(&format!("am force-stop {APP}"))?;
     open(phone)?;

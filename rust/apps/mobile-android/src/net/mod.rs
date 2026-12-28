@@ -16,8 +16,12 @@ use jni::{
     sys::jint,
 };
 
-pub use self::{keys::PhoneKeys, trust::report};
-use self::{trust::AndroidTrust, vault::Vault};
+use self::vault::Vault;
+pub use self::{
+    keys::PhoneKeys,
+    trust::{AndroidTrust, report},
+    vault::{Sealing, open, replace, seal, split},
+};
 use crate::{android::*, app::VERSION};
 
 /// `folder` is private to the app and left out of backups. Without one, nothing is kept.

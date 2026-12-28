@@ -3,12 +3,12 @@
 use std::{cell::RefCell, rc::Rc};
 
 use aulora_screens::view::{self, Action, Row, Spot, Typed};
-use aulora_ui_android::{Base, Host, Screen, widgets::*};
+use aulora_ui_android::{Base, Goes, Host, Screen, widgets::*};
 use jni::{
     Env,
     errors::Result,
     refs::Global,
-    sys::{jint, jlong},
+    sys::{jfloat, jint, jlong},
 };
 
 use super::{
@@ -16,6 +16,7 @@ use super::{
     parts::Buttons,
     row::{self, Faces, Ids},
     say_status, status_line,
+    touches::Touches,
 };
 use crate::{android::*, app::App};
 
@@ -38,11 +39,14 @@ pub struct Rows {
     status: Global<TextView<'static>>,
     /// Only above a list that is searched.
     field: Option<Global<EditText<'static>>>,
+    /// What was searched for when the field last followed that.
+    searched: RefCell<String>,
     buttons: Buttons,
     spot: Option<Spot>,
     /// What the list shows now. It asks for one row at a time.
     rows: RefCell<Vec<Row>>,
     faces: Faces,
+    touches: Touches,
     /// With the screen, for whoever came here to type.
     opens_keyboard: bool,
 }
@@ -62,7 +66,7 @@ impl Rows {
             goes_back: shape.goes_back,
         };
         let frame = Frame::new(env, host, number, &heading, host.style.palette.bg)?;
-        let buttons = Buttons::new(env, host, number, &frame.header, (FIRST_BUTTON, false))?;
+        let buttons = Buttons::in_header(env, host, number, (&frame, &heading), FIRST_BUTTON)?;
         buttons.show(env, host, &shape.buttons)?;
         let style = &host.style;
         let context: &Context = host.activity.as_ref();
@@ -82,16 +86,20 @@ impl Rows {
         host.style.pad(env, status.as_ref(), 4, 2)?;
         add(env, &frame.root, &status, MATCH_PARENT, WRAP_CONTENT, 0.)?;
         let list = List::new(env, host, number, &frame.root, &shape.title, false)?;
+        let touches = Touches::on(env, host, number, &list)?;
+        let searched = RefCell::new(app.searched());
         Ok(Self {
             app,
             number,
             list,
             status: env.new_global_ref(&status)?,
             field,
+            searched,
             buttons,
             spot: shape.spot,
             rows: RefCell::new(view.rows.clone()),
             faces: Faces::default(),
+            touches,
             opens_keyboard: search.is_some_and(|kind| kind.opens_keyboard()),
             base: Base::new(env, frame)?,
         })
@@ -101,6 +109,29 @@ impl Rows {
 impl Rows {
     fn place(&self, id: jlong) -> Option<usize> {
         self.rows.borrow().iter().position(|row| row.id == id)
+    }
+
+    /// Someone can take an earlier search, and then the words come without the keyboard. While
+    /// they type, the field has the right ones already, and a word that is being composed stays.
+    /// Without any new words the field is left alone, whatever is in it.
+    fn follow_search(&self, env: &mut Env) -> Result<()> {
+        let Some(field) = &self.field else {
+            return Ok(());
+        };
+        let words = self.app.searched();
+        let is_old = self.searched.replace(words.clone()) == words;
+        if is_old || text_of(env, field.as_ref())? == words {
+            return Ok(());
+        }
+        set_text(env, field.as_ref(), &words)?;
+        field.set_selection(env, units(&words))
+    }
+
+    /// The row that somebody meant who touched this view, which can be another one if the rows
+    /// have just moved.
+    fn meant(&self, env: &mut Env, view: &View) -> Result<Option<Row>> {
+        let hit = self.row(env, view)?;
+        Ok(self.touches.meant().row(hit.as_ref(), &self.rows.borrow()))
     }
 
     /// The row that a view is in. Asked at once, because the list reuses its rows for others.
@@ -169,12 +200,13 @@ impl Screen for Rows {
     fn click(&self, env: &mut Env, _: &Host, id: jint, view: &View) -> Result<()> {
         let action = match id {
             ROW => {
-                let row = self.row(env, view)?;
+                let row = self.meant(env, view)?;
                 row.and_then(|row| row.tap).map(|(action, _)| action)
             }
-            MORE => self.row(env, view)?.and_then(|row| row.more),
+            MORE => self.meant(env, view)?.and_then(|row| row.more),
             _ => self.buttons.action(id),
         };
+        self.touches.take();
         match action {
             Some(action) => self.app.act(env, &action, &Typed::default()),
             None => Ok(()),
@@ -182,11 +214,13 @@ impl Screen for Rows {
     }
 
     fn hold(&self, env: &mut Env, _: &Host, view: &View) -> Result<bool> {
-        match self.row(env, view)?.and_then(|row| row.more) {
+        match self.meant(env, view)?.and_then(|row| row.more) {
             Some(action) => {
+                self.touches.take();
                 self.app.act(env, &action, &Typed::default())?;
                 Ok(true)
             }
+            // The finger goes later, and that is a tap.
             None => Ok(false),
         }
     }
@@ -226,22 +260,37 @@ impl Screen for Rows {
     }
 
     fn row_leaves(&self, env: &mut Env, id: jlong, row: &View) -> Result<()> {
-        self.faces.forget(id);
         self.list.row_leaves(env, id, row)
     }
 
     fn scroll_state(&self, env: &mut Env, state: jint) -> Result<()> {
+        let id = |at| self.row_id(at);
+        self.touches.scroll_state(env, &self.list, state, id)?;
         self.list.scroll_state(env, state)
+    }
+
+    /// Every touch on the list, before its rows get it. They get all of it.
+    fn touched(
+        &self,
+        env: &mut Env,
+        _: &Host,
+        action: jint,
+        (_, y): (jfloat, jfloat),
+    ) -> Result<Goes> {
+        self.touches.touched(env, &self.list, action, y)
     }
 
     fn laid_out(&self, env: &mut Env, host: &Host) -> Result<()> {
         let rows = self.rows();
         self.list
             .laid_out(env, &host.style, rows, |id| self.place(id))?;
+        self.touches
+            .laid_out(env, &self.list, |at| self.row_id(at))?;
         self.list.soon(env)
     }
 
     fn scrolled(&self, env: &mut Env) -> Result<()> {
+        self.touches.scrolled();
         self.list.scrolled(env, false)?;
         self.list.soon(env)
     }
@@ -249,6 +298,7 @@ impl Screen for Rows {
     /// Rows ask for pictures while they are laid out, and nothing may change then.
     fn later(&self, env: &mut Env) -> Result<()> {
         self.list.ready();
+        self.touches.later(env, &self.list, |at| self.row_id(at))?;
         self.app.load_pictures(env)
     }
 
@@ -262,6 +312,8 @@ impl Screen for Rows {
         // Not while it is borrowed, because the list asks for its rows again.
         let new = numbered(&view.rows);
         let old = numbered(&self.rows.replace(view.rows));
-        self.list.update(env, &old, &new)
+        self.list.update(env, &old, &new)?;
+        // Last, because it reports the new text, which draws once more.
+        self.follow_search(env)
     }
 }

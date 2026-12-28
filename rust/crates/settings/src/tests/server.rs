@@ -2,7 +2,9 @@
 
 use aulora_api::{
     administration::{GetEnvironment, Storage, path as administration},
-    identity::path,
+    bots::{Language, Template},
+    identity::path as identity,
+    transcripts::path as transcription,
 };
 
 use super::*;
@@ -106,7 +108,7 @@ fn a_secret_setting_goes_to_the_server_and_into_no_draft() {
     // An owner's change needs a proof, and goes out again after it.
     app.refuse(administration::SETTINGS, Code::ConfirmRequired);
     app.confirm("owner-owner");
-    app.reply(path::CONFIRM, 200, &Value::Null);
+    app.reply(identity::CONFIRM, 200, &Value::Null);
     assert!(
         app.body(administration::SETTINGS)
             .contains("made-up-made-up")
@@ -172,4 +174,270 @@ fn a_webhook_shows_its_whole_address_once() {
     let shown = app.settings.revealed(&Page::Webhooks).unwrap();
     let address = format!("https://chat.example.org/api/webhooks/w1/{token}");
     assert_eq!(shown.texts, [Secret::new(address)]);
+}
+
+fn bot(deployed: Option<i64>) -> Value {
+    json!({
+        "id": "b1", "user": "bot-user", "name": "Weather", "description": null,
+        "language": "python", "enabled": true, "grants": "0", "channels": null,
+        "tokenHint": null, "createdBy": "mira", "createdAt": START, "revision": 3,
+        "deployed": deployed, "status": "running", "statusMessage": null, "statusAt": START,
+    })
+}
+
+/// The server answers a question about the code of this revision.
+fn has_code(app: &mut App, revision: i64) {
+    let wanted = format!("\"revision\":{revision}");
+    let mut waiting = app.waiting.iter();
+    let own = waiting.position(|(_, name, body)| name == "bots.source" && body.contains(&wanted));
+    let (ticket, ..) = app.waiting.remove(own.unwrap());
+    let source = json!({
+        "revision": {
+            "revision": revision, "language": "python", "by": "mira", "mcp": true, "at": START,
+        },
+        "files": [{"path": "main.py", "content": format!("print({revision})")}],
+        "env": [],
+    });
+    app.replied(ticket, 200, source.to_string());
+    app.settle();
+}
+
+#[test]
+fn nobody_approves_code_beside_something_that_does_not_run() {
+    let mut app = App::member(false, &[Permission::ManageBots]);
+    let runner = json!({"hosting": true, "online": true, "seenAt": START});
+    app.server.insert("bots.runner", runner);
+    app.server.insert("bots.list", json!([bot(Some(1))]));
+    app.open(&Page::Revision(id("b1"), 2));
+    let compared = |app: &App| {
+        let found = app.settings.comparison(&id("b1"), 2)?;
+        let runs = found.runs.map(|runs| runs.revision.revision);
+        Some((found.next.revision.revision, runs))
+    };
+    // Half of it is nothing.
+    has_code(&mut app, 2);
+    assert_eq!(compared(&app), None);
+    has_code(&mut app, 1);
+    assert_eq!(compared(&app), Some((2, Some(1))));
+
+    // Somebody else deploys another one meanwhile.
+    app.server.insert("bots.list", json!([bot(Some(3))]));
+    app.hear(Server::Snapshot {
+        stream: "bots".into(),
+        head: 1,
+        data: json!({"bots": [], "runner": {"hosting": true, "online": true, "seenAt": null}}),
+    });
+    assert_eq!(compared(&app), None);
+    has_code(&mut app, 3);
+    assert_eq!(compared(&app), Some((2, Some(3))));
+
+    app.allowed(&[]);
+    assert_eq!(compared(&app), None);
+}
+
+#[test]
+fn a_new_bot_begins_as_someone_chose() {
+    let mut app = App::owner();
+    app.open(&Page::Bots);
+    let new = NewBot {
+        name: "Weather".into(),
+        about: "  ".into(),
+        language: Language::Python,
+        template: Template::Blank,
+    };
+    app.call(|settings, accounts, now| settings.create_bot(accounts, new, now));
+    let (_, args) = app.last("bots.create");
+    let wanted = json!({
+        "name": "Weather", "description": null, "language": "python", "template": "blank",
+    });
+    assert_eq!(*args, wanted);
+    app.done("bots.create", json!("b1"));
+    let page = Page::Bot(id("b1"));
+    assert_eq!(app.says, [Say::Made { page }]);
+}
+
+fn transcripts(style: &str) -> Value {
+    json!({
+        "provider": "openai_compatible", "baseUrl": "https://llm.example.org/v1", "model": "small",
+        "language": null, "style": style, "retentionDays": 30, "addressProblem": null,
+        "hasKey": true,
+        "service": {"installed": true, "ready": false, "model": "m", "modelStatus": "downloading",
+            "progress": 10, "error": null},
+    })
+}
+
+/// Whoever manages transcripts, on their page.
+fn keeper() -> App {
+    let mut app = App::member(false, &[Permission::ManageTranscription]);
+    app.server.insert("transcripts.settings", transcripts(""));
+    app.open(&Page::Transcripts);
+    app
+}
+
+#[test]
+fn a_key_for_summaries_goes_only_to_the_server() {
+    let page = Page::Transcripts;
+    let mut app = keeper();
+    app.write(&page, Field::Style, "short");
+    let key = Secret::new("made-up-made-up");
+    app.call(|settings, accounts, now| settings.save_transcripts(accounts, Some(&key), now));
+    let path = transcription::SETTINGS;
+    let sent: Value = serde_json::from_str(app.body(path)).unwrap();
+    // Nothing that nobody has touched.
+    assert_eq!(
+        (&sent["key"], &sent["style"]),
+        (&json!("made-up-made-up"), &json!("short"))
+    );
+    assert!(sent["model"].is_null() && sent["retentionDays"].is_null());
+    assert!(!app.settings.keep(&page).unwrap().contains("made-up"));
+    // The server wants to know first that it's really them, and gets it again after that.
+    app.refuse(path, Code::ConfirmRequired);
+    app.confirm("owner-owner");
+    app.reply(identity::CONFIRM, 200, &Value::Null);
+    assert!(app.body(path).contains("made-up-made-up"));
+    app.server
+        .insert("transcripts.settings", transcripts("short"));
+    app.reply(path, 200, &Value::Null);
+    assert!(!app.settings.is_changed(&page));
+    // Without a key and a change nothing goes out.
+    app.call(|settings, accounts, now| settings.save_transcripts(accounts, None, now));
+    assert_eq!(app.count(path), 2);
+}
+
+#[test]
+fn the_service_is_tried_with_what_is_typed() {
+    let page = Page::Transcripts;
+    let mut app = keeper();
+    app.write(&page, Field::Provider, "openrouter");
+    app.write(&page, Field::Model, " large ");
+    app.call(|settings, accounts, now| settings.test_transcripts(accounts, None, now));
+    let sent: Value = serde_json::from_str(app.body(transcription::TEST)).unwrap();
+    let wanted = json!({
+        "provider": "openrouter", "baseUrl": "https://openrouter.ai/api/v1", "key": null,
+        "model": "large",
+    });
+    assert_eq!(sent, wanted);
+    app.reply(transcription::TEST, 200, &Value::Null);
+    let text = "The service answers.".to_owned();
+    assert!(app.says.contains(&Say::Tell {
+        page: page.clone(),
+        text
+    }));
+    // Trying saves nothing.
+    assert!(app.settings.is_changed(&page));
+    app.call(Settings::forget_transcripts_key);
+    let sent: Value = serde_json::from_str(app.body(transcription::SETTINGS)).unwrap();
+    assert_eq!(
+        (&sent["key"], &sent["provider"]),
+        (&json!(""), &Value::Null)
+    );
+}
+
+#[test]
+fn settings_of_transcripts_follow_the_server_while_someone_looks() {
+    let page = Page::Transcripts;
+    let mut app = keeper();
+    app.write(&page, Field::KeptDays, "4000");
+    app.save(&page);
+    assert!(app.settings.problem(&page).unwrap().contains("0 to 3650"));
+    app.write(&page, Field::Style, "short");
+    let asked = app.count("transcripts.settings");
+    app.server
+        .insert("transcripts.settings", transcripts("long"));
+    app.pass(5_000);
+    assert_eq!(app.count("transcripts.settings"), asked + 1);
+    let written = app.field(&page, &Field::Style);
+    assert_eq!(
+        (&*written.text, written.meanwhile.as_deref()),
+        ("short", Some("long"))
+    );
+    app.write(&page, Field::KeptDays, "0");
+    let key = Secret::new("made-up-made-up");
+    app.call(|settings, accounts, now| settings.save_transcripts(accounts, Some(&key), now));
+    assert_eq!(app.count(transcription::SETTINGS), 0);
+    assert!(
+        app.settings
+            .problem(&page)
+            .unwrap()
+            .contains("Somebody else")
+    );
+
+    // The right is gone, and the words come back.
+    app.allowed(&[]);
+    let lost = app.says.iter().any(|say| match say {
+        Say::Lost { words, .. } => words.iter().any(|one| one.text == "short"),
+        _ => false,
+    });
+    assert!(lost, "{:?}", app.says);
+    let question = aulora_api::transcripts::GetTranscriptionSettings {};
+    assert!(app.settings.answer(&question).value.is_none());
+}
+
+/// What the server says about the newest code of the bot.
+fn code_of(files: &[(&str, &str)]) -> Value {
+    let files: Vec<Value> = files
+        .iter()
+        .map(|(path, content)| json!({"path": path, "content": content}))
+        .collect();
+    json!({
+        "revision": {
+            "revision": 3, "language": "python", "by": "mira", "mcp": false, "at": START,
+        },
+        "files": files, "env": [],
+    })
+}
+
+#[test]
+fn a_file_gets_another_name_with_its_newest_text() {
+    let mut app = App::member(false, &[Permission::ManageBots]);
+    app.server.insert("bots.list", json!([bot(None)]));
+    let runner = json!({"hosting": true, "online": true, "seenAt": START});
+    app.server.insert("bots.runner", runner);
+    app.server.insert("bots.revisions", json!([]));
+    app.server.insert("bots.logs", json!([]));
+    app.server
+        .insert("bots.source", code_of(&[("main.py", "old"), ("b.py", "b")]));
+    let page = Page::Bot(id("b1"));
+    app.open(&page);
+    let rename = |app: &mut App, from: &str, to: &str| {
+        app.call(|settings, accounts, now| {
+            settings.rename_file(accounts, &id("b1"), from, to, now)
+        });
+    };
+    // Somebody else has saved it meanwhile. Their text isn't lost.
+    app.server
+        .insert("bots.source", code_of(&[("main.py", "new"), ("b.py", "b")]));
+    rename(&mut app, "main.py", "lib/start.py");
+    let (_, args) = app.last("bots.save_files");
+    assert_eq!(
+        args["files"],
+        json!([{"path": "lib/start.py", "content": "new"}])
+    );
+    assert_eq!(args["delete"], json!(["main.py"]));
+    app.done("bots.save_files", json!(4));
+
+    for (from, to, why) in [
+        ("main.py", "b.py", "there already"),
+        ("gone.py", "c.py", "isn’t there any more"),
+        ("main.py", "../up.py", "A path is relative"),
+    ] {
+        rename(&mut app, from, to);
+        let problem = app.settings.problem(&page).unwrap();
+        assert!(problem.contains(why), "{problem}");
+    }
+    // A new file never takes the place of one that is there.
+    app.call(|settings, accounts, now| settings.add_file(accounts, &id("b1"), "b.py", now));
+    let problem = app.settings.problem(&page).unwrap();
+    assert!(problem.contains("there already"), "{problem}");
+    // Words that aren't saved would stay behind.
+    app.write(&page, Field::File("main.py".into()), "mine");
+    rename(&mut app, "main.py", "c.py");
+    let problem = app.settings.problem(&page).unwrap();
+    assert!(problem.contains("Save your changes"), "{problem}");
+    assert_eq!(app.count("bots.save_files"), 1);
+
+    app.call(|settings, accounts, now| settings.add_file(accounts, &id("b1"), "c.py", now));
+    let (_, args) = app.last("bots.save_files");
+    assert_eq!(args["files"], json!([{"path": "c.py", "content": ""}]));
+    assert_eq!(args["delete"], json!([]));
 }

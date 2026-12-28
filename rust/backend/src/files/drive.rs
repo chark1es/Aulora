@@ -11,12 +11,16 @@ use super::{
 };
 use crate::{
     Answer, Caller, Ctx, Error, Inner, Job, Result, Run, State, View, access as policy,
-    attachments::take, jobs, limit, stored_id,
+    attachments::take,
+    jobs, limit,
+    notifications::{Entry, wait_for},
+    stored_id,
 };
 use aulora_api::{
     Code, Id,
     access::Addon,
     files::{self as api, FilePlace, LinkStep, Notice, Terms},
+    notifications::{Deed, NoticeKind},
 };
 use aulora_drive_sync::{
     Delivery, DriveError, Engine, Ids, Inbox, LinkState, Pick, Setup, Time, Unreached,
@@ -25,7 +29,9 @@ use aulora_google_drive::{AccessToken, Endpoint, GoogleDrive, NoTrace, Quota, To
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
+use sqlx::PgConnection;
 use std::{
+    collections::HashSet,
     pin::Pin,
     sync::{Arc, Weak},
     time::Duration,
@@ -92,10 +98,13 @@ impl Post {
         let user = stored_id(member.to_owned())?;
         let mut ctx = Ctx::begin(&state, None).await?;
         let now = ctx.now;
-        sqlx::query(
-            "INSERT INTO file_notices (member, id, kind, file_id, lines, at)
-             VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (member, id) DO UPDATE SET
-                kind = excluded.kind, lines = excluded.lines, at = excluded.at",
+        let entry = ctx.new_id();
+        let entry: String = sqlx::query_scalar(
+            "INSERT INTO file_notices AS n (member, id, kind, file_id, lines, at, entry)
+             VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (member, id) DO UPDATE SET
+                kind = excluded.kind, lines = excluded.lines, at = excluded.at,
+                entry = coalesce(n.entry, excluded.entry)
+             RETURNING entry",
         )
         .bind(user.as_str())
         .bind(&notice.id)
@@ -103,8 +112,17 @@ impl Post {
         .bind(&notice.file)
         .bind(json!(notice.lines))
         .bind(now)
-        .execute(ctx.db())
+        .bind(entry.as_str())
+        .fetch_one(ctx.db())
         .await?;
+        let waits = Entry {
+            kind: NoticeKind::File,
+            subject: &stored_id(entry)?,
+            channel: None,
+            deed: Deed::Told,
+            by: None,
+        };
+        wait_for(&mut ctx, &waits, std::slice::from_ref(&user)).await?;
         let news = json!({"id": notice.id, "file": notice.file});
         ctx.emit(format!("user:{user}"), "file_notice", news);
         ctx.commit().await
@@ -220,6 +238,7 @@ pub(super) struct Now {}
 
 impl Job for Turn {
     const KIND: &'static str = "files.drive";
+    const LANE: crate::Lane = crate::Lane::Outside;
     const EVERY: Option<Duration> = Some(Duration::from_secs(60));
 
     fn periodic() -> Option<Self> {
@@ -233,6 +252,7 @@ impl Job for Turn {
 
 impl Job for Now {
     const KIND: &'static str = "files.drive.now";
+    const LANE: crate::Lane = crate::Lane::Outside;
 
     async fn run(self, run: &Run) -> Result<()> {
         turn(&run.state, false).await
@@ -276,6 +296,21 @@ async fn turn(state: &State, poll: bool) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Since when the oldest job of the engine's queue waits, if that is since `before` or longer. The
+/// engine has a queue of its own, so the server's doesn't show it.
+pub(crate) async fn behind(
+    state: &State,
+    db: &mut PgConnection,
+    before: i64,
+) -> Result<Option<i64>> {
+    let rests = state.held().is_some() || !state.registry().jobs.contains_key(Turn::KIND);
+    if rests || !policy::addon_on(db, Addon::Drive).await? {
+        return Ok(None);
+    }
+    let since = aulora_drive_sync::waiting_since(db, None, before, state.now()).await;
+    since.map_err(from_sync)
 }
 
 /// Lets the engine look at a linked file soon.
@@ -339,6 +374,29 @@ async fn agreed_by_manager(state: &State, caller: &Caller, place: &FilePlace) ->
     })
 }
 
+/// Whose Google account a link uses.
+async fn holder_of(db: &mut PgConnection, link: &Id) -> Result<Option<String>> {
+    let holder = sqlx::query_scalar(
+        "SELECT g.member FROM drive_links l JOIN drive_grants g ON g.id = l.grant_id
+         WHERE l.id = $1",
+    );
+    Ok(holder.bind(link.as_str()).fetch_optional(db).await?)
+}
+
+/// Whoever may use the file writes to Drive in the name of one person. So only they can agree to
+/// others, and not somebody who has moved the file.
+async fn agreed_by_holder(state: &State, caller: &Caller, link: &Id) -> Result<()> {
+    let mut db = state.pool().acquire().await?;
+    let holder = holder_of(&mut db, link).await?;
+    if holder.as_deref() == Some(caller.user.as_str()) {
+        return Ok(());
+    }
+    Err(Error::new(
+        Code::Denied,
+        "Only the person whose Google account is used can agree to this.",
+    ))
+}
+
 impl Act for api::Link {
     async fn act(self, state: &State, caller: &Caller) -> Result<Id> {
         throttle(state, caller).await?;
@@ -355,7 +413,7 @@ impl Act for api::Link {
         let person = actor(caller, 0);
         let grant = sync.connect(&person, self.connection.as_str()).await;
         let grant = grant.map_err(from_sync)?;
-        let _room = state.files().room().await?;
+        let _room = state.files().room(&caller.user).await?;
         let pick = Pick {
             grant,
             drive_file: self.drive_file,
@@ -393,13 +451,14 @@ impl Act for api::Decide {
             LinkStep::Retry => sync.retry(&actor, link).await,
             LinkStep::Resume => sync.resume(&actor, link).await,
             LinkStep::Approve { audience } => {
+                agreed_by_holder(state, caller, &self.link).await?;
                 agreed_by_manager(state, caller, &place).await?;
                 sync.approve_audience(&actor, link, &audience).await
             }
             LinkStep::Review { gap } => sync.review(&actor, link, gap).await,
             LinkStep::Acknowledge { gap } => sync.acknowledge(&actor, link, gap).await,
             LinkStep::Supply { gap, upload } => {
-                let _room = state.files().room().await?;
+                let _room = state.files().room(&caller.user).await?;
                 let bytes = take(state, &caller.user, &upload, MAX_FILE as u64).await?;
                 sync.supply(&actor, link, gap, &bytes).await.map(drop)
             }
@@ -416,7 +475,14 @@ impl Act for api::GetLink {
             .status(&actor(caller, 0), self.link.as_str())
             .await
             .map_err(from_sync)?;
-        let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        // Only they can approve it, so nobody else gets what that takes.
+        let holder = {
+            let mut db = state.pool().acquire().await?;
+            holder_of(&mut db, &self.link).await?
+        };
+        let is_holder = holder.as_deref() == Some(caller.user.as_str());
+        // Only editors get an audience from the engine.
+        let holder = holder.filter(|_| status.audience.is_some());
         let copy = status.copy.map(|copy| {
             Ok::<_, Error>(api::ConflictCopy {
                 drive_file: copy.drive_file,
@@ -434,7 +500,9 @@ impl Act for api::GetLink {
             },
             reasons: status.reasons,
             notices: status.notices,
-            audience: status.audience,
+            waiting_since: status.waiting_since,
+            audience: status.audience.filter(|_| is_holder),
+            holder: holder.map(stored_id).transpose()?,
             revision: status.revision,
             gaps: status
                 .gaps
@@ -446,32 +514,74 @@ impl Act for api::GetLink {
                     reviewed: gap.reviewed,
                 })
                 .collect(),
-            pinned: count(status.pins.pinned),
-            headroom: count(status.pins.headroom),
-            early_purge: status.pins.early_purge,
+            history: super::picked::history(&status.pins),
             copy: copy.transpose()?,
         })
     }
 }
 
-type NoticeRow = (String, String, String, serde_json::Value, i64);
+/// Those of these entries of "For you" that are about a file which this person can still read.
+pub(crate) async fn told(
+    db: &mut PgConnection,
+    user: &Id,
+    entries: &[Id],
+    now: i64,
+) -> Result<HashSet<Id>> {
+    let entries: Vec<&str> = entries.iter().map(Id::as_str).collect();
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT file_id, entry FROM file_notices WHERE member = $1 AND entry = ANY($2)
+         ORDER BY file_id",
+    )
+    .bind(user.as_str())
+    .bind(entries)
+    .fetch_all(&mut *db)
+    .await?;
+    let mut found = HashSet::new();
+    let mut last: Option<(String, bool)> = None;
+    for (file, entry) in rows {
+        let known = last.as_ref().filter(|(own, _)| *own == file);
+        let reads = match known {
+            Some((_, reads)) => *reads,
+            None => match rights::reads(db, user, &file, Hold::No, now).await {
+                Ok(_) => true,
+                Err(Error::Failure(_)) => false,
+                Err(e) => return Err(e),
+            },
+        };
+        if reads {
+            found.insert(stored_id(entry)?);
+        }
+        last = Some((file, reads));
+    }
+    Ok(found)
+}
+
+type NoticeRow = (
+    String,
+    String,
+    String,
+    serde_json::Value,
+    i64,
+    Option<String>,
+);
 
 impl Answer for api::GetNotices {
     async fn run(self, view: &mut View) -> Result<Vec<Notice>> {
         let (user, now) = (view.caller.user.clone(), view.now);
         let rows: Vec<NoticeRow> = sqlx::query_as(
-            "SELECT id, kind, file_id, lines, at FROM file_notices WHERE member = $1
+            "SELECT id, kind, file_id, lines, at, entry FROM file_notices WHERE member = $1
              ORDER BY at DESC, id LIMIT 100",
         )
         .bind(user.as_str())
         .fetch_all(view.db())
         .await?;
         let mut notices = Vec::new();
-        for (id, kind, file, lines, at) in rows {
+        for (id, kind, file, lines, at, entry) in rows {
             // Whoever lost the file hears no more about it.
             match rights::reads(view.db(), &user, &file, Hold::No, now).await {
                 Ok(_) => notices.push(Notice {
                     id,
+                    entry: entry.map(stored_id).transpose()?,
                     kind,
                     file: stored_id(file)?,
                     lines: serde_json::from_value(lines)?,

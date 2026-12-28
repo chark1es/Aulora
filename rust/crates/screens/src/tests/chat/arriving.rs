@@ -6,13 +6,16 @@ use aulora_api::chat::Located;
 use aulora_from_1x::{Past, Places};
 
 use super::*;
-use crate::arriving::{Does as Arrive, TITLE};
+use crate::{
+    alerts::Alert,
+    arriving::{Does as Arrive, TITLE},
+};
 
 /// What 1.x left, in a folder for one test.
-struct Left(PathBuf);
+pub(super) struct Left(PathBuf);
 
 impl Left {
-    fn new(test: &str) -> Self {
+    pub(super) fn new(test: &str) -> Self {
         let name = format!("aulora-screens-1x-{test}-{}", std::process::id());
         let folder = std::env::temp_dir().join(name);
         let theirs = folder.join("theirs/migration/v1");
@@ -39,16 +42,17 @@ impl Left {
         Self(folder)
     }
 
-    fn open(&self) -> Past {
+    pub(super) fn open(&self) -> Past {
         let places = Places {
             data: Some(self.0.join("theirs")),
             web: None,
+            cache: None,
         };
         Past::open(&self.0.join("ours"), &places).unwrap()
     }
 
     /// How many messages would be there after a restart.
-    fn count(&self) -> usize {
+    pub(super) fn count(&self) -> usize {
         self.open().work().count()
     }
 }
@@ -84,7 +88,7 @@ fn text(client: &mut Client) -> String {
 }
 
 impl Phone {
-    fn tap(&mut self, name: &str) {
+    fn taps(&mut self, name: &str) {
         let out = tap(&mut self.client, name);
         self.settle(out);
     }
@@ -198,11 +202,11 @@ fn an_unsent_message_goes_into_its_conversation_and_nobody_sends_it() {
     phone.act(&Action::OpenChannel(phone.account, id("general")));
     phone.write("from before");
     phone.act(&Action::Back);
-    phone.tap(&messages);
+    phone.taps(&messages);
     assert!(!titles(&mut phone.client).contains(&"Not for Mira".to_owned()));
-    phone.tap("Tiles");
+    phone.taps("Tiles");
     assert!(text(&mut phone.client).contains("general"));
-    phone.tap("Put into the conversation");
+    phone.taps("Put into the conversation");
     assert_eq!(view(&mut phone.client).shape.room, Some(phone.room()));
     let fill = phone.board().field.fill;
     assert_eq!(fill.as_deref(), Some("from before\nTiles at noon"));
@@ -220,9 +224,9 @@ fn what_the_phone_can_not_keep_stays_in_the_list() {
     let mut phone = Phone::with_past(&left);
     let account = phone.account;
     phone.call(|client, now| client.stored(Stored::Unopened(account), now));
-    phone.tap(TITLE);
-    phone.tap("Tiles");
-    phone.tap("Put into the conversation");
+    phone.taps(TITLE);
+    phone.taps("Tiles");
+    phone.taps("Put into the conversation");
     let fill = phone.board().field.fill;
     assert_eq!(fill.as_deref(), Some("Tiles at noon"));
     assert_eq!(left.count(), 4);
@@ -232,12 +236,12 @@ fn what_the_phone_can_not_keep_stays_in_the_list() {
 fn a_conversation_that_is_gone_says_so_and_loses_nothing() {
     let left = Left::new("gone");
     let mut phone = Phone::with_past(&left);
-    phone.tap(TITLE);
-    phone.tap("Slate.");
-    phone.tap("Put into the conversation");
+    phone.taps(TITLE);
+    phone.taps("Slate.");
+    phone.taps("Put into the conversation");
     assert!(status(&mut phone.client).contains("can’t write in this conversation"));
     assert_eq!(left.count(), 4);
-    phone.tap("Copy");
+    phone.taps("Copy");
     assert_eq!(status(&mut phone.client), "Copied.");
 }
 
@@ -247,9 +251,9 @@ fn the_draft_of_a_reply_finds_its_thread() {
     let mut phone = Phone::with_past(&left);
     let open = |phone: &mut Phone| {
         phone.out.clear();
-        phone.tap(TITLE);
-        phone.tap("At the");
-        phone.tap("Put into the conversation");
+        phone.taps(TITLE);
+        phone.taps("At the");
+        phone.taps("Put into the conversation");
         assert!(view(&mut phone.client).busy);
         // A second tap asks nothing more.
         let again = view(&mut phone.client).shape.buttons[0].action.clone();
@@ -488,7 +492,7 @@ fn a_server_can_ask_for_a_newer_app_while_someone_is_signed_in() {
             .contains("Ridgeline needs version 2.4.0")
     );
     phone.client.hints();
-    phone.tap("Open the store");
+    phone.taps("Open the store");
     assert_eq!(phone.client.hints(), [Hint::Store]);
     // The other workspaces are still there, and back leads to them too.
     assert!(phone.client.back());
@@ -496,10 +500,10 @@ fn a_server_can_ask_for_a_newer_app_while_someone_is_signed_in() {
     phone.act(&Action::OpenWorkspace(phone.account));
 
     // Nothing answers, so it stays as it was. Then the operator went back.
-    phone.tap("Try again");
+    phone.taps("Try again");
     versions(&mut phone, Gate::Offline);
     assert_eq!(view(&mut phone.client).shape.title, "Update Aulora");
-    phone.tap("Try again");
+    phone.taps("Try again");
     versions(&mut phone, recommends("2.1.0"));
     // What was open and half written is still there.
     assert_eq!(view(&mut phone.client).shape.room, Some(phone.room()));
@@ -521,7 +525,7 @@ fn a_recommended_version_is_a_row_and_stops_nobody() {
     assert_eq!(row.spoken(), "A newer Aulora is there, Version 2.2.0");
     assert_eq!(titles(&mut phone.client)[1..], before);
     phone.client.hints();
-    phone.tap("A newer Aulora");
+    phone.taps("A newer Aulora");
     assert_eq!(phone.client.hints(), [Hint::Store]);
 }
 
@@ -593,8 +597,8 @@ fn what_has_no_owner_can_be_copied_and_goes_out_in_nobodys_name() {
     assert_eq!(left.count(), 1);
 
     phone.act(&Action::Switch);
-    phone.tap(TITLE);
-    phone.tap("Whose");
+    phone.taps(TITLE);
+    phone.taps("Whose");
     assert!(text(&mut phone.client).contains("didn’t note who wrote this"));
     assert_eq!(labels(&mut phone.client), ["Copy", "Don’t show again"]);
 }
@@ -626,6 +630,55 @@ fn the_choices_of_1x_count_and_stay_until_everyone_has_them() {
     });
     let sounds = phone.client.notice_settings().unwrap().sounds;
     assert!(!sounds.message && sounds.mention && sounds.volume == 30);
+    assert!(phone.client.call_settings().join_muted);
     // The app can end before any of that is on its disk.
     assert!(!is_done);
+
+    // Another start. Either of the two can be missing there, and then it takes its part again.
+    let mut alerts = phone.client.alerts().into_iter().rev();
+    let sounds = alerts.find_map(|alert| match alert {
+        Alert::Keep(text) => Some(text),
+        _ => None,
+    });
+    let mut hints = phone.client.hints().into_iter().rev();
+    let calls = hints.find_map(|hint| match hint {
+        Hint::KeepCalls(text) => Some(text),
+        _ => None,
+    });
+    assert!(sounds.is_some() && calls.is_some());
+    for (has_sounds, has_calls) in [(true, false), (false, true), (true, true)] {
+        let mut phone = Phone::new();
+        phone
+            .client
+            .use_notices(sounds.as_deref().filter(|_| has_sounds), 0);
+        phone
+            .client
+            .use_call_settings(calls.as_deref().filter(|_| has_calls));
+        let mut is_done = false;
+        phone.call(|client, now| {
+            let (out, done) = client.choices_from_1x(Some(text), now);
+            is_done = done;
+            out
+        });
+        assert_eq!(is_done, has_sounds && has_calls);
+        let sounds = phone.client.notice_settings().unwrap().sounds;
+        assert!(!sounds.message && phone.client.call_settings().join_muted);
+    }
+}
+
+#[test]
+fn a_workspace_that_this_version_cannot_open_is_not_lost_without_a_word() {
+    let left = Left::new("elsewhere");
+    let profiles = json!({"format": "aulora-profile-handoff", "version": 1,
+        "activeAddress": null, "profiles": [
+            {"address": "https://tiles.example.com", "name": "Acme"},
+            {"address": "https://tiles.example.com/team", "name": "Boats"}]});
+    let file = left.0.join("theirs/migration/v1/profiles.json");
+    std::fs::write(file, profiles.to_string()).unwrap();
+    let (mut client, _) = started(Ok(Saved::default()));
+    client.found_past(left.open(), NOW);
+    assert!(text(&mut client).contains("Boats was at https://tiles.example.com/team."));
+    let buttons = labels(&mut client);
+    assert!(buttons.contains(&"Acme (tiles.example.com)".to_owned()));
+    assert!(!buttons.iter().any(|label| label.contains("Boats")));
 }

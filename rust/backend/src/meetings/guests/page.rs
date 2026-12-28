@@ -126,11 +126,19 @@ struct Target {
 
 async fn target(state: &State, db: &mut PgConnection, link: &Link, now: i64) -> Result<Target> {
     if let Some(channel) = &link.channel {
+        let mut call = calls::call_in(db, channel).await?;
+        if let Some(id) = &call {
+            let meeting = meetings::of_call(db, id).await?;
+            // Its guests come with a link to the meeting, and nobody could let this one in.
+            if meeting.is_some_and(|meeting| meeting.is_live() && meeting.invite_only) {
+                call = None;
+            }
+        }
         return Ok(Target {
             title: None,
             starts_at: None,
             opens_at: None,
-            call: calls::call_in(db, channel).await?,
+            call,
         });
     }
     let id = link.meeting.as_ref().ok_or_else(unusable)?;

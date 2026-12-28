@@ -52,11 +52,6 @@ objc2 = "0.6.5"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 zeroize = "1"
 
-[target.'cfg(target_os = "ios")'.dependencies.objc2-av-foundation]
-version = "0.3.2"
-default-features = false
-features = ["std", "AVAsset", "AVAudioProcessingSettings", "AVPlayer", "AVPlayerItem"]
-
 [target.'cfg(target_os = "ios")'.dependencies.objc2-core-foundation]
 version = "0.3.2"
 default-features = false
@@ -64,6 +59,7 @@ features = [
     "std",
     "CFArray",
     "CFBase",
+    "CFCGTypes",
     "CFData",
     "CFDictionary",
     "CFError",
@@ -71,6 +67,65 @@ features = [
     "CFString",
     "CFURL",
 ]
+
+# For the pictures of others in a call, and for films and sounds.
+[target.'cfg(target_os = "ios")'.dependencies.objc2-av-foundation]
+version = "0.3.2"
+default-features = false
+features = [
+    "std",
+    "block2",
+    "dispatch2",
+    "AVAnimation",
+    "AVAsset",
+    "AVAssetResourceLoader",
+    "AVAudioProcessingSettings",
+    "AVCaptureDevice",
+    "AVCaptureInput",
+    "AVCaptureOutputBase",
+    "AVCaptureSession",
+    "AVCaptureSessionPreset",
+    "AVCaptureVideoDataOutput",
+    "AVMediaFormat",
+    "AVPlayer",
+    "AVPlayerItem",
+    "AVPlayerLayer",
+    "AVQueuedSampleBufferRendering",
+    "AVSampleBufferDisplayLayer",
+    "AVSampleBufferVideoRenderer",
+    "objc2-core-media",
+    "objc2-quartz-core",
+]
+
+[target.'cfg(target_os = "ios")'.dependencies.objc2-core-media]
+version = "0.3.2"
+default-features = false
+features = [
+    "std",
+    "CMFormatDescription",
+    "CMSampleBuffer",
+    "CMSync",
+    "CMTime",
+    "objc2-core-video",
+]
+
+[target.'cfg(target_os = "ios")'.dependencies.objc2-core-video]
+version = "0.3.2"
+default-features = false
+features = [
+    "std",
+    "CVBase",
+    "CVBuffer",
+    "CVImageBuffer",
+    "CVPixelBuffer",
+    "CVPixelBufferPool",
+    "CVReturn",
+]
+
+[target.'cfg(target_os = "ios")'.dependencies.objc2-quartz-core]
+version = "0.3.2"
+default-features = false
+features = ["std", "CALayer", "CATransaction", "objc2-core-foundation"]
 
 [target.'cfg(target_os = "ios")'.dependencies.objc2-core-graphics]
 version = "0.3.2"
@@ -111,6 +166,7 @@ features = [
     "NSDate",
     "NSDateFormatter",
     "NSDictionary",
+    "NSData",
     "NSError",
     "NSFileManager",
     "NSFormatter",
@@ -129,6 +185,8 @@ features = [
     "NSString",
     "NSTimeZone",
     "NSURL",
+    "NSURLCache",
+    "NSTimeZone",
     "NSValue",
     "objc2-core-foundation",
 ]
@@ -159,12 +217,14 @@ features = [
     "block2",
     "objc2-core-foundation",
     "objc2-core-graphics",
+    "objc2-quartz-core",
     "objc2-uniform-type-identifiers",
     "NSAttributedString",
     "NSIndexPath_UIKitAdditions",
     "NSLayoutAnchor",
     "NSLayoutConstraint",
     "NSParagraphStyle",
+    "NSText",
     "UIAccessibility",
     "UIAccessibilityConstants",
     "UIAccessibilityCustomAction",
@@ -186,9 +246,14 @@ features = [
     "UIContentSizeCategoryAdjusting",
     "UIContextMenuConfiguration",
     "UIControl",
+    "UIDatePicker",
     "UIDeferredMenuElement",
     "UIDevice",
     "UIDocumentPickerViewController",
+    "UIDragItem",
+    "UIDragSession",
+    "UIEvent",
+    "UIFeedbackGenerator",
     "UIFont",
     "UIFontDescriptor",
     "UIGeometry",
@@ -207,6 +272,7 @@ features = [
     "UIListContentConfiguration",
     "UIListContentImageProperties",
     "UIListContentTextProperties",
+    "UILongPressGestureRecognizer",
     "UIMenu",
     "UIMenuElement",
     "UINavigationBar",
@@ -214,19 +280,23 @@ features = [
     "UINavigationController",
     "UINavigationItem",
     "UIOpenURLContext",
+    "UIOrientation",
     "UIPasteboard",
     "UIPopoverPresentationController",
     "UIPopoverSupport",
     "UIPresentationController",
     "UIResponder",
     "UIScene",
+    "UISceneDefinitions",
     "UISceneOptions",
     "UISceneSession",
     "UIScrollView",
     "UISearchBar",
     "UISearchController",
     "UISearchTextField",
+    "UISelectionFeedbackGenerator",
     "UIStackView",
+    "UISwipeGestureRecognizer",
     "UISwitch",
     "UITableView",
     "UITableViewCell",

@@ -1,15 +1,26 @@
-//! Calls, as far as they can be seen without an engine. `aulora-calls` tests the rest.
+//! Calls as the phones show them. `aulora-calls` tests the way to the server.
 
 use super::*;
-use crate::calling::{Act, Call, Person};
+use crate::calling::{Act, Call, Person, Question};
+use aulora_calls::{MakeHosts, fixtures};
+use aulora_media::settings::BackgroundEffect;
+use std::{
+    thread::sleep,
+    time::{Duration, Instant},
+};
 
 /// Mira's phone, on a server that has calls or doesn't, with these in the channel's call.
 fn phone(available: bool, people: &[&str]) -> Phone {
+    phone_with(None, available, people)
+}
+
+/// The same with an engine.
+fn phone_with(hosts: Option<MakeHosts>, available: bool, people: &[&str]) -> Phone {
     let mut phone = Phone::new();
     let mut general = channel("general", "voice", 0);
     general["permissions"] = json!(Permissions::ALL.bits().to_string());
     phone.hear(snapshot("workspace", workspace(&[], &[general])));
-    phone.client.with_calls(id("phone-1"), None, || {});
+    phone.client.with_calls(id("this-app"), hosts, || {});
     phone.call(Client::calls_work);
     let people = people.iter().map(|user| {
         json!({"user": user, "generation": 1, "identity": format!("seat-{user}"), "guest": null,
@@ -52,10 +63,10 @@ fn a_channel_says_who_is_in_its_call_and_has_a_button_for_it() {
         general.detail
     );
     phone.act(&Action::OpenChannel(phone.account, id("general")));
-    assert_eq!(labels(&view(&mut phone.client)), ["Join call"]);
+    assert_eq!(labels(&view(&mut phone.client)), ["Join call", "More"]);
     let mut quiet = self::phone(true, &[]);
     quiet.act(&Action::OpenChannel(quiet.account, id("general")));
-    assert_eq!(labels(&view(&mut quiet.client)), ["Call"]);
+    assert_eq!(labels(&view(&mut quiet.client)), ["Call", "More"]);
 }
 
 #[test]
@@ -79,6 +90,58 @@ fn whoever_can_not_call_is_told_why() {
     }
 }
 
+/// Goes on until `find` has something. The engine has threads of its own.
+pub(super) fn until<T>(phone: &mut Phone, what: &str, find: impl Fn(&mut Phone) -> Option<T>) -> T {
+    let end = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < end {
+        phone.call(Client::calls_work);
+        if let Some(found) = find(phone) {
+            return found;
+        }
+        sleep(Duration::from_millis(5));
+    }
+    panic!("{what} never came: {:?}", phone.client.call());
+}
+
+/// The engine reads that someone joins in a thread of its own, and the app looks before that.
+/// It must not close the screen of the call, nor forget that they want to be heard.
+#[test]
+fn whoever_joins_stays_on_the_screen_of_the_call_and_is_heard() {
+    let hosts = fixtures::hosts(fixtures::Room::default());
+    let mut phone = phone_with(Some(hosts), true, &[]);
+    phone.act(&Action::OpenChannel(phone.account, id("general")));
+    phone.act(&Action::Call(phone.account, Act::Join(id("general"))));
+
+    let call = phone.client.call().expect("a call");
+    assert_eq!(call.state, Some("Joining…"));
+    assert!(call.wants_microphone);
+    assert!(view(&mut phone.client).shape.call);
+    assert!(phone.client.hints().contains(&Hint::Microphone));
+    // Everything that happens meanwhile looks at the call again.
+    phone.call(Client::calls_work);
+    assert!(view(&mut phone.client).shape.call);
+    phone.call(|client, now| client.microphone(true, now));
+
+    let start = until(&mut phone, "the wish to join", |phone| {
+        let mut starts = phone.left("calls.start");
+        (!starts.is_empty()).then(|| starts.remove(0))
+    });
+    let mut entered = fixtures::call(2, &[("mira", 4)]);
+    entered["channel"] = json!("general");
+    phone.done(
+        &start,
+        json!({"type": "joined", "call": entered, "generation": 4, "created": true}),
+    );
+    let call = until(&mut phone, "the own seat", |phone| {
+        phone.client.call().filter(|call| !call.people.is_empty())
+    });
+    assert!(!call.is_muted, "they were allowed to speak");
+    assert!(view(&mut phone.client).shape.call);
+
+    phone.act(&Action::Call(phone.account, Act::Leave));
+    assert!(!view(&mut phone.client).shape.call);
+}
+
 fn call() -> Call {
     Call {
         account: 1,
@@ -89,11 +152,15 @@ fn call() -> Call {
         stage: vec![],
         is_muted: true,
         is_deafened: false,
+        camera: None,
+        can_float: false,
+        screen: None,
         is_interrupted: false,
         wants_microphone: false,
         transcript: None,
         question: None,
         ended: None,
+        goes_on: true,
         outputs: vec![],
         output: None,
     }
@@ -111,16 +178,58 @@ fn a_call_says_how_it_is_and_what_can_be_done() {
     };
     assert_eq!(names(&call), ["Unmute", "Turn sound off", "Leave call"]);
     let elsewhere = Call {
-        question: Some("Move it here?"),
+        question: Some(Question {
+            text: "Move it here?".into(),
+            yes: (Act::TakeOver, "Move it here"),
+            no: "Leave it there",
+        }),
+        goes_on: false,
         ..call.clone()
     };
     assert!(!elsewhere.is_on());
+    assert_eq!(names(&elsewhere), ["Move it here", "Leave it there"]);
     assert_eq!(elsewhere.buttons()[0].0, Act::TakeOver);
     let ended = Call {
         ended: Some("The call has ended.".into()),
+        goes_on: false,
+        ..call.clone()
+    };
+    assert!(!ended.is_on());
+    // They couldn't come into another one, and are still in this one. The phone must not take
+    // its sound away.
+    let refused = Call {
+        ended: Some("A host has to let you in.".into()),
         ..call
     };
+    assert!(refused.is_on());
     assert_eq!(ended.buttons(), [(Act::Dismiss, "Close")]);
+}
+
+#[test]
+fn a_question_is_not_the_button_that_was_there_before() {
+    let call = call();
+    // They say something else after a tap, and are still where they were.
+    let unmuted = Call {
+        is_muted: false,
+        is_deafened: true,
+        ..call.clone()
+    };
+    assert!(unmuted.keeps_buttons(&call));
+    let asked = Call {
+        question: Some(Question {
+            text: "Move it here?".into(),
+            yes: (Act::TakeOver, "Move it here"),
+            no: "Leave it there",
+        }),
+        ..call.clone()
+    };
+    assert!(!asked.keeps_buttons(&call));
+    // Another button came between the others, and "Leave call" went down.
+    let floats = Call {
+        can_float: true,
+        ..call.clone()
+    };
+    assert!(!floats.keeps_buttons(&call));
 }
 
 #[test]
@@ -138,4 +247,180 @@ fn who_speaks_is_not_read_out_all_the_time() {
     let quiet = theo.spoken();
     theo.is_speaking = true;
     assert_eq!(theo.spoken(), quiet);
+}
+
+/// Theo calls Mira, `ago` milliseconds before now.
+fn rings(phone: &mut Phone, id: &str, ago: i64) {
+    let call = json!({
+        "id": id, "channel": "general", "kind": "voice", "status": "ringing",
+        "initiator": "theo", "version": 1, "room": 1, "startedAt": 0, "ringing": ["mira"],
+        "sharer": null, "participants": [], "aloneDeadline": null,
+        "aloneTimeoutSeconds": null, "endedBecause": null, "transcript": null,
+        "putOut": null, "codecs": ["vp8"], "report": false, "serverNow": ago,
+    });
+    phone.hear(snapshot(
+        "calls",
+        json!({"available": true, "calls": [call]}),
+    ));
+}
+
+#[test]
+fn a_call_that_rings_says_who_calls_until_someone_declines() {
+    let mut phone = phone(true, &[]);
+    assert_eq!(phone.client.ringing(), None);
+    rings(&mut phone, "c2", 1_000);
+    let ringing = phone.client.ringing().unwrap();
+    assert_eq!(ringing.call, id("c2"));
+    assert_eq!(ringing.text, "general");
+    // Somebody has to look again, because nobody says when the time is over.
+    let wake = phone.client.wake().unwrap();
+    assert!(wake <= phone.ticks + 1_000, "{wake}");
+    let labels: Vec<_> = ringing
+        .buttons
+        .iter()
+        .map(|one| one.label.as_str())
+        .collect();
+    assert_eq!(labels, ["Answer", "Decline"]);
+    assert!(ringing.buttons[1].is_danger);
+    phone.act(&ringing.buttons[1].action);
+    assert_eq!(phone.client.ringing(), None);
+    assert_eq!(
+        phone.left("calls.decline")[0]["args"],
+        json!({"call": "c2"})
+    );
+}
+
+#[test]
+fn nothing_rings_behind_another_app_and_the_time_ends() {
+    let mut phone = phone(true, &[]);
+    rings(&mut phone, "c2", 1_000);
+    phone.call(|client, now| client.shown(false, now));
+    assert!(!phone.client.ringing().unwrap().makes_sound);
+    phone.pass(60_000);
+    assert_eq!(phone.client.ringing(), None);
+}
+
+/// What the app was told to write down, as it was the last time.
+fn kept(phone: &mut Phone) -> Option<String> {
+    let hints = phone.client.hints().into_iter();
+    let mut texts = hints.filter_map(|hint| match hint {
+        Hint::KeepCalls(text) => Some(text),
+        _ => None,
+    });
+    texts.next_back()
+}
+
+/// The page, after it was opened, with the switch in it.
+fn joins_muted(phone: &mut Phone) -> Row {
+    phone.act(&Action::OpenAccount(phone.account));
+    let mut home = view(&mut phone.client).rows.into_iter();
+    let row = home.find(|row| row.title == "Voice and video");
+    phone.act(&row.unwrap().tap.unwrap().0);
+    let page = view(&mut phone.client);
+    assert_eq!(page.shape.title, "Voice and video");
+    let row = page.rows.into_iter().find(|row| row.title == "Join muted");
+    row.unwrap()
+}
+
+#[test]
+fn whoever_wants_to_join_muted_says_it_once() {
+    let mut phone = phone(true, &[]);
+    let row = joins_muted(&mut phone);
+    assert_eq!((row.check, row.sign), (Some(false), Sign::Switch));
+    phone.act(&row.tap.unwrap().0);
+    let text = kept(&mut phone).unwrap();
+    assert_eq!(joins_muted(&mut phone).check, Some(true));
+    // Another start.
+    let mut phone = Phone::new();
+    phone.client.use_call_settings(Some(&text));
+    assert!(phone.client.call_settings().join_muted);
+    assert_eq!(kept(&mut phone), None);
+}
+
+#[test]
+fn a_file_that_cannot_be_read_still_hides_the_room() {
+    let mut phone = Phone::new();
+    let effect = |phone: &Phone| phone.client.call_settings().background_effect;
+    phone.client.use_call_settings(None);
+    assert_eq!(effect(&phone), BackgroundEffect::None);
+    phone.client.use_call_settings(Some(""));
+    assert_eq!(effect(&phone), BackgroundEffect::Blur);
+}
+
+#[test]
+fn choices_of_1x_count_once_and_replace_nothing_new() {
+    let old = json!({
+        "format": "aulora-choices-handoff", "version": 1,
+        "voice": {"joinMuted": true, "backgroundEffect": "blur"},
+    });
+    let old = old.to_string();
+    let mut phone = Phone::new();
+    assert!(!phone.client.calls_from_1x(Some(&old)));
+    assert!(phone.client.call_settings().join_muted);
+    // It is on the disk from the next start on, and then nobody reads the old file again.
+    let text = kept(&mut phone).unwrap();
+    let mut phone = Phone::new();
+    phone.client.use_call_settings(Some(&text));
+    assert!(phone.client.calls_from_1x(Some("")));
+    assert!(phone.client.call_settings().join_muted);
+    assert_eq!(kept(&mut phone), None);
+
+    // Somebody was faster. What hides their room comes along all the same.
+    let mut phone = Phone::new();
+    phone.act(&Action::Call(phone.account, Act::JoinMuted(false)));
+    assert!(!phone.client.calls_from_1x(Some(&old)));
+    let settings = phone.client.call_settings();
+    assert!(!settings.join_muted);
+    assert_eq!(settings.background_effect, BackgroundEffect::Blur);
+}
+
+#[test]
+fn someone_sees_who_is_in_a_call_before_they_join() {
+    let mut phone = phone(true, &["theo", "ana"]);
+    // From the list it takes one tap to see them, and another one to join.
+    phone.press("general");
+    let page = view(&mut phone.client);
+    assert_eq!(page.shape.title, "general");
+    assert_eq!(labels(&page), ["Join"]);
+    let titles: Vec<_> = page.rows.iter().map(|row| row.title.as_str()).collect();
+    assert_eq!(titles[1], "In the call, 2 people");
+    assert_eq!(titles[4..], ["Conversation", "Joining", "Join muted"]);
+    // The messages are there too, and nobody comes back to this page over that.
+    phone.press("Conversation");
+    assert_eq!(view(&mut phone.client).shape.room, Some(phone.room()));
+    phone.press("Join call");
+    phone.press("Conversation");
+    phone.act(&Action::Back);
+    assert_eq!(phone.title(), "Ridgeline");
+    phone.press("general");
+    // It counts for this call too, and nobody has joined over that.
+    phone.press("Join muted");
+    assert!(phone.client.call_settings().join_muted);
+    assert_eq!(phone.client.call(), None);
+    // Whoever loses the right to it while they look has no way in any more.
+    let mut general = channel("general", "voice", 0);
+    general["permissions"] = json!(Permissions::NONE);
+    phone.may(&[], &[general]);
+    let page = view(&mut phone.client);
+    assert!(labels(&page).is_empty());
+    assert_eq!(
+        page.status.unwrap(),
+        "You’re not allowed to join calls here."
+    );
+}
+
+#[test]
+fn nobody_in_a_call_is_said_too_and_a_person_is_called_at_once() {
+    let mut phone = phone(true, &[]);
+    phone.act(&Action::OpenChannel(phone.account, id("general")));
+    phone.press("Call");
+    assert_eq!(
+        phone.row("Nobody is in the call yet").detail,
+        "Join to start one"
+    );
+    let theo = direct("theo-dm", &["mira", "theo"]);
+    phone.may(&[], &[theo]);
+    let call = phone.client.call_button(phone.account, &id("theo-dm"));
+    let act = Act::Join(id("theo-dm"));
+    assert_eq!(call.unwrap().action, Action::Call(phone.account, act));
 }

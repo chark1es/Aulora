@@ -108,6 +108,23 @@ pub fn late(phone: &Phone) -> Outcome {
     sends(phone, "次")
 }
 
+/// Where the field and "Send" are, once both stand still. The keyboard can still be on its way,
+/// and lifts both at once: whoever looks at one after the other finds them far apart.
+fn field_and_send(phone: &Phone) -> Outcome<(Bounds, Bounds)> {
+    let mut last = None;
+    phone.until("message field and “Send” that stand still", 10, || {
+        let nodes = phone.app()?;
+        let field = nodes.iter().find(|node| node.hint == "Message");
+        let send = nodes.iter().find(|node| node.label() == "Send");
+        let now = field
+            .zip(send)
+            .map(|(field, send)| (field.bounds, send.bounds));
+        let is_still = now == last;
+        last = now;
+        Ok(now.filter(|_| is_still))
+    })
+}
+
 /// A paste that is too long stays as it is, is explained, and can't be sent.
 pub fn too_long(phone: &Phone) -> Outcome {
     let keyboard = open(phone)?;
@@ -116,7 +133,7 @@ pub fn too_long(phone: &Phone) -> Outcome {
     keyboard.commit(&long)?;
     phone.find("12 characters too long to send")?;
     // Beside the end of a field with many lines, and all of it.
-    let (text, send) = (field(phone)?.bounds, phone.find("Send")?.bounds);
+    let (text, send) = field_and_send(phone)?;
     let least = (48. * phone.density()?).floor() as i32;
     ensure!(
         (send.bottom - text.bottom).abs() <= 1 && send.height() >= least,

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs the device tests on the emulator that adb sees, against the release APK.
-# Usage: apps/mobile-android/device/run.sh <app apk> <device tests apk> <output directory> [trial|server]
-# `server` needs the real server, which server/start.sh puts on its stage first.
+# Usage: apps/mobile-android/device/run.sh <app apk> <device tests apk> <output directory> [trial|server|call|faults]
+# All but `trial` need the real server, which server/start.sh puts on its stage first.
 set -euo pipefail
 
 problems=()
@@ -71,7 +71,7 @@ adb shell settings put system accelerometer_rotation 0
 adb shell svc power stayon true
 # An offer to save a password would cover the app.
 adb shell settings put secure autofill_service null
-if [[ $suite = server ]]; then
+if [[ $suite != trial ]]; then
     # The app has to work on a phone without Google's services too.
     adb shell pm disable-user --user 0 com.google.android.gms 2>&1 | tee -a "$out/device.txt" || true
     disabled=$(adb shell pm list packages -d) || disabled=

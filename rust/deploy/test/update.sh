@@ -106,14 +106,38 @@ client alive "$token"
 [ "$(status $api/health/ready)" = 200 ] || fail 'the proxy still turns visitors away'
 if on_trial; then fail 'an accepted version is still on trial'; fi
 
+step 'a second update that fails keeps the way back of the first, also with one backup to keep'
+echo BACKUP_RETENTION=1 >> "$site/.env"
+compose up -d backup
+announce later
+if ctl update --yes 2> "$work/errors"; then fail 'a broken version was accepted'; fi
+grep -q "$to runs again with all its data" "$work/errors" || { cat "$work/errors"; fail 'it ended otherwise'; }
+announce next
+proxy_ready
+[ "$(version)" = "$to" ]
+ctl backup
+ctl backup
+# The newest, and the one from before the first update.
+[ "$(ctl backup list | wc -l)" = 2 ] || { ctl backup list; fail 'retention kept others'; }
+
 step 'going back says what it costs'
 sql "UPDATE workspace SET name = 'written since'"
 if ctl rollback 2> "$work/errors"; then fail 'it threw data away without being told to'; fi
 grep -q 'is lost' "$work/errors"
 [ "$(version)" = "$to" ]
 
-step 'and then does it'
-ctl rollback --restore-backup
+step 'and then does it, also if the power fails halfway'
+setsid "$ctl" rollback --restore-backup --dir "$site" > "$work/rollback.log" 2>&1 &
+running=$!
+wait_for 120 'the restore' grep -q 'Restoring the backup' "$work/rollback.log" || cat "$work/rollback.log"
+kill -9 -- "-$running"
+wait "$running" 2>/dev/null || true
+grep -q '"work": "rollback"' "$site/state/update.json" || fail 'it was too fast to interrupt'
+if ctl update --yes 2> "$work/errors"; then fail 'it started an update on top'; fi
+grep -q 'a rollback was interrupted' "$work/errors"
+if ctl check > "$work/output" 2>&1; then fail 'the check finds nothing wrong'; fi
+grep -q 'a rollback was interrupted' "$work/output"
+ctl resume
 proxy_ready
 [ "$(version)" = "$from" ]
 [ "$(migrated)" = f ]

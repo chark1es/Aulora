@@ -201,6 +201,69 @@ pub struct PushDevice {
     pub push: bool,
 }
 
+/// When a phone wants no silent push. Its app decides about everything that can be seen or
+/// heard, and the server only knows this to leave the phone alone.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Quiet {
+    /// A pause, in Unix milliseconds.
+    pub until: Option<i64>,
+    /// Those that come back.
+    pub hours: Option<QuietHours>,
+    /// How many minutes the phone's time is ahead of UTC.
+    pub zone: i32,
+}
+
+/// They can go past midnight, and then belong to the day on which they begin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuietHours {
+    /// One bit for each day. The lowest is Monday.
+    pub days: u8,
+    /// In minutes after midnight. If both are the same, it is the whole day.
+    pub from: u16,
+    pub to: u16,
+}
+
+impl Quiet {
+    pub fn is_valid(&self) -> bool {
+        let hours = |hours: QuietHours| hours.from < 24 * 60 && hours.to < 24 * 60;
+        self.hours.is_none_or(hours) && self.zone.abs() <= 26 * 60
+    }
+
+    /// Until when it is quiet at this moment. Nothing if it isn't.
+    pub fn over(&self, now: i64) -> Option<i64> {
+        const MINUTE: i64 = 60_000;
+        const DAY: i64 = 24 * 60;
+        // 1 January 1970 was a Thursday, and this counts from a Monday.
+        let ahead = i64::from(self.zone) + 3 * DAY;
+        let hours = self.hours.and_then(|hours| {
+            let minute = now.div_euclid(MINUTE) + ahead;
+            let (from, to) = (i64::from(hours.from), i64::from(hours.to));
+            let length = if to > from {
+                to - from
+            } else {
+                to + DAY - from
+            };
+            let today = minute.div_euclid(DAY);
+            // Those of yesterday may still go on.
+            let days = [today - 1, today].into_iter();
+            let days = days.filter(|day| hours.days >> day.rem_euclid(7) & 1 == 1);
+            let starts = days.map(|day| day * DAY + from);
+            let ends = starts.filter(|start| (*start..start + length).contains(&minute));
+            ends.map(|start| (start + length - ahead) * MINUTE).max()
+        });
+        self.until.filter(|until| *until > now).max(hours)
+    }
+}
+
+/// Something that a phone may still show, and that is over.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GoneNotice {
+    pub kind: NoticeKind,
+    /// As in [`Woken`].
+    pub subject: Id,
+}
+
 /// How this server wakes devices.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -228,6 +291,9 @@ pub enum NoticeKind {
     Review,
     /// A connected account that has to be connected again.
     Connection,
+    /// Something about a file, such as two versions of it. Only on the list "For you": it wakes
+    /// nobody. Ask `files.notices`.
+    File,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -243,8 +309,10 @@ pub struct Woken {
     pub at: i64,
 }
 
-/// How many entries "For you" has at most. They stay for 90 days.
+/// How many entries "For you" has at most, and how long they stay. Nobody is told when one goes
+/// for that, so a client leaves them out by itself.
 pub const MAX_FOR_YOU: usize = 200;
+pub const FOR_YOU_MS: i64 = 90 * 24 * 60 * 60 * 1000;
 
 /// What happened last to something that waits for someone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -269,6 +337,8 @@ pub enum Deed {
     Requested,
     /// A connected account has to be connected again.
     Lost,
+    /// Something has happened to a file that they should look at.
+    Told,
 }
 
 /// An entry of "For you". Its own feature has the content.
@@ -286,6 +356,14 @@ pub struct Waits {
     pub by: Option<Id>,
     pub at: i64,
     pub seen: bool,
+    /// How often since they last looked. Only missed calls have more than one: those of one
+    /// person in one place are one entry, whose `subject` is the last call.
+    #[serde(default = "once")]
+    pub count: u32,
+}
+
+fn once() -> u32 {
+    1
 }
 
 /// What waits for the caller beside the messages, newest first, and only what they may see
@@ -374,6 +452,11 @@ requests! { Command:
     RevokeDevice("notifications.revoke_device") -> () {
         device: Id,
     }
+    /// When the device of this session wants no silent push. Send it after registering, and
+    /// when it changes, also with the phone's time zone.
+    DeviceQuiet("notifications.device_quiet") -> () {
+        quiet: Option<Quiet>,
+    }
 }
 
 requests! { Query:
@@ -385,6 +468,9 @@ requests! { Query:
     /// The caller's own, last used first.
     Devices("notifications.devices") -> Vec<PushDevice> {}
     GetPushSettings("notifications.push") -> PushSettings {}
+    /// What the device of this session was woken for and is over: read on another device, or
+    /// taken back. For a week, the newest first, and at most 200. Ask after a silent push.
+    SeenNotices("notifications.seen") -> Vec<GoneNotice> {}
     /// What a wake was about, for as long as a push service may keep it. A
     /// phone sends the `messageId` of the wake, from any session of the same
     /// person. A browser gets an empty push and asks with `None` for the newest
@@ -419,6 +505,37 @@ mod tests {
         // Do Not Disturb silences it without any setting, and not a mention.
         assert!(Dnd::default().silences(Reason::Follow));
         assert!(!Dnd::default().silences(Reason::Mention));
+    }
+
+    #[test]
+    fn a_phone_is_quiet_in_its_own_night() {
+        const HOUR: i64 = 60 * 60_000;
+        /// Monday, 4 January 2027, at midnight in UTC.
+        const MONDAY: i64 = 1_799_020_800_000;
+        let night = Quiet {
+            hours: Some(QuietHours {
+                days: 0b000_0001,
+                from: 22 * 60,
+                to: 8 * 60,
+            }),
+            ..Quiet::default()
+        };
+        let morning = MONDAY + 32 * HOUR;
+        assert_eq!(night.over(MONDAY + 21 * HOUR), None);
+        assert_eq!(night.over(MONDAY + 23 * HOUR), Some(morning));
+        // It goes past midnight, and Tuesday has none of its own.
+        assert_eq!(night.over(morning - 1), Some(morning));
+        assert_eq!(night.over(morning), None);
+        assert_eq!(night.over(MONDAY + 47 * HOUR), None);
+        // An hour ahead of UTC it begins and ends an hour earlier.
+        let there = Quiet {
+            zone: 60,
+            until: Some(MONDAY + 40 * HOUR),
+            ..night
+        };
+        assert_eq!(there.over(MONDAY + 21 * HOUR), Some(MONDAY + 40 * HOUR));
+        assert_eq!(there.over(MONDAY + 40 * HOUR), None);
+        assert!(there.is_valid());
     }
 
     #[test]

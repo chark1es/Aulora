@@ -12,8 +12,8 @@ use aulora_web_shell::{Feature, Place, Route, Shell, View};
 use aulora_web_ui::TextField;
 use leptos::{prelude::*, task::spawn_local};
 
-/// Shown in place of every view until this account is a member.
-pub(crate) fn join(shell: Shell) -> AnyView {
+/// Shown in place of every view until this account is a member. Only for the part.
+pub fn join(shell: Shell) -> AnyView {
     let joining = RwSignal::new(None::<Joining>);
     let problem = RwSignal::new(None::<String>);
     spawn_local(async move {

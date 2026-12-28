@@ -2,6 +2,9 @@
 //! platform the system.
 use super::*;
 use crate::chat::tests::{Stage, message};
+use crate::desktop::tests::settle;
+use crate::update::tests as update;
+use aulora_account::fixtures;
 use aulora_api::Server;
 use aulora_client_notices::{Kind, Place, Sounds};
 use gpui::{SystemNotificationResponse, TestAppContext, VisualTestContext};
@@ -40,6 +43,7 @@ fn know(stage: &mut Stage, cx: &mut TestAppContext) {
     stage.answer("people.status", &status, cx);
     stage.answer("chat.unread", &json!([counts(0, 7)]), cx);
     stage.answer("connections.list", &json!([]), cx);
+    stage.snapshot("for_you:mira", 1, json!({"entries": []}), cx);
 }
 
 fn counts(unread: u32, cursor: i64) -> Value {
@@ -169,12 +173,8 @@ fn a_switch_answers_the_keyboard_and_says_what_it_is(cx: &mut TestAppContext) {
     assert!(!on(cx));
     mention(&mut stage, cx);
     // Nobody asks for a name that no notice needs.
-    assert!(
-        !stage
-            .asked
-            .iter()
-            .any(|(_, to)| to.ends_with("/people.by_id"))
-    );
+    let theo = json!([fixtures::person("theo", "Theo Park", None)]);
+    assert!(!stage.is_asked("people.by_id", &theo));
     assert!(cx.shown_system_notifications().is_empty());
 }
 
@@ -238,6 +238,28 @@ fn signing_out_takes_its_notices_away(cx: &mut TestAppContext) {
     assert!(cx.delivered_system_notifications().is_empty());
 }
 
+/// A click on a notice of the version before would lead nowhere.
+#[gpui::test]
+fn a_restart_takes_the_notices_away(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    know(&mut stage, cx);
+    go(&stage, "for-you", cx);
+    let updating = cx.update(|cx| update::offered(&stage.desktop, cx));
+    mention(&mut stage, cx);
+    stage.name_everyone(cx);
+    assert_eq!(cx.delivered_system_notifications().len(), 1);
+    let mut restarts = cx.expect_restart();
+    cx.update(|cx| stage.desktop.request_restart(cx));
+    settle(&stage.people, cx);
+    // Until the new version is in its place, this one can go on after all.
+    assert_eq!(cx.delivered_system_notifications().len(), 1);
+    assert_eq!(restarts.try_recv(), Ok(None));
+    cx.update(|cx| update::exchange(&updating, cx));
+    settle(&stage.people, cx);
+    assert!(cx.delivered_system_notifications().is_empty());
+    assert!(restarts.try_recv().unwrap().is_some());
+}
+
 /// Where 1.x has left its sounds, and 2.0 keeps its settings.
 struct Room(std::path::PathBuf);
 
@@ -258,6 +280,7 @@ impl Room {
         let places = aulora_from_1x::Places {
             data: Some(self.0.join("theirs")),
             web: None,
+            cache: None,
         };
         Past::open(&self.0.join("ours"), &places).unwrap()
     }

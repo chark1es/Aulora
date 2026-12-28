@@ -4,6 +4,7 @@ use crate::{
     env_file::{EnvFile, write_private},
     host::{Folder, Machine},
     settings::{ENCRYPTION, SETTINGS},
+    update::Updater,
 };
 use anyhow::{Context, bail, ensure};
 use serde_json::{Map, Value, json};
@@ -162,6 +163,13 @@ pub fn remove(
         }
     }
     env.save(&folder.env())?;
+    // An update by an earlier version left a copy of all settings.
+    Updater {
+        machine,
+        folder,
+        progress: &|_| {},
+    }
+    .tidy()?;
     machine.show(&["compose", "up", "-d"])?;
     machine.say(&format!(
         "Key version {version} is out of the settings. Move {} to another machine now.",

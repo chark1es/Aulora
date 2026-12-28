@@ -4,30 +4,44 @@ mod calendar;
 mod connect;
 mod form;
 mod github;
+mod guests;
+mod library;
+mod linked;
+mod make;
 mod meetings;
 mod model;
 mod parts;
+mod pick;
 mod thread;
+mod transcript;
 mod written;
 
 use std::rc::Rc;
 
 use aulora_api::Id;
 use aulora_ui_gpui::features::{Feature, Host, Manifest, Screen, register};
-use aulora_workspace::Route;
+use aulora_workspace::{Restore, Route};
 use gpui::{
     AnyView, App, AppContext as _, Entity, FocusHandle, Focusable, Global, Render, SharedString,
 };
 
-pub use self::meetings::Join;
 use self::{
     calendar::{CalendarView, place, remind},
     connect::ConnectView,
     github::{HubView, Page},
+    library::LibraryView,
     meetings::{MeetingsView, enter},
     model::Model,
     thread::ThreadView,
+    transcript::TranscriptView,
 };
+pub use self::{
+    guests::{GuestsView, Waiting},
+    linked::Linked,
+    meetings::Join,
+    pick::{Pick, choose_from_github},
+};
+pub use aulora_connections::{Hosted, has_unsaved};
 
 /// Adds the four sections. Call it before the first window opens. Without [`Join`] nobody can
 /// join a meeting, and the pages don't offer it.
@@ -96,6 +110,18 @@ pub fn meeting_of(account: u64, call: &Id, cx: &App) -> Option<(Id, SharedString
     Some((meeting.id.clone(), meeting.title.clone().into()))
 }
 
+/// Stands for the forms and comments of this account that aren't sent, and those that GitHub or
+/// Google has refused, also without a tab.
+/// Another number after each change. Nothing right after a start, and for an account that
+/// [`keep`] doesn't follow: ask [`has_unsaved`] about those.
+pub fn unsaved_mark(account: u64, cx: &App) -> Option<u64> {
+    let kept = &cx.try_global::<Kept>()?.0;
+    let mut models = kept.iter().map(|model| model.read(cx));
+    models
+        .find(|model| model.access().number() == account)?
+        .unsaved_mark()
+}
+
 struct Connections;
 impl Feature for Connections {
     fn manifest(&self) -> Manifest {
@@ -152,6 +178,10 @@ impl Feature for Calendar {
             Some(_) => place(route).map(|(day, _)| day.short(day).into()),
         }
     }
+    /// A day, and a mark for the event. They tell nothing by themselves.
+    fn restore(&self, _: &Route) -> Restore {
+        Restore::Reopen
+    }
     fn open(&self, route: &Route, host: Host, cx: &mut App) -> Rc<dyn Screen> {
         let place = place(route);
         Rc::new(Tab(cx.new(|cx| CalendarView::new(host, place, cx))))
@@ -171,11 +201,26 @@ impl Feature for Meetings {
         match route.kind() {
             None => Some("Meetings".into()),
             Some("meeting") => Some("Meeting".into()),
+            Some("library") => Some("Transcripts".into()),
+            Some("transcript") => Some("Transcript".into()),
             Some(_) => None,
         }
     }
+    /// The IDs are the server's. They tell nothing by themselves.
+    fn restore(&self, _: &Route) -> Restore {
+        Restore::Reopen
+    }
     fn open(&self, route: &Route, host: Host, cx: &mut App) -> Rc<dyn Screen> {
-        let meeting = route.id().and_then(Id::new);
+        let id = route.id().and_then(Id::new);
+        let meeting = match (route.kind(), id) {
+            (Some("library"), _) => {
+                return Rc::new(Tab(cx.new(|cx| LibraryView::new(host, cx))));
+            }
+            (Some("transcript"), Some(id)) => {
+                return Rc::new(Tab(cx.new(|cx| TranscriptView::new(host, id, cx))));
+            }
+            (_, id) => id,
+        };
         Rc::new(Tab(cx.new(|cx| MeetingsView::new(host, meeting, cx))))
     }
 }

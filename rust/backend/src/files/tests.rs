@@ -20,8 +20,9 @@ use aulora_api::{
     attachments::Place,
     documents::{Content, Edits, Mark, Point, TextKind},
     files::{
-        Action, Create, Decision, Edit, Edited, File, FilePlace, Format, History, List, Move, Once,
-        Open, Opened, Person, Rename, Resolve, Restore, Save, Saved, Share, Shelf, Side, View, Way,
+        Action, Create, Decision, Delete, Edit, Edited, File, FilePlace, Format, History, List,
+        Move, Once, Open, Opened, Person, Readable, Rename, Resolve, Restore, Save, Saved, Share,
+        Shelf, Side, View, Way,
     },
 };
 
@@ -507,6 +508,52 @@ async fn the_place_and_the_people_decide_who_may_do_what() {
     world.server.close().await;
 }
 
+/// A device asks this about the files that it keeps, each time that it has a connection.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_learns_with_one_question_what_it_has_to_forget() {
+    let Some(world) = world().await else { return };
+    let shared = vec![person("theo", false)];
+    world.make("mira", 1, open_channel(), vec![]).await;
+    world.make("mira", 2, FilePlace::Private, shared).await;
+    world.make("mira", 3, FilePlace::Private, vec![]).await;
+    let ask = async |user: &str| {
+        let files = [4, 3, 2, 1].map(file).to_vec();
+        let left = world.question(user, Readable { files }).await;
+        left.map_err(Error::into_failure)
+    };
+    assert_eq!(ask("mira").await.unwrap(), [3, 2, 1].map(file));
+    // One that is somebody else's and one that was never there are the same.
+    assert_eq!(ask("theo").await.unwrap(), [2, 1].map(file));
+    // It says the same as opening each of them, also for a channel that not everybody is in.
+    world.make("mira", 4, secret(), vec![]).await;
+    for user in ["mira", "theo", "vera", "owner"] {
+        let mut open = vec![];
+        for n in [4, 3, 2, 1] {
+            if world.open(user, n).await.is_ok() {
+                open.push(file(n));
+            }
+        }
+        assert_eq!(ask(user).await.unwrap(), open, "{user}");
+    }
+    assert_eq!(ask("theo").await.unwrap(), [4, 2, 1].map(file));
+    let share = Share {
+        file: file(2),
+        people: vec![],
+    };
+    world.run("mira", share).await.unwrap();
+    assert_eq!(ask("theo").await.unwrap(), [4, 1].map(file));
+    let gone = Delete { file: file(1) };
+    world.run("mira", gone).await.unwrap();
+    assert_eq!(ask("theo").await.unwrap(), [file(4)]);
+    assert_eq!(ask("stranger").await.unwrap_err().code, Code::Denied);
+    let many = Readable {
+        files: vec![file(1); 201],
+    };
+    let refused = world.question("mira", many).await.unwrap_err();
+    assert_eq!(refused.into_failure().code, Code::Invalid);
+    world.server.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn lost_access_ends_the_stream_the_address_and_the_save() {
     let Some(world) = world().await else { return };
@@ -539,6 +586,292 @@ async fn lost_access_ends_the_stream_the_address_and_the_save() {
     let url = world.open("mira", 1).await.unwrap().url.unwrap();
     world.sql("UPDATE sessions SET revoked_at = 1").await;
     assert_eq!(world.get(&url, None).await.status, 404);
+    world.server.close().await;
+}
+
+/// No client offers it yet. Whoever builds one can rely on this.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_version_made_of_both_ends_the_conflict() {
+    let Some(world) = world().await else { return };
+    let made = world.make("mira", 1, open_channel(), vec![]).await;
+    let (hers, theirs) = (pdf("mira's"), pdf("theo's"));
+    let first = world.save_as("mira", 1, "a", made.head, &hers);
+    let first = first.await.unwrap();
+    let stale = world.save_as("theo", 1, "b", made.head, &theirs);
+    let stale = stale.await.unwrap();
+    let merge = async |save: &str, head: i64| Resolve {
+        file: file(1),
+        once: once(&world, save),
+        conflict: stale.conflict.unwrap(),
+        head,
+        tip: stale.revision,
+        decision: Decision::Merged {
+            upload: world.upload_own("mira", &pdf("both")).await,
+        },
+    };
+    let late = world.act("mira", &merge("early", made.head).await).await;
+    assert_eq!(late.unwrap_err().code, Code::Conflict);
+    let right = merge("merge", first.head).await;
+    let done = world.act("mira", &right).await.unwrap();
+    assert_eq!((done.head, done.conflict), (done.revision, None));
+    // The answer was lost, and nothing is made twice.
+    assert_eq!(world.act("mira", &right).await.unwrap(), done);
+    assert_eq!(world.read("theo", 1).await, pdf("both"));
+    assert_eq!(world.open("theo", 1).await.unwrap().file.conflicts, 0);
+    world.server.close().await;
+}
+
+/// As on a board. Otherwise one person who leaves would keep everybody else on the list.
+#[tokio::test(flavor = "multi_thread")]
+async fn who_has_left_stands_in_nobody_s_way() {
+    let Some(world) = world().await else { return };
+    let people = vec![person("theo", true), person("vera", false)];
+    let made = world
+        .make("mira", 1, FilePlace::Private, people.clone())
+        .await;
+    let stale = world
+        .save_as("mira", 1, "a", made.head, &pdf("two"))
+        .await
+        .unwrap();
+    let other = world
+        .save_as("mira", 1, "b", made.head, &pdf("three"))
+        .await;
+    let other = other.unwrap();
+    world
+        .sql("DELETE FROM members WHERE user_id = 'theo'")
+        .await;
+    // "Keep both" takes the list along, and makes nothing for who has left.
+    let both = Resolve {
+        file: file(1),
+        once: once(&world, "both"),
+        conflict: other.conflict.unwrap(),
+        head: stale.head,
+        tip: other.revision,
+        decision: Decision::KeepBoth {
+            side: Side::Current,
+            file: file(2),
+            name: "Other.pdf".into(),
+            place: FilePlace::Private,
+            people,
+        },
+    };
+    let done = world.act("mira", &both).await.unwrap();
+    // Asked again after somebody else has left too, it is still the same.
+    world
+        .sql("DELETE FROM members WHERE user_id = 'owner'")
+        .await;
+    assert_eq!(world.act("mira", &both).await.unwrap(), done);
+    let fork = world.open("mira", 2).await.unwrap().file;
+    let readers: Vec<Id> = fork.people.into_iter().map(|one| one.user).collect();
+    assert!(readers.contains(&id("vera")) && !readers.contains(&id("theo")));
+
+    // Taking access away from one works, though the other stays on the list.
+    let share = |people| Share {
+        file: file(1),
+        people,
+    };
+    let only = share(vec![person("theo", true)]);
+    world.run("mira", only).await.unwrap();
+    assert_eq!(code(world.open("vera", 1).await), Code::NotFound);
+    // Nobody who isn't a member gets onto it anew.
+    let stranger = share(vec![person("theo", true), person("stranger", false)]);
+    assert_eq!(code(world.run("mira", stranger).await), Code::Invalid);
+    world.run("mira", share(vec![])).await.unwrap();
+    let back = share(vec![person("theo", true)]);
+    assert_eq!(code(world.run("mira", back).await), Code::Invalid);
+    world.server.close().await;
+}
+
+/// Every socket of the workspace would otherwise look at each of its streams once more.
+#[tokio::test(flavor = "multi_thread")]
+async fn sharing_a_file_wakes_only_who_has_to_do_with_it() {
+    use crate::hub::Wake;
+    let Some(world) = world().await else { return };
+    let shared = vec![person("theo", true)];
+    world.make("mira", 1, FilePlace::Private, shared).await;
+    let mut wakes = world.server.state.hub().subscribe();
+    let commands = [
+        Share {
+            file: file(1),
+            people: vec![],
+        },
+        Share {
+            file: file(1),
+            people: vec![person("vera", false)],
+        },
+    ];
+    for command in commands {
+        world.run("mira", command).await.unwrap();
+    }
+    let into = Move {
+        file: file(1),
+        place: open_channel(),
+    };
+    world.run("mira", into).await.unwrap();
+    // The last one is on its way through the database.
+    let last = "files:channel:open";
+    let mut streams = Vec::new();
+    while !streams.iter().any(|stream| stream == last) {
+        let wake = tokio::time::timeout(Duration::from_secs(10), wakes.recv()).await;
+        match &*wake.unwrap().unwrap() {
+            Wake::Stream(stream) => streams.push(stream.clone()),
+            Wake::Access(user) => panic!("everything of {user:?} is looked at"),
+            _ => {}
+        }
+    }
+    assert!(streams.contains(&format!("file:{}", file(1))));
+    assert!(streams.contains(&"files:user:theo".into()), "{streams:?}");
+    world.server.close().await;
+}
+
+/// Opens downloads and takes nothing of them.
+async fn stall(world: &World, url: &str, count: usize) -> Vec<tokio::net::TcpStream> {
+    use tokio::io::AsyncWriteExt as _;
+    let mut all = Vec::new();
+    for _ in 0..count {
+        let address = world.server.address.to_string();
+        let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+        let ask = format!("GET {url} HTTP/1.1\r\nhost: aulora\r\n\r\n");
+        stream.write_all(ask.as_bytes()).await.unwrap();
+        all.push(stream);
+    }
+    all
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_keeps_the_places_for_downloads_from_others() {
+    let Some(world) = world().await else { return };
+    let large = pdf(&"tiles\n".repeat(600_000));
+    let create = Create {
+        file: file(1),
+        once: once(&world, "make"),
+        name: "Plan.pdf".into(),
+        format: Format::Pdf,
+        place: open_channel(),
+        people: vec![],
+        upload: world.upload_own("mira", &large).await,
+    };
+    world.act("mira", &create).await.unwrap();
+    let url = world.open("mira", 1).await.unwrap().url.unwrap();
+    let theirs = world.open("theo", 1).await.unwrap().url.unwrap();
+    let before = std::time::Instant::now();
+    let stalled = stall(&world, &url, DOWNLOADS + 4).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(world.get(&theirs, None).await.body.len(), large.len());
+    assert!(before.elapsed() < PATIENCE, "it waited for the others");
+    // Their own next one comes too, since whoever takes nothing loses the place.
+    drop(stalled);
+    assert_eq!(world.get(&url, None).await.body.len(), large.len());
+    world.server.close().await;
+}
+
+#[tokio::test]
+async fn one_person_has_only_some_of_the_places() {
+    let seats = Seats::new(3, 2);
+    let (mira, theo) = (id("mira"), id("theo"));
+    let first = seats.take(&mira).await.unwrap();
+    let _second = seats.take(&mira).await.unwrap();
+    let soon = |user| tokio::time::timeout(Duration::from_millis(50), seats.take(user));
+    assert!(soon(&mira).await.is_err(), "a third one waits");
+    assert!(soon(&theo).await.is_ok());
+    drop(first);
+    assert!(soon(&mira).await.is_ok());
+}
+
+/// Can't read anything, and counts how often it was asked.
+#[derive(Default)]
+struct Hopeless(std::sync::atomic::AtomicUsize);
+
+impl Editor for Hopeless {
+    fn edits(&self, format: Format) -> bool {
+        format == Format::Pdf
+    }
+    fn view(&self, _: Format, _: TextKind, _: &[u8]) -> Result<Vec<Vec<u8>>, Refusal> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Err(Refusal::No("it is damaged".into()))
+    }
+    fn apply(&self, _: &Change) -> Result<Changed, Refusal> {
+        Err(Refusal::No("it is damaged".into()))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_nobody_can_show_costs_an_engine_only_once() {
+    let Some(world) = world().await else { return };
+    let made = world.make("mira", 1, open_channel(), vec![]).await;
+    let editor = std::sync::Arc::new(Hopeless::default());
+    let shared: std::sync::Arc<dyn Editor> = editor.clone();
+    use_editors(&world.server.state, vec![shared]);
+    let view = View {
+        file: file(1),
+        revision: made.head,
+        part: 0,
+    };
+    let asked = || editor.0.load(std::sync::atomic::Ordering::SeqCst);
+    for user in ["mira", "theo", "mira"] {
+        let refused = world.act(user, &view).await.unwrap_err();
+        assert!(refused.message.contains("it is damaged"));
+    }
+    assert_eq!(asked(), 1);
+    // Whoever may not read it doesn't learn even that.
+    let refused = world.act("stranger", &view).await.unwrap_err();
+    assert!(!refused.message.contains("damaged"));
+    world.server.advance(VIEW_MS + 1);
+    assert!(world.act("mira", &view).await.is_err());
+    assert_eq!(asked(), 2);
+    world.server.close().await;
+}
+
+/// An engine reads a whole file for each edit, and for each version that somebody looks at first.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_keeps_the_engines_busy_waits_and_nobody_else_does() {
+    let Some(world) = world().await else { return };
+    let made = world.make("mira", 1, open_channel(), vec![]).await;
+    let editor = std::sync::Arc::new(Appending::default());
+    let shared: std::sync::Arc<dyn Editor> = editor.clone();
+    use_editors(&world.server.state, vec![shared]);
+    let view = |revision| View {
+        file: file(1),
+        revision,
+        part: 0,
+    };
+    let edit = |save: &str| Edit {
+        file: file(1),
+        once: once(&world, save),
+        base: made.head,
+        edits: comments(&["more"]),
+        beside: false,
+    };
+    // So much is left of what Mira may do at once.
+    let left = async |tokens: u32| {
+        let now = world.server.now();
+        let set = format!(
+            "INSERT INTO rate_limits (key, tokens, at) VALUES ('files.engine:mira', {tokens}, {now})
+             ON CONFLICT (key) DO UPDATE SET tokens = excluded.tokens, at = excluded.at"
+        );
+        world.sql(&set).await;
+    };
+    left(1).await;
+    world.act("mira", &view(made.head)).await.unwrap();
+    // It is in memory now, and costs nothing.
+    world.act("mira", &view(made.head)).await.unwrap();
+    let before = editor.called();
+    let refused = world.act("mira", &edit("e")).await.unwrap_err();
+    assert_eq!(refused.code, Code::RateLimited);
+    assert!(refused.retry_after_ms.is_some());
+    assert_eq!(editor.called(), before);
+    world.act("theo", &edit("f")).await.unwrap();
+
+    // A second later the same edit goes in. If its answer was lost, it is there at once.
+    world.server.advance(1_000);
+    let wanted = edit("e");
+    let (saved, _) = saved_as(world.act("mira", &wanted).await.unwrap());
+    left(0).await;
+    let again = saved_as(world.act("mira", &wanted).await.unwrap());
+    assert_eq!(again.0, saved);
+    let refused = world.act("mira", &view(saved.head)).await.unwrap_err();
+    assert_eq!(refused.code, Code::RateLimited);
+    world.act("theo", &view(saved.head)).await.unwrap();
     world.server.close().await;
 }
 
@@ -930,7 +1263,8 @@ async fn an_edit_goes_into_the_current_version_or_nowhere() {
         let mut wanted = edit("v", &["x"]);
         (wanted.file, wanted.base, wanted.beside) = (file.id.clone(), made.head, beside);
         let refused = world.act("vera", &wanted).await.unwrap_err();
-        assert_eq!(refused.code, Code::NotFound, "{beside}");
+        // After "not found" their app would forget the file, and what they typed.
+        assert_eq!(refused.code, Code::Denied, "{beside}");
     }
     assert_eq!((editor.called(), world.bucket.count("GET")), before);
     assert_eq!(world.count("SELECT count(*) FROM file_revisions").await, 5);
@@ -961,5 +1295,56 @@ async fn a_deleted_account_leaves_shared_files_and_takes_its_own() {
             .await,
         2
     );
+    world.server.close().await;
+}
+
+/// The log must not take a second connection while the query holds one. With twelve in the
+/// pool of the fixture, these would all wait for each other.
+#[tokio::test(flavor = "multi_thread")]
+async fn many_questions_about_versions_dont_stop_the_server() {
+    let Some(world) = world().await else { return };
+    world.make("mira", 1, open_channel(), vec![]).await;
+    let (caller, _) = world.server.sign_in("mira").await;
+    let args = serde_json::to_value(History {
+        file: file(1),
+        after: 0,
+    });
+    let args = args.unwrap();
+    let mut asked = tokio::task::JoinSet::new();
+    for _ in 0..40 {
+        let (state, caller, args) = (world.server.state.clone(), caller.clone(), args.clone());
+        asked.spawn(async move { crate::query(&state, &caller, History::NAME, args).await });
+    }
+    let all = tokio::time::timeout(std::time::Duration::from_secs(20), asked.join_all());
+    for versions in all.await.expect("they wait for each other") {
+        assert_eq!(versions.unwrap().as_array().unwrap().len(), 1);
+    }
+    world.server.close().await;
+}
+
+/// What fetching a Google copy again asks first, and any import from Google Drive that is
+/// repeated. It gives its connection back before the log takes one.
+#[tokio::test(flavor = "multi_thread")]
+async fn many_repeated_imports_dont_stop_the_server() {
+    let Some(world) = world().await else { return };
+    let made = world.make("mira", 1, open_channel(), vec![]).await;
+    let save: String = sqlx::query_scalar(
+        "SELECT save_id FROM file_receipts WHERE file_id = $1 AND revision_id = $2",
+    )
+    .bind(file(1).as_str())
+    .bind(made.revision)
+    .fetch_one(world.server.state.pool())
+    .await
+    .unwrap();
+    let (caller, _) = world.server.sign_in("mira").await;
+    let mut asked = tokio::task::JoinSet::new();
+    for _ in 0..40 {
+        let (state, caller, save) = (world.server.state.clone(), caller.clone(), save.clone());
+        asked.spawn(async move { super::picked::done(&state, &caller, &file(1), &save).await });
+    }
+    let all = tokio::time::timeout(std::time::Duration::from_secs(20), asked.join_all());
+    for saved in all.await.expect("they wait for each other") {
+        assert_eq!(saved.unwrap().unwrap().revision, made.revision);
+    }
     world.server.close().await;
 }

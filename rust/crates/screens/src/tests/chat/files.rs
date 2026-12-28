@@ -2,11 +2,12 @@
 
 use aulora_account::Bytes;
 use aulora_api::attachments::Variant;
-use aulora_conversation::{Picked, Read};
 
 use super::*;
 use crate::{
-    files::{Chore, Fetched, Kind as Of, Lost, WARNING},
+    drive::Copying,
+    files::{Chore, Fetched, Kind as Of, Lost, Picked, Read, WARNING},
+    pictures::What,
     playing::Track,
 };
 
@@ -150,6 +151,9 @@ fn a_file_goes_with_a_message_that_was_sent_before_it_was_there() {
         owner,
         source: "copy1".into(),
     };
+    // Until the server has the message, it can still need the file once more.
+    assert!(!phone.client.chores().contains(&free));
+    phone.done(&call, json!({"id": "m9", "seq": 9, "at": 0}));
     assert!(phone.client.chores().contains(&free));
 }
 
@@ -339,12 +343,12 @@ fn a_picture_in_a_message_is_opened_and_saved() {
     let shown = view(&mut phone.client);
     let (account, file) = (phone.account, id("a1"));
     assert_eq!(shown.shape.title, "Lakegnp.exe");
-    assert_eq!(shown.shape.picture, Some((account, file.clone())));
+    assert_eq!(shown.shape.picture, Some((account, What::message(&file))));
     phone.client.hints();
     phone.act(&Action::SaveFile(account, file.clone()));
     let save = Hint::Save {
         account,
-        file,
+        file: What::message(&file),
         name: "Lakegnp.exe".into(),
         mime: Some("image/png".into()),
         size: 2_400_000,
@@ -361,7 +365,13 @@ fn copies_go_when_someone_signs_out_and_stay_when_the_server_says_so() {
         owner: owner.clone(),
         sources: BTreeSet::new(),
     };
-    assert_eq!(phone.client.chores(), [keep]);
+    // Those for messages, and those for Drive.
+    let drives = Chore::Copy {
+        owner: owner.clone(),
+        what: Copying::KeepOnly(BTreeSet::new()),
+    };
+    assert_eq!(phone.client.chores(), [keep, drives]);
+    // This one takes both.
     phone.act(&Action::SignOut(account));
     assert_eq!(phone.client.chores(), [Chore::Clear { owner }]);
 

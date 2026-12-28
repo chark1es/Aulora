@@ -1,14 +1,14 @@
 //! Planned meetings, from their stream.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use aulora_api::{
     Failure, Id,
-    meetings::{AskToJoin, Asked, ListMeetings, Meeting, StopAsking},
+    meetings::{AskToJoin, Asked, GetMeeting, Meeting, MeetingChange, StopAsking},
 };
 use aulora_api_client::{News, Reader};
 use aulora_client_connections::{
-    meeting::{Door, Planned, STREAM, is_over},
+    meeting::{Door, Past, Planned, STREAM, is_over},
     words::ahead,
 };
 use serde::{Deserialize, Serialize};
@@ -21,8 +21,6 @@ use crate::{
 };
 
 const CACHE: &str = "connections.meetings";
-/// How many past ones to read at once.
-const PAGE: i64 = 50;
 
 #[derive(Serialize, Deserialize)]
 struct Kept {
@@ -40,10 +38,10 @@ pub struct Meetings {
     reader: Option<Reader>,
     /// The person may not see any, or they are turned off here.
     closed: Option<Failure>,
-    past: Vec<Meeting>,
+    past: Past,
     page: Loaded<Vec<Meeting>>,
-    /// Whether there are older ones.
-    older: bool,
+    /// Those that a link leads to and no list has.
+    ones: BTreeMap<Id, Loaded<Meeting>>,
     /// The doors at which someone waits, in this run of the app and on this device. Only
     /// here the app may join for them.
     waits: BTreeSet<Id>,
@@ -72,11 +70,11 @@ impl Meetings {
     /// Those that are over or cancelled, the last ones first, after
     /// [`Services::open_past`](crate::Services::open_past).
     pub fn past(&self) -> &[Meeting] {
-        &self.past
+        self.past.all()
     }
 
     pub fn has_older(&self) -> bool {
-        self.older
+        self.past.has_more()
     }
 
     pub fn is_loading_past(&self) -> bool {
@@ -89,8 +87,41 @@ impl Meetings {
 
     /// Any meeting that is known here, also a past one.
     pub fn get(&self, meeting: &Id) -> Option<&Meeting> {
-        let past = || self.past.iter().find(|one| one.id == *meeting);
+        let one = || self.ones.get(meeting)?.get();
+        let past = || self.past.get(meeting).or_else(one);
         self.planned.get(meeting).or_else(past)
+    }
+
+    /// How the search for a meeting stands that isn't in any list, after
+    /// [`Services::open_meeting`](crate::Services::open_meeting).
+    pub fn search(&self, meeting: &Id) -> Option<&Loaded<Meeting>> {
+        self.ones.get(meeting)
+    }
+
+    /// Asks for one by itself, unless it is known. `again` is for another try.
+    pub(crate) fn open_one(&mut self, ctx: &mut Ctx<'_>, meeting: &Id, again: bool) {
+        if self.get(meeting).is_some() {
+            return;
+        }
+        let known = self.ones.get(meeting);
+        if known.is_some_and(|one| one.is_loading() || !again) {
+            return;
+        }
+        let ticket = ctx.ask(&GetMeeting {
+            meeting: meeting.clone(),
+        });
+        // Without a connection nobody has asked, and the next one tries again.
+        if ticket.is_none() {
+            return;
+        }
+        self.ones.entry(meeting.clone()).or_default().asks(ticket);
+        ctx.changed(Part::Meetings);
+    }
+
+    /// The calls of meetings that this person hosts, while they go on.
+    pub(crate) fn hosted_calls(&self) -> Vec<Id> {
+        let hosted = self.planned.all().iter().filter(|one| one.hosts);
+        hosted.filter_map(|one| one.call.clone()).collect()
     }
 
     /// Whether someone waits at this door on this device.
@@ -128,6 +159,20 @@ impl Meetings {
                 stream, kind, data, ..
             } if stream == STREAM => {
                 let data = data.as_ref().unwrap_or(&Value::Null);
+                if kind == "meeting" && data["meeting"].is_null() {
+                    // It is gone, or no longer theirs to see. Whoever looks at it asks anew.
+                    let gone = data["id"].as_str().unwrap_or_default();
+                    self.past.retain(|one| one.id.as_str() != gone);
+                    self.ones.retain(|id, _| id.as_str() != gone);
+                }
+                // One that is over stays with the past ones, for example when it gets a note.
+                let change = serde_json::from_value::<MeetingChange>(data.clone());
+                let changed = change.ok().and_then(|change| change.meeting);
+                let past = changed.filter(|one| kind == "meeting" && is_over(one, ctx.server));
+                if past.is_some_and(|one| self.past.replace(&one)) {
+                    ctx.changed(Part::Meetings);
+                    return;
+                }
                 if self.planned.hear(kind, data) {
                     self.news(ctx);
                 }
@@ -148,8 +193,7 @@ impl Meetings {
     /// Nothing may stay, here or on the device.
     pub(crate) fn close(&mut self, ctx: &mut Ctx<'_>) {
         if let Some(reader) = self.reader.take() {
-            let dos = ctx.accounts.unfollow(ctx.number, reader, ctx.now);
-            ctx.step.dos.extend(dos);
+            ctx.unfollow(reader);
         }
         *self = Self::default();
         ctx.step.jobs.push(Job::write(CACHE, String::new()));
@@ -274,19 +318,17 @@ impl Meetings {
 
     /// Reads the past ones, or those before the last one that is here.
     pub(crate) fn open_past(&mut self, ctx: &mut Ctx<'_>, more: bool) {
-        if self.page.is_loading() || (more && !self.older) {
+        if self.page.is_loading() || (more && !self.past.has_more()) {
             return;
         }
         if !more {
-            self.past.clear();
+            self.past = Past::default();
         }
-        let last = self.past.last().map(|one| one.starts_at);
-        let until = last.unwrap_or(ctx.server);
-        let ticket = ctx.ask(&ListMeetings {
-            from: Some(0),
-            until: Some(until),
-            limit: Some(PAGE),
-        });
+        self.next_page(ctx);
+    }
+
+    fn next_page(&mut self, ctx: &mut Ctx<'_>) {
+        let ticket = ctx.ask(&self.past.question(ctx.server));
         self.page.asks(ticket);
         ctx.changed(Part::Meetings);
     }
@@ -297,24 +339,19 @@ impl Meetings {
         ticket: u64,
         answer: &Result<String, Failure>,
     ) -> bool {
+        let mut ones = self.ones.values_mut();
+        if ones.any(|one| one.answered(ticket, answer, ctx.server)) {
+            ctx.changed(Part::Meetings);
+            return true;
+        }
         if !self.page.answered(ticket, answer, ctx.server) {
             return false;
         }
         if self.page.problem().is_none() {
             let page = self.page.get().cloned().unwrap_or_default();
-            let before = self.past.len();
-            for one in page {
-                let known = self.past.iter().any(|there| there.id == one.id);
-                if !known && is_over(&one, ctx.server) {
-                    self.past.push(one);
-                }
+            if self.past.take(page, ctx.server) {
+                self.next_page(ctx);
             }
-            // A page without anything new would come again and again.
-            let full = self
-                .page
-                .get()
-                .is_some_and(|page| page.len() as i64 >= PAGE);
-            self.older = full && self.past.len() > before;
         }
         ctx.changed(Part::Meetings);
         true

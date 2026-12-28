@@ -224,6 +224,8 @@ fn reconnecting_purges_every_stream_the_server_no_longer_lists() -> Result<()> {
             .is_empty()
     );
     assert_eq!(store.cursor("random")?, Some(1));
+    let gone = store.unauthorized("", &BTreeSet::from(["random"]));
+    assert!(gone.contains("drafted") && !gone.contains("random"));
     let purged = store.retain("", &BTreeSet::from(["random"]));
     assert!(purged.confirmed);
     assert_eq!(purged.operations, ["mine"]);

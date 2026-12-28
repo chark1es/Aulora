@@ -1,10 +1,11 @@
 //! Rows that scroll, some of them headings, and perhaps with a search above them.
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::ptr::NonNull;
 
+use aulora_screens::aim;
 use aulora_screens::prose::{self, Prose};
 use aulora_screens::text::{Look, Mark};
-use aulora_screens::view::{Kind, Row, Sign, Typed, View};
+use aulora_screens::view::{Action, Kind, Row, Sign, Typed, View};
 use aulora_tokens as tokens;
 use aulora_ui_uikit::callback::action;
 use aulora_ui_uikit::speech;
@@ -24,15 +25,17 @@ use objc2_ui_kit::{
     UIAccessibilityTraitToggleButton, UIButton, UIButtonType, UIColor, UIContextMenuConfiguration,
     UIEdgeInsets, UIFontTextStyleBody, UIFontTextStyleHeadline, UIFontTextStyleSubheadline,
     UIFontTextStyleTitle2, UIFontTextStyleTitle3, UIImage, UIImageView, UIListContentConfiguration,
-    UINavigationItemSearchBarPlacement, UIScrollViewDelegate, UISearchController,
+    UINavigationItemSearchBarPlacement, UIScrollView, UIScrollViewDelegate, UISearchController,
     UISearchResultsUpdating, UIStackView, UIStackViewAlignment, UISwitch, UITableView,
     UITableViewCell, UITableViewCellSelectionStyle, UITableViewController, UITableViewDataSource,
     UITableViewDelegate, UITableViewStyle, UITraitCollection, UIView,
 };
 
 use crate::app;
+use crate::leaf;
 use crate::message::{rich, when};
 use crate::screen::{self, Place};
+use crate::touches::{self, Aimed, Instead, Touches};
 
 /// The least that a finger hits, in points.
 const TARGET: f64 = 44.;
@@ -49,6 +52,8 @@ pub struct ListIvars {
     place: Place,
     /// Whether it was on the screen before.
     was_seen: Cell<bool>,
+    /// Once the table is there.
+    touches: OnceCell<Touches>,
 }
 
 define_class!(
@@ -68,6 +73,8 @@ define_class!(
                 table.setBackgroundColor(Some(&color(|p| p.surface_1)));
                 table.setSeparatorColor(Some(&color(|p| p.border)));
                 register(&table);
+                let touches = Touches::on(self, &table, self.mtm());
+                let _ = self.ivars().touches.set(touches);
             }
             if let Some(kind) = self.search() {
                 self.add_search(kind);
@@ -110,7 +117,22 @@ define_class!(
             app::search(&words.map_or_else(String::new, |words| words.to_string()));
         }
     }
-    unsafe impl UIScrollViewDelegate for List {}
+    unsafe impl UIScrollViewDelegate for List {
+        #[unsafe(method(scrollViewWillBeginDragging:))]
+        fn scrolls(&self, _: &UIScrollView) {
+            self.moved();
+        }
+
+        #[unsafe(method(scrollViewDidEndDragging:willDecelerate:))]
+        fn let_go(&self, _: &UIScrollView, _: bool) {
+            self.moved();
+        }
+
+        #[unsafe(method(scrollViewDidEndDecelerating:))]
+        fn rests(&self, _: &UIScrollView) {
+            self.moved();
+        }
+    }
 
     unsafe impl UITableViewDataSource for List {
         /// The first one says what is happening, if anything is.
@@ -147,6 +169,16 @@ define_class!(
     }
 
     unsafe impl UITableViewDelegate for List {
+        /// UIKit makes a cell before it is in view, and what it waited for can have come since.
+        #[unsafe(method(tableView:willDisplayCell:forRowAtIndexPath:))]
+        fn appears(&self, _: &UITableView, cell: &UITableViewCell, path: &NSIndexPath) {
+            if cell.tag() == 1
+                && let Some(row) = self.row(path)
+            {
+                fill(cell, &row, self.mtm());
+            }
+        }
+
         /// UIKit asks for a menu once someone has held a row for long enough. What a row has for
         /// that is a screen, so there is no menu.
         #[unsafe(method_id(tableView:contextMenuConfigurationForRowAtIndexPath:point:))]
@@ -156,7 +188,8 @@ define_class!(
             path: &NSIndexPath,
             _: NSPoint,
         ) -> Option<Retained<UIContextMenuConfiguration>> {
-            if let Some(more) = self.row(path).and_then(|row| row.more) {
+            let more = self.row(path).and_then(|row| row.more);
+            if let Some(more) = touches::more(more) {
                 app::act(&more, &Typed::default());
             }
             None
@@ -165,25 +198,36 @@ define_class!(
         #[unsafe(method(tableView:didSelectRowAtIndexPath:))]
         fn selected(&self, table: &UITableView, path: &NSIndexPath) {
             table.deselectRowAtIndexPath_animated(path, true);
-            if let Some((action, _)) = self.row(path).and_then(|row| row.tap) {
+            let tap = self.row(path).and_then(|row| row.tap);
+            if let Some(action) = touches::tap(tap.map(|(action, _)| action)) {
                 app::act(&action, &Typed::default());
             }
         }
     }
 );
 
-/// A row is of one of two kinds, and a cell stays with its kind.
+/// A row is of one of these kinds, and a cell stays with its kind.
 pub fn kind(row: &Row) -> &'static NSString {
-    if row.prose.is_some() {
+    if row.wide.is_some() {
+        ns_string!("page")
+    } else if row.cells.is_some() {
+        ns_string!("cells")
+    } else if row.prose.is_some() {
         ns_string!("piece")
     } else {
         ns_string!("row")
     }
 }
 
-/// Lets a table make both kinds of cells.
+/// Lets a table make all kinds of cells.
 pub fn register(table: &UITableView) {
-    for kind in [ns_string!("row"), ns_string!("piece")] {
+    let kinds = [
+        ns_string!("row"),
+        ns_string!("piece"),
+        ns_string!("page"),
+        ns_string!("cells"),
+    ];
+    for kind in kinds {
         // SAFETY: a UITableViewCell class, as required.
         unsafe {
             table.registerClass_forCellReuseIdentifier(Some(UITableViewCell::class()), kind);
@@ -193,6 +237,21 @@ pub fn register(table: &UITableView) {
 
 /// Sets everything each time, because the cell may have been another row.
 pub fn fill(cell: &UITableViewCell, row: &Row, mtm: MainThreadMarker) {
+    let does = row.tap.as_ref().map(|(_, does)| string(does));
+    let is_leaf = row.wide.is_some() || row.cells.is_some();
+    if is_leaf {
+        let is_coming = row.wide.as_ref().is_some_and(|w| leaf::page(cell, w, mtm));
+        if let Some(cells) = &row.cells {
+            leaf::cells(cell, cells, mtm);
+        }
+        cell.setTag(NSInteger::from(is_coming));
+        dress(cell, does.is_some());
+        // Otherwise VoiceOver would read each part of it by itself.
+        cell.setIsAccessibilityElement(true, mtm);
+        speak(cell, row, None, mtm);
+        cell.setAccessibilityHint(does.as_deref(), mtm);
+        return;
+    }
     let content = UIListContentConfiguration::subtitleCellConfiguration(mtm);
     let when = row.at.map(when);
     match &row.prose {
@@ -219,7 +278,6 @@ pub fn fill(cell: &UITableViewCell, row: &Row, mtm: MainThreadMarker) {
     // Such a row is drawn again when the picture is there.
     cell.setTag(NSInteger::from(is_coming));
     cell.setAccessoryView(beside(row, mtm).as_deref());
-    let does = row.tap.as_ref().map(|(_, does)| string(does));
     finish(cell, &content, does.is_some());
     speak(cell, row, when.as_deref(), mtm);
     cell.setAccessibilityHint(does.as_deref(), mtm);
@@ -234,7 +292,9 @@ fn name(content: &UIListContentConfiguration, row: &Row, when: Option<&str>) {
         Some(when) => format!("{when} · {}", row.detail),
         None => row.detail.clone(),
     };
-    content.setSecondaryText(filled(&detail).as_deref());
+    if row.marks.is_empty() {
+        content.setSecondaryText(filled(&detail).as_deref());
+    }
     // SAFETY: constants on every iOS.
     let (body, headline, small) = unsafe {
         (
@@ -255,6 +315,13 @@ fn name(content: &UIListContentConfiguration, row: &Row, when: Option<&str>) {
         (false, false) => |p| p.text,
     };
     text(&title, style, 0, ink);
+    if !row.marks.is_empty() {
+        // What stands before the detail moves them.
+        let before = detail.encode_utf16().count() - row.detail.encode_utf16().count();
+        let marks: Vec<Mark> = row.marks.iter().map(|mark| mark.after(before)).collect();
+        let words = rich(&detail, &marks, |p| p.text_muted, small);
+        content.setSecondaryAttributedText(Some(&words));
+    }
     text(&content.secondaryTextProperties(), small, 0, |p| {
         p.text_muted
     });
@@ -315,11 +382,7 @@ fn piece(words: &str, prose: &Prose) -> Retained<NSMutableAttributedString> {
         to,
         look,
     });
-    let inner = prose.marks.iter().map(|mark| Mark {
-        from: mark.from + after,
-        to: mark.to + after,
-        look: mark.look.clone(),
-    });
+    let inner = prose.marks.iter().map(|mark| mark.after(after));
     let marks: Vec<Mark> = whole.into_iter().chain(inner).collect();
     rich(&all, &marks, ink, style)
 }
@@ -392,9 +455,12 @@ fn beside(row: &Row, mtm: MainThreadMarker) -> Option<Retained<UIView>> {
         }
         _ => {}
     }
-    if let Some(more) = &row.more {
-        let more = more.clone();
-        let run = move || app::act(&more, &Typed::default());
+    if let Some(more) = row.more.clone() {
+        let run = move || {
+            if let Some(more) = touches::more(Some(more.clone())) {
+                app::act(&more, &Typed::default());
+            }
+        };
         let tap = action("", Some("ellipsis"), run, mtm);
         let button = UIButton::buttonWithType_primaryAction(UIButtonType::System, Some(&tap), mtm);
         for side in [button.widthAnchor(), button.heightAnchor()] {
@@ -464,7 +530,12 @@ fn speak(cell: &UITableViewCell, row: &Row, when: Option<&str>, mtm: MainThreadM
     }
     cell.setAccessibilityTraits(traits, mtm);
     cell.setAccessibilityValue(value.map(string).as_deref(), mtm);
-    let more = row.more.as_ref().map(|more| {
+    offer(cell, row.more.as_ref(), mtm);
+}
+
+/// Has VoiceOver offer what the button at the end of a row does, which it can't reach.
+pub fn offer(cell: &UITableViewCell, more: Option<&Action>, mtm: MainThreadMarker) {
+    let more = more.map(|more| {
         let more = more.clone();
         let run = RcBlock::new(move |_: NonNull<UIAccessibilityCustomAction>| {
             app::act(&more, &Typed::default());
@@ -508,6 +579,17 @@ fn again(table: &UITableView, which: impl Fn(&UITableViewCell) -> bool) {
     }
 }
 
+/// Draws the rows again that differ, of two lists with the same ones.
+fn change(table: &UITableView, old: &[Row], new: &[Row]) {
+    let each = old.iter().zip(new).enumerate();
+    let changed = each.filter(|(_, (old, new))| old != new);
+    let paths = changed.map(|(at, _)| NSIndexPath::indexPathForRow_inSection(at as NSInteger, 1));
+    let paths: Vec<_> = paths.collect();
+    if !paths.is_empty() {
+        table.reconfigureRowsAtIndexPaths(&NSArray::from_retained_slice(&paths));
+    }
+}
+
 /// The row that says what is happening.
 fn say(cell: &UITableViewCell, status: &str, mtm: MainThreadMarker) {
     let content = UIListContentConfiguration::cellConfiguration(mtm);
@@ -529,6 +611,10 @@ fn say(cell: &UITableViewCell, status: &str, mtm: MainThreadMarker) {
 
 fn finish(cell: &UITableViewCell, content: &UIListContentConfiguration, can_tap: bool) {
     cell.setContentConfiguration(Some(ProtocolObject::from_ref(content)));
+    dress(cell, can_tap);
+}
+
+fn dress(cell: &UITableViewCell, can_tap: bool) {
     cell.setBackgroundColor(Some(&color(|p| p.surface_1)));
     cell.setSelectionStyle(if can_tap {
         UITableViewCellSelectionStyle::Default
@@ -537,12 +623,32 @@ fn finish(cell: &UITableViewCell, content: &UIListContentConfiguration, can_tap:
     });
 }
 
+impl Aimed for List {
+    fn stands(&self) -> Vec<aim::Place> {
+        let table = self.isViewLoaded().then(|| self.tableView()).flatten();
+        let Some(table) = table else { return vec![] };
+        let name = |at: usize| self.ivars().view.borrow().rows.get(at).map(|row| row.id);
+        touches::places(&table, 1, name)
+    }
+
+    fn instead(&self, id: i64) -> Instead {
+        let view = self.ivars().view.borrow();
+        let row = view.rows.iter().find(|row| row.id == id).cloned();
+        row.map_or_else(Instead::default, |row| Instead {
+            tap: row.tap.map(|(action, _)| action),
+            more: row.more,
+            ..Instead::default()
+        })
+    }
+}
+
 impl List {
     pub fn new(view: &View, place: Place, mtm: MainThreadMarker) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(ListIvars {
             view: RefCell::new(view.clone()),
             place,
             was_seen: Cell::new(false),
+            touches: OnceCell::new(),
         });
         // SAFETY: UITableViewController's designated initializer.
         let this: Retained<Self> =
@@ -593,10 +699,29 @@ impl List {
         self.setDefinesPresentationContext(true);
     }
 
+    /// The words can be others than those that someone typed, such as an earlier search.
+    fn follow_search(&self) {
+        let is_front = self.view().is_some_and(|view| view.window().is_some());
+        let search = self.navigationItem().searchController();
+        let Some(search) = search.filter(|_| is_front) else {
+            return;
+        };
+        let (bar, words) = (search.searchBar(), app::searched());
+        if bar.text().is_none_or(|text| text.to_string() != words) {
+            bar.setText(Some(&string(&words)));
+        }
+    }
+
     fn row(&self, path: &NSIndexPath) -> Option<Row> {
         let at = usize::try_from(path.row()).ok()?;
         let view = self.ivars().view.borrow();
         view.rows.get(at).filter(|_| path.section() == 1).cloned()
+    }
+
+    fn moved(&self) {
+        if let Some(touches) = self.ivars().touches.get() {
+            touches.moved();
+        }
     }
 
     /// False if `view` is another screen.
@@ -611,6 +736,19 @@ impl List {
             }
             return true;
         }
+        let kinds = |view: &View| {
+            let each = view.rows.iter().map(|row| (row.id, kind(row)));
+            each.collect::<Vec<_>>()
+        };
+        let is_other = old.status != view.status || kinds(&old) != kinds(view);
+        if let Some(touches) = self.ivars().touches.get() {
+            // UIKit forgets a touch when it loads the rows again. Until then both the rows and what
+            // they do stay as they are.
+            if is_other && touches.holds() {
+                return true;
+            }
+            touches.before();
+        }
         self.ivars().view.replace(view.clone());
         if old.shape != view.shape {
             self.dress();
@@ -618,12 +756,17 @@ impl List {
         if !self.isViewLoaded() {
             return true;
         }
+        self.follow_search();
         let Some(table) = self.tableView() else {
             return true;
         };
-        if old.rows != view.rows || old.status != view.status {
+        if is_other {
             // It keeps its place.
             table.reloadData();
+        } else {
+            // The cells stay, and with them a finger that is just pressing one. Loading them all
+            // again could lose that whenever somebody comes or goes.
+            change(&table, &old.rows, &view.rows);
         }
         let is_new = old.status != view.status && table.window().is_some();
         if let Some(status) = view.status.as_ref().filter(|_| is_new) {

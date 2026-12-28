@@ -785,7 +785,7 @@ mod scripted {
         for beside in [false, true] {
             again.beside = beside;
             let refused = world.act("theo", &again).await.unwrap_err();
-            assert_eq!(refused.code, Code::NotFound);
+            assert_eq!(refused.code, Code::Denied);
         }
         assert!(!gate.0.join("started").exists());
         gate.open();

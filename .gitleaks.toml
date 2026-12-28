@@ -42,6 +42,14 @@ regexTarget = "line"
 regexes = ['const PASSWORD = "a-long-Fixture-passphrase-1";']
 
 [[allowlists]]
+description = "The same made-up password in the first version of a helper for the checks of calls, a synthetic fixture"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['rust/apps/mobile-android/device/server/mira\.mjs$']
+regexTarget = "line"
+regexes = ['password: "a-long-Fixture-passphrase-1",']
+
+[[allowlists]]
 description = "The same made-up password in the first version of a helper for the iPhone's checks, a synthetic fixture"
 targetRules = ["generic-api-key"]
 condition = "AND"
@@ -187,3 +195,12 @@ condition = "AND"
 paths = ['rust/apps/mobile-android/device/server/start\.sh$']
 regexTarget = "line"
 regexes = ['curl -fsS --aws-sigv4 aws:amz:us-east-1:s3 --user fixture:fixture-secret -T "\$work/empty"']
+
+[[allowlists]]
+# It stands in a constant now, and the scan reads the history too.
+description = "The name of a key in Android's key store, in the first version of the sealed reminders. The key itself never leaves the phone"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['rust/apps/mobile-android/src/reminders\.rs$']
+regexTarget = "line"
+regexes = ['key: "aulora\.reminders\.v1",']

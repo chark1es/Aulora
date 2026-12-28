@@ -13,13 +13,15 @@ use std::{
 };
 
 use aulora_account::shelf::{Place, Shelf};
+use aulora_api::Id;
+use aulora_connections::Cabinet;
 use aulora_conversation::{Back, Drawer, Job};
 use aulora_storage::{Account as Owner, KeyProvider, Store};
 
 use crate::{
     Errand,
     arriving::{Look, Looked},
-    keeping, setting,
+    drive, keeping, setting,
 };
 
 /// Something came from a store. Hand it to [`Client::stored`](crate::Client::stored).
@@ -42,19 +44,44 @@ pub enum Stored {
 #[derive(Debug, PartialEq)]
 pub enum Work {
     Chat(Job),
+    Boards(Box<aulora_boards::Job>),
+    /// Comes back after everything that was given for boards before it.
+    BoardsRest,
+    Notes(aulora_notebook::Job),
     Arriving(Look),
     Settings(Box<setting::Job>),
+    Drive(drive::Job),
     /// For any part that keeps only words.
     Words(keeping::Job),
+    /// For what `aulora-connections` keeps of this person.
+    Services {
+        me: Id,
+        job: aulora_connections::Job,
+    },
+}
+
+impl Work {
+    /// The answer if there is no store that could do it.
+    fn lost(&self) -> Option<Backs> {
+        match self {
+            Self::Drive(job) => Some(Backs::Drive(job.lost())),
+            _ => None,
+        }
+    }
 }
 
 /// What came of it.
 #[derive(Debug, PartialEq)]
 pub enum Backs {
     Chat(Vec<Back>),
+    Boards(Option<Box<aulora_boards::Back>>),
+    BoardsRest,
+    Notes(Vec<aulora_notebook::Back>),
     Arriving(Looked),
     Settings(Option<Box<setting::Back>>),
+    Drive(Option<drive::Back>),
     Words(Option<keeping::Back>),
+    Services(aulora_connections::Back),
 }
 
 impl Backs {
@@ -62,9 +89,14 @@ impl Backs {
     fn is_empty(&self) -> bool {
         match self {
             Self::Chat(backs) => backs.is_empty(),
+            Self::Boards(back) => back.is_none(),
+            Self::BoardsRest => false,
+            Self::Notes(backs) => backs.is_empty(),
             Self::Arriving(_) => false,
             Self::Settings(back) => back.is_none(),
+            Self::Drive(back) => back.is_none(),
             Self::Words(back) => back.is_none(),
+            Self::Services(_) => false,
         }
     }
 }
@@ -73,15 +105,28 @@ impl Backs {
 #[derive(Default)]
 pub struct Hands {
     drawer: Drawer,
+    files: aulora_drive::Keeper,
+    cabinet: aulora_boards::Cabinet,
+    keeper: aulora_notebook::Keeper,
+    /// For the connections, from the first work for it on.
+    services: Option<Cabinet>,
 }
 
 impl Hands {
     pub fn run(&mut self, store: &mut Store, work: Work) -> Backs {
         match work {
             Work::Chat(job) => Backs::Chat(self.drawer.run(store, job)),
+            Work::Boards(job) => Backs::Boards(self.cabinet.run(store, *job).map(Box::new)),
+            Work::BoardsRest => Backs::BoardsRest,
+            Work::Notes(job) => Backs::Notes(self.keeper.run(store, job)),
             Work::Arriving(look) => Backs::Arriving(look.run(store)),
             Work::Settings(job) => Backs::Settings(job.run(store).map(Box::new)),
+            Work::Drive(job) => Backs::Drive(job.run(&mut self.files, store)),
             Work::Words(job) => Backs::Words(job.run(store)),
+            Work::Services { me, job } => {
+                let cabinet = self.services.get_or_insert_with(|| Cabinet::new(&me));
+                Backs::Services(cabinet.run(store, job))
+            }
         }
     }
 }
@@ -157,10 +202,12 @@ impl<K: KeyProvider + 'static> Stores<K> {
         match errand {
             Errand::Open { account, owner } => self.open(account, owner),
             Errand::Run { account, work } => {
-                let Some((owner, hands)) = self.owners.get(&account) else {
-                    return;
-                };
-                let Some(shelf) = self.shelves.get(owner) else {
+                let own = self.owners.get(&account);
+                let own = own.and_then(|(owner, hands)| Some((self.shelves.get(owner)?, hands)));
+                let Some((shelf, hands)) = own else {
+                    if let Some(backs) = work.lost().filter(|backs| !backs.is_empty()) {
+                        self.desk.tell(Stored::Back { account, backs });
+                    }
                     return;
                 };
                 let (hands, desk) = (hands.clone(), self.desk.clone());
@@ -311,6 +358,7 @@ mod tests {
             user: id("mira"),
             session: id("s1"),
             token: Secret::new("t0ken"),
+            deleting: false,
         };
         let saved = Saved {
             accounts: vec![kept],

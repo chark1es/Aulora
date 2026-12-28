@@ -3,7 +3,7 @@ use super::world::{MINUTE, Person, SETTINGS, World};
 use aulora_api::{
     access::Addon,
     connections::{Access, Service, State},
-    github::{GetWaiting, Reason, Waiting},
+    github::{GetQueue, GetWaiting, Queue, Reason, Waiting},
     notifications::{
         GetPreferences, GetWake, NoticeKind, Preferences, REGISTER_DEVICE, SetConnections,
         SetReviews, Woken,
@@ -85,6 +85,9 @@ async fn a_review_that_waits_wakes_its_person_unless_they_said_no() {
     let found = found.unwrap();
     assert_eq!(found.reason, Reason::ReviewRequested);
     assert_eq!(found.item.title, "A change");
+    // The whole queue names the same entry, so that a list can tell which one it is.
+    let queue: Queue = world.query(&mira, &GetQueue {}).await.read();
+    assert_eq!(queue.items, [found]);
     // The title is hers, and the notice has none.
     let theo = world.member("theo").await;
     let other: Option<Waiting> = world.query(&theo, &ask).await.read();

@@ -12,8 +12,12 @@ use aulora_api::{
 use std::collections::BTreeMap;
 
 mod answer;
+pub mod guest;
+pub mod invite;
+pub mod scribe;
 mod service;
 pub mod stage;
+pub mod transcript;
 pub use answer::{entry, granted};
 pub use service::{Off, Service, stopped};
 
@@ -21,6 +25,9 @@ pub use service::{Off, Service, stopped};
 pub const ALONE_WARNING_MS: u64 = 60_000;
 /// How often to report a connection while the server can't reach LiveKit.
 pub const REPORT_MS: u64 = 60_000;
+/// For as long as [`Call::unrung`] is true.
+pub const UNRUNG: &str = "This call rings nobody, because you have called very often. People can \
+    still join. In a minute, your calls ring again.";
 /// A connection that held this long was good, whatever happens to it later.
 const GOOD_MS: u64 = 30_000;
 /// The list of calls can be older than an answer. After this it isn't.

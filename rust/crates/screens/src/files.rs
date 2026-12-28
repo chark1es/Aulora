@@ -5,6 +5,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     hash::{DefaultHasher, Hash, Hasher},
+    ops::Range,
     path::PathBuf,
 };
 
@@ -18,11 +19,14 @@ pub use aulora_client_clean::{REMOVE, SEND, WARNING};
 pub use aulora_client_files::words::{clean, fit, size};
 use aulora_client_files::{pages::Column, words::shape};
 use aulora_conversation::{About, Added, Going as Way, Slot, Step, Talks, too_large};
-pub use aulora_conversation::{Part, Picked, Read};
+pub use aulora_conversation::{Part, Picked};
+use aulora_drive::Take;
 
 use crate::{
     Client,
     chat::{Hint, Room},
+    drive,
+    pictures::What,
     playing::Stage,
     view::{Action, Button, Shape, View},
 };
@@ -172,7 +176,7 @@ pub enum Lost {
 
 impl Lost {
     /// `largest` is what the server takes, if that is known.
-    fn why(self, largest: Option<u64>) -> String {
+    pub(crate) fn why(self, largest: Option<u64>) -> String {
         let why = match self {
             Self::Unreadable => "This phone can’t read the file.",
             Self::Unreachable => "It couldn’t be loaded. Check your connection, then add it again.",
@@ -287,6 +291,45 @@ pub(crate) fn seen(talks: &Talks, message: &Message) -> u64 {
     each.sum()
 }
 
+/// A part of a file that the app has to read from its copy.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Read {
+    pub source: String,
+    /// The file itself, or the small picture of it.
+    pub variant: Variant,
+    pub bytes: Range<u64>,
+    whose: Whose,
+}
+
+/// Who asked for it, and gets it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Whose {
+    Message(aulora_conversation::Read),
+    Card(aulora_boards::Read),
+}
+
+impl From<aulora_conversation::Read> for Read {
+    fn from(read: aulora_conversation::Read) -> Self {
+        Self {
+            source: read.source.clone(),
+            variant: read.variant,
+            bytes: read.bytes.clone(),
+            whose: Whose::Message(read),
+        }
+    }
+}
+
+impl From<aulora_boards::Read> for Read {
+    fn from(read: aulora_boards::Read) -> Self {
+        Self {
+            source: read.source.clone(),
+            variant: read.variant,
+            bytes: read.bytes.clone(),
+            whose: Whose::Card(read),
+        }
+    }
+}
+
 /// What an app has to do for files, away from the main thread and in this order. `owner`
 /// names the account's folder for the copies of picked files. They aren't in its store.
 #[derive(Debug, PartialEq)]
@@ -309,6 +352,10 @@ pub enum Chore {
         owner: String,
         sources: BTreeSet<String>,
     },
+    /// The same for the copies of files that go to Drive.
+    Copy { owner: String, what: drive::Copying },
+    /// What someone has said about a loaded file that waits for them.
+    Hand { account: u64, load: u64, take: Take },
     /// Someone signed out. Delete all copies of this account. It doesn't come if the server
     /// ended the session: the store stays then, with what still waits for its files.
     Clear { owner: String },
@@ -393,6 +440,12 @@ impl Client {
 
     /// How far the app is with a file. There is nothing to do about it but to draw.
     pub fn fetching(&mut self, account: u64, file: u64, fetched: Fetched) {
+        if drive::is_file(file) {
+            return self.fetching_for_drive(account, file, fetched);
+        }
+        if Self::is_for_card(file) {
+            return;
+        }
         if self.has(account) {
             self.coming.fetched.insert((account, file), fetched);
         }
@@ -400,6 +453,14 @@ impl Client {
 
     /// The app has a copy, from which it can read whenever a [`Chore::Read`] comes.
     pub fn picked(&mut self, account: u64, file: u64, picked: Picked, now: Now) -> Vec<Do> {
+        if drive::is_file(file) {
+            return self.picked_for_drive(account, file, picked, now);
+        }
+        if Self::is_for_card(file) {
+            let mut out = self.picked_for_card(account, file, picked, now);
+            self.settled(&mut out, now);
+            return out;
+        }
         self.coming.forget(account, file);
         self.files(account, now, |talks, accounts| {
             talks.picked(accounts, file, picked, now)
@@ -415,7 +476,11 @@ impl Client {
         }
         self.coming.fetched.remove(&(account, file));
         let name = clean(&picked.name);
-        self.coming.asking.insert((account, file), picked);
+        if Self::is_for_card(file) {
+            self.ask_about_for_card(account, file, picked);
+        } else {
+            self.coming.asking.insert((account, file), picked);
+        }
         self.hints.push(Hint::Say(format!("{name}. {WARNING}")));
     }
 
@@ -459,6 +524,15 @@ impl Client {
     }
 
     pub fn lost(&mut self, account: u64, file: u64, lost: Lost, now: Now) -> Vec<Do> {
+        if drive::is_file(file) {
+            return self.lost_for_drive(account, file, lost, now);
+        }
+        if Self::is_for_card(file) {
+            let talks = self.rooms.talks(account);
+            let why = lost.why(talks.and_then(Talks::largest));
+            self.lost_for_card(account, file, why);
+            return vec![];
+        }
         self.coming.forget(account, file);
         self.files(account, now, |talks, accounts| {
             let why = lost.why(talks.largest());
@@ -485,20 +559,32 @@ impl Client {
 
     /// What a [`Chore::Read`] found. Nothing if it can't be read any more.
     pub fn read(&mut self, account: u64, read: &Read, bytes: Option<Bytes>, now: Now) -> Vec<Do> {
-        self.files(account, now, |talks, accounts| {
-            talks.read(accounts, read, bytes, now)
-        })
+        match &read.whose {
+            Whose::Message(read) => self.files(account, now, |talks, accounts| {
+                talks.read(accounts, read, bytes, now)
+            }),
+            Whose::Card(read) => {
+                let mut out = self.read_for_card(account, read.clone(), bytes, now);
+                self.settled(&mut out, now);
+                out
+            }
+        }
     }
 
-    /// Loads a file of a message, or the small picture of it. [`Chore::Part`] brings the
-    /// bytes, under this number. There is none if the account is gone.
+    /// Loads something. [`Chore::Part`] brings the bytes, under this number. There is none if
+    /// the account is gone. `side` is the longest side of a picture on the screen, in pixels.
+    /// Only a page of a PDF needs it.
     pub fn load(
         &mut self,
         account: u64,
-        file: &Id,
-        variant: Variant,
+        what: &What,
+        side: u32,
         now: Now,
     ) -> (Option<u64>, Vec<Do>) {
+        let What::Message(file, variant) = what else {
+            return self.load_of_drive(account, what, side, now);
+        };
+        let variant = *variant;
         let mut load = None;
         let out = self.files(account, now, |talks, accounts| {
             let (number, step) = talks.load(accounts, file, variant, now);
@@ -510,6 +596,9 @@ impl Client {
 
     /// The app is done with the last part, so the next one can come.
     pub fn wrote(&mut self, account: u64, load: u64, now: Now) -> Vec<Do> {
+        if drive::is_load(load) {
+            return self.wrote_of_drive(account, load, now);
+        }
         self.count_part(account, load);
         self.files(account, now, |talks, accounts| {
             talks.wrote(accounts, load, now)
@@ -517,8 +606,12 @@ impl Client {
     }
 
     /// Nobody wants the rest any more.
-    pub fn stop(&mut self, account: u64, load: u64) {
+    pub fn stop(&mut self, account: u64, load: u64, now: Now) -> Vec<Do> {
+        if drive::is_load(load) {
+            return self.stop_of_drive(account, load, now);
+        }
         self.rooms.stop(account, load);
+        vec![]
     }
 
     /// Says on whatever is open what became of saving a file, which only the app knows.
@@ -581,7 +674,7 @@ impl Client {
         };
         Some(Hint::Save {
             account,
-            file: id.clone(),
+            file: What::message(id),
             name: clean(about.name.as_deref().unwrap_or_default()),
             mime: about.mime.clone(),
             size: about.size,
@@ -638,7 +731,7 @@ impl Client {
                 goes_back: true,
                 is_list: false,
                 spot: None,
-                picture: (file.kind == Some(Kind::Picture)).then(|| (account, id.clone())),
+                picture: (file.kind == Some(Kind::Picture)).then(|| (account, What::message(id))),
                 plays: is_there.then(|| (account, id.clone())),
                 ..Shape::default()
             },

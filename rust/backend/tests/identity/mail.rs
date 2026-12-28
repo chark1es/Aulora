@@ -159,3 +159,28 @@ async fn a_queued_letter_is_sealed_and_survives_an_outage() {
     none.server.close().await;
     world.server.close().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_outage_loses_no_letter_and_sends_no_code_that_has_ended() {
+    let Some((world, _)) = World::new(&[]).await else {
+        return;
+    };
+    *world.net.mail_down.lock().unwrap() = true;
+    world.register("late@example.com").await.ok();
+    // The owner has an account already, and is told so. That stays true.
+    world.register(OWNER).await.ok();
+    for _ in 0..40 {
+        world.server.advance(60_000);
+        world.drain().await;
+    }
+    assert!(world.take_letters().is_empty());
+    *world.net.mail_down.lock().unwrap() = false;
+    world.server.advance(2 * 60 * 60_000);
+    world.drain().await;
+    let letters = world.take_letters();
+    let to: Vec<&str> = letters.iter().map(|letter| letter.to.as_str()).collect();
+    assert_eq!(to, [OWNER]);
+    let left = "jobs WHERE kind = 'mail.send'";
+    assert_eq!(world.count(left).await, 0);
+    world.server.close().await;
+}

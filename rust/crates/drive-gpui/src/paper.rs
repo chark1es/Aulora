@@ -2,16 +2,16 @@
 //! file and an open Google document share it.
 
 use std::{
+    borrow::Cow,
+    collections::HashSet,
     hash::{DefaultHasher, Hash as _, Hasher as _},
-    ops::Range,
 };
 
 use aulora_api::documents::{Content, Edits};
 use aulora_client_edit::{
     format::{self, Marks, Toggle},
-    look::{
-        Line, Look, Spot, Table, cell_change, letters, line_change, lines, meant, name_of, tables,
-    },
+    grid::Layout,
+    look::{Line, Look, Spot, Table, cell_change, line_change, lines, meant, name_of, tables},
     structure::{Offer, add_sheet, at_cell, at_line, at_sheet, at_slide, rename_sheet},
 };
 use aulora_ui_gpui::{
@@ -22,7 +22,11 @@ use aulora_ui_gpui::{
 use gpui::{
     AnyElement, App, Context, Div, FocusHandle, Focusable as _, KeyDownEvent, Modifiers, Role,
     ScrollHandle, SharedString, Stateful, UniformListScrollHandle, Window, div, prelude::*, px,
-    uniform_list,
+};
+
+use crate::{
+    canvas::{Slides as _, Stage},
+    grid::{Grid, Grids as _, Part},
 };
 
 const FINISH: &str = "Finish the line that you are changing first.";
@@ -31,6 +35,8 @@ const FINISH: &str = "Finish the line that you are changing first.";
 pub struct Held {
     /// Which version it is.
     pub version: String,
+    /// The tab of a Google document that it is.
+    pub tab: Option<String>,
     pub lines: Vec<Line>,
     pub tables: Vec<Table>,
     pub content: Content,
@@ -40,6 +46,7 @@ impl Held {
     pub fn new(version: String, content: &Content) -> Self {
         Self {
             version,
+            tab: None,
             lines: lines(content),
             tables: tables(content),
             content: content.clone(),
@@ -64,11 +71,17 @@ impl Editing {
     }
 }
 
-/// The cells of a large table that are drawn.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Part {
-    pub rows: Range<usize>,
-    pub columns: Range<usize>,
+/// Somewhere in a document, for whoever looks for something in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Place {
+    /// Of the table with this number in [`Held::tables`]. All count from zero.
+    Cell {
+        table: usize,
+        row: usize,
+        column: usize,
+    },
+    /// The number of the line in [`Held::lines`].
+    Line(usize),
 }
 
 /// What a view has of a document.
@@ -79,16 +92,24 @@ pub struct Paper {
     before: String,
     /// The slide whose options are open, counted from zero.
     slide: Option<usize>,
+    /// The slide that is shown, and the shape that somebody has chosen there.
+    pub stage: Stage,
     /// The table that is shown.
     pub table: usize,
     /// Nothing for a table that is here as a whole.
-    pub part: Option<Part>,
+    part: Option<Part>,
+    pub grid: Grid,
+    /// The part of a large sheet that was held until now. Some of it can be needed on.
+    past: Option<(Held, Part)>,
+    /// What somebody has looked for, and the one that they are at.
+    found: HashSet<Place>,
+    now: Option<Place>,
     /// What is saved reads differently than what is held.
     is_old: bool,
     /// Somebody changes how the line looks that they are at, so it stays open.
     stays: bool,
     scroll: ScrollHandle,
-    /// Of a table, or of the lines of a text.
+    /// Of the lines of a text.
     rows: UniformListScrollHandle,
 }
 
@@ -99,8 +120,13 @@ impl Paper {
             editing: None,
             before: String::new(),
             slide: None,
+            stage: Stage::default(),
             table: 0,
             part: None,
+            grid: Grid::default(),
+            past: None,
+            found: HashSet::new(),
+            now: None,
             is_old: false,
             stays: false,
             scroll: ScrollHandle::new(),
@@ -110,7 +136,60 @@ impl Paper {
 
     pub fn clear(&mut self) {
         (self.held, self.editing, self.is_old) = (None, None, false);
-        self.stays = false;
+        (self.stays, self.past) = (false, None);
+        self.stage.drop_it();
+        self.mark_found(vec![], None);
+    }
+
+    /// Shows where something was found, and which of all that is `now`. The marks go with the
+    /// next version, since everything can be elsewhere there.
+    pub fn mark_found(&mut self, all: Vec<Place>, now: Option<usize>) {
+        self.now = now.and_then(|now| all.get(now).copied());
+        self.found = all.into_iter().collect();
+    }
+
+    /// Whether something was found there, and then whether it is the one that they are at.
+    pub fn is_found(&self, place: Place) -> Option<bool> {
+        let found = self.found.contains(&place);
+        found.then(|| self.now == Some(place))
+    }
+
+    /// Which cells of a large sheet are here. Nothing if all are.
+    pub fn part(&self) -> Option<&Part> {
+        self.part.as_ref()
+    }
+
+    /// Another of the tables, from its beginning.
+    fn show_table(&mut self, table: usize) {
+        (self.table, self.editing) = (table, None);
+        self.grid.begin();
+        self.lay_out();
+    }
+
+    fn lay_out(&mut self) {
+        let Some(held) = &self.held else { return };
+        let Some(table) = held.tables.get(self.table) else {
+            return;
+        };
+        let new = Layout::named(&held.content, &table.name);
+        let area = self.part.as_ref().and_then(|part| part.areas.first());
+        self.grid.lay_out(new, area);
+    }
+
+    /// Somebody goes on from a line that they haven’t changed.
+    pub fn close_line(&mut self) {
+        self.editing = None;
+    }
+
+    /// What is old goes, unless somebody is still at a line of it.
+    pub fn catch_up(&mut self) {
+        if self.is_old && self.editing.is_none() {
+            self.clear();
+        }
+    }
+
+    pub fn scroll(&self) -> &ScrollHandle {
+        &self.scroll
     }
 
     /// The document reads differently now. What is held goes, but not under somebody who types
@@ -119,13 +198,34 @@ impl Paper {
         if self.is_changing(cx) {
             self.is_old = true;
         } else {
-            self.held = None;
+            let held = self.held.take();
+            self.past = held.zip(self.part.take());
         }
     }
 
     /// Takes a new version. What somebody types into a line belongs to the old one, so ask
     /// [`is_changing`](Self::is_changing) first.
     pub fn take(&mut self, held: Held) {
+        self.take_part(held, None);
+    }
+
+    /// The same for a large sheet of which only this part has come.
+    pub fn take_part(&mut self, mut held: Held, mut part: Option<Part>) {
+        let past = self.past.take();
+        let same = |old: &Held| old.version == held.version && old.tab == held.tab;
+        let past = past.filter(|(old, _)| same(old));
+        if let (Some((old, had)), Some(part), Some(table)) =
+            (past, &mut part, held.tables.first_mut())
+        {
+            let frozen = Layout::named(&held.content, &table.name).frozen;
+            for area in part.keep(had, frozen) {
+                if let Some(old) = old.tables.first() {
+                    table.keep(old, &area, &part.areas[0]);
+                }
+            }
+        }
+        self.part = part;
+        self.mark_found(vec![], None);
         self.table = self.table.min(held.tables.len().saturating_sub(1));
         // The same line is still open if it reads the same there.
         let table = held.tables.get(self.table);
@@ -136,17 +236,15 @@ impl Paper {
             }
             Editing::Cell(row, column, _) => {
                 let cell = table.and_then(|table| table.get(*row, *column));
-                cell.map_or("", |cell| cell.typed.as_str()) == self.before
+                cell.map_or(self.before.is_empty(), |cell| cell.typed == self.before)
             }
             Editing::Sheet(..) => false,
         };
         let stays = std::mem::take(&mut self.stays);
         self.editing = self.editing.take().filter(|own| stays && same(own));
+        self.stage.take(&held.content);
         (self.held, self.is_old, self.slide) = (Some(held), false, None);
-    }
-
-    pub fn scroll(&self) -> &ScrollHandle {
-        &self.scroll
+        self.lay_out();
     }
 
     pub fn rows(&self) -> &UniformListScrollHandle {
@@ -155,12 +253,8 @@ impl Paper {
 
     /// Goes on by a page with Page Up and Page Down, and with the arrow keys by some lines.
     fn turn(&self, key: &str) -> bool {
-        let in_rows = self.held.as_ref().is_some_and(|held| {
-            matches!(
-                held.content,
-                Content::Text(_) | Content::Grid(_) | Content::Workbook(_)
-            )
-        });
+        let held = self.held.as_ref();
+        let in_rows = held.is_some_and(|held| matches!(held.content, Content::Text(_)));
         let scroll = if in_rows {
             self.rows.0.borrow().base_handle.clone()
         } else {
@@ -183,7 +277,13 @@ impl Paper {
     }
 
     pub fn is_changing(&self, cx: &App) -> bool {
-        self.editing.is_some() && !(self.stays && self.typed(cx).is_none())
+        let types = self.editing.is_some() && !(self.stays && self.typed(cx).is_none());
+        types || self.stage.is_held()
+    }
+
+    fn is_table(&self) -> bool {
+        let held = self.held.as_ref();
+        held.is_some_and(|held| matches!(held.content, Content::Grid(_) | Content::Workbook(_)))
     }
 
     fn shown(&self) -> Option<&Table> {
@@ -196,13 +296,14 @@ impl Paper {
         (*value != *self.before).then(|| value.to_string())
     }
 
-    /// Another number for other words, and 0 for none.
+    /// Another number for other words, and 0 if nothing would be lost.
     pub fn revision(&self, cx: &App) -> u64 {
-        self.typed(cx).map_or(0, |typed| {
-            let mut hasher = DefaultHasher::new();
-            typed.hash(&mut hasher);
-            hasher.finish().max(1)
-        })
+        self.typed(cx)
+            .map_or(u64::from(self.stage.is_held()), |typed| {
+                let mut hasher = DefaultHasher::new();
+                typed.hash(&mut hasher);
+                hasher.finish().max(1)
+            })
     }
 }
 
@@ -210,9 +311,16 @@ impl Paper {
 pub trait Works {
     /// As [`Screen::revision`](aulora_ui_gpui::features::Screen::revision): 0 if there is nothing.
     fn revision(&self, cx: &App) -> u64;
+    /// As [`Screen::find`](aulora_ui_gpui::features::Screen::find): false if it has no Find.
+    fn find(&mut self, _w: &mut Window, _cx: &mut Context<Self>) -> bool
+    where
+        Self: Sized + 'static,
+    {
+        false
+    }
 }
 
-fn marked<T: Styled>(text: T, marks: Marks) -> T {
+pub fn marked<T: Styled>(text: T, marks: Marks) -> T {
     let text = if marks.bold {
         text.font_weight(gpui::FontWeight::BOLD)
     } else {
@@ -249,6 +357,9 @@ pub trait Shows: Sized + 'static {
     fn complain(&mut self, why: String);
     /// Takes a newer version if there is one.
     fn caught_up(&mut self, cx: &mut Context<Self>);
+    /// Asks for other cells of a large sheet that isn't here as a whole: the first row and column,
+    /// and how many of both.
+    fn read_cells(&mut self, _at: (u32, u32), _count: (u32, u32), _cx: &mut Context<Self>) {}
     /// What has the keyboard while nothing in the document has it.
     fn rest(&self) -> FocusHandle;
 
@@ -347,13 +458,19 @@ pub trait Shows: Sized + 'static {
 
     /// Nobody types into a line any more, so a newer version can be shown.
     fn put_down(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let rest = self.rest();
+        // Whoever has changed a cell goes on to the next one from there.
+        let paper = self.paper();
+        let rest = match paper.is_table() {
+            true => paper.grid.focus(cx).clone(),
+            false => self.rest(),
+        };
         w.focus(&rest, cx);
         let paper = self.paper_mut();
         if paper.is_old {
             paper.clear();
         }
         self.caught_up(cx);
+        self.rest_at(cx);
         cx.notify();
     }
 
@@ -418,6 +535,31 @@ pub trait Shows: Sized + 'static {
         self.enter(Editing::Sheet(new, field), text, w, cx);
     }
 
+    /// Brings something into view, on its own sheet or slide. The keyboard stays where it is.
+    fn go_to(&mut self, place: Place, cx: &mut Context<Self>) {
+        match place {
+            Place::Cell { table, row, column } => {
+                if self.paper().table != table {
+                    if self.is_busy(cx) {
+                        return;
+                    }
+                    self.paper_mut().show_table(table);
+                }
+                self.choose_cell((row, column), cx);
+            }
+            Place::Line(line) => {
+                let held = self.paper().held.as_ref();
+                let is_deck = held.is_some_and(|held| matches!(held.content, Content::Deck(_)));
+                if is_deck {
+                    self.go_to_line(line, cx);
+                } else {
+                    self.paper().scroll.scroll_to_item(line);
+                    cx.notify();
+                }
+            }
+        }
+    }
+
     /// Whether a key was for the line or the cell that somebody changes.
     fn paper_key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) -> bool {
         let stroke = &event.keystroke;
@@ -429,7 +571,11 @@ pub trait Shows: Sized + 'static {
             // Page keys work from everywhere on the page, and the others only from itself.
             let key = stroke.key.as_str();
             let turns = key.starts_with("page") || self.rest().is_focused(w);
-            let turned = turns && self.paper().turn(key);
+            let turned = turns
+                && match self.paper().is_table() {
+                    true => self.turn_grid(key, cx),
+                    false => self.paper().turn(key),
+                };
             if turned {
                 cx.notify();
             }
@@ -490,6 +636,9 @@ pub trait Shows: Sized + 'static {
     }
 
     fn drawn_lines(&self, held: &Held, w: &Window, cx: &Context<Self>) -> AnyElement {
+        if matches!(held.content, Content::Deck(_)) {
+            return self.drawn_deck(held, w, cx);
+        }
         let may = self.may_change(cx);
         let row = |(at, line): (usize, &Line)| self.drawn_line(at, line, may, w, cx);
         let id = self.part("document");
@@ -498,6 +647,7 @@ pub trait Shows: Sized + 'static {
             .accessibility_id(id)
             .role(Role::Document)
             .aria_label(self.title(cx))
+            .debug_selector(|| "document".into())
             .track_scroll(&self.paper().scroll)
             .size_full()
             .overflow_y_scroll()
@@ -583,7 +733,20 @@ pub trait Shows: Sized + 'static {
         let locked = line.locked.clone().filter(|_| may);
         div()
             .w_full()
-            .child(marked(look(row), line.marks).child(shown))
+            .child(
+                marked(look(row), line.marks)
+                    .when_some(self.paper().is_found(Place::Line(at)), |x, now| {
+                        let behind = if now {
+                            colors.selection
+                        } else {
+                            colors.highlight
+                        };
+                        x.bg(kit::color(behind))
+                            .text_color(kit::color(colors.ink))
+                            .when(now, |x| x.debug_selector(|| "found-now".into()))
+                    })
+                    .child(shown),
+            )
             .children(locked.map(|why| {
                 let id = self.part(&format!("line.{at}.why"));
                 kit::note(colors, id, format!("Can’t be changed here: {why}")).px_2()
@@ -660,8 +823,7 @@ pub trait Shows: Sized + 'static {
                         if this.is_busy(cx) {
                             return;
                         }
-                        let paper = this.paper_mut();
-                        (paper.table, paper.editing) = (at, None);
+                        this.paper_mut().show_table(at);
                         cx.notify();
                     },
                 )
@@ -685,42 +847,16 @@ pub trait Shows: Sized + 'static {
             Some(Editing::Sheet(_, field)) => Some(self.field_row(field, w, cx)),
             _ => None,
         };
-        let part = paper.part.clone().unwrap_or_else(|| {
-            // An empty row at the end takes something new.
-            let grows = matches!(held.content, Content::Workbook(_)) && self.may_change(cx);
-            Part {
-                rows: 0..table.rows.len() + usize::from(grows),
-                columns: 0..table.columns.max(1),
-            }
-        });
-        let cut = (table.cut && paper.part.is_none()).then(|| {
-            kit::note(
-                colors,
-                self.part("cut"),
-                "This table is larger than what is shown here. Save it to see all.",
-            )
-        });
-        let Part { rows, columns } = part;
-        let (from, wide) = (rows.start, columns.clone());
-        let list = uniform_list(
-            self.part("cells"),
-            rows.len(),
-            cx.processor(move |this: &mut Self, range: Range<usize>, _, cx| {
-                range
-                    .map(|row| this.table_row(from + row, wide.clone(), cx))
-                    .collect::<Vec<_>>()
-            }),
-        )
-        .track_scroll(&paper.rows);
-        let heads = columns.clone().map(|column| {
-            div()
-                .flex_none()
-                .w(kit::space(30))
-                .px_2()
-                .text_size(kit::small())
-                .child(letters(column))
-        });
-        let id = self.part("grid");
+        let extent = self.extent(held, cx);
+        let body = if extent.0 == 0 || extent.1 == 0 {
+            let words = "There is nothing in it.";
+            vec![kit::status(colors, self.part("body"), words, false).into_any_element()]
+        } else {
+            vec![
+                self.drawn_chosen(held, table, cx).into_any_element(),
+                self.drawn_grid(held, table, w, cx).into_any_element(),
+            ]
+        };
         div()
             .flex()
             .flex_col()
@@ -731,64 +867,9 @@ pub trait Shows: Sized + 'static {
                 x.child(div().flex().flex_wrap().gap_1().children(sheets))
             })
             .children(self.drawn_sheet(held, table, cx))
-            .children(cut)
             .children(field)
-            .child(
-                div()
-                    .id(id.clone())
-                    .accessibility_id(id)
-                    .role(Role::Table)
-                    .aria_label(format!("Table {}", table.name))
-                    .aria_row_count(rows.len())
-                    .aria_column_count(columns.len())
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_x_scroll()
-                    .child(div().flex().flex_none().pl(kit::space(12)).children(heads))
-                    .child(list.flex_1()),
-            )
+            .children(body)
             .into_any_element()
-    }
-
-    fn table_row(&self, row: usize, columns: Range<usize>, cx: &Context<Self>) -> Div {
-        let colors = self.at().colors(cx);
-        let line = div().flex().h(kit::space(8));
-        let number = div()
-            .flex_none()
-            .w(kit::space(12))
-            .text_size(kit::small())
-            .child((row + 1).to_string());
-        let may = self.may_change(cx);
-        let Some(table) = self.paper().shown() else {
-            return line;
-        };
-        let cells = columns.map(|column| {
-            let cell = table.get(row, column).cloned().unwrap_or_default();
-            let name = name_of(row, column);
-            let note = cell.note.as_ref().map(|note| format!(". {note}"));
-            let spoken = format!("{name}: {}{}", cell.shown, note.unwrap_or_default());
-            let has_note = cell.note.is_some();
-            let own = kit::frame(colors, self.part(&format!("cell.{name}")), spoken)
-                .role(if may { Role::GridCell } else { Role::Cell })
-                .aria_row_index(row + 1)
-                .aria_column_index(column + 1)
-                .flex_none()
-                .w(kit::space(30))
-                .h_full()
-                .px_2()
-                .justify_start()
-                .border_1()
-                .border_color(kit::color(colors.border))
-                .overflow_hidden()
-                .child(marked(div().truncate(), cell.marks).child(cell.shown.clone()))
-                .when(has_note, |x| x.child("*"));
-            own.when(may && !cell.locked, |x| {
-                x.on_click(cx.listener(move |this, _, w, cx| this.enter_cell(row, column, w, cx)))
-            })
-        });
-        line.child(number).children(cells)
     }
 }
 
@@ -809,7 +890,8 @@ impl Paper {
                 let Some(table) = held.tables.get_mut(self.table) else {
                     return;
                 };
-                let mut cell = table.get(*row, *column).cloned().unwrap_or_default();
+                let cell = table.get(*row, *column);
+                let mut cell = cell.map(Cow::into_owned).unwrap_or_default();
                 cell.shown.clone_from(&value);
                 let is_book = matches!(held.content, Content::Workbook(_));
                 cell.holds = is_book.then(|| meant(&value));

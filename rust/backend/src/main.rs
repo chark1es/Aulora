@@ -6,7 +6,7 @@ use aulora_backend::{
     page_worker, recover_factor, seed_owner, spawn_workers, start, start_serving, stopped,
 };
 use sqlx::PgPool;
-use std::{net::SocketAddr, path::Path, process::ExitCode};
+use std::{net::SocketAddr, path::Path, process::ExitCode, time::Duration};
 
 /// The server starts this program again for each file that it reads, with this argument.
 /// That process gets no settings and must not look for any.
@@ -35,6 +35,9 @@ async fn serve() -> anyhow::Result<()> {
     let url = std::env::var("DATABASE_URL").map_err(|_| anyhow::anyhow!("set DATABASE_URL"))?;
     let pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(32)
+        // Whoever waits longer is told to come back. That is better than a server that
+        // answers nobody for half a minute.
+        .acquire_timeout(Duration::from_secs(5))
         .connect(&url)
         .await?;
     // Before the server is built, because that refuses while an import is open.
@@ -55,7 +58,7 @@ async fn serve() -> anyhow::Result<()> {
         println!("the owner's account was created");
     }
     if import::open(&state).await? {
-        spawn_workers(&state, 4);
+        spawn_workers(&state);
     } else {
         eprintln!("this is a rehearsal of an import, so no job runs and no mail leaves");
     }

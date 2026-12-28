@@ -5,7 +5,10 @@
 use crate::trouble::{Trouble, again};
 use aulora_api::{
     Failure,
-    files::{CopyGoogle, Create, Import, New, Once, RefreshCopy, Resolve, Restore, Save, Saved},
+    files::{
+        CopyClean, CopyGoogle, Create, Import, New, Once, RefreshCopy, Resolve, Restore, Save,
+        Saved,
+    },
 };
 use serde::{Deserialize, Serialize};
 
@@ -20,6 +23,7 @@ pub enum Work {
     Resolve(Resolve),
     Import(Import),
     CopyGoogle(CopyGoogle),
+    CopyClean(CopyClean),
     RefreshCopy(RefreshCopy),
 }
 
@@ -33,6 +37,7 @@ impl Work {
             Self::Resolve(it) => &mut it.once,
             Self::Import(it) => &mut it.once,
             Self::CopyGoogle(it) => &mut it.once,
+            Self::CopyClean(it) => &mut it.once,
             Self::RefreshCopy(it) => &mut it.once,
         }
     }
@@ -89,17 +94,35 @@ impl Saving {
         self.sent
     }
 
-    /// The request, if it leaves now. `epoch` is that of the connection: one that never left
-    /// takes it over. Write this down before it leaves.
-    pub fn next(&mut self, epoch: i64, now: u64) -> Option<&Work> {
-        if self.away || self.held || now < self.not_before {
+    fn waits(&self, now: u64) -> bool {
+        self.away || self.held || now < self.not_before
+    }
+
+    /// Fixes what will leave: `epoch` is that of the connection, and one that never left takes
+    /// it over. True if something is another now. **Write it down then, and call
+    /// [`leave`](Self::leave) only once that is on the disk.**
+    pub fn begin(&mut self, epoch: i64, now: u64) -> bool {
+        if self.waits(now) || self.sent {
+            return false;
+        }
+        self.work.once().epoch = epoch;
+        self.sent = true;
+        true
+    }
+
+    /// The request, if it leaves now.
+    pub fn leave(&mut self, now: u64) -> Option<&Work> {
+        if self.waits(now) || !self.sent {
             return None;
         }
-        if !self.sent {
-            self.work.once().epoch = epoch;
-        }
-        (self.away, self.sent) = (true, true);
+        self.away = true;
         Some(&self.work)
+    }
+
+    /// Both at once, for a client that keeps nothing.
+    pub fn next(&mut self, epoch: i64, now: u64) -> Option<&Work> {
+        self.begin(epoch, now);
+        self.leave(now)
     }
 
     /// The answer, or `Err(None)` if there was none.

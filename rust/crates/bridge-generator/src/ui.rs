@@ -70,6 +70,43 @@ const STUBS: &[Stub] = &[
         module: "list",
         ..LISTENER
     },
+    // Sees every touch before the rows do. Once it says yes, the rows get nothing more of it.
+    Stub {
+        class: "SwipeListener",
+        parent: ON_TOUCH,
+        methods: &[question(
+            BOOLEAN,
+            "onInterceptTouchEvent",
+            &[skip(RECYCLER, "list"), pass(TOUCH, "touch")],
+        )],
+        fixed: "    @Override public void onTouchEvent(androidx.recyclerview.widget.RecyclerView list, android.view.MotionEvent touch) {}\n    \
+                @Override public void onRequestDisallowInterceptTouchEvent(boolean disallow) {}\n",
+        module: "list",
+        ..LISTENER
+    },
+    // A page with fields. It sees every touch before what is on it does, and says when it has
+    // scrolled. The wheel of a mouse comes as another kind of event.
+    Stub {
+        class: "PageScroll",
+        parent: Type("android.widget.ScrollView", "ScrollView"),
+        interface: false,
+        takes: &[pass(CONTEXT, "context")],
+        methods: &[
+            watch(BOOLEAN, "dispatchTouchEvent", &[pass(TOUCH, "touch")]),
+            watch(BOOLEAN, "onGenericMotionEvent", &[pass(TOUCH, "touch")]),
+            step(
+                "onScrollChanged",
+                &[
+                    skip(INT, "left"),
+                    pass(INT, "top"),
+                    skip(INT, "oldLeft"),
+                    pass(INT, "oldTop"),
+                ],
+            ),
+        ],
+        module: "list",
+        ..LISTENER
+    },
     Stub {
         class: "ButtonListener",
         parent: Type("android.view.View$OnClickListener", "OnClickListener"),
@@ -175,13 +212,15 @@ const STUBS: &[Stub] = &[
     },
     // Android's own way to follow a link has the text take every touch, and then nothing of
     // the row around it can be tapped. This takes only those on a link, which opens in the
-    // browser. A screen reader finds the links in the list of what to do with a message.
+    // browser. A screen reader finds the links in the list of what to do with a message. A touch
+    // with a mark from `callbacks::list` is for the row, because that has just moved.
     Stub {
         class: "MessageText",
         parent: Type("android.widget.TextView", "TextView"),
         interface: false,
         takes: &[pass(CONTEXT, "context")],
         fixed: "    @Override public boolean onTouchEvent(android.view.MotionEvent event) {\n        \
+                if ((event.getEdgeFlags() & 0x40000000) != 0) return false;\n        \
                 int action = event.getActionMasked();\n        \
                 android.text.Layout layout = getLayout();\n        \
                 if (!(getText() instanceof android.text.Spanned) || layout == null) return false;\n        \

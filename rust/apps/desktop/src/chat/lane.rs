@@ -15,7 +15,7 @@ use aulora_api::{
     access::ChannelKind,
     chat::{Message, Reaction, Reactors},
 };
-use aulora_client_chat::{Names, Unsent, authors, rights::Rights, text::Unsendable, typing};
+use aulora_client_chat::{Names, Unsent, authors, lines, rights::Rights, text::Unsendable, typing};
 use aulora_client_emoji::spoken;
 use aulora_conversation::{
     Change, Conversation, Key, Line, Place, Pressed, Row, Say, Slot, codes, nameable, named,
@@ -23,6 +23,7 @@ use aulora_conversation::{
 };
 use aulora_desktop_people::Model as Known;
 use aulora_feature::HostAccount as _;
+use aulora_ui_connections::Linked;
 use aulora_ui_gpui::{
     Field,
     features::{Host, Place as OpenIn},
@@ -65,6 +66,14 @@ pub struct OpenPicture {
     pub at: usize,
 }
 impl EventEmitter<OpenPicture> for Lane {}
+
+/// Someone wants to read a PDF of this message.
+pub struct OpenPdf {
+    pub message: Id,
+    pub file: Id,
+    pub name: String,
+}
+impl EventEmitter<OpenPdf> for Lane {}
 
 /// What someone can do with a message.
 #[derive(Clone, PartialEq)]
@@ -158,6 +167,8 @@ pub struct Lane {
     reacted: Option<Reacted>,
     /// The people of the workspace, for their pictures.
     faces: Option<(Entity<Known>, Subscription)>,
+    /// What is under messages with links to GitHub.
+    linked: Linked,
     /// The next reply goes to the channel, too.
     also: bool,
     editing: Option<Editing>,
@@ -298,6 +309,7 @@ impl Lane {
             palette: None,
             reacted: None,
             faces: None,
+            linked: Linked::new(number, cx, Self::links_known),
             also: false,
             editing: None,
             begins: false,
@@ -500,8 +512,26 @@ impl Lane {
             people.extend(row.message.mentions.users.iter().cloned());
             files.extend(row.message.attachments.iter().cloned());
         }
+        // Also those without a link, because it can have been edited out.
+        let texts = messages.iter().filter_map(|id| {
+            let row = line.row(line.position(id)?)?;
+            Some((id.clone(), row.message.body.clone().unwrap_or_default()))
+        });
+        let texts = texts.collect();
+        self.linked.see(texts, cx);
         self.ask_for(people, cx);
         self.describe(files, cx);
+    }
+
+    /// Something else is under these messages now, and their rows can be higher.
+    fn links_known(&mut self, messages: &[Id], cx: &mut Context<Self>) {
+        if let Some(line) = self.line(cx) {
+            let own = messages.iter().filter_map(|id| line.position(id));
+            for (at, key) in own.filter_map(|at| Some((at, line.keys().nth(at)?))) {
+                self.list.change(at, row_key(key));
+            }
+        }
+        cx.notify();
     }
 
     fn ask_for(&self, people: Vec<Id>, cx: &mut Context<Self>) {
@@ -1302,6 +1332,9 @@ impl Lane {
             spoken += &format!(". {extras}");
         }
         spoken += &self.spoken_files(message, cx);
+        if let Some(linked) = self.linked.spoken(message, cx) {
+            spoken += &format!(". {linked}");
+        }
         let id = self.id(&format!("row.{}", message.id));
         // Its buttons are only there for whoever is at it, so that Tab doesn't have to pass
         // all of a long conversation.
@@ -1355,6 +1388,7 @@ impl Lane {
             }))
             .child(text)
             .children(self.files(message, here, cx))
+            .children(self.linked.draw(&self.host, message, here, cx))
             .children(below)
             .children(self.reacted_lines(message, cx));
         let side = if joined {
@@ -1549,10 +1583,10 @@ impl Lane {
             return muted("This message was deleted.");
         }
         if let Some(system) = &message.system {
-            return match system.kind.as_str() {
-                "pin" => muted(&format!("{name} pinned a message.")),
+            return match lines::happened(system) {
+                Some(what) => muted(&format!("{name} {what}.")),
                 // Another feature's, which this version doesn't know.
-                _ => muted("Something happened here that this version can’t show."),
+                None => muted("Something happened here that this version can’t show."),
             };
         }
         let Some(body) = &message.body else {
@@ -1748,6 +1782,12 @@ impl Render for Lane {
         if self.ended.take().is_some_and(|field| field.is_focused(w)) {
             w.focus(&self.composer.focus_handle(cx), cx);
         }
+        // This one stays for as long as it is so, whatever someone types.
+        let trouble = self.people.read(cx).trouble(self.number);
+        let trouble = trouble.map(|why| ("trouble", SharedString::from(why)));
+        let problem = self.problem.clone().map(|problem| ("problem", problem));
+        let mut problems: Vec<_> = trouble.into_iter().chain(problem).collect();
+        problems.dedup_by(|one, other| one.1 == other.1);
         let line = self.line(cx);
         let loaded = line.is_some_and(Line::is_loaded);
         let empty = loaded && self.rows.is_empty();
@@ -1856,11 +1896,11 @@ impl Render for Lane {
             .on_drop(cx.listener(|this, files: &ExternalPaths, _, cx| this.drop_files(files, cx)))
             .child(messages)
             .children(self.waiting(cx))
-            .children(self.problem.clone().map(|problem| {
+            .children(problems.into_iter().map(|(name, problem)| {
                 div()
                     .px_6()
                     .py_1()
-                    .child(kit::status(colors, self.id("problem"), problem, true))
+                    .child(kit::status(colors, self.id(name), problem, true))
             }))
             .children(self.edit_panel(w, cx))
             .child(

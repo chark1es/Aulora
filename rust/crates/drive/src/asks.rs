@@ -4,11 +4,11 @@ use aulora_api::{
     attachments::{Discard, Finish, GetProgress, Start},
     connections::{Connections, Disconnect},
     files::{
-        Action, AddGoogle, Conflicts, Content, CopyGoogle, Create, Decide, Delete, Edit,
-        EditGoogle, GetGoogleFiles, GetLink, GetNotices, GetPageText, GetPages, GetPicked,
+        Action, AddGoogle, Conflicts, Content, CopyClean, CopyGoogle, Create, Decide, Delete, Edit,
+        EditGoogle, GetDriveHistory, GetGoogleFiles, GetLink, GetNotices, GetPicked, GetTells,
         GetTerms, History, Import, Link, List, Move, New, Open, OpenGoogle, PreviewDisconnect,
-        ReadGoogle, RefreshCopy, RemoveGoogle, Rename, Resolve, Restore, Save, Search, Share,
-        Undelete, View,
+        ReadGoogle, Readable, RefreshCopy, RemoveGoogle, Rename, Resolve, Restore, Save, Search,
+        Share, Undelete, View, ViewGoogle,
     },
 };
 use aulora_api_client::sign_in::Request;
@@ -55,12 +55,12 @@ macro_rules! through {
 kinds! {
     Question:
     Conflicts, Connections, Content, GetGoogleFiles, GetNotices, GetProgress, GetTerms, History,
-    List, Open, PreviewDisconnect, Search,
+    List, Open, PreviewDisconnect, Readable, Search,
 }
 through! {
     Question, Asker, ask:
     Conflicts, Connections, Content, GetGoogleFiles, GetNotices, GetProgress, GetTerms, History,
-    List, Open, PreviewDisconnect, Search,
+    List, Open, PreviewDisconnect, Readable, Search,
 }
 
 kinds! {
@@ -96,9 +96,9 @@ macro_rules! orders {
 }
 
 orders! {
-    AddGoogle, CopyGoogle, Create, Decide, Edit, EditGoogle, GetLink, GetPageText, GetPages,
-    GetPicked, Import, Link, New, OpenGoogle, ReadGoogle, RefreshCopy, Resolve, Restore, Save,
-    View,
+    AddGoogle, CopyClean, CopyGoogle, Create, Decide, Edit, EditGoogle, GetDriveHistory, GetLink,
+    GetPicked, GetTells, Import, Link, New, OpenGoogle, ReadGoogle, RefreshCopy, Resolve, Restore, Save,
+    View, ViewGoogle,
 }
 
 impl From<&Work> for Order {
@@ -111,6 +111,7 @@ impl From<&Work> for Order {
             Work::Resolve(it) => it.into(),
             Work::Import(it) => it.into(),
             Work::CopyGoogle(it) => it.into(),
+            Work::CopyClean(it) => it.into(),
             Work::RefreshCopy(it) => it.into(),
         }
     }

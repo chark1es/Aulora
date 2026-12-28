@@ -1,7 +1,10 @@
 //! Against a real Postgres. Backups and restores need its tools, so
 //! `deploy/test` runs them in the real containers.
 use super::{
-    backup, database, host, jobs, may_delete_objects, replaced_since, restore::sealed_versions,
+    backup, coolify, database, host, jobs, may_delete_objects,
+    replaced::set_aside,
+    replaced_since,
+    restore::{exchange, quiet, renew_streams, returned, sealed_versions},
     why_it_matters,
 };
 use crate::support::{Fixture, KEY, call, server_with};
@@ -11,7 +14,7 @@ use crate::{
     attachments::NoBackup,
     execute, installation,
     keys::{self, Away},
-    modules, start, start_serving,
+    modules, run_next, start, start_serving,
     view::query,
 };
 use aulora_api::{
@@ -21,12 +24,13 @@ use aulora_api::{
         UpdateProvider,
     },
 };
+use aulora_operator::release;
 use serde_json::json;
 use sqlx::PgPool;
 use std::{
     net::SocketAddr,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -37,7 +41,11 @@ async fn claimed() -> Option<Fixture> {
 }
 
 async fn claimed_with(modules: Vec<Module>) -> Option<Fixture> {
-    let server = server_with(modules, |_| {}).await?;
+    claimed_as(modules, |_| {}).await
+}
+
+async fn claimed_as(modules: Vec<Module>, change: impl FnOnce(&mut Settings)) -> Option<Fixture> {
+    let server = server_with(modules, change).await?;
     let owner = Id::new("owner").unwrap();
     server.sign_in("owner").await;
     let mut ctx = Ctx::begin(&server.state, None).await.unwrap();
@@ -112,6 +120,13 @@ impl Installation {
         ] {
             sqlx::raw_sql(&sql).execute(&self.admin).await.unwrap();
         }
+    }
+
+    async fn claim(&self) {
+        sqlx::query("UPDATE workspace SET id = 'synthetic', claimed_at = 1")
+            .execute(&self.server)
+            .await
+            .unwrap();
     }
 
     /// One server, as a process of its own would be: it has its own pool, and
@@ -291,6 +306,152 @@ async fn a_replaced_database_keeps_every_object() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn two_databases_change_places_together_or_not_at_all() {
+    let Some(place) = installation().await else {
+        return;
+    };
+    let live = format!("db_{}", place.suffix);
+    let kept = format!("{live}_before_20261228t030000z");
+    let copy = format!("aulora_restore_{}", place.suffix);
+    let admin = async |sql: String| sqlx::raw_sql(&sql).execute(&place.admin).await.unwrap();
+    let there = async |name: &str| {
+        let there = database::database_exists(&place.admin, name).await;
+        there.unwrap()
+    };
+    // The second of the two names can't change, so the first may not either.
+    assert!(exchange(&place.admin, &live, &copy, &kept).await.is_err());
+    assert!(there(&live).await && !there(&kept).await);
+
+    admin(format!(
+        "CREATE DATABASE {copy} OWNER owner_{}",
+        place.suffix
+    ))
+    .await;
+    // Somebody is still connected to the old one, like a server that didn't stop.
+    let connected = place.connect().await;
+    exchange(&place.admin, &live, &copy, &kept).await.unwrap();
+    connected.close().await;
+    assert!(there(&live).await && there(&kept).await && !there(&copy).await);
+
+    // Only the time that a restore writes makes it ours, and only the right owner.
+    let prefix = format!("{live}_before_");
+    let foreign = format!("{prefix}the_move");
+    admin(format!("CREATE DATABASE {foreign}")).await;
+    let owner = format!("owner_{}", place.suffix);
+    let found = async |owner: &str| {
+        let found = set_aside(&place.admin, &prefix, Some(owner)).await;
+        found.unwrap()
+    };
+    assert_eq!(found(&owner).await, std::slice::from_ref(&kept));
+    assert!(found("somebody").await.is_empty());
+    admin(format!("DROP DATABASE {foreign}")).await;
+
+    // An earlier version could stop between the names. A start must not hide that.
+    admin(format!("DROP DATABASE {live} WITH (FORCE)")).await;
+    let error = database::setup(&place.env).await.unwrap_err().to_string();
+    assert!(error.contains(&kept) && error.contains("--undo"), "{error}");
+    assert!(!there(&live).await);
+    exchange(&place.admin, &live, &kept, "unused")
+        .await
+        .unwrap();
+    database::setup(&place.env).await.unwrap();
+    place.remove().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_restore_no_cursor_fits_any_more() {
+    let Some(server) = claimed().await else {
+        return;
+    };
+    let pool = server.state.pool();
+    let publish = async |stream: &str| {
+        let mut tx = pool.begin().await.unwrap();
+        let events = vec![("synthetic", json!({}))];
+        crate::command::publish(&mut tx, stream, events, 1)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let head = sqlx::query_scalar::<_, i64>("SELECT head FROM stream_heads WHERE stream = $1");
+        head.bind(stream).fetch_one(pool).await.unwrap()
+    };
+    assert_eq!((publish("old").await, publish("old").await), (1, 2));
+    let before = Clock::System.now();
+    renew_streams(pool).await.unwrap();
+    // A client with cursor 2 is behind the new head, and finds a gap.
+    let events = sqlx::query_scalar::<_, i64>("SELECT count(*) FROM stream_events");
+    assert_eq!(events.fetch_one(pool).await.unwrap(), 0);
+    let first = publish("old").await;
+    assert!(first > before, "{first}");
+    // Also a stream that the backup doesn't know.
+    assert!(publish("new").await > before);
+    renew_streams(pool).await.unwrap();
+    assert!(publish("old").await > first + 1);
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restored_server_is_quiet_and_says_what_came_back() {
+    let Some(server) = claimed().await else {
+        return;
+    };
+    let pool = server.state.pool();
+    assert_eq!(returned(pool).await.unwrap().len(), 1);
+    // The backup before an update that Coolify was making.
+    sqlx::raw_sql(
+        "UPDATE host_updates SET phase = 'installing', step = 'Making a backup', started_at = 1;
+         INSERT INTO users VALUES ('hook', 0);
+         INSERT INTO webhooks (id, user_id, channel_id, name, token_hash, token_hint, created_by,
+            created_at) VALUES ('w', 'hook', 'c', 'Synthetic', sha256('x'), 'hint', 'owner', 0)",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    quiet(pool, "20261228T030000Z").await.unwrap();
+    let updates = ask(&server, "owner", &GetUpdates {}).await.unwrap();
+    assert_eq!((updates.phase, updates.step), (UpdatePhase::Idle, None));
+    assert!(updates.error.unwrap().contains("Check again"));
+    let count = |table: &str| format!("SELECT count(*) FROM {table}");
+    let tokens = sqlx::query_scalar::<_, i64>(&count("mcp_tokens"))
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(tokens, 0);
+    let said = returned(pool).await.unwrap();
+    assert!(said.len() == 2 && said[1].contains("Synthetic"), "{said:?}");
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_update_stops_for_files_that_were_lost_just_now() {
+    let Some(server) = claimed().await else {
+        return;
+    };
+    let pool = server.state.pool();
+    let add = async |id: &str, state: &str, at: i64, lost: i64| {
+        sqlx::query(
+            "INSERT INTO backup_runs (id, trigger, state, requested_at, finished_at, lost_files)
+             VALUES ($1, 'update', $2, $3, $3, $4)",
+        )
+        .bind(id)
+        .bind(state)
+        .bind(at)
+        .bind(lost)
+        .execute(pool)
+        .await
+        .unwrap();
+        let state = coolify::backed_up(pool, id).await.unwrap();
+        state.unwrap()
+    };
+    assert_eq!(add("1", "incomplete", 1, 1).await, "incomplete");
+    assert_eq!(add("2", "incomplete", 2, 1).await, "succeeded");
+    assert_eq!(add("3", "incomplete", 3, 2).await, "incomplete");
+    assert_eq!(add("4", "failed", 4, 0).await, "failed");
+    assert_eq!(add("5", "succeeded", 5, 0).await, "succeeded");
+    assert_eq!(add("6", "incomplete", 6, 1).await, "incomplete");
+    server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_version_on_trial_does_nothing_until_it_is_accepted() {
     let Some(place) = installation().await else {
         return;
@@ -434,12 +595,17 @@ async fn the_backup_role_reads_everything_and_writes_only_its_history() {
     };
     let backup = database::Connection::from_env(&place.env, "AULORA_BACKUP_DATABASE_URL");
     let backup = backup.unwrap().pool().await.unwrap();
-    for sql in ["SELECT * FROM factors", "SELECT * FROM _sqlx_migrations"] {
+    for sql in [
+        "SELECT * FROM factors",
+        "SELECT * FROM _sqlx_migrations",
+        "DELETE FROM objects_given_up",
+    ] {
         sqlx::raw_sql(sql).execute(&backup).await.expect(sql);
     }
     for sql in [
         "UPDATE installation SET held_since = NULL",
         "DELETE FROM backup_runs",
+        "INSERT INTO objects_given_up VALUES ('x', 0)",
         "INSERT INTO users VALUES ('x', 0)",
         "DELETE FROM factors",
     ] {
@@ -471,6 +637,9 @@ async fn a_server_without_the_owner_serves_only_its_own_version() {
     };
     let newer = "INSERT INTO _sqlx_migrations VALUES (99999, 'later', now(), true, '\\x00', 0)";
     assert!(change(newer).await.unwrap().contains("newer server"));
+    // The setup before the start says so too, and changes nothing.
+    let error = database::setup(&place.env).await.unwrap_err().to_string();
+    assert!(error.contains("newer version"), "{error}");
     let gone = "DELETE FROM _sqlx_migrations WHERE version = 99999";
     assert_eq!(change(gone).await, None);
     let behind = "DELETE FROM _sqlx_migrations WHERE version = 1601";
@@ -514,7 +683,11 @@ async fn the_backups_of_a_rehearsal_stay_on_its_own_machine() {
     };
     let env = place.env.with("AULORA_SITE_URL", "https://team.example");
     let runner = backup::Runner::from_env(&env).await.unwrap();
-    assert!(!runner.held().await.unwrap());
+    // A new machine with the old settings has the real server's store, too.
+    let why = runner.stays().await.unwrap().unwrap();
+    assert!(why.contains("no owner"), "{why}");
+    place.claim().await;
+    assert_eq!(runner.stays().await.unwrap(), None);
     for rehearsal in [false, true] {
         sqlx::query(
             "INSERT INTO imports (digest, source_version, rehearsal, started_at)
@@ -525,7 +698,7 @@ async fn the_backups_of_a_rehearsal_stay_on_its_own_machine() {
         .execute(&place.server)
         .await
         .unwrap();
-        assert_eq!(runner.held().await.unwrap(), rehearsal);
+        assert_eq!(runner.stays().await.unwrap().is_some(), rehearsal);
     }
     drop(runner);
     place.remove().await;
@@ -559,6 +732,8 @@ async fn a_night_without_a_backup_is_what_an_owner_or_the_deployment_wanted() {
     };
     let env = place.env.with("AULORA_SITE_URL", "https://team.example");
     let never = env.with("BACKUP_ENABLED", "false");
+    assert_eq!(planned(&env).await, 0, "nobody owns it yet");
+    place.claim().await;
     assert_eq!(planned(&env).await, 1);
     assert_eq!(planned(&never).await, 0);
     owner(Some(1)).await;
@@ -614,9 +789,17 @@ async fn owners_ask_the_host_for_one_fixed_thing_at_a_time() {
         code("owner", UpdateAction::Check).await,
         Some(Code::Conflict)
     );
+    // Under way from the first moment on, or the page would stop asking.
+    let phase = async || {
+        let updates = ask(&server, "owner", &GetUpdates {}).await.unwrap();
+        updates.phase
+    };
+    assert_eq!(phase().await, UpdatePhase::Checking);
     let polled = host::poll(&pool, server.now()).await.unwrap();
     assert_eq!(polled.as_deref(), Some("check"));
+    assert_eq!(phase().await, UpdatePhase::Checking);
     assert_eq!(host::poll(&pool, server.now()).await.unwrap(), None);
+    assert_eq!(phase().await, UpdatePhase::Checking);
     let report = r#"{"phase":"ready","step":null,"latestVersion":"2.1.0","notes":"New",
         "error":null,"automatic":true,"checkedAt":5}"#;
     host::report(&pool, report, server.now()).await.unwrap();
@@ -626,9 +809,189 @@ async fn owners_ask_the_host_for_one_fixed_thing_at_a_time() {
     assert_eq!(updates.latest_version.as_deref(), Some("2.1.0"));
     assert!(updates.connected && updates.automatic);
     assert_eq!(code("owner", UpdateAction::Install).await, None);
+    assert_eq!(phase().await, UpdatePhase::Installing);
     server.advance(31_000);
     let updates = ask(&server, "owner", &GetUpdates {}).await.unwrap();
     assert!(!updates.connected);
+    server.close().await;
+}
+
+/// The release page and Coolify, both pretended.
+struct Outside {
+    pages: Vec<(String, Vec<u8>)>,
+    /// What Coolify says about each deployment.
+    status: Mutex<&'static str>,
+    /// The deployment that Coolify already has for this commit.
+    known: Mutex<Option<String>>,
+    calls: Mutex<Vec<String>>,
+}
+
+impl HttpClient for Outside {
+    fn send(&self, request: Request) -> Sending<'_> {
+        let page = self.pages.iter().find(|(url, _)| *url == request.url);
+        let body = if let Some((_, bytes)) = page {
+            bytes.clone()
+        } else {
+            let mut calls = self.calls.lock().unwrap();
+            calls.push(format!("{} {}", request.method, request.url));
+            let status = *self.status.lock().unwrap();
+            let known = self.known.lock().unwrap().clone();
+            let known: Vec<_> = known
+                .iter()
+                .map(|commit| json!({"deployment_uuid": "dep-1", "commit": commit, "status": "queued"}))
+                .collect();
+            let answer = if request.url.contains("/deploy?") {
+                json!({"deployments": [{"resource_uuid": "app-1", "deployment_uuid": "dep-1"}]})
+            } else if request.url.contains("/deployments/applications/") {
+                json!({"count": known.len(), "deployments": known})
+            } else {
+                json!({"status": status})
+            };
+            answer.to_string().into_bytes()
+        };
+        Box::pin(async move {
+            Ok(Reply {
+                status: 200,
+                location: None,
+                body,
+            })
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_update_through_coolify_ends_with_the_new_server_and_one_deployment() {
+    const PAGE: &str = "https://releases.example/a.json";
+    let (private, public) = release::new_key().unwrap();
+    let release = release::example("2.1.0");
+    let bytes = serde_json::to_vec(&release).unwrap();
+    let signature = release::sign(&bytes, &private).unwrap().into_bytes();
+    let outside = Arc::new(Outside {
+        pages: vec![(PAGE.into(), bytes), (format!("{PAGE}.sig"), signature)],
+        status: Mutex::new("in_progress"),
+        known: Mutex::default(),
+        calls: Mutex::default(),
+    });
+    let server = claimed_as(modules(), |settings| {
+        settings.version = "2.0.0".into();
+        settings.outbound = Outbound::new(outside.clone());
+        for (name, value) in [
+            ("AULORA_COOLIFY_URL", "https://c.example"),
+            ("AULORA_COOLIFY_API_TOKEN", "synthetic"),
+            ("AULORA_COOLIFY_APPLICATION_UUID", "app-1"),
+            ("AULORA_UPDATE_MANIFEST_URL", PAGE),
+            ("AULORA_RELEASE_PUBLIC_KEY", public.as_str()),
+        ] {
+            settings.env = settings.env.with(name, value);
+        }
+    });
+    let Some(server) = server.await else {
+        return;
+    };
+    let pool = server.state.pool();
+    // Every job that is due, and those of ten seconds later with the next call.
+    let work = async |state: &State| {
+        server.advance(11_000);
+        while run_next(state).await.unwrap() {}
+    };
+    let request = async |action| {
+        let asked = run(&server, "owner", &RequestUpdate { action }).await;
+        asked.unwrap();
+    };
+    let shown = async || ask(&server, "owner", &GetUpdates {}).await.unwrap();
+    let backed_up = async |state: &str| {
+        let now = server.now();
+        let done = sqlx::query(
+            "UPDATE backup_runs SET state = $1, finished_at = $2 WHERE state = 'requested'",
+        )
+        .bind(state)
+        .bind(now)
+        .execute(pool)
+        .await
+        .unwrap();
+        assert_eq!(done.rows_affected(), 1, "an update asks for a backup");
+    };
+    let deployed = || {
+        let calls = outside.calls.lock().unwrap();
+        calls
+            .iter()
+            .filter(|call| call.contains("/deploy?"))
+            .count()
+    };
+
+    request(UpdateAction::Check).await;
+    work(&server.state).await;
+    let updates = shown().await;
+    assert_eq!(updates.provider, UpdateProvider::Coolify);
+    assert_eq!(updates.phase, UpdatePhase::Ready);
+    assert_eq!(updates.latest_version.as_deref(), Some("2.1.0"));
+
+    // Without a backup nothing goes to Coolify.
+    request(UpdateAction::Install).await;
+    work(&server.state).await;
+    assert_eq!(shown().await.phase, UpdatePhase::Installing);
+    backed_up("failed").await;
+    work(&server.state).await;
+    let updates = shown().await;
+    assert_eq!(updates.phase, UpdatePhase::Idle);
+    assert!(updates.error.unwrap().contains("backup"));
+    let asked = |call: &String| call.contains("c.example");
+    assert!(!outside.calls.lock().unwrap().iter().any(asked));
+
+    // The server stopped after it had asked Coolify, and before it noted the answer.
+    request(UpdateAction::Check).await;
+    work(&server.state).await;
+    request(UpdateAction::Install).await;
+    backed_up("succeeded").await;
+    sqlx::query("UPDATE host_updates SET deployment = '?'")
+        .execute(pool)
+        .await
+        .unwrap();
+    *outside.known.lock().unwrap() = Some(release.commit.clone());
+    work(&server.state).await;
+    assert_eq!(
+        (deployed(), shown().await.phase),
+        (0, UpdatePhase::Installing)
+    );
+    *outside.status.lock().unwrap() = "failed";
+    work(&server.state).await;
+    assert!(shown().await.error.unwrap().contains("deployment failed"));
+
+    // And once as it should be.
+    *outside.known.lock().unwrap() = None;
+    *outside.status.lock().unwrap() = "in_progress";
+    request(UpdateAction::Check).await;
+    work(&server.state).await;
+    request(UpdateAction::Install).await;
+    backed_up("succeeded").await;
+    work(&server.state).await;
+    work(&server.state).await;
+    assert_eq!(
+        (deployed(), shown().await.phase),
+        (1, UpdatePhase::Installing)
+    );
+    {
+        let calls = outside.calls.lock().unwrap();
+        let place = |part: &str| calls.iter().position(|call| call.contains(part)).unwrap();
+        assert!(place("PATCH https://c.example/api/v1/applications/app-1") < place("/envs/bulk"));
+        assert!(
+            place("/envs/bulk") < place("/deploy?"),
+            "the version comes first"
+        );
+    }
+    // Coolify is done, but this is still the old server, so it doesn't claim success.
+    *outside.status.lock().unwrap() = "finished";
+    work(&server.state).await;
+    assert_eq!(shown().await.phase, UpdatePhase::Installing);
+    let new = Settings {
+        version: "2.1.0".into(),
+        ..server.state.settings().clone()
+    };
+    let (_, new) = start(pool.clone(), new, modules()).await.unwrap();
+    work(&new).await;
+    let updates = shown().await;
+    assert_eq!((updates.phase, updates.error), (UpdatePhase::Idle, None));
+    assert_eq!(deployed(), 1);
     server.close().await;
 }
 
@@ -691,6 +1054,18 @@ async fn a_restore_finds_every_file_and_key_by_itself() {
     assert!(!found["files/1"].matches("ac", 3) && !found["files/1"].matches("ab", 4));
     // Nothing was recorded about this one, so any content will do.
     assert!(found["files/2"].matches("ac", 4));
+    // Once somebody goes on without a file, no later backup misses it.
+    for _ in 0..2 {
+        let lost = ["files/1".to_owned()];
+        backup::give_up(pool, &lost, server.now()).await.unwrap();
+        let found = backup::references(&mut db).await.unwrap();
+        assert!(found["files/1"].given_up && !found["files/2"].given_up);
+    }
+    // And if it comes back, somebody hears when it goes once more.
+    let back = ["files/1".to_owned()];
+    backup::take_back(pool, &back).await.unwrap();
+    let found = backup::references(&mut db).await.unwrap();
+    assert!(!found["files/1"].given_up);
     drop(db);
     server.close().await;
 }

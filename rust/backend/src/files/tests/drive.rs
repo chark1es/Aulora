@@ -13,7 +13,8 @@ use aulora_api::files::{
     Decide, DriveLink, FilePlace, GetLink, GetNotices, GetTerms, Link, LinkState, LinkStep,
     PreviewDisconnect, Share,
 };
-use google::Google;
+use aulora_api::notifications::{Deed, GetForYou, NoticeKind};
+use google::{Does, Google};
 use std::time::Duration;
 
 /// The connections package, with one connection of Mira's.
@@ -218,6 +219,200 @@ async fn a_linked_file_is_the_same_here_and_in_drive() {
     world.server.close().await;
 }
 
+/// While no worker comes, the link says since when it waits, and so does the overview for owners.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_save_that_waits_for_its_turn_is_seen_and_goes_by_itself() {
+    let google = Google::start().await;
+    let Some((world, link)) = linked(&google).await else {
+        return;
+    };
+    settle(&world).await;
+    let head = world.open("mira", 1).await.unwrap().file.revision;
+    let two = pdf("two");
+    world.save_as("mira", 1, "a", head, &two).await.unwrap();
+    let engine = sync(&world.server.state).await.unwrap();
+    engine.schedule().await.unwrap();
+    let since = world.server.now();
+    let late = async || {
+        let state = &world.server.state;
+        let mut db = state.pool().acquire().await.unwrap();
+        let queue = crate::operations::Queue::read(state, &mut db).await;
+        let late = queue.unwrap().late.into_iter();
+        late.filter(|(lane, _)| *lane == crate::Lane::Outside)
+            .map(|(_, at)| at)
+            .min()
+    };
+    // The server's own jobs of that lane aren't what this is about.
+    world.sql("DELETE FROM jobs").await;
+    assert_eq!(late().await, None);
+    world.server.advance(15 * 60 * 1000);
+    assert_eq!(status(&world, &link).await.waiting_since, Some(since));
+    assert_eq!(late().await, Some(since));
+    settle(&world).await;
+    assert_eq!(google.head("drive-file"), two);
+    assert_eq!(status(&world, &link).await.waiting_since, None);
+    world.sql("DELETE FROM jobs").await;
+    assert_eq!(late().await, None);
+    world.server.close().await;
+}
+
+/// Whoever may use a linked file writes to Drive in Mira's name. So somebody new in a private
+/// channel stops the link, and nobody but Mira lets it go on.
+#[tokio::test(flavor = "multi_thread")]
+async fn new_people_in_a_channel_wait_for_whose_account_it_is() {
+    let google = Google::start().await;
+    let Some((world, link)) = linked(&google).await else {
+        return;
+    };
+    world
+        .sql("UPDATE members SET owner = true WHERE user_id IN ('mira', 'theo')")
+        .await;
+    let into = |place| Move {
+        file: file(1),
+        place,
+    };
+    let turn = async |text: &str| {
+        google.write("drive-file", &pdf(text), "account-mira");
+        settle(&world).await;
+        status(&world, &link).await
+    };
+    let approve = |audience: Option<String>| Decide {
+        link: link.clone(),
+        step: LinkStep::Approve {
+            audience: audience.unwrap(),
+        },
+    };
+    world.run("mira", into(secret())).await.unwrap();
+    let waiting = turn("two").await;
+    assert_eq!(waiting.state, LinkState::Stopped);
+    // Theo can change the file and manages the workspace, and still can't agree for Mira.
+    let ask = GetLink { link: link.clone() };
+    let seen = world.act("theo", &ask).await.unwrap();
+    assert_eq!((seen.state, seen.audience), (LinkState::Stopped, None));
+    assert_eq!(seen.holder, Some(id("mira")), "whom to ask");
+    let theirs = approve(waiting.audience.clone());
+    let refused = world.act("theo", &theirs).await.unwrap_err();
+    assert_eq!(refused.code, Code::Denied);
+    let told = world.question("mira", GetNotices {}).await.unwrap();
+    let access = told.iter().filter(|notice| notice.kind == "access");
+    assert_eq!(access.count(), 1, "{told:?}");
+    world.act("mira", &theirs).await.unwrap();
+    assert_eq!(turn("three").await.state, LinkState::Active);
+
+    // Vera comes into the channel.
+    world
+        .sql("INSERT INTO channel_members VALUES ('secret', 'vera', 1)")
+        .await;
+    let waiting = turn("four").await;
+    assert_eq!(waiting.state, LinkState::Stopped);
+    assert_eq!(world.read("vera", 1).await, pdf("three"));
+    world.act("mira", &approve(waiting.audience)).await.unwrap();
+    settle(&world).await;
+    assert_eq!(world.read("vera", 1).await, pdf("four"));
+
+    // The same channel is opened to the whole workspace. Those are other readers too.
+    world
+        .sql("UPDATE channels SET private = false WHERE id = 'secret'")
+        .await;
+    let waiting = turn("opened").await;
+    assert_eq!(waiting.state, LinkState::Stopped);
+    assert_eq!(world.read("mira", 1).await, pdf("four"));
+    world.act("mira", &approve(waiting.audience)).await.unwrap();
+    settle(&world).await;
+    assert_eq!(world.read("mira", 1).await, pdf("opened"));
+
+    // An open channel is open to all, also to who joins the workspace later.
+    world.run("mira", into(open_channel())).await.unwrap();
+    let waiting = turn("five").await;
+    assert_eq!(waiting.state, LinkState::Stopped);
+    world.act("mira", &approve(waiting.audience)).await.unwrap();
+    world
+        .sql("INSERT INTO members (user_id, owner, joined_at) VALUES ('stranger', false, 9)")
+        .await;
+    assert_eq!(turn("six").await.state, LinkState::Active);
+    world.server.close().await;
+}
+
+/// The versions that nobody has decided about yet, by the reason why they are missing.
+async fn undecided(world: &World, link: &Id, reason: &str) -> i64 {
+    let gaps = status(world, link).await.gaps;
+    let open = gaps
+        .iter()
+        .find(|gap| !gap.reviewed && gap.reason.starts_with(reason));
+    open.unwrap_or_else(|| panic!("no {reason} in {gaps:?}")).id
+}
+
+/// Each decision goes through the server: bytes for a version that couldn't be fetched, a loss
+/// that is accepted, and an upload of which nobody knows whether it arrived.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_decides_about_what_is_missing_or_in_doubt() {
+    let google = Google::start().await;
+    let Some((world, link)) = linked(&google).await else {
+        return;
+    };
+    let save = async |save: &str, text: &str| {
+        let head = world.open("mira", 1).await.unwrap().file.revision;
+        let saved = world.save_as("mira", 1, save, head, &pdf(text)).await;
+        saved.unwrap();
+        settle(&world).await;
+    };
+    // Somebody saves in Drive while the upload ends, and Drive doesn't let Aulora keep that.
+    let displaces = |text: &str| {
+        let raced = ("drive-file".to_owned(), pdf(text));
+        google.state().before_final.push_back(raced);
+        google.fault("PATCH", "/revisions/", Does::Fail(403, "synthetic"));
+    };
+    let decide = |step| Decide {
+        link: link.clone(),
+        step,
+    };
+
+    displaces("theirs");
+    save("a", "ours").await;
+    let gap = undecided(&world, &link, "G3").await;
+    let supply = async |text: &str| {
+        let upload = world.upload_own("mira", &pdf(text)).await;
+        decide(LinkStep::Supply { gap, upload })
+    };
+    let other = supply("something else").await;
+    assert_eq!(
+        world.act("mira", &other).await.unwrap_err().code,
+        Code::Invalid
+    );
+    let right = supply("theirs").await;
+    assert!(world.act("theo", &right).await.is_err(), "it isn't theirs");
+    world.act("mira", &right).await.unwrap();
+    // It waits beside the current one, as if it had been fetched.
+    let file = world.open("mira", 1).await.unwrap().file;
+    assert_eq!(file.conflicts, 1);
+    assert_eq!(world.read("mira", 1).await, pdf("ours"));
+
+    displaces("theirs again");
+    save("b", "ours again").await;
+    let gap = undecided(&world, &link, "G3").await;
+    let accepts = decide(LinkStep::Acknowledge { gap });
+    world.act("mira", &accepts).await.unwrap();
+    let gaps = status(&world, &link).await.gaps;
+    let lost = gaps.iter().filter(|gap| gap.reason.starts_with("G3"));
+    assert!(lost.clone().count() == 2 && lost.clone().all(|gap| gap.reviewed));
+
+    // The answer to an upload breaks off, so nothing goes on before somebody has looked.
+    google.fault("PUT", "/upload/", Does::Break);
+    save("c", "in doubt").await;
+    assert_eq!(status(&world, &link).await.state, LinkState::Stopped);
+    let gap = undecided(&world, &link, "G8").await;
+    let accepts = decide(LinkStep::Acknowledge { gap });
+    let refused = world.act("mira", &accepts).await.unwrap_err();
+    assert_eq!(refused.code, Code::Invalid, "that isn't a loss");
+    let looked = decide(LinkStep::Review { gap });
+    world.act("mira", &looked).await.unwrap();
+    settle(&world).await;
+    assert_eq!(status(&world, &link).await.state, LinkState::Active);
+    assert_eq!(google.head("drive-file"), pdf("in doubt"));
+    assert_eq!(world.read("mira", 1).await, pdf("in doubt"));
+    world.server.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn drive_s_jobs_run_among_the_server_s() {
     let google = Google::start().await;
@@ -260,6 +455,21 @@ async fn drive_s_jobs_run_among_the_server_s() {
             .iter()
             .any(|n| n.kind == "conflict" && n.file == file(1))
     );
+    // The same entry is on the list "For you", until they can't read the file any more.
+    let conflict = notices.iter().find(|n| n.kind == "conflict").unwrap();
+    let listed = async || {
+        let all = world.question("mira", GetForYou {}).await.unwrap().entries;
+        let mut all = all.into_iter().filter(|one| one.kind == NoticeKind::File);
+        all.find(|one| Some(&one.subject) == conflict.entry.as_ref())
+    };
+    let entry = listed().await.expect("it waits for them");
+    assert_eq!((entry.deed, entry.seen), (Deed::Told, false));
+    let deleted = "UPDATE file_details SET deleted_at = 1";
+    let back = "UPDATE file_details SET deleted_at = NULL";
+    world.sql(deleted).await;
+    assert_eq!(listed().await, None);
+    world.sql(back).await;
+    assert!(listed().await.is_some());
     let news =
         "SELECT count(*) FROM stream_events WHERE stream = 'user:mira' AND kind = 'file_notice'";
     assert!(world.count(news).await > 0);

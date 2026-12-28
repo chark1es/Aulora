@@ -193,7 +193,9 @@ pub(super) async fn accepts(
         .map(drop)
 }
 
-/// Sets everybody but the owner, who always stays an editor.
+/// Sets everybody but the owner, who always stays an editor. Somebody who has left the workspace
+/// may stay on the list, as on a board: they have nothing from it, and otherwise nobody could take
+/// anything away from anybody any more.
 pub(super) async fn set_people(
     db: &mut PgConnection,
     file: &str,
@@ -209,14 +211,17 @@ pub(super) async fn set_people(
             "A file can be shared with up to 200 people, each named once.",
         ));
     }
-    let known: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM members m JOIN users u ON u.id = m.user_id
-         WHERE m.user_id = ANY($1) AND u.disabled_at IS NULL",
+    let unknown: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM unnest($2::text[]) AS new (id)
+            WHERE id NOT IN (SELECT user_id FROM file_people WHERE file_id = $1)
+            AND id NOT IN (SELECT m.user_id FROM members m JOIN users u ON u.id = m.user_id
+                WHERE u.disabled_at IS NULL))",
     )
+    .bind(file)
     .bind(&names)
     .fetch_one(&mut *db)
     .await?;
-    if known != names.len() as i64 {
+    if unknown {
         return Err(Error::invalid("One of these people isn't a member."));
     }
     sqlx::query("DELETE FROM file_people WHERE file_id = $1")
@@ -234,6 +239,16 @@ pub(super) async fn set_people(
         .execute(db)
         .await?;
     Ok(())
+}
+
+/// Who of the readers of a file isn't in the workspace any more.
+pub(super) async fn left(db: &mut PgConnection, file: &str) -> Result<Vec<String>> {
+    let left = sqlx::query_scalar(
+        "SELECT user_id FROM file_people WHERE file_id = $1 AND user_id NOT IN
+            (SELECT m.user_id FROM members m JOIN users u ON u.id = m.user_id
+                WHERE u.disabled_at IS NULL)",
+    );
+    Ok(left.bind(file).fetch_all(db).await?)
 }
 
 pub(super) async fn people(db: &mut PgConnection, file: &str) -> Result<Vec<Person>> {

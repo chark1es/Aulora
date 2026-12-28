@@ -1,6 +1,7 @@
 //! The delegates that iOS talks to, and the window with everything that is open in it.
 use std::cell::RefCell;
 
+use aulora_screens::calling::Ringing;
 use aulora_screens::view::{Action, Open, Typed, View};
 use aulora_ui_uikit::callback::action;
 use aulora_ui_uikit::deck::{Deck, Stack};
@@ -12,16 +13,20 @@ use objc2_foundation::{NSArray, NSData, NSError, NSPoint, NSRect, NSSet, NSSize,
 use objc2_ui_kit::{
     NSLayoutConstraint, NSObjectUIAccessibility, UIApplication, UIApplicationDelegate, UIButton,
     UIButtonConfiguration, UIOpenURLContext, UIPopoverArrowDirection, UIResponder, UIScene,
-    UISceneConnectionOptions, UISceneDelegate, UISceneSession, UIView, UIViewController, UIWindow,
-    UIWindowScene, UIWindowSceneDelegate,
+    UISceneActivationState, UISceneConnectionOptions, UISceneDelegate, UISceneSession, UIView,
+    UIViewAutoresizing, UIViewController, UIWindow, UIWindowScene, UIWindowSceneDelegate,
 };
 
 use crate::app;
 use crate::call::CallScreen;
 use crate::form::Form;
+use crate::gate::{self, Guarded};
 use crate::notices;
+use crate::ring::Card;
 use crate::screen::{self, Place};
+use crate::sound::Bell;
 use crate::talk::Talk;
+use crate::touches;
 
 define_class!(
     // SAFETY: UIResponder has no subclassing requirements, and no Drop here.
@@ -64,7 +69,12 @@ define_class!(
         fn connect(&self, scene: &UIScene, _: &UISceneSession, how: &UISceneConnectionOptions) {
             if let Some(scene) = scene.downcast_ref::<UIWindowScene>() {
                 let mtm = self.mtm();
-                app::start(mtm).connect(scene, mtm);
+                let app = app::start(mtm);
+                app.connect(scene, mtm);
+                // iOS can start it without showing it, and takes its picture then too.
+                if scene.activationState() == UISceneActivationState::Background {
+                    app.hides_in_background();
+                }
                 // A link that started the app comes only here. Apple says that this is never
                 // null, and without a link it is. The binding believes Apple, and ends the app.
                 // SAFETY: the property's own type, with room for null.
@@ -88,10 +98,29 @@ define_class!(
             }
         }
 
+        /// Before the first frame that somebody sees.
         #[unsafe(method(sceneWillEnterForeground:))]
         fn comes(&self, _: &UIScene) {
             if let Some(app) = app::running() {
+                app.hides(false);
                 app.shown(true);
+            }
+        }
+
+        /// Also after the app was never away, such as when the app switcher only opened.
+        #[unsafe(method(sceneDidBecomeActive:))]
+        fn is_in_front(&self, _: &UIScene) {
+            if let Some(app) = app::running() {
+                app.hides(false);
+            }
+        }
+
+        /// The app switcher shows the window itself for as long as it isn't closed, and only later
+        /// a picture of it. iOS doesn't say what has come: it can be a question of the system too.
+        #[unsafe(method(sceneWillResignActive:))]
+        fn is_left(&self, _: &UIScene) {
+            if let Some(app) = app::running() {
+                app.hides(true);
             }
         }
 
@@ -99,6 +128,8 @@ define_class!(
         fn goes(&self, _: &UIScene) {
             if let Some(app) = app::running() {
                 app.shown(false);
+                // Last, because iOS takes its picture after this.
+                app.hides_in_background();
             }
         }
     }
@@ -131,12 +162,17 @@ pub struct Window {
     deck: Retained<Deck>,
     /// What the line above everything says, with the account of its call.
     line: RefCell<Option<(u64, String)>>,
+    /// The call that rings, over everything, and its sound.
+    card: RefCell<Option<Card>>,
+    bell: RefCell<Option<Bell>>,
+    /// Lies over everything but that card while the app hides itself.
+    shade: RefCell<Option<Retained<UIView>>>,
 }
 
 impl Window {
     pub fn new(scene: &UIWindowScene, mtm: MainThreadMarker) -> Self {
         let deck = Deck::new(mtm);
-        let window = UIWindow::initWithWindowScene(mtm.alloc(), scene);
+        let window: Retained<UIWindow> = Retained::into_super(Guarded::new(scene, mtm));
         window.setBackgroundColor(Some(&color(|p| p.bg)));
         // SAFETY: any color is a valid tint.
         unsafe { window.setTintColor(Some(&color(|p| p.accent))) };
@@ -146,6 +182,37 @@ impl Window {
             window,
             deck,
             line: RefCell::new(None),
+            card: RefCell::new(None),
+            bell: RefCell::new(None),
+            shade: RefCell::new(None),
+        }
+    }
+
+    /// Covers everything in the window, except for a call that rings. It is no screen of the deck,
+    /// so whatever is open stays open.
+    pub fn cover(&self) {
+        let old = self.shade.borrow().clone();
+        let shade = old.unwrap_or_else(|| {
+            let shade = UIView::new(self.deck.mtm());
+            shade.setBackgroundColor(Some(&color(|p| p.bg)));
+            shade.setFrame(self.window.bounds());
+            shade.setAutoresizingMask(
+                UIViewAutoresizing::FlexibleWidth | UIViewAutoresizing::FlexibleHeight,
+            );
+            self.window.addSubview(&shade);
+            shade
+        });
+        // A sheet can have come since.
+        self.window.bringSubviewToFront(&shade);
+        self.shade.replace(Some(shade));
+        if let Some(card) = &*self.card.borrow() {
+            card.paint();
+        }
+    }
+
+    pub fn uncover(&self) {
+        if let Some(shade) = self.shade.take() {
+            shade.removeFromSuperview();
         }
     }
 
@@ -160,6 +227,7 @@ impl Window {
             workspaces,
             stack,
         } = open;
+        let before = self.top();
         let mut front = WORKSPACES;
         self.fill(WORKSPACES, &[workspaces]);
         if let Some((account, screens)) = &stack {
@@ -178,6 +246,15 @@ impl Window {
             COVER => covered,
             account => is_there(account),
         });
+        let is_other = |(before, now): (Retained<UIViewController>, Retained<_>)| before != now;
+        if before.zip(self.top()).is_some_and(is_other) {
+            gate::changed();
+        }
+    }
+
+    /// The screen that somebody sees.
+    fn top(&self) -> Option<Retained<UIViewController>> {
+        self.deck.front()?.screens().pop()
     }
 
     /// Makes one stack show `views`, from the bottom up, and keeps every screen that is
@@ -234,6 +311,7 @@ impl Window {
         if *self.line.borrow() == line {
             return;
         }
+        touches::everything_moves();
         self.line.replace(line.clone());
         let mtm = self.deck.mtm();
         let bar = line.map(|(account, words)| {
@@ -268,10 +346,35 @@ impl Window {
         self.deck.set_bar(bar.as_deref());
     }
 
-    /// Whether the call's own screen is in front.
-    pub fn shows_call(&self) -> bool {
-        let top = self.deck.front().and_then(|stack| stack.screens().pop());
-        top.is_some_and(|top| top.downcast_ref::<CallScreen>().is_some())
+    /// Shows the call that rings over everything else, or takes it away.
+    pub fn show_ringing(&self, ringing: Option<&Ringing>) {
+        let is_loud = ringing.is_some_and(|ringing| ringing.makes_sound);
+        if is_loud != self.bell.borrow().is_some() {
+            // The old one ends first.
+            drop(self.bell.take());
+            self.bell.replace(is_loud.then(Bell::ring));
+        }
+        gate::rings(ringing.map(|ringing| (ringing.account, ringing.call.clone())));
+        let old = self.card.take();
+        let card = match (old, ringing) {
+            (Some(old), Some(ringing)) if old.shows(ringing) => {
+                old.paint();
+                Some(old)
+            }
+            (old, ringing) => {
+                if let Some(old) = old {
+                    old.close();
+                }
+                ringing.map(|ringing| Card::new(ringing, &self.window))
+            }
+        };
+        self.card.replace(card);
+    }
+
+    /// The call's own screen, if it is in front.
+    pub fn call(&self) -> Option<Retained<CallScreen>> {
+        let top = self.deck.front()?.screens().pop()?;
+        top.downcast::<CallScreen>().ok()
     }
 
     /// Shows a sheet that iOS has made over everything else.

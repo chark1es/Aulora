@@ -4,7 +4,7 @@ use crate::{
     desk::{Desk, Trouble, can_share, on_change},
     text,
 };
-use aulora_client_calls::{Link, Notice, Session, Target};
+use aulora_client_calls::{Link, Notice, Session, Target, UNRUNG};
 use aulora_web_shell::Route;
 use aulora_web_ui::Show;
 use leptos::{html::Button, prelude::*};
@@ -180,6 +180,9 @@ fn present(desk: Desk) -> AnyView {
         }}
         {move || desk.picture.get().map(|trouble| unseen(desk, trouble))}
         <div role="status">
+            <Show when=move || is(|session| session.call().is_some_and(|call| call.unrung))>
+                <p class="notice">{UNRUNG}</p>
+            </Show>
             // Said once and not every second.
             <Show when=move || alone().is_some()>
                 <p class="notice">

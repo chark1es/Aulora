@@ -33,10 +33,12 @@ use crate::{
     people,
     rows::List,
     sections::Fits,
-    signing_out, state,
-    view::{Action, Button, Face, Kind, Row, Shape, Spot, Typed, View},
+    services, signing_out, state,
+    view::{Action, Button, Face, Kind, Row, Shape, Sign, Spot, Typed, View},
     with_switch,
 };
+
+pub(crate) const HIDING: &str = "Hide Aulora in the app switcher";
 
 /// What can be open on top of the first screen of the account.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,6 +118,8 @@ pub enum Act {
     Wish(Wish),
     CopyLog,
     ClearLog,
+    /// Whether the phone's app switcher shows nothing of the app, for every account.
+    Hide(bool),
 }
 
 /// Whether the server has said what is on this page, so that nobody writes over something
@@ -141,6 +145,12 @@ pub(crate) fn is_known(settings: &Settings, account: &Account, page: &Page) -> b
 pub(crate) enum Loss {
     /// Something is written or on its way, and the server doesn't have it.
     Messages,
+    /// The same for something on a board.
+    Boards,
+    /// The same for the text of a note.
+    Notes,
+    /// Files, new versions or names that Drive doesn't have yet.
+    Files,
     /// Something isn't saved, or nobody knows yet whether there is anything.
     Perhaps,
     Nothing,
@@ -151,6 +161,11 @@ impl Loss {
     pub fn before(self, words: &str) -> String {
         match self {
             Self::Messages => format!("Unsent messages will be lost. {words}"),
+            Self::Boards => {
+                format!("Changes to boards that aren’t saved yet will be lost. {words}")
+            }
+            Self::Notes => format!("Changes to notes that aren’t saved yet will be lost. {words}"),
+            Self::Files => format!("Files that aren’t in Drive yet will be lost. {words}"),
             Self::Perhaps => {
                 format!("Whatever you haven’t sent or saved yet will be lost. {words}")
             }
@@ -170,6 +185,8 @@ struct Seen<'a> {
     loss: Loss,
     authority: &'static str,
     several: bool,
+    /// Nothing of the app shows in the app switcher.
+    hides: bool,
     now: Now,
 }
 
@@ -309,7 +326,21 @@ impl<'a> Seen<'a> {
             self.open(Pane::Devices),
             "Open",
         );
+        list.tap(
+            "connections",
+            "Connected accounts",
+            "GitHub, Google Calendar and Google Drive",
+            services::open_connections(number),
+            "Open",
+        );
         list.heading("This phone");
+        list.tap(
+            "tuning",
+            "Voice and video",
+            "How you join calls",
+            Action::OpenTuning(number),
+            "Open",
+        );
         if self.told.settings.is_some() {
             let detail = Self::notices_detail(&self.told);
             let open = self.open(Pane::Notices);
@@ -317,6 +348,11 @@ impl<'a> Seen<'a> {
         }
         let detail = "Follows this phone’s light or dark mode and its text size";
         list.row("look", "Appearance", detail);
+        let detail = "Nobody sees there what you have open";
+        let turn = self.act(Act::Hide(!self.hides));
+        let row = list.tap("hiding", HIDING, detail, turn, "Change");
+        row.check = Some(self.hides);
+        row.sign = Sign::Switch;
         let detail = match self.log.len() {
             0 => "Nothing went wrong so far".to_owned(),
             1 => "1 entry".to_owned(),
@@ -483,6 +519,7 @@ impl Client {
                 loss: self.loss(account, settings),
                 authority: self.authority,
                 several: self.accounts.all().len() > 1,
+                hides: self.hides_itself(),
                 now: self.now,
             };
             seen.view(&mut numbers, pane)
@@ -495,25 +532,60 @@ impl Client {
     }
 
     /// Looks everywhere for something that the server doesn't have: in the conversations that
-    /// are open, among the files on their way into a message, and in what the store has said.
+    /// are open, among the files on their way into a message or to Drive, on every board, in every
+    /// note, and in what the store has said. It names one kind only if there is no other.
     fn loss(&self, own: &Account, settings: &Settings) -> Loss {
         let account = own.number;
         let talks = self.rooms.talks(account);
-        let writes = talks.is_some_and(|talks| {
-            let waits = !talks.unsent().is_empty() || !talks.posted().is_empty();
-            waits || talks.written().next().is_some()
-        });
+        let writes = talks
+            .is_some_and(|talks| !talks.unsent().is_empty() || talks.written().next().is_some());
+        // Two parts use the outbox of messages for something else: comments on GitHub and
+        // changes of events go through it, and what is for a board.
+        let services = self.sections.services.of(account);
+        let letters = services.map_or(&[][..], |desk| desk.services.letters());
+        let posted = talks.map_or(&[][..], |talks| talks.posted());
+        let comments = posted
+            .iter()
+            .filter(|one| letters.iter().any(|own| own.op == one.id));
+        let comments = comments.count();
+        let posts = posted.len() > comments;
+        let comments = comments > 0;
+        let on_boards = match self.sections.board.has_unsaved(account) {
+            Some(false) if posts => Some(true),
+            other => other,
+        };
         let mut files = self.coming.fetched.keys().chain(self.coming.asking.keys());
         let has_words = self.sections.setting.has_unsent_words(account);
         // A long list comes in pages, and none is kept on the phone. A channel that is missing
         // can have something too.
         let has_none = has_words == Some(false) && own.lists.has_all_channels();
-        if writes || files.any(|(number, _)| *number == account) || has_words == Some(true) {
-            Loss::Messages
-        } else if !has_none || !settings.changed_pages().is_empty() {
-            Loss::Perhaps
-        } else {
-            Loss::Nothing
+        let has_messages =
+            writes || files.any(|(number, _)| *number == account) || has_words == Some(true);
+        // What somebody wrote where they can't be any more waits for them to copy it, and is
+        // nowhere else.
+        let mut rescued = self.rescued.iter();
+        let has_others = !settings.changed_pages().is_empty()
+            || self.sections.people.has_words(account)
+            || self.sections.services.has_words(account) != Some(false)
+            || comments
+            || rescued.any(|(number, _)| *number == account);
+        let kinds = [
+            (Some(has_messages), Loss::Messages),
+            (on_boards, Loss::Boards),
+            (self.sections.notes.has_unsaved(account), Loss::Notes),
+            (self.sections.drive.has_unsaved(account), Loss::Files),
+        ];
+        let is_unsure = kinds.iter().any(|(has, _)| has.is_none());
+        let found = kinds.into_iter().filter(|(has, _)| *has == Some(true));
+        let found: Vec<Loss> = found.map(|(_, loss)| loss).collect();
+        match found[..] {
+            // Several kinds, or nobody knows yet.
+            _ if has_others || is_unsure => Loss::Perhaps,
+            // What is found counts, whatever is still missing.
+            [Loss::Messages] => Loss::Messages,
+            [only] if has_none => only,
+            [] if has_none => Loss::Nothing,
+            _ => Loss::Perhaps,
         }
     }
 
@@ -607,11 +679,10 @@ impl Client {
                     settings.change(accounts, &Page::Devices, RevokeDevice { device }, now)
                 })
             }
-            Act::Delete => {
-                let desks = &mut self.sections.setting;
-                let outcome = desks.delete_account(&mut self.accounts, account, now);
-                self.take(outcome)
-            }
+            // `aulora-account` knows it when it sees it, and the account leaves with everything.
+            Act::Delete => self.with_settings(account, now, |settings, accounts, now| {
+                settings.change(accounts, &security, DeleteAccount {}, now)
+            }),
             Act::Turn(turn) => self.turn_notices(*turn, now),
             Act::Wish(wish) => self.choose_notices(account, &(*wish).into(), now),
             Act::CopyLog => {
@@ -620,6 +691,10 @@ impl Client {
             }
             Act::ClearLog => {
                 self.log.clear();
+                vec![]
+            }
+            Act::Hide(on) => {
+                self.hide_itself(*on);
                 vec![]
             }
         }

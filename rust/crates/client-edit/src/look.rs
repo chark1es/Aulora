@@ -1,18 +1,21 @@
 //! What a file holds, as lines and tables that can be drawn, and what a change on screen is for
 //! the server. Nothing here draws.
 
-use std::ops::Range;
+use std::{
+    borrow::Cow,
+    collections::{BTreeSet, HashMap},
+    ops::Range,
+};
 
-use crate::format::{Marks, of_cell, of_paragraph, of_text};
+use crate::{
+    format::{Marks, of_cell, of_paragraph, of_text},
+    grid::Area,
+};
 
 use aulora_api::documents::{
     Block, CellContent, CellResult, Content, Edits, GridEdit, ListKind, Paragraph, SheetEdit,
     SlideEdit, TextEdit, Word, WordEdit,
 };
-
-/// More rows and columns of a sheet than these aren't drawn.
-pub const MOST_ROWS: usize = 20_000;
-pub const MOST_COLUMNS: usize = 200;
 
 /// Where a line is, in the words of an edit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -159,10 +162,67 @@ fn block_lines(
 #[derive(Clone, Debug, PartialEq)]
 pub struct Table {
     pub name: String,
+    /// So many of both reach to its last filled cell.
+    pub rows: usize,
     pub columns: usize,
-    pub rows: Vec<Vec<TableCell>>,
-    /// Not all of it is drawn.
-    pub cut: bool,
+    /// Those that are filled or look in some way. A large sheet can be almost empty.
+    cells: HashMap<(usize, usize), TableCell>,
+    /// What stands in all others of a CSV file, which can have millions of them.
+    texts: Texts,
+}
+
+/// The texts of many cells one behind the other, since each of them alone would need far more
+/// memory than its few letters.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Texts {
+    all: String,
+    /// Where each cell ends in it.
+    ends: Vec<usize>,
+    /// How many cells there are up to the end of each row.
+    rows: Vec<usize>,
+}
+
+impl Texts {
+    fn add(&mut self, row: &[String]) {
+        for text in row {
+            self.all.push_str(text);
+            self.ends.push(self.all.len());
+        }
+        self.rows.push(self.ends.len());
+    }
+
+    fn get(&self, row: usize, column: usize) -> Option<&str> {
+        let before = |at: usize| at.checked_sub(1);
+        let first = before(row).map_or(Some(0), |row| self.rows.get(row).copied())?;
+        let own = first + column;
+        if own >= *self.rows.get(row)? {
+            return None;
+        }
+        let from = before(own).map_or(0, |own| self.ends[own]);
+        Some(&self.all[from..self.ends[own]])
+    }
+
+    fn each(&self) -> impl Iterator<Item = ((usize, usize), &str)> {
+        let row = move |row: usize| {
+            let first = row.checked_sub(1).map_or(0, |before| self.rows[before]);
+            (first..self.rows[row]).map(move |own| {
+                let from = own.checked_sub(1).map_or(0, |before| self.ends[before]);
+                ((row, own - first), &self.all[from..self.ends[own]])
+            })
+        };
+        (0..self.rows.len()).flat_map(row)
+    }
+
+    /// The rows in which anything stands.
+    fn filled(&self) -> impl Iterator<Item = usize> {
+        let end = |cells: usize| cells.checked_sub(1).map_or(0, |last| self.ends[last]);
+        let mut before = 0;
+        let rows = self.rows.iter().enumerate();
+        rows.filter_map(move |(row, cells)| {
+            let from = std::mem::replace(&mut before, end(*cells));
+            (before > from).then_some(row)
+        })
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -250,21 +310,12 @@ pub fn tables(content: &Content) -> Vec<Table> {
             let sheets = book.sheets.iter().enumerate();
             let shown = sheets.filter(|(_, sheet)| sheet.cells && !sheet.hidden);
             let table = |(at, sheet): (usize, &aulora_api::documents::Sheet)| {
-                let mut table = Table {
-                    name: sheet.name.clone(),
-                    columns: 0,
-                    rows: vec![],
-                    cut: false,
-                };
+                let mut table = Table::new(sheet.name.clone());
                 let cells = book.cells.iter().filter(|cells| cells.sheet == at);
                 for own in cells.flat_map(|cells| &cells.cells) {
                     let Some((row, column)) = place(&own.at) else {
                         continue;
                     };
-                    if row >= MOST_ROWS || column >= MOST_COLUMNS {
-                        table.cut = true;
-                        continue;
-                    }
                     let format = book.formats.get(own.format as usize);
                     let cell = TableCell {
                         marks: of_cell(format),
@@ -277,22 +328,12 @@ pub fn tables(content: &Content) -> Vec<Table> {
             shown.map(table).collect()
         }
         Content::Grid(grid) => {
-            let mut table = Table {
-                name: String::new(),
-                columns: 0,
-                rows: vec![],
-                cut: grid.rows.len() > MOST_ROWS,
-            };
-            for (row, cells) in grid.rows.iter().take(MOST_ROWS).enumerate() {
-                table.cut |= cells.len() > MOST_COLUMNS;
-                for (column, text) in cells.iter().take(MOST_COLUMNS).enumerate() {
-                    let cell = TableCell {
-                        shown: text.clone(),
-                        typed: text.clone(),
-                        ..TableCell::default()
-                    };
-                    table.put(row, column, cell);
-                }
+            let mut table = Table::new(String::new());
+            // One without any cells is a row all the same.
+            table.rows = grid.rows.len();
+            table.columns = grid.rows.iter().map(Vec::len).max().unwrap_or(0);
+            for row in &grid.rows {
+                table.texts.add(row);
             }
             vec![table]
         }
@@ -301,20 +342,68 @@ pub fn tables(content: &Content) -> Vec<Table> {
 }
 
 impl Table {
-    pub fn put(&mut self, row: usize, column: usize, cell: TableCell) {
-        if self.rows.len() <= row {
-            self.rows.resize_with(row + 1, Vec::new);
+    pub fn new(name: String) -> Self {
+        Self {
+            name,
+            rows: 0,
+            columns: 0,
+            cells: HashMap::new(),
+            texts: Texts::default(),
         }
-        let cells = &mut self.rows[row];
-        if cells.len() <= column {
-            cells.resize_with(column + 1, TableCell::default);
-        }
-        cells[column] = cell;
-        self.columns = self.columns.max(column + 1);
     }
 
-    pub fn get(&self, row: usize, column: usize) -> Option<&TableCell> {
-        self.rows.get(row)?.get(column)
+    pub fn put(&mut self, row: usize, column: usize, cell: TableCell) {
+        // A sheet can be coloured down to its last row. It doesn't get longer by that.
+        if cell.holds != Some(CellContent::Empty) {
+            self.rows = self.rows.max(row + 1);
+            self.columns = self.columns.max(column + 1);
+        }
+        self.cells.insert((row, column), cell);
+    }
+
+    /// Takes over the cells of this area that aren't in the part that came last.
+    pub fn keep(&mut self, old: &Self, area: &Area, new: &Area) {
+        for row in area.rows.clone() {
+            for column in area
+                .columns
+                .clone()
+                .filter(|&column| !new.has((row, column)))
+            {
+                if let Some(cell) = old.cells.get(&(row, column)) {
+                    self.cells.insert((row, column), cell.clone());
+                }
+            }
+        }
+    }
+
+    /// Each cell that shows something, with its row and column, in no order.
+    pub fn shown(&self) -> impl Iterator<Item = ((usize, usize), &str)> {
+        let cells = self.cells.iter();
+        let cells = cells.map(|(at, cell)| (*at, cell.shown.as_str()));
+        let texts = self.texts.each();
+        let texts = texts.filter(move |(at, _)| !self.cells.contains_key(at));
+        cells.chain(texts).filter(|(_, text)| !text.is_empty())
+    }
+
+    /// The first `most` rows that show anything, in order. Only what is there is looked at: a sheet
+    /// can have a million rows with one cell in the last of them.
+    pub fn filled(&self, most: usize) -> Vec<usize> {
+        let cells = self.cells.iter().filter(|(_, cell)| !cell.shown.is_empty());
+        let mut rows: BTreeSet<usize> = cells.map(|((row, _), _)| *row).collect();
+        rows.extend(self.texts.filled().take(most));
+        rows.into_iter().take(most).collect()
+    }
+
+    pub fn get(&self, row: usize, column: usize) -> Option<Cow<'_, TableCell>> {
+        if let Some(cell) = self.cells.get(&(row, column)) {
+            return Some(Cow::Borrowed(cell));
+        }
+        let text = self.texts.get(row, column)?;
+        Some(Cow::Owned(TableCell {
+            shown: text.to_owned(),
+            typed: text.to_owned(),
+            ..TableCell::default()
+        }))
     }
 }
 
@@ -356,6 +445,7 @@ pub fn cell_change(
     new: &str,
 ) -> Option<Edits> {
     let old = table.get(row, column);
+    let old = old.as_deref();
     let typed = old.map(|cell| cell.typed.as_str()).unwrap_or_default();
     if typed == new || old.is_some_and(|cell| cell.locked) {
         return None;
@@ -410,6 +500,69 @@ pub fn text_change(old: &str, new: &str) -> Option<Edits> {
         seen: old[range].to_owned(),
         new: typed.to_owned(),
     }]))
+}
+
+/// A text as a field shows it: every line break is one `\n`, however the file writes it.
+pub fn with_plain_breaks(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+/// How the line that `at` is in ends, or else the one before it. The server has the same rule for
+/// a break that somebody types.
+fn break_at(text: &str, at: usize) -> &'static str {
+    const BREAKS: [char; 2] = ['\r', '\n'];
+    let after = text[at..].find(BREAKS).map(|next| at + next);
+    let found = after.or_else(|| {
+        let last = text[..at].rfind(BREAKS)?;
+        Some(last - usize::from(text[..=last].ends_with("\r\n")))
+    });
+    match found.map(|found| &text[found..]) {
+        Some(rest) if rest.starts_with("\r\n") => "\r\n",
+        Some(rest) if rest.starts_with('\r') => "\r",
+        _ => "\n",
+    }
+}
+
+/// Where a place of the text with plain breaks is in the text itself.
+fn place_of(text: &str, plain: usize) -> usize {
+    let bytes = text.as_bytes();
+    let mut at = 0;
+    for _ in 0..plain {
+        at += if bytes[at..].starts_with(b"\r\n") {
+            2
+        } else {
+            1
+        };
+    }
+    at
+}
+
+/// The step that somebody has typed, and the text after it. `text` is what the server has with all
+/// steps until now, and `shown` what stands in the field, which knows only one kind of break.
+/// Nothing if both say the same.
+///
+/// The step has to be in the server's own words. If it had a `\n` where the server puts `\r\n`,
+/// all that is typed behind it would land in the wrong place.
+pub fn typed_change(text: &str, shown: &str) -> Result<Option<(Edits, String)>, &'static str> {
+    let old = with_plain_breaks(text);
+    let Some((range, typed)) = differ(&old, shown) else {
+        return Ok(None);
+    };
+    let (start, end) = (place_of(text, range.start), place_of(text, range.end));
+    let new = typed.replace('\n', break_at(text, start));
+    let after = [&text[..start], &new, &text[end..]].concat();
+    if with_plain_breaks(&after) != shown {
+        return Err(
+            "Two different line breaks would become one there. Change the line as a whole.",
+        );
+    }
+    let edit = TextEdit {
+        start,
+        end,
+        seen: text[start..end].to_owned(),
+        new,
+    };
+    Ok(Some((Edits::Text(vec![edit]), after)))
 }
 
 /// A text with these steps in it, such as those that weren't saved before a restart. Nothing if
@@ -473,6 +626,22 @@ mod tests {
             align: None,
             list: None,
         }
+    }
+
+    #[test]
+    fn only_rows_that_show_something_are_filled() {
+        let row = |cells: &[&str]| cells.iter().map(|&own| own.to_owned()).collect();
+        let rows = vec![row(&["", ""]), row(&["", "a"]), row(&[]), row(&["b"])];
+        let grid = Content::Grid(aulora_api::documents::Grid { rows });
+        let table = &mut tables(&grid)[0];
+        assert_eq!(table.filled(9), [1, 3]);
+        assert_eq!(table.filled(1), [1]);
+        let cell = TableCell {
+            shown: "c".into(),
+            ..TableCell::default()
+        };
+        table.put(900_000, 3, cell);
+        assert_eq!(table.filled(9), [1, 3, 900_000]);
     }
 
     #[test]
@@ -574,17 +743,76 @@ mod tests {
     }
 
     #[test]
+    fn a_large_sheet_is_here_to_its_last_cell() {
+        let cell = |at: &str, holds| Cell {
+            at: at.into(),
+            holds,
+            result: None,
+            format: 0,
+        };
+        let sheet = Sheet {
+            name: "Tides".into(),
+            hidden: false,
+            cells: true,
+            columns: vec![],
+            rows: vec![],
+            merged: vec![],
+            frozen: (0, 0),
+        };
+        let cells = vec![
+            cell("A1", CellContent::Number(1.)),
+            cell("XEZ900000", CellContent::Text("last".into())),
+            // Only coloured.
+            cell("XFD1048576", CellContent::Empty),
+        ];
+        let book = Content::Workbook(Workbook {
+            sheets: vec![sheet],
+            formats: vec![],
+            cells: vec![Cells { sheet: 0, cells }],
+        });
+        let table = tables(&book).remove(0);
+        assert_eq!((table.rows, table.columns), (900_000, 16_380));
+        assert_eq!(table.get(899_999, 16_379).unwrap().shown, "last");
+        assert_eq!(table.get(5, 5), None);
+    }
+
+    #[test]
     fn a_table_of_text_stays_text() {
         let grid = Content::Grid(Grid {
-            rows: vec![vec!["=1+1".into(), "b".into()], vec!["c".into()]],
+            rows: vec![
+                vec!["=1+1".into(), "b".into()],
+                vec![],
+                vec!["".into(), "ç".into()],
+                vec!["c".into()],
+            ],
         });
-        let table = tables(&grid).remove(0);
-        assert_eq!((table.columns, table.rows.len()), (2, 2));
-        assert_eq!(table.get(0, 0).unwrap().shown, "=1+1");
+        let mut table = tables(&grid).remove(0);
+        assert_eq!((table.columns, table.rows), (2, 4));
+        let shown = |table: &Table, row, column| table.get(row, column).map(|it| it.shown.clone());
+        for (row, column, text) in [
+            (0, 0, "=1+1"),
+            (0, 1, "b"),
+            (2, 0, ""),
+            (2, 1, "ç"),
+            (3, 0, "c"),
+        ] {
+            assert_eq!(shown(&table, row, column).as_deref(), Some(text));
+        }
+        for (row, column) in [(0, 2), (1, 0), (3, 1), (4, 0)] {
+            assert_eq!(shown(&table, row, column), None);
+        }
         let edit = cell_change(&grid, &table, (0, 1), "x");
         assert!(matches!(edit, Some(Edits::Grid(_))));
         // There is no cell there, and the server would refuse to set one.
-        assert_eq!(cell_change(&grid, &table, (1, 1), "x"), None);
+        assert_eq!(cell_change(&grid, &table, (3, 1), "x"), None);
+        // What somebody has typed stands over what the file had.
+        let new = TableCell {
+            shown: "x".into(),
+            ..TableCell::default()
+        };
+        table.put(0, 1, new);
+        assert_eq!(shown(&table, 0, 1).as_deref(), Some("x"));
+        assert_eq!(shown(&table, 0, 0).as_deref(), Some("=1+1"));
     }
 
     #[test]
@@ -617,6 +845,43 @@ mod tests {
         assert_eq!(with_steps("one", &edits).as_deref(), Some("öne"));
         // Somebody else has changed it since.
         assert_eq!(with_steps("two", &edits), None);
+    }
+
+    #[test]
+    fn what_is_typed_has_the_line_breaks_of_the_file() {
+        let step = |text: &str, shown: &str| {
+            let (edits, after) = typed_change(text, shown).unwrap().unwrap();
+            let Edits::Text(mut steps) = edits else {
+                panic!("not a text");
+            };
+            let own = steps.remove(0);
+            assert_eq!(
+                with_steps(text, &Edits::Text(vec![own.clone()])).unwrap(),
+                after
+            );
+            assert_eq!(with_plain_breaks(&after), shown);
+            ((own.start, own.end, own.seen, own.new), after)
+        };
+        // Enter in the second line, a letter behind it, and one in the line after that.
+        let (own, text) = step("one\r\ntwo\r\nthree\r\n", "one\ntw\no\nthree\n");
+        assert_eq!(own, (7, 7, String::new(), "\r\n".into()));
+        let (own, text) = step(&text, "one\ntw\nxo\nthree\n");
+        assert_eq!(own, (9, 9, String::new(), "x".into()));
+        let (own, text) = step(&text, "one\ntw\nxo\nthree!\n");
+        assert_eq!(
+            (own.0, text.as_str()),
+            (18, "one\r\ntw\r\nxo\r\nthree!\r\n")
+        );
+        // Two lines become one again.
+        let (own, _) = step(&text, "one\ntwxo\nthree!\n");
+        assert_eq!(own, (7, 9, "\r\n".into(), String::new()));
+        // Every line keeps its own break, and one without any gets the one before.
+        assert_eq!(step("a\nb\r\nc\n", "a\nb1\n2\nc\n").1, "a\nb1\r\n2\r\nc\n");
+        assert_eq!(step("a\rb", "a\nb\nc").1, "a\rb\rc");
+        assert_eq!(step("ü", "ü\n").1, "ü\n");
+        assert_eq!(typed_change("a\r\nb", "a\nb"), Ok(None));
+        // One `\r` and one `\n` with nothing between them would be a single break.
+        assert!(typed_change("a\rb\nc", "a\n\nc").is_err());
     }
 
     #[test]

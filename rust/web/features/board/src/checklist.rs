@@ -1,5 +1,9 @@
 //! What has to be done on a card, line by line.
-use crate::{card::Whole, words::LineForm};
+use crate::{
+    card::Whole,
+    tools::{Tool, dialog},
+    words::LineForm,
+};
 use aulora_api::board::ChecklistItem;
 use aulora_client_board::{Change, ItemChange, Writing};
 use aulora_web_client::new_id;
@@ -16,6 +20,7 @@ pub fn Checklist(whole: Whole) -> impl IntoView {
     });
     let may = Memo::new(move |_| whole.may_edit());
     let changing = RwSignal::new(None::<String>);
+    let open = RwSignal::new(false);
     let heading = aulora_web_ui::fresh_id("checklist");
     let count = move || {
         items.with(|items| match items.len() {
@@ -51,7 +56,10 @@ pub fn Checklist(whole: Whole) -> impl IntoView {
                         type="button"
                         aria-haspopup="dialog"
                         aria-label=move || format!("Actions for {}", text().unwrap_or_default())
-                        on:click=move |_| changing.set(Some(id.get_value()))
+                        on:click=move |_| {
+                            changing.set(Some(id.get_value()));
+                            open.set(true);
+                        }
                     >
                         {icon(icons::MORE)}
                     </button>
@@ -68,7 +76,16 @@ pub fn Checklist(whole: Whole) -> impl IntoView {
             <Show when=move || may.get()>
                 <NewItem whole />
             </Show>
-            <ItemDialog whole items changing />
+            {dialog(
+                whole.open,
+                open,
+                Tool::Item {
+                    whole,
+                    items,
+                    changing,
+                    open,
+                },
+            )}
         </section>
     }
 }
@@ -96,19 +113,15 @@ fn NewItem(whole: Whole) -> impl IntoView {
     }
 }
 
-/// Everything about one line but its tick.
+/// Everything about one line but its tick. Loaded with the first use: see
+/// `tools.rs`.
 #[component]
-fn ItemDialog(
+pub fn ItemDialog(
     whole: Whole,
     items: Memo<Vec<ChecklistItem>>,
     changing: RwSignal<Option<String>>,
+    open: RwSignal<bool>,
 ) -> impl IntoView {
-    let open = RwSignal::new(false);
-    Effect::new(move |_| {
-        if changing.with(Option::is_some) {
-            open.set(true);
-        }
-    });
     Effect::new(move |_| {
         if !open.get() {
             changing.set(None);

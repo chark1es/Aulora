@@ -56,6 +56,9 @@ To go back before traffic has switched, run `bridge gate off`, `bridge unfreeze`
 whose time has passed runs at once.
 
 `bridge export` refuses the export and deletes its directory if any check below fails.
+It takes the same lock as a backup, so it waits for one that is running and never shares a
+directory with another export.
+
 Two settings, passed with `run -e`, relax one check each. Both leave a trace in the manifest:
 
 | Setting | Effect |
@@ -214,6 +217,9 @@ of them, and the exporter compares each one with its recorded size and digest.
 
 - The server is frozen, and the snapshot contains the same `bridgeFreeze` row. That proves
   the snapshot was taken during this freeze.
+- It is one freeze, with the same `id` and `frozenAt`, when the export begins, after
+  `postgres.dump`, after `convex.zip` and right before the manifest is written. So both files
+  hold the same state, even if somebody unfreezes the server and freezes it again meanwhile.
 - Every backfill has finished: member roles, attachment scopes, member count, instance
   counters, owner list, pending owner deletions, `setup` migrations and the active key.
 - The backup image and the server are the same release, and the engine is known.

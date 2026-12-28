@@ -16,7 +16,7 @@ use objc2_ui_kit::{
 };
 
 use crate::app::{self, Preview};
-use crate::image as pictures;
+use crate::{image as pictures, touches};
 
 /// The least that a finger hits, in points.
 const TARGET: f64 = 44.;
@@ -37,7 +37,7 @@ pub struct Tile {
 }
 
 /// Puts one view into another, that far from its edges.
-fn pin(view: &UIView, into: &UIView, gap: f64, mtm: MainThreadMarker) {
+pub fn pin(view: &UIView, into: &UIView, gap: f64, mtm: MainThreadMarker) {
     view.setTranslatesAutoresizingMaskIntoConstraints(false);
     into.addSubview(view);
     let limits = [
@@ -106,7 +106,11 @@ impl Tile {
             message.clone(),
             Does::OpenFile(file.id.clone()),
         );
-        let tap = move || app::act(&open, &Typed::default());
+        let tap = move || {
+            if let Some(open) = touches::tap(Some(open.clone())) {
+                app::act(&open, &Typed::default());
+            }
+        };
         frame.addAction_forControlEvents(
             &action("", None, tap, mtm),
             UIControlEvents::TouchUpInside,

@@ -13,6 +13,7 @@ use aulora_api::{
 
 const PARAGRAPH: &str = "somebody changed or removed that paragraph";
 const TABLE: &str = "somebody changed that table";
+pub(super) const LOST: &str = "somebody changed what would be removed";
 
 fn moved<T>(why: &'static str) -> Result<T, Refusal> {
     Err(Refusal::Moved(why.into()))
@@ -68,7 +69,12 @@ pub(super) fn refit(own: &Tab, theirs: &Tab, steps: &[WordEdit]) -> Result<Vec<W
     let mut made = Vec::with_capacity(steps.len());
     for step in steps {
         let there = place(&own, &theirs, step)?;
+        let same = own.loses(step) == theirs.loses(&there);
+        // Wrong already where it was seen: that is for the plan to say.
         Plan::new(&mut own)?.step(step)?;
+        if !same {
+            return moved(LOST);
+        }
         let done = Plan::new(&mut theirs).and_then(|mut plan| plan.step(&there));
         done.map_err(|why| match why {
             Refusal::No(why) => Refusal::Moved(why),

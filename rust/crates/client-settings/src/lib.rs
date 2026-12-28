@@ -13,6 +13,6 @@ pub mod variables;
 pub mod words;
 
 pub use self::{
-    grants::{Grants, parse_rights},
+    grants::{Grants, kept_out, parse_rights},
     may::{May, Rights, Why},
 };

@@ -1,9 +1,10 @@
 //! For you.
 
 use aulora_account::fixtures::id;
+use aulora_api::Code;
 use serde_json::json;
 
-use super::world::{App, MINUTE, START, meeting, preferences};
+use super::world::{App, MINUTE, START, meeting, no, preferences};
 use crate::*;
 
 /// Something of each kind.
@@ -20,6 +21,7 @@ fn busy() -> App {
     let notice = json!({"board": "b1", "card": "k1", "comment": "o", "actor": "theo"});
     app.emit("user:mira", "board.commented", notice);
     app.meet(meeting("t", START + 3_600_000, "scheduled"));
+    app.waits("meeting", "t", "planned", None);
     app
 }
 
@@ -28,10 +30,10 @@ fn the_list_has_what_is_meant_for_someone() {
     let mut app = busy();
     app.list();
     let expected = [
+        "* Trail plan",
         "* Theo Park commented on a card",
         "* Nina Finch in #trips",
         "* Theo Park",
-        "* Trail plan",
     ];
     assert_eq!(app.rows(), expected);
     let inbox = app.inbox();
@@ -41,19 +43,19 @@ fn the_list_has_what_is_meant_for_someone() {
         .map(|one| one.text.as_deref())
         .collect();
     let expected = [
+        Some("You are invited"),
         Some("Paint the signs"),
         Some("@Mira look"),
         Some("there?"),
-        Some("You are invited"),
     ];
     assert_eq!(texts, expected);
     // Two messages, one entry. It leads to the first of them.
-    assert_eq!(inbox.entries[2].count, 2);
+    assert_eq!(inbox.entries[3].count, 2);
     let first = Place::Channel {
         channel: id("dm"),
         message: Some(id("m1")),
     };
-    assert_eq!(inbox.entries[2].place, first);
+    assert_eq!(inbox.entries[3].place, first);
     assert!(!inbox.loading);
     assert_eq!(inbox.as_of, None);
     // Two messages, a mention, a card and a meeting.
@@ -81,7 +83,11 @@ fn one_entry_can_be_seen_and_then_all() {
     let number = app.number();
     app.call(|notices, accounts, now| notices.see(accounts, number, "card:k1", now));
     assert_eq!(app.badge().0, 4);
-    assert!(app.changes.is_empty(), "the server knows nothing of it");
+    let at = app.server_now() - 1_000;
+    let (name, args) = app.settle_change(None);
+    assert_eq!(name, "notifications.see_for_you");
+    assert_eq!(args, json!({"entries": ["card-k1"], "until": at}));
+    assert_eq!(app.badge().0, 4);
     app.call(|notices, accounts, now| notices.see(accounts, number, "message:m3", now));
     let (name, args) = app.settle_change(None);
     assert_eq!(name, "chat.mark_read");
@@ -93,6 +99,7 @@ fn one_entry_can_be_seen_and_then_all() {
     let expected = [
         json!({"channel": "dm", "seq": 2}),
         json!({"channel": "trips", "seq": 4}),
+        json!({"entries": null, "until": at}),
     ];
     assert_eq!(marked, expected);
     app.world.read.insert("trips".into(), 4);
@@ -100,7 +107,7 @@ fn one_entry_can_be_seen_and_then_all() {
     app.emit("user:mira", "read", json!({"id": "trips", "seq": 4}));
     assert_eq!(app.badge(), (0, false));
     // What was seen and is still true stays in the list, below everything new.
-    assert_eq!(app.rows(), ["Theo Park commented on a card", "Trail plan"]);
+    assert_eq!(app.rows(), ["Trail plan", "Theo Park commented on a card"]);
 }
 
 #[test]
@@ -173,13 +180,165 @@ fn a_lost_workspace_leaves_nothing() {
 #[test]
 fn file_notices_are_listed_and_never_in_the_badge() {
     let mut app = App::start();
-    app.world.files = json!([{"id": "f", "kind": "conflict", "file": "d1",
-        "lines": ["“Budget” changed in two places", "Both versions are kept."], "at": START}]);
+    app.world.files = json!([
+        {"id": "f", "entry": "e1", "kind": "conflict", "file": "d1", "at": START + 1,
+            "lines": ["“Budget” changed in two places", "Both versions are kept."]},
+        // From before the server had them on its list.
+        {"id": "g", "kind": "conflict", "file": "d2", "at": START, "lines": ["An old one"]},
+    ]);
+    app.waits("file", "e1", "told", None);
     app.emit("user:mira", "file_notice", json!({"id": "f", "file": "d1"}));
     app.list();
     let inbox = app.inbox();
     assert_eq!(inbox.entries[0].title, "“Budget” changed in two places");
     let text = inbox.entries[0].text.as_deref();
     assert_eq!(text, Some("Both versions are kept."));
+    let rows = ["* “Budget” changed in two places", "An old one"];
+    assert_eq!(app.rows(), rows);
     assert_eq!(app.badge().0, 0);
+    // Seen here is seen on every device, as with everything else.
+    let number = app.number();
+    app.call(|notices, accounts, now| notices.see(accounts, number, "file:f", now));
+    assert_eq!(app.rows(), ["“Budget” changed in two places", "An old one"]);
+    let (name, args) = app.settle_change(None);
+    assert_eq!(name, "notifications.see_for_you");
+    assert_eq!(args["entries"], json!(["file-e1"]));
+}
+
+#[test]
+fn what_was_seen_on_another_device_is_seen_here() {
+    let mut app = App::start();
+    app.world.cards.insert("k1".into(), "Paint the signs");
+    let notice = json!({"board": "b1", "card": "k1", "comment": null, "actor": "theo"});
+    app.emit("user:mira", "board.assigned", notice);
+    assert_eq!((app.screen.len(), app.badge().0), (1, 1));
+    let until = app.server_now();
+    app.emit(
+        "for_you:mira",
+        "seen",
+        json!({"entries": null, "until": until}),
+    );
+    assert_eq!((app.screen.len(), app.badge().0), (0, 0));
+    assert_eq!(app.rows(), ["Theo Park assigned a card to you"]);
+    // Something new about the same card is new everywhere.
+    app.pass(2 * MINUTE);
+    app.waits("card", "k1", "commented", Some("nina"));
+    assert_eq!(app.rows(), ["* Nina Finch commented on a card"]);
+    // The card is deleted.
+    app.world.waits.clear();
+    app.emit(
+        "for_you:mira",
+        "entry",
+        json!({"id": "card-k1", "entry": null}),
+    );
+    assert!(app.rows().is_empty());
+    assert!(app.changes.is_empty(), "nobody has seen anything here");
+}
+
+#[test]
+fn whatever_someone_looks_at_is_seen_when_it_comes() {
+    let mut app = App::start();
+    app.world.cards.insert("k1".into(), "Paint the signs");
+    app.front(vec![Place::Card {
+        board: None,
+        card: id("k1"),
+    }]);
+    app.waits("card", "k1", "commented", Some("theo"));
+    assert_eq!(app.badge().0, 0);
+    let (name, args) = app.settle_change(None);
+    assert_eq!(name, "notifications.see_for_you");
+    assert_eq!(args["entries"], json!(["card-k1"]));
+}
+
+#[test]
+fn a_mark_that_the_server_refuses_goes_back() {
+    let mut app = busy();
+    let (number, before) = (app.number(), app.badge());
+    app.call(|notices, accounts, now| notices.see(accounts, number, "card:k1", now));
+    assert_eq!(app.badge().0, before.0 - 1);
+    app.settle_change(Some(no(Code::Denied, "Not now.")));
+    assert_eq!(app.badge(), before);
+    assert_eq!(app.says.len(), 1);
+}
+
+#[test]
+fn the_last_list_is_there_without_a_connection() {
+    let mut app = busy();
+    app.list();
+    app.pass(10_000);
+    let before = app.rows();
+    app.quit();
+    app.online = false;
+    app.launch();
+    let inbox = app.inbox();
+    assert_eq!(app.rows(), before);
+    assert!(!inbox.loading && !inbox.more_threads);
+    let at = inbox.as_of.expect("it says how old it is");
+    assert!(at < app.server_now());
+    let texts = inbox.entries.iter().map(|one| one.text.as_deref());
+    assert!(texts.into_iter().any(|text| text == Some("@Mira look")));
+    // What the server keeps can be marked now, and it hears of that later. Messages can't.
+    let can: Vec<bool> = inbox.entries.iter().map(|one| one.can_be_seen).collect();
+    assert_eq!(can, [true, true, false, false]);
+    let number = app.number();
+    app.call(|notices, accounts, now| notices.see(accounts, number, "card:k1", now));
+    assert_eq!(app.rows()[1], "Theo Park commented on a card");
+    app.quit();
+    app.launch();
+    assert_eq!(app.rows()[1], "Theo Park commented on a card");
+    app.reconnect();
+    let (name, args) = app.settle_change(None);
+    assert_eq!(name, "notifications.see_for_you");
+    assert_eq!(args["entries"], json!(["card-k1"]));
+    assert_eq!(app.inbox().as_of, None);
+}
+
+#[test]
+fn older_threads_come_when_someone_wants_them() {
+    let mut app = App::world(|world| world.page = 2);
+    let mut roots = vec![];
+    for at in 0..5 {
+        let root = app.say("general", "theo", &format!("root {at}"));
+        app.pass(MINUTE);
+        app.write("general", "mira", "me too", |message| {
+            message.thread = Some(id(&root));
+        });
+        app.world.threads.insert(root.clone(), 0);
+        roots.push(root);
+    }
+    app.list();
+    app.pass(5_000);
+    let threads = |app: &App| {
+        let all = app.inbox().entries.into_iter();
+        let all = all.filter(|one| one.kind == Kind::Thread);
+        all.map(|one| one.id).collect::<Vec<_>>()
+    };
+    let named = |wanted: &[usize]| {
+        let all = wanted.iter().map(|at| format!("thread:{}", roots[*at]));
+        all.collect::<Vec<_>>()
+    };
+    let older = |app: &mut App| {
+        let number = app.number();
+        app.call(|notices, accounts, now| notices.older(accounts, number, now));
+    };
+    assert_eq!(threads(&app), named(&[4, 3]));
+    assert!(app.inbox().more_threads);
+    older(&mut app);
+    assert_eq!(threads(&app), named(&[4, 3, 2, 1]));
+    assert!(app.inbox().more_threads && !app.inbox().loading_threads);
+    // One of them is the newest now, and the one that it pushed off its page stays.
+    app.pass(MINUTE);
+    app.write("general", "theo", "still?", |message| {
+        message.thread = Some(id(&roots[1]));
+    });
+    app.emit("user:mira", "threads", json!({}));
+    app.pass(5_000);
+    assert_eq!(threads(&app), named(&[1, 4, 3, 2]));
+    older(&mut app);
+    assert_eq!(threads(&app), named(&[1, 4, 3, 2, 0]));
+    assert!(!app.inbox().more_threads);
+    // Whoever comes back begins with the newest.
+    let number = app.number();
+    app.call(|notices, accounts, now| notices.list(accounts, number, false, now));
+    assert_eq!(threads(&app), named(&[1, 4]));
 }

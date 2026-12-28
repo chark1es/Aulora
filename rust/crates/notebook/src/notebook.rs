@@ -1,6 +1,10 @@
 //! The library, and everything that comes from outside.
 
-use std::{cell::OnceCell, collections::BTreeMap};
+use std::{
+    cell::OnceCell,
+    collections::BTreeMap,
+    hash::{DefaultHasher, Hash, Hasher},
+};
 
 use aulora_api::{
     Code, Failure, Id, Query,
@@ -139,6 +143,12 @@ impl Notebook {
 
     pub fn state(&self) -> State {
         self.state
+    }
+
+    /// Whether the device has said what an earlier start couldn't save. Before that, there can be
+    /// more than [`Notebook::unsaved`] says.
+    pub fn knows_unsaved(&self) -> bool {
+        self.opened
     }
 
     pub fn is_online(&self) -> bool {
@@ -586,6 +596,18 @@ impl Notebook {
             text: page.own_words(),
         });
         words.filter(|own| !own.text.is_empty()).collect()
+    }
+
+    /// Stands for all the text that the server doesn't have, also of notes that no view shows.
+    /// Another number after each change, and nothing if there is none.
+    pub fn unsaved_mark(&self) -> Option<u64> {
+        let mut mark = DefaultHasher::new();
+        let mut is_there = false;
+        for (note, page) in self.unsaved() {
+            (note, page.version()).hash(&mut mark);
+            is_there = true;
+        }
+        is_there.then(|| mark.finish())
     }
 
     fn standing(&self, whole: bool) -> About {

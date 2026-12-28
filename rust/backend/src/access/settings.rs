@@ -180,6 +180,11 @@ impl Handle for UpdateSettings {
         set(&mut next.voice_enabled, self.voice_enabled);
         set(&mut next.video_enabled, self.video_enabled);
         set(&mut next.screen_share_enabled, self.screen_share_enabled);
+        set(&mut next.pip_video_enabled, self.pip_video_enabled);
+        set(
+            &mut next.video_reduction_enabled,
+            self.video_reduction_enabled,
+        );
         if let Some(domains) = &self.allowed_email_domains {
             if domains.len() > MAX_DOMAINS {
                 return Err(Error::invalid("That's too many domains."));

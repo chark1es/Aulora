@@ -4,17 +4,16 @@ use aulora_api::{
     access::Permission,
     chat::{MAX_CHANNELS, ReadMark, Unread, UnreadCounts},
 };
-use aulora_client_chat::unread::{Total, total};
+use aulora_client_chat::{
+    ById,
+    unread::{Total, total},
+};
 use aulora_web_client::{Link, StreamUpdate, Subscription};
 use aulora_web_shell::Shared;
 use aulora_web_workspace::{Workspace, workspace};
 use leptos::{prelude::*, task::spawn_local};
 use serde::Deserialize;
-use std::{
-    cell::Cell,
-    collections::{BTreeMap, BTreeSet},
-    time::Duration,
-};
+use std::{cell::Cell, collections::BTreeSet, time::Duration};
 
 /// The server allows 256 streams on one connection, and open channels need
 /// some too. Channels beyond this many are asked for now and then.
@@ -25,10 +24,10 @@ const SOON: Duration = Duration::from_millis(300);
 #[derive(Clone, Copy)]
 pub struct Counts {
     workspace: Workspace,
-    unread: Shared<BTreeMap<Id, Unread>>,
+    unread: Shared<ById<Unread>>,
     /// Grows when this account saw or followed a thread somewhere.
     threads: Shared<u32>,
-    following: StoredValue<BTreeMap<Id, Subscription>, LocalStorage>,
+    following: StoredValue<ById<Subscription>, LocalStorage>,
     asking: StoredValue<bool>,
 }
 
@@ -44,9 +43,9 @@ pub(crate) fn begin() {
     let workspace = workspace();
     let counts = Counts {
         workspace,
-        unread: Shared::new(BTreeMap::new()),
+        unread: Shared::new(ById::new()),
         threads: Shared::new(0),
-        following: StoredValue::new_local(BTreeMap::new()),
+        following: StoredValue::new_local(ById::new()),
         asking: StoredValue::new(false),
     };
     COUNTS.set(Some(counts));
@@ -89,7 +88,7 @@ pub(crate) fn begin() {
 }
 
 impl Counts {
-    pub fn unread(&self) -> Signal<BTreeMap<Id, Unread>> {
+    pub fn unread(&self) -> Signal<ById<Unread>> {
         self.unread.signal()
     }
 

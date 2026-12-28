@@ -18,7 +18,7 @@ pub use aulora_media_kind::{Kind, Turn};
 
 pub use self::{
     shelf::{LocalCopy, clear},
-    view::{View, pause_all},
+    view::{View, keep_lent, pause_all},
 };
 
 /// What tests of screens need: files, and a player that does what they say.

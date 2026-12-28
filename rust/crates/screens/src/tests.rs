@@ -1,3 +1,5 @@
+use std::cell::Cell;
+
 use aulora_account::{
     Kept, Saved, Unopened,
     fixtures::{access, channel, direct, person, user, workspace},
@@ -24,11 +26,17 @@ fn later(ticks: u64) -> Now {
     Now { ticks, ..NOW }
 }
 
+/// The same in every run, and never the same twice: two messages with one ID would be one.
 fn chance() -> Chance {
-    Chance {
-        unit: || 1.,
-        bytes: || Some(std::array::from_fn(|at| at as u8)),
+    fn bytes() -> Option<[u8; 64]> {
+        thread_local! {
+            static COUNT: Cell<u64> = const { Cell::new(0) };
+        }
+        let mut bytes = std::array::from_fn(|at| at as u8);
+        bytes[..8].copy_from_slice(&COUNT.replace(COUNT.get() + 1).to_be_bytes());
+        Some(bytes)
     }
+    Chance { unit: || 1., bytes }
 }
 
 fn started(saved: Result<Saved, Unopened>) -> (Client, Vec<Do>) {
@@ -50,6 +58,7 @@ fn kept(user: &str) -> Kept {
         user: Id::new(user).unwrap(),
         session: Id::new("s1").unwrap(),
         token: Secret::new("t0ken"),
+        deleting: false,
     }
 }
 
@@ -152,18 +161,21 @@ fn titles(client: &mut Client) -> Vec<String> {
     rows(client).into_iter().map(|row| row.title).collect()
 }
 
-/// Without those at the top of a workspace that lead to its people and its channels.
+/// Without those at the top of a workspace that lead to its files, its people and its channels.
 fn rows(client: &mut Client) -> Vec<Row> {
-    use crate::{channels, people};
+    use crate::{channels, drive, people};
     let mut rows = view(client).rows;
     rows.retain(|row| {
         let leads = matches!(
             &row.tap,
             Some((
-                Action::People(
-                    _,
-                    people::Act::Open(people::Pane::Members | people::Pane::New)
-                ) | Action::Channels(_, channels::Act::Open(channels::Pane::Manage)),
+                Action::OpenThreads(_)
+                    | Action::People(
+                        _,
+                        people::Act::Open(people::Pane::Members | people::Pane::New)
+                    )
+                    | Action::Channels(_, channels::Act::Open(channels::Pane::Manage))
+                    | Action::Drive(_, drive::Act::Open(drive::Pane::Home)),
                 _
             ))
         );
@@ -172,8 +184,19 @@ fn rows(client: &mut Client) -> Vec<Row> {
     rows
 }
 
+/// Every account asks by itself for its meetings and its connections, whatever a test is about.
+fn is_aside(one: &Do) -> bool {
+    match one {
+        Do::Send { ask, .. } => ask.path == "/v2/query/connections.list",
+        Do::Frame { text, .. } => text.contains(r#""stream":"meetings""#),
+        _ => false,
+    }
+}
+
 fn frame(client: &mut Client, socket: u64, frame: Server) -> Vec<Do> {
-    client.handle(Event::Received { socket, frame }, NOW)
+    let mut out = client.handle(Event::Received { socket, frame }, NOW);
+    out.retain(|one| !is_aside(one));
+    out
 }
 
 fn snapshot(stream: &str, data: Value) -> Server {
@@ -782,13 +805,13 @@ fn the_screens_below_are_there_for_a_swipe() {
         ["chat.example.org", "Account", "Devices"]
     );
     // One that was let go halfway, and one that wasn't.
-    client.settle(number, 3);
+    client.settle(number, 3, NOW);
     assert_eq!(stack(&mut client).len(), 3);
-    client.settle(number, 2);
+    client.settle(number, 2, NOW);
     assert_eq!(view(&mut client).shape.title, "Account");
     // What was closed isn't what the next tap means.
     assert!(go(&mut client, &[]).is_empty());
-    client.settle(number, 1);
+    client.settle(number, 1, NOW);
     assert_eq!(stack(&mut client), ["chat.example.org"]);
 
     // Adding a workspace covers it, and leaves it as it was.
@@ -891,6 +914,77 @@ fn the_next_run_opens_what_was_open() {
     // An account that is gone takes its place along.
     let (mut client, _) = run(two()[..1].to_vec(), place);
     assert_eq!(stack(&mut client), ["team.example.com"]);
+}
+
+#[test]
+fn a_page_that_ended_the_app_is_not_opened_again() {
+    use crate::reopening::{CLOSED, Note, SETTLED};
+    let name = format!("aulora-reopening-{}", std::process::id());
+    let path = std::env::temp_dir().join(name);
+    let _ = std::fs::remove_file(&path);
+    let run_at = |path: &std::path::Path, place: Option<Place>| {
+        let (mut client, _) = Client::new(Device::default(), chance(), AUTHORITY);
+        let note = Note::begin(path.to_owned(), place, &mut client);
+        client.shown(true, NOW);
+        let saved = Saved {
+            accounts: vec![kept("mira")],
+            visit: None,
+        };
+        client.handle(Event::Recalled(Ok(saved)), NOW);
+        (client, note)
+    };
+    let run = |place: &Option<Place>| run_at(&path, place.clone());
+    let (list, page) = (["chat.example.org"], ["chat.example.org", "Account"]);
+
+    let (mut client, mut note) = run(&None);
+    note.follow(&client);
+    assert!(!path.exists(), "nothing was to be opened");
+    let own = client.accounts.all()[0].number;
+    tap(&mut client, Action::OpenAccount(own));
+    let place = client.place();
+
+    // The app ends right after it has opened the page again.
+    let (mut client, mut note) = run(&place);
+    assert_eq!(stack(&mut client), page);
+    client.tick(later(SETTLED - 1));
+    note.follow(&client);
+    assert!(path.exists());
+    let (mut client, mut note) = run(&place);
+    assert_eq!(stack(&mut client), list);
+    assert_eq!(status(&mut client), CLOSED);
+    note.follow(&client);
+    assert!(!path.exists());
+    assert_ne!(
+        client.place(),
+        place,
+        "the start after that would try again"
+    );
+    // Anyone can still open it.
+    tap(&mut client, Action::OpenAccount(own));
+    assert_eq!(stack(&mut client), page);
+
+    // It was there for long enough.
+    let (mut client, mut note) = run(&place);
+    assert!(client.wake().is_some_and(|at| at <= SETTLED));
+    client.tick(later(SETTLED));
+    note.follow(&client);
+    assert!(!path.exists());
+    // Someone left the app.
+    let (mut client, mut note) = run(&place);
+    client.shown(false, NOW);
+    note.follow(&client);
+    assert!(!path.exists());
+    // Someone went back to the list, and it can end there without taking anything along.
+    let (mut client, mut note) = run(&place);
+    tap(&mut client, Action::Back);
+    note.follow(&client);
+    assert!(!path.exists());
+
+    // Without a note nobody could tell next time, so nothing is tried. This folder is a file.
+    std::fs::write(&path, b"").unwrap();
+    let (mut client, _) = run_at(&path.join("note"), place);
+    assert_eq!(stack(&mut client), list);
+    std::fs::remove_file(&path).unwrap();
 }
 
 mod chat;

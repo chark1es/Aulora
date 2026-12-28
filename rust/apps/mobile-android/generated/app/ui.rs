@@ -8,6 +8,7 @@ jni::bind_java_type! {
         ItemAnimator => "androidx.recyclerview.widget.RecyclerView$ItemAnimator",
         ItemDecoration => "androidx.recyclerview.widget.RecyclerView$ItemDecoration",
         OnScrollListener => "androidx.recyclerview.widget.RecyclerView$OnScrollListener",
+        OnItemTouchListener => "androidx.recyclerview.widget.RecyclerView$OnItemTouchListener",
         View => "android.view.View",
         ViewHolder => "androidx.recyclerview.widget.RecyclerView$ViewHolder",
         Context => "android.content.Context",
@@ -24,6 +25,7 @@ jni::bind_java_type! {
         fn add_item_decoration { sig = (decoration: ItemDecoration), name = "addItemDecoration" },
         fn add_on_scroll_listener { sig = (listener: OnScrollListener), name = "addOnScrollListener" },
         fn clear_on_scroll_listeners { sig = (), name = "clearOnScrollListeners" },
+        fn add_on_item_touch_listener { sig = (listener: OnItemTouchListener), name = "addOnItemTouchListener" },
         fn stop_scroll { sig = (), name = "stopScroll" },
         fn find_containing_item_view { sig = (view: View) -> View, name = "findContainingItemView" },
         fn get_child_adapter_position { sig = (row: View) -> jint, name = "getChildAdapterPosition" },
@@ -119,6 +121,12 @@ jni::bind_java_type! {
 }
 
 jni::bind_java_type! {
+    pub OnItemTouchListener => "androidx.recyclerview.widget.RecyclerView$OnItemTouchListener",
+    type_map = {
+    },
+}
+
+jni::bind_java_type! {
     pub RowHolder => "dev.spwnd.aulora.ui.RowHolder",
     type_map = {
         View => "android.view.View",
@@ -188,6 +196,51 @@ jni::bind_java_type! {
             sig = (session: jlong, screen: jint),
             name = "nativeOnScrolled",
             fn = callbacks::list::on_scrolled,
+        },
+    },
+}
+
+jni::bind_java_type! {
+    pub SwipeListener => "dev.spwnd.aulora.ui.SwipeListener",
+    type_map = {
+        MotionEvent => "android.view.MotionEvent",
+        OnItemTouchListener => "androidx.recyclerview.widget.RecyclerView$OnItemTouchListener",
+    },
+    is_instance_of = { OnItemTouchListener },
+    constructors { fn new(session: jlong, screen: jint) },
+    native_methods {
+        static extern fn on_intercept_touch_event {
+            sig = (session: jlong, screen: jint, touch: MotionEvent) -> jboolean,
+            name = "nativeOnInterceptTouchEvent",
+            fn = callbacks::list::on_intercept_touch_event,
+        },
+    },
+}
+
+jni::bind_java_type! {
+    pub PageScroll => "dev.spwnd.aulora.ui.PageScroll",
+    type_map = {
+        MotionEvent => "android.view.MotionEvent",
+        Context => "android.content.Context",
+        ScrollView => "android.widget.ScrollView",
+    },
+    is_instance_of = { ScrollView },
+    constructors { fn new(session: jlong, screen: jint, context: Context) },
+    native_methods {
+        static extern fn dispatch_touch_event {
+            sig = (session: jlong, screen: jint, touch: MotionEvent),
+            name = "nativeDispatchTouchEvent",
+            fn = callbacks::list::dispatch_touch_event,
+        },
+        static extern fn on_generic_motion_event {
+            sig = (session: jlong, screen: jint, touch: MotionEvent),
+            name = "nativeOnGenericMotionEvent",
+            fn = callbacks::list::on_generic_motion_event,
+        },
+        static extern fn on_scroll_changed {
+            sig = (session: jlong, screen: jint, top: jint, old_top: jint),
+            name = "nativeOnScrollChanged",
+            fn = callbacks::list::on_scroll_changed,
         },
     },
 }

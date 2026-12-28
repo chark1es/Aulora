@@ -16,23 +16,31 @@ The measurements above still decide whether it is enough.
 
 ## Desktop client (slices 6 and later)
 
-- **Jump offers only people one has a conversation with.** For anyone else it would have to ask the server
-  who there is, and to begin a conversation.
 - **macOS doesn't say whether a connection is metered** without an app that watches the network all the time
   (`NWPathMonitor`). Until then the search index also fills over a phone's hotspot. Low power mode stops it.
 - **A film or a recording plays once all of it is here**, and its row shows how far that is. To play it while it loads,
   each system's player would need a source of its own that waits for the missing parts.
 
-- **Typing in a very long note with a screen reader on, before 2.0.** Every frame describes the whole text to the
-  screen reader again: up to 100,000 characters, each with its place. **Not measured yet.** This prints the time of
-  a key with a screen reader and without one:
+- **Exact reminders on Android.** From Android 12 on, a reminder of someone's own event comes in the ten minutes before
+  its moment, and waits while the phone sleeps deeply. Exact alarms need `SCHEDULE_EXACT_ALARM`, which people have to
+  switch on in Android's settings, or `USE_EXACT_ALARM`, for which Google Play has rules. Left out for 2.0.
 
-  ```sh
-  cargo test --release --locked -p aulora-ui-gpui --lib how_long_a_key_takes -- --ignored --nocapture
-  ```
+- **Typing in a very long note on the phones, before 2.0.** In the part that both share, a letter takes 1.1 ms and a
+  pause 3.0 ms on GitHub's machine. On the iPhone's simulator, a letter took 257 ms more in 500 paragraphs than in one,
+  because the whole text was laid out again. A long text scrolls by itself now, and the check with a server fails if a
+  letter takes a frame more. Not measured again yet. Android lays out only the paragraph that changed, but copies the
+  whole text several times for each letter, which isn't measured. If a pause is too slow on a phone, read the text again
+  only when someone leaves its fields (`Desk::read` in `screens`).
+- **Typing in a very long note with a screen reader, on a slow computer.** Every frame describes the whole text to the
+  screen reader again. That takes half a frame on a fast machine, so a slow laptop could leave out frames. Nothing to
+  do now. If anybody says that typing is slow, look at this first: keep the description of the lines that didn't
+  change, as `input/shape.rs` does for shaping. The numbers are in [the notes' README](crates/notebook/README.md).
 
-  If a key takes more than about 50 ms with one, keep the description of the lines that didn't change, as
-  `input/shape.rs` does for shaping.
+## Phones (M6 and M8)
+
+- **Cards can't be dragged on Android.** A long press or the button on a card opens a menu with the same moves, as
+  in 1.x. Dragging needs `ItemTouchHelper`, and with it more Java of our own. On an iPhone a card can be dragged
+  inside its column.
 
 ## Desktop shell (M1)
 
@@ -127,6 +135,9 @@ From building [the PDF editor](files/README.md#pdf-highlights). Not built.
 - **Tabs of a Google Doc** can be opened and changed, but not added, renamed or removed. The server takes all three
   (`GoogleChange::AddTab` and the two after it).
 - **Two versions side by side.** Someone who decides between two versions looks at one after the other.
+- **Merging two versions by hand.** Someone can keep one of the two, or both as two files, and nothing gets lost by that.
+  The server also takes a third version that somebody made of both (`Decision::Merged`), and no client offers it. That
+  needs both versions side by side first.
 
 ## Drive sync (M0d slices 3a, 3b and 4)
 
@@ -252,6 +263,47 @@ The owner made this decision on 16 December 2026.
 - (DeepSeek) `build.json` has no schema version, so older manifests get a generic “differs” error. Verification still rejects them and binds each manifest to its revision.
 - (Astra) (Opus) A writer racing the pre-launch hash check and execution would have to guess a fresh path inside a private `0700` directory. Such interference falls outside the honest-operator model.
 
+## Post-quantum key exchange for all connections
+
+Before 2.0, if it is small. Nobody has sized it up yet.
+
+Someone can record a connection today and read it once there is a large enough quantum computer.
+`rustls` has a key exchange against that, but not with `ring`, the provider of every connection
+in the workspace. Since 0.23.48 it marks `ring`'s default provider as deprecated for that reason,
+and since 0.23.49 also `ClientConfig::builder()` and `ServerConfig::builder()`, which choose a
+provider by themselves. The workspace has 0.23.48. So the next update brings Clippy errors wherever
+these are called, and this is best done together with it.
+
+- The provider that has it is `aws-lc-rs`. It brings C and assembler for every system and phone,
+  licences of its own, and more to download.
+- One provider has to serve all: the server, the apps' connections, and LiveKit's in
+  [trust.rs](crates/media/src/livekit/trust.rs), which takes what the process already has. With two
+  in one build, `rustls` can't choose and ends the app at the first connection.
+- The sound and pictures of calls are encrypted by libwebrtc, which this doesn't change.
+
+## Many devices that check all their streams (M5 benchmark)
+
+A change that names nobody, such as switching calls off, concerns every socket, and each quiet one also looks every 30
+seconds. A desktop follows up to 180 streams in a large workspace. Until 28 December each stream was authorized in a
+transaction of its own. Since then a socket checks all of them in one, and channels with a few queries together.
+[Rust devices](../.github/workflows/rust-devices.yml) measures both states: how long the devices are held up, and how
+many transactions it takes. Record its numbers with the benchmark of M5.
+
+**What would be good enough**, written down before anything was measured. For 1,000 devices on a machine of CI, with
+four processors and Postgres on the same one:
+
+| Number | Good enough | Why |
+| --- | --- | --- |
+| A device is held up, 95% | 3 seconds | As long as a revoking command waits anyway. Longer looks as if the app hangs |
+| The same, all | 8 seconds | An app that sent something and hears nothing for 10 seconds takes the connection for lost and makes a new one. Then all of them would begin again |
+| Somebody else is answered meanwhile, 95% | 500 ms | One change must not slow down people who have nothing to do with it |
+| The same, all | 2 seconds | Beyond 5 the server says that it is busy |
+| Transactions at rest | 1,000 a second, one for each device | Each takes about 2 ms, so this keeps 2 of 32 connections busy. With 181 checks for each device every 30 seconds it was about 6,000 by calculation, and with one it is about 35 |
+| Closed sockets | None | The measurement fails then. A single check that waits for more than 2 seconds closes its socket |
+
+If 200 devices miss one of these, it has to be fixed before 2.0. If only 1,000 do, the largest size that holds goes into
+the guide for operators, and the fix can follow.
+
 ## The bundled push relay serves no UnifiedPush
 
 `push-relay` in the Compose files is the image of 1.9.1. Its UnifiedPush adapter sends a wake to any address
@@ -262,3 +314,49 @@ since d7bc9fa5. With an image that has that check, or with a relay in Rust:
 - change the digest in both Compose files, and pass on `UNIFIEDPUSH_ENABLED` and `UNIFIEDPUSH_ALLOWED_HOSTS`
 - let `import --old-env` take the first one along (`silent_phones` in `old_env.rs`)
 - change the test `the_push_relay_is_off_by_default_and_serves_only_apple_and_google`.
+
+## Colors of a call that aren't BT.601
+
+A picture in a call is light and color in one of several ways. All apps here read every one as BT.601 with
+light from 16 to 235, which is what they send themselves. A canvas in Chromium comes in BT.709 from 0 to 255, and
+then 00c800 is 01fd00 on a phone. Dark parts have to turn black like that, and light ones white.
+
+**Who sends one:** the web client of 2.0, for a camera with something behind the person. `cover.js` makes each of its
+pictures from an `OffscreenCanvas`. That one isn't measured yet. It is to be put right where it is sent, so that no
+app has to know about it.
+
+**A screen shared from a browser is right.** Measured on an emulator with Android 16 at de1f48885, with a real
+`getDisplayMedia` in Chromium, as sent and as shown:
+
+| | black | white | green | gray | what Chromium says of the track |
+|---|---|---|---|---|---|
+| a tab | 000000, 000000 | ffffff, ffffff | 00c800, 00c801 | 808080, 7e817e | I420, narrow range, `bt709` |
+| a whole screen | 000000, 000002 | ffffff, ffffff | 00c800, 00c801 | 808080, 82807e | I420, narrow range, `smpte170m` |
+
+The green of the tab is what BT.601 gives, although Chromium says BT.709. Nobody has looked into why. So 2.0 gets
+no change of ours to `webrtc-sys` for this.
+
+If it is needed one day: WebRTC's decoded frames have it (`webrtc::VideoFrame::color_space()`), but `webrtc-sys`
+0.4.2 has no function for that. It would go to the apps in `Planes`, with BT.601 as before if nobody says anything,
+and from there into `rgbx` of the Android app ([canvas.rs](apps/mobile-android/src/canvas.rs)), the iPhone's
+buffers and `write_bgra` of the call engine, which the desktop uses.
+
+## Verified links that open the phone apps (A09)
+
+**Today, as in 1.x:** the browser returns from a provider to `aulora://auth/callback`. On Android another app can
+claim that scheme too, but the code in the link works once, for two minutes, and only with a verifier that never
+leaves the app that began. On the iPhone, the system gives the answer only to that app.
+
+**What verified links need:** the app lists every domain when it is built, and each of those servers publishes
+`apple-app-site-association` and `assetlinks.json`. People choose their own domains, so a build from the stores can't
+know them. A common domain of the project's would work, but every sign-in would pass through it.
+
+**Proposal:** don't build them. Take `Return::Link` and `/auth/return` out before 2.0, because no client asks for them,
+and note at A09 that they were dropped. An operator who builds their own apps could add them later.
+
+## Phones have no backgrounds in calls
+
+1.x has a blur and pictures behind the person only in the browser and on computers, and so has 2.0. On a phone the
+camera of someone who hid their room elsewhere stays off until they have agreed that it may be seen. With
+`crates/person` a phone could do it too. First measure its time and warmth on real ones, and leave out every other
+picture as computers do.

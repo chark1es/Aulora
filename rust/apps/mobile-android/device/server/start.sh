@@ -2,12 +2,14 @@
 # Puts the real server where the emulator that adb sees finds it, at
 # https://localhost:38443, with a workspace for the device checks. Only for CI machines,
 # which are thrown away: it makes this machine trust a certificate authority of its own.
-# Usage: apps/mobile-android/device/server/start.sh <server binary> <output directory>
+# Usage: apps/mobile-android/device/server/start.sh <server binary> <output directory> [calls]
+#   With `calls` it also starts LiveKit, and mira.mjs as the other person. That one needs the
+#   packages of the web client, with Playwright's Chromium.
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 web=$(cd "$here/../../../../web/tests" && pwd)
-server=$(realpath "$1")
+server=$(realpath "$1") calls=${3:-}
 mkdir -p "$2"
 out=$(cd "$2" && pwd)
 work=$(mktemp -d)
@@ -28,10 +30,30 @@ done
 : >"$work/empty"
 curl -fsS --aws-sigv4 aws:amz:us-east-1:s3 --user fixture:fixture-secret -T "$work/empty" "$s3/aulora" ||
     { echo "start.sh: there is no storage for files. It said:" >&2; docker logs device-s3 >&2; exit 1; }
-# The stage gives the server settings of its own, and knows nothing of files.
+livekit=
+if [[ $calls ]]; then
+    image=livekit/livekit-server:v1.14.1@sha256:d5156d09b1053fd51a11d4cb568031185813044ea6a93a19363705fa270b1b3c
+    for wait in 5 20 60 0; do docker pull -q "$image" && break; sleep "$wait"; done
+    # libwebrtc leaves the loopback interface out, and the emulator is behind a NAT of its own.
+    address=$(ip -4 route get 1.1.1.1 | sed -nE 's/.* src ([0-9.]+).*/\1/p')
+    [[ $address ]] || { echo "start.sh: this machine has no address of its own" >&2; exit 1; }
+    sed "s/ADDRESS/$address/" "$here/livekit.yaml" >"$work/livekit.yaml"
+    docker run -d --name device-livekit --network host -v "$work/livekit.yaml:/livekit.yaml:ro" \
+        "$image" --config /livekit.yaml --node-ip "$address"
+    for _ in {1..30}; do
+        curl -fsS http://127.0.0.1:7880/ >/dev/null && break
+        sleep 1
+    done
+    curl -fsS http://127.0.0.1:7880/ >/dev/null ||
+        { echo "start.sh: LiveKit doesn't start. It said:" >&2; docker logs device-livekit >&2; exit 1; }
+    # mira.mjs puts TLS in front of it. The key is the public one in livekit.yaml.
+    livekit="LIVEKIT_URL=wss://localhost:38444 LIVEKIT_API_URL=http://127.0.0.1:7880 \
+        LIVEKIT_API_KEY=fixture LIVEKIT_API_SECRET=fixture-for-tests-only-0123456789"
+fi
+# The stage gives the server settings of its own, and knows nothing of files or calls.
 cat >"$work/aulora" <<WITH_FILES
 #!/bin/sh
-export S3_ENDPOINT_URL=$s3 S3_ACCESS_KEY=fixture S3_SECRET_KEY=fixture-secret
+export S3_ENDPOINT_URL=$s3 S3_ACCESS_KEY=fixture S3_SECRET_KEY=fixture-secret $livekit
 exec "$server" "\$@"
 WITH_FILES
 chmod +x "$work/aulora"
@@ -52,10 +74,29 @@ for _ in {1..90}; do
     sleep 1
 done
 [[ $ready = 200 ]] || { echo "start.sh: the server isn't ready. It said:" >&2; cat "$out/server.txt" >&2; exit 1; }
-node "$here/people.mjs"
+node "$here/people.mjs" "$work/conversation.json"
+node "$here/files.mjs" "$work/conversation.json"
+if [[ $calls ]]; then
+    # She has a screen that she can share. Playwright's packages for Chromium bring xvfb.
+    nohup xvfb-run -a -s "-screen 0 1280x720x24" node "$here/mira.mjs" "$work" >"$out/mira.txt" 2>&1 &
+    for _ in {1..60}; do
+        grep -q "Mira is there" "$out/mira.txt" && break
+        sleep 1
+    done
+    grep -q "Mira is there" "$out/mira.txt" ||
+        { echo "start.sh: Mira isn't there. She said:" >&2; cat "$out/mira.txt" >&2; exit 1; }
+else
+    # Notes, a board, and somebody who does something while the app is open. It listens where
+    # mira.mjs has LiveKit, so there is only one of them.
+    ios=$(cd "$here/../../../mobile-ios/device" && pwd)
+    node "$ios/sections.mjs" "$out/ids.json"
+    nohup node "$ios/act.mjs" "$out/ids.json" --listen >"$out/act.txt" 2>&1 &
+fi
 
 "$here/../ready.sh" "$out"
 adb reverse tcp:38443 tcp:38443
+adb reverse tcp:38444 tcp:38444
+if [[ $calls ]]; then adb reverse tcp:38445 tcp:38445; fi
 # Named as Android names the authorities that a person installs.
 name=$(openssl x509 -in "$work/ca.pem" -noout -subject_hash_old).0
 openssl x509 -in "$work/ca.pem" -outform DER -out "$work/$name"

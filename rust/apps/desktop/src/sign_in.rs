@@ -4,7 +4,7 @@ use crate::{
     past::{On, PastView, TITLE as PAST},
     people::People,
 };
-use aulora_account::{Accounts, Act, Enter};
+use aulora_account::{Accounts, Act, Enter, Problem};
 use aulora_api_client::sign_in::{NewOwner, Step};
 use aulora_ui_gpui::{
     Field, Shell,
@@ -69,6 +69,8 @@ enum Press {
     /// Signs in anew without what the key store has.
     StartOver,
     Diagnostics,
+    /// The server wants a newer app.
+    Updates,
     /// One that somebody had in the 1.x app.
     Workspace(String),
     /// What they wrote there and never sent.
@@ -241,15 +243,26 @@ impl SignIn {
             Press::StartOver => people.update(cx, |people, cx| {
                 people.run(Accounts::start_over, cx);
             }),
-            Press::Diagnostics => {
+            Press::Diagnostics | Press::Updates => {
+                let screen = match press {
+                    Press::Updates => "updates",
+                    _ => "diagnostics",
+                };
                 let (window, shell) = (w.window_handle(), self.shell.clone());
-                people.update(cx, |people, cx| people.lift(window.window_id(), cx));
+                people.update(cx, |people, cx| {
+                    // Beside other servers this page goes away by itself.
+                    if people.has_others() {
+                        people.back(cx);
+                    } else {
+                        people.lift(window.window_id(), cx);
+                    }
+                });
                 // Once the page has gone.
                 cx.defer(move |cx| {
                     let _ = window.update(cx, |_, w, cx| {
                         shell.update(cx, |shell, cx| {
                             shell.set_cover(None, w, cx);
-                            shell.run_command("diagnostics", w, cx);
+                            shell.run_command(screen, w, cx);
                         })
                     });
                 });
@@ -346,6 +359,12 @@ impl SignIn {
                 "This computer had an earlier Aulora, and it left no list of your workspaces. Use \
                  the address that you open in a browser.",
             );
+        }
+        if past.is_older() {
+            page = page.text(aulora_from_1x::OLDER);
+        }
+        for one in past.elsewhere() {
+            page = page.text(one.words());
         }
         if past.is_unreadable() {
             page = page.text(aulora_from_1x::UNREADABLE);
@@ -539,6 +558,12 @@ impl Render for SignIn {
         let buttons: Vec<_> = buttons
             .map(|(at, button)| self.button(at, button, busy, cx))
             .collect();
+        let enter = self.people.read(cx).accounts().enter();
+        let old = !busy && enter.is_some_and(|it| it.problem() == Some(Problem::OldApp));
+        let update = old.then(|| {
+            kit::button(colors, "sign-in.update", "Update Aulora", Kind::Other, true)
+                .on_click(cx.listener(|this, _, w, cx| this.press(Press::Updates, w, cx)))
+        });
         let back = self.goes_back(cx).then(|| {
             let words = match self.place {
                 Place::Address | Place::Browser => "Cancel",
@@ -571,6 +596,7 @@ impl Render for SignIn {
                     .children(self.status(cx))
                     .children(fields)
                     .children(buttons)
+                    .children(update)
                     .children(back)
                     .children(help),
             )

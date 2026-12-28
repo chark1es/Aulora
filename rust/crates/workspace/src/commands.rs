@@ -421,6 +421,7 @@ pub static COMMANDS: &[Command] = &[
     command("full-screen", "Full Screen", &["ctrl-cmd-f"], &["f11"]),
     command("quit", "Quit Aulora", &["cmd-q"], &["ctrl-q"]),
     command("diagnostics", "Diagnostics", &[], &[]),
+    command("updates", "Updates", &[], &[]),
 ];
 /// Explorer's own search key, which Microsoft Pinyin leaves alone.
 const WINDOWS_SEARCH: &str = "ctrl-e";

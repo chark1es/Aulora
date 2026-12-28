@@ -514,6 +514,12 @@ impl<'a> Xml<'a> {
         found.find(|a| a.ns == ns && a.local == local)
     }
 
+    /// The IDs of relationships that an element names.
+    pub fn linked(&self, node: usize) -> impl Iterator<Item = &str> + '_ {
+        let own = self.nodes[node].attributes.iter();
+        own.filter(|a| a.ns == Ns::Link).map(|a| a.value.as_ref())
+    }
+
     /// An attribute with no namespace.
     pub fn attribute(&self, node: usize, local: &str) -> Option<&str> {
         self.find_attribute(node, Ns::None, local)

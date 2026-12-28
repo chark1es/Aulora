@@ -96,6 +96,8 @@ pub enum Want {
     Send {
         id: Id,
         message: Box<SendMessage>,
+        /// The ID that a reply gets in the channel, if it goes there too.
+        copy: Option<Id>,
         slot: Option<Slot>,
     },
     /// Bring this message into view, and give it the focus.
@@ -113,8 +115,19 @@ pub enum Want {
 /// Something that a person wrote and nobody received.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rescued {
+    /// Where it was written. A reply that was only in the store counts as the channel's.
     pub slot: Slot,
     pub text: String,
+}
+
+impl From<&SendMessage> for Rescued {
+    fn from(message: &SendMessage) -> Self {
+        let thread = message.thread.clone();
+        Self {
+            slot: thread.map_or(Slot::Channel, Slot::Thread),
+            text: message.body.clone(),
+        }
+    }
 }
 
 /// What came of a call. Do all of it before the next one.

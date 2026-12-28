@@ -255,8 +255,12 @@ mod tests {
     use crate::{
         chat::tests::{Stage, id, message},
         desktop::tests::{start, windows},
+        settings_tests::deletes,
     };
-    use aulora_api::chat::{Located, Window as Messages};
+    use aulora_api::{
+        Server,
+        chat::{Located, Window as Messages},
+    };
     use aulora_from_1x::{Part, Past, Places};
     use gpui::{TestAppContext, VisualTestContext};
     use serde_json::json;
@@ -300,6 +304,7 @@ mod tests {
             let places = Places {
                 data: Some(self.0.join("theirs")),
                 web: None,
+                cache: None,
             };
             Past::open(&self.0.join("ours"), &places).unwrap()
         }
@@ -455,12 +460,9 @@ mod tests {
         assert_eq!(left.open().theme(), None);
     }
 
-    #[gpui::test]
-    fn without_anybody_signed_in_the_workspaces_are_named_and_texts_can_be_copied(
-        cx: &mut TestAppContext,
-    ) {
-        let left = Left::new("sign-in");
-        let (desktop, _events) = start(cx);
+    /// The first page of an app where nobody is signed in, and what has to stay for it.
+    fn first(past: Past, cx: &mut TestAppContext) -> (VisualTestContext, impl Sized + use<>) {
+        let (desktop, events) = start(cx);
         cx.executor().allow_parking();
         let people = cx.update(|cx| People::start(None, cx)).unwrap();
         cx.update(|cx| desktop.connect(people.clone(), cx));
@@ -475,17 +477,31 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        people.update(cx, |people, cx| people.found_past(left.open(), cx));
+        people.update(cx, |people, cx| {
+            // No test looks for an app on the computer that it runs on.
+            people.earlier_runs = || Some(false);
+            people.found_past(past, cx);
+        });
         cx.run_until_parked();
         let mut view = VisualTestContext::from_window(window.into(), cx);
         view.simulate_accessibility_activation();
-        let page = |view: &mut VisualTestContext| {
-            view.run_until_parked();
-            view.update(|w, cx| {
-                w.draw(cx).clear(cx);
-                w.debug_a11y_tree_json().unwrap()
-            })
-        };
+        (view, (desktop, events, people))
+    }
+
+    fn page(view: &mut VisualTestContext) -> String {
+        view.run_until_parked();
+        view.update(|w, cx| {
+            w.draw(cx).clear(cx);
+            w.debug_a11y_tree_json().unwrap()
+        })
+    }
+
+    #[gpui::test]
+    fn without_anybody_signed_in_the_workspaces_are_named_and_texts_can_be_copied(
+        cx: &mut TestAppContext,
+    ) {
+        let left = Left::new("sign-in");
+        let (mut view, _stays) = first(left.open(), cx);
         let first = page(&mut view);
         assert!(first.contains("Acme (tiles.example.com)"), "{first}");
         assert!(first.contains(&format!("{TITLE} (4)")), "{first}");
@@ -513,5 +529,238 @@ mod tests {
         assert_eq!(copied.as_deref(), Some("Not for Mira"));
         view.simulate_keystrokes("escape");
         assert!(page(&mut view).contains("Acme (tiles.example.com)"));
+    }
+
+    #[gpui::test]
+    fn whoever_skipped_the_last_1x_hears_how_to_get_unsent_messages(cx: &mut TestAppContext) {
+        let left = Left::new("older");
+        std::fs::remove_dir_all(left.0.join("theirs/migration")).unwrap();
+        let places = Places {
+            data: Some(left.0.join("theirs")),
+            web: Some(left.0.join("theirs")),
+            cache: None,
+        };
+        let past = Past::open(&left.0.join("ours"), &places).unwrap();
+        let (mut view, _stays) = first(past, cx);
+        let page = page(&mut view);
+        assert!(page.contains("left no list of your workspaces"), "{page}");
+        assert!(page.contains("messages that you never sent"), "{page}");
+        assert!(
+            page.contains("install Aulora 1.9.2 over this app"),
+            "{page}"
+        );
+    }
+
+    #[gpui::test]
+    fn a_workspace_that_cannot_be_opened_where_it_was_is_named(cx: &mut TestAppContext) {
+        let left = Left::new("elsewhere");
+        let profiles = json!({"format": "aulora-profile-handoff", "version": 1,
+            "activeAddress": null, "profiles": [
+                {"address": "https://tiles.example.com/one", "name": "Slate"},
+                {"address": "https://tiles.example.com/two", "name": "Clay"}]});
+        let file = left.0.join("theirs/migration/v1/profiles.json");
+        std::fs::write(file, profiles.to_string()).unwrap();
+        let (mut view, _stays) = first(left.open(), cx);
+        let page = page(&mut view);
+        for one in ["Slate was at https://tiles.example.com/one", "Clay was at"] {
+            assert!(page.contains(one), "{page}");
+        }
+    }
+
+    /// What 1.x has now: the texts of Mira and Theo, and the workspace of Mira.
+    fn there(left: &Left) -> [bool; 3] {
+        let folder = left.0.join("theirs/migration/v1");
+        let read = |name: &str| std::fs::read_to_string(folder.join(name)).unwrap();
+        let (work, workspaces) = (read("recovery.json"), read("profiles.json"));
+        [
+            work.contains("Tiles at noon") || work.contains("At the boat house"),
+            work.contains("Not for Mira") && work.contains("No name on it"),
+            workspaces.contains("chat.example.org"),
+        ]
+    }
+
+    const ALL: [bool; 3] = [true; 3];
+    const ONLY_THEOS: [bool; 3] = [false, true, false];
+
+    /// Mira is signed in, and used 1.x in the same workspace.
+    fn used_both(test: &str, cx: &mut TestAppContext) -> (Left, Stage) {
+        let left = Left::new(test);
+        let profiles = json!({"format": "aulora-profile-handoff", "version": 1,
+            "activeAddress": "https://chat.example.org", "profiles": [
+                {"address": "https://chat.example.org", "name": "Ridgeline"},
+                {"address": "https://tiles.example.com", "name": "Acme"}]});
+        let file = left.0.join("theirs/migration/v1/profiles.json");
+        std::fs::write(file, profiles.to_string()).unwrap();
+        let stage = Stage::new(cx);
+        let past = left.open();
+        stage
+            .people
+            .update(cx, |people, cx| people.found_past(past, cx));
+        cx.run_until_parked();
+        assert_eq!(there(&left), ALL);
+        (left, stage)
+    }
+
+    fn done(op: Id) -> Server {
+        let output = serde_json::Value::Null;
+        Server::Done { op, output }
+    }
+
+    #[gpui::test]
+    fn what_1x_has_of_a_deleted_account_goes_and_nothing_of_others(cx: &mut TestAppContext) {
+        let (left, mut stage) = used_both("deleted", cx);
+        let op = deletes(&mut stage, cx);
+        // The server hasn't said anything yet.
+        assert_eq!(there(&left), ALL);
+        stage.hear(done(op), cx);
+        cx.run_until_parked();
+        assert_eq!(there(&left), ONLY_THEOS);
+        let page = stage.page(cx);
+        assert!(page.contains(" is deleted."), "{page}");
+        // Nothing is left to say.
+        assert!(!page.contains("The earlier Aulora app"), "{page}");
+        let past = left.open();
+        assert_eq!(past.work().count(), 2);
+        assert!(past.leftovers().is_none());
+    }
+
+    #[gpui::test]
+    fn it_goes_too_if_the_session_ends_during_the_deletion(cx: &mut TestAppContext) {
+        let (left, mut stage) = used_both("perhaps", cx);
+        deletes(&mut stage, cx);
+        stage.hear(Server::SignInRequired, cx);
+        cx.run_until_parked();
+        assert_eq!(there(&left), ONLY_THEOS);
+    }
+
+    #[gpui::test]
+    fn an_account_that_is_deleted_before_1x_was_read_isnt_forgotten(cx: &mut TestAppContext) {
+        let left = Left::new("early");
+        let mut stage = Stage::new(cx);
+        let op = deletes(&mut stage, cx);
+        stage.hear(done(op), cx);
+        let past = left.open();
+        stage
+            .people
+            .update(cx, |people, cx| people.found_past(past, cx));
+        cx.run_until_parked();
+        assert_eq!(there(&left), ONLY_THEOS);
+    }
+
+    #[gpui::test]
+    fn signing_out_changes_nothing_of_1x(cx: &mut TestAppContext) {
+        let (left, stage) = used_both("signs-out", cx);
+        stage.people.update(cx, |people, cx| {
+            let number = people.accounts().all()[0].number;
+            people.sign_out(number, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(there(&left), ALL);
+        assert!(left.open().leftovers().is_none());
+    }
+
+    #[gpui::test]
+    fn a_session_that_ends_changes_nothing_of_1x(cx: &mut TestAppContext) {
+        let (left, stage) = used_both("ends", cx);
+        stage.hear(Server::SignInRequired, cx);
+        cx.run_until_parked();
+        assert!(cx.update(|cx| stage.people.read(cx).accounts().all().is_empty()));
+        assert_eq!(there(&left), ALL);
+        assert!(left.open().leftovers().is_none());
+    }
+
+    #[gpui::test]
+    fn while_1x_runs_nothing_goes_and_somebody_hears_that(cx: &mut TestAppContext) {
+        let (left, mut stage) = used_both("runs", cx);
+        stage
+            .people
+            .update(cx, |people, _| people.earlier_runs = || Some(true));
+        let op = deletes(&mut stage, cx);
+        stage.hear(done(op), cx);
+        cx.run_until_parked();
+        assert_eq!(there(&left), ALL);
+        let page = stage.page(cx);
+        assert!(page.contains(" is deleted. The earlier Aulora app still has"));
+        assert!(page.contains("tries to remove it again at its next start"));
+        // Nobody finds it in this app any more, and it isn't forgotten.
+        let past = left.open();
+        assert_eq!(past.work().count(), 2);
+        assert!(past.leftovers().is_some());
+    }
+
+    #[gpui::test]
+    fn whoever_shared_the_store_of_1x_hears_where_it_stays(cx: &mut TestAppContext) {
+        let (left, mut stage) = used_both("shared", cx);
+        let web = left.0.join("dev.spwnd.aulora");
+        std::fs::create_dir_all(&web).unwrap();
+        std::fs::write(web.join("cookies"), "Slate").unwrap();
+        let places = Places {
+            data: Some(left.0.join("theirs")),
+            web: Some(web.clone()),
+            cache: None,
+        };
+        let past = Past::open(&left.0.join("ours"), &places).unwrap();
+        stage
+            .people
+            .update(cx, |people, cx| people.found_past(past, cx));
+        let op = deletes(&mut stage, cx);
+        stage.hear(done(op), cx);
+        cx.run_until_parked();
+        // Its own files have nothing of Mira any more.
+        assert_eq!(there(&left), ONLY_THEOS);
+        assert!(web.join("cookies").exists());
+        let page = stage.page(cx);
+        assert!(page.contains("can’t be removed alone. It can be in "));
+        assert!(page.contains("dev.spwnd.aulora: cookies"), "{page}");
+        assert!(page.contains("What others kept with it"), "{page}");
+    }
+
+    #[gpui::test]
+    fn if_nobody_knows_whether_1x_runs_somebody_hears_where_it_is(cx: &mut TestAppContext) {
+        let (left, mut stage) = used_both("unknown", cx);
+        stage
+            .people
+            .update(cx, |people, _| people.earlier_runs = || None);
+        let op = deletes(&mut stage, cx);
+        stage.hear(done(op), cx);
+        cx.run_until_parked();
+        assert_eq!(there(&left), ALL);
+        let page = stage.page(cx);
+        assert!(page.contains("couldn’t find out whether"), "{page}");
+        // The page is JSON, in which a path of Windows looks different.
+        let folder = left.0.join("theirs").display().to_string();
+        let folder = serde_json::to_string(&folder).unwrap();
+        let place = format!("{}: migration", folder.trim_matches('"'));
+        assert!(page.contains(&place), "{page}");
+        assert!(left.open().leftovers().is_some());
+    }
+
+    #[gpui::test]
+    fn the_next_start_removes_what_was_still_there(cx: &mut TestAppContext) {
+        let left = Left::new("next");
+        let own = "https://chat.example.org";
+        left.open().leave(&id("mira"), own).unwrap();
+        assert!(there(&left)[0]);
+        let (mut view, _stays) = first(left.open(), cx);
+        assert_eq!(there(&left), ONLY_THEOS);
+        assert!(!page(&mut view).contains("The earlier Aulora app still has"));
+        assert!(left.open().leftovers().is_none());
+    }
+
+    /// Nobody knows how a deletion went if the session ended meanwhile.
+    #[gpui::test]
+    fn nothing_goes_of_somebody_who_is_signed_in_again(cx: &mut TestAppContext) {
+        let left = Left::new("again");
+        left.open()
+            .leave(&id("mira"), "https://chat.example.org")
+            .unwrap();
+        let stage = Stage::new(cx);
+        let past = left.open();
+        stage
+            .people
+            .update(cx, |people, cx| people.found_past(past, cx));
+        cx.run_until_parked();
+        assert!(there(&left)[0]);
+        assert!(left.open().leftovers().is_none());
     }
 }

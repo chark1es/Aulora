@@ -46,6 +46,31 @@ struct Line {
     view: watch::Receiver<CallView>,
     /// Something of a call has been there to show.
     used: bool,
+    /// Someone wants to come into a call, and the engine hasn't shown anything of it yet. It
+    /// reads that in a thread of its own, a moment later.
+    asked: bool,
+    /// They left again before that. The engine reads both, and shows for a moment that they join,
+    /// which is over by the time that anybody looks.
+    gone: bool,
+    /// What the engine knows of `video_reduction_enabled`.
+    reduces: bool,
+}
+
+impl Line {
+    /// What there is to show. Whoever has just asked for a call is on the way into it, also
+    /// before the engine knows. An app would take the engine's word for the end of the call.
+    fn view(&self) -> CallView {
+        let mut view = self.view.borrow().clone();
+        if self.asked && is_over(&view) {
+            view.phase = Phase::Joining;
+        }
+        if self.gone {
+            // Whatever else is in there stays, such as the calls that ring.
+            (view.phase, view.elsewhere) = (Phase::Idle, None);
+            (view.call, view.participants) = (None, vec![]);
+        }
+        view
+    }
 }
 
 pub struct Calls {
@@ -127,7 +152,7 @@ impl Calls {
     #[must_use]
     pub fn view(&self) -> Option<(u64, CallView)> {
         let line = self.line.as_ref()?;
-        Some((line.number, line.view.borrow().clone()))
+        Some((line.number, line.view()))
     }
 
     /// For pictures and levels.
@@ -162,6 +187,7 @@ impl Calls {
         let (Told::News { number, .. } | Told::Answer { number, .. }) = told else {
             return vec![];
         };
+        self.follow_workspace(accounts);
         let Some(exchange) = self.exchanges.get_mut(number) else {
             return vec![];
         };
@@ -172,12 +198,33 @@ impl Calls {
         out
     }
 
+    #[cfg(test)]
+    pub(crate) fn reduces(&self) -> Option<bool> {
+        self.line.as_ref().map(|line| line.reduces)
+    }
+
+    /// Tells the engine whether this workspace lets it reduce the camera.
+    fn follow_workspace(&mut self, accounts: &Accounts) {
+        let Some(line) = &mut self.line else { return };
+        let account = accounts.account(line.number);
+        let workspace = account.and_then(|account| account.lists.workspace());
+        // Nothing is known for a moment after a new connection, and that is no answer.
+        let Some(reduces) = workspace.map(|about| about.video_reduction_enabled) else {
+            return;
+        };
+        if line.reduces != reduces {
+            line.reduces = reduces;
+            line.engine.send(Command::ReduceVideo(reduces));
+        }
+    }
+
     /// Does what the engine asked for since the last time, and lets go of one that has
     /// nothing left to do.
     pub fn work(&mut self, accounts: &mut Accounts, now: Now) -> Vec<Do> {
         if let Some(line) = &mut self.line {
             let over = is_over(&line.view.borrow());
             line.used |= !over;
+            line.asked &= over;
             if over && (line.used || self.next.is_some()) {
                 self.line = None;
             }
@@ -209,13 +256,18 @@ impl Calls {
         }
         let present = self.line.as_ref().map(|line| line.number);
         if present != Some(number) {
+            // Also while the engine is only just leaving one that nobody saw.
+            let is_busy = |line: &Line| {
+                line.view().phase != Phase::Idle || line.view.borrow().phase != Phase::Idle
+            };
             if let Some(line) = &self.line
-                && line.view.borrow().phase != Phase::Idle
+                && is_busy(line)
             {
                 return Err(Unsent::Busy(line.number));
             }
             let kept = &accounts.account(number).ok_or(Unsent::NoAccount)?.kept;
             self.start(number, kept.origin.as_str(), &kept.user)?;
+            self.follow_workspace(accounts);
         }
         if let Command::Join(target) = &command
             && let Some(exchange) = self.exchanges.get_mut(&number)
@@ -226,6 +278,16 @@ impl Calls {
             if matches!(command, Command::Join(_) | Command::TakeOver) {
                 // What there is to show until the engine has read this is from before it.
                 line.used = false;
+                line.asked = true;
+                line.gone = false;
+            } else if matches!(
+                command,
+                Command::Leave | Command::EndForEveryone | Command::Dismiss
+            ) {
+                // `work` hasn't seen anything of it, so nobody was let in yet. One that it has seen
+                // is over once the engine says so, and whoever ends the app waits for that.
+                line.gone |= line.asked && matches!(command, Command::Leave);
+                line.asked = false;
             }
             line.engine.send(command);
         }
@@ -347,6 +409,9 @@ impl Calls {
             engine,
             view,
             used: false,
+            asked: false,
+            gone: false,
+            reduces: true,
         });
         Ok(())
     }

@@ -3,6 +3,7 @@
 mod devices;
 mod for_you;
 mod hooks;
+mod hush;
 mod import;
 mod meetings;
 mod preferences;
@@ -13,6 +14,7 @@ mod tests;
 mod wakes;
 
 pub(crate) use for_you::{Entry, add as wait_for};
+pub(crate) use hush::read;
 #[allow(unused_imports)] // For the board and connected accounts.
 pub(crate) use spread::{Audience, Notice, notify, told_since, withdraw};
 
@@ -37,10 +39,27 @@ pub fn module() -> Module {
             "for you",
             include_str!("../../migrations/0612_for_you.sql"),
         )
+        .migration(
+            613,
+            "silent push",
+            include_str!("../../migrations/0613_silent_push.sql"),
+        )
+        .migration(
+            614,
+            "calls and files in for you",
+            include_str!("../../migrations/0614_for_you_calls_and_files.sql"),
+        )
+        .migration(
+            620,
+            "silent addresses",
+            include_str!("../../migrations/0620_silent_addresses.sql"),
+        )
         .sealed("devices", "address", devices::ADDRESS, "id")
         .job::<spread::Deliver>()
         .job::<spread::Sweep>()
         .job::<for_you::Trim>()
+        .job::<hush::Look>()
+        .job::<hush::Hush>()
         .stream::<for_you::List>()
         .cleanup::<Personal>()
         .watch_meetings::<meetings::Reminders>()
@@ -56,11 +75,13 @@ pub fn module() -> Module {
         .command::<api::SetConnections>()
         .command::<api::SeeForYou>()
         .command::<api::RevokeDevice>()
+        .command::<api::DeviceQuiet>()
         .query::<api::GetPreferences>()
         .query::<api::GetForYou>()
         .query::<api::Devices>()
         .query::<api::GetPushSettings>()
         .query::<api::GetWake>()
+        .query::<api::SeenNotices>()
         .routes(
             Router::new()
                 .route(api::REGISTER_DEVICE, post(devices::register))

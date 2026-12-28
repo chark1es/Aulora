@@ -85,6 +85,7 @@ impl Stage {
             user: id("mira"),
             session: id("s1"),
             token: Secret::new("t0ken"),
+            deleting: false,
         };
         let saved = Saved {
             accounts: vec![
@@ -296,6 +297,38 @@ fn a_call_goes_through_the_account_from_joining_to_leaving() {
     stage.until("the engine's end", |this| {
         this.calls.view().is_none().then_some(())
     });
+}
+
+/// The engine reads what someone wants in a thread of its own. An app that looks before that
+/// must not find a call that is over.
+#[test]
+fn whoever_asks_for_a_call_is_on_the_way_at_once() {
+    let mut stage = Stage::new();
+    let (first, joins) = (stage.number(0), JoinTarget::Call("c1".into()));
+    // The engine is slow only sometimes.
+    for _ in 0..20 {
+        let sent = stage.calls.switch(first, joins.clone(), &stage.accounts);
+        assert_eq!(sent, Ok(()));
+        let (number, view) = stage.calls.view().unwrap();
+        assert_eq!((number, view.phase), (first, Phase::Joining));
+        assert_eq!(stage.join(1), Err(Unsent::Busy(first)));
+        // Whoever changes their mind isn't on the way any more.
+        let leaves = stage.calls.send(first, Command::Leave, &stage.accounts);
+        assert_eq!(leaves, Ok(()));
+        // The engine reads both later, and shows for a moment that somebody joins. Nobody may
+        // see that: another call that rings would be silent, as if they were in this one.
+        let is_in_none = |stage: &Stage| {
+            let view = stage.calls.view();
+            view.is_none_or(|(_, view)| view.phase == Phase::Idle && view.call.is_none())
+        };
+        let end = Instant::now() + Duration::from_millis(5);
+        while Instant::now() < end {
+            assert!(is_in_none(&stage));
+        }
+        let more = stage.calls.work(&mut stage.accounts, now());
+        stage.carry_out(more);
+        assert!(is_in_none(&stage));
+    }
 }
 
 #[test]
@@ -539,6 +572,41 @@ fn the_engine_hears_what_the_stream_says() {
     let view = stage.see("the reason", |view| view.put_out.is_some());
     assert_eq!(view.notice, Some(Notice::Removed));
     assert_eq!(view.put_out.unwrap().ask, [UserId::from("theo")]);
+}
+
+#[test]
+fn the_engine_hears_whether_the_workspace_lets_it_reduce_video() {
+    let mut stage = Stage::new();
+    let mut workspace = fixtures::workspace(&[], &[]);
+    let mut say = |stage: &mut Stage, on: Option<bool>| {
+        workspace["workspace"]["videoReductionEnabled"] = json!(on);
+        if on.is_none() {
+            // As a server from before this switch.
+            let about = workspace["workspace"].as_object_mut().unwrap();
+            about.remove("videoReductionEnabled");
+        }
+        let frame = Server::Snapshot {
+            stream: "workspace".into(),
+            head: 1,
+            data: workspace.clone(),
+        };
+        stage.hear(stage.sockets[0], frame);
+    };
+    // Only a member follows the workspace.
+    let member = Server::Snapshot {
+        stream: "user:mira".into(),
+        head: 1,
+        data: fixtures::user(true, &[], false),
+    };
+    stage.hear(stage.sockets[0], member);
+    // Before the engine starts, and during a call.
+    say(&mut stage, Some(false));
+    stage.seated();
+    assert_eq!(stage.calls.reduces(), Some(false));
+    say(&mut stage, None);
+    assert_eq!(stage.calls.reduces(), Some(true));
+    say(&mut stage, Some(false));
+    assert_eq!(stage.calls.reduces(), Some(false));
 }
 
 #[test]

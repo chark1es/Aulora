@@ -5,11 +5,11 @@ use aulora_api::{
     Command, Failure, Id,
     calendar::{Refresh, Select},
     connections::{Access, Service},
-    github::RefreshQueue,
+    github::{RefreshQueue, ShareLink, UnshareLink},
     identity::Return,
     meetings::{
         AdmitEarly, AdmitWaiting, CancelMeeting, CopyMeeting, CreateMeeting, DeclineWaiting,
-        LockMeeting, UpdateMeeting,
+        LockMeeting, NoteOfMeeting, UpdateMeeting,
     },
 };
 use aulora_api_client::{Link, News};
@@ -18,16 +18,22 @@ use aulora_client_connections::{github::check, meeting::STREAM};
 use serde_json::Value;
 
 use crate::{
-    Agenda, Back, Ctx, GitHub, Goal, Letter, Links, Meetings, Part, Shown, Step, Subject, Wish,
+    Agenda, Back, Ctx, GitHub, Goal, Guests, Letter, Linked, Links, Making, Meetings, Part, Say,
+    Shown, Step, Subject, Transcripts, Wish,
     drafts::Drafts,
     github::Look,
-    letters::{End, Letters},
+    letters::{End, KEPT, Letters},
 };
 
 const WORKSPACE: &str = "workspace";
 const NO_ID: &str = "This device can’t do that right now. Try again.";
 const NO_CALENDAR: &str =
     "There is no calendar to put it in. Connect Google Calendar and allow changes first.";
+
+/// Whether an author has shown a link to others in a conversation, or took that back.
+fn is_shared(stream: &str, kind: &str) -> bool {
+    kind == "github" && stream.starts_with("chat:")
+}
 
 /// A change of which only the result matters.
 struct Act {
@@ -39,13 +45,19 @@ struct Act {
     draft: Option<String>,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Then {
+#[derive(PartialEq)]
+pub(crate) enum Then {
     /// A stream says what is new.
     Nothing,
     Calendar,
     /// The server says whether there is a calendar for the copy.
     Copy,
+    /// The links for guests.
+    Links,
+    /// The transcripts that someone reads.
+    Transcript,
+    /// What others see of the links in this message.
+    Offer(Id),
     /// Its form shows what came of it, and looks with [`Services::ended`].
     Form,
 }
@@ -60,8 +72,13 @@ pub struct Services {
     online: bool,
     links: Links,
     github: GitHub,
+    linked: Linked,
+    /// One at a time. Another tab takes it over.
+    making: Option<Making>,
     agenda: Agenda,
     meetings: Meetings,
+    pub(crate) guests: Guests,
+    pub(crate) transcripts: Transcripts,
     letters: Letters,
     drafts: Drafts,
     acts: Vec<Act>,
@@ -85,8 +102,12 @@ impl Services {
             online: false,
             links: Links::new(back),
             github: GitHub::default(),
+            linked: Linked::default(),
+            making: None,
             agenda: Agenda::new(now.unix),
             meetings: Meetings::default(),
+            guests: Guests::default(),
+            transcripts: Transcripts::default(),
             letters: Letters::default(),
             drafts: Drafts::default(),
             acts: vec![],
@@ -94,6 +115,8 @@ impl Services {
         };
         let step = this.act(accounts, now, |this, ctx| {
             this.links.begin(ctx);
+            this.drafts.begin(ctx);
+            this.letters.begin(ctx);
             this.agenda.begin(ctx);
             this.meetings.begin(ctx);
             let account = ctx.accounts.account(ctx.number);
@@ -110,6 +133,17 @@ impl Services {
 
     pub fn github(&self) -> &GitHub {
         &self.github
+    }
+
+    /// What is under messages.
+    pub fn linked(&self) -> &Linked {
+        &self.linked
+    }
+
+    /// The form for a card from this link, after [`Services::open_making`]. Nothing once
+    /// another tab has begun one for something else.
+    pub fn making(&self, url: &str) -> Option<&Making> {
+        self.making.as_ref().filter(|making| making.url() == url)
     }
 
     pub fn calendar(&self) -> &Agenda {
@@ -131,7 +165,7 @@ impl Services {
     }
 
     /// Runs one call and collects what comes of it.
-    fn act(
+    pub(crate) fn act(
         &mut self,
         accounts: &mut Accounts,
         now: Now,
@@ -153,6 +187,8 @@ impl Services {
             self.links.wake(server),
             self.agenda.wake(server),
             self.meetings.wake(server),
+            self.guests.wake(server),
+            self.transcripts.wake(server),
         ];
         let next = wakes.into_iter().flatten().min();
         // A bit later than the moment itself, so that it is over then.
@@ -160,13 +196,22 @@ impl Services {
         step
     }
 
+    /// For a call that changes nothing. An empty step would turn off the timer that reminders
+    /// and doors wait for.
+    fn nothing(&mut self, accounts: &mut Accounts, now: Now) -> Step {
+        self.act(accounts, now, |_, _| {})
+    }
+
     fn online(&mut self, ctx: &mut Ctx<'_>) {
         self.online = true;
         self.links.refresh(ctx);
         self.meetings.follow(ctx);
         self.github.online(ctx);
+        self.linked.online(ctx);
         self.agenda.refresh(ctx);
         self.letters.online(ctx);
+        self.guests.again(ctx);
+        self.transcripts.online(ctx);
         ctx.changed(Part::Links);
     }
 
@@ -178,6 +223,10 @@ impl Services {
         let id = |service| self.links.active(service).and_then(|one| one.id.clone());
         let (github, calendar) = (id(Service::Github), id(Service::GoogleCalendar));
         self.github.whose(ctx, github.as_ref());
+        self.linked.whose(ctx, github.as_ref());
+        if github.is_none() {
+            self.end_making(ctx);
+        }
         self.agenda.whose(ctx, calendar.as_ref());
     }
 
@@ -192,19 +241,26 @@ impl Services {
         };
         match news {
             News::Welcome { .. } | News::Link(_) => true,
+            News::Event { stream, kind, .. } if is_shared(stream, kind) => true,
             News::Snapshot { stream, .. }
             | News::Event { stream, .. }
             | News::Ready { stream }
             | News::Delayed { stream, .. }
             | News::Closed { stream, .. } => {
                 let own = stream.strip_prefix("user:");
-                stream == WORKSPACE || stream == STREAM || own == Some(self.me.as_str())
+                let making = self.making.as_ref();
+                let ours = stream == WORKSPACE
+                    || stream == STREAM
+                    || Transcripts::hears(stream)
+                    || making.is_some_and(|making| making.hears(stream));
+                ours || own == Some(self.me.as_str())
             }
             News::Done { op, .. } | News::Failed { op, .. } => {
                 self.acts.iter().any(|act| act.op == *op)
                     || self.letters.all().iter().any(|one| one.op == *op)
                     || self.links.knows(op)
                     || self.meetings.knows(op)
+                    || self.guests.knows(op)
             }
             _ => false,
         }
@@ -231,6 +287,7 @@ impl Services {
             News::Link(link) if self.online && *link != Link::Online => {
                 self.online = false;
                 self.meetings.offline(ctx);
+                self.transcripts.offline(ctx);
                 ctx.changed(Part::Links);
             }
             News::Event {
@@ -246,6 +303,14 @@ impl Services {
                     _ => {}
                 }
             }
+            News::Event {
+                stream, kind, data, ..
+            } if is_shared(stream, kind) => {
+                let message = data.as_ref().and_then(|data| data["message"].as_str());
+                if let Some(message) = message.and_then(Id::new) {
+                    self.linked.changed(ctx, &message);
+                }
+            }
             // Meetings may have been turned on, or this person was let into the workspace.
             News::Snapshot { stream, .. } | News::Event { stream, .. } if stream == WORKSPACE => {
                 self.meetings.follow(ctx);
@@ -256,8 +321,12 @@ impl Services {
             News::Closed { stream, .. } if stream == WORKSPACE => {
                 // Someone who left can still disconnect, and see nothing else.
                 self.github.whose(ctx, None);
+                self.linked.close(ctx);
+                self.end_making(ctx);
                 self.agenda.whose(ctx, None);
                 self.meetings.close(ctx);
+                self.guests.close(ctx);
+                self.transcripts.close(ctx);
                 self.links.refresh(ctx);
             }
             News::Done { op, output } => {
@@ -268,10 +337,32 @@ impl Services {
             _ => {}
         }
         self.meetings.hear(ctx, news);
+        self.transcripts.hear(ctx, news);
+        if let Some(making) = &mut self.making {
+            making.hear(ctx, news);
+        }
+        match news {
+            News::Event {
+                stream, kind, data, ..
+            } if stream == STREAM => {
+                let data = data.as_ref().unwrap_or(&Value::Null);
+                if !self.guests.hear(ctx, kind, data) {
+                    self.guests.follow(ctx, &self.meetings.hosted_calls());
+                }
+            }
+            News::Snapshot { stream, .. } if stream == STREAM => {
+                self.guests.follow(ctx, &self.meetings.hosted_calls());
+            }
+            News::Closed { stream, .. } if stream == STREAM => self.guests.close(ctx),
+            _ => {}
+        }
     }
 
     fn done(&mut self, ctx: &mut Ctx<'_>, op: &Id, result: Result<&Value, &Failure>) {
-        if self.links.done(ctx, op, result.map(drop)) || self.meetings.done(ctx, op, result) {
+        if self.links.done(ctx, op, result.map(drop))
+            || self.meetings.done(ctx, op, result)
+            || self.guests.done(ctx, op, result.map(drop))
+        {
             return;
         }
         let Some(at) = self.acts.iter().position(|act| act.op == *op) else {
@@ -287,8 +378,14 @@ impl Services {
                 let result = result.cloned().map_err(Clone::clone);
                 self.ended.push((act.op, result));
             }
+            (Err(failure), Then::Offer(message)) => ctx.step.says.push(Say::NotOffered {
+                message,
+                why: failure.message.clone(),
+            }),
             (Err(failure), _) => ctx.tell(failure.message.clone()),
             (Ok(_), Then::Calendar) => self.agenda.refresh(ctx),
+            (Ok(_), Then::Links) => self.guests.again(ctx),
+            (Ok(_), Then::Transcript) => self.transcripts.refresh(ctx),
             (Ok(Value::Bool(false)), Then::Copy) => ctx.tell(NO_CALENDAR),
             (Ok(_), _) => {}
         }
@@ -303,7 +400,7 @@ impl Services {
             return;
         }
         if let Some(end) = self.letters.answered(ctx, ticket, answer) {
-            if let End::Done(wish) = end {
+            if let End::Look(wish) = end {
                 match *wish {
                     Wish::Comment {
                         repository, number, ..
@@ -315,8 +412,12 @@ impl Services {
         }
         // Nobody else has asked, or nobody waits for it any more.
         let _ = self.github.answered(ctx, ticket, answer)
+            || self.linked.answered(ctx, ticket, answer)
+            || (self.making.as_mut()).is_some_and(|making| making.answered(ctx, ticket, answer))
             || self.agenda.answered(ctx, ticket, answer)
-            || self.meetings.answered(ctx, ticket, answer);
+            || self.meetings.answered(ctx, ticket, answer)
+            || self.guests.answered(ctx, ticket, answer)
+            || self.transcripts.answered(ctx, ticket, answer);
     }
 
     /// What came of jobs, in their order.
@@ -325,6 +426,10 @@ impl Services {
             for Back { slot, came } in backs {
                 if Drafts::is_own(&slot) {
                     this.drafts.came(ctx, &slot, came);
+                    continue;
+                }
+                if slot == KEPT {
+                    this.letters.came(ctx, &came);
                     continue;
                 }
                 if this.links.came(ctx, &slot, &came) {
@@ -342,6 +447,8 @@ impl Services {
             this.links.tick(ctx);
             this.agenda.tick(ctx);
             this.meetings.tick(ctx);
+            this.transcripts.tick(ctx);
+            ctx.changed(Part::Guests);
         })
     }
 
@@ -451,6 +558,110 @@ impl Services {
 
     pub fn sync_queue(&mut self, accounts: &mut Accounts, now: Now) -> Step {
         self.simple(accounts, now, &RefreshQueue {}, Part::GitHub, Then::Nothing)
+    }
+
+    /// These messages are drawn, or have other words now. Nothing is asked about those without
+    /// a link to GitHub.
+    pub fn see_messages(
+        &mut self,
+        accounts: &mut Accounts,
+        messages: &[(Id, String)],
+        now: Now,
+    ) -> Step {
+        self.act(accounts, now, |this, ctx| this.linked.see(ctx, messages))
+    }
+
+    /// Someone wants to show others what a link in their message leads to.
+    /// [`Say::Offer`](crate::Say::Offer) has what to ask them first.
+    pub fn offer_link(
+        &mut self,
+        accounts: &mut Accounts,
+        message: Id,
+        url: &str,
+        now: Now,
+    ) -> Step {
+        self.act(accounts, now, |this, ctx| {
+            this.linked.offer(ctx, message, url);
+        })
+    }
+
+    /// The person has read the question. With a yes, everyone who can read the message sees
+    /// what the question said.
+    pub fn answer_offer(&mut self, accounts: &mut Accounts, yes: bool, now: Now) -> Step {
+        let offered = self.linked.offered().filter(|_| yes);
+        let Some((message, preview)) = offered else {
+            return self.nothing(accounts, now);
+        };
+        let then = Then::Offer(message.clone());
+        let share = ShareLink { message, preview };
+        self.simple(accounts, now, &share, Part::Cards, then)
+    }
+
+    /// Hides it from the others again.
+    pub fn hide_link(
+        &mut self,
+        accounts: &mut Accounts,
+        message: Id,
+        url: String,
+        now: Now,
+    ) -> Step {
+        let then = Then::Offer(message.clone());
+        let hide = UnshareLink { message, url };
+        self.simple(accounts, now, &hide, Part::Cards, then)
+    }
+
+    /// Begins a card from an issue or pull request. [`Services::making`] has what to show.
+    pub fn open_making(&mut self, accounts: &mut Accounts, url: &str, now: Now) -> Step {
+        self.act(accounts, now, |this, ctx| {
+            this.end_making(ctx);
+            this.making = Some(Making::open(ctx, url));
+        })
+    }
+
+    /// The form for this link is gone. One for another link stays.
+    pub fn close_making(&mut self, accounts: &mut Accounts, url: &str, now: Now) -> Step {
+        self.act(accounts, now, |this, ctx| {
+            if this.making(url).is_some() {
+                this.end_making(ctx);
+            }
+        })
+    }
+
+    fn end_making(&mut self, ctx: &mut Ctx<'_>) {
+        if let Some(making) = self.making.take() {
+            making.close(ctx);
+        }
+    }
+
+    pub fn choose_board(&mut self, accounts: &mut Accounts, board: &Id, now: Now) -> Step {
+        self.act(accounts, now, |this, ctx| {
+            if let Some(making) = &mut this.making {
+                making.choose(ctx, Some(board));
+            }
+        })
+    }
+
+    pub fn choose_column(&mut self, accounts: &mut Accounts, column: &str, now: Now) -> Step {
+        self.act(accounts, now, |this, ctx| {
+            if let Some(making) = &mut this.making {
+                making.choose_column(ctx, column);
+            }
+        })
+    }
+
+    /// Makes the card, after the person has read [`Making::question`]. What
+    /// [`Services::ended`] says is its ID.
+    pub fn make_card(
+        &mut self,
+        accounts: &mut Accounts,
+        title: &str,
+        now: Now,
+    ) -> (Option<Id>, Step) {
+        let making = self.making.as_ref();
+        match making.and_then(|making| making.command(title)) {
+            Some(command) => self.fill_in(accounts, now, &command, Part::GitHub, ""),
+            None => (None, self.nothing(accounts, now)),
+        }
     }
 
     pub fn open_owners(&mut self, accounts: &mut Accounts, again: bool, now: Now) -> Step {
@@ -621,7 +832,7 @@ impl Services {
         draft: &str,
         now: Now,
     ) -> (Option<Id>, Step) {
-        self.fill_in(accounts, now, meeting, draft)
+        self.fill_in(accounts, now, meeting, Part::Meetings, draft)
     }
 
     /// The same for a change.
@@ -632,7 +843,20 @@ impl Services {
         draft: &str,
         now: Now,
     ) -> (Option<Id>, Step) {
-        self.fill_in(accounts, now, meeting, draft)
+        self.fill_in(accounts, now, meeting, Part::Meetings, draft)
+    }
+
+    /// Makes the note of a meeting, or finds the one that somebody has made meanwhile. What
+    /// [`Services::ended`] says is its ID. Show
+    /// [`NOTE_FOR_ALL`](aulora_client_connections::meeting::NOTE_FOR_ALL) before.
+    pub fn note_of_meeting(
+        &mut self,
+        accounts: &mut Accounts,
+        meeting: Id,
+        now: Now,
+    ) -> (Option<Id>, Step) {
+        let command = NoteOfMeeting { meeting };
+        self.fill_in(accounts, now, &command, Part::Meetings, "")
     }
 
     pub fn cancel_meeting(&mut self, accounts: &mut Accounts, meeting: Id, now: Now) -> Step {
@@ -702,6 +926,20 @@ impl Services {
         self.act(accounts, now, |this, ctx| this.meetings.stop(ctx, meeting))
     }
 
+    /// Someone looks at this meeting, for example after a link. If no list here has it, it is
+    /// asked for by itself. `again` is for another try after a failure.
+    pub fn open_meeting(
+        &mut self,
+        accounts: &mut Accounts,
+        meeting: &Id,
+        again: bool,
+        now: Now,
+    ) -> Step {
+        self.act(accounts, now, |this, ctx| {
+            this.meetings.open_one(ctx, meeting, again)
+        })
+    }
+
     /// Reads the meetings that are over, or with `more` those before the ones that are here.
     pub fn open_past(&mut self, accounts: &mut Accounts, more: bool, now: Now) -> Step {
         self.act(accounts, now, |this, ctx| {
@@ -709,17 +947,18 @@ impl Services {
         })
     }
 
-    /// What came of a change of a meeting, once. Nothing as long as the server hasn't said.
+    /// What came of a change that has a form, once. Nothing as long as the server hasn't said.
     pub fn ended(&mut self, op: &Id) -> Option<Result<Value, Failure>> {
         let at = self.ended.iter().position(|(own, _)| own == op)?;
         Some(self.ended.remove(at).1)
     }
 
-    fn fill_in<C: Command>(
+    pub(crate) fn fill_in<C: Command>(
         &mut self,
         accounts: &mut Accounts,
         now: Now,
         command: &C,
+        part: Part,
         draft: &str,
     ) -> (Option<Id>, Step) {
         let mut sent = None;
@@ -728,16 +967,16 @@ impl Services {
             sent = ctx.change(command);
             this.acts.extend(sent.clone().map(|op| Act {
                 op,
-                part: Part::Meetings,
+                part,
                 then: Then::Form,
-                draft: Some(draft.to_owned()),
+                draft: (!draft.is_empty()).then(|| draft.to_owned()),
             }));
-            ctx.changed(Part::Meetings);
+            ctx.changed(part);
         });
         (sent, step)
     }
 
-    fn simple<C: Command>(
+    pub(crate) fn simple<C: Command>(
         &mut self,
         accounts: &mut Accounts,
         now: Now,
@@ -770,6 +1009,27 @@ impl Services {
     /// Nothing until the device has said what it has.
     pub fn draft(&self, name: &str) -> Option<&str> {
         self.drafts.get(name)
+    }
+
+    /// Whether something is written in any draft of this account, also in one that nobody has
+    /// opened since the start, or whether GitHub or Google has refused something that is only on
+    /// this device. For the question before someone signs out, which takes them all. Nothing
+    /// until the device has said it.
+    pub fn has_drafts(&self) -> Option<bool> {
+        match (self.drafts.is_any(), self.letters.is_any_refused()) {
+            (Some(true), _) | (_, Some(true)) => Some(true),
+            (Some(false), Some(false)) => Some(false),
+            _ => None,
+        }
+    }
+
+    /// Stands for all of that. Another number after each change, so that the question can come
+    /// again. Nothing if there is nothing. Right after a start only
+    /// [`has_unsaved`](crate::has_unsaved) knows.
+    pub fn unsaved_mark(&self) -> Option<u64> {
+        // Both only go up, so their sum is never the same again.
+        let changes = self.drafts.changes() + self.letters.changes();
+        (self.has_drafts() == Some(true)).then_some(changes)
     }
 
     /// Whether everything of it is written down.

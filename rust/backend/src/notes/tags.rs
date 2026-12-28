@@ -19,21 +19,22 @@ pub(super) async fn load(
     db: &mut PgConnection,
     wanted: Option<Vec<String>>,
 ) -> Result<Vec<Tag>> {
-    sqlx::query_as::<_, (String, String, String)>(
-        "SELECT id, name, color FROM note_tags
+    sqlx::query_as::<_, (String, String, String, i64)>(
+        "SELECT id, name, color, revision FROM note_tags
          WHERE $1::text[] IS NULL OR id = ANY($1) ORDER BY created_at, id",
     )
     .bind(wanted)
     .fetch_all(db)
     .await?
     .into_iter()
-    .map(|(id, name, color)| {
+    .map(|(id, name, color, revision)| {
         let id = stored_id(id)?;
         let name = content::open(state, scope::NOTE_TAG, &id, &name);
         Ok(Tag {
             id,
             name: name.unwrap_or_default(),
             color,
+            revision,
         })
     })
     .collect()
@@ -91,7 +92,7 @@ impl Handle for CreateTag {
 }
 
 impl Handle for UpdateTag {
-    async fn run(self, ctx: &mut Ctx) -> Result<()> {
+    async fn run(self, ctx: &mut Ctx) -> Result<i64> {
         enter(ctx, Permission::EditNotes).await?;
         let color = self.color.as_deref().map(content::color).transpose()?;
         let sealed = match &self.name {
@@ -107,20 +108,27 @@ impl Handle for UpdateTag {
             None => None,
         };
         hold(ctx, true).await?;
-        let done = sqlx::query(
-            "UPDATE note_tags SET name = coalesce($2, name), color = coalesce($3, color)
-             WHERE id = $1",
+        let revision: i64 = sqlx::query_scalar("SELECT revision FROM note_tags WHERE id = $1")
+            .bind(self.tag.as_str())
+            .fetch_optional(ctx.db())
+            .await?
+            .ok_or_else(Error::not_found)?;
+        if revision != self.revision {
+            return Err(Error::conflict(
+                "This tag was changed meanwhile. Look at it before you change it.",
+            ));
+        }
+        let revision: i64 = sqlx::query_scalar(
+            "UPDATE note_tags SET name = coalesce($2, name), color = coalesce($3, color),
+                revision = revision + 1 WHERE id = $1 RETURNING revision",
         )
         .bind(self.tag.as_str())
         .bind(sealed)
         .bind(color)
-        .execute(ctx.db())
+        .fetch_one(ctx.db())
         .await?;
-        if done.rows_affected() == 0 {
-            return Err(Error::not_found());
-        }
         changed(ctx, "tag", &self.tag);
-        Ok(())
+        Ok(revision)
     }
 }
 

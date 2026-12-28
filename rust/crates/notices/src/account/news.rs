@@ -34,14 +34,42 @@ impl One {
         if account.is_none_or(|account| account.lists().standing() == Standing::Outside) {
             return;
         }
-        let id = format!("{OWN}{route}");
-        self.sayings.retain(|one| one.id != id);
+        let saying = self.own(route, title, words);
+        self.sayings.retain(|one| one.id != saying.id);
+        self.offer(saying, cx);
+    }
+
+    fn own(&self, route: &str, title: &str, words: &str) -> Saying {
         let place = Place::Own {
             route: route.to_owned(),
         };
         let what = What::Own(words::cut(title), words::cut(words));
-        let saying = self.say(id, Kind::Own, Reason::Mention, place, what);
-        self.offer(saying, cx);
+        self.say(
+            format!("{OWN}{route}"),
+            Kind::Own,
+            Reason::Mention,
+            place,
+            what,
+        )
+    }
+
+    /// What [`One::tell`] would show at that moment, by this device's clock and by the server's.
+    /// Nothing if it would show nothing. It changes nothing, and leaves out the pause between two
+    /// sounds, because nobody knows what else comes then.
+    pub fn later(
+        &self,
+        account: &dyn Known,
+        shared: &Shared,
+        route: &str,
+        (title, words): (&str, &str),
+        (at, server): (i64, i64),
+    ) -> Option<Notice> {
+        let reason = Reason::Mention;
+        let is_silent = account.lists().standing() == Standing::Outside
+            || shared.settings.silences(reason, at, shared.zone)
+            || !self.is_wanted(reason, None, server);
+        let saying = (!is_silent).then(|| self.own(route, title, words))?;
+        Some(self.notice_of(&saying, account, shared))
     }
 
     /// What the app said about this place doesn't hold any more, also if it still waits.
@@ -162,8 +190,14 @@ impl One {
 
     pub(super) fn all_threads(&mut self, page: ThreadPage, cx: &mut Cx<'_>) {
         let server = cx.server(self.number);
-        self.more_threads = page.next.is_some();
-        self.threads = page.items;
+        self.second.clone_from(&page.next);
+        let before = mem::replace(&mut self.threads, page.items);
+        match &mut self.older {
+            // Newer ones may have pushed some off the first page.
+            Some(older) => older.extend(before),
+            None => self.next = page.next,
+        }
+        self.sort_older();
         let since = self.book.as_ref().map_or(server, |book| book.since);
         let from = self.threads_looked.unwrap_or(since.max(server - FRESH));
         let mut newest = from;
@@ -186,7 +220,8 @@ impl One {
             }
         }
         self.threads_looked = Some(newest);
-        let there: BTreeSet<&Id> = self.threads.iter().map(|one| &one.root.id).collect();
+        let all = self.threads.iter().chain(self.older.iter().flatten());
+        let there: BTreeSet<&Id> = all.map(|one| &one.root.id).collect();
         self.said.retain(|thread, _| there.contains(thread));
         for question in asks {
             self.want(question);
@@ -198,6 +233,26 @@ impl One {
             }
             _ => false,
         });
+    }
+
+    /// Each thread is there once, and as it was said last.
+    fn sort_older(&mut self) {
+        let first = self.threads.iter().map(|one| one.root.id.clone());
+        let mut known: BTreeSet<Id> = first.collect();
+        if let Some(older) = &mut self.older {
+            older.reverse();
+            older.retain(|one| known.insert(one.root.id.clone()));
+            older.reverse();
+        }
+    }
+
+    pub(super) fn older_threads(&mut self, page: ThreadPage) {
+        // Nothing if the list was closed meanwhile.
+        if let Some(older) = &mut self.older {
+            older.extend(page.items);
+            self.next = page.next;
+            self.sort_older();
+        }
     }
 
     pub(super) fn thread(&mut self, view: ThreadView, from: i64, mentioned: bool, cx: &mut Cx<'_>) {
@@ -221,22 +276,59 @@ impl One {
                 false if joined && view.following => Reason::Message,
                 false => continue,
             };
-            let place = Place::Thread {
-                channel: root.channel.clone(),
-                thread: root.id.clone(),
-                message: Some(message.id.clone()),
-            };
-            let id = format!("message:{}", message.id);
-            let saying = Saying {
-                who: Some(message.author.clone()),
-                at: message.at,
-                // Negative if it is over once this person has seen the thread.
-                seq: if message.mentions_me { -1 } else { 0 },
-                what: What::Message(Box::new(message)),
-                ..self.say(id, Kind::Thread, reason, place, What::Missed)
-            };
-            self.offer(saying, cx);
+            self.reply(&root.channel, &root.id, reason, message, cx);
         }
+    }
+
+    /// Replies in threads that this person has nothing to do with. Of each thread the newest,
+    /// and not more than a few.
+    pub(super) fn loose_replies(&mut self, channel: &Id, replies: LooseReplies, cx: &mut Cx<'_>) {
+        // They may have chosen something else meanwhile.
+        let Some(looked) = self.loose.get_mut(channel) else {
+            return;
+        };
+        *looked = Some(looked.unwrap_or(0).max(replies.seq));
+        let mut newest: BTreeMap<Id, Message> = BTreeMap::new();
+        for message in replies.messages {
+            if let Some(thread) = message
+                .thread
+                .clone()
+                .filter(|_| is_news(&message, &self.me))
+            {
+                newest.insert(thread, message);
+            }
+        }
+        let mut newest: Vec<(Id, Message)> = newest.into_iter().collect();
+        newest.sort_by_key(|(_, message)| message.seq);
+        let first = newest.len().saturating_sub(GROUP);
+        for (thread, message) in newest.drain(first..) {
+            self.reply(channel, &thread, Reason::Message, message, cx);
+        }
+    }
+
+    fn reply(
+        &mut self,
+        channel: &Id,
+        thread: &Id,
+        reason: Reason,
+        message: Message,
+        cx: &mut Cx<'_>,
+    ) {
+        let place = Place::Thread {
+            channel: channel.clone(),
+            thread: thread.clone(),
+            message: Some(message.id.clone()),
+        };
+        let id = format!("message:{}", message.id);
+        let saying = Saying {
+            who: Some(message.author.clone()),
+            at: message.at,
+            // Negative if it is over once this person has seen the thread.
+            seq: if message.mentions_me { -1 } else { 0 },
+            what: What::Message(Box::new(message)),
+            ..self.say(id, Kind::Thread, reason, place, What::Missed)
+        };
+        self.offer(saying, cx);
     }
 
     pub(super) fn all_calls(&mut self, calls: Option<Calls>, cx: &mut Cx<'_>) {
@@ -330,27 +422,11 @@ impl One {
             },
         };
         let id = format!("missed:{}", call.id);
-        self.remember(Item {
-            id: id.clone(),
-            kind: Kind::MissedCall,
-            place: place.clone(),
-            who: Some(call.initiator.clone()),
-            deed: Deed::Called,
-            at: cx.server(self.number),
-            late: false,
-        });
         let saying = Saying {
             who: Some(call.initiator.clone()),
             ..self.say(id, Kind::MissedCall, Reason::Mention, place, What::Missed)
         };
         self.offer(saying, cx);
-    }
-
-    fn remember(&mut self, item: Item) {
-        if let Some(book) = &mut self.book {
-            book.add(item);
-            self.dirty = true;
-        }
     }
 
     pub fn decline(&mut self, call: &Id, cx: &mut Cx<'_>) {
@@ -484,13 +560,7 @@ impl One {
         }
     }
 
-    pub(super) fn card(
-        &mut self,
-        deed: Deed,
-        notice: Option<board::Notice>,
-        late: bool,
-        cx: &mut Cx<'_>,
-    ) {
+    pub(super) fn card(&mut self, deed: Deed, notice: Option<board::Notice>, cx: &mut Cx<'_>) {
         let Some(notice) = notice else { return };
         cx.step.changed = true;
         let id = format!("card:{}", notice.card);
@@ -498,19 +568,8 @@ impl One {
             board: Some(notice.board),
             card: notice.card.clone(),
         };
-        self.remember(Item {
-            id: id.clone(),
-            kind: Kind::Card,
-            place: place.clone(),
-            who: Some(notice.actor.clone()),
-            deed,
-            at: cx.server(self.number),
-            late,
-        });
-        self.want(Question::Card(notice.card));
-        if late {
-            return;
-        }
+        // It may have another title by now.
+        self.want(Question::Cards(vec![notice.card]));
         let reason = match deed {
             Deed::Commented => Reason::Follow,
             _ => Reason::Mention,
@@ -526,10 +585,7 @@ impl One {
         self.cards.remove(card);
         let id = format!("card:{card}");
         self.sayings.retain(|one| one.id != id);
-        if let Some(book) = &mut self.book {
-            book.items.retain(|item| item.id != id);
-            self.dirty = true;
-        }
+        self.forget_subject(card);
         self.hide(cx, |one| one.id == id);
     }
 
@@ -543,7 +599,6 @@ impl One {
         // Whoever is asked again later hears of it again.
         if let Some(book) = &mut self.book {
             let gone = |id: &str| id.starts_with("review:") && !there.iter().any(|own| own == id);
-            book.seen.retain(|(id, _)| !gone(id));
             book.decided.retain(|(id, _)| !gone(id));
         }
         self.queue = Some(items.clone());

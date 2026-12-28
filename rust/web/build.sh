@@ -39,7 +39,9 @@ else
 fi
 cargo build --locked --profile web --target $target -p aulora-web-guest
 bind aulora_web_guest "target/$target/web/aulora_web_guest.wasm"
+# Who made what is in both programs, for the page that says so.
+TARGETS=$target python3 -B ../deploy/release/release.py licences aulora-web target/licences.json
 rm -rf "$out"
 mkdir -p "$out"
 cargo run --locked -q -p aulora-web-bundle -- "target/bindings/$crate" \
-  target/bindings/aulora_web_guest "$out"
+  target/bindings/aulora_web_guest target/licences.json "$out"

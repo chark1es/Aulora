@@ -7,6 +7,8 @@ on:
       - "rust/apps/mobile-android/**"
       # The server, which the app signs in to on the emulator.
       - "rust/backend/**"
+      - "rust/apps/mobile-ios/device/act.mjs"
+      - "rust/apps/mobile-ios/device/sections.mjs"
       - "rust/web/tests/real/stage.mjs"
       - "rust/crates/account/**"
       - "rust/crates/api/**"
@@ -30,6 +32,8 @@ on:
       - "rust/apps/mobile-android/**"
       # The server, which the app signs in to on the emulator.
       - "rust/backend/**"
+      - "rust/apps/mobile-ios/device/act.mjs"
+      - "rust/apps/mobile-ios/device/sections.mjs"
       - "rust/web/tests/real/stage.mjs"
       - "rust/crates/account/**"
       - "rust/crates/api/**"
@@ -49,6 +53,11 @@ on:
       - "rust/rust-toolchain.toml"
       - ".github/workflows/rust-android.yml"
   workflow_dispatch:
+    inputs:
+      faults:
+        description: Only run the device checks where each has to fail, on one Android
+        type: boolean
+        default: false
 
 concurrency:
   group: rust-android-${{ github.workflow }}-${{ github.ref }}
@@ -244,10 +253,10 @@ jobs:
       fail-fast: false
       matrix:
         # 36 is what the app targets.
-        api: ["29", "36", "37.0"]
+        api: ${{ fromJSON(inputs.faults && '["36"]' || '["29", "36", "37.0"]') }}
         # The trial of M7, and the app itself with the real server. Apart, because both
         # take a while.
-        suite: [trial, server]
+        suite: ${{ fromJSON(inputs.faults && '["faults"]' || '["trial", "server"]') }}
     env:
       IMAGE: system-images;android-${{ matrix.api }};google_apis;x86_64
       SUITE: ${{ matrix.suite }}
@@ -263,7 +272,7 @@ jobs:
           name: aulora-spike-packages
           path: rust/target/packages
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: matrix.suite == 'server'
+        if: matrix.suite != 'trial'
         with:
           name: server
           path: rust/target/server
@@ -294,7 +303,7 @@ jobs:
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           out=target/packages/device-tests
-          if [[ $SUITE = server ]]; then
+          if [[ $SUITE != trial ]]; then
             apps/mobile-android/device/server/start.sh target/server/aulora target/device
           fi
           apps/mobile-android/device/run.sh "$out/aulora-spike.apk" "$out/device-tests.apk" \

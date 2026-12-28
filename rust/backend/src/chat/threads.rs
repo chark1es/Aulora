@@ -10,19 +10,22 @@ use super::{
 use crate::{
     Answer, Ctx, Error, Handle, Result, View,
     access::{Permission, Scope, readable_channels, require},
+    notifications,
 };
 use aulora_api::{
     Id,
     access::Cursor,
     chat::{
-        FollowThread, Followed, GetThread, SeeThread, SeeThreads, ThreadCursor, ThreadPage,
-        ThreadView, Threads,
+        FollowThread, Followed, GetLooseReplies, GetThread, LooseReplies, SeeThread, SeeThreads,
+        ThreadCursor, ThreadPage, ThreadView, Threads,
     },
 };
 use sqlx::PgConnection;
 use std::collections::HashMap;
 
 const PAGE: usize = 50;
+/// How many messages of a channel are looked through for replies.
+const LOOK_BACK: i64 = 1_000;
 
 impl Answer for GetThread {
     async fn run(self, view: &mut View) -> Result<ThreadView> {
@@ -117,6 +120,34 @@ impl Answer for Threads {
     }
 }
 
+impl Answer for GetLooseReplies {
+    async fn run(self, view: &mut View) -> Result<LooseReplies> {
+        let (state, user, now) = (view.state.clone(), view.caller.user.clone(), view.now);
+        reads(view.db(), &user, &self.channel, now).await?;
+        // First this, so that nothing can come between the two.
+        let last: Option<i64> =
+            sqlx::query_scalar("SELECT last_seq FROM chat_channels WHERE channel_id = $1")
+                .bind(self.channel.as_str())
+                .fetch_optional(view.db())
+                .await?;
+        let seq = last.unwrap_or(0);
+        let Some(after) = self.after else {
+            return Ok(LooseReplies {
+                messages: vec![],
+                seq,
+            });
+        };
+        let after = after.max(seq - LOOK_BACK);
+        let mut rows = Stored::loose(view.db(), &user, &self.channel, after, PAGE as i64).await?;
+        rows.reverse();
+        let seq = rows.last().map_or(seq, |row| row.seq.max(seq));
+        Ok(LooseReplies {
+            messages: store::messages(&state, view.db(), &user, rows).await?,
+            seq,
+        })
+    }
+}
+
 /// Opens a command on a thread that the caller can read.
 async fn enter(ctx: &mut Ctx, thread: &Id) -> Result<(Id, Id)> {
     let (user, now) = (ctx.user()?, ctx.now);
@@ -142,6 +173,7 @@ impl Handle for SeeThreads {
         .await?;
         if seen.rows_affected() > 0 {
             told(ctx, &user, "threads", None);
+            notifications::read(ctx).await?;
         }
         Ok(())
     }
@@ -165,6 +197,7 @@ impl Handle for SeeThread {
         .await?;
         if seen.rows_affected() > 0 {
             told(ctx, &user, "threads", None);
+            notifications::read(ctx).await?;
         }
         Ok(())
     }

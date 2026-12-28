@@ -264,6 +264,14 @@ fn a_card_is_changed_and_two_people_have_to_decide(cx: &mut TestAppContext) {
     let page = stage.page(cx);
     assert!(page.contains("Someone else changed this description meanwhile"));
     assert!(page.contains("Bring screws") && page.contains("Bring nails and tar"));
+    // The key that saves a description replaces nothing while there is a question.
+    let save = if cfg!(target_os = "macos") {
+        "cmd-enter"
+    } else {
+        "ctrl-enter"
+    };
+    stage.press(save, cx);
+    assert!(stage.left("board.update_card").is_empty());
     tab_to(&stage, "Replace it with mine", cx);
     stage.press("enter", cx);
     let args = sent(&mut stage, "board.update_card", cx);
@@ -272,6 +280,47 @@ fn a_card_is_changed_and_two_people_have_to_decide(cx: &mut TestAppContext) {
     done(&stage, &args, json!(3), cx);
     let page = stage.page(cx);
     assert!(!page.contains("Not saved yet.") && page.contains("Edit the description"));
+}
+
+#[gpui::test]
+fn a_card_gets_a_link_that_someone_chooses_from_github(cx: &mut TestAppContext) {
+    let mut stage = stage("board/card/c1", cx);
+    let mut workspace = fixtures::workspace(&[], &[fixtures::channel("general", "text", 0)]);
+    workspace["workspace"]["addons"] = json!(["kanban", "github"]);
+    let rights = [Permission::ViewKanban, Permission::EditKanban];
+    workspace["access"]["me"]["permissions"] = json!(Permissions::of(&rights));
+    stage.snapshot("workspace", 3, workspace, cx);
+    follows(&mut stage, "card:c1", cx);
+    stage.snapshot("card:c1", 1, whole(""), cx);
+    follows(&mut stage, "board:b1", cx);
+    stage.snapshot("board:b1", 1, board(&three()), cx);
+    let account = json!([{
+        "service": "github", "state": "active", "id": "k1",
+        "account": {"id": "7", "name": "mira"}, "access": "write", "lost": null,
+        "connectedAt": 1, "restingUntil": null,
+    }]);
+    stage.answer("connections.list", &account, cx);
+    let url = "https://github.com/ridgeline/maps/pull/7";
+    let item = json!({
+        "repository": "ridgeline/maps", "number": 7, "kind": "pull", "title": "Faster maps",
+        "state": "open", "draft": false, "url": url, "author": "theo", "labels": [],
+        "updatedAt": "2027-01-10T08:00:00Z",
+    });
+    let queue = json!({"items": [{"reason": "reviewRequested", "item": item}], "syncedAt": 1});
+    stage.answer("github.queue", &queue, cx);
+    stage.page(cx);
+    tab_to(&stage, "Choose from GitHub", cx);
+    stage.press("enter", cx);
+    stage.wait("the choice", cx, |this, cx| {
+        this.page(cx).contains("What waits for you")
+    });
+    tab_to(&stage, "Link Pull request", cx);
+    stage.press("enter", cx);
+    let args = sent(&mut stage, "board.update_card", cx);
+    assert_eq!(args["args"]["githubLinks"], json!([url]));
+    let page = stage.page(cx);
+    assert!(page.contains("ridgeline/maps pull request #7 on GitHub"));
+    assert!(!page.contains("What waits for you"));
 }
 
 #[gpui::test]

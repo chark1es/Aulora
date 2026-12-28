@@ -2,6 +2,7 @@
 
 pub mod blur;
 mod convert;
+pub mod covers;
 mod frame;
 mod planes;
 mod profile;

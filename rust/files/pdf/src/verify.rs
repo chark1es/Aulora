@@ -74,6 +74,14 @@ pub(crate) fn check(
     let new = opened(old, bytes, declared)?;
     for change in &changes.pages {
         page(old, &new, change, marks).map_err(|_| FAILED)?;
+        let left = new.annotations(change.number).map_err(|_| FAILED)?;
+        let is_gone = |own: &crate::Annotation| {
+            let name = own.name.as_ref();
+            name.is_some_and(|name| change.gone.contains(name))
+        };
+        if left.iter().any(is_gone) {
+            return Err(FAILED);
+        }
     }
     Ok(())
 }
@@ -126,11 +134,11 @@ fn page(
         return Err(FAILED);
     };
     let inner = &new.reader.source(&is)[annotations.span.start + 1..annotations.span.end - 1];
-    let count = change.before.count + change.added.len();
-    if !inner.starts_with(&change.before.inner) || annotations.items.len() != count {
+    let count = change.count + change.added.len();
+    if !inner.starts_with(&change.kept) || annotations.items.len() != count {
         return Err(FAILED);
     }
-    let added = annotations.items[change.before.count..].iter();
+    let added = annotations.items[change.count..].iter();
     for (item, &(i, id)) in added.zip(&change.added) {
         if !matches!(item.value, Value::Ref(found) if found == id) {
             return Err(FAILED);

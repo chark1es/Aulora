@@ -3,7 +3,7 @@
 use crate::{actions::Actions, outbox::outbox, room::Room, when};
 use aulora_api::{
     Id,
-    access::{EVERYONE, Readers},
+    access::{EVERYONE, Permission, Readers},
     chat::SendMessage,
 };
 use aulora_client_chat::{
@@ -11,11 +11,14 @@ use aulora_client_chat::{
     text::{Unsendable, check, trimmed},
     typing::line,
 };
+use aulora_web_attachments::{Load, Pick, Tray};
 use aulora_web_shell::Draft;
-use aulora_web_ui::{Composer, Show};
-use aulora_web_workspace::{Naming, Suggestions, chat_stream, workspace};
+use aulora_web_ui::{Composer, IconButton, Show, icons};
+use aulora_web_workspace::{EmojiPicker, Naming, Suggestions, chat_stream, workspace};
 use leptos::{html::Textarea, prelude::*, task::spawn_local};
 use std::time::Duration;
+
+const STUCK: &str = "One of the files can't be sent. Try it again, or remove it.";
 
 /// Everyone and everything that can be named in this room. Tracks them.
 fn names(room: Room, readers: &[Id], in_thread: bool) -> Names {
@@ -57,6 +60,7 @@ pub fn Writer(
     thread: Option<Id>,
     actions: Actions,
     node: NodeRef<Textarea>,
+    tray: Tray,
 ) -> impl IntoView {
     let shell = room.shell;
     let root = StoredValue::new(thread);
@@ -128,6 +132,9 @@ pub fn Writer(
         Callback::new(move |_| ask_readers()),
     );
 
+    let picking = RwSignal::new(false);
+    let has_channels = move || known.with(|names| !names.channels.is_empty());
+
     // Typing.
     let announcer = StoredValue::new(Announcer::default());
     let signal = move |now: Option<bool>| {
@@ -151,9 +158,32 @@ pub fn Writer(
         }
     });
 
+    let waiting = tray.wish;
     let send = move |()| {
         let body = draft.text.with_untracked(|text| trimmed(text).to_owned());
+        let files = match untrack(move || tray.load()) {
+            Load::Ready(files) => files,
+            Load::Coming => {
+                waiting.set(true);
+                return;
+            }
+            // A second press takes it back. The effect below leads to the question.
+            Load::Asking => {
+                if waiting.get_untracked() {
+                    tray.take_back();
+                } else {
+                    waiting.set(true);
+                }
+                return;
+            }
+            Load::Stuck => {
+                problem.set(Some(STUCK.into()));
+                return;
+            }
+        };
         match check(&body) {
+            // Files need no words.
+            Err(Unsendable::Empty) if !files.is_empty() => {}
             Err(Unsendable::Empty) => return,
             Err(Unsendable::TooLong(over)) => {
                 problem.set(Some(format!("This is {over} characters too long.")));
@@ -170,14 +200,10 @@ pub fn Writer(
             body,
             thread: thread_id(),
             reply_to: quoting.with_untracked(|q| q.as_ref().map(|q| q.id.clone())),
-            attachments: vec![],
+            attachments: files,
         };
-        let copy = (also.get_untracked() && message.thread.is_some()).then(|| SendMessage {
-            thread: None,
-            reply_to: None,
-            ..message.clone()
-        });
-        let sent = draft.with_source(|source| outbox().send(message, source));
+        let copies = also.get_untracked() && message.thread.is_some();
+        let sent = draft.with_source(|source| outbox().send(message, copies, source));
         if let Err(text) = sent {
             problem.set(Some(text));
             return;
@@ -187,14 +213,7 @@ pub fn Writer(
         quoting.set(None);
         also.set(false);
         draft.text.set(String::new());
-        // No draft has this revision, so none is cleared for the copy.
-        if let Some(copy) = copy
-            && let Err(text) = outbox().send(copy, ("", u64::MAX))
-        {
-            problem.set(Some(format!(
-                "The reply is on its way, but not in the channel. {text}"
-            )));
-        }
+        tray.take();
         if let Some(line) = room
             .thread
             .get_untracked()
@@ -205,6 +224,40 @@ pub fn Writer(
             room.main.newest();
         }
     };
+    // Leads to a question when it begins to hold the message up, and to the next
+    // one after an answer. Not at other times: someone can be in the text.
+    Effect::new(move |before: Option<(bool, usize)>| {
+        let (wish, questions) = (waiting.get(), tray.questions());
+        let (wished, asked) = before.unwrap_or_default();
+        if wish && questions > 0 && (!wished || asked == 0 || questions < asked) {
+            tray.focus_question();
+        } else if wish && asked > 0 && questions == 0 {
+            // Its buttons are gone, and the focus with them.
+            if let Some(area) = node.get_untracked() {
+                let _ = area.focus();
+            }
+        }
+        (wish, questions)
+    });
+    // Otherwise half a sentence could leave with the last answer or the last file.
+    Effect::new(move |before: Option<String>| {
+        let text = draft.text.get();
+        if before.is_some_and(|before| before != text) {
+            tray.take_back();
+        }
+        text
+    });
+    Effect::new(move |_| {
+        let load = tray.load();
+        if waiting.get() && !matches!(load, Load::Coming | Load::Asking) {
+            waiting.set(false);
+            untrack(|| send(()));
+        }
+    });
+    let attaches = Memo::new(move |_| {
+        let channel = room.channel();
+        channel.is_some_and(|channel| channel.permissions.has(Permission::AttachFiles))
+    });
     let label = Signal::derive(move || {
         let title = room
             .channel()
@@ -229,7 +282,15 @@ pub fn Writer(
     };
     view! {
         <Waiting room thread=thread_id() />
-        <div class="write" on:focusin=move |_| ask_readers()>
+        <div
+            class="write"
+            on:focusin=move |_| ask_readers()
+            on:paste=move |event| {
+                if attaches.get_untracked() {
+                    tray.pasted(&event);
+                }
+            }
+        >
             <p class="typing" aria-live="polite">
                 {typing}
             </p>
@@ -251,6 +312,21 @@ pub fn Writer(
                 )
             }}
             <Suggestions naming />
+            {tray.draw()}
+            <Show when=move || waiting.get()>
+                <p class="hint" role="status">
+                    {move || {
+                        if tray.load() == Load::Asking {
+                            "It is sent once you have answered the question about a file. "
+                        } else {
+                            "It is sent as soon as the files have arrived. "
+                        }
+                    }}
+                    <button class="link" type="button" on:click=move |_| tray.take_back()>
+                        "Don't send it yet"
+                    </button>
+                </p>
+            </Show>
             {move || match refusal.get() {
                 Some(refusal) => {
                     view! { <p class="refused">{refusal.message()}</p> }.into_any()
@@ -264,6 +340,40 @@ pub fn Writer(
                             node
                             assist=naming.assist()
                         />
+                        <div
+                            class="tools"
+                            role="group"
+                            aria-label="Add to the text"
+                            // The text keeps the focus, and a phone its keyboard.
+                            on:mousedown=move |event| event.prevent_default()
+                        >
+                            <IconButton
+                                icon=icons::SMILE
+                                label="Add an emoji"
+                                on_click=Callback::new(move |()| picking.set(true))
+                                dialog=true
+                            />
+                            <IconButton
+                                icon=icons::CODE
+                                label="Code block"
+                                on_click=Callback::new(move |()| naming.code())
+                            />
+                            <IconButton
+                                icon=icons::AT
+                                label="Mention someone"
+                                on_click=Callback::new(move |()| naming.name('@'))
+                            />
+                            <Show when=has_channels>
+                                <IconButton
+                                    icon=icons::HASH
+                                    label="Mention a channel"
+                                    on_click=Callback::new(move |()| naming.name('#'))
+                                />
+                            </Show>
+                            <Show when=move || attaches.get()>
+                                <Pick tray />
+                            </Show>
+                        </div>
                         <Show when=move || thread_id().is_some()>
                             <label class="toggle">
                                 <input
@@ -283,6 +393,10 @@ pub fn Writer(
                 {move || problem.get().or_else(over)}
             </p>
         </div>
+        <EmojiPicker
+            open=picking
+            on_choose=Callback::new(move |emoji: String| naming.insert(&emoji))
+        />
     }
 }
 
@@ -308,6 +422,11 @@ fn Waiting(room: Room, #[prop(optional_no_strip)] thread: Option<Id>) -> impl In
         view! {
             <li class="unsent" class:failed=is_failed>
                 <p dir="auto">{unsent.message.body}</p>
+                {match unsent.message.attachments.len() {
+                    0 => None,
+                    1 => Some(view! { <p class="hint">"With one file"</p> }.into_any()),
+                    n => Some(view! { <p class="hint">{format!("With {n} files")}</p> }.into_any()),
+                }}
                 {match failed {
                     None => view! { <p class="hint">"Sending…"</p> }.into_any(),
                     Some(reason) => {

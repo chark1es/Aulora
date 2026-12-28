@@ -5,7 +5,7 @@ use super::{
     MAX_FILE, busy, drive,
     edit::{self, Author, Change, Changed, Refusal},
     engines, format_of, from_log,
-    host::{access, actor, open_name},
+    host::{access, actor, fork_access, open_name},
     log, pages,
     rights::{self, Hold},
     to_format,
@@ -14,7 +14,7 @@ use crate::{
     Caller, Error, Result, State,
     attachments::{link, serve, take},
     command::in_epoch,
-    http,
+    http, limit,
 };
 use aulora_api::{
     Code, Id,
@@ -32,6 +32,8 @@ use axum::{
 };
 use futures_util::stream;
 use serde_json::Value;
+use std::time::Duration;
+use tokio::{sync::mpsc, time::timeout};
 
 /// A long list of edits fits. Content comes as an upload.
 const MOST_JSON: usize = 4 * 1024 * 1024;
@@ -70,6 +72,7 @@ pub(super) fn routes() -> Router<State> {
     router = route::<api::Resolve>(router);
     router = route::<api::Link>(router);
     router = route::<api::GetPicked>(router);
+    router = route::<api::GetDriveHistory>(router);
     router = route::<api::Import>(router);
     router = route::<api::AddGoogle>(router);
     router = route::<api::OpenGoogle>(router);
@@ -121,7 +124,7 @@ async fn uploaded(state: &State, caller: &Caller, upload: &Id) -> Result<Vec<u8>
 impl Act for api::Create {
     async fn act(self, state: &State, caller: &Caller) -> Result<Saved> {
         let actor = author(state, caller, &self.once)?;
-        let _room = state.files().room().await?;
+        let _room = state.files().room(&caller.user).await?;
         let bytes = uploaded(state, caller, &self.upload).await?;
         let command = aulora_files::Create {
             file: self.file.to_string(),
@@ -177,7 +180,7 @@ async fn save(
 impl Act for api::Save {
     async fn act(self, state: &State, caller: &Caller) -> Result<Saved> {
         let actor = author(state, caller, &self.once)?;
-        let _room = state.files().room().await?;
+        let _room = state.files().room(&caller.user).await?;
         let bytes = uploaded(state, caller, &self.upload).await?;
         save(state, &actor, &self.file, &self.once, self.base, &bytes).await
     }
@@ -200,7 +203,7 @@ pub(super) async fn version(
 impl Act for api::Restore {
     async fn act(self, state: &State, caller: &Caller) -> Result<Saved> {
         let actor = author(state, caller, &self.once)?;
-        let _room = state.files().room().await?;
+        let _room = state.files().room(&caller.user).await?;
         let bytes = version(state, &actor, &self.file, self.revision).await?;
         save(state, &actor, &self.file, &self.once, self.base, &bytes).await
     }
@@ -340,7 +343,10 @@ impl Act for api::Edit {
             rights::reads(&mut db, &caller.user, file, Hold::No, state.now()).await?
         };
         if !right.edit {
-            return Err(Error::not_found());
+            // They can read it, so this tells them nothing new. After "not found" their app would
+            // forget what they typed.
+            let why = "You can read this file, but not change it.";
+            return Err(Error::new(Code::Denied, why));
         }
         let digest = digest(&self, log, caller)?;
         // One after another, so that each goes into what the one before it saved.
@@ -351,7 +357,8 @@ impl Act for api::Edit {
         if actor.epoch != self.once.epoch {
             return Err(from_log(aulora_files::Error::Expired));
         }
-        let _room = state.files().room().await?;
+        engine_turn(state, caller).await?;
+        let _room = state.files().room(&caller.user).await?;
         let head = log.head(&actor, self.file.as_str()).await;
         let head = head.map_err(from_log)?.id;
         let newer = (head != self.base).then_some(head);
@@ -405,6 +412,14 @@ impl Act for api::Edit {
     }
 }
 
+/// Each of these has an engine read a whole file, which can take half a minute. Somebody who types
+/// needs about one a second.
+async fn engine_turn(state: &State, caller: &Caller) -> Result<()> {
+    let mut db = state.pool().acquire().await?;
+    let key = format!("files.engine:{}", caller.user);
+    limit::take(&mut db, state.now(), &key, 60, 240).await
+}
+
 impl Act for api::View {
     async fn act(self, state: &State, caller: &Caller) -> Result<Viewed> {
         let actor = actor(caller, 0);
@@ -419,19 +434,23 @@ impl Act for api::View {
         } = editor(state, &self.file).await?;
         let key = (self.file.clone(), self.revision, kind);
         let files = state.files();
-        let parts = match files.viewed(&key, state.now()) {
+        let parts = match files.viewed(&key, state.now())? {
             Some(parts) => parts,
             None => {
                 let turn = format!("view:{}:{}", self.file, self.revision);
                 let _turn = files.turn(turn).await?;
                 // Somebody may have opened it while this waited.
-                match files.viewed(&key, state.now()) {
+                match files.viewed(&key, state.now())? {
                     Some(parts) => parts,
                     None => {
-                        let _room = files.room().await?;
+                        engine_turn(state, caller).await?;
+                        let _room = files.room(&caller.user).await?;
                         let bytes = version(state, &actor, &self.file, self.revision).await?;
                         let made = work(move || editor.view(format, kind, &bytes)).await?;
-                        files.view(key, state.now(), made.map_err(refused)?)
+                        match made.map_err(refused) {
+                            Ok(parts) => files.view(key, state.now(), parts),
+                            Err(why) => return Err(files.unviewed(key, state.now(), why)),
+                        }
                     }
                 }
             }
@@ -450,7 +469,7 @@ impl Act for api::View {
 impl Act for api::Resolve {
     async fn act(self, state: &State, caller: &Caller) -> Result<Saved> {
         let actor = author(state, caller, &self.once)?;
-        let _room = state.files().room().await?;
+        let _room = state.files().room(&caller.user).await?;
         let mut merged = None;
         let choice = match self.decision {
             Decision::Keep {
@@ -474,7 +493,7 @@ impl Act for api::Resolve {
                 },
                 file: file.to_string(),
                 name: name.trim().to_owned(),
-                access: access(&caller.user, &place, &people),
+                access: fork_access(&caller.user, &place, &people, &self.file),
             }),
         };
         let command = aulora_files::Resolve {
@@ -488,12 +507,21 @@ impl Act for api::Resolve {
         };
         let log = log(state).await?;
         let done = log.resolve(&actor, command, merged.as_deref()).await;
-        let done = saved(done.map_err(from_log)?)?;
+        let done = Saved {
+            // The log names the one that has ended. Nobody has to decide about it any more.
+            conflict: None,
+            ..saved(done.map_err(from_log)?)?
+        };
         // For a linked file the decision goes to Drive.
         drive::wake(state, &self.file).await?;
         Ok(done)
     }
 }
+
+/// A download goes out in pieces of this size.
+const PIECE: usize = 64 * 1024;
+/// Whoever takes no piece for so long is gone, or keeps others waiting.
+const STALLED: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 30 });
 
 /// What a content token opens.
 pub(super) fn token(state: &State, caller: &Caller, file: &Id, revision: i64) -> Result<String> {
@@ -517,7 +545,7 @@ async fn download(
     // The log proves the session, and asks for access again as the bytes go out.
     let session = ticket.session().as_str().as_bytes().to_vec();
     let actor = Actor::new(ticket.user.as_str(), session, 0);
-    let room = state.files().download().await?;
+    let room = state.files().download(&ticket.user).await?;
     let bytes = log(&state).await?.parts(&actor, file, revision).await;
     let bytes = bytes.map_err(from_log)?;
     let size = bytes.len() as u64;
@@ -542,16 +570,32 @@ async fn download(
         Some(range) => bytes.range(range.start as usize, range.end as usize),
         None => bytes,
     };
-    // The place is given back when the last byte is out.
-    let body = stream::try_unfold((bytes, room), |(mut bytes, room)| async move {
-        let step = match bytes.next().await {
-            Ok(step) => step.map(Bytes::from),
-            Err(e) => {
-                let failure = from_log(e).into_failure();
-                return Err(std::io::Error::other(failure.message));
+    // The place is given back when the last byte is out, or as soon as nobody takes them.
+    let (give, take) = mpsc::channel(1);
+    tokio::spawn(async move {
+        let (_room, mut bytes) = (room, bytes);
+        loop {
+            let mut part = match bytes.next().await {
+                Ok(Some(part)) => Bytes::from(part),
+                Ok(None) => return,
+                Err(e) => {
+                    let failure = from_log(e).into_failure();
+                    let _ = give.try_send(Err(std::io::Error::other(failure.message)));
+                    return;
+                }
+            };
+            while !part.is_empty() {
+                let piece = part.split_to(part.len().min(PIECE));
+                // Dropping `give` ends the answer before its length, so nobody takes it for whole.
+                if !matches!(timeout(STALLED, give.send(Ok(piece))).await, Ok(Ok(()))) {
+                    return;
+                }
             }
-        };
-        Ok(step.map(|step| (step, (bytes, room))))
+        }
+    });
+    let body = stream::unfold(take, |mut take| async move {
+        let piece: Option<std::io::Result<Bytes>> = take.recv().await;
+        piece.map(|piece| (piece, take))
     });
     sending.response(Body::from_stream(body))
 }

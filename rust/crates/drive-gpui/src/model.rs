@@ -3,7 +3,7 @@
 //! from the interface's thread.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
@@ -13,14 +13,14 @@ use aulora_account::{Account, Accounts, Now as Clock};
 use aulora_api::{
     Id,
     attachments::{Place, Start, Variant},
-    files::{FilePlace, Person},
+    files::{FilePlace, Person, Shelf},
 };
 use aulora_client_files::viewer::{Can, Pdf};
 use aulora_drive::{Disk, Drive, Keeper, Now, Out, Part, Runner, Say, Step, To, others_read};
 use aulora_feature::{Access, Sending};
 use aulora_local_files::{disk, download, picture};
 use gpui::{
-    App, Context, Entity, EventEmitter, Global, RenderImage, Subscription, Task, WeakEntity,
+    App, Context, Entity, EventEmitter, Global, RenderImage, SharedString, Subscription, Task,
 };
 
 use crate::adding::{Adding, Batch, Chosen, Goal, gather};
@@ -34,8 +34,6 @@ const CAN: Can = Can {
 const MOST_SIDE: u32 = 4096;
 /// The largest file that a view takes into memory.
 pub const MOST_SHOWN: i64 = 60 * 1024 * 1024;
-/// Of a picture of a page. Hardly one is larger.
-const MOST_PAGE: u64 = 16 * 1024 * 1024;
 const CLOSED: &str = "You aren’t signed in here any more.";
 const NOT_WRITTEN: &str = "This file couldn’t be saved here. Is there enough space?";
 
@@ -43,6 +41,16 @@ const NOT_WRITTEN: &str = "This file couldn’t be saved here. Is there enough s
 #[derive(Clone, Debug)]
 pub struct Heard(pub Say);
 impl EventEmitter<Heard> for Files {}
+
+/// Somebody looks for [`Files::phrase`] with the window's own search.
+pub struct Sought;
+impl EventEmitter<Sought> for Files {}
+
+/// Jump keeps the list of recent files for so long after it was last open. While it is open, the
+/// server is asked for it again and again.
+const JUMP_FOR: Duration = Duration::from_secs(120);
+/// It is drawn many times a second.
+const JUMP_AGAIN_MS: u64 = 10_000;
 
 /// A picture for a view.
 #[derive(Clone)]
@@ -61,10 +69,6 @@ pub fn let_go(gone: impl IntoIterator<Item = Picture>, cx: &mut App) {
     }
 }
 
-type Targets = Arc<Mutex<HashMap<u64, PathBuf>>>;
-/// A picture of one page of a PDF.
-type Page = (Id, u32, u32);
-
 pub struct Files {
     access: Access,
     /// Nothing if nobody is signed in there any more.
@@ -72,41 +76,74 @@ pub struct Files {
     /// It works in the store's thread.
     keeper: Arc<Mutex<Keeper>>,
     wake: Option<Task<()>>,
-    /// Where on the disk each download goes, once that is known.
-    targets: Targets,
     /// Bytes for views, until all of them are there, by the number of the download.
     shown: HashMap<u64, Vec<u8>>,
     /// Pictures that somebody looks at, by the number of the view.
     pictures: HashMap<u64, Picture>,
-    pages: HashMap<Page, Picture>,
-    /// Pages that the server refused once. The next time is the last one.
-    refused: HashSet<Page>,
     last_view: u64,
+    /// What the window's search looks for.
+    phrase: Option<SharedString>,
+    /// Jump has the recent files since then, until this ends.
+    jumps: Option<(u64, Task<()>)>,
     channels: Vec<Id>,
     _follows: [Subscription; 2],
 }
 
-/// The files of each account that has them open, by its number.
+/// The files of each account that has had them open, by its number. They stay while the account
+/// does, so that uploads and what isn't saved go on without a tab.
 #[derive(Default)]
-struct Known(HashMap<u64, WeakEntity<Files>>);
+struct Known(HashMap<u64, Entity<Files>>);
 impl Global for Known {}
+
+/// Those of this account, if somebody has had them open.
+pub fn known(number: u64, cx: &App) -> Option<Entity<Files>> {
+    cx.try_global::<Known>()?.0.get(&number).cloned()
+}
 
 /// Every view of an account's files shares one.
 pub fn files(access: &Access, cx: &mut App) -> Entity<Files> {
+    if let Some(files) = known(access.number(), cx) {
+        return files;
+    }
     let own = access.clone();
     let files = access.share("files", cx, move |cx| Files::new(own, cx));
-    let known = &mut cx.default_global::<Known>().0;
-    known.retain(|_, files| files.upgrade().is_some());
-    known.insert(access.number(), files.downgrade());
+    if access.workspace(cx).is_some() {
+        let known = &mut cx.default_global::<Known>().0;
+        known.insert(access.number(), files.clone());
+    }
     files
 }
 
-/// Whether something of this account is lost if the app ends now.
-pub fn is_changing(number: u64, cx: &App) -> bool {
-    let known = cx.try_global::<Known>();
-    let files = known.and_then(|known| known.0.get(&number)?.upgrade());
-    let files = files.as_ref().map(|files| files.read(cx));
-    files.is_some_and(|files| files.drive(cx).is_some_and(Drive::has_changes))
+/// Jump asks for the recent files while it is drawn. They come behind it.
+pub fn need_recent(access: &Access, cx: &App) {
+    let now = access.now(cx).ticks;
+    let is_new = |files: Entity<Files>| {
+        let asked = files.read(cx).jumps.as_ref().map(|jumps| jumps.0);
+        asked.is_some_and(|asked| now < asked + JUMP_AGAIN_MS)
+    };
+    if known(access.number(), cx).is_some_and(is_new) {
+        return;
+    }
+    let access = access.clone();
+    cx.spawn(async move |cx| {
+        cx.update(|cx| files(&access, cx).update(cx, Files::keep_recent));
+    })
+    .detach();
+}
+
+/// What of this account is lost if the app ends now, in one sentence.
+pub fn is_changing(number: u64, cx: &App) -> Option<&'static str> {
+    let files = known(number, cx)?;
+    let drive = files.read(cx).drive(cx)?;
+    if !drive.rescued().is_empty() {
+        return Some("Words that you typed couldn’t be saved. Drive still has them for you.");
+    }
+    if drive.is_unkept() {
+        return Some("This computer couldn’t keep a change to a file, and it isn’t saved yet.");
+    }
+    drive
+        .has_changes()
+        .then_some("A change to a file is still on its way.")
 }
 
 impl Files {
@@ -139,12 +176,11 @@ impl Files {
             runner,
             keeper: Arc::default(),
             wake: None,
-            targets: Targets::default(),
             shown: HashMap::new(),
             pictures: HashMap::new(),
-            pages: HashMap::new(),
-            refused: HashSet::new(),
             last_view: 0,
+            phrase: None,
+            jumps: None,
             channels: vec![],
             _follows: follows,
         };
@@ -152,6 +188,11 @@ impl Files {
             this.follow(step, cx);
         }
         this
+    }
+
+    /// For a part that asks the server itself, such as the pages of a PDF.
+    pub fn access(&self) -> &Access {
+        &self.access
     }
 
     pub fn account<'a>(&self, cx: &'a App) -> Option<&'a Account> {
@@ -178,6 +219,12 @@ impl Files {
     /// The workspace's channels may be others now, and lists of those that are gone are erased.
     fn look(&mut self, cx: &mut Context<Self>) {
         let Some(account) = self.account(cx) else {
+            let number = self.access.number();
+            self.jumps = None;
+            // This is one of them.
+            cx.defer(move |cx| {
+                cx.default_global::<Known>().0.remove(&number);
+            });
             return;
         };
         let channels: Vec<_> = account.lists.channels().cloned().collect();
@@ -224,6 +271,8 @@ impl Files {
     fn follow(&mut self, step: Step, cx: &mut Context<Self>) {
         for job in step.jobs {
             let keeper = self.keeper.clone();
+            // Without an answer nothing leaves, and nobody would hear why.
+            let lost = job.lost();
             let done = self.access.store(
                 move |store| {
                     let mut keeper = keeper.lock().unwrap_or_else(PoisonError::into_inner);
@@ -232,7 +281,7 @@ impl Files {
                 cx,
             );
             cx.spawn(async move |this, cx| {
-                if let Some(Some(back)) = done.await {
+                if let Some(back) = done.await.unwrap_or(lost) {
                     let _ = this.update(cx, |this, cx| {
                         this.run(cx, |runner, accounts, now| {
                             ((), runner.back(accounts, back, now))
@@ -284,9 +333,20 @@ impl Files {
                 .detach();
             }
             Disk::Write(part) => self.write(part, cx),
-            Disk::Look { load, to, name } => {
+            Disk::Reserve { load, to, name } => {
                 let executor = cx.background_executor();
-                let found = executor.spawn(async move { there(&to, &name) });
+                let place = executor.spawn(async move { reserve(&to, &name) });
+                cx.spawn(async move |this, cx| {
+                    let place = place.await.map_err(|_| NOT_WRITTEN.to_owned());
+                    let _ = this.update(cx, |this, cx| {
+                        this.call(cx, |drive, now| drive.reserved(load, place, now));
+                    });
+                })
+                .detach();
+            }
+            Disk::Look { load, place } => {
+                let executor = cx.background_executor();
+                let found = executor.spawn(async move { download::written(Path::new(&place)) });
                 cx.spawn(async move |this, cx| {
                     let bytes = found.await;
                     let _ = this.update(cx, |this, cx| {
@@ -297,13 +357,11 @@ impl Files {
             }
             // A chosen file is read where it is, and there is no copy of it.
             Disk::Free(_) => {}
-            Disk::Drop { to, name } => {
+            Disk::Drop { place } => {
                 let executor = cx.background_executor();
                 let forget = async move {
-                    if let Some(target) = target(&to, &name) {
-                        // At worst an unfinished file stays, with a name that says so.
-                        let _ = download::forget(&target);
-                    }
+                    // At worst an unfinished file stays, with a name that says so.
+                    let _ = download::forget(Path::new(&place));
                 };
                 executor.spawn(forget).detach();
             }
@@ -315,9 +373,8 @@ impl Files {
         if let To::View(view) = part.to {
             return self.show(view, part, cx);
         }
-        let targets = self.targets.clone();
         let executor = cx.background_executor();
-        let written = executor.spawn(async move { put(&targets, &part) });
+        let written = executor.spawn(async move { put(&part) });
         cx.spawn(async move |this, cx| {
             let result = written.await.map_err(|_| NOT_WRITTEN.to_owned());
             let _ = this.update(cx, |this, cx| {
@@ -361,6 +418,32 @@ impl Files {
     }
 
     /// A number for a view, such as for its search.
+    /// Holds the recent files open for a while.
+    fn keep_recent(&mut self, cx: &mut Context<Self>) {
+        if self.jumps.is_none() {
+            self.call(cx, |drive, now| drive.open_list(&Shelf::Recent, now));
+        }
+        let ends = cx.background_executor().timer(JUMP_FOR);
+        let ends = cx.spawn(async move |this, cx| {
+            ends.await;
+            let _ = this.update(cx, |this, cx| {
+                this.call(cx, |drive, now| drive.close_list(&Shelf::Recent, now));
+                this.jumps = None;
+            });
+        });
+        self.jumps = Some((self.access.now(cx).ticks, ends));
+    }
+
+    /// Somebody uses the window's own search. The page with the results takes it from here.
+    pub fn look_for(&mut self, phrase: &str, cx: &mut Context<Self>) {
+        self.phrase = Some(phrase.to_owned().into());
+        cx.emit(Sought);
+    }
+
+    pub fn phrase(&self) -> Option<SharedString> {
+        self.phrase.clone()
+    }
+
     pub fn new_view(&mut self) -> u64 {
         self.last_view += 1;
         self.last_view
@@ -396,66 +479,6 @@ impl Files {
         self.pictures.get(&view)
     }
 
-    pub fn page(&self, file: &Id, page: u32, width: u32) -> Option<&Picture> {
-        self.pages.get(&(file.clone(), page, width))
-    }
-
-    /// Loads pictures of pages that come into view, and forgets those that are out of it.
-    pub fn show_pages(
-        &mut self,
-        file: &Id,
-        wanted: Vec<aulora_client_files::pages::Picture>,
-        cx: &mut Context<Self>,
-    ) {
-        let near = |page: u32| wanted.iter().any(|it| it.page.abs_diff(page) <= 2);
-        let far = |(of, page, _): &Page, _: &mut Picture| of == file && !near(*page);
-        let gone: Vec<_> = self.pages.extract_if(far).collect();
-        let_go(gone.into_iter().map(|(_, picture)| picture), cx);
-        for one in wanted {
-            let key = (file.clone(), one.page, one.width);
-            if self.pages.contains_key(&key) {
-                continue;
-            }
-            self.pages.insert(key.clone(), Picture::Loading);
-            // Without a range it could be a small picture only.
-            let bytes = 0..MOST_PAGE;
-            let fetched = self.access.fetch(&one.path, Some(bytes), cx);
-            let executor = cx.background_executor().clone();
-            cx.spawn(async move |this, cx| {
-                let fetched = fetched.await;
-                let refused = fetched.is_err();
-                let drawn = match fetched {
-                    Ok(bytes) => {
-                        let work = async move { picture::drawn(&bytes.0, MOST_SIDE) };
-                        executor.spawn(work).await
-                    }
-                    Err(_) => None,
-                };
-                let _ = this.update(cx, |this, cx| {
-                    let drawn = drawn.map_or(Picture::Failed, Picture::Here);
-                    let (file, ..) = key.clone();
-                    if let Some(page) = this.pages.get_mut(&key) {
-                        *page = drawn;
-                    }
-                    if refused && this.refused.insert(key.clone()) {
-                        // Mostly its address has ended. It is asked for again under a new one.
-                        this.pages.remove(&key);
-                        this.call(cx, |drive, now| drive.renew_pages(&file, true, now));
-                    }
-                    cx.notify();
-                });
-            })
-            .detach();
-        }
-    }
-
-    pub fn close_pages(&mut self, file: &Id, cx: &mut Context<Self>) {
-        let own = |(of, ..): &Page, _: &mut Picture| of == file;
-        let gone: Vec<_> = self.pages.extract_if(own).collect();
-        let_go(gone.into_iter().map(|(_, picture)| picture), cx);
-        self.refused.retain(|(of, ..)| of != file);
-    }
-
     // What someone adds.
 
     /// Adds files and whole folders that someone chose or dropped. If others will read them and
@@ -474,10 +497,11 @@ impl Files {
         self.bring(move || gather(&paths, into), goal, cx)
     }
 
-    /// Uploads a new version of a file, or gives it back in the same way.
+    /// Uploads a new version of a file, over the one that somebody saw when they wanted that, or
+    /// gives it back in the same way.
     pub fn replace(
         &mut self,
-        file: Id,
+        (file, seen): (Id, i64),
         path: PathBuf,
         cx: &mut Context<Self>,
     ) -> Task<Option<Adding>> {
@@ -492,7 +516,7 @@ impl Files {
             }
             Err(why) => (vec![], Some(why)),
         };
-        self.bring(look, Goal::Over(file), cx)
+        self.bring(look, Goal::Over(file, seen), cx)
     }
 
     /// Uploads a file that becomes no file of its own here.
@@ -556,9 +580,10 @@ impl Files {
                         drive.upload(folder, files, place, people, now)
                     });
                 }
-                Goal::Over(file) => {
+                Goal::Over(file, seen) => {
                     for (source, _) in files {
-                        let begun = self.with(cx, |drive, now| drive.replace(file, source, now));
+                        let begun =
+                            self.with(cx, |drive, now| drive.replace(file, *seen, source, now));
                         if let Some(Err(why)) = begun {
                             cx.emit(Heard(Say::Tell(why)));
                         }
@@ -583,44 +608,34 @@ impl<T: 'static> DeferInSelf<T> for Context<'_, T> {
     }
 }
 
-/// Where a download goes, by what the shared state knows of it.
-fn target(to: &To, name: &str) -> Option<PathBuf> {
+/// Where a download is to go. Whether that name is free, only the end says.
+fn target(to: &To, name: &str) -> std::io::Result<PathBuf> {
     match to {
-        To::File(target) => Some(PathBuf::from(target)),
-        To::Folder(folder) => Some(Path::new(folder).join(name)),
-        To::View(_) => None,
+        To::File(target) => Ok(PathBuf::from(target)),
+        To::Folder(folder) => Ok(download::within(Path::new(folder), name)),
+        To::View(_) => Err(std::io::ErrorKind::InvalidInput.into()),
     }
 }
 
-/// How much of an unfinished download is on the disk.
-fn there(to: &To, name: &str) -> u64 {
-    match target(to, name).map(|target| download::written(&target)) {
-        Some(download::Written::Part(bytes)) => bytes,
-        // A whole file with this name is somebody else's, since the last part isn't written.
-        _ => 0,
-    }
+/// An unfinished file for this download alone, in words that find it again after a restart.
+fn reserve(to: &To, name: &str) -> std::io::Result<String> {
+    let place = download::reserve(&target(to, name)?)?;
+    let words = place.to_str().map(str::to_owned);
+    words.ok_or_else(|| {
+        let _ = download::forget(&place);
+        std::io::ErrorKind::InvalidInput.into()
+    })
 }
 
 /// Writes one part. With the last one the file gets its name, and this says where it is.
-fn put(targets: &Mutex<HashMap<u64, PathBuf>>, part: &Part) -> std::io::Result<Option<PathBuf>> {
-    let mut targets = targets.lock().unwrap_or_else(PoisonError::into_inner);
-    let known = targets.get(&part.load).cloned();
-    let target = match (known, &part.to) {
-        (Some(target), _) => target,
-        // Another download can be going to the same name.
-        (None, To::Folder(folder)) if part.from == 0 => {
-            download::place(Path::new(folder), &part.name)?
-        }
-        (None, to) => target(to, &part.name).ok_or(std::io::ErrorKind::InvalidInput)?,
-    };
-    if part.is_last {
-        targets.remove(&part.load);
-    } else {
-        targets.insert(part.load, target.clone());
-    }
-    // Others may write meanwhile.
-    drop(targets);
-    download::write(&target, part.from, &part.bytes.0, part.is_last)
+fn put(part: &Part) -> std::io::Result<Option<PathBuf>> {
+    let place = part
+        .place
+        .as_deref()
+        .ok_or(std::io::ErrorKind::InvalidInput)?;
+    let target = target(&part.to, &part.name)?;
+    let (from, bytes) = (part.from, &part.bytes.0);
+    download::write(Path::new(place), &target, from, bytes, part.is_last)
 }
 
 /// Where a download is offered to go.

@@ -29,6 +29,8 @@ pub trait Machine {
     fn own_address(&self) -> Option<Ipv4Addr>;
     /// Whether it is one of this machine's.
     fn owns(&self, address: Ipv4Addr) -> bool;
+    /// Free bytes on the disk of this folder, where the system can tell.
+    fn free(&self, folder: &Path) -> Option<u64>;
     fn say(&self, text: &str);
     fn pause(&self, time: Duration);
     /// Milliseconds since 1970.
@@ -57,6 +59,15 @@ pub fn download(machine: &dyn Machine, args: &[&str]) -> anyhow::Result<()> {
         machine.pause(Duration::from_secs(seconds));
     }
     machine.show(args)
+}
+
+/// Makes sure that an image is on this machine, also without a network if it is already.
+pub fn have(machine: &dyn Machine, image: &str) -> anyhow::Result<()> {
+    let here = ["image", "inspect", "--format", "{{.Id}}", image];
+    if machine.docker(&here, None).is_ok() {
+        return Ok(());
+    }
+    download(machine, &["pull", "--quiet", image])
 }
 
 pub struct Host {
@@ -240,6 +251,19 @@ impl Machine for Host {
         UdpSocket::bind((address, 0)).is_ok()
     }
 
+    fn free(&self, folder: &Path) -> Option<u64> {
+        #[cfg(unix)]
+        {
+            let disk = rustix::fs::statvfs(folder).ok()?;
+            Some(disk.f_bavail.saturating_mul(disk.f_frsize))
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = folder;
+            None
+        }
+    }
+
     fn say(&self, text: &str) {
         println!("{text}");
     }
@@ -279,8 +303,12 @@ impl Folder {
     pub fn load(&self) -> anyhow::Result<EnvFile> {
         ensure!(
             self.env().is_file() && self.compose().is_file(),
-            "there is no installation in {}. Use --dir, or run auloractl install",
-            self.0.display()
+            "there is no installation in {}. Run this where the folder `aulora` is, or name that \
+             folder with --dir. auloractl install makes a new one",
+            std::path::absolute(&self.0)
+                .as_deref()
+                .unwrap_or(&self.0)
+                .display()
         );
         EnvFile::load(&self.env())
     }
@@ -340,8 +368,36 @@ fn read_line(question: &str) -> anyhow::Result<String> {
     write!(out, "{question}: ")?;
     out.flush()?;
     let mut line = String::new();
-    ensure!(std::io::stdin().read_line(&mut line)? > 0, "no answer");
+    ensure!(
+        std::io::stdin().read_line(&mut line)? > 0,
+        "nobody answered. Run this in a terminal, or give every answer with it: auloractl --help \
+         says how"
+    );
     Ok(line.trim_end_matches(['\r', '\n']).to_owned())
+}
+
+/// Whether an answer to "yes or no" is a yes.
+pub fn is_yes(answer: &str) -> bool {
+    ["y", "yes"].contains(&answer.trim().to_ascii_lowercase().as_str())
+}
+
+/// Ctrl-C at a hidden question would leave a terminal that shows nothing any more. From now on
+/// it brings that back first, and then ends the program as before.
+fn show_again_when_stopped() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        std::thread::spawn(|| {
+            let stopped = on_a_runtime(async { Ok(tokio::signal::ctrl_c().await?) });
+            if stopped.is_ok() {
+                let _ = Command::new("stty")
+                    .arg("echo")
+                    .stdin(Stdio::inherit())
+                    .status();
+                println!();
+                std::process::exit(130);
+            }
+        });
+    });
 }
 
 /// Reads a password without showing it, where the terminal can do that. Spaces
@@ -355,6 +411,9 @@ pub fn ask_secret(question: &str) -> anyhow::Result<String> {
                 .status()
                 .is_ok_and(|status| status.success())
     };
+    if cfg!(unix) {
+        show_again_when_stopped();
+    }
     let hidden = quiet(true);
     let label = if hidden {
         question.to_owned()
@@ -379,6 +438,8 @@ pub mod fake {
 
     pub struct Fake {
         pub calls: RefCell<Vec<String>>,
+        /// What calls were given to read.
+        pub told: RefCell<Vec<String>>,
         pub said: RefCell<Vec<String>>,
         pub clock: Cell<i64>,
         answer: Answer,
@@ -386,6 +447,7 @@ pub mod fake {
         pub replies: RefCell<std::collections::BTreeMap<String, Reply>>,
         pub names: RefCell<std::collections::BTreeMap<String, Vec<IpAddr>>>,
         pub own: Cell<Option<Ipv4Addr>>,
+        pub free: Cell<Option<u64>>,
     }
 
     impl Fake {
@@ -393,6 +455,7 @@ pub mod fake {
         pub fn new(answer: impl Fn(&str) -> anyhow::Result<String> + 'static) -> Self {
             Self {
                 calls: RefCell::default(),
+                told: RefCell::default(),
                 said: RefCell::default(),
                 clock: Cell::new(1_800_000_000_000),
                 answer: Box::new(answer),
@@ -400,6 +463,7 @@ pub mod fake {
                 replies: RefCell::default(),
                 names: RefCell::default(),
                 own: Cell::new(Some(Ipv4Addr::new(203, 0, 113, 7))),
+                free: Cell::new(None),
             }
         }
         pub fn count(&self, part: &str) -> usize {
@@ -420,9 +484,10 @@ pub mod fake {
     }
 
     impl Machine for Fake {
-        fn docker(&self, args: &[&str], _: Option<&str>) -> anyhow::Result<String> {
+        fn docker(&self, args: &[&str], input: Option<&str>) -> anyhow::Result<String> {
             let call = args.join(" ");
             self.calls.borrow_mut().push(call.clone());
+            self.told.borrow_mut().extend(input.map(str::to_owned));
             (self.answer)(&call)
         }
         fn show(&self, args: &[&str]) -> anyhow::Result<()> {
@@ -444,6 +509,9 @@ pub mod fake {
         }
         fn owns(&self, address: Ipv4Addr) -> bool {
             self.own.get() == Some(address)
+        }
+        fn free(&self, _: &Path) -> Option<u64> {
+            self.free.get()
         }
         fn say(&self, text: &str) {
             self.said.borrow_mut().push(text.into());
@@ -495,6 +563,20 @@ mod tests {
             assert!(removed.contains(&name), "{name}");
         }
         assert!(!removed.contains(&"DOCKER_HOST") && !removed.contains(&"PATH"));
+    }
+
+    #[test]
+    fn a_short_yes_is_a_yes() {
+        assert!(
+            ["y", "Y", "yes", "Yes ", "YES"]
+                .into_iter()
+                .all(super::is_yes)
+        );
+        assert!(
+            ["", "n", "no", "yess", "j"]
+                .iter()
+                .all(|no| !super::is_yes(no))
+        );
     }
 
     #[test]

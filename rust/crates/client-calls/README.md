@@ -8,6 +8,15 @@ the connection to LiveKit is, and answers with what to do. It has no network, no
 - **Only people of the newest [`Call`](../api/src/calls.rs) are heard.** `Allow` has their identities.
 - **An answer that comes too late** gives its seat back, and names it, so that it can't touch a newer one.
 - **When the call moves to another room,** the new connection comes first and the old one goes after it.
+- **A guest's visit** is in [`guest`](src/guest.rs): the link, the name, each way in which it can end with its words,
+  and what a guest sees of a call as a `Call`. The `Session` then does the rest, as for everybody else.
+- **A voice on its way into a transcript** is in [`scribe`](src/scribe.rs): when a client may send what the person
+  says, when it needs a connection, and when it comes back. It says what to do, and whoever runs it does it. The
+  desktop has the same [rules](../media/README.md#the-voice-for-the-transcript) in its engine.
+- **Reading transcripts** is in [`transcript`](src/transcript.rs): the list, the lines of one as turns, and what can be
+  done about a summary.
+- **Whoever invites guests** finds the rest in [`invite`](src/invite.rs): the code and address of a link, how long it
+  can last, whether it still works, and who waits to be let in.
 - **The stage** in [`stage`](src/stage.rs) keeps everyone in the order in which they came, with a share or whatever
   somebody chose in front. It never sorts by who speaks, and nothing moves while the pointer is over it.
 - **A server without calls** says so, and [`service`](src/service.rs) has the words: that they aren't set up, or were

@@ -7,18 +7,17 @@ use aulora_api::{
     Failure, Id,
     documents::{Content, Edits},
     files::{
-        Conflict, Conflicts, CopyOf, DriveLink, Edited, File, GetLink, Open, Opened, PageSource,
-        PageText, Pages, Side, Version, Viewed,
+        Conflict, Conflicts, CopyOf, DriveLink, Edited, File, GetLink, Open, Opened, Side, Version,
+        Viewed,
     },
 };
 use aulora_client_edit::structure::{is_structure, waits};
 use aulora_client_files::{
     conflict::Compared,
     history::Versions,
-    pages::{self, Column},
     session::{Draft, Effect, Request, Session, State, Stop, Target},
     view::{Reading, Step},
-    viewer::{Can, Pdf, Shown, Viewer, shown},
+    viewer::{Can, Shown, Viewer, shown},
 };
 use serde_json::Value;
 
@@ -36,8 +35,12 @@ pub(crate) const EDITS_SLOT: &str = "drive/edits";
 
 const DELETED: &str = "This file was deleted. It can be brought back for 30 days.";
 const NOT_HERE: &str = "This file isn’t on this device. It opens once you’re connected.";
+/// What was changed has no words that could be copied.
+pub(crate) const UNSENT: &str =
+    "A change that you made to a file is lost: the file is gone, or you can’t use it any more.";
 const UNDECIDED: &str = "Changes that you made to a file aren’t saved yet. Open it to decide.";
 const CANT_EDIT: &str = "This file can’t be changed here.";
+const READ_ONLY: &str = "You can still read this file, but not change it any more.";
 
 /// An open file.
 pub struct Sheet {
@@ -54,8 +57,6 @@ pub struct Sheet {
     problems: BTreeMap<i64, String>,
     /// The version that the views show.
     current: Option<i64>,
-    pages: Option<Column>,
-    texts: BTreeMap<u32, PageText>,
     versions: Option<Versions>,
     versions_asked: bool,
     links: BTreeMap<Id, Option<DriveLink>>,
@@ -63,6 +64,11 @@ pub struct Sheet {
     /// What each version has become by a save from here alone.
     own: BTreeMap<i64, i64>,
     leaves: Option<u64>,
+    /// The version of the draft that has what leaves next. It has to be on the disk first.
+    needs: u64,
+    /// The server says that it is gone, as an answer to an edit. It says the same to whoever
+    /// may only read it, so that is asked for first.
+    doubt: bool,
     /// Charts in it show old numbers until Excel opens it.
     stale_charts: bool,
     opening: bool,
@@ -86,14 +92,14 @@ impl Sheet {
             readings: BTreeMap::new(),
             problems: BTreeMap::new(),
             current: None,
-            pages: None,
-            texts: BTreeMap::new(),
             versions: None,
             versions_asked: false,
             links: BTreeMap::new(),
             session: None,
             own: BTreeMap::new(),
             leaves: None,
+            needs: 0,
+            doubt: false,
             stale_charts: false,
             opening: false,
             stale: true,
@@ -140,15 +146,6 @@ impl Sheet {
     /// Why the content of a version can't be shown.
     pub fn problem(&self, revision: i64) -> Option<&str> {
         self.problems.get(&revision).map(String::as_str)
-    }
-
-    /// The pages of a PDF, once the server has said how large they are.
-    pub fn pages(&self) -> Option<&Column> {
-        self.pages.as_ref()
-    }
-
-    pub fn page_text(&self, page: u32) -> Option<&PageText> {
-        self.texts.get(&page)
     }
 
     /// Latest first. Nothing before [`Drive::history`](crate::Drive::history).
@@ -206,6 +203,11 @@ impl Sheet {
         Slot::new(stream(&self.id), name)
     }
 
+    /// Whether the server reads out what is in it, also for an older version.
+    pub fn can_read(&self) -> bool {
+        self.has_content()
+    }
+
     fn has_content(&self) -> bool {
         let viewer = self.shown.as_ref().map(|shown| shown.viewer);
         matches!(
@@ -246,10 +248,10 @@ impl Sheets {
     /// Files with something that isn't saved. They go on after a restart.
     pub fn edited(&self) -> Vec<Id> {
         let unsaved = |sheet: &&Sheet| {
-            sheet
-                .session
-                .as_ref()
-                .is_some_and(|it| it.draft().is_some())
+            let session = sheet.session.as_ref();
+            // One from before the restart counts until its draft has been read.
+            let unread = sheet.views == 0 && sheet.loading > 0;
+            unread || session.is_some_and(|it| it.draft().is_some())
         };
         self.open
             .values()
@@ -296,6 +298,11 @@ impl Sheets {
         self.open.insert(id.clone(), sheet);
     }
 
+    /// The device hasn't said yet what is kept of it, which can be something that nobody has saved.
+    pub fn is_loading(&self, id: &Id) -> bool {
+        self.open.get(id).is_some_and(|sheet| sheet.loading > 0)
+    }
+
     /// Whether what was typed here is newer than the content that the device keeps.
     pub fn is_newer(&self, id: &Id) -> bool {
         self.open
@@ -338,7 +345,7 @@ impl Sheets {
             return;
         };
         sheet.loading = sheet.loading.saturating_sub(1);
-        match slot.name {
+        match &*slot.name {
             FILE_SLOT if sheet.fresh == Fresh::Loading => {
                 if let Ok(kept) = serde_json::from_str::<KeptFile>(text) {
                     sheet.fresh = Fresh::Old(kept.at);
@@ -371,7 +378,11 @@ impl Sheets {
             }
             EDITS_SLOT if sheet.session.is_none() => {
                 if let Ok(draft) = serde_json::from_str::<Draft>(text) {
-                    sheet.session = Some(Session::restore(draft));
+                    let session = Session::restore(draft);
+                    if session.stop().is_some() && sheet.views == 0 {
+                        hub.tell(UNDECIDED);
+                    }
+                    sheet.session = Some(session);
                     sheet.leaves = Some(now.ticks);
                 }
             }
@@ -426,7 +437,7 @@ impl Sheets {
             }
             if sheet.not_before > now.ticks {
                 hub.wake(sheet.not_before);
-            } else if sheet.stale && !sheet.opening && sheet.views > 0 {
+            } else if sheet.stale && !sheet.opening && (sheet.views > 0 || sheet.doubt) {
                 (sheet.stale, sheet.opening) = (false, true);
                 let file = sheet.id.clone();
                 let question = Open { file: file.clone() };
@@ -462,6 +473,15 @@ impl Sheets {
         };
         if opened.file.deleted_at.is_some() {
             return self.gone(hub, id, DELETED);
+        }
+        if std::mem::take(&mut sheet.doubt)
+            && let Some(session) = &mut sheet.session
+        {
+            session.is_there(READ_ONLY.into());
+            sheet.write_down(hub);
+            if sheet.views == 0 {
+                hub.tell(UNDECIDED);
+            }
         }
         sheet.fresh = Fresh::Now;
         sheet.shown = Some(shown(&opened, &hub.me, can));
@@ -548,93 +568,6 @@ impl Sheets {
         }
         hub.say(Say::File(id.clone()));
         news
-    }
-
-    pub fn paged(
-        &mut self,
-        hub: &mut Hub,
-        id: &Id,
-        revision: i64,
-        answer: Result<Pages, Failure>,
-        now: Now,
-    ) {
-        let Some(sheet) = self.open.get_mut(id) else {
-            return;
-        };
-        // Another version is there by now.
-        if sheet
-            .file
-            .as_ref()
-            .is_some_and(|file| file.revision != revision)
-        {
-            return;
-        }
-        let same = sheet.current == Some(revision);
-        if let Some(pages) = sheet.pages.as_mut().filter(|_| same) {
-            pages.renewed(answer.ok(), now.server);
-        } else {
-            match answer {
-                Ok(new) => {
-                    let of = PageSource::File {
-                        file: id.clone(),
-                        revision,
-                    };
-                    sheet.pages = Some(Column::new(of, new, now.server));
-                    (sheet.current, sheet.texts) = (Some(revision), BTreeMap::new());
-                }
-                Err(why) => sheet.fail(revision, refusal(&why)),
-            }
-        }
-        hub.say(Say::File(id.clone()));
-    }
-
-    /// The address of the pictures of pages has ended, or the server `refused` one.
-    pub fn renew_pages(&mut self, hub: &mut Hub, id: &Id, refused: bool, now: Now) {
-        let Some(sheet) = self.open.get_mut(id) else {
-            return;
-        };
-        let question = sheet
-            .pages
-            .as_mut()
-            .and_then(|it| it.renew(refused, now.server));
-        if let Some(question) = question
-            && let PageSource::File { revision, .. } = question.of
-        {
-            let file = id.clone();
-            hub.send(question, Asked::Pages { file, revision });
-        }
-    }
-
-    pub fn read_page(&mut self, hub: &mut Hub, id: &Id, page: u32) {
-        let Some(sheet) = self.open.get(id) else {
-            return;
-        };
-        if let (Some(pages), Some(revision)) = (&sheet.pages, sheet.current)
-            && !sheet.texts.contains_key(&page)
-        {
-            let file = id.clone();
-            let asked = Asked::PageText {
-                file,
-                revision,
-                page,
-            };
-            hub.send(pages.text(page), asked);
-        }
-    }
-
-    pub fn page_text(
-        &mut self,
-        hub: &mut Hub,
-        id: &Id,
-        (revision, page): (i64, u32),
-        answer: Result<PageText, Failure>,
-    ) {
-        if let (Some(sheet), Ok(text)) = (self.open.get_mut(id), answer)
-            && sheet.current == Some(revision)
-        {
-            sheet.texts.insert(page, text);
-            hub.say(Say::File(id.clone()));
-        }
     }
 
     pub fn history(&mut self, hub: &mut Hub, id: &Id) {
@@ -772,9 +705,8 @@ impl Sheets {
                 hub.wake(at);
             }
             (Effect::SignIn, _) => {}
-            (Effect::Stopped, Some(Stop::Gone)) => {
-                return self.gone(hub, id, "You can’t use this file any more.");
-            }
+            // Nothing goes before that is certain. The answer to `Open` says it.
+            (Effect::Stopped, Some(Stop::Gone)) => (sheet.doubt, sheet.stale) = (true, true),
             (Effect::Stopped, Some(Stop::Read { .. } | Stop::Conflict(_))) => {
                 // What is on screen isn't what the server has any more.
                 sheet.saved();
@@ -782,7 +714,7 @@ impl Sheets {
             }
             (Effect::Stopped, _) => sheet.stale = true,
         }
-        if sheet.views == 0 && sheet.stop().is_some() {
+        if sheet.views == 0 && sheet.stop().is_some() && !sheet.doubt {
             hub.tell(UNDECIDED);
         }
         hub.say(Say::File(id.clone()));
@@ -818,6 +750,9 @@ impl Sheets {
         });
         let done = session.is_some_and(Session::beside);
         if done {
+            if let Some(sheet) = self.open.get(id) {
+                sheet.write_down(hub);
+            }
             hub.say(Say::File(id.clone()));
             self.pump(hub, now);
         }
@@ -834,13 +769,15 @@ impl Sheets {
         };
         if let Some(edits) = sheet.unsaved() {
             let text = typed(&edits);
-            if !text.is_empty() {
+            if text.trim().is_empty() {
+                hub.tell(UNSENT);
+            } else {
                 let name = sheet.file.as_ref().and_then(|file| file.name.clone());
-                hub.say(Say::Rescue(vec![Rescued {
+                hub.rescue(Rescued {
                     file: id.clone(),
                     name,
                     text,
-                }]));
+                });
             }
         }
         let views = sheet.views;
@@ -946,7 +883,7 @@ fn base_of(session: &Session) -> Option<i64> {
 impl Sheet {
     /// The version that this one has become by what was saved here alone. A screen that shows
     /// the old one with those changes in it shows the new one.
-    fn became(&self, seen: i64) -> i64 {
+    pub(crate) fn became(&self, seen: i64) -> i64 {
         let mut now = seen;
         // Each save makes a larger number, so this ends.
         while let Some(next) = self.own.get(&now).filter(|next| **next > now) {
@@ -957,10 +894,10 @@ impl Sheet {
 
     /// Asks for what a view of the current version needs.
     fn follow(&mut self, hub: &mut Hub) {
-        let (Some(file), Some(shown)) = (&self.file, &self.shown) else {
+        let (Some(file), Some(_)) = (&self.file, &self.shown) else {
             return;
         };
-        let (revision, viewer) = (file.revision, shown.viewer);
+        let revision = file.revision;
         let unsaved = self.session.as_ref().is_some_and(|it| {
             // After a stop somebody has to see how the file is now.
             it.draft().is_some() && it.stop().is_none()
@@ -969,19 +906,11 @@ impl Sheet {
         if self.current == Some(revision) || unsaved {
             return;
         }
-        match viewer {
-            Viewer::Pages(Pdf::Server) => {
-                let file = self.id.clone();
-                let of = PageSource::File {
-                    file: file.clone(),
-                    revision,
-                };
-                let question = pages::ask(of);
-                hub.send(question, Asked::Pages { file, revision });
-            }
-            _ if self.has_content() => self.read(hub, revision),
-            // The view loads the bytes itself.
-            _ => self.current = Some(revision),
+        if self.has_content() {
+            self.read(hub, revision);
+        } else {
+            // The view loads the bytes, or the pages of a PDF, itself.
+            self.current = Some(revision);
         }
     }
 
@@ -1063,7 +992,8 @@ impl Sheet {
         }
     }
 
-    fn write_down(&self, hub: &mut Hub) {
+    /// Gives the version of what is written down.
+    fn write_down(&self, hub: &mut Hub) -> u64 {
         let slot = self.slot(EDITS_SLOT);
         match self.session.as_ref().and_then(Session::draft) {
             Some(draft) => hub.keep(slot, draft),
@@ -1087,10 +1017,16 @@ impl Sheet {
             hub.tell(NO_CHANCE);
             return;
         };
-        if let Some(Request::File(edit)) = session.next(|| id, epoch, now.ticks) {
+        // First to the device, so that it is known after a restart that it may have arrived.
+        if session.begin(|| id, epoch, now.ticks) {
+            self.needs = self.write_down(hub);
+        }
+        if !hub.is_down(&self.slot(EDITS_SLOT), self.needs) {
+            return;
+        }
+        let leaves = self.session.as_mut();
+        if let Some(Request::File(edit)) = leaves.and_then(|it| it.leave(now.ticks)) {
             self.leaves = None;
-            // First to the device, so that it is known after a restart that it may have arrived.
-            self.write_down(hub);
             hub.send(edit, Asked::Edit(self.id.clone()));
             hub.say(Say::File(self.id.clone()));
         }

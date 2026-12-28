@@ -22,43 +22,95 @@ fn note(state: &State, author: &Id, (about, body, updated_at): Row) -> Result<No
     })
 }
 
+const MEANWHILE: &str =
+    "You changed this note on another device meanwhile. Look at that one, and then save again.";
+
 impl Handle for WriteNote {
-    async fn run(self, ctx: &mut Ctx) -> Result<()> {
-        let (user, now) = (ctx.user()?, ctx.now);
+    async fn run(self, ctx: &mut Ctx) -> Result<Option<i64>> {
+        let user = ctx.user()?;
         if self.body.chars().count() > MAX_NOTE {
             return Err(Error::invalid(format!(
                 "A note can have at most {MAX_NOTE} characters."
             )));
         }
-        if self.body.trim().is_empty() {
-            sqlx::query("DELETE FROM member_notes WHERE author_id = $1 AND about_id = $2")
-                .bind(user.as_str())
-                .bind(self.about.as_str())
-                .execute(ctx.db())
-                .await?;
+        let written = if self.body.trim().is_empty() {
+            remove(ctx, &user, &self).await?;
+            None
         } else {
-            let context = Context::user_note(user.as_str(), self.about.as_str());
-            let sealed = seal(&ctx.state, &context, &self.body)?;
-            let id = ctx.new_id();
-            let written = sqlx::query(
-                "INSERT INTO member_notes (id, author_id, about_id, body, updated_at)
-                 SELECT $1, $2, id, $4, $5 FROM users WHERE id = $3 AND disabled_at IS NULL
-                 ON CONFLICT (author_id, about_id) DO UPDATE SET body = $4, updated_at = $5",
-            )
-            .bind(id.as_str())
-            .bind(user.as_str())
-            .bind(self.about.as_str())
-            .bind(sealed)
-            .bind(now)
-            .execute(ctx.db())
-            .await?;
-            if written.rows_affected() == 0 {
-                return Err(Error::not_found());
-            }
-        }
+            Some(write(ctx, &user, &self).await?)
+        };
         tell(ctx, &user, "note", json!({"id": self.about}));
-        Ok(())
+        Ok(written)
     }
+}
+
+/// If it is gone already, that is what they wanted.
+async fn remove(ctx: &mut Ctx, user: &Id, note: &WriteNote) -> Result<()> {
+    sqlx::query(
+        "DELETE FROM member_notes WHERE author_id = $1 AND about_id = $2 AND updated_at = $3",
+    )
+    .bind(user.as_str())
+    .bind(note.about.as_str())
+    .bind(note.seen)
+    .execute(ctx.db())
+    .await?;
+    let other: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM member_notes WHERE author_id = $1 AND about_id = $2)",
+    )
+    .bind(user.as_str())
+    .bind(note.about.as_str())
+    .fetch_one(ctx.db())
+    .await?;
+    if other {
+        return Err(Error::conflict(MEANWHILE));
+    }
+    Ok(())
+}
+
+/// Only over the version that they have seen, which the database compares, so that of two
+/// devices at the same moment one is refused.
+async fn write(ctx: &mut Ctx, user: &Id, note: &WriteNote) -> Result<i64> {
+    let there: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM users WHERE id = $1 AND disabled_at IS NULL)",
+    )
+    .bind(note.about.as_str())
+    .fetch_one(ctx.db())
+    .await?;
+    if !there {
+        return Err(Error::not_found());
+    }
+    let context = Context::user_note(user.as_str(), note.about.as_str());
+    let sealed = seal(&ctx.state, &context, &note.body)?;
+    let now = ctx.now;
+    let written: Option<i64> = if let Some(seen) = note.seen {
+        sqlx::query_scalar(
+            "UPDATE member_notes SET body = $3, updated_at = greatest($4, updated_at + 1)
+             WHERE author_id = $1 AND about_id = $2 AND updated_at = $5
+             RETURNING updated_at",
+        )
+        .bind(user.as_str())
+        .bind(note.about.as_str())
+        .bind(sealed)
+        .bind(now)
+        .bind(seen)
+        .fetch_optional(ctx.db())
+        .await?
+    } else {
+        let id = ctx.new_id();
+        sqlx::query_scalar(
+            "INSERT INTO member_notes (id, author_id, about_id, body, updated_at)
+             VALUES ($1, $2, $3, $4, $5) ON CONFLICT (author_id, about_id) DO NOTHING
+             RETURNING updated_at",
+        )
+        .bind(id.as_str())
+        .bind(user.as_str())
+        .bind(note.about.as_str())
+        .bind(sealed)
+        .bind(now)
+        .fetch_optional(ctx.db())
+        .await?
+    };
+    written.ok_or_else(|| Error::conflict(MEANWHILE))
 }
 
 impl Answer for GetNote {

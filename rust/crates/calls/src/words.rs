@@ -20,6 +20,10 @@ pub const ELSEWHERE: &str = "You’re in a call on another device. Move it here?
 /// [`unheard`] below it. Only once all of it is drawn has the notice been shown.
 pub const TRANSCRIBED: &str = "This call is being transcribed.";
 
+/// The voice of this person stays out of a transcript in any case, because the device has nothing
+/// that could send it to the transcriber.
+pub const NEVER_WRITTEN: &str = "What you say on this device isn’t written down.";
+
 /// What the transcript means for this person's own voice.
 #[must_use]
 pub fn own_voice(view: &CallView) -> Option<&'static str> {
@@ -47,7 +51,7 @@ pub fn own_voice(view: &CallView) -> Option<&'static str> {
             StoppedBecause::Unreachable => {
                 "What you say isn’t written down, because the transcriber doesn’t answer."
             }
-            StoppedBecause::Unsupported => "What you say on this device isn’t written down.",
+            StoppedBecause::Unsupported => NEVER_WRITTEN,
         },
     })
 }
@@ -108,6 +112,8 @@ pub fn notice(view: &CallView) -> Option<&'static str> {
 /// with a way to stay.
 pub const ALONE: &str = "You’re alone here, so the call ends soon.";
 
+pub use aulora_client_calls::UNRUNG;
+
 /// Before someone leaves a call to join another one.
 pub const SWITCH: &str = "You’re in another call. Joining this one leaves it.";
 
@@ -153,6 +159,9 @@ pub fn problem(problem: &Problem) -> &'static str {
         },
         Problem::BackgroundUnavailable => {
             "This version can’t hide your background yet, so everyone would see your room. The camera is off."
+        }
+        Problem::BackgroundTooSlow => {
+            "This computer isn’t fast enough to cover your background. The camera is off, so nobody sees your room."
         }
         Problem::Share(why) => share(why),
         Problem::ShareSound(_) => "Your screen is shared without its sound.",

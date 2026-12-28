@@ -10,6 +10,7 @@ pub mod pages;
 pub mod rights;
 pub mod save;
 pub mod session;
+pub mod sharing;
 pub mod shelf;
 pub mod trouble;
 pub mod upload;

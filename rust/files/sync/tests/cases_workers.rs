@@ -3,6 +3,8 @@
 
 mod common;
 
+use aulora_drive_sync::Pick;
+use aulora_files::Member;
 use common::*;
 use std::{
     sync::{
@@ -423,3 +425,54 @@ both!(
         world.check().await;
     }
 );
+
+/// One person's 200 files don't keep another one's from their turn.
+#[tokio::test]
+async fn whoever_has_one_save_goes_between_those_of_another() {
+    let world = World::single(false).await;
+    let mut hers = vec![];
+    for _ in 0..199 {
+        hers.push(world.sibling().await);
+    }
+    let theo = world.base.actor("theo").await;
+    let drive_file = "syn-theo-s".to_owned();
+    world
+        .fake
+        .create(&drive_file, None, "grant-theo", &pdf("synthetic-theo"));
+    let grant = world.engine.add_grant(&theo, "grant-theo").await.unwrap();
+    let pick = Pick {
+        grant: grant.clone(),
+        drive_file: drive_file.clone(),
+        file: format!("{:032x}", 0xabc_u32),
+        access: vec![Member {
+            member: "theo".into(),
+            editor: true,
+        }],
+    };
+    let file = pick.file.clone();
+    let link = world.engine.pick(&theo, pick).await.unwrap();
+    let mut his = world.beside(link, drive_file);
+    (his.mira, his.file, his.grant) = (theo, file, grant);
+
+    world.save(&pdf(U)).await;
+    for link in &hers {
+        link.save(&pdf(U)).await;
+    }
+    world.engine.schedule().await.unwrap();
+    world.clock.advance(MINUTE);
+    his.save(&pdf(U)).await;
+    world.engine.schedule().await.unwrap();
+    let is_sent = |link: &World| world.fake.head_bytes(&link.drive_file) == pdf(U);
+    let sent = || hers.iter().filter(|link| is_sent(link)).count();
+    let mut turns = 0;
+    while !is_sent(&his) {
+        world.engine.run_next("worker-a").await.unwrap().unwrap();
+        turns += 1;
+        assert!(turns <= 4, "{} of hers went first", sent());
+    }
+    // And hers go on meanwhile.
+    for _ in 0..8 {
+        world.engine.run_next("worker-a").await.unwrap().unwrap();
+    }
+    assert!(sent() >= 3, "{}", sent());
+}

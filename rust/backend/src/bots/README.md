@@ -10,6 +10,16 @@ Accounts that a program acts through. The wire types and addresses are in
   nothing from the everyone role. `BLOCKED` lists what no bot ever gets, whoever grants it.
 - **Nobody gives a bot more than they hold,** and nobody changes the code, environment or token of a bot
   that holds more than they do. Otherwise the bot would be a way around the first rule.
+- **Nobody reads a channel through a bot that they can't read themselves** ([`reach.rs`](reach.rs)). As long
+  as the bot reads one, they can't give it a token, code or variables, deploy it, or read its log. That
+  holds for private channels and for public ones that are closed to them, for owners, and for an AI client
+  with their token. Nor can they let the bot begin to read there, because somebody may have its token
+  already. The answer doesn't name the channel. Limiting the bot to other channels, revoking, taking off the
+  server, switching off and deleting always work.
+- **Whoever writes to a bot writes to those who run it, and to nobody who comes later.** With a new token, a
+  deployment or the first `ReadHistory`, the bot leaves every conversation that the person who does it isn't
+  in. A line of the kind `bot.token`, `bot.code` or `bot.rights` says so there. A conversation of two is
+  archived, and a group goes on without the bot. Whoever writes to it again gets a new conversation.
 - **Whoever adds a channel to a bot's list has to see it.** A private channel also needs the bot as one of
   its people.
 - **Switching off, revoking or deleting ends the bot's sessions at once,** by the same rule as for people.
@@ -27,6 +37,8 @@ Accounts that a program acts through. The wire types and addresses are in
 **Events** are messages and reactions of the last hour in channels that the bot may read at that moment.
 Messages are read when the bot asks, so one that was deleted meanwhile has no text. Without a cursor only
 later events come. `missed` says that some are gone, after more than an hour or after a restored backup.
+
+`missed` is about those that are gone. What is still there comes all the same.
 
 Senders write events without a place, so they never wait for each other. The next question gives out the
 places. That way no event slips in behind a cursor, which a plain counter wouldn't guarantee.
@@ -91,7 +103,7 @@ because every 1.x installation has one. The runner needs `CONVEX_HTTP_URL=http:/
 | **Yes, in a Rust supervisor** (T05) | The same protocol works for it. T06 adds locked dependencies that are resolved when a revision is deployed, so the build result has to be stored with the revision. That is a new table and one more state |
 | **Only some languages** | Refuse the others in `Deploy`. Revisions keep their language, so nothing is lost |
 
-Known values and tokens are blacked out in logs. A program can still print them in another form, so
+Known values and tokens are blacked out in logs. What a program said when it crashed is hidden like its log. A program can still print them in another form, so
 whoever reads logs is trusted with the bot.
 
 ## For other features

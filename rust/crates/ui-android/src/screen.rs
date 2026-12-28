@@ -7,7 +7,7 @@ use jni::{
     Env,
     errors::Result,
     refs::Global,
-    sys::{jint, jlong},
+    sys::{jfloat, jint, jlong},
 };
 
 use crate::{
@@ -16,6 +16,17 @@ use crate::{
     diagnostics::Alive,
     widgets::{Back, Frame, Style, empty_row, set_text, show_if},
 };
+
+/// Who gets a touch on a list, once its screen has seen it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Goes {
+    /// The rows, with everything in them.
+    ToRows,
+    /// The rows, but no link in their texts.
+    PastLinks,
+    /// Nobody. The rows get nothing more of it.
+    Nowhere,
+}
 
 /// Android's callbacks, for the screen whose views they come from. The defaults suit
 /// a screen without the control in question.
@@ -97,6 +108,20 @@ pub trait Screen {
     }
 
     fn scrolled(&self, _: &mut Env) -> Result<()> {
+        Ok(())
+    }
+
+    /// A finger on a list that asked for this, with [`List::watch_touches`], or on a [`Page`].
+    /// `action` is a value of `MotionEvent.ACTION_*`, and the place is in pixels.
+    ///
+    /// [`List::watch_touches`]: crate::widgets::List::watch_touches
+    /// [`Page`]: crate::widgets::Page
+    fn touched(&self, _: &mut Env, _: &Host, _: jint, _: (jfloat, jfloat)) -> Result<Goes> {
+        Ok(Goes::ToRows)
+    }
+
+    /// Everything on a [`Page`](crate::widgets::Page) is further down now, by this many pixels.
+    fn page_scrolled(&self, _: &mut Env, _: jint) -> Result<()> {
         Ok(())
     }
 

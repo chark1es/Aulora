@@ -1,3 +1,4 @@
+mod acting;
 #[cfg(test)]
 mod board_tests;
 mod body;
@@ -6,7 +7,9 @@ mod chat;
 mod desktop;
 #[cfg(test)]
 mod drive_tests;
+mod earlier;
 mod instance;
+mod licences;
 mod motion;
 #[cfg(test)]
 mod notes;
@@ -26,6 +29,7 @@ mod spare;
 mod tray;
 mod trust;
 mod undrawn;
+mod update;
 mod window;
 mod workspace;
 

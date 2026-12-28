@@ -9,6 +9,7 @@ aulora-account = { path = "../account" }
 aulora-api = { path = "../api" }
 aulora-client-chat = { path = "../client-chat" }
 aulora-client-notices = { path = "../notices" }
+aulora-desktop-people = { path = "../desktop-people" }
 aulora-feature = { path = "../feature" }
 aulora-ui-gpui = { path = "../ui-gpui" }
 aulora-workspace = { path = "../workspace" }

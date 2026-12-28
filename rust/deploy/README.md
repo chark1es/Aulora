@@ -2,7 +2,7 @@
 
 `auloractl` installs, updates and looks after a server on one machine with Docker. It writes
 `compose.yaml` and a private `.env`, and everything runs from those two files. There is no cloud
-account, no Redis and no Convex.
+account, no Redis and no Convex. **For the first time, follow [Installing 2.0](../../docs/installing-2.md).**
 
 ```sh
 sh install.sh                       # Linux and macOS. On Windows: pwsh ./install.ps1
@@ -10,12 +10,13 @@ auloractl install --yes --answers my.env   # without questions
 auloractl install --dry-run         # what it would do
 ```
 
-It asks for the public address, the first owner's address and a mail relay. Whoever types a password
+It looks at Docker, the ports, the space and the memory first. A port that is taken, or data of an earlier
+installation, stops it before the download. Then it asks for the public address, the first owner's address and a mail relay. Whoever types a password
 there gets the owner's account at once. Without one, the installer prints a token, and the account is made
 in the app. It makes up every other password and key. It ends with a test mail, and until a relay has accepted one nobody but the owner
 can join (exit code 3). A restored copy and a rehearsal send nothing on purpose: there it skips the
 letter and says what comes next. Run it again to repair an installation or finish the setup: it keeps the
-settings that are there. [SETTINGS.md](SETTINGS.md) lists every setting.
+settings and the version that are there, and takes `compose.yaml` from that version's image. [SETTINGS.md](SETTINGS.md) lists every setting.
 
 Every value arrives as it was given, also with `$`, `#`, quotes and spaces. In a file for `--answers`, put
 one with spaces or `#` into single quotes. A variable that your shell has exported is no answer: only
@@ -42,7 +43,8 @@ Images are pinned by digest. A signed release names those of our own.
 
 **Database roles.** `aulora_owner` owns the tables and only `setup` and one-off commands use it.
 `aulora_server` serves and can't change tables, triggers or the grants that protect second factors.
-`aulora_backup` reads everything and writes only the history of backups. The server refuses to start
+`aulora_backup` reads everything and writes only the history of backups and
+which lost files are there again. The server refuses to start
 if it owns its tables, or if the database has other migrations than its own.
 
 ## TLS and addresses
@@ -180,7 +182,7 @@ own.
 
 ```sh
 auloractl update            # or an owner in the app, if `auloractl service install` was run
-auloractl resume            # after a power cut in the middle
+auloractl resume            # after a power cut in the middle, also of a rollback or a restore
 auloractl rollback
 ```
 
@@ -195,7 +197,14 @@ auloractl rollback
 
 **Migrations only go forward.** `rollback` after an accepted update costs nothing if the version didn't
 change the database. If it did, the only way back is the backup from step 2, and what people wrote
-since is lost. It says so and needs `--restore-backup`.
+since is lost. It says so and needs `--restore-backup`. That backup stays for as long as this way back
+is open, whatever `BACKUP_RETENTION` says.
+
+If the storage has lost files since the backup before, the update stops before it changes anything, and
+says so. Look for them, or start it again to go on without them.
+
+**After a power cut nothing else begins until `auloractl resume` has finished or undone** what was
+interrupted. `auloractl watch` does that by itself when the machine is back, and `check` says it.
 
 `auloractl watch` carries out what owners ask for. It listens on nothing and takes only `check`,
 `download` and `install`. `auloractl service install` keeps it running with launchd or systemd.
@@ -217,12 +226,26 @@ auloractl go-live
 
 - The trial compares every file that the database names with its recorded digest, and checks that each
   key version in use can be opened. Owners see its result. Run one now and then.
+- **`BACKUP_RETENTION` never deletes the last whole backup.** It counts only backups without lost files, and
+  keeps the last one of each day for itself, so that many on one day don't push out the days before. A
+  file that the storage lost is taken over from an earlier backup into each new one. Owners get mail then,
+  and restoring the newest backup puts it back. **A file that no backup has** makes every later backup
+  incomplete, and owners read that in the overview, until somebody gives it up: `auloractl restore
+  <the last backup> --replace --force` and then `auloractl go-live`. Backups after that are whole again. If the file
+  turns up later, the next backup notices it, and it counts like any other.
+- **The backup service lists every stored file in memory.** Its 512 MB are enough for about 480,000 files.
+  With more, a backup says how much it needs before it begins, and `BACKUP_MEMORY_LIMIT` gives it that.
 - By default all copies are on the disk that also holds the data, and `check` and `doctor` say so. Set
-  `BACKUP_S3_ENDPOINT_URL` for a second copy somewhere else.
+  `BACKUP_S3_ENDPOINT_URL` for a second copy somewhere else. Each backup compares the sizes there and reads
+  a thirtieth of the files back, so that damage is found within a month and repaired. Some providers
+  charge for that.
 - A restored server sends **no mail, push, webhook or licence report** until `go-live`. The same is true
   of any copy of the database at another address. Jobs that were waiting stay put (`aulora jobs dead`),
   and everyone signs in again. It shows files, and stores and deletes none. Its backups stay on its own machine, so that it can't push the real
   server's backups out of the second store.
+- **A restore brings back what was taken away since:** members who were removed or banned, roles, and the
+  tokens of bots and webhooks, also those that were replaced because somebody else knew them. The report
+  and `go-live` name them. The tokens of AI clients (MCP) are deleted.
 - **The replaced database is kept** as the way back. `auloractl restore --undo` exchanges the two again,
   and `auloractl restore --forget` gives it up. Both databases use the same storage, so **until then no
   file is deleted from it, also not after the usual 30 days**. `doctor` and the owners' overview say so
@@ -234,7 +257,27 @@ auloractl go-live
 - **A storage limit counts right after a restore.** Files from after the backup take up space without
   belonging to anyone, so they count as deleted ones. If those are more than the limit, nobody can upload
   until `--forget`, or until an owner raises the limit.
-- **On a new machine:** install with the old `.env`, then `auloractl backup fetch <name>` and restore.
+- **On a new machine:** install with the old `.env`. `auloractl backup list` shows what is in the second
+  store. Then `auloractl backup fetch <name>`, `auloractl restore <name> --replace` and `auloractl go-live`.
+  Don't claim the empty server: while it has no owner, it makes no nightly backups and touches nothing in
+  the second store. Every server removes only backups of its own there.
+- **If the database is gone and one from before a restore is still there,** the server doesn't start with an
+  empty one. `auloractl restore --undo` brings it back.
+
+## One server process, or several
+
+The Compose files run one `server`, and one is enough for what has been measured. Whoever runs several on one database,
+with a load balancer of their own in front, has to know what is counted where:
+
+| What | Where it is counted | With several |
+| --- | --- | --- |
+| Tries to sign in, guesses of codes, how fast somebody sends messages, uploads or rings | In the database | The same as with one |
+| What one account may use at once: 6 database connections, 64 open connections, 5,000 subscriptions, and 1,000 changes with 10 more each second | In each process | As many times as there are processes. With three, one account can use 18 database connections |
+| Workers for background jobs: 19 | In each process | As many times. No job runs twice |
+| Database connections: 32, of which two always listen for news, and one more at times for the health check | In each process | As many times. Postgres has to allow the sum, and some more for backups and `auloractl`. The bundled one allows 100, which is enough for two |
+
+So a limit gets looser with each process and never stricter. If one account must not use more than now, give the load
+balancer a rule that always sends the same person to the same process.
 
 ## When something is wrong
 
@@ -255,6 +298,61 @@ With `AULORA_COOLIFY_URL`, `AULORA_COOLIFY_API_TOKEN` and `AULORA_COOLIFY_APPLIC
 update from the app: it makes a backup, then sets the commit and image digests of the signed release and
 deploys. Coolify doesn't stop the server before the backup. It has no trial either: a new version
 starts its work and lets people in at once, and nothing brings the old one back by itself.
+
+**`auloractl` can't look after a server on Coolify.** Its commands run on the machine that has the containers, as
+`root`, in the folder where Coolify keeps the application. This finds it:
+
+```sh
+docker ps -a --filter label=com.docker.compose.service=server \
+  --format '{{.Label "com.docker.compose.project"}}  {{.Image}}'
+```
+
+Take the first word of the line with `aulora-server`, and put it in here:
+
+```sh
+export COMPOSE_PROJECT_NAME=<that word>
+find / -path "*/$COMPOSE_PROJECT_NAME/docker-compose.yaml" -not -path "/proc/*" 2>/dev/null
+cd <the folder that it prints, without the name of the file>
+docker compose run --rm operator backup list
+```
+
+**The last command has to list your backups.** If it doesn't, or if nothing was found, this is the wrong folder: stop here
+and change nothing. Don't use the label for the folder that the containers have, because with Coolify it leads into a
+container that is gone. In 4.7.13 the folder is `/data/coolify/applications/<that word>`.
+
+```sh
+docker compose exec server /aulora doctor              # what is wrong, and help lists the rest
+docker compose exec server /aulora setup-token         # for the first owner, if SETUP_TOKEN isn't set
+docker compose run --rm operator restore <name>        # a trial, as above
+```
+
+Coolify's own terminal doesn't open in `server`, because that image has no shell.
+
+**To restore a backup for real,** stop the server first, so that nobody writes meanwhile:
+
+```sh
+docker compose stop server backup
+docker compose run --rm operator restore <name> --replace
+docker compose start server backup
+docker compose exec server /aulora go-live             # once you have looked at it
+docker compose restart server
+```
+
+**To go back after an update** that changed the database, restore with the older version, **and deploy only then:**
+
+1. `docker compose stop server backup`
+2. Restore the backup from before the update. The image is the `tools` one that the older release names:
+
+   ```sh
+   AULORA_TOOLS_IMAGE=<older image> docker compose run --rm operator restore <name> --replace
+   ```
+3. In Coolify, set the older `AULORA_VERSION`, its three images and its commit, and deploy.
+4. `go-live` and `restart` as above.
+
+Everything that people wrote since that backup is lost. If you deploy the older version first, `setup` says that the
+database is newer and nothing starts. That does no harm: go on with step 1. If the update didn't change the database, step 3
+alone is enough. If the app made the update, retention never removes the backup from before it. Before an update by
+hand, make one, and remember its name.
 
 ## Changing the root key
 
@@ -361,7 +459,7 @@ digests of `server`, `tools` and `proxy`. A release also fills in `@VERSION@` an
   Otherwise visitors get the client's page there. A test compares it with every route of the server.
 - **The web client** is built by the Dockerfile with `rust/web/build.sh aulora-web web parts`, as in
   `rust-web.yml`: change the tools in both. It is in `/srv/aulora` of the proxy's image, with a copy of each
-  asset in Brotli and one in gzip, and its licences are in `/licenses/web-client.txt`. A client that isn't
+  asset in Brotli and one in gzip, and its licences are at `/licences.html` and in `/licenses/web-client.txt`. A client that isn't
   whole, isn't cut into parts or is over its budget stops the build. `/call/guest` always shows `guest.html`,
   with a stricter policy, no referrer and no copy in any cache. If `headers.json` of the bundle changes, change
   `page.conf`, `files.conf` or `site.conf` too: `test/web.py` compares them, also after a change of the bundler

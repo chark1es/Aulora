@@ -47,11 +47,13 @@ pub(super) struct Row {
     pub asked: Option<i64>,
     /// Being written now.
     pub transcript: Option<Id>,
+    /// It rang nobody, because its initiator had called too often.
+    pub unrung: bool,
 }
 
 const ROW: &str = "SELECT id, channel_id, kind, status, initiator, started_at, version, room,
     room_generation, last_seat, sharer, alone_since, alone_deadline, ended_at, ended_because,
-    asked_at, transcript
+    asked_at, transcript, unrung
     FROM calls";
 
 fn unknown(what: &str) -> Error {
@@ -118,6 +120,7 @@ fn row(raw: PgRow) -> Result<Row> {
         ended: ended_at.zip(because),
         asked: raw.try_get("asked_at")?,
         transcript: maybe_id(&raw, "transcript")?,
+        unrung: raw.try_get("unrung")?,
     })
 }
 
@@ -742,7 +745,7 @@ pub(super) async fn save(ctx: &mut Ctx, call: &mut Row) -> Result<()> {
     sqlx::query(
         "UPDATE calls SET status = $2, version = $3, room = $4, room_generation = $5,
             last_seat = $6, sharer = $7, alone_since = $8, alone_deadline = $9, ended_at = $10,
-            ended_because = $11, asked_at = $12, transcript = $13 WHERE id = $1",
+            ended_because = $11, asked_at = $12, transcript = $13, unrung = $14 WHERE id = $1",
     )
     .bind(call.id.as_str())
     .bind(status_name(call.status))
@@ -757,6 +760,7 @@ pub(super) async fn save(ctx: &mut Ctx, call: &mut Row) -> Result<()> {
     .bind(call.ended.map(|(_, because)| reason_name(because)))
     .bind(call.asked)
     .bind(call.transcript.as_ref().map(Id::as_str))
+    .bind(call.unrung)
     .execute(ctx.db())
     .await?;
     ctx.emit(CALLS, "call", json!({"id": call.id}));

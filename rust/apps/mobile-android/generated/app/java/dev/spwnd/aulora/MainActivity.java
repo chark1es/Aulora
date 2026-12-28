@@ -29,6 +29,24 @@ public final class MainActivity extends android.app.Activity {
     }
     private static native void nativeOnStart(long session, MainActivity self);
 
+    @Override protected void onResume() {
+        super.onResume();
+        nativeOnResume(session, this);
+    }
+    private static native void nativeOnResume(long session, MainActivity self);
+
+    @Override protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        nativeOnUserLeaveHint(session, this);
+    }
+    private static native void nativeOnUserLeaveHint(long session, MainActivity self);
+
+    @Override protected void onPause() {
+        super.onPause();
+        nativeOnPause(session, this);
+    }
+    private static native void nativeOnPause(long session, MainActivity self);
+
     @Override protected void onStop() {
         super.onStop();
         nativeOnStop(session, this);
@@ -41,6 +59,12 @@ public final class MainActivity extends android.app.Activity {
     }
     private static native void nativeOnDestroy(long session, MainActivity self);
 
+    @Override public void onPictureInPictureModeChanged(boolean small, android.content.res.Configuration configuration) {
+        super.onPictureInPictureModeChanged(small, configuration);
+        nativeOnPictureInPictureModeChanged(session, this, small);
+    }
+    private static native void nativeOnPictureInPictureModeChanged(long session, MainActivity self, boolean small);
+
     @Override protected void onActivityResult(int code, int result, android.content.Intent intent) {
         super.onActivityResult(code, result, intent);
         nativeOnActivityResult(session, this, code, result, intent);
@@ -52,6 +76,12 @@ public final class MainActivity extends android.app.Activity {
         nativeOnRequestPermissionsResult(session, this, code, permissions, results);
     }
     private static native void nativeOnRequestPermissionsResult(long session, MainActivity self, int code, java.lang.String[] permissions, int[] results);
+
+    @Override public boolean dispatchTouchEvent(android.view.MotionEvent touch) {
+        if (nativeDispatchTouchEvent(session, this, touch)) return true;
+        return super.dispatchTouchEvent(touch);
+    }
+    private static native boolean nativeDispatchTouchEvent(long session, MainActivity self, android.view.MotionEvent touch);
 
     @Override public void dump(java.lang.String prefix, java.io.FileDescriptor file, java.io.PrintWriter writer, java.lang.String[] arguments) {
         nativeDump(session, this, writer);

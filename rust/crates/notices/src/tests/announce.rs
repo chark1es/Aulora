@@ -1,9 +1,10 @@
 //! What is announced, and that it is announced once.
 
 use aulora_account::fixtures::id;
+use aulora_api::notifications::{Level, Mute};
 use serde_json::json;
 
-use super::world::{App, MINUTE, at};
+use super::world::{App, MINUTE, at, preferences};
 use crate::*;
 
 #[test]
@@ -271,6 +272,45 @@ fn a_reply_is_announced_to_those_who_follow_the_thread() {
 }
 
 #[test]
+fn whoever_wants_everything_of_a_channel_hears_of_all_its_replies() {
+    // For the whole workspace it isn't enough, as with pushes.
+    let mut app = App::world(|world| {
+        world.preferences = preferences(
+            &json!({"level": "all"}),
+            &json!([{"channel": "general", "preference": {"level": "all"}}]),
+        );
+    });
+    let reply = |app: &mut App, channel: &str, root: &str, text: &str| {
+        app.write(channel, "theo", text, |message| {
+            message.thread = Some(id(root));
+        });
+    };
+    let trips = app.say("trips", "nina", "root");
+    let root = app.say("general", "nina", "root");
+    app.pass(5_000);
+    reply(&mut app, "trips", &trips, "me too");
+    reply(&mut app, "general", &root, "me too");
+    app.pass(3_000);
+    let expected = [
+        ("Nina Finch in #trips", "root"),
+        ("Nina Finch in #general", "root"),
+        ("Theo Park in a thread in #general", "me too"),
+    ];
+    assert_eq!(app.sees(), expected);
+    // Several at once in one thread are one notice, and nothing comes twice.
+    reply(&mut app, "general", &root, "one");
+    reply(&mut app, "general", &root, "two");
+    app.pass(MINUTE);
+    assert_eq!(app.shown.len(), 4);
+    assert_eq!(app.shown[3].body, "two");
+    let choice = Edit::Level(Scope::Channel(id("general")), Some(Level::Mentions));
+    app.choose(choice);
+    reply(&mut app, "general", &root, "three");
+    app.pass(MINUTE);
+    assert_eq!(app.shown.len(), 4);
+}
+
+#[test]
 fn two_accounts_say_whose_it_is() {
     let mut app = App::with_two();
     app.say("general", "theo", "one");
@@ -352,8 +392,7 @@ fn cards_from_while_the_app_was_away_wait_in_the_list() {
     let inbox = app.inbox();
     assert_eq!(inbox.entries.len(), 1);
     assert_eq!(inbox.entries[0].text.as_deref(), Some("Paint the signs"));
-    // Nobody knows when it was.
-    assert_eq!(inbox.entries[0].at, None);
+    assert_eq!(inbox.entries[0].at, Some(app.server_now() - 2_000));
     assert_eq!(app.badge().0, 1);
     // The next start doesn't bring it back once it was seen.
     let number = app.number();
@@ -361,6 +400,9 @@ fn cards_from_while_the_app_was_away_wait_in_the_list() {
     app.quit();
     app.launch();
     assert_eq!(app.badge().0, 0);
+    // The app ended before the server had heard of it, so it says that again.
+    let (name, _) = app.settle_change(None);
+    assert_eq!(name, "notifications.see_for_you");
 }
 
 #[test]
@@ -457,6 +499,61 @@ fn what_the_app_says_itself_follows_the_same_rules() {
         assert!(place.is_some());
         step
     });
+}
+
+/// What the system would show so many minutes from now.
+fn later(app: &mut App, minutes: u64) -> Option<Notice> {
+    let number = app.number();
+    let mut found = None;
+    app.call(|notices, accounts, now| {
+        let at = now.unix + (minutes * MINUTE) as i64;
+        let said = ("Export", "Done");
+        found = notices.later(&*accounts, number, "mail/letter/l1", said, at, now);
+        notices.tick(accounts, now)
+    });
+    found
+}
+
+#[test]
+fn a_notice_for_later_is_the_one_that_would_come_then() {
+    let mut app = App::start();
+    let early = later(&mut app, 10).unwrap();
+    assert!(app.shown.is_empty());
+    tell(&mut app, "mail/letter/l1", "Done");
+    assert_eq!(app.shown, [early]);
+
+    // It is quiet then, or now and not then.
+    let begins = app.now().unix + 5 * MINUTE as i64;
+    let minute = |unix: i64| (unix.div_euclid(MINUTE as i64).rem_euclid(24 * 60)) as u16;
+    app.set(|settings| {
+        settings.hours.on = true;
+        settings.hours.from = minute(begins);
+        settings.hours.to = minute(begins + 30 * MINUTE as i64);
+    });
+    assert!(later(&mut app, 1).is_some());
+    assert_eq!(later(&mut app, 10), None);
+    assert!(later(&mut app, 60).is_some());
+    app.set(|settings| {
+        settings.hours.on = false;
+        settings.paused_until = Some(begins);
+    });
+    assert_eq!(later(&mut app, 1), None);
+    assert!(later(&mut app, 10).is_some());
+
+    app.set(|settings| settings.content = Content::Nothing);
+    let hidden = later(&mut app, 10).unwrap();
+    assert!(!hidden.title.contains("Export") && !hidden.body.contains("Done"));
+    app.set(|settings| settings.on = false);
+    assert_eq!(later(&mut app, 10), None);
+}
+
+#[test]
+fn a_mute_that_ends_before_it_keeps_nothing_back() {
+    let mut app = App::start();
+    let until = app.server_now() + 5 * MINUTE as i64;
+    app.choose(Edit::Mute(Scope::Workspace, Some(Mute::Until(until))));
+    assert_eq!(later(&mut app, 1), None);
+    assert!(later(&mut app, 10).is_some());
 }
 
 #[test]

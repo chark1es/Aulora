@@ -3,7 +3,7 @@
 //! outlives the call that found it.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::File,
     io::Read,
     os::fd::FromRawFd,
@@ -50,6 +50,47 @@ const FLAG_REPORT_VIEW_IDS: jint = 0x10;
 const FLAG_RETRIEVE_INTERACTIVE_WINDOWS: jint = 0x40;
 
 pub type Outcome<T = ()> = std::result::Result<T, String>;
+
+/// What a picture of the app took, in milliseconds. The first two are on its main thread.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Frame {
+    /// Measuring and placing the views.
+    pub layout: f64,
+    /// Writing down what they draw.
+    pub record: f64,
+    /// From there until it is on its way to the screen.
+    pub draw: f64,
+}
+
+/// The lines between two marks are one window: first the names of the columns, and then each
+/// picture with a time in nanoseconds in all of them. Another version of Android has other columns.
+fn frames(dump: &str) -> Vec<Frame> {
+    let windows = dump.split("---PROFILEDATA---").skip(1).step_by(2);
+    let of_window = |window: &str| {
+        let mut lines = window.trim().lines();
+        let names: Vec<&str> = lines.next().unwrap_or_default().split(',').collect();
+        let place = |name: &str| names.iter().position(|own| own.trim() == name);
+        let of_line = |line: &str| {
+            let all: Vec<&str> = line.split(',').collect();
+            let at = |name: &str| all.get(place(name)?)?.trim().parse::<i64>().ok();
+            // Anything else is a picture that isn't like the others, such as the first one.
+            if at("Flags")? != 0 {
+                return None;
+            }
+            let from = |begin: &str, end: &str| {
+                let nanos = at(end)?.checked_sub(at(begin)?)?;
+                (nanos >= 0).then_some(nanos as f64 / 1e6)
+            };
+            Some(Frame {
+                layout: from("PerformTraversalsStart", "DrawStart")?,
+                record: from("DrawStart", "SyncQueued")?,
+                draw: from("SyncQueued", "FrameCompleted")?,
+            })
+        };
+        lines.filter_map(of_line).collect::<Vec<_>>()
+    };
+    windows.flat_map(of_window).collect()
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bounds {
@@ -419,6 +460,24 @@ impl Phone {
         }
     }
 
+    /// Waits until no notification of the system lies over this, for a picture that shows it.
+    pub fn uncovered(&self, label: &str) -> Outcome {
+        self.until(&format!("“{label}” that nothing covers"), 30, || {
+            let nodes = self.nodes(None)?;
+            let own = nodes
+                .iter()
+                .find(|node| node.package == APP && node.label() == label);
+            let is_clear = own.is_some_and(|own| {
+                !nodes.iter().any(|other| {
+                    other.package == "com.android.systemui"
+                        && other.clickable
+                        && other.bounds.overlaps(own.bounds)
+                })
+            });
+            Ok(is_clear.then_some(()))
+        })
+    }
+
     /// Presses a control of Android's own, such as in a permission dialog.
     pub fn press_system(&self, what: &str, wanted: impl Fn(&Node) -> bool) -> Outcome {
         self.until(what, 20, || {
@@ -439,20 +498,32 @@ impl Phone {
 
     /// The same in any app, for what does nothing for a screen reader. Whatever slides in is
     /// somewhere else by the time that a finger arrives, and beside a sheet the tap closes it. So
-    /// this waits a moment, and does nothing and says false if it moved or went meanwhile.
+    /// this waits a moment, and does nothing and says false if it moved or went meanwhile. The same
+    /// if a notification of the system lies on it, which would open instead. It goes by itself.
     pub fn tap(&self, node: &Node) -> Outcome<bool> {
+        const SYSTEM: &str = "com.android.systemui";
         sleep(Duration::from_millis(500));
-        let is_still_there = self.nodes(None)?.iter().any(|now| {
+        let nodes = self.nodes(None)?;
+        let (x, y) = node.bounds.center();
+        let is_covered = node.package != SYSTEM
+            && nodes.iter().any(|other| {
+                let at = other.bounds;
+                other.package == SYSTEM
+                    && other.clickable
+                    && (at.left..at.right).contains(&x)
+                    && (at.top..at.bottom).contains(&y)
+            });
+        let is_still_there = nodes.iter().any(|now| {
             now.package == node.package
                 && now.id == node.id
                 && now.label() == node.label()
                 && now.bounds == node.bounds
         });
-        if is_still_there {
-            let (x, y) = node.bounds.center();
+        let can_tap = is_still_there && !is_covered;
+        if can_tap {
             self.shell(&format!("input tap {x} {y}"))?;
         }
-        Ok(is_still_there)
+        Ok(can_tap)
     }
 
     pub fn open_conversation(&self, title: &str) -> Outcome {
@@ -494,13 +565,21 @@ impl Phone {
         })
     }
 
-    /// The same, for a screen that may have no list.
+    /// The same, for a screen that may have no list, or one with nothing in it. Rows can still be
+    /// on their way, so that has to last.
     pub fn settled_or_empty(&self) -> Outcome<Vec<Node>> {
-        if self.app()?.iter().any(Node::is_list) {
-            self.settled()
-        } else {
-            Ok(Vec::new())
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(3) {
+            let nodes = self.app()?;
+            if nodes.iter().any(|node| node.row.is_some()) {
+                return self.settled();
+            }
+            if !nodes.iter().any(Node::is_list) {
+                break;
+            }
+            sleep(Duration::from_millis(80));
         }
+        Ok(Vec::new())
     }
 
     /// Replaces a field's text, as a screen reader's dictation does.
@@ -654,6 +733,21 @@ impl Phone {
             .collect())
     }
 
+    /// Android forgets the pictures that the app has drawn until now.
+    pub fn forget_frames(&self) -> Outcome {
+        self.shell(&format!("dumpsys gfxinfo {APP} reset"))
+            .map(drop)
+    }
+
+    /// Those that it has drawn since. Android keeps the last 120.
+    pub fn frames(&self) -> Outcome<Vec<Frame>> {
+        let all = frames(&self.shell(&format!("dumpsys gfxinfo {APP} framestats"))?);
+        if all.is_empty() {
+            return Err("Android says nothing of any picture".into());
+        }
+        Ok(all)
+    }
+
     pub fn counter(&self, name: &str) -> Outcome<u64> {
         let counters = self.counters()?;
         let value = counters.get(name).copied();
@@ -685,6 +779,23 @@ impl Phone {
     pub fn pixel(&self, x: jint, y: jint) -> Outcome<u32> {
         let color = android(|env| self.automation.take_screenshot(env)?.get_pixel(env, x, y))?;
         Ok(color.cast_unsigned() & 0x00ff_ffff)
+    }
+
+    /// How many colors there are in the middle of the screen. A text has many, because its edges
+    /// are smooth, and an empty page has one or two.
+    pub fn colors(&self) -> Outcome<usize> {
+        const POINTS: jint = 24;
+        android(|env| {
+            let picture = self.automation.take_screenshot(env)?;
+            let (width, height) = (picture.get_width(env)?, picture.get_height(env)?);
+            let mut colors = HashSet::new();
+            for at in 0..POINTS * POINTS {
+                let place = |side: jint, step: jint| side / 3 + side * step / (3 * POINTS);
+                let (x, y) = (place(width, at % POINTS), place(height, at / POINTS));
+                colors.insert(picture.get_pixel(env, x, y)?);
+            }
+            Ok(colors.len())
+        })
     }
 
     /// Pixels in a dp.
@@ -874,6 +985,17 @@ impl Typist {
     pub fn before_cursor(&self) -> Outcome<String> {
         let before = self.asks_before()?;
         before.ok_or_else(|| "nobody answers the keyboard".into())
+    }
+
+    /// Waits until the app has done all of the above.
+    pub fn waits(&self) -> Outcome {
+        let answers = android(|env| {
+            let before = self.0.get_text_before_cursor(env, 1, 0)?;
+            Ok(!before.is_null())
+        })?;
+        answers
+            .then_some(())
+            .ok_or_else(|| "nobody answers the keyboard".into())
     }
 
     /// Nothing if nobody answered, which isn't the same as a cursor at the start.

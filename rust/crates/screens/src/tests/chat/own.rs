@@ -78,9 +78,15 @@ impl Phone {
 
     /// The body of the request that waits there.
     pub(super) fn body(&self, path: &str) -> Value {
+        let found = self.body_of(path);
+        found.unwrap_or_else(|| panic!("nothing went to {path}"))
+    }
+
+    /// The same, or nothing if there is none.
+    pub(super) fn body_of(&self, path: &str) -> Option<Value> {
         let requests = sent(&self.out);
         let found = requests.into_iter().find(|(_, to, _)| *to == path);
-        found.unwrap_or_else(|| panic!("nothing went to {path}")).2
+        found.map(|(_, _, body)| body)
     }
 
     /// Presses the button or the row with these words.
@@ -118,6 +124,16 @@ impl Phone {
         let op = id(call["op"].as_str().unwrap());
         let error = failure(code);
         self.hear(Server::Failed { op, error });
+    }
+
+    /// The same without a connection: nothing comes from the server any more.
+    pub(super) fn again_without_network(self) -> Self {
+        let (client, out) = one_account();
+        let stores = self.stores.into_iter();
+        let stores = stores.map(|(account, (store, _))| (account, (store, Hands::default())));
+        let mut this = Self::before(client, &out, stores.collect());
+        this.settle(out);
+        this
     }
 
     /// The system ends the app, and it starts again with what is on the phone.
@@ -182,6 +198,51 @@ fn an_account_is_deleted_with_the_password_and_nothing_of_it_stays() {
     assert!(!phone.client.has(account));
     assert_eq!(phone.errands.last(), Some(&format!("clear {account}")));
     assert!(status(&mut phone.client).contains("is deleted"));
+}
+
+#[test]
+fn what_1x_has_of_an_account_goes_only_after_a_deletion() {
+    use super::arriving::Left;
+    let at_home = |left: &Left| {
+        let mut phone = Phone::at_home();
+        phone.call(|client, now| client.found_past(left.open(), now));
+        phone.client.hints();
+        assert_eq!(phone.client.signed_in(), Some(vec!["mira".to_owned()]));
+        phone
+    };
+    let forgets = |phone: &mut Phone| {
+        let hints = phone.client.hints().into_iter();
+        let mut forgets = hints.filter(|hint| matches!(hint, Hint::Forget1x { .. }));
+        forgets.next()
+    };
+    // Both can come back.
+    let left = Left::new("out");
+    let mut phone = at_home(&left);
+    phone.act(&Action::SignOut(phone.account));
+    assert!(!phone.client.has(phone.account));
+    assert_eq!((forgets(&mut phone), left.count()), (None, 4));
+    let left = Left::new("ended");
+    let mut phone = at_home(&left);
+    phone.hear(Server::SignInRequired);
+    assert_eq!((forgets(&mut phone), left.count()), (None, 4));
+
+    let left = Left::new("deleted");
+    let mut phone = at_home(&left);
+    phone.press("Delete account");
+    phone.press("Delete account");
+    phone.hear(Server::SignInRequired);
+    let forget = Hint::Forget1x {
+        user: id("mira"),
+        address: SERVER.into(),
+    };
+    assert_eq!(forgets(&mut phone), Some(forget));
+    // Theo's is still there.
+    assert_eq!(left.count(), 1);
+    assert_eq!(phone.client.signed_in(), Some(vec![]));
+    // Both are said.
+    phone.client.say_left_behind("Something is left.");
+    let said = status(&mut phone.client);
+    assert!(said.contains("being deleted") && said.ends_with("Something is left."));
 }
 
 #[test]
@@ -324,6 +385,7 @@ fn a_change_from_elsewhere_needs_a_choice() {
     assert_eq!(page.fields[1].theirs.as_deref(), Some("Theirs"));
     let labels: Vec<_> = page.buttons.iter().map(|one| one.label.as_str()).collect();
     assert_eq!(labels, ["Use mine", "Use theirs"]);
+    assert!(page.buttons.iter().all(|button| !button.main));
     let save = setting::Act::Save(Page::Profile, vec![Field::Name, Field::About]);
     phone.act(&Action::Setting(phone.account, save));
     assert!(phone.left("people.set_bio").is_empty());
@@ -627,7 +689,7 @@ fn sounds_of_1x_are_taken_once_and_said_to_be_safe_only_when_they_are() {
 }
 
 /// What the question behind this button or row says, and goes back from it.
-fn asks(phone: &mut Phone, words: &str) -> String {
+pub(super) fn asks(phone: &mut Phone, words: &str) -> String {
     phone.press(words);
     let text = view(&mut phone.client).shape.text.unwrap();
     phone.press("Cancel");
@@ -664,12 +726,18 @@ fn whoever_leaves_reads_first_that_something_is_half_written() {
         assert!(asks(&mut phone, words).starts_with(LOST), "{words}");
     }
 
-    // Without a connection the phone knows no channels, and says no more than it knows.
-    let stores = phone.stores.into_iter();
-    let stores = stores.map(|(account, (store, _))| (account, (store, Hands::default())));
-    let (client, out) = one_account();
-    let mut phone = Phone::before(client, &out, stores.collect());
-    phone.settle(out);
+    // It is found without a connection too, in the channels that the phone has kept.
+    phone.pass(5_000);
+    let mut phone = phone.again_without_network();
+    phone.act(&Action::OpenAccount(phone.account));
+    for words in leaves {
+        assert!(asks(&mut phone, words).starts_with(LOST), "{words}");
+    }
+
+    // If nothing is found then, there can be a channel that this phone doesn't know of.
+    let mut phone = Phone::at_home();
+    phone.pass(5_000);
+    let mut phone = phone.again_without_network();
     phone.act(&Action::OpenAccount(phone.account));
     for words in leaves {
         let text = asks(&mut phone, words);
@@ -718,4 +786,48 @@ fn whoever_leaves_reads_about_a_profile_that_isnt_saved() {
         text.starts_with("Whatever you haven’t sent or saved"),
         "{text}"
     );
+}
+
+#[test]
+fn whoever_hides_the_app_in_the_switcher_does_it_for_this_phone() {
+    use crate::account::HIDING;
+    let kept = |phone: &mut Phone| {
+        let hints = phone.client.hints().into_iter();
+        let mut kept = hints.filter_map(|hint| match hint {
+            Hint::KeepHiding(text) => Some(text),
+            _ => None,
+        });
+        let text = kept.next();
+        assert_eq!(kept.next(), None, "only the last one matters");
+        text
+    };
+    let mut phone = Phone::at_home();
+    assert!(!phone.client.hides_itself());
+    let row = phone.row(HIDING);
+    assert_eq!((row.check, row.sign), (Some(false), Sign::Switch));
+    phone.press(HIDING);
+    assert!(phone.client.hides_itself());
+    assert_eq!(phone.row(HIDING).check, Some(true));
+    let on = kept(&mut phone).unwrap();
+    phone.press(HIDING);
+    phone.press(HIDING);
+    phone.press(HIDING);
+    let off = kept(&mut phone).unwrap();
+    assert!(!phone.client.hides_itself());
+
+    // It stays with the phone, also once nobody is signed in any more.
+    let starts = |text: Option<&str>| {
+        let mut phone = Phone::at_home();
+        phone.client.use_hiding(text);
+        assert_eq!(kept(&mut phone), None);
+        phone
+    };
+    let mut phone = starts(Some(&on));
+    assert_eq!(phone.row(HIDING).check, Some(true));
+    phone.act(&Action::SignOut(phone.account));
+    assert!(phone.client.hides_itself());
+    assert!(!starts(Some(&off)).client.hides_itself());
+    assert!(!starts(None).client.hides_itself());
+    // They chose something, and nobody can read what.
+    assert!(starts(Some("")).client.hides_itself());
 }

@@ -67,7 +67,7 @@ bind! { RingtoneManager => "android.media.RingtoneManager",
 bind! { TimeZone => "java.util.TimeZone",
     methods {
         static fn get_default() -> TimeZone,
-        fn get_offset(at: jlong) -> jint,
+        fn get_id { sig = () -> JString, name = "getID" },
     },
 }
 
@@ -88,6 +88,14 @@ bind! { NotificationManager => "android.app.NotificationManager",
     },
 }
 
+bind! { AlarmManager => "android.app.AlarmManager",
+    methods {
+        fn cancel(intent: PendingIntent),
+        fn set_exact_and_allow_while_idle(kind: jint, at: jlong, intent: PendingIntent),
+        fn set_window(kind: jint, start: jlong, length: jlong, intent: PendingIntent),
+    },
+}
+
 bind! { PendingIntent => "android.app.PendingIntent",
     methods {
         static fn get_activity(context: Context, code: jint, intent: Intent, flags: jint) -> PendingIntent,
@@ -95,3 +103,42 @@ bind! { PendingIntent => "android.app.PendingIntent",
         static fn get_service(context: Context, code: jint, intent: Intent, flags: jint) -> PendingIntent,
     },
 }
+
+bind! { RemoteAction => "android.app.RemoteAction",
+    constructors {
+        fn new(icon: Icon, title: JCharSequence, words: JCharSequence, intent: PendingIntent),
+    },
+}
+
+bind! { MediaProjectionManager => "android.media.projection.MediaProjectionManager",
+    methods {
+        fn create_screen_capture_intent() -> Intent,
+        fn get_media_projection(result: jint, intent: Intent) -> MediaProjection,
+    },
+}
+bind! { MediaProjection => "android.media.projection.MediaProjection",
+    methods {
+        #[allow(clippy::too_many_arguments, reason = "Android decides how many there are")]
+        fn create_virtual_display(
+            name: JString,
+            width: jint,
+            height: jint,
+            density: jint,
+            flags: jint,
+            surface: Surface,
+            callback: VirtualDisplayCallback,
+            handler: Handler,
+        ) -> VirtualDisplay,
+        fn register_callback(callback: MediaProjectionCallback, handler: Handler),
+        fn stop(),
+    },
+}
+bind! { MediaProjectionCallback => "android.media.projection.MediaProjection$Callback", }
+bind! { VirtualDisplay => "android.hardware.display.VirtualDisplay",
+    methods {
+        fn release(),
+        fn resize(width: jint, height: jint, density: jint),
+        fn set_surface(surface: Surface),
+    },
+}
+bind! { VirtualDisplayCallback => "android.hardware.display.VirtualDisplay$Callback", }

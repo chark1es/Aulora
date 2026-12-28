@@ -2,7 +2,9 @@
 //! far as GitHub allows.
 //!
 //! GitHub has no key against doubles. So the intent is stored first. If the
-//! answer gets lost, the next try looks for the comment before it sends one.
+//! answer gets lost, the next try looks whether the person has commented there
+//! since, and sends it again only if they haven't. A comment that is there can
+//! be another one, whatever it says, so then the person decides.
 use super::{links, queue::own, read};
 use crate::{
     Answer, Ctx, Error, Handle, Job, Request, Result, Run, State, View, access,
@@ -105,6 +107,7 @@ impl Answer for GetSent {
         Ok(match standing.as_str() {
             "sent" => Sent::Sent { url: outcome },
             "failed" => Sent::Failed { message: outcome },
+            "unsure" => Sent::Unsure,
             _ => Sent::Sending,
         })
     }
@@ -119,6 +122,7 @@ type Row = (String, String, Option<String>, String, Option<i64>);
 
 impl Job for Post {
     const KIND: &'static str = "github.comment";
+    const LANE: crate::Lane = crate::Lane::Outside;
     const ATTEMPTS: i32 = 10;
 
     async fn run(self, run: &Run) -> Result<()> {
@@ -149,24 +153,24 @@ impl Job for Post {
         let (connection, user) = (stored_id(connection)?, stored_id(user)?);
 
         let mut uncertain = before == "sending";
-        let mut result = Ok(None);
+        let mut clear = Ok(true);
         if uncertain {
             let since = since.unwrap_or(now) - CLOCK_MS;
-            result = self.lost(state, &connection, &letter, since).await;
+            clear = never_arrived(state, &connection, &letter, since).await;
         }
-        if matches!(result, Ok(None)) {
-            uncertain = false;
-            result = post(state, &connection, &letter).await.map(Some);
-        }
+        let result = match clear {
+            Ok(true) => {
+                uncertain = false;
+                post(state, &connection, &letter).await.map(Some)
+            }
+            Ok(false) => Ok(None),
+            Err(trouble) => Err(trouble),
+        };
         let last = run.attempt >= Self::ATTEMPTS;
         match result {
             Ok(Some((comment, url))) => self.end(run, &user, "sent", Some(comment), &url).await,
             // It may be there. The next try looks first.
             Err(Trouble::Unanswered) if !last => Err(Trouble::Unanswered.into()),
-            Err(Trouble::Unanswered) => {
-                let message = "GitHub didn't answer. Look there whether the comment arrived.";
-                self.end(run, &user, "failed", None, message).await
-            }
             // Nothing was sent this time.
             Err(trouble @ (Trouble::Resting(_) | Trouble::Unavailable | Trouble::SwitchedOff))
                 if !last || matches!(trouble, Trouble::SwitchedOff) =>
@@ -187,11 +191,13 @@ impl Job for Post {
                 Err(trouble.into())
             }
             Err(Trouble::Internal(e)) if !last => Err(e),
+            Ok(None) | Err(Trouble::Unanswered) => self.end(run, &user, "unsure", None, "").await,
+            // It wasn't refused, only the look for it was.
+            Err(_) if uncertain => self.end(run, &user, "unsure", None, "").await,
             Err(trouble) => {
                 let message = Error::from(trouble).into_failure().message;
                 self.end(run, &user, "failed", None, &message).await
             }
-            Ok(None) => Ok(()),
         }
     }
 }
@@ -220,50 +226,52 @@ impl Post {
         ctx.emit(personal(user), "github.comment", json!({"id": self.id}));
         ctx.commit().await
     }
-
-    /// Finds the comment of a try whose answer got lost.
-    async fn lost(
-        &self,
-        state: &State,
-        connection: &Id,
-        letter: &Letter,
-        since: i64,
-    ) -> Result<Option<(i64, String)>, Trouble> {
-        let since = jiff::Timestamp::from_second(since / 1000)
-            .map_err(|_| Error::Internal(anyhow::anyhow!("a stored time is out of range")))?;
-        let taken: Vec<i64> = sqlx::query_scalar(
-            "SELECT comment_id FROM github_comments
-             WHERE connection_id = $1 AND comment_id IS NOT NULL",
-        )
-        .bind(connection.as_str())
-        .fetch_all(state.pool())
-        .await?;
-        for page in 1..=LOOK {
-            let path = format!(
-                "/repos/{}/issues/{}/comments?since={since}&per_page=100&page={page}",
-                letter.repository, letter.number
-            );
-            let got = read::get(state, Whose::Connection(connection), &path).await?;
-            let rows = got.value.as_array().ok_or(Trouble::Unanswered)?;
-            let ours = rows.iter().find_map(|row| {
-                let mine = row["user"]["id"].as_u64()?.to_string() == got.account;
-                let same = row["body"]
-                    .as_str()
-                    .is_some_and(|b| plain(b) == plain(&letter.body));
-                let (id, url) = placed(row)?;
-                (mine && same && !taken.contains(&id)).then_some((id, url))
-            });
-            if ours.is_some() || !got.more {
-                return Ok(ours);
-            }
-        }
-        Ok(None)
-    }
 }
 
-/// GitHub may store other line ends.
-fn plain(text: &str) -> String {
-    text.replace("\r\n", "\n").trim().to_owned()
+/// Whether the comment of a try whose answer got lost surely isn't there: the person
+/// has written nothing on this issue since then, apart from comments that are known.
+async fn never_arrived(
+    state: &State,
+    connection: &Id,
+    letter: &Letter,
+    since: i64,
+) -> Result<bool, Trouble> {
+    let since = jiff::Timestamp::from_second(since / 1000)
+        .map_err(|_| Error::Internal(anyhow::anyhow!("a stored time is out of range")))?;
+    let known: Vec<i64> = sqlx::query_scalar(
+        "SELECT comment_id FROM github_comments
+         WHERE connection_id = $1 AND comment_id IS NOT NULL",
+    )
+    .bind(connection.as_str())
+    .fetch_all(state.pool())
+    .await?;
+    for page in 1..=LOOK {
+        let path = format!(
+            "/repos/{}/issues/{}/comments?since={since}&per_page=100&page={page}",
+            letter.repository, letter.number
+        );
+        let got = read::get(state, Whose::Connection(connection), &path).await?;
+        let rows = got.value.as_array().ok_or(Trouble::Unanswered)?;
+        let another = rows.iter().any(|row| {
+            let number = |value: &Value| value.as_u64().map(|id| id.to_string());
+            let mine = number(&row["user"]["id"]).as_ref() == Some(&got.account);
+            // `since` is about the last change, so an old one can be in here too.
+            let at = row["created_at"]
+                .as_str()
+                .and_then(|at| at.parse::<jiff::Timestamp>().ok());
+            let old = at.is_some_and(|at| at < since);
+            let id = row["id"].as_i64();
+            mine && !old && !id.is_some_and(|id| known.contains(&id))
+        });
+        if another {
+            return Ok(false);
+        }
+        if !got.more {
+            return Ok(true);
+        }
+    }
+    // There are too many to know.
+    Ok(false)
 }
 
 fn placed(row: &Value) -> Option<(i64, String)> {

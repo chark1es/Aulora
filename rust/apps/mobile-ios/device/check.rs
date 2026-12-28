@@ -14,8 +14,9 @@ use objc2::{
 use objc2_foundation::{NSInteger, NSString, NSUInteger};
 
 use crate::{
+    account, boards, drive, meetings, notes,
     phone::{App, Held, Kind, follow, hold},
-    server,
+    server, talk,
 };
 
 /// Runs when the runner loads this library, before it looks for tests.
@@ -59,12 +60,40 @@ extern "C" fn register() {
     }
     // Only with a server. prove.sh runs them by their names, and notices one that it forgot.
     checks! { c"AuloraServerChecks":
+        testAccountLook: account::looks,
+        testAccountSignOut: account::signs_out,
         testServerRefused: server::refuses,
         testServerSignIn: server::signs_in,
         testServerStays: server::stays,
         testServerMessage: server::writes,
         testServerReturns: server::returns,
         testServerNews: server::hears,
+        testServerGivesUp: server::gives_up,
+        testTalkAnswer: talk::answers,
+        testTalkReaction: talk::reacts,
+        testTalkPhoto: talk::sends_a_photo,
+        testTalkSearch: talk::searches,
+        testTalkNoCalls: talk::explains_calls,
+        testTalkAudit: talk::everyone_can_use_it,
+        testTalkTitle: talk::keeps_the_title,
+        testBoardMove: boards::makes_and_moves,
+        testBoardTwoWrite: boards::two_write,
+        testBoardLost: boards::loses_it,
+        testMeetingComes: meetings::comes_and_goes,
+        testMeetingPlan: meetings::plans,
+        testDriveAdds: drive::adds_a_photo,
+        testDriveReads: drive::finds_and_reads,
+        testNoteWrite: notes::writes,
+        testNoteTwoWrite: notes::two_write,
+        testNoteStays: notes::stays,
+        testNoteOpens: notes::opens_late,
+        testNoteGrows: notes::grows,
+        testNoteLost: notes::loses_them,
+        testNoteTyping: notes::typing,
+    }
+    // Only for the probe, which has faults on purpose.
+    checks! { c"AuloraProbeChecks":
+        testAudit: finds_faults,
     }
 }
 
@@ -90,7 +119,7 @@ fn run(case: &AnyObject, name: &str, check: fn()) {
     }
 }
 
-fn words(why: &(dyn Any + Send)) -> String {
+pub fn words(why: &(dyn Any + Send)) -> String {
     let text = why.downcast_ref::<String>().map(String::as_str);
     let text = text.or_else(|| why.downcast_ref::<&str>().copied());
     text.unwrap_or("a check failed without saying why").into()
@@ -120,6 +149,13 @@ pub fn open() -> App {
 /// The only one that also runs on the probe, where it once looks for what isn't there.
 fn shows() {
     open().shows(&given("AULORA_LOOK_FOR"));
+}
+
+/// So that nobody trusts an audit that finds nothing anywhere.
+fn finds_faults() {
+    let app = open();
+    app.shows("Ready");
+    app.audit(&given("AULORA_PICTURES"));
 }
 
 pub const ADDRESS: &str = "Server address";

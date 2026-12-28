@@ -190,6 +190,7 @@ impl Notebook {
                 return;
             }
             (page.finishing, page.quick) = (false, false);
+            page.version += 1;
             page.problem = None;
             page.save_at = Some(now.ticks + PAUSE_MS);
             page.write_soon(now);

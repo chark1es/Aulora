@@ -1,5 +1,8 @@
 //! Files on their way to this device: single ones, all of a list at once, and bytes for a view.
 //! A version never changes, so a download goes on where it was, also after a restart.
+//!
+//! **Each has a place of its own on the disk,** which is written down before the first part comes.
+//! Two of the same name would otherwise write into one file.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -15,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Now, Part, Say, Want,
     hub::{Asked, Hub},
+    saves::work,
     words::refusal,
 };
 
@@ -57,8 +61,8 @@ pub struct Going {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Kept {
-    number: u64,
-    batch: u64,
+    pub number: u64,
+    pub batch: u64,
     file: Id,
     revision: i64,
     name: String,
@@ -66,6 +70,9 @@ pub(crate) struct Kept {
     /// The app has written so much.
     got: u64,
     to: To,
+    /// Where the unfinished file is. No other download has the same.
+    #[serde(default)]
+    place: Option<String>,
     paused: bool,
     failed: Option<String>,
 }
@@ -80,6 +87,8 @@ struct Item {
     done: bool,
     tries: u32,
     not_before: u64,
+    /// The version of its record with the place in it. Nothing if that isn't written yet.
+    needs: Option<u64>,
 }
 
 impl Item {
@@ -92,7 +101,12 @@ impl Item {
             done: false,
             tries: 0,
             not_before: 0,
+            needs: None,
         }
+    }
+
+    fn is_view(&self) -> bool {
+        matches!(self.kept.to, To::View(_))
     }
 
     fn waits(&self) -> bool {
@@ -112,28 +126,45 @@ struct Sweep {
 pub(crate) struct Loads {
     all: BTreeMap<u64, Item>,
     sweeps: BTreeMap<u64, Sweep>,
-    pub changed: bool,
+    /// Their records aren't what they are now.
+    pub dirty: BTreeSet<u64>,
 }
 
 impl Loads {
-    pub fn kept(&self) -> Vec<Kept> {
-        let lasts = |item: &&Item| !item.done && !matches!(item.kept.to, To::View(_));
-        let open = self.all.values().filter(lasts);
-        open.map(|item| item.kept.clone()).collect()
+    /// What has to be written down of one. Nothing once it is over, or for a view.
+    pub fn kept(&self, number: u64) -> Option<&Kept> {
+        let item = self.all.get(&number)?;
+        (!item.done && !item.is_view()).then_some(&item.kept)
     }
 
-    pub fn restore(&mut self, hub: &mut Hub, kept: Vec<Kept>) {
-        for kept in kept {
-            hub.after(kept.number.max(kept.batch));
-            hub.want(Want::Look {
-                load: kept.number,
-                to: kept.to.clone(),
-                name: kept.name.clone(),
-            });
-            let mut item = Item::new(kept);
-            item.unsure = true;
-            self.all.insert(item.kept.number, item);
+    /// This version of its record has it as it is now.
+    pub fn written(&mut self, number: u64, version: u64) {
+        if let Some(item) = self.all.get_mut(&number) {
+            item.needs.get_or_insert(version);
         }
+    }
+
+    /// Numbers that are in use here.
+    pub fn numbers(&self) -> impl Iterator<Item = u64> {
+        let of = |item: &Item| [item.kept.number, item.kept.batch];
+        self.all.values().flat_map(of)
+    }
+
+    /// From before a restart. `is_there` says that its record is as it is now.
+    pub fn restore(&mut self, hub: &mut Hub, kept: Kept, is_there: bool) {
+        let mut item = Item::new(kept);
+        item.needs = is_there.then_some(0);
+        if !is_there {
+            self.dirty.insert(item.kept.number);
+        }
+        if let Some(place) = item.kept.place.clone() {
+            item.unsure = true;
+            let load = item.kept.number;
+            hub.want(Want::Look { load, place });
+        } else {
+            item.kept.got = 0;
+        }
+        self.all.insert(item.kept.number, item);
     }
 
     pub fn going(&self) -> Vec<Going> {
@@ -180,12 +211,14 @@ impl Loads {
                 size: *size,
                 got: 0,
                 to: to.clone(),
+                place: None,
                 paused: false,
                 failed: None,
             };
+            self.dirty.insert(kept.number);
             self.all.insert(kept.number, Item::new(kept));
         }
-        self.touch(hub);
+        hub.say(Say::Moving);
         batch
     }
 
@@ -238,8 +271,8 @@ impl Loads {
         }
     }
 
-    fn touch(&mut self, hub: &mut Hub) {
-        self.changed = true;
+    fn touch(&mut self, hub: &mut Hub, number: u64) {
+        self.dirty.insert(number);
         hub.say(Say::Moving);
     }
 
@@ -248,11 +281,18 @@ impl Loads {
         self.all.values_mut().filter(own)
     }
 
+    /// The same, when all of them change.
+    fn touch_each(&mut self, hub: &mut Hub, number: u64) {
+        let own: Vec<u64> = self.each(number).map(|item| item.kept.number).collect();
+        self.dirty.extend(own);
+        hub.say(Say::Moving);
+    }
+
     pub fn pause(&mut self, hub: &mut Hub, number: u64, paused: bool) {
         for item in self.each(number) {
             item.kept.paused = paused;
         }
-        self.touch(hub);
+        self.touch_each(hub, number);
     }
 
     pub fn again(&mut self, hub: &mut Hub, number: u64) {
@@ -260,7 +300,7 @@ impl Loads {
             item.kept.failed = None;
             (item.tries, item.not_before) = (0, 0);
         }
-        self.touch(hub);
+        self.touch_each(hub, number);
     }
 
     /// Gives one up, or all of a batch. What is there already stays, if it is whole.
@@ -276,22 +316,27 @@ impl Loads {
         for number in gone {
             self.remove(hub, number);
         }
-        self.touch(hub);
+        hub.say(Say::Moving);
     }
 
     fn remove(&mut self, hub: &mut Hub, number: u64) {
+        self.dirty.insert(number);
         if let Some(item) = self.all.remove(&number)
             && !item.done
+            && let Some(place) = item.kept.place
         {
-            let (to, name) = (item.kept.to, item.kept.name);
-            hub.want(Want::Drop { to, name });
+            hub.want(Want::Drop { place });
         }
     }
 
     pub fn clear(&mut self, hub: &mut Hub) {
-        self.all
-            .retain(|_, item| !item.done && item.kept.failed.is_none());
-        self.touch(hub);
+        let over = |item: &Item| item.done || item.kept.failed.is_some();
+        let over = self.all.values().filter(|item| over(item));
+        let over: Vec<u64> = over.map(|item| item.kept.number).collect();
+        for number in over {
+            self.remove(hub, number);
+        }
+        hub.say(Say::Moving);
     }
 
     pub fn pump(&mut self, hub: &mut Hub, now: Now) {
@@ -310,6 +355,12 @@ impl Loads {
             }
             // What somebody looks at doesn't wait for what they save.
             if free == 0 && !matches!(item.kept.to, To::View(_)) {
+                continue;
+            }
+            let down = item
+                .needs
+                .is_some_and(|needs| hub.is_down(&work(*number), needs));
+            if !down && !item.is_view() {
                 continue;
             }
             free = free.saturating_sub(1);
@@ -373,6 +424,26 @@ impl Loads {
         hub.say(Say::Moving);
     }
 
+    /// The app has made an unfinished file for it, or couldn't. Nothing is loaded before that is
+    /// written down.
+    pub fn reserved(&mut self, hub: &mut Hub, number: u64, place: Result<String, String>) {
+        let Some(item) = self.at(number) else {
+            // It was given up meanwhile.
+            if let Ok(place) = place {
+                hub.want(Want::Drop { place });
+            }
+            return;
+        };
+        match place {
+            Ok(place) => {
+                (item.kept.place, item.kept.got) = (Some(place), 0);
+                item.needs = None;
+            }
+            Err(why) => item.kept.failed = Some(why),
+        }
+        self.touch(hub, number);
+    }
+
     /// The app has written the last part, or why not.
     pub fn wrote(&mut self, hub: &mut Hub, number: u64, result: Result<(), String>) {
         let Some(item) = self.at(number) else { return };
@@ -382,9 +453,15 @@ impl Loads {
                 (item.kept.got, item.tries) = (item.kept.got + length, 0);
                 item.done = item.kept.got >= item.kept.size;
             }
-            Err(why) => item.kept.failed = Some(why),
+            Err(why) => {
+                // Whatever was wrong with that file, the next try has another.
+                if let Some(place) = item.kept.place.take() {
+                    hub.want(Want::Drop { place });
+                }
+                (item.kept.got, item.kept.failed) = (0, Some(why));
+            }
         }
-        self.touch(hub);
+        self.touch(hub, number);
     }
 
     /// So much of an unfinished file is there after a restart.
@@ -393,8 +470,12 @@ impl Loads {
             item.unsure = false;
             // Whole parts only, since the next one begins where the last one ended.
             item.kept.got = item.kept.got.min(there / PART * PART);
+            if there == 0 {
+                // Somebody can have deleted it, so it gets a new place.
+                item.kept.place = None;
+            }
         }
-        self.touch(hub);
+        self.touch(hub, number);
     }
 
     /// Nobody may read this file any more.
@@ -410,7 +491,7 @@ impl Loads {
             self.remove(hub, *number);
         }
         if !gone.is_empty() {
-            self.touch(hub);
+            hub.say(Say::Moving);
         }
     }
 
@@ -420,7 +501,9 @@ impl Loads {
             self.remove(hub, number);
         }
         self.sweeps.clear();
-        self.touch(hub);
+        // Their records are erased together.
+        self.dirty.clear();
+        hub.say(Say::Moving);
     }
 
     pub fn online(&mut self) {
@@ -438,6 +521,14 @@ fn list(hub: &mut Hub, batch: u64, shelf: &Shelf, after: Option<String>) {
 impl Item {
     fn next(&mut self, hub: &mut Hub, number: u64, now: Now) {
         let kept = &self.kept;
+        if kept.place.is_none() && !self.is_view() {
+            let (to, name) = (kept.to.clone(), kept.name.clone());
+            return hub.want(Want::Reserve {
+                load: number,
+                to,
+                name,
+            });
+        }
         if kept.size == 0 {
             return self.write(hub, Bytes::default());
         }
@@ -469,6 +560,7 @@ impl Item {
             load: self.kept.number,
             to: self.kept.to.clone(),
             name: self.kept.name.clone(),
+            place: self.kept.place.clone(),
             from: self.kept.got,
             is_last: end >= self.kept.size,
             bytes,

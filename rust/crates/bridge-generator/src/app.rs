@@ -8,6 +8,8 @@ const IMAGE_INFO: Type = Type("android.graphics.ImageDecoder$ImageInfo", "ImageI
 const IMAGE_SOURCE: Type = Type("android.graphics.ImageDecoder$Source", "");
 const NETWORK: Type = Type("android.net.Network", "");
 const DEVICE: Type = Type("android.media.AudioDeviceInfo", "");
+const CONFIGURATION: Type = Type("android.content.res.Configuration", "");
+const HOLDER: Type = Type("android.view.SurfaceHolder", "SurfaceHolder");
 const DEVICES: Type = Type("android.media.AudioDeviceInfo[]", "");
 
 pub const APP: Bridge = Bridge {
@@ -127,8 +129,21 @@ const STUBS: &[Stub] = &[
             step("onNewIntent", &[pass(INTENT, "intent")]),
             event("onBackPressed", &[]),
             step("onStart", &[]),
+            step("onResume", &[]),
+            // Someone goes to another app.
+            step("onUserLeaveHint", &[]),
+            // Before Android takes the picture for its list of open apps.
+            step("onPause", &[]),
             step("onStop", &[]),
             step("onDestroy", &[]),
+            // The small window over other apps came or went.
+            Method {
+                visibility: "public",
+                ..step(
+                    "onPictureInPictureModeChanged",
+                    &[pass(BOOLEAN, "small"), skip(CONFIGURATION, "configuration")],
+                )
+            },
             // What someone picked in another app.
             step(
                 "onActivityResult",
@@ -149,6 +164,8 @@ const STUBS: &[Stub] = &[
                     ],
                 )
             },
+            // Nobody gets a touch that was for something else.
+            guard("dispatchTouchEvent", &[pass(TOUCH, "touch")]),
             event(
                 "dump",
                 &[
@@ -208,6 +225,34 @@ const STUBS: &[Stub] = &[
             ],
         )],
         module: "pictures",
+        ..LISTENER
+    },
+    // A window into which the pictures of others in a call are drawn. Instead of a session it has
+    // the number of the tile, and instead of a screen that of its view.
+    Stub {
+        class: "WindowListener",
+        parent: Type(
+            "android.view.SurfaceHolder$Callback",
+            "SurfaceHolderCallback",
+        ),
+        methods: &[
+            event("surfaceCreated", &[pass(HOLDER, "holder")]),
+            event("surfaceDestroyed", &[skip(HOLDER, "holder")]),
+        ],
+        fixed: "    @Override public void surfaceChanged(android.view.SurfaceHolder holder, int format, int width, int height) {}\n",
+        module: "windows",
+        ..LISTENER
+    },
+    // Android has ended a recording of the screen. Instead of a session it has the number of that.
+    Stub {
+        class: "ScreenListener",
+        parent: Type(
+            "android.media.projection.MediaProjection$Callback",
+            "MediaProjectionCallback",
+        ),
+        interface: false,
+        methods: &[event("onStop", &[])],
+        module: "windows",
         ..LISTENER
     },
     // Google wakes the app with this. It runs beside the main thread.

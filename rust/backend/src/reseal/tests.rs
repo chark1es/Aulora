@@ -123,6 +123,7 @@ async fn everything_moves_to_the_new_key_while_people_and_two_servers_work() {
     let note = WriteNote {
         about: id("theo"),
         body: "Synthetic note".into(),
+        seen: None,
     };
     world.run("mira", note).await.unwrap();
     let typed = CreateInvite {

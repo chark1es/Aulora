@@ -135,6 +135,19 @@ const group = (key) => {
   }
   return [...groups.values()].sort((a, b) => b.size - a.size);
 };
+/** Whose code a function is: also a copy of library code that was made for our types.
+ * Of several of our modules in its name, the one that knows the most of the others. */
+const LAST = ["aulora_api", "aulora_web_ui", "aulora_web_shell", "aulora_web_client"];
+const owner = (name) => {
+  const all = [...name.matchAll(/\b(aulora_\w+)(?:::([a-z_]\w*))?/g)];
+  const rank = ([, own]) => LAST.length - LAST.indexOf(own);
+  const best = all.sort((a, b) => rank(b) - rank(a))[0];
+  if (!best) return "nobody alone";
+  return best[2] ? `${best[1]}::${best[2]}` : best[1];
+};
+/** The types of the server's interface that something reads or writes. */
+const read = (name) =>
+  /serde/.test(name) ? (/\baulora_api(?:::\w+)+/.exec(name)?.[0] ?? "") : "";
 const short = (name) => `\`${name.replaceAll("|", "\\|").slice(0, 150)}\``;
 const table = (heading, columns, rows) => {
   console.log(`\n**${heading}**\n\n| ${columns.join(" | ")} |\n|${"---|".repeat(columns.length)}`);
@@ -149,6 +162,59 @@ table(
   group(crate)
     .slice(0, 30)
     .map((c) => [c.name, c.size, brotli(Buffer.concat(c.bodies)), c.count]),
+);
+const compressed = (g) => [g.name, g.size, brotli(Buffer.concat(g.bodies)), g.count];
+table(
+  "For which of our modules, with the library code that was made for it",
+  ["module", "bytes", "brotli", "functions"],
+  group(owner).slice(0, 60).map(compressed),
+);
+table(
+  "Reading and writing the server's types",
+  ["type", "bytes", "brotli", "functions"],
+  group(read)
+    .filter((g) => g.name)
+    .slice(0, 30)
+    .map(compressed),
+);
+// What it is that was made for the largest of these modules.
+for (const { name } of group(owner).slice(0, 7)) {
+  const own = functions.filter((one) => owner(one.name) === name);
+  const groups = new Map();
+  for (const one of own) {
+    const held = groups.get(generic(one.name)) ?? { size: 0, count: 0, example: one.name };
+    held.size += one.size;
+    held.count++;
+    groups.set(generic(one.name), held);
+  }
+  const rows = [...groups].sort(([, a], [, b]) => b.size - a.size).slice(0, 25);
+  table(
+    `Made for ${name}`,
+    ["function", "bytes", "copies"],
+    rows.map(([one, held]) => [short(one), held.size, held.count]),
+  );
+}
+// A map or a set with another type in it is a copy of all of its code.
+const trees = new Map();
+for (const one of functions) {
+  if (!/alloc::collections::btree/.test(one.name)) continue;
+  // Everything up to the end of the types, however deep they are.
+  const types = /(?:NodeRef|Handle|BTreeMap|BTreeSet|BalancingContext|IntoIter|Iter|Entry|KV)<(.{0,400})/.exec(one.name)?.[1];
+  const inside = [...(types ?? "").matchAll(/\b(?:aulora_\w+(?:::\w+)+|alloc::string::String|u\d+|i\d+|bool)\b/g)];
+  const key = [...new Set(inside.map(([type]) => type.replace(/^.*::(\w+::\w+)$/, "$1")))].slice(0, 3).join(", ");
+  const held = trees.get(key) ?? { size: 0, count: 0, bodies: [] };
+  held.size += one.size;
+  held.count++;
+  held.bodies.push(one.body);
+  trees.set(key, held);
+}
+table(
+  "Maps and sets, by what is in them",
+  ["types", "bytes", "brotli", "functions"],
+  [...trees]
+    .sort(([, a], [, b]) => b.size - a.size)
+    .slice(0, 50)
+    .map(([key, held]) => [key || "?", held.size, brotli(Buffer.concat(held.bodies)), held.count]),
 );
 table(
   "Largest functions",

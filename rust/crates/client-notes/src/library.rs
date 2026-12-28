@@ -3,15 +3,18 @@
 use aulora_api::{
     Id,
     access::Cursor,
-    notes::{Folder, FolderChange, Library, NoteChange, NotePage, NoteSummary, Tag, TagChange},
+    notes::{
+        Folder, FolderChange, Library, NoteChange, NotePage, NoteSummary, Tag, TagChange, UpdateTag,
+    },
 };
+use serde::{Deserialize, Serialize};
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
 };
 
 /// Which notes someone looks at.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Which {
     /// Everything that isn't archived.
     #[default]
@@ -30,6 +33,29 @@ pub struct Branch {
     pub depth: usize,
     /// Notes right in it that aren't archived.
     pub notes: usize,
+}
+
+/// What became of a folder since someone looked at it. A new name over another new name needs
+/// a question first, and so does a move over another move. The one over the other doesn't.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Since<'a> {
+    /// For the command.
+    pub revision: i64,
+    /// Somebody else's new name.
+    pub renamed: Option<&'a str>,
+    /// Somebody else has put it into another folder.
+    pub moved: bool,
+}
+
+/// What to do about a tag that someone changed.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Retag {
+    Send(UpdateTag),
+    /// It is that way already.
+    Nothing,
+    /// Somebody else has changed the same thing to something else. That is the tag now, and
+    /// what to send if theirs has to go. Ask first.
+    Contested(Tag, UpdateTag),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -115,6 +141,48 @@ impl Shelves {
 
     pub fn folder(&self, id: &Id) -> Option<&Folder> {
         self.folders.iter().find(|folder| folder.id == *id)
+    }
+
+    /// For someone who renames or moves a folder, and who had it before them as `seen`.
+    pub fn folder_since(&self, seen: &Folder) -> Since<'_> {
+        let now = self.folder(&seen.id);
+        // The answer to one's own change can be here before its event.
+        let now = now.filter(|now| now.revision > seen.revision);
+        Since {
+            revision: now.map_or(seen.revision, |now| now.revision),
+            renamed: now
+                .filter(|now| now.name != seen.name)
+                .map(|now| now.name.as_str()),
+            moved: now.is_some_and(|now| now.parent != seen.parent),
+        }
+    }
+
+    /// For someone who gives a tag this name and color, and who had it before them as `seen`.
+    /// Only what they changed is sent, so the rest stays as others made it.
+    pub fn retag(&self, seen: &Tag, name: &str, color: &str) -> Retag {
+        let now = self.tags.iter().find(|tag| tag.id == seen.id);
+        let now = now.filter(|now| now.revision > seen.revision);
+        let now = now.unwrap_or(seen);
+        let part = |seen: &str, mine: &str, now: &str| {
+            let changed = mine != seen && mine != now;
+            (changed.then(|| mine.to_owned()), changed && now != seen)
+        };
+        let (name, named) = part(&seen.name, name.trim(), &now.name);
+        let (color, colored) = part(&seen.color, color, &now.color);
+        if name.is_none() && color.is_none() {
+            return Retag::Nothing;
+        }
+        let command = UpdateTag {
+            tag: seen.id.clone(),
+            revision: now.revision,
+            name,
+            color,
+        };
+        if named || colored {
+            Retag::Contested(now.clone(), command)
+        } else {
+            Retag::Send(command)
+        }
     }
 
     /// By name.
@@ -255,6 +323,7 @@ pub(crate) mod tests {
             parent: parent.map(id),
             name: name.to_uppercase(),
             position,
+            revision: 0,
         }
     }
 
@@ -292,6 +361,42 @@ pub(crate) mod tests {
             assert_eq!(own.count(&which), expected.len(), "{which:?}");
             assert_eq!(names(own.notes(&which)), expected, "{which:?}");
         }
+    }
+
+    #[test]
+    fn a_folder_tells_what_others_did_with_it() {
+        let seen = folder("f", None, 0);
+        let mut own = shelves(vec![seen.clone(), folder("g", None, 1)], vec![]);
+        let quiet = |revision| Since {
+            revision,
+            renamed: None,
+            moved: false,
+        };
+        assert_eq!(own.folder_since(&seen), quiet(0));
+        let hear = |own: &mut Shelves, folder: &Folder| {
+            own.folder_changed(FolderChange {
+                id: folder.id.clone(),
+                folder: Some(folder.clone()),
+            });
+        };
+        let mut now = seen.clone();
+        (now.name, now.revision) = ("Walks".into(), 1);
+        hear(&mut own, &now);
+        let since = own.folder_since(&seen);
+        assert_eq!((since.revision, since.renamed), (1, Some("Walks")));
+        assert!(!since.moved);
+        // Someone who has seen that goes on from there.
+        assert_eq!(own.folder_since(&now), quiet(1));
+        let before = now.clone();
+        (now.parent, now.revision) = (Some(id("g")), 2);
+        hear(&mut own, &now);
+        let since = own.folder_since(&before);
+        assert_eq!((since.revision, since.renamed), (2, None));
+        assert!(since.moved);
+        // The answer to one's own change was faster than its event.
+        let mut mine = now.clone();
+        (mine.parent, mine.revision) = (None, 3);
+        assert_eq!(own.folder_since(&mine), quiet(3));
     }
 
     #[test]
@@ -367,6 +472,45 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_tag_takes_only_what_someone_changed() {
+        let seen = Tag {
+            id: id("t"),
+            name: "Soon".into(),
+            color: "#111111".into(),
+            revision: 0,
+        };
+        let mut own = shelves(vec![], vec![]);
+        let hear = |own: &mut Shelves, tag: &Tag| {
+            own.tag_changed(TagChange {
+                id: tag.id.clone(),
+                tag: Some(tag.clone()),
+            });
+        };
+        hear(&mut own, &seen);
+        let command = |revision, name: Option<&str>, color: Option<&str>| UpdateTag {
+            tag: id("t"),
+            revision,
+            name: name.map(Into::into),
+            color: color.map(Into::into),
+        };
+        assert_eq!(own.retag(&seen, "Soon ", "#111111"), Retag::Nothing);
+        let sent = Retag::Send(command(0, Some("Now"), None));
+        assert_eq!(own.retag(&seen, "Now", "#111111"), sent);
+        // Another color from somebody else stays.
+        let mut now = seen.clone();
+        (now.color, now.revision) = ("#222222".into(), 1);
+        hear(&mut own, &now);
+        let sent = Retag::Send(command(1, Some("Now"), None));
+        assert_eq!(own.retag(&seen, "Now", "#111111"), sent);
+        // The same thing needs a question, unless both mean the same.
+        let asked = Retag::Contested(now.clone(), command(1, None, Some("#333333")));
+        assert_eq!(own.retag(&seen, "Soon", "#333333"), asked);
+        assert_eq!(own.retag(&seen, "Soon", "#222222"), Retag::Nothing);
+        let sent = Retag::Send(command(1, None, Some("#333333")));
+        assert_eq!(own.retag(&now, "Soon", "#333333"), sent);
+    }
+
+    #[test]
     fn a_deleted_tag_leaves_every_note() {
         let mut note = summary("n", None, 1);
         note.tags = vec![id("t"), id("u")];
@@ -375,6 +519,7 @@ pub(crate) mod tests {
             id: id(name),
             name: name.into(),
             color: "#000000".into(),
+            revision: 0,
         };
         for name in ["u", "t"] {
             own.tag_changed(TagChange {

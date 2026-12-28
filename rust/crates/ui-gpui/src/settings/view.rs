@@ -1,6 +1,6 @@
 //! The Settings screen: appearance, the window and a list of shortcuts.
 use super::*;
-use crate::features::{Feature, Host, Manifest, Screen};
+use crate::features::{Feature, Host, Manifest, Place, Screen};
 use aulora_workspace::{Route, commands::COMMANDS};
 use std::rc::Rc;
 
@@ -174,6 +174,23 @@ impl SettingsView {
         )
     }
 
+    /// The way to what others made. The app brings that page, and a sample has none.
+    fn licences(&self, colors: Colors, cx: &Context<Self>) -> Option<Div> {
+        let route = Route::home("licences").ok()?;
+        features::resolve(&route)?;
+        let id = self.host.control_id("settings.licences");
+        let button = kit::button(colors, id, "Licences", kit::Kind::Other, true).on_click(
+            cx.listener(move |this, _, w, cx| this.host.open(&route, Place::Here, w, cx)),
+        );
+        Some(
+            col()
+                .gap_3()
+                .items_start()
+                .child(section(&self.host, "About"))
+                .child(button),
+        )
+    }
+
     fn shortcuts(&self, colors: Colors, settings: &Settings) -> Control {
         let rows = COMMANDS.iter().enumerate().filter_map(|(i, command)| {
             let keys = settings.keymap.label(command.id);
@@ -238,6 +255,7 @@ impl Render for SettingsView {
                             .child(section(&self.host, "Window"))
                             .child(closing)
                     }))
+                    .children(self.licences(colors, cx))
                     .child(section(&self.host, "Keyboard shortcuts"))
                     .child(self.shortcuts(colors, settings)),
             )
