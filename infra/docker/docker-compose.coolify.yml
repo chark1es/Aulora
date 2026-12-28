@@ -167,7 +167,9 @@ services:
     command:
       - |
         set -euo pipefail
-        until mc alias set aulora http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD" >/dev/null 2>&1; do
+        # Through stdin: mc takes an argument that starts with "-" for an option.
+        until printf '%s\n' "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD" |
+          mc alias set aulora http://minio:9000 >/dev/null 2>&1; do
           echo "minio-init: waiting for MinIO..."
           sleep 3
         done
