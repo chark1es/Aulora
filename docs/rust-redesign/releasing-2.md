@@ -24,7 +24,8 @@ gh workflow run rust-release.yml --ref aulora-2.0.0 -f publish=aulora-2.0.0 # th
 | `packages` | Lets a real 1.x app replace itself with [the desktop packages](desktop-packages.md), on each system |
 | `publish` | Waits for a person. Signs, pushes, says where it comes from, publishes |
 
-A dry run ends before `publish` and keeps `release-files` and `release-images` for 30 days.
+A dry run signs the desktop apps with a key of its own, unless somebody ticks `signed`.
+It ends before `publish` and keeps `release-files` and `release-images` for 30 days.
 
 ## Why nothing goes out by accident
 
@@ -136,7 +137,8 @@ so they would have to uninstall it first, and lose what 1.9.2 kept for 2.0.
 
 [`parts.json`](../../rust/deploy/release/parts.json) names the files that each platform brings. Its worker
 
-1. replaces the job in `rust-release-<name>.yml`, which uploads them as the artifact `part-<name>`,
+1. replaces the job in `rust-release-<name>.yml`, which uploads them as the artifact `part-<name>`. For the desktop that
+   is done, but it hasn't run with the real identities yet,
 2. signs them as 1.x did, so that apps update in place. [What desktop packages need](desktop-packages.md),
 3. sets `"ready": true`. From then on a missing or an extra file stops the release.
 

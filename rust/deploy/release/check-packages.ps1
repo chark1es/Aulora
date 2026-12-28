@@ -51,4 +51,18 @@ Start-Sleep -Seconds 5
 $running = @(Get-Process -Name "aulora-desktop" -ErrorAction SilentlyContinue)
 if ($running.Count -eq 0) { Write-Output "::notice::The app didn't start here after the update. Look at it on a real computer" }
 $running | Stop-Process -Force
+if (-not $Version.StartsWith("1.")) {
+  # Nothing of 1.x remains, and nothing of 2.0 after it is removed.
+  $left = @(Get-ChildItem -LiteralPath $folder -Recurse -File | ForEach-Object { $_.FullName.Substring($folder.Length + 1) } | Sort-Object)
+  $wanted = @("aulora-desktop.exe", "legal\COMMERCIAL.md", "legal\LICENSE", "legal\NOTICE", "legal\THIRD_PARTY_NOTICES.txt", "uninstall.exe")
+  if (Compare-Object $left $wanted) { Stop-Check "the folder has $left" }
+  $about = (Get-Item -LiteralPath $program).VersionInfo
+  if ($about.ProductVersion -ne $Version) { Stop-Check "the program calls itself $($about.ProductVersion)" }
+  # In place, because otherwise it copies itself and this would not wait for it.
+  Invoke-Installer (Join-Path $folder "uninstall.exe") @("/S", "_?=$folder")
+  if (@(Get-Entries).Count -ne 0) { Stop-Check "the list of programs still has it" }
+  if (Test-Path -LiteralPath $program) { Stop-Check "the program is still there" }
+  if (Test-Path "HKCU:\Software\Classes\aulora") { Stop-Check "aulora:// links still lead to it" }
+  if (Test-Path (Join-Path ([Environment]::GetFolderPath("Programs")) "Aulora.lnk")) { Stop-Check "its shortcut is still there" }
+}
 Write-Output "windows: 1.x can take $Version"
