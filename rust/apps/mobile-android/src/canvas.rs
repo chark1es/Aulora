@@ -45,37 +45,47 @@ impl Frame {
             && turn(planes.v, v, half, how, &mut self.v)
     }
 
-    /// Writes it as Android's `YV12`, where a row of the first plane takes `stride` bytes. False,
-    /// and nothing is written, if there isn't room for it.
-    pub fn write_yv12(&self, out: &mut [u8], stride: usize) -> bool {
-        let half = yv12_half(stride);
-        let (luma, chroma) = (stride * self.height, half * (self.height / 2));
-        if self.width == 0 || stride < self.width || out.len() < luma + 2 * chroma {
+    /// Writes it in red, green, blue and a byte that nobody reads, where a row takes `stride`
+    /// pixels. False, and nothing is written, if there isn't room for it.
+    ///
+    /// Android would take the planes as they are, but doesn't say where in a window they belong:
+    /// some phones, and the emulator, name no length of a row for those.
+    pub fn write_rgbx(&self, out: &mut [u8], stride: usize) -> bool {
+        let (width, half) = (self.width, self.width / 2);
+        if width == 0 || stride < width || out.len() < stride * self.height * PIXEL {
             return false;
         }
-        let (y, rest) = out.split_at_mut(luma);
-        let (v, u) = rest.split_at_mut(chroma);
-        copy(&self.y, self.width, y, stride);
-        copy(&self.v, self.width / 2, v, half);
-        copy(&self.u, self.width / 2, u, half);
+        let rows = out.chunks_exact_mut(stride * PIXEL).take(self.height);
+        for (row, line) in rows.enumerate() {
+            let y = self.y[row * width..][..width].as_chunks::<2>().0;
+            let u = &self.u[row / 2 * half..][..half];
+            let v = &self.v[row / 2 * half..][..half];
+            // Two pixels beside each other have the same color, in their own light.
+            let pairs = line[..width * PIXEL].as_chunks_mut::<{ 2 * PIXEL }>().0;
+            for (((pair, y), u), v) in pairs.iter_mut().zip(y).zip(u).zip(v) {
+                let (u, v) = (i32::from(*u) - 128, i32::from(*v) - 128);
+                for (pixel, y) in pair.as_chunks_mut::<PIXEL>().0.iter_mut().zip(y) {
+                    *pixel = rgbx(*y, u, v);
+                }
+            }
+        }
         true
     }
 }
 
-/// The bytes of a row in the second and third plane, as Android defines them for `YV12`.
-fn yv12_half(stride: usize) -> usize {
-    (stride / 2).next_multiple_of(16)
-}
+/// The bytes of a pixel on a window.
+const PIXEL: usize = 4;
 
-/// How much room Android gives a picture of this height.
-pub fn yv12_size(stride: usize, height: usize) -> usize {
-    stride * height + 2 * yv12_half(stride) * (height / 2)
-}
-
-fn copy(from: &[u8], width: usize, to: &mut [u8], stride: usize) {
-    for (from, to) in from.chunks_exact(width).zip(to.chunks_mut(stride)) {
-        to[..width].copy_from_slice(from);
-    }
+/// From BT.601 in the studio range, which the planes have.
+fn rgbx(y: u8, u: i32, v: i32) -> [u8; PIXEL] {
+    let light = 298 * (i32::from(y) - 16) + 128;
+    let color = |sum: i32| (sum >> 8).clamp(0, 255) as u8;
+    [
+        color(light + 409 * v),
+        color(light - 100 * u - 208 * v),
+        color(light + 516 * u),
+        255,
+    ]
 }
 
 /// Copies one plane the right way up. It is turned clockwise first, and then left and right
@@ -272,11 +282,11 @@ mod window {
 
     use jni::{Env, refs::Reference as _, sys::jobject};
 
-    use super::{Frame, Paper, yv12_size};
+    use super::{Frame, PIXEL, Paper};
     use crate::android::Surface;
 
-    /// `ImageFormat.YV12`, in which Android's own decoders write to windows too.
-    const YV12: i32 = 0x3231_5659;
+    /// `WINDOW_FORMAT_RGBX_8888`, one of the few that Android promises for a window like this.
+    const RGBX: i32 = 2;
 
     #[repr(C)]
     struct Buffer {
@@ -350,7 +360,7 @@ mod window {
             // SAFETY: the window is ours. If its view is gone, both of them say so. Android
             // stretches what has another size than the view.
             let is_locked = unsafe {
-                ANativeWindow_setBuffersGeometry(window, width, height, YV12) == 0
+                ANativeWindow_setBuffersGeometry(window, width, height, RGBX) == 0
                     && ANativeWindow_lock(window, &raw mut buffer, null_mut()) == 0
             };
             if !is_locked {
@@ -358,14 +368,14 @@ mod window {
             }
             // Of the window that was, for a moment after its size has changed.
             let is_right = (buffer.width, buffer.height) == (width, height)
-                && buffer.format == YV12
+                && buffer.format == RGBX
                 && !buffer.bits.is_null();
             if is_right && let Ok(stride) = usize::try_from(buffer.stride) {
-                let size = yv12_size(stride, frame.height);
-                // SAFETY: Android gives a picture in this format that much room, and nobody else
-                // has it until the end of the lock.
+                let size = stride * frame.height * PIXEL;
+                // SAFETY: a picture in this format has rows of `stride` pixels without anything
+                // between them, and nobody else has it until the end of the lock.
                 let out = unsafe { slice::from_raw_parts_mut(buffer.bits.cast::<u8>(), size) };
-                frame.write_yv12(out, stride);
+                frame.write_rgbx(out, stride);
             }
             // SAFETY: the end of the lock above.
             unsafe { ANativeWindow_unlockAndPost(window) };
@@ -452,22 +462,24 @@ mod tests {
         assert!(!frame.fill(&nothing));
     }
 
+    /// Green on the left and blue on the right, in light and color. A window that got nothing is
+    /// a darker green on some phones, and black on others.
     #[test]
-    fn android_gets_the_third_plane_before_the_second() {
-        let frame = filled(Rotation::None, false);
-        let stride = 32;
-        let mut out = vec![0xee; yv12_size(stride, 2)];
-        assert_eq!(out.len(), 2 * 32 + 2 * 16);
-        assert!(frame.write_yv12(&mut out, stride));
-        assert_eq!(
-            (&out[..4], &out[32..36]),
-            (&[1, 2, 3, 4][..], &[5, 6, 7, 8][..])
-        );
-        assert_eq!((&out[64..66], &out[80..82]), (&[20, 21][..], &[10, 11][..]));
-        // Between the rows nothing is touched.
-        assert_eq!((out[4], out[66]), (0xee, 0xee));
-        assert!(!frame.write_yv12(&mut out[1..], stride));
-        assert!(!frame.write_yv12(&mut out, 2));
+    fn a_window_gets_the_colors_of_the_picture() {
+        let light = [117, 117, 41, 41, 0, 117, 117, 41, 41, 0];
+        let mut frame = Frame::default();
+        assert!(frame.fill(&planes(&light, &[70, 240], &[55, 110], Rotation::None)));
+        let stride = 6;
+        let mut out = vec![0xee; stride * 2 * PIXEL];
+        assert!(frame.write_rgbx(&mut out, stride));
+        let (green, blue) = ([1, 200, 1, 255], [0, 0, 255, 255]);
+        let nothing = [0xee; PIXEL];
+        let row = [green, green, blue, blue, nothing, nothing];
+        assert_eq!(out.as_chunks::<PIXEL>().0, [row, row].concat());
+        // There is no room, or Android doesn't say how long a row is.
+        assert!(!frame.write_rgbx(&mut out[1..], stride));
+        assert!(!frame.write_rgbx(&mut out, 3));
+        assert!(!frame.write_rgbx(&mut out, 0));
     }
 
     /// Says what is drawn, and then waits like a window that nobody shows.

@@ -10,6 +10,24 @@ fail() {
 
 mkdir -p /tmp/aulora
 
+# A page that somebody has open goes on after an update and can still ask for files of its
+# own version. The service worker has them, and a private window or a first visit has none.
+# So the client of now is in /kept/0, and those of the three versions before in 1 to 3.
+keep() {
+  if [ -d /kept/0 ] && cmp -s /srv/aulora/index.html /kept/0/index.html &&
+    cmp -s /srv/aulora/guest.html /kept/0/guest.html; then return 0; fi
+  rm -rf -- /kept/new /kept/3 || return 1
+  mkdir /kept/new || return 1
+  cp -R /srv/aulora/index.html /srv/aulora/guest.html /srv/aulora/assets /kept/new/ || return 1
+  for at in 2 1 0; do
+    if [ -d "/kept/$at" ]; then mv "/kept/$at" "/kept/$((at + 1))" || return 1; fi
+  done
+  mv /kept/new /kept/0
+}
+if [ -w /kept ]; then
+  keep || echo "proxy: the client of now couldn't be kept, so pages that are open now need a reload after the next update" >&2
+fi
+
 size=${AULORA_MAX_UPLOAD:-100m}
 case $size in
   *[!0-9mMgG]* | [!0-9]*) fail "AULORA_MAX_UPLOAD must look like 100m or 2g" ;;

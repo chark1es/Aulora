@@ -28,5 +28,10 @@ whenever they change, and then calls `Model::look`.
 | Number | On the taskbar and the tray | In the Dock | On docks that know `com.canonical.Unity.LauncherEntry`, and the tray |
 | Sounds | `PlaySoundW` | `NSSound` | `pw-play`, `paplay` or `aplay`, whichever is there |
 
+**A call has one sound.** `Model::ringing` says how loud it may ring now, by the volume, the switches, quiet
+hours, a pause and Do Not Disturb. The part of the app that has the calls plays it, on the speakers that someone
+chose for them, and says so with `Model::rings_itself`. Without that, such as when no window is open, the model
+plays it every three seconds with the sounds above.
+
 A click goes nowhere once the app has ended. So its notices go with it, and the next start doesn't announce them
 again.

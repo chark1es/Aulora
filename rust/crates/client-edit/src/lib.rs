@@ -1,0 +1,10 @@
+//! Changing files, for every client: what a file holds as lines and tables, which steps a change
+//! on screen is for the server, and what to say about steps that didn't get there. It draws
+//! nothing, and sends nothing. See the README.
+
+pub mod format;
+pub mod look;
+pub mod marks;
+pub mod picture;
+pub mod structure;
+pub mod told;

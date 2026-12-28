@@ -50,6 +50,14 @@ regexTarget = "line"
 regexes = ['password: "a-long-Fixture-passphrase-1",']
 
 [[allowlists]]
+description = "The same made-up password in the first version of a helper for the iPhone's checks, a synthetic fixture"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['rust/apps/mobile-ios/device/act\.mjs$']
+regexTarget = "line"
+regexes = ['const PASSWORD = "a-long-Fixture-passphrase-1";']
+
+[[allowlists]]
 description = "Native auth test HMAC secret fixture, not an authentication secret"
 targetRules = ["generic-api-key"]
 condition = "AND"
@@ -132,10 +140,11 @@ regexTarget = "line"
 regexes = ["-H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ=='"]
 
 [[allowlists]]
+# It was in backup.sh before, and the scan reads the history too.
 description = "A shell call that reads a CI job's own storage password from its .env, not the password"
 targetRules = ["curl-auth-user"]
 condition = "AND"
-paths = ['rust/deploy/test/backup\.sh$']
+paths = ['rust/deploy/test/(backup|lib)\.sh$']
 regexTarget = "line"
 regexes = ['--user "aulora:\$\(setting S3_SECRET_KEY\)" "\$@"$']
 

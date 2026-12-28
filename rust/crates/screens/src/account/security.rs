@@ -224,7 +224,7 @@ impl Seen<'_> {
             How::Password => (vec![Kind::Password], go_on),
             How::Code => (vec![Kind::Code], go_on),
             How::SignInAgain => {
-                let out = signing_out(self.account);
+                let out = signing_out(self.account, self.loss);
                 (vec![], Button::danger(out, "Sign out"))
             }
         };
