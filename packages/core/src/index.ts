@@ -148,6 +148,7 @@ export {
 export * from "./presence-label";
 export * from "./presence-scope";
 export {
+  observeProfileStore,
   type ProfileHandoff,
   type ProfileHandoffStore,
   profileHandoff,

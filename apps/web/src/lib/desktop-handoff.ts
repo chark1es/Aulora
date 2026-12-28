@@ -1,39 +1,40 @@
 import {
-  type ProfileHandoffStore,
   type ProfileStore,
+  profileHandoff,
+  readProfileSnapshot,
   recordDebugFailure,
-  withProfileHandoff,
 } from "@aulora/core";
+import { recoverySnapshot } from "@aulora/core/recovery";
 import { invokeDesktopCommand, isDesktop } from "./desktop";
+import { asRecoveryAccount, collectRecovery } from "./recovery";
 
 /**
  * Files the desktop shell keeps for a 2.0 client that replaces this one, under
  * `migration/v1` in the app data directory. The browser build has none: 2.0 on
- * the same origin reads the profile keys itself.
+ * the same origin reads the profile keys itself. Import this module only with
+ * `import()`, so it stays out of what every browser downloads at startup.
  */
-export function profileHandoffStore(store: ProfileStore): ProfileHandoffStore {
-  if (!isDesktop()) {
-    return { store, refresh: () => Promise.resolve() };
-  }
-  return withProfileHandoff(
-    store,
-    async (handoff) => {
+
+let pending: Promise<void> = Promise.resolve();
+
+/** Writes run one at a time, in order. A failure never fails the profile change. */
+export function writeProfileHandoff(store: ProfileStore): Promise<void> {
+  pending = pending
+    .then(async () => {
+      // A failed read throws, so it cannot replace the file with an empty list.
+      const handoff = profileHandoff(await readProfileSnapshot(store));
       await invokeDesktopCommand("write_profile_handoff", { handoff });
-    },
-    (error) => {
+    })
+    .catch((error: unknown) => {
       recordDebugFailure("handoff.profiles", error);
-    },
-  );
+    });
+  return pending;
 }
 
 /** Copies unsent work into the app data directory; never throws. */
 export async function writeRecoverySnapshot(): Promise<void> {
   if (!isDesktop()) return;
   try {
-    const [{ recoverySnapshot }, { asRecoveryAccount, collectRecovery }] = await Promise.all([
-      import("@aulora/core/recovery"),
-      import("./recovery"),
-    ]);
     const { accounts, incomplete } = await collectRecovery();
     // A partial read must not replace a complete earlier copy.
     if (incomplete) return;
@@ -45,15 +46,16 @@ export async function writeRecoverySnapshot(): Promise<void> {
   }
 }
 
-/** Refreshes the copy at startup and whenever the window is hidden or closed. */
-export function watchRecoverySnapshot(): () => void {
-  if (!isDesktop()) return () => undefined;
-  const onVisibility = () => {
-    if (document.visibilityState === "hidden") void writeRecoverySnapshot();
-  };
-  document.addEventListener("visibilitychange", onVisibility);
+/** Refreshes both files at startup, and the unsent work whenever the window is hidden. */
+export function startHandoff(store: ProfileStore, signal: AbortSignal): void {
+  if (signal.aborted) return;
+  void writeProfileHandoff(store);
   void writeRecoverySnapshot();
-  return () => {
-    document.removeEventListener("visibilitychange", onVisibility);
-  };
+  document.addEventListener(
+    "visibilitychange",
+    () => {
+      if (document.visibilityState === "hidden") void writeRecoverySnapshot();
+    },
+    { signal },
+  );
 }

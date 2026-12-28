@@ -387,6 +387,11 @@
       "reason": "The Voice isolation runtime is fetched only once the user has downloaded its model."
     },
     {
+      "match": "recovery",
+      "contentMarkers": ["aulora-recovery-snapshot"],
+      "reason": "The export of unsent messages loads when a person opens it, or on desktop."
+    },
+    {
       "match": "hush-worklet",
       "contentMarkers": ["aulora-hush"],
       "reason": "The Voice isolation worklet is loaded by the audio pipeline on demand."

@@ -1,3 +1,4 @@
+/* eslint-disable no-unused-vars -- the base rule reports parameter names in type signatures; Biome checks real unused code */
 import { type ProfileSnapshot, type ProfileStore, readProfileSnapshot } from "./profiles";
 import { tryNormalizeServerUrl } from "./server-url";
 
@@ -37,6 +38,25 @@ export interface ProfileHandoffStore {
   readonly refresh: () => Promise<void>;
 }
 
+/** The same store, calling `changed` after every successful change. */
+export function observeProfileStore(
+  store: ProfileStore,
+  changed: () => Promise<void>,
+): ProfileStore {
+  const after = async (change: Promise<void>) => {
+    await change;
+    await changed();
+  };
+  return {
+    list: () => store.list(),
+    get: (id) => store.get(id),
+    getActive: () => store.getActive(),
+    add: (profile) => after(store.add(profile)),
+    remove: (id) => after(store.remove(id)),
+    setActive: (id) => after(store.setActive(id)),
+  };
+}
+
 /**
  * Keeps the handoff file in step with a profile store. Writes run one at a time
  * in order, and a failure never fails the profile change itself.
@@ -54,19 +74,5 @@ export function withProfileHandoff(
       .catch(onError);
     return pending;
   };
-  const changed = async (change: Promise<void>) => {
-    await change;
-    await refresh();
-  };
-  return {
-    refresh,
-    store: {
-      list: () => store.list(),
-      get: (id) => store.get(id),
-      getActive: () => store.getActive(),
-      add: (profile) => changed(store.add(profile)),
-      remove: (id) => changed(store.remove(id)),
-      setActive: (id) => changed(store.setActive(id)),
-    },
-  };
+  return { refresh, store: observeProfileStore(store, refresh) };
 }
