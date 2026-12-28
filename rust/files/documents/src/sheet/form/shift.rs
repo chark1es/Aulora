@@ -2,6 +2,7 @@
 //! workbook that names the cells that moved is written again. What this doesn't
 //! know how to move, such as a table or comments, makes it refuse.
 
+use super::beside::{self, CONTROL, Held};
 use super::model::number;
 use crate::{
     Refusal,
@@ -14,7 +15,7 @@ use crate::{
         grid::{Cell, Grid, Kind},
         lexer,
     },
-    xml::{Ns, Splices, Xml, escape},
+    xml::{Node, Ns, Splices, Xml, escape},
 };
 use std::collections::{BTreeMap, HashSet};
 
@@ -85,6 +86,30 @@ impl<'b> Recasting<'b> {
         Ok(found.resized)
     }
 
+    /// Writes a formula that stands in no cell.
+    fn rewrite(
+        &self,
+        xml: &Xml,
+        (kind, held): (&str, &Held),
+        own: &str,
+        out: &mut Splices,
+    ) -> Result<(), Refusal> {
+        let found = self.formula(&held.text, Some(own))?;
+        if found.text == held.text {
+            return Ok(());
+        }
+        if beside::fixed(kind, held) {
+            return Err(CONTROL);
+        }
+        let Some(name) = held.attribute else {
+            return self.element(xml, held.node, Some(own), out).map(drop);
+        };
+        let place = xml.find_attribute(held.node, Ns::None, name);
+        let place = place.ok_or(UNREADABLE)?.span.clone();
+        out.replace(place, format!(" {name}=\"{}\"", escape(&found.text)));
+        Ok(())
+    }
+
     /// The defined names. Returns those that now cover other cells.
     pub fn names(&self, draft: &mut Draft, main: &str) -> Result<HashSet<String>, Refusal> {
         let mut resized = HashSet::new();
@@ -107,7 +132,7 @@ impl<'b> Recasting<'b> {
             let mut resized = false;
             draft.change(&name, |xml, out| {
                 for node in 0..xml.nodes.len() {
-                    if xml.nodes[node].local() == "f" {
+                    if in_chart(&xml.nodes[node]) {
                         resized |= self.element(xml, node, None, out)?;
                     }
                 }
@@ -137,24 +162,40 @@ impl<'b> Recasting<'b> {
         let (sheet, shift) = target(&self.change);
         let shift = shift.filter(|_| own.to_lowercase() == sheet.to_lowercase());
         let found = self.cells(index, grid, (own, shift), resized, moved)?;
+        for (kind, part) in beside::parts(draft, &name)? {
+            for text in beside::texts(draft, kind, &part)? {
+                // Some of these can't be read as XML, and none of them is written.
+                if matches!(kind, "ctrlProp" | "vmlDrawing")
+                    && self.formula(&text, Some(own))?.text != text
+                {
+                    return Err(CONTROL);
+                }
+            }
+            if matches!(kind, "table" | "drawing") {
+                draft.change(&part, |xml, out| {
+                    let mut all = beside::held(xml, kind).into_iter();
+                    all.try_for_each(|held| self.rewrite(xml, (kind, &held), own, out))
+                })?;
+            }
+        }
         draft.change(&name, |xml, out| {
             self.write(xml, grid, shift, &found, out)?;
             let gone = match shift {
                 Some(shift) => geometry(xml, grid, shift, out)?,
                 None => Vec::new(),
             };
-            for node in xml.descendants(0) {
+            let stays = |node: usize| {
                 let at = xml.nodes[node].span.start;
-                if gone.iter().any(|g| g.contains(&at)) || xml.nodes[node].ns != Ns::Sheet {
-                    continue;
+                !gone.iter().any(|g| g.contains(&at))
+            };
+            for held in beside::held(xml, "sheet") {
+                if stays(held.node) {
+                    self.rewrite(xml, ("sheet", &held), own, out)?;
                 }
-                match xml.nodes[node].local() {
-                    "formula" | "formula1" | "formula2" => {
-                        self.element(xml, node, Some(own), out)?;
-                    }
-                    "hyperlink" => self.link(xml, node, out),
-                    _ => {}
-                }
+            }
+            let links = xml.descendants(0).filter(|&n| stays(n));
+            for node in links.filter(|&n| xml.is(n, Ns::Sheet, "hyperlink")) {
+                self.link(xml, node, out);
             }
             Ok(())
         })
@@ -316,6 +357,13 @@ fn named(formula: &str, names: &HashSet<String>) -> bool {
         && tokens
             .iter()
             .any(|t| names.contains(&t.text.to_lowercase()))
+}
+
+/// Whether an element of a chart holds a formula. `c15:sqref` names the cells of a series or a
+/// label that somebody has filtered out.
+pub(crate) fn in_chart(element: &Node) -> bool {
+    let filtered = element.local() == "sqref" && element.ns == Ns::Other;
+    element.local() == "f" || filtered
 }
 
 /// The chart parts, by their types.
