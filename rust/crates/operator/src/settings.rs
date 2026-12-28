@@ -68,7 +68,8 @@ const KEYS: &[To] = &[To::Server, To::Owner];
 const FILES: &[To] = &[To::Server, To::Owner, To::Backup];
 const SAVES: &[To] = &[To::Backup, To::Owner];
 const NIGHTS: &[To] = &[To::Server, To::Backup, To::Owner];
-/// The import from 1.x compares how people signed in there and will here.
+/// The import from 1.x compares how people signed in there and will here, and
+/// the key that browsers know.
 const PEOPLE: &[To] = &[To::Server, To::Owner];
 const HOST: &[To] = &[To::Host];
 
@@ -858,7 +859,7 @@ pub const SETTINGS: &[Setting] = &[
         PUSH,
         "VAPID_PUBLIC_KEY",
         "generated",
-        SERVER,
+        PEOPLE,
         "By this key browsers know the server. Keep the pair from 1.x, and never change it: everyone's browser notifications would end.",
     ),
     secret(

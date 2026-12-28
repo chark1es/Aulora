@@ -22,6 +22,7 @@ thrown away.
    | `AULORA_RETIRED_KEYS` | Older versions from a key manager |
    | `BETTER_AUTH_SECRET` | Opens the second factors. Remove it after the move |
    | `GITHUB_*`, `GOOGLE_*`, `MICROSOFT_*`, `APPLE_*`, `OIDC_*`, `AUTH_*` | People sign in as before. `OIDC_ISSUER` must be exactly the same |
+   | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Browsers know the server by that key. With another one everyone's browser notifications end. Verification fails if it isn't the old one, as far as the export can tell |
    | `AUDIT_LOG_RETENTION_DAYS` | Set `180` if the old server didn't set it. Without it, the log is kept until an owner decides |
 
 4. Write the new server's settings without starting it: `auloractl install --no-start`. See

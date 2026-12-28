@@ -10,6 +10,7 @@ mod check;
 mod decisions;
 mod fields;
 mod identity;
+mod push;
 mod report;
 mod run;
 mod sealed;
@@ -76,7 +77,7 @@ pub fn module() -> Module {
         "import",
         include_str!("../../migrations/1800_import.sql"),
     );
-    access::importers(identity::importers(module)).import::<run::KeyVersions>()
+    push::importers(access::importers(identity::importers(module))).import::<run::KeyVersions>()
 }
 
 /// How far an import has come.

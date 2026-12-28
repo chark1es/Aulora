@@ -1,8 +1,9 @@
 //! What becomes of each row: stored, left behind with a reason, or rejected.
 use crate::{
     content::{self, LOG, workspace},
-    export::{ACCOUNT, Export, TWO_FACTOR, USER},
-    world::{World, real},
+    export::{ACCOUNT, Export, Root, TWO_FACTOR, USER},
+    support::KEY,
+    world::{World, real, rehearsal},
 };
 use aulora_backend::import::Report;
 use serde_json::json;
@@ -307,5 +308,31 @@ async fn verification_notices_every_kind_of_change() {
     }
     let report = world.verify(0).await.unwrap();
     assert!(report.verified, "{report}");
+    world.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn another_push_key_is_noticed() {
+    let Some(mut world) = World::new().await else {
+        return;
+    };
+    let mut export = workspace();
+    let sealed = Root::key(KEY).seal("2", "env-override", "VAPID_PUBLIC_KEY", "the-old-key=");
+    export.row(
+        "envOverrides",
+        "vapid",
+        json!({
+            "key": "VAPID_PUBLIC_KEY", "valueCiphertext": sealed, "updatedAt": 5.0,
+            "updatedBy": "mira",
+        }),
+    );
+    let digest = export.write(&world.directory);
+    world.set("VAPID_PUBLIC_KEY", "a-new-key");
+    world.import(&rehearsal(&digest)).await.unwrap();
+    let report = world.verify(0).await.unwrap();
+    assert!(!report.verified);
+    assert!(report.to_string().contains("VAPID_PUBLIC_KEY"), "{report}");
+    world.set("VAPID_PUBLIC_KEY", "the-old-key");
+    assert!(world.verify(0).await.unwrap().verified);
     world.close().await;
 }
