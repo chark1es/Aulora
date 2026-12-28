@@ -72,6 +72,8 @@ pub struct Facts {
     pub invites: fn(&Id, Option<&Id>) -> bool,
     /// Shows the guest links of the same call.
     pub invite: fn(Id, Option<Id>),
+    /// Whether this person may start and stop transcripts.
+    pub transcribes: fn() -> bool,
 }
 
 struct Connection {

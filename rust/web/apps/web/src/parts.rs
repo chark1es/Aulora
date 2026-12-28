@@ -66,12 +66,20 @@ part!(
     ADMIN,
     feature!(aulora_web_workspace::Admin)
 );
-part!(
-    meetings,
-    draw_meetings,
-    MEETINGS,
-    feature!(aulora_web_meetings::Meetings)
-);
+pub const MEETINGS_PAGE: aulora_web_meetings::Meetings = aulora_web_meetings::Meetings {
+    library: LIBRARY,
+    transcript: TRANSCRIPT,
+};
+part!(meetings, draw_meetings, MEETINGS, feature!(MEETINGS_PAGE));
+part!(transcripts, draw_library, LIBRARY, |shell, _| {
+    aulora_web_meetings::library(shell)
+});
+part!(transcripts, draw_transcript, TRANSCRIPT, |shell, place| {
+    place.map_or_else(
+        || ().into_any(),
+        |place| aulora_web_meetings::transcript(shell, place),
+    )
+});
 part!(meetings, draw_doors, DOORS, |shell, _| {
     aulora_web_meetings::everywhere(shell)
 });

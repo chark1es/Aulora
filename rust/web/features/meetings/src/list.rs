@@ -1,16 +1,17 @@
 //! Every meeting that is still to come, by day, and those that are over.
 use crate::{
     door::door,
+    has,
     model::{Book, book},
     time::{date, moment, times},
 };
 use aulora_api::{
     Id,
-    access::Permission,
+    access::{Addon, Permission},
     meetings::{ListMeetings, Meeting, MeetingStatus},
 };
 use aulora_client_connections::{day::Date, meeting::is_over};
-use aulora_web_shell::Route;
+use aulora_web_shell::{Part, Route, Shell, piece};
 use aulora_web_ui::{For, Show};
 use aulora_web_workspace::workspace;
 use leptos::{prelude::*, task::spawn_local};
@@ -27,8 +28,20 @@ pub fn place(meeting: &Meeting) -> String {
     found.map_or("A channel".into(), |channel| workspace().title(&channel))
 }
 
-pub fn list() -> AnyView {
-    let book = book();
+pub fn list(shell: Shell, library: Part) -> AnyView {
+    view! {
+        <div class="page">
+            <h1>"Meetings"</h1>
+            <Show when=|| has(Addon::ScheduledCalls)>{planned(book())}</Show>
+            <Show when=|| {
+                has(Addon::Transcription) && workspace().can(Permission::ViewTranscripts)
+            }>{piece(shell, library, "of-day")}</Show>
+        </div>
+    }
+    .into_any()
+}
+
+fn planned(book: Book) -> AnyView {
     let days = Memo::new(move |_| {
         let now = book.now.get();
         let mut days: Vec<Date> = book
@@ -48,8 +61,6 @@ pub fn list() -> AnyView {
     let loading = move || book.read(|_| ()).is_none() && book.closed.with(Option::is_none);
     let none = move || book.read(|_| ()).is_some() && days.with(Vec::is_empty);
     view! {
-        <div class="page">
-            <h1>"Meetings"</h1>
             <Show when=|| workspace().can(Permission::ScheduleCalls)>
                 <p>
                     <button
@@ -83,7 +94,6 @@ pub fn list() -> AnyView {
                 </section>
             </For>
             {past(book)}
-        </div>
     }
     .into_any()
 }

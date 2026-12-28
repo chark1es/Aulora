@@ -443,6 +443,10 @@ dialog::backdrop { background: var(--scrim); }
 .of-day h2 { font-size: 1rem; }
 .meeting { display: grid; gap: 0.125rem; min-width: 0; }
 .answers { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.turns { display: grid; gap: 0.75rem; }
+/* A long one has thousands of these, and only a few are on the screen. */
+.turns > li { content-visibility: auto; contain-intrinsic-size: auto 4rem; }
+.points { display: grid; gap: 0.25rem; padding-left: 1.25rem; list-style: disc; }
 .meeting-facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.25rem 1rem; margin: 0; }
 .meeting-facts dt { color: var(--text-muted); }
 .meeting-facts dd { margin: 0; }

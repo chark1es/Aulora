@@ -173,6 +173,7 @@ pub fn begin(shell: Shell) {
         meeting: |id| (id.as_str() == "planned").then(|| "Trail review".into()),
         invites: |_, _| false,
         invite: |_, _| {},
+        transcribes: || true,
     };
     aulora_web_calls::begin(shell, facts, ENGINE);
 }

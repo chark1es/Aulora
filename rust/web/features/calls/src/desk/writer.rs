@@ -3,9 +3,13 @@
 use super::Desk;
 use aulora_api::{
     Code, Id,
-    transcripts::{GetAudioTicket, OptOut},
+    transcripts::{GetAudioTicket, GetService, OptOut, StartTranscript, StopTranscript},
 };
-use aulora_client_calls::scribe::{Refusal, Scribing};
+use aulora_client_calls::{
+    Session,
+    scribe::{Refusal, Scribing},
+    transcript::obstacle,
+};
 use aulora_web_call::Clerk;
 use leptos::{prelude::*, task::spawn_local};
 use std::rc::Rc;
@@ -103,6 +107,29 @@ impl Desk {
         if let Some(writer) = self.writer.get_value() {
             writer.keep_out(out);
         }
+    }
+
+    /// Starts a transcript of this call, or ends the one that runs. Everybody in the
+    /// call is told by the server.
+    pub fn transcribe(self) {
+        let (running, call) = self.session.with_value(|session| {
+            let session = session.as_ref();
+            let call = session.and_then(Session::call).map(|call| call.id.clone());
+            (session.and_then(Session::transcript).cloned(), call)
+        });
+        if let Some(transcript) = running {
+            self.run(&StopTranscript { transcript }, |_| {});
+            return;
+        }
+        let Some(call) = call else { return };
+        spawn_local(async move {
+            // It says why not in better words than a refusal does.
+            let service = self.shell.http().ask(&GetService {}).await;
+            match service.as_ref().ok().and_then(obstacle) {
+                Some(why) => self.shell.tell(why),
+                None => self.run(&StartTranscript { call }, |_| {}),
+            }
+        });
     }
 
     pub fn write_again(self) {

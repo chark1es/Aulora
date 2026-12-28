@@ -183,3 +183,18 @@ test("meetings leave the client when the workspace switches them off", async ({ 
   await link.click();
   await expect(heading(page)).toHaveText("Meetings");
 });
+
+// Without a transcriber there is none to read. Its rules have tests in client-calls.
+test("transcripts have their place, also without planned meetings", async ({ owner }) => {
+  await owner.run("access.set_addon", { addon: "transcription", enabled: true });
+  await owner.run("access.set_addon", { addon: "scheduledCalls", enabled: false });
+  const page = await owner.open("/meetings");
+  await expect(view(page).getByRole("heading", { name: "Transcripts" })).toBeVisible();
+  await expect(view(page).getByText(/^When somebody starts a transcript/)).toBeVisible();
+  await expect(button(view(page), "Plan a meeting")).toHaveCount(0);
+  await page.goto("/transcripts/unknown");
+  await expect(heading(page)).toHaveText("Transcript");
+  await expect(view(page).getByRole("status").first()).not.toHaveText("Loading…");
+  await owner.run("access.set_addon", { addon: "scheduledCalls", enabled: true });
+  await owner.run("access.set_addon", { addon: "transcription", enabled: false });
+});

@@ -544,6 +544,7 @@ dependencies = [
  "js-sys",
  "leptos",
  "serde",
+ "wasm-bindgen",
  "web-sys",
 ]
 

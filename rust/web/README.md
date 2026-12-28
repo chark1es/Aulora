@@ -184,6 +184,7 @@ Most of a view's weight is generic code that the compiler writes again for each 
 | With the first call: its engine | 38 kB (now 35 kB) |
 | With the first call: its stage | 18 kB (now 15 kB) |
 | Later: meetings | 45 kB (not measured yet) |
+| Later: transcripts | 30 kB (not measured yet) |
 | Later: what calls, their stage and meetings share | 80 kB (60 kB before there were meetings) |
 | Later: boards | 80 kB (now 76 kB) |
 | Later: one card | 85 kB (now 81 kB) |
@@ -261,7 +262,7 @@ something newer was stored: see [`journal.rs`](crates/storage/src/journal.rs).
 | [`features/workspace`](features/workspace/src/lib.rs) | Joining, people, channels, roles, invites and the audit log |
 | [`features/chat`](features/chat/src/lib.rs) | Channels and conversations |
 | [`features/calls`](features/calls/src/lib.rs) | Being in a call: joining, ringing, the bar and the stage |
-| [`features/meetings`](features/meetings/src/lib.rs) | Planned meetings with their doors, and guests with their links |
+| [`features/meetings`](features/meetings/src/lib.rs) | Planned meetings with their doors, guests with their links, and transcripts |
 | [`crates/client`](crates/client/src/lib.rs) | The page's socket and requests, driven by [`aulora-api-client`](../crates/api-client/README.md), which also has every [route](../crates/api-client/src/route.rs), and the [feature interface](crates/client/src/feature.rs). No views |
 | [`crates/shell`](crates/shell/src/lib.rs) | The frame around the features: gate, session, navigation, kept views, notices, updates, themes and [push](crates/shell/src/push.rs) |
 | [`crates/storage`](crates/storage/src/lib.rs) | Runs [`aulora-storage`](../crates/storage/README.md) over IndexedDB, with one Web Lock for each account |

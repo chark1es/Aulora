@@ -173,6 +173,16 @@ fn present(desk: Desk) -> AnyView {
                     "Share screen"
                 </button>
             </Show>
+            <Show when=desk.facts.transcribes>
+                <button
+                    class="button"
+                    type="button"
+                    aria-pressed=move || written().to_string()
+                    on:click=move |_| desk.transcribe()
+                >
+                    "Transcribe"
+                </button>
+            </Show>
             <Show when=move || {
                 call().is_some_and(|call| (desk.facts.invites)(&call.id, call.channel.as_ref()))
             }>

@@ -872,3 +872,36 @@ test("the call of a meeting without a channel has the meeting's title", async ({
   await start(page, "/call/planned");
   await expect(heading(page)).toHaveText("Trail review");
 });
+
+test("a transcript is started and ended in the bar, or it says why not", async ({
+  page,
+  server,
+  rust,
+}) => {
+  const calls = await arrive(page, server, rust);
+  const service = {
+    installed: true,
+    ready: false,
+    model: "fixture",
+    modelStatus: "notInstalled",
+    progress: null,
+    error: null,
+  };
+  await calls.answer("transcripts.service", service);
+  await calls.answer("transcripts.start", "t");
+  await calls.answer("transcripts.stop", null);
+  await join(page, calls);
+  const transcribe = button(page, "Transcribe");
+  await expect(transcribe).toHaveAttribute("aria-pressed", "false");
+  await transcribe.click();
+  await expect(page.getByText("The transcriber has no speech model yet.")).toBeVisible();
+  expect(await calls.sent("transcripts.start")).toEqual([]);
+  await button(page, "Dismiss").click();
+  await calls.answer("transcripts.service", { ...service, ready: true, modelStatus: "ready" });
+  await transcribe.click();
+  await expect.poll(() => calls.sent("transcripts.start")).toEqual([{ call: "call" }]);
+  await calls.change(calls.call(seated(), { transcript: "t" }));
+  await expect(transcribe).toHaveAttribute("aria-pressed", "true");
+  await transcribe.click();
+  await expect.poll(() => calls.sent("transcripts.stop")).toEqual([{ transcript: "t" }]);
+});

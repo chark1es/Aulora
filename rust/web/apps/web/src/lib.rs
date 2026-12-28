@@ -14,7 +14,7 @@ fn features() -> Vec<Box<dyn View>> {
     vec![
         Box::new(aulora_web_chat::Chat),
         Box::new(Later(parts::CALL_PAGE, parts::CALL)),
-        Box::new(Later(aulora_web_meetings::Meetings, parts::MEETINGS)),
+        Box::new(Later(parts::MEETINGS_PAGE, parts::MEETINGS)),
         Box::new(Later(parts::BOARDS, parts::BOARD)),
         Box::new(Later(aulora_web_workspace::People, parts::PEOPLE)),
         Box::new(Later(aulora_web_workspace::Invitation, parts::INVITATION)),
@@ -53,6 +53,7 @@ fn facts() -> Facts {
         meeting: aulora_web_meetings::title,
         invites: aulora_web_meetings::invites,
         invite: aulora_web_meetings::invite,
+        transcribes: aulora_web_meetings::transcribes,
     }
 }
 

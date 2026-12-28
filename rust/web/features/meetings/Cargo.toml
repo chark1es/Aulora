@@ -17,7 +17,8 @@ aulora-web-workspace.workspace = true
 js-sys.workspace = true
 leptos.workspace = true
 serde = "1"
+wasm-bindgen.workspace = true
 
 [target.'cfg(target_family = "wasm")'.dependencies.web-sys]
 workspace = true
-features = ["Crypto", "Location", "Window"]
+features = ["Blob", "Crypto", "HtmlAnchorElement", "HtmlElement", "Location", "Url", "Window"]

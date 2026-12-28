@@ -1,5 +1,5 @@
-//! Planned meetings: the list, the page of each with its door, planning, and guests
-//! with the links that bring them. The rules and most words are in
+//! Planned meetings: the list, the page of each with its door, planning, guests with
+//! the links that bring them, and the transcripts of calls. The rules and most words are in
 //! `aulora-client-connections` for meetings and in `aulora-client-calls` for guests.
 //!
 //! All of it is a part of the client that comes after the first screen. Only what is
@@ -8,10 +8,13 @@
 mod door;
 mod form;
 mod guests;
+mod library;
 mod list;
 mod model;
 mod page;
+mod summary;
 mod time;
+mod transcript;
 
 pub use form::plan;
 
@@ -19,7 +22,7 @@ use aulora_api::{
     Id,
     access::{Addon, Permission, Section, SectionState},
 };
-use aulora_web_shell::{Badge, Feature, Part, Place, Route, Shell, View, overhead};
+use aulora_web_shell::{Badge, Feature, Part, Place, Route, Shell, View, later, overhead};
 use aulora_web_workspace::{for_members, workspace};
 use leptos::prelude::*;
 use std::cell::Cell;
@@ -117,7 +120,19 @@ pub fn invite(call: Id, channel: Option<Id>) {
     known().guests.set(hosted(&call, channel.as_ref()));
 }
 
-pub struct Meetings;
+/// Whether this person may start and stop transcripts. Tracks it.
+pub fn transcribes() -> bool {
+    has(Addon::Transcription) && workspace().can(Permission::StartTranscription)
+}
+
+/// Fewer people read transcripts, so they are a part of their own.
+#[derive(Clone, Copy)]
+pub struct Meetings {
+    /// It draws [`library`](library()).
+    pub library: Part,
+    /// It draws [`transcript`](transcript()).
+    pub transcript: Part,
+}
 
 impl Feature for Meetings {
     fn name(&self) -> &'static str {
@@ -148,23 +163,31 @@ impl View for Meetings {
                 let own = (Section::Meetings, SectionState::Available);
                 sections.is_some_and(|sections| sections.contains(&own))
             });
-            open && has(Addon::ScheduledCalls)
+            open && (has(Addon::ScheduledCalls) || has(Addon::Transcription))
         })
     }
 
     fn view(&self, shell: Shell, place: Place) -> AnyView {
+        let Self {
+            library,
+            transcript,
+        } = *self;
         for_members(shell, move || match place.route.get_untracked() {
             Route::Meeting(id) => page::page(place, id),
-            Route::Transcript(_) => view! {
-                <div class="page">
-                    <h1>"Not here yet"</h1>
-                    <p>"This version of Aulora on the web doesn't show transcripts."</p>
-                </div>
-            }
-            .into_any(),
-            _ => list::list(),
+            Route::Transcript(_) => later(shell, "Transcript", transcript, Some(place)),
+            _ => list::list(shell, library),
         })
     }
+}
+
+/// The list of transcripts. Reach it only from its part.
+pub fn library(shell: Shell) -> AnyView {
+    library::library(shell)
+}
+
+/// One transcript. Reach it only from its part.
+pub fn transcript(shell: Shell, place: Place) -> AnyView {
+    transcript::page(shell, place)
 }
 
 /// Above every view: who waits to be let in, and the dialogs that other features open.
