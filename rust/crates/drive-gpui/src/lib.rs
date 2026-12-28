@@ -14,7 +14,7 @@ mod tests;
 use std::rc::Rc;
 
 use aulora_api::Id;
-use aulora_feature::{Access, HostAccount as _};
+use aulora_feature::{Access, HostAccount as _, account};
 use aulora_ui_gpui::{
     features::{Feature, Host, Manifest, Screen},
     kit,
@@ -26,7 +26,12 @@ use gpui::{
 };
 
 use crate::{
-    browser::Browser, doc::DocView, model::files, open::FileView, paper::Works, section::Section,
+    browser::Browser,
+    doc::DocView,
+    model::{files, is_changing},
+    open::FileView,
+    paper::Works,
+    section::Section,
 };
 
 /// The first part of every route here.
@@ -59,6 +64,11 @@ impl Feature for DriveFeature {
     /// The IDs are the server's. They tell nothing by themselves.
     fn restore(&self, _: &Route) -> Restore {
         Restore::Reopen
+    }
+
+    fn busy(&self, server: &str, cx: &App) -> Option<SharedString> {
+        let number = account(server, cx)?.number();
+        is_changing(number, cx).then(|| "A change to a file is still on its way.".into())
     }
 
     fn open(&self, route: &Route, host: Host, cx: &mut App) -> Rc<dyn Screen> {

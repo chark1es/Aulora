@@ -159,6 +159,12 @@ impl Drive {
         self.changes.of(file)
     }
 
+    /// Whether a new name, place or the like is on its way. It is lost if the app ends now.
+    /// Everything else goes on after a restart.
+    pub fn has_changes(&self) -> bool {
+        !self.changes.is_empty()
+    }
+
     /// New content for this file is on its way.
     pub fn is_saving(&self, file: &Id) -> bool {
         self.saves.is_busy(file)
