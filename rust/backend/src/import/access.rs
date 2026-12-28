@@ -2,6 +2,7 @@
 use super::{
     Mask, Ms, Whole,
     decisions::Decisions,
+    from_hex,
     identity::oldest,
     target::{Import, Old, Reference, Target, USER},
 };
@@ -1062,14 +1063,6 @@ type StoredInvite = (
     Option<String>,
     Option<String>,
 );
-
-fn from_hex(text: &str) -> Option<Vec<u8>> {
-    if text.len() != 64 || !text.is_ascii() {
-        return None;
-    }
-    let pairs = (0..32).map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16));
-    pairs.collect::<std::result::Result<_, _>>().ok()
-}
 
 impl InviteRow {
     fn stored(&self) -> Option<StoredInvite> {

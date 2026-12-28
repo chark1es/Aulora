@@ -286,10 +286,10 @@ mod tests {
             }
         }
         assert_eq!(plan.steps.len() + plan.missing.len(), planned().count());
-        // Identity, access, chat and the import itself have nothing left to do.
+        // These have nothing left to do.
         for (feature, table) in &plan.missing {
             assert!(
-                !["identity", "access", "chat", "import"].contains(feature),
+                !["identity", "access", "chat", "bots", "import"].contains(feature),
                 "{table}"
             );
         }

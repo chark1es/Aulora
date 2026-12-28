@@ -18,6 +18,7 @@ mod tables;
 mod target;
 
 pub use check::Problems;
+pub(crate) use fields::from_hex;
 pub use fields::{Mask, Ms, Whole};
 pub use report::Report;
 pub use run::{Interrupted, run, verify};

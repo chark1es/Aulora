@@ -460,6 +460,95 @@ fn talk(export: &mut Export, root: &Root) {
     );
 }
 
+/// What a client makes, and shows once. 1.x stored its digest.
+pub fn secret(prefix: &str) -> String {
+    format!("{prefix}{}", "k".repeat(43))
+}
+
+/// The bot `b1` with its code, tokens and webhooks.
+fn programs(export: &mut Export, root: &Root) {
+    let digest = |prefix: &str| crate::export::sha256(secret(prefix).as_bytes());
+    let env = root.seal("1", "bot.env", "b1", r#"{"KEY":"synthetic-value"}"#);
+    export.change("bots", "b1", |row| {
+        row["revision"] = 7.0.into();
+        row["tokenHash"] = digest("abt_").into();
+        row["tokenLast4"] = "kkkk".into();
+        row["hostedTokenHash"] = crate::export::sha256(b"another").into();
+        row["envCiphertext"] = env.as_str().into();
+    });
+    // It runs somewhere else, or nowhere.
+    export.row(
+        "bots",
+        "b2",
+        json!({
+            "userId": "bot_b2", "name": "Elsewhere", "description": "Counts", "enabled": true,
+            "language": "typescript", "grants": 0, "createdBy": "former-owner", "createdAt": 9.0,
+            "revision": 1.0, "restartNonce": 0.0, "status": "stopped", "statusAt": 9.0,
+        }),
+    );
+    for (id, bot, path, version, text) in [
+        ("bf1", "b1", "main.py", "1", "print('é')\n"),
+        ("bf2", "b1", "lib/util.py", "2", ""),
+        ("bf3", "gone", "main.py", "2", "x"),
+    ] {
+        let sealed = root.seal(version, "bot.file", bot, text);
+        let row = json!({"botId": bot, "path": path, "contentCiphertext": sealed});
+        export.row("botFiles", id, row);
+    }
+    for (id, stream, at, text) in [
+        ("bl1", "stderr", 30.0, "third"),
+        ("bl2", "stdout", 10.0, "first"),
+        ("bl3", "system", 20.0, "second"),
+    ] {
+        let sealed = root.seal("2", "bot.log", "b1", text);
+        let row = json!({"botId": "b1", "stream": stream, "textCiphertext": sealed, "at": at});
+        export.row("botLogs", id, row);
+    }
+    let later = (FROZEN + 9_000_000) as f64;
+    for (id, creator, scope, bots, ends) in [
+        ("mt1", "owner", "write", None, later),
+        ("mt2", "owner", "read", Some(json!(["b1", "gone"])), later),
+        ("mt3", "owner", "read", Some(json!(["gone"])), later),
+        ("mt4", "owner", "read", None, 5.0),
+        ("mt5", "deleted", "read", None, later),
+    ] {
+        let hash = if id == "mt1" {
+            digest("amt_")
+        } else {
+            crate::export::sha256(id.as_bytes())
+        };
+        let mut row = json!({
+            "name": "Editor", "tokenHash": hash, "tokenLast4": "kkkk", "scope": scope,
+            "createdBy": creator, "createdAt": 3.0, "expiresAt": ends,
+        });
+        if let Some(bots) = bots {
+            row["botIds"] = bots;
+        }
+        export.row("botMcpTokens", id, row);
+    }
+    for (id, channel, extra) in [
+        (
+            "w1",
+            "c1",
+            json!({"tokenHash": digest("awh_"), "tokenLast4": "kkkk", "lastUsedAt": 6.0}),
+        ),
+        ("w2", "c1", json!({"deletedAt": 7.0})),
+        (
+            "w3",
+            "deleted-channel",
+            json!({"tokenHash": crate::export::sha256(b"w3"), "tokenLast4": "kkkk"}),
+        ),
+    ] {
+        let mut row = json!({
+            "userId": format!("webhook_{id}"), "channelId": channel, "name": format!("Hook {id}"),
+            "createdBy": "former-owner", "createdAt": 5.0,
+        });
+        let fields = extra.as_object().unwrap().clone();
+        row.as_object_mut().unwrap().extend(fields);
+        export.row("webhooks", id, row);
+    }
+}
+
 /// Content of other features, under both key versions.
 fn conversation(export: &mut Export, root: &Root) {
     for (id, version) in [("msg1", "1"), ("msg2", "2")] {
@@ -509,6 +598,7 @@ pub fn workspace() -> Export {
     invitations(&mut export);
     settings(&mut export, &root);
     conversation(&mut export, &root);
+    programs(&mut export, &root);
     keys(&mut export);
     export
 }

@@ -13,7 +13,7 @@ fn id(name: &str) -> Id {
     Id::new(name).unwrap()
 }
 
-async fn moved(world: &World, export: &Export) -> Report {
+pub async fn moved(world: &World, export: &Export) -> Report {
     let digest = export.write(&world.directory);
     world.import(&real(&digest)).await.unwrap()
 }
@@ -43,7 +43,7 @@ fn names(messages: &[Message]) -> Vec<&str> {
     messages.iter().map(|message| message.id.as_str()).collect()
 }
 
-fn why<'a>(report: &'a Report, kind: &str, table: &str, id: &str) -> Vec<&'a str> {
+pub fn why<'a>(report: &'a Report, kind: &str, table: &str, id: &str) -> Vec<&'a str> {
     report
         .of_kind(kind)
         .filter(|note| note.table == table && note.id == id)
@@ -203,7 +203,7 @@ async fn what_someone_has_not_read_stays_unread_and_nothing_else_lights_up() {
 }
 
 /// The least that a server can have.
-fn small() -> (Export, Root) {
+pub fn small() -> (Export, Root) {
     let mut export = Export::empty();
     export.versions = vec![("2", "active")];
     export.active = "2";
