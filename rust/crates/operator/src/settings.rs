@@ -67,6 +67,7 @@ const SERVER: &[To] = &[To::Server];
 const KEYS: &[To] = &[To::Server, To::Owner];
 const FILES: &[To] = &[To::Server, To::Owner, To::Backup];
 const SAVES: &[To] = &[To::Backup, To::Owner];
+const NIGHTS: &[To] = &[To::Server, To::Backup, To::Owner];
 const HOST: &[To] = &[To::Host];
 
 const WORKSPACE: &str = "Workspace and first owner";
@@ -80,6 +81,7 @@ const CALLS: &str = "Calls";
 const PUSH: &str = "Push notifications";
 const BACKUPS: &str = "Backups";
 const UPDATES: &str = "Versions and updates";
+const LICENSE: &str = "Commercial license";
 
 /// What the installer makes up if it isn't set.
 const MADE: &str = "generated";
@@ -615,6 +617,13 @@ pub const SETTINGS: &[Setting] = &[
         "Its secret.",
     ),
     set(
+        OBJECTS,
+        "UPLOAD_MAX_BYTES",
+        "26214400",
+        SERVER,
+        "The largest upload, until an owner saves a limit in the app.",
+    ),
+    set(
         CALLS,
         "LIVEKIT_URL",
         "the site's `/livekit`",
@@ -679,6 +688,13 @@ pub const SETTINGS: &[Setting] = &[
     ),
     set(
         CALLS,
+        "AULORA_CALL_ALONE_TIMEOUT_SECONDS",
+        "300",
+        SERVER,
+        "How long someone can be alone in a call before it ends.",
+    ),
+    set(
+        CALLS,
         "TURN_REALM",
         "aulora",
         &[To::Turn],
@@ -700,10 +716,24 @@ pub const SETTINGS: &[Setting] = &[
     ),
     secret(PUSH, "PUSH_RELAY_TOKEN", "", SERVER, "The token for it."),
     set(
+        PUSH,
+        "PUSH_RELAY_ENABLED",
+        "true",
+        SERVER,
+        "`false` wakes no phones, although a relay is set up.",
+    ),
+    set(
+        PUSH,
+        "AULORA_SERVER_ID",
+        "the public address",
+        SERVER,
+        "The name of this server in a wake. Phones learn it from the server.",
+    ),
+    set(
         BACKUPS,
         "BACKUP_ENABLED",
         "true",
-        SAVES,
+        NIGHTS,
         "Whether a backup is made every night. Owners can ask for one in either case.",
     ),
     set(
@@ -874,6 +904,20 @@ pub const SETTINGS: &[Setting] = &[
         "",
         SERVER,
         "A token that may change and deploy it.",
+    ),
+    set(
+        LICENSE,
+        "AULORA_LICENSE_SERVER_URL",
+        "the Aulora licensing server",
+        SERVER,
+        "Who checks a commercial license key and takes its monthly reports. It must be https.",
+    ),
+    set(
+        LICENSE,
+        "AULORA_LICENSE_PUBLIC_KEY",
+        "built in",
+        SERVER,
+        "The public key that it signs its answers with, as PEM with `\\n` for each line break.",
     ),
 ];
 
