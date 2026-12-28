@@ -1365,11 +1365,12 @@ mod tests {
     const COMPOSE: &str = include_str!("../../../deploy/compose.yaml");
     const COOLIFY: &str = include_str!("../../../deploy/compose.coolify.yaml");
 
-    /// The names after `${` in a text.
+    /// The names after `${` in a text. Compose leaves `$${` to the container's shell.
     fn used(text: &str) -> BTreeSet<&str> {
-        text.split("${")
-            .skip(1)
-            .filter_map(|rest| {
+        text.match_indices("${")
+            .filter(|(at, _)| !text[..*at].ends_with('$'))
+            .filter_map(|(at, start)| {
+                let rest = &text[at + start.len()..];
                 let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))?;
                 (end > 0).then(|| &rest[..end])
             })
@@ -1451,6 +1452,12 @@ mod tests {
                 && name != "AUTH_MIN_PASSWORD_LENGTH";
             assert!(!sounds || setting.secret, "{name}");
         }
+    }
+
+    #[test]
+    fn a_variable_of_the_containers_shell_is_no_setting() {
+        let text = "a: ${ONE:-${TWO}} $${THREE}$$FOUR$${FIVE:-x}\nb: ${SIX}\n";
+        assert_eq!(used(text), BTreeSet::from(["ONE", "SIX", "TWO"]));
     }
 
     #[test]

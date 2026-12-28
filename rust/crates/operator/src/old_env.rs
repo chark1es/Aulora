@@ -576,7 +576,8 @@ LIVEKIT_API_SECRET=synthetic-livekit
         // Equal to what this server has anyway, unusable here, and without a transcriber.
         assert_eq!(
             listed(&old, &place, State::Missing),
-            "AULORA_LEGACY_ORIGIN, SEND_RATE_LIMIT, BACKUP_HOUR_UTC, BETTER_AUTH_SECRET"
+            "AULORA_LEGACY_ORIGIN, OIDC_ISSUER, SEND_RATE_LIMIT, BACKUP_HOUR_UTC, \
+             BETTER_AUTH_SECRET"
         );
         let (public, private) = push::new_keys().unwrap();
         let old = format!("{old}VAPID_PUBLIC_KEY={public}\nVAPID_PRIVATE_KEY={private}\n");
