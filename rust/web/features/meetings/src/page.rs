@@ -160,7 +160,7 @@ fn about(book: Book, id: StoredValue<Id>, meeting: Memo<Option<Meeting>>) -> Any
     };
     let in_the_stream = Memo::new(move |_| id.with_value(|id| book.meeting(id)).is_some());
     view! {
-        <dl class="facts">
+        <dl class="meeting-facts">
             <dt>"When"</dt>
             <dd>
                 {when} " " <span class="hint">{zone().map(|zone| zone.replace('_', " "))}</span>
