@@ -1,6 +1,6 @@
 import { ConvexError, v } from "convex/values";
-import { mutation, query } from "./_generated/server";
 import { requireAuth } from "./lib/auth";
+import { mutation, query } from "./lib/functions";
 import { openContent, openContentOptional } from "./lib/sealed";
 import { sealString } from "./lib/sse";
 

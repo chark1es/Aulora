@@ -1,9 +1,9 @@
 import { Permission } from "@aulora/core";
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
-import { internalMutation, mutation, query } from "./_generated/server";
 import { assertMayParticipate } from "./lib/bans";
 import { requireChannelAccess } from "./lib/channels";
+import { internalMutation, mutation, query } from "./lib/functions";
 
 /** Typing rows go stale quickly; clients re-send while still typing. */
 export const TYPING_TTL_MS = 8_000;

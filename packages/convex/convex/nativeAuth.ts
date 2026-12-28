@@ -1,9 +1,9 @@
 import type { HttpRouter } from "convex/server";
 import { api, internal } from "./_generated/api";
 import type { ActionCtx } from "./_generated/server";
-import { httpAction } from "./_generated/server";
 import { createAuth } from "./auth";
 import { getBetterAuthSecret } from "./lib/env";
+import { httpAction } from "./lib/functions";
 import {
   type AuthReturnTarget,
   HANDOFF_CHALLENGE_PARAM,
