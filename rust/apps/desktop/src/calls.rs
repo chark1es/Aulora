@@ -5,6 +5,7 @@ use aulora_account::Account;
 use aulora_api::{Code, Command as Change, Id, meetings::Meeting};
 use aulora_calls::{Unsent, words};
 use aulora_for_you::Model as Alerts;
+use aulora_from_1x::Part;
 use aulora_media::{
     audio::{Ringing, device::AudioHost},
     control::{JoinTarget, Participant, UserId},
@@ -25,7 +26,9 @@ use gpui::{
 };
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    path::PathBuf,
+    fs::{self, File},
+    io::{self, Write as _},
+    path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
     time::Duration,
@@ -46,6 +49,16 @@ pub use above::BackToCall;
 pub use float::Float;
 use page::CallsView;
 use pictures::Pictures;
+
+/// A full disk leaves the file as it was.
+fn write(file: &Path, settings: &Settings) -> io::Result<()> {
+    let beside = file.with_extension("new");
+    let mut new = File::create(&beside)?;
+    new.write_all(&serde_json::to_vec(settings)?)?;
+    new.sync_all()?;
+    drop(new);
+    fs::rename(&beside, file)
+}
 
 pub type Screens = Arc<dyn ShareHost>;
 /// What the ringtone plays on.
@@ -130,7 +143,12 @@ pub struct Calling {
     asks: Option<Asks>,
     /// The small window that stays on top.
     above: Option<WindowHandle<Above>>,
+    /// Where the settings are kept.
     file: Option<PathBuf>,
+    /// Someone has changed the settings here, now or in an earlier run.
+    is_chosen: bool,
+    /// Waits until it is known what 1.x has left.
+    past: Option<Subscription>,
     _follows: Subscription,
     _hears: Option<Subscription>,
 }
@@ -151,10 +169,10 @@ impl Calling {
         let pictures = Pictures::new(people.clone(), cx);
         let folder = people.read(cx).folder();
         let file = folder.map(|folder| folder.join("calls.json"));
-        let kept = file.as_ref().map(std::fs::read_to_string);
         cx.new(|cx: &mut Context<Self>| {
             let mut this = Self {
                 _follows: cx.subscribe(&people, |this, _, _: &CallsMoved, cx| this.moved(cx)),
+                past: Some(cx.observe(&people, |this, _, cx| this.take_past(cx))),
                 people,
                 pictures,
                 screens,
@@ -174,18 +192,10 @@ impl Calling {
                 asks: None,
                 above: None,
                 file,
+                is_chosen: false,
                 _hears: None,
             };
-            match kept {
-                Some(Ok(kept)) => this.apply(Settings::from_json(&kept), cx),
-                // Nobody has chosen anything here yet.
-                Some(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Some(Err(error)) => {
-                    record(Level::Warning, "calls", format!("settings: {error}"));
-                    this.apply(Settings::unreadable(), cx);
-                }
-                None => {}
-            }
+            this.load(cx);
             this
         })
     }
@@ -518,17 +528,62 @@ impl Calling {
         cx.notify();
     }
 
+    /// Reads what someone has chosen here. If nobody has, 1.x can have hidden their room, so
+    /// the camera asks first until that is known.
+    fn load(&mut self, cx: &mut Context<Self>) {
+        let kept = match self.file.as_ref().map(fs::read_to_string) {
+            Some(Ok(kept)) => Some(Settings::from_json(&kept)),
+            Some(Err(error)) if error.kind() != io::ErrorKind::NotFound => {
+                record(Level::Warning, "calls", format!("settings: {error}"));
+                Some(Settings::unreadable())
+            }
+            _ => None,
+        };
+        self.is_chosen = kept.is_some();
+        self.apply(kept.unwrap_or_else(Settings::unreadable), cx);
+        self.take_past(cx);
+    }
+
+    /// Goes on with what someone chose in 1.x, unless they have chosen something here. 1.x's
+    /// choices are offered again at each start until ours are on the disk.
+    fn take_past(&mut self, cx: &mut Context<Self>) {
+        let Some(past) = self.people.read(cx).past() else {
+            return;
+        };
+        let left = past.voice().map(Settings::from_1x_voice);
+        self.past = None;
+        let is_kept = if self.is_chosen {
+            self.file.as_ref().is_some_and(|file| file.exists())
+        } else {
+            let is_kept = left.as_ref().is_some_and(|left| self.keep(left));
+            self.apply(left.unwrap_or_default(), cx);
+            is_kept
+        };
+        if is_kept {
+            self.people
+                .update(cx, |people, _| people.past_chosen(Part::Voice));
+        }
+    }
+
     /// Changes the settings for calls, and keeps them on this computer.
     fn set(&mut self, change: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
         let mut settings = self.settings(cx).clone();
         change(&mut settings);
-        if let Some(file) = &self.file
-            && let Ok(text) = serde_json::to_string(&settings)
-            && let Err(error) = std::fs::write(file, text)
-        {
+        self.is_chosen = true;
+        self.keep(&settings);
+        self.apply(settings, cx);
+    }
+
+    /// Whether they are on the disk now.
+    fn keep(&self, settings: &Settings) -> bool {
+        let Some(file) = &self.file else {
+            return false;
+        };
+        let written = write(file, settings);
+        if let Err(error) = &written {
             record(Level::Warning, "calls", format!("settings: {error}"));
         }
-        self.apply(settings, cx);
+        written.is_ok()
     }
 
     fn volume(&self, user: &UserId) -> f32 {

@@ -10,6 +10,7 @@ use aulora_api::{Failure, Server, access::Permission};
 use aulora_api_client::{Origin, Reply, Secret};
 use aulora_calls::fixtures::{Room, call, hosts};
 use aulora_client_notices::Cue;
+use aulora_from_1x::{Past, Places};
 use aulora_media::{
     audio::device::{
         AudioHost, Broken, DeviceError, DeviceList, InputSink, OpenStream, OutputSource,
@@ -24,8 +25,40 @@ use gpui::{
     BorrowAppContext, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext, WindowHandle,
 };
 use serde_json::{Value, json};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+/// For one test: what 1.x has left, and what 2.0 keeps.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new() -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let next = NEXT.fetch_add(1, Ordering::Relaxed);
+        let name = format!("aulora-calls-{}-{next}", std::process::id());
+        let folder = std::env::temp_dir().join(name);
+        fs::create_dir_all(folder.join("theirs/migration/v1")).unwrap();
+        fs::create_dir_all(folder.join("ours")).unwrap();
+        Self(folder)
+    }
+
+    /// What the app finds of 1.x when it starts.
+    fn past(&self) -> Past {
+        let places = Places {
+            data: Some(self.0.join("theirs")),
+            web: None,
+        };
+        Past::open(&self.0.join("ours"), &places).unwrap()
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
 
 struct Stage {
+    folder: Folder,
     desktop: Rc<Desktop>,
     people: Entity<People>,
     calling: Entity<Calling>,
@@ -39,8 +72,30 @@ struct Stage {
 }
 
 impl Stage {
-    /// Mira's app on the page with the calls. Theo is in the call of a voice channel.
+    /// Mira's app on the page with the calls. Theo is in the call of a voice channel. She never
+    /// had 1.x.
     fn new(cx: &mut TestAppContext) -> Self {
+        let this = Self::starts(cx);
+        this.finds(None, cx);
+        this
+    }
+
+    /// 1.x has left this in `choices.json`, and the app has just read it.
+    fn finds(&self, choices: Option<&str>, cx: &mut TestAppContext) {
+        if let Some(choices) = choices {
+            let file = self.folder.0.join("theirs/migration/v1/choices.json");
+            fs::write(file, choices).unwrap();
+        }
+        let past = self.folder.past();
+        cx.update(|cx| {
+            self.people
+                .update(cx, |people, cx| people.found_past(past, cx));
+        });
+        cx.run_until_parked();
+    }
+
+    /// The same, before it is known what 1.x has left.
+    fn starts(cx: &mut TestAppContext) -> Self {
         let (desktop, events) = start(cx);
         // The store and the engine have threads of their own.
         cx.executor().allow_parking();
@@ -52,8 +107,13 @@ impl Stage {
         let window = windows(&desktop, cx)[0];
         let mut view = VisualTestContext::from_window(window.into(), cx);
         view.simulate_accessibility_activation();
+        let folder = Folder::new();
+        let calling = desktop.calling();
+        let file = folder.0.join("ours/calls.json");
+        cx.update(|cx| calling.update(cx, |calling, _| calling.file = Some(file)));
         let mut this = Self {
-            calling: desktop.calling(),
+            folder,
+            calling,
             desktop,
             people,
             window,
@@ -725,6 +785,114 @@ fn whoever_hid_their_room_is_asked_before_anybody_sees_it(cx: &mut TestAppContex
     assert!(settings.background_shown);
     // For the day when effects arrive.
     assert_eq!(settings.background_effect, BackgroundEffect::Image);
+}
+
+fn settings(stage: &Stage, cx: &mut TestAppContext) -> Settings {
+    cx.update(|cx| stage.calling.read(cx).settings(cx).clone())
+}
+
+/// What 1.9.2 leaves, with these choices for calls.
+fn choices(voice: &Value) -> String {
+    json!({"format": "aulora-choices-handoff", "version": 1, "theme": null, "voice": voice,
+        "sounds": null})
+    .to_string()
+}
+
+#[gpui::test]
+fn the_choices_of_1x_go_on(cx: &mut TestAppContext) {
+    let stage = Stage::starts(cx);
+    let file = stage.folder.0.join("ours/calls.json");
+    // Somebody can be quicker than the disk.
+    assert_eq!(
+        settings(&stage, cx).background_effect,
+        BackgroundEffect::Blur
+    );
+    let left = json!({"backgroundEffect": "image", "joinMuted": true});
+    stage.finds(Some(&choices(&left)), cx);
+    let now = settings(&stage, cx);
+    assert!(now.join_muted);
+    assert_eq!(now.background_effect, BackgroundEffect::Image);
+    assert_eq!(Settings::from_json(&fs::read_to_string(file).unwrap()), now);
+    assert!(stage.folder.past().voice().is_none(), "that is over");
+}
+
+#[gpui::test]
+fn without_choices_in_1x_all_is_as_usual(cx: &mut TestAppContext) {
+    let stage = Stage::starts(cx);
+    stage.finds(Some(&choices(&Value::Null)), cx);
+    assert_eq!(settings(&stage, cx), Settings::default());
+    assert!(!stage.folder.0.join("ours/calls.json").exists());
+}
+
+#[gpui::test]
+fn a_damaged_file_of_1x_asks_before_the_camera_goes_on(cx: &mut TestAppContext) {
+    let mut stage = Stage::starts(cx);
+    stage.finds(Some("{"), cx);
+    stage.sees("Join the call in voice", cx);
+    stage.choose("Join the call in voice", cx);
+    stage.choose("Camera", cx);
+    stage.sees("everyone would see your room", cx);
+}
+
+/// Whatever 1.x has left, these stay.
+fn stays(stage: &Stage, own: &Settings, cx: &mut TestAppContext) {
+    let left = json!({"backgroundEffect": "blur", "joinMuted": false});
+    stage.finds(Some(&choices(&left)), cx);
+    assert_eq!(settings(stage, cx), *own);
+    assert!(stage.folder.past().voice().is_none());
+}
+
+fn muted() -> Settings {
+    Settings {
+        join_muted: true,
+        ..Settings::default()
+    }
+}
+
+#[gpui::test]
+fn what_somebody_chose_in_an_earlier_run_counts_more_than_1x(cx: &mut TestAppContext) {
+    let stage = Stage::starts(cx);
+    let own = muted();
+    cx.update(|cx| {
+        stage.calling.update(cx, |calling, cx| {
+            assert!(calling.keep(&own));
+            calling.load(cx);
+        });
+    });
+    stays(&stage, &own, cx);
+}
+
+#[gpui::test]
+fn what_somebody_chose_before_1x_was_read_counts_more(cx: &mut TestAppContext) {
+    let stage = Stage::starts(cx);
+    let own = muted();
+    cx.update(|cx| {
+        stage
+            .calling
+            .update(cx, |calling, cx| calling.set(|all| *all = own.clone(), cx));
+    });
+    stays(&stage, &own, cx);
+}
+
+#[gpui::test]
+fn choices_of_1x_that_could_not_be_saved_are_offered_again(cx: &mut TestAppContext) {
+    let stage = Stage::starts(cx);
+    // Nothing can be written below a file.
+    let blocked = stage.folder.0.join("blocked");
+    fs::write(&blocked, "").unwrap();
+    let file = blocked.join("calls.json");
+    cx.update(|cx| {
+        stage
+            .calling
+            .update(cx, |calling, _| calling.file = Some(file));
+    });
+    let left = json!({"backgroundEffect": "blur", "joinMuted": true});
+    stage.finds(Some(&choices(&left)), cx);
+    // They count in this run.
+    let now = settings(&stage, cx);
+    assert!(now.join_muted);
+    assert_eq!(now.background_effect, BackgroundEffect::Blur);
+    assert!(stage.folder.past().voice().is_some());
 }
 
 #[gpui::test]
