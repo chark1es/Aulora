@@ -22,7 +22,7 @@ thrown away.
    | `AULORA_RETIRED_KEYS` | Older versions from a key manager |
    | `BETTER_AUTH_SECRET` | Opens the second factors. Remove it after the move |
    | `GITHUB_*`, `GOOGLE_*`, `MICROSOFT_*`, `APPLE_*`, `OIDC_*`, `AUTH_*` | People sign in as before. `OIDC_ISSUER` must be exactly the same |
-   | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Browsers know the server by that key. With another one everyone's browser notifications end. Verification fails if it isn't the old one, as far as the export can tell |
+   | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Browsers know the server by that key. With another one everyone's browser notifications end. Verification fails if there is none here. The export doesn't say which it was, so compare it with the old `.env` |
    | `SUMMARY_ALLOWED_HOSTS` | `host:port` of a model in your own network that writes summaries. The report says if it is missing |
    | `PUSH_RELAY_URL`, `PUSH_RELAY_TOKEN`, `AULORA_SERVER_ID` | Wake phones. The switch and address in the old settings don't move |
    | `UNIFIEDPUSH_ALLOWED_HOSTS` | The same list as for the relay, for push servers at home |

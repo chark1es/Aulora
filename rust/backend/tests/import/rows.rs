@@ -333,12 +333,12 @@ async fn a_bot_that_ran_in_the_old_server_is_named() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn another_push_key_is_noticed() {
+async fn a_push_key_must_be_here_and_1x_never_took_one_from_the_app() {
     let Some(mut world) = World::new().await else {
         return;
     };
     let mut export = workspace();
-    let sealed = Root::key(KEY).seal("2", "env-override", "VAPID_PUBLIC_KEY", "the-old-key=");
+    let sealed = Root::key(KEY).seal("2", "env-override", "VAPID_PUBLIC_KEY", "another-key");
     export.row(
         "envOverrides",
         "vapid",
@@ -348,12 +348,16 @@ async fn another_push_key_is_noticed() {
         }),
     );
     let digest = export.write(&world.directory);
-    world.set("VAPID_PUBLIC_KEY", "a-new-key");
-    world.import(&rehearsal(&digest)).await.unwrap();
+    let report = world.import(&rehearsal(&digest)).await.unwrap();
+    has(&report, "left", "envOverrides", "vapid", "1.x ignored it");
+    // Its browsers knew the key of the environment, so this row stops nobody.
+    let report = world.verify(0).await.unwrap();
+    assert!(report.verified, "{report}");
+
+    world.set("VAPID_PUBLIC_KEY", "");
     let report = world.verify(0).await.unwrap();
     assert!(!report.verified);
-    assert!(report.to_string().contains("VAPID_PUBLIC_KEY"), "{report}");
-    world.set("VAPID_PUBLIC_KEY", "the-old-key");
-    assert!(world.verify(0).await.unwrap().verified);
+    let missing = report.of_kind("difference").next().unwrap();
+    assert!(missing.message.contains("2 browsers"), "{report}");
     world.close().await;
 }
