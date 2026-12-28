@@ -2,7 +2,7 @@
 
 use aulora_account::{Account, Now};
 use aulora_api::Id;
-use aulora_people::colors::{PRESETS, advice, hex, parse};
+use aulora_people::colors::{PRESETS, hex, parse, shade};
 use aulora_settings::{Field, Page, Settings};
 use aulora_tokens::{Color, Scheme};
 
@@ -14,11 +14,25 @@ use crate::{
     view::{Sign, View},
 };
 
-/// What names stand on.
-pub(crate) fn background(scheme: Scheme) -> [u8; 3] {
-    let Color(all) = scheme.palette().bg;
-    let [_, red, green, blue] = all.to_be_bytes();
-    [red, green, blue]
+/// Everything that a name can stand on: a page, a conversation, and a message in it that names
+/// the reader.
+pub(crate) fn backgrounds(scheme: Scheme) -> [[u8; 3]; 3] {
+    let palette = scheme.palette();
+    [palette.bg, palette.chat, palette.accent_soft].map(|Color(all)| {
+        let [_, red, green, blue] = all.to_be_bytes();
+        [red, green, blue]
+    })
+}
+
+/// What names look like in this color, which can need another shade in light or in dark.
+fn says(color: [u8; 3]) -> &'static str {
+    let stays = |scheme| shade(color, &backgrounds(scheme)) == Some(color);
+    match (stays(Scheme::Light), stays(Scheme::Dark)) {
+        (true, true) => "Easy to read in light and dark.",
+        (false, true) => "In light, names get a darker shade of it.",
+        (true, false) => "In dark, names get a lighter shade of it.",
+        (false, false) => "Names get a darker shade of it in light, and a lighter one in dark.",
+    }
 }
 
 pub(super) fn list(
@@ -68,7 +82,7 @@ pub(super) fn one(
     let color = parse(&text);
     let mut list = List::new(account, numbers, format!("color {id}"));
     let says = match color {
-        Some(color) => advice(color, background(Scheme::Light), background(Scheme::Dark)),
+        Some(color) => says(color),
         None if text.trim().is_empty() => "Names have the color of other text.",
         None => "This isn’t a color. Write it like #0e9f8e.",
     };

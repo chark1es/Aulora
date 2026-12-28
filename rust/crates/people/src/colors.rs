@@ -62,6 +62,21 @@ pub fn is_readable(color: [u8; 3], page: [u8; 3]) -> bool {
     contrast(color, page) >= LOW
 }
 
+/// The colour itself, or the shade nearest to it that can be read on all of these pages.
+/// Nothing if they differ so much that no shade can.
+pub fn shade(color: [u8; 3], pages: &[[u8; 3]]) -> Option<[u8; 3]> {
+    const STEPS: u32 = 64;
+    let mix = |to: u8, step: u32| {
+        color.map(|part| {
+            let sum = u32::from(part) * (STEPS - step) + u32::from(to) * step;
+            // Between the two, so it always fits.
+            u8::try_from(sum / STEPS).unwrap_or(to)
+        })
+    };
+    let mut shades = (0..=STEPS).flat_map(|step| [mix(0, step), mix(u8::MAX, step)]);
+    shades.find(|shade| pages.iter().all(|page| is_readable(*shade, *page)))
+}
+
 /// What to say about a colour, for a `light` and a `dark` page.
 pub fn advice(color: [u8; 3], light: [u8; 3], dark: [u8; 3]) -> &'static str {
     match (is_readable(color, light), is_readable(color, dark)) {
@@ -87,6 +102,21 @@ mod tests {
         for wrong in ["", "#", "#12", "#12345g", "red", "#1234567", "äöü"] {
             assert_eq!(parse(wrong), None, "{wrong}");
         }
+    }
+
+    #[test]
+    fn a_colour_that_is_hard_to_read_gets_the_nearest_shade_that_isnt() {
+        let yellow = [255, 255, 0];
+        assert_eq!(shade(yellow, &[BLACK]), Some(yellow));
+        let darker = shade(yellow, &[WHITE]).unwrap();
+        assert!(is_readable(darker, WHITE));
+        // Still a yellow, and not much darker than it has to be.
+        assert!(darker[0] == darker[1] && darker[2] == 0 && darker[0] > 120);
+        let blue = shade([0, 0, 90], &[BLACK, [40; 3]]).unwrap();
+        assert!(blue[2] > blue[0] && is_readable(blue, [40; 3]));
+        // Nothing can be read on every gray at once.
+        let grays: Vec<[u8; 3]> = (0..=255).map(|gray| [gray; 3]).collect();
+        assert_eq!(shade(yellow, &grays), None);
     }
 
     #[test]

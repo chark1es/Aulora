@@ -12,10 +12,10 @@ use aulora_people::{colors, name};
 use aulora_tokens::Scheme;
 
 use super::face;
-use crate::{Client, channels::background, chat::Room, rooms::Rooms, view::Face};
+use crate::{Client, channels::backgrounds, chat::Room, rooms::Rooms, view::Face};
 
-/// The color of a name, `#rrggbb`. Nothing where it would be hard to read: then the name looks
-/// like any other.
+/// The color of a name, `#rrggbb`: the one that was chosen, or the nearest shade of it that can
+/// be read there on everything that a name stands on. Without one, it looks like any other.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Ink {
     pub light: Option<String>,
@@ -32,10 +32,7 @@ fn ink(lists: &Lists, person: &Person) -> Option<Ink> {
         Some((role.position, color))
     });
     let (_, color) = colored.max_by_key(|(position, _)| *position)?;
-    let on = |scheme| {
-        let is_readable = colors::is_readable(color, background(scheme));
-        is_readable.then(|| colors::hex(color))
-    };
+    let on = |scheme| colors::shade(color, &backgrounds(scheme)).map(colors::hex);
     Some(Ink {
         light: on(Scheme::Light),
         dark: on(Scheme::Dark),
