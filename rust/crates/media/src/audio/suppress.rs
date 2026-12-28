@@ -70,8 +70,8 @@ mod tests {
         10.0 * (after.max(1e-12) / before).log10()
     }
 
-    // White noise would be the wrong test: this network takes only about 5 dB
-    // off it. A fan or an engine is loudest at the bottom, like this.
+    // Not hiss: without a voice the network can take many seconds to settle on
+    // it, in 1.x too. See the README.
     #[test]
     fn the_hum_of_a_fan_goes_away() {
         let (mut seed, mut low) = (1_u32, 0.0);
@@ -84,13 +84,52 @@ mod tests {
     }
 
     #[test]
-    fn a_voice_stays() {
-        let change = change(|at| {
-            let time = at as f32 / 48_000.0;
-            let tone = |hz: f32| (std::f32::consts::TAU * (hz * time).fract()).sin();
-            let voice: f32 = (1..25).map(|k| tone(140.0 * k as f32) / k as f32).sum();
-            0.15 * voice * (0.5 + 0.5 * tone(4.0))
-        });
-        assert!(change > -3.0, "{change} dB");
+    fn hiss_leaves_the_pauses_of_a_voice_and_the_voice_stays() {
+        const SECOND: usize = 48_000;
+        let db = |sound: &[f32]| {
+            let power = sound.iter().map(|s| s * s).sum::<f32>() / sound.len() as f32;
+            10.0 * power.max(1e-12).log10()
+        };
+        // Talks for 0.7 seconds and pauses for 0.5.
+        let cycle = SECOND * 6 / 5;
+        let voice: Vec<f32> = (0..SECOND * 4)
+            .map(|at| {
+                let time = at as f64 / SECOND as f64;
+                let tone = |hz: f64| (std::f64::consts::TAU * (hz * time).fract()).sin();
+                let sum: f64 = (1..25)
+                    .map(|k| tone(140.0 * f64::from(k)) / f64::from(k))
+                    .sum();
+                let talking = at % cycle < SECOND * 7 / 10;
+                if talking { 0.057 * sum as f32 } else { 0.0 }
+            })
+            .collect();
+        let (mut seed, mut once, mut twice) = (1_u32, 0.0, 0.0);
+        let hiss: Vec<f32> = (0..voice.len())
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                once += 0.6 * ((seed >> 16) as f32 / 65_536.0 - 0.5 - once);
+                twice += 0.6 * (once - twice);
+                twice
+            })
+            .collect();
+        for level in [-60.0, -50.0, -40.0] {
+            let gain = 10.0_f32.powf((level - db(&hiss)) / 20.0);
+            let before: Vec<f32> = voice.iter().zip(&hiss).map(|(v, h)| v + h * gain).collect();
+            let mut after = before.clone();
+            let mut suppressor = RnNoise::default();
+            for frame in after.chunks_exact_mut(FRAME) {
+                suppressor.process(frame);
+            }
+            // The third pause and the third time it talks. What comes out is one
+            // frame late.
+            let change = |from: usize, to: usize| {
+                db(&after[2 * cycle + from + FRAME..2 * cycle + to + FRAME])
+                    - db(&before[2 * cycle + from..2 * cycle + to])
+            };
+            let pause = change(SECOND * 85 / 100, SECOND * 115 / 100);
+            assert!(pause < -20.0, "{pause} dB at {level} dBFS");
+            let talk = change(SECOND * 5 / 100, SECOND * 65 / 100);
+            assert!(talk.abs() < 1.0, "{talk} dB at {level} dBFS");
+        }
     }
 }

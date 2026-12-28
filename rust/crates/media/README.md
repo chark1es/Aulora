@@ -98,6 +98,33 @@ The engine depends on these rules:
    up, so delete the old room afterwards.
 8. **No LiveKit:** refuse `join` and `grant` with `unavailable`.
 
+## Enhanced noise suppression
+
+It is RNNoise, as in 1.x, with the same place in the chain: before the noise gate,
+and instead of the standard suppressor. nnnoiseless wants 48 kHz frames of 480
+samples in the range of 16-bit integers, and its first frame is a fade-in, which we
+replace with silence.
+
+These numbers come from a port of nnnoiseless 0.5.2 to numpy, which matches the
+library's own reference recording, and from the WebAssembly module that 1.x ships.
+Both got the same samples. CI tests the *hiss* rows for the pauses in the crate
+itself. *Flat* noise reaches 24 kHz. *Hiss* falls off from about 5 kHz.
+
+| Noise | Level | In the pauses of a voice, 2.0 and 1.x | Seconds to lose 20 dB if nobody speaks, 2.0 and 1.x |
+| --- | --- | --- | --- |
+| Flat | -60 dBFS | -40 and -38 dB | 3 and 2 |
+| Flat | -50 dBFS | -34 and -34 dB | over 15 and 6 |
+| Flat | -40 dBFS | -31 and -31 dB | 14 and over 15 |
+| Hiss | -60 dBFS | -41 and -39 dB | 2 and 2 |
+| Hiss | -50 dBFS | -29 and -29 dB | 11 and 3 |
+| Hiss | -40 dBFS | -28 and -27 dB | 2 and 6 |
+
+- The voice, at -26 dBFS, changes by 0.2 dB at most.
+- The network needs a voice, or some seconds, to tell steady hiss from sound that
+  matters. Until then it removes only a few dB. Once someone has spoken, hiss stays
+  about 40 dB down, and the noise gate then closes on it.
+- Both versions start slowly. Which one is faster differs from noise to noise.
+
 ## Logs
 
 A client installs its logger as `logging::Quiet(logger)`, which passes only
