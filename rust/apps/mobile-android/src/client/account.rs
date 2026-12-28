@@ -152,7 +152,7 @@ impl Account {
             _ if self.refused.is_some() => self.refused.map(Refusal::message),
             Link::Connecting => Some("Connecting…"),
             Link::Offline => Some("Offline. Trying again by itself."),
-            Link::SignedOut => Some("Signed out."),
+            Link::SignedOut | Link::Suspended => Some("Signed out."),
         }
     }
 
@@ -161,6 +161,7 @@ impl Account {
     }
 
     pub(super) fn start(&mut self, now: u64, tickets: &mut Tickets) -> Vec<Do> {
+        self.live.belongs_to(self.kept.user.clone());
         let stream = self.own_stream();
         let (own, mut effects) = self.live.subscribe(&stream, None);
         self._own = Some(own);
@@ -197,7 +198,8 @@ impl Account {
 
     /// The server doesn't know the token any more.
     pub(super) fn unauthorized(&mut self, now: u64, tickets: &mut Tickets) -> Vec<Do> {
-        self.act(now, tickets, |live, now| live.probed(Some(false), now))
+        // The token is the account's for good, so this is always about its session.
+        self.act(now, tickets, |live, _| live.expired(live.session()))
     }
 
     /// No window is shown. The account's own stream goes on.
@@ -218,7 +220,12 @@ impl Account {
         })
     }
 
-    /// For an account that leaves this phone.
+    /// Someone removes the account from this phone. Nothing is sent or tried again
+    /// after this.
+    pub(super) fn leave(&mut self, now: u64, tickets: &mut Tickets) -> Vec<Do> {
+        self.act(now, tickets, |live, _| live.sign_out())
+    }
+
     pub fn close(&mut self) -> Vec<Do> {
         let socket = self.socket.take();
         socket
@@ -249,7 +256,7 @@ impl Account {
                     }
                 }
                 // Only for pages.
-                Effect::Probe => {}
+                Effect::Probe(_) => {}
                 Effect::Wake(after) => out.push(Do::Wake {
                     timer: Timer::Live(self.number),
                     after,
@@ -393,7 +400,9 @@ impl Account {
             News::Link(link) => {
                 match link {
                     Link::Online => self.refused = None,
-                    Link::SignedOut => self.over = true,
+                    // The second can't happen with a token of one's own. If it does,
+                    // nothing here belongs to whoever the server means.
+                    Link::SignedOut | Link::Suspended => self.over = true,
                     Link::Offline | Link::Connecting => {}
                 }
                 vec![]

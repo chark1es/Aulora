@@ -478,7 +478,7 @@ impl Client {
         // The same account again. Its older session would only lie around.
         if let Some(at) = self.accounts.iter().position(same) {
             let mut old = self.accounts.remove(at);
-            out.extend(old.close());
+            out.extend(old.leave(now.ticks, &mut self.tickets));
             out.push(old.send(sign_out(), Asked::Nothing, &mut self.tickets));
         }
         let (number, more) = self.add(kept, now);
@@ -644,7 +644,7 @@ impl Client {
                     |account, tickets| vec![account.ask_sessions(tickets)],
                 );
             }
-            Action::SignOut(number) => return self.sign_out(*number),
+            Action::SignOut(number) => return self.sign_out(*number, now),
             Action::EndSession(number, session) => {
                 self.place = Place::End(*number, session.clone());
                 return vec![];
@@ -710,13 +710,13 @@ impl Client {
         self.change(number, Work::Join, &RedeemInvite { code }, now)
     }
 
-    fn sign_out(&mut self, number: u64) -> Vec<Do> {
+    fn sign_out(&mut self, number: u64, now: Now) -> Vec<Do> {
         let Some(at) = self.accounts.iter().position(|a| a.number == number) else {
             return vec![];
         };
         // From this phone first, whether or not the server can be told.
         let mut gone = self.accounts.remove(at);
-        let mut out = gone.close();
+        let mut out = gone.leave(now.ticks, &mut self.tickets);
         out.push(gone.send(sign_out(), Asked::SignOut, &mut self.tickets));
         self.notice = None;
         out.extend(self.left(number));
