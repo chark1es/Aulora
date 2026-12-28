@@ -35,14 +35,13 @@ pub(crate) use aulora_api::access::{Permission, Permissions, Scope};
 pub(crate) use settings::{require_addon, set_logo};
 #[allow(unused_imports)]
 pub(crate) use store::{
-    Member, allowed, change, effective, hold, member, readable_channels, readers_of, require,
-    require_owner, viewers_of, visible_channels,
+    Member, allowed, change, effective, hold, member, participates, readable_channels, readers_of,
+    require, require_owner, viewers_of, visible_channels,
 };
 
 use crate::{Ctx, Error, Module, Result, new_id};
 use aulora_api::{Id, access as api};
 use serde_json::{Value, json};
-use store::participates;
 
 pub fn module() -> Module {
     Module::new()
