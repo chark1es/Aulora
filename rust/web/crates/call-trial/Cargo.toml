@@ -1,0 +1,19 @@
+[package]
+name = "aulora-web-call-trial"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+aulora-web-call.workspace = true
+js-sys.workspace = true
+wasm-bindgen.workspace = true
+# `#[wasm_bindgen]` calls it for async functions.
+wasm-bindgen-futures = "0.4"
+
+[target.'cfg(target_family = "wasm")'.dependencies.web-sys]
+workspace = true
+features = ["MediaStream", "MediaStreamTrack"]

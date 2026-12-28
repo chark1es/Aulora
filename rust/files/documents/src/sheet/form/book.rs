@@ -211,19 +211,32 @@ pub(crate) fn used(
     sheet: usize,
 ) -> Result<bool, Refusal> {
     let name = book.sheets.get(sheet).ok_or(UNREADABLE)?.name.as_str();
+    named(draft, book, texts, name, Some(sheet))
+}
+
+/// Whether any formula names a sheet of this name, there or not. Those of the sheet
+/// `own` don't count.
+pub(crate) fn named(
+    draft: &Draft,
+    book: &Book,
+    texts: &[(usize, String)],
+    name: &str,
+    own: Option<usize>,
+) -> Result<bool, Refusal> {
     let probe = Recasting::new(book, Recast::Rename(name, "?"));
     let spans = Refusal("a formula in the workbook may read a span of sheets");
     let mut used = false;
-    let mut judge = |text: &str, own: Option<&str>, counts: bool| {
-        let found = probe.formula(text, own).map_err(|_| spans)?;
+    let mut judge = |text: &str, on: Option<&str>, counts: bool| {
+        let found = probe.formula(text, on).map_err(|_| spans)?;
         used |= counts && found.text != text;
         Ok::<_, Refusal>(())
     };
     for (on, text) in texts {
-        judge(text, Some(&book.sheets[*on].name), *on != sheet)?;
+        judge(text, Some(&book.sheets[*on].name), own != Some(*on))?;
     }
-    for own in &book.names {
-        judge(&own.formula, None, own.sheet != Some(sheet))?;
+    for name in &book.names {
+        let counts = own.is_none() || name.sheet != own;
+        judge(&name.formula, None, counts)?;
     }
     for chart in charts(draft)? {
         let source = draft.text(&chart)?;
@@ -235,6 +248,40 @@ pub(crate) fn used(
         }
     }
     Ok(used)
+}
+
+/// Has Excel work out every formula when it opens the workbook.
+pub(crate) fn recalculated(draft: &mut Draft, main: &str) -> Result<(), Refusal> {
+    draft.change(main, |xml, out| {
+        // A second one beside one among alternatives would be one too many.
+        if xml.hides(0, Ns::Sheet, "calcPr") {
+            return Ok(());
+        }
+        let set = " fullCalcOnLoad=\"1\"";
+        if let Some(node) = xml.child(0, Ns::Sheet, "calcPr") {
+            let element = &xml.nodes[node];
+            let name = element.span.start + 1 + element.qname.len();
+            let own = xml.find_attribute(node, Ns::None, "fullCalcOnLoad");
+            out.replace(own.map_or(name..name, |own| own.span.clone()), set);
+            return Ok(());
+        }
+        let before = [
+            "fileVersion",
+            "fileSharing",
+            "workbookPr",
+            "workbookProtection",
+            "bookViews",
+            "sheets",
+            "functionGroups",
+            "externalReferences",
+            "definedNames",
+        ];
+        let place = |&n: &usize| before.iter().any(|b| xml.is(n, Ns::Sheet, b));
+        let last = xml.children(0).filter(place).last().ok_or(UNREADABLE)?;
+        let at = xml.nodes[last].span.end;
+        out.replace(at..at, format!("<{}calcPr{set}/>", xml.nodes[0].prefix()));
+        Ok(())
+    })
 }
 
 pub(crate) fn remove(

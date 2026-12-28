@@ -666,6 +666,15 @@ name = "aulora-chat"
 version = "0.1.0"
 
 [[package]]
+name = "aulora-client-board"
+version = "0.1.0"
+dependencies = [
+ "aulora-api",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "aulora-client-chat"
 version = "0.1.0"
 dependencies = [
@@ -675,6 +684,10 @@ dependencies = [
  "serde_json",
  "zeroize",
 ]
+
+[[package]]
+name = "aulora-client-clean"
+version = "0.1.0"
 
 [[package]]
 name = "aulora-client-connections"
@@ -929,6 +942,7 @@ dependencies = [
  "aulora-api-client",
  "aulora-chat",
  "aulora-screens",
+ "aulora-storage",
  "aulora-tokens",
  "aulora-ui-uikit",
  "block2 0.6.2",
@@ -937,11 +951,15 @@ dependencies = [
  "libc",
  "objc2 0.6.5",
  "objc2-core-foundation",
+ "objc2-core-graphics",
  "objc2-foundation 0.3.2",
+ "objc2-image-io",
  "objc2-security",
  "objc2-ui-kit",
+ "objc2-uniform-type-identifiers",
  "rustls",
  "serde_json",
+ "zeroize",
 ]
 
 [[package]]
@@ -1031,6 +1049,8 @@ dependencies = [
  "aulora-api",
  "aulora-api-client",
  "aulora-client-chat",
+ "aulora-client-clean",
+ "aulora-client-files",
  "aulora-conversation",
  "aulora-notices",
  "aulora-storage",
@@ -1158,6 +1178,7 @@ dependencies = [
  "block2 0.6.2",
  "dispatch2",
  "objc2 0.6.5",
+ "objc2-core-foundation",
  "objc2-foundation 0.3.2",
  "objc2-ui-kit",
  "serde",
@@ -4981,6 +5002,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-image-io"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32b0446e98cf4a784cc7a0177715ff317eeaa8463841c616cfc78aa4f953c4ea"
+dependencies = [
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+]
+
+[[package]]
 name = "objc2-io-surface"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5064,8 +5095,10 @@ dependencies = [
  "block2 0.6.2",
  "objc2 0.6.5",
  "objc2-core-foundation",
+ "objc2-core-graphics",
  "objc2-foundation 0.3.2",
  "objc2-quartz-core 0.3.2",
+ "objc2-uniform-type-identifiers",
 ]
 
 [[package]]

@@ -3,12 +3,22 @@
 use std::rc::Rc;
 
 use aulora_ui_android::Host;
-use jni::{Env, errors::Result, objects::JClass, refs::Reference as _, sys::jlong};
+use jni::{
+    Env,
+    errors::Result,
+    objects::JClass,
+    refs::Reference as _,
+    sys::{jint, jlong},
+};
 
 use crate::{
     android::{Activity, Bundle, Intent, MainActivity, PrintWriter},
     app::{self, App},
 };
+
+// Values of `Intent`.
+const SEND: &str = "android.intent.action.SEND";
+const SEND_MULTIPLE: &str = "android.intent.action.SEND_MULTIPLE";
 
 pub fn on_create<'local>(
     env: &mut Env<'local>,
@@ -46,6 +56,16 @@ pub fn on_new_intent<'local>(
 fn arrive(env: &mut Env, app: &Rc<App>, intent: &Intent) -> Result<()> {
     if intent.is_null() {
         return Ok(());
+    }
+    let action = intent.get_action(env)?;
+    if !action.is_null() && matches!(&*action.try_to_string(env)?, SEND | SEND_MULTIPLE) {
+        // Android gives the same intent again to someone who comes back from the list of apps,
+        // and nobody has shared anything then.
+        const FROM_HISTORY: jint = 0x10_0000;
+        if intent.get_flags(env)? & FROM_HISTORY != 0 {
+            return Ok(());
+        }
+        return app.share(env, intent);
     }
     let address = intent.get_data_string(env)?;
     if address.is_null() {
@@ -96,6 +116,24 @@ pub fn on_destroy<'local>(
     match app::running() {
         Some(app) => app.close(env, id),
         None => Ok(()),
+    }
+}
+
+/// Another app gave back what someone picked there, or nothing.
+pub fn on_activity_result<'local>(
+    env: &mut Env<'local>,
+    _: JClass<'local>,
+    _: jlong,
+    _: MainActivity<'local>,
+    code: jint,
+    result: jint,
+    intent: Intent<'local>,
+) -> Result<()> {
+    // A value of `Activity`.
+    const RESULT_OK: jint = -1;
+    match app::running() {
+        Some(app) if code == app::PICK => app.picked(env, &intent, result == RESULT_OK),
+        _ => Ok(()),
     }
 }
 

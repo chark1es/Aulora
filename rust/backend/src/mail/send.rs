@@ -46,7 +46,7 @@ impl Undelivered {
             Self::Refused => "The mail relay refused the sender or the recipient.",
             Self::Sender => "The mail relay refuses the sender address.",
             Self::Later => "The mail relay can't take mail right now.",
-            Self::Held => "This is a restored copy, so it sends no mail until it goes live.",
+            Self::Held => "This server is a copy or a rehearsal, so it sends no mail on purpose.",
         }
     }
 }

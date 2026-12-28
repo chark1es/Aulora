@@ -1,6 +1,6 @@
 //! One message in a timeline. Its parts are drawn apart, so that a reaction
 //! doesn't redraw the text, and a button that was just pressed stays.
-use crate::{actions::Actions, body::body, line::Line, room::Room, when};
+use crate::{actions::Actions, line::Line, room::Room, when};
 use aulora_api::{
     Id,
     chat::{Message, Quote, React, System},
@@ -8,7 +8,8 @@ use aulora_api::{
 use aulora_client_chat::unread::label;
 use aulora_web_identity::run;
 use aulora_web_shell::Route;
-use aulora_web_workspace::workspace;
+use aulora_web_ui::{For, Show};
+use aulora_web_workspace::{body, workspace};
 use leptos::prelude::*;
 
 /// Someone's name, with the color of their role beside it. Colors that people
