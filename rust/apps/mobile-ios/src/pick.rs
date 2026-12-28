@@ -208,8 +208,15 @@ pub const FILM: &str = "public.movie";
 /// The name that the library has for a photo, without its ending, because that can change.
 pub fn name(photo: &NSItemProvider) -> String {
     let name = photo.suggestedName().map(|name| name.to_string());
-    let name = name.unwrap_or_default();
-    let (stem, ending) = name.rsplit_once('.').unwrap_or((name.as_str(), ""));
+    match stem(&name.unwrap_or_default()) {
+        "" => "Photo".into(),
+        stem => stem.into(),
+    }
+}
+
+/// The name of a photo or a film without its ending. Any other one stays.
+pub fn stem(name: &str) -> &str {
+    let (stem, ending) = name.rsplit_once('.').unwrap_or((name, ""));
     let ending = ending.to_ascii_lowercase();
     let is_known = matches!(
         ending.as_str(),
@@ -226,10 +233,5 @@ pub fn name(photo: &NSItemProvider) -> String {
             | "mp4"
             | "m4v"
     );
-    let stem = if is_known { stem } else { name.as_str() };
-    if stem.is_empty() {
-        "Photo".into()
-    } else {
-        stem.into()
-    }
+    if is_known { stem } else { name }
 }

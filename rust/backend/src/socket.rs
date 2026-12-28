@@ -7,6 +7,10 @@
 //! command answers only after the longer [`SETTLE`](crate::SETTLE). This
 //! assumes that no process is paused between its deadline check and the write
 //! for longer than the difference.
+//!
+//! That answer waits beside the loop, not in it, so whoever sent the command
+//! goes on hearing from everyone else. Answers can therefore overtake each
+//! other. Clients match them by the ID of the operation.
 use crate::{
     Caller, Error, Result, State, View, command, hub::Wake, module::Event, people::Connection,
 };
@@ -18,7 +22,7 @@ use axum::{
 use serde_json::Value;
 use sqlx::PgConnection;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     sync::Arc,
     task::Poll,
 };
@@ -27,7 +31,7 @@ use tokio::{
         Receiver,
         error::{RecvError, TryRecvError},
     },
-    time::{Duration, Instant, MissedTickBehavior, interval_at, timeout_at},
+    time::{Duration, Instant, MissedTickBehavior, interval_at, sleep_until, timeout_at},
 };
 
 /// How long one batch may take from before its check to its last byte.
@@ -38,6 +42,9 @@ const TICK: Duration = Duration::from_secs(30);
 const SILENCE: Duration = Duration::from_secs(75);
 const MAX_SUBSCRIPTIONS: usize = 256;
 const BATCH: i64 = 100;
+/// So many answers of revoking commands may wait. With more, the socket reads
+/// nothing until one has left. Everything else goes on.
+const MAX_HELD: usize = 16;
 const SIGNALS_PER_SECOND: u32 = 20;
 
 pub(crate) fn upgrade(ws: WebSocketUpgrade, state: State, caller: Caller) -> Response {
@@ -57,11 +64,21 @@ struct Subscription {
     proven: Instant,
 }
 
+/// The answer of a committed command that takes access away. If the socket
+/// closes first, it is dropped, and the receipt still knows it.
+struct Held {
+    at: Instant,
+    op: Id,
+    output: Value,
+}
+
 struct Peer {
     ws: WebSocket,
     state: State,
     caller: Caller,
     subscriptions: BTreeMap<String, Subscription>,
+    /// The oldest first, which is also the first that is due.
+    held: VecDeque<Held>,
     heard: Instant,
     signals: (Instant, u32),
     connection: Connection,
@@ -90,6 +107,7 @@ impl Peer {
             state,
             caller,
             subscriptions: BTreeMap::new(),
+            held: VecDeque::new(),
             heard: now,
             signals: (now, 0),
         }
@@ -108,8 +126,9 @@ impl Peer {
         let mut tick = interval_at(Instant::now() + TICK, TICK);
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
+            let due = self.held.front().map(|held| held.at);
             tokio::select! {
-                input = self.ws.recv() => {
+                input = self.ws.recv(), if self.held.len() < MAX_HELD => {
                     self.heard = Instant::now();
                     match input {
                         Some(Ok(Message::Text(text))) => self.input(&text).await?,
@@ -120,6 +139,9 @@ impl Peer {
                 wake = wakes.recv() => {
                     let dirty = self.gather(wake, &mut wakes)?;
                     self.refresh(dirty).await?;
+                }
+                () = sleep_until(due.unwrap_or_else(Instant::now)), if due.is_some() => {
+                    self.release().await?;
                 }
                 _ = tick.tick() => {
                     if self.heard.elapsed() > SILENCE {
@@ -196,7 +218,7 @@ impl Peer {
         if !command::fits(&self.state, text.as_bytes()) {
             let op = command::head(text.as_bytes()).and_then(|head| Id::new(head["op"].as_str()?));
             return match op {
-                Some(op) => self.answer(op, Err(Error::too_large())).await,
+                Some(op) => self.answer(op, Err(Error::too_large()), None).await,
                 None => self.send(&Server::Invalid).await,
             };
         }
@@ -205,12 +227,23 @@ impl Peer {
         };
         match frame {
             Client::Command(call) => {
-                let result = command::execute(&self.state, &self.caller, &call).await;
-                self.answer(call.op, result.map(Some)).await
+                match command::perform(&self.state, &self.caller, &call).await {
+                    Ok(done) => {
+                        let output = Ok(Some(done.output));
+                        self.answer(call.op, output, done.not_before).await?;
+                        if done.last {
+                            return self.farewell().await;
+                        }
+                        Ok(())
+                    }
+                    Err(e) => self.answer(call.op, Err(e), None).await,
+                }
             }
             Client::Check(call) => {
                 let result = command::check(&self.state, &self.caller, &call).await;
-                self.answer(call.op, result).await
+                // Otherwise asking would tell of a change before its answer does.
+                let not_before = command::not_before(&self.state, &call.name);
+                self.answer(call.op, result, not_before).await
             }
             Client::Subscribe { stream, cursor } => {
                 if self.subscriptions.len() >= MAX_SUBSCRIPTIONS
@@ -239,9 +272,22 @@ impl Peer {
         }
     }
 
-    async fn answer(&mut self, op: Id, result: Result<Option<Value>>) -> anyhow::Result<()> {
+    /// Answers an operation. An output waits until `not_before`. That nothing
+    /// was committed, or why, tells of no change and goes out at once.
+    async fn answer(
+        &mut self,
+        op: Id,
+        result: Result<Option<Value>>,
+        not_before: Option<Instant>,
+    ) -> anyhow::Result<()> {
         let reply = match result {
-            Ok(Some(output)) => Server::Done { op, output },
+            Ok(Some(output)) => match not_before {
+                Some(at) => {
+                    self.held.push_back(Held { at, op, output });
+                    return Ok(());
+                }
+                None => Server::Done { op, output },
+            },
             Ok(None) => Server::Absent { op },
             Err(e) => Server::Failed {
                 op,
@@ -249,6 +295,36 @@ impl Peer {
             },
         };
         self.send(&reply).await
+    }
+
+    /// Sends the answers that have waited long enough. The session can have
+    /// ended meanwhile, so it is checked again as for every other delivery.
+    async fn release(&mut self) -> anyhow::Result<()> {
+        while let Some(held) = self.held.pop_front_if(|held| held.at <= Instant::now()) {
+            let proven = Instant::now();
+            let Held { op, output, .. } = held;
+            let reply = match View::open(&self.state, &self.caller).await.map(drop) {
+                Ok(()) => Server::Done { op, output },
+                Err(e) => Server::Failed {
+                    op,
+                    error: self.unless_signed_out(e).await?,
+                },
+            };
+            self.send_by(&reply, proven + WRITE).await?;
+        }
+        Ok(())
+    }
+
+    /// After a command that ended this very session. The device still learns
+    /// that its own commands are done, and nothing else: nothing is read or
+    /// delivered any more.
+    async fn farewell(&mut self) -> anyhow::Result<()> {
+        self.subscriptions.clear();
+        while let Some(Held { at, op, output }) = self.held.pop_front() {
+            sleep_until(at).await;
+            self.send(&Server::Done { op, output }).await?;
+        }
+        self.unless_signed_out(Error::sign_in()).await.map(drop)
     }
 
     async fn signal(&mut self, stream: String, kind: String, data: Value) -> anyhow::Result<()> {
