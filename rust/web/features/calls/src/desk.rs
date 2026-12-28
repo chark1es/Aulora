@@ -332,7 +332,9 @@ impl Desk {
         on_change(move || {
             let present = desk.read(|session| session.call().map(|call| call.id.clone()));
             let joins = desk.loading.get() || desk.read(Session::is_joining) == Some(true);
-            rooms::stand(present.flatten(), joins, desk.off().map(Off::sentence));
+            let present = present.flatten();
+            shell.hold_update(present.is_some() || joins);
+            rooms::stand(present, joins, desk.off().map(Off::sentence));
         });
         let wish = rooms::own().wish;
         on_change(move || {
