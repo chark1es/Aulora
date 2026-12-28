@@ -7,18 +7,31 @@ use std::fmt::Write;
 use std::str::SplitWhitespace;
 
 impl Workspace {
-    pub fn snapshot(&self, mut tab: impl FnMut(TabId) -> String) -> Option<String> {
+    pub fn snapshot(&self, tab: impl FnMut(TabId) -> String) -> Option<String> {
+        self.snapshot_of(|_| true, tab)
+    }
+
+    /// Leaves out the tabs that `keep` refuses. The active tab of each leaf
+    /// always stays, so the panes stay as they are.
+    pub fn snapshot_of(
+        &self,
+        keep: impl Fn(TabId) -> bool,
+        mut tab: impl FnMut(TabId) -> String,
+    ) -> Option<String> {
         fn write_node(
             node: &Node,
             out: &mut String,
+            keep: &impl Fn(TabId) -> bool,
             tab: &mut impl FnMut(TabId) -> String,
         ) -> Option<()> {
             match node {
                 Node::Leaf(leaf) => {
-                    let active = leaf.tabs.iter().position(|id| *id == leaf.active)?;
-                    write!(out, " L {} {active} {}", leaf.id.0, leaf.tabs.len()).ok()?;
-                    for id in &leaf.tabs {
-                        let token = tab(*id);
+                    let kept = |id: &TabId| *id == leaf.active || keep(*id);
+                    let tabs: Vec<_> = leaf.tabs.iter().copied().filter(kept).collect();
+                    let active = tabs.iter().position(|id| *id == leaf.active)?;
+                    write!(out, " L {} {active} {}", leaf.id.0, tabs.len()).ok()?;
+                    for id in tabs {
+                        let token = tab(id);
                         if token.is_empty() || token.contains(char::is_whitespace) {
                             return None;
                         }
@@ -33,8 +46,8 @@ impl Workspace {
                     second,
                 } => {
                     write!(out, " S {ratio}").ok()?;
-                    write_node(first, out, tab)?;
-                    write_node(second, out, tab)?;
+                    write_node(first, out, keep, tab)?;
+                    write_node(second, out, keep, tab)?;
                 }
                 Node::Split {
                     axis: Axis::Vertical,
@@ -44,7 +57,7 @@ impl Workspace {
             Some(())
         }
         let mut out = self.focused.0.to_string();
-        write_node(&self.root, &mut out, &mut tab)?;
+        write_node(&self.root, &mut out, &keep, &mut tab)?;
         Some(out)
     }
 
@@ -139,6 +152,22 @@ mod tests {
             restored.snapshot(|id| (id.0 - 20).to_string()).unwrap(),
             encoded
         );
+        let ids = |w: &Workspace| -> Vec<Vec<TabId>> {
+            let leaves = w.root().leaves();
+            leaves.iter().map(|leaf| leaf.tabs().to_vec()).collect()
+        };
+        assert_eq!(ids(&w).len(), 4);
+        // Every pane keeps its active tab, whatever else is left out.
+        let least = w.snapshot_of(|_| false, |id| id.0.to_string()).unwrap();
+        let least = Workspace::from_snapshot(&least, |s| s.parse().ok().map(TabId)).unwrap();
+        let active: Vec<_> = w
+            .root()
+            .leaves()
+            .iter()
+            .map(|it| vec![it.active()])
+            .collect();
+        assert_eq!(ids(&least), active);
+        assert_eq!(least.focused(), w.focused());
     }
 
     #[test]

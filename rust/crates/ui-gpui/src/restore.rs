@@ -3,10 +3,13 @@
 //! Parse the entire window before creating any editors or changing focus.
 use super::*;
 use aulora_workspace::{Restore, Route, valid_id};
-use std::fmt::Write;
+use std::{collections::HashSet, fmt::Write};
 
+/// The most tabs a file holds, over all servers.
 const MAX_TABS: usize = 64;
-const MAX_HISTORY: usize = 16;
+pub(super) const MAX_HISTORY: usize = 16;
+/// The longest layout [`Shell::snapshot`] returns, in bytes.
+pub const MAX_LAYOUT: usize = 64 * 1024;
 
 struct SavedTab {
     route: Tab,
@@ -31,8 +34,9 @@ fn token(route: Tab) -> String {
 /// Who reads a layout.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Reader {
-    /// The next launch. Each route says what a restart does with it.
-    Restart,
+    /// The next launch. Each route says what a restart does with it. This
+    /// many steps of a tab's history go along.
+    Restart(usize),
     /// Another window of this app, which takes the tab as it is.
     Window,
 }
@@ -40,14 +44,18 @@ enum Reader {
 impl Reader {
     fn policy(self, route: Tab) -> Restore {
         match self {
-            Self::Restart => features::restart(route),
+            Self::Restart(_) => features::restart(route),
             Self::Window => Restore::Reopen,
         }
     }
     fn history(self, list: &[Tab]) -> String {
         let kept = |route: &&Tab| self.policy(**route) == Restore::Reopen;
         let kept: Vec<_> = list.iter().filter(kept).map(|it| token(*it)).collect();
-        kept[kept.len().saturating_sub(MAX_HISTORY)..].join(",")
+        let depth = match self {
+            Self::Restart(depth) => depth,
+            Self::Window => MAX_HISTORY,
+        };
+        kept[kept.len().saturating_sub(depth)..].join(",")
     }
 }
 
@@ -248,29 +256,80 @@ impl Shell {
         if self.live.is_some() || self.trace.is_some() {
             return None;
         }
+        // Shorter histories before no layout at all.
+        [MAX_HISTORY, 2, 0]
+            .into_iter()
+            .filter_map(|depth| self.layout(Reader::Restart(depth), cx))
+            .find(|layout| layout.len() <= MAX_LAYOUT)
+    }
+
+    fn layout(&self, reader: Reader, cx: &App) -> Option<String> {
         let servers = &self.profile.read(cx).servers;
+        let kept = match reader {
+            Reader::Restart(_) => self.kept_tabs(),
+            Reader::Window => None,
+        };
+        let keep = |tab: Tab| kept.as_ref().is_none_or(|kept| kept.contains(&tab));
         let mut out = format!("v1 {} {}", servers[self.server].id, self.server_list);
-        let mut count = 0;
-        for (index, server) in servers.iter().enumerate() {
-            let code = &server.id;
-            let (workspace, ratio, empty) = if index == self.server {
-                (&self.workspace, self.saved_ratio, self.detached)
-            } else if let Some(saved) = self.sessions.get(&index) {
-                (&saved.workspace, saved.ratio, saved.empty)
-            } else {
+        for (server, workspace, ratio, empty) in self.trees() {
+            let mut leaves = workspace.root().leaves().into_iter();
+            if !empty && !leaves.all(|leaf| keep(leaf.active())) {
                 continue;
-            };
-            write!(out, "\n{code} {ratio} ").ok()?;
+            }
+            write!(out, "\n{} {ratio} ", servers[server].id).ok()?;
             if empty {
                 out.push('-');
             } else {
-                out.push_str(&workspace.snapshot(|tab| {
-                    count += 1;
-                    self.saved_tab(tab, Reader::Restart, cx)
-                })?);
+                let tab = |tab| self.saved_tab(tab, reader, cx);
+                out.push_str(&workspace.snapshot_of(keep, tab)?);
             }
         }
-        (count <= MAX_TABS).then_some(out)
+        Some(out)
+    }
+
+    /// Each visited server's panes, their divider and whether they are empty.
+    fn trees(&self) -> Vec<(usize, &Workspace, f32, bool)> {
+        let shown = (
+            self.server,
+            &self.workspace,
+            self.saved_ratio,
+            self.detached,
+        );
+        let mut all: Vec<_> = self
+            .sessions
+            .iter()
+            .map(|(server, it)| (*server, &it.workspace, it.ratio, it.empty))
+            .chain([shown])
+            .collect();
+        all.sort_by_key(|it| it.0);
+        all
+    }
+
+    /// Which tabs to write if a file can't hold them all: what each server
+    /// shows, beginning with this one, and then the tabs used last.
+    fn kept_tabs(&self) -> Option<HashSet<Tab>> {
+        let mut trees = self.trees();
+        trees.retain(|(.., empty)| !empty);
+        trees.sort_by_key(|(server, ..)| *server != self.server);
+        let (mut open, mut kept) = (Vec::new(), HashSet::new());
+        for (_, workspace, ..) in trees {
+            let leaves = workspace.root().leaves();
+            if kept.len() + leaves.len() <= MAX_TABS {
+                kept.extend(leaves.iter().map(|leaf| leaf.active()));
+            }
+            open.extend(leaves.iter().flat_map(|leaf| leaf.tabs()).copied());
+        }
+        if open.len() <= MAX_TABS {
+            return None;
+        }
+        let last = self.mru.iter().filter(|tab| open.contains(tab));
+        for tab in last.chain(&open) {
+            if kept.len() >= MAX_TABS {
+                break;
+            }
+            kept.insert(*tab);
+        }
+        Some(kept)
     }
 
     /// Call once after Shell::open, before the first frame. Invalid files

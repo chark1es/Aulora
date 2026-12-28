@@ -104,6 +104,17 @@ impl Node {
             Self::Split { first, second, .. } => first.leaf(id).or_else(|| second.leaf(id)),
         }
     }
+    /// Every leaf, from left to right.
+    pub fn leaves(&self) -> Vec<&Leaf> {
+        match self {
+            Self::Leaf(leaf) => vec![leaf],
+            Self::Split { first, second, .. } => {
+                let mut all = first.leaves();
+                all.extend(second.leaves());
+                all
+            }
+        }
+    }
     fn slot(&mut self, id: LeafId) -> Option<&mut Node> {
         match self {
             Self::Leaf(l) if l.id != id => None,

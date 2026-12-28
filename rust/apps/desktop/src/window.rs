@@ -231,6 +231,9 @@ fn track(normal: &Cell<NormalBounds>, window: &Window, cx: &App) {
     normal.set(bounds);
 }
 
+// A longer one would never be saved.
+const _: () = assert!(aulora_ui_gpui::MAX_LAYOUT <= aulora_preferences::MAX_LAYOUT);
+
 struct Entry<V: 'static> {
     handle: AnyWindowHandle,
     view: WeakEntity<V>,

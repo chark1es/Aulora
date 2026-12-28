@@ -252,17 +252,21 @@ impl WindowFile {
             let (length, tail) = records.split_once('\n').ok_or_else(bad)?;
             let length = length.parse().map_err(|_| bad())?;
             let (record, rest) = tail.split_at_checked(length).ok_or_else(bad)?;
-            windows.push(SavedWindow::parse(record).ok_or_else(bad)?);
+            // One damaged window costs only itself.
+            windows.extend(SavedWindow::parse(record));
             records = rest;
         }
-        if !records.is_empty() {
+        if !records.is_empty() || windows.is_empty() {
             return Err(bad());
         }
         Ok(windows)
     }
 
+    /// Leaves out a window that couldn't be read back. Without any other, the
+    /// file stays as it was.
     pub fn save(&self, windows: &[SavedWindow]) -> io::Result<()> {
-        if !(1..=MAX_WINDOWS).contains(&windows.len()) || !windows.iter().all(SavedWindow::valid) {
+        let windows: Vec<_> = windows.iter().filter(|it| it.valid()).collect();
+        if !(1..=MAX_WINDOWS).contains(&windows.len()) {
             return Err(invalid("window count, size, place or layout out of range"));
         }
         let mut contents = String::new();
@@ -274,7 +278,7 @@ impl WindowFile {
             height,
             place,
             layout,
-        } in windows
+        } in &windows
         {
             let layout = layout.as_deref().unwrap_or_default();
             let record = match place {
@@ -533,7 +537,7 @@ mod tests {
     }
 
     #[test]
-    fn windows_restore_together_or_not_at_all() {
+    fn windows_restore_together_and_a_damaged_one_costs_only_itself() {
         let scratch = Scratch::new("group");
         let file = scratch.window();
         let windows = [
@@ -554,6 +558,17 @@ mod tests {
         assert_eq!(file.load().unwrap(), windows);
         let path = file.dir.join("window");
         let mut data = fs::read(&path).unwrap();
+        let damaged = String::from_utf8(data.clone()).unwrap();
+        let damaged = damaged.replace("1 1190 840", "1 1190 nil");
+        fs::write(&path, damaged).unwrap();
+        assert_eq!(file.load().unwrap(), windows[..1]);
+        let long = SavedWindow {
+            layout: Some("x".repeat(MAX_LAYOUT + 1)),
+            ..windows[0].clone()
+        };
+        file.save(&[long, windows[1].clone()]).unwrap();
+        assert_eq!(file.load().unwrap(), windows[1..]);
+        // A file that was cut off has no end to trust.
         data.pop();
         fs::write(&path, data).unwrap();
         assert!(file.load().is_err());

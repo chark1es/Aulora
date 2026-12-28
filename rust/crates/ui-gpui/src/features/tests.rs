@@ -284,6 +284,45 @@ fn a_discarded_tab_leaves_the_rest_of_its_window_alone() {
     });
 }
 
+#[test]
+fn a_window_with_too_much_for_a_file_keeps_what_was_used_last() {
+    let mut rig = rig();
+    let s = rig.s.clone();
+    let card = |n: u64| resolve(&format!("board/card/{n:0>128}").parse().unwrap()).unwrap();
+    let saved = rig.v.update(|w, cx| {
+        s.update(cx, |s, cx| {
+            s.switch_server(1, w, cx);
+            s.switch_server(0, w, cx);
+            for n in 0..70 {
+                let tab = s.allocate(card(n), cx);
+                s.workspace.activate(CHAT, tab);
+                let long = vec![card(n); restore::MAX_HISTORY];
+                s.views.history.insert(tab, (long.clone(), long));
+                s.mru.insert(0, tab);
+            }
+            s.snapshot(cx).unwrap()
+        })
+    });
+    assert!(saved.len() <= MAX_LAYOUT, "{}", saved.len());
+
+    let mut next = self::rig();
+    let s = next.s.clone();
+    next.v.update(|w, cx| {
+        s.update(cx, |s, cx| {
+            assert!(s.restore_layout(&saved, w, cx));
+            assert_eq!(s.columns(1400.).count, 2, "both panes stay");
+            assert!(s.sessions.contains_key(&1), "and the other server");
+            let leaf = s.workspace.current();
+            assert_eq!(s.views.routes[&leaf.active()], card(69));
+            let open: Vec<_> = leaf.tabs().iter().map(|tab| s.views.routes[tab]).collect();
+            assert!(open.contains(&card(20)), "used later than");
+            assert!(!open.contains(&card(0)), "this one");
+            // One tab each in the other pane and on the other server.
+            assert_eq!(open.len(), 62);
+        })
+    });
+}
+
 /// A restart's policy is for restarts. A tab that moves is still in use.
 #[test]
 fn a_moved_tab_keeps_its_object_and_draft_whatever_a_restart_does() {
