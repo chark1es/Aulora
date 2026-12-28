@@ -751,6 +751,8 @@ dependencies = [
  "aulora-client-chat",
  "aulora-client-files",
  "aulora-conversation",
+ "aulora-feature",
+ "aulora-from-1x",
  "aulora-preferences",
  "aulora-storage",
  "aulora-tokens",
@@ -797,6 +799,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-feature"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "aulora-account",
+ "aulora-api",
+ "aulora-api-client",
+ "aulora-client-chat",
+ "aulora-client-files",
+ "aulora-conversation",
+ "aulora-storage",
+ "aulora-ui-gpui",
+ "aulora-workspace",
+ "gpui",
+ "serde_json",
+]
+
+[[package]]
 name = "aulora-files"
 version = "0.1.0"
 dependencies = [
@@ -812,6 +832,17 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "zeroize",
+]
+
+[[package]]
+name = "aulora-from-1x"
+version = "0.1.0"
+dependencies = [
+ "aulora-api",
+ "aulora-api-client",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]

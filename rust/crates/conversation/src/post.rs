@@ -7,7 +7,7 @@ use std::{collections::BTreeSet, time::Duration};
 use aulora_api::{Id, chat::SendMessage};
 use aulora_client_chat::{
     Unsent,
-    outbox::{self, Answer, Next, Outbox},
+    outbox::{self, Answer, Next, Outbox, Posted, Posting},
 };
 use aulora_storage::{Error, Store};
 
@@ -29,6 +29,8 @@ pub struct Leave {
 pub struct Post {
     rules: Outbox,
     unsent: Vec<Unsent>,
+    /// Everything else that goes the same way.
+    posted: Vec<Posted>,
     /// Handed out, and nobody has said yet whether they left.
     leaving: BTreeSet<Id>,
 }
@@ -40,13 +42,18 @@ impl Post {
         &self.unsent
     }
 
-    /// Reads the list again. Says whether it is another one now.
+    /// The same for all commands that aren't messages.
+    pub fn posted(&self) -> &[Posted] {
+        &self.posted
+    }
+
+    /// Reads both lists again. Says whether one is different now.
     pub fn refresh(&mut self, store: &Store) -> bool {
-        let Ok(now) = self.rules.unsent(store) else {
+        let (Ok(unsent), Ok(posted)) = (self.rules.unsent(store), self.rules.posted(store)) else {
             return false;
         };
-        let changed = self.unsent != now;
-        self.unsent = now;
+        let changed = self.unsent != unsent || self.posted != posted;
+        (self.unsent, self.posted) = (unsent, posted);
         changed
     }
 
@@ -74,7 +81,22 @@ impl Post {
         saved.map_err(|error| words(&error))
     }
 
-    /// Tries a failed message again, as a new one at the end.
+    /// Saves any other command, and clears the draft that it came from in the same step.
+    ///
+    /// # Errors
+    ///
+    /// Then nothing was saved. These are words for the person.
+    pub fn post(&mut self, store: &mut Store, posting: &Posting) -> Result<(), &'static str> {
+        let saved = outbox::post(store, posting);
+        self.refresh(store);
+        saved.map_err(|error| match error {
+            Error::Full => "Too many changes are waiting. Try again once they are saved.",
+            Error::LeaseExpired => words(&error),
+            _ => "This change couldn’t be saved. Try again.",
+        })
+    }
+
+    /// Tries a failed message or command again, as a new one at the end.
     ///
     /// # Errors
     ///
@@ -85,7 +107,7 @@ impl Post {
         saved.map_err(|error| words(&error))
     }
 
-    /// Gives up a message that failed.
+    /// Gives up a message or command that failed.
     pub fn discard(&mut self, store: &mut Store, id: &Id) {
         let _ = store.discard(id.as_str());
         self.refresh(store);
@@ -101,7 +123,8 @@ impl Post {
             let ids = leave.now.iter().map(|next| next.call.op.clone());
             self.leaving = ids.collect();
         }
-        let waits = self.unsent.iter().any(|unsent| unsent.failed.is_none());
+        let waits = self.unsent.iter().any(|unsent| unsent.failed.is_none())
+            || self.posted.iter().any(|posted| posted.failed.is_none());
         leave.again = waits.then(|| self.rules.again(now));
         leave
     }
@@ -123,7 +146,9 @@ impl Post {
     /// because it belongs to something else or says nothing about the message itself.
     pub fn answered(&mut self, store: &mut Store, op: &Id, answer: Answer<'_>, now: u64) -> bool {
         // Other changes have answers too, and those are none of the store's business.
-        if !self.unsent.iter().any(|unsent| unsent.id == *op) {
+        if !self.unsent.iter().any(|unsent| unsent.id == *op)
+            && !self.posted.iter().any(|posted| posted.id == *op)
+        {
             return false;
         }
         self.rules.answered(store, op, answer, now) && self.refresh(store)
