@@ -49,6 +49,10 @@ fi
 cargo build --locked --profile web --target $target -p aulora-web-quiet
 mkdir -p "target/bindings/$crate/beside"
 cp "target/$target/web/aulora_web_quiet.wasm" "target/bindings/$crate/beside/quiet.wasm"
+# What finds a person has to be fast. Every browser that has calls has SIMD.
+CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="-C target-feature=+simd128" \
+  cargo build --locked --profile fast --target $target -p aulora-web-cover
+cp "target/$target/fast/aulora_web_cover.wasm" "target/bindings/$crate/beside/cover.wasm"
 # Always, because it has only one form.
 cut aulora-web-guest target/guest-parts
 # Who made what is in both programs, for the page that says so.

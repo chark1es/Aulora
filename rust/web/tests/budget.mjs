@@ -26,6 +26,9 @@ const limits = [
   ["Fonts", /\.ttf$/, 120_000],
   // Its weights alone are 87 kB, which nothing makes smaller.
   ["When chosen: the noise network", /^quiet\..*\.wasm$/, 160_000],
+  // Its weights alone are 191 kB. Not measured yet.
+  ["When chosen: what finds a person", /^cover\..*\.wasm$/, 220_000],
+  ["When chosen: what covers a room", /^part-cover\./, 12_000],
   ["Later: sign-in", /^part-sign_in\./, 30_000],
   // A person's page also says why they have each right, bans for a chosen time with a
   // reason, and removes a lost second factor.
@@ -142,7 +145,7 @@ const ofMeetings = new Set([
   "transcripts",
   "transcription",
 ]);
-const around = new Set(["calls", "stage", "devices", "moderate", "small", "voice", ...ofMeetings]);
+const around = new Set(["calls", "cover", "stage", "devices", "moderate", "small", "voice", ...ofMeetings]);
 const users = (chunk) =>
   [...needs.values()].filter(({ part, others }) => part && others.includes(chunk));
 /** Which shared files only these load. */

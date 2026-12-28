@@ -15,6 +15,7 @@ const WORKER: &str = include_str!("sw.js");
 const BOOT: &str = include_str!("boot.js");
 /// Runs beside the page, so it can't be a part of a program.
 const VOICE: &str = include_str!("../../call/src/voice.js");
+const COVER: &str = include_str!("../../call/src/cover.js");
 const ICON: &[u8] = include_bytes!("../../../../crates/ui-gpui/assets/aulora.svg");
 /// What `wasm-split-cli` writes to load the parts.
 const LOADER: &str = "__wasm_split.js";
@@ -147,15 +148,16 @@ impl Output {
         Ok(name)
     }
 
-    /// The noise network, if the build has one, and how the client finds it.
-    fn quiet(&mut self, bindings: &Path) -> io::Result<String> {
-        let file = bindings.join("beside/quiet.wasm");
+    /// A program that runs beside the page, if the build has it, and how the client finds
+    /// it: by `named`.
+    fn beside(&mut self, bindings: &Path, name: &str, named: &str) -> io::Result<String> {
+        let file = bindings.join(format!("beside/{name}.wasm"));
         if !file.exists() {
             return Ok(String::new());
         }
-        let network = self.asset("quiet", "wasm", &stripped(&fs::read(file)?)?)?;
+        let program = self.asset(name, "wasm", &stripped(&fs::read(file)?)?)?;
         Ok(format!(
-            "\n    <meta name=\"quiet\" content=\"/assets/{network}\" />"
+            "\n    <meta name=\"{named}\" content=\"/assets/{program}\" />"
         ))
     }
 
@@ -295,15 +297,20 @@ fn build(app: &Path, guest: &Path, licences: &Path, fonts: &Path, root: &Path) -
     let voice = out.asset("voice", "js", VOICE.as_bytes())?;
     let voice = format!("<meta name=\"voice\" content=\"/assets/{voice}\" />");
     let (boot, head) = out.entry("app", app)?;
-    let quiet = out.quiet(app)?;
+    // Noise out of a voice, and something in front of a room. Guests have neither.
+    let quiet = out.beside(app, "quiet", "quiet")?;
+    let program = out.beside(app, "cover", "cover-program")?;
+    let cover = out.asset("cover", "js", COVER.as_bytes())?;
+    let cover = format!("\n    <meta name=\"cover\" content=\"/assets/{cover}\" />{program}");
     let head = format!(
-        "{head}\n    {voice}{quiet}\n    <link rel=\"manifest\" href=\"/manifest.webmanifest\" />"
+        "{head}\n    {voice}{quiet}{cover}\n    <link rel=\"manifest\" href=\"/manifest.webmanifest\" />"
     );
     let index = page("Aulora", &style, &boot, &head, &sprite());
     fs::write(root.join("index.html"), &index)?;
-    // The worker keeps only what the signed-in client needs. Few people choose the noise
-    // network, and the browser keeps it for them.
-    let kept = out.assets.iter().filter(|name| !name.starts_with("quiet"));
+    // The worker keeps only what the signed-in client needs. Few people choose what runs
+    // beside the page, and the browser keeps it for them.
+    let is_beside = |name: &str| name.starts_with("quiet") || name.starts_with("cover");
+    let kept = out.assets.iter().filter(|name| !is_beside(name));
     let mut kept: Vec<String> = kept.map(|name| format!("/assets/{name}")).collect();
     let licences = licences::page(&fs::read_to_string(licences)?, &style)?;
     fs::write(root.join(LICENCES), &licences)?;
@@ -472,6 +479,19 @@ mod tests {
         fs::write(app.join("beside/quiet.wasm"), wasm("network")).unwrap();
         build(&app, &guest, &list, &fonts, &out).unwrap();
         assert!(has_quiet("index.html") && !has_quiet("guest.html"));
+        let index = fs::read_to_string(out.join("index.html")).unwrap();
+        assert!(index.contains("name=\"cover\"") && !index.contains("cover-program"));
+        fs::write(app.join("beside/cover.wasm"), wasm("finds")).unwrap();
+        build(&app, &guest, &list, &fonts, &out).unwrap();
+        let index = fs::read_to_string(out.join("index.html")).unwrap();
+        assert!(index.contains("name=\"cover-program\" content=\"/assets/cover."));
+        let guests = fs::read_to_string(out.join("guest.html")).unwrap();
+        assert!(!guests.contains("cover"));
+        assert!(
+            !fs::read_to_string(out.join("sw.js"))
+                .unwrap()
+                .contains("/cover.")
+        );
         let network = format!(
             "quiet.{}.wasm",
             digest(&stripped(&wasm("network")).unwrap())

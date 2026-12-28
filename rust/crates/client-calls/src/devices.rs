@@ -119,12 +119,55 @@ const RATE: &str = "streamFrameRate";
 /// Both in one, from before 1.x had two choices.
 const PRESET: &str = "streamQuality";
 
-/// What was put behind the person in 1.x. 2.0 can't do that yet, and keeps the choice.
+/// What stands behind the person in front of the camera.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Background {
+    /// Their room, for everybody to see.
+    Room,
+    Blur {
+        strong: bool,
+    },
+    /// One of [`BACKGROUNDS`], or [`OWN`].
+    Picture(String),
+}
+
 const EFFECT: &str = "backgroundEffect";
-/// They were told so, and want the camera all the same. The desktop calls it the same.
-const SHOWN: &str = "backgroundShown";
-/// Said before the camera goes on, in the words of every client.
-pub const ROOM_SHOWS: &str = "This version can’t hide your background yet, so everyone would see your room. The camera is off.";
+const BLUR: &str = "backgroundBlur";
+const PICTURE: &str = "backgroundImage";
+
+/// The pictures that are always there, drawn from three colours. Each has its name in the
+/// browser, and the one for people.
+pub const BACKGROUNDS: [(&str, &str, [&str; 3]); 4] = [
+    ("dusk", "Dusk", ["#1e1b4b", "#7c3aed", "#f472b6"]),
+    ("aurora", "Aurora", ["#022c22", "#0f766e", "#38bdf8"]),
+    ("slate", "Slate", ["#0f172a", "#334155", "#64748b"]),
+    ("sand", "Sand", ["#fef3c7", "#fdba74", "#fb7185"]),
+];
+/// A person's own picture.
+pub const OWN: &str = "custom";
+/// Where a browser keeps that, as a `data:` address.
+pub const OWN_KEY: &str = "aulora.voiceBackdrop.v1";
+
+/// Why the background isn't covered. The camera is off then.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Uncovered {
+    Slow,
+    Failed,
+}
+
+impl Uncovered {
+    #[must_use]
+    pub fn sentence(self) -> &'static str {
+        match self {
+            Self::Slow => {
+                "This computer isn’t fast enough to cover your background. The camera is off, so nobody sees your room."
+            }
+            Self::Failed => {
+                "Your background can’t be covered right now. The camera is off, so nobody sees your room."
+            }
+        }
+    }
+}
 
 /// The quietest that a gate can listen for, in decibels below the loudest sound there is,
 /// and how far it goes from there.
@@ -279,28 +322,33 @@ impl Devices {
         })
     }
 
-    /// Whether this person hid their room in 1.x. Then the camera never goes on by itself.
+    /// What can't be read is a blur: whoever chose something didn't choose their room.
     #[must_use]
-    pub fn hides_room(&self) -> bool {
-        let effect = self.0.get(EFFECT).and_then(Value::as_str);
-        effect.is_some_and(|effect| effect != "none")
+    pub fn background(&self) -> Background {
+        let text = |field: &str| self.0.get(field).and_then(Value::as_str);
+        match text(EFFECT) {
+            None | Some("none") => Background::Room,
+            Some("image") => Background::Picture(text(PICTURE).unwrap_or(BACKGROUNDS[0].0).into()),
+            Some(_) => Background::Blur {
+                strong: text(BLUR) != Some("light"),
+            },
+        }
     }
 
-    /// Whether they have to be asked before anybody sees it.
-    #[must_use]
-    pub fn asks_about_room(&self) -> bool {
-        self.hides_room() && self.0.get(SHOWN).and_then(Value::as_bool) != Some(true)
-    }
-
-    /// They said yes. What they chose in 1.x stays for the day when 2.0 can do it.
-    pub fn show_room(&mut self) {
-        self.0.insert(SHOWN.into(), json!(true));
-    }
-
-    /// Whether the camera goes on by itself in a video call.
-    #[must_use]
-    pub fn joins_with_camera(&self) -> bool {
-        self.is(Switch::JoinWithCamera) && !self.hides_room()
+    pub fn set_background(&mut self, background: &Background) {
+        let effect = match background {
+            Background::Room => "none",
+            Background::Blur { strong } => {
+                let blur = if *strong { "strong" } else { "light" };
+                self.0.insert(BLUR.into(), json!(blur));
+                "blur"
+            }
+            Background::Picture(id) => {
+                self.0.insert(PICTURE.into(), json!(id));
+                "image"
+            }
+        };
+        self.0.insert(EFFECT.into(), json!(effect));
     }
 
     /// What a browser takes as `audio`. A device that isn't connected now gives way to
@@ -463,26 +511,36 @@ mod tests {
     }
 
     #[test]
-    fn whoever_hid_their_room_is_asked_before_anybody_sees_it() {
-        for effect in ["blur", "image"] {
-            let kept = format!(r#"{{"backgroundEffect":"{effect}","joinWithCamera":true}}"#);
-            let mut devices = Devices::read(Some(&kept));
-            assert!(devices.asks_about_room() && !devices.joins_with_camera());
-            devices.show_room();
-            assert!(!devices.asks_about_room());
-            // Not even now does it go on by itself, and what they chose is still there.
-            assert!(!devices.joins_with_camera());
+    fn a_background_of_1x_still_covers_the_room() {
+        let of = |kept: &str| Devices::read(Some(kept)).background();
+        let strong = Background::Blur { strong: true };
+        assert_eq!(of("{}"), Background::Room);
+        assert_eq!(of(r#"{"backgroundEffect":"none"}"#), Background::Room);
+        assert_eq!(of(r#"{"backgroundEffect":"blur"}"#), strong);
+        let light = r#"{"backgroundEffect":"blur","backgroundBlur":"light"}"#;
+        assert_eq!(of(light), Background::Blur { strong: false });
+        let sand = r#"{"backgroundEffect":"image","backgroundImage":"sand"}"#;
+        assert_eq!(of(sand), Background::Picture("sand".into()));
+        assert_eq!(
+            of(r#"{"backgroundEffect":"image"}"#),
+            Background::Picture("dusk".into())
+        );
+        // Something newer, and whoever agreed to show their room while there was no other
+        // way: neither shows it.
+        assert_eq!(of(r#"{"backgroundEffect":"film"}"#), strong);
+        let agreed = r#"{"backgroundEffect":"blur","backgroundShown":true}"#;
+        assert_eq!(of(agreed), strong);
+        for background in [
+            Background::Room,
+            Background::Blur { strong: false },
+            strong,
+            Background::Picture(OWN.into()),
+        ] {
+            let mut devices = Devices::default();
+            devices.set_background(&background);
             let again = Devices::read(Some(&devices.text()));
-            assert!(again.hides_room() && !again.asks_about_room());
-            assert!(again.text().contains(effect));
+            assert_eq!(again.background(), background);
         }
-        for kept in [r#"{"backgroundEffect":"none"}"#, "{}"] {
-            let devices = Devices::read(Some(kept));
-            assert!(!devices.asks_about_room() && devices.joins_with_camera());
-        }
-        // An answer that can't be read is no yes.
-        let kept = r#"{"backgroundEffect":"blur","backgroundShown":"yes"}"#;
-        assert!(Devices::read(Some(kept)).asks_about_room());
     }
 
     #[test]

@@ -17,6 +17,8 @@ pub mod wire;
 #[cfg(target_family = "wasm")]
 mod call;
 #[cfg(target_family = "wasm")]
+mod cover;
+#[cfg(target_family = "wasm")]
 mod engine;
 #[cfg(target_family = "wasm")]
 mod filter;
@@ -39,7 +41,9 @@ mod voice;
 pub use {
     aulora_client_calls::devices::Filter,
     call::{Call, Mine, Page, Status, Track, cameras, decodes, devices_of, relays},
+    cover::{Behind, MakeCover, Told, UNCOVERED, cover, picture},
     filter::Meter,
+    sending::Covering,
     trouble::Trouble,
     voice::{Clerk, Voice, Writer, named},
 };

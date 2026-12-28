@@ -16,6 +16,8 @@ let speaks = null;
 /** How many of the next cameras give no pictures. */
 let blind = 0;
 const nevers = [];
+/** Whether the next cameras show somebody in a room with a green wall. */
+let sits = false;
 
 // To find the elements that the engine plays sound with.
 // `stuck` makes a browser that never begins to play, as one may do on a
@@ -44,6 +46,11 @@ if (media) {
         if (options.audio && speaks) {
           const { track } = tone(speaks);
           speaks = null;
+          devices.push(track);
+          return new MediaStream([track]);
+        }
+        if (options.video && sits) {
+          const { track } = somebody(640, 360);
           devices.push(track);
           return new MediaStream([track]);
         }
@@ -324,6 +331,38 @@ async function film(width, height) {
   const stream = await camera({ video: wanted });
   const [track] = stream.getVideoTracks();
   return { track, end: () => track.stop() };
+}
+
+/** A drawn head with shoulders before a wall in green, which nobody may ever see. */
+function somebody(width, height) {
+  const canvas = Object.assign(document.createElement("canvas"), { width, height });
+  canvas.style.width = "160px";
+  document.querySelector("#tiles").append(canvas);
+  const pen = canvas.getContext("2d", { willReadFrequently: true });
+  let step = 0;
+  const round = (color, x, y, wide, high) => {
+    pen.fillStyle = color;
+    pen.beginPath();
+    pen.ellipse(width * x, height * y, width * wide, height * high, 0, 0, Math.PI * 2);
+    pen.fill();
+  };
+  const draw = () => {
+    step += 1;
+    pen.fillStyle = `rgb(${COLORS.green.join(",")})`;
+    pen.fillRect(0, 0, width, height);
+    round("rgb(38, 51, 102)", 0.5, 1.04, 0.27, 0.4);
+    round("rgb(199, 153, 128)", 0.5, 0.38, 0.1, 0.236);
+    // Something has to move, or a browser sends fewer pictures.
+    round("rgb(60, 80, 140)", 0.45 + (step % 10) / 100, 0.85, 0.02, 0.03);
+  };
+  draw();
+  const [track] = canvas.captureStream(RATE).getVideoTracks();
+  const timer = setInterval(() => {
+    if (track.readyState === "live") return draw();
+    clearInterval(timer);
+    canvas.remove();
+  }, 1000 / RATE);
+  return { track };
 }
 
 /** Pictures that a video element shows in some time. */
@@ -830,6 +869,39 @@ const trial = {
     return { mean: all / count, longest, count };
   },
 
+  /** A camera whose room is covered: with `true`, or why not. What stops later is noted. */
+  async covers(name, blur) {
+    const person = find(name);
+    sits = true;
+    try {
+      const told = (why) => person.note("uncovered", why);
+      return await person.call.covered(true, blur, told);
+    } catch (error) {
+      return error?.name ?? String(error);
+    } finally {
+      sits = false;
+    }
+  },
+
+  /** Without the program that finds a person, as if it couldn't be loaded. */
+  async breaks_cover(broken) {
+    const file = broken ? "/engine/missing.wasm" : "/engine/cover.wasm";
+    document.querySelector("meta[name=cover-program]").content = file;
+  },
+
+  /** What somebody sees of it: how green the room is, at its brightest, and the face. */
+  async room_of(name, who) {
+    const video = find(name).pictures.get(`${who} camera`);
+    if (!video?.videoWidth) return null;
+    const pen = Object.assign(document.createElement("canvas"), { width: 64, height: 36 })
+      .getContext("2d", { willReadFrequently: true });
+    pen.drawImage(video, 0, 0, 64, 36);
+    const at = (x, y) => [...pen.getImageData(x, y, 1, 1).data.slice(0, 3)];
+    const green = ([r, g, b]) => g - Math.max(r, b);
+    const walls = [at(2, 2), at(61, 2), at(2, 25), at(61, 25), at(16, 8), at(48, 8)];
+    return { green: Math.max(...walls.map(green)), face: at(32, 14), wide: video.videoWidth };
+  },
+
   /** The next cameras are live and give no picture. */
   async blinds(count) {
     blind = count;
@@ -882,6 +954,7 @@ const trial = {
   async clear() {
     stuck = false;
     blind = 0;
+    sits = false;
     without = [];
     for (const { room, picture } of theirs.values()) {
       await room.disconnect();

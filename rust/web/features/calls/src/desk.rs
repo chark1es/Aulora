@@ -6,14 +6,14 @@ mod pictures;
 mod powers;
 mod views;
 mod writer;
-pub(crate) use devices::plain as constraints;
+pub(crate) use devices::{own_picture, plain as constraints};
 pub use {
     pictures::can_share,
     views::{Picture, Pictures, Size},
 };
 
 use crate::{
-    line::{Engine, Kit, Line, MakeWriter, Voices},
+    line::{Covers, Engine, Kit, Line, MakeWriter, Voices},
     rooms::{self, Seat},
 };
 use aulora_api::{
@@ -26,14 +26,15 @@ use aulora_api::{
 };
 use aulora_client_calls::{
     Effect as Step, Line as Number, Off, Service, Session, Target,
-    devices::Devices,
+    devices::{Devices, Uncovered},
     entry, granted, meeting_entry,
     moderate::Powers,
     network::{Network, Step as Saving},
     scribe::Scribing,
 };
 use aulora_web_call::{
-    Mine, Over, Page, Sound, Source, State, Status, Track as Heard, Trouble, Writer, decodes,
+    MakeCover, Mine, Over, Page, Sound, Source, State, Status, Track as Heard, Trouble, Writer,
+    decodes,
 };
 use aulora_web_client::{Link, StreamUpdate, Subscription, new_id};
 use aulora_web_shell::{Shell, pause};
@@ -113,6 +114,10 @@ pub struct Desk {
     fetched: StoredValue<bool>,
     /// They kept their voice out before it was here.
     kept_out: StoredValue<bool>,
+    covers: Covers,
+    coverer: StoredValue<Option<MakeCover>>,
+    /// Counts each time that the camera goes on or off, to know a late answer.
+    filming: StoredValue<u32>,
     session: StoredValue<Option<Session>, LocalStorage>,
     connections: StoredValue<Vec<Connection>, LocalStorage>,
     /// Which line the microphone was opened for.
@@ -121,8 +126,10 @@ pub struct Desk {
     pub devices: RwSignal<Devices>,
     /// The dialog for it.
     pub arranging: RwSignal<bool>,
-    /// Whether everybody may see this person's room is asked now.
+    /// The camera is off because the room behind this person isn't covered. It is asked
+    /// now what to do.
     pub unveiling: RwSignal<bool>,
+    pub uncovered: RwSignal<Uncovered>,
     /// The microphone is sent as it is, although something was to be done to it.
     pub unshaped: RwSignal<bool>,
     /// What is held to talk.
@@ -175,7 +182,7 @@ pub struct Desk {
     pub missing: RwSignal<bool>,
 }
 
-type Root = (Shell, Owner, Facts, Engine, Voices);
+type Root = (Shell, Owner, Facts, Engine, Voices, Covers);
 
 thread_local! {
     static ROOT: RefCell<Option<Root>> = const { RefCell::new(None) };
@@ -183,10 +190,10 @@ thread_local! {
 }
 
 /// Once, before anything is drawn. The rest begins when it is needed.
-pub fn begin(shell: Shell, facts: Facts, engine: Engine, voice: Voices) {
+pub fn begin(shell: Shell, facts: Facts, engine: Engine, voice: Voices, covers: Covers) {
     let owner = Owner::current().expect("a page that is being built");
     rooms::begin(facts);
-    ROOT.set(Some((shell, owner, facts, engine, voice)));
+    ROOT.set(Some((shell, owner, facts, engine, voice, covers)));
 }
 
 pub(crate) fn desk() -> Desk {
@@ -194,9 +201,9 @@ pub(crate) fn desk() -> Desk {
         return desk;
     }
     let root = ROOT.with_borrow(Clone::clone);
-    let (shell, owner, facts, engine, voice) = root.expect("begin ran first");
+    let (shell, owner, facts, engine, voice, covers) = root.expect("begin ran first");
     // The page owns it, and not the view that happens to be the first.
-    let desk = owner.with(|| Desk::new(shell, facts, engine, voice));
+    let desk = owner.with(|| Desk::new(shell, facts, engine, voice, covers));
     DESK.set(Some(desk));
     desk
 }
@@ -253,7 +260,7 @@ fn relays(relay: Option<&aulora_api::calls::Relay>) -> Array {
 }
 
 impl Desk {
-    fn new(shell: Shell, facts: Facts, engine: Engine, voice: Voices) -> Self {
+    fn new(shell: Shell, facts: Facts, engine: Engine, voice: Voices, covers: Covers) -> Self {
         let desk = Self {
             shell,
             facts,
@@ -263,12 +270,16 @@ impl Desk {
             maker: StoredValue::new(None),
             fetched: StoredValue::new(false),
             kept_out: StoredValue::new(false),
+            covers,
+            coverer: StoredValue::new(None),
+            filming: StoredValue::new(0),
             session: StoredValue::new_local(None),
             connections: StoredValue::new_local(vec![]),
             microphone: StoredValue::new(None),
             devices: RwSignal::new(devices::kept()),
             arranging: RwSignal::new(false),
             unveiling: RwSignal::new(false),
+            uncovered: RwSignal::new(Uncovered::Failed),
             unshaped: RwSignal::new(false),
             held: RwSignal::new(false),
             network: StoredValue::new(Network::default()),

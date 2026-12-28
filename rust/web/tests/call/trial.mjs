@@ -652,6 +652,53 @@ const scenarios = {
     equal("devices that are on", await tab.run("open_devices"), ["video"]);
   },
 
+  async "a room that is covered is never seen"(room) {
+    await room.enter(["a", "b"]);
+    const tab = room.seats.get("a");
+    await room.show("b", "a", "camera", 640, 360);
+    const seen = () => room.do("b", "room_of", room.id("a"));
+    // What isn't there covers nothing, and then the camera is off too.
+    await tab.run("breaks_cover", true);
+    equal("a camera without the program", await room.do("a", "covers", false), "Uncovered");
+    await devices(tab, []);
+    equal("what b sees then", await seen(), null);
+    await tab.run("breaks_cover", false);
+    // Safari on a CI machine may have no graphics to draw with.
+    const { agent } = tab.about;
+    const done = await room.do("a", "covers", false);
+    if (done !== true && agent.includes("Safari/") && !agent.includes("Chrome/")) {
+      equal("a camera that can't be covered", done, "Uncovered");
+      await devices(tab, []);
+      return "this browser can't cover it here, and the camera stays off";
+    }
+    equal("a camera with colours behind the person", done, true);
+    const began = Date.now();
+    // From the first picture on: the wall is green, and the colours that cover it aren't.
+    const covered = async () => {
+      const now = await seen();
+      return now === null || now.green < 25 || now;
+    };
+    await until("b sees a's face", async () => {
+      const [now, right] = [await seen(), await covered()];
+      if (right !== true) throw new Error(`b saw the room: ${JSON.stringify(right)}`);
+      const [r, g, b] = now?.face ?? [0, 0, 0];
+      return (r > 150 && r > g && g > b) || now;
+    });
+    const took = Date.now() - began;
+    await stays("the room stays covered", covered, 3_000);
+    equal("what stopped", (await room.do("a", "log")).filter((line) => line[1] === "uncovered"), []);
+    await room.call("a", "stop", "camera");
+    await devices(tab, []);
+    // Blurred, the wall is still green, and the face is still there.
+    equal("a camera that is blurred", await room.do("a", "covers", true), true);
+    await room.sees("b", "a", { color: null });
+    await devices(tab, ["video"]);
+    await room.call("a", "leave");
+    await room.state("a", "left");
+    await devices(tab, []);
+    return `seen after ${took} ms`;
+  },
+
   async "a device that is pulled out"(room) {
     await room.enter(["a", "b"]);
     await room.call("a", "microphone", true);

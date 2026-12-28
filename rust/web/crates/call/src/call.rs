@@ -8,7 +8,7 @@ use crate::{
     mail::{Event, Mail},
     peer,
     plan::{Over, State},
-    sending::Capture,
+    sending::{Camera, Capture, Covering, Filmed},
     signal::Source,
 };
 use aulora_api::calls::VideoCodec;
@@ -235,8 +235,11 @@ impl Call {
         let wish = self.wish(Source::Microphone);
         let options = MediaStreamConstraints::new();
         options.set_audio(constraints);
-        self.open(Source::Microphone, wish, &options, (0, 0, 0))
-            .await
+        let heard = Filmed {
+            track: opened(&options).await?,
+            shaper: None,
+        };
+        self.take(wish, heard, None, (0, 0, 0))
     }
 
     /// The same through a filter, or without it if this browser has none.
@@ -292,37 +295,47 @@ impl Call {
         self.mail.push(Event::Lower(lowered));
     }
 
-    /// The same for a camera. The size is the most that it will ever have.
+    /// The same for a camera. The size is the most that it will ever have. With
+    /// `covering`, nobody ever sees the room: if that fails, the camera is off, and the
+    /// error is called [`UNCOVERED`](crate::cover::UNCOVERED).
     pub async fn camera(
         &self,
         constraints: &JsValue,
         width: u32,
         height: u32,
         rate: u32,
+        covering: Option<Covering>,
     ) -> Result<bool, JsValue> {
         let wish = self.wish(Source::Camera);
         let options = MediaStreamConstraints::new();
         options.set_video(constraints);
-        self.open(Source::Camera, wish, &options, (width, height, rate))
-            .await
+        let camera = Camera { options, covering };
+        let filmed = camera.film().await?;
+        self.take(wish, filmed, Some(camera), (width, height, rate))
     }
 
-    async fn open(
+    /// Sends what a device gives, unless something else was wanted in the meantime.
+    fn take(
         &self,
-        source: Source,
         wish: u32,
-        options: &MediaStreamConstraints,
+        filmed: Filmed,
+        again: Option<Camera>,
         (width, height, rate): (u32, u32, u32),
     ) -> Result<bool, JsValue> {
+        let source = if again.is_some() {
+            Source::Camera
+        } else {
+            Source::Microphone
+        };
         let capture = Capture {
             source,
-            track: opened(options).await?,
+            track: filmed.track,
             width,
             height,
             rate,
             ours: true,
-            again: (source == Source::Camera).then(|| options.clone()),
-            shaper: None,
+            again,
+            shaper: filmed.shaper,
         };
         if !self.is_newest(source, wish) {
             capture.stop();

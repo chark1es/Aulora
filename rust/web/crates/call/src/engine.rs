@@ -1,6 +1,6 @@
 //! Does what the plan and the room say, one event after the other.
 use crate::{
-    call::{self, Mine, Page, Status, Track},
+    call::{Mine, Page, Status, Track},
     hearing::Hearing,
     js, layers,
     mail::{Event, Mail},
@@ -775,22 +775,23 @@ impl Engine {
             Some(Sight::Back) => Mine::On,
             Some(Sight::Blind) => Mine::Still,
             Some(Sight::Again) => {
-                if let Some((options, width, height, rate)) = sending.close().await {
+                if let Some((camera, width, height, rate)) = sending.close().await {
                     self.tickets += 1;
                     let ticket = self.tickets;
                     sending.awaits = Some(ticket);
                     let mail = Rc::clone(&self.mail);
                     spawn_local(async move {
-                        let track = call::opened(&options).await.ok();
-                        let capture = track.map(|track| Capture {
+                        // With the same background, or not at all.
+                        let filmed = camera.film().await.ok();
+                        let capture = filmed.map(|filmed| Capture {
                             source: Source::Camera,
-                            track,
+                            track: filmed.track,
                             width,
                             height,
                             rate,
                             ours: true,
-                            again: Some(options),
-                            shaper: None,
+                            again: Some(camera),
+                            shaper: filmed.shaper,
                         });
                         mail.push(Event::Again { ticket, capture });
                     });

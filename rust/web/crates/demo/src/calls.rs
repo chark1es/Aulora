@@ -1,11 +1,13 @@
 //! Calls over the fake server, with an engine that a test plays. The functions
 //! here are what the test calls in the page.
 use aulora_api::calls::VideoCodec;
+use aulora_client_calls::devices::Uncovered;
 use aulora_web_call::{
-    Clerk, Mine, Over, Page, Sound, Source, State, Status, Voice, Writer, codec_name,
+    Behind, Clerk, Covering, MakeCover, Mine, Over, Page, Sound, Source, State, Status, Told,
+    Voice, Writer, codec_name,
 };
 use aulora_web_calls::{
-    Engine, Facts, Filter, Kit, Line, MakeWriter, Opening, Powers, Room, Voices, everywhere,
+    Covers, Engine, Facts, Filter, Kit, Line, MakeWriter, Opening, Powers, Room, Voices, everywhere,
 };
 use aulora_web_shell::{Draw, Part, Shell, pause};
 use js_sys::{Array, Reflect};
@@ -35,6 +37,11 @@ thread_local! {
     static MISSING: Cell<bool> = const { Cell::new(false) };
     /// What becomes of the part for a voice.
     static VOICE_IS: RefCell<String> = const { RefCell::new(String::new()) };
+    /// What becomes of the part that covers a room, what it was asked to put there, and who
+    /// hears if it stops.
+    static COVER_IS: RefCell<String> = const { RefCell::new(String::new()) };
+    static COVERS: RefCell<Vec<Value>> = const { RefCell::new(vec![]) };
+    static TOLD: RefCell<Option<Told>> = const { RefCell::new(None) };
     /// What the reader may do about others.
     static MODERATES: Cell<Powers> = const { Cell::new(Powers { silences: false, removes: false }) };
     /// Whether the workspace wants calls.
@@ -96,8 +103,19 @@ impl Line for Fake {
         }
         answer(MICROPHONE.with_borrow(Clone::clone))
     }
-    fn camera(&self, _: JsValue, width: u32, height: u32, _: u32) -> Opening {
-        self.note(json!(["camera", width, height]));
+    fn camera(
+        &self,
+        _: JsValue,
+        covering: Option<Covering>,
+        (width, height, _): (u32, u32, u32),
+    ) -> Opening {
+        let covered = if covering.is_some() {
+            "covered"
+        } else {
+            "camera"
+        };
+        self.note(json!([covered, width, height]));
+        // What it covers with is asked only for a real camera.
         answer(PICTURE.with_borrow(Clone::clone))
     }
     fn lower(&self, lowered: bool) {
@@ -192,6 +210,27 @@ const VOICE: Voices = || {
         VOICE_IS.with_borrow(|is| is.is_empty()).then_some(make)
     })
 };
+/// Notes what is put behind the person. The rest is tried with the engine's own trial.
+fn cover(behind: Behind, told: Told) -> Covering {
+    let what = match behind {
+        Behind::Blur { strong } => json!(["blur", strong]),
+        Behind::Colors(colors) => json!(["colors", colors]),
+        Behind::Picture(address) => json!(["picture", address.len()]),
+    };
+    COVERS.with_borrow_mut(|covers| covers.push(what));
+    TOLD.set(Some(told));
+    Rc::new(|_| Box::pin(async { Err(JsValue::UNDEFINED) }))
+}
+
+const COVER: Covers = || {
+    Box::pin(async {
+        while COVER_IS.with_borrow(|is| is == "on its way") {
+            pause(Duration::from_millis(20)).await;
+        }
+        let make: MakeCover = cover;
+        COVER_IS.with_borrow(|is| is.is_empty()).then_some(make)
+    })
+};
 const ENGINE: Engine = || Box::pin(async { (!MISSING.get()).then_some(KIT) });
 const EVERYWHERE: Part = || {
     Box::pin(async {
@@ -258,7 +297,7 @@ pub fn begin(shell: Shell) {
         reads: || true,
         text: |id| view! { <p>{format!("What is said in {id}")}</p> }.into_any(),
     };
-    aulora_web_calls::begin(shell, facts, ENGINE, VOICE);
+    aulora_web_calls::begin(shell, facts, ENGINE, VOICE, COVER);
 }
 
 pub fn above(shell: Shell) -> AnyView {
@@ -303,6 +342,26 @@ pub fn calls_switched(on: bool) {
 #[wasm_bindgen]
 pub fn voice_is(what: String) {
     VOICE_IS.set(what);
+}
+
+/// The same for the part that covers a room.
+#[wasm_bindgen]
+pub fn cover_is(what: String) {
+    COVER_IS.set(what);
+}
+
+/// What was put behind the person so far, as JSON.
+#[wasm_bindgen]
+pub fn covered_with() -> String {
+    COVERS.with_borrow(|covers| json!(covers).to_string())
+}
+
+/// The computer can't keep up any more.
+#[wasm_bindgen]
+pub fn cover_is_slow() {
+    if let Some(told) = TOLD.with_borrow(Clone::clone) {
+        told(Uncovered::Slow);
+    }
 }
 
 /// What the reader may do about others from now on. Call it before the page is loaded or

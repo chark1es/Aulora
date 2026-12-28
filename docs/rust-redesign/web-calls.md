@@ -161,8 +161,8 @@ turned on.
 | 2 | V10 | Input gain, levels, noise gate, push-to-talk | An audio worklet of our own | M | No |
 | 3 | V15 | Picture in picture: a document where the browser has it, else a drawn video | A second window with the stage's styles, and a canvas for Safari and Firefox | M | No |
 | 4 | V11 | Enhanced noise suppression, RNNoise in 1.x | The worklet of 2, and a small network in plain Rust, about 100 kB. Its crate and weights go into the license inventory | M | **No runtime,** but it has learned weights. I read Q1 as allowing it. Please confirm |
-| 5 | V13 | Built-in and own backgrounds, blur: the drawing, the settings, the pictures | A canvas between camera and `Call.send`, tested with a made-up mask | M | No |
-| 6 | V13 | Finding the person in the picture | A segmentation model and what runs it. 1.x uses MediaPipe and a model of 250 kB | L | **Q1** |
+| 5 | V13 | Built-in and own backgrounds, blur: the drawing, the settings, the pictures | A thread beside the page with WebGL, tried with a drawn person before a green wall | M | No |
+| 6 | V13 | Finding the person in the picture | The model of 1.x, 250 kB, worked out by plain Rust in `rust/crates/person` | L | **No runtime,** decided on 28 December 2026 |
 | 7 | V12 | Voice isolation (Hush), with consent, download, cache and deletion | A model of 8.6 MB, a runtime of 6 MB and the worklet of 2 | L | **Q8, and then Q1** |
 
 **V10 is built** (28 December 2026). What differs from the table, and from 1.x:
@@ -178,11 +178,21 @@ turned on.
 - A device that isn't connected gives way to the system's own, and the dialog shows that.
 - The space bar talks only where it means nothing else. In 1.x it also took it from buttons, so nobody could press
   one with it. There is a button to hold as well, for phones and for whoever can't hold a key.
-- **Whoever hid their background in 1.x** is asked before the camera goes on for the first time, because 2.0 can't
-  hide it yet. For them it never goes on by itself, also after a yes. The choice of 1.x stays, and the yes is beside
-  it as `backgroundShown`, as on the desktop.
 - **Still missing:** making the others louder than they are. 1.x went to 200 %, by playing them through Web Audio.
   Here a browser's own player plays them, and it ends at 100 %.
+
+**V13 is written** (28 December 2026). What differs from 1.x:
+
+- **The camera's own picture never leaves the page.** What covers it hands out finished pictures only. Until the person
+  is found for the first time, all of a picture is covered; 1.x showed the room for that moment.
+- **If it can't run, or can't keep up, the camera goes off,** and its owner reads why. They can turn it on again and
+  show their room, which is their choice from then on. 1.x sent the plain camera when it couldn't start.
+- **It isn't on the page's own thread.** Chromium gives it a stream of pictures, which goes on while the page is
+  hidden. In Safari and Firefox the page takes a picture 30 times a second, and a browser may slow that down while
+  nobody sees the page.
+- **The choices and the own picture** stay where 1.x kept them. Somebody who agreed to show their room while 2.0 had no
+  backgrounds is covered again.
+- **Guests have none,** because their page has no settings.
 
 **V08 is built.** The sizes and rates are those of 1.x, under its names. It begins with 15 pictures a second and not
 with 60, because the numbers of the trial are for text. Above 15, movement counts for more than sharp letters.

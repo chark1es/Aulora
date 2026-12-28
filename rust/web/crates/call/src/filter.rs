@@ -19,7 +19,7 @@ use web_sys::{
 const LOOKS: u32 = 20;
 const LOOK: i32 = 50;
 
-async fn rest(milliseconds: i32) {
+pub async fn rest(milliseconds: i32) {
     let waits = Promise::new(&mut |done, _| {
         if let Some(window) = web_sys::window() {
             let _ =

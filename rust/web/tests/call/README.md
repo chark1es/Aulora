@@ -24,5 +24,6 @@ out grants and breaks things on demand. It runs only in CI, in
   one that arrived is.
 - **One address for LiveKit.** With several, it keeps one by chance at each start, and a relay may then drop its
   packets. `livekit.yaml` says more.
+- **A covered room** is a drawn person before a green wall. From the first picture on, nobody may see green.
 - **Finding a person in a picture** is timed at the start of the jobs with one browser, with SIMD and without. It
   decides nothing. The masks themselves are held to MediaPipe's in `rust/crates/person`.

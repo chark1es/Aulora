@@ -1,5 +1,6 @@
 //! What we send ourselves.
 use crate::{
+    call::opened,
     js, layers,
     mail::{Event, Mail},
     peer::{Peer, prefer},
@@ -10,7 +11,7 @@ use crate::{
 use aulora_api::calls::VideoCodec;
 use aulora_client_calls::devices::Filter;
 use js_sys::{Array, Map};
-use std::rc::Rc;
+use std::{pin::Pin, rc::Rc};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure, prelude::wasm_bindgen};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{
@@ -31,10 +32,44 @@ extern "C" {
 
 /// Makes the track that is sent from the one that a device gives.
 pub trait Shaper {
+    /// Once this goes, it is off.
     fn source(&self) -> &MediaStreamTrack;
     /// Whether it does everything that was asked for.
-    fn is_whole(&self) -> bool;
-    fn set(&self, filter: Filter);
+    fn is_whole(&self) -> bool {
+        true
+    }
+    fn set(&self, _filter: Filter) {}
+}
+
+/// A camera's picture as it is sent.
+pub struct Filmed {
+    pub track: MediaStreamTrack,
+    pub shaper: Option<Box<dyn Shaper>>,
+}
+
+type Filming = Pin<Box<dyn Future<Output = Result<Filmed, JsValue>>>>;
+/// Takes the camera's own track, and is the only one that has it from then on. If it fails,
+/// the camera is off, and nothing was sent.
+pub type Covering = Rc<dyn Fn(MediaStreamTrack) -> Filming>;
+
+/// How a camera is opened, and what is done before anybody sees it.
+#[derive(Clone)]
+pub struct Camera {
+    pub options: MediaStreamConstraints,
+    pub covering: Option<Covering>,
+}
+
+impl Camera {
+    pub async fn film(&self) -> Result<Filmed, JsValue> {
+        let track = opened(&self.options).await?;
+        match &self.covering {
+            Some(covering) => covering(track).await,
+            None => Ok(Filmed {
+                track,
+                shaper: None,
+            }),
+        }
+    }
 }
 
 /// A track that is to be sent.
@@ -48,7 +83,7 @@ pub struct Capture {
     /// We opened the device, so we also close it.
     pub ours: bool,
     /// How to open it again.
-    pub again: Option<MediaStreamConstraints>,
+    pub again: Option<Camera>,
     pub shaper: Option<Box<dyn Shaper>>,
 }
 
@@ -299,7 +334,7 @@ impl Sending {
     }
 
     /// Closes the device to open it again. Returns how, and what it was for.
-    pub async fn close(&mut self) -> Option<(MediaStreamConstraints, u32, u32, u32)> {
+    pub async fn close(&mut self) -> Option<(Camera, u32, u32, u32)> {
         let old = self.capture.as_ref()?;
         let how = (old.again.clone()?, old.width, old.height, old.rate);
         self.stop().await;

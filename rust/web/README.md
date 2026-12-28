@@ -273,6 +273,8 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Guest page, later: the call | 90 kB (now 85 kB, with the way of a voice to transcripts) |
 | Fonts | 120 kB (now 118 kB) |
 | When chosen: the noise network | 160 kB (not measured yet) |
+| When chosen: what finds a person | 220 kB (not measured yet) |
+| When chosen: what covers a room | 12 kB (not measured yet) |
 | Later: signing in | 30 kB (now 27 kB) |
 | Later: people and invites | 37 kB (now 35 kB) |
 | Later: settings, with groups and other servers | 48 kB (now 46 kB) |
@@ -436,6 +438,7 @@ something newer was stored: see [`journal.rs`](crates/storage/src/journal.rs).
 | [`crates/storage`](crates/storage/src/lib.rs) | Runs [`aulora-storage`](../crates/storage/README.md) over IndexedDB, with one Web Lock for each account |
 | [`crates/theme`](crates/theme/src/lib.rs) | Ember Loam as CSS, from `aulora-tokens`. One sheet for all features, so a class stands under the heading of one of them, which a test checks |
 | [`crates/quiet`](crates/quiet/src/lib.rs) | RNNoise for microphones, with its [licence](crates/quiet/licenses/RNNOISE.txt). It runs beside the page |
+| [`crates/cover`](crates/cover/src/lib.rs) | Finds the person in front of a camera, by [`crates/person`](../crates/person/README.md). It runs beside the page too, in [`cover.js`](crates/call/src/cover.js) |
 | [`crates/ui`](crates/ui/src/lib.rs) | The components, with the [timeline](crates/ui/src/rows.rs) |
 | [`crates/bundle`](crates/bundle/src/main.rs) | Assembles the pages, the service worker and `headers.json`, which says what a server sends with each file |
 | [`crates/fake`](crates/fake/src/main.rs), [`crates/harness`](crates/harness/src/lib.rs), [`crates/demo`](crates/demo/src/lib.rs) | For browser tests only |

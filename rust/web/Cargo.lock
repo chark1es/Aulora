@@ -550,6 +550,7 @@ name = "aulora-web-demo"
 version = "2.0.0"
 dependencies = [
  "aulora-api",
+ "aulora-client-calls",
  "aulora-storage",
  "aulora-web-call",
  "aulora-web-calls",

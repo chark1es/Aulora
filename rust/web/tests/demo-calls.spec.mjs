@@ -92,7 +92,7 @@ class Calls {
   /** Of that, what is about the camera and the screen. */
   async pictures(line = 0) {
     const about = (await this.heard())[line] ?? [];
-    return about.filter(([what]) => ["camera", "share", "stop"].includes(what));
+    return about.filter(([what]) => ["camera", "covered", "share", "stop"].includes(what));
   }
 
   /** The size in which a picture was last asked for, or nothing. */
@@ -1211,59 +1211,113 @@ test("a browser without small windows offers none", async ({ page, server, rust 
   await expect(button(page, "Small window")).toHaveCount(0);
 });
 
-test("whoever hid their room in 1.x is asked before anybody sees it", async ({
+/** What was put behind this person so far. */
+const behind = async (rust) => JSON.parse(await rust("covered_with"));
+
+test("a room that was hidden in 1.x is covered from the first picture", async ({
   page,
   server,
   rust,
 }) => {
   await equipped(page, { backgroundEffect: "blur", joinWithCamera: true });
   const calls = await arrive(page, server, rust);
-  // It doesn't go on by itself, not even in a video call.
+  await rust("cover_is", "on its way");
+  // In a video call the camera goes on by itself, once it can be covered.
   await join(page, calls, 0, { kind: "video" });
   const camera = button(page, "Camera");
+  await expect(button(bar(page), "Mute")).toBeVisible();
+  expect(await calls.pictures()).toEqual([]);
+  await rust("cover_is", "");
+  await expect(camera).toHaveAttribute("aria-pressed", "true");
+  expect(await calls.pictures()).toEqual([["covered", 1280, 720]]);
+  expect(await behind(rust)).toEqual([["blur", true]]);
+
+  // It is off at once if the computer can't keep up, and its owner reads why.
+  await rust("cover_is_slow");
   await expect(camera).toHaveAttribute("aria-pressed", "false");
-  await camera.click();
-  const question = page.getByRole("dialog", { name: "Show your room?" });
-  await expect(question).toContainText(
-    "This version can’t hide your background yet, so everyone would see your room. The camera is off.",
-  );
+  expect((await calls.pictures()).at(-1)).toEqual(["stop", "camera"]);
+  const question = page.getByRole("dialog", { name: "Your camera is off" });
+  await expect(question).toContainText("This computer isn’t fast enough to cover your background.");
   await button(question, "Leave it off").click();
   await expect(question).toHaveCount(0);
   await expect(camera).toHaveAttribute("aria-pressed", "false");
-  expect(await calls.pictures()).toEqual([]);
-  // Closing the question isn't a yes either.
-  await camera.click();
-  await expect(question).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(question).toHaveCount(0);
-  expect(await calls.pictures()).toEqual([]);
+  const before = await calls.pictures();
+  expect(before.some(([what]) => what === "camera")).toBe(false);
 
-  await camera.click();
-  await button(question, "Turn on the camera anyway").click();
-  await expect(camera).toHaveAttribute("aria-pressed", "true");
-  expect(await calls.pictures()).toEqual([["camera", 1280, 720]]);
-  // The choice of 1.x is still there, and the question isn't asked twice.
-  expect(await chosen(page)).toMatchObject({ backgroundEffect: "blur", backgroundShown: true });
-  await camera.click();
-  await expect(camera).toHaveAttribute("aria-pressed", "false");
+  // Only whoever says so shows their room, and it is their choice from then on.
   await camera.click();
   await expect(camera).toHaveAttribute("aria-pressed", "true");
-  await expect(question).toHaveCount(0);
+  await rust("cover_is_slow");
+  await button(question, "Turn it on and show my room").click();
+  await expect(camera).toHaveAttribute("aria-pressed", "true");
+  expect((await calls.pictures()).at(-1)).toEqual(["camera", 1280, 720]);
+  expect(await chosen(page)).toMatchObject({ backgroundEffect: "none" });
 });
 
-test("after a yes the camera of a hidden room still waits for a click", async ({
+test("a cover that can't be loaded leaves the camera off", async ({ page, server, rust }) => {
+  await equipped(page, { backgroundEffect: "image", backgroundImage: "sand" });
+  const calls = await arrive(page, server, rust);
+  await join(page, calls);
+  await rust("cover_is", "missing");
+  const camera = button(page, "Camera");
+  await camera.click();
+  const question = page.getByRole("dialog", { name: "Your camera is off" });
+  await expect(question).toContainText("Your background can’t be covered right now.");
+  await page.keyboard.press("Escape");
+  await expect(question).toHaveCount(0);
+  await expect(camera).toHaveAttribute("aria-pressed", "false");
+  expect((await calls.pictures()).filter(([what]) => what !== "stop")).toEqual([]);
+  // The next click asks for it again.
+  await rust("cover_is", "");
+  await camera.click();
+  await expect(camera).toHaveAttribute("aria-pressed", "true");
+  expect(await behind(rust)).toEqual([["colors", ["#fef3c7", "#fdba74", "#fb7185"]]]);
+});
+
+test("a background is chosen in a call, and also a picture of one's own", async ({
   page,
   server,
   rust,
 }) => {
-  await equipped(page, { backgroundEffect: "image", backgroundShown: true });
   const calls = await arrive(page, server, rust);
-  await join(page, calls, 0, { kind: "video" });
+  await join(page, calls);
   const camera = button(page, "Camera");
-  await expect(camera).toHaveAttribute("aria-pressed", "false");
-  expect(await calls.pictures()).toEqual([]);
   await camera.click();
   await expect(camera).toHaveAttribute("aria-pressed", "true");
+  await button(bar(page), "Devices").click();
+  const dialog = page.getByRole("dialog", { name: "Sound and camera" });
+  const background = dialog.getByRole("combobox", { name: "Background" });
+  await expect(background).toHaveValue("room");
+  await rust("cover_is", "on its way");
+  await background.selectOption("Dusk");
+  // The room is gone at once, and not only when the other is here.
+  await expect.poll(async () => (await calls.pictures()).at(-1)).toEqual(["stop", "camera"]);
+  await rust("cover_is", "");
+  await expect.poll(async () => (await calls.pictures()).at(-1)).toEqual(["covered", 1280, 720]);
+  expect(await chosen(page)).toMatchObject({ backgroundEffect: "image", backgroundImage: "dusk" });
+
+  // One pixel in red.
+  const picture = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==",
+    "base64",
+  );
+  const field = dialog.getByLabel("Use a picture of mine");
+  await field.setInputFiles({ name: "mine.png", mimeType: "image/png", buffer: picture });
+  await expect(background).toHaveValue("custom");
+  await expect.poll(async () => (await behind(rust)).at(-1)?.[0]).toBe("picture");
+  const kept = () => page.evaluate(() => localStorage.getItem("aulora.voiceBackdrop.v1"));
+  expect(await kept()).toMatch(/^data:image\/jpeg;base64,/);
+  await field.setInputFiles({ name: "no.png", mimeType: "image/png", buffer: Buffer.from("no") });
+  await expect(dialog.getByText("This browser can't read that picture.")).toBeVisible();
+  await expect(background).toHaveValue("custom");
+
+  // Without the picture the room is still covered.
+  await button(dialog, "Forget my picture").click();
+  await expect(background).toHaveValue("strong");
+  await expect.poll(async () => (await behind(rust)).at(-1)).toEqual(["blur", true]);
+  expect(await kept()).toBeNull();
+  await background.selectOption("My room, as it is");
+  await expect.poll(async () => (await calls.pictures()).at(-1)).toEqual(["camera", 1280, 720]);
 });
 
 test("the network takes hiss away and leaves a voice, in this browser", async ({ page }) => {
