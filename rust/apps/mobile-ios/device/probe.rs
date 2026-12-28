@@ -1,4 +1,4 @@
-//! The smallest app that uses the real keychain code. It shows whether an app that is only
+//! The smallest app that uses the real keychain code. It shows that an app which is only
 //! signed ad hoc has a keychain in the simulator, and gives the checks a window to look at.
 //! See `prove.sh`.
 

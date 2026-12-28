@@ -9,6 +9,8 @@ UIKit, no network and no files, so all of it runs in host tests. The desktop has
 | [`enter`](src/enter.rs) | The steps of adding a workspace, and what their buttons mean |
 | [`view`](src/view.rs) | What a screen is made of: a form with fields and buttons, or a list with rows |
 | [`panes`](src/panes.rs) | What is open in every workspace |
+| [`chat`](src/chat.rs) | A channel, a conversation or a thread: its rows, its field, and what someone can do with a message |
+| [`stores`](src/stores.rs) | Runs each account's store in a thread of its own |
 
 An app tells the client what happened, carries out what it returns, and draws what is open:
 
@@ -17,7 +19,32 @@ An app tells the client what happened, carries out what it returns, and draws wh
 | Drawing | `view()`, the screen on top | `open()`, all of them. A swipe back shows the one below while it lasts |
 | Going back | `back()` closes the top one. If it returns false, the app is left | UIKit does it by itself, and `settle()` says how many screens are left |
 
+`place()` says where someone is, by addresses and IDs, and `resume()` takes that at the next start.
+
 `view()` is always the one on top in `open()`. Every test checks that each time it looks.
+
+## Conversations
+
+`Shape::room` says that a screen shows messages. Then `rows` is empty, and an app draws these instead:
+
+| Call | What it is for |
+| --- | --- |
+| `board(room, now)` | The rows by ID, with something that differs when a row does, who is typing, and the field |
+| `said(room, at)` | One row, when the list asks for it |
+| `write(room, text, now)` | The field has this text now. `Field::fill` is only there when it needs another one, so that a keyboard that is composing is left alone |
+| `send`, `cancel` | The button beside the field, and the one that gives up a reply or an edit |
+| `look(room, last, now)` | The last row whose end is in view. It decides what counts as read. Also call it when `wants_look` says so |
+| `near_start`, `near_end` | Someone is near an end of the list, and `has_older` or `has_newer` is true |
+| `leave_reading`, `reading` | Where someone was in the list |
+| `Action::Message` | A tap on a row, with `Does::Choose`, and everything in the list that opens then |
+
+After each call that returns something to do, an app also takes:
+
+- `errands()`, for `Stores::carry_out`. What `Stores::events` returns goes to `stored`. Neither waits for a disk.
+- `wake()`, the time to call `tick`. It is another one after every call.
+- `hints()`, after drawing: what to read out, to copy, or to bring into view.
+
+The search isn't described here yet. `aulora-conversation` has it.
 
 Texts say “this phone”. An app passes in only what it says about a certificate whose issuer the phone doesn't
 know, because that names the system's settings.

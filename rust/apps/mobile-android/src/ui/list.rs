@@ -163,7 +163,14 @@ impl Screen for Rows {
         };
         let palette = host.style.palette;
         let texts = env.new_cast_local_ref::<ViewGroup>(row)?;
-        put(env, &texts, 0, &content.title)?;
+        // A dot for new messages, and a number if someone meant this person.
+        let waits = content.badge.as_ref();
+        let waits = waits.map(|badge| badge.count.as_deref().unwrap_or("•"));
+        let title = match waits {
+            Some(waits) => format!("{}  {waits}", content.title),
+            None => content.title.clone(),
+        };
+        put(env, &texts, 0, &title)?;
         put(env, &texts, 1, &content.detail)?;
         let detail = texts.get_child_at(env, 1)?;
         show_if(env, &detail, !content.detail.is_empty())?;

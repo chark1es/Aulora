@@ -1,19 +1,42 @@
 # Aulora for iOS
 
-The app for 2.0 is planned in [ios-client.md](../../../docs/rust-redesign/ios-client.md). What it stands on is
-here and in [`aulora-ui-uikit`](../../crates/ui-uikit/README.md):
+The app for 2.0, by the plan in [ios-client.md](../../../docs/rust-redesign/ios-client.md). It adds a workspace
+by its address, signs in, and shows workspaces, channels and signed-in devices. It has no conversations yet.
+
+[`aulora-screens`](../../crates/screens/README.md) decides what is shown and what a tap means, for Android too.
+What is here draws that and carries it out, on the foundation of
+[`aulora-ui-uikit`](../../crates/ui-uikit/README.md):
 
 | File | Job |
 | --- | --- |
+| [`app.rs`](src/app.rs) | Runs the client on the main thread, and carries out what it wants. It outlives the window |
+| [`scene.rs`](src/scene.rs) | What iOS reports about the window, and which stacks and screens are in it |
+| [`screen.rs`](src/screen.rs) | When a screen is still the same one, and the buttons in the bar |
+| [`form.rs`](src/form.rs), [`list.rs`](src/list.rs) | The two kinds of screen |
+| [`visit.rs`](src/visit.rs) | The system's sheet for signing in with a provider |
+| [`network.rs`](src/network.rs) | Hears at once when the network comes, goes or changes |
 | [`vault.rs`](src/vault.rs) | The sign-ins, and why nobody is signed in who installs the app again |
 | [`keychain.rs`](src/keychain.rs) | The one keychain item that it uses. It stays on this phone |
 | [`trust.rs`](src/trust.rs) | iOS judges every server's certificate, also with an authority that somebody installed |
 
-Nothing uses them yet. What opens today is the demo that the rest of this page is about.
+Each account has a stack of its own. The list of workspaces is another one, and so is adding a workspace,
+which lies on everything. UIKit goes back by itself, and the client hears how many screens are left. While a
+screen slides, nothing is put on its stack. The app looks again when the slide is over.
+
+A field belongs to whoever types. While a form is open, the app changes the words around the fields and the
+buttons, and never a field. Text goes to the client only with a tap, or when the app is put away, and the
+client keeps no password.
+
+Where someone is goes to a small file each time it changes, by addresses and IDs. The next start opens the same
+screens again.
+
+The checks in [`device`](device/lib.rs) look at an app from outside, in Apple's test runner.
+[`prove.sh`](device/prove.sh) runs them on simulators, with the iOS versions that it is given.
 
 # The demo
 
-The first piece of the Rust iOS app: a conversation list and a chat, in native
+It stays until the app itself shows conversations, because its checks for typing are worth keeping. Open it
+with `AULORA_DEMO=1 ./simulator.sh`. It is a conversation list and a chat, in native
 UIKit through [objc2](https://docs.rs/objc2). It runs offline on the sample
 conversations in [`aulora-chat`](../../crates/chat/src/lib.rs). There is no account or network,
 and messages you send reach nobody. Drafts, pending replies, recent sent messages and
@@ -76,13 +99,13 @@ On other systems the binary only prints a pointer to this file, which keeps
 
 | File | Job |
 | --- | --- |
-| `src/app.rs` | App and scene delegates, the window, and the one shared `Chat` |
-| `src/session.rs` | Restoring the saved session at launch, and saving it in the background |
-| `src/directory.rs` | The conversation list, its previews and search, and closing a chat once back finishes |
-| `src/chat.rs` | Messages, replies, moving between matches, the composer, sending and drafts |
-| `src/copy.rs` | A message's long-press menu and VoiceOver actions, and copying |
-| `src/edit.rs` | The sheet that edits a message you sent |
-| `src/header.rs` | Each screen's title and its "Offline" cue |
+| `demo/app.rs` | App and scene delegates, the window, and the one shared `Chat` |
+| `demo/session.rs` | Restoring the saved session at launch, and saving it in the background |
+| `demo/directory.rs` | The conversation list, its previews and search, and closing a chat once back finishes |
+| `demo/chat.rs` | Messages, replies, moving between matches, the composer, sending and drafts |
+| `demo/copy.rs` | A message's long-press menu and VoiceOver actions, and copying |
+| `demo/edit.rs` | The sheet that edits a message you sent |
+| `demo/header.rs` | Each screen's title and its "Offline" cue |
 | [`ui-uikit/src/theme.rs`](../../crates/ui-uikit/src/theme.rs) | Light and dark Ember Loam colors, and Dynamic Type text |
 
 - **Drafts** are saved on every committed edit and again before going back.

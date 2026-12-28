@@ -362,6 +362,24 @@ fn only_what_someone_sees_counts_as_read() {
 }
 
 #[test]
+fn an_open_channel_is_open_again_in_the_next_run() {
+    let mut phone = Phone::with(vec![message(1, "theo")]);
+    phone.does("m1", Does::Choose);
+    let text = serde_json::to_string(&phone.client.place()).unwrap();
+    let (mut client, _) = Client::new(Device::default(), chance(), AUTHORITY);
+    client.resume(serde_json::from_str::<Option<_>>(&text).unwrap().unwrap());
+    let saved = Saved {
+        accounts: vec![kept("mira")],
+        visit: None,
+    };
+    client.handle(Event::Recalled(Ok(saved)), NOW);
+    let account = client.accounts.all()[0].number;
+    // The list of what to do with a message isn't.
+    let room = view(&mut client).shape.room.unwrap();
+    assert_eq!((room.account, room.channel), (account, id("general")));
+}
+
+#[test]
 fn words_for_a_conversation_that_is_gone_can_be_copied() {
     let mut phone = Phone::with(vec![message(1, "theo")]);
     phone.write("a thought");

@@ -340,8 +340,8 @@ fn is_over(reply: &Reply) -> bool {
 /// Source the system's own source, which TLS uses too.
 fn chance() -> Chance {
     fn fill(bytes: &mut [u8]) -> bool {
-        let provider = rustls::crypto::ring::default_provider();
-        provider.secure_random.fill(bytes).is_ok()
+        let tls = rustls::ClientConfig::builder();
+        tls.crypto_provider().secure_random.fill(bytes).is_ok()
     }
     Chance {
         unit: || {

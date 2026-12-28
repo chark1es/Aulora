@@ -2,7 +2,8 @@
 
 `aulora-ui-uikit` is what the iPhone app's screens stand on: how Rust and UIKit own each other's objects,
 the stacks of screens, text, and what the app remembers of where someone was. It has no network and no
-account. What the screens show comes from [`aulora-screens`](../screens/README.md). The plan for the app is [ios-client.md](../../../docs/rust-redesign/ios-client.md).
+account. What the screens show comes from [`aulora-screens`](../screens/README.md). The plan for the app is
+[ios-client.md](../../../docs/rust-redesign/ios-client.md).
 
 | Module | What it does | Runs in host tests |
 | --- | --- | --- |

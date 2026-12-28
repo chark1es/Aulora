@@ -5,11 +5,15 @@ use aulora_tokens::{Color, Palette, Scheme};
 use block2::RcBlock;
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
-use objc2_foundation::{NSInteger, NSString};
+use objc2::runtime::AnyObject;
+use objc2_foundation::{
+    NSAttributedStringKey, NSDictionary, NSInteger, NSMutableDictionary, NSString, ns_string,
+};
 use objc2_ui_kit::{
-    UIColor, UIContentSizeCategoryAdjusting, UIFont, UIFontTextStyle, UILabel,
-    UIListContentTextProperties, UINavigationBar, UINavigationBarAppearance, UITraitCollection,
-    UIUserInterfaceStyle,
+    NSFontAttributeName, UIButtonConfiguration, UIColor, UIContentSizeCategoryAdjusting,
+    UIContentSizeCategoryLarge, UIFont, UIFontMetrics, UIFontTextStyle, UIFontTextStyleHeadline,
+    UILabel, UIListContentTextProperties, UINavigationBar, UINavigationBarAppearance,
+    UITraitCollection, UIUserInterfaceStyle,
 };
 
 /// Picks one color role, such as `|p| p.text`.
@@ -40,11 +44,62 @@ fn fixed(Color(rgb): Color) -> Retained<UIColor> {
     UIColor::colorWithRed_green_blue_alpha(channel(16), channel(8), channel(0), 1.)
 }
 
+/// The app's font for a text style. It grows with the person's text size, as the system's own
+/// would. The app has the files, and Info.plist names them.
+pub fn font(style: &UIFontTextStyle) -> Retained<UIFont> {
+    // SAFETY: constants on every iOS.
+    let (headline, large) = unsafe { (UIFontTextStyleHeadline, UIContentSizeCategoryLarge) };
+    let name = if style == headline {
+        ns_string!("DMSans-SemiBold")
+    } else {
+        ns_string!("DMSans-Regular")
+    };
+    // The size that the metrics expect is the one at the standard text size.
+    let standard = UITraitCollection::traitCollectionWithPreferredContentSizeCategory(large);
+    let system =
+        UIFont::preferredFontForTextStyle_compatibleWithTraitCollection(style, Some(&standard));
+    // SAFETY: takes nothing.
+    let size = unsafe { system.pointSize() };
+    match UIFont::fontWithName_size(name, size) {
+        Some(font) => UIFontMetrics::metricsForTextStyle(style).scaledFontForFont(&font),
+        // Without the files. Text in another font is better than none.
+        None => UIFont::preferredFontForTextStyle(style),
+    }
+}
+
+/// What text looks like, by the names of the attributes.
+type Attributes = NSDictionary<NSAttributedStringKey, AnyObject>;
+
+/// Gives a button's title the app's font. UIKit asks again for each text size.
+pub fn letter(look: &UIButtonConfiguration) {
+    let letter = RcBlock::new(|old: NonNull<Attributes>| {
+        // SAFETY: valid attributes for the whole call.
+        let new = NSMutableDictionary::dictionaryWithDictionary(unsafe { old.as_ref() });
+        // SAFETY: constants on every iOS.
+        let (key, headline) = unsafe { (NSFontAttributeName, UIFontTextStyleHeadline) };
+        new.insert(key, &font(headline));
+        let new = Retained::autorelease_ptr(Retained::into_super(new));
+        NonNull::new(new).expect("a retained dictionary is never null")
+    });
+    // SAFETY: a valid block, which UIKit copies. It returns autoreleased attributes.
+    unsafe { look.setTitleTextAttributesTransformer(RcBlock::as_ptr(&letter)) };
+}
+
 /// The Ember Loam bar, over content that scrolls and at its end.
 pub fn paint(bar: &UINavigationBar, mtm: MainThreadMarker) {
     let appearance = UINavigationBarAppearance::new(mtm);
     appearance.configureWithOpaqueBackground();
     appearance.setBackgroundColor(Some(&color(|p| p.rail)));
+    // The bar's height is fixed, so its title keeps its size, as the system's does. A long
+    // press shows it larger.
+    if let Some(font) = UIFont::fontWithName_size(ns_string!("SpaceGrotesk-SemiBold"), 17.) {
+        let font: &AnyObject = &font;
+        // SAFETY: a constant on every iOS, with the kind of value that it expects.
+        unsafe {
+            let title = NSDictionary::from_slices(&[NSFontAttributeName], &[font]);
+            appearance.setTitleTextAttributes(&title);
+        }
+    }
     bar.setStandardAppearance(&appearance);
     bar.setCompactAppearance(Some(&appearance));
     bar.setScrollEdgeAppearance(Some(&appearance));
@@ -58,7 +113,7 @@ pub fn text(
     lines: NSInteger,
     ink: Role,
 ) {
-    properties.setFont(&UIFont::preferredFontForTextStyle(style));
+    properties.setFont(&font(style));
     properties.setAdjustsFontForContentSizeCategory(true);
     properties.setNumberOfLines(lines);
     properties.setColor(&color(ink));
@@ -76,7 +131,7 @@ pub fn label(
     label.setText(Some(words));
     // SAFETY: both properties accept any font and color.
     unsafe {
-        label.setFont(Some(&UIFont::preferredFontForTextStyle(style)));
+        label.setFont(Some(&font(style)));
         label.setTextColor(Some(&color(ink)));
     }
     label.setAdjustsFontForContentSizeCategory(true);

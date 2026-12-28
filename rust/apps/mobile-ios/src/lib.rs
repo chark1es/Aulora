@@ -1,9 +1,24 @@
-//! What the iPhone app has beside its screens: where sign-ins rest, and whom to trust.
-//! `aulora-account` does the rest of the work for them, on a thread of its own. The screens
-//! that use this come with the first slice of `docs/rust-redesign/ios-client.md`.
+//! The iPhone app. `aulora-screens` decides what is shown and what a tap means, without
+//! UIKit. `app` runs it on the main thread and carries out what it wants, and `form` and
+//! `list` draw what it describes on the stacks of `aulora-ui-uikit`. `vault`, `keychain` and
+//! `trust` are what iOS adds to the network's thread of `aulora-account`.
 
+#[cfg(target_os = "ios")]
+pub mod app;
+#[cfg(target_os = "ios")]
+mod form;
 #[cfg(target_os = "ios")]
 pub mod keychain;
 #[cfg(target_os = "ios")]
+mod list;
+#[cfg(target_os = "ios")]
+mod network;
+#[cfg(target_os = "ios")]
+mod scene;
+#[cfg(target_os = "ios")]
+mod screen;
+#[cfg(target_os = "ios")]
 pub mod trust;
 pub mod vault;
+#[cfg(target_os = "ios")]
+mod visit;

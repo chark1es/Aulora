@@ -2,7 +2,9 @@
 //! loaded: XCTest and XCUIAutomation. Nothing here is linked against them, so every class is
 //! found by its name.
 //!
-//! For now there is one check, which proves that this works at all. See `prove.sh`.
+//! `prove.sh` runs them.
 
 #[cfg(target_os = "ios")]
 mod check;
+#[cfg(target_os = "ios")]
+mod phone;

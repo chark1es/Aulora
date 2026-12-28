@@ -207,6 +207,10 @@ impl Accounts {
                 |account| account.number == number,
                 |account, tickets| account.retry(tickets),
             ),
+            Event::Woke(Timer::Counts(number)) => self.with(
+                |account| account.number == number,
+                |account, tickets| account.recount(tickets),
+            ),
         }
     }
 

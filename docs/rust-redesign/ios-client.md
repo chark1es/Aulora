@@ -85,10 +85,10 @@ under 20 minutes with a warm cache.
 
 What it can't show: real keyboards, VoiceOver by ear, sound, push, smoothness. Those stay with the phones.
 
-**Two things to prove first,** because the documentation doesn't settle them: that a test bundle which Rust
-built runs in Apple's test runner, and that the keychain works in an app that is only signed ad hoc. If the
-first fails, the smallest wrapper in Objective-C is generated. If the second fails, the checks use a
-signature with made-up entitlements.
+**Proven on 28 December 2026, on iOS 18.5 and 26.2:** Apple's test runner runs a bundle that is only Rust, with a
+test case that no compiler has listed, and reports its failure. An app that is only signed ad hoc is refused by
+the keychain (-34018). It works with made-up entitlements in a section of the program, which is what Xcode does
+for the simulator too. `simulator.sh` adds them.
 
 ## What only the owner can provide
 
@@ -106,5 +106,6 @@ signature with made-up entitlements.
   `MinimumOSVersion` in [Info.plist](../../rust/apps/mobile-ios/ios/Info.plist). 1.x runs on 16.4 and later, so
   this leaves out the iPhone 8, 8 Plus and X, and everyone who doesn't update. iOS 17 runs on the same phones as
   18, so it is no way in between. 16.4 would mean downloading that system for a check before each release.
+- **VoiceOver in a list.** It loads all its rows again when one changes, which may move the focus. To be looked
+  at on a phone.
 - **iPad.** 1.x runs there, stretched. The proposal is the same for 2.0, and a layout with two columns later.
-- **Fonts.** DM Sans and Space Grotesk come with slice 2, scaled by the person's text size.

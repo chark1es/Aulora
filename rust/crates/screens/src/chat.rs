@@ -8,6 +8,7 @@ use aulora_api::{
 };
 use aulora_client_chat::{Names, Rights, Unsent, text::Unsendable, typing};
 use aulora_conversation::{Change, Conversation, Line, Now as Clock, Out, Place, Say, Slot, Talks};
+use serde::{Deserialize, Serialize};
 
 use crate::{
     Client, Pane,
@@ -21,8 +22,10 @@ const NO_CHANCE: &str = "This phone can’t make a new message right now. Try ag
 const EMOJIS: [&str; 6] = ["👍", "❤️", "😂", "🎉", "👀", "✅"];
 
 /// A channel or conversation that is open, or a thread in it.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Room {
+    /// Each run of the app counts its accounts anew, so this isn't saved.
+    #[serde(skip)]
     pub account: u64,
     pub channel: Id,
     /// The message that the thread is about.
@@ -426,7 +429,7 @@ impl Client {
         self.editing.retain(|room, _| wanted.contains(room));
         self.written.retain(|room, _| wanted.contains(room));
         self.problems.retain(|room, _| wanted.contains(room));
-        self.places.retain(|room, _| wanted.contains(room));
+        self.readings.retain(|room, _| wanted.contains(room));
         self.shown = wanted;
         out
     }
@@ -692,15 +695,15 @@ impl Client {
 
     /// Someone goes away from the messages, and may come back. `top` is the first row in
     /// view, and how much of it is above the list. Nothing means the end of the list.
-    pub fn leave_place(&mut self, room: &Room, top: Option<(i64, f32)>) {
+    pub fn leave_reading(&mut self, room: &Room, top: Option<(i64, f32)>) {
         if self.shown.contains(room) {
-            self.places.insert(room.clone(), top);
+            self.readings.insert(room.clone(), top);
         }
     }
 
     /// Where to begin: where someone was, or else at the first unread message.
-    pub fn place(&self, room: &Room) -> Option<(i64, f32)> {
-        if let Some(place) = self.places.get(room) {
+    pub fn reading(&self, room: &Room) -> Option<(i64, f32)> {
+        if let Some(place) = self.readings.get(room) {
             return *place;
         }
         let line = line(self.talk(room)?, room)?;
@@ -833,6 +836,7 @@ impl Client {
                 title,
                 detail: String::new(),
                 is_heading: false,
+                badge: None,
                 tap: Some((Action::Message(room.clone(), message.clone(), does), spoken)),
             });
         };

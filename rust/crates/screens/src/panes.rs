@@ -75,6 +75,12 @@ impl<W: Clone + Ord, P: PartialEq> Panes<W, P> {
         self.open.iter().flat_map(|(_, panes)| panes)
     }
 
+    /// The same, each with its workspace, to correct what a file couldn't know.
+    pub fn all_mut(&mut self) -> impl Iterator<Item = (&W, &mut P)> {
+        let open = self.open.iter_mut();
+        open.flat_map(|(own, panes)| panes.iter_mut().map(|pane| (&*own, pane)))
+    }
+
     /// What is on top in the workspace that is shown.
     pub fn top(&self) -> Option<&P> {
         self.open(self.here.as_ref()?).last()
@@ -108,6 +114,14 @@ impl<W: Clone + Ord, P: PartialEq> Panes<W, P> {
         match self.open.iter_mut().find(|(own, _)| own == workspace) {
             Some((_, panes)) if left < panes.len() => panes.split_off(left),
             _ => Vec::new(),
+        }
+    }
+
+    /// Leaves out the first one that `goes`, and everything on top of it.
+    pub fn cut(&mut self, goes: impl Fn(&P) -> bool) {
+        for (_, panes) in &mut self.open {
+            let left = panes.iter().position(&goes).unwrap_or(panes.len());
+            panes.truncate(left);
         }
     }
 

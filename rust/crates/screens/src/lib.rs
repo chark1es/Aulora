@@ -19,9 +19,12 @@ use aulora_account::{
 };
 use aulora_api::{
     Id,
+    chat::Unread,
     identity::{self, Device},
 };
+use aulora_client_chat::unread::{describe, label};
 use aulora_conversation::Slot;
+use serde::{Deserialize, Serialize};
 
 pub use self::rooms::Errand;
 use self::{
@@ -29,7 +32,7 @@ use self::{
     panes::Panes,
     rooms::Rooms,
     stores::Stored,
-    view::{Action, Button, Kind, Open, Row, Shape, Spot, Typed, View},
+    view::{Action, Badge, Button, Kind, Open, Row, Shape, Spot, Typed, View},
 };
 
 const RESET: &str = "This phone can’t open its saved sign-ins any more. Sign in again.";
@@ -46,7 +49,7 @@ const UNCLEARED: &str = "You’re signed out, but some of the data may still be 
     app’s storage in the settings.";
 
 /// What can be open in a workspace, on top of its channels.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum Pane {
     /// The devices that are signed in to the account.
     Account,
@@ -69,6 +72,16 @@ impl Pane {
             _ => None,
         }
     }
+}
+
+/// Where someone was, for the next run of the app. It names servers, people and things by
+/// their addresses and IDs, and has nothing that somebody wrote. So a plain file will do.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Place(Panes<String, Pane>);
+
+/// A name for an account that lasts longer than its number.
+fn lasting(account: &Account) -> String {
+    format!("{} {}", account.kept.origin, account.kept.user)
 }
 
 /// Row ids by the account and what the row is for. They stay while others come and go.
@@ -95,6 +108,8 @@ pub struct Client {
     /// Whether there was anything to go back to when someone began to add one.
     has_others: bool,
     panes: Panes<u64, Pane>,
+    /// Where someone was in the last run, until the accounts are here.
+    before: Place,
     /// What to do about a certificate whose issuer the phone doesn't know. It names the
     /// system's own settings.
     authority: &'static str,
@@ -118,7 +133,7 @@ pub struct Client {
     written: BTreeMap<Room, (Slot, String)>,
     problems: BTreeMap<Room, String>,
     /// Where someone was in each room. Nothing means at its end.
-    places: BTreeMap<Room, Option<(i64, f32)>>,
+    readings: BTreeMap<Room, Option<(i64, f32)>>,
     /// By account, from conversations that are gone.
     rescued: Vec<(u64, String)>,
     hints: Vec<Hint>,
@@ -136,6 +151,7 @@ impl Client {
             typed: Typed::default(),
             has_others: false,
             panes: Panes::default(),
+            before: Place::default(),
             authority,
             spots: BTreeMap::new(),
             notice: None,
@@ -148,7 +164,7 @@ impl Client {
             editing: BTreeMap::new(),
             written: BTreeMap::new(),
             problems: BTreeMap::new(),
-            places: BTreeMap::new(),
+            readings: BTreeMap::new(),
             rescued: vec![],
             hints: vec![],
             now: Now { ticks: 0, unix: 0 },
@@ -226,9 +242,7 @@ impl Client {
     fn follow(&mut self, told: Told) {
         match told {
             Told::Ready { lost } => {
-                if let [only] = self.accounts.all() {
-                    self.panes.go(Some(only.number));
-                }
+                self.return_there();
                 self.has_others = !self.accounts.all().is_empty();
                 let resumed = self.accounts.enter().and_then(|enter| enter.rules());
                 if let Some(rules) = resumed {
@@ -264,6 +278,49 @@ impl Client {
             Told::Unsaved => self.tell(UNSAVED),
             Told::Untold => self.tell(UNTOLD),
         }
+    }
+
+    /// Opens what was open in the last run, for the accounts that are still here.
+    fn return_there(&mut self) {
+        let all = self.accounts.all();
+        let number = |name: &String| {
+            let own = all.iter().find(|account| lasting(account) == *name);
+            own.map(|account| account.number)
+        };
+        self.panes = std::mem::take(&mut self.before).0.rename(number);
+        for (account, pane) in self.panes.all_mut() {
+            if let Pane::Room(room) = pane {
+                room.account = *account;
+            }
+        }
+        let is_nowhere = self.panes.here().is_none();
+        if let [only] = all
+            && is_nowhere
+        {
+            self.panes.go(Some(only.number));
+        }
+        let here = self.panes.here().copied();
+        if let Some(here) = here.filter(|_| self.panes.top() == Some(&Pane::Account)) {
+            self.owed.extend(self.accounts.ask_sessions(here));
+        }
+    }
+
+    /// The last run left this. Call it before anything has happened.
+    pub fn resume(&mut self, before: Place) {
+        self.before = before;
+    }
+
+    /// Where someone is now. Nothing until the accounts are here: what the last run left
+    /// still counts then.
+    pub fn place(&self) -> Option<Place> {
+        if !self.accounts.is_ready() {
+            return None;
+        }
+        let mut panes = self.panes.clone();
+        // Nobody should find a question that they don't remember.
+        panes.cut(|pane| !matches!(pane, Pane::Account | Pane::Room(_)));
+        let name = |number: &u64| self.accounts.account(*number).map(lasting);
+        Some(Place(panes.rename(name)))
     }
 
     /// Drops everything about accounts that aren't here any more.
@@ -330,6 +387,11 @@ impl Client {
         }
         out.extend(self.run(now, |accounts| accounts.shown(shown, now)));
         out
+    }
+
+    /// Whether someone is still signed in to this account.
+    pub fn has(&self, account: u64) -> bool {
+        self.accounts.account(account).is_some()
     }
 
     /// The network came, or went.
@@ -595,6 +657,7 @@ impl Client {
                 None => account.host().to_owned(),
             },
             is_heading: false,
+            badge: waiting(account),
             tap: Some((Action::OpenWorkspace(account.number), "Open")),
         });
         View {
@@ -662,6 +725,27 @@ fn first(
     }
 }
 
+/// What waits in one channel.
+fn unread(one: &Unread) -> Option<Badge> {
+    let for_you = one.mentions + one.threads;
+    Some(Badge {
+        count: (for_you > 0).then(|| label(for_you)),
+        spoken: describe(one)?,
+    })
+}
+
+/// What waits in a whole workspace.
+fn waiting(account: &Account) -> Option<Badge> {
+    let total = account.waiting();
+    let count = (total.for_you > 0).then(|| label(total.for_you));
+    let spoken = match &count {
+        Some(count) => format!("{count} for you"),
+        None if total.activity => "new messages".into(),
+        None => return None,
+    };
+    Some(Badge { count, spoken })
+}
+
 fn channels(
     account: &Account,
     numbers: &mut Numbers,
@@ -678,11 +762,13 @@ fn channels(
             title: group.title,
             detail: String::new(),
             is_heading: true,
+            badge: None,
             tap: None,
         });
         for entry in group.channels {
             rows.push(Row {
                 id: numbers.of(account, format!("channel {}", entry.id)),
+                badge: account.unread(&entry.id).and_then(unread),
                 title: entry.title,
                 detail: entry.detail,
                 is_heading: false,
@@ -806,6 +892,7 @@ fn devices(account: &Account, numbers: &mut Numbers, several: bool) -> View {
             platform(&session.device.platform).into()
         },
         is_heading: false,
+        badge: None,
         tap: (!session.current).then(|| {
             let id = session.id.as_str().to_owned();
             (Action::EndSession(account.number, id), "Sign out")

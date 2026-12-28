@@ -366,11 +366,11 @@ impl App {
     }
 
     pub fn place(&self, room: &Room) -> Option<(jlong, f32)> {
-        self.client.borrow().place(room)
+        self.client.borrow().reading(room)
     }
 
     pub fn leave_place(&self, room: &Room, top: Option<(jlong, f32)>) {
-        self.client.borrow_mut().leave_place(room, top);
+        self.client.borrow_mut().leave_reading(room, top);
     }
 
     pub fn leave_writing(&self, writing: Writing) {

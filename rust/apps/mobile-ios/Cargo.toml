@@ -4,6 +4,11 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+# The offline demo, until the app shows the same.
+[[example]]
+name = "demo"
+path = "demo/main.rs"
+
 # Both are only for CI, and are empty everywhere but on iOS.
 [[example]]
 name = "probe"
@@ -12,7 +17,7 @@ path = "device/probe.rs"
 [[example]]
 name = "checks"
 path = "device/lib.rs"
-crate-type = ["cdylib", "staticlib"]
+crate-type = ["cdylib"]
 
 [dependencies]
 aulora-account = { path = "../../crates/account" }
@@ -24,10 +29,15 @@ aulora-api = { path = "../../crates/api" }
 
 # UIKit, the keychain and the certificate check. The rest runs in host tests.
 [target.'cfg(target_os = "ios")'.dependencies]
+aulora-api = { path = "../../crates/api" }
 aulora-chat = { path = "../../crates/chat" }
+aulora-screens = { path = "../../crates/screens" }
 aulora-tokens = { path = "../../crates/tokens" }
 aulora-ui-uikit = { path = "../../crates/ui-uikit" }
 block2 = "0.6.2"
+dispatch2 = "0.3.1"
+getrandom = "0.3"
+libc = "0.2"
 objc2 = "0.6.5"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
@@ -58,12 +68,14 @@ features = [
     "NSArray",
     "NSAttributedString",
     "NSDictionary",
+    "NSError",
     "NSGeometry",
     "NSIndexPath",
     "NSObject",
     "NSPathUtilities",
     "NSRange",
     "NSString",
+    "NSURL",
     "objc2-core-foundation",
 ]
 
@@ -95,6 +107,7 @@ features = [
     "UIContentSizeCategoryAdjusting",
     "UIContextMenuConfiguration",
     "UIControl",
+    "UIDevice",
     "UIFont",
     "UIFontDescriptor",
     "UIGeometry",
@@ -135,6 +148,7 @@ features = [
     "UITraitCollection",
     "UIView",
     "UIViewController",
+    "UIViewControllerTransitionCoordinator",
     "UIWindow",
     "UIWindowScene",
 ]

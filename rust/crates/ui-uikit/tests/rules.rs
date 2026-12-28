@@ -37,7 +37,11 @@ fn sources(folder: &Path, found: &mut Vec<PathBuf>) {
 fn nothing_has_a_side_or_a_size_of_its_own() {
     let here = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
-    for folder in ["src", "../../apps/mobile-ios/src"] {
+    for folder in [
+        "src",
+        "../../apps/mobile-ios/src",
+        "../../apps/mobile-ios/demo",
+    ] {
         let before = files.len();
         sources(&here.join(folder), &mut files);
         assert!(files.len() > before, "{folder} is empty");
@@ -47,7 +51,9 @@ fn nothing_has_a_side_or_a_size_of_its_own() {
         let text = fs::read_to_string(&file).unwrap();
         for (number, line) in text.lines().enumerate() {
             for (word, instead) in FORBIDDEN {
-                if line.contains(word) {
+                // The theme makes the scaled fonts that everything else uses.
+                let is_theme = word == "fontWithName_size" && file.ends_with("theme.rs");
+                if line.contains(word) && !is_theme {
                     let place = format!("{}:{}", file.display(), number + 1);
                     wrong.push(format!("{place}: use {instead}, not {word}"));
                 }
