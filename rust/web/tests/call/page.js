@@ -1004,7 +1004,10 @@ const trial = {
         if (times.length === COUNT) all.resolve();
       },
     });
-    worker.onmessage = ({ data }) => data.failed && all.reject(new Error(data.failed));
+    worker.onmessage = ({ data }) => {
+      if (data.failed) all.reject(new Error(data.failed));
+      if (data.slow) all.reject(new Error(`it can't keep up, after ${times.length} pictures`));
+    };
     worker.onerror = () => all.reject(new Error("the thread stopped"));
     const stream = { readable, writable };
     const message = { program: named("cover-program"), behind: { picture }, stream };

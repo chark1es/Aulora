@@ -78,11 +78,14 @@ void main() {
   int y = ((red ? row - quarter : row) * 2 + (x >= half_wide ? 1 : 0)) * 2;
   x = (x >= half_wide ? x - half_wide : x) * 2;
   vec3 weights = red ? vec3(112.0, -93.786, -18.214) : vec3(-37.797, -74.203, 112.0);
+  // Gathered on the side, because Chromium takes no changing index into what a shader gives.
+  vec4 four = vec4(0.0);
   for (int i = 0; i < 4; i++) {
     int left = x + i * 2;
     vec3 mean = (of(left, y) + of(left + 1, y) + of(left, y + 1) + of(left + 1, y + 1)) / 4.0;
-    bytes[i] = (128.0 + dot(mean, weights)) / 255.0;
+    four[i] = (128.0 + dot(mean, weights)) / 255.0;
   }
+  bytes = four;
 }`;
 /** How `VideoFrame` calls that. */
 const APPS = { primaries: "smpte170m", transfer: "smpte170m", matrix: "smpte170m", fullRange: false };
@@ -120,6 +123,7 @@ class Cover {
   link(source, flipped) {
     const { gl } = this;
     const made = gl.createProgram();
+    const said = [];
     for (const [kind, text] of [
       [gl.VERTEX_SHADER, CORNERS(flipped)],
       [gl.FRAGMENT_SHADER, source],
@@ -128,9 +132,12 @@ class Cover {
       gl.shaderSource(shader, text);
       gl.compileShader(shader);
       gl.attachShader(made, shader);
+      said.push(gl.getShaderInfoLog(shader));
     }
     gl.linkProgram(made);
-    if (!gl.getProgramParameter(made, gl.LINK_STATUS)) throw new Error("the graphics refuse this");
+    if (!gl.getProgramParameter(made, gl.LINK_STATUS)) {
+      throw new Error(`the graphics refuse this: ${said.filter(Boolean).join(" ")}`);
+    }
     return made;
   }
 
