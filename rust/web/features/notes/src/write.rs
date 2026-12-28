@@ -82,10 +82,13 @@ impl Writer {
         Effect::new(move |_| {
             page.note.with(|note| {
                 let Some(note) = note else { return };
-                let mut next = writer.editing.get_untracked();
-                if let Some(own) = &mut next
-                    && own.follow(note)
-                {
+                let before = writer.editing.get_untracked();
+                let mut next = before.clone();
+                if let Some(own) = &mut next {
+                    own.follow(note);
+                }
+                // What it goes over can be another text, too.
+                if next != before {
                     writer.editing.set(next);
                 }
                 if writer.state.get_untracked() == State::Waiting {
@@ -131,13 +134,9 @@ impl Writer {
     /// over whatever the text is by then.
     pub fn tick(self, tick: Tick) {
         spawn_local(async move {
-            while self.saving.try_get_value() == Some(true) {
-                pause(Duration::from_millis(50)).await;
-            }
-            if self.saving.try_get_value().is_none() {
+            if !self.wait_for_turn().await {
                 return;
             }
-            self.saving.set_value(true);
             let done = self.send_tick(tick).await;
             self.saving.try_set_value(false);
             if let Err(why) = done {
@@ -146,6 +145,15 @@ impl Writer {
                 self.page.redraw.try_update(|n| *n = n.wrapping_add(1));
             }
         });
+    }
+
+    /// Until no save is on its way. Then the next one is this caller's, who sets `saving` back.
+    /// False if the view is gone.
+    async fn wait_for_turn(&self) -> bool {
+        while self.saving.try_get_value() == Some(true) {
+            pause(Duration::from_millis(50)).await;
+        }
+        self.saving.try_set_value(true).is_none()
     }
 
     async fn send_tick(&self, tick: Tick) -> Result<(), String> {
@@ -158,7 +166,7 @@ impl Writer {
             let mut own = Editing::new(&now);
             own.text.body = body;
             // Someone else was quicker if it isn't saved.
-            if self.send(&own).await?.0 == State::Saved {
+            if self.send(&own, |_| {}).await?.0 == State::Saved {
                 return Ok(());
             }
         }
@@ -195,24 +203,65 @@ impl Writer {
         });
     }
 
+    fn change(&self, change: impl FnOnce(&mut Editing)) {
+        self.editing.try_update(|own| {
+            if let Some(own) = own {
+                change(own);
+            }
+        });
+    }
+
+    fn has_changes(&self) -> Option<bool> {
+        let changed = |own: &Option<Editing>| own.as_ref().is_some_and(Editing::is_changed);
+        self.editing.try_with_untracked(changed)
+    }
+
+    /// Someone is done. That waits for a save that is on its way, too: whoever went back to the
+    /// old text meanwhile has something to save as soon as the server has the other one.
+    fn finish(self) {
+        let typed = self.typed.get_value();
+        spawn_local(async move {
+            if !self.wait_for_turn().await {
+                return;
+            }
+            if self.has_changes() == Some(true) {
+                self.save_all().await;
+            }
+            self.saving.try_set_value(false);
+            // Whoever goes on typing isn't done.
+            let stays = self.typed.try_get_value() == Some(typed);
+            if stays && self.has_changes() == Some(false) {
+                self.close();
+            }
+        });
+    }
+
     /// Until nothing is left, or a person has to decide.
     async fn save_all(self) {
         loop {
             let own = self.editing.try_get_untracked().flatten();
             let Some(own) = own else { return };
-            let sent = self.send(&own).await;
+            let begins = |command: &UpdateNote| self.change(|now| now.sends(command));
+            let sent = self.send(&own, begins).await;
             if self.editing.is_disposed() {
                 return;
             }
-            // More can have been typed meanwhile. That goes over what was saved.
-            if let Ok((_, Some(command))) = &sent {
-                self.editing.update(|now| {
-                    if let Some(now) = now {
-                        now.saved(command);
-                    }
-                });
+            match &sent {
+                // More can have been typed meanwhile. That goes over what was saved.
+                Ok((_, Some(command))) => self.change(|now| now.saved(command)),
+                Ok((State::Saved, None)) => self.change(Editing::refused),
+                Ok(_) => {}
+                Err(_) => self.give_up().await,
+            }
+            if self.editing.is_disposed() {
+                return;
             }
             match sent.map(|(state, _)| state) {
+                // They went back to the text that the server still has.
+                Err(_) if self.has_changes() == Some(false) => {
+                    self.state.set(State::Saved);
+                    return;
+                }
                 Err(why) => {
                     self.state.set(State::Refused(why));
                     return;
@@ -231,9 +280,35 @@ impl Writer {
         }
     }
 
+    /// The save failed. It can have got there all the same, which only counts for whoever typed
+    /// something else since.
+    async fn give_up(&self) {
+        let is_newer = |own: &Option<Editing>| own.as_ref().is_some_and(Editing::is_newer);
+        if self.editing.try_with_untracked(is_newer) != Some(true) {
+            self.change(Editing::refused);
+            return;
+        }
+        // Until the server says what it has, it stays unsaved.
+        let Ok(now) = self.page.ask().await else {
+            return;
+        };
+        if self.page.note.is_disposed() {
+            return;
+        }
+        self.change(|own| {
+            own.follow(&now);
+            own.refused();
+        });
+        self.page.received(now);
+    }
+
     /// Saves this text over whatever the note is by now, and returns what was
-    /// saved.
-    async fn send(&self, own: &Editing) -> Result<(State, Option<UpdateNote>), String> {
+    /// saved. `begins` hears of each command before it leaves.
+    async fn send(
+        &self,
+        own: &Editing,
+        begins: impl Fn(&UpdateNote),
+    ) -> Result<(State, Option<UpdateNote>), String> {
         let shell = self.page.shelf.shell;
         for _ in 0..TRIES {
             let now = self.page.note.try_get_untracked().flatten();
@@ -246,6 +321,7 @@ impl Writer {
                 Next::Unnamed => return Ok((State::Unnamed, None)),
                 Next::Contested => return Ok((State::Waiting, None)),
             };
+            begins(&command);
             let failure = match shell.live().run(&command).await {
                 Ok(revision) => {
                     if !self.page.note.is_disposed() {
@@ -422,18 +498,11 @@ pub fn Form(writer: Writer, edits: Memo<bool>) -> impl IntoView {
         }
     };
     let done = move |_| {
-        let changed = editing.with_untracked(|o| o.as_ref().is_some_and(Editing::is_changed));
-        if !changed {
+        if writer.has_changes() == Some(false) && !writer.saving.get_value() {
             writer.close();
-            return;
+        } else {
+            writer.finish();
         }
-        spawn_local(async move {
-            writer.save_all().await;
-            let left = editing.try_with_untracked(|o| o.as_ref().is_some_and(Editing::is_changed));
-            if left == Some(false) {
-                writer.close();
-            }
-        });
     };
     let keys = move |event: KeyboardEvent| {
         if !(event.ctrl_key() || event.meta_key()) || event.alt_key() || composes(&event) {

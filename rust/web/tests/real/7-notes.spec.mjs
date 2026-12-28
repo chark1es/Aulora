@@ -234,6 +234,31 @@ withNotes("the same note in two tabs of one person loses nothing of either", asy
   }
 });
 
+withNotes("a change that is undone during its save is undone for everybody", async ({
+  owner,
+  write,
+}) => {
+  const { id, title } = await write("Undone", "one");
+  const page = await owner.open(`/notes/${id}`);
+  await expect(heading(page)).toHaveText(title);
+  await press(view(page), "Edit");
+  await stage(owner.context, "slow", { ms: 3_000 });
+  await words(page).fill("one two");
+  // It saves itself after 1.5 seconds, and the server hears of that 3 seconds later.
+  await page.waitForTimeout(2_500);
+  await words(page).fill("one");
+  await press(view(page), "Done");
+  await expect(words(page)).toBeVisible();
+  await expect.poll(() => text(owner, id), { timeout: 15_000 }).toBe("one two");
+  await expect.poll(() => text(owner, id), { timeout: 15_000 }).toBe("one");
+  await expect(words(page)).toHaveCount(0, { timeout: 15_000 });
+  await stage(owner.context, "slow");
+  await page.reload();
+  await expect(view(page).getByText("one", { exact: true })).toBeVisible();
+  await press(view(page), "Edit");
+  await expect(words(page)).toHaveValue("one");
+});
+
 withNotes("what is open in the history stays open when something changes", async ({ owner, write }) => {
   const { id, title } = await write("Ledger", "ten\ntwenty");
   await owner.run("notes.update", { note: id, revision: 0, body: "ten\nthirty" });
