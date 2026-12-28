@@ -119,8 +119,9 @@ async fn lost(shared: bool) -> (World, i64, String, i64) {
 both!(supplied_bytes_go_where_the_capture_would_have, |shared| {
     let (world, p, _, gap) = lost(shared).await;
     let engine = &world.engine;
-    let wrong = engine.supply(&world.mira, &world.link, gap, &pdf("synthetic-X"));
-    assert!(wrong.await.is_err(), "not that version's bytes");
+    let other = pdf("synthetic-X");
+    let wrong = engine.supply(&world.mira, &world.link, gap, &other).await;
+    assert!(wrong.is_err(), "not that version's bytes");
     let head = world.head_bytes().await;
     let kept = engine
         .supply(&world.mira, &world.link, gap, &pdf(B))
