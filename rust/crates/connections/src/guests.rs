@@ -43,21 +43,13 @@ pub struct NewLink {
     pub max_uses: i32,
 }
 
-/// A question about the lobby of a call.
-struct Look {
-    ticket: u64,
-    call: Id,
-    /// How much was known then. An event that came meanwhile is newer than the answer.
-    news: u32,
-}
-
 #[derive(Default)]
 pub struct Guests {
     lobbies: Lobbies,
-    looks: Vec<Look>,
+    /// Questions about the lobby of a call.
+    looks: Vec<(u64, Id)>,
     /// Calls of which the server has said whether this person answers for their guests.
     known: Vec<Id>,
-    news: u32,
     links: Option<(Hosted, Loaded<Vec<GuestLink>>)>,
     /// The link that is on its way to the server.
     making: Option<(Id, Hosted, Secret)>,
@@ -94,16 +86,12 @@ impl Guests {
 
     /// Asks once who waits there. Afterwards the stream says it.
     pub(crate) fn look(&mut self, ctx: &mut Ctx<'_>, call: &Id) {
-        let asks = self.looks.iter().any(|look| look.call == *call);
+        let asks = self.looks.iter().any(|(_, own)| own == call);
         if asks || self.known.contains(call) {
             return;
         }
         if let Some(ticket) = ctx.ask(&GetLobby { call: call.clone() }) {
-            self.looks.push(Look {
-                ticket,
-                call: call.clone(),
-                news: self.news,
-            });
+            self.looks.push((ticket, call.clone()));
         }
     }
 
@@ -132,7 +120,6 @@ impl Guests {
             return false;
         }
         if let Ok(LobbyChange { call, lobby }) = serde_json::from_value(data.clone()) {
-            self.news = self.news.wrapping_add(1);
             self.set(call, Some(lobby));
             ctx.changed(Part::Guests);
         }
@@ -247,18 +234,17 @@ impl Guests {
             ctx.changed(Part::Guests);
             return true;
         }
-        let Some(at) = self.looks.iter().position(|look| look.ticket == ticket) else {
+        let Some(at) = self.looks.iter().position(|(own, _)| *own == ticket) else {
             return false;
         };
-        let Look { call, news, .. } = self.looks.remove(at);
-        // A failure says nothing, and the next connection asks again.
-        if let Ok(lobby) = parse::<Option<Lobby>>(answer) {
-            if self.news == news {
-                self.set(call, lobby);
-                ctx.changed(Part::Guests);
-            } else {
-                self.look(ctx, &call);
-            }
+        let (_, call) = self.looks.remove(at);
+        // An event that came meanwhile has all of it, and is newer. A failure says nothing, and
+        // the next connection asks again.
+        if !self.known.contains(&call)
+            && let Ok(lobby) = parse::<Option<Lobby>>(answer)
+        {
+            self.set(call, lobby);
+            ctx.changed(Part::Guests);
         }
         true
     }

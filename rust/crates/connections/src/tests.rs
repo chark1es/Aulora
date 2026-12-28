@@ -1105,10 +1105,7 @@ fn a_host_sees_who_waits_and_an_old_answer_takes_nobody_away() {
     assert_eq!(waits(&app), ["Ada"]);
     app.answer("guests.lobby", json!({"pending": [], "admitted": []}));
     assert_eq!(waits(&app), ["Ada"]);
-    app.answer(
-        "guests.lobby",
-        lobby("call", &["Ada", "Ben"])["lobby"].clone(),
-    );
+    app.event("meetings", "lobby", lobby("call", &["Ada", "Ben"]));
     assert_eq!(waits(&app), ["Ada", "Ben"]);
     // It is known now, and only the stream has something new to say.
     app.event(

@@ -4,10 +4,13 @@ mod calendar;
 mod connect;
 mod form;
 mod github;
+mod guests;
+mod library;
 mod meetings;
 mod model;
 mod parts;
 mod thread;
+mod transcript;
 mod written;
 
 use std::rc::Rc;
@@ -19,15 +22,18 @@ use gpui::{
     AnyView, App, AppContext as _, Entity, FocusHandle, Focusable, Global, Render, SharedString,
 };
 
-pub use self::meetings::Join;
 use self::{
     calendar::{CalendarView, place, remind},
     connect::ConnectView,
     github::{HubView, Page},
+    library::LibraryView,
     meetings::{MeetingsView, enter},
     model::Model,
     thread::ThreadView,
+    transcript::TranscriptView,
 };
+pub use self::{guests::GuestsView, meetings::Join};
+pub use aulora_connections::Hosted;
 
 /// Adds the four sections. Call it before the first window opens. Without [`Join`] nobody can
 /// join a meeting, and the pages don't offer it.
@@ -161,11 +167,22 @@ impl Feature for Meetings {
         match route.kind() {
             None => Some("Meetings".into()),
             Some("meeting") => Some("Meeting".into()),
+            Some("library") => Some("Transcripts".into()),
+            Some("transcript") => Some("Transcript".into()),
             Some(_) => None,
         }
     }
     fn open(&self, route: &Route, host: Host, cx: &mut App) -> Rc<dyn Screen> {
-        let meeting = route.id().and_then(Id::new);
+        let id = route.id().and_then(Id::new);
+        let meeting = match (route.kind(), id) {
+            (Some("library"), _) => {
+                return Rc::new(Tab(cx.new(|cx| LibraryView::new(host, cx))));
+            }
+            (Some("transcript"), Some(id)) => {
+                return Rc::new(Tab(cx.new(|cx| TranscriptView::new(host, id, cx))));
+            }
+            (_, id) => id,
+        };
         Rc::new(Tab(cx.new(|cx| MeetingsView::new(host, meeting, cx))))
     }
 }
