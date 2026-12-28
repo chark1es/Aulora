@@ -98,7 +98,7 @@ struct Shared {
     world: Mutex<World>,
     wakes: broadcast::Sender<Wake>,
     dist: PathBuf,
-    /// Path to headers, as `aulora-web-dist` wrote it.
+    /// Path to headers, as `aulora-web-bundle` wrote it.
     headers: BTreeMap<String, BTreeMap<String, String>>,
 }
 

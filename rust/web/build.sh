@@ -12,5 +12,5 @@ for each in "$crate" aulora_web_guest; do
 done
 rm -rf dist
 mkdir -p dist
-cargo run --locked -q -p aulora-web-dist -- "target/bindings/$crate" \
+cargo run --locked -q -p aulora-web-bundle -- "target/bindings/$crate" \
   target/bindings/aulora_web_guest dist
