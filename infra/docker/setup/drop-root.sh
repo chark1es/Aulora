@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Sourced by the short root bootstraps of the setup and backup images.
 
 # Replaces this process with a command run as aulora, which has no capabilities
