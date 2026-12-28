@@ -7,21 +7,51 @@ use std::{
 };
 
 use aulora_api::Id;
-use aulora_api_client::Origin;
+use aulora_api_client::{BadAddress, Origin};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
 /// Longer than any list of workspaces.
-const MOST_WORKSPACES: u64 = 1024 * 1024;
+pub(crate) const MOST_WORKSPACES: u64 = 1024 * 1024;
 /// 1.x kept its unsent messages where a web page may keep 5 to 10 MB.
-const MOST_WORK: u64 = 32 * 1024 * 1024;
+pub(crate) const MOST_WORK: u64 = 32 * 1024 * 1024;
 
 /// A workspace that somebody had in 1.x.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Workspace {
     pub address: String,
     pub name: String,
+}
+
+/// A workspace of 1.x at an address that no server of 2.0 can have. The person has to know.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Elsewhere {
+    /// As 1.x had it.
+    pub address: String,
+    pub name: String,
+}
+
+impl Elsewhere {
+    /// For the person.
+    pub fn words(&self) -> String {
+        let Self { address, name } = self;
+        let why = if Origin::parse(address).is_err() {
+            "This app connects only to addresses that start with https://"
+        } else {
+            "The new servers have no address with a path"
+        };
+        format!("{name} was at {address}. {why}. Ask its operator for the new one.")
+    }
+}
+
+/// All that 1.x had.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Workspaces {
+    /// Each address is one that this app would take from somebody's hands too. The one that was
+    /// open last comes first.
+    pub open: Vec<Workspace>,
+    pub elsewhere: Vec<Elsewhere>,
 }
 
 /// What became of a message in 1.x.
@@ -99,7 +129,7 @@ pub enum Found<T> {
     Unreadable,
 }
 
-fn bytes(path: &Path, most: u64) -> Found<Vec<u8>> {
+pub(crate) fn bytes(path: &Path, most: u64) -> Found<Vec<u8>> {
     let file = match fs::File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Found::Nothing,
@@ -146,35 +176,53 @@ pub(crate) fn is(value: &Value, format: &str) -> bool {
     value["format"] == format && value["version"] == 1
 }
 
-/// Each address is one that this app would take from somebody's hands too. The one that was
-/// open last comes first.
-pub fn workspaces(folder: &Path) -> Found<Vec<Workspace>> {
+/// 1.x wrote no slash at the end, and no query.
+pub(crate) fn has_path(address: &str) -> bool {
+    let rest = address.split_once("://").map_or(address, |(_, rest)| rest);
+    rest.split_once('/')
+        .is_some_and(|(_, path)| !path.is_empty())
+}
+
+pub fn workspaces(folder: &Path) -> Found<Workspaces> {
     file(folder, "profiles.json", MOST_WORKSPACES, |value| {
         let profiles = value["profiles"]
             .as_array()
             .filter(|_| is(value, "aulora-profile-handoff"))?;
-        let mut all: Vec<Workspace> = vec![];
+        let mut all = Workspaces::default();
         for one in profiles {
             let Some(typed) = one["address"].as_str() else {
                 continue;
             };
-            let Ok(address) = Origin::parse(typed) else {
-                continue;
-            };
-            let address = address.as_str().to_owned();
-            if all.iter().any(|known| known.address == address) {
-                continue;
-            }
             let name = one["name"].as_str().unwrap_or_default();
             let name: String = name.trim().chars().take(100).collect();
+            let address = match Origin::parse(typed) {
+                Ok(address) if !has_path(typed) => address.as_str().to_owned(),
+                // Without its path it can be the address of another one.
+                Ok(_) | Err(BadAddress::NotEncrypted) => {
+                    let address = typed.to_owned();
+                    let name = if name.is_empty() {
+                        "A workspace".to_owned()
+                    } else {
+                        name
+                    };
+                    if all.elsewhere.iter().all(|known| known.address != address) {
+                        all.elsewhere.push(Elsewhere { address, name });
+                    }
+                    continue;
+                }
+                Err(_) => continue,
+            };
+            if all.open.iter().any(|known| known.address == address) {
+                continue;
+            }
             let name = if name.is_empty() {
                 address.clone()
             } else {
                 name
             };
             let was_open = value["activeAddress"].as_str() == Some(typed);
-            let at = if was_open { 0 } else { all.len() };
-            all.insert(at, Workspace { address, name });
+            let at = if was_open { 0 } else { all.open.len() };
+            all.open.insert(at, Workspace { address, name });
         }
         Some(all)
     })
