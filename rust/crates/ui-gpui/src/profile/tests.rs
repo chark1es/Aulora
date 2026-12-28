@@ -10,6 +10,7 @@ fn live(id: &'static str, name: &'static str) -> Server {
         for_you: 0,
         unread: false,
         live: true,
+        member: true,
         account: None,
     }
 }
@@ -147,6 +148,29 @@ fn a_live_server_never_shows_sample_screens() {
     let saved = v.update(|_, cx| s.read(cx).snapshot(cx).unwrap());
     assert!(saved.starts_with("v1 srv-5 "), "{saved}");
     assert!(saved.contains(" 0:false:::"), "{saved}");
+}
+
+#[test]
+fn a_workspace_that_someone_lost_leaves_the_file() {
+    let (mut v, s) = shell();
+    let set = |v: &mut VisualTestContext, member| {
+        let mut profile = Profile::default();
+        profile.servers[1].member = member;
+        v.update(|_, cx| s.update(cx, |s, cx| s.set_profile(profile, cx).unwrap()));
+        v.run_until_parked();
+    };
+    let layout = "v1 NB true\nRS 0.5 0 L 0 0 1 1:false:::\nNB 0.5 0 L 0 0 1 2:false:::";
+    v.update(|w, cx| s.update(cx, |s, cx| assert!(s.restore_layout(layout, w, cx))));
+    let saved = |v: &mut VisualTestContext| v.update(|_, cx| s.read(cx).snapshot(cx).unwrap());
+    assert_eq!(saved(&mut v), layout);
+    set(&mut v, false);
+    let without = "v1 NB true\nRS 0.5 0 L 0 0 1 1:false:::\nNB 0.5 -";
+    assert_eq!(saved(&mut v), without);
+    // Another window gets everything, and it is back with the membership.
+    let whole = v.update(|_, cx| s.read(cx).window_layout(cx).unwrap());
+    assert_eq!(whole, layout);
+    set(&mut v, true);
+    assert_eq!(saved(&mut v), layout);
 }
 
 #[test]

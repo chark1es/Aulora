@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- What iOS starts for each push. info.py adds the versions and what Xcode says about itself. -->
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>Aulora</string>
+	<key>CFBundleExecutable</key>
+	<string>aulora-push</string>
+	<!-- Always the app's own with an ending. -->
+	<key>CFBundleIdentifier</key>
+	<string>dev.spwnd.aulora.notices</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>AuloraPush</string>
+	<key>CFBundlePackageType</key>
+	<string>XPC!</string>
+	<key>NSExtension</key>
+	<dict>
+		<key>NSExtensionPointIdentifier</key>
+		<string>com.apple.usernotifications.service</string>
+		<!-- src/push.rs has it. -->
+		<key>NSExtensionPrincipalClass</key>
+		<string>AuloraPush</string>
+	</dict>
+</dict>
+</plist>

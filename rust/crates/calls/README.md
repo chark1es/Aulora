@@ -27,6 +27,8 @@ calls.switch(number, target, accounts)?;
 ```
 
 - **The answers of these are `Do`s** for the network, as those of `Accounts`.
+- **A planned meeting** is a target too, `JoinTarget::Meeting`. If the answer is `Refusal::InUse`, ask with
+  `words::in_use`, and join its `again` after a yes. Waiting at a door and knocking belong to the meeting's page.
 - **Ringing** needs no engine. `ringing` has every call that rings now, for all accounts, and `decline` works during
   another call too. Look again every second, because a call stops ringing without a word from the server.
 - **Whether it may be heard** says `is_loud`, by the person's levels, mutes and Do Not Disturb. If the server

@@ -1,0 +1,54 @@
+# The desktop's files
+
+`aulora-drive-gpui` draws the files of an account. What is there and what may be done, [`aulora-drive`](../drive/README.md)
+decides. It gets its account through [`aulora-feature`](../feature/README.md), and reads and writes the disk with
+[`aulora-local-files`](../local-files/README.md).
+
+**Owner:** the files worker.
+
+| Part | What it does |
+| --- | --- |
+| [`model`](src/model.rs) | One for each account. It carries out what the shared state wants: requests, the store, the disk, pictures |
+| [`adding`](src/adding.rs) | What someone adds, and the question before others can see where a picture was taken |
+| [`browser`](src/browser.rs), [`section`](src/section.rs) | The first page: search, Recent, My files, Shared with me, channels, Google Drive, Deleted |
+| [`browser/google`](src/browser/google.rs) | What was picked in Google Drive: linking it after its terms, copying it, Google documents, and what the sync tells |
+| [`open`](src/open.rs), [`open/link`](src/open/link.rs) | An open file: saving, versions, conflicts, its content, and how it stands with Google Drive |
+| [`doc`](src/doc.rs) | An open Google Doc, Sheet or presentation, and copies of it |
+| [`paper`](src/paper.rs) | Lines and tables on screen, and changing one of them. Files and Google documents share it |
+| [`look`](src/look.rs) | What a file holds as lines and tables, and which step a change on screen is. It draws nothing |
+
+| Route | Screen |
+| --- | --- |
+| `drive` | The first page, on Recent |
+| `drive/channel/<id>` | The first page, on the files of a channel |
+| `drive/file/<id>` | An open file |
+| `drive/google/<id>` | An open Google document |
+
+**What can be changed here:** text and code, cells of Excel and CSV files, and lines of Word and PowerPoint files.
+Everything else is shown, saved to the computer, or replaced by an upload.
+
+**A model tells its views only when something has changed.** A view that is told can ask for more, such as pages that come
+into view, so telling it of nothing would go on for ever.
+
+**Pictures keep their place and camera data in private files.** Before one goes where others can read it, or over a file
+that they can read, the screen asks once for all files. Nothing leaves until every question is answered. Escape adds
+nothing. PDFs and Office files aren't looked at.
+
+**Connecting to Google, picking files and disconnecting** are on the page `connections` of `aulora-ui-connections`. Drive
+only leads there, and looks at the picks when somebody comes back.
+
+**A picked file is copied to My files,** never straight into a channel: nobody has looked at it yet, and a picture can say
+where it was taken.
+
+**Everybody can use it.** A form takes the keyboard and gives it back, Escape closes it, and Page Up and Page Down go
+through a document. Text that stands by itself is a `kit::paragraph` or a `kit::note`, so screen readers find it.
+[A test in the app](../../apps/desktop/src/drive_tests.rs) goes the whole way with the keyboard alone.
+
+## Not here yet
+
+- The question about the place before a file that is here already is moved or shared. The server has to look at it, which
+  comes with `files.tells` and `files.copy_clean`.
+- Formats, new rows, sheets, slides and paragraphs; marks in a PDF; turning and cropping a picture.
+
+Later, in [the backlog](../../BACKLOG.md#files-section-of-the-native-apps): managing the tabs of a Google Doc, and two versions
+side by side.

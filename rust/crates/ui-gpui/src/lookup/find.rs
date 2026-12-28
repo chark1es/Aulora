@@ -277,6 +277,7 @@ impl Shell {
         }
         let tab = self.workspace.current().active();
         if let Some(screen) = self.views.screens.get(&tab).cloned() {
+            let _lent = self.lend(self.views.routes[&tab], "Screen::find", cx);
             screen.find(w, cx);
             return;
         }

@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The drawing of apps/web/public/favicon.svg. Launchers show the inner two thirds. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="1881"
+    android:viewportHeight="1881">
+    <group
+        android:translateX="313.5"
+        android:translateY="313.5">
+        <path android:pathData="M 452.8 870.6 C 496.4 771.5 602.2 660 687.1 654.4 C 747.4 649.9 773 668 810 685 C 857.5 707.4 900.2 711.2 926.4 762 L 980 863.6 C 997 894.6 993.9 922.4 947.9 922 L 885.8 921.2 C 838.6 920 802.2 890 753.5 840 C 715.4 801.5 672.4 757.2 612 754.2 C 543.1 751.2 474 806.8 452.8 870.6 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:endX="991"
+                    android:endY="663"
+                    android:startX="536"
+                    android:startY="998"
+                    android:type="linear">
+                    <item android:color="#002301" android:offset="0" />
+                    <item android:color="#B42510" android:offset="0.22" />
+                    <item android:color="#F86F22" android:offset="0.6" />
+                    <item android:color="#FCD75E" android:offset="1" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path android:pathData="M 312 922 L 374.9 921 C 390 920.5 424.4 901.9 446.5 868.7 C 468.7 836.6 484 810.6 505.5 773.8 L 585 639 C 604 607 620 580 631.5 578 C 670.1 573 700.6 594 723 607 C 785.5 644 832.5 662 861 668 C 882.5 672.8 873.2 657.3 865.1 642 L 726.5 374.5 C 701.4 326.5 662.4 311 627.5 311 C 579.9 312 548.6 340.4 534 368.9 L 274.2 843.1 C 252.8 879.5 265.4 921.2 312 922 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:endX="729"
+                    android:endY="871"
+                    android:startX="740"
+                    android:startY="259"
+                    android:type="linear">
+                    <item android:color="#FFB84D" android:offset="0" />
+                    <item android:color="#F3651E" android:offset="0.5" />
+                    <item android:color="#D0481B" android:offset="1" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path android:pathData="M 585 639 C 636.4 556.8 687.6 455 733.5 455 C 757.2 455 782.5 485.2 800.5 519.2 L 865.1 642 C 873.2 657.3 882.5 672.8 861 668 C 832.5 662 785.5 644 725 608 C 700.6 594 670.1 573 631.5 578 C 620 580 604 607 585 639 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:endX="834"
+                    android:endY="665"
+                    android:startX="642"
+                    android:startY="467"
+                    android:type="linear">
+                    <item android:color="#7C1D0A" android:offset="0" />
+                    <item android:color="#D84C1C" android:offset="0.5" />
+                    <item android:color="#FF7723" android:offset="0.85" />
+                    <item android:color="#F89C3E" android:offset="1" />
+                </gradient>
+            </aapt:attr>
+        </path>
+    </group>
+</vector>

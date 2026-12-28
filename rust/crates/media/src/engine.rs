@@ -36,7 +36,7 @@ use crate::{
     session::{
         Effect, Elsewhere, Epoch, Link, LinkEvent, Notice, Session, TranscriptNotice, Transcription,
     },
-    settings::{Settings, Suppression},
+    settings::{BackgroundEffect, Settings, Suppression},
     share::{Capture, ShareError, ShareEvent, ShareHost, SourceId, SystemAudio, SystemSound},
     transcriber::{Dial, Dictation, StoppedBecause, TranscriberState},
     transport::{Connection, RemoteMedia, Source, TrackKey, Transport, TransportError},
@@ -171,7 +171,8 @@ pub enum Problem {
     /// The share goes on without sound.
     ShareSound(ShareError),
     /// The effect needs a model that this build doesn't have. The camera is off,
-    /// because sending the room unblurred is worse.
+    /// because sending the room unblurred is worse. Say so and ask. After a yes, set
+    /// [`Settings::background_shown`], and turn it on again.
     BackgroundUnavailable,
     /// The server doesn't let us send this, or no longer.
     NotPermitted(Source),
@@ -1407,7 +1408,12 @@ impl Driver {
             .session
             .call()
             .is_some_and(|call| call.kind == CallKind::Video);
-        let as_set = video && self.settings.join_with_camera;
+        // Whoever hid their room must not show it because of a setting from before.
+        let is_safe = || {
+            self.settings.background_effect == BackgroundEffect::None
+                || self.hosts.effects.segmenter().is_some()
+        };
+        let as_set = video && self.settings.join_with_camera && is_safe();
         if self.chosen.camera.unwrap_or(as_set) {
             self.set_camera(true);
         }

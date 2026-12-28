@@ -80,12 +80,13 @@ impl Hands {
         }
     }
 
-    /// What the network brought since the last call.
-    pub fn events(&self) -> Vec<Event> {
+    /// What the network brought since the last call, but not more than `most`. Whether others
+    /// may wait: then ask again.
+    pub fn events(&self, most: usize) -> (Vec<Event>, bool) {
         match self {
-            Self::Threads { network, .. } => network.events(),
+            Self::Threads { network, .. } => network.some_events(most),
             #[cfg(any(test, feature = "fixtures"))]
-            Self::Played(_) => vec![],
+            Self::Played(_) => (vec![], false),
         }
     }
 }

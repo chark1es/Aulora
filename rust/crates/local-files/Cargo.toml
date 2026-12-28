@@ -1,0 +1,15 @@
+[package]
+name = "aulora-local-files"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+aulora-account = { path = "../account" }
+aulora-api = { path = "../api" }
+aulora-client-clean = { path = "../client-clean" }
+aulora-client-files = { path = "../client-files" }
+aulora-conversation = { path = "../conversation" }
+gpui.workspace = true
+# Small pictures of what someone sends, and those that others sent. GPUI has it already.
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
