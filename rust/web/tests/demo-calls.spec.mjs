@@ -940,8 +940,9 @@ async function equipped(page, kept = {}) {
     };
     // Playwright's WebKit has none on some systems.
     if (navigator.mediaDevices) {
+      // Not on the object itself: nobody holds that, so WebKit may make a new one.
       for (const [name, value] of Object.entries(own)) {
-        Object.defineProperty(navigator.mediaDevices, name, { value });
+        Object.defineProperty(MediaDevices.prototype, name, { value });
       }
     } else {
       Object.defineProperty(navigator, "mediaDevices", { value: own });
@@ -960,6 +961,9 @@ test("devices are chosen in the middle of a call, hold at once, and stay chosen"
 }) => {
   await equipped(page, { streamQuality: "saver" });
   const calls = await arrive(page, server, rust);
+  // Without these two, everything below would only say that there is nothing to choose.
+  const listed = await page.evaluate(() => navigator.mediaDevices.enumerateDevices());
+  expect(listed.map(({ label }) => label)).toEqual(["Desk microphone", "Top camera"]);
   await join(page, calls);
   const last = async (what) => (await calls.heard())[0].filter(([name]) => name === what).at(-1);
   await button(bar(page), "Devices").click();
