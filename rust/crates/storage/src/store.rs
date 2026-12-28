@@ -1,5 +1,5 @@
 use crate::{
-    Account, Error, KeyProvider, MemoryBackend, Result,
+    Account, Error, KeyProvider, MemoryBackend, Result, Unicode,
     backend::{Address, Backend, Batch, Cell, CommitError, Range, Table, Tag, Write},
     cipher::Cipher,
     clock::Clock,
@@ -127,6 +127,7 @@ pub struct Store {
     dormant: Option<Box<dyn Backend>>,
     keys: Box<dyn KeyProvider>,
     pub(crate) clock: Box<dyn Clock>,
+    pub(crate) unicode: Box<dyn Unicode>,
     account: Account,
     pub(crate) options: Options,
     persistence: Persistence,
@@ -146,7 +147,7 @@ pub struct Store {
 }
 
 impl Store {
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(all(not(target_family = "wasm"), feature = "unicode-tables"))]
     pub fn open(
         backend: impl Backend + 'static,
         keys: impl KeyProvider + 'static,
@@ -162,8 +163,7 @@ impl Store {
         )
     }
 
-    /// Opens a store or creates it. If an earlier sign-out or denial didn't
-    /// finish, this finishes it and returns a denied store.
+    #[cfg(feature = "unicode-tables")]
     pub fn open_with_clock(
         backend: impl Backend + 'static,
         keys: impl KeyProvider + 'static,
@@ -171,11 +171,25 @@ impl Store {
         options: Options,
         clock: impl Clock + 'static,
     ) -> Result<Self> {
+        Self::open_with(backend, keys, account, options, clock, crate::UnicodeTables)
+    }
+
+    /// Opens a store or creates it. If an earlier sign-out or denial didn't
+    /// finish, this finishes it and returns a denied store.
+    pub fn open_with(
+        backend: impl Backend + 'static,
+        keys: impl KeyProvider + 'static,
+        account: Account,
+        options: Options,
+        clock: impl Clock + 'static,
+        unicode: impl Unicode + 'static,
+    ) -> Result<Self> {
         let mut store = Self {
             backend: Box::new(backend),
             dormant: None,
             keys: Box::new(keys),
             clock: Box::new(clock),
+            unicode: Box::new(unicode),
             account,
             options,
             persistence: Persistence::Durable,
@@ -273,8 +287,10 @@ impl Store {
         self.cipher = Some(Cipher::new(&self.account, &key));
         // Signing in is the first authorization.
         self.lease.renew(self.clock.unix_ms());
+        let rules = self.rules_write()?;
         let created = self.commit(vec![
             schema_write(self.schema),
+            rules,
             Write::Put {
                 at: meta(KEY_CELL),
                 position: 0,
@@ -309,7 +325,8 @@ impl Store {
         let (_, record) = self.read(&lease)?.ok_or(Error::Damaged("lease"))?;
         self.lease = Lease::load(&record)?;
         self.load_streams()?;
-        self.load_outbox()
+        self.load_outbox()?;
+        self.check_rules()
     }
 
     pub fn account(&self) -> &Account {

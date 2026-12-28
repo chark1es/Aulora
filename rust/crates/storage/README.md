@@ -201,6 +201,10 @@ need measuring on phones.
   its cursor commit together.
 - Editing or deleting a message rewrites its segment in the same transaction.
 - Damaged segments are dropped and the archive starts again.
+- A client can pass its own `Unicode`, as the web client does with the browser's.
+  The store keeps the version that an index was built with. If that changes, with
+  a new browser or a new Aulora, every archive starts again. Until it is
+  complete, `search_progress` says so.
 
 ## Offline lease
 

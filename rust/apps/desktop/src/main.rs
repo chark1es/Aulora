@@ -1,11 +1,9 @@
 mod body;
 mod chat;
 mod desktop;
-mod disk;
 mod instance;
 mod motion;
 mod people;
-mod picture;
 mod session;
 #[cfg(test)]
 mod settings_tests;
