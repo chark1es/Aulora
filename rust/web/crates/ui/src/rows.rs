@@ -1,0 +1,370 @@
+//! A long list that draws only the rows near its viewport.
+//!
+//! Rows stay in normal flow and in order, so selection, find and reading order
+//! work as in any page. The space of the rows that aren't drawn is a margin on
+//! the next one that is.
+use crate::Heights;
+use leptos::{
+    ev::KeyboardEvent,
+    html::{Div, Li, Ol},
+    prelude::*,
+};
+use std::{collections::BTreeSet, sync::Arc};
+use wasm_bindgen::{JsCast, JsValue, closure::Closure};
+use web_sys::{
+    Element, FocusOptions, HtmlElement, ResizeObserver, ResizeObserverEntry, ScrollIntoViewOptions,
+    ScrollLogicalPosition,
+};
+
+/// Drawn beyond each edge, in pixels.
+const OVERSCAN: f64 = 400.;
+/// This close to the end counts as reading the newest row.
+const NEAR_END: f64 = 4.;
+const ROW: &str = "data-row";
+
+type Callback = Closure<dyn FnMut(js_sys::Array)>;
+
+struct Inner {
+    heights: Heights,
+    /// The number of the first row. Numbers never change: earlier rows get
+    /// smaller ones.
+    first: i64,
+    /// Follow the newest row.
+    pinned: bool,
+    observer: Option<(ResizeObserver, Callback)>,
+}
+
+impl Inner {
+    fn end(&self) -> i64 {
+        self.first + self.heights.len() as i64
+    }
+    fn index(&self, row: i64) -> Option<usize> {
+        usize::try_from(row - self.first)
+            .ok()
+            .filter(|i| *i < self.heights.len())
+    }
+}
+
+/// The rows of one [`Timeline`]. A copy refers to the same rows.
+#[derive(Clone, Copy)]
+pub struct Rows {
+    inner: StoredValue<Inner, LocalStorage>,
+    /// What is drawn, in order.
+    shown: RwSignal<Vec<i64>>,
+    /// Counts changes of position that `shown` doesn't tell.
+    moved: RwSignal<u32>,
+    /// The one row that Tab reaches. It stays drawn wherever the list scrolls.
+    active: RwSignal<Option<i64>>,
+    frame: NodeRef<Div>,
+    list: NodeRef<Ol>,
+}
+
+impl Rows {
+    pub fn new(count: usize, estimate: f64) -> Self {
+        Self {
+            inner: StoredValue::new_local(Inner {
+                heights: Heights::new(count, estimate),
+                first: 0,
+                pinned: true,
+                observer: None,
+            }),
+            shown: RwSignal::new(vec![]),
+            moved: RwSignal::new(0),
+            active: RwSignal::new(None),
+            frame: NodeRef::new(),
+            list: NodeRef::new(),
+        }
+    }
+
+    /// Adds rows after the newest one. The view moves only if it was there.
+    pub fn append(&self, count: usize) {
+        self.inner.update_value(|i| i.heights.append(count));
+        self.settle();
+    }
+
+    /// Adds rows before the first one. What is on screen stays in place.
+    pub fn prepend(&self, count: usize) {
+        self.keep_place(|inner| {
+            inner.heights.prepend(count);
+            inner.first -= count as i64;
+        });
+    }
+
+    /// Goes to the newest row and follows it.
+    pub fn follow(&self) {
+        self.inner.update_value(|i| i.pinned = true);
+        self.settle();
+    }
+
+    pub fn scroll_top(&self) -> f64 {
+        self.frame.get_untracked().map_or(0., |frame| {
+            // web-sys rounds this to whole pixels, and the error adds up.
+            js_sys::Reflect::get(&frame, &JsValue::from_str("scrollTop"))
+                .ok()
+                .and_then(|top| top.as_f64())
+                .unwrap_or(0.)
+        })
+    }
+
+    /// Changes heights without moving the first visible row.
+    fn keep_place(&self, change: impl FnOnce(&mut Inner)) {
+        let top = self.scroll_top();
+        let mut target = top;
+        self.inner.update_value(|inner| {
+            let anchor = inner.heights.at(top);
+            let row = inner.first + anchor as i64;
+            let inside = top - inner.heights.top(anchor);
+            change(inner);
+            if let Some(index) = inner.index(row) {
+                target = inner.heights.top(index) + inside;
+            }
+        });
+        self.stretch();
+        if let Some(frame) = self.frame.get_untracked()
+            && (target - top).abs() > 0.01
+        {
+            frame.scroll_to_with_x_and_y(0., target);
+        }
+        self.settle();
+    }
+
+    /// Gives the list its whole height now, because a scroll position beyond
+    /// the present height would be cut off.
+    fn stretch(&self) {
+        let total = self.inner.with_value(|i| i.heights.total());
+        if let Some(list) = self.list.get_untracked() {
+            let list: &HtmlElement = &list;
+            let _ = list.style().set_property("--height", &format!("{total}px"));
+        }
+    }
+
+    fn settle(&self) {
+        self.stretch();
+        if self.inner.with_value(|i| i.pinned)
+            && let Some(frame) = self.frame.get_untracked()
+        {
+            frame.scroll_to_with_x_and_y(0., f64::from(frame.scroll_height()));
+        }
+        self.draw();
+    }
+
+    fn draw(&self) {
+        let Some(frame) = self.frame.get_untracked() else {
+            return;
+        };
+        let top = self.scroll_top();
+        let bottom = top + f64::from(frame.client_height());
+        let rows: Vec<i64> = self.inner.with_value(|inner| {
+            if inner.heights.is_empty() {
+                return vec![];
+            }
+            let from = inner.first + inner.heights.at(top - OVERSCAN) as i64;
+            let to = inner.first + inner.heights.at(bottom + OVERSCAN) as i64;
+            let mut rows: BTreeSet<i64> = (from..=to).collect();
+            rows.extend(
+                self.active
+                    .get_untracked()
+                    .filter(|r| inner.index(*r).is_some()),
+            );
+            rows.into_iter().collect()
+        });
+        if self.shown.with_untracked(|shown| *shown != rows) {
+            self.shown.set(rows);
+        }
+        self.moved.update(|n| *n = n.wrapping_add(1));
+    }
+
+    /// The space above a drawn row.
+    fn gap(&self, row: i64) -> f64 {
+        self.moved.track();
+        self.shown.with(|shown| {
+            let before = shown
+                .binary_search(&row)
+                .ok()
+                .and_then(|at| at.checked_sub(1))
+                .map(|at| shown[at]);
+            self.inner.with_value(|inner| {
+                let Some(index) = inner.index(row) else {
+                    return 0.;
+                };
+                let end = before
+                    .and_then(|r| inner.index(r))
+                    .map_or(0., |i| inner.heights.top(i + 1));
+                (inner.heights.top(index) - end).max(0.)
+            })
+        })
+    }
+
+    fn scrolled(&self) {
+        let Some(frame) = self.frame.get_untracked() else {
+            return;
+        };
+        let end = f64::from(frame.scroll_height() - frame.client_height());
+        let pinned = self.scroll_top() >= end - NEAR_END;
+        self.inner.update_value(|i| i.pinned = pinned);
+        self.draw();
+    }
+
+    fn resized(&self, entries: &js_sys::Array) {
+        let mut heights = vec![];
+        for entry in entries.iter() {
+            let target = entry.unchecked_into::<ResizeObserverEntry>().target();
+            if !target.is_connected() {
+                self.inner.with_value(|i| {
+                    if let Some((observer, _)) = &i.observer {
+                        observer.unobserve(&target);
+                    }
+                });
+            } else if let Some(row) = number(&target) {
+                heights.push((row, target.get_bounding_client_rect().height()));
+            }
+        }
+        self.keep_place(|inner| {
+            for (row, height) in heights {
+                if let Some(index) = inner.index(row) {
+                    inner.heights.set(index, height);
+                }
+            }
+        });
+    }
+
+    fn watch(&self, element: &Element) {
+        self.inner.with_value(|i| {
+            if let Some((observer, _)) = &i.observer {
+                observer.observe(element);
+            }
+        });
+    }
+
+    fn start(&self) {
+        let rows = *self;
+        let callback = Callback::new(move |entries: js_sys::Array| {
+            // The list can be gone before its last report.
+            if rows.inner.try_with_value(|_| ()).is_some() {
+                rows.resized(&entries);
+            }
+        });
+        if let Ok(observer) = ResizeObserver::new(callback.as_ref().unchecked_ref()) {
+            self.inner
+                .update_value(|i| i.observer = Some((observer, callback)));
+        }
+        if let Some(frame) = self.frame.get_untracked() {
+            self.watch(&frame);
+        }
+        self.settle();
+    }
+
+    fn stop(&self) {
+        self.inner.try_update_value(|i| {
+            if let Some((observer, _)) = i.observer.take() {
+                observer.disconnect();
+            }
+        });
+    }
+
+    fn tab_stop(&self) -> Option<i64> {
+        self.active
+            .get()
+            .or_else(|| self.shown.with(|shown| shown.last().copied()))
+    }
+
+    fn key(&self, event: &KeyboardEvent) {
+        if event.shift_key() || event.ctrl_key() || event.alt_key() || event.meta_key() {
+            return;
+        }
+        // Keys inside a row's own controls belong to them.
+        let Some(row) = event
+            .target()
+            .and_then(|t| t.dyn_into::<Element>().ok())
+            .and_then(|e| number(&e))
+        else {
+            return;
+        };
+        let (first, last) = self.inner.with_value(|i| (i.first, i.end() - 1));
+        let target = match event.key().as_str() {
+            "ArrowUp" => row - 1,
+            "ArrowDown" => row + 1,
+            "Home" => first,
+            "End" => last,
+            _ => return,
+        };
+        event.prevent_default();
+        self.focus(target.clamp(first, last));
+    }
+
+    /// Draws the row, then focuses it and brings it into view.
+    pub fn focus(&self, row: i64) {
+        self.active.set(Some(row));
+        self.draw();
+        let rows = *self;
+        // The row exists in the page once the pending effects have run.
+        request_animation_frame(move || {
+            let Some(frame) = rows.frame.try_get_untracked().flatten() else {
+                return;
+            };
+            let Ok(Some(element)) = frame.query_selector(&format!("[{ROW}=\"{row}\"]")) else {
+                return;
+            };
+            let quietly = FocusOptions::new();
+            quietly.set_prevent_scroll(true);
+            let element: HtmlElement = element.unchecked_into();
+            let _ = element.focus_with_options(&quietly);
+            let nearest = ScrollIntoViewOptions::new();
+            nearest.set_block(ScrollLogicalPosition::Nearest);
+            element.scroll_into_view_with_scroll_into_view_options(&nearest);
+        });
+    }
+}
+
+fn number(element: &Element) -> Option<i64> {
+    element.get_attribute(ROW)?.parse().ok()
+}
+
+/// `row` draws what is inside one row. Its number is what [`Rows`] gave it:
+/// the first `count` rows are `0..count`.
+#[component]
+pub fn Timeline(
+    rows: Rows,
+    #[prop(into)] label: Signal<String>,
+    row: impl Fn(i64) -> AnyView + Send + Sync + 'static,
+) -> impl IntoView {
+    let row = Arc::new(row);
+    Effect::new(move |_| rows.start());
+    on_cleanup(move || rows.stop());
+    let item = move |number: i64| {
+        let node = NodeRef::<Li>::new();
+        node.on_load(move |li| rows.watch(&li));
+        let position = move || {
+            rows.moved.track();
+            rows.inner
+                .with_value(|i| (number - i.first + 1, i.heights.len()))
+        };
+        let content = row(number);
+        view! {
+            <li
+                node_ref=node
+                data-row=number.to_string()
+                tabindex=move || if rows.tab_stop() == Some(number) { "0" } else { "-1" }
+                aria-posinset=move || position().0.to_string()
+                aria-setsize=move || position().1.to_string()
+                style=("--gap", move || format!("{}px", rows.gap(number)))
+                on:focusin=move |_| rows.active.set(Some(number))
+            >
+                {content}
+            </li>
+        }
+    };
+    view! {
+        <div class="timeline" node_ref=rows.frame on:scroll=move |_| rows.scrolled()>
+            // Safari drops the role of a list without markers unless it is named.
+            <ol
+                role="list"
+                aria-label=label
+                node_ref=rows.list
+                on:keydown=move |event| rows.key(&event)
+            >
+                <For each=move || rows.shown.get() key=|row| *row children=item />
+            </ol>
+        </div>
+    }
+}

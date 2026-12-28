@@ -1,0 +1,33 @@
+# A workspace of its own, so that Wasm dependencies stay out of the desktop
+# and server builds and their lockfile. See the README.
+[workspace]
+resolver = "3"
+members = ["crates/*", "trial/state", "trial/leptos", "trial/gpui"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+aulora-chat = { path = "../crates/chat" }
+aulora-tokens = { path = "../crates/tokens" }
+aulora-web-trial = { path = "trial/state" }
+aulora-web-ui = { path = "crates/ui" }
+js-sys = "0.3"
+leptos = { version = "=0.8.23", features = ["csr"] }
+# The same version as the wasm-bindgen command in rust-web.yml.
+wasm-bindgen = "=0.2.131"
+web-sys = "0.3"
+
+[profile.dev]
+debug = 0
+
+# What a browser downloads.
+[profile.web]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

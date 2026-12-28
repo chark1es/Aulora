@@ -1,0 +1,191 @@
+name: Rust web client
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "rust/web/**"
+      - "rust/crates/api/**"
+      - "rust/crates/chat/**"
+      - "rust/crates/tokens/**"
+      - "rust/crates/ui-gpui/assets/fonts/**"
+      - "rust/rust-toolchain.toml"
+      - ".github/workflows/rust-web.yml"
+  pull_request:
+    paths:
+      - "rust/web/**"
+      - "rust/crates/api/**"
+      - "rust/crates/chat/**"
+      - "rust/crates/tokens/**"
+      - "rust/crates/ui-gpui/assets/fonts/**"
+      - "rust/rust-toolchain.toml"
+      - ".github/workflows/rust-web.yml"
+  merge_group:
+  workflow_dispatch:
+
+concurrency:
+  group: rust-web-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      relevant: ${{ steps.paths.outputs.relevant }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: github.event_name == 'merge_group'
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: paths
+        env:
+          BASE: ${{ github.event.merge_group.base_sha }}
+          HEAD: ${{ github.event.merge_group.head_sha }}
+        run: |
+          relevant=true
+          if [[ "$GITHUB_EVENT_NAME" == merge_group ]]; then
+            files=$(git diff --name-only --no-renames "$BASE" "$HEAD" -- \
+              rust/web/ rust/crates/api/ rust/crates/chat/ rust/crates/tokens/ \
+              rust/crates/ui-gpui/assets/fonts/ rust/rust-toolchain.toml \
+              .github/workflows/rust-web.yml)
+            if [[ -z "$files" ]]; then relevant=false; fi
+          fi
+          echo "relevant=$relevant" >> "$GITHUB_OUTPUT"
+
+  check:
+    needs: changes
+    if: needs.changes.outputs.relevant == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: rust/web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.0 --profile minimal --component clippy,rustfmt --target wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust/web
+          key: check
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo clippy --locked --workspace --target wasm32-unknown-unknown -- -D warnings
+      - run: cargo test --locked --workspace
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-deny@0.22.3
+      - run: cargo deny check licenses
+
+  build:
+    needs: changes
+    if: needs.changes.outputs.relevant == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        renderer: [leptos, gpui]
+    defaults:
+      run:
+        working-directory: rust/web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.0 --profile minimal --target wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust/web
+          key: build-${{ matrix.renderer }}
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: wasm-bindgen@0.2.131
+      - run: trial/build.sh ${{ matrix.renderer }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-${{ matrix.renderer }}
+          path: rust/web/dist/
+          retention-days: 7
+          if-no-files-found: error
+
+  browsers:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest]
+        browser: [chromium, firefox, webkit]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22.23.4
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: dist-*
+          path: rust/web/dist
+          merge-multiple: true
+      - name: Install the pinned Playwright and one browser
+        run: |
+          bun install --frozen-lockfile --filter @aulora/web
+          # The specs use the version that bun.lock already pins.
+          ln -s ../../apps/web/node_modules rust/web/node_modules
+          rust/web/node_modules/.bin/playwright install --with-deps ${{ matrix.browser }}
+      - name: Test both renderers
+        working-directory: rust/web/trial/tests
+        env:
+          OS: ${{ matrix.os }}
+          BROWSER: ${{ matrix.browser }}
+        run: |
+          results="$GITHUB_WORKSPACE/rust/web/results"
+          mkdir -p "$results"
+          status=0
+          for renderer in leptos gpui; do
+            RENDERER=$renderer RESULTS="$results/$renderer-${OS%%-*}-$BROWSER.json" \
+              ../../node_modules/.bin/playwright test \
+              --project "$BROWSER-desktop" --project "$BROWSER-phone" ||
+              # A renderer that fails is the trial's result, not a broken build.
+              echo "::notice::$renderer failed checks in $BROWSER on $OS"
+            test -s "$results/$renderer-${OS%%-*}-$BROWSER.json" || status=1
+          done
+          exit $status
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: results-${{ matrix.os }}-${{ matrix.browser }}
+          path: rust/web/results/
+          retention-days: 14
+
+  report:
+    needs: browsers
+    if: always() && needs.browsers.result != 'skipped'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: results-*
+          path: results
+          merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - run: node rust/web/trial/tests/report.mjs results dist | tee -a "$GITHUB_STEP_SUMMARY"
