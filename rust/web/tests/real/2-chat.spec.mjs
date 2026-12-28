@@ -226,6 +226,26 @@ test("a slow answer about what is unread doesn't lose the place", async ({
   await expect.poll(async () => (await read()).unread).toBe(0);
 });
 
+test("counts that come after the list of channels has changed stop nothing", async ({
+  owner,
+  newChannel,
+}) => {
+  await newChannel("before");
+  await stage(owner.context, "hold", { path: "/v2/query/chat.unread" });
+  const asked = owner.context.waitForEvent("request", (one) => one.url().endsWith("/chat.unread"));
+  const page = await owner.open("/chat");
+  await asked;
+  const id = await newChannel("after");
+  const link = page.locator(`a[href="/chat/${id}"]:visible`);
+  await expect(link).toHaveCount(1);
+  await stage(owner.context, "hold");
+  // The client still asks, sends and hears.
+  await link.click();
+  await write(page, "still here");
+  await expect(row(page, "still here")).toBeVisible();
+  await expect.poll(async () => (await owner.ask("chat.unread", { channels: [id] }))[0].read).toBeGreaterThan(0);
+});
+
 test("the mark stands over the first missed message, and nothing missed is spoken", async ({
   owner,
   member,

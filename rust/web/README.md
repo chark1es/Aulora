@@ -207,6 +207,17 @@ change of view (33 ms) and typing a letter (4 ms) stayed the same ([run
 The browser's own tables of letters serve the search. `url` has none for foreign letters in domain
 names, because the browser has written such a name in ASCII before the client sees it.
 
+## When the client fails
+
+A failure in the client's own code ends all of it, although the page still takes what people type. So the
+page then says that it has stopped, and offers to reload: see [`crash.rs`](crates/client/src/crash.rs). The
+place in the code is in the browser's console. Every browser test fails if this happens, or if an error or a
+promise is left without anyone to catch it.
+
+The usual cause is a value that is read after its view is gone. After an `await`, use `try_get_untracked` and
+its like, and read what you need before it. State that lives as long as the page is a
+[`Shared`](crates/shell/src/shared.rs), whose signal nobody can lose.
+
 ## An account in memory
 
 IndexedDB answers only later, so [`crates/storage`](crates/storage/src/lib.rs) holds the whole

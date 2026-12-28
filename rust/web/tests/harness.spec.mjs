@@ -17,6 +17,23 @@ test.describe("version gate", () => {
   });
 });
 
+test("a crash says so outside of the client, and offers to reload", async ({
+  page,
+  rust,
+  crashes,
+}) => {
+  await start(page);
+  await rust("crash").catch(() => null);
+  const notice = page.getByRole("alert");
+  await expect(notice).toContainText("Aulora has stopped working on this page.");
+  // Where, and not with which words.
+  await expect.poll(() => crashes.length).toBe(1);
+  expect(crashes.pop()).toMatch(/^Aulora stopped at .*lib\.rs:\d+/);
+  await notice.getByRole("link", { name: "Reload" }).click();
+  await expect(notice).toHaveCount(0);
+  expect(await rust("id_is_valid")).toBe(true);
+});
+
 test.describe("connection", () => {
   const followed = (rust) => rust("followed");
 

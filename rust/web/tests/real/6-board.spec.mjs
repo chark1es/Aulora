@@ -376,5 +376,7 @@ withBoard("cards are found on every board, also archived ones", async ({ owner, 
   await expect(own.getByRole("button", { name: "Rename" })).toHaveCount(0);
   await press(own, "Restore");
   await expect(own.getByRole("button", { name: "Rename" })).toBeVisible();
-  await expect(card(page, "Paint the signs")).toHaveCount(1);
+  // On a phone the card takes the place of the board.
+  await press(own, "Close card");
+  await expect(card(page, "Paint the signs")).toBeVisible();
 });
