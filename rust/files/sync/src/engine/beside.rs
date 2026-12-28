@@ -50,6 +50,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             .map(|b| format!("{b:02x}"))
             .collect();
         let attach = Imported {
+            host: self.files.host(),
             link,
             generation: claim.generation,
             remote,

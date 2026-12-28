@@ -314,6 +314,18 @@ pub(super) async fn messages(
         .collect()
 }
 
+/// These messages as `reader` sees them, in no particular order. It doesn't check
+/// whether they may read them.
+pub(crate) async fn messages_for(
+    state: &State,
+    db: &mut PgConnection,
+    reader: &Id,
+    wanted: &[String],
+) -> Result<Vec<Message>> {
+    let rows = Stored::many(db, wanted).await?;
+    messages(state, db, reader, rows).await
+}
+
 /// What belongs to the messages of one batch, by message.
 #[derive(Default)]
 struct Around {

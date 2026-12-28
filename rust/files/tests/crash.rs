@@ -98,7 +98,7 @@ async fn retried_once(point: &str, committed: bool) {
     let env = Env::new().await;
     let (token, base) = stale_setup(&env).await;
     kill_at(&env, point, &format!("save:{token}:{F}:lost:{base}"));
-    let revisions = env.count("SELECT count(*) FROM revisions").await;
+    let revisions = env.count("SELECT count(*) FROM file_revisions").await;
     assert_eq!(revisions, if committed { 3 } else { 2 }, "all or nothing");
     let mira = aulora_files::Actor::authenticate(&env.pool, &token)
         .await
@@ -109,11 +109,11 @@ async fn retried_once(point: &str, committed: bool) {
     assert_eq!(uploads, usize::from(!committed), "a replay uploads nothing");
     assert_eq!(save(&env.files, &mira, F, base, "lost").await, receipt);
     for (query, expected) in [
-        ("SELECT count(*) FROM revisions", 3),
-        ("SELECT count(*) FROM object_refs", 3),
+        ("SELECT count(*) FROM file_revisions", 3),
+        ("SELECT count(*) FROM file_object_refs", 3),
         ("SELECT count(*) FROM file_jobs", 1),
         ("SELECT count(*) FROM file_events", 3),
-        ("SELECT count(*) FROM save_receipts", 3),
+        ("SELECT count(*) FROM file_receipts", 3),
     ] {
         assert_eq!(env.count(query).await, expected, "{query}");
     }
@@ -175,7 +175,7 @@ async fn interrupted_collection(point: &str) {
     let stage = staged(&env.files, &mira, &command, &pdf("abandoned")).await;
     env.clock.advance(DAY);
     kill_at(&env, point, "collect");
-    let claimed = "SELECT count(*) FROM objects WHERE state='claimed'";
+    let claimed = "SELECT count(*) FROM file_objects WHERE state='claimed'";
     assert_eq!(env.count(claimed).await, 1);
     let late = env.files.publish(&mira, &command, Some(&stage)).await;
     assert_is!(late, Err(Error::StageLost));

@@ -1,0 +1,537 @@
+//! What reads or writes content. These are routes and not commands, because they talk
+//! to the storage or to Drive, which no command may do while it holds its locks. The
+//! log applies each at most once for its save ID.
+use super::{
+    MAX_FILE, busy, drive,
+    edit::{self, Author, Change, Changed, Refusal},
+    engines, format_of, from_log,
+    host::{access, actor, open_name},
+    log,
+    rights::{self, Hold},
+    to_format,
+};
+use crate::{
+    Caller, Error, Result, State,
+    attachments::{link, serve, take},
+    command::in_epoch,
+    http,
+};
+use aulora_api::{
+    Code, Id,
+    documents::TextKind,
+    files::{self as api, Action, Decision, Edited, Once, Saved, Side, Viewed},
+};
+use aulora_files::{Actor, Choice, Fork, Receipt};
+use axum::{
+    Json, Router,
+    body::{Body, Bytes},
+    extract::{DefaultBodyLimit, Path, State as Shared},
+    http::HeaderMap,
+    response::Response,
+    routing::{get, post},
+};
+use futures_util::stream;
+use serde_json::Value;
+
+/// A long list of edits fits. Content comes as an upload.
+const MOST_JSON: usize = 4 * 1024 * 1024;
+/// Access is checked again after this much of a download.
+const STEP: usize = 1024 * 1024;
+
+pub(super) trait Act: Action {
+    fn act(
+        self,
+        state: &State,
+        caller: &Caller,
+    ) -> impl Future<Output = Result<Self::Output>> + Send;
+}
+
+async fn run<A: Act>(
+    Shared(state): Shared<State>,
+    caller: Caller,
+    http::Body(args): http::Body<Value>,
+) -> Result<Json<A::Output>> {
+    // Serde's message can quote the input, which may be private.
+    let action: A = serde_json::from_value(args)
+        .map_err(|_| Error::invalid("The request has missing or malformed fields."))?;
+    action.act(&state, &caller).await.map(Json)
+}
+
+fn route<A: Act>(router: Router<State>) -> Router<State> {
+    router.route(A::PATH, post(run::<A>))
+}
+
+pub(super) fn routes() -> Router<State> {
+    let mut router = Router::new();
+    router = route::<api::Create>(router);
+    router = route::<api::New>(router);
+    router = route::<api::Save>(router);
+    router = route::<api::Edit>(router);
+    router = route::<api::View>(router);
+    router = route::<api::Restore>(router);
+    router = route::<api::Resolve>(router);
+    router = route::<api::Link>(router);
+    router = route::<api::Decide>(router);
+    router = route::<api::GetLink>(router);
+    router
+        .layer(DefaultBodyLimit::max(MOST_JSON))
+        .route(&format!("{}/{{token}}", api::CONTENT), get(download))
+}
+
+/// The caller, for something new. An old epoch still gets the answer to what was done.
+fn author(state: &State, caller: &Caller, once: &Once) -> Result<Actor> {
+    let epoch = match in_epoch(once.epoch, state.now()) {
+        Ok(()) => once.epoch,
+        // With another epoch than the command's, the log only answers for the past.
+        Err(e) if e.code() == Code::Expired => once.epoch.wrapping_add(1),
+        Err(e) => return Err(e),
+    };
+    Ok(actor(caller, epoch))
+}
+
+fn saved(receipt: Receipt) -> Result<Saved> {
+    let fork = receipt.fork.map(|(file, _)| crate::stored_id(file));
+    Ok(Saved {
+        revision: receipt.revision,
+        head: receipt.head,
+        conflict: receipt.conflict,
+        fork: fork.transpose()?,
+    })
+}
+
+async fn uploaded(state: &State, caller: &Caller, upload: &Id) -> Result<Vec<u8>> {
+    take(state, &caller.user, upload, MAX_FILE as u64).await
+}
+
+impl Act for api::Create {
+    async fn act(self, state: &State, caller: &Caller) -> Result<Saved> {
+        let actor = author(state, caller, &self.once)?;
+        let _room = state.files().room().await?;
+        let bytes = uploaded(state, caller, &self.upload).await?;
+        let command = aulora_files::Create {
+            file: self.file.to_string(),
+            save: self.once.save.to_string(),
+            epoch: self.once.epoch,
+            name: self.name.trim().to_owned(),
+            format: to_format(self.format),
+            access: access(&caller.user, &self.place, &self.people),
+        };
+        let done = log(state).await?.create(&actor, command, &bytes).await;
+        saved(done.map_err(from_log)?)
+    }
+}
+
+impl Act for api::New {
+    async fn act(self, state: &State, caller: &Caller) -> Result<Saved> {
+        let actor = author(state, caller, &self.once)?;
+        // Nobody's file is read for this, and the same bytes come out every time.
+        let bytes = engines::blank(self.format).map_err(refused)?;
+        let command = aulora_files::Create {
+            file: self.file.to_string(),
+            save: self.once.save.to_string(),
+            epoch: self.once.epoch,
+            name: self.name.trim().to_owned(),
+            format: to_format(self.format),
+            access: access(&caller.user, &self.place, &self.people),
+        };
+        let done = log(state).await?.create(&actor, command, &bytes).await;
+        saved(done.map_err(from_log)?)
+    }
+}
+
+async fn save(
+    state: &State,
+    actor: &Actor,
+    file: &Id,
+    once: &Once,
+    base: i64,
+    bytes: &[u8],
+) -> Result<Saved> {
+    let command = aulora_files::Save {
+        file: file.to_string(),
+        save: once.save.to_string(),
+        epoch: once.epoch,
+        base,
+    };
+    let done = log(state).await?.save(actor, command, bytes).await;
+    let done = saved(done.map_err(from_log)?)?;
+    drive::wake(state, file).await?;
+    Ok(done)
+}
+
+impl Act for api::Save {
+    async fn act(self, state: &State, caller: &Caller) -> Result<Saved> {
+        let actor = author(state, caller, &self.once)?;
+        let _room = state.files().room().await?;
+        let bytes = uploaded(state, caller, &self.upload).await?;
+        save(state, &actor, &self.file, &self.once, self.base, &bytes).await
+    }
+}
+
+/// All bytes of one version that the actor may read.
+async fn version(state: &State, actor: &Actor, file: &Id, revision: i64) -> Result<Vec<u8>> {
+    let bytes = log(state)
+        .await?
+        .bytes(actor, file.as_str(), revision)
+        .await;
+    Ok(bytes.map_err(from_log)?.into_bytes())
+}
+
+impl Act for api::Restore {
+    async fn act(self, state: &State, caller: &Caller) -> Result<Saved> {
+        let actor = author(state, caller, &self.once)?;
+        let _room = state.files().room().await?;
+        let bytes = version(state, &actor, &self.file, self.revision).await?;
+        save(state, &actor, &self.file, &self.once, self.base, &bytes).await
+    }
+}
+
+/// What a file is, and the editor that this server has for it.
+struct Edits {
+    format: api::Format,
+    kind: TextKind,
+    editor: std::sync::Arc<dyn edit::Editor>,
+}
+
+async fn editor(state: &State, file: &Id) -> Result<Edits> {
+    let row: Option<(String, String)> =
+        sqlx::query_as("SELECT format, name FROM files WHERE id = $1")
+            .bind(file.as_str())
+            .fetch_optional(state.pool())
+            .await?;
+    let (format, name) = row.ok_or_else(Error::not_found)?;
+    let format = format_of(&format)?;
+    let editor = edit::editor(state, format)
+        .ok_or_else(|| Error::invalid("This server can't edit files of this kind."))?;
+    let name = open_name(state, file.as_str(), &name);
+    Ok(Edits {
+        format,
+        kind: engines::kind(name.as_deref()),
+        editor,
+    })
+}
+
+fn refused(why: Refusal) -> Error {
+    match why {
+        Refusal::No(why) | Refusal::Moved(why) => {
+            Error::invalid(format!("That doesn't work: {why}."))
+        }
+        Refusal::Busy => busy(),
+    }
+}
+
+/// Runs an editor away from the requests, since it reads bytes from strangers and may
+/// take a while.
+async fn work<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, Refusal> + Send + 'static,
+) -> Result<Result<T, Refusal>> {
+    let done = tokio::task::spawn_blocking(work).await;
+    done.map_err(|_| Error::invalid("The file couldn't be read."))
+}
+
+/// What an edit came to before, if this is a repeat of one. The caller may read the file.
+async fn edited(state: &State, file: &Id, save: &Id, digest: &[u8]) -> Result<Option<Edited>> {
+    type Row = (Vec<u8>, bool, bool, Option<i64>, Option<i64>, Option<i64>);
+    let row: Option<Row> = sqlx::query_as(
+        "SELECT e.digest, e.merged, e.stale_charts, r.revision_id, r.head_id, r.conflict_id
+         FROM file_edits e LEFT JOIN file_receipts r USING (file_id, save_id)
+         WHERE e.file_id = $1 AND e.save_id = $2",
+    )
+    .bind(file.as_str())
+    .bind(save.as_str())
+    .fetch_optional(state.pool())
+    .await?;
+    let Some((known, merged, stale_charts, revision, head, conflict)) = row else {
+        return Ok(None);
+    };
+    if known != digest {
+        return Err(from_log(aulora_files::Error::Reused));
+    }
+    Ok(revision.zip(head).map(|(revision, head)| Edited::Saved {
+        saved: Saved {
+            revision,
+            head,
+            conflict,
+            fork: None,
+        },
+        merged,
+        stale_charts,
+    }))
+}
+
+/// Says whose edit it is and what is asked, whatever the epoch.
+fn digest(edit: &api::Edit, log: &super::Log, caller: &Caller) -> Result<Vec<u8>> {
+    let asked = (&caller.user, edit.base, &edit.edits, edit.beside);
+    Ok(log.digests().tag("edit", &serde_json::to_vec(&asked)?))
+}
+
+/// The bytes that the edits were made to, and what came of them.
+type Made = (Vec<u8>, Result<Changed, Refusal>);
+
+/// Makes the edits to the version they were written for, or to `head` if that is given.
+async fn make(
+    state: &State,
+    actor: &Actor,
+    caller: &Caller,
+    edit: &api::Edit,
+    head: Option<i64>,
+) -> Result<Made> {
+    let base = version(state, actor, &edit.file, edit.base).await?;
+    let Edits {
+        format,
+        kind,
+        editor,
+    } = editor(state, &edit.file).await?;
+    let current = match head {
+        Some(head) => Some(version(state, actor, &edit.file, head).await?),
+        None => None,
+    };
+    let name: Option<String> = sqlx::query_scalar("SELECT name FROM accounts WHERE user_id = $1")
+        .bind(caller.user.as_str())
+        .fetch_optional(state.pool())
+        .await?;
+    let change = Change {
+        format,
+        kind,
+        base,
+        head: current,
+        edits: edit.edits.clone(),
+        by: Author {
+            name: name.unwrap_or_else(|| caller.user.to_string()),
+            at: state.now(),
+        },
+    };
+    let made = work(move || {
+        let done = editor.apply(&change);
+        Ok((change.head.unwrap_or(change.base), done))
+    });
+    made.await?.map_err(refused)
+}
+
+impl Act for api::Edit {
+    async fn act(self, state: &State, caller: &Caller) -> Result<Edited> {
+        let actor = author(state, caller, &self.once)?;
+        let log = log(state).await?;
+        // First, so that nobody learns of a file that they may not read, or has the server
+        // work on one that they may not change. The save asks again.
+        let right = {
+            let mut db = state.pool().acquire().await?;
+            let file = self.file.as_str();
+            rights::reads(&mut db, &caller.user, file, Hold::No, state.now()).await?
+        };
+        if !right.edit {
+            return Err(Error::not_found());
+        }
+        let digest = digest(&self, log, caller)?;
+        // One after another, so that each goes into what the one before it saved.
+        let _turn = state.files().turn(format!("edit:{}", self.file)).await?;
+        if let Some(done) = edited(state, &self.file, &self.once.save, &digest).await? {
+            return Ok(done);
+        }
+        if actor.epoch != self.once.epoch {
+            return Err(from_log(aulora_files::Error::Expired));
+        }
+        let _room = state.files().room().await?;
+        let head = log.head(&actor, self.file.as_str()).await;
+        let head = head.map_err(from_log)?.id;
+        let newer = (head != self.base).then_some(head);
+        let (mut on, mut merged) = (head, newer.is_some());
+        let (mut before, mut done) = make(state, &actor, caller, &self, newer).await?;
+        if let Err(Refusal::Moved(why)) = &done {
+            if !self.beside {
+                return Ok(Edited::Moved {
+                    head,
+                    why: format!("That doesn't fit any more: {why}."),
+                });
+            }
+            (on, merged) = (self.base, false);
+            (before, done) = make(state, &actor, caller, &self, None).await?;
+        }
+        let done = done.map_err(refused)?;
+        let stale_charts = done.stale_charts;
+        if done.bytes == before {
+            // It is that way already, so there is no new version.
+            let saved = Saved {
+                revision: on,
+                head,
+                conflict: None,
+                fork: None,
+            };
+            return Ok(Edited::Saved {
+                saved,
+                merged,
+                stale_charts,
+            });
+        }
+        drop(before);
+        sqlx::query(
+            "INSERT INTO file_edits VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT (file_id, save_id) DO UPDATE
+                SET merged = excluded.merged, stale_charts = excluded.stale_charts",
+        )
+        .bind(self.file.as_str())
+        .bind(self.once.save.as_str())
+        .bind(&digest)
+        .bind(merged)
+        .bind(stale_charts)
+        .execute(state.pool())
+        .await?;
+        let saved = save(state, &actor, &self.file, &self.once, on, &done.bytes).await?;
+        Ok(Edited::Saved {
+            saved,
+            merged,
+            stale_charts,
+        })
+    }
+}
+
+impl Act for api::View {
+    async fn act(self, state: &State, caller: &Caller) -> Result<Viewed> {
+        let actor = actor(caller, 0);
+        // Asked for every part: access can end between two.
+        let log = log(state).await?;
+        let known = log.revision(&actor, self.file.as_str(), self.revision);
+        known.await.map_err(from_log)?;
+        let Edits {
+            format,
+            kind,
+            editor,
+        } = editor(state, &self.file).await?;
+        let key = (self.file.clone(), self.revision, kind);
+        let files = state.files();
+        let parts = match files.viewed(&key, state.now()) {
+            Some(parts) => parts,
+            None => {
+                let turn = format!("view:{}:{}", self.file, self.revision);
+                let _turn = files.turn(turn).await?;
+                // Somebody may have opened it while this waited.
+                match files.viewed(&key, state.now()) {
+                    Some(parts) => parts,
+                    None => {
+                        let _room = files.room().await?;
+                        let bytes = version(state, &actor, &self.file, self.revision).await?;
+                        let made = work(move || editor.view(format, kind, &bytes)).await?;
+                        files.view(key, state.now(), made.map_err(refused)?)
+                    }
+                }
+            }
+        };
+        let part = parts
+            .get(self.part)
+            .ok_or_else(|| Error::invalid("There is no such part."))?;
+        Ok(Viewed {
+            revision: self.revision,
+            parts: parts.len(),
+            content: serde_json::from_slice(part)?,
+        })
+    }
+}
+
+impl Act for api::Resolve {
+    async fn act(self, state: &State, caller: &Caller) -> Result<Saved> {
+        let actor = author(state, caller, &self.once)?;
+        let _room = state.files().room().await?;
+        let mut merged = None;
+        let choice = match self.decision {
+            Decision::Keep {
+                side: Side::Current,
+            } => Choice::Head,
+            Decision::Keep { side: Side::Other } => Choice::Branch,
+            Decision::Merged { upload } => {
+                merged = Some(uploaded(state, caller, &upload).await?);
+                Choice::Merged
+            }
+            Decision::KeepBoth {
+                side,
+                file,
+                name,
+                place,
+                people,
+            } => Choice::KeepBoth(Fork {
+                keep: match side {
+                    Side::Current => aulora_files::Side::Head,
+                    Side::Other => aulora_files::Side::Branch,
+                },
+                file: file.to_string(),
+                name: name.trim().to_owned(),
+                access: access(&caller.user, &place, &people),
+            }),
+        };
+        let command = aulora_files::Resolve {
+            file: self.file.to_string(),
+            save: self.once.save.to_string(),
+            epoch: self.once.epoch,
+            conflict: self.conflict,
+            head: self.head,
+            tip: self.tip,
+            choice,
+        };
+        let log = log(state).await?;
+        let done = log.resolve(&actor, command, merged.as_deref()).await;
+        let done = saved(done.map_err(from_log)?)?;
+        // For a linked file the decision goes to Drive.
+        drive::wake(state, &self.file).await?;
+        Ok(done)
+    }
+}
+
+/// What a content token opens.
+pub(super) fn token(state: &State, caller: &Caller, file: &Id, revision: i64) -> Result<String> {
+    let what = format!("version:{file}:{revision}");
+    let token = link::issue(state, caller, what, state.now())?;
+    Ok(format!("{}/{token}", api::CONTENT))
+}
+
+async fn download(
+    Shared(state): Shared<State>,
+    Path(token): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response> {
+    let ticket = link::redeem(&state, &token)?;
+    let mut parts = ticket.what.split(':');
+    let (Some("version"), Some(file), Some(revision)) = (parts.next(), parts.next(), parts.next())
+    else {
+        return Err(Error::not_found());
+    };
+    let revision: i64 = revision.parse().map_err(|_| Error::not_found())?;
+    // The log proves the session, and asks for access again as the bytes go out.
+    let session = ticket.session().as_str().as_bytes().to_vec();
+    let actor = Actor::new(ticket.user.as_str(), session, 0);
+    let room = state.files().download().await?;
+    let bytes = log(&state).await?.bytes(&actor, file, revision).await;
+    let bytes = bytes.map_err(from_log)?.chunk(STEP);
+    let size = bytes.len() as u64;
+    let Ok(range) = serve::range(&headers, size) else {
+        return serve::unsatisfiable(size);
+    };
+    let (name, format): (String, String) =
+        sqlx::query_as("SELECT name, format FROM files WHERE id = $1")
+            .bind(file)
+            .fetch_one(state.pool())
+            .await?;
+    let name = super::host::open_name(&state, file, &name);
+    let format = to_format(format_of(&format)?);
+    let sending = serve::Sending {
+        name: name.as_deref(),
+        mime: format.mime(),
+        size,
+        range: range.clone(),
+        inline: true,
+    };
+    let bytes = match range {
+        Some(range) => bytes.range(range.start as usize, range.end as usize),
+        None => bytes,
+    };
+    // The place in memory is given back when the last byte is out.
+    let body = stream::try_unfold((bytes, room), |(mut bytes, room)| async move {
+        let step = match bytes.next().await {
+            Ok(step) => step.map(Bytes::copy_from_slice),
+            Err(e) => {
+                let failure = from_log(e).into_failure();
+                return Err(std::io::Error::other(failure.message));
+            }
+        };
+        Ok(step.map(|step| (step, (bytes, room))))
+    });
+    sending.response(Body::from_stream(body))
+}

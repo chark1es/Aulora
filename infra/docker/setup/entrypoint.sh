@@ -419,8 +419,25 @@ set_env_if_present EKM_PROXY_TOKEN "$(host_value EKM_PROXY_TOKEN)" 1
 
 # --- 6. deploy --------------------------------------------------------------
 
-log "deploying ${CONVEX_PROJECT_DIR}"
-convex deploy --yes
+# Convex refuses a deployment if an environment variable changed meanwhile, for
+# example because a backup runner started and saved its token. That is over by the
+# next attempt. Any other failure ends setup at once.
+deploy_functions() {
+  local output attempt
+  output="$(mktemp)"
+  for attempt in 1 2 3; do
+    log "deploying ${CONVEX_PROJECT_DIR} (attempt ${attempt})"
+    if convex deploy --yes 2>&1 | tee "$output"; then
+      rm -f "$output"
+      return 0
+    fi
+    grep -q 'Environment variables have changed during push' "$output" || break
+    log "a setting changed during the deployment"
+  done
+  rm -f "$output"
+  return 1
+}
+deploy_functions || die "could not deploy the functions"
 
 # Self-check: every local module that defines a Convex function must be present
 # on the deployment. This catches a stale `aulora-setup` image (one that predates

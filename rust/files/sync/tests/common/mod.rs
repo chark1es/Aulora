@@ -19,8 +19,8 @@ pub use hold::Hold;
 #[allow(unused_imports)]
 pub use services::{Base, Keys};
 
+use aulora_drive_sync::{Engine, Ids, JobKind, LinkStatus, Outcome, Pick, Time};
 use aulora_files::{Actor, Member, S3, Save};
-use aulora_sync::{Engine, Ids, JobKind, LinkStatus, Outcome, Pick, Time};
 use std::{
     pin::Pin,
     sync::{
@@ -150,7 +150,7 @@ pub struct Shape {
     pub chunk: u64,
     pub seed: u64,
     /// A planted bug, to show that the simulation catches it.
-    pub bug: Option<aulora_sync::Planted>,
+    pub bug: Option<aulora_drive_sync::Planted>,
 }
 
 impl Default for Shape {

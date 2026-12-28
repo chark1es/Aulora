@@ -76,5 +76,13 @@ pub fn module() -> Module {
             "keyed receipts",
             include_str!("../migrations/0301_keyed_receipts.sql"),
         )
+        .migration(
+            1600,
+            "installation",
+            include_str!("../migrations/1600_installation.sql"),
+        )
+        .kept("encryption_keys")
+        .kept("reseal_cursors")
+        .kept("installation")
         .job::<Prune>()
 }

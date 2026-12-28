@@ -1,5 +1,5 @@
 use super::faults::Fault;
-use aulora_sync::{Account, CompletedFile, Head, Permission};
+use aulora_drive_sync::{Account, CompletedFile, Head, Permission};
 use md5::{Digest, Md5};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
