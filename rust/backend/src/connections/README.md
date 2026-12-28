@@ -5,6 +5,25 @@ signing in with the same provider. The wire types are in
 [`connections`](../../../crates/api/src/connections.rs), [`github`](../../../crates/api/src/github.rs)
 and [`calendar`](../../../crates/api/src/calendar.rs).
 
+## Set up GitHub
+
+An owner registers the app from Aulora, with one button there and one at GitHub:
+
+1. In the server settings, choose to register a GitHub App, for your own account or an organization.
+2. Continue to GitHub and press **Create GitHub App**. Change the name if it is taken.
+3. Install the app where your repositories are. Aulora has the link.
+
+The server gets the app's credentials from GitHub and stores them sealed. Nothing has to be copied
+or restarted. The clients use [`StartApp`](../../../crates/api/src/connections.rs) for it. The app
+asks for no more than the permissions below, and its private key is thrown away. If GitHub's answer
+gets lost, delete the new app there and start again.
+
+An app of your own works too. Set its variables, which win over a registered app. To change to
+another app, send `connections.removeGithubApp`, and delete the old one at GitHub. Everyone then
+connects once more, because a grant belongs to one app.
+
+`connections.setup` tells an owner what is ready and what is missing.
+
 ## Settings
 
 A service without both its values is absent: `connections.list` says `unavailable`, and its webhook
@@ -12,14 +31,14 @@ doesn't exist.
 
 | Variable | For |
 | --- | --- |
-| `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET` | The operator's GitHub App. Not `GITHUB_CLIENT_ID`, which is for signing in |
+| `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET` | A GitHub App of your own, instead of a registered one. Not `GITHUB_CLIENT_ID`, which is for signing in |
 | `GITHUB_APP_SLUG` | Optional. Shows people where to install the app |
 | `GITHUB_APP_WEBHOOK_SECRET` | Optional. Without it the queue is read every 15 minutes |
 | `GOOGLE_CALENDAR_CLIENT_ID`, `GOOGLE_CALENDAR_CLIENT_SECRET` | May be in the same Google Cloud project as signing in |
 | `GOOGLE_CALENDAR_PUSH` | `off` for a server that Google can't reach. It then reads every 10 minutes |
 | `GOOGLE_DRIVE_CLIENT_ID`, `GOOGLE_DRIVE_CLIENT_SECRET` | Must be in a project of its own, because Google revokes a whole project at once |
 
-Register exactly these addresses, after the server's own:
+Register exactly these addresses, after the server's own. A registered GitHub App has them already:
 
 | Where | Address |
 | --- | --- |
@@ -81,17 +100,20 @@ Reading asks for the calendar list and events only. Writing is a second consent.
 | Package | Call or fill in |
 | --- | --- |
 | Board, chat | `github::link(url)` recognizes the links of 1.x. The client gets a preview from `/v2/github/preview`, shows it, and sends its ID. In the command, `github::shared(ctx, &id)` gives the title and state to seal with the card or message. For everyone else, `/v2/github/resolve` shows what their own account sees |
+| Operations | `connections::setup(state, db)` says for each service whether it is `Ready`, `Incomplete` or `Off`, with a sentence. Add them to `operations::examine`, and both `auloractl check` and the owner's overview show them |
 | Notifications | Fill in `seams::review_requested` and `seams::connection_lost`. Read the entry with `github::waiting` |
-| Meetings | `calendar::put_meeting(ctx, user, &meeting)` for each person who wants a copy, and `calendar::drop_meeting`. An event has `meeting` if it is such a copy, so show it once |
+| Meetings | `calendar::put_meeting(ctx, user, &meeting)` for each person who wants a copy, and `calendar::drop_meeting`. Show `COPY_NOTICE` to whoever puts a meeting into their calendar. An event has `meeting` if it is such a copy, so show it once |
 | Drive | `seams::drive_token(state, &connection, rejected)` is the engine's `Tokens::access`, and the connection's ID is its grant. Fill in `drive_picked`, `drive_disconnecting` and `drive_ended`. The picked files are in `connection_picks` |
 | Import | A row of `kanbanGithub` becomes a connection with its ID and time, `service = 'github'`, `lost = 'retired'` and no tokens. The person connects again |
 
 ## Decisions
 
+- **A registered app is public at GitHub.** Otherwise only the repositories of its owner could take
+  part. Anyone can then install it, which gives them nothing here.
 - **No installation tokens.** The architecture allows them for background work. The queue uses each
   person's own token instead, so the server keeps no private key, and nothing is read that the
   person couldn't see.
-- **Aulora decides about copies of meetings** (question Q11, as a default). Cancelling the meeting
+- **Aulora decides about copies of meetings** (the default for question Q11). Cancelling the meeting
   removes the copy. Deleting the copy only removes the copy. Answers to invitations are shown and
   can't be changed yet.
 - **Calendar IDs and times are stored in the clear,** like other references. Titles, places, texts,
@@ -101,6 +123,8 @@ Reading asks for the calendar list and events only. Writing is a second consent.
 
 The tests use fakes made from the public documentation. These are still open:
 
+- **Registering a GitHub App:** the form from another site, for an account and an organization, with
+  and without being signed in there; a name that is taken; the credentials that come back.
 - **GitHub:** that `scope=offline_access` gives expiring tokens to an app that has them switched off;
   `@me` and the review filters in a search with a user's token; how repositories with single
   sign-on, and an app that isn't installed, answer; that `DELETE …/grant` works with a refreshed

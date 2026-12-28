@@ -8,6 +8,10 @@ use serde::{Deserialize, Serialize};
 /// The longest range that [`Events`] answers.
 pub const MAX_RANGE_MS: i64 = 62 * 24 * 60 * 60 * 1000;
 
+/// Say this to someone who puts a meeting into their calendar.
+pub const COPY_NOTICE: &str = "Aulora keeps this copy up to date. Changes that you make to it in \
+     Google Calendar can be overwritten. If you delete it there, the meeting stays.";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Role {

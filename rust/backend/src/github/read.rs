@@ -6,7 +6,7 @@
 use super::links::{self, address};
 use crate::{
     Caller, Error, Request, Result, State,
-    connections::{Access, GITHUB_API, Trouble, Whose, call, open, seal, still},
+    connections::{Access, GITHUB_API, Trouble, Whose, call, configured, open, seal, still},
     identity::digest,
     limit, stored_id,
 };
@@ -316,10 +316,9 @@ impl Live for Installations {
         let rows = got.value["installations"]
             .as_array()
             .ok_or(Trouble::Unanswered)?;
-        let slug = reader
-            .state
-            .env()
-            .get("GITHUB_APP_SLUG")
+        let app = configured(&reader.state, Service::Github).await?;
+        let slug = app
+            .and_then(|app| app.slug)
             .filter(|slug| slug.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
         Ok(InstallationPage {
             items: rows

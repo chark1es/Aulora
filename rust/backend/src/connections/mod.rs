@@ -1,5 +1,6 @@
 //! Accounts at other services that people connect to their own: how a grant is
 //! asked for, kept, refreshed, lost and given back. See the README.
+mod app;
 mod grant;
 mod provider;
 mod revoke;
@@ -8,8 +9,10 @@ pub(crate) mod seams;
 mod tests;
 mod visit;
 
+#[allow(unused_imports)] // `operations` shows it to operators.
+pub(crate) use app::setup;
 pub(crate) use grant::{Answer, Token, Trouble, Whose, call, still};
-pub(crate) use provider::{GITHUB_API, GOOGLE_API, access as allows};
+pub(crate) use provider::{GITHUB_API, GOOGLE_API, access as allows, configured};
 
 use crate::{
     Answer as Reads, Cleanup, Ctx, Error, Handle, Job, Module, Result, Run, State, View, access,
@@ -18,8 +21,8 @@ use crate::{
 use aulora_api::{
     Id,
     connections::{
-        Access, Account, Activate, Connection, Connections, Discard, Disconnect, Lost, Service,
-        State as Standing, path,
+        Access, Account, Activate, Connection, Connections, Discard, Disconnect, GetSetup, Lost,
+        RemoveGithubApp, Service, State as Standing, path,
     },
 };
 use aulora_crypto::Context;
@@ -111,7 +114,9 @@ impl Reads for Connections {
         .await?;
         let mut list = Vec::with_capacity(Service::ALL.len());
         for service in Service::ALL {
-            let set_up = provider::config(&state, service).is_some();
+            let set_up = provider::config(&state, view.db(), service)
+                .await?
+                .is_some();
             let row = rows.iter().find(|row| row.0 == service_name(service));
             let Some((_, id, account, name, scopes, lost, created_at, resting)) = row else {
                 list.push(Connection {
@@ -161,6 +166,15 @@ impl Reads for Connections {
     }
 }
 
+/// A connection as it was: ID, account, client, tokens and their end.
+type Old = (
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<i64>,
+);
+
 /// Takes a collected gift out of its visit, for the session that collected it.
 async fn take(ctx: &mut Ctx, pending: &Id) -> Result<(Service, Gift)> {
     let (caller, now) = (ctx.caller()?.clone(), ctx.now);
@@ -186,7 +200,9 @@ impl Handle for Activate {
         access::participant(ctx.db(), &user, now).await?;
         let (service, gift) = take(ctx, &self.pending).await?;
         let state = ctx.state.clone();
-        if provider::config(&state, service).is_none() {
+        let config = provider::config(&state, ctx.db(), service).await?;
+        // Another app may have taken over since the person agreed.
+        if config.is_none_or(|config| config.client_id != gift.client) {
             return Err(Trouble::NotConfigured.into());
         }
         revoke::make_way(ctx, service, &gift.account.id).await?;
@@ -195,8 +211,8 @@ impl Handle for Activate {
             .bind(format!("connection:{user}:{}", service_name(service)))
             .execute(ctx.db())
             .await?;
-        let old = sqlx::query_as::<_, (String, Option<String>, Option<String>, Option<i64>)>(
-            "SELECT id, account_id, tokens, token_expires_at FROM connections
+        let old = sqlx::query_as::<_, Old>(
+            "SELECT id, account_id, client_id, tokens, token_expires_at FROM connections
              WHERE user_id = $1 AND service = $2 FOR UPDATE",
         )
         .bind(user.as_str())
@@ -204,7 +220,7 @@ impl Handle for Activate {
         .fetch_optional(ctx.db())
         .await?;
         let id = match old {
-            Some((id, account, tokens, expires_at)) => {
+            Some((id, account, client, tokens, expires_at)) => {
                 if account.is_some_and(|account| account != gift.account.id) {
                     return Err(Error::conflict(
                         "That is another account. Disconnect the one that you used before first.",
@@ -212,10 +228,11 @@ impl Handle for Activate {
                 }
                 // Google keeps one grant for all tokens of an account, so there
                 // is nothing to give back.
-                if let (Some(tokens), Service::Github) = (tokens, service) {
+                if let (Some(client), Some(tokens), Service::Github) = (client, tokens, service) {
                     let tokens: Tokens = open(&state, GRANT, &id, &tokens)?;
                     let old = revoke::Spent {
                         service,
+                        client: &client,
                         account: &gift.account.id,
                         tokens: &tokens,
                         expires_at,
@@ -228,10 +245,10 @@ impl Handle for Activate {
         };
         sqlx::query(
             "INSERT INTO connections (id, user_id, service, account_id, account_name, scopes,
-                tokens, token_expires_at, created_at, updated_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)
+                tokens, token_expires_at, created_at, updated_at, client_id)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $10)
              ON CONFLICT (id) DO UPDATE SET account_id = $4, account_name = $5, scopes = $6,
-                tokens = $7, token_expires_at = $8, updated_at = $9, lost = NULL, lease = NULL,
+                tokens = $7, token_expires_at = $8, updated_at = $9, client_id = $10, lost = NULL, lease = NULL,
                 lease_until = NULL, strikes = 0, resting_until = NULL",
         )
         .bind(&id)
@@ -243,6 +260,7 @@ impl Handle for Activate {
         .bind(seal(&state, GRANT, &id, &gift.tokens)?)
         .bind(gift.expires_at)
         .bind(now)
+        .bind(&gift.client)
         .execute(ctx.db())
         .await?;
         let id = stored_id(id)?;
@@ -288,24 +306,25 @@ impl Handle for Disconnect {
 /// Throws the connection away and gives the grant back.
 async fn end(ctx: &mut Ctx, user: &Id, service: Service) -> Result<()> {
     let state = ctx.state.clone();
-    let row = sqlx::query_as::<_, (String, Option<String>, Option<String>, Option<i64>)>(
-        "SELECT id, account_id, tokens, token_expires_at FROM connections
+    let row = sqlx::query_as::<_, Old>(
+        "SELECT id, account_id, client_id, tokens, token_expires_at FROM connections
          WHERE user_id = $1 AND service = $2 FOR UPDATE",
     )
     .bind(user.as_str())
     .bind(service_name(service))
     .fetch_optional(ctx.db())
     .await?;
-    let Some((id, account, tokens, expires_at)) = row else {
+    let Some((id, account, client, tokens, expires_at)) = row else {
         return Ok(());
     };
-    if let (Some(account), Some(tokens)) = (account, tokens) {
+    if let (Some(account), Some(client), Some(tokens)) = (account, client, tokens) {
         let channels = calendar::channels(ctx.db(), &id).await?;
         // A key that is lost must not keep the grant here for good.
         match open::<Tokens>(&state, GRANT, &id, &tokens) {
             Ok(tokens) => {
                 let spent = revoke::Spent {
                     service,
+                    client: &client,
                     account: &account,
                     tokens: &tokens,
                     expires_at,
@@ -403,6 +422,10 @@ impl Job for Prune {
                 break;
             }
         }
+        sqlx::query("DELETE FROM connection_app_visits WHERE expires_at <= $1")
+            .bind(run.state.now())
+            .execute(run.state.pool())
+            .await?;
         // The service never answered. The person can still revoke it there.
         sqlx::query("DELETE FROM connection_revocations WHERE created_at < $1")
             .bind(run.state.now() - 7 * DAY_MS)
@@ -445,7 +468,10 @@ pub fn module() -> Module {
         .route(provider::GITHUB_CALLBACK, get(visit::github))
         .route(provider::CALENDAR_CALLBACK, get(visit::calendar))
         .route(provider::DRIVE_CALLBACK, get(visit::drive))
-        .route(path::COLLECT, post(visit::collect));
+        .route(path::COLLECT, post(visit::collect))
+        .route(path::GITHUB_APP_START, post(app::start))
+        .route(path::GITHUB_APP_GO, get(app::go))
+        .route(app::REGISTERED, get(app::come_back));
     Module::new()
         .migration(
             1100,
@@ -453,6 +479,8 @@ pub fn module() -> Module {
             include_str!("../../migrations/1100_connections.sql"),
         )
         .query::<Connections>()
+        .query::<GetSetup>()
+        .command::<RemoveGithubApp>()
         .command::<Activate>()
         .command::<Discard>()
         .command::<Disconnect>()

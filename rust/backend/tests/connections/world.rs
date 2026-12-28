@@ -53,6 +53,8 @@ pub struct Person {
 pub struct Answer {
     pub status: u16,
     pub body: Value,
+    /// What isn't JSON.
+    pub text: String,
     pub cookie: Option<String>,
     pub location: Option<String>,
 }
@@ -182,6 +184,7 @@ impl World {
         Answer {
             status,
             body: serde_json::from_str(&text).unwrap_or(Value::Null),
+            text,
             cookie,
             location,
         }

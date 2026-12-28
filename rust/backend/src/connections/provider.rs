@@ -1,6 +1,6 @@
 //! What is particular to GitHub and Google: addresses, scopes and the token
 //! requests. Written from their public documentation, which the README lists.
-use super::{revoke::Spent, visit::Trip};
+use super::{app, revoke::Spent, visit::Trip};
 use crate::{Error, Request, Result, State};
 use aulora_api::{
     Id,
@@ -13,6 +13,7 @@ use base64::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sqlx::PgConnection;
 use url::{Url, form_urlencoded};
 
 /// Exactly these addresses have to be registered at the services. Google's
@@ -50,23 +51,52 @@ pub(super) fn service(name: &str) -> Result<Service> {
 }
 
 /// What the operator registered. Never printed.
-pub(super) struct Config {
+pub(crate) struct Config {
     pub client_id: String,
     pub client_secret: String,
+    /// Only for GitHub, like the next one.
+    pub webhook_secret: Option<String>,
+    pub slug: Option<String>,
 }
 
-/// `None` hides the service. It needs both values. They aren't those of
-/// signing in, which stay with identity.
-pub(super) fn config(state: &State, service: Service) -> Option<Config> {
-    let (id, secret) = match service {
+pub(super) fn variables(service: Service) -> (&'static str, &'static str) {
+    match service {
         Service::Github => ("GITHUB_APP_CLIENT_ID", "GITHUB_APP_CLIENT_SECRET"),
         Service::GoogleCalendar => ("GOOGLE_CALENDAR_CLIENT_ID", "GOOGLE_CALENDAR_CLIENT_SECRET"),
         Service::GoogleDrive => ("GOOGLE_DRIVE_CLIENT_ID", "GOOGLE_DRIVE_CLIENT_SECRET"),
-    };
+    }
+}
+
+/// It needs both values. They aren't those of signing in, which stay with
+/// identity.
+pub(super) fn from_env(state: &State, service: Service) -> Option<Config> {
+    let (id, secret) = variables(service);
+    let get = |name: &str| state.env().get(name).map(str::to_owned);
+    let github = |name: &str| get(name).filter(|_| service == Service::Github);
     Some(Config {
-        client_id: state.env().get(id)?.into(),
-        client_secret: state.env().get(secret)?.into(),
+        client_id: get(id)?,
+        client_secret: get(secret)?,
+        webhook_secret: github("GITHUB_APP_WEBHOOK_SECRET"),
+        slug: github("GITHUB_APP_SLUG"),
     })
+}
+
+/// `None` hides the service.
+pub(super) async fn config(
+    state: &State,
+    db: &mut PgConnection,
+    service: Service,
+) -> Result<Option<Config>> {
+    match from_env(state, service) {
+        None if service == Service::Github => app::stored(state, db).await,
+        config => Ok(config),
+    }
+}
+
+/// [`config`] outside a transaction.
+pub(crate) async fn configured(state: &State, service: Service) -> Result<Option<Config>> {
+    let mut db = state.pool().acquire().await?;
+    config(state, &mut db, service).await
 }
 
 pub(super) fn callback_url(state: &State, service: Service) -> String {
@@ -111,6 +141,8 @@ pub(super) struct Tokens {
 /// Everything that a finished visit brought.
 #[derive(Serialize, Deserialize)]
 pub(super) struct Gift {
+    /// Whose grant it is. Another client can't use it.
+    pub client: String,
     pub account: Account,
     pub scopes: Vec<String>,
     pub tokens: Tokens,
@@ -122,6 +154,7 @@ impl Gift {
     pub fn spent(&self, service: Service) -> Spent<'_> {
         Spent {
             service,
+            client: &self.client,
             account: &self.account.id,
             tokens: &self.tokens,
             expires_at: self.expires_at,
@@ -326,6 +359,7 @@ pub(super) async fn redeem(
         .collect();
     let account = account.ok_or(Failed::Error("provider_unavailable"))?;
     let gift = Gift {
+        client: config.client_id.clone(),
         account,
         scopes,
         tokens,
@@ -465,6 +499,8 @@ mod tests {
         Config {
             client_id: "client".into(),
             client_secret: "synthetic".into(),
+            webhook_secret: None,
+            slug: None,
         }
     }
 

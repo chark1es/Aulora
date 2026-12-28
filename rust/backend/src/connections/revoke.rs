@@ -12,6 +12,8 @@ use serde_json::Value;
 /// A grant that nobody here uses any more.
 pub(super) struct Spent<'a> {
     pub service: Service,
+    /// The client ID that it was given to.
+    pub client: &'a str,
     pub account: &'a str,
     pub tokens: &'a Tokens,
     pub expires_at: Option<i64>,
@@ -29,7 +31,8 @@ pub(super) async fn retire(
     let id = new_id(now);
     sqlx::query(
         "INSERT INTO connection_revocations (id, service, account_id, tokens, token_expires_at,
-            replaced, channels, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+            replaced, channels, created_at, client_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
     )
     .bind(id.as_str())
     .bind(service_name(spent.service))
@@ -39,6 +42,7 @@ pub(super) async fn retire(
     .bind(replaced)
     .bind(channels)
     .bind(now)
+    .bind(spent.client)
     .execute(ctx.db())
     .await?;
     let job = Revoke { id: id.into() };
@@ -81,7 +85,7 @@ pub(super) struct Revoke {
     id: String,
 }
 
-type Row = (String, String, String, Option<i64>, bool, Value);
+type Row = (String, String, String, String, Option<i64>, bool, Value);
 
 impl Job for Revoke {
     const KIND: &'static str = "connections.revoke";
@@ -94,13 +98,13 @@ impl Job for Revoke {
         let now = ctx.now;
         let row = sqlx::query_as::<_, Row>(
             "UPDATE connection_revocations SET started_at = $2 WHERE id = $1
-             RETURNING service, account_id, tokens, token_expires_at, replaced, channels",
+             RETURNING service, client_id, account_id, tokens, token_expires_at, replaced, channels",
         )
         .bind(&self.id)
         .bind(now)
         .fetch_optional(ctx.db())
         .await?;
-        let Some((service, account, tokens, expires_at, replaced, channels)) = row else {
+        let Some((service, client, account, tokens, expires_at, replaced, channels)) = row else {
             return Ok(());
         };
         // Someone may use the same account: this person again, or another one.
@@ -122,8 +126,9 @@ impl Job for Revoke {
         let only_this = replaced || in_use;
         let channels = channels.as_array().cloned().unwrap_or_default();
         let ends = service == Service::Github || !only_this;
-        // Without its settings, the server can't ask the service for anything.
-        if let Some(config) = provider::config(state, service)
+        // Only the client that got the grant can give it back.
+        let config = provider::configured(state, service).await?;
+        if let Some(config) = config.filter(|config| config.client_id == client)
             && (ends || !channels.is_empty())
         {
             // GitHub wants an access token that still works.

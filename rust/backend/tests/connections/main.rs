@@ -1,5 +1,6 @@
 //! Connected accounts, GitHub and Google Calendar, through the real routes and
 //! jobs. The services are played by [`net`].
+mod app;
 mod calendar;
 mod github;
 mod google;

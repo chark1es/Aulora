@@ -78,7 +78,7 @@ pub(super) async fn start(
     caller: Caller,
     Json(wire): Json<Start>,
 ) -> Result<Json<Started>> {
-    if provider::config(&state, wire.service).is_none() {
+    if provider::configured(&state, wire.service).await?.is_none() {
         return Err(Trouble::NotConfigured.into());
     }
     let challenge = parse_challenge(&wire.challenge)
@@ -176,7 +176,7 @@ pub(super) async fn go(
         return lost("auth_expired");
     };
     let service = provider::service(&service)?;
-    let Some(config) = provider::config(&state, service) else {
+    let Some(config) = provider::configured(&state, service).await? else {
         let error = ("error", "invalid_provider");
         return Ok(send_back(&state, return_named(&back), Some(&tx), error));
     };
@@ -339,7 +339,7 @@ async fn receive(
     let Some(code) = params.get("code") else {
         return Ok(Err("invalid_request"));
     };
-    let Some(config) = provider::config(state, trip.service) else {
+    let Some(config) = provider::configured(state, trip.service).await? else {
         return Ok(Err("invalid_provider"));
     };
     let picked = picked(trip.service, params);

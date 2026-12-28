@@ -2,7 +2,12 @@
 //! Nothing from them is stored or shown, so a copied, repeated or late one can
 //! do no more than make the server ask GitHub.
 use super::queue::{ask, repository_key};
-use crate::{Ctx, Error, Result, State, connections::Check, stored_id};
+use crate::{
+    Ctx, Error, Result, State,
+    connections::{Check, configured},
+    stored_id,
+};
+use aulora_api::connections::Service;
 use axum::{
     body::Bytes,
     extract::State as Shared,
@@ -66,11 +71,12 @@ pub(super) async fn receive(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<StatusCode> {
-    let secret = state.env().get("GITHUB_APP_WEBHOOK_SECRET");
+    let app = configured(&state, Service::Github).await?;
+    let secret = app.and_then(|app| app.webhook_secret);
     let secret = secret.ok_or_else(Error::not_found)?;
     let header = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
     let signature = header("x-hub-signature-256").unwrap_or_default();
-    if !signed(secret, &body, signature) {
+    if !signed(&secret, &body, signature) {
         return Err(Error::denied());
     }
     let delivery = header("x-github-delivery")

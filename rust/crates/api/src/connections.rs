@@ -22,6 +22,11 @@ pub mod path {
     pub const GO: &str = "/v2/connections/go";
     /// Signed in. [`Collect`](super::Collect) → [`Pending`](super::Pending).
     pub const COLLECT: &str = "/v2/connections/collect";
+    /// An owner who confirmed recently. [`StartApp`](super::StartApp) →
+    /// [`Started`](super::Started).
+    pub const GITHUB_APP_START: &str = "/v2/connections/github-app/start";
+    /// `GET` in the system browser.
+    pub const GITHUB_APP_GO: &str = "/v2/connections/github-app/go";
 }
 
 /// Each one has a grant of its own, so none asks for what another needs.
@@ -69,6 +74,70 @@ pub struct Started {
 pub struct Collect {
     pub code: String,
     pub verifier: String,
+}
+
+/// Registers a GitHub App for this server. The browser comes back like after a
+/// sign-in, with `done=github-app` or an `error`. The owner presses one button
+/// in Aulora's page and one at GitHub.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartApp {
+    /// The organization that will own the app, or nothing for the owner's own
+    /// account at GitHub.
+    pub organization: Option<String>,
+    pub return_to: Return,
+    pub tx: String,
+}
+
+/// Forgets an app that was registered with [`StartApp`]. Everyone has to connect
+/// again with the next one. Tell the owner to delete it at GitHub too.
+#[derive(Serialize, Deserialize)]
+pub struct RemoveGithubApp {}
+impl Command for RemoveGithubApp {
+    const NAME: &'static str = "connections.removeGithubApp";
+    type Output = ();
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SetupLevel {
+    Ready,
+    /// Half of it is set, so it doesn't work.
+    Incomplete,
+    /// Not set up, and optional.
+    Off,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Source {
+    /// The deployment's variables.
+    Deployment,
+    /// Registered with [`StartApp`].
+    Registered,
+}
+/// What an operator has set up for one service, without any secret.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Setup {
+    pub service: Service,
+    pub level: SetupLevel,
+    /// In plain words.
+    pub detail: String,
+    pub source: Option<Source>,
+    /// Variables that are needed and not set.
+    pub missing: Vec<String>,
+    /// The address to register at the service.
+    pub callback: String,
+    pub webhook: Option<String>,
+    /// The settings of a registered app at GitHub.
+    pub manage_url: Option<String>,
+}
+/// For owners.
+#[derive(Serialize, Deserialize)]
+pub struct GetSetup {}
+impl Query for GetSetup {
+    const NAME: &'static str = "connections.setup";
+    type Output = Vec<Setup>;
 }
 
 /// Somebody's account at the service.

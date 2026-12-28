@@ -25,12 +25,14 @@ const HOUR: i64 = 60 * 60 * 1000;
 
 #[derive(Clone)]
 struct Pair {
+    client: String,
     user: u64,
     refresh: String,
     expires_at: i64,
 }
 
 struct Code {
+    client: String,
     user: u64,
     challenge: String,
     redirect: String,
@@ -53,6 +55,10 @@ pub struct Octo {
     /// By access token.
     tokens: HashMap<String, Pair>,
     count: u64,
+    /// Secrets by client ID, of apps that were registered from a manifest.
+    apps: HashMap<String, String>,
+    /// Codes that GitHub gave for a manifest.
+    manifests: Vec<String>,
     pub repos: BTreeMap<String, Repo>,
     /// An old name and the new one.
     pub renamed: HashMap<String, String>,
@@ -119,7 +125,8 @@ impl Octo {
                 .starts_with("https://github.com/login/oauth/authorize?")
         );
         let query: HashMap<String, String> = page.query_pairs().into_owned().collect();
-        assert_eq!(query["client_id"], CLIENT);
+        let client = query["client_id"].clone();
+        assert!(client == CLIENT || self.apps.contains_key(&client));
         assert_eq!(query["code_challenge_method"], "S256");
         // "No other scopes are supported for GitHub Apps."
         assert_eq!(query["scope"], "offline_access");
@@ -129,6 +136,7 @@ impl Octo {
         self.codes.insert(
             code.clone(),
             Code {
+                client,
                 user,
                 challenge: query["code_challenge"].clone(),
                 redirect: query["redirect_uri"].clone(),
@@ -149,13 +157,53 @@ impl Octo {
             .count()
     }
 
-    fn issue(&mut self, user: u64, now: i64) -> Answer {
+    fn known(&self, client: &str, secret: &str) -> bool {
+        let app = self.apps.get(client).map(String::as_str);
+        app == Some(secret) || (client == CLIENT && secret == SECRET)
+    }
+
+    /// The owner presses the button on GitHub's page for a new app.
+    pub fn register(&mut self, form: &str) -> (String, Value) {
+        let (_, rest) = form
+            .split_once("action=\"https://github.com/settings/apps/new?state=")
+            .unwrap();
+        let (state, rest) = rest.split_once('"').unwrap();
+        let (_, rest) = rest.split_once("name=\"manifest\" value=\"").unwrap();
+        let (manifest, _) = rest.split_once('"').unwrap();
+        let manifest = manifest.replace("&quot;", "\"").replace("&amp;", "&");
+        self.count += 1;
+        let code = format!("manifest-{}", self.count);
+        self.manifests.push(code.clone());
+        let manifest = serde_json::from_str(&manifest).unwrap();
+        (format!("code={code}&state={state}"), manifest)
+    }
+
+    /// "Create a GitHub App from a manifest". The code works once.
+    fn convert(&mut self, call: &Call) -> Answer {
+        let code = call.path.split('/').nth(2).unwrap();
+        let Some(at) = self.manifests.iter().position(|one| one == code) else {
+            return problem(404, "Not Found");
+        };
+        self.manifests.remove(at);
+        self.count += 1;
+        let (client, secret) = (format!("app-{}", self.count), "made-by-github");
+        self.apps.insert(client.clone(), secret.into());
+        Answer::new(
+            201,
+            json!({"id": 5, "slug": "aulora-team", "client_id": client, "client_secret": secret,
+                "webhook_secret": "hook-by-github", "pem": "a-private-key",
+                "html_url": "https://github.com/apps/aulora-team"}),
+        )
+    }
+
+    fn issue(&mut self, client: &str, user: u64, now: i64) -> Answer {
         self.count += 1;
         let (access, refresh) = (
             format!("access-{}", self.count),
             format!("refresh-{}", self.count),
         );
         let pair = Pair {
+            client: client.into(),
             user,
             refresh: refresh.clone(),
             expires_at: now + 8 * HOUR,
@@ -171,36 +219,43 @@ impl Octo {
         assert_eq!(call.header("accept"), Some("application/json"));
         let form = call.form();
         let error = |name: &str| Answer::ok(json!({"error": name, "error_description": "x"}));
-        if form["client_id"] != CLIENT || form["client_secret"] != SECRET {
+        let client = form["client_id"].as_str();
+        if !self.known(client, &form["client_secret"]) {
             return error("incorrect_client_credentials");
         }
         if form.get("grant_type").map(String::as_str) == Some("refresh_token") {
             let old = self
                 .tokens
                 .iter()
-                .find(|(_, pair)| pair.refresh == form["refresh_token"])
+                .find(|(_, pair)| pair.refresh == form["refresh_token"] && pair.client == client)
                 .map(|(access, pair)| (access.clone(), pair.user));
             let Some((access, user)) = old else {
                 return error("bad_refresh_token");
             };
             self.tokens.remove(&access);
-            return self.issue(user, now);
+            return self.issue(client, user, now);
         }
         let Some(code) = self.codes.remove(&form["code"]) else {
             return error("bad_verification_code");
         };
+        if code.client != client {
+            return error("bad_verification_code");
+        }
         if form["redirect_uri"] != code.redirect {
             return error("redirect_uri_mismatch");
         }
         if pkce(&form["code_verifier"]) != code.challenge {
             return error("bad_verification_code");
         }
-        self.issue(code.user, now)
+        self.issue(client, code.user, now)
     }
 
     fn end(&mut self, call: &Call) -> Answer {
-        let expected = format!("Basic {}", STANDARD.encode(format!("{CLIENT}:{SECRET}")));
-        if call.header("authorization") != Some(expected.as_str()) {
+        let basic = call.header("authorization").unwrap();
+        let pair = STANDARD.decode(basic.strip_prefix("Basic ").unwrap());
+        let pair = String::from_utf8(pair.unwrap()).unwrap();
+        let (client, secret) = pair.split_once(':').unwrap();
+        if !self.known(client, secret) || call.path.split('/').nth(2) != Some(client) {
             return problem(404, "Not Found");
         }
         let body = call.json();
@@ -224,6 +279,9 @@ impl Octo {
         }
         if call.method == "DELETE" {
             return self.end(call);
+        }
+        if call.path.starts_with("/app-manifests/") {
+            return self.convert(call);
         }
         let user = call
             .bearer()

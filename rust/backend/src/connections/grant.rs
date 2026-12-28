@@ -130,6 +130,7 @@ type Row = (
     String,
     String,
     Option<String>,
+    Option<String>,
     Vec<String>,
     Option<String>,
     Option<i64>,
@@ -141,6 +142,7 @@ struct Held {
     id: Id,
     user: Id,
     service: Service,
+    client: String,
     account: String,
     scopes: Vec<String>,
     /// As stored, to notice when someone else replaced them.
@@ -155,24 +157,26 @@ async fn held(state: &State, whose: Whose<'_>) -> Result<Held, Trouble> {
         Whose::Person(user, service) => (None, Some(user.as_str()), Some(service_name(service))),
     };
     let row = sqlx::query_as::<_, Row>(
-        "SELECT id, user_id, service, account_id, scopes, tokens, token_expires_at, resting_until
-         FROM connections WHERE id = $1 OR (user_id = $2 AND service = $3)",
+        "SELECT id, user_id, service, client_id, account_id, scopes, tokens, token_expires_at,
+            resting_until FROM connections WHERE id = $1 OR (user_id = $2 AND service = $3)",
     )
     .bind(connection)
     .bind(user)
     .bind(service)
     .fetch_optional(state.pool())
     .await?;
-    let Some((id, user, service, account, scopes, tokens, expires_at, resting_until)) = row else {
+    let Some((id, user, service, client, account, scopes, tokens, expires_at, resting_until)) = row
+    else {
         return Err(Trouble::NotConnected);
     };
-    let (Some(account), Some(sealed)) = (account, tokens) else {
+    let (Some(client), Some(account), Some(sealed)) = (client, account, tokens) else {
         return Err(Trouble::Lost);
     };
     Ok(Held {
         id: stored_id(id)?,
         user: stored_id(user)?,
         service: provider::service(&service)?,
+        client,
         account,
         scopes,
         sealed,
@@ -196,14 +200,20 @@ pub(crate) async fn token(
     loop {
         let now = state.now();
         let held = held(state, whose).await?;
-        let config = provider::config(state, held.service).ok_or(Trouble::NotConfigured)?;
-        {
+        let config = {
             let mut db = state.pool().acquire().await?;
             let member = access::member(&mut db, &held.user, now).await;
             member.map_err(|e| match e {
                 Error::Failure(_) => Trouble::NotMember,
                 other => other.into(),
             })?;
+            provider::config(state, &mut db, held.service).await?
+        };
+        let config = config.ok_or(Trouble::NotConfigured)?;
+        if config.client_id != held.client {
+            // The operator uses another app now, and this grant isn't for it.
+            lose(state, &held.id, &held.sealed).await?;
+            return Err(Trouble::Lost);
         }
         if provider::access(held.service, &held.scopes) < needs {
             return Err(Trouble::NeedsAccess);
@@ -304,6 +314,7 @@ async fn renew(
         // the old tokens, so these have to be given back too.
         let spent = revoke::Spent {
             service: held.service,
+            client: &held.client,
             account: &held.account,
             tokens: &tokens,
             expires_at,
@@ -394,7 +405,8 @@ pub(crate) async fn call(
         }
         if let Some(pause) = pause(token.service, &reply, &headers, state.now()) {
             let ms = rest(state, &token.connection, pause).await?;
-            if !(reply.ok() || reply.status == 304) {
+            let answered = reply.ok() || reply.status == 304;
+            if !answered {
                 return Err(Trouble::Resting(ms));
             }
         } else if reply.ok() {

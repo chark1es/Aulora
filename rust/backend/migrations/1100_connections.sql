@@ -12,6 +12,8 @@ CREATE TABLE connections (
     lost text CHECK (lost IN ('revoked', 'retired')),
     -- The access and refresh token, sealed together. Gone once the grant is.
     tokens text,
+    -- The client ID that the grant was given to. No other one can use it.
+    client_id text,
     -- Null if the access token doesn't expire.
     token_expires_at bigint,
     -- Whoever holds the lease refreshes the token, and nobody else.
@@ -24,7 +26,7 @@ CREATE TABLE connections (
     updated_at bigint NOT NULL,
     UNIQUE (user_id, service),
     CHECK ((lost IS NULL) = (tokens IS NOT NULL)),
-    CHECK (tokens IS NULL OR account_id IS NOT NULL),
+    CHECK (tokens IS NULL OR (account_id IS NOT NULL AND client_id IS NOT NULL)),
     CHECK ((lease IS NULL) = (lease_until IS NULL))
 );
 CREATE INDEX connections_account ON connections (service, account_id);
@@ -63,6 +65,7 @@ CREATE INDEX connection_visits_user ON connection_visits (user_id);
 CREATE TABLE connection_revocations (
     id text PRIMARY KEY,
     service text NOT NULL,
+    client_id text NOT NULL,
     account_id text NOT NULL,
     -- Sealed.
     tokens text NOT NULL,
@@ -84,4 +87,27 @@ CREATE TABLE connection_picks (
     file_id text NOT NULL,
     picked_at bigint NOT NULL,
     PRIMARY KEY (connection_id, file_id)
+);
+
+-- A GitHub App that an owner registered from Aulora. The deployment's variables
+-- win over it.
+CREATE TABLE connection_apps (
+    service text PRIMARY KEY CHECK (service = 'github'),
+    -- Client ID, secrets and names, sealed.
+    sealed text NOT NULL,
+    created_at bigint NOT NULL
+);
+
+-- An owner's way to GitHub and back to register one.
+CREATE TABLE connection_app_visits (
+    ticket_hash bytea UNIQUE,
+    state_hash bytea UNIQUE,
+    cookie_hash bytea,
+    user_id text NOT NULL REFERENCES users,
+    session_id text NOT NULL,
+    organization text,
+    return_to text NOT NULL,
+    tx text NOT NULL,
+    expires_at bigint NOT NULL,
+    CHECK ((ticket_hash IS NULL) <> (state_hash IS NULL))
 );
