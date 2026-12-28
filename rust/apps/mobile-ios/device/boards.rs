@@ -4,9 +4,8 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::{
-    check::open,
     phone::{App, Kind},
-    server::{does, leaves_out},
+    server::{does, leaves_out, lists},
 };
 
 /// From `sections.mjs`.
@@ -23,7 +22,7 @@ fn once(name: &str) -> String {
 
 /// The open board of this name.
 fn board(name: &str) -> App {
-    let app = open();
+    let app = lists();
     app.begins(Kind::Row, "Boards").tap();
     app.begins(Kind::Row, name).tap();
     app.begins(Kind::Button, "Backlog, ").wait();
