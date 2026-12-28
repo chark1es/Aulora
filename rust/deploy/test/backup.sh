@@ -5,13 +5,6 @@
 . "$(dirname "$0")/lib.sh"
 api=http://localhost:8080
 
-address() {
-  docker inspect -f '{{(index .NetworkSettings.Networks "aulora_data").IPAddress}}' "$(compose ps -q minio)"
-}
-object() {
-  curl -sS --aws-sigv4 'aws:amz:us-east-1:s3' --user "aulora:$(setting S3_SECRET_KEY)" "$@"
-}
-url() { echo "http://$(address):9000/aulora/$1"; }
 trial() { operator restore "$1" > "$work/report"; }
 in_backups() { compose run --rm -T --entrypoint sh backup -c "$1"; }
 newest() { ctl backup list | grep -v 'off site' | tail -n 1; }

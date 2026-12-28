@@ -25,6 +25,15 @@ pub trait ObjectStore: Send + Sync + 'static {
         max: usize,
     ) -> impl Future<Output = Result<Option<Vec<u8>>, StoreError>> + Send;
 
+    /// The bytes of an object from `from` on, at most `length` of them, and fewer only where it
+    /// ends. `None` when there is no such object.
+    fn get_part(
+        &self,
+        key: &str,
+        from: usize,
+        length: usize,
+    ) -> impl Future<Output = Result<Option<Vec<u8>>, StoreError>> + Send;
+
     /// Deleting an absent object succeeds.
     fn delete(&self, key: &str) -> impl Future<Output = Result<(), StoreError>> + Send;
 
