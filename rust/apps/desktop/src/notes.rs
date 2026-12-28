@@ -123,6 +123,39 @@ fn a_note_is_written_with_the_keyboard_alone(cx: &mut TestAppContext) {
     assert!(!stage.page(cx).contains("Created by "));
 }
 
+#[gpui::test]
+fn the_list_is_sorted_with_the_keyboard_and_says_so(cx: &mut TestAppContext) {
+    let notes = [summary("a", "Rope", 2), summary("b", "Accounts", 1)];
+    let stage = library(&notes, cx);
+    assert!(stage.page(cx).contains("Sort by"));
+    stage.tab_to("Title (A–Z)", cx);
+    stage.press("enter", cx);
+    assert!(
+        stage
+            .page(cx)
+            .contains("The notes are in the order of their titles.")
+    );
+    // The keyboard is still there, for whoever wants another one.
+    assert_eq!(stage.focused(cx), "Title (A–Z)");
+    stage.tab_to("All notes", cx);
+    stage.press("down enter", cx);
+    stage.wait("the first note", cx, |this, _| {
+        this.question("notes.note").is_some()
+    });
+    assert_eq!(stage.question("notes.note").unwrap()["note"], "b");
+    // One note has no order.
+    stage.go("notes", cx);
+    let gone = json!({"id": "a", "note": null});
+    let event = Server::Event {
+        stream: "notes".into(),
+        seq: 11,
+        kind: "note".into(),
+        data: Some(gone),
+    };
+    stage.hear(event, cx);
+    assert!(!stage.page(cx).contains("Sort by"));
+}
+
 /// Two thousand notes, of which only those in view are in the page.
 #[gpui::test]
 fn a_long_library_draws_only_what_is_in_view(cx: &mut TestAppContext) {

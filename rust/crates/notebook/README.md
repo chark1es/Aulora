@@ -15,7 +15,7 @@ no thread, clock, network, file or view. The rules for a single note are in
 | [`History`](src/history.rs) | Earlier versions, compared with the one before or with the note now |
 | [`Search`](src/search.rs) | Hits from the server, and from titles and first lines until it answers |
 | [`Keeper`](src/keeper.rs) | What the device keeps, in the store's thread |
-| [`words`](src/words.rs) | What to say about all of this, as the web client does |
+| [`words`](src/words.rs) | What to say about all of this, as the web client does, and the names of the orders for `sort_by` |
 
 ## Use it
 
@@ -37,7 +37,7 @@ let (act, step) = runner.with(accounts, now, |book, now| book.file(&note, Some(f
 
 | A view that | reads | and calls |
 | --- | --- | --- |
-| shows the library | `state`, `age`, `is_whole`, `trouble`, `places`, `list`, `version` | `act` with any command but `UpdateNote`, `file`, `tag` |
+| shows the library | `state`, `age`, `is_whole`, `trouble`, `places`, `list`, `order`, `version` | `act` with any command but `UpdateNote`, `file`, `tag`, `sort_by` |
 | shows a note | `page`: `title`, `body`, `note`, `version`, `is_gone`, `problem`; `is_behind` | `open`, `close`, `tick_box` |
 | lets someone write | `saving` with `words::saving`, `Page::conflict`, `may` | `begin_writing`, `typed_title`, `typed_body`, `save`, `end_writing`, `discard`, `keep_mine`, `take_theirs`, `as_new` |
 | shows the history | `Page::history` with `entries`, `compared`, `problem` | `look_back`, `compare`, `stop_comparing`, `restore`, `look_away` |
@@ -46,6 +46,8 @@ let (act, step) = runner.with(accounts, now, |book, now| book.file(&note, Some(f
 - **A start looks only into the store of the device.** What isn't saved there is asked for and sent, and nothing
   else. Call `open_library` when somebody opens Notes, or when something needs the titles. Opening a note and
   searching do it by themselves.
+- **`sort_by`** changes the order of every `list`: last changed, last made, or by title. The device remembers it, and
+  forgets it with the notes when access ends.
 - **`open` and `close`** are for each view that shows a note. The last `close` saves at once.
 - **A field takes the text over** when `Page::version` is another one than before. Typing changes it too, for the
   other views of the same note. The field that someone types in has that text already: remember the new version right

@@ -75,6 +75,13 @@ pub(crate) const ALL: [Permission; 4] = [
     Permission::DeleteNotes,
 ];
 
+fn opened(unsaved: Vec<(Id, aulora_client_notes::Editing)>) -> Came {
+    Came::Opened {
+        unsaved,
+        order: None,
+    }
+}
+
 fn me(permissions: &[Permission]) -> Me {
     Me {
         user: id("mira"),
@@ -116,7 +123,7 @@ impl Hand {
             wake: None,
         };
         this.take(out);
-        this.call(|book, now| book.back(vec![Back(Came::Opened(vec![]))], now));
+        this.call(|book, now| book.back(vec![Back(opened(vec![]))], now));
         this.call(Notebook::open_library);
         this.call(|book, now| book.back(vec![Back(Came::Library(None))], now));
         this.hear(&News::Link(Link::Online));
@@ -699,11 +706,7 @@ fn a_kept_library_says_how_old_it_is() {
         about,
         library: library(vec![summary("a", 1)]),
     };
-    assert!(
-        book.back(vec![Back(Came::Opened(vec![]))], now)
-            .wants
-            .is_empty()
-    );
+    assert!(book.back(vec![Back(opened(vec![]))], now).wants.is_empty());
     let out = book.open_library(now);
     assert_eq!(out.wants, [Want::Keep(Job(Work::Library))]);
     // Whoever else needs it changes nothing.
@@ -758,7 +761,7 @@ fn a_start_sends_only_what_is_not_saved() {
         } else {
             vec![]
         };
-        hand.call(|book, now| book.back(vec![Back(Came::Opened(left))], now));
+        hand.call(|book, now| book.back(vec![Back(opened(left))], now));
         hand.hear(&News::Link(Link::Online));
         hand.may(&ALL);
         if !unsaved {
