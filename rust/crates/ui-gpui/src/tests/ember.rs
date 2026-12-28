@@ -263,15 +263,25 @@ fn menu_shortcuts_and_typeahead() {
 }
 
 #[test]
-fn clipboard_line_endings_are_single_spaces() {
+fn clipboard_line_endings_are_one_line_break_or_one_space_each() {
     let (mut v, s) = shell();
     v.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string("a\r\nあ\rb\nc".into())));
-    v.shell_keys(if cfg!(target_os = "macos") {
+    let paste = if cfg!(target_os = "macos") {
         "cmd-v"
     } else {
         "ctrl-v"
+    };
+    // The composer has several lines, and keeps them.
+    v.shell_keys(paste);
+    v.update(|_, cx| assert_eq!(s.read(cx).input.read(cx).content, "a\nあ\nb\nc"));
+    // A field with one line has no place for a break.
+    v.update(|w, cx| {
+        let search = s.read(cx).search.clone();
+        w.focus(&search.focus_handle(cx), cx);
     });
-    v.update(|_, cx| assert_eq!(s.read(cx).input.read(cx).content, "a あ b c"));
+    v.run_until_parked();
+    v.shell_keys(paste);
+    v.update(|_, cx| assert_eq!(s.read(cx).search.read(cx).content, "a あ b c"));
 }
 
 #[test]

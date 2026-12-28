@@ -298,6 +298,12 @@ impl Enter {
 
     /// The browser came back with this address.
     pub(crate) fn returned(&mut self, address: &str, now: i64, tickets: &mut Tickets) -> Outcome {
+        // Anything on this device can open a link here. What someone is reading on the page
+        // must not go because of that either.
+        let is_ours = |rules: &SignIn| rules.is_way_back(address);
+        if !self.rules.as_ref().is_some_and(is_ours) {
+            return Outcome::Nothing;
+        }
         self.step(tickets, |rules| rules.returned(address, now))
     }
 
