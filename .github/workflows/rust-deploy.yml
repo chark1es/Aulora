@@ -443,9 +443,12 @@ jobs:
       - name: Show what happened
         if: failure()
         run: |
-          cd "$WORK/site"
-          docker compose --profile '*' ps -a
-          docker compose --profile '*' logs --no-color --tail=150
+          for site in "$WORK/site" "$WORK/coolify/aulora"; do
+            if [ ! -d "$site" ]; then continue; fi
+            cd "$site"
+            docker compose --profile '*' ps -a
+            docker compose --profile '*' logs --no-color --tail=150
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure() && matrix.browser
         with:

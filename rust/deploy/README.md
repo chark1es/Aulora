@@ -280,13 +280,30 @@ update from the app: it makes a backup, then sets the commit and image digests o
 deploys. Coolify doesn't stop the server before the backup. It has no trial either: a new version
 starts its work and lets people in at once, and nothing brings the old one back by itself.
 
-**`auloractl` can't look after a server on Coolify.** Its commands run on the machine, in the folder that Coolify
-keeps for the application, `/data/coolify/applications/<its ID>`:
+**`auloractl` can't look after a server on Coolify.** Its commands run on the machine that has the containers, as
+`root`, in the folder where Coolify keeps the application. This finds it:
+
+```sh
+docker ps -a --filter label=com.docker.compose.service=server \
+  --format '{{.Label "com.docker.compose.project"}}  {{.Image}}'
+```
+
+Take the first word of the line with `aulora-server`, and put it in here:
+
+```sh
+export COMPOSE_PROJECT_NAME=<that word>
+find / -path "*/$COMPOSE_PROJECT_NAME/docker-compose.yaml" -not -path "/proc/*" 2>/dev/null
+cd <the folder that it prints, without the name of the file>
+docker compose run --rm operator backup list
+```
+
+**The last command has to list your backups.** If it doesn't, or if nothing was found, this is the wrong folder: stop here
+and change nothing. Don't use the label for the folder that the containers have, because with Coolify it leads into a
+container that is gone. In 4.7.13 the folder is `/data/coolify/applications/<that word>`.
 
 ```sh
 docker compose exec server /aulora doctor              # what is wrong, and help lists the rest
 docker compose exec server /aulora setup-token         # for the first owner, if SETUP_TOKEN isn't set
-docker compose run --rm operator backup list
 docker compose run --rm operator restore <name>        # a trial, as above
 ```
 
@@ -297,21 +314,26 @@ Coolify's own terminal doesn't open in `server`, because that image has no shell
 ```sh
 docker compose stop server backup
 docker compose run --rm operator restore <name> --replace
-docker compose up -d
+docker compose start server backup
 docker compose exec server /aulora go-live             # once you have looked at it
 docker compose restart server
 ```
 
-**To go back after an update** that changed the database, do the same with the older version:
+**To go back after an update** that changed the database, restore with the older version, **and deploy only then:**
 
 1. `docker compose stop server backup`
-2. In Coolify, set the older `AULORA_VERSION`, its three images and its commit, and deploy. This deployment **fails**,
-   and `setup` says that the database is newer. That is right: now the machine has the older version.
-3. Restore the backup from before the update as above. If the app made the update, retention
-   never removes that backup. Before an update by hand, make one, and remember its name.
+2. Restore the backup from before the update. The image is the `tools` one that the older release names:
 
-Everything that people wrote since that backup is lost. If the update didn't change the database, step 2 alone is enough
-and doesn't fail.
+   ```sh
+   AULORA_TOOLS_IMAGE=<older image> docker compose run --rm operator restore <name> --replace
+   ```
+3. In Coolify, set the older `AULORA_VERSION`, its three images and its commit, and deploy.
+4. `go-live` and `restart` as above.
+
+Everything that people wrote since that backup is lost. If you deploy the older version first, `setup` says that the
+database is newer and nothing starts. That does no harm: go on with step 1. If the update didn't change the database, step 3
+alone is enough. If the app made the update, retention never removes the backup from before it. Before an update by
+hand, make one, and remember its name.
 
 ## Changing the root key
 

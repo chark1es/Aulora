@@ -29,6 +29,7 @@ first installation or this page. **They haven't passed yet**, so "Proved ◦" me
 | The program on macOS and Windows | Its crate tests and its start: job `host`. **Nothing** installs a server there, because GitHub's machines have no Docker for Linux containers |
 | arm64 | The release workflow builds the images for it and starts each `auloractl`. **Nothing** runs a whole server on it |
 | A small server's memory | Measured by hand: [the table](../../rust/deploy/README.md#memory-and-processor) |
+| Images that somebody brought to the machine, without a registry | Proved ◦: stack `install`; crate `install.rs` |
 | No Redis, no cloud account, no Convex | Proved: the stack tests have none |
 
 ## Coming in from outside (I05)
@@ -78,7 +79,7 @@ first installation or this page. **They haven't passed yet**, so "Proved ◦" me
 | What | State |
 | --- | --- |
 | The Compose file with the real images: start, first owner, mail, backup, new version | Proved ◦: stack `coolify`. **Until now nothing had ever started that file** |
-| Going back by hand, as the guide has it | Proved ◦: stack `coolify` |
+| Going back by hand, as the guide has it | Proved ◦: stack `coolify`, also that the older version does no harm if it is deployed too early |
 | An owner's update: backup, commit, images, one deployment, also after an interruption | Proved ◦: crate, `an_update_through_coolify_ends_with_the_new_server_and_one_deployment`, with a pretended Coolify written after the source of 4.7.13 |
 | **Coolify itself:** what it makes of the file, its passwords, its proxy, its API | **Nothing.** A person: [part B](first-server-checks.md) |
 
@@ -92,8 +93,9 @@ first installation or this page. **They haven't passed yet**, so "Proved ◦" me
 
 ## What is left, and for whom
 
-1. **The owner, or somebody with a rented server:** [parts A to C](first-server-checks.md). Part A comes first. It needs
-   a published preview, because `install.sh` fetches from GitHub.
+1. **The owner, or somebody with a rented server:** [parts A to C](first-server-checks.md). Part A comes first. Most of A
+   and B works [before anything is published](first-server-checks.md#before-anything-is-published), with the files of a
+   dry run.
 2. **#365 and this branch have to be green.** Until then half of this page is a promise.
 3. **After the first preview:** `upgrade.sh` should start from that published version instead of an older `main`.
 4. **Not planned:** a whole server on arm64, macOS and Windows in GitHub's machines. The guide calls the last two a trial.

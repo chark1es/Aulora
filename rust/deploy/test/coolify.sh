@@ -6,7 +6,8 @@
 . "$(dirname "$0")/lib.sh"
 from=${FROM:?} to=${TO:?}
 api=http://localhost:8080
-site=$work/coolify
+# Coolify names the project and its folder after the application.
+site=$work/coolify/aulora
 
 # Coolify has other names for these.
 setting() {
@@ -34,7 +35,6 @@ step 'the settings that the head of the file asks for'
 mkdir -p "$site"
 cp "$here/../compose.coolify.yaml" "$site/docker-compose.yaml"
 {
-  echo 'COMPOSE_PROJECT_NAME=aulora'
   echo "AULORA_SITE_URL=$api"
   echo "AULORA_EMAIL_FROM='Aulora <aulora@example.com>'"
   printf 'SMTP_HOST=mail\nSMTP_PORT=1025\nSMTP_TLS=none\n'
@@ -95,6 +95,14 @@ proxy_ready
 client alive "$session" || fail 'the update ended sessions'
 [ "$(sql 'SELECT trial_since IS NULL FROM installation')" = t ] || fail 'nobody there could end a trial'
 
+step 'the guide finds the folder without knowing it'
+project=$(docker ps -a --filter label=com.docker.compose.service=server \
+  --format '{{.Label "com.docker.compose.project"}}')
+[ "$project" = aulora ]
+# In the guide it looks through the whole machine.
+found=$(find "$work" -path "*/$project/docker-compose.yaml")
+[ "$found" = "$site/docker-compose.yaml" ] || fail "it finds $found"
+
 step 'the old version refuses the new database, and does no harm'
 sql "UPDATE workspace SET name = 'written since'"
 compose stop server backup
@@ -102,9 +110,16 @@ release first
 if compose up -d > "$work/output" 2>&1; then cat "$work/output"; fail 'it started on a newer database'; fi
 compose logs --no-color setup | has 'newer' || { compose logs --no-color setup; fail 'it does not say why'; }
 [ "$(name)" = 'written since' ]
+release next
+compose up -d
+server_ready
 
 step 'the way back, as the guide has it'
-operator restore "$backup" --replace
+older=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["images"]["tools"])' "$share/first.json")
+[ "$older" != "$(setting AULORA_TOOLS_IMAGE)" ]
+compose stop server backup
+AULORA_TOOLS_IMAGE=$older operator restore "$backup" --replace
+release first
 compose up -d
 server_ready
 proxy_ready

@@ -6,7 +6,8 @@ Note what you see, never a password, a token or a key.
 
 **You need**
 
-- a published preview of 2.0. `install.sh` fetches its program from there
+- a published preview of 2.0. `install.sh` fetches its program from there. **Without one, take
+  [the other way](#before-anything-is-published)**
 - a rented Linux server with 2 processors, 4 GB of memory and a public IPv4 address, freshly installed. For part B a second one
 - a domain in which you can add names, and a mail account that lets programs send
 - a computer and a phone, the phone without Wi-Fi
@@ -32,6 +33,55 @@ up besides is a fault of the guide. Write it down.
 | 12 | `auloractl backup`, then `auloractl restore <name>` | A report without problems. The server went on meanwhile | |
 | 13 | **Pull the plug:** restart the server in the provider's panel, hard | After 3 minutes everything runs, and nobody has to sign in again | Something stays down, or needs a command |
 
+### Before anything is published
+
+Most of this works with images that a run on GitHub has built and kept. **It publishes nothing:** no release, no tag, no
+image in a registry. But the repository is public, so anybody with an account at GitHub can download the files of a run too.
+
+**The owner starts it once,** a dry run of the [release workflow](releasing-2.md#how-it-goes), with `publish` left empty. It has
+never run yet, so the first one may show faults of its own. It keeps its files for 30 days.
+
+On your own computer, with GitHub's program `gh`:
+
+```sh
+mkdir preview
+gh run download <number of the run> -R chark1es/Aulora -n release-files -D preview
+gh run download <number of the run> -R chark1es/Aulora -n release-images -D preview
+scp -r preview <server>:
+```
+
+On the server, with Docker installed. On a machine with an ARM processor the program is `auloractl-linux-aarch64`:
+
+```sh
+sudo apt-get install -y skopeo
+cd preview
+sudo install -m 755 auloractl-linux-x86_64 /usr/local/bin/auloractl
+version=$(auloractl version)
+mkdir images && tar -xf images.tar -C images
+for name in server tools proxy; do
+  sudo skopeo copy "oci:images/$name:$version" "docker-daemon:aulora-$name:$version"
+done
+auloractl install --local-images "$version"
+```
+
+Then go on with step 3 of part A. **For Coolify** the images need a registry, and one on the same machine is enough. After
+the `mkdir` above:
+
+```sh
+docker run -d --name registry --restart unless-stopped -p 127.0.0.1:5000:5000 \
+  registry:3.0.0@sha256:6c5666b861f3505b116bb9aa9b25175e71210414bd010d92035ff64018f9457e
+for name in server tools proxy; do
+  skopeo copy --all --preserve-digests --dest-tls-verify=false \
+    "oci:images/$name:$version" "docker://127.0.0.1:5000/aulora-$name:$version"
+done
+```
+
+In part B, set `AULORA_VERSION` to that version and the three images to `127.0.0.1:5000/aulora-server:<version>`, and so on. The
+commit is that of the run.
+
+**What still waits for a publication:** steps 1 and 2 of part A with `install.sh` itself, the signature of a release,
+the images from the real registry, step 10 of part B, and updating in part C. Note which way you took.
+
 ## B. Coolify (60 minutes)
 
 On the second server, with the newest Coolify. **Note its version.** The head of
@@ -47,7 +97,7 @@ On the second server, with the newest Coolify. **Note its version.** The head of
 | 6 | Steps 7 to 11 of part A | The same | |
 | 7 | From another network, type a wrong password ten times. Then sign in from the phone | The phone gets in | It says "too many tries": then all people count as one, and `AULORA_OUTER_PROXIES` doesn't fit Coolify's proxy |
 | 8 | Deploy once more without a change | You stay signed in, and everything is there | **Serious:** a password was made anew, or a volume has another name |
-| 9 | Look into the folder `/data/coolify/applications/<uuid>` on the server and run `docker compose run --rm operator backup list` | A list | The folder or the name of the file is another one. Then [the way back](../../rust/deploy/README.md#coolify) needs other words |
+| 9 | Make a backup in the app. Then find the folder on the server as [the guide](../../rust/deploy/README.md#coolify) says | One folder, and the list there has your backup | Nothing is found, or the list is empty. Then nobody can restore there yet, and the guide needs another way. **Note** what the first command printed |
 | 10 | Make a token in Coolify with the rights `read`, `write` and `deploy`, and set the three `AULORA_COOLIFY_…`. Once there is a second preview: update from the app | It makes a backup, deploys and says the new version. One deployment is in Coolify's list | "Coolify answered with HTTP …": the number says which right is missing. Two deployments are serious |
 | 11 | Follow [the way back](../../rust/deploy/README.md#coolify) | The old version with the data from before the update. It sends no mail before `go-live` | |
 
