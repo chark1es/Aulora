@@ -1208,6 +1208,49 @@ test("a change to a sent message waits until it is saved, and isn't lost with th
   await expect(field).toHaveCount(0);
 });
 
+test("what is typed while a change is being saved isn't lost", async ({ owner, newChannel }) => {
+  const id = await newChannel("typed-on");
+  await owner.say(id, "Meet at the bridge");
+  const page = await owner.open(`/chat/${id}`);
+  const field = page.getByRole("dialog", { name: "Edit message" }).getByRole("textbox", { name: "Text" });
+  const save = page.getByRole("button", { name: "Save", exact: true });
+  /** Saves `first`, and has `then` typed before the server has heard of it. */
+  const goOn = async (first, then) => {
+    await field.fill(first);
+    await stage(owner.context, "slow", { ms: 3_000 });
+    await save.click();
+    await field.fill(then);
+  };
+  /** Until the page has the server's answer. What comes on the same line after it is here. */
+  const answered = async (body, next) => {
+    await expect(row(page, body)).toBeVisible({ timeout: 20_000 });
+    await stage(owner.context, "slow");
+    await owner.say(id, next);
+    await expect(row(page, next)).toBeVisible();
+  };
+  await choose(page, "Meet at the bridge", "Edit");
+  await goOn("Meet at the mill", "Meet at the mill at nine");
+  await answered("Meet at the mill", "First");
+  await expect(field).toHaveValue("Meet at the mill at nine");
+  // It is a change to what was just saved.
+  await page.getByRole("button", { name: "Discard my changes" }).click();
+  await expect(field).toHaveValue("Meet at the mill");
+  await field.fill("Meet at the mill at ten");
+  await save.click();
+  await expect(field).toHaveCount(0);
+  await expect(row(page, "Meet at the mill at ten")).toBeVisible();
+
+  // The same if the dialog is closed before the answer is here.
+  await choose(page, "Meet at the mill at ten", "Edit");
+  await goOn("Meet at the hut", "Meet at the hut, all of us");
+  await page.keyboard.press("Escape");
+  await expect(field).toHaveCount(0);
+  await answered("Meet at the hut", "Second");
+  await choose(page, "Meet at the hut", "Edit");
+  await expect(field).toHaveValue("Meet at the hut, all of us");
+  await expect(page.getByText(/^You began this change earlier/)).toBeVisible();
+});
+
 test("search finds words here, and forgets what was deleted", async ({ owner, newChannel }) => {
   const id = await newChannel("archive");
   const old = await owner.say(id, "The heliotrope compass points north");
