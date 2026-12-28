@@ -21,6 +21,7 @@ phones use it. [The contract](../../../docs/rust-redesign/client-handoff.md) say
 | `chosen(part)` | 2.0 has saved this, or has a choice of its own. Until then it is offered again after each start |
 | `done(key)` | Somebody has taken it over, or doesn't want to see it any more |
 | `forget(user, address, runs)` | Somebody deleted this account. Removes what 1.x has of it. `Removal::words` says what is left |
+| `leave(user, address)`, `leftovers()`, `removed(…)` | The same as `forget` in three steps. `Leftovers::remove(runs)` is the slow one, for another thread. The desktop does it like this |
 | `returned(user)` | Somebody is signed in there, so the account isn't deleted. Nothing more of it is removed |
 | `forget_again(runs)` | Once after each start, for what couldn't be removed before. **Call `returned` for everybody who is signed in first,** or an account that is still there loses what is left |
 | `remove(gone, folder, &[])` | The same for one folder with 1.x's files, for a phone that has a copy of them |
@@ -54,8 +55,11 @@ Signing out and a session that ends change nothing here. After a deletion in 2.0
 - **These names are from 1.9.1 without anybody signed in.** A computer on which people used 1.x can have more, above all
   on Windows, where only `EBWebView` was seen.
 - `update-client-id` and `pip-window.json` of 1.x belong to the device and say nothing about an account. They stay.
-- While 1.x runs, nothing is removed, because it would write everything again. The app finds out whether it does. It
-  tries again at each start.
+- While 1.x runs, nothing is removed, because it would write everything again. The desktop looks for what 1.x holds
+  while it runs: a name on the session bus on Linux, a mutex on Windows, and an app with the same identifier on a Mac.
+  If nobody can say, such as on Linux without a session bus, it counts as running.
+- Whatever couldn't go is tried again at each start, after it is known who is signed in. The person hears it once,
+  right after the deletion.
 - On a phone each account has keys of its own in 1.x's storage, and the app removes those itself. `Places::web` only
   says there that 1.x was here, and nothing in it is touched.
 

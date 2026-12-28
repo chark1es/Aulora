@@ -241,7 +241,7 @@ fn whoever_deploys_a_bot_reads_first_what_is_different(cx: &mut TestAppContext) 
 }
 
 /// Mira wants to delete her account, and has said yes. The operation.
-fn deletes(stage: &mut Stage, cx: &mut TestAppContext) -> aulora_api::Id {
+pub(crate) fn deletes(stage: &mut Stage, cx: &mut TestAppContext) -> aulora_api::Id {
     // The one channel is open, and its field has the keyboard.
     stage.has(vec![], 0, cx);
     type_in(stage.window, "Half a thought", cx);
