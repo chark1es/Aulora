@@ -90,10 +90,13 @@ test("a message is edited, reacted to, quoted, pinned and deleted", async ({
   }
   await theirs.keyboard.press("Escape");
 
-  await choose(mine, "Meet at eight", "Pin");
+  // The first, because the reply quotes these words too.
+  await row(mine, "Meet at eight").first().getByRole("button", { name: /^Actions for/ }).click();
+  await mine.getByRole("dialog").getByRole("button", { name: "Pin", exact: true }).click();
   await expect(messages(theirs).getByText("pinned a message")).toBeVisible();
   await menu(theirs, "Pinned messages");
   await expect(theirs.getByRole("dialog")).toContainText("Meet at eight");
+  await expect(theirs.getByRole("dialog")).not.toContainText("I'll bring tea");
   await theirs.getByRole("dialog").getByRole("button", { name: "Close" }).click();
 
   await row(mine, "Meet at eight").first().getByRole("button", { name: /^Actions for/ }).click();
@@ -156,8 +159,8 @@ test("a name can be chosen by keyboard, and calls that person", async ({
   await expect(rail.getByRole("link", { name: "Chat, 1 for you" })).toBeVisible();
   await theirs.goto(`/chat/${id}`);
   await expect(row(theirs, "Look,")).toBeVisible();
-  // Reading it takes the badge away.
-  await expect(rail.getByRole("link", { name: "Chat", exact: true })).toBeVisible();
+  // Reading it takes the number away. Channels of other tests can be unread.
+  await expect(rail.getByRole("link", { name: /^Chat(, new activity)?$/ })).toBeVisible();
 });
 
 test("unread messages are marked, and reading moves the mark", async ({
@@ -185,6 +188,70 @@ test("unread messages are marked, and reading moves the mark", async ({
   await view(page).getByRole("button", { name: "Go to the first unread message" }).click();
   await expect(row(page, /line 1(?!\d)/)).toBeInViewport();
   await expect(row(page, /line 1(?!\d)/)).toContainText("New");
+});
+
+test("a slow answer about what is unread doesn't lose the place", async ({
+  owner,
+  member,
+  newChannel,
+}) => {
+  const theo = await member("Theo Park");
+  const id = await newChannel("slow");
+  await owner.say(id, "seen before");
+  const page = await theo.open(`/chat/${id}`);
+  await expect(row(page, "seen before")).toBeVisible();
+  const read = async () => (await theo.ask("chat.unread", { channels: [id] }))[0];
+  await expect.poll(async () => (await read()).unread).toBe(0);
+  const { read: before } = await read();
+  await page.goto("/people");
+  await expect(heading(page)).toHaveText("People");
+  for (let n = 1; n <= 30; n++) await owner.say(id, `line ${n}`);
+  // The messages come from this browser and the socket, long before this.
+  let answer;
+  const asked = new Promise((resolve) => (answer = resolve));
+  await page.route("**/v2/query/chat.unread", async (route) => {
+    await asked;
+    await route.continue();
+  });
+  await page.goto(`/chat/${id}`);
+  await expect(row(page, "line 30")).toBeVisible();
+  // Longer than it takes to count as read.
+  await page.waitForTimeout(1_500);
+  expect((await read()).read).toBe(before);
+  answer();
+  await view(page).getByRole("button", { name: "Go to the first unread message" }).click();
+  await expect(row(page, /line 1(?!\d)/)).toContainText("New");
+  await expect.poll(async () => (await read()).unread).toBe(0);
+});
+
+test("the mark stands over the first missed message, and nothing missed is spoken", async ({
+  owner,
+  member,
+  newChannel,
+}) => {
+  test.skip(phone(), "The list of channels isn't beside another view there.");
+  const theo = await member("Theo Park");
+  const id = await newChannel("missed");
+  await owner.say(id, "seen before");
+  const page = await theo.open(`/chat/${id}`);
+  await expect(row(page, "seen before")).toBeVisible();
+  const unread = async () => (await theo.ask("chat.unread", { channels: [id] }))[0].unread;
+  await expect.poll(unread).toBe(0);
+  await page.goto("/chat");
+  for (let n = 1; n <= 3; n++) await owner.say(id, `line ${n}`);
+  const list = page.getByRole("navigation", { name: "Channels" });
+  // The counts are known before the channel is opened.
+  await list.getByRole("link", { name: /^missed-.*3 unread messages/ }).click();
+  await expect(row(page, "line 3")).toBeVisible();
+  await expect(row(page, "line 1")).toContainText("New");
+  await expect(row(page, "line 2")).not.toContainText("New");
+  await expect(page.getByText(/^Mira Solen: line/)).toHaveCount(0);
+  // What arrives now is spoken.
+  await owner.say(id, "good morning");
+  await expect(page.getByText("Mira Solen: good morning")).toHaveCount(1);
+  // Each group of channels has the name of its own heading.
+  await expect(list.getByRole("list", { name: "Conversations" })).toHaveCount(1);
+  await expect(list.getByRole("list", { name: "Channels" })).toHaveCount(1);
 });
 
 test("typing is shown and ends", async ({ owner, member, newChannel }) => {

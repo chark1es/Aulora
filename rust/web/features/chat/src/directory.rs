@@ -126,13 +126,11 @@ fn Entry(id: Id) -> impl IntoView {
 #[component]
 pub fn Directory() -> impl IntoView {
     let groups = Memo::new(move |_| groups());
-    let numbered = move || groups.get().into_iter().enumerate().collect::<Vec<_>>();
     let (searching, talking, making) = (
         RwSignal::new(false),
         RwSignal::new(false),
         RwSignal::new(false),
     );
-    let id = StoredValue::new(fresh_id("group"));
     let name = move || {
         let about = workspace().about();
         about.with(|about| about.as_ref().map(|about| about.name.clone()))
@@ -144,10 +142,11 @@ pub fn Directory() -> impl IntoView {
                 "Search messages"
             </button>
             <For
-                each=numbered
-                key=|(_, group)| (group.title.clone(), group.channels.clone())
-                children=move |(at, group)| {
-                    let heading = id.with_value(|id| format!("{id}-{at}"));
+                each=move || groups.get()
+                key=|group| (group.title.clone(), group.channels.clone())
+                children=move |group| {
+                    // Not by its place, which changes while the group stays.
+                    let heading = fresh_id("group");
                     let entries = group
                         .channels
                         .into_iter()
