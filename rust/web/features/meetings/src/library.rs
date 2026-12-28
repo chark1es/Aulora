@@ -1,15 +1,16 @@
 //! Every transcript, the newest first, and a search through what was said.
-use crate::{model::on_change, settings::settings, time::moment};
+use crate::{Listener, model::on_change, time::moment};
 use aulora_api::{
     access::Permission,
     transcripts::{
-        Hit, ListTranscripts, SearchCursor, SearchTranscripts, Transcript, TranscriptStatus,
+        Hit, ListTranscripts, SearchCursor, SearchTranscripts, Service, Transcript,
+        TranscriptStatus,
     },
 };
 use aulora_client_calls::transcript::{LIBRARY, Shelf, at, length};
 use aulora_web_client::StreamUpdate;
-use aulora_web_shell::{Route, Shell};
-use aulora_web_ui::{For, Show, TextField};
+use aulora_web_shell::{Part, Route, Shell, piece};
+use aulora_web_ui::{Dialog, For, Show, TextField};
 use aulora_web_workspace::workspace;
 use leptos::{prelude::*, task::spawn_local};
 
@@ -26,7 +27,7 @@ pub fn title(transcript: &Transcript) -> String {
     title.or_else(place).unwrap_or_else(|| "Call".into())
 }
 
-pub fn library(shell: Shell) -> AnyView {
+pub fn library(shell: Shell, settings: Part) -> AnyView {
     let shelf = RwSignal::new(None::<Shelf>);
     let closed = RwSignal::new(None::<String>);
     let stream = shell.live().subscribe(LIBRARY, move |update| match update {
@@ -86,7 +87,7 @@ pub fn library(shell: Shell) -> AnyView {
             <p role="status">{move || closed.get()}</p>
             <Show when=|| {
                 workspace().can(Permission::ManageTranscription)
-            }>{settings(shell, service)}</Show>
+            }>{arrange(shell, service, settings)}</Show>
             <Show when=none>
                 <p>"When somebody starts a transcript in a call, it appears here."</p>
             </Show>
@@ -115,6 +116,23 @@ pub fn library(shell: Shell) -> AnyView {
                 </Show>
             </Show>
         </section>
+    }
+    .into_any()
+}
+
+/// The settings, for whoever opens them.
+fn arrange(shell: Shell, service: Memo<Option<Service>>, settings: Part) -> AnyView {
+    let open = RwSignal::new(false);
+    view! {
+        <button class="button" type="button" on:click=move |_| open.set(true)>
+            "Settings for transcripts"
+        </button>
+        <Dialog open title="Settings for transcripts">
+            {
+                provide_context(Listener { service, open });
+                piece(shell, settings, "stack")
+            }
+        </Dialog>
     }
     .into_any()
 }

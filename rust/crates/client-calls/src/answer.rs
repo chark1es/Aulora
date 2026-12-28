@@ -3,7 +3,7 @@
 //! that is a large part of what a page loads for calls.
 use aulora_api::{
     calls::{Entry, Granted},
-    meetings::MeetingEntry,
+    meetings::{Asked, MeetingEntry},
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -51,6 +51,21 @@ pub fn meeting_entry(answer: &Value) -> Option<MeetingEntry> {
         },
         "occupied" => MeetingEntry::Occupied,
         "ended" => MeetingEntry::Ended,
+        _ => return None,
+    })
+}
+
+/// What came of `meetings.ask`. `None` if it can't be read.
+#[must_use]
+pub fn asked(answer: &Value) -> Option<Asked> {
+    Some(match answer.get("type")?.as_str()? {
+        "join" => Asked::Join,
+        "waiting" => Asked::Waiting {
+            waiting: part(answer, "waiting")?,
+        },
+        "declined" => Asked::Declined {
+            retry_at: part(answer, "retryAt")?,
+        },
         _ => return None,
     })
 }

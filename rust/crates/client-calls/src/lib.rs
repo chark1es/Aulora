@@ -20,7 +20,7 @@ pub mod scribe;
 mod service;
 pub mod stage;
 pub mod transcript;
-pub use answer::{entry, granted, meeting_entry};
+pub use answer::{asked, entry, granted, meeting_entry};
 pub use service::{Off, Service, stopped};
 
 /// How long before a call with one person in it ends the warning shows.
