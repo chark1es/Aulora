@@ -1,14 +1,14 @@
 //! The meetings that this person may see, and the guests that they answer for. Both
 //! come on one stream. It outlives every view, because whoever waits at a door is let
 //! in wherever they are in the client.
-use crate::{Known, Running, form::Draft, has, root};
+use crate::{Known, Running, has, root};
 use aulora_api::{
-    Id,
+    Command, Id,
     access::Addon,
     guests::{GetLobby, LobbyChange},
     meetings::{AskToJoin, Asked, Meeting, StopAsking},
 };
-use aulora_client_calls::invite::Lobbies;
+use aulora_client_calls::{asked, invite::Lobbies};
 use aulora_client_connections::{
     day::MINUTE,
     meeting::{Door, Planned, STREAM},
@@ -19,10 +19,28 @@ use aulora_web_client::{StreamUpdate, Subscription};
 use aulora_web_identity::act;
 use aulora_web_shell::Shell;
 use leptos::{prelude::*, task::spawn_local};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::{cell::Cell, collections::BTreeMap, time::Duration};
 
 const TICK: Duration = Duration::from_secs(1);
+
+/// What the form begins with. The form itself is loaded when it is opened.
+#[derive(Clone, PartialEq)]
+pub enum Draft {
+    /// The start and the length, if somebody chose them already.
+    New(Option<i64>, Option<i64>),
+    Change(Box<Meeting>),
+}
+
+/// A command whose answer is read by `aulora-client-calls`.
+#[derive(Serialize, Deserialize)]
+struct Plain<C>(C);
+
+impl<C: Command> Command for Plain<C> {
+    const NAME: &'static str = C::NAME;
+    type Output = Value;
+}
 
 #[derive(Clone, Copy)]
 pub struct Book {
@@ -287,11 +305,11 @@ impl Book {
             meeting: meeting.clone(),
         };
         let round = self.round.get_value();
-        let answer = act(self.shell, &command).await;
+        let answer = act(self.shell, &Plain(command)).await;
         if self.round.get_value() != round {
             return;
         }
-        match answer {
+        match answer.as_ref().and_then(asked) {
             Some(Asked::Join) => self.join(meeting),
             Some(Asked::Waiting { .. }) => self.wait_here(meeting),
             Some(Asked::Declined { retry_at }) => {

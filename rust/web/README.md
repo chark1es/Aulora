@@ -192,9 +192,9 @@ Most of a view's weight is generic code that the compiler writes again for each 
 
 | Part | Limit, Brotli |
 | --- | --- |
-| First screen of the signed-in client, Wasm | 550 kB (now 523 kB) |
-| Guest page, Wasm | 82 kB (80 kB before its second JSON parser was gone) |
-| Guest page, later: the call | 82 kB (78 kB before) |
+| First screen of the signed-in client, Wasm | 550 kB (now 538 kB) |
+| Guest page, Wasm | 82 kB (now 78 kB) |
+| Guest page, later: the call | 90 kB (now 85 kB, with the way of a voice to transcripts) |
 | Fonts | 120 kB (now 118 kB) |
 | Later: signing in | 30 kB (now 27 kB) |
 | Later: people and invites | 33 kB (now 22 kB) |
@@ -205,13 +205,19 @@ Most of a view's weight is generic code that the compiler writes again for each 
 | Later: settings of a board | 40 kB (not measured yet) |
 | Later: the library of notes | 45 kB (now 37 kB) |
 | Later: one note | 50 kB (now 41 kB) |
-| Later: calls | 40 kB (now 36 kB) |
+| Later: calls | 44 kB (now 41 kB, with moderating) |
 | Later: choosing devices | 20 kB (not measured yet) |
-| With the first call: its engine | 38 kB (now 35 kB) |
+| With the first call: its engine | 45 kB (now 43 kB, with the way of a voice) |
 | With the first call: its stage | 18 kB (now 15 kB) |
 | Later: meetings | 45 kB (not measured yet) |
-| Later: transcripts | 40 kB (not measured yet) |
-| Later: what calls, their stage and meetings share | 80 kB (60 kB before there were meetings) |
+| Later: who waits for a meeting or a call | 20 kB (not measured yet) |
+| Later: planning a meeting | 25 kB (not measured yet) |
+| Later: links for guests | 20 kB (not measured yet) |
+| Later: one transcript | 40 kB (not measured yet) |
+| Later: the list of transcripts | 20 kB (not measured yet) |
+| Later: settings for transcripts | 20 kB (not measured yet) |
+| Later: what the parts of meetings share | 50 kB (not measured yet) |
+| Later: what calls, their stage and meetings share | 80 kB (now 61 kB) |
 
 What two parts have in common is a file of its own, which only those two load. So there is also a limit for
 what someone waits for who opens a page first: the first screen, its part, and what that shares with others.
@@ -220,8 +226,9 @@ what someone waits for who opens a page first: the first screen, its part, and w
 | --- | --- |
 | Signing in | 660 kB (now 600 kB) |
 | One card, by its link, with its board | 750 kB (now 715 kB) |
-| A call, by its link, with its stage and engine | 750 kB |
-| Any other page | 700 kB (now at most 631 kB, for a board) |
+| A call, by its link, with its stage and engine | 750 kB (now 714 kB) |
+| Something over the page of meetings, with that page | 750 kB (not measured yet) |
+| Any other page | 700 kB (now at most 666 kB, for the settings of a board) |
 
 [`budget.mjs`](tests/budget.mjs) fails the build above these. Near the limit, move something that the
 first screen doesn't need into a part instead of raising it.

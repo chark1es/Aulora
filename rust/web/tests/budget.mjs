@@ -21,7 +21,8 @@ const limits = [
   // Its largest part reads JSON: serde_json, with the tables of core for numbers.
   ["Guest page, Wasm", /^guest\..*\.wasm$/, 82_000],
   // The engine and the rules of a call. The client has them in two parts.
-  ["Guest page, later: the call", /^guest-part-/, 82_000],
+  // Since a guest's voice goes to transcripts too, about 5 % above what it measures.
+  ["Guest page, later: the call", /^guest-part-/, 90_000],
   ["Fonts", /\.ttf$/, 120_000],
   ["Later: sign-in", /^part-sign_in\./, 30_000],
   ["Later: people and invites", /^part-people\./, 33_000],
@@ -29,12 +30,19 @@ const limits = [
   ["Later: administration", /^part-admin\./, 73_000],
   ["Later: board", /^part-board\./, 80_000],
   ["Later: one card", /^part-card\./, 85_000],
-  ["Later: calls", /^part-calls\./, 40_000],
+  // With moderating a call, and about 5 % above what it measures.
+  ["Later: calls", /^part-calls\./, 44_000],
   ["Later: choosing devices", /^part-devices\./, 20_000],
-  ["With the first call: its engine", /^part-call\./, 38_000],
+  // With the way of a voice to transcripts, and about 5 % above what it measures.
+  ["With the first call: its engine", /^part-call\./, 45_000],
   ["With the first call: its stage", /^part-stage\./, 18_000],
   ["Later: meetings", /^part-meetings\./, 45_000],
-  ["Later: transcripts", /^part-transcripts\./, 40_000],
+  ["Later: who waits for a meeting or a call", /^part-doors\./, 20_000],
+  ["Later: planning a meeting", /^part-planning\./, 25_000],
+  ["Later: links for guests", /^part-links\./, 20_000],
+  ["Later: one transcript", /^part-transcripts\./, 40_000],
+  ["Later: the list of transcripts", /^part-library\./, 20_000],
+  ["Later: settings for transcripts", /^part-transcription\./, 20_000],
   ["Later: settings of a board", /^part-board_settings\./, 40_000],
   ["Later: the library of notes", /^part-notes\./, 45_000],
   ["Later: one note", /^part-note\./, 50_000],
@@ -49,6 +57,17 @@ const waits = {
   // Its stage and the engine follow whoever joins.
   stage: ["A call, by its link", ["calls", "stage", "call"], 750_000],
   board_settings: ["Settings of a board", ["board", "board_settings"], USUAL],
+  // Who waits stands above every page, and there it is loaded at once.
+  meetings: ["Meetings", ["meetings", "doors"], USUAL],
+  // These open over that page, like a card over its board.
+  planning: ["Planning a meeting", ["meetings", "doors", "planning"], 750_000],
+  links: ["Links for guests", ["meetings", "doors", "links"], 750_000],
+  library: ["Meetings with the transcripts", ["meetings", "doors", "library"], 750_000],
+  transcription: [
+    "Settings for transcripts",
+    ["meetings", "doors", "library", "transcription"],
+    750_000,
+  ],
 };
 
 // The script that loads the parts says which shared files each of them needs.
@@ -75,13 +94,27 @@ const row = (name, bytes, limit) => {
 console.log("| file | brotli | limit |\n|---|---|---|");
 for (const [name, pattern, limit] of limits) row(name, sum(like(pattern)), limit);
 // Large enough to be watched by itself, so that it doesn't hide what the others share.
-const around = new Set(["calls", "stage", "meetings", "transcripts"]);
+const ofMeetings = new Set([
+  "meetings",
+  "doors",
+  "planning",
+  "links",
+  "library",
+  "transcripts",
+  "transcription",
+]);
+const around = new Set(["calls", "stage", "devices", ...ofMeetings]);
 const users = (chunk) =>
   [...needs.values()].filter(({ part, others }) => part && others.includes(chunk));
-const ofCalls = [...needs].filter(
-  ([name, { part }]) => !part && users(name).every((user) => around.has(user.part)),
-);
-row("Later: what calls, their stage and meetings share", sum(ofCalls.map(([, { file }]) => file)), 80_000);
+/** Which shared files only these load. */
+const only = (parts) =>
+  [...needs]
+    .filter(([name, { part }]) => !part && users(name).every((user) => parts.has(user.part)))
+    .map(([, { file }]) => file);
+const theirs = new Set(only(ofMeetings));
+const withCalls = only(around).filter((file) => !theirs.has(file));
+row("Later: what the parts of meetings share", sum([...theirs]), 50_000);
+row("Later: what calls, their stage and meetings share", sum(withCalls), 80_000);
 console.log("\n| opened first | brotli, all together | limit |\n|---|---|---|");
 const counted = new Set(limits.flatMap(([, pattern]) => like(pattern)));
 for (const name of [...needs.values()].flatMap(({ part }) => part ?? [])) {
