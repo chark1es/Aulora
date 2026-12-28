@@ -20,6 +20,7 @@ use aulora_api::{
     identity::{self, Device},
 };
 use aulora_client_chat::unread::{describe, label};
+use serde::{Deserialize, Serialize};
 
 use self::{
     panes::Panes,
@@ -35,12 +36,22 @@ const UNTOLD: &str = "Youâ€™re signed out on this phone, but the server couldnâ€
     session from another device.";
 
 /// What can be open in a workspace, on top of its channels.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum Pane {
     /// The devices that are signed in to the account.
     Account,
     /// Whether to end the session of another device, by its number.
     End(String),
+}
+
+/// Where someone was, for the next run of the app. It names servers, people and things by
+/// their addresses and IDs, and has nothing that somebody wrote. So a plain file will do.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Place(Panes<String, Pane>);
+
+/// A name for an account that lasts longer than its number.
+fn lasting(account: &Account) -> String {
+    format!("{} {}", account.kept.origin, account.kept.user)
 }
 
 /// Row ids by the account and what the row is for. They stay while others come and go.
@@ -67,6 +78,8 @@ pub struct Client {
     /// Whether there was anything to go back to when someone began to add one.
     has_others: bool,
     panes: Panes<u64, Pane>,
+    /// Where someone was in the last run, until the accounts are here.
+    before: Place,
     /// What to do about a certificate whose issuer the phone doesn't know. It names the
     /// system's own settings.
     authority: &'static str,
@@ -89,6 +102,7 @@ impl Client {
             typed: Typed::default(),
             has_others: false,
             panes: Panes::default(),
+            before: Place::default(),
             authority,
             spots: BTreeMap::new(),
             notice: None,
@@ -111,9 +125,7 @@ impl Client {
     fn follow(&mut self, told: Told) {
         match told {
             Told::Ready { lost } => {
-                if let [only] = self.accounts.all() {
-                    self.panes.go(Some(only.number));
-                }
+                self.return_there();
                 self.has_others = !self.accounts.all().is_empty();
                 let resumed = self.accounts.enter().and_then(|enter| enter.rules());
                 if let Some(rules) = resumed {
@@ -150,6 +162,44 @@ impl Client {
             Told::Unsaved => self.tell(UNSAVED),
             Told::Untold => self.tell(UNTOLD),
         }
+    }
+
+    /// Opens what was open in the last run, for the accounts that are still here.
+    fn return_there(&mut self) {
+        let all = self.accounts.all();
+        let number = |name: &String| {
+            let own = all.iter().find(|account| lasting(account) == *name);
+            own.map(|account| account.number)
+        };
+        self.panes = std::mem::take(&mut self.before).0.rename(number);
+        let is_nowhere = self.panes.here().is_none();
+        if let [only] = all
+            && is_nowhere
+        {
+            self.panes.go(Some(only.number));
+        }
+        let here = self.panes.here().copied();
+        if let Some(here) = here.filter(|_| self.panes.top() == Some(&Pane::Account)) {
+            self.owed.extend(self.accounts.ask_sessions(here));
+        }
+    }
+
+    /// The last run left this. Call it before anything has happened.
+    pub fn resume(&mut self, before: Place) {
+        self.before = before;
+    }
+
+    /// Where someone is now. Nothing until the accounts are here: what the last run left
+    /// still counts then.
+    pub fn place(&self) -> Option<Place> {
+        if !self.accounts.is_ready() {
+            return None;
+        }
+        let mut panes = self.panes.clone();
+        // Nobody should find a question that they don't remember.
+        panes.cut(|pane| matches!(pane, Pane::End(_)));
+        let name = |number: &u64| self.accounts.account(*number).map(lasting);
+        Some(Place(panes.rename(name)))
     }
 
     /// Drops everything about accounts that aren't here any more.

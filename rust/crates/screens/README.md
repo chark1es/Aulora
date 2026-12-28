@@ -17,6 +17,8 @@ An app tells the client what happened, carries out what it returns, and draws wh
 | Drawing | `view()`, the screen on top | `open()`, all of them. A swipe back shows the one below while it lasts |
 | Going back | `back()` closes the top one. If it returns false, the app is left | UIKit does it by itself, and `settle()` says how many screens are left |
 
+`place()` says where someone is, by addresses and IDs, and `resume()` takes that at the next start.
+
 `view()` is always the one on top in `open()`. Every test checks that each time it looks.
 
 Texts say “this phone”. An app passes in only what it says about a certificate whose issuer the phone doesn't

@@ -846,6 +846,7 @@ dependencies = [
  "aulora-tokens",
  "aulora-ui-uikit",
  "block2 0.6.2",
+ "dispatch2",
  "getrandom 0.3.4",
  "libc",
  "objc2 0.6.5",

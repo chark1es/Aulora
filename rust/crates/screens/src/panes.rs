@@ -101,6 +101,14 @@ impl<W: Clone + Ord, P: PartialEq> Panes<W, P> {
         }
     }
 
+    /// Leaves out the first one that `goes`, and everything on top of it.
+    pub fn cut(&mut self, goes: impl Fn(&P) -> bool) {
+        for (_, panes) in &mut self.open {
+            let left = panes.iter().position(&goes).unwrap_or(panes.len());
+            panes.truncate(left);
+        }
+    }
+
     /// The same with other names for the workspaces, and without those that have none, such
     /// as after someone signed out. A run of the app counts them, and a file needs a name
     /// that lasts.
