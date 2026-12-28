@@ -27,6 +27,7 @@ announce broken
 if ctl update --yes 2> "$work/errors"; then fail 'a broken version was accepted'; fi
 cat "$work/errors"
 grep -q "$from runs again with all its data" "$work/errors"
+proxy_ready
 [ "$(version)" = "$from" ]
 [ "$(migrated)" = f ] || fail 'the migration stayed'
 [ "$(name)" = 'before the update' ]
@@ -46,6 +47,7 @@ wait "$running" 2>/dev/null || true
 grep -q '"stage": "switched"' "$site/state/update.json" || fail 'it was too fast to interrupt'
 if ctl update --yes 2> "$work/errors"; then fail 'it started another update on top'; fi
 ctl resume
+proxy_ready
 [ "$(version)" = "$to" ]
 [ "$(migrated)" = t ]
 [ "$(name)" = 'before the update' ]
@@ -60,6 +62,7 @@ grep -q 'is lost' "$work/errors"
 
 step 'and then does it'
 ctl rollback --restore-backup
+proxy_ready
 [ "$(version)" = "$from" ]
 [ "$(migrated)" = f ]
 [ "$(name)" = 'before the update' ]
@@ -74,9 +77,10 @@ aulora test-mail owner@example.com
 
 step 'an owner updates from the app'
 token=$(session)
+before=$(heard)
 "$ctl" watch --dir "$site" > "$work/watch.log" 2>&1 &
 watcher=$!
-sleep 8
+wait_for 60 'the watcher' heard_since "$before" || { cat "$work/watch.log"; fail 'it asks for nothing'; }
 client update "$token" "$to" || { cat "$work/watch.log"; fail 'the owner could not update'; }
 kill "$watcher"
 [ "$(version)" = "$to" ]

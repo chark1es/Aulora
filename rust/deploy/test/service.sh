@@ -10,25 +10,11 @@ sudo loginctl enable-linger "$(id -un)"
 XDG_RUNTIME_DIR=/run/user/$(id -u)
 export XDG_RUNTIME_DIR
 user() { systemctl --user "$@"; }
-for _ in {1..30}; do
-  if user list-units > /dev/null 2>&1; then break; fi
-  sleep 1
-done
-user list-units > /dev/null || fail 'this machine gives the user no systemd'
+wait_for 30 'systemd' user list-units || fail 'this machine gives the user no systemd'
 
 units() { find "$HOME/.config/systemd/user" -maxdepth 1 -name 'io.aulora.updater.*.service' 2>/dev/null; }
 pid() { user show -p MainPID --value "$unit"; }
-# The server notes when the watcher last asked.
-heard() { sql "SELECT coalesce(seen_at, 0) FROM host_updates"; }
-hears() {
-  local before
-  before=$(heard)
-  for _ in {1..60}; do
-    if [ "$(heard)" -gt "$before" ]; then return; fi
-    sleep 1
-  done
-  return 1
-}
+hears() { wait_for 60 'the watcher' heard_since "$(heard)"; }
 
 step 'it is installed, enabled and heard'
 ctl service install

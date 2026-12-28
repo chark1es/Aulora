@@ -80,10 +80,7 @@ for host in convex team; do
 done
 python3 -I "$here/legacy.py" convex.example.com 8443 "$work/authority.pem" 'Another name' > "$work/legacy" &
 old=$!
-for _ in {1..60}; do
-  if grep -q refused "$work/legacy"; then break; fi
-  sleep 1
-done
+wait_for 60 'the old client' grep -q refused "$work/legacy"
 sql "UPDATE workspace SET name = 'Another name'"
 sql "SELECT pg_notify('aulora', '{\"stream\":\"workspace\"}')"
 wait "$old" || fail 'the old client learned nothing'
@@ -96,8 +93,19 @@ trusted=$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$(compo
 own=$(docker inspect -f '{{(index .NetworkSettings.Networks "aulora_front").IPAddress}}' "$(compose ps -q proxy)")
 [ "$own" = 172.31.238.2 ]
 
+# The certificate that a client of the relay sees.
+offered() {
+  openssl s_client -connect "$node:5349" -servername team.example.com < /dev/null 2>/dev/null |
+    openssl x509 -noout -fingerprint -sha256
+}
+# It answers at both of its addresses.
+relay_answers() { offered && python3 -I "$here/turn.py" "$node" "$(setting TURN_SECRET)"; }
+relay_ready() { wait_for 60 'the relay' relay_answers; }
+livekit_answers() { [ "$(code https://team.example.com:8443/livekit/)" = 200 ]; }
+
 step 'LiveKit has our settings and our key'
-[ "$(code https://team.example.com:8443/livekit/)" = 200 ]
+relay_ready
+wait_for 60 LiveKit livekit_answers
 aulora doctor | tee "$work/doctor"
 grep -q 'LiveKit answers and knows the key' "$work/doctor"
 
@@ -111,11 +119,7 @@ relayed_over_tls() {
   grep -qF "team.example.com:5349 over TLS carries data to LiveKit at $node:7882 and back" "$work/doctor"
 }
 relayed_over_tls
-# What a client of the relay sees, and what a file holds.
-offered() {
-  openssl s_client -connect "$node:5349" -servername team.example.com < /dev/null 2>/dev/null |
-    openssl x509 -noout -fingerprint -sha256
-}
+# The same of a file.
 printed() { openssl x509 -noout -fingerprint -sha256 -in "$1"; }
 [ "$(offered)" = "$(printed "$work/first.pem")" ]
 
@@ -158,14 +162,14 @@ for wrong in '' '10.0.0.0-10.255.255.255' '0.0.0.0-255.255.255.255'; do
   cp "$work/override" "$site/compose.override.yaml"
   printf '  coturn: {environment: {NODE_IP: "%s"}}\n' "$wrong" >> "$site/compose.override.yaml"
   compose up -d coturn
-  sleep 3
+  relay_ready
   if aulora doctor > "$work/doctor"; then fail 'the doctor saw nothing wrong'; fi
   grep "^BROKEN" "$work/doctor"
   grep -qF "refuses to pass anything on to LiveKit at $node" "$work/doctor"
 done
 cp "$work/override" "$site/compose.override.yaml"
 compose up -d coturn
-sleep 3
+relay_ready
 relayed_over_tls
 
 step 'a renewed certificate, and a broken one'
@@ -182,11 +186,8 @@ ask https://team.example.com:8443/v2/config | has '"apiVersion":2'
 
 ctl reload-certificate --cert "$work/second.pem" --key "$work/second.key"
 ask https://team.example.com:8443/v2/config | has '"apiVersion":2'
-for _ in {1..20}; do
-  if [ "$(offered)" = "$(printed "$work/second.pem")" ]; then break; fi
-  sleep 1
-done
-[ "$(offered)" = "$(printed "$work/second.pem")" ] || fail 'the relay kept the old certificate'
+offers() { [ "$(offered)" = "$(printed "$1")" ]; }
+wait_for 20 'the new certificate' offers "$work/second.pem" || fail 'the relay kept the old certificate'
 relayed_over_tls
 [ "$(docker inspect -f '{{.State.StartedAt}}' "$(compose ps -q coturn)")" = "$started" ] ||
   fail 'the relay was restarted, which ends calls'

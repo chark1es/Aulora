@@ -60,7 +60,7 @@ jobs:
           AULORA_DB_BACKUP_PASSWORD: fixture
           S3_SECRET_KEY: fixture-secret
         run: |
-          shellcheck -x -P SCRIPTDIR -S warning deploy/install.sh deploy/proxy/start.sh deploy/test/*.sh
+          shellcheck -x -P SCRIPTDIR -S warning deploy/install.sh deploy/proxy/*.sh deploy/test/*.sh
           docker compose -f deploy/compose.yaml --profile '*' config --quiet
           for name in POSTGRES DBOWNER DBSERVER DBBACKUP STORAGE LIVEKIT TURN; do
             export "SERVICE_PASSWORD_64_$name=fixture"
@@ -74,10 +74,8 @@ jobs:
         run: |
           docker run -d --name deploy-pg -p 127.0.0.1:55432:5432 -e POSTGRES_PASSWORD=fixture \
             postgres:17.11@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f
-          for _ in {1..30}; do
-            if docker exec deploy-pg pg_isready -h 127.0.0.1 -U postgres; then break; fi
-            sleep 1
-          done
+          . deploy/test/wait.sh
+          wait_for_container deploy-pg docker exec deploy-pg pg_isready -h 127.0.0.1 -U postgres
           cargo test -p aulora-backend --lib --locked --no-fail-fast -- operations installation
 
   host:
@@ -167,7 +165,8 @@ jobs:
         run: |
           docker run -d --name registry -p 127.0.0.1:5000:5000 -v "$SHARE/registry:/var/lib/registry" \
             registry:3.0.0@sha256:6c5666b861f3505b116bb9aa9b25175e71210414bd010d92035ff64018f9457e
-          curl -fsS --retry 20 --retry-connrefused --retry-delay 1 "http://$REGISTRY/v2/"
+          . rust/deploy/test/wait.sh
+          wait_for_container registry curl -fsS --max-time 5 "http://$REGISTRY/v2/"
           bash rust/deploy/test/release.sh
           docker stop registry
           # The registry's own files, so that the images keep their digests.
@@ -219,7 +218,8 @@ jobs:
           docker run -d --name registry -p 127.0.0.1:5000:5000 \
             -v "$RUNNER_TEMP/share/registry:/var/lib/registry:ro" \
             registry:3.0.0@sha256:6c5666b861f3505b116bb9aa9b25175e71210414bd010d92035ff64018f9457e
-          curl -fsS --retry 20 --retry-connrefused --retry-delay 1 http://127.0.0.1:5000/v2/
+          . rust/deploy/test/wait.sh
+          wait_for_container registry curl -fsS --max-time 5 http://127.0.0.1:5000/v2/
       - name: Run the tests
         env:
           SCRIPTS: ${{ matrix.scripts }}

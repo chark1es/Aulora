@@ -10,13 +10,6 @@ api=http://localhost:8080
 session() { python3 -I "$here/client.py" $api sign-in "$(cat "$work/factor")" | tail -n 1; }
 sealed_with() { sql "SELECT split_part($1, '.', 2) FROM factors"; }
 active() { sql "SELECT version || ' ' || provider FROM encryption_keys WHERE status = 'active'"; }
-ready() {
-  for _ in {1..90}; do
-    if aulora health 2>/dev/null; then return; fi
-    sleep 2
-  done
-  return 1
-}
 
 [ "$(active)" = '1 local' ]
 [ "$(sealed_with totp_secret)" = 1 ]
@@ -32,11 +25,11 @@ for secret in VAULT_TOKEN AULORA_KEK_WRAPPED AULORA_ENCRYPTION_KEY; do
   if grep -qF "$(setting $secret)" "$work/vault.log"; then fail "it showed $secret"; fi
 done
 compose up -d
-ready || fail 'the server did not start with both keys'
+server_ready || fail 'it did not start with both keys'
 [ "$(active)" = '1 local' ] || fail 'the new key was used before it was asked for'
 aulora rotate-key
 compose restart server
-ready
+server_ready
 [ "$(active)" = '2 vault' ]
 aulora doctor > "$work/doctor"
 cat "$work/doctor"
@@ -44,6 +37,7 @@ has 'active version 2 from vault' < "$work/doctor"
 has 'older version 1 from local' < "$work/doctor"
 
 step 'old data opens with the old key, and new data gets the new one'
+proxy_ready
 token=$(session) || fail 'the second factor from before is unreadable'
 python3 -I "$here/client.py" $api new-codes "$token"
 [ "$(sealed_with totp_secret)" = 1 ]
@@ -86,6 +80,7 @@ wrong=$(head -c 32 /dev/zero | base64)
 if ctl vault unseal --ask <<<"$wrong"; then fail 'a wrong key opened it'; fi
 ctl vault unseal --ask <<<"$unseal" > "$work/vault.log"
 if grep -qF "$unseal" "$work/vault.log"; then fail 'it showed the key'; fi
-ready || fail 'the server did not come back'
+server_ready || fail 'the server did not come back'
+proxy_ready
 ctl vault unseal | has 'open already'
 python3 -I "$here/client.py" $api alive "$token"

@@ -25,6 +25,7 @@ token=$(setup_token)
 [ -n "$token" ] || fail 'no setup token'
 [ "$code" = 3 ] || fail "expected exit code 3, got $code"
 grep -q "couldn't be reached" "$work/errors"
+proxy_ready
 get http://localhost:8080/v2/setup | has '"complete":false'
 
 step 'with mail it is'
@@ -32,6 +33,7 @@ mail_start
 mail_join
 ctl install --yes --answers "$work/answers"
 [ "$(mail_count)" = 1 ] || fail 'the test mail did not arrive'
+proxy_ready
 
 step 'secrets are private, and the containers are locked down'
 [ "$(stat -c %a "$site/.env")" = 600 ] || fail 'others can read .env'
