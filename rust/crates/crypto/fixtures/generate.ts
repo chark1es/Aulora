@@ -8,7 +8,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createEkmClient, deriveLocalMasterKey, getEkmSettings } from "../../../../packages/convex/convex/lib/ekm";
-import { type EncryptionContext, openBytes, openString, sealBytes, sealString } from "../../../../packages/convex/convex/lib/sse";
+import { clearKeyCache, type EncryptionContext, openBytes, openString, sealBytes, sealString } from "../../../../packages/convex/convex/lib/sse";
 
 type Env = Record<string, string>;
 
@@ -56,9 +56,16 @@ for (const [env, values] of Object.entries(envs)) {
   roots.push({ env, root: Buffer.from(root).toString("hex") });
 }
 
+// 1.x caches root keys by provider, key ID and version, not by key. A server has
+// one environment per process, but this script has several that share version 1.
+function freshServer(env: string) {
+  clearKeyCache();
+  return { env: envs[env] };
+}
+
 const strings = [];
 async function text(name: string, env: string, context: EncryptionContext, plaintext: string) {
-  const options = { env: envs[env] };
+  const options = freshServer(env);
   const sealed = await sealString(context, plaintext, options);
   // What 1.x reads back, which drops a leading byte order mark.
   strings.push({ name, env, context, plaintext, sealed, opened: await openString(context, sealed, options) });
@@ -81,7 +88,7 @@ await text("bot source", "version3", { scope: "bot.file", recordId: "bot1" }, "p
 
 const blobs = [];
 async function blob(name: string, env: string, context: EncryptionContext, plaintext: Uint8Array<ArrayBuffer>) {
-  const options = { env: envs[env] };
+  const options = freshServer(env);
   const sealed = await sealBytes(context, plaintext, options);
   if (Buffer.compare(await openBytes(context, sealed, options), plaintext) !== 0) throw Error(name);
   blobs.push({ name, env, context, plaintext: base64(plaintext), sealed: base64(sealed) });

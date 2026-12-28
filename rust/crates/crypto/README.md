@@ -84,8 +84,8 @@ AULORA_ENCRYPTION_KEY_VERSION=2
 AULORA_RETIRED_KEYS='{"1":{"AULORA_EKM_PROVIDER":"local"}}'
 ```
 
-If a 1.x server switched providers without a new version, its version 1 holds data under two roots.
-Open the older rows with a second `Keyring` loaded from the old settings.
+If a 1.x server changed its key or provider without a new version, that version holds data under two
+roots. Open the older rows with a second `Keyring` loaded from the old settings.
 
 The server's `HttpClient` must verify TLS and must not follow redirects. `Remote` applies one timeout
 to the whole unwrap, follows only 307 and 308 on the same origin, never redirects a signed request,

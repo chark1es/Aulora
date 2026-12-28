@@ -81,4 +81,4 @@ jobs:
             if docker exec crypto-pg pg_isready -h 127.0.0.1 -U postgres; then break; fi
             sleep 1
           done
-          cargo test -p aulora-crypto --locked
+          cargo test -p aulora-crypto --locked --no-fail-fast

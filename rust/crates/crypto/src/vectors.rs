@@ -93,6 +93,29 @@ fn context(vector: &Value) -> Context {
     made
 }
 
+/// Collects every mismatch, so that one bad vector doesn't hide the others.
+#[derive(Default)]
+struct Mismatches(Vec<String>);
+
+impl Mismatches {
+    fn same<T: PartialEq + std::fmt::Debug>(&mut self, name: &str, what: &str, got: T, want: T) {
+        if got != want {
+            self.0
+                .push(format!("{name}: {what}: got {got:?}, want {want:?}"));
+        }
+    }
+
+    fn rejected(&mut self, name: &str, what: &str, result: Result<impl Sized, Error>) {
+        if !rejected(result) {
+            self.0.push(format!("{name}: {what} was not rejected"));
+        }
+    }
+
+    fn finish(self) {
+        assert!(self.0.is_empty(), "{}", self.0.join("\n"));
+    }
+}
+
 fn rejected(result: Result<impl Sized, Error>) -> bool {
     matches!(result, Err(Error::Unauthentic { .. }))
 }
@@ -128,27 +151,23 @@ async fn roots_match() {
 #[tokio::test]
 async fn text_opens_and_seals_to_the_same_bytes() {
     let all = vectors();
+    let mut found = Mismatches::default();
     for vector in list(&all, "strings") {
         let name = text(vector, "name");
         let ring = ring(&all, vector).await;
         let context = context(vector);
         let sealed = text(vector, "sealed");
-        assert_eq!(
-            ring.open_string(&context, sealed).as_deref(),
-            Ok(text(vector, "opened")),
-            "{name}"
-        );
+        let opened = Ok(text(vector, "opened").to_owned());
+        found.same(name, "opens", ring.open_string(&context, sealed), opened);
         let parts: Vec<_> = sealed.split('.').collect();
         let iv = decode_iv(parts[2]).unwrap();
         let key = ring.key(parts[1]).unwrap();
-        assert_eq!(
-            seal_text(&key, &context, &iv, text(vector, "plaintext")).as_deref(),
-            Ok(sealed),
-            "{name}"
-        );
+        let again = seal_text(&key, &context, &iv, text(vector, "plaintext"));
+        found.same(name, "seals", again, Ok(sealed.to_owned()));
 
         for other in neighbours(&context) {
-            assert!(rejected(ring.open_string(&other, sealed)), "{name}");
+            let what = format!("{other:?}");
+            found.rejected(name, &what, ring.open_string(&other, sealed));
         }
         for index in [2, 3] {
             let mut data = crate::encoding::decode(parts[index]).unwrap();
@@ -156,17 +175,18 @@ async fn text_opens_and_seals_to_the_same_bytes() {
                 data[position] ^= 1;
                 let mut changed: Vec<String> = parts.iter().map(|p| (*p).to_owned()).collect();
                 changed[index] = crate::encoding::encode_url(&data);
-                let changed = changed.join(".");
-                assert!(rejected(ring.open_string(&context, &changed)), "{name}");
+                let what = format!("part {index} changed at {position}");
+                let result = ring.open_string(&context, &changed.join("."));
+                found.rejected(name, &what, result);
                 data[position] ^= 1;
             }
         }
         let unknown = format!("aulora-sse-v1.other.{}.{}", parts[2], parts[3]);
-        assert_eq!(
-            ring.open_string(&context, &unknown),
-            Err(Error::UnknownVersion("other".into()))
-        );
+        let missing = Err(Error::UnknownVersion("other".into()));
+        let result = ring.open_string(&context, &unknown);
+        found.same(name, "unknown version", result, missing);
     }
+    found.finish();
 }
 
 /// The version is authenticated too: the same local root under another number
@@ -216,45 +236,41 @@ fn stream(ring: &Keyring, context: &Context, sealed: &[u8], step: usize) -> Resu
 #[tokio::test]
 async fn files_open_and_seal_to_the_same_bytes() {
     let all = vectors();
+    let mut found = Mismatches::default();
     for vector in list(&all, "blobs") {
         let name = text(vector, "name");
         let ring = ring(&all, vector).await;
         let context = context(vector);
         let sealed = bytes(vector, "sealed");
         let plaintext = bytes(vector, "plaintext");
-        assert_eq!(
-            ring.open_bytes(&context, &sealed).as_ref(),
-            Ok(&plaintext),
-            "{name}"
-        );
+        let opened = ring.open_bytes(&context, &sealed);
+        found.same(name, "opens", opened, Ok(plaintext.clone()));
         for step in [1, 7, sealed.len()] {
-            assert_eq!(
-                stream(&ring, &context, &sealed, step).as_ref(),
-                Ok(&plaintext),
-                "{name}"
-            );
+            let opened = stream(&ring, &context, &sealed, step);
+            let what = format!("streams by {step}");
+            found.same(name, &what, opened, Ok(plaintext.clone()));
         }
         let Some((FileHead::Whole(head), start)) = FileHead::parse(&sealed).unwrap() else {
             panic!("{name}");
         };
         let key = ring.key(&head.version).unwrap();
-        assert_eq!(
-            seal_blob(&key, &context, &head.iv, &plaintext).as_ref(),
-            Ok(&sealed),
-            "{name}"
-        );
+        let again = seal_blob(&key, &context, &head.iv, &plaintext);
+        found.same(name, "seals", again, Ok(sealed.clone()));
 
         for other in neighbours(&context) {
-            assert!(rejected(ring.open_bytes(&other, &sealed)), "{name}");
-            assert!(rejected(stream(&ring, &other, &sealed, 7)), "{name}");
+            let what = format!("{other:?}");
+            found.rejected(name, &what, ring.open_bytes(&other, &sealed));
+            found.rejected(name, &what, stream(&ring, &other, &sealed, 7));
         }
         for position in [start, sealed.len() - 1] {
             let mut changed = sealed.clone();
             changed[position] ^= 1;
-            assert!(rejected(ring.open_bytes(&context, &changed)), "{name}");
-            assert!(rejected(stream(&ring, &context, &changed, 7)), "{name}");
+            let what = format!("changed at {position}");
+            found.rejected(name, &what, ring.open_bytes(&context, &changed));
+            found.rejected(name, &what, stream(&ring, &context, &changed, 7));
         }
     }
+    found.finish();
 }
 
 #[test]
