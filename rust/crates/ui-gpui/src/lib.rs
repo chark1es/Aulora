@@ -297,6 +297,8 @@ pub struct Shell {
     directory_overlay: Option<Tab>,
     /// Shared by every window, like the profile. There is one call at a time.
     call: Entity<menus::CallNow>,
+    /// Space is held down for push-to-talk.
+    talking: bool,
     feedback: Feedback,
     divider: FocusHandle,
     tick: thread::Endpoint,
@@ -382,6 +384,7 @@ impl Shell {
         cx.observe_window_activation(window, |this, w, cx| {
             if !w.is_window_active() {
                 this.lookup.left();
+                this.stop_talking(cx);
                 if this.menu().is_some() {
                     this.dismiss(w, cx);
                 }
@@ -448,6 +451,7 @@ impl Shell {
                 },
                 real: None,
             }),
+            talking: false,
             feedback: Feedback::default(),
             input,
             divider: cx.focus_handle().tab_stop(true),

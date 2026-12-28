@@ -54,6 +54,8 @@ register(Board { /* … */ });
   of the shell where they were chosen, also from the tray without a window. The shell changes nothing by itself.
 - **Something urgent,** such as someone who calls, goes into the view that the app gave each window with
   `Shell::set_float`. It lies over the corner, also while a window is covered, and takes no focus.
+- **Space** belongs to push-to-talk while a `Call` says so, in the whole window and before any screen sees it. It stays
+  a space in every field, because those have the key context `Typing`: give it to a field of your own too.
 - **Restart.** `Feature::restore` says whether a tab reopens on the same object
   (the default), on the feature's home, or not at all. A tab that moves to
   another window keeps its object either way. Rights can change while

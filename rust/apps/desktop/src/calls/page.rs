@@ -683,35 +683,41 @@ impl CallsView {
     fn talk_button(&self, cx: &Context<Self>) -> Stateful<Div> {
         let colors = self.host.colors(cx);
         let is_key = |key: &str| key == "space" || key == "enter";
-        kit::button(colors, self.id("talk"), "Hold to talk", Kind::Main, true)
-            .track_focus(&self.talk)
-            .aria_toggled(self.talking.into())
-            .when(self.talking, |x| {
-                x.border_color(kit::color(colors.secondary))
-            })
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.hold_to_talk(true, cx)),
-            )
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.hold_to_talk(false, cx)),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.hold_to_talk(false, cx)),
-            )
-            .on_key_down(cx.listener(move |this, e: &KeyDownEvent, _, cx| {
-                if is_key(&e.keystroke.key) {
-                    this.hold_to_talk(true, cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .on_key_up(cx.listener(move |this, e: &gpui::KeyUpEvent, _, cx| {
-                if is_key(&e.keystroke.key) {
-                    this.hold_to_talk(false, cx);
-                }
-            }))
+        kit::button(
+            colors,
+            self.id("talk"),
+            "Hold to talk, or hold Space",
+            Kind::Main,
+            true,
+        )
+        .track_focus(&self.talk)
+        .aria_toggled(self.talking.into())
+        .when(self.talking, |x| {
+            x.border_color(kit::color(colors.secondary))
+        })
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| this.hold_to_talk(true, cx)),
+        )
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| this.hold_to_talk(false, cx)),
+        )
+        .on_mouse_up_out(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| this.hold_to_talk(false, cx)),
+        )
+        .on_key_down(cx.listener(move |this, e: &KeyDownEvent, _, cx| {
+            if is_key(&e.keystroke.key) {
+                this.hold_to_talk(true, cx);
+                cx.stop_propagation();
+            }
+        }))
+        .on_key_up(cx.listener(move |this, e: &gpui::KeyUpEvent, _, cx| {
+            if is_key(&e.keystroke.key) {
+                this.hold_to_talk(false, cx);
+            }
+        }))
     }
 
     fn controls(&self, view: &CallView, cx: &Context<Self>) -> AnyElement {
@@ -939,7 +945,14 @@ impl CallsView {
             (Some(picker), _) => Some(self.picker(picker, cx)),
             (None, Some(Beside::People)) => Some(self.everyone(view, account, cx)),
             (None, Some(Beside::Devices)) => {
-                let panel = self.panel("Devices", cx).child(self.level(cx));
+                let holds = self.calling.read(cx).settings(cx).push_to_talk;
+                let words = "Only be heard while you hold Space";
+                let hold = self.toggle("devices.talk", words, holds, cx, move |this, _, cx| {
+                    this.calling.update(cx, |calling, cx| {
+                        calling.set(|settings| settings.push_to_talk = !holds, cx);
+                    });
+                });
+                let panel = self.panel("Devices", cx).child(self.level(cx)).child(hold);
                 Some(panel.children(self.devices(view, cx)).into_any_element())
             }
             (None, None) => None,

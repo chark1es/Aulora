@@ -278,6 +278,8 @@ impl Shell {
             .font_family(t::BODY)
             .text_size(fs(FontSize::Ui))
             .line_height(d(20.))
+            .capture_key_down(cx.listener(Self::talk_down))
+            .capture_key_up(cx.listener(Self::talk_up))
             .on_key_down(cx.listener(Self::key))
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, w, cx| {
                 if let Some(split) = this.resizing

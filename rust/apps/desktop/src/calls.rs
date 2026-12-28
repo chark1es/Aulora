@@ -285,6 +285,7 @@ impl Calling {
             server: id_of(account)?,
             route: home()?,
             elapsed: elapsed(account, call.started_at),
+            push_to_talk: self.settings(cx).push_to_talk,
         })
     }
 
@@ -433,6 +434,7 @@ impl Calling {
             match request {
                 CallRequest::Mute(muted) => Command::Mute(muted),
                 CallRequest::Deafen(deafened) => Command::Deafen(deafened),
+                CallRequest::Talk(talking) => Command::Talk(talking),
                 CallRequest::Leave => Command::Leave,
             },
             cx,

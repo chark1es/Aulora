@@ -1158,6 +1158,7 @@ mod tests {
             server: "RS".into(),
             route: "chat/channel/general".parse().unwrap(),
             elapsed: Duration::from_secs(3 * 60 + 5),
+            push_to_talk: false,
         };
         second.change(|s, _, cx| s.show_call(Some(call(false)), cx));
         let page = crate::tests::tree(&mut first.view).to_string();
@@ -1185,6 +1186,89 @@ mod tests {
         assert_eq!(*asked.borrow(), [CallRequest::Mute(false)]);
         first.change(|s, _, cx| s.show_call(None, cx));
         second.change(|s, _, cx| assert!(!s.call_state(cx).active));
+    }
+
+    #[test]
+    fn space_is_for_talking_in_the_whole_window_but_not_where_someone_types() {
+        let (mut first, _second) = pair();
+        first.view.simulate_accessibility_activation();
+        let asked = Rc::<RefCell<Vec<CallRequest>>>::default();
+        let heard = asked.clone();
+        let shell = first.shell.clone();
+        first.view.update(|w, cx| {
+            w.activate_window();
+            cx.subscribe(&shell, move |_, request: &CallRequest, _| {
+                heard.borrow_mut().push(*request);
+            })
+            .detach();
+        });
+        let call = |push_to_talk: bool| Call {
+            state: CallState {
+                active: true,
+                ..CallState::default()
+            },
+            place: "Field work".into(),
+            server: "RS".into(),
+            route: "chat/channel/general".parse().unwrap(),
+            elapsed: Duration::ZERO,
+            push_to_talk,
+        };
+        let space = Keystroke::parse("space").unwrap();
+        let down = |side: &mut Side| {
+            side.view.simulate_event(KeyDownEvent {
+                keystroke: space.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+        };
+        let up = |side: &mut Side| {
+            side.view.simulate_event(KeyUpEvent {
+                keystroke: space.clone(),
+            });
+        };
+        let take = || std::mem::take(&mut *asked.borrow_mut());
+        // A button has the keyboard, and Space doesn't press it.
+        let focus_mute = |s: &mut Shell, w: &mut Window, cx: &mut Context<Shell>| {
+            let divider = s.divider.clone();
+            w.focus(&divider, cx);
+        };
+        first.change(focus_mute);
+        first.change(|s, _, cx| s.show_call(Some(call(false)), cx));
+        down(&mut first);
+        up(&mut first);
+        assert_eq!(take(), [], "they don't use it");
+        first.change(|s, _, cx| s.show_call(Some(call(true)), cx));
+        down(&mut first);
+        down(&mut first);
+        assert_eq!(take(), [CallRequest::Talk(true)], "once");
+        up(&mut first);
+        assert_eq!(take(), [CallRequest::Talk(false)]);
+        // The composer.
+        first.change(|s, w, cx| {
+            let composer = s.input.focus_handle(cx);
+            w.focus(&composer, cx);
+        });
+        first.view.update(|w, cx| w.draw(cx).clear(cx));
+        down(&mut first);
+        up(&mut first);
+        assert_eq!(take(), []);
+        // Also while an input method composes, which has other keys.
+        first.change(|s, _, cx| {
+            s.input.update(cx, |field, cx| {
+                field.marked_range = Some(0..0);
+                cx.notify();
+            });
+        });
+        first.view.update(|w, cx| w.draw(cx).clear(cx));
+        down(&mut first);
+        up(&mut first);
+        assert_eq!(take(), []);
+        // Another app gets the keyboard while the key is down.
+        first.change(focus_mute);
+        first.view.update(|w, cx| w.draw(cx).clear(cx));
+        down(&mut first);
+        first.view.deactivate_window();
+        assert_eq!(take(), [CallRequest::Talk(true), CallRequest::Talk(false)]);
     }
 
     #[test]
