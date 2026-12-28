@@ -42,7 +42,7 @@ class Plan(unittest.TestCase):
             ({"ref": "refs/heads/main"}, "not on a branch"),
             ({"confirmed": "yes"}, "typed out"),
             ({"on_main": False}, "isn't on main"),
-            ({"published": ["aulora-2.0.1"]}, "only go up"),
+            ({"published": ["aulora-2.0.1", "aulora-2.0.2-rc.1"]}, "aulora-2.0.1 is out already, and versions only"),
             ({"published": ["aulora-2.0.0"]}, "nobody may change"),
             ({"stores": {**STORES, "AULORA_ANDROID_TRACK": "alpha"}}, "android would get 2.x"),
             ({"stores": {**STORES, "AULORA_IOS_PAGE": release.OLD_INVITATION + "/"}}, "ios would get"),
@@ -75,6 +75,21 @@ class Plan(unittest.TestCase):
               "parts": release.read_parts(), "stores": {}}
         plan, _ = release.decide(facts(**rc))
         self.assertEqual((plan["publish"], plan["prerelease"], plan["parts"]), (True, True, []))
+
+    def test_only_a_final_version_may_follow_a_newer_preview(self):
+        plan, _ = release.decide(facts(published=["aulora-2.0.1-rc.1", "aulora-2.0.0-rc.1"]))
+        self.assertTrue(plan["publish"])
+        rc = "aulora-2.0.0-rc.1"
+        for tag, out, said in [
+            ("aulora-2.0.0", ["aulora-2.0.0", "aulora-2.0.1-rc.1"], {"out": True, "beta": False}),
+            ("aulora-2.0.0", ["aulora-2.0.0", rc], {"out": True, "beta": True}),
+            ("aulora-2.0.0", ["aulora-2.0.1-rc.1"], {"out": False, "beta": False}),
+            (rc, [rc], {"out": True, "beta": True}),
+        ]:
+            self.assertEqual(release.is_out(tag, out), said)
+        for tag, out in [("aulora-2.0.0", "aulora-2.0.1"), (rc, "aulora-2.0.0"), (rc, "aulora-2.0.0-rc.2")]:
+            with self.assertRaisesRegex(Refused, re.escape(out)):
+                release.is_out(tag, [tag, out])
 
     def test_a_tag_that_begins_with_v_is_refused_at_once(self):
         for tag in ("v2.0.0", "v2.0.0-rc.1", "v1.9.9"):
@@ -379,7 +394,8 @@ class Publish(unittest.TestCase):
                 continue
             done = subprocess.run(
                 ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
-                cwd=release.ROOT, env={**env, "BEFORE": outputs.get("latest", "")},
+                cwd=release.ROOT,
+                env={**env, "BEFORE": outputs.get("latest", ""), "BETA": outputs.get("beta", "")},
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             ran.append(name)
             failed = failed or done.returncode != 0
@@ -408,6 +424,45 @@ class Publish(unittest.TestCase):
                 self.assertEqual(self.files(TAG), public)
                 self.assertNotRegex((self.store / "log").read_text(), f"(upload|edit|create) {TAG}")
                 self.assertFalse({"Publish", "Push the images", "Sign what servers look at"} & {*ran})
+
+    def test_a_newer_preview_stops_no_feed_of_a_final_version(self):
+        for broken in ("apps-stable", "server-stable", "server-beta"):
+            with self.subTest(broken):
+                self.fresh()
+                ran, failed, said = self.attempt(broken)
+                self.assertTrue(failed, said)
+                public = self.files(TAG)
+                # Before somebody repeats it, the next preview comes out.
+                for name, text in {"aulora-2.0.1-rc.1": "The preview", "server-beta": "Leads to the preview"}.items():
+                    folder = self.store / "releases" / name
+                    folder.mkdir(exist_ok=True)
+                    (folder / "aulora-server.json").write_text(text)
+                before = self.files("server-beta")
+                ran, failed, said = self.attempt()
+                self.assertFalse(failed, said)
+                self.assertEqual(self.files("apps-stable"), {"latest.json": public["aulora-apps.json"]})
+                self.assertEqual(self.files("server-stable")["aulora-server.json"], public["aulora-server.json"])
+                # Servers that take previews are further already.
+                self.assertEqual(self.files("server-beta"), before)
+                self.assertIn("server-beta stays as it is", said)
+
+    def test_each_feed_that_failed_is_finished(self):
+        for broken in ("apps-stable", "server-stable", "server-beta"):
+            with self.subTest(broken):
+                self.fresh()
+                self.assertTrue(self.attempt(broken)[1])
+                ran, failed, said = self.attempt()
+                self.assertFalse(failed, said)
+                for feed in ("server-stable", "server-beta"):
+                    self.assertEqual(
+                        self.files(feed)["aulora-server.json"], self.files(TAG)["aulora-server.json"])
+
+    def test_the_feeds_are_made_without_a_commit(self):
+        # GitHub's token may not name one whose workflows differ from those of main.
+        made = [line for _, _, script in scripts() for line in script.splitlines() if "gh release create" in line]
+        self.assertEqual(len(made), 3)
+        for line in made:
+            self.assertNotIn("--target", line)
 
     def test_a_draft_is_filled_again(self):
         ran, failed, said = self.attempt(TAG)

@@ -603,7 +603,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/feed"
           cp aulora-apps.json "$RUNNER_TEMP/feed/latest.json"
           if ! gh release view apps-stable > /dev/null 2>&1; then
-            gh release create apps-stable --latest=false --title 'Get Aulora 2' --target "$GITHUB_SHA" --notes-file aulora-apps.md
+            # Without a commit: GitHub refuses one whose workflows aren't those of main any more.
+            gh release create apps-stable --latest=false --title 'Get Aulora 2' --notes-file aulora-apps.md
           fi
           gh release upload apps-stable "$RUNNER_TEMP/feed/latest.json" --clobber
           gh release edit apps-stable --latest=false --notes-file aulora-apps.md
@@ -621,13 +622,15 @@ jobs:
             curl -fsSIL --retry 3 -o /dev/null "$url"
           done
       - name: Tell the servers
+        env:
+          BETA: ${{ steps.before.outputs.beta }}
         run: |
           # Both names are built into servers that are out, so never rename them.
           cd "$RUNNER_TEMP/release"
           tell() {
             about="[Aulora $VERSION](https://github.com/$GH_REPO/releases/tag/$TAG) is the newest version $3. They look here by themselves. To set up a server, download install.sh here, or install.ps1 on Windows. The page of the version says how to run it."
             if ! gh release view "$1" > /dev/null 2>&1; then
-              gh release create "$1" --latest=false --title "$2" --target "$GITHUB_SHA" --notes "$about"
+              gh release create "$1" --latest=false --title "$2" --notes "$about"
             fi
             # The guides name this page, so that nobody has to look for the newest version.
             gh release upload "$1" install.sh install.ps1 aulora-server.json.sig aulora-server.json --clobber
@@ -636,8 +639,12 @@ jobs:
           if [ "$PRERELEASE" = false ]; then
             tell server-stable 'Aulora 2 for servers' 'for servers'
           fi
-          # A finished version goes there too. Numbers only go up, so it is always the newest.
-          tell server-beta 'Aulora 2 for servers that take previews' 'for servers with AULORA_UPDATE_CHANNEL=beta'
+          # A finished version goes there too, unless a newer preview is there already.
+          if [ "$BETA" = true ]; then
+            tell server-beta 'Aulora 2 for servers that take previews' 'for servers with AULORA_UPDATE_CHANNEL=beta'
+          else
+            echo "::notice::A newer preview is out, so server-beta stays as it is"
+          fi
       - name: 1.x still finds 1.x
         if: always() && steps.before.outputs.latest
         env:

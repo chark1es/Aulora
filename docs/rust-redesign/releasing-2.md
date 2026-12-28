@@ -109,7 +109,7 @@ without an ending needs all platforms, because [2.0 goes out for everyone at onc
 If `publish` fails halfway, **run that job again** ("Re-run failed jobs"), and approve it again. The release stays a
 draft until everything is there. If the version is public already and only a feed is missing, the job compares its
 files with the approved ones and goes on with the feeds. It changes nothing in a public version, and it refuses when a
-newer one is out. Don't start the whole workflow again: that refuses a version that is out. GitHub keeps the approved
+newer final one is out. A newer preview is no hindrance: `server-beta` then stays with that. Don't start the whole workflow again: that refuses a version that is out. GitHub keeps the approved
 files for 30 days.
 
 ## Tags
@@ -140,7 +140,8 @@ offered 2.0, although its server may still run 1.x, and 2.0 can't talk to that. 
 
 `publish` keeps `apps-stable` and `server-stable` up to date, only for final versions **and in this order**, so that no
 server asks for an app that isn't there. It goes on to the servers only once the feed, the page and
-every package can be fetched. `server-beta` gets every version, final ones too, so it always has the newest. **All three names are
+every package can be fetched. `server-beta` gets every version, final ones too, so it always has the newest. If a preview
+of the next version is out already, a final one goes only to the other two. **All three names are
 built into programs that are out. Never rename or delete them.** Until 2.0.0 the page `apps-stable` doesn't exist. Only
 people whose server runs a preview are sent there before.
 

@@ -124,13 +124,21 @@ def newer(tag, published):
     return sorted(t for t in published if t != tag and parse(t.removeprefix(TAG)) >= number)
 
 
+def in_the_way(tag, published):
+    """Newer versions that forbid this one. A preview of the next version doesn't stop a final
+    one, because whoever takes only final versions never hears of it."""
+    final = parse(tag.removeprefix(TAG))[3]
+    return [t for t in newer(tag, published) if not final or parse(t.removeprefix(TAG))[3]]
+
+
 def is_out(tag, published):
-    """Whether an earlier attempt of `publish` already made this version public. Then only
-    the feeds are left, which must never go back to an older version."""
-    later = newer(tag, published)
+    """Whether an earlier attempt of `publish` already made this version public, so that only
+    the feeds are left. And whether the feed for previews may have it: no feed ever goes back
+    to an older version."""
+    later = in_the_way(tag, published)
     if later:
         raise Refused(f"{', '.join(later)} is out by now, and versions only go up")
-    return tag in published
+    return {"out": tag in published, "beta": not newer(tag, published)}
 
 
 def strays(tags):
@@ -191,7 +199,7 @@ def decide(facts):
         why.append(f"publishing needs the tag typed out, and {tag} wasn't")
     if not facts["on_main"]:
         why.append("the commit isn't on main")
-    later = newer(tag, facts["published"])
+    later = in_the_way(tag, facts["published"])
     if later:
         why.append(f"{', '.join(later)} is out already, and versions only go up")
     if tag in facts["published"]:
@@ -834,9 +842,9 @@ def main(args):
         case ["sums", folder, "--check"]:
             sums(folder, check=True)
         case ["out", tag]:
-            out = is_out(tag, published(env["GITHUB_REPOSITORY"]))
+            found = is_out(tag, published(env["GITHUB_REPOSITORY"]))
             with open(env["GITHUB_OUTPUT"], "a") as file:
-                file.write(f"out={json.dumps(out)}\n")
+                file.writelines(f"{name}={json.dumps(value)}\n" for name, value in found.items())
         case ["same", approved, public]:
             same(approved, public)
         case _:
