@@ -40,6 +40,7 @@ mod outbound;
 mod people;
 mod reseal;
 mod roles;
+mod seats;
 mod session;
 mod socket;
 // Once for all unit tests, because Clippy refuses a file that is two modules.
@@ -254,6 +255,7 @@ struct Inner {
     keys: Keyring,
     providers: identity::Cache,
     files: files::Cache,
+    attachments: attachments::Cache,
     connections: people::Connections,
     usage: usage::Usage,
     call_address: calls::MediaAddress,
@@ -297,6 +299,9 @@ impl State {
     }
     pub(crate) fn files(&self) -> &files::Cache {
         &self.0.files
+    }
+    pub(crate) fn attachments(&self) -> &attachments::Cache {
+        &self.0.attachments
     }
     /// What each account is doing at this moment, for its limits.
     pub(crate) fn usage(&self) -> &usage::Usage {
@@ -469,6 +474,7 @@ async fn build(
         keys,
         providers: identity::Cache::default(),
         files: files::Cache::default(),
+        attachments: attachments::Cache::default(),
         connections: people::Connections::default(),
         usage: usage::Usage::default(),
         call_address: calls::MediaAddress::default(),

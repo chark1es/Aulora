@@ -29,6 +29,12 @@ end after five minutes and with the session. Access is checked when the ticket i
 used, and before each part of 4 MiB. One part that was already on its way can still arrive after
 someone loses access.
 
+**Memory is bounded, whoever reads.** Each download has at most one part in memory, and needs a place for it: 32
+in all, and 6 for each person (`DOWNLOADS` in [`mod.rs`](mod.rs), and [`seats.rs`](../seats.rs), which Drive uses
+too). Whoever takes nothing for 30 seconds loses the place, and the connection ends. A player asks for the rest by
+itself. A request waits up to 30 seconds for a place, and then hears `unavailable` with a pause, after which every
+client tries again. The logo is in memory once for everybody, because visitors without an account load it.
+
 The server serves one range per request. Only pictures, sound and video whose bytes are what they say
 are shown in a page. Everything else, SVG and HTML included, is sent as bytes to save, and no response
 may run a script.

@@ -28,17 +28,42 @@ pub(crate) use sweep::{GRACE_MS, NoBackup, adopt};
 #[allow(unused_imports)]
 pub(crate) use upload::max_bytes;
 
-use crate::{Ctx, Error, Handle, Module, Result, State, access, people};
+use crate::{Ctx, Error, Handle, Module, Result, State, access, people, seats::Seats};
 use aulora_api::{
     Id,
     attachments::{self as api, Place, SetAvatar, SetLogo},
 };
 use axum::{
     Router,
+    body::Bytes,
     extract::DefaultBodyLimit,
     routing::{get, put},
 };
+use tokio::sync::Mutex;
 use upload::load;
+
+/// How many downloads run at once, and how many of them one person has. Each has a part of up to
+/// 4 MiB in memory, and twice that while it is opened. As many as a browser asks for at once
+/// without waiting for itself.
+const DOWNLOADS: usize = 32;
+const DOWNLOADS_EACH: usize = 6;
+
+/// What this module keeps for the life of the process.
+pub(crate) struct Cache {
+    downloads: Seats,
+    /// The logo, by its ID. Everybody who comes to the sign-in page gets these same bytes, so
+    /// visitors cost no memory. A file never changes, so another logo has another ID.
+    logo: Mutex<Option<(Id, Bytes)>>,
+}
+
+impl Default for Cache {
+    fn default() -> Self {
+        Self {
+            downloads: Seats::new(DOWNLOADS, DOWNLOADS_EACH),
+            logo: Mutex::default(),
+        }
+    }
+}
 
 pub fn module() -> Module {
     let parts = Router::new()
