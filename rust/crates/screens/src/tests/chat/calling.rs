@@ -269,14 +269,22 @@ fn choices_of_1x_count_once_and_replace_nothing_new() {
 #[test]
 fn someone_sees_who_is_in_a_call_before_they_join() {
     let mut phone = phone(true, &["theo", "ana"]);
-    phone.act(&Action::OpenChannel(phone.account, id("general")));
-    phone.press("Join call");
+    // From the list it takes one tap to see them, and another one to join.
+    phone.press("general");
     let page = view(&mut phone.client);
     assert_eq!(page.shape.title, "general");
     assert_eq!(labels(&page), ["Join"]);
     let titles: Vec<_> = page.rows.iter().map(|row| row.title.as_str()).collect();
     assert_eq!(titles[1], "In the call, 2 people");
-    assert_eq!((titles[4], titles[5]), ("Joining", "Join muted"));
+    assert_eq!(titles[4..], ["Conversation", "Joining", "Join muted"]);
+    // The messages are there too, and nobody comes back to this page over that.
+    phone.press("Conversation");
+    assert_eq!(view(&mut phone.client).shape.room, Some(phone.room()));
+    phone.press("Join call");
+    phone.press("Conversation");
+    phone.act(&Action::Back);
+    assert_eq!(phone.title(), "Ridgeline");
+    phone.press("general");
     // It counts for this call too, and nobody has joined over that.
     phone.press("Join muted");
     assert!(phone.client.call_settings().join_muted);

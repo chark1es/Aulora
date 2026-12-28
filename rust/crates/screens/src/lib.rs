@@ -760,6 +760,10 @@ impl Client {
             Action::Channels(number, act) => return self.channels_act(*number, act, now),
             Action::OpenChannel(account, channel) => {
                 self.notice = None;
+                // Someone may have come to the page before its call from there.
+                if self.panes.top() == Some(&Pane::Before(channel.clone())) {
+                    self.panes.back();
+                }
                 let room = Room {
                     account: *account,
                     channel: channel.clone(),

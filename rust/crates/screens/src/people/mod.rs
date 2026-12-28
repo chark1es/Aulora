@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 pub use self::beside::Ink;
 pub(crate) use self::desks::{Desk, Desks, SLOT, Wanted};
 use crate::{
-    Client, Numbers, channels,
+    Client, Numbers, calling, channels,
     paper::Paper,
     rows::List,
     threads,
@@ -567,6 +567,12 @@ impl Client {
             let channel = channel.clone();
             row.more = Some(channels::menu_of(number, &channel));
             dress(account, &desk.people, &channel, now, row);
+            // A voice channel is there for its call, and its page leads to the messages too.
+            if let Some(Button { action, .. }) = self.call_button(number, &channel)
+                && matches!(action, Action::Call(_, calling::Act::Look(_)))
+            {
+                row.tap = Some((action, "Open"));
+            }
         }
         let mut own = threads::rows(account, &mut self.numbers);
         own.extend(rows(account, &mut self.numbers));

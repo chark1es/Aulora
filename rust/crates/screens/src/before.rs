@@ -14,7 +14,7 @@ use crate::{
     calling::{Act, doing},
     chat::GONE,
     rows::List,
-    tuning,
+    tuning, unread,
     view::{Action, Button, Face, Shape, View},
 };
 
@@ -114,6 +114,10 @@ impl Client {
                     list.row("nobody", "Nobody is in the call yet", "Join to start one");
                 }
             }
+            let open = Action::OpenChannel(account, channel.clone());
+            let detail = "What was written in this channel";
+            let row = list.tap("conversation", "Conversation", detail, open, "Open");
+            row.badge = own.unread(channel).and_then(unread);
             if may && !is_here {
                 tuning::joining(account, joins_muted, microphone, &mut list);
                 if is_elsewhere {
