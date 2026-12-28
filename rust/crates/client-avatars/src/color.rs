@@ -112,28 +112,22 @@ impl Color {
         }
     }
 
-    /// Such as `#e8976e`.
-    fn hex(self) -> String {
-        const DIGITS: &[u8; 16] = b"0123456789abcdef";
-        let mut text = String::from("#");
-        for v in self.shown() {
+    /// Red, green and blue.
+    fn bytes(self) -> [u8; 3] {
+        self.shown().map(|v| {
             let v = if v <= 0.0031308 {
                 12.92 * v
             } else {
                 1.055 * v.powf(1.0 / 2.4) - 0.055
             };
-            let byte = (v * 255.0 + 0.5).floor() as u8;
-            for digit in [byte >> 4, byte & 15] {
-                text.push(char::from(DIGITS[usize::from(digit)]));
-            }
-        }
-        text
+            (v * 255.0 + 0.5).floor() as u8
+        })
     }
 }
 
 pub struct Colors {
-    pub body: String,
-    pub eyes: String,
+    pub body: [u8; 3],
+    pub eyes: [u8; 3],
 }
 
 impl Colors {
@@ -156,8 +150,8 @@ impl Colors {
         let body = body.clear_of(light_page, 1.25);
         let eyes = Color { l, c, h }.clear_of(body, 4.5);
         Self {
-            body: body.hex(),
-            eyes: eyes.hex(),
+            body: body.bytes(),
+            eyes: eyes.bytes(),
         }
     }
 }

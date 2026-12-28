@@ -10,10 +10,11 @@
 
 mod color;
 mod shape;
+mod svg;
 mod traits;
 
 use color::Colors;
-use shape::Figure;
+use shape::{Command, Figure, Path, Point};
 use traits::Traits;
 
 /// What the picture of an account is drawn from. Never take a name: it can change.
@@ -27,41 +28,97 @@ pub fn person(user: &str) -> String {
 /// only so for ASCII. Such an app brings other seeds into the form NFC and small letters first.
 pub fn svg(seed: &str) -> String {
     let traits = Traits::of(seed);
-    let colors = Colors::of(&traits);
-    let figure = Figure::of(&traits);
-    let mut all = String::from(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><g fill=\"",
-    );
-    all.push_str(&colors.body);
-    all.push_str("\">");
-    for circle in &figure.circles {
-        for (name, value) in [
-            ("<circle cx=\"", circle.x),
-            ("cy=\"", circle.y),
-            ("r=\"", circle.r),
-        ] {
-            all.push_str(name);
-            shape::number(&mut all, value);
-            all.push_str("\" ");
-        }
-        all.pop();
-        all.push_str("/>");
-    }
-    for path in &figure.body {
-        draw(&mut all, path);
-    }
-    all.push_str("</g><g fill=\"");
-    all.push_str(&colors.eyes);
-    all.push_str("\">");
-    for path in &figure.eyes {
-        draw(&mut all, path);
-    }
-    all.push_str("</g></svg>");
-    all
+    svg::write(&Colors::of(&traits), &Figure::of(&traits))
 }
 
-fn draw(all: &mut String, path: &str) {
-    all.push_str("<path d=\"");
-    all.push_str(path);
-    all.push_str("\"/>");
+/// The same picture as [`svg`], as shapes on 100 by 100 units, for an app that can't draw SVG.
+pub fn drawing(seed: &str) -> Drawing {
+    let traits = Traits::of(seed);
+    let (colors, figure) = (Colors::of(&traits), Figure::of(&traits));
+    let circles = figure.circles.iter().map(|circle| Circle {
+        x: rounded(circle.x),
+        y: rounded(circle.y),
+        r: rounded(circle.r),
+    });
+    Drawing {
+        body: Part {
+            color: colors.body,
+            circles: circles.collect(),
+            paths: figure.body.iter().map(steps).collect(),
+        },
+        eyes: Part {
+            color: colors.eyes,
+            circles: vec![],
+            paths: figure.eyes.iter().map(steps).collect(),
+        },
+    }
+}
+
+/// Draw the eyes over the body.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Drawing {
+    pub body: Part,
+    pub eyes: Part,
+}
+
+/// Everything in it has one colour. Draw the circles and the paths over each other.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Part {
+    /// Red, green and blue in sRGB.
+    pub color: [u8; 3],
+    pub circles: Vec<Circle>,
+    /// Each is closed.
+    pub paths: Vec<Vec<Step>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Circle {
+    pub x: f64,
+    pub y: f64,
+    pub r: f64,
+}
+
+/// What a path does next. Every place is absolute, with x first. The last one of a step is where
+/// it ends, and the ones before bend it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Step {
+    Move([f64; 2]),
+    Line([f64; 2]),
+    Quad([[f64; 2]; 2]),
+    Cubic([[f64; 2]; 3]),
+    Close,
+}
+
+/// A number has two digits behind the point, in the file and in a drawing.
+fn hundredths(value: f64) -> i64 {
+    (value * 100.0 + 0.5).floor() as i64
+}
+
+fn rounded(value: f64) -> f64 {
+    hundredths(value) as f64 / 100.0
+}
+
+fn steps(path: &Path) -> Vec<Step> {
+    let place = |(x, y): Point| [rounded(x), rounded(y)];
+    // Where it is, for a line that names only one of the two.
+    let mut here = [0.0, 0.0];
+    let steps = path.iter().map(|command| {
+        let step = match *command {
+            Command::Move([to]) => Step::Move(place(to)),
+            Command::Line([to]) => Step::Line(place(to)),
+            Command::Across(x) => Step::Line([rounded(x), here[1]]),
+            Command::Down(y) => Step::Line([here[0], rounded(y)]),
+            Command::Quad(places) => Step::Quad(places.map(place)),
+            Command::Cubic(places) => Step::Cubic(places.map(place)),
+            Command::Close => Step::Close,
+        };
+        match step {
+            Step::Move(to) | Step::Line(to) | Step::Quad([_, to]) | Step::Cubic([.., to]) => {
+                here = to;
+            }
+            Step::Close => {}
+        }
+        step
+    });
+    steps.collect()
 }

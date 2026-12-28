@@ -4,53 +4,21 @@ use std::f64::consts::PI;
 
 use crate::traits::Traits;
 
-/// With up to two digits behind the point, as JavaScript writes it.
-pub fn number(text: &mut String, value: f64) {
-    let hundredths = (value * 100.0 + 0.5).floor() as i64;
-    if hundredths < 0 {
-        text.push('-');
-    }
-    let hundredths = hundredths.unsigned_abs();
-    text.push_str(&(hundredths / 100).to_string());
-    let rest = hundredths % 100;
-    if rest > 0 {
-        text.push('.');
-        text.push(char::from(b'0' + (rest / 10) as u8));
-        if !rest.is_multiple_of(10) {
-            text.push(char::from(b'0' + (rest % 10) as u8));
-        }
-    }
+/// What a path does next. All places are absolute.
+#[derive(Clone, Copy)]
+pub enum Command {
+    Move([Point; 1]),
+    Line([Point; 1]),
+    /// To another x or y, as the rectangle has it in SVG.
+    Across(f64),
+    Down(f64),
+    Quad([Point; 2]),
+    Cubic([Point; 3]),
+    Close,
 }
 
-/// The text of a path.
-#[derive(Default)]
-struct Path(String);
-
-impl Path {
-    /// A command with its points.
-    fn to(&mut self, command: char, points: &[(f64, f64)]) {
-        self.0.push(command);
-        for (at, (x, y)) in points.iter().enumerate() {
-            if at > 0 {
-                self.0.push(' ');
-            }
-            number(&mut self.0, *x);
-            self.0.push(' ');
-            number(&mut self.0, *y);
-        }
-    }
-
-    /// A command with one number.
-    fn along(&mut self, command: char, value: f64) {
-        self.0.push(command);
-        number(&mut self.0, value);
-    }
-
-    fn end(mut self) -> String {
-        self.0.push('Z');
-        self.0
-    }
-}
+pub type Point = (f64, f64);
+pub type Path = Vec<Command>;
 
 pub struct Circle {
     pub x: f64,
@@ -61,8 +29,8 @@ pub struct Circle {
 /// Everything there is to draw. All of the body has one colour, so its parts become one.
 pub struct Figure {
     pub circles: Vec<Circle>,
-    pub body: Vec<String>,
-    pub eyes: [String; 2],
+    pub body: Vec<Path>,
+    pub eyes: [Path; 2],
 }
 
 #[derive(Clone, Copy)]
@@ -84,27 +52,27 @@ impl Oval {
     }
 
     /// From an ellipse with `n` = 2 to nearly a rectangle with 6. `turn` is in degrees.
-    fn squared(self, n: f64, turn: f64) -> String {
+    fn squared(self, n: f64, turn: f64) -> Path {
         let bend = ((8.0 * 2_f64.powf(-1.0 / n) - 4.0) / 3.0).min(1.0);
         let (a, b) = (self.rx, self.ry);
         let (ak, bk) = (a * bend, b * bend);
         let (sin, cos) = (turn * PI / 180.0).sin_cos();
         let at = |(x, y): (f64, f64)| (self.x + x * cos - y * sin, self.y + x * sin + y * cos);
-        let mut path = Path::default();
-        path.to('M', &[at((a, 0.0))]);
+        let mut path = vec![Command::Move([at((a, 0.0))])];
         for curve in [
             [(a, bk), (ak, b), (0.0, b)],
             [(-ak, b), (-a, bk), (-a, 0.0)],
             [(-a, -bk), (-ak, -b), (0.0, -b)],
             [(ak, -b), (a, -bk), (a, 0.0)],
         ] {
-            path.to('C', &curve.map(at));
+            path.push(Command::Cubic(curve.map(at)));
         }
-        path.end()
+        path.push(Command::Close);
+        path
     }
 
     /// A smooth line through points around it, each so many times as far away.
-    fn pebble(self, distances: &[f64]) -> String {
+    fn pebble(self, distances: &[f64]) -> Path {
         let count = distances.len();
         let points: Vec<(f64, f64)> = distances
             .iter()
@@ -118,8 +86,7 @@ impl Oval {
             })
             .collect();
         let point = |at: usize| points[at % count];
-        let mut path = Path::default();
-        path.to('M', &[point(0)]);
+        let mut path = vec![Command::Move([point(0)])];
         for at in 0..count {
             let (before, from) = (point(at + count - 1), point(at));
             let (to, after) = (point(at + 1), point(at + 2));
@@ -134,13 +101,14 @@ impl Oval {
                 ),
                 to,
             ];
-            path.to('C', &curve);
+            path.push(Command::Cubic(curve));
         }
-        path.end()
+        path.push(Command::Close);
+        path
     }
 
     /// With so many sides, a corner at the top, and `round` corners.
-    fn corners(self, sides: usize, round: f64, turn: f64) -> String {
+    fn corners(self, sides: usize, round: f64, turn: f64) -> Path {
         let start = turn * PI / 180.0 - PI / 2.0;
         let corner = |at: usize| {
             let angle = start + 2.0 * PI * (at % sides) as f64 / sides as f64;
@@ -155,37 +123,39 @@ impl Oval {
             let by = round / 2.0;
             (from.0 + (to.0 - from.0) * by, from.1 + (to.1 - from.1) * by)
         };
-        let mut path = Path::default();
-        path.to('M', &[cut(0, sides - 1)]);
+        let mut path = vec![Command::Move([cut(0, sides - 1)])];
         for at in 0..sides {
-            path.to('Q', &[corner(at), cut(at, at + 1)]);
-            path.to('L', &[cut(at + 1, at)]);
+            path.push(Command::Quad([corner(at), cut(at, at + 1)]));
+            path.push(Command::Line([cut(at + 1, at)]));
         }
-        path.end()
+        path.push(Command::Close);
+        path
     }
 
-    fn rectangle(self) -> String {
+    fn rectangle(self) -> Path {
         let (left, right) = (self.x - self.rx, self.x + self.rx);
-        let mut path = Path::default();
-        path.to('M', &[(left, self.y - self.ry)]);
-        path.along('H', right);
-        path.along('V', self.y + self.ry);
-        path.along('H', left);
-        path.end()
+        vec![
+            Command::Move([(left, self.y - self.ry)]),
+            Command::Across(right),
+            Command::Down(self.y + self.ry),
+            Command::Across(left),
+            Command::Close,
+        ]
     }
 
     /// The point of a drop on top of it, `tip` times as high as it is.
-    fn tip(self, tip: f64) -> String {
+    fn tip(self, tip: f64) -> Path {
         let side = self.rx * (1.0 - 1.0 / (tip * tip)).sqrt();
         let foot = self.y - self.ry / tip;
         let top = self.y - tip * self.ry;
         let (near, high) = (side * 0.14, foot + 0.86 * (top - foot));
-        let mut path = Path::default();
-        path.to('M', &[(self.x - side, foot)]);
-        path.to('L', &[(self.x - near, high)]);
-        path.to('Q', &[(self.x, top), (self.x + near, high)]);
-        path.to('L', &[(self.x + side, foot)]);
-        path.end()
+        vec![
+            Command::Move([(self.x - side, foot)]),
+            Command::Line([(self.x - near, high)]),
+            Command::Quad([(self.x, top), (self.x + near, high)]),
+            Command::Line([(self.x + side, foot)]),
+            Command::Close,
+        ]
     }
 }
 
@@ -344,7 +314,7 @@ fn lobes(traits: &Traits, body: Oval, circles: &mut Vec<Circle>) {
     }
 }
 
-fn eyes(traits: &Traits, body: Oval, face: Oval) -> [String; 2] {
+fn eyes(traits: &Traits, body: Oval, face: Oval) -> [Path; 2] {
     let wide = traits.between("eye.rx", 0.075, 0.105) * body.rx;
     let ratio = traits.between("eye.ratio", 1.9, 3.2);
     // The right one can be larger, smaller or longer.
