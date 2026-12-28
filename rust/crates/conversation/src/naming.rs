@@ -73,3 +73,89 @@ pub fn named(lists: &Lists, mentions: &Mentions) -> Names {
         here: mentions.here,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use aulora_account::fixtures;
+    use aulora_client_chat::mentions::{Token, offers};
+    use serde_json::json;
+
+    use super::*;
+
+    fn id(text: &str) -> Id {
+        Id::new(text).unwrap()
+    }
+
+    fn lists() -> Lists {
+        let role = |id: &str, name: &str, mentionable: bool| {
+            json!({"id": id, "name": name, "color": null, "position": 1, "permissions": "0",
+                "hoisted": false, "mentionable": mentionable})
+        };
+        let mut workspace = fixtures::workspace(
+            &[json!({"id": "k1", "name": "Trips", "position": 0})],
+            &[fixtures::channel("general", "text", 0)],
+        );
+        workspace["roles"] = json!([
+            role(EVERYONE, "everyone", true),
+            role("r1", "Guides", true),
+            role("r2", "Owners", false),
+        ]);
+        let mut lists = Lists::new(id("mira"));
+        lists.snapshot("workspace", &workspace);
+        let person = |user: &str, name: &str| {
+            serde_json::from_value(fixtures::person(user, name, None)).unwrap()
+        };
+        lists.found(
+            &[],
+            vec![person("theo", "Theo Park"), person("nina", "Nina Finch")],
+        );
+        lists
+    }
+
+    /// Everything that can stand after this mark.
+    fn all(names: &Names, mark: char) -> Vec<String> {
+        let token = Token {
+            mark,
+            start: 0,
+            query: String::new(),
+        };
+        let all = offers(names, &token).into_iter();
+        all.map(|one| format!("{}, {}", one.name, one.kind))
+            .collect()
+    }
+
+    #[test]
+    fn only_who_can_read_it_and_what_may_be_mentioned_is_offered() {
+        let lists = lists();
+        let names = nameable(&lists, Some(&[id("theo")]), true);
+        let people = [
+            "everyone, all who can read this",
+            "Guides, role",
+            "here, all who are online",
+            "Theo Park, person",
+        ];
+        assert_eq!(all(&names, '@'), people);
+        assert_eq!(all(&names, '#'), ["general, channel", "Trips, category"]);
+        // Before anyone knows who can read it, nobody is offered.
+        assert!(nameable(&lists, Some(&[]), false).people.is_empty());
+        assert_eq!(nameable(&lists, None, false).people.len(), 2);
+    }
+
+    #[test]
+    fn a_message_shows_only_what_it_names() {
+        let mentions = Mentions {
+            users: vec![id("nina")],
+            roles: vec![id("r2")],
+            here: true,
+            ..Mentions::default()
+        };
+        let names = named(&lists(), &mentions);
+        let named = [
+            "here, all who are online",
+            "Nina Finch, person",
+            "Owners, role",
+        ];
+        assert_eq!(all(&names, '@'), named);
+        assert!(all(&names, '#').is_empty());
+    }
+}
