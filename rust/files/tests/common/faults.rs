@@ -13,6 +13,8 @@ pub struct Faults {
     pub fail_put: AtomicBool,
     pub fail_delete: AtomicBool,
     pub corrupt_get: AtomicBool,
+    /// The most that somebody asked for at once with `get_part`.
+    pub largest_part: AtomicUsize,
     /// The next upload reports failure and lands only when `land` is called.
     pub delay_put: AtomicBool,
     /// The next upload lands and then reports failure.
@@ -28,6 +30,7 @@ impl Faults {
             fail_put: AtomicBool::new(false),
             fail_delete: AtomicBool::new(false),
             corrupt_get: AtomicBool::new(false),
+            largest_part: AtomicUsize::new(0),
             delay_put: AtomicBool::new(false),
             lose_ack: AtomicBool::new(false),
             delayed: Mutex::new(None),
@@ -67,6 +70,22 @@ impl ObjectStore for Faults {
             && let Some(last) = found.as_mut().and_then(|b| b.last_mut())
         {
             *last ^= 1;
+        }
+        Ok(found)
+    }
+
+    async fn get_part(
+        &self,
+        key: &str,
+        from: usize,
+        length: usize,
+    ) -> Result<Option<Vec<u8>>, StoreError> {
+        self.largest_part.fetch_max(length, SeqCst);
+        let mut found = self.inner.get_part(key, from, length).await?;
+        if self.corrupt_get.swap(false, SeqCst)
+            && let Some(first) = found.as_mut().and_then(|b| b.first_mut())
+        {
+            *first ^= 1;
         }
         Ok(found)
     }
