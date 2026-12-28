@@ -192,17 +192,20 @@ grep -qxF "$node 200" "$work/peers"
 step 'two people whose networks let only the relay through see and hear each other'
 python3 -m venv "$work/venv"
 "$work/venv/bin/pip" install --quiet --disable-pip-version-check --require-hashes --only-binary :all: -r "$here/call.txt"
-# relayed_call <seconds>
+# relayed_call <seconds> [any]
 relayed_call() {
   local media
-  media=$(inside livekit | grep -m 1 .)
+  media=$(inside livekit | awk 'NF && !seen++')
   LIVEKIT_KEY=$(setting LIVEKIT_API_KEY) LIVEKIT_SECRET=$(setting LIVEKIT_API_SECRET) TURN_SECRET=$(setting TURN_SECRET) \
-    "$work/venv/bin/python" -I "$here/call.py" "ws://$media:7880" "turn:$node:3478?transport=udp" "$1"
+    "$work/venv/bin/python" -I "$here/call.py" "ws://$media:7880" "turn:$node:3478?transport=udp" "$@"
 }
 relayed_call 60 | tee "$work/call"
 grep -qxF 'the other hears the tone' "$work/call"
 grep -qxF 'the other sees the picture' "$work/call"
 [ "$(grep -c "^relayed to .*$node" "$work/call")" = 2 ] || fail "LiveKit wasn't at its private address"
+# Here they could also reach LiveKit without the relay. If they may, that has to be noticed.
+if relayed_call 60 any > "$work/call" 2>&1; then fail 'a call past the relay counts as relayed'; fi
+grep -q 'it could go past the relay: .*type 0 at ' "$work/call" || { cat "$work/call"; fail 'it failed otherwise'; }
 
 step 'a second network of LiveKit changes nothing, however often it starts'
 # As Coolify may add one. Docker forwards ports to the network whose name comes first.
@@ -238,7 +241,7 @@ step 'nobody outside is asked for an address, neither by LiveKit nor by apps'
 # The servers that LiveKit names to whoever joins.
 named() {
   local media
-  media=$(inside livekit | grep -m 1 .)
+  media=$(inside livekit | awk 'NF && !seen++')
   LIVEKIT_KEY=$(setting LIVEKIT_API_KEY) LIVEKIT_SECRET=$(setting LIVEKIT_API_SECRET) \
     python3 -I "$here/join.py" "$media" 7880
 }
