@@ -81,6 +81,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-google-drive"
+version = "0.1.0"
+dependencies = [
+ "aulora-files",
+ "aulora-sync",
+ "axum",
+ "http-body",
+ "md-5 0.10.6",
+ "rand 0.9.5",
+ "rand_chacha 0.9.0",
+ "reqwest",
+ "rusty-s3",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx",
+ "thiserror",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
 name = "aulora-pdf"
 version = "0.1.0"
 dependencies = [
