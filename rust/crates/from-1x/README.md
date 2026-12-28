@@ -12,7 +12,8 @@ phones use it. [The contract](../../../docs/rust-redesign/client-handoff.md) say
 | `workspaces()`, `is_unlisted()` | Where somebody can sign in again, by name. Or that they have to know the address |
 | `arrived(address)` | Somebody is signed in there now, so it isn't offered any more |
 | `work()` | Everything unsent, for someone who isn't signed in. It can only be copied |
-| `work_of(user)` | What this person wrote, and what 1.x knew no owner of |
+| `work_of(user)` | What this person wrote |
+| `unowned()` | What 1.x knew no owner of. It belongs to no account and can only be copied |
 | `done(key)` | Somebody has taken it over, or doesn't want to see it any more |
 
 ## What to hold to
@@ -24,4 +25,5 @@ phones use it. [The contract](../../../docs/rust-redesign/client-handoff.md) say
 4. **Ask `work_of` after every sign-in.** The person's ID is the same in 2.0. The address in `server` isn't: 1.x talked to
    another one than that of the workspace.
 
-People who never started 1.9.2 have neither file. `is_unlisted` says so, and then their old app still has everything.
+People who never started 1.9.2 have neither file, and `is_unlisted` says so. What they wrote and never sent is then in the
+old app's web view, which only 1.x can show. If they go back and 1.x gets updated, the list is found at the next start.

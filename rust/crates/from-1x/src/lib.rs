@@ -69,19 +69,34 @@ impl Past {
             unreadable,
         };
         let known = fs::read(&past.file).ok();
-        if let Some(kept) = known.and_then(|text| serde_json::from_slice(&text).ok()) {
-            past.kept = kept;
+        let known: Option<Kept> = known.and_then(|text| serde_json::from_slice(&text).ok());
+        let first = known.is_none();
+        past.kept = known.unwrap_or_default();
+        // Without a list it looks again: somebody can have gone back to 1.x, and that one
+        // leaves a list once it has been updated.
+        if !first && !past.kept.unlisted {
             return Ok(past);
         }
         let list = theirs.as_deref().map_or(Found::Nothing, read::workspaces);
-        match list {
-            Found::Here(workspaces) => past.kept.workspaces = workspaces,
-            Found::Nothing | Found::Unreadable => {
-                let was_here = places.web.as_ref().is_some_and(|web| web.is_dir());
-                past.kept.unlisted = was_here || past.unreadable || !past.work.is_empty();
+        let found = match list {
+            Found::Here(workspaces) => {
+                past.kept.workspaces = workspaces;
+                past.kept.unlisted = false;
+                true
             }
+            Found::Unreadable => {
+                past.kept.unlisted = true;
+                false
+            }
+            Found::Nothing => {
+                let was_here = places.web.as_ref().is_some_and(|web| web.is_dir());
+                past.kept.unlisted |= was_here || past.unreadable || !past.work.is_empty();
+                false
+            }
+        };
+        if first || found {
+            past.save()?;
         }
-        past.save()?;
         Ok(past)
     }
 
@@ -106,10 +121,16 @@ impl Past {
         self.work.iter().filter(|work| !done.contains(&work.key))
     }
 
-    /// What this person wrote, and what 1.x knew no owner of.
+    /// What this person wrote.
     pub fn work_of<'a>(&'a self, user: &'a Id) -> impl Iterator<Item = &'a Work> {
         self.work()
-            .filter(move |work| work.user.as_ref().is_none_or(|own| own == user))
+            .filter(move |work| work.user.as_ref() == Some(user))
+    }
+
+    /// What 1.x knew no owner of. It belongs to no account, whoever is signed in: say that, and
+    /// let people only copy it.
+    pub fn unowned(&self) -> impl Iterator<Item = &Work> {
+        self.work().filter(|work| work.user.is_none())
     }
 
     /// Somebody is signed in there now. True if anything is different.

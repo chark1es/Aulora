@@ -97,10 +97,9 @@ fn unsent_messages_come_back_for_whoever_wrote_them() {
     let mut past = room.open();
     // Without anybody signed in all of it is there, to copy.
     assert_eq!(texts(past.work()), ["Slate", "Tiles", "", "Nails", "Old"]);
-    assert_eq!(
-        texts(past.work_of(&id("mira"))),
-        ["Slate", "Tiles", "", "Old"]
-    );
+    assert_eq!(texts(past.work_of(&id("mira"))), ["Slate", "Tiles", ""]);
+    // Nobody gets what has no name on it.
+    assert_eq!(texts(past.unowned()), ["Old"]);
     let all: Vec<Work> = past.work().cloned().collect();
     assert_eq!(
         (all[1].state, all[3].state),
@@ -122,7 +121,7 @@ fn unsent_messages_come_back_for_whoever_wrote_them() {
 
     past.done(&all[0].key).unwrap();
     let past = room.open();
-    assert_eq!(texts(past.work_of(&id("mira"))), ["Tiles", "", "Old"]);
+    assert_eq!(texts(past.work_of(&id("mira"))), ["Tiles", ""]);
     // Ours names no word of it, and theirs is as it was.
     let ours = fs::read_to_string(room.0.join("ours").join(FILE)).unwrap();
     assert!(!ours.contains("Slate") && !ours.contains("mira"), "{ours}");
@@ -168,6 +167,18 @@ fn an_older_app_without_files_is_noticed() {
     assert_eq!(past.work().count(), 0);
     let _ = fs::remove_dir_all(room.0.join("ours"));
     fs::create_dir_all(room.0.join("web")).unwrap();
+    assert!(room.open().is_unlisted());
+    // Somebody went back, and 1.x was updated there. Its first list was cut off.
+    room.leave("profiles.json", "{");
+    assert!(room.open().is_unlisted());
+    room.leave("profiles.json", list().to_string());
+    let past = room.open();
+    assert_eq!(names(&past), ["https://b.example.com", "Acme"]);
+    assert!(!past.is_unlisted());
+    // A list that can't be read says that 1.x was here, too.
+    let _ = fs::remove_dir_all(room.0.join("ours"));
+    let _ = fs::remove_dir_all(room.0.join("web"));
+    room.leave("profiles.json", "{");
     let mut past = room.open();
     assert!(past.is_unlisted());
     past.arrived("https://a.example.com").unwrap();

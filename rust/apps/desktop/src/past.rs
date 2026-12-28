@@ -21,6 +21,7 @@ const ABOUT: &str = "Nothing here was sent, and Aulora never sends it for you.";
 const NOTHING: &str = "There is nothing left here.";
 const GONE: &str = "This conversation isn’t here. You can still copy the text.";
 const COPIED: &str = "Copied.";
+const UNOWNED: &str = "The earlier app didn’t note who wrote this";
 
 /// Where the list stands.
 pub enum On {
@@ -148,13 +149,15 @@ impl PastView {
         let when = work.at.and_then(moment);
         let number = self.number(cx);
         // In a workspace it is known where that is.
-        let place = work.channel.as_ref().and_then(|channel| {
+        let owned = work.user.is_some();
+        let place = work.channel.as_ref().filter(|_| owned).and_then(|channel| {
             let account = self.people.read(cx).accounts().account(number?)?;
             let channel = account.lists.channel(channel)?;
             Some(account.lists.title(channel))
         });
         let place = place.or_else(|| number.is_none().then(|| work.host().map(str::to_owned))?);
         let about = [
+            (!owned).then(|| UNOWNED.to_owned()),
             Some(work.state.words().to_owned()),
             place,
             when,
@@ -167,7 +170,9 @@ impl PastView {
             kit::button(colors, id(name), words, Kind::Other, true)
                 .aria_label(format!("{words}: {short}"))
         };
-        let can_put = number.is_some()
+        // It could be somebody else's, and then it would be sent in this person's name.
+        let can_put = owned
+            && number.is_some()
             && !work.text.trim().is_empty()
             && (work.channel.is_some() || work.thread.is_some());
         let (copied, put, key) = (work.clone(), work.clone(), work.key.clone());
@@ -281,7 +286,9 @@ mod tests {
                         item("q1", "uncertain", "Tiles at noon", None),
                         item("draft:thread:m1", "draft", "At the boat house", Some("m1"))]},
                     {"server": "https://api.example.org", "userId": "theo", "items": [
-                        item("q1", "uncertain", "Not for Mira", None)]}]});
+                        item("q1", "uncertain", "Not for Mira", None)]},
+                    {"server": null, "userId": null, "items": [
+                        item("draft:legacy", "draft", "No name on it", None)]}]});
             for (name, value) in [("profiles.json", profiles), ("recovery.json", recovery)] {
                 std::fs::write(theirs.join(name), value.to_string()).unwrap();
             }
@@ -314,12 +321,18 @@ mod tests {
         stage
             .people
             .update(cx, |people, cx| people.found_past(past, cx));
-        stage.tab_to(&format!("{TITLE} (2)"), cx);
+        stage.tab_to(&format!("{TITLE} (3)"), cx);
         stage.press("enter", cx);
         cx.run_until_parked();
         let page = stage.page(cx);
         assert!(page.contains("It may have arrived") && page.contains("Tiles at noon"));
         assert!(!page.contains("Not for Mira"), "{page}");
+        // That can only be copied.
+        assert!(page.contains(UNOWNED) && page.contains("Copy: No name on it"));
+        assert!(
+            !page.contains("Put into the conversation: No name on it"),
+            "{page}"
+        );
         stage.tab_to("Copy: Tiles at noon", cx);
         stage.press("enter", cx);
         let copied = cx.read_from_clipboard().and_then(|item| item.text());
@@ -369,7 +382,7 @@ mod tests {
         assert!(stage.left("chat.send").is_empty());
         // Both are done with, also after a restart. Theirs is still in 1.x's own file.
         assert_eq!(left.open().work_of(&id("mira")).count(), 0);
-        assert_eq!(left.open().work().count(), 1);
+        assert_eq!(left.open().work().count(), 2);
     }
 
     #[gpui::test]
@@ -405,7 +418,7 @@ mod tests {
         };
         let first = page(&mut view);
         assert!(first.contains("Acme (tiles.example.com)"), "{first}");
-        assert!(first.contains(&format!("{TITLE} (3)")), "{first}");
+        assert!(first.contains(&format!("{TITLE} (4)")), "{first}");
         let press = |view: &mut VisualTestContext, name: &str| {
             for _ in 0..30 {
                 let tree: serde_json::Value = serde_json::from_str(&page(view)).unwrap();
@@ -418,7 +431,7 @@ mod tests {
             }
             panic!("Tab never came to {name}");
         };
-        press(&mut view, &format!("{TITLE} (3)"));
+        press(&mut view, &format!("{TITLE} (4)"));
         let all = page(&mut view);
         assert!(all.contains("Not for Mira") && all.contains("api.example.org"));
         assert!(!all.contains("Put into the conversation"), "{all}");

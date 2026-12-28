@@ -581,7 +581,8 @@ impl People {
         }
     }
 
-    /// What is unsent and belongs to this account, or to anybody.
+    /// What is unsent and belongs to this account, and then what has no owner. Without an
+    /// account, all of it.
     pub fn past_work(&self, number: Option<u64>) -> Vec<Work> {
         let Some(past) = &self.past else {
             return vec![];
@@ -590,8 +591,11 @@ impl People {
             return past.work().cloned().collect();
         };
         let account = self.accounts().account(number);
-        let work = account.map(|account| past.work_of(&account.kept.user).cloned().collect());
-        work.unwrap_or_default()
+        let Some(account) = account else {
+            return vec![];
+        };
+        let own = past.work_of(&account.kept.user);
+        own.chain(past.unowned()).cloned().collect()
     }
 
     pub fn past_done(&mut self, key: &str, cx: &mut Context<Self>) {

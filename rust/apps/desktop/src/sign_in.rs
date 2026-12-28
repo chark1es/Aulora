@@ -321,7 +321,10 @@ impl SignIn {
         if !past.workspaces().is_empty() {
             page = page.text("Or choose one that you had in the earlier app, and sign in again.");
         } else if past.is_unlisted() {
-            page = page.text("Use the address that you had in the earlier app.");
+            page = page.text(
+                "This computer had an earlier Aulora, and it left no list of your workspaces. Use \
+                 the address that you open in a browser.",
+            );
         }
         if past.is_unreadable() {
             page = page.text(aulora_from_1x::UNREADABLE);
