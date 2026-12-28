@@ -1563,6 +1563,31 @@ fn a_phone_is_silent_until_the_notice_has_stood_and_the_key_is_down() {
 }
 
 #[test]
+fn a_phone_is_ready_for_the_first_press_of_the_key() {
+    limited(Clock::Paused, || async {
+        let mut rig = Rig::new(Settings {
+            push_to_talk: true,
+            ..plain()
+        });
+        *rig.room.records.lock().unwrap() = true;
+        rig.join().await;
+        let room = Arc::clone(&rig.room);
+        rig.seen("it open and silent", || {
+            room.microphone() == (Some(true), 1)
+        })
+        .await;
+        assert!(!rig.view.borrow().transmitting);
+        assert_eq!(room.count("mic"), 0, "it began without silence");
+        rig.engine.send(Command::Talk(true));
+        rig.seen("their voice", || room.microphone() == (Some(false), 1))
+            .await;
+        rig.engine.send(Command::Talk(false));
+        rig.seen("the key up", || room.microphone() == (Some(true), 1))
+            .await;
+    });
+}
+
+#[test]
 fn a_phone_leaves_out_whom_one_person_does_not_want_to_hear() {
     for records in [true, false] {
         limited(Clock::Paused, move || async move {

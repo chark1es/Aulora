@@ -225,6 +225,51 @@ fn the_camera_goes_off_on_every_way_out() {
 }
 
 #[test]
+fn whoever_chose_to_be_seen_joins_with_their_camera_on() {
+    let joined = |seen: bool, left: Option<&str>| {
+        let eyes = Eyes::default();
+        let own = eyes.clone();
+        let mut phone = in_a_call(
+            move |hosts| Hosts {
+                camera: Arc::new(own.clone()),
+                ..hosts
+            },
+            |client| {
+                client.with_camera();
+                client.calls_from_1x(left);
+                client.join_seen(seen);
+            },
+        );
+        // The question for the microphone still stands there, and the camera waits for it.
+        for _ in 0..20 {
+            thread::sleep(Duration::from_millis(5));
+            phone.call(Client::calls_work);
+        }
+        assert!(phone.client.hints().is_empty());
+        phone.call(|client, now| client.microphone(true, now));
+        (phone, eyes)
+    };
+    let (mut phone, eyes) = joined(true, None);
+    assert_eq!(phone.client.hints(), [Hint::Camera]);
+    phone.call(|client, now| client.camera(true, now));
+    phone.until("the camera", |phone| eyes.are_open() && phone.sees_camera());
+    // Once off, it stays off in this call.
+    phone.camera(Act::Camera(false));
+    phone.until("its end", |phone| !eyes.are_open() && !phone.sees_camera());
+    phone.call(Client::calls_work);
+    assert!(phone.client.hints().is_empty());
+
+    let (mut phone, _) = joined(false, None);
+    assert!(phone.client.hints().is_empty(), "nobody has chosen that");
+
+    // What was hidden isn't shown without a question here either.
+    let blur = chose(&json!({"backgroundEffect": "blur"}));
+    let (mut phone, eyes) = joined(true, Some(&blur));
+    assert_eq!(view(&mut phone.client).shape.title, "Turn on the camera?");
+    assert!(!phone.client.hints().contains(&Hint::Camera) && !eyes.are_open());
+}
+
+#[test]
 fn whoever_holds_the_button_is_heard_only_as_long_as_that() {
     let (mut phone, _) = connected();
     phone.call(|client, now| client.microphone(true, now));

@@ -129,7 +129,8 @@ only draws `transcriber`, and offers these:
   meanwhile, others see the person as muted, and what they chose stays. Don't use `Mute`
   for that: someone who was muted before would be heard afterwards.
 - **On phones** libwebrtc records by itself. The engine opens the microphone only once
-  someone can be heard: not muted, no notice pending, and the key down for push-to-talk.
+  someone wants to be heard: not muted, and no notice pending. With push-to-talk it is open and
+  silent until the key is down, or the first press would lose words. The system's dot shows it.
   So whoever joins muted is never asked for it, and can listen without it. Ask the system
   before the first `Mute(false)`, and don't send that if the person refuses. Once open it
   stays open for the call, and muting stops the track.

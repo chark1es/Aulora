@@ -149,7 +149,7 @@ One row counts one independently scoped capability, including closely related ac
 | V09 Call grid, duration, speaker and connection indicators, mute, deafen, camera, compact dock and return to stage | `U/voice/CallStage.tsx`, `U/voice/CallParticipant.tsx`, `U/voice/CallDock.tsx`, `U/voice/CallControls.tsx` | L | Port and improve — keep controls accessible beyond chat |
 | V10 Mic, speaker and camera choice and resolution (`videoResolution`), gain, AGC (`autoGainControl`), levels, noise gate, echo cancellation, push-to-talk, mirroring and join defaults | `C/voice/settings.ts`, `U/voice/DeviceSettingsSection.tsx`, `M/components/voice/DeviceSettingsSection.tsx` | L | Port as-is |
 | V11 Standard and enhanced on-device noise suppression with Web Audio worklets and WASM filters | `W/lib/voice/mic-pipeline.ts`, `U/voice/NoiseSuppressionSetting.tsx` | L | Port and improve — qualify native processing for latency, power and noise removal |
-| V12 Separate Hush voice isolation model, consent, download, cache, deletion and fallback | `W/lib/voice/hush-model.ts`, `W/lib/voice/mic-pipeline.ts` | L | Open — measure usage and nearby-speaker privacy needs before retiring isolation |
+| V12 Separate Hush voice isolation model, consent, download, cache, deletion and fallback | `W/lib/voice/hush-model.ts`, `W/lib/voice/mic-pipeline.ts` | L | Dropped by the owner on 2026-12-28 |
 | V13 Local background segmentation, blur and built-in or personal images | `W/lib/voice/effects/`, `U/voice/BackgroundSettings.tsx` | L | Port and improve — expose device capability and power cost before enabling |
 | V14 Poor-network camera reduction, shutdown to preserve voice and manual undo | `W/lib/voice/stats.ts`, `W/lib/voice/call-engine.ts`, `U/voice/CallMediaNotice.tsx` | L | Port as-is |
 | V15 Browser document or video picture-in-picture, automatic or manual depending on support | `W/lib/voice/pip.ts`, `W/lib/voice/video-pip.ts`, `U/voice/CallPictureInPicture.tsx` | L | Port and improve — use the desktop PiP window (audit D10) and requalify browser PiP in the web phase |
@@ -456,7 +456,7 @@ Q5 closed under D15. Picker and selected-file access are required in M0f. Keep t
 - **Q4** Which bots need SDK bridge support, for how long, and are the six proposed cuts and opt-in runner acceptable?
 - **Q6** Should desktop and web include self-service account deletion for members and nonmembers, as mobile does?
 - **Q7** Approve the R16 plan to build moderator mute, retire the emoji management, move, remote deafen and embed grants, and preserve legacy end-call rights and bit positions?
-- **Q8** After opt-in usage research, should V12 Hush stay for nearby-voice privacy? Should D03 message alignment stay for reading comfort? Evaluate these independently.
+- **Q8** After opt-in usage research, should D03 message alignment stay for reading comfort? V12 Hush is dropped.
 - **Q9** Which disabled sections should remain discoverable with setup guidance?
 - **Q10** Which meeting recurrence, reminder, attendance and RSVP workflows must launch, and who can read follow-up notes?
 - **Q11** Which calendar controls linked event cancellations and RSVP changes?

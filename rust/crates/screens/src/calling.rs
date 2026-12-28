@@ -70,6 +70,10 @@ pub enum Act {
     Hear(String, bool),
     /// To be heard only while the button is held.
     PushToTalk(bool),
+    /// To come into every call with the camera on.
+    JoinSeen(bool),
+    /// To see oneself as in a mirror.
+    Mirror(bool),
     /// How large the picture of their camera is at most.
     Quality(CameraResolution),
     /// Yes to moving the call here from another device.
@@ -500,6 +504,7 @@ impl Client {
         self.look_at_stage();
         self.follow_seats();
         self.follow_hushed();
+        self.follow_joining();
         self.follow_notice();
         self.settled(&mut out, now);
         out
@@ -720,6 +725,8 @@ impl Client {
             Act::Hear(user, on) => self.hear(account, user, *on),
             Act::PushToTalk(on) => self.push_to_talk(*on),
             Act::Quality(size) => self.choose_quality(*size),
+            Act::JoinSeen(on) => self.join_seen(*on),
+            Act::Mirror(on) => self.mirror(*on),
             Act::Leave => {
                 self.calling.wants = false;
                 self.calling.camera.forget();
@@ -788,7 +795,8 @@ impl Client {
         };
         let own = calls.view();
         let own = own.filter(|(_, view)| view.phase != Phase::Idle);
-        let is_switch = own.is_some_and(|(number, _)| number != account);
+        let is_switch = own.as_ref().is_some_and(|(number, _)| *number != account);
+        let left = own.and_then(|(_, view)| Some(view.call.as_ref()?.id.clone()));
         calls.set_settings(settings);
         let sent = calls.switch(account, target, &self.accounts);
         self.calling.unsent = sent.err().map(words::unsent);
@@ -799,6 +807,7 @@ impl Client {
             self.panes
                 .cut_in(&account, |pane| matches!(pane, Pane::Before(_)));
             self.panes.push(account, Pane::Call(account));
+            self.joins_seen(account, left);
             // The other call would hear them, as long as it isn't over.
             if !joins_muted && !is_switch {
                 self.speak(account);

@@ -251,12 +251,21 @@ fn what_counts_in_calls_is_chosen_once_for_all() {
     phone.act(&small.tap.unwrap().0);
     assert_eq!(phone.row("360p").check, Some(true));
     assert_eq!(phone.row("720p").check, Some(false));
+    for (title, before) in [("Mirror my camera", true), ("Join with camera on", false)] {
+        let row = phone.row(title);
+        assert_eq!((row.check, row.sign), (Some(before), Sign::Switch));
+        phone.act(&row.tap.unwrap().0);
+        assert_eq!(phone.row(title).check, Some(!before));
+    }
     let text = kept(&mut phone).unwrap();
     // Another start.
-    let mut phone = Phone::new();
+    let mut phone = self::phone(true, &[]);
+    phone.client.with_camera();
     phone.client.use_call_settings(Some(&text));
+    joins_muted(&mut phone);
+    assert_eq!(phone.row("Join with camera on").check, Some(true));
     let settings = phone.client.call_settings();
-    assert!(settings.push_to_talk);
+    assert!(settings.push_to_talk && !settings.mirror_camera);
     assert_eq!(settings.video_resolution, CameraResolution::P360);
 }
 

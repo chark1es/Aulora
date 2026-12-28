@@ -1315,8 +1315,10 @@ impl Driver {
         }
         if self.hosts.transport.records() {
             // The system asks the person when it opens, and shows that it is open. So
-            // only once they can be heard, and whoever only listens is never asked.
-            if self.opened || !self.transmitting() {
+            // only once they want to be heard, and whoever only listens is never asked.
+            // For push-to-talk it opens before the first press, and sends silence: that
+            // press would lose its first words otherwise.
+            if self.opened || !self.may_be_heard() {
                 return;
             }
             self.opened = true;
@@ -1496,12 +1498,16 @@ impl Driver {
     }
 
     fn transmitting(&self) -> bool {
+        self.may_be_heard() && (!self.settings.push_to_talk || self.talking)
+    }
+
+    /// The same, whether or not the key of push-to-talk is down.
+    fn may_be_heard(&self) -> bool {
         self.session.call().is_some()
             && !self.session.holds_sound()
             && !self.interrupted
             && !self.media.muted
             && !self.media.deafened
-            && (!self.settings.push_to_talk || self.talking)
     }
 
     /// Lets our sound go once the notice about a transcript has stood.

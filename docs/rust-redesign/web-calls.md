@@ -160,10 +160,9 @@ turned on.
 | 4 | V11 | Enhanced noise suppression, RNNoise in 1.x | The worklet of 2, and a small network in plain Rust, about 100 kB. Its crate and weights go into the license inventory | M | **No runtime,** but it has learned weights. I read Q1 as allowing it. Please confirm |
 | 5 | V13 | Built-in and own backgrounds, blur: the drawing, the settings, the pictures | A canvas between camera and `Call.send`, tested with a made-up mask | M | No |
 | 6 | V13 | Finding the person in the picture | A segmentation model and what runs it. 1.x uses MediaPipe and a model of 250 kB | L | **Q1** |
-| 7 | V12 | Voice isolation (Hush), with consent, download, cache and deletion | A model of 8.6 MB, a runtime of 6 MB and the worklet of 2 | L | **Q8, and then Q1** |
 
-So only two really hang on Q1: finding the person (6), and Hush (7), which Q8 decides first. The transcriber's
-runtime is Q1 as well, but on the server.
+So only finding the person (6) really hangs on Q1. The transcriber's runtime is Q1 as well, but on the server. Voice
+isolation (V12) isn't in 2.0.
 
 Not on the web, by the audit's own matrix: the system's sound without a tab, calls in the background, and the peer
 mesh, which LiveKit replaces on every client (V05, V07).
