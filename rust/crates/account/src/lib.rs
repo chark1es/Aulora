@@ -212,6 +212,9 @@ pub(crate) enum Asked {
     /// Whether the account is still there, after a deletion that nobody knows about.
     StillThere(u64),
     SignOut,
+    /// The mark of an account that is being deleted, or that it is gone again. The sign-in
+    /// itself was saved or not before, so nobody needs to hear of it.
+    Mark,
     /// The session that a newer sign-in to the same account replaced.
     Nothing,
     /// The page to open once the visit is saved.
@@ -284,9 +287,8 @@ impl Gone {
     pub fn farewell(self, name: &str) -> Option<String> {
         match self {
             Self::SignedOut | Self::ByServer => None,
-            Self::Deleted => Some(format!(
-                "Your account in {name} is deleted, and nothing of it is left here."
-            )),
+            // Nothing about this device, since clearing it takes a moment and can fail.
+            Self::Deleted => Some(format!("Your account in {name} is deleted.")),
             Self::PerhapsDeleted => Some(format!(
                 "You were signed out of {name} while your account there was being deleted. If you \
                  can still sign in, it wasn’t deleted."

@@ -517,6 +517,29 @@ fn a_deletion_that_failed_costs_no_draft_later() {
 }
 
 #[test]
+fn a_mark_that_cant_be_saved_says_nothing_about_the_sign_in() {
+    let unsaved = |all: &mut Accounts, out: &[Do]| {
+        let ticket = out.iter().find_map(|one| match one {
+            Do::Keep { ticket, .. } => Some(*ticket),
+            _ => None,
+        });
+        let ticket = ticket.unwrap();
+        all.handle(
+            Event::Saved {
+                ticket,
+                kept: false,
+            },
+            NOW,
+        );
+        told(all)
+    };
+    let (mut all, _, socket, op, out) = deleting();
+    assert!(unsaved(&mut all, &out).is_empty());
+    let out = hear(&mut all, socket, failed(&op, Code::ConfirmRequired));
+    assert!(unsaved(&mut all, &out).is_empty());
+}
+
+#[test]
 fn a_deletion_outlives_the_app() {
     let (mut all, _, socket, op, out) = deleting();
     let kept = saved(&out).unwrap().to_vec();

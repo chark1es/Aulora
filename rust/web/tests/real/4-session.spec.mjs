@@ -154,7 +154,7 @@ test("a deleted account leaves nothing in the browser", async ({ member, newChan
   await view(page).getByRole("button", { name: "Delete account" }).click();
   await page.getByRole("dialog").getByRole("button", { name: "Delete account" }).click();
   await expect(title(page)).toHaveText("Sign in to Aulora", { timeout: 30_000 });
-  await expect(page.getByText(/nothing of it is left in this browser/)).toBeVisible();
+  await expect(page.getByText("Your account is deleted.")).toBeVisible();
   await expect.poll(async () => (await kept(page)).databases).toEqual([]);
   expect((await kept(page)).keys).not.toContain(DELETING);
   const again = { email: theo.email, password: PASSWORD };

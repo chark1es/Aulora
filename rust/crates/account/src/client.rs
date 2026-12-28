@@ -124,7 +124,7 @@ impl Accounts {
             marks = false;
         }
         if marks {
-            out.push(self.keep(Asked::Nothing));
+            out.push(self.keep(Asked::Mark));
         }
         out
     }
@@ -179,6 +179,7 @@ impl Accounts {
                     let waits = enter.is_some_and(|enter| enter.still_opens(ticket));
                     waits.then_some(Do::Browse(page)).into_iter().collect()
                 }
+                Some(Asked::Mark) => vec![],
                 _ => {
                     if !kept && !self.accounts.is_empty() {
                         self.told.push(Told::Unsaved);
@@ -448,7 +449,9 @@ impl Accounts {
                     |account, tickets| account.unauthorized(now.ticks, tickets),
                 )
             }
-            Asked::Check | Asked::Nothing | Asked::Browse(_) | Asked::Bytes(_) => vec![],
+            Asked::Check | Asked::Mark | Asked::Nothing | Asked::Browse(_) | Asked::Bytes(_) => {
+                vec![]
+            }
         }
     }
 
@@ -767,7 +770,7 @@ impl Accounts {
         if let Some(account) = accounts.find(|account| account.number == number) {
             account.deletes(op.clone());
         }
-        vec![self.keep(Asked::Nothing)]
+        vec![self.keep(Asked::Mark)]
     }
 
     /// Sends an operation that the app keeps itself, such as in an outbox, once. It left if

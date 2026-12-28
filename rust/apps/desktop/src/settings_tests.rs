@@ -273,8 +273,8 @@ fn a_deleted_account_is_gone_from_the_window_too(cx: &mut TestAppContext) {
     stage.hear(Server::Done { op, output }, cx);
     assert!(!is_signed_in(&stage, cx) && !cx.has_pending_prompt());
     let page = stage.page(cx);
-    let words = "is deleted, and nothing of it is left here.";
-    assert!(page.contains(words), "{page}");
+    assert!(page.contains("Your account in "), "{page}");
+    assert!(page.contains(" is deleted."), "{page}");
     assert!(!page.contains("Half a thought"), "{page}");
 }
 

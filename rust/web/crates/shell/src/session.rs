@@ -36,7 +36,7 @@ const SOON: Duration = Duration::from_millis(100);
 const REMAINS: &str = "Aulora couldn't confirm that everything stored in this browser is gone. On a \
                        shared computer, clear this site's data in the browser's settings.";
 
-const DELETED: &str = "Your account is deleted, and nothing of it is left in this browser.";
+const DELETED: &str = "Your account is deleted.";
 const PERHAPS: &str = "You were signed out while your account was being deleted. If you can still \
                        sign in, it wasn't deleted.";
 
