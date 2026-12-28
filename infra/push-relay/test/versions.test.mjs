@@ -84,7 +84,7 @@ for (const kind of KINDS) {
     assert.deepEqual(await google(now, unnamed), await google(before, unnamed));
   });
 
-  test(`2.0 server, 1.9.1 relay, ${kind}: Android shows a text, and it leads somewhere`, async () => {
+  test(`2.0 server, 1.9.1 relay, ${kind}: the text leads somewhere`, async () => {
     const message = await google(before, next);
     assert.equal(message.notification.body, text);
     assert.equal(message.data.messageId, "wake-1");
