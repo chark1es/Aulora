@@ -90,7 +90,7 @@ of what: a version of a file, or a PDF that a message or a card carries. Notes c
 | --- | --- |
 | `GetPages` | The size of every page, and an address for the pictures |
 | `GET {url}/{page}/{width}` | A picture of one page, at least that wide, up to 2,048 pixels |
-| `GetPageText` | What the page says, with the place of every letter, to select, search and read aloud |
+| `GetPageText` | What the page and its fields say, with the place of every letter, to select, search and read aloud |
 
 - **PDFium never runs in the server's process.** It is C++ and reads files from strangers. Each open file has a
   process of its own, which gives up files, network, programs and unlisted system calls before it gets the

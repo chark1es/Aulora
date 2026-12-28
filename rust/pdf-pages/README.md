@@ -83,6 +83,10 @@ unpacks nothing with another checksum.
 the case that PDFium has a flaw or is one. Keep a copy of the pinned archives with our releases, so that nobody
 can take them away. Build it ourselves if the project stops, its statements are missing, or we need a setting.
 
+**Licences.** The archive's `LICENSE` and `licenses/` have to go along with the library, and three texts from here:
+OpenJPEG's, of which the archive has only a part, and those of libc++ and libc++abi, which it leaves out. With each update,
+fetch them again at the revisions in the archive's `revinfo.json`, and correct their checksums.
+
 **Updates.** [`check.sh`](check.sh) warns once the pinned version is older than 60 days, and fails if the server's
 image has another one. The workflow that builds the server's images runs it, and so has every release workflow to.
 Who looks at security fixes, and how fast one has to reach servers, is in the

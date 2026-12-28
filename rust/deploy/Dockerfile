@@ -35,11 +35,14 @@ COPY --from=pdfium-archive /pdfium.tgz /pdfium.tgz
 ADD --checksum=sha256:56d3edfb377a8bc3c4b77f4476405c770173c0e31221ad7c77d0a8e1f3039a3e \
   https://raw.githubusercontent.com/aosp-mirror/platform_frameworks_base/5fdb80059e6cb1ffb3590ac3415c9072c1a8b17c/data/fonts/DroidSansFallback.ttf /DroidSansFallback.ttf
 COPY pdf-pages/DroidSansFallback-NOTICE.txt /DroidSansFallback-NOTICE.txt
+# Parts of PDFium whose licence isn't in the archive, or not in full.
+COPY pdf-pages/OpenJPEG-LICENSE.txt pdf-pages/libcxx-LICENSE.txt pdf-pages/libcxxabi-LICENSE.txt /pdfium-licenses/
 RUN mkdir /pdfium && tar -xzf /pdfium.tgz -C /pdfium --no-same-owner \
   && install -Dm 0644 /DroidSansFallback.ttf /out/usr/lib/aulora/DroidSansFallback.ttf \
   && install -Dm 0644 /DroidSansFallback-NOTICE.txt /out/licenses/DroidSansFallback-NOTICE.txt \
   && install -Dm 0644 /pdfium/lib/libpdfium.so /out/usr/lib/aulora/libpdfium.so \
   && mkdir -p /out/licenses && cp -R /pdfium/licenses /out/licenses/pdfium \
+  && cp /pdfium-licenses/* /out/licenses/pdfium/ \
   && cp /pdfium/LICENSE /out/licenses/pdfium/LICENSE && chmod -R a+rX /out
 
 # No shell, no package manager, and an account without rights.

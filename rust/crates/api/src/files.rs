@@ -507,10 +507,12 @@ action!(GetPageText, "/v2/files/page-text", PageText);
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PageText {
-    /// In the order in which the page draws it.
+    /// In the order in which the page draws it, and between it what fields and text boxes
+    /// say. A box to tick is `\u{2611}` or `\u{2610}`.
     pub text: String,
     /// For each `char`: left, top, right and bottom in points from the page's top left
-    /// corner. All 0 for a space or a line end that isn't drawn.
+    /// corner. All 0 for a space or a line end that isn't drawn. The letters of a field share
+    /// its place in equal parts.
     pub boxes: Vec<[f32; 4]>,
     /// False if the page has more letters than are given.
     pub complete: bool,
