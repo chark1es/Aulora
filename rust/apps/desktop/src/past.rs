@@ -689,6 +689,33 @@ mod tests {
     }
 
     #[gpui::test]
+    fn whoever_shared_the_store_of_1x_hears_where_it_stays(cx: &mut TestAppContext) {
+        let (left, mut stage) = used_both("shared", cx);
+        let web = left.0.join("dev.spwnd.aulora");
+        std::fs::create_dir_all(&web).unwrap();
+        std::fs::write(web.join("cookies"), "Slate").unwrap();
+        let places = Places {
+            data: Some(left.0.join("theirs")),
+            web: Some(web.clone()),
+            cache: None,
+        };
+        let past = Past::open(&left.0.join("ours"), &places).unwrap();
+        stage
+            .people
+            .update(cx, |people, cx| people.found_past(past, cx));
+        let op = deletes(&mut stage, cx);
+        stage.hear(done(op), cx);
+        cx.run_until_parked();
+        // Its own files have nothing of Mira any more.
+        assert_eq!(there(&left), ONLY_THEOS);
+        assert!(web.join("cookies").exists());
+        let page = stage.page(cx);
+        assert!(page.contains("can’t be removed alone. It can be in "));
+        assert!(page.contains("dev.spwnd.aulora: cookies"), "{page}");
+        assert!(page.contains("What others kept with it"), "{page}");
+    }
+
+    #[gpui::test]
     fn if_nobody_knows_whether_1x_runs_somebody_hears_where_it_is(cx: &mut TestAppContext) {
         let (left, mut stage) = used_both("unknown", cx);
         stage

@@ -859,7 +859,7 @@ impl People {
             let (how, words) = match runs() {
                 Some(runs) => {
                     let how = leftovers.remove(runs);
-                    (how, how.words().map(str::to_owned))
+                    (how, leftovers.words(how))
                 }
                 None => (Removal::Later, leftovers.where_they_are()),
             };
