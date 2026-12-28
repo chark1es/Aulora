@@ -121,6 +121,10 @@ pub struct Tray {
     /// Those that are in the tray now, and whether they have arrived.
     held: RwSignal<Vec<Held>>,
     problem: RwSignal<Option<String>>,
+    /// Someone has sent the message, and it leaves by itself once every file has
+    /// arrived and every question is answered. Until then it stays where it is
+    /// written, and can still be changed.
+    pub wish: RwSignal<bool>,
     /// The ID of its list in the page.
     list: StoredValue<String>,
 }
@@ -159,6 +163,7 @@ impl Tray {
             news: RwSignal::new(0),
             held: RwSignal::new(vec![]),
             problem: RwSignal::new(None),
+            wish: RwSignal::new(false),
             list: StoredValue::new(fresh_id("tray")),
         };
         known()
@@ -193,6 +198,12 @@ impl Tray {
     pub fn take(&self) {
         self.held.set(vec![]);
         self.problem.set(None);
+    }
+
+    /// How many files wait for an answer of the person.
+    pub fn questions(&self) -> usize {
+        self.held
+            .with(|held| held.iter().filter(|one| one.asks).count())
     }
 
     /// Leads to the first question about a file.

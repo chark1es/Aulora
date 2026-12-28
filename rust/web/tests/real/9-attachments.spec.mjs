@@ -157,10 +157,25 @@ test("a file that can't be cleaned waits for an answer", async ({ owner, newChan
   await expect(question("two.tif")).toBeVisible();
   await write(page, "Straight from the camera");
   await expect(question("one.tif")).toBeFocused();
-  await expect(row(page, "Straight from the camera")).toHaveCount(0);
+  const waits = view(page).getByText(/^It is sent once you have answered/);
+  await expect(waits).toBeVisible();
+  // Escape takes it back, and so does a second press on Send. Nothing is lost.
+  await page.keyboard.press("Escape");
+  await expect(waits).toHaveCount(0);
+  await expect(composer(page)).toHaveValue("Straight from the camera");
+  await composer(page).press("Enter");
+  await expect(question("one.tif")).toBeFocused();
+  await view(page).getByRole("button", { name: "Send", exact: true }).click();
+  await expect(waits).toHaveCount(0);
+  await composer(page).press("Enter");
+  await expect(question("one.tif")).toBeFocused();
+  // It leaves with the text as it is after the last answer.
+  await composer(page).fill("Straight from the lake");
   await question("one.tif").getByRole("button", { name: "Remove" }).click();
+  await expect(question("two.tif")).toBeFocused();
+  await expect(row(page, "Straight from")).toHaveCount(0);
   await question("two.tif").getByRole("button", { name: "Send anyway" }).click();
-  const files = row(page, "Straight from the camera").getByRole("list", { name: "Files" });
+  const files = row(page, "Straight from the lake").getByRole("list", { name: "Files" });
   await expect(files.getByRole("listitem")).toHaveCount(1);
   await expect(files).toContainText("two.tif");
 });

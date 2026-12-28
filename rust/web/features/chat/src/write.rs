@@ -155,8 +155,7 @@ pub fn Writer(
         }
     });
 
-    // Someone has sent it, and its files are still on their way.
-    let waiting = RwSignal::new(false);
+    let waiting = tray.wish;
     let send = move |()| {
         let body = draft.text.with_untracked(|text| trimmed(text).to_owned());
         let files = match untrack(move || tray.load()) {
@@ -165,9 +164,9 @@ pub fn Writer(
                 waiting.set(true);
                 return;
             }
+            // A second press takes it back. The effect below leads to the question.
             Load::Asking => {
-                waiting.set(true);
-                tray.focus_question();
+                waiting.update(|waiting| *waiting = !*waiting);
                 return;
             }
             Load::Stuck => {
@@ -234,17 +233,27 @@ pub fn Writer(
             room.main.newest();
         }
     };
+    // Leads to a question when it begins to hold the message up, and to the next
+    // one after an answer. Not at other times: someone can be in the text.
+    Effect::new(move |before: Option<(bool, usize)>| {
+        let (wish, questions) = (waiting.get(), tray.questions());
+        let (wished, asked) = before.unwrap_or_default();
+        if wish && questions > 0 && (!wished || asked == 0 || questions < asked) {
+            tray.focus_question();
+        } else if wish && asked > 0 && questions == 0 {
+            // Its buttons are gone, and the focus with them.
+            if let Some(area) = node.get_untracked() {
+                let _ = area.focus();
+            }
+        }
+        (wish, questions)
+    });
     Effect::new(move |_| {
         let load = tray.load();
-        if !waiting.get() || load == Load::Coming {
-            return;
+        if waiting.get() && !matches!(load, Load::Coming | Load::Asking) {
+            waiting.set(false);
+            untrack(|| send(()));
         }
-        if load == Load::Asking {
-            tray.focus_question();
-            return;
-        }
-        waiting.set(false);
-        untrack(|| send(()));
     });
     let attaches = Memo::new(move |_| {
         let channel = room.channel();
