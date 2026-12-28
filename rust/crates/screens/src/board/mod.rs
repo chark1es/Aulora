@@ -25,7 +25,7 @@ pub(crate) use self::desks::Desks;
 pub use self::{
     columns::Head,
     settings::Sift,
-    tile::{Fact, Mark, State, Tile, Tone},
+    tile::{Detail, Fact, Mark, State, Tile, Tone},
     wall::{Cards, Wall, Walled},
 };
 use crate::{

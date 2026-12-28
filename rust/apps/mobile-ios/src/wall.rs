@@ -8,14 +8,14 @@ use std::ptr::{NonNull, null_mut};
 
 use aulora_api::Id;
 use aulora_screens::{
-    board::{Tile, Wall as Shown, Walled},
+    board::{Detail, Tile, Wall as Shown, Walled},
     view::{Typed, View},
 };
 use aulora_tokens as tokens;
 use aulora_ui_uikit::callback::{action, weakly};
 use aulora_ui_uikit::rows::{Key, changes};
 use aulora_ui_uikit::speech;
-use aulora_ui_uikit::theme::{color, string, text};
+use aulora_ui_uikit::theme::{color, fixed, string, text};
 use block2::{RcBlock, StackBlock};
 use objc2::rc::Retained;
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
@@ -23,17 +23,18 @@ use objc2::{
     ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
 };
 use objc2_foundation::{
-    NSArray, NSIndexPath, NSInteger, NSItemProvider, NSPoint, NSRect, NSSize, ns_string,
+    NSArray, NSAttributedString, NSIndexPath, NSInteger, NSItemProvider, NSMutableAttributedString,
+    NSPoint, NSRange, NSRect, NSSize, ns_string,
 };
 use objc2_ui_kit::{
-    NSIndexPathUIKitAdditions, NSLayoutConstraint, NSObjectUIAccessibility,
-    UIAccessibilityTraitButton, UIAccessibilityTraitNone, UIAccessibilityTraitSelected, UIButton,
-    UIButtonConfiguration, UIContextMenuConfiguration, UIDragItem, UIDragSession,
-    UIFontTextStyleBody, UIFontTextStyleSubheadline, UIImage, UILayoutConstraintAxis,
-    UIListContentConfiguration, UIMenu, UIMenuElement, UIScrollView, UIScrollViewDelegate,
-    UIStackView, UISwipeGestureRecognizer, UISwipeGestureRecognizerDirection, UITableView,
-    UITableViewCell, UITableViewDataSource, UITableViewDelegate, UITableViewDragDelegate,
-    UITableViewRowAnimation, UITableViewScrollPosition, UITableViewStyle,
+    NSForegroundColorAttributeName, NSIndexPathUIKitAdditions, NSLayoutConstraint,
+    NSObjectUIAccessibility, UIAccessibilityTraitButton, UIAccessibilityTraitNone,
+    UIAccessibilityTraitSelected, UIButton, UIButtonConfiguration, UIContextMenuConfiguration,
+    UIDragItem, UIDragSession, UIFontTextStyleBody, UIFontTextStyleSubheadline, UIImage,
+    UILayoutConstraintAxis, UIListContentConfiguration, UIMenu, UIMenuElement, UIScrollView,
+    UIScrollViewDelegate, UIStackView, UISwipeGestureRecognizer, UISwipeGestureRecognizerDirection,
+    UITableView, UITableViewCell, UITableViewDataSource, UITableViewDelegate,
+    UITableViewDragDelegate, UITableViewRowAnimation, UITableViewScrollPosition, UITableViewStyle,
     UIUserInterfaceLayoutDirection, UIView, UIViewController,
 };
 
@@ -237,6 +238,21 @@ fn card_menu(account: u64, card: &Id, mtm: MainThreadMarker) -> Option<Retained<
         .then(|| UIMenu::menuWithChildren(&NSArray::from_retained_slice(&menus), mtm))
 }
 
+/// The line below the title. Everything but the dots looks as the cell says.
+fn dotted(detail: Detail) -> Retained<NSMutableAttributedString> {
+    let text = NSMutableAttributedString::from_nsstring(&string(&detail.text));
+    for (at, rgb) in detail.dots {
+        let color = fixed(tokens::Color(rgb));
+        // SAFETY: a constant on every iOS, with the kind of value that it wants, for a unit that
+        // the text has.
+        unsafe {
+            let name = NSForegroundColorAttributeName;
+            text.addAttribute_value_range(name, &color, NSRange::new(at, 1));
+        }
+    }
+    text
+}
+
 /// Sets everything each time, because the cell may have been of another card.
 fn fill(cell: &UITableViewCell, card: Option<&Walled>, mtm: MainThreadMarker) {
     // SAFETY: constants on every iOS.
@@ -251,8 +267,9 @@ fn fill(cell: &UITableViewCell, card: Option<&Walled>, mtm: MainThreadMarker) {
     let content = UIListContentConfiguration::subtitleCellConfiguration(mtm);
     let tile = card.map(|card| &card.tile);
     content.setText(tile.map(|tile| string(&tile.title)).as_deref());
-    let detail = tile.map(Tile::detail).filter(|detail| !detail.is_empty());
-    content.setSecondaryText(detail.as_deref().map(string).as_deref());
+    let detail = tile.map(Tile::detail);
+    let detail = detail.filter(|detail| !detail.text.is_empty()).map(dotted);
+    content.setSecondaryAttributedText(detail.as_deref().map(|text| text as &NSAttributedString));
     text(&content.textProperties(), body, 0, |p| p.text);
     text(&content.secondaryTextProperties(), small, 0, |p| {
         p.text_muted

@@ -40,7 +40,8 @@ pub fn color(role: Role) -> Retained<UIColor> {
     unsafe { UIColor::colorWithDynamicProvider(&provider) }
 }
 
-fn fixed(Color(rgb): Color) -> Retained<UIColor> {
+/// A color that is the same in light and in dark, such as one that a person chose.
+pub fn fixed(Color(rgb): Color) -> Retained<UIColor> {
     let channel = |shift: u32| f64::from((rgb >> shift) & 255) / 255.;
     UIColor::colorWithRed_green_blue_alpha(channel(16), channel(8), channel(0), 1.)
 }

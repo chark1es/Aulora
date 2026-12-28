@@ -21,6 +21,12 @@ The measurements above still decide whether it is enough.
 - **macOS doesn't say whether a connection is metered** without an app that watches the network all the time
   (`NWPathMonitor`). Until then the search index also fills over a phone's hotspot. Low power mode stops it.
 
+## Phones (M6 and M8)
+
+- **Cards can't be dragged on Android.** A long press or the button on a card opens a menu with the same moves, as
+  in 1.x. Dragging needs `ItemTouchHelper`, and with it more Java of our own. On an iPhone a card can be dragged
+  inside its column.
+
 ## Desktop shell (M1)
 
 - **Menus from a right click** are drawn by the app, not by the system. GPUI 0.3

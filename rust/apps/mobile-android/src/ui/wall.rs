@@ -12,7 +12,7 @@ use aulora_screens::{
     board::{Wall as Shown, Walled},
     view::{self, Action, Typed},
 };
-use aulora_tokens::Size;
+use aulora_tokens::{Color, Size};
 use aulora_ui_android::{Base, Host, Screen, widgets::*};
 use jni::{
     Env,
@@ -322,7 +322,7 @@ impl Screen for Wall {
         Ok(row.into())
     }
 
-    fn fill_row(&self, env: &mut Env, _: &Host, row: &View, at: usize) -> Result<()> {
+    fn fill_row(&self, env: &mut Env, host: &Host, row: &View, at: usize) -> Result<()> {
         let Some(card) = self.card(at) else {
             return Ok(());
         };
@@ -331,9 +331,16 @@ impl Screen for Wall {
         let texts = env.cast_local::<ViewGroup>(texts)?;
         put(env, &texts, 0, &card.tile.title)?;
         let detail = card.tile.detail();
-        put(env, &texts, 1, &detail)?;
         let under = texts.get_child_at(env, 1)?;
-        show_if(env, &under, !detail.is_empty())?;
+        show_if(env, &under, !detail.text.is_empty())?;
+        let under = env.cast_local::<TextView>(under)?;
+        let dots = detail.dots.iter().map(|(at, rgb)| Mark {
+            from: *at as jint,
+            to: *at as jint + 1,
+            look: Look::Colored(Color(*rgb), None),
+        });
+        let dots: Vec<Mark<'_>> = dots.collect();
+        set_rich_text(env, &host.style, &under, &detail.text, &dots)?;
         let more = parts.get_child_at(env, 1)?;
         show_if(env, &more, card.more.is_some())?;
         name(env, &more, &format!("Actions for {}", card.tile.title))?;
