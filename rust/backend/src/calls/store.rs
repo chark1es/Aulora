@@ -764,6 +764,7 @@ pub(super) async fn save(ctx: &mut Ctx, call: &mut Row) -> Result<()> {
     .execute(ctx.db())
     .await?;
     ctx.emit(CALLS, "call", json!({"id": call.id}));
+    ctx.guests_look(&call.id);
     remind(ctx, call).await
 }
 

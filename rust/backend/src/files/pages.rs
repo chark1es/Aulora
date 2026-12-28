@@ -200,7 +200,7 @@ impl Desk {
                             continue;
                         }
                         Wake::Access(_) | Wake::Resync => {}
-                        Wake::Stream(_) | Wake::Signal { .. } => continue,
+                        Wake::Stream(_) | Wake::Guests(_) | Wake::Signal { .. } => continue,
                     },
                     Err(RecvError::Closed) => return,
                     // Something was missed.
