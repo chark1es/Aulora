@@ -543,6 +543,15 @@ mod tests {
             })
             .collect()
     }
+    /// The operations that are sent, by ID. Unlike a count, a ping can't pass
+    /// for one of them.
+    fn commands(effects: &[Effect]) -> Vec<String> {
+        let command = |frame: Client| match frame {
+            Client::Command(call) => Some(call.op.to_string()),
+            _ => None,
+        };
+        sent(effects).into_iter().filter_map(command).collect()
+    }
     fn told(effects: &[Effect]) -> Vec<News> {
         effects
             .iter()
@@ -706,7 +715,7 @@ mod tests {
         c.start();
         assert!(sent(&c.command(id("op-1"), "a.b", json!({}), 0)).is_empty());
         c.probed(Some(true), 0);
-        assert_eq!(sent(&c.received(welcome(1), 1)).len(), 1);
+        assert_eq!(commands(&c.received(welcome(1), 1)), ["op-1"]);
     }
 
     #[test]
@@ -728,7 +737,7 @@ mod tests {
             assert_eq!(wake(&out), 700);
             assert!(sent(&c.tick(now + 699)).is_empty());
             now += 700;
-            assert_eq!(sent(&c.tick(now)).len(), 1);
+            assert_eq!(commands(&c.tick(now)), ["op-1"]);
         }
         assert_eq!(told(&c.received(busy(), now)).len(), 1);
     }
@@ -742,7 +751,20 @@ mod tests {
             error: failure(Code::Denied, "no"),
         };
         assert_eq!(told(&c.received(denied, 1)).len(), 1);
-        assert!(sent(&c.tick(60_000)).is_empty());
+        let mut pings = 0;
+        for i in 1..=20 {
+            let now = i * QUIET;
+            for frame in sent(&c.tick(now)) {
+                assert_eq!(frame, Client::Ping, "at {now}");
+                pings += 1;
+            }
+            c.received(Server::Pong, now + 1);
+        }
+        assert!(pings > 0, "the quiet connection was checked");
+        // Nor does a new connection bring it back.
+        c.closed(21 * QUIET);
+        c.nudge(21 * QUIET);
+        assert!(commands(&c.received(welcome(2), 21 * QUIET)).is_empty());
     }
 
     #[test]
@@ -793,7 +815,7 @@ mod tests {
         assert!(told(&c.received(Server::Pong, QUIET + 10)).is_empty());
         assert_eq!(c.link(), Link::Online);
         let asked = 2 * QUIET + 10;
-        assert_eq!(sent(&c.tick(asked)).len(), 1);
+        assert_eq!(sent(&c.tick(asked)), [Client::Ping]);
         let out = c.tick(asked + ANSWER);
         assert_eq!(out[0], Effect::Close);
         assert_eq!(c.link(), Link::Offline);
@@ -807,7 +829,7 @@ mod tests {
         assert_eq!(c.tick(1000 + ANSWER)[0], Effect::Close);
         assert_eq!(c.link(), Link::Offline);
         c.nudge(1000 + ANSWER);
-        assert_eq!(sent(&c.received(welcome(2), 1000 + ANSWER)).len(), 1);
+        assert_eq!(commands(&c.received(welcome(2), 1000 + ANSWER)), ["op-1"]);
     }
 
     #[test]
