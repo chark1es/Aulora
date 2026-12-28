@@ -501,3 +501,69 @@ fn what_went_wrong_can_be_read_copied_and_cleared() {
     phone.press("Clear");
     assert_eq!(status(&mut phone.client), "Nothing went wrong so far.");
 }
+
+/// What the question behind this button or row says, and goes back from it.
+fn asks(phone: &mut Phone, words: &str) -> String {
+    phone.press(words);
+    let text = view(&mut phone.client).shape.text.unwrap();
+    phone.press("Cancel");
+    text
+}
+
+#[test]
+fn whoever_leaves_reads_first_that_something_is_half_written() {
+    const LOST: &str = "Unsent messages will be lost.";
+    let leaves = ["Sign out", "Delete account"];
+    let mut phone = Phone::at_home();
+    for words in leaves {
+        assert!(!asks(&mut phone, words).contains("lost"), "{words}");
+    }
+
+    // They look at it, and then it isn't open any more.
+    let mut phone = Phone::with(vec![message(1, "theo")]);
+    phone.write("Half a thought");
+    phone.act(&Action::OpenAccount(phone.account));
+    assert!(asks(&mut phone, "Sign out").starts_with(LOST));
+    phone.act(&Action::Back);
+    phone.pass(5_000);
+    phone.act(&Action::Back);
+    phone.pass(5_000);
+    phone.act(&Action::OpenAccount(phone.account));
+    assert!(phone.client.shown.is_empty());
+    for words in leaves {
+        assert!(asks(&mut phone, words).starts_with(LOST), "{words}");
+    }
+
+    let mut phone = phone.again();
+    phone.act(&Action::OpenAccount(phone.account));
+    for words in leaves {
+        assert!(asks(&mut phone, words).starts_with(LOST), "{words}");
+    }
+
+    // Without a connection the phone doesn't know its channels, and says no more than it knows.
+    let stores = phone.stores.into_iter();
+    let stores = stores.map(|(account, (store, _))| (account, (store, Hands::default())));
+    let (client, out) = one_account();
+    let mut phone = Phone::before(client, &out, stores.collect());
+    phone.settle(out);
+    phone.act(&Action::OpenAccount(phone.account));
+    for words in leaves {
+        let text = asks(&mut phone, words);
+        assert!(text.starts_with("Whatever you haven’t sent"), "{text}");
+    }
+}
+
+#[test]
+fn whoever_leaves_reads_about_a_profile_that_isnt_saved() {
+    let mut phone = Phone::at_home();
+    phone.open(Own::Profile);
+    phone.answer(ME, me(false));
+    phone.answer(PROFILE, profile("Hello"));
+    phone.type_in(1, "Maps and rope");
+    phone.act(&Action::Back);
+    let text = asks(&mut phone, "Sign out");
+    assert!(
+        text.starts_with("Whatever you haven’t sent or saved"),
+        "{text}"
+    );
+}
