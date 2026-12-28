@@ -42,6 +42,11 @@ proxy_ready
 [ "$(version)" = "$from" ]
 named_by previous
 cp "$site/.env" "$work/env.before"
+# What a page that is open now can still ask for. The service worker names every file. A
+# version from before the web client has none.
+get "$api/sw.js" > "$work/worker"
+grep -o '/assets/[A-Za-z0-9._-]*' "$work/worker" > "$work/files.before" || [ $? = 1 ]
+echo "$(wc -l < "$work/files.before") files of the web client"
 
 step 'people use it'
 python3 -I "$here/owner.py" $api "$(setup_token)" > /dev/null
@@ -74,6 +79,14 @@ everything_is_there() {
   fi
 }
 part 'people find everything as it was' everything_is_there
+
+old_pages_go_on() {
+  local path
+  while read -r path; do
+    [ "$(status "$api$path")" = 200 ] || fail "a page that is still open can't get $path"
+  done < "$work/files.before"
+}
+part 'a page from before the update still gets its files' old_pages_go_on
 
 only_the_version() {
   grep -v '^#' "$work/env.before" | sort > "$work/settings.before"
