@@ -326,6 +326,12 @@ impl SignIn {
                  the address that you open in a browser.",
             );
         }
+        if past.is_older() {
+            page = page.text(aulora_from_1x::OLDER);
+        }
+        for one in past.elsewhere() {
+            page = page.text(one.words());
+        }
         if past.is_unreadable() {
             page = page.text(aulora_from_1x::UNREADABLE);
         }

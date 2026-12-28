@@ -579,8 +579,9 @@ def page(version, base, release, parts, stores):
         *(f"| {system} | {link} |" for system, link in rows),
         "| Browser | Open the address of your workspace |",
         "",
-        "Install it over the old app. Your workspaces stay, and you sign in again. Unsent messages "
-        "don't move, so export them in the old app first.",
+        "Install it over the old app. Your workspaces stay, and you sign in again. **On a computer, "
+        "let the old app update to 1.9.2 first, and open it once.** An older one can't hand over your "
+        "workspaces, or messages that you never sent.",
         "",
         f"This is [Aulora {version}]({release}), which also has the checksums.",
     ]) + "\n"

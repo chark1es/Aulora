@@ -10,6 +10,8 @@ phones use it. [The contract](../../../docs/rust-redesign/client-handoff.md) say
 | `Places::of_this_person()` | Where 1.x keeps its files on a computer. A phone fills in `data` itself |
 | `Past::open(folder, places)` | Reads both files. `folder` is one of the app's own. Call it away from the interface |
 | `workspaces()`, `is_unlisted()` | Where somebody can sign in again, by name. Or that they have to know the address |
+| `elsewhere()` | Workspaces at an address that no server of 2.0 can have, with a path or with `http://`. Say `Elsewhere::words` of each |
+| `is_older()` | 1.x was here before 1.9.2, so what somebody never sent is only in its own store. Say `OLDER` |
 | `arrived(address)` | Somebody is signed in there now, so it isn't offered any more |
 | `work()` | Everything unsent, for someone who isn't signed in. It can only be copied |
 | `work_of(user)` | What this person wrote |
@@ -29,4 +31,5 @@ phones use it. [The contract](../../../docs/rust-redesign/client-handoff.md) say
    another one than that of the workspace.
 
 People who never started 1.9.2 have neither file, and `is_unlisted` says so. What they wrote and never sent is then in the
-old app's web view, which only 1.x can show. If they go back and 1.x gets updated, the list is found at the next start.
+old app's web view, which only 1.x can show. `OLDER` says how they get it: 1.9.2 over 2.0, open it once, and 2.0 again. Both
+files are found at the next start.

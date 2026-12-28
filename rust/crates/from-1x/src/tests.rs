@@ -78,6 +78,38 @@ fn the_workspaces_are_read_once() {
 }
 
 #[test]
+fn no_workspace_is_lost_without_a_word() {
+    let room = Room::new("elsewhere");
+    let address = |address: &str, name: &str| json!({"address": address, "name": name});
+    let mut some = list();
+    some["activeAddress"] = json!("https://a.example.com/two");
+    some["profiles"] = json!([
+        address("https://a.example.com/one", "One"),
+        address("https://a.example.com/two", "Two"),
+        address("https://a.example.com/two", "Twice"),
+        address("https://a.example.com", "Three"),
+        address("http://192.168.1.5:8080", ""),
+        address("http://localhost:8080", "Here")
+    ]);
+    room.leave("profiles.json", some.to_string());
+    let mut past = room.open();
+    assert_eq!(names(&past), ["Three", "Here"]);
+    let words = |past: &Past| -> Vec<String> {
+        let all = past.elsewhere().iter();
+        all.map(Elsewhere::words).collect()
+    };
+    let all = words(&past);
+    assert_eq!(all.len(), 3, "{all:?}");
+    assert!(all[0].starts_with("One was at https://a.example.com/one. The new servers have no"));
+    assert!(all[1].starts_with("Two was at https://a.example.com/two."));
+    assert!(all[2].starts_with("A workspace was at http://192.168.1.5:8080. This app connects"));
+    // The same host is another workspace, and the next start still knows of them.
+    past.arrived("https://a.example.com").unwrap();
+    assert_eq!(words(&room.open()), all);
+    assert!(!past.is_unlisted());
+}
+
+#[test]
 fn unsent_messages_come_back_for_whoever_wrote_them() {
     let room = Room::new("work");
     let mut reply = item("q2", "uncertain", "Tiles");
@@ -167,7 +199,16 @@ fn an_older_app_without_files_is_noticed() {
     assert_eq!(past.work().count(), 0);
     let _ = fs::remove_dir_all(room.0.join("ours"));
     fs::create_dir_all(room.0.join("web")).unwrap();
-    assert!(room.open().is_unlisted());
+    let mut past = room.open();
+    assert!(past.is_unlisted() && past.is_older());
+    // Nobody is told for ever.
+    past.arrived("https://a.example.com").unwrap();
+    assert!(!past.is_older() && !room.open().is_older());
+    let _ = fs::remove_dir_all(room.0.join("ours"));
+    // 1.9.2 has been here since, so whatever was unsent is in its file.
+    room.leave("recovery.json", snapshot(json!([])));
+    assert!(room.open().is_unlisted() && !room.open().is_older());
+    fs::remove_file(room.0.join("theirs/migration/v1/recovery.json")).unwrap();
     // Somebody went back, and 1.x was updated there. Its first list was cut off.
     room.leave("profiles.json", "{");
     assert!(room.open().is_unlisted());

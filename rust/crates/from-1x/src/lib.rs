@@ -23,7 +23,7 @@ use read::Found;
 pub use {
     choices::{Part, Theme},
     places::Places,
-    read::{State, Work, Workspace},
+    read::{Elsewhere, State, Work, Workspace},
 };
 
 const FILE: &str = "from-1x.json";
@@ -32,11 +32,20 @@ const FILE: &str = "from-1x.json";
 pub const UNREADABLE: &str = "The earlier app left unsent messages that this version can’t read. \
     They are still on this device, in the earlier app’s folder.";
 
+/// Say this if [`Past::is_older`].
+pub const OLDER: &str = "It may also have messages that you never sent. This app can’t read them, \
+    and they are still on this computer. To get them, install Aulora 1.9.2 over this app, open it \
+    once, and then install this one again. Aulora 1.9.2 is at \
+    github.com/chark1es/Aulora/releases/tag/v1.9.2.";
+
 /// What our own file says.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Kept {
     /// Those where nobody has signed in here. Read once: what 1.x changes later is its own.
     workspaces: Vec<Workspace>,
+    /// Those that nobody can open here where they were. Read once, too.
+    #[serde(default)]
+    elsewhere: Vec<Elsewhere>,
     /// 1.x was here and left no list, because it was older than 1.9.2.
     unlisted: bool,
     /// The keys of what somebody has taken over, or doesn't want to see any more.
@@ -52,6 +61,8 @@ pub struct Past {
     kept: Kept,
     work: Vec<Work>,
     unreadable: bool,
+    /// The 1.x that was here never wrote its unsent messages down for us.
+    older: bool,
     choices: Choices,
 }
 
@@ -66,6 +77,8 @@ impl Past {
         let theirs = places.data.as_ref().map(|data| data.join("migration/v1"));
         let work = theirs.as_deref().map_or(Found::Nothing, read::work);
         let unreadable = work == Found::Unreadable;
+        let was_here = places.web.as_ref().is_some_and(|web| web.is_dir());
+        let older = was_here && work == Found::Nothing;
         let mut past = Self {
             file,
             kept: Kept::default(),
@@ -75,6 +88,7 @@ impl Past {
                 vec![]
             },
             unreadable,
+            older,
             choices: theirs.as_deref().map(choices::choices).unwrap_or_default(),
         };
         let known = fs::read(&past.file).ok();
@@ -89,7 +103,8 @@ impl Past {
         let list = theirs.as_deref().map_or(Found::Nothing, read::workspaces);
         let found = match list {
             Found::Here(workspaces) => {
-                past.kept.workspaces = workspaces;
+                past.kept.workspaces = workspaces.open;
+                past.kept.elsewhere = workspaces.elsewhere;
                 past.kept.unlisted = false;
                 true
             }
@@ -98,7 +113,6 @@ impl Past {
                 false
             }
             Found::Nothing => {
-                let was_here = places.web.as_ref().is_some_and(|web| web.is_dir());
                 past.kept.unlisted |= was_here || past.unreadable || !past.work.is_empty();
                 false
             }
@@ -114,9 +128,20 @@ impl Past {
         &self.kept.workspaces
     }
 
+    /// Those that nobody can open here where they were. Say [`Elsewhere::words`] of each.
+    pub fn elsewhere(&self) -> &[Elsewhere] {
+        &self.kept.elsewhere
+    }
+
     /// Somebody had workspaces, and nobody knows which.
     pub fn is_unlisted(&self) -> bool {
         self.kept.unlisted
+    }
+
+    /// 1.x was here before 1.9.2, and nobody has signed in since. What somebody never sent is
+    /// then only in its own store, which only 1.x can read. Say [`OLDER`].
+    pub fn is_older(&self) -> bool {
+        self.older && self.kept.unlisted
     }
 
     /// Say [`UNREADABLE`].

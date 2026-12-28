@@ -34,7 +34,8 @@ nobody can write (steps 5 to 9).
   browser it is enough to reload. Don't send links before: the new app can't open your server until step 8. Tell
   people beforehand:
   - **Update the app now, to 1.9.2 or newer.** Older ones need two steps after the move.
-  - **Send what is unsent.** Drafts and waiting messages don't move. The app can export them.
+  - **Send what is unsent.** Drafts and waiting messages don't move to the server. 1.9.2 can export them and hands them
+    over to the new app. An older one can do neither.
   - **Whoever has a workspace on another 1.x server** opens that one in a browser until it has moved too. The new app
     can't.
   - **Know your password.** Everybody signs in again after the move.

@@ -409,6 +409,8 @@ class Files(unittest.TestCase):
             self.assertTrue(entry["url"].startswith(base) and entry["signature"])
             self.assertTrue((out / entry["url"].removeprefix(base)).is_file())
         page = (out / "aulora-apps.md").read_text()
+        # Whoever skips it finds neither their workspaces nor their unsent messages.
+        self.assertIn("update to 1.9.2 first, and open it once", page)
         for name in re.findall(re.escape(base) + r"([^)]+)", page):
             self.assertTrue((out / name).is_file(), name)
         self.assertEqual(page.count(base), 5)
