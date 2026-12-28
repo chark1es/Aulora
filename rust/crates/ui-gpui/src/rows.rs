@@ -414,6 +414,26 @@ impl ListState {
         ))
     }
 
+    /// The rows that someone sees at least a part of, since the last layout. Also while the
+    /// list follows its end, when no row is the top one and [`Self::bounds_for_item`] knows
+    /// of none.
+    pub fn in_view(&self) -> Range<usize> {
+        let state = self.0.borrow();
+        if state.bounds.is_none() {
+            return 0..0;
+        }
+        let from = match state.anchor {
+            Some(anchor) => state.scroll_top(anchor.position),
+            None => state.most(),
+        };
+        let mut cursor = state.items.cursor::<Summary>(());
+        cursor.seek(&Height(from), Bias::Right);
+        let first = cursor.start().count;
+        cursor.seek(&Height(from + state.view_height()), Bias::Left);
+        let last = cursor.start().count;
+        first..(last + 1).min(state.items.summary().count).max(first)
+    }
+
     /// How far the content could scroll by the heights known so far.
     pub fn max_offset_for_scrollbar(&self) -> Point<Pixels> {
         point(px(0.), px(self.0.borrow().most() as f32))
