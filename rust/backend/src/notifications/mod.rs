@@ -16,6 +16,7 @@ mod wakes;
 
 pub(crate) use for_you::{Entry, add as wait_for};
 pub(crate) use hush::read;
+pub(crate) use preferences::left;
 pub(crate) use room::Room;
 #[allow(unused_imports)] // For the board and connected accounts.
 pub(crate) use spread::{Audience, Notice, notify, told_since, withdraw};

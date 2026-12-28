@@ -19,6 +19,7 @@ Who may do what in the workspace. The rules are those of 1.x
 | `effective(db, user, scope, now)` | Someone's rights and what decided each of them. It doesn't check who asks. |
 | `audit(ctx, action, target, metadata)` | The log. Never put content, codes or keys in it. |
 | `enter(db, user, scope, now)`, or `look` in a query | What needs no permission, only that they see the place. `participates` also refuses a timeout. |
+| `join_to_hear(ctx, user, channel)` | Someone wants to hear everything of a channel, so they join it. |
 | `browse(view)` | A list that every member may read. |
 | `change(db)` | A command that changes policy. Call it first, then `allowed`. |
 | `settings(db)` | The workspace's switches and limits. |

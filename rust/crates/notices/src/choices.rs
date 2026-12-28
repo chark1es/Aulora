@@ -69,6 +69,50 @@ pub enum Same<T> {
     Mixed,
 }
 
+/// What happens beside the choice to hear everything of a place. Nobody hears of a channel's
+/// messages without being in it, so the server joins it with that.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Joins {
+    /// They are in it already, or there is nothing to join.
+    Nothing,
+    Channel,
+    /// Those of a category that they aren't in yet.
+    Channels,
+    /// They can't join now, and the server refuses the choice. Don't offer it.
+    Refused,
+}
+
+impl Joins {
+    fn of(lists: &dyn Roster, scope: &Scope, now: i64) -> Self {
+        let mut places = places(lists, scope).into_iter().flatten();
+        if !places.any(|channel| is_outside(lists, &channel)) {
+            return Self::Nothing;
+        }
+        let timeout = lists.me().and_then(|me| me.timeout_until);
+        match scope {
+            _ if timeout.is_some_and(|until| until > now) => Self::Refused,
+            Scope::Category(_) => Self::Channels,
+            _ => Self::Channel,
+        }
+    }
+
+    /// Say this beside the choice, before anyone makes it.
+    pub fn words(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Nothing => return None,
+            Self::Channel => "All messages: You join this channel with it.",
+            Self::Channels => "All messages: You join its channels with it.",
+            Self::Refused => "All messages: You have to join for that, and in a timeout you can’t.",
+        })
+    }
+}
+
+/// Whether they see this channel and aren't in it.
+fn is_outside(lists: &dyn Roster, channel: &Id) -> bool {
+    let own = lists.channel(channel);
+    own.is_some_and(|own| !own.joined && !own.kind.is_direct())
+}
+
 /// One row of the settings.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Chosen {
@@ -77,6 +121,8 @@ pub struct Chosen {
     pub no_broadcasts: Same<Option<bool>>,
     /// What comes of it together with the workspace.
     pub effective: Same<Effective>,
+    /// What else happens with everything of it.
+    pub joins: Joins,
     /// The server hasn't confirmed all of it yet. While offline this can take long.
     pub saving: bool,
 }
@@ -259,6 +305,7 @@ impl Choices {
                         mute: Same::Yes(own.mute),
                         no_broadcasts: Same::Yes(own.no_broadcasts),
                         effective: Same::Yes(effective),
+                        joins: Joins::of(lists, scope, now),
                         saving,
                     });
                 }
@@ -314,7 +361,8 @@ fn places(lists: &dyn Roster, scope: &Scope) -> Vec<Option<Id>> {
     }
 }
 
-/// The changes that an edit needs. Places that have it already are left out.
+/// The changes that an edit needs. Places that have it already are left out, unless they still
+/// have to be joined for it.
 pub(crate) fn split(choices: &Choices, lists: &dyn Roster, edit: &Edit) -> Vec<One> {
     let held = choices.current();
     let own = |place: &Option<Id>| match place {
@@ -324,7 +372,11 @@ pub(crate) fn split(choices: &Choices, lists: &dyn Roster, edit: &Edit) -> Vec<O
     match edit {
         Edit::Level(scope, level) => places(lists, scope)
             .into_iter()
-            .filter(|place| own(place).level != *level)
+            .filter(|place| {
+                let outside = |channel: &Id| is_outside(lists, channel);
+                own(place).level != *level
+                    || *level == Some(Level::All) && place.as_ref().is_some_and(outside)
+            })
             .map(|place| One::Level(place, *level))
             .collect(),
         Edit::Mute(scope, mute) => places(lists, scope)

@@ -851,6 +851,7 @@ requests! { Command:
         target: Target,
     }
 
+    /// Whoever makes a channel is in it.
     CreateChannel("access.create_channel") -> Id {
         kind: ChannelKind,
         name: String,

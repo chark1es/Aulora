@@ -6,7 +6,7 @@ use aulora_api::{
     notifications::{Dnd, Level, Mute},
     people::Choice,
 };
-use aulora_client_notices::{Chosen, Content, Cue, Edit, Same, Scope, Sounds};
+use aulora_client_notices::{Chosen, Content, Cue, Edit, Joins, Same, Scope, Sounds};
 use aulora_feature::{HostAccount as _, numbered};
 use aulora_ui_gpui::{
     Field,
@@ -164,6 +164,8 @@ type Act = Box<dyn Fn(&mut Settings, &mut Context<Settings>)>;
 struct Answer {
     name: SharedString,
     on: bool,
+    /// Without it, the answer is there and can't be given now. Say why beside it.
+    offered: bool,
     act: Act,
 }
 
@@ -175,6 +177,7 @@ fn answer(
     Answer {
         name: name.into(),
         on,
+        offered: true,
         act: Box::new(act),
     }
 }
@@ -287,13 +290,15 @@ impl Settings {
                 own,
                 format!("{mark}{}", one.name),
                 Look::Other,
-                true,
+                one.offered,
             )
             .role(Role::RadioButton)
             .aria_label(one.name)
             .aria_toggled(one.on.into())
             .when(one.on, |x| x.border_color(kit::color(colors.control)))
-            .on_click(cx.listener(move |this, _, _, cx| act(this, cx)))
+            .when(one.offered, |x| {
+                x.on_click(cx.listener(move |this, _, _, cx| act(this, cx)))
+            })
         });
         let answers: Vec<_> = answers.collect();
         div()
@@ -523,9 +528,13 @@ impl Settings {
                 Same::Mixed => false,
             };
             let scope = scope.clone();
-            answer(level_name(level, whole), on, move |this, cx| {
-                this.choose(&Edit::Level(scope.clone(), level), cx);
-            })
+            let refused = level == Some(Level::All) && chosen.joins == Joins::Refused;
+            Answer {
+                offered: !refused,
+                ..answer(level_name(level, whole), on, move |this, cx| {
+                    this.choose(&Edit::Level(scope.clone(), level), cx);
+                })
+            }
         });
         let levels = self.answers(&format!("{id}.level"), "Notify about", levels.collect(), cx);
         let muted = match chosen.mute {
@@ -594,6 +603,10 @@ impl Settings {
                 x.child(kit::note(colors, own, "Its channels differ now."))
             })
             .child(levels)
+            .children(chosen.joins.words().map(|words| {
+                let own = self.id(&format!("{id}.joins"));
+                kit::note(colors, own, words)
+            }))
             .child(kit::note(colors, self.id(&format!("{id}.meant")), MEANT_IS))
             .child(mutes)
             .children(until.map(|words| kit::note(colors, self.id(&format!("{id}.until")), words)))

@@ -263,6 +263,8 @@ pub(crate) struct One {
     pub(crate) listed: bool,
     /// The numbers that the app has drawn.
     drawn: Total,
+    /// See [`outside`].
+    outside: (usize, Option<i64>),
     /// What the account knew at the last look.
     known: u64,
     /// When the server was last heard.
@@ -359,6 +361,7 @@ impl One {
             marks: BTreeSet::new(),
             listed: false,
             drawn: Total::default(),
+            outside: (0, None),
             known: 0,
             heard: None,
         };
@@ -734,6 +737,10 @@ impl One {
         let waiting = waiting.unwrap_or_default();
         cx.step.changed |= self.listed || waiting != self.drawn;
         self.drawn = waiting;
+        // What a choice does beside itself depends on this.
+        let outside = account.map(outside).unwrap_or_default();
+        cx.step.changed |= outside != self.outside;
+        self.outside = outside;
         self.known = account.map_or(0, known);
     }
 
@@ -1394,12 +1401,19 @@ fn known(account: &dyn Known) -> u64 {
     (account.is_online(), lists.renamed(), lists.me().is_some()).hash(&mut mark);
     (lists.standing() == Standing::Member).hash(&mut mark);
     for channel in lists.channels() {
-        channel.id.hash(&mut mark);
+        (&channel.id, channel.joined).hash(&mut mark);
         if let Some(one) = account.unread(&channel.id) {
             (one.read, one.unread, one.mentions, one.threads, one.last_at).hash(&mut mark);
         }
     }
     mark.finish()
+}
+
+/// How many channels this person sees without being in them, and until when they can't join any.
+fn outside(account: &dyn Known) -> (usize, Option<i64>) {
+    let lists = account.lists();
+    let outside = lists.channels().filter(|channel| !channel.joined).count();
+    (outside, lists.me().and_then(|me| me.timeout_until))
 }
 
 pub(crate) fn is_nameless(account: &dyn Known, who: &Id) -> bool {
