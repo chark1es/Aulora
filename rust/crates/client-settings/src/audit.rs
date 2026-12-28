@@ -165,11 +165,11 @@ fn text(key: &str, value: &Value, speaker: &impl Speaker) -> String {
         "role" => named(Kind::Role),
         "channel" => named(Kind::Channel),
         "category" => named(Kind::Category),
-        "expiresAt" | "until" => Some(
-            value
-                .as_i64()
-                .map_or_else(|| "for good".to_owned(), |at| speaker.time(at)),
-        ),
+        "expiresAt" | "until" => Some(value.as_i64().map_or_else(
+            // A ban without an end, and a timeout that somebody has ended.
+            || if key == "until" { "now" } else { "for good" }.to_owned(),
+            |at| speaker.time(at),
+        )),
         "permissions" | "grants" => value.as_str().and_then(parse_rights).map(list),
         "addon" => Addon::deserialize(value).ok().map(|one| addon(one).into()),
         "auditDays" if value.as_i64() == Some(0) => Some("for ever".into()),
@@ -256,6 +256,8 @@ mod tests {
             json!({"reason": null, "expiresAt": null}),
         );
         assert_eq!(lines, ["Until: for good", "Reason: nothing"]);
+        let (_, lines) = said("member.timeout", None, json!({"until": null}));
+        assert_eq!(lines, ["Until: now"]);
         let (_, lines) = said("member.role.add", Some("theo"), json!({"role": "r1"}));
         assert_eq!(lines, ["Role: Scouts"]);
         // Somebody who is gone, and something that has no name.
