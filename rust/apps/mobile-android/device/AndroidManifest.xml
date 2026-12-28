@@ -10,16 +10,11 @@
     <application
         android:extractNativeLibs="false"
         android:label="Aulora device tests">
-        <!-- For comparison with the app when it is reopened. The first does nothing, and
-             the second has one plain text field. -->
+        <!-- Leaks on purpose, away from the tests. -->
         <activity
-            android:name="android.app.Activity"
+            android:name=".LeakyActivity"
             android:exported="true"
-            android:process=":blank" />
-        <activity
-            android:name=".FieldActivity"
-            android:exported="true"
-            android:process=":field" />
+            android:process=":leaky" />
         <service
             android:name=".ScriptedKeyboard"
             android:exported="true"

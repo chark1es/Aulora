@@ -1,4 +1,5 @@
-//! Opens the app 100 times in one process, and counts what is left.
+//! Opens the app 100 times in one process, and counts what is left. The README says
+//! why it counts the way it does.
 
 use std::{collections::BTreeMap, fmt::Write};
 
@@ -8,113 +9,81 @@ use crate::{
     phone::{APP, Outcome, Phone},
 };
 
-const HALF: u64 = 50;
-/// One reference leaked each time would be 100. Android's own few come and go.
+/// Loads what Android and the app load only once.
+const WARM_UP: u64 = 50;
+const TIMES: u64 = 100;
+/// Android's own few come and go. One reference leaked each time would be 100.
 const MOST: u64 = 10;
 
-/// Two activities to compare with, each in a process of its own. Android's own does
-/// nothing at all. The other has one plain text field, set up like the app's.
-const CONTROLS: [(&str, &str, &str); 2] = [
-    (
-        "blank",
-        "dev.spwnd.aulora.rustspike.device/android.app.Activity",
-        "dev.spwnd.aulora.rustspike.device:blank",
-    ),
-    (
-        "text field",
-        "dev.spwnd.aulora.rustspike.device/.FieldActivity",
-        "dev.spwnd.aulora.rustspike.device:field",
-    ),
-];
+/// The JNI global references that a process holds, by the class of what they refer to.
+type Held = BTreeMap<String, u64>;
 
-/// The global references that the VM holds for one process.
-struct Held {
-    /// The VM's own count.
-    total: u64,
-    classes: BTreeMap<String, u64>,
-}
-
-/// Has every process collect its garbage. An object that an activity shared stays
-/// referenced here until the process that it was shared with has done so.
-fn collect(phone: &Phone) -> Outcome {
-    phone.shell("su 0 sh /data/local/tmp/settle.sh")?;
-    Ok(())
-}
-
-/// Counts after a collection in this process alone.
+/// Counts them once every process has collected its garbage. An object that an
+/// activity shared stays referenced until the process it was shared with does so.
 fn held(phone: &Phone, process: &str) -> Outcome<Held> {
     const DUMP: &str = "/data/local/tmp/aulora.hprof";
+    phone.shell("su 0 sh /data/local/tmp/settle.sh")?;
     let pid = phone.pid(process)?;
     let pid = pid.ok_or_else(|| format!("{process} isn’t running"))?;
-    let answer = phone.shell(&format!("su 0 sh /data/local/tmp/globals.sh {pid}"))?;
-    let total = answer
-        .split_once("globals=")
-        .and_then(|(_, rest)| rest.split(' ').next()?.trim().parse().ok())
-        .ok_or_else(|| format!("no count of global references in: {answer}"))?;
     let answer = phone.shell(&format!("am dumpheap -g {pid} {DUMP}"))?;
     let dump = phone.shell_bytes(&format!("cat {DUMP}"))?;
     phone.shell(&format!("rm -f {DUMP}"))?;
-    let classes = heap::global_references(&dump).ok_or_else(|| {
+    let held = heap::global_references(&dump).ok_or_else(|| {
         format!(
             "unreadable heap dump of {} bytes. Android said: {answer}",
             dump.len()
         )
     })?;
-    Ok(Held { total, classes })
+    // Every class that Rust uses is one, so none at all means that they were missed.
+    ensure!(!held.is_empty(), "the heap dump lists no global reference");
+    Ok(held)
 }
 
-/// Before, halfway and after opening it 100 times, and after everyone else has
-/// collected too. The first two are also from after such a collection, so the last
-/// is the one to compare with the first.
-type Trial = [Held; 4];
+fn count(held: &Held, class: &str) -> u64 {
+    held.get(class).copied().unwrap_or(0)
+}
 
-/// Every class whose count changed, the most grown first.
-fn changes(all: &Trial) -> String {
-    let count = |held: &Held, class: &str| held.classes.get(class).copied().unwrap_or(0);
-    let mut rows: Vec<_> = all
-        .iter()
-        .flat_map(|held| held.classes.keys())
-        .map(|class| (class, all.each_ref().map(|held| count(held, class))))
-        .filter(|(_, counts)| counts.iter().any(|count| *count != counts[0]))
-        .collect();
-    rows.sort_by_key(|(class, [first, _, _, last])| {
-        (first.cast_signed() - last.cast_signed(), *class)
-    });
-    rows.dedup();
-    let mut out = all.each_ref().map(|held| held.total.to_string()).join("/");
-    for (class, counts) in &rows {
-        let _ = write!(out, "; {class} {}", counts.map(|n| n.to_string()).join("/"));
+/// The totals, and every class whose count changed.
+fn compare(before: &Held, after: &Held) -> String {
+    let total = |held: &Held| held.values().sum::<u64>();
+    let mut out = format!("{} → {}", total(before), total(after));
+    let mut classes: Vec<_> = before.keys().chain(after.keys()).collect();
+    classes.sort();
+    classes.dedup();
+    for class in classes {
+        let (from, to) = (count(before, class), count(after, class));
+        if from != to {
+            let _ = write!(out, "; {class} {from} → {to}");
+        }
     }
     out
 }
 
-fn trial(
+/// Whether opening an activity `times` times leaves something behind. Counts after a
+/// warm-up and again at the end, and gives both counts with the verdict.
+fn leaks(
     phone: &Phone,
     process: &str,
+    (warm_up, times): (u64, u64),
     open: impl Fn(u64) -> Outcome,
     rest: impl Fn() -> Outcome,
-) -> Outcome<Trial> {
-    // Classes load once, and each keeps a reference.
-    for turn in 0..8 {
-        open(turn)?;
-    }
-    rest()?;
-    collect(phone)?;
-    let before = held(phone, process)?;
-    let half = |start: u64| -> Outcome {
-        for turn in start..start + HALF {
+) -> Outcome<(bool, Held, Held)> {
+    let open_all = |turns: u64| -> Outcome {
+        for turn in 0..turns {
             open(turn).map_err(|error| format!("time {turn}: {error}"))?;
         }
         rest()
     };
-    half(0)?;
-    collect(phone)?;
-    let halfway = held(phone, process)?;
-    half(HALF)?;
-    let uncollected = held(phone, process)?;
-    collect(phone)?;
+    open_all(warm_up)?;
+    let before = held(phone, process)?;
+    open_all(times)?;
     let after = held(phone, process)?;
-    Ok([before, halfway, uncollected, after])
+    let grew = after.values().sum::<u64>() >= before.values().sum::<u64>() + MOST;
+    // The app's own classes have no excuse at all.
+    let own = after
+        .iter()
+        .any(|(class, &now)| class.starts_with(APP) && now > count(&before, class));
+    Ok((grew || own, before, after))
 }
 
 fn cycle(phone: &Phone, turn: u64) -> Outcome {
@@ -146,22 +115,30 @@ pub fn hundred(phone: &Phone) -> Outcome {
     phone.use_scripted_keyboard()?;
     phone.fresh("")?;
     let pid = phone.pid(APP)?.ok_or("the app isn’t running")?;
-    let before = phone.counter("sessions")?;
-    let app = trial(phone, APP, |turn| cycle(phone, turn), || phone.reopen(""))?;
+    let sessions = phone.counter("sessions")?;
+    let (leaks, before, after) = leaks(
+        phone,
+        APP,
+        (WARM_UP, TIMES),
+        |turn| cycle(phone, turn),
+        || phone.reopen(""),
+    )?;
+    let changes = compare(&before, &after);
+    phone.note(&format!("reopened {TIMES} times, references {changes}"))?;
 
     ensure!(phone.pid(APP)? == Some(pid), "the process ended on the way");
-    let after = phone.counters()?;
-    // Eight to warm up, and one more before each count.
-    let opened = after["sessions"] - before;
-    ensure!(opened == 2 * HALF + 8 + 3, "it opened {opened} times");
+    let counters = phone.counters()?;
+    // And once more before each count.
+    let opened = counters["sessions"] - sessions;
+    ensure!(opened == WARM_UP + TIMES + 2, "it opened {opened} times");
     ensure!(
-        after["live"] == 1 && after["screens"] == 1,
-        "sessions or screens are left: {after:?}"
+        counters["live"] == 1 && counters["screens"] == 1,
+        "sessions or screens are left: {counters:?}"
     );
     ensure!(
-        after["late"] == 0,
+        counters["late"] == 0,
         "{} callbacks came after their screen ended",
-        after["late"]
+        counters["late"]
     );
     // An activity can take a second collection to go.
     let mut left = 0;
@@ -170,33 +147,28 @@ pub fn hundred(phone: &Phone) -> Outcome {
         Ok((left == 1).then_some(()))
     });
     gone.map_err(|_| format!("{left} activities are still in memory"))?;
+    ensure!(!leaks, "global references grew: {changes}");
+    Ok(())
+}
 
-    // Four counts for each: at 0, 50 and 100 times, and again at 100 once everyone
-    // has collected.
-    let ours = changes(&app);
-    phone.note(&format!("reopened, app: {ours}"))?;
-    let mut controls = String::new();
-    for (name, component, process) in CONTROLS {
-        let open = |_: u64| -> Outcome {
-            phone.shell(&format!("am start -W -f 0x10008000 -n {component}"))?;
-            Ok(())
-        };
-        let found = changes(&trial(phone, process, open, || Ok(()))?);
-        phone.note(&format!("reopened, {name}: {found}"))?;
-        let _ = write!(controls, " With only a {name}: {found}.");
-    }
-    let [first, _, _, last] = &app;
+/// The same count, of an activity in the tests' own APK that keeps one reference each
+/// time it opens. If this went unnoticed, the check above would mean nothing.
+pub fn notices(phone: &Phone) -> Outcome {
+    const LEAKY: &str = "dev.spwnd.aulora.rustspike.device.LeakyActivity";
+    const PROCESS: &str = "dev.spwnd.aulora.rustspike.device:leaky";
+    const KEPT: u64 = 20;
+    let open = |_: u64| -> Outcome {
+        let component = "dev.spwnd.aulora.rustspike.device/.LeakyActivity";
+        phone.shell(&format!("am start -W -f 0x10008000 -n {component}"))?;
+        Ok(())
+    };
+    let (leaks, before, after) = leaks(phone, PROCESS, (5, KEPT), open, || Ok(()))?;
+    let changes = compare(&before, &after);
+    phone.note(&format!("kept {KEPT} on purpose, references {changes}"))?;
+    let found = count(&after, LEAKY) - count(&before, LEAKY);
     ensure!(
-        last.total < first.total + MOST,
-        "global references grew: {ours}.{controls}"
+        leaks && found == KEPT,
+        "it kept {KEPT} references, and {found} were found: {changes}"
     );
-    // The app's own classes have no excuse at all.
-    for (class, count) in &last.classes {
-        let start = first.classes.get(class).copied().unwrap_or(0);
-        ensure!(
-            !class.starts_with(APP) || *count <= start,
-            "{class} went from {start} to {count}: {ours}"
-        );
-    }
     Ok(())
 }

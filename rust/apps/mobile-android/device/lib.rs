@@ -2,7 +2,7 @@
 //!
 //! They see the app as a screen reader does, through accessibility nodes, and type
 //! as a keyboard does, through Android's input connection. Nothing in the app is
-//! built differently for them. `device.sh` runs them.
+//! built differently for them. `run.sh` runs them.
 #![cfg(target_os = "android")]
 
 mod android;

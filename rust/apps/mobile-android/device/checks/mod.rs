@@ -80,6 +80,10 @@ const CHECKS: &[(&str, Check)] = &[
     ),
     ("audio: another app can take over", audio::taken_over),
     (
+        "reopen: one reference kept each time is noticed",
+        reopen::notices,
+    ),
+    (
         "reopen: 100 times without a leak or a late callback",
         reopen::hundred,
     ),

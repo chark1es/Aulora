@@ -3,13 +3,13 @@
 use super::ensure;
 use crate::phone::{ACTION_CLICK, ACTION_LONG_CLICK, ACTION_SET_TEXT, Node, Outcome, Phone};
 
-const BUTTON: &str = "android.widget.Button";
+pub const BUTTON: &str = "android.widget.Button";
 const FIELD: &str = "android.widget.EditText";
 /// Android's minimum touch target, in dp.
 const TARGET: f32 = 48.;
 
 /// Checks every control on the screen, which must include `expected`.
-fn audit(phone: &Phone, screen: &str, expected: &[(&str, &str)]) -> Outcome {
+pub fn audit(phone: &Phone, screen: &str, expected: &[(&str, &str)]) -> Outcome {
     for (label, _) in expected {
         phone.find_start(label)?;
     }

@@ -34,14 +34,14 @@ const STUBS: &[Stub] = &[
         module: "tests",
         ..LISTENER
     },
-    // A plain text field in a process of its own, to compare the app with.
+    // Leaks on purpose, so that the check for leaks can show that it finds one.
     Stub {
-        class: "FieldActivity",
+        class: "LeakyActivity",
         parent: Type("android.app.Activity", "Activity"),
         interface: false,
         system: true,
         methods: &[step("onCreate", &[pass(BUNDLE, "state")])],
-        module: "field",
+        module: "leaky",
         ..LISTENER
     },
     // A keyboard that types what the tests say, through Android's own input

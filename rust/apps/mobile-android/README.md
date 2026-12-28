@@ -38,7 +38,65 @@ It installs as `dev.spwnd.aulora.rustspike`, next to the released app.
 
 ## Decision note
 
-DECISION_NOTE
+**Rust with generated JNI can carry the Android app.** The device checks below show every
+M7 criterion that an emulator can show, on the signed and shrunk release APK that CI
+builds. No criterion needs the fallback. The milestone still needs two phones, for what is
+[listed below](#what-the-two-phones-still-have-to-show).
+
+CI runs the checks on an emulator with Android 16 whenever this code changes. They drive
+the app from an APK of their own, in another process, so nothing in the app is built
+differently for them.
+
+| Criterion | Evidence |
+| --- | --- |
+| Generated JNI for the activity, adapter, service and listeners | One table for each APK in [bridge-generator](../../crates/bridge-generator/src). CI writes the code again and compares it with `generated` |
+| Signed, shrunk release build | [check-apk.sh](check-apk.sh): valid signature, one signer, not debuggable, aligned for 16 KB pages, every class that Rust names still there, unused ones gone. Every keep rule of ours comes from the generator |
+| RecyclerView timeline | [timeline](device/checks/timeline.rs): 10,000 messages of mixed height in a few recycled rows. Older ones arrive above without moving the page. Keyboard focus comes back to a row that was recycled |
+| Text composition and keyboard | [typing](device/checks/typing.rs): a scripted keyboard composes through Android's input connection. Japanese, emoji and right-to-left text are sent exactly once. The message field stays above the keyboard, even one that claims the whole screen |
+| Accessibility | [accessibility](device/checks/accessibility.rs): every control on every screen has a name, role, state and action and is at least 48 dp, in portrait, in landscape and at the largest text size |
+| Lifecycle | [lifecycle](device/checks/lifecycle.rs): rotation, process death, themes, and Back previewed, cancelled and finished |
+| Foreground audio | [audio](device/checks/audio.rs): both permissions refused and granted, pausing for another app, losing the audio to one, switching the output, and stopping from the notification |
+| 100 reopens | [reopen](device/checks/reopen.rs): one activity left, no late callback, and fewer than 10 more global references. A deliberate leak is noticed |
+| Room for M8 | One module for each screen, over models without Android types that run in host tests |
+
+### What the two phones still have to show
+
+Use a Pixel 8 and a second phone from another maker, if possible with Android 13. That is
+the oldest version the app supports, and CI only runs Android 16.
+
+- TalkBack, by ear: reading order, announcements and its gestures.
+- Real keyboards, such as Gboard in Japanese and a floating or one-handed one.
+- Real sound. The emulator's microphone never heard the test tone, so CI only shows that
+  samples flow both ways. Also the earpiece, a headset and Bluetooth, plugged in and removed
+  while audio is on, and a phone call that comes in.
+- How smooth scrolling and Back feel. CI doesn't measure frame times.
+- The four lists of checks by hand below.
+
+### What the reopen check counts
+
+It opens the app 50 times to warm up, counts, opens it 100 more times, and counts again.
+The second count may be at most 9 higher, over all classes. Before each count, every process
+on the device collects its garbage, because Android's own processes hold on to objects that
+an activity shared with them until they do.
+
+An earlier version failed, and it was measuring the wrong thing. It read `globals=` from the
+VM's stack dump. That is the size of the VM's table and
+[includes empty places](https://android.googlesource.com/platform/art/+/refs/heads/android16-release/runtime/indirect_reference_table.h),
+so it shows the most references there ever were at once, not how many there are. A heap dump
+lists each one that exists. This run had both, at 0, 50 and 100 opens, and again at 100
+after everyone had collected:
+
+| Activity | Size of the table | Live references that changed in the end |
+| --- | --- | --- |
+| The app | 653, 698, 692, 687 | `ViewRootImpl$W` 3 to 8 |
+| A blank activity | 441, 612, 612, 611 | `ViewRootImpl$W` 3 to 9 |
+| One plain text field | 499, 790, 808, 793 | `ViewRootImpl$W` 3 to 7 |
+
+`ViewRootImpl$W` is Android's own link between a window and the system, and the blank
+activity keeps as many. The limit is the same as before. What changed is that the check
+counts references instead of the table's size, and starts after the warm-up. To show that it
+still finds a leak, the tests open an activity that keeps one reference each time, and the
+same count has to find all 20.
 
 ## Run it
 
@@ -74,8 +132,8 @@ out=target/android-spike/arm64-v8a
 apps/mobile-android/device/run.sh $out/aulora-spike.apk $out/device-tests.apk target/device
 ```
 
-The 100 reopens need root to collect garbage in Android's own processes and to read the
-VM's count of global references, so that one check fails on an ordinary phone.
+The two reopen checks need root to collect garbage in Android's own processes, so they fail
+on an ordinary phone.
 
 ## How it works
 

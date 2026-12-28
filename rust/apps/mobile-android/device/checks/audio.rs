@@ -2,7 +2,10 @@
 
 use std::{thread::sleep, time::Duration};
 
-use super::ensure;
+use super::{
+    accessibility::{BUTTON, audit},
+    ensure,
+};
 use crate::phone::{APP, Outcome, Phone};
 
 /// What the `audio` counter says. See `voice::report`.
@@ -77,6 +80,9 @@ pub fn runs(phone: &Phone) -> Outcome {
     phone.find("Recording, and playing a test tone")?;
     moves(phone)?;
     ensure!(in_foreground(phone)?, "the service isn’t in the foreground");
+
+    let controls = [("Back", BUTTON), ("Stop", BUTTON), ("Audio output", BUTTON)];
+    audit(phone, "running audio", &controls)?;
 
     // Another app takes the audio for a moment, and gives it back.
     let other = phone.take_audio(AUDIOFOCUS_GAIN_TRANSIENT)?;

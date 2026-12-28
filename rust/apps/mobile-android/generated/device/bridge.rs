@@ -22,7 +22,7 @@ jni::bind_java_type! {
 }
 
 jni::bind_java_type! {
-    pub FieldActivity => "dev.spwnd.aulora.rustspike.device.FieldActivity",
+    pub LeakyActivity => "dev.spwnd.aulora.rustspike.device.LeakyActivity",
     type_map = {
         Bundle => "android.os.Bundle",
         Activity => "android.app.Activity",
@@ -30,9 +30,9 @@ jni::bind_java_type! {
     is_instance_of = { Activity },
     native_methods {
         static extern fn on_create {
-            sig = (session: jlong, owner: FieldActivity, state: Bundle),
+            sig = (session: jlong, owner: LeakyActivity, state: Bundle),
             name = "nativeOnCreate",
-            fn = callbacks::field::on_create,
+            fn = callbacks::leaky::on_create,
         },
     },
 }
