@@ -874,32 +874,48 @@ fn a_note_that_is_not_here_says_so_and_old_ones_say_how_old() {
     assert!(phone.labels().is_empty());
 }
 
-/// What a phone does with every letter, on the largest library: run it with `--release`,
-/// `--ignored` and `--nocapture`. The app's own field and list come on top of that.
+/// Prints how long each letter takes on the largest library, in microseconds: what the app's
+/// main thread does here, without its own field and list, and without the store, which has a
+/// thread of its own. The workflow "Rust typing times" reads that and says what is too much.
 #[test]
-#[ignore = "it only measures"]
+#[ignore = "a measurement"]
 fn how_long_a_key_takes() {
-    let words = "Bring **maps**, a [rope] and the `tent` for two days in the hills.\n\n";
-    let long = note("n0", 1, &words.repeat(500));
+    let words = "Bring **maps**, a rope and the `tent` for two days in the hills. ".repeat(2);
+    let long = note("n0", 1, &[words.trim_end(); 500].join("\n\n"));
     let mut all = vec![long.clone()];
     all.extend((1..2_000).map(|at| note(&format!("n{at}"), 1, "")));
     let mut phone = Phone::with_notes(&all.iter().collect::<Vec<_>>());
     phone.show(Screen::List(Which::All));
     phone.begin(&long);
-    let paper = paper("n0");
+    let (account, paper) = (phone.account, paper("n0"));
     let mut text = long.body.clone();
     let mut times = vec![];
     for _ in 0..200 {
         text.push('a');
-        let typed = text.clone();
+        let end = text.encode_utf16().count();
+        let typing = Typing {
+            text: text.clone(),
+            chosen: end..end,
+            is_composing: false,
+        };
         phone.ticks += 100;
+        let now = phone.now();
         let begun = std::time::Instant::now();
-        phone.typed(&paper, 1, &typed);
-        let page = phone.page(&paper);
-        let open = phone.client.open();
-        times.push(begun.elapsed());
+        let client = &mut phone.client;
+        let mut out = client.wrote_page((account, &paper, 1), typing, now);
+        // What waits for a pause comes between two letters, and holds up the next one.
+        if client.wake().is_some_and(|at| at <= now.ticks) {
+            out.extend(client.tick(now));
+        }
+        let page = client.page(account, &paper, now).unwrap();
+        let open = client.open();
+        times.push(begun.elapsed().as_micros().to_string());
         assert!(page.fields[1].fill.is_none() && open.is_some());
+        phone.settle(out);
     }
-    times.sort();
-    println!("a key: {:?}, the slowest {:?}", times[100], times[199]);
+    println!(
+        "typing: Shared part of the phones | {} | {}",
+        text.split("\n\n").count(),
+        times.join(" ")
+    );
 }

@@ -305,8 +305,6 @@ impl Field {
 }
 
 impl PageScreen {
-    // There is no text of any kind before the first section brings one.
-    #[allow(unreachable_code, reason = "`Paper` can still be empty")]
     pub fn new(
         view: &View,
         place: Place,
