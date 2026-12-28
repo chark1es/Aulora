@@ -351,8 +351,7 @@ fn leaving_the_fields_saves_at_once_also_with_a_swipe() {
         if swipes {
             let account = phone.account;
             // The workspace, the library and the note are left.
-            phone.client.settle(account, 3);
-            phone.call(Client::tick);
+            phone.call(|client, now| client.settle(account, 3, now));
         } else {
             phone.act(&Action::Back);
         }
