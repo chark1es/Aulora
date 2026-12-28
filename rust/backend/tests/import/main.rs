@@ -6,6 +6,7 @@ mod content;
 mod damage;
 mod decisions;
 mod export;
+mod people;
 mod resume;
 mod rows;
 mod sign_in;

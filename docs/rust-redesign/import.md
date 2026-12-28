@@ -22,6 +22,9 @@ thrown away.
    | `AULORA_RETIRED_KEYS` | Older versions from a key manager |
    | `BETTER_AUTH_SECRET` | Opens the second factors. Remove it after the move |
    | `GITHUB_*`, `GOOGLE_*`, `MICROSOFT_*`, `APPLE_*`, `OIDC_*`, `AUTH_*` | People sign in as before. `OIDC_ISSUER` must be exactly the same |
+   | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Browsers keep their push address only with the same keys |
+   | `PUSH_RELAY_URL`, `PUSH_RELAY_TOKEN`, `AULORA_SERVER_ID` | Wake phones. The switch and address in the old settings don't move |
+   | `UNIFIEDPUSH_ALLOWED_HOSTS` | The same list as for the relay, for push servers at home |
    | `AUDIT_LOG_RETENTION_DAYS` | Set `180` if the old server didn't set it. Without it, the log is kept until an owner decides |
 
 4. Create a database that no server has started on. Set the
@@ -147,18 +150,18 @@ impl Import for Reactions {
 
 Done: accounts, passwords, providers, second factors, sign-in and mail settings, the workspace, its
 settings and owners, members, roles, overrides, categories, channels, conversations, bots' accounts and
-permissions, bans, invites, the audit log and the key registry.
+permissions, bans, invites, the audit log, the key registry, bios and avatars, private notes, devices,
+notification preferences, and the statuses that people chose.
 
 | Feature | Still has to import |
 | --- | --- |
 | chat | `messages`, `threadParticipants`, `reactions`, `readStates`, `broadcastMentionJobs` |
 | files | `_storage`, `files`, the logo in `server`, the limits in `instanceSettings` |
-| people | Profiles in `members`, `userNotes`, `devices`, `notificationPrefs`, the push relay in `instanceSettings` |
 | meetings | `scheduledCalls`, `callGuestLinks`, `callGuestSessions`, `transcriptionSessions`, `transcriptSegments`, `transcriptionConfig` |
 | board | `kanbanBoards`, `kanbanCards`, `kanbanComments`, `kanbanActivity` |
 | github | `kanbanGithub` |
 | notes | `noteFolders`, `notePages`, `noteRevisions`, `noteTags` |
-| bots | Code and tokens in `bots`, `botFiles`, `botLogs`, `botMcpTokens`, `webhooks` |
+| bots | Names, code and tokens in `bots`, `botFiles`, `botLogs`, `botMcpTokens`, `webhooks` |
 | admin | The licence in `server`, `licenseReportKeys`, `licenseActivity`, `licenseUsageMonths`, `backups`, the rest of `envOverrides` and `instanceSettings` |
 
 Everything else stays behind on purpose. `tables.rs` gives the reason for each table, and the report

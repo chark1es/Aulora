@@ -2,6 +2,7 @@
 //! file for how other features send a notice.
 mod devices;
 mod hooks;
+mod import;
 mod preferences;
 mod push;
 mod spread;
@@ -9,6 +10,7 @@ mod spread;
 mod tests;
 mod wakes;
 
+#[allow(unused_imports)] // For calls, meetings and the board.
 pub(crate) use spread::{Audience, Notice, notify, withdraw};
 
 use crate::{Cleanup, Ctx, Module, Result};
@@ -26,6 +28,8 @@ pub fn module() -> Module {
         .job::<spread::Sweep>()
         .cleanup::<Personal>()
         .message_hook::<hooks::Messages>()
+        .import::<import::Preferences>()
+        .import::<import::Devices>()
         .command::<api::SetLevel>()
         .command::<api::SetMute>()
         .command::<api::SetBroadcasts>()

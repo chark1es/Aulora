@@ -51,23 +51,18 @@ stubs! {
     ServerFiles = "files", "server";
     ServerAdmin = "admin", "server";
     InstanceFiles = "files", "instanceSettings";
-    InstancePeople = "people", "instanceSettings";
     InstanceAdmin = "admin", "instanceSettings";
     Overrides = "admin", "envOverrides";
     Backups = "admin", "backups";
     ReportKeys = "admin", "licenseReportKeys";
     Activity = "admin", "licenseActivity";
     UsageMonths = "admin", "licenseUsageMonths";
-    Profiles = "people", "members";
     Messages = "chat", "messages";
     Participants = "chat", "threadParticipants";
     Reactions = "chat", "reactions";
     ReadStates = "chat", "readStates";
     Broadcasts = "chat", "broadcastMentionJobs";
     Files = "files", "files";
-    UserNotes = "people", "userNotes";
-    Devices = "people", "devices";
-    Preferences = "people", "notificationPrefs";
     ScheduledCalls = "meetings", "scheduledCalls";
     GuestLinks = "meetings", "callGuestLinks";
     GuestSessions = "meetings", "callGuestSessions";
@@ -251,6 +246,7 @@ impl World {
                 "factors" => "- 'totp_secret' - 'backup_codes'",
                 "encryption_keys" => "- 'key_check'",
                 "channels" => "- 'name'",
+                "devices" => "- 'address'",
                 _ => "",
             };
             let rows: Value = sqlx::query_scalar(&format!(

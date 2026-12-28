@@ -54,10 +54,7 @@ pub(super) static TABLES: &[(&str, Fate)] = &[
     ),
     // The server and its settings.
     ("server", Parts(&["identity", "access", "files", "admin"])),
-    (
-        "instanceSettings",
-        Parts(&["identity", "files", "people", "admin"]),
-    ),
+    ("instanceSettings", Parts(&["identity", "files", "admin"])),
     ("envOverrides", Parts(&["identity", "admin"])),
     ("emailSettings", Parts(&["identity"])),
     ("encryptionKeys", Parts(&["import"])),
@@ -109,7 +106,8 @@ pub(super) static TABLES: &[(&str, Fate)] = &[
         "notificationDeliveryClaims",
         Behind("nobody is notified twice"),
     ),
-    ("presence", Behind("it starts again when people connect")),
+    // Only what people chose. The rest starts again when they connect.
+    ("presence", Parts(&["people"])),
     // Calls and meetings.
     ("calls", Behind("every call has ended")),
     ("callParticipants", Behind("every call has ended")),
@@ -283,10 +281,10 @@ mod tests {
             }
         }
         assert_eq!(plan.steps.len() + plan.missing.len(), planned().count());
-        // Identity, access and the import itself have nothing left to do.
+        // These have nothing left to do.
         for (feature, table) in &plan.missing {
             assert!(
-                !["identity", "access", "import"].contains(feature),
+                !["identity", "access", "import", "people"].contains(feature),
                 "{table}"
             );
         }

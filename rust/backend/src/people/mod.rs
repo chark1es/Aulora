@@ -1,5 +1,6 @@
 //! Who people are and whether they are there: profiles, the member directory,
 //! private notes and presence. See the README beside this file.
+mod import;
 mod notes;
 mod presence;
 mod profiles;
@@ -29,6 +30,9 @@ pub fn module() -> Module {
         .job::<presence::Settle>()
         .job::<presence::Sweep>()
         .cleanup::<Personal>()
+        .import::<import::Profiles>()
+        .import::<import::Notes>()
+        .import::<import::Statuses>()
         .command::<api::SetName>()
         .command::<api::SetBio>()
         .command::<api::RemoveAvatar>()
