@@ -158,6 +158,11 @@ impl Index {
 
     /// Takes in what is new in every channel.
     async fn visit_all(&self, user: &Option<Id>) {
+        // It begins some time after the connection, and that or the session can be over by
+        // then. Nothing is asked for somebody who has signed out.
+        if !self.goes_on(user) {
+            return;
+        }
         let shell = self.workspace.shell();
         if let Ok(heads) = shell.http().ask(&Heads {}).await {
             let heads = heads.into_iter().map(|one| (one.channel, one.head));
