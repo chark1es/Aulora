@@ -340,7 +340,7 @@ test("a new release waits for a click", async ({ page, server, browserName }) =>
 });
 
 test("a right click opens a menu that the keys go through", async ({ page, server }) => {
-  await enter(page, server);
+  await enter(page, server, "/chat");
   const row = rows(page).last();
   const menu = page.getByRole("menu", { name: "Actions" });
   const item = (name) => menu.getByRole("menuitem", { name });
@@ -367,7 +367,10 @@ test("a right click opens a menu that the keys go through", async ({ page, serve
   await expect(row).toBeFocused();
   // The key for menus sends the same event, without a pointer.
   await page.keyboard.press("ArrowUp");
+  // The focus follows with the next frame.
+  await expect(row).not.toBeFocused();
   const other = rows(page).and(page.locator(":focus"));
+  await expect(other).toHaveCount(1);
   await other.dispatchEvent("contextmenu");
   await expect(item("Answer")).toBeFocused();
   await page.keyboard.press("ArrowDown");
@@ -381,7 +384,7 @@ test("a menu goes away with a click elsewhere, and the browser keeps its own", a
   page,
   server,
 }) => {
-  await enter(page, server);
+  await enter(page, server, "/chat");
   const row = rows(page).last();
   const menu = page.getByRole("menu");
   await row.click({ button: "right" });

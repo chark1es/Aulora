@@ -134,10 +134,17 @@ impl Menu {
             (place.left() + MARGIN, place.top() + below)
         };
         let focused = document().active_element();
+        // Not every browser gives something the focus for a right click.
+        let can_have_it = || {
+            if thing.has_attribute("tabindex") {
+                return Some(thing.clone().into());
+            }
+            thing.query_selector("a[href], button").ok().flatten()
+        };
         let back = focused
             .filter(|focused| thing.contains(Some(focused)))
-            .or_else(|| thing.query_selector("a[href], button").ok().flatten())
-            .and_then(|back| back.dyn_into().ok());
+            .or_else(can_have_it)
+            .and_then(|back: Element| back.dyn_into().ok());
         self.back.set_value(back);
         self.shown.set(Some(Shown {
             label: label.into(),
