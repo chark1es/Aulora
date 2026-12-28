@@ -81,6 +81,13 @@ impl People {
         }
     }
 
+    /// Someone is about to choose files, and an owner can have changed how large one may be.
+    pub fn ask_largest(&mut self, number: u64, cx: &mut Context<Self>) {
+        self.talk(number, cx, |talks, accounts, now| {
+            talks.ask_largest(accounts, now)
+        });
+    }
+
     /// Also for one that failed, if someone chooses it again.
     pub fn pick_file(&mut self, number: u64, file: u64, path: PathBuf, cx: &mut Context<Self>) {
         let executor = cx.background_executor();

@@ -90,6 +90,9 @@ impl Lane {
 
     /// Asks which files, or which one takes the place of this one that failed.
     fn choose_files(&mut self, instead: Option<u64>, cx: &mut Context<Self>) {
+        let number = self.number;
+        self.people
+            .update(cx, |people, cx| people.ask_largest(number, cx));
         let chosen = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,

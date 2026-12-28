@@ -1100,10 +1100,20 @@ fn a_message_takes_only_so_many_files() {
     assert!(matches!(&app.says[0], Say::Tell(why) if why.contains("10")));
     // The server said meanwhile how large one can be.
     let limits = json!({"maxBytes": 1024 * 1024, "partSize": PART, "maxThumbnail": 1});
+    // It was asked once, for all of them.
     app.answer("attachments.limits", &limits);
+    assert!(!app.is_asked("attachments.limits"));
     let file = app.added()[0].file;
     app.pick(file, "copy-1");
     assert!(matches!(&app.added()[0].going, Going::Failed(why) if why.contains("1 MB")));
+    // An owner allows more, which counts from the answer on.
+    app.call(|talks, accounts, now| talks.ask_largest(accounts, now));
+    assert_eq!(app.talks.largest(), Some(1024 * 1024));
+    let limits = json!({"maxBytes": 1024_u64.pow(3), "partSize": PART, "maxThumbnail": 1});
+    app.answer("attachments.limits", &limits);
+    assert_eq!(app.talks.largest(), Some(1024_u64.pow(3)));
+    app.pick(file, "copy-2");
+    assert!(!matches!(&app.added()[0].going, Going::Failed(_)));
 }
 
 #[test]
