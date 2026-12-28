@@ -20,7 +20,7 @@ use crate::{Act, Question};
 /// How often a whole upload begins again by itself.
 const TRIES: u32 = 4;
 
-pub(crate) const UNREADABLE: &str = "This file can’t be read any more. Add it again.";
+const UNREADABLE: &str = "This file can’t be read any more. Add it again.";
 const GIVEN_UP: &str = "The server doesn’t keep this file. Try again later.";
 
 /// A part of a file that the app has to read, for [`Boards::read`](crate::Boards::read).
@@ -139,6 +139,10 @@ impl Sending {
             Stage::Up(upload) if upload.record().id == *id => Some(upload),
             _ => None,
         }
+    }
+
+    pub(crate) fn has(&self, id: &Id) -> bool {
+        matches!(&self.stage, Stage::Up(upload) if upload.record().id == *id)
     }
 
     pub(crate) fn started(&mut self, started: &Started) {

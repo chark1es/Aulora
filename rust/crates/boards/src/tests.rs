@@ -681,7 +681,7 @@ fn without_the_right_nothing_moves_and_the_reason_is_told() {
     rig.call(|boards, now| boards.archive_card(&id("c1"), true, now));
     rig.call(|boards, now| boards.delete_board(&id("b"), now));
     rig.sends_nothing();
-    assert_eq!(rig.told(), ["Your roles don’t allow this."]);
+    assert_eq!(rig.told(), ["Your roles don’t allow this."; 4]);
     assert_eq!(rig.column("todo"), ["c1", "c2"]);
 }
 

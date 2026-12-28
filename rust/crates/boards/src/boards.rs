@@ -206,7 +206,8 @@ impl Boards {
     /// Whether something would be lost if the app ended now: changes without an answer, and
     /// files on their way. Texts that someone writes are kept, and don't count.
     pub fn is_busy(&self) -> bool {
-        !self.acts.is_empty()
+        let counts = |doing: &Doing| !matches!(doing, Doing::Discard);
+        self.acts.values().any(|(doing, _)| counts(doing))
             || !self.edits.is_empty()
             || self.boards.values().any(Open::is_busy)
             || self.uploads.iter().any(|own| !own.has_failed())
@@ -856,7 +857,13 @@ impl Boards {
     }
 
     fn empty_card(&mut self, card: &Id, why: &str) -> Vec<Rescued> {
-        self.edits.remove(card);
+        if let Some(edits) = self.edits.remove(card)
+            && let Some(open) = self.boards.get_mut(&edits.board)
+        {
+            // Nobody waits for them any more.
+            open.waits.remove(card);
+            open.touch(card);
+        }
         let Some(sheet) = self.cards.get_mut(card) else {
             return vec![];
         };

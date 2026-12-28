@@ -126,7 +126,7 @@ enum Not {
     Refused(String),
 }
 
-/// The first line of an answer in the type that it should have.
+/// An answer in the type that it should have.
 fn output<T: serde::de::DeserializeOwned>(value: Value) -> Option<T> {
     serde_json::from_value(value).ok()
 }
@@ -1137,26 +1137,25 @@ impl Boards {
 
     /// The bytes of a [`Want::Read`], or nothing if they can't be read any more.
     pub fn read(&mut self, read: Read, bytes: Option<Bytes>, now: Now) -> Out {
-        let own = self.uploads.iter_mut().find(|own| own.number == read.file);
-        let own = own.filter(|own| own.upload(&read.upload).is_some());
         // A file that is shorter by now is another one.
         let length = read.bytes.end - read.bytes.start;
         let bytes = bytes.filter(|bytes| bytes.0.len() as u64 == length);
-        match (own, bytes) {
-            (Some(_), Some(bytes)) => {
-                let put = self.number();
-                let path = read.path.clone();
-                self.puts.insert(put, read);
-                self.out.wants.push(Want::Put { put, path, bytes });
+        let mut all = self.uploads.iter_mut();
+        let own = all.find(|own| own.number == read.file && own.has(&read.upload));
+        let Some(own) = own else {
+            return self.finish(now);
+        };
+        if let Some(bytes) = bytes {
+            let put = self.number();
+            let path = read.path.clone();
+            self.puts.insert(put, read);
+            self.out.wants.push(Want::Put { put, path, bytes });
+        } else {
+            let gone = own.unreadable();
+            self.out.say(Say::Card(own.card.clone()));
+            if let Some(gone) = gone {
+                self.act(Doing::Discard, gone);
             }
-            (Some(own), None) => {
-                let gone = own.unreadable();
-                self.out.say(Say::Card(own.card.clone()));
-                if let Some(gone) = gone {
-                    self.act(Doing::Discard, gone);
-                }
-            }
-            (None, _) => {}
         }
         self.finish(now)
     }
