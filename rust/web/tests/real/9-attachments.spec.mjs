@@ -109,6 +109,33 @@ test("files are dropped and pasted, and removed before they are sent", async ({
   expect(await give("nav", "drop", "missed.txt")).toBe(true);
 });
 
+test("a picture from the clipboard is pasted with the keys", async ({
+  owner,
+  newChannel,
+  browserName,
+}) => {
+  test.skip(browserName === "webkit", "Nobody has tried yet whether its clipboard takes pictures here.");
+  const id = await newChannel("clipboard");
+  if (browserName === "chromium") {
+    await owner.context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  }
+  const page = await owner.open(`/chat/${id}`);
+  // A page may copy only after a click. What comes back is the browser's own event.
+  await composer(page).evaluate((field, bytes) => {
+    const copy = () => {
+      const blob = new Blob([new Uint8Array(bytes)], { type: "image/png" });
+      const done = navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+      window.copied = done.then(() => "copied", String);
+    };
+    field.addEventListener("click", copy, { once: true });
+  }, [...png(40, 30)]);
+  await composer(page).click();
+  expect(await page.evaluate(() => window.copied)).toBe("copied");
+  await composer(page).press("ControlOrMeta+v");
+  await expect(tray(page).getByText("Ready")).toHaveCount(1);
+  await expect(composer(page)).toHaveValue("");
+});
+
 const PLACE = "61.2181N 149.9003W";
 
 test("a picture doesn't say where it was taken", async ({ owner, newChannel }) => {
