@@ -2,7 +2,7 @@
 use super::{
     Progress, progress,
     source::Manifest,
-    tables::{Fate, Plan, TABLES},
+    tables::{Fate, Plan, TABLES, known},
 };
 use anyhow::bail;
 use serde::Serialize;
@@ -22,6 +22,8 @@ pub struct Report {
     pub tables: Vec<Table>,
     /// Tables that stay behind, with the reason.
     pub behind: Vec<Behind>,
+    /// Tables that this version doesn't know. Each was empty.
+    pub unknown: Vec<String>,
     /// Parts that no feature can import yet.
     pub missing: Vec<Missing>,
     pub notes: Vec<Entry>,
@@ -141,6 +143,12 @@ impl Report {
             verified,
             tables: tables.collect(),
             behind: behind.collect(),
+            unknown: manifest
+                .tables
+                .keys()
+                .filter(|table| !known(table))
+                .cloned()
+                .collect(),
             missing: missing.collect(),
             notes: notes
                 .into_iter()
@@ -251,6 +259,12 @@ impl fmt::Display for Report {
             writeln!(f, "\nLeft behind on purpose")?;
             for Behind { table, rows, why } in behind {
                 writeln!(f, "  {table}: {rows} rows, {why}")?;
+            }
+        }
+        if !self.unknown.is_empty() {
+            writeln!(f, "\nEmpty tables that this version doesn't know")?;
+            for table in &self.unknown {
+                writeln!(f, "  {table}")?;
             }
         }
         if !self.missing.is_empty() {

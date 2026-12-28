@@ -8,7 +8,7 @@ use super::{
     source::{
         Archive, MANIFEST, Manifest, SNAPSHOT, STORAGE, Source, TableInfo, digest as digest_of, hex,
     },
-    tables::{Plan, TABLES},
+    tables::{Plan, known},
 };
 use crate::{Settings, attachments, keys};
 use anyhow::{Context as _, anyhow};
@@ -232,10 +232,11 @@ fn complete(manifest: &Manifest, problems: &mut Problems) {
     }
 }
 
-/// Nothing may be left out because nobody thought of it.
+/// Nothing may be left out because nobody thought of it. An empty table has nothing to
+/// lose, so the report only names it.
 fn unclaimed(manifest: &Manifest, options: &Options, plan: &Plan, problems: &mut Problems) {
     for table in manifest.tables.keys() {
-        if !TABLES.iter().any(|(known, _)| known == table) {
+        if !known(table) && manifest.rows(table) > 0 {
             problems.add(format!(
                 "this version of Aulora doesn't know the table {table}, so its {} rows would be \
                  lost",
