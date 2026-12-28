@@ -135,6 +135,29 @@ pub(crate) fn is_known(settings: &Settings, account: &Account, page: &Page) -> b
     }
 }
 
+/// What goes with the account when it leaves this phone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Loss {
+    /// Something is written or on its way, and the server doesn't have it.
+    Messages,
+    /// Something isn't saved, or nobody knows yet whether there is anything.
+    Perhaps,
+    Nothing,
+}
+
+impl Loss {
+    /// Puts that before the other words of a question.
+    pub fn before(self, words: &str) -> String {
+        match self {
+            Self::Messages => format!("Unsent messages will be lost. {words}"),
+            Self::Perhaps => {
+                format!("Whatever you haven’t sent or saved yet will be lost. {words}")
+            }
+            Self::Nothing => words.to_owned(),
+        }
+    }
+}
+
 /// What the screens need to know.
 struct Seen<'a> {
     account: &'a Account,
@@ -143,6 +166,7 @@ struct Seen<'a> {
     ending: Option<&'a Id>,
     log: &'a Log,
     told: Told<'a>,
+    loss: Loss,
     authority: &'static str,
     several: bool,
     now: Now,
@@ -304,11 +328,11 @@ impl<'a> Seen<'a> {
         list.heading("Leaving");
         let question = self.ask(
             "Delete your account?".into(),
-            &format!(
+            &self.loss.before(&format!(
                 "Your account in {}, its sessions and your personal settings are gone for good. \
-                 Messages that you sent stay in their channels. What isn’t sent yet is lost.",
+                 Messages that you sent stay in their channels.",
                 self.account.name()
-            ),
+            )),
             "Delete account",
             Act::Delete,
         );
@@ -316,7 +340,11 @@ impl<'a> Seen<'a> {
         list.tap("delete", "Delete account", detail, question, "Delete")
             .is_danger = true;
 
-        let buttons = with_switch(self.several, signing_out(self.account), "Sign out");
+        let buttons = with_switch(
+            self.several,
+            signing_out(self.account, self.loss),
+            "Sign out",
+        );
         let mut view = listed("Account", buttons, list.rows);
         view.shape.spot = Some(Spot::Account(number));
         view.busy = self.is_deleting();
@@ -448,6 +476,7 @@ impl Client {
                     allowed: self.notices_allowed(),
                     quiet_until: self.quiet_until(),
                 },
+                loss: self.loss(account.number, settings),
                 authority: self.authority,
                 several: self.accounts.all().len() > 1,
                 now: self.now,
@@ -459,6 +488,25 @@ impl Client {
         // What still holds goes before what was said once.
         view.status = view.status.or(notice);
         Some(view)
+    }
+
+    /// Looks everywhere for something that the server doesn't have: in the conversations that
+    /// are open, among the files on their way into a message, and in what the store has said.
+    fn loss(&self, account: u64, settings: &Settings) -> Loss {
+        let talks = self.rooms.talks(account);
+        let writes = talks.is_some_and(|talks| {
+            let waits = !talks.unsent().is_empty() || !talks.posted().is_empty();
+            waits || talks.written().next().is_some()
+        });
+        let mut files = self.coming.fetched.keys().chain(self.coming.asking.keys());
+        let has_words = self.sections.setting.has_unsent_words(account);
+        if writes || files.any(|(own, _)| *own == account) || has_words == Some(true) {
+            Loss::Messages
+        } else if has_words.is_none() || !settings.changed_pages().is_empty() {
+            Loss::Perhaps
+        } else {
+            Loss::Nothing
+        }
     }
 
     /// Shows what the server has now, for someone who comes back to a workspace.

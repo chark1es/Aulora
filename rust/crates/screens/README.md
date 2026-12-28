@@ -112,6 +112,9 @@ keeps one `aulora-settings` for each account, for these screens and for every ot
   `Shape::fields`.
 - **The question for the password** or a code opens on top of whatever is open, and what waited goes on afterwards.
   Going back gives it up.
+- **Before someone signs out or deletes the account,** the question says whether unsent messages will be lost. Open
+  conversations know that, and the store is asked about all others when the account's screen opens. If nobody knows, such
+  as after a restart without a connection, it says that whatever isn't sent or saved will be lost.
 - **An account that is deleted** leaves nothing on the phone, also if the server ends the session before it answers.
 
 The page for notifications draws what [`alerts`](src/alerts.rs) knows. A switch there is an `Act::Turn` for this phone or

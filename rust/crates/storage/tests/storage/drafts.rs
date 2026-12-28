@@ -24,8 +24,16 @@ fn views_of_one_conversation_never_overwrite_each_other() -> Result<()> {
     assert_eq!(store.draft("random", "main")?, Draft::default());
     let merged = store.save_draft("design", "main", 1, "both")?;
     assert_eq!(merged, DraftSave::Saved(2));
+    let _ = store.save_draft("design", "thread-1", 0, "a reply")?;
+    let _ = store.save_draft("design", "thread-2", 0, "gone")?;
+    let _ = store.save_draft("design", "thread-2", 1, "")?;
+    let _ = store.save_draft("random", "main", 0, "elsewhere")?;
     drop(store);
-    assert_eq!(device.open()?.draft("design", "main")?.text, "both");
+    let store = device.open()?;
+    assert_eq!(store.draft("design", "main")?.text, "both");
+    let mut all = store.drafts("design")?;
+    all.sort();
+    assert_eq!(all, ["a reply", "both"]);
     Ok(())
 }
 

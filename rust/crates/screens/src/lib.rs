@@ -1236,12 +1236,10 @@ fn stuck() -> View {
 }
 
 /// Asks first, because what isn't sent goes with the account.
-fn signing_out(account: &Account) -> Action {
+fn signing_out(account: &Account, loss: account::Loss) -> Action {
     let ask = Ask {
         title: format!("Sign out of {}?", account.name()),
-        text: "Messages and drafts that aren’t sent yet go from this phone. You can sign in \
-               again at any time."
-            .into(),
+        text: loss.before("You can sign in again at any time."),
         word: "Sign out".into(),
         is_danger: true,
         then: Action::SignOut(account.number),

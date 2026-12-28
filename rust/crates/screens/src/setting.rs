@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use aulora_account::{Account, Accounts, Do, Now, Told};
 use aulora_api::{Code, Command, Id, access::Permission, identity::DeleteAccount, people::MAX_BIO};
 use aulora_api_client::{News, Secret, sign_in::PendingVisit};
+use aulora_conversation::has_unsent_words;
 use aulora_settings::{Field, Page, Say, Settings, Step};
 use aulora_storage::Store;
 use serde::{Deserialize, Serialize};
@@ -44,6 +45,8 @@ pub struct Kept {
 enum Todo {
     Open,
     Keep(Kept),
+    /// Whether something in these channels is written and not sent. The number comes back.
+    Unsent(u64, Vec<Id>),
     /// Comes back after everything that was given before it.
     Rest,
 }
@@ -59,6 +62,7 @@ pub struct Job {
 #[derive(Debug, PartialEq)]
 pub enum Back {
     Opened(Kept),
+    Unsent(u64, bool),
     Rested,
 }
 
@@ -84,6 +88,10 @@ impl Job {
                 // the words last until the app ends.
                 let _ = store.save_draft(&stream, SLOT, draft.revision, &text);
                 None
+            }
+            Todo::Unsent(number, channels) => {
+                let has = has_unsent_words(store, &stream, &channels);
+                Some(Back::Unsent(number, has))
             }
             Todo::Rest => Some(Back::Rested),
         }
@@ -111,6 +119,10 @@ pub(crate) struct Desk {
     deletes: bool,
     /// The session ended while that was on its way, so nobody will ever say how it went.
     was_cut_off: bool,
+    /// What the store was last asked about unsent words, while the account's screen is open.
+    asked: Option<Vec<Id>>,
+    asks: u64,
+    unsent: Option<bool>,
     /// Closes with the next change that works, because it was only there for that.
     pub closes: Option<Fits>,
     /// The session or the device that someone ends now.
@@ -132,6 +144,9 @@ impl Desk {
             proves: false,
             deletes: false,
             was_cut_off: false,
+            asked: None,
+            asks: 0,
+            unsent: None,
             closes: None,
             ending: None,
         }
@@ -153,6 +168,18 @@ impl Desk {
             News::Welcome { .. } => self.was_cut_off = false,
             _ => {}
         }
+    }
+
+    /// Asks the store whether something in these channels is written and not sent, once for
+    /// each time that the account's screen opens. Nothing if that isn't open.
+    fn look_for_words(&mut self, account: u64, channels: Option<Vec<Id>>) -> Option<Errand> {
+        if self.asked == channels {
+            return None;
+        }
+        self.unsent = None;
+        self.asked.clone_from(&channels);
+        self.asks += 1;
+        Some(self.job(account, Todo::Unsent(self.asks, channels?)))
     }
 
     fn job(&self, account: u64, todo: Todo) -> Errand {
@@ -273,6 +300,12 @@ impl Desks {
         self.desks.get(&account)?.ending.as_ref()
     }
 
+    /// Whether the store has something that is written and not sent. Nothing until that is
+    /// known.
+    pub fn has_unsent_words(&self, account: u64) -> Option<bool> {
+        self.desks.get(&account)?.unsent
+    }
+
     pub fn desk_mut(&mut self, account: u64) -> Option<&mut Desk> {
         self.desks.get_mut(&account)
     }
@@ -359,6 +392,12 @@ impl Desks {
         match back {
             Back::Rested => {
                 desk.is_resting = false;
+                return Outcome::default();
+            }
+            Back::Unsent(number, has) => {
+                if number == desk.asks && desk.asked.is_some() {
+                    desk.unsent = Some(has);
+                }
                 return Outcome::default();
             }
             Back::Opened(kept) => {
@@ -752,9 +791,18 @@ impl Client {
     pub(crate) fn follow_settings(&mut self, now: Now) -> Vec<Do> {
         let mut out = vec![];
         for account in self.sections.setting.accounts() {
-            let Some(me) = self.accounts.account(account).map(|own| &own.kept.user) else {
+            let Some(own) = self.accounts.account(account) else {
                 continue;
             };
+            let me = &own.kept.user;
+            let top = self.panes.open(&account).last();
+            let may_leave = matches!(top, Some(Pane::Account | Pane::Own(account::Pane::Prove)));
+            // The list of channels isn't kept on the phone. Without it nobody knows where to look.
+            let channels = own.lists.channels().map(|channel| channel.id.clone());
+            let channels = (may_leave && own.lists.name().is_some()).then(|| channels.collect());
+            let desk = self.sections.setting.desk_mut(account);
+            let looks = desk.and_then(|desk| desk.look_for_words(account, channels));
+            self.rooms.errands.extend(looks);
             let panes = self.panes.open(&account).iter();
             let wanted = panes.flat_map(|pane| pane.settings_pages(me)).collect();
             let desks = &mut self.sections.setting;
