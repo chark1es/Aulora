@@ -1095,6 +1095,9 @@ mod tests {
                     folders.push(path);
                     continue;
                 }
+                if path.ends_with("tests.rs") {
+                    continue;
+                }
                 let text = std::fs::read_to_string(&path).unwrap();
                 let text = text.split("#[cfg(test)]").next().unwrap();
                 for start in [
