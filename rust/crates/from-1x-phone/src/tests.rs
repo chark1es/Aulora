@@ -342,3 +342,81 @@ fn a_store_that_nobody_can_read_is_told_from_one_that_is_locked() {
     assert!(phone.hand_over(&locked).is_err());
     assert!(!phone.ours().exists());
 }
+
+#[test]
+fn an_update_from_1_9_1_offers_everything_and_ends_without_a_token() {
+    let phone = Phone::new("whole");
+    let all = everything();
+    let (store, running) = phone.android(&borrowed(&all));
+    drop(running);
+    let (theirs, ours) = (phone.0.join("theirs"), phone.ours());
+    let past = find(&store, &theirs, &ours).unwrap();
+    let names: Vec<_> = past.workspaces().iter().map(|one| &*one.name).collect();
+    assert_eq!(names, ["Boats", "Acme"]);
+    assert!(!past.is_unlisted() && !past.is_unreadable());
+    let keys: Vec<String> = past.work().map(|work| work.key.clone()).collect();
+    assert_eq!(keys.len(), 7);
+
+    // The store is read only once, and what is done with stays done with.
+    let mut past = find(&store, &theirs, &ours).unwrap();
+    past.done(&keys[0]).unwrap();
+    assert_eq!(find(&store, &theirs, &ours).unwrap().work().count(), 6);
+    assert!(phone.has(TOKEN));
+    // They have seen them all.
+    leave(&store, &ours, false).unwrap();
+    assert!(!phone.has(TOKEN));
+    let mut past = find(&store, &theirs, &ours).unwrap();
+    assert_eq!(past.work().count(), 6);
+    for key in &keys {
+        past.done(key).unwrap();
+    }
+    leave(&store, &ours, true).unwrap();
+    leave(&store, &ours, true).unwrap();
+    assert!(!ours.join("migration").exists());
+    let past = find(&store, &theirs, &ours).unwrap();
+    assert_eq!((past.work().count(), past.workspaces().len()), (0, 2));
+}
+
+#[test]
+fn someone_new_hears_nothing_of_1x_and_a_damaged_store_says_so() {
+    let phone = Phone::new("new");
+    let (theirs, ours) = (phone.0.join("theirs"), phone.ours());
+    let store = Store::of_iphone(&phone.0);
+    let past = find(&store, &theirs, &ours).unwrap();
+    assert!(!past.is_unlisted() && !past.is_unreadable());
+    assert_eq!((past.work().count(), past.workspaces().len()), (0, 0));
+
+    let phone = Phone::new("broken");
+    let (theirs, ours) = (phone.0.join("theirs"), phone.ours());
+    let store = phone.iphone(&[]);
+    let manifest = phone
+        .0
+        .join("support/RCTAsyncLocalStorage_V1/manifest.json");
+    fs::write(&manifest, "{\"half").unwrap();
+    for _ in 0..2 {
+        let past = find(&store, &theirs, &ours).unwrap();
+        assert!(past.is_unlisted() && past.is_unreadable());
+    }
+    leave(&store, &ours, false).unwrap();
+    assert!(find(&store, &theirs, &ours).unwrap().is_unreadable());
+    leave(&store, &ours, true).unwrap();
+    assert!(!find(&store, &theirs, &ours).unwrap().is_unreadable());
+    assert!(manifest.exists());
+}
+
+#[test]
+fn a_locked_phone_is_asked_again() {
+    let phone = Phone::new("locked");
+    let (theirs, ours) = (phone.0.join("theirs"), phone.ours());
+    let store = phone.iphone(&[]);
+    let manifest = phone
+        .0
+        .join("support/RCTAsyncLocalStorage_V1/manifest.json");
+    fs::remove_file(&manifest).unwrap();
+    fs::create_dir_all(&manifest).unwrap();
+    assert!(find(&store, &theirs, &ours).is_err());
+    fs::remove_dir(&manifest).unwrap();
+    let outbox = "[{\"id\":\"q1\",\"text\":\"Slate\"}]";
+    let store = phone.iphone(&[("aulora/outbox/https%3A%2F%2Fa.example.com/mira", outbox)]);
+    assert_eq!(find(&store, &theirs, &ours).unwrap().work().count(), 1);
+}

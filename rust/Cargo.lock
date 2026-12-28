@@ -927,6 +927,7 @@ dependencies = [
 name = "aulora-from-1x-phone"
 version = "0.1.0"
 dependencies = [
+ "aulora-from-1x",
  "md-5 0.10.6",
  "rusqlite",
  "serde_json",
@@ -1169,6 +1170,7 @@ dependencies = [
  "aulora-client-emoji",
  "aulora-client-files",
  "aulora-conversation",
+ "aulora-from-1x",
  "aulora-media",
  "aulora-notices",
  "aulora-storage",

@@ -10,17 +10,20 @@ counts first for everybody.
 | Call | What it does |
 | --- | --- |
 | `Store::of_android(databases)`, `Store::of_iphone(support)` | Names the store. It reads nothing yet |
-| `hand_over(store, theirs, ours)` | Puts both files into `migration/v1` below `ours`, a folder of our own, which is `Places::data` then. Call it before the first `Past::open`, and not after that |
-| `tidy_up(ours)` | Removes those files again, once nothing of 1.x waits for the person any more |
-| `forget_sign_ins(store)` | Removes the sign-ins of 1.x, after that |
+| `find(store, theirs, ours)` | Reads the store once, puts both files into `ours`, and opens them as a `Past` |
+| `leave(store, ours, messages)` | Removes the sign-ins of 1.x, and with `messages` also our copy of its messages |
+
+Both wait for the disk, so call them away from the main thread. `aulora-screens` takes the `Past`, and says with
+`Hint::Leave1x` when to call `leave`.
 
 ## What to hold to
 
-1. **An error of `hand_over` means "not now".** An iPhone that nobody has unlocked since it started can't read the store.
-   Don't call `Past::open` then, because it looks only once. Ask again at the next start.
-2. **`Found::Damaged` means "never".** 1.9.2 left no files either. Say so, and go on with `Past::open`.
-3. **1.x's own files stay as they were.** The one exception comes at the very end: keys that begin with `aulora.auth.` are
-   removed from its store. A store that is too damaged for that stays as it is: `forget_sign_ins` says false.
+1. **An error of `find` means "not now".** An iPhone that nobody has unlocked since it started can't read the store. Ask
+   again at the next start, and show nothing about 1.x until then.
+2. **1.x's own files stay as they were.** The one exception comes at the very end: keys that begin with `aulora.auth.` are
+   removed from its store, once the person has seen or copied everything. A store that is too damaged for that stays as it
+   is, because it can have messages that nobody has seen.
+3. **`ours` belongs to this crate alone.** Two empty files in it say what is done: `1x-is-read` and `1x-is-over`.
 
 ## The store
 

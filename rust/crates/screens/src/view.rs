@@ -5,6 +5,7 @@ use aulora_api::{Id, attachments::Variant, people::Status};
 use aulora_api_client::Secret;
 
 use crate::{
+    arriving,
     asking::{Ask, Pick},
     calling::Act,
     chat::{Does, Room},
@@ -24,6 +25,10 @@ pub enum Kind {
     Name,
     Code,
     Invite,
+    /// From the installer of a new server.
+    SetupToken,
+    /// The name of a new workspace.
+    Workspace,
     /// Above a list, which shows what [`Client::search`](crate::Client::search) finds.
     Search,
 }
@@ -37,6 +42,8 @@ impl Kind {
             Self::Name => "Your name",
             Self::Code => "Code",
             Self::Invite => "Invite link or code",
+            Self::SetupToken => "Setup token",
+            Self::Workspace => "Name of the workspace",
             Self::Search => "Search messages",
         }
     }
@@ -48,7 +55,10 @@ impl Kind {
 
     /// Whether the app may put it back into its field after a rotation.
     fn may_stay(self) -> bool {
-        matches!(self, Self::Address | Self::Email | Self::Name)
+        matches!(
+            self,
+            Self::Address | Self::Email | Self::Name | Self::Workspace
+        )
     }
 }
 
@@ -99,6 +109,8 @@ pub enum Action {
     Pick(u64, Box<Pick>),
     /// One of those, by its place.
     Chosen(usize),
+    /// Something about coming to 2.0, in the workspace of this account if someone is in one.
+    Arriving(Option<u64>, arriving::Does),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -146,6 +158,8 @@ pub enum Spot {
     Search(u64),
     /// Where something from another app goes.
     Sharing,
+    /// Unsent messages of 1.x: this account's, or everybody's.
+    Earlier(Option<u64>),
 }
 
 impl Spot {
@@ -157,6 +171,7 @@ impl Spot {
             | Self::Devices(number)
             | Self::Licences(number)
             | Self::Search(number) => Some(number),
+            Self::Earlier(number) => number,
         }
     }
 }

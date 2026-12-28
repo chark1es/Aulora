@@ -6,6 +6,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use aulora_from_1x::{Past, Places};
+
 mod android;
 mod convert;
 mod iphone;
@@ -18,6 +20,10 @@ const DRAFT: &str = "aulora/draft/";
 const SIGN_INS: &str = "aulora.auth.";
 /// Where the two files are, below a folder.
 const FOLDER: &str = "migration/v1";
+/// Ours, and empty. The store was read, and is never read again.
+const READ: &str = "1x-is-read";
+/// The same for the sign-ins in it, which are gone.
+const OVER: &str = "1x-is-over";
 
 /// Whether 2.0 wants what is under this key.
 fn is_wanted(key: &str) -> bool {
@@ -42,7 +48,7 @@ pub enum Store {
 
 /// What came of [`hand_over`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Found {
+enum Found {
     /// 1.x was never here, or left nothing.
     Nothing,
     /// The files are in our folder.
@@ -98,6 +104,51 @@ impl Store {
     }
 }
 
+/// What 1.x left on this phone. `theirs` is the folder in which 1.9.2 has `migration/v1`, and
+/// `ours` one of our own, which nothing else uses. It reads the disk, so call it away from the
+/// main thread.
+///
+/// # Errors
+///
+/// If something can't be read now, such as before somebody has unlocked the phone once. Ask
+/// again at the next start.
+pub fn find(store: &Store, theirs: &Path, ours: &Path) -> io::Result<Past> {
+    let read = ours.join(READ);
+    let is_read = read.try_exists()?;
+    if !is_read {
+        hand_over(store, theirs, ours)?;
+    }
+    let places = Places {
+        data: Some(ours.to_owned()),
+        web: store.trace(),
+    };
+    let past = Past::open(ours, &places)?;
+    if !is_read {
+        fs::write(read, "")?;
+    }
+    Ok(past)
+}
+
+/// The person has seen or copied everything of 1.x, so its sign-ins go. With `messages`,
+/// nothing of it waits for them any more, and our copy of the messages goes too. It does no
+/// harm to call it again. Call it away from the main thread too, and after [`find`].
+///
+/// # Errors
+///
+/// If something of it can still be there. Ask again at the next start.
+pub fn leave(store: &Store, ours: &Path, messages: bool) -> io::Result<()> {
+    if messages {
+        tidy_up(ours)?;
+    }
+    let over = ours.join(OVER);
+    if over.try_exists()? {
+        return Ok(());
+    }
+    // Nobody can take one thing out of a damaged store, today or later.
+    let _ = forget_sign_ins(store)?;
+    fs::write(over, "")
+}
+
 /// Puts the two files of 1.9.2 into `migration/v1` below `ours`, from the store. What the store
 /// doesn't have comes from `theirs`, where 1.9.2 wrote them itself. Nothing of 1.x is changed.
 ///
@@ -105,7 +156,7 @@ impl Store {
 ///
 /// If something can't be read now, or the files can't be written. Ask again at the next start,
 /// and don't look at the files before that.
-pub fn hand_over(store: &Store, theirs: &Path, ours: &Path) -> io::Result<Found> {
+fn hand_over(store: &Store, theirs: &Path, ours: &Path) -> io::Result<Found> {
     let (entries, is_damaged) = match store.read() {
         Ok(entries) => (entries.unwrap_or_default(), false),
         Err(Problem::Damaged) => (vec![], true),
@@ -123,6 +174,11 @@ pub fn hand_over(store: &Store, theirs: &Path, ours: &Path) -> io::Result<Found>
             None => copy(&from, &to, name)?,
         };
     }
+    let file = to.join("recovery.json");
+    if is_damaged && !file.try_exists()? {
+        // It says at every start that there were messages which nobody can read.
+        fs::write(file, "{}")?;
+    }
     Ok(match (found, is_damaged) {
         (true, _) => Found::HandedOver,
         (false, true) => Found::Damaged,
@@ -136,7 +192,7 @@ pub fn hand_over(store: &Store, theirs: &Path, ours: &Path) -> io::Result<Found>
 /// # Errors
 ///
 /// If they can still be there.
-pub fn tidy_up(ours: &Path) -> io::Result<()> {
+fn tidy_up(ours: &Path) -> io::Result<()> {
     match fs::remove_dir_all(ours.join("migration")) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
@@ -164,7 +220,7 @@ fn copy(from: &Path, to: &Path, name: &str) -> io::Result<bool> {
 /// # Errors
 ///
 /// If they can still be there. Ask again at the next start.
-pub fn forget_sign_ins(store: &Store) -> io::Result<bool> {
+fn forget_sign_ins(store: &Store) -> io::Result<bool> {
     let done = match store {
         Store::Android(path) => android::forget(path),
         Store::Iphone(path) => iphone::forget(path),
