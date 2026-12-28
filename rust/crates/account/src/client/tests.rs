@@ -726,3 +726,19 @@ fn another_stream_never_changes_the_lists() {
     let account = all.account(number).unwrap();
     assert_eq!(account.lists.standing(), crate::Standing::Member);
 }
+
+#[test]
+fn a_link_from_anywhere_leaves_the_page_as_it_is() {
+    let (mut all, _) = started(vec![]);
+    all.begin();
+    all.act(Act::Address("http://chat.example.org"), NOW);
+    let said = |all: &Accounts| {
+        let problem = all.enter().unwrap().problem();
+        problem.map(|problem| problem.message().to_owned())
+    };
+    let before = said(&all);
+    assert!(before.is_some());
+    let link = "aulora://auth/callback?code=x&tx=y&server=https%3A%2F%2Fchat.example.org";
+    assert!(all.returned(link, NOW).is_empty());
+    assert_eq!(said(&all), before);
+}

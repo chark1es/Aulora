@@ -3,6 +3,7 @@
 //! menu bar in 01g. They reach the same commands through Jump and the keys.
 use super::*;
 use aulora_workspace::commands::COMMANDS;
+use std::time::Duration;
 
 /// Runs a command in the window that is in front.
 #[derive(Clone, Debug, PartialEq, gpui::Action)]
@@ -19,6 +20,61 @@ pub struct CallState {
     pub active: bool,
     pub muted: bool,
     pub deafened: bool,
+}
+
+/// A call that the app runs, for the bar at the left and the way back to it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Call {
+    pub state: CallState,
+    /// Where it is, such as the name of the channel.
+    pub place: SharedString,
+    /// The ID of its server, and what a press on the bar opens there.
+    pub server: SharedString,
+    pub route: aulora_workspace::Route,
+    /// Say it again every second.
+    pub elapsed: Duration,
+}
+
+/// What someone wants of the app's call, in the bar, the tray, a menu or with a key. Nothing
+/// has changed yet: do it, and tell [`Shell::show_call`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallRequest {
+    Mute(bool),
+    Deafen(bool),
+    Leave,
+}
+impl EventEmitter<CallRequest> for Shell {}
+
+/// Every window shares it.
+#[derive(Default)]
+pub(super) struct CallNow {
+    pub state: CallState,
+    /// Without one it is the sample's, which the shell changes itself.
+    pub real: Option<Call>,
+}
+
+/// As a clock shows it, and in words.
+pub(super) fn duration(elapsed: Duration) -> (String, String) {
+    let seconds = elapsed.as_secs();
+    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    let clock = if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
+    };
+    let words = [(hours, "hour"), (minutes, "minute"), (seconds, "second")];
+    let words = words.into_iter().filter(|(count, _)| *count > 0);
+    let words = words.map(|(count, one)| match count {
+        1 => format!("1 {one}"),
+        _ => format!("{count} {one}s"),
+    });
+    let words = words.collect::<Vec<_>>().join(" ");
+    let words = if words.is_empty() {
+        "0 seconds".into()
+    } else {
+        words
+    };
+    (clock, words)
 }
 
 /// What the menu bar depends on. Build it again when this changes.
@@ -177,17 +233,43 @@ pub fn bind_menu_keys(cx: &mut App) {
 
 impl Shell {
     pub fn call_state(&self, cx: &App) -> CallState {
-        *self.call.read(cx)
+        self.call.read(cx).state
     }
 
-    /// Changes the call for every window.
+    /// Shows the app's call in every window, or that there is none any more.
+    pub fn show_call(&mut self, call: Option<Call>, cx: &mut Context<Self>) {
+        let now = self.call.read(cx);
+        // Nothing is different, also if there is none and there was none.
+        if now.real == call && (call.is_some() || !now.state.active) {
+            return;
+        }
+        self.call.update(cx, |now, cx| {
+            now.state = call.as_ref().map(|call| call.state).unwrap_or_default();
+            now.real = call;
+            cx.notify();
+        });
+    }
+
+    /// Asks the app, if the call is its own. False for the sample's.
+    pub(super) fn ask_call(&self, request: CallRequest, cx: &mut Context<Self>) -> bool {
+        let real = self.call.read(cx).real.is_some();
+        if real {
+            cx.emit(request);
+        }
+        real
+    }
+
+    /// Changes the sample's call for every window.
     pub(super) fn change_call(
         &mut self,
         change: impl FnOnce(&mut CallState),
         cx: &mut Context<Self>,
     ) {
         self.call.update(cx, |call, cx| {
-            change(call);
+            change(&mut call.state);
+            if !call.state.active {
+                call.real = None;
+            }
             cx.notify();
         });
     }
@@ -207,6 +289,9 @@ impl Shell {
         match id {
             "mute" | "deafen" => self.call_key(id == "mute", cx),
             "leave-call" => {
+                if self.ask_call(CallRequest::Leave, cx) {
+                    return;
+                }
                 self.change_call(|call| *call = CallState::default(), cx);
                 self.feedback.toast = None;
                 cx.notify();
@@ -346,5 +431,18 @@ mod tests {
         assert_eq!(pane("alt-cmd-left"), CHAT);
         assert_eq!(pane("alt-cmd-left"), CHAT);
         assert_eq!(pane("shift-f6"), DRIVE);
+    }
+
+    #[test]
+    fn a_calls_length_is_a_clock_and_words() {
+        for (seconds, clock, words) in [
+            (0, "0:00", "0 seconds"),
+            (61, "1:01", "1 minute 1 second"),
+            (768, "12:48", "12 minutes 48 seconds"),
+            (7_205, "2:00:05", "2 hours 5 seconds"),
+        ] {
+            let (shown, spoken) = duration(Duration::from_secs(seconds));
+            assert_eq!((shown.as_str(), spoken.as_str()), (clock, words));
+        }
     }
 }

@@ -49,6 +49,9 @@ register(Board { /* … */ });
   to the search field in the title bar. With `Feature::results` and `Feature::search` that
   field also hands its phrase to the feature, on a real server, and then opens the page with
   the results. `Host::open_at` opens an object at a place, such as a result.
+- **Calls.** The app that runs a call says so with `Shell::show_call`, every second and in any window: all of
+  them show it, and the tray and the menus follow. Mute, Deafen and Leave come back as a `CallRequest` event
+  of the shell where they were chosen, also from the tray without a window. The shell changes nothing by itself.
 - **Restart.** `Feature::restore` says whether a tab reopens on the same object
   (the default), on the feature's home, or not at all. A tab that moves to
   another window keeps its object either way. Rights can change while
