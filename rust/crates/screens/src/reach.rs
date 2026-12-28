@@ -11,7 +11,7 @@ use aulora_api::{
         RevokeDevice,
     },
 };
-use aulora_api_client::{News, request::Request};
+use aulora_api_client::{News, sign_in::Request};
 use serde::{Deserialize, Serialize};
 
 use crate::{alerts::Alert, lasting};
@@ -106,7 +106,10 @@ impl Reach {
 
     /// Whether anyone's server could wake this phone.
     pub fn is_possible(&self) -> bool {
-        let mut all = self.lines.values().filter_map(|line| line.settings.as_ref());
+        let mut all = self
+            .lines
+            .values()
+            .filter_map(|line| line.settings.as_ref());
         all.any(|settings| settings.relay)
     }
 
@@ -123,6 +126,9 @@ impl Reach {
         now: Now,
         alerts: &mut Vec<Alert>,
     ) -> Vec<Do> {
+        if !accounts.is_ready() {
+            return vec![];
+        }
         let wanted = on && self.allowed == Allowed::Yes;
         let all = accounts.all().iter();
         let all: Vec<_> = all
@@ -182,7 +188,7 @@ impl Reach {
             alerts.push(Alert::FindAddress);
         }
         // Whoever asks for this phone there then hears that it is gone.
-        let idle = accounts.is_ready() && all.is_empty() || self.allowed == Allowed::No || !on;
+        let idle = all.is_empty() || self.allowed == Allowed::No || !on;
         if idle && self.address.take().is_some() {
             self.finding = false;
             alerts.push(Alert::DropAddress);

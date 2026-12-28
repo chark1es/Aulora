@@ -1060,6 +1060,7 @@ dependencies = [
  "aulora-client-chat",
  "aulora-client-clean",
  "aulora-client-files",
+ "aulora-client-notices",
  "aulora-conversation",
  "aulora-notices",
  "aulora-storage",
