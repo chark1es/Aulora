@@ -228,6 +228,27 @@ pub(crate) async fn to_deliver(db: &mut PgConnection) -> Result<Vec<String>, Err
     .await?)
 }
 
+/// The links whose conflict has no copy yet, or one that is not in use, and no job
+/// for it. One whose copy was withheld for good waits for its resolution.
+pub(crate) async fn to_copy(db: &mut PgConnection) -> Result<Vec<String>, Error> {
+    Ok(sqlx::query_scalar(
+        "SELECT d.link_id FROM drive_divergences d JOIN conflicts c ON c.id=d.conflict_id
+           JOIN drive_links l ON l.id=d.link_id JOIN drive_grants g ON g.id=l.grant_id
+         WHERE d.closed_at IS NULL AND d.delivered IS NULL AND c.resolved_by IS NULL
+         AND l.copy_of IS NULL AND NOT g.revoked AND NOT EXISTS (SELECT FROM drive_halts h
+           WHERE h.link_id=d.link_id AND h.closed_at IS NULL AND h.state='stopped')
+         AND NOT EXISTS (SELECT FROM drive_copies k WHERE k.link_id=d.link_id
+           AND (k.copy_link IS NULL AND k.withheld IS NOT NULL OR k.copy_link IS NOT NULL
+             AND NOT EXISTS (SELECT FROM drive_halts x WHERE x.link_id=k.copy_link
+               AND x.closed_at IS NULL AND x.reason=$1)))
+         AND NOT EXISTS (SELECT FROM drive_jobs j WHERE j.link_id=d.link_id
+           AND j.kind='copy' AND j.state<>'done') ORDER BY 1",
+    )
+    .bind(COPY_DONE)
+    .fetch_all(db)
+    .await?)
+}
+
 /// The one conflicted copy of a link.
 #[derive(Clone, Debug)]
 pub(crate) struct Copy {
