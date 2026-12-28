@@ -86,13 +86,13 @@ ENV CC_wasm32_unknown_unknown=clang AR_wasm32_unknown_unknown=llvm-ar
 RUN cd web && ./build.sh aulora-web web parts \
   && TARGETS=wasm32-unknown-unknown VERSION=web python3 -B ../deploy/release/release.py crates aulora-web /licences
 
-# The size and the parts are checked as in rust-web.yml, and Node's Brotli is what the sizes
-# are measured with.
+# The parts are checked as in rust-web.yml. Its job `size` decides about the size, and here a
+# part that is too large is only named. Node's Brotli is what the sizes are measured with.
 FROM --platform=$BUILDPLATFORM node:22.23.4-trixie-slim@sha256:be1e2a3dc2c4fd68cdfadad2a696a280e0d2749098bee509230174d72fb768c6 AS web-files
 COPY --from=web-build /src/web/dist/web /client
 COPY --from=web-build /licences/aulora-web-licenses.txt /licences.txt
 COPY web/tests/parts.mjs web/tests/budget.mjs deploy/web/pack.mjs /
-RUN node /parts.mjs /client && node /budget.mjs /client && node /pack.mjs /client /licences.txt /out \
+RUN node /parts.mjs /client && node /budget.mjs /client --warn && node /pack.mjs /client /licences.txt /out \
   && chmod -R a+rX /out
 FROM scratch AS web
 COPY --from=web-files /out/ /
