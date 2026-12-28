@@ -15,6 +15,7 @@ Who may do what in the workspace. The rules are those of 1.x
 | `viewers_of(db, channel, now)` | Everyone who sees that a channel exists. |
 | `readable_channels(db, user, now)` | Where someone can read messages. The scope of a search. |
 | `visible_channels(db, user, now)` | Every channel and conversation that someone sees, with their rights there. |
+| `members_among(db, users, now)` | Several people at once, with their rights in the workspace. Ask `member.may(..)` of each. |
 | `effective(db, user, scope, now)` | Someone's rights and what decided each of them. It doesn't check who asks. |
 | `audit(ctx, action, target, metadata)` | The log. Never put content, codes or keys in it. |
 | `change(db)` | A command that changes policy. Call it first, then `allowed`. |

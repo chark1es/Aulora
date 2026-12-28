@@ -102,6 +102,13 @@ pub trait Cleanup: Send + Sync + 'static {
         let _ = (ctx, user);
         async { Ok(()) }
     }
+
+    /// What this account may do has changed, or with `None` what anyone may do.
+    /// It runs at the end of the transaction that called `Ctx::access_changed`.
+    fn access(ctx: &mut Ctx, user: Option<&Id>) -> impl Future<Output = Result<()>> + Send {
+        let _ = (ctx, user);
+        async { Ok(()) }
+    }
 }
 
 type CommandFn = for<'a> fn(&'a mut Ctx, Value) -> Boxed<'a, Value>;
@@ -112,6 +119,7 @@ type SignalFn = for<'a> fn(&'a mut View, &'a str, &'a str, Value) -> Boxed<'a, V
 type JobFn = for<'a> fn(&'a Run, Value) -> Boxed<'a, ()>;
 type EndSessions = for<'a> fn(&'a mut Ctx, &'a Id, &'a [Id]) -> Boxed<'a, ()>;
 type EndAccount = for<'a> fn(&'a mut Ctx, &'a Id) -> Boxed<'a, ()>;
+type AccessChanged = for<'a> fn(&'a mut Ctx, Option<&'a Id>) -> Boxed<'a, ()>;
 
 fn args<T: DeserializeOwned>(value: Value) -> Result<T> {
     // Serde's message can quote the input, which may be private.
@@ -166,6 +174,9 @@ fn end_sessions<'a, C: Cleanup>(
 fn end_account<'a, C: Cleanup>(ctx: &'a mut Ctx, user: &'a Id) -> Boxed<'a, ()> {
     Box::pin(C::account(ctx, user))
 }
+fn access_changed<'a, C: Cleanup>(ctx: &'a mut Ctx, user: Option<&'a Id>) -> Boxed<'a, ()> {
+    Box::pin(C::access(ctx, user))
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct CommandEntry {
@@ -190,6 +201,7 @@ pub(crate) struct JobEntry {
 pub(crate) struct CleanupEntry {
     pub sessions: EndSessions,
     pub account: EndAccount,
+    pub access: AccessChanged,
 }
 
 /// One feature: its tables, commands, queries, streams, jobs and extra routes.
@@ -264,6 +276,7 @@ impl Module {
         self.cleanups.push(CleanupEntry {
             sessions: end_sessions::<C>,
             account: end_account::<C>,
+            access: access_changed::<C>,
         });
         self
     }

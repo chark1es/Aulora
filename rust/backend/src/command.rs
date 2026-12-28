@@ -94,9 +94,32 @@ impl Ctx {
         jobs::enqueue(&mut self.tx, now, job, key, run_at).await
     }
 
+    /// Lets every feature follow a change of access before it is committed.
+    async fn follow_access(&mut self) -> Result<()> {
+        let mut changed: Vec<Option<Id>> = Vec::new();
+        for wake in &self.wakes {
+            if let hub::Wake::Access(user) = wake
+                && !changed.contains(user)
+            {
+                changed.push(user.clone());
+            }
+        }
+        if changed.contains(&None) {
+            changed = vec![None];
+        }
+        let state = self.state.clone();
+        for user in &changed {
+            for entry in &state.registry().cleanups {
+                (entry.access)(self, user.as_ref()).await?;
+            }
+        }
+        Ok(())
+    }
+
     /// Writes the events and wakes, then commits. Jobs call this. A command is
     /// committed for you, with its receipt.
     pub async fn commit(mut self) -> Result<()> {
+        self.follow_access().await?;
         // A BTreeMap: every transaction locks its streams in the same order.
         for (stream, events) in std::mem::take(&mut self.events) {
             let count = events.len() as i64;
