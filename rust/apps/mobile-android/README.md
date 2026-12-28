@@ -17,6 +17,7 @@ M7](#the-trial-of-m7) showed. It installs as `dev.spwnd.aulora.rustspike`, next 
 
 - An app icon. There is none yet.
 - Targeting Android 17 (API 37), with the checks on it. The app targets API 36 now.
+- The statements for [Google Play](#what-google-play-asks) about sound in the background, with two videos.
 - The owner's key and the fingerprint of its certificate. See [Packaging](#packaging).
 
 ## Servers and certificates
@@ -222,6 +223,51 @@ apps/mobile-android/device/run.sh $out/aulora-spike.apk $out/device-tests.apk ta
 
 The two reopen checks need root to collect garbage in Android's own processes, so they fail
 on an ordinary phone.
+
+## What Google Play asks
+
+An app for Android 14 or newer has to say in the Play Console, under **App content**, why its service runs in the
+[foreground][play-services]. Each type of service has a form of its own. These answers are for calls. **Enter them only
+once calls are in the app,** because Google compares them with the app and with the videos.
+
+**Microphone.** Use case: *Background Audio Access*
+
+> Aulora has voice calls in channels and conversations. Someone joins a call by pressing a button in the app and allows
+> the microphone. The service sends what they say to the other people in that call. A notification shows the call for as
+> long as it lasts, with buttons to mute the microphone and to leave. The service starts only when someone joins, never
+> by itself, and ends with the call.
+
+*If it is deferred or interrupted:*
+
+> The others stop hearing this person in the middle of a sentence, for example when the screen turns off or they look
+> something up in another app. A call takes place now, so sending the sound later is of no use.
+
+**Media playback.** Use case: *Media Playback*
+
+> The same service plays the voices of the other people in the call that someone has joined by pressing a button. People
+> who don't allow the microphone can join too and only listen. Then the service uses this type alone. A notification
+> shows the call, with a button to leave. Nothing plays when the app is opened.
+
+*If it is deferred or interrupted:*
+
+> The person stops hearing the call as soon as the screen turns off or another app is in front, and misses what is said
+> to them.
+
+**Videos,** one for each type, from a workspace with invented people and content:
+
+1. Microphone: open a channel, join the call, allow the microphone, speak, go to the home screen, show the notification,
+   mute, leave.
+2. Playback: join without the microphone, hear somebody, turn the screen off and on again, leave from the notification.
+
+The type for phone calls isn't used. It is for apps that hand their calls to Android's own calling, which 2.0 doesn't
+do. The camera has no type either: it pauses in the background.
+
+**More comes with later parts of calls,** each with its own answers and video:
+
+- Sharing the phone's screen needs the type `mediaProjection`. Android asks the person before every start.
+- Picture-in-picture belongs to media playback, with the use case *Show Picture in Picture*.
+
+[play-services]: https://support.google.com/googleplay/android-developer/answer/13392821
 
 ## Packaging
 
