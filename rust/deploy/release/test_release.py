@@ -169,7 +169,7 @@ class Files(unittest.TestCase):
             (given / folder).mkdir(parents=True)
         for name in release.PROGRAMS:
             (given / "programs" / name).write_text(name)
-        names = [f"{p}{end}" for p in ("aulora-backend", "aulora-operator")
+        names = [f"{p}{end}" for p in ("aulora-backend", "aulora-operator", "aulora-web")
                  for end in ("-licenses.txt", ".cdx.json")]
         names += [f"aulora-{i}-{a}.spdx.json" for i in release.IMAGES for a in release.ARCHES]
         for name in names:
@@ -271,6 +271,20 @@ class Files(unittest.TestCase):
         return {"name": name, "version": "1.0.0", "license": license, "source": "registry",
                 "manifest_path": str(folder / "Cargo.toml")}
 
+    def test_crates_without_a_text_get_that_of_their_repository(self):
+        for name in release.HELD.values():
+            text = (release.HERE.parent / f"licenses/web/{name}.txt").read_text()
+            self.assertIn("Permission is hereby granted, free of charge", text, name)
+        leptos = self.crate("leptos_dom", "MIT", {})
+        with self.assertRaises(Refused):
+            release.notices([leptos])
+        text = release.notices([{**leptos, "repository": "https://github.com/leptos-rs/leptos"}])
+        self.assertIn("Greg Johnston", text)
+        # Another licence can't be filled in like this.
+        other = self.crate("another", "ISC", {})
+        with self.assertRaises(Refused):
+            release.notices([{**other, "repository": "https://github.com/leptos-rs/leptos"}])
+
     def test_every_licence_is_there_once(self):
         apache = "Apache License\nVersion 2.0\nthe rest"
         crates = [
@@ -290,6 +304,34 @@ class Files(unittest.TestCase):
         listed = release.bill(crates, "aulora", "2.0.0", {("a", "1.0.0"): "ff"})["components"]
         self.assertEqual(listed[0]["licenses"], [{"expression": "MIT OR Apache-2.0"}])
         self.assertEqual(listed[0]["hashes"], [{"alg": "SHA-256", "content": "ff"}])
+
+    def test_the_library_of_rust_is_in_the_notices(self):
+        """With the words of the toolchain of 1.100.0, shortened."""
+        licences = self.place / "licenses"
+        licences.mkdir()
+        for name in ("MIT", "Apache-2.0", "LLVM-exception", "Unicode-3.0", "BSD-2-Clause"):
+            (licences / f"{name}.txt").write_text(f"text of {name}")
+        page = """<a href="#in-tree-files">In-tree files</a><h2 id="in-tree-files">In-tree files</h2>
+            <p><b>File/Directory:</b> <code>.</code></p>
+            <p><b>Copyright:</b> The Rust Project Developers</p>
+            <h2 id="out-of-tree-dependencies">Out-of-tree dependencies</h2>
+            <h3>\N{PACKAGE} cfg-if-1.0.4</h3><details><pre>
+              &#60;MIT&#62; of cfg-if</pre></details>
+            <h3>\N{PACKAGE} wasip2-1.0.2+wasi-0.2.9</h3><details><pre>for others</pre></details>"""
+        own, inside = release.described(page, licences, {"cfg_if", "std"})
+        self.assertEqual(own[0], "The Rust Standard Library")
+        self.assertIn("Copyright: The Rust Project Developers\n\ntext of MIT", own[1])
+        self.assertNotIn("<", own[1])
+        self.assertEqual(inside, ("cfg-if 1.0.4, in the Rust Standard Library", "<MIT> of cfg-if"))
+        with self.assertRaises(Refused):
+            release.described("another page", licences, set())
+
+    def test_data_in_our_own_crates_brings_its_notice(self):
+        ours = {**self.crate("aulora-client-emoji", "Ours", {}), "source": None}
+        folder = self.place / "aulora-client-emoji/licenses"
+        folder.mkdir()
+        (folder / "GEMOJI.txt").write_text("MIT of gemoji")
+        self.assertEqual(release.data(ours), [("GEMOJI, in aulora-client-emoji", "MIT of gemoji")])
 
     def test_only_what_ships_counts(self):
         def package(name, source=None):

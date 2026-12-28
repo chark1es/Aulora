@@ -66,3 +66,8 @@ tzdata 2026a-r0
     Public-Domain
 zlib 1.3.2-r0
     Zlib
+
+What belongs to no package:
+
+/srv/aulora/
+    The web client of Aulora. /licenses/web-client.txt names what is in it, with every text

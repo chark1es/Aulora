@@ -85,7 +85,10 @@ SERVER = {
     "aulora": "Aulora itself. aulora-backend-licenses.txt of the release names what is in it",
     "usr/lib/aulora/libpdfium.so": "PDFium, BSD-3-Clause and others, with the texts in /licenses/pdfium",
 }
-LOOSE = {"proxy": {}, "server": SERVER, "tools": SERVER, OLD: {
+WEB = {
+    "srv/aulora/": "The web client of Aulora. /licenses/web-client.txt names what is in it, with every text",
+}
+LOOSE = {"proxy": WEB, "server": SERVER, "tools": SERVER, OLD: {
     "usr/local/bin/python3.12": "Python, PSF-2.0, with its text in /usr/local/lib/python3.12/LICENSE.txt",
     "usr/local/lib/": "The libraries of Python, and its packages from pypi.org. Their licences are beside them, in "
     "/usr/local/lib/python3.12/site-packages/<package>.dist-info, and that of onnxruntime in its own folder. "
@@ -158,7 +161,7 @@ class Tree:
                         new.programs.add(path)
                     elif wanted(path):
                         new.text[path] = content.read().decode(errors="replace")
-                    elif content.read(4) == b"\x7fELF":
+                    elif content.read(4) in (b"\x7fELF", b"\0asm"):
                         new.programs.add(path)
         self.text |= new.text
         self.links |= new.links

@@ -178,6 +178,10 @@ class Lock(unittest.TestCase):
             self.assertEqual(len(found), 1, found)
             self.assertIn(word, found[0])
 
+    def test_the_web_client_is_the_only_wasm_that_is_known(self):
+        found = tree({"srv/aulora/assets/app.wasm": "\0asm and more", "srv/other.wasm": "\0asm and more"})
+        self.assertEqual(sources.strangers(found, sources.LOOSE["proxy"]), ["srv/other.wasm"])
+
     def test_a_lock_with_a_gap_is_no_lock(self):
         dockerfile = sources.DOCKERFILE.read_text()
         self.assertEqual(sources.faults(self.lock(), dockerfile), [])

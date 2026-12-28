@@ -96,8 +96,8 @@ def past_the_relay(own):
     return [f"type {one.candidate_type} at {one.address}:{one.port}" for one in own if not relayed(one)]
 
 
-async def reached(room):
-    """Where this side's pictures and sound went. It could take no way but the relay."""
+async def ways(room):
+    """Whom this side reached, or what its statistics say if they don't tell yet."""
     found, listed = await room.get_rtc_stats(), {}
     for one in [*found.publisher_stats, *found.subscriber_stats]:
         kind = one.WhichOneof("stats")
@@ -106,20 +106,36 @@ async def reached(room):
             listed.setdefault(kind, {})[stats.rtc.id] = stats
     own = {name: one.candidate for name, one in listed.get("local_candidate", {}).items()}
     direct = past_the_relay(own.values())
-    assert own and not direct, f"it could go past the relay: {', '.join(direct) or 'it names no way'}"
-    pairs = listed.get("candidate_pair", {})
-    chosen = {one.transport.selected_candidate_pair_id for one in listed.get("transport", {}).values()}
-    used = [pairs[name].candidate_pair for name in chosen if name in pairs]
+    assert not direct, f"it could go past the relay: {', '.join(direct)}"
+    pairs = {name: one.candidate_pair for name, one in listed.get("candidate_pair", {}).items()}
+    transports = {name: one.transport for name, one in listed.get("transport", {}).items()}
+    used = [pairs[one.selected_candidate_pair_id] for one in transports.values()
+            if one.selected_candidate_pair_id in pairs]
     used = [pair for pair in used if pair.bytes_sent + pair.bytes_received > 0]
-    assert used, "nothing says which way was taken"
-    # Every one of them is relayed, as was seen above.
-    assert all(pair.local_candidate_id in own for pair in used), "a way that nobody knows was taken"
-    others = listed["remote_candidate"]
-    return {others[pair.remote_candidate_id].candidate.address for pair in used}
+    # Every one of its own addresses is of the relay, as was seen above.
+    others = listed.get("remote_candidate", {})
+    if used and all(p.local_candidate_id in own and p.remote_candidate_id in others for p in used):
+        return {others[pair.remote_candidate_id].candidate.address for pair in used}, None
+    said = [f"{len(own)} addresses of its own"]
+    said += [f"{name} chose {one.selected_candidate_pair_id or 'nothing'}" for name, one in transports.items()]
+    said += [f"{name}: state {one.state}, {one.bytes_sent} bytes out, {one.bytes_received} in"
+             for name, one in pairs.items()]
+    return None, "; ".join(said)
 
 
-async def call():
-    alice, bob, came = rtc.Room(), rtc.Room(), asyncio.Queue()
+async def reached(room):
+    """Where this side's pictures and sound went. It could take no way but the relay."""
+    # They have only just arrived, and the statistics can be older than that.
+    for _ in range(20):
+        there, said = await ways(room)
+        if there:
+            return there
+        await asyncio.sleep(0.5)
+    raise AssertionError(f"nothing says which way was taken: {said}")
+
+
+async def call(alice, bob):
+    came = asyncio.Queue()
 
     @bob.on("track_subscribed")
     def arrived(track, publication, _):
@@ -153,13 +169,20 @@ async def call():
 
 
 async def main():
+    rooms, why = [rtc.Room(), rtc.Room()], None
     try:
-        await asyncio.wait_for(call(), patience)
+        await asyncio.wait_for(call(*rooms), patience)
     except TimeoutError:
-        return f"nothing came through the relay in {patience:.0f} seconds"
+        why = f"nothing came through the relay in {patience:.0f} seconds"
     except Exception:
-        return traceback.format_exc()
-    return None
+        why = traceback.format_exc()
+    # Gives the relay its addresses back. Otherwise it keeps them for ten minutes.
+    for room in rooms:
+        try:
+            await asyncio.wait_for(room.disconnect(), 5)
+        except Exception as fault:
+            print(f"it didn't hang up: {fault!r}", file=sys.stderr)
+    return why
 
 
 why = asyncio.run(main())

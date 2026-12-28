@@ -53,6 +53,14 @@ answers > "$work/answers"
 clean_install
 get $api/v2/config | has "\"version\":\"$version\"" || fail 'another version runs'
 
+step 'its web client is there, and packed'
+get $api/ > "$work/page"
+program=$(sed -n 's|.* href="\(/assets/app\.[0-9a-f]*\.wasm\)".*|\1|p' "$work/page")
+[ -n "$program" ] || { cat "$work/page"; fail 'the page starts no program'; }
+get -f -H 'Accept-Encoding: br' -D "$work/headers" -o /dev/null "$api$program"
+grep -qi '^content-encoding: br' "$work/headers"
+grep -qi '^content-type: application/wasm' "$work/headers"
+
 step 'somebody can use it'
 python3 -I "$here/owner.py" $api "$(setup_token)" > "$work/session"
 python3 -I "$here/live.py" localhost 8080 "$(cat "$work/session")"
