@@ -55,7 +55,8 @@ knows where they are now. If it can't tell for a step, it shows the step to the 
 
 ## Before others can read a picture or a film
 
-A picture, a film and a sound can say where they were taken. So can a file that nothing here shows, such as a HEIC. For one that is here already, the server looks at it:
+A picture, a film and a sound can say where they were taken. So can a file that nothing here shows, such as a HEIC. For
+one that is here already, the server looks at it:
 
 1. If `sharing::is_looked_at` and `sharing::opens` say so for the change, send `GetTells` first, and change nothing yet.
 2. Give the answer to `sharing::ask`. `None` means that the change can go. Else ask the person.
