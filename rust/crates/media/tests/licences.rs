@@ -39,6 +39,18 @@ fn rows(table: &Value) -> BTreeMap<Key<'_>, &Value> {
     keyed
 }
 
+/// `cxx` locks `cxxbridge-cmd` under a condition that is never true, only to keep it in step.
+/// Nothing builds it or what it would use, so Cargo doesn't list them. Their rows were
+/// compared with the packages by hand. With versions, because another `strsim` is built.
+const NEVER_BUILT: &[(&str, &str)] = &[
+    ("anstyle", "1.0.15"),
+    ("clap", "4.6.10"),
+    ("clap_builder", "4.6.10"),
+    ("clap_lex", "1.1.2"),
+    ("cxxbridge-cmd", "1.0.206"),
+    ("strsim", "0.11.1"),
+];
+
 #[test]
 fn every_locked_package_is_in_the_inventory() {
     let (lock, inventory) = (read("Cargo.lock"), read("licenses/inventory.toml"));
@@ -67,10 +79,11 @@ fn every_locked_package_is_in_the_inventory() {
         let entry = listed
             .remove(&key)
             .unwrap_or_else(|| panic!("{key:?} is not in the inventory"));
+        let never_built = NEVER_BUILT.contains(&(key.0, key.1));
         match licences.get(&key) {
+            Some(_) if never_built => panic!("{key:?} is built now, so take it off NEVER_BUILT"),
             Some(licence) => assert_eq!(text(entry, "license"), *licence, "{key:?}"),
-            // `cxx` only locks its version, and nothing can ever build it.
-            None => assert_eq!(key.0, "cxxbridge-cmd", "Cargo names no licence for {key:?}"),
+            None => assert!(never_built, "Cargo names no licence for {key:?}"),
         }
         assert_eq!(entry.get("checksum"), package.get("checksum"), "{key:?}");
         assert_eq!(text(entry, "review"), "policy-checked", "{key:?}");
