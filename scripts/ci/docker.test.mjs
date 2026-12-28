@@ -50,7 +50,13 @@ test("floating tags never move backward when an old release is re-published", ()
   const existing = ["v1.6.2", "v1.6.1", "v1.5.3", "v2.0.0"];
   expect(releaseTags("1.6.1", existing)).toEqual(["1.6.1"]);
   expect(releaseTags("1.5.3", existing)).toEqual(["1.5.3", "1.5"]);
-  expect(releaseTags("1.7.0", ["v1.6.2", "v2.0.0"])).toEqual(["1.7.0", "1.7", "1"]);
+  // 2.0 has images of its own names, so it doesn't hold back `latest` of these.
+  expect(releaseTags("1.7.0", ["v1.6.2", "v2.0.0", "aulora-2.0.0"])).toEqual([
+    "1.7.0",
+    "1.7",
+    "1",
+    "latest",
+  ]);
   // Re-running the newest release is idempotent and ignores its own tag.
   expect(releaseTags("2.0.0", existing)).toEqual(["2.0.0", "2.0", "2", "latest"]);
   expect(() => releaseTags("v1.0.0")).toThrow();

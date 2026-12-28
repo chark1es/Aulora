@@ -6,12 +6,23 @@
 //! are. There, the pointer enters the window underneath right after the
 //! release, and the target it enters takes the tab.
 //!
+//! A tab that is let go outside of every window gets one of its own.
+//!
 //! Only offline windows that share drafts trade tabs. Live and diagnostic
 //! windows never join such a group.
 use super::*;
 mod forms;
+#[cfg(target_os = "macos")]
+mod pointer;
+#[cfg(target_os = "windows")]
+#[path = "transfer/pointer_windows.rs"]
+mod pointer;
 pub(crate) use forms::Form;
 use std::time::Duration;
+
+/// Why a tab can't leave its window.
+pub(super) const STUCK: &str = "This tab has unsaved work that can’t move. Save it first";
+pub(super) const REFUSED: &str = "The other window couldn’t take this tab. It’s still here";
 
 /// How long a tab let go on Wayland waits for the pointer to enter a window.
 const HANDOVER: Duration = Duration::from_millis(200);
@@ -47,8 +58,17 @@ impl DragTab {
                 return false;
             }
         }
+        if let Landing::Merge(pane) = landing
+            && local
+            && from.workspace.root().owner(self.tab) == Some(pane)
+        {
+            return false;
+        }
         from.holds(self)
-            && (local || from.can_give(self.tab, cx) && destination.shares_server(from))
+            && (local
+                || from.can_give(self.tab, cx)
+                    && !from.stuck_in(self.tab, cx)
+                    && destination.shares_server(from))
     }
 }
 
@@ -57,6 +77,8 @@ impl DragTab {
 pub(super) enum Landing {
     At(Pane, usize),
     Split(Pane, bool),
+    /// After the other tabs of a pane, unless the tab is in it already.
+    Merge(Pane),
     /// Next to the active tab.
     Beside,
 }
@@ -126,6 +148,16 @@ fn finish(cx: &mut App) {
     refresh(cx);
 }
 
+/// Lets go of a tab or a card where it came from. False if nothing is dragged.
+pub(super) fn cancel(w: &mut Window, cx: &mut App) -> bool {
+    let dragged = cx.stop_active_drag(w);
+    if dragged {
+        // The shell is being updated, and every window shows the drag.
+        cx.defer(finish);
+    }
+    dragged
+}
+
 /// Call when GPUI starts dragging `tab`.
 pub(super) fn begin(tab: &DragTab, cx: &mut App) {
     let shared = |shell: Entity<Shell>| shell.read(cx).shared_chat.is_some();
@@ -189,7 +221,10 @@ fn moved(event: &MouseMoveEvent, w: &Window, cx: &mut App) {
         cx.defer(finish);
         return;
     }
-    let under = beneath(event.position, w, cx);
+    let under = match beneath(event.position, w, cx) {
+        Beneath::Window(window, at) => Some((window, at)),
+        Beneath::Nothing | Beneath::Unclear => None,
+    };
     let over = under.map(|(window, _)| window);
     if let Some(carry) = &mut cx.default_global::<Dragging>().0 {
         carry.over = over;
@@ -214,27 +249,75 @@ fn released(event: &MouseUpEvent, w: &Window, cx: &mut App) {
         return;
     };
     let dropped = cx.has_active_drag() && event.button == MouseButton::Left;
-    if dropped && hides_places(cx) && !inside(event.position, w) {
+    let outside = !inside(event.position, w);
+    if dropped
+        && outside
+        && let Some(source) = tab.source.upgrade()
+        && source.read(cx).stuck_in(tab.tab, cx)
+    {
+        source.update(cx, |shell, cx| shell.announce(STUCK, cx));
+        return cx.defer(finish);
+    }
+    if dropped && hides_places(cx) && outside {
         return await_entry(tab, cx);
     }
-    if dropped && let Some((window, position)) = beneath(event.position, w, cx) {
-        let event = MouseUpEvent {
-            position,
-            ..event.clone()
-        };
-        forward(window, PlatformInput::MouseUp(event), cx);
+    if dropped {
+        match beneath(event.position, w, cx) {
+            Beneath::Window(window, position) => {
+                let event = MouseUpEvent {
+                    position,
+                    ..event.clone()
+                };
+                forward(window, PlatformInput::MouseUp(event), cx);
+            }
+            Beneath::Nothing if outside => detach(tab, cx),
+            Beneath::Nothing | Beneath::Unclear => {}
+        }
     }
     cx.defer(finish);
+}
+
+/// Gives a tab a window of its own, once no window is updating.
+fn detach(drag: DragTab, cx: &mut App) {
+    // Now, because the pointer goes on.
+    let display = dropped_on();
+    cx.defer(move |cx| {
+        if let Some(source) = drag.source.upgrade() {
+            source.update(cx, |shell, cx| {
+                if shell.holds(&drag) {
+                    shell.detach_to(drag.tab, display, cx);
+                }
+            });
+        }
+    });
+}
+
+/// The display that a tab was let go on. X11 has one for all monitors, and
+/// Wayland doesn't say.
+fn dropped_on() -> Option<DisplayId> {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        pointer::display()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        None
+    }
 }
 
 fn hides_places(cx: &App) -> bool {
     cx.compositor_name() == "Wayland"
 }
 
+/// A window that claims the tab in time also drops this wait.
 fn await_entry(tab: DragTab, cx: &mut App) {
+    let alone = tab.clone();
     let expiry = cx.spawn(async move |cx| {
         cx.background_executor().timer(HANDOVER).await;
-        cx.update(|cx| cx.defer(finish));
+        cx.update(|cx| {
+            detach(alone, cx);
+            cx.defer(finish);
+        });
     });
     cx.default_global::<Dragging>().0 = Some(Carry {
         tab,
@@ -255,15 +338,38 @@ fn claim(w: &Window, cx: &mut App) -> Option<DragTab> {
     Some(tab)
 }
 
-/// The window in front at a position in this one, unless that is this one, and
-/// the same position in its coordinates.
-fn beneath(
-    at: Point<Pixels>,
+/// What of ours is at a position outside or below this window.
+#[derive(Debug, PartialEq)]
+enum Beneath {
+    /// The window in front there, and the position in its coordinates.
+    Window(AnyWindowHandle, Point<Pixels>),
+    /// None of our other windows, though perhaps this one.
+    Nothing,
+    /// Several, and the platform doesn't say which is in front.
+    Unclear,
+}
+
+/// A position on screen, in device pixels, in another window's coordinates.
+/// `None` where the platform can't compare the two.
+fn seen_from(
     w: &Window,
-    cx: &mut App,
-) -> Option<(AnyWindowHandle, Point<Pixels>)> {
+    screen: Point<Pixels>,
+    display: Option<DisplayId>,
+    cx: &App,
+) -> Option<Point<Pixels>> {
+    #[cfg(target_os = "macos")]
+    if let Some(at) = pointer::seen_from(w) {
+        return Some(at);
+    }
+    // macOS counts from the corner of each display.
+    let comparable =
+        !cfg!(target_os = "macos") || w.display(cx).map(|display| display.id()) == display;
+    comparable.then(|| screen * w.scale_factor().recip() - w.bounds().origin)
+}
+
+fn beneath(at: Point<Pixels>, w: &Window, cx: &mut App) -> Beneath {
     if hides_places(cx) {
-        return None;
+        return Beneath::Nothing;
     }
     let here = w.window_handle();
     // Windows can scale each display differently. Its origins are only
@@ -273,19 +379,15 @@ fn beneath(
     let mut hits = Vec::new();
     for window in others(here, cx) {
         let hit = window.update(cx, |_, w, cx| {
-            // macOS counts from the corner of each display and doesn't say how
-            // displays are arranged.
-            let comparable =
-                !cfg!(target_os = "macos") || w.display(cx).map(|display| display.id()) == display;
-            let at = screen * w.scale_factor().recip() - w.bounds().origin;
-            (comparable && w.visibility().is_visible() && inside(at, w)).then_some(at)
+            let at = seen_from(w, screen, display, cx)?;
+            (w.visibility().is_visible() && inside(at, w)).then_some(at)
         });
         if let Ok(Some(at)) = hit {
             hits.push((window, at));
         }
     }
     if hits.is_empty() {
-        return None;
+        return Beneath::Nothing;
     }
     let own = inside(at, w);
     let front = cx.window_stack().and_then(|stack| {
@@ -293,13 +395,16 @@ fn beneath(
             .into_iter()
             .find(|window| own && *window == here || hits.iter().any(|(hit, _)| hit == window))
     });
-    match front {
+    let hit = match front {
+        Some(front) if front == here => return Beneath::Nothing,
         Some(front) => hits.into_iter().find(|(window, _)| *window == front),
         // Without an order, the press put this window in front, and dropping
         // on one of several others would be a guess.
-        None if !own && hits.len() == 1 => hits.pop(),
+        None if own => return Beneath::Nothing,
+        None if hits.len() == 1 => hits.pop(),
         None => None,
-    }
+    };
+    hit.map_or(Beneath::Unclear, |(window, at)| Beneath::Window(window, at))
 }
 
 /// Makes an element take tabs from its own window and from others.
@@ -329,24 +434,23 @@ fn transfer(drag: &DragTab, to: AnyWindowHandle, landing: Landing, cx: &mut App)
             return;
         };
         let taken = to.update(cx, |root, w, cx| {
-            let Ok(target) = root.downcast::<Shell>() else {
-                return false;
-            };
+            let target = root.downcast::<Shell>().ok()?;
             if !drag.fits(&target.downgrade(), landing, cx) {
-                return false;
+                return None;
             }
             let cargo = source.read(cx).pack(drag.tab, cx);
             let taken = target.update(cx, |target, cx| target.unpack(cargo, landing, w, cx));
             if taken {
                 w.activate_window();
             }
-            taken
+            Some(taken)
         });
-        if matches!(taken, Ok(true)) {
-            source.update(cx, |source, cx| {
-                source.command(Command::MovedOut(drag.tab), from, cx)
-            });
-        }
+        source.update(cx, |source, cx| match taken {
+            Ok(Some(true)) => source.command(Command::MovedOut(drag.tab), from, cx),
+            Ok(Some(false)) => source.announce(REFUSED, cx),
+            // It has changed or gone since the drop.
+            Ok(None) | Err(_) => {}
+        });
     });
 }
 
@@ -394,6 +498,9 @@ impl Shell {
         let Some(to) = self.next_window(w, cx) else {
             return;
         };
+        if self.stuck_in(self.workspace.current().active(), cx) {
+            return self.announce(STUCK, cx);
+        }
         let drag = DragTab {
             source: cx.weak_entity(),
             window: w.window_handle(),
@@ -419,6 +526,7 @@ impl Shell {
                     self.command(Command::Move(drag.tab, pane, index), w, cx)
                 }
                 Landing::Split(pane, before) => self.split_tab(drag.tab, pane, before, w, cx),
+                Landing::Merge(pane) => self.merge_tab(drag.tab, pane, w, cx),
                 Landing::Beside => {}
             }
         }
@@ -497,6 +605,88 @@ impl Shell {
         }
     }
 
+    fn unload(&mut self, tab: Tab, cargo: Cargo, cx: &mut Context<Self>) {
+        if let Some(form) = cargo.form {
+            self.apply_form(tab, &form, cx);
+        }
+        if cargo.hidden {
+            self.views.hidden.insert(tab);
+        } else {
+            self.views.hidden.remove(&tab);
+        }
+        let groups = cargo.collapsed.into_iter().map(|group| (tab, group));
+        self.views.collapsed.extend(groups);
+        if let Some(history) = cargo.history {
+            self.views.history.insert(tab, history);
+        }
+        if let Some(scroll) = cargo.scroll {
+            self.scroll_like(tab, scroll, cx);
+        }
+    }
+
+    /// Whether a tab here shows what another one showed, with the same input.
+    /// Only then may the other one go.
+    pub(super) fn accepts(&self, tab: Tab, route: Tab, form: &Option<Form>, cx: &App) -> bool {
+        self.views.routes.get(&tab) == Some(&route) && self.form(tab, cx) == *form
+    }
+
+    /// Goes on where a window that closed to the tray or the Dock left off:
+    /// its servers, tabs and closed tabs, with what was typed into them. Call
+    /// this after [`Self::join_desktop`] with the same shell, which brings the
+    /// call and the drafts. Returns the work that a new screen refused, in words.
+    /// What can't move at all isn't in it, nor what someone has let go: closing
+    /// the window asked about both.
+    #[must_use]
+    pub fn take_over(
+        &mut self,
+        parked: &Entity<Shell>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<SharedString> {
+        let old = parked.read(cx);
+        let pack = |(server, tab): (usize, Tab)| {
+            let mut cargo = old.pack(tab, cx);
+            // Rows are counted for the server on screen. The layout has the
+            // others' places.
+            if server != old.server && matches!(cargo.scroll, Some(Scroll::Message(..))) {
+                cargo.scroll = None;
+            }
+            if old.let_go.contains(&old.work_in(server, tab, cx)) {
+                cargo.form = None;
+                return (None, cargo);
+            }
+            let moves = old.unsaved_in(tab, cx) && !old.stuck_in(tab, cx);
+            let words = moves.then(|| old.work_in_words(tab, cx)).flatten();
+            (words, cargo)
+        };
+        let cargo: Vec<_> = old.open_tabs().into_iter().map(pack).collect();
+        let (layout, waiting) = (old.window_layout(cx), old.absent.clone());
+        if !layout.is_some_and(|layout| self.apply_layout(&layout, usize::MAX, w, cx)) {
+            return cargo.into_iter().filter_map(|(words, _)| words).collect();
+        }
+        self.views.closed = parked.update(cx, |old, _| std::mem::take(&mut old.views.closed));
+        // One layout, so both have their tabs in the same order.
+        let tabs = self.open_tabs();
+        let same = tabs.len() == cargo.len();
+        let mut refused = vec![];
+        for (i, (words, cargo)) in cargo.into_iter().enumerate() {
+            let (route, form) = (cargo.route, cargo.form.clone());
+            let tab = tabs.get(i).filter(|_| same).map(|(_, tab)| *tab);
+            let tab = tab.filter(|tab| self.views.routes[tab] == route);
+            if let Some(tab) = tab {
+                self.unload(tab, cargo, cx);
+            }
+            if !tab.is_some_and(|tab| self.accepts(tab, route, &form, cx)) {
+                refused.extend(words);
+            }
+        }
+        // Only now, since these can open more tabs.
+        self.absent = waiting;
+        self.follow_profile(cx);
+        cx.notify();
+        refused
+    }
+
     /// Opens a tab from another window. False leaves this one's tabs alone.
     fn unpack(
         &mut self,
@@ -506,6 +696,13 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> bool {
         self.dismiss(w, cx);
+        let landing = match landing {
+            Landing::Merge(pane) => {
+                let end = self.workspace.root().leaf(pane).map(|it| it.tabs().len());
+                Landing::At(pane, end.unwrap_or_default())
+            }
+            landing => landing,
+        };
         let tab = match landing {
             Landing::At(pane, index) if !self.detached => {
                 if self.workspace.root().leaf(pane).is_none() {
@@ -539,21 +736,11 @@ impl Shell {
                 self.workspace.current().active()
             }
         };
-        if let Some(form) = cargo.form {
-            self.apply_form(tab, &form, cx);
-        }
-        if cargo.hidden {
-            self.views.hidden.insert(tab);
-        } else {
-            self.views.hidden.remove(&tab);
-        }
-        let groups = cargo.collapsed.into_iter().map(|group| (tab, group));
-        self.views.collapsed.extend(groups);
-        if let Some(history) = cargo.history {
-            self.views.history.insert(tab, history);
-        }
-        if let Some(scroll) = cargo.scroll {
-            self.scroll_like(tab, scroll, cx);
+        let (route, form) = (cargo.route, cargo.form.clone());
+        self.unload(tab, cargo, cx);
+        if !self.accepts(tab, route, &form, cx) {
+            self.command(Command::MovedOut(tab), w, cx);
+            return false;
         }
         // As in one window, a dropped tab gets the focus itself.
         let select = match landing {
@@ -569,7 +756,10 @@ impl Shell {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
-    use std::{cell::Cell, rc::Rc};
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Rc,
+    };
 
     const WIDTH: f32 = 1440.;
     /// The second window's left edge, seen from the first.
@@ -590,6 +780,19 @@ mod tests {
                 .update(|w, cx| shell.update(cx, |s, cx| f(s, w, cx)));
             self.view.run_until_parked();
             result
+        }
+        /// Every tab that asks for a window of its own from now on.
+        fn requests(&mut self) -> Rc<RefCell<Vec<MoveToWindow>>> {
+            let asked = Rc::new(RefCell::new(vec![]));
+            let slot = asked.clone();
+            let shell = self.shell.clone();
+            self.view.update(|_, cx| {
+                cx.subscribe(&shell, move |_, request: &MoveToWindow, _| {
+                    slot.borrow_mut().push(request.clone())
+                })
+                .detach()
+            });
+            asked
         }
         fn routes(&mut self, pane: Pane) -> Vec<Tab> {
             self.change(|s, _, _| {
@@ -692,13 +895,261 @@ mod tests {
             assert_eq!(target.fields()[1].read(cx).content, "Unfinished");
         });
 
-        // Between the windows, nothing takes it.
+        // Between the windows, nothing takes it, so it asks for its own.
+        let asked = first.requests();
         first.drag(at(110., 70.), at(WIDTH + 30., 70.));
         assert_eq!(first.routes(CHAT), [THEO, NOTES]);
+        let request = asked.take().pop().unwrap();
+        assert!(request.layout.ends_with(" 0 L 0 0 1 2:false:::"));
+        first.change(|s, w, cx| s.finish_move(&request, true, w, cx));
+        assert_eq!(first.routes(CHAT), [NOTES]);
+        // Let go inside its own window, it stays.
+        first.drag(at(110., 70.), at(700., 500.));
+        assert!(asked.take().is_empty());
+        assert_eq!(first.routes(CHAT), [NOTES]);
         first.view.update(|_, cx| {
             assert!(!cx.has_active_drag());
             assert!(cx.global::<Dragging>().0.is_none());
         });
+    }
+
+    /// A screen that has work, and hands over what it is told to.
+    struct Stubborn {
+        gives: Option<&'static str>,
+        keeps: bool,
+    }
+    struct Page {
+        view: Entity<Blank>,
+        focus: FocusHandle,
+        draft: RefCell<Option<SharedString>>,
+        keeps: bool,
+    }
+    thread_local! {
+        /// Whether the pages hold unsaved work.
+        static DIRTY: Cell<bool> = const { Cell::new(true) };
+    }
+    struct Blank;
+    impl Render for Blank {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Empty
+        }
+    }
+    impl features::Feature for Stubborn {
+        fn manifest(&self) -> features::Manifest {
+            features::Manifest {
+                id: "stubborn",
+                name: "Stubborn",
+                glyph: "notes",
+            }
+        }
+        fn title(&self, _: &aulora_workspace::Route) -> Option<SharedString> {
+            Some("Stubborn".into())
+        }
+        fn open(
+            &self,
+            _: &aulora_workspace::Route,
+            _: features::Host,
+            cx: &mut App,
+        ) -> Rc<dyn features::Screen> {
+            Rc::new(Page {
+                view: cx.new(|_| Blank),
+                focus: cx.focus_handle(),
+                draft: RefCell::new(self.gives.map(Into::into)),
+                keeps: self.keeps,
+            })
+        }
+    }
+    impl features::Screen for Page {
+        fn view(&self) -> AnyView {
+            self.view.clone().into()
+        }
+        fn focus_handle(&self, _: &App) -> FocusHandle {
+            self.focus.clone()
+        }
+        fn draft(&self, _: &App) -> Option<SharedString> {
+            self.draft.borrow().clone()
+        }
+        fn restore_draft(&self, draft: &SharedString, _: &mut App) {
+            let draft = if self.keeps {
+                draft.clone()
+            } else {
+                "something else".into()
+            };
+            self.draft.replace(Some(draft));
+        }
+        fn unsaved(&self, _: &App) -> bool {
+            DIRTY.get()
+        }
+        fn revision(&self, _: &App) -> u64 {
+            u64::from(DIRTY.get())
+        }
+    }
+
+    /// Opens the screen in the first window and says something in it.
+    fn stubborn(gives: Option<&'static str>, keeps: bool) -> (Side, Side, Tab) {
+        let (mut first, second) = pair();
+        features::register(Stubborn { gives, keeps });
+        let tab = first.change(|s, w, cx| {
+            let route = features::resolve(&"stubborn".parse().unwrap()).unwrap();
+            s.visit(route, false, false, false, w, cx);
+            s.workspace.current().active()
+        });
+        (first, second, tab)
+    }
+
+    #[test]
+    fn escape_leaves_a_dragged_tab_where_it_was() {
+        let (mut first, mut second) = pair();
+        let asked = first.requests();
+        let before = (first.routes(CHAT), second.routes(DRIVE));
+        for to in [at(SECOND + 930., 70.), at(WIDTH + 30., 70.)] {
+            first.hold(at(110., 70.));
+            let plain = Modifiers::default();
+            first.view.simulate_mouse_move(to, MouseButton::Left, plain);
+            first.view.update(|_, cx| assert!(cx.has_active_drag()));
+            crate::tests::press(&mut first.view, "escape");
+            first.view.update(|_, cx| {
+                assert!(!cx.has_active_drag());
+                assert!(cx.global::<Dragging>().0.is_none());
+            });
+            // The button is still down, and comes up somewhere else.
+            first.let_go(to);
+            assert_eq!((first.routes(CHAT), second.routes(DRIVE)), before);
+            assert!(asked.take().is_empty());
+        }
+    }
+
+    #[test]
+    fn work_that_cannot_move_stays_where_it_is_on_every_way_out() {
+        for (gives, keeps, said) in [
+            // It has work and nothing to hand over.
+            (None, true, STUCK),
+            // The new screen doesn't take what it gets.
+            (Some("half a thought"), false, REFUSED),
+        ] {
+            let (mut first, mut second, tab) = stubborn(gives, keeps);
+            let before = second.change(|s, _, _| s.open_tabs());
+            first.change(|s, w, cx| s.move_to_next_window(w, cx));
+            first.change(|s, _, _| {
+                assert!(s.workspace.root().owner(tab).is_some());
+                assert_eq!(s.feedback.announcement, said);
+            });
+            assert_eq!(second.change(|s, _, _| s.open_tabs()), before);
+
+            // Into a window of its own.
+            let asked = first.requests();
+            first.change(|s, _, cx| s.detach(tab, cx));
+            let request = asked.take().pop();
+            assert_eq!(request.is_some(), gives.is_some());
+            if let Some(request) = request {
+                second.change(|s, w, cx| {
+                    assert!(s.restore_layout(&request.layout, w, cx));
+                    assert!(!s.receive_move(&request, cx));
+                });
+                first.change(|s, w, cx| s.finish_move(&request, false, w, cx));
+            }
+            // Back from the tray, the old shell still has it.
+            let (parked, view) = (first.shell.clone(), &mut first.view);
+            let window = view.cx.open_window(size(px(WIDTH), px(900.)), Shell::new);
+            window
+                .update(&mut view.cx, |s, w, cx| {
+                    s.join_desktop(Some(&parked), cx);
+                    // Closing asked about what can't move, so only the other
+                    // kind comes back.
+                    let refused: Vec<&str> = gives.into_iter().collect();
+                    assert_eq!(s.take_over(&parked, w, cx), refused);
+                })
+                .unwrap();
+            first.change(|s, _, cx| {
+                assert!(s.unsaved_in(tab, cx));
+                assert_eq!(s.stuck(cx), gives.is_none());
+            });
+        }
+    }
+
+    /// What someone needs to enter it again.
+    #[test]
+    fn an_appointment_in_words_has_all_of_it() {
+        let (mut first, _) = pair();
+        first.change(|s, w, cx| {
+            s.visit(CALENDAR, false, false, false, w, cx);
+            let tab = s.workspace.current().active();
+            let view = s.views.schedules.get_mut(&tab).unwrap();
+            view.day = aulora_schedule::TODAY;
+            view.length = 2;
+            view.meeting = true;
+            let texts = ["", "Pack the maps", "Boat house", "14:00"];
+            for (field, text) in view.fields().into_iter().zip(texts) {
+                field.update(cx, |f, cx| f.restore(text.into(), cx));
+            }
+            let day = aulora_schedule::TODAY;
+            assert_eq!(
+                s.work_in_words(tab, cx).unwrap(),
+                format!("Pack the maps\nMeeting on {day}, 14:00, 2 h\nBoat house")
+            );
+        });
+    }
+
+    #[test]
+    fn work_that_the_new_screen_confirms_moves() {
+        let (mut first, mut second, tab) = stubborn(Some("half a thought"), true);
+        first.change(|s, w, cx| s.move_to_next_window(w, cx));
+        first.change(|s, _, _| assert!(s.workspace.root().owner(tab).is_none()));
+        second.change(|s, _, cx| {
+            let tab = s.workspace.current().active();
+            let draft = s.views.screens[&tab].draft(cx);
+            assert_eq!(draft.as_deref(), Some("half a thought"));
+        });
+    }
+
+    #[test]
+    fn every_window_shows_and_changes_the_same_call() {
+        let (mut first, mut second) = pair();
+        let label = |side: &mut Side| {
+            let page = crate::tests::tree(&mut side.view);
+            let nodes = crate::tests::manifest::controls(&page);
+            nodes.get("Mute").map(|it| it["toggled"].to_string())
+        };
+        second.view.simulate_accessibility_activation();
+        second.view.update(|w, cx| w.draw(cx).clear(cx));
+        assert_eq!(label(&mut first), label(&mut second));
+        second.change(|s, _, cx| s.call_key(true, cx));
+        first.change(|s, _, cx| {
+            assert!(s.call_state(cx).muted);
+            // Only the window it was done in says so.
+            assert_eq!(s.feedback.toast, None);
+            s.call_command("leave-call", cx);
+        });
+        second.change(|s, _, cx| assert_eq!(s.call_state(cx), CallState::default()));
+        assert_eq!((label(&mut first), label(&mut second)), (None, None));
+        // Nor does a new window start another one.
+        let window = first
+            .view
+            .cx
+            .open_window(size(px(WIDTH), px(900.)), Shell::new);
+        let peer = first.shell.clone();
+        window
+            .update(&mut first.view.cx, |s, _, cx| {
+                s.join_desktop(Some(&peer), cx);
+                assert!(!s.call_state(cx).active);
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn a_drop_in_the_middle_joins_a_pane_in_either_window() {
+        let (mut first, mut second) = pair();
+        // Onto its own pane, nothing happens.
+        first.drag(at(110., 70.), at(500., 500.));
+        assert_eq!(first.routes(CHAT), [DESIGN, BOARD, THEO, NOTES]);
+        first.drag(at(110., 70.), at(1150., 500.));
+        assert_eq!(first.routes(CHAT), [BOARD, THEO, NOTES]);
+        assert_eq!(first.routes(DRIVE), [ROADMAP, GUIDE, DESIGN]);
+        assert_eq!(first.active(), (DRIVE, DESIGN));
+        first.drag(at(110., 70.), at(SECOND + 1150., 500.));
+        assert_eq!(first.routes(CHAT), [THEO, NOTES]);
+        assert_eq!(second.routes(DRIVE), [ROADMAP, GUIDE, BOARD]);
+        assert_eq!(second.active(), (DRIVE, BOARD));
     }
 
     #[test]
@@ -818,6 +1269,7 @@ mod tests {
     #[test]
     fn a_window_the_pointer_enters_right_after_the_release_takes_the_tab() {
         let (mut first, mut second) = pair();
+        let asked = first.requests();
         for late in [true, false] {
             first.hold(at(110., 70.));
             // What a release outside the window does on Wayland.
@@ -838,10 +1290,49 @@ mod tests {
             if late {
                 assert_eq!(first.routes(CHAT), [DESIGN, BOARD, THEO, NOTES]);
                 assert_eq!(second.routes(CHAT), [DESIGN, BOARD, THEO, NOTES]);
+                // No window of ours was there, so it asked for its own.
+                let request = asked.take().pop().unwrap();
+                first.change(|s, w, cx| s.finish_move(&request, false, w, cx));
             }
         }
+        assert!(asked.take().is_empty());
         assert_eq!(first.routes(CHAT), [BOARD, THEO, NOTES]);
         assert_eq!(second.routes(CHAT), [DESIGN, DESIGN, BOARD, THEO, NOTES]);
         assert_eq!(second.active(), (CHAT, DESIGN));
+
+        // Over something that takes no tab, it stays where it was.
+        first.hold(at(110., 70.));
+        first.view.update(|_, cx| {
+            let carry = cx.default_global::<Dragging>().0.take().unwrap();
+            await_entry(carry.tab, cx);
+        });
+        first.let_go(at(110., -50.));
+        let plain = Modifiers::default();
+        let bar = at(WIDTH / 2., 5.);
+        second
+            .view
+            .simulate_mouse_move(bar, None::<MouseButton>, plain);
+        first.view.executor().advance_clock(HANDOVER * 2);
+        first.view.run_until_parked();
+        assert!(asked.take().is_empty());
+        assert_eq!(first.routes(CHAT), [BOARD, THEO, NOTES]);
+        assert_eq!(second.routes(CHAT), [DESIGN, DESIGN, BOARD, THEO, NOTES]);
+    }
+
+    /// Someone begins something in a tab while its new window opens.
+    #[test]
+    fn a_tab_with_new_work_stays_when_its_window_has_opened() {
+        let (mut first, mut second, tab) = stubborn(None, true);
+        DIRTY.set(false);
+        let asked = first.requests();
+        first.change(|s, _, cx| s.detach(tab, cx));
+        let request = asked.take().pop().unwrap();
+        second.change(|s, w, cx| {
+            assert!(s.restore_layout(&request.layout, w, cx));
+            assert!(s.receive_move(&request, cx));
+        });
+        DIRTY.set(true);
+        first.change(|s, w, cx| s.finish_move(&request, true, w, cx));
+        first.change(|s, _, cx| assert!(s.unsaved_in(tab, cx), "it is nowhere else"));
     }
 }

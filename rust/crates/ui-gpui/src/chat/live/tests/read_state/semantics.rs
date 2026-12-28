@@ -60,7 +60,7 @@ fn sidebar_marks_the_live_conversation_unread_while_away() {
     assert_eq!(item(&mut rig), "design-review, call in progress, unread");
     assert!(rig.read(|s| s.live_unread()));
     rig.shell.update(&mut rig.cx, |s, cx| {
-        s.call = false;
+        s.change_call(|call| call.active = false, cx);
         cx.notify();
     });
     assert_eq!(item(&mut rig), "design-review, unread");

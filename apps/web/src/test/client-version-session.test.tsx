@@ -99,6 +99,8 @@ describe("AULORA_MIN_CLIENT_VERSION=2.0.0", () => {
     await act(async () => undefined);
     expect(screen.getByTestId("client-update-required")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Export unsent messages" })).toBeInTheDocument();
+    // Another saved workspace may still run 1.x, so nobody may be stuck here.
+    expect(screen.getByRole("button", { name: "Use a different server" })).toBeInTheDocument();
     // An expired login must not start a reconnect loop behind the screen.
     expect(CONNECTION.retry).not.toHaveBeenCalled();
   });
@@ -112,7 +114,7 @@ describe("AULORA_MIN_CLIENT_VERSION=2.0.0", () => {
 
 describe("AULORA_RECOMMENDED_CLIENT_VERSION", () => {
   it("keeps the workspace usable and shows the notice", async () => {
-    harness.config = config({ minClientVersion: null, recommendedClientVersion: "2.0.0" });
+    harness.config = config({ minClientVersion: null, recommendedClientVersion: "1.99.0" });
     renderGate(SESSIONS["signed in"]);
     await act(async () => undefined);
     expect(screen.getByTestId("client-version-notice")).toBeInTheDocument();

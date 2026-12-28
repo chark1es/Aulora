@@ -1,0 +1,38 @@
+# The LiveKit server of the M0e checks. The credentials are public test values.
+# Only the machine itself can reach its signalling port. Media uses the machine's
+# own address, because clients leave the loopback interface out: start it with
+# `--node-ip <address>`, as .github/workflows/rust-media.yml does.
+port: 7880
+bind_addresses: ["127.0.0.1"]
+keys:
+  fixture: fixture-secret-for-tests-only-0123456789
+rtc:
+  tcp_port: 7881
+  udp_port: 7882
+  use_external_ip: false
+  # LiveKit opens its port on every interface, but names only the node's address.
+  # If it then picks Docker's bridge for a call, it answers from another address
+  # and drops whatever a relay sends.
+  interfaces:
+    excludes: [docker0]
+# Off by default in LiveKit. Without it a removed member can come back for as
+# long as their last token lives. Keep it above the ten minutes of a token.
+token_revocation:
+  enabled: true
+  ttl: 11m10s
+room:
+  auto_create: true
+  empty_timeout: 60
+  # H.264 and H.265 are left out: a client built without H.264 couldn't show
+  # them. LiveKit gives anyone who asks for another codec the first video one.
+  enabled_codecs:
+    - mime: audio/opus
+    - mime: audio/red
+    - mime: video/vp8
+    - mime: video/vp9
+    - mime: video/av1
+    - mime: video/rtx
+logging:
+  level: debug
+  # What ICE does, short of a line for every packet.
+  pion_level: debug
