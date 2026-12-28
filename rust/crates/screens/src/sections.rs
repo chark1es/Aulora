@@ -21,9 +21,14 @@ use crate::{
     view::{Action, Row},
 };
 
-/// Those that this version has, in the order of their rows, with their names and with what
-/// opens them in this account.
-const READY: [(Section, &str, fn(u64) -> Action); 1] = [(Section::Board, "Boards", |account| {
+/// What opens a section in this account.
+type Opens = fn(u64) -> Action;
+
+/// Whether a pane is one of those that something is about.
+pub(crate) type Fits = fn(&Pane) -> bool;
+
+/// Those that this version has, in the order of their rows, with their names.
+const READY: [(Section, &str, Opens); 1] = [(Section::Board, "Boards", |account| {
     Action::Board(account, Act::Open(board::Pane::List))
 })];
 
@@ -41,7 +46,7 @@ pub(crate) struct Outcome {
     /// Words that nobody will receive any more, by their account.
     pub rescued: Vec<(u64, String)>,
     /// Closes the first pane of this account that fits, with everything on top of it.
-    pub closes: Vec<(u64, fn(&Pane) -> bool)>,
+    pub closes: Vec<(u64, Fits)>,
     /// Opens something in this account after that, such as what someone has just made. It
     /// takes nobody out of another workspace.
     pub opens: Vec<(u64, Pane)>,
@@ -192,7 +197,7 @@ pub(crate) fn rows(account: &Account, numbers: &mut Numbers) -> Vec<Row> {
     let there = READY
         .iter()
         .filter(|(section, ..)| is_there(account, *section));
-    let row = |(_, title, open): &(Section, &str, fn(u64) -> Action)| Row {
+    let row = |(_, title, open): &(Section, &str, Opens)| Row {
         id: numbers.of(account, format!("section {title}")),
         title: (*title).to_owned(),
         detail: String::new(),
