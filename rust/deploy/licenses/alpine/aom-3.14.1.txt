@@ -1,6 +1,6 @@
-From libaom-3.13.1.tar.gz, the source that Alpine builds aom 3.13.1 of.
-https://distfiles.alpinelinux.org/distfiles/v3.23/libaom-3.13.1.tar.gz
-sha512 718c9cd41fe65c746a5e06b906b419fa919f65c999943101557ffd3edd1704179da69392083d877c0753327cb94b182664d34c7dedcd42696ec0c2bf55299248
+From libaom-3.14.1.tar.gz, the source that Alpine builds aom 3.14.1 of.
+https://distfiles.alpinelinux.org/distfiles/v3.24/libaom-3.14.1.tar.gz
+sha512 a4c3427db0bb4cd49b8873ffae0a287570b86d6f0733da52798b08470519755ffe08198222be86d3bc8c9bd0052477017dc595b98bbbd77f76bfe7b9ce48d7fa
 
 == LICENSE
 

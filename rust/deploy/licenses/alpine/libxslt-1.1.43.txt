@@ -1,5 +1,5 @@
 From libxslt-1.1.43.tar.xz, the source that Alpine builds libxslt 1.1.43 of.
-https://distfiles.alpinelinux.org/distfiles/v3.23/libxslt-1.1.43.tar.xz
+https://distfiles.alpinelinux.org/distfiles/v3.24/libxslt-1.1.43.tar.xz
 sha512 96110b0397a8f5791f489127574e2143845feb61bea0581d7b7e3c1101fd0718483bae81a7ce417b971bd678293bfd95daddad0dadd3e256c87d41a69faed85a
 
 == Copyright

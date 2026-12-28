@@ -22,12 +22,13 @@ previews hear of it.
 3. **The platforms.** A dry run builds only what is `"ready": true` in [`parts.json`](../../rust/deploy/release/parts.json).
    So set that first, for each one that you want to try. It publishes nothing by itself. Then
    `gh workflow run rust-release.yml --ref main -f signed=true` signs with the real identities. Set it back if that fails.
-4. **The notes,** as `docs/release-notes-aulora-2.0.0-rc.1.md`. [A draft](../release-notes-2.0-draft.md) is there.
-5. **The recordings.** `rust-shell.yml` is red until [they are made again](../../rust/m0b/README.md#recording-when-a-group-of-milestones-has-settled),
+4. **What we ship of others.** Before each release, [look for newer versions](#before-each-release-what-is-behind).
+5. **The notes,** as `docs/release-notes-aulora-2.0.0-rc.1.md`. [A draft](../release-notes-2.0-draft.md) is there.
+6. **The recordings.** `rust-shell.yml` is red until [they are made again](../../rust/m0b/README.md#recording-when-a-group-of-milestones-has-settled),
    and no release goes out while it is. Make them last: a change of any app, crate, server or lock file makes them old.
-6. **The tag,** on the commit of `main` with the recordings:
+7. **The tag,** on the commit of `main` with the recordings:
    `git tag aulora-2.0.0-rc.1 <commit> && git push origin aulora-2.0.0-rc.1`. Never one that [begins with `v2`](#tags).
-7. **Every required workflow on that tag.** They take some hours:
+8. **Every required workflow on that tag.** They take some hours:
 
    ```sh
    for name in $(cd rust/deploy/release && python3 -B -c 'import release; print(*release.WORKFLOWS)'); do
@@ -35,12 +36,12 @@ previews hear of it.
    done
    ```
 
-8. **Publish:** `gh workflow run rust-release.yml --ref aulora-2.0.0-rc.1 -f publish=aulora-2.0.0-rc.1`. Look at the files of
+9. **Publish:** `gh workflow run rust-release.yml --ref aulora-2.0.0-rc.1 -f publish=aulora-2.0.0-rc.1`. Look at the files of
    the run, and then agree.
-9. **The first time it stops after the push of the images,** because GitHub makes new packages private. Make
+10. **The first time it stops after the push of the images,** because GitHub makes new packages private. Make
    all five public: `aulora-server`, `aulora-tools`, `aulora-proxy`, `aulora-push` and `aulora-speech`. Then run the failed
    job again, and agree again.
-10. **Install it like a stranger,** on a fresh machine, with `install.sh` from the page `server-beta` and
+11. **Install it like a stranger,** on a fresh machine, with `install.sh` from the page `server-beta` and
     `--set AULORA_UPDATE_CHANNEL=beta`. Without that setting it looks for a finished version, and there is none yet. Then
     go through [the checks for a first server](first-server-checks.md).
 
@@ -197,6 +198,27 @@ so they would have to uninstall it first.
 
 The web client has no artifact of its own. The job `web` builds it once, by the stage `web` of the
 [Dockerfile](../../rust/deploy/Dockerfile), and both processors' images `proxy` contain exactly those files.
+
+## Before each release: what is behind
+
+```sh
+python3 -B rust/deploy/release/behind.py
+```
+
+It names each image that we ship and that has a newer version of the same line, and each package of the transcriber with
+a known hole. It changes nothing.
+
+- **An image:** put the new name and digest into `rust/deploy/Dockerfile`, `compose.yaml` and `compose.coolify.yaml`, and
+  replace the old digest wherever else `git grep` finds it under `rust` and `.github`. `rust/m0b`, `rust/m0c` and
+  `rust/checkpoint_b` keep theirs, because their recordings were made with it. Postgres stays at 17.
+- **nginx or Node:** the build stops until the licence texts of their new packages are there. The top of
+  [`collect.py`](../../rust/deploy/release/collect.py) says how to get them. Delete those that no image has any more.
+- **The transcriber:** change `rust/deploy/speech-requirements.in`, and make the lock with the command at its top. A new
+  numpy also needs a new entry in `BUNDLED` in `collect.py`.
+- **Even the newest image can lag behind Alpine or Debian.** On 28 December 2026 nginx's had OpenSSL as it should be, and
+  BusyBox and zlib one step behind. That goes away with its next image.
+
+Then run `rust-deploy.yml`. The lists in the images make themselves.
 
 ## Notes for a version
 

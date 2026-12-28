@@ -1,6 +1,7 @@
-From libyuv-0.0.1887.20251502.tar.gz, the source that Alpine builds libyuv 0.0.1887.20251502 of.
-https://distfiles.alpinelinux.org/distfiles/v3.23/libyuv-0.0.1887.20251502.tar.gz
-sha512 7b93c41082588208f556dda6c0b01d6609dfe1ce4a90137de2d4be73afb6655aed09b1f9d2ff4c6eb845a2142be636ae8e4b2e98a53aa4002467efb27a5e1f0a
+From libyuv-0.0.1928.tar.gz, the source that Alpine builds libyuv 0.0.1928 of.
+https://distfiles.alpinelinux.org/distfiles/v3.24/libyuv-0.0.1928.tar.gz
+Its server packs it anew each time. The sha512 of its files, as the recipe adds them up, is
+b92d034854b4b1f5b67ec10aec9ff242c5a46597fc1f02e92feb9defa73fe863abd6c45140e54cb4b76a5831830bcaf695eff44c6362faedd47817051683f80d
 
 == LICENSE
 

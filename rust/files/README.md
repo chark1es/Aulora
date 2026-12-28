@@ -34,7 +34,7 @@ they share a schema with every other feature of the server.
 
 ## Run
 
-The tests need Postgres 17.11 with a role that may create databases, and MinIO
+The tests need Postgres 17.12 with a role that may create databases, and MinIO
 or another S3-compatible store. Without them every test fails; none skips. Use
 disposable containers: each test creates a database and a bucket, and a failed
 test leaves both behind.

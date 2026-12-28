@@ -1,5 +1,5 @@
 From libSM-1.2.6.tar.xz, the source that Alpine builds libsm 1.2.6 of.
-https://distfiles.alpinelinux.org/distfiles/v3.23/libSM-1.2.6.tar.xz
+https://distfiles.alpinelinux.org/distfiles/v3.24/libSM-1.2.6.tar.xz
 sha512 e544a1dc49a03390f76af35837bfd01f749b806d88d3ee806f20311c47ff53d0aeea4744feb875958031b17d50b57a89dcc41d81241c09333c88b268c44653a7
 
 == COPYING

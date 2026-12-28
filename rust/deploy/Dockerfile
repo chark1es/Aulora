@@ -102,7 +102,7 @@ COPY --from=web-files /out/ /
 # of its source, and our offer to send the source. The build stops if a licence that has to be
 # given along isn't there. Whoever adds a package to an image does it in its stage `-base`, so
 # that it is on the list.
-FROM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76 AS python
+FROM python:3.12.16-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76 AS python
 FROM python AS packages
 COPY deploy/release/sources.py /
 COPY deploy/licenses/alpine /alpine
@@ -126,7 +126,7 @@ EXPOSE 38200
 ENTRYPOINT ["/aulora"]
 
 # The same program next to pg_dump and pg_restore of the bundled Postgres.
-FROM postgres:17.11@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f AS tools-base
+FROM postgres:17.12@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57 AS tools-base
 FROM packages AS tools-list
 RUN --mount=type=bind,from=tools-base,target=/image python3 -B /sources.py aulora-tools /image /alpine /out
 FROM scratch AS tools-packages
@@ -141,7 +141,7 @@ USER postgres
 ENTRYPOINT ["/aulora"]
 CMD ["help"]
 
-FROM nginx:1.30.0-alpine@sha256:0272e4604ed93c1792f03695a033a6e8546840f86e0de20a884bb17d2c924883 AS proxy-base
+FROM nginx:1.30.9-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce AS proxy-base
 FROM packages AS proxy-list
 RUN --mount=type=bind,from=proxy-base,target=/image python3 -B /sources.py aulora-proxy /image /alpine /out
 FROM scratch AS proxy-packages
@@ -162,7 +162,7 @@ ENTRYPOINT ["/start.sh"]
 CMD []
 
 # Wakes phones through Apple and Google. It has no package but Node, and writes nothing.
-FROM node:22.23.4-alpine@sha256:0e1754758c2df4cfa3e68d59e2e1b7374bb7fd9ea6328eaaacf15cc934af8202 AS push-base
+FROM node:22.24.0-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS push-base
 FROM packages AS push-list
 RUN --mount=type=bind,from=push-base,target=/image python3 -B /sources.py aulora-push /image /alpine /out
 FROM scratch AS push-packages

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Starts the Postgres that stage.mjs uses, in a container named web-pg.
 set -euo pipefail
-image=postgres:17.11@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f
+image=postgres:17.12@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
 # Docker Hub answers with an error now and then.
 for wait in 5 20 60 0; do docker pull -q "$image" && break; sleep "$wait"; done
 docker run -d --name web-pg -p 127.0.0.1:55432:5432 -e POSTGRES_PASSWORD=fixture "$image"

@@ -1,6 +1,6 @@
-From libmd-1.1.0.tar.xz, the source that Alpine builds libmd 1.1.0 of.
-https://distfiles.alpinelinux.org/distfiles/v3.23/libmd-1.1.0.tar.xz
-sha512 5d0da3337038e474fae7377bbc646d17214e72dc848a7aadc157f49333ce7b5ac1456e45d13674bd410ea08477c6115fc4282fed6c8e6a0bf63537a418c0df96
+From libmd-1.2.0.tar.xz, the source that Alpine builds libmd 1.2.0 of.
+https://distfiles.alpinelinux.org/distfiles/v3.24/libmd-1.2.0.tar.xz
+sha512 03684ab0c7724bb5cd22026ed39430abc47707e44f6756c372ad317e94b977b1b9d83c0ade614b39be1ca2208a0873e940968659476fe62a32c7195530d022a5
 
 == COPYING
 
@@ -9,7 +9,7 @@ Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Files:
  *
 Copyright:
- Copyright © 2009, 2011, 2016 Guillem Jover <guillem@hadrons.org>
+ 2009-2026 Guillem Jover <guillem@hadrons.org>
 License: BSD-3-clause
  Redistribution and use in source and binary forms, with or without
  modification, are permitted provided that the following conditions
@@ -37,8 +37,7 @@ Files:
  include/sha2.h
  src/sha2.c
 Copyright:
- Copyright © 2000-2001, Aaron D. Gifford
- All rights reserved.
+ 2000-2001 Aaron D. Gifford
 License: BSD-3-clause-Aaron-D-Gifford
  Redistribution and use in source and binary forms, with or without
  modification, are permitted provided that the following conditions
@@ -68,7 +67,7 @@ Files:
  include/rmd160.h
  src/rmd160.c
 Copyright:
- Copyright © 2001 Markus Friedl.  All rights reserved.
+ 2001 Markus Friedl
 License: BSD-2-clause
  Redistribution and use in source and binary forms, with or without
  modification, are permitted provided that the following conditions
@@ -91,12 +90,46 @@ License: BSD-2-clause
  THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 Files:
+ include/sha3.h
+ man/SHA3_Selftest.3
+ man/sha3.3
+ man/shake.3
+ src/keccak.c
+ src/keccak.h
+ src/local-endian.h
+ src/sha3.c
+Copyright:
+ Copyright © 2002 Thomas Moestl <tmm@FreeBSD.org>
+ Copyright © 2011 Guillem Jover <guillem@hadrons.org>
+ Copyright © 2015 Taylor R. Campbell
+License: BSD-2-clause-contributors
+ Redistribution and use in source and binary forms, with or without
+ modification, are permitted provided that the following conditions
+ are met:
+ 1. Redistributions of source code must retain the above copyright
+    notice, this list of conditions and the following disclaimer.
+ 2. Redistributions in binary form must reproduce the above copyright
+    notice, this list of conditions and the following disclaimer in the
+    documentation and/or other materials provided with the distribution.
+ .
+ THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+ ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+ FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ SUCH DAMAGE.
+
+Files:
  src/md2.c
 Copyright:
- Copyright (c) 2001 The NetBSD Foundation, Inc.
- All rights reserved.
- .
- This code is derived from software contributed to The NetBSD Foundation
+ 2001 The NetBSD Foundation, Inc.
+Comment:
+ Some code is derived from software contributed to The NetBSD Foundation
  by Andrew Brown.
 License: BSD-2-clause-NetBSD
  Redistribution and use in source and binary forms, with or without
@@ -125,7 +158,7 @@ Files:
  man/sha1.3
  man/sha2.3
 Copyright:
- Copyright © 1997, 2003, 2004 Todd C. Miller <Todd.Miller@courtesan.com>
+ 1997, 2003, 2004 Todd C. Miller <Todd.Miller@courtesan.com>
 License: ISC
  Permission to use, copy, modify, and distribute this software for any
  purpose with or without fee is hereby granted, provided that the above

@@ -1,5 +1,5 @@
-The source of gettext 0.24.1 has no text for the licence "MIT" that Alpine's recipe names.
-The texts in its source are the GPL and the LGPL, which are in common/.
+The source of alpine-base 3.25.1 has no text for the licence "MIT" that Alpine's recipe names.
+Its recipe names Natanael Copa <ncopa@alpinelinux.org> as the maintainer.
 This is the text that the name stands for.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy

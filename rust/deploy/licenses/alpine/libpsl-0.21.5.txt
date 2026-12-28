@@ -1,5 +1,5 @@
 From libpsl-0.21.5.tar.gz, the source that Alpine builds libpsl 0.21.5 of.
-https://distfiles.alpinelinux.org/distfiles/v3.23/libpsl-0.21.5.tar.gz
+https://distfiles.alpinelinux.org/distfiles/v3.24/libpsl-0.21.5.tar.gz
 sha512 c14d575cecc0f1693894dd79565b6b9220084ddfa43b908a1cefe16d147cdd5ec47796eb0c2135e2f829a951abaf39d8a371ab5c1352f57b36e610e25adf91f5
 
 == COPYING

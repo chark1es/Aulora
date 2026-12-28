@@ -1,6 +1,6 @@
-From libpng-1.6.57.tar.gz, the source that Alpine builds libpng 1.6.57 of.
-https://distfiles.alpinelinux.org/distfiles/v3.23/libpng-1.6.57.tar.gz
-sha512 a619ddc59827ed81c29881aa37e01571f747e140168bbc186259ee3a4415d052dc3ec2e2c9233dd197443bdda67dd19b1e04b10cecc8ce301984a74a11488604
+From libpng-1.6.59.tar.gz, the source that Alpine builds libpng 1.6.59 of.
+https://distfiles.alpinelinux.org/distfiles/v3.24/libpng-1.6.59.tar.gz
+sha512 2d753e764846a0a75a10f2a00c6f4ae23d2ae37237c69d59d5e619da3f143d59f4ea9ce29c1fb39435df1cef77877c83b042a2275934c353a6603061da2d2dd9
 
 == LICENSE
 

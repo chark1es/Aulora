@@ -279,7 +279,13 @@ def texts(root, out):
             if not re.search(r"\.t(ar\.|gz)", file):
                 continue
             seen = {}
-            for title, text in sorted(found_texts(original(row, digest, file))):
+            try:
+                data = original(row, digest, file)
+            except Missing as error:
+                # libyuv's server packs its archive anew each time. The recipe has a sum of the files then.
+                left.append(f"{name} {version}: {error}")
+                continue
+            for title, text in sorted(found_texts(data)):
                 seen.setdefault(text, title)
             if seen:
                 parts.append(f"From {file}, the source that Alpine builds {name} {version} of.\n"
@@ -290,7 +296,7 @@ def texts(root, out):
         else:
             left.append(f"{name} {version} ({row['licence']}): {row['place']}")
     if left:
-        raise Missing("these have no text in their source, so somebody has to look:\n" + "\n".join(left))
+        raise Missing("somebody has to look for the text of these:\n" + "\n".join(left))
 
 
 def needs_text(root, out):

@@ -1,6 +1,5 @@
-The source of ca-certificates 20260413 has no text for the licence "MIT" that Alpine's recipe names.
-Its c_rehash.c says: Copyright (c) 2013-2014 Timo Teräs, MIT License.
-The certificates are under the MPL 2.0, which is in common/.
+The source of gettext 1.0 has no text for the licence "MIT" that Alpine's recipe names.
+The texts in its source are the GPL and the LGPL, which are in common/.
 This is the text that the name stands for.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy

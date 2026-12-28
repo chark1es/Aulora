@@ -1,6 +1,6 @@
-From expat-2.7.5.tar.xz, the source that Alpine builds expat 2.7.5 of.
-https://distfiles.alpinelinux.org/distfiles/v3.23/expat-2.7.5.tar.xz
-sha512 d287fdc83d967ce6d04f96a22b544bd7820bb73504b187a8b467e281e7bd20d330c897c6ca8e3a8a2172ecce98f044b569e2b71d0b90fd1175727c13e77e61f4
+From expat-2.11.0.tar.xz, the source that Alpine builds expat 2.11.0 of.
+https://distfiles.alpinelinux.org/distfiles/v3.24/expat-2.11.0.tar.xz
+sha512 9a820eba2d2fc966d891e60e38c832a1477e16aa2f35c2f0e9cec36b10a70cccbf6b94dd2750b74925b74210543c57acb22b344ce522b7d03bfdadeeacbcca03
 
 == COPYING
 

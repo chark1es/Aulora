@@ -1,12 +1,12 @@
-From curl-8.17.0.tar.xz, the source that Alpine builds curl 8.17.0 of.
-https://distfiles.alpinelinux.org/distfiles/v3.23/curl-8.17.0.tar.xz
-sha512 fc6349def40c3c259de2a568631507df17dff83e78a2edbb93f069586dce594439fdc88bef7ce2bed7491f35800b8c0c181c8c88e6ef656cc3c18f9834681eca
+From curl-8.23.0.tar.xz, the source that Alpine builds curl 8.23.0 of.
+https://distfiles.alpinelinux.org/distfiles/v3.24/curl-8.23.0.tar.xz
+sha512 69cf0feafdc79fbad007cf2fc977b777ce6ccb05d01afd17b5a42f8bedbfcc342fc3a48193faa7f3eafe6800cd7d07948916e8733db1b9de60287ed06219b840
 
 == COPYING
 
 COPYRIGHT AND PERMISSION NOTICE
 
-Copyright (c) 1996 - 2025, Daniel Stenberg, <daniel@haxx.se>, and many
+Copyright (c) 1996 - 2026, Daniel Stenberg, <daniel@haxx.se>, and many
 contributors, see the THANKS file.
 
 All rights reserved.

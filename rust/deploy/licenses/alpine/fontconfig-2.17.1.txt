@@ -1,5 +1,5 @@
 From fontconfig-2.17.1.tar.xz, the source that Alpine builds fontconfig 2.17.1 of.
-https://distfiles.alpinelinux.org/distfiles/v3.23/fontconfig-2.17.1.tar.xz
+https://distfiles.alpinelinux.org/distfiles/v3.24/fontconfig-2.17.1.tar.xz
 sha512 c09c1f041f61ee0d220ff906a86b5c4b329106dc96f8c04b23f8fdeb480df626717fe3613bccb41cb39e86334078139322710377f5ddaa3abe48569e798161c9
 
 == COPYING
