@@ -133,6 +133,19 @@ fn the_memo_reads_as_blocks() {
 }
 
 #[test]
+fn text_from_another_file_is_said_to_be_there() {
+    let chunk = "<w:altChunk r:id=\"rId4\"/>";
+    let (one, two) = (paragraph(&run("one")), paragraph(&run("two")));
+    let before = document(&format!("{one}{chunk}{two}"));
+    assert!(matches!(
+        model(&before).blocks[..],
+        [Block::Paragraph(_), Block::Other, Block::Paragraph(_)]
+    ));
+    let after = done(&before, format("one", 0, 3, bold())).unwrap();
+    assert!(body(&after).contains(chunk));
+}
+
+#[test]
 fn formatting_part_of_a_run_cuts_it() {
     let seen = "one two three";
     let before = document(&paragraph(&format!(
@@ -152,7 +165,7 @@ fn formatting_part_of_a_run_cuts_it() {
     let wanted = format!(
         "<w:p><w:r w:rsidR=\"00AB\">{same}<w:t xml:space=\"preserve\">one </w:t></w:r>\
          <w:r w:rsidR=\"00AB\"><w:rPr><w:rStyle w:val=\"Em\"/><w:rFonts w:ascii=\"Serif &amp; Co\" \
-         w:hAnsi=\"Serif &amp; Co\" w:cs=\"Serif &amp; Co\"/><w:b/><w:color w:val=\"A0B1C2\"/>\
+         w:hAnsi=\"Serif &amp; Co\" w:cs=\"Serif &amp; Co\"/><w:b/><w:bCs/><w:color w:val=\"A0B1C2\"/>\
          <w:sz w:val=\"28\"/><w:szCs w:val=\"28\"/><w:lang w:val=\"en\"/></w:rPr>\
          <w:t xml:space=\"preserve\">two</w:t></w:r>\
          <w:r w:rsidR=\"00AB\">{same}<w:t xml:space=\"preserve\"> three</w:t></w:r></w:p>"
@@ -166,6 +179,32 @@ fn formatting_part_of_a_run_cuts_it() {
         done(&after, self::format(seen, 4, 7, format)).unwrap(),
         after
     );
+}
+
+/// Hebrew and Arabic have a weight, a slant and a size of their own.
+#[test]
+fn text_from_right_to_left_becomes_bold_too() {
+    let seen = "\u{5e9}\u{5dc}\u{5d5}\u{5dd}";
+    let own = "<w:b/><w:sz w:val=\"20\"/><w:szCs w:val=\"40\"/><w:rtl/>";
+    let before = document(&paragraph(&format!(
+        "<w:r><w:rPr>{own}</w:rPr><w:t>{seen}</w:t></w:r>"
+    )));
+    let look = |bytes: &[u8]| {
+        let runs = listed(&model(bytes).blocks).remove(0).runs;
+        let format = &runs[0].format;
+        (format.bold, format.italic, format.size)
+    };
+    // The bold there is only for other letters.
+    assert_eq!(look(&before), (None, None, Some(40)));
+    let set = TextFormat {
+        bold: Some(true),
+        italic: Some(true),
+        ..TextFormat::default()
+    };
+    let after = done(&before, format(seen, 0, 4, set)).unwrap();
+    assert_eq!(look(&after), (Some(true), Some(true), Some(40)));
+    let all = "<w:b/><w:bCs/><w:i/><w:iCs/>";
+    assert!(body(&after).contains(all), "{}", body(&after));
 }
 
 #[test]

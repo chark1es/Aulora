@@ -68,7 +68,7 @@ fn a_workbook_reads_as_sheets_and_formats() {
 }
 
 #[test]
-fn dates_that_have_only_a_number_say_what_they_are() {
+fn formats_that_have_only_a_number_say_what_they_are() {
     let mut book = Book::new(vec![("Data", sheet("", "", ""))]);
     let as_usual = model(&book.build());
     assert!(!as_usual.from_1904);
@@ -79,6 +79,7 @@ fn dates_that_have_only_a_number_say_what_they_are() {
         ("22", Some("yyyy-mm-dd h:mm")),
         ("46", Some("[h]:mm:ss")),
         ("2", Some("0.00")),
+        ("39", Some("#,##0.00_);(#,##0.00)")),
         // A currency, which every system writes in its own way.
         ("44", None),
     ] {

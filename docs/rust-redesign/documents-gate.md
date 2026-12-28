@@ -72,6 +72,7 @@ Where the tests are:
 | Number formats, colours, sizes, widths, heights and showing cells as one, in Excel and Google Sheets | Proved: `rules`, `formats_are_for_all_that_is_chosen_and_said_of_the_first` ◦, `lines_grow_from_what_is_on_screen` ◦, `nothing_goes_unasked_when_cells_become_one` ◦; `window`, `cells_get_a_format_and_become_one_with_the_keyboard_alone` ◦, `cells_are_chosen_with_the_pointer` ◦; for Google `cells_are_emptied_and_shown_as_one_in_one_step` ◦ |
 | What is typed into a cell is a number, a percentage, money, a day or a time only if that is unmistakable | Proved: `rules`, `a_number_is_read_as_people_write_it_there` ◦, `what_could_be_something_else_stays_text` ◦, `a_day_and_a_time_are_read_as_people_write_them_there` ◦, `what_the_field_shows_is_read_as_the_same_again` ◦; `window`, `a_percentage_that_is_typed_is_a_number_unless_somebody_wants_a_text` ◦ |
 | Bold and the like, colours, sizes and links for a part of a line, in Word files and Google Docs | Proved: `engines`, `a_link_is_made_changed_and_taken_away` ◦, `a_link_leads_only_to_a_page_or_a_person` ◦; `server`, `a_link_in_a_google_doc_is_made_changed_and_taken_away` ◦; `rules`, `a_part_of_a_line_gets_its_own_look` ◦, `letters_lead_to_a_page_or_to_a_person` ◦; `window`, `a_part_of_a_line_is_changed_with_the_keyboard_alone` ◦ |
+| Bold, italic and sizes in Arabic and Hebrew, which Word keeps apart | Proved: `engines`, `text_from_right_to_left_becomes_bold_too` ◦ |
 | What the app offers less than the engine can | Fonts can't be chosen in 2.0 |
 | Undo, and making it again | Proved for Word, Excel, PowerPoint and CSV files: `rules`, `several_steps_go_back_and_forth_again` ◦, `nothing_of_somebody_else_is_taken_away` ◦; `window`, `a_change_is_taken_back_and_nothing_of_others_with_it` ◦. A step is what was saved at once. Not for Google documents, which have their own history |
 | **Opened in Word, Excel and PowerPoint without a repair** | **Nothing.** Owner evidence. [`tests/owner.rs`](../../rust/files/documents/tests/owner.rs) ◦ makes a folder of files for it, with a page that says what to see in each. Every run of “Rust files” keeps it for 30 days as `files-for-word-excel-powerpoint`. LibreOffice reads each of them first |
@@ -107,6 +108,7 @@ Where the tests are:
 | --- | --- |
 | PNG, JPEG and WebP at a bounded size | Proved: `a_picture_too_large_is_refused_before_it_is_decoded`, `damaged_pictures_do_not_panic` |
 | Turn, cut, and save as a version | Proved: `a_turned_and_cropped_picture_is_saved_in_its_own_format`; `window`, `a_picture_is_turned_and_nothing_is_lost_if_somebody_was_faster` |
+| A turned or cut picture keeps its colours and its size on paper | Proved: `colours_and_the_size_on_paper_survive` ◦, `sixteen_bits_and_a_colour_profile_survive`. A size that only a camera's note says goes with the note. The brighter light that some phones add to a JPEG is lost |
 | **Zoom** | Proved: `window`, `a_picture_is_made_larger_and_scrolled_with_the_keyboard_alone` ◦ |
 
 ## Text, Markdown, CSV and code
@@ -116,7 +118,7 @@ Where the tests are:
 | UTF-8 with its line ends | Proved: `engines`, `an_opened_file_is_saved_as_it_was`, `a_new_line_takes_the_form_of_those_around_it`. In the app: `a_text_from_windows_is_typed_into_and_keeps_its_line_ends` ◦. Until 28 December letters behind a new line got into the wrong place there |
 | Undo | By code for text: the field has it. For the cells of a CSV file as for Office files |
 | Search | Proved: `window`, `words_are_found_in_a_text_and_can_be_typed_over` ◦, `words_are_found_in_the_cells_of_a_table` ◦ |
-| A grid for CSV | Proved: `engines`, `tests/csv.rs`; `rules`, `a_table_of_text_stays_text` |
+| A grid for CSV | Proved: `engines`, `tests/csv.rs`; `rules`, `a_table_of_text_stays_text`. A first line such as `sep=;`, which Excel reads, is no row: `the_line_that_names_the_delimiter_is_no_row` ◦ |
 | Nothing in a file is ever run | By code: no engine has anything that could |
 
 ## The grid and the canvas (M0g)

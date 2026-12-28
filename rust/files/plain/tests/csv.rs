@@ -66,6 +66,27 @@ fn the_delimiter_is_worked_out_or_given() {
 }
 
 #[test]
+fn the_line_that_names_the_delimiter_is_no_row() {
+    let text = "sep=;\r\n1,5;2,5;3,5\r\n4;5;6\r\n";
+    assert_eq!(values(text), [["1,5", "2,5", "3,5"], ["4", "5", "6"]]);
+    assert_eq!(set(text, 0, 0, "7"), "sep=;\r\n7;2,5;3,5\r\n4;5;6\r\n");
+    let gone = apply(text, &CsvEdit::RemoveColumn { column: 0 }).unwrap();
+    assert_eq!(gone, "sep=;\r\n2,5;3,5\r\n5;6\r\n");
+    let row = CsvEdit::InsertRow {
+        row: 0,
+        values: vec!["a".into(), "b".into()],
+    };
+    assert_eq!(apply("sep=|\n1|2\n", &row).unwrap(), "sep=|\na|b\n1|2\n");
+    // Also if nothing else is there yet.
+    assert_eq!(values("SEP=,\n"), Vec::<Vec<String>>::new());
+    assert_eq!(apply("sep=,\n", &row).unwrap(), "sep=,\na,b\n");
+    // These are only text.
+    for text in ["sep=;", "sep=;;\n", "sep=x\n", "step=;\n"] {
+        assert!(values(text)[0][0].contains("ep="), "{text}");
+    }
+}
+
+#[test]
 fn setting_a_field_leaves_the_rest() {
     let text = "a,\"b\",c\r\n1,2\r\n";
     assert_eq!(set(text, 0, 0, "x"), "x,\"b\",c\r\n1,2\r\n");

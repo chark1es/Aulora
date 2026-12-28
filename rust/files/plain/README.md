@@ -31,7 +31,8 @@ let saved = file.to_bytes();
 
 `Grid::read` gives each field with where it stands, so that setting one changes
 its own bytes only. A field that was in quotes stays in them. The delimiter is a
-comma, semicolon, tab or bar, worked out from the first 20 rows or given.
+comma, semicolon, tab or bar, worked out from the first 20 rows or given. A
+first line such as `sep=;` names it, as in Excel, and is no row.
 `CsvEdit` sets a field and adds or removes a row or column. A table whose quotes
 don't match can only be edited as text.
 
@@ -42,13 +43,16 @@ made once, on the picture as it was opened, when it is saved.
 
 - The dimensions a header claims are judged before anything is decoded.
 - A camera's note about which way up it was is followed.
-- 16-bit PNG and colour profiles are kept. A lossy WebP is saved as a lossless
-  one, which is larger.
+- 16-bit PNG and colour profiles are kept, and so is what a PNG says about its
+  gamma and colour space. A lossy WebP is saved as a lossless one, which is
+  larger.
+- The size on paper is kept, if a PNG's `pHYs` or a JPEG's JFIF header says it.
 - **A JPEG is compressed again, once, at quality 95.** `ImageModel::lossy` says
   so before the save.
 - **An edited picture loses its Exif, XMP and text notes**, which can hold a
   small copy of what was cropped away, or a place. `Saved::dropped_metadata`
-  says when there were any. Gamma and pixel density chunks go too.
+  says when there were any. The second picture with which phones make a JPEG
+  brighter goes too.
 - Refused: animated PNG and WebP, whose frames would be lost; JPEG with four
   colours, which is meant for print; a JPEG that was cut off.
 

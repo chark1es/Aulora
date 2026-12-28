@@ -152,8 +152,13 @@ pub(crate) fn run_sets(
         format!("<{p}rFonts {p}ascii=\"{font}\" {p}hAnsi=\"{font}\"{eastern} {p}cs=\"{font}\"/>")
     });
     set("rFonts", font);
-    set("b", format.bold.map(|on| toggled(p, "b", on)));
-    set("i", format.italic.map(|on| toggled(p, "i", on)));
+    // Word reads the second of each for Arabic, Hebrew and the like.
+    for name in ["b", "bCs"] {
+        set(name, format.bold.map(|on| toggled(p, name, on)));
+    }
+    for name in ["i", "iCs"] {
+        set(name, format.italic.map(|on| toggled(p, name, on)));
+    }
     set("strike", format.strike.map(|on| toggled(p, "strike", on)));
     let color = format.color.as_ref();
     let color = color.map(|c| format!("<{p}color {p}val=\"{}\"/>", c.to_ascii_uppercase()));

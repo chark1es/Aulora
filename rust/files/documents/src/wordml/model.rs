@@ -142,12 +142,18 @@ pub(crate) fn text_format(xml: &Xml, props: Option<usize>) -> TextFormat {
         xml.own(node, attribute).map(str::to_owned)
     };
     let hex = |c: &String| c.len() == 6 && c.bytes().all(|b| b.is_ascii_hexdigit());
+    // Arabic, Hebrew and the like have a weight and a size of their own.
+    let complex = ["rtl", "cs"].map(|name| toggle(xml, props, name));
+    let (bold, italic, size) = match complex.contains(&Some(true)) {
+        true => ("bCs", "iCs", "szCs"),
+        false => ("b", "i", "sz"),
+    };
     TextFormat {
-        bold: toggle(xml, props, "b"),
-        italic: toggle(xml, props, "i"),
+        bold: toggle(xml, props, bold),
+        italic: toggle(xml, props, italic),
         underline: toggle(xml, props, "u"),
         strike: toggle(xml, props, "strike"),
-        size: value("sz", "val").and_then(|v| v.parse().ok()),
+        size: value(size, "val").and_then(|v| v.parse().ok()),
         color: value("color", "val")
             .filter(hex)
             .map(|c| c.to_ascii_uppercase()),
@@ -328,8 +334,12 @@ impl Reading<'_, '_> {
             } else if let Some(&index) = self.tables.get(&child) {
                 found.push(Block::Table(self.table(child, index)));
             } else if self.xml.nodes[child].ns == Ns::Word {
-                if WRAPPERS.contains(&self.xml.nodes[child].local()) {
+                let name = self.xml.nodes[child].local();
+                if WRAPPERS.contains(&name) {
                     found.extend(self.blocks(child));
+                } else if matches!(name, "altChunk" | "subDoc") {
+                    // The text of another file, which Word shows here.
+                    found.push(Block::Other);
                 }
             } else if !self.xml.nodes[child].children.is_empty() {
                 found.push(Block::Other);

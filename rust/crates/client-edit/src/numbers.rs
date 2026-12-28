@@ -251,6 +251,7 @@ mod tests {
             (2.5, "0", "3"),
             (-0.001, "0.00", "0.00"),
             (1234.5, "_-* #,##0.00_-", " 1,234.50 "),
+            (-1234.5, "#,##0.00_);(#,##0.00)", "(1,234.50)"),
         ] {
             let shown = number(value, format, Region::default());
             assert_eq!(shown.as_deref(), Some(wanted), "{format}");

@@ -4,7 +4,10 @@
 use aulora_plain::{ImageEdit, ImageKind, ImageLimits, Picture, Preview};
 use image::{
     DynamicImage, ExtendedColorType, ImageEncoder, ImageFormat, Rgba, RgbaImage,
-    codecs::{jpeg::JpegEncoder, png::PngEncoder},
+    codecs::{
+        jpeg::{JpegEncoder, PixelDensity, PixelDensityUnit},
+        png::PngEncoder,
+    },
 };
 use std::io::Cursor;
 
@@ -126,6 +129,65 @@ fn sixteen_bits_and_a_colour_profile_survive() {
     let turned = deep.rotate90();
     assert_eq!((now.width(), now.color()), (2, turned.color()));
     assert_eq!(now.as_bytes(), turned.as_bytes());
+}
+
+fn chunk(name: &[u8; 4], data: &[u8]) -> Vec<u8> {
+    let body = [&name[..], data].concat();
+    let length = (data.len() as u32).to_be_bytes();
+    [&length[..], &body, &crc(&body).to_be_bytes()].concat()
+}
+
+#[test]
+fn colours_and_the_size_on_paper_survive() {
+    let image = DynamicImage::from(marked(12, 8));
+    let size = |across: u32, down: u32| {
+        let both = [across.to_be_bytes(), down.to_be_bytes()].concat();
+        chunk(b"pHYs", &[&both[..], &[1]].concat())
+    };
+    // Light as in a film with bright highlights, and how dark the values are.
+    let colours = [
+        chunk(b"cICP", &[9, 16, 0, 1]),
+        chunk(b"gAMA", &45_455_u32.to_be_bytes()),
+    ];
+    let colours = colours.concat();
+    let mut wrong = chunk(b"sRGB", &[0]);
+    wrong[9] ^= 1;
+    let mut before = written(&image, ImageFormat::Png);
+    let own = [
+        &colours[..],
+        &size(11_811, 5_906),
+        &wrong,
+        &chunk(b"cHRM", &[0; 3]),
+    ]
+    .concat();
+    before.splice(33..33, own);
+    let mut picture = open(&before);
+    picture.apply(1, CROP).unwrap();
+    let kept = [&colours[..], &size(11_811, 5_906)].concat();
+    let saved = picture.save().unwrap().bytes;
+    assert_eq!(&saved[33..33 + kept.len()], kept);
+    assert_eq!(open(&saved).preview(100), picture.preview(100));
+    // On its side, so is its paper.
+    picture.apply(2, ImageEdit::RotateRight).unwrap();
+    let saved = picture.save().unwrap().bytes;
+    let kept = [&colours[..], &size(5_906, 11_811)].concat();
+    assert_eq!(&saved[33..33 + kept.len()], kept);
+    for name in [b"sRGB", b"cHRM"] {
+        assert!(!saved.windows(4).any(|w| w == name));
+    }
+
+    let mut before = Vec::new();
+    let mut encoder = JpegEncoder::new_with_quality(&mut before, 95);
+    encoder.set_pixel_density(PixelDensity {
+        density: (300, 150),
+        unit: PixelDensityUnit::Inches,
+    });
+    let plain = DynamicImage::from(image.to_rgb8());
+    plain.write_with_encoder(encoder).unwrap();
+    let mut picture = open(&before);
+    picture.apply(1, ImageEdit::RotateLeft).unwrap();
+    let saved = picture.save().unwrap().bytes;
+    assert_eq!(saved[13..18], [1, 0, 150, 1, 44]);
 }
 
 /// An Exif note of one entry: which way up the camera was.
