@@ -27,9 +27,17 @@ use std::{
 /// One import or verification at a time on one database.
 const LOCK: i64 = 0x696d_706f_7274;
 /// What a migration writes by itself, and how to see that nobody used it.
-const SEEDED: [(&str, &str); 2] = [
+const SEEDED: [(&str, &str); 3] = [
     ("workspace", "id IS NOT NULL"),
     ("setup", "claimed_at IS NOT NULL OR token_hash IS NOT NULL"),
+    // Anything but the defaults: from an import, an owner or the transcriber.
+    (
+        "transcription",
+        "(id, provider, base_url, model, retention_days, speech_model, speech_status, loaded)
+            <> ('transcription', 'openrouter', 'https://openrouter.ai/api/v1', '', 30,
+                'parakeet-tdt-0.6b-v3', 'not_installed', false)
+         OR num_nonnulls(api_key, language, style, speech_error, speech_at, seen_at) > 0",
+    ),
 ];
 const OWN: [&str; 5] = [
     "_sqlx_migrations",

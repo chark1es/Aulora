@@ -205,3 +205,43 @@ async fn a_summary_service_at_home_is_reported_until_the_operator_lists_it() {
     assert!(noted(&report).unwrap().contains("SUMMARY_ALLOWED_HOSTS"));
     world.close().await;
 }
+
+/// The settings of transcripts have their row from the start. That alone is no use of
+/// the database, and everything that someone wrote there is.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_import_never_replaces_settings_that_someone_made() {
+    let Some(world) = World::new().await else {
+        return;
+    };
+    let digest = workspace().write(&world.directory);
+    // Makes the tables, and uses some of them.
+    drop(world.serve().await.unwrap());
+    let refusal = async || {
+        let refused = world.import(&real(&digest)).await.unwrap_err();
+        refused.to_string()
+    };
+    let before = refusal().await;
+    assert!(
+        before.contains("isn't empty") && !before.contains("transcription"),
+        "{before}"
+    );
+    for (change, back) in [
+        (
+            "base_url = 'https://llm.example'",
+            "base_url = 'https://openrouter.ai/api/v1'",
+        ),
+        ("retention_days = 7", "retention_days = 30"),
+        ("api_key = 'sealed'", "api_key = NULL"),
+        ("language = 'German'", "language = NULL"),
+        ("seen_at = 1", "seen_at = NULL"),
+        ("id = 'tc1'", "id = 'transcription'"),
+    ] {
+        world
+            .sql(&format!("UPDATE transcription SET {change}"))
+            .await;
+        assert!(refusal().await.contains("transcription"), "{change}");
+        world.sql(&format!("UPDATE transcription SET {back}")).await;
+    }
+    assert_eq!(refusal().await, before);
+    world.close().await;
+}
