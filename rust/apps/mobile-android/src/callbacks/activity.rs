@@ -246,7 +246,7 @@ type Restored = (Store, aulora_chat::Chat, Option<Edit>, bool);
 fn restore(env: &mut Env, state: &Bundle, file: Option<SessionFile>) -> Result<Restored> {
     let unread = get_int(env, state, UNREAD, 0)? != 0;
     let saved = read(env, state)?;
-    let (store, chat) = if unread {
+    let (store, mut chat) = if unread {
         (Store::resume(file, true), saved.restore())
     } else {
         let (store, cached) = Store::load(file);
@@ -256,7 +256,7 @@ fn restore(env: &mut Env, state: &Bundle, file: Option<SessionFile>) -> Result<R
     let edit = get_strings(env, state, EDIT)?
         .try_into()
         .ok()
-        .and_then(|saved| Edit::from_saved(&chat, saved));
+        .and_then(|saved| Edit::restore(&mut chat, saved));
     let audio = get_int(env, state, AUDIO, 0)? != 0;
     Ok((store, chat, edit, audio))
 }
