@@ -3,7 +3,8 @@ import { ConvexError, convexToJson, jsonToConvex, type Value, v } from "convex/v
 import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 // The freeze controls must work while everything else is refused, so this is the
-// one module that uses the unguarded builders.
+// one module that uses the unguarded builders. Whatever stores something else takes
+// the guarded one.
 import {
   internalAction,
   internalMutation,
@@ -14,6 +15,7 @@ import { endCall } from "./lib/calls";
 import { getEkmSettings } from "./lib/ekm";
 import { API_VERSION, AULORA_VERSION } from "./lib/env";
 import { type ActionPhase, readFreezePhase } from "./lib/freeze";
+import { internalAction as guardedInternalAction } from "./lib/functions";
 import { ownerIdsOf } from "./lib/owners";
 import { openString, sealString } from "./lib/sse";
 import schema from "./schema";
@@ -337,7 +339,7 @@ export const backfillPlace = internalQuery({
  * nobody notices it. The cron may go on beside it: every page reads and moves the
  * same progress row, so of two at once one starts again behind the other.
  */
-export const driveBackfill = internalAction({
+export const driveBackfill = guardedInternalAction({
   args: { key: pagedBackfill },
   handler: async (ctx, args): Promise<BackfillPlace> => {
     const page =
