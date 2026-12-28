@@ -905,4 +905,75 @@ fn the_next_run_opens_what_was_open() {
     assert_eq!(stack(&mut client), ["team.example.com"]);
 }
 
+#[test]
+fn a_page_that_ended_the_app_is_not_opened_again() {
+    use crate::reopening::{CLOSED, Note, SETTLED};
+    let name = format!("aulora-reopening-{}", std::process::id());
+    let path = std::env::temp_dir().join(name);
+    let _ = std::fs::remove_file(&path);
+    let run_at = |path: &std::path::Path, place: Option<Place>| {
+        let (mut client, _) = Client::new(Device::default(), chance(), AUTHORITY);
+        let note = Note::begin(path.to_owned(), place, &mut client);
+        client.shown(true, NOW);
+        let saved = Saved {
+            accounts: vec![kept("mira")],
+            visit: None,
+        };
+        client.handle(Event::Recalled(Ok(saved)), NOW);
+        (client, note)
+    };
+    let run = |place: &Option<Place>| run_at(&path, place.clone());
+    let (list, page) = (["chat.example.org"], ["chat.example.org", "Account"]);
+
+    let (mut client, mut note) = run(&None);
+    note.follow(&client);
+    assert!(!path.exists(), "nothing was to be opened");
+    let own = client.accounts.all()[0].number;
+    tap(&mut client, Action::OpenAccount(own));
+    let place = client.place();
+
+    // The app ends right after it has opened the page again.
+    let (mut client, mut note) = run(&place);
+    assert_eq!(stack(&mut client), page);
+    client.tick(later(SETTLED - 1));
+    note.follow(&client);
+    assert!(path.exists());
+    let (mut client, mut note) = run(&place);
+    assert_eq!(stack(&mut client), list);
+    assert_eq!(status(&mut client), CLOSED);
+    note.follow(&client);
+    assert!(!path.exists());
+    assert_ne!(
+        client.place(),
+        place,
+        "the start after that would try again"
+    );
+    // Anyone can still open it.
+    tap(&mut client, Action::OpenAccount(own));
+    assert_eq!(stack(&mut client), page);
+
+    // It was there for long enough.
+    let (mut client, mut note) = run(&place);
+    assert!(client.wake().is_some_and(|at| at <= SETTLED));
+    client.tick(later(SETTLED));
+    note.follow(&client);
+    assert!(!path.exists());
+    // Someone left the app.
+    let (mut client, mut note) = run(&place);
+    client.shown(false, NOW);
+    note.follow(&client);
+    assert!(!path.exists());
+    // Someone went back to the list, and it can end there without taking anything along.
+    let (mut client, mut note) = run(&place);
+    tap(&mut client, Action::Back);
+    note.follow(&client);
+    assert!(!path.exists());
+
+    // Without a note nobody could tell next time, so nothing is tried. This folder is a file.
+    std::fs::write(&path, b"").unwrap();
+    let (mut client, _) = run_at(&path.join("note"), place);
+    assert_eq!(stack(&mut client), list);
+    std::fs::remove_file(&path).unwrap();
+}
+
 mod chat;

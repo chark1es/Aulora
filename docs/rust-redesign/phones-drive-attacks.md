@@ -14,8 +14,8 @@ that is written and hasn't run yet. Numbers for memory are estimates from the si
 - **Whoever has the phone later**, after somebody signed out or lost access.
 - **Another app** on the same phone.
 
-A phone opens where it was. **So a file that ends the app would end it again at every start.** That is why the first part
-matters more here than on a computer.
+An iPhone opens the page that was open last. **So a file that ended the app did so again at every start.** That is closed
+now, see below, but it is why the first part matters more here than on a computer.
 
 ## Found and fixed
 
@@ -30,6 +30,7 @@ matters more here than on a computer.
 | **A small table could need much memory.** Each row was filled up to its last cell, so 20,000 cells far to the right needed more than 400 MB for each sheet | A stranger's file. The desktop too | Only cells that are filled are kept, and a phone looks for rows only among those. It offers the first 200 columns, and says so. `look`, `only_rows_that_show_something_are_filled`, and `reading`, `a_sheet_with_one_cell_far_away_is_one_row_and_few_columns` ◦ |
 | **A file that was kept for reading offline stayed for a while after access had ended.** Such files were checked one after another, at most every ten minutes | Whoever had access before, with a connection for a moment | At each new connection, one question names all of them, and those that the server leaves out go. If nobody answers, the next connection asks again. By reading, `Keeps::online`. **A phone without any connection goes on reading.** Nobody can take that back |
 | **A photo of Drive told another app where it was taken, and nobody had said so.** Drive keeps files as they are, and asked only before others in Aulora could read them | Whoever gets the photo from the other app | The phone looks at a loaded picture before it saves it or opens the sheet. If it has a place, somebody chooses: without the place, as it is, or not at all. The file in Drive stays as it is. `chores`, `a_picture_leaves_with_its_place_only_after_someone_said_so` ◦. Pictures inside of documents aren't looked at |
+| **A file that ended the app did it at every start.** An iPhone opens the page that was open last, so whoever got such a file was locked out. Any page could do that, not only a file | Anyone in a shared channel | A note lies on the disk while the last page is opened again. If the next start finds it, the lists are opened, with a line that says why. Android always begins with the lists. `a_page_that_ended_the_app_is_not_opened_again` ◦, and `testServerGivesUp` on a simulator ◦ |
 | **A picked file could stay on the phone after signing out**, if it was still being copied then. It went at the next start | Whoever has the phone later. Files for messages too | The copy goes as soon as it is done. `chores`, `a_copy_that_is_done_after_signing_out_goes_too` ◦ |
 
 ## Open
@@ -37,8 +38,7 @@ matters more here than on a computer.
 | What | Who could use it | What to do |
 | --- | --- | --- |
 | **The picture in the app switcher** shows the file that was open, also after access has ended meanwhile, until the app is opened again. That is so for messages too | Whoever holds the phone unlocked | **To be decided** for the whole app: cover the screen when it goes to the background, always or as a setting |
-| **A file that ends the app** by a way that nobody has found yet does it at every start | A stranger's file | Remember that a file is being opened, and go to the list if that never came to an end |
-| **Another app sees the name of the account's folder** in the path of a file that somebody shares on an iPhone. It is the same each time | An app that gets two files can tell that they are from one account, and confirm a guess of the server and the person's ID | Use a folder with a name by chance. Small |
+| **Another app sees the name of the account's folder** in the path of a file that somebody shares on an iPhone. It is the same each time, and has no address or name in it | An app that gets two files can tell that they are from one account. If it already knows a server's address and somebody's ID there, it can confirm that this is their phone. It can't find out either of them | Use a folder with a name by chance. Small |
 
 ## A file from a stranger is shown
 
