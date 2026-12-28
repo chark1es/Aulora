@@ -31,6 +31,25 @@ pub fn release() -> Release {
     }
 }
 
+/// Whoever reads the table has to find every row of 1.x in one of its columns. One that is
+/// in none looks lost. Only a changed database may lack one, and the report says so then.
+fn adds_up(report: &Report) {
+    if report.of_kind("difference").any(|note| note.id == "all") {
+        return;
+    }
+    let text = report.to_string();
+    let lines = text.lines().skip_while(|line| !line.starts_with("Table "));
+    let lines: Vec<_> = lines.take_while(|line| !line.is_empty()).skip(1).collect();
+    let tables = report.tables.iter().filter(|table| table.rows > 0);
+    assert_eq!(lines.len(), tables.count(), "{text}");
+    for line in lines {
+        let numbers = line.split_whitespace().rev().take(5);
+        let numbers: Vec<u64> = numbers.map(|number| number.parse().unwrap()).collect();
+        let (rows, columns) = numbers.split_last().unwrap();
+        assert_eq!(columns.iter().sum::<u64>(), *rows, "{line}");
+    }
+}
+
 /// The options of a real move.
 pub fn real(digest: &str) -> Options {
     Options {
@@ -133,6 +152,7 @@ impl World {
             options,
         )
         .await
+        .inspect(adds_up)
     }
 
     /// With the features that the import had.
@@ -147,6 +167,7 @@ impl World {
             accepted,
         )
         .await
+        .inspect(adds_up)
     }
 
     pub async fn sql(&self, sql: &str) {

@@ -79,7 +79,7 @@ pub(crate) const WORKSPACE: &str = "Workspace and first owner";
 pub(crate) const NETWORK: &str = "Addresses and TLS";
 pub(crate) const MAIL: &str = "Mail";
 pub(crate) const SIGN_IN: &str = "Sign-in";
-const CHAT: &str = "Chat";
+pub(crate) const CHAT: &str = "Chat";
 pub(crate) const MOVE: &str = "Moving from 1.x";
 pub(crate) const ENCRYPTION: &str = "Encryption keys";
 const DATABASE: &str = "Database";
@@ -756,9 +756,16 @@ pub const SETTINGS: &[Setting] = &[
     set(
         CALLS,
         "NODE_IP",
-        "found by LiveKit",
-        &[To::LiveKit, To::Turn],
-        "The one IPv4 address that apps send media to. Set it if LiveKit can't find it by itself, or if the server is in a private network. The relay then lets packets through to a private one, and to no other private address.",
+        "found by the installer",
+        &[To::Server, To::LiveKit, To::Turn],
+        "The one IPv4 address that apps send sound and pictures to. From there, 7881/tcp and 7882/udp have to lead to this machine. Behind a router or the NAT of a cloud it is the public address, and in a private network this machine's own. The relay then lets packets through to a private one, and to no other private address. The installer sets it where it can tell without asking anyone outside. Without it and without `LIVEKIT_STUN_SERVERS` there are no calls.",
+    ),
+    set(
+        CALLS,
+        "LIVEKIT_STUN_SERVERS",
+        "",
+        &[To::Server, To::LiveKit],
+        "STUN servers for calls, such as `stun.example.com:3478`, with commas between them. By default there is none, so nobody outside is asked. If you name one, every app in a call asks it for its own address. Without `NODE_IP`, LiveKit asks it too: behind NAT it then finds the public address, and in a private network the wrong one. Whoever runs the server learns these addresses.",
     ),
     set(
         CALLS,
@@ -1358,11 +1365,12 @@ mod tests {
     const COMPOSE: &str = include_str!("../../../deploy/compose.yaml");
     const COOLIFY: &str = include_str!("../../../deploy/compose.coolify.yaml");
 
-    /// The names after `${` in a text.
+    /// The names after `${` in a text. Compose leaves `$${` to the container's shell.
     fn used(text: &str) -> BTreeSet<&str> {
-        text.split("${")
-            .skip(1)
-            .filter_map(|rest| {
+        text.match_indices("${")
+            .filter(|(at, _)| !text[..*at].ends_with('$'))
+            .filter_map(|(at, start)| {
+                let rest = &text[at + start.len()..];
                 let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))?;
                 (end > 0).then(|| &rest[..end])
             })
@@ -1447,6 +1455,12 @@ mod tests {
     }
 
     #[test]
+    fn a_variable_of_the_containers_shell_is_no_setting() {
+        let text = "a: ${ONE:-${TWO}} $${THREE}$$FOUR$${FIVE:-x}\nb: ${SIX}\n";
+        assert_eq!(used(text), BTreeSet::from(["ONE", "SIX", "TWO"]));
+    }
+
+    #[test]
     fn compose_uses_only_listed_settings_and_passes_them_on() {
         for file in [COMPOSE, COOLIFY] {
             for name in used(file) {
@@ -1508,6 +1522,26 @@ mod tests {
             let server = &services(file)["server"];
             assert!(server.contains("LIVEKIT_VIDEO_CODECS: ${LIVEKIT_VIDEO_CODECS:-}\n"));
             assert!(!livekit.to_lowercase().contains("mime: video/h26"));
+            // Without a list, LiveKit names servers of Twilio and Google to every app.
+            for line in [
+                "use_external_ip: ${NODE_IP:+false #}${LIVEKIT_STUN_SERVERS:+true #}false\n",
+                "stun_servers: [${LIVEKIT_STUN_SERVERS:-127.0.0.1:9}]\n",
+            ] {
+                assert!(livekit.contains(line), "{line}");
+            }
+            // Without an address it says what to add, and waits. Ended, Docker would start
+            // it again and again.
+            for line in [
+                "if [ -n \"$$NODE_IP$$STUN_SERVERS\" ]; then\n",
+                "          exec /livekit-server\n",
+                "interfaces: { includes: [THE_WAY_OUT] }\n",
+                "while :; do sleep 86400 & wait; done\n",
+            ] {
+                assert!(livekit.contains(line), "{line}");
+            }
+            // Its image would ask OpenDNS and others, if our command didn't replace its own.
+            let relay = &services(file)["coturn"];
+            assert!(relay.contains("    command:\n") && !relay.contains("$(detect"));
             let revocation = livekit.split("token_revocation:").nth(1).unwrap();
             let next: Vec<&str> = revocation.lines().skip(1).take(2).map(str::trim).collect();
             assert_eq!(next, ["enabled: true", "ttl: 11m10s"]);

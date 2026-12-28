@@ -9,7 +9,6 @@ use crate::{
 };
 use aulora_crypto::{Context, scope};
 use serde::Deserialize;
-use std::collections::HashSet;
 
 const FEATURE: &str = "notes";
 
@@ -246,6 +245,7 @@ impl Import for Pages {
             i64,
             i64,
         );
+        let notes: Vec<String> = rows.iter().map(|old| old.id.clone()).collect();
         let keys = to.keys();
         for Old { id, row, .. } in rows {
             let stored: Option<Stored> = sqlx::query_as(
@@ -287,6 +287,19 @@ impl Import for Pages {
             if !same {
                 to.differs(&id, "the note isn't the same");
             }
+        }
+        // The numbers of a note follow each other up to its own. Looked at here, because
+        // each note comes once: its revisions can be in very many batches.
+        let gaps: Vec<String> = sqlx::query_scalar(
+            "SELECT n.id FROM notes n JOIN note_revisions r ON r.note_id = n.id
+             WHERE n.id = ANY($1) GROUP BY n.id, n.revision
+             HAVING max(r.number) <> n.revision OR max(r.number) - min(r.number) + 1 <> count(*)",
+        )
+        .bind(notes)
+        .fetch_all(to.db())
+        .await?;
+        for note in gaps {
+            to.differs(&note, "the revisions of the note don't have its numbers");
         }
         Ok(())
     }
@@ -379,7 +392,6 @@ impl Import for Revisions {
             i64,
             bool,
         );
-        let mut seen = HashSet::new();
         for Old { id, row, .. } in rows {
             let stored: Option<Stored> = sqlx::query_as(
                 "SELECT r.note_id, r.actor, r.action, r.before, r.after, r.at,
@@ -406,20 +418,6 @@ impl Import for Revisions {
             if !same {
                 to.differs(&id, "the revision isn't the same");
             }
-            seen.insert(row.note_id);
-        }
-        // The numbers of a note follow each other up to its own.
-        let notes: Vec<String> = seen.into_iter().collect();
-        let gaps: Vec<String> = sqlx::query_scalar(
-            "SELECT n.id FROM notes n JOIN note_revisions r ON r.note_id = n.id
-             WHERE n.id = ANY($1) GROUP BY n.id, n.revision
-             HAVING max(r.number) <> n.revision OR max(r.number) - min(r.number) + 1 <> count(*)",
-        )
-        .bind(notes)
-        .fetch_all(to.db())
-        .await?;
-        for note in gaps {
-            to.differs(&note, "the revisions of the note don't have its numbers");
         }
         Ok(())
     }

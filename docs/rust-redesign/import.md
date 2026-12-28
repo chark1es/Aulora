@@ -28,6 +28,7 @@ you allow.
 | `PUSH_RELAY_URL`, `PUSH_RELAY_TOKEN`, `AULORA_SERVER_ID` | Wake phones. The switch and address in the old settings don't move |
 | `UNIFIEDPUSH_ALLOWED_HOSTS` | The same list as for the relay, for push servers at home |
 | `S3_*` | Where the new server keeps files. The bucket must exist. It needs room for all stored files, and may hold other things |
+| `SEND_RATE_LIMIT`, `SEND_RATE_WINDOW_MS`, `UPLOAD_*`, `BACKUP_HOUR_UTC`, `BACKUP_RETENTION` | Limits and habits that people notice. Without them this server has its own, such as 30 messages in 10 seconds |
 | `AUDIT_LOG_RETENTION_DAYS` | Set `180` if the old server didn't set it. Without it, the log is kept until an owner decides |
 
 ### If something goes wrong
@@ -45,6 +46,25 @@ before it goes on, which can take minutes.
 **It isn't stuck** as long as it prints. It says how many messages are connected. Each channel is one piece
 of work, and during a large one it prints every ten seconds how many of its messages are written. That
 number starts after they are sorted, and at 100% they are still checked and their mentions stored.
+
+**A long history** is first read and stored, and then connected: each message gets its place, its thread and
+its quote. Verification reads all of it again and compares it. For 1,000,000 sealed messages, half of them in
+one channel, two machines of GitHub's needed:
+
+| Step | Time |
+| --- | --- |
+| Checking the export | 3 to 4 seconds |
+| Reading and storing | 40 to 48 seconds |
+| Connecting | 64 seconds |
+| Verification | 52 to 76 seconds |
+
+The import itself took 33 MiB of memory, and Postgres 196 MiB. Connecting 5,000,000 messages took 6.5 minutes,
+which is a little more for each. The other steps aren't measured for so many yet. The workflow
+[Rust import scale](../../.github/workflows/rust-import-scale.yml) measures all of it.
+
+**Leave room on the disk of Postgres:** 3 GB for each million messages, and 2 GB for its log. A million needed
+1.9 GB and 1.1 GB at most. While messages are connected, the disk holds them twice, and up to 0.5 GB of
+temporary files for a million of them. A full disk stops the import. Make room, and run the same command again.
 
 **How long it takes** depends on the stored files. The import reads each of them four times and writes
 it once, and verification reads the export and the bucket again. Every five seconds it prints how many
@@ -68,7 +88,8 @@ Nothing is written until all of this is right, and every problem is listed at on
 - every key version, by opening real content with it, and `BETTER_AUTH_SECRET` with a second factor
 - an owner for each table, and an importer for each part of it
 - the file storage, if the export has stored files
-- an empty database, or one with an unfinished import of the same export.
+- an empty database, or one with an unfinished import of the same export
+- no `AULORA_OPEN_REHEARSAL=1` without `--rehearsal`.
 
 The server refuses to start on an import that is unfinished or unverified. Once it has started, the
 import can't run or be verified again.
@@ -77,12 +98,13 @@ import can't run or be verified again.
 
 | Part | Meaning |
 | --- | --- |
+| The table | Every row of 1.x is in one column, so each line adds up. "Nothing to do" means that this part needs nothing from the row. Most of those are stored by another part, on a line of its own |
 | Rejected rows | Damage. Verification fails until you add `--accept-rejected <number>` with their exact number |
 | Leftovers | Rows that nobody misses, each with its reason, such as a password whose account is gone |
 | References to something that is gone | The row is there without the part that named it |
 | People for whom something changes as announced | [Changes from 1.x](changes-from-1x.md#import) explains each |
 | People for whom something changes, and shouldn't | Always stops the move |
-| Differences | The database isn't what the export says. Always stops the move |
+| Differences | The database isn't what the export says. Always stops the move. After 1,000 in one table the rest of it isn't compared |
 
 It holds IDs and reasons, the email addresses of people for whom something changes, and the names of bots
 that ran on the old server. **Those stand still:** run them elsewhere, or deploy them if the server has a
@@ -96,7 +118,10 @@ database.
 `--rehearsal` accepts any 1.x build and goes on without the missing importers. All other checks stay.
 Such a database never becomes a real server. To look at it, start the server with
 `AULORA_OPEN_REHEARSAL=1`. It then runs no jobs and is held like a restored copy, so it sends no mail and
-reaches no other service. The same holds while it is verified.
+reaches no other service. Its backups stay on its machine. The same holds while it is verified.
+
+**If somebody forgets `--rehearsal`,** the database is a real one. With `AULORA_OPEN_REHEARSAL=1` no server
+opens it, because that would write to everybody.
 
 ## How it works
 
@@ -150,7 +175,13 @@ impl Import for Reactions {
 - **Rows that name each other,** such as a reply and its thread, may come in any order. Store them
   first and connect them in `finish`. If the table can have millions of rows, name `parts` instead. Each
   gets a transaction of its own, and a run that stopped goes on with the next one. Don't rely on
-  statistics there: the tables were just filled, and the server's role may not analyze them.
+  statistics there: the tables were just filled, and the server's role may not analyze them. Join by one
+  unique ID and compare everything else after the join. With a channel, board or account in the condition
+  too, Postgres may merge by that alone and compare all of its rows with each other.
+- **Look up many IDs with `.persistent(false)`** if the table grows during the import, such as `import_rows`.
+  Postgres could otherwise go on with a plan from when the table was small, and read all of it for each batch.
+- **In `compare`,** read only what belongs to the rows of the batch. A query over a whole note or account
+  would run again for each batch of it.
 - **Numbers** are floats in 1.x. Use `Ms` for times, `Whole` for counts and `Mask` for permissions.
 - **Sealed values** move as they are. `to.sealed` checks that one opens, and seals what 1.x had left
   open. Read stored files with `to.source().copy_object` on a blocking thread.

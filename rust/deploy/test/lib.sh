@@ -23,15 +23,72 @@ step() {
 # printed as it is written, so no secret is in it. The workflow shows the logs.
 stopped() {
   local status=$1 command=$2 depth
-  # What fails in a subshell fails out here too, if it matters.
-  if ((BASH_SUBSHELL > 0)); then return; fi
+  # What fails in a subshell fails out here too, if it matters. A part is one itself.
+  if ((BASH_SUBSHELL > level)); then return; fi
   printf 'FAILED in "%s", exit code %s: %s\n' "$current" "$status" "$command" >&2
   for ((depth = 1; depth < ${#FUNCNAME[@]}; depth++)); do
     printf '  at %s line %s\n' "$(basename "${BASH_SOURCE[depth]}")" "${BASH_LINENO[depth - 1]}" >&2
   done
 }
 set -o errtrace
+level=0
 trap 'stopped "$?" "$BASH_COMMAND"' ERR
+
+# What failed in a part. The script goes to its end and then says 9, so that the
+# workflow can go on with the next script. Anything else ends it at once.
+failed=()
+finish() {
+  local status=$1
+  trap - EXIT
+  if ((${#failed[@]})); then
+    printf 'FAILED in "%s"\n' "${failed[@]}" >&2
+    if [ "$status" = 0 ]; then status=9; fi
+  fi
+  exit "$status"
+}
+trap 'finish "$?"' EXIT
+
+# part <title> <function>: a step that no other one needs. If it fails, this notes it,
+# shows the logs, and brings back the settings from before it. The function runs in a
+# shell of its own, so it can't leave variables behind.
+part() {
+  local status title=$1 override=$site/compose.override.yaml
+  shift
+  step "$title"
+  cp "$site/.env" "$work/part.env"
+  if [ -e "$override" ]; then cp "$override" "$work/part.override"; else : > "$work/part.override"; fi
+  # Neither `if` nor `||` may stand around it: then `set -e` wouldn't count inside.
+  trap - ERR
+  set +e
+  (
+    level=$BASH_SUBSHELL
+    trap 'stopped "$?" "$BASH_COMMAND"' ERR
+    set -e
+    "$@"
+  )
+  status=$?
+  set -e
+  trap 'stopped "$?" "$BASH_COMMAND"' ERR
+  if [ "$status" = 0 ]; then return; fi
+  failed+=("$title")
+  echo "::group::The logs after \"$title\" failed"
+  compose --profile '*' ps -a || true
+  compose --profile '*' logs --no-color --tail=60 || true
+  echo '::endgroup::'
+  cp "$work/part.env" "$site/.env"
+  if [ -s "$work/part.override" ]; then
+    cp "$work/part.override" "$override"
+  elif [ -e "$override" ]; then
+    mv "$override" "$work/left.override"
+  fi
+  settle
+}
+# Until everything runs with those settings again. A script may ask for more.
+settle() {
+  compose up -d
+  server_ready
+  proxy_ready
+}
 
 fail() {
   printf 'FAILED: %s\n' "$*" >&2
@@ -101,6 +158,17 @@ proxy_healthy() {
 }
 proxy_asks_itself() { compose exec -T proxy curl -fsS -m 4 -o /dev/null -K /tmp/aulora/health; }
 server_ready() { wait_for 180 'the server' aulora health; }
+
+# well <pattern>: the doctor finds nothing broken and says this. broken <pattern>: it finds
+# something broken and says this. What was started a moment ago may still need one, so both
+# ask again for a while. The answer is in $work/doctor.
+doctor_says() {
+  local status=0
+  aulora doctor > "$work/doctor" 2>&1 || status=1
+  [ "$status" = "$1" ] && grep -q -- "$2" "$work/doctor"
+}
+well() { wait_for 40 "a doctor who says: $1" doctor_says 0 "$1" || { cat "$work/doctor"; return 1; }; }
+broken() { wait_for 40 "a doctor who says: $1" doctor_says 1 "$1" || { cat "$work/doctor"; return 1; }; }
 
 # The server notes when the watcher last asked.
 heard() { sql "SELECT coalesce(max(seen_at), 0) FROM host_updates"; }

@@ -72,8 +72,8 @@ macos() {
     esac
     name=$(field "$after" CFBundleExecutable)
     [ -x "$after/Contents/MacOS/$name" ] || fail "$arch: 1.x would start $name, which isn't there"
-    file "$after/Contents/MacOS/$name" | grep -q "${arch/aarch64/arm64}" || fail "$arch: $name is for another processor"
-    field "$after" CFBundleURLTypes | grep -qw aulora || fail "$arch: aulora:// links don't open it"
+    file "$after/Contents/MacOS/$name" | grep "${arch/aarch64/arm64}" > /dev/null || fail "$arch: $name is for another processor"
+    field "$after" CFBundleURLTypes | grep -w aulora > /dev/null || fail "$arch: aulora:// links don't open it"
     field "$after" NSMicrophoneUsageDescription > /dev/null || fail "$arch: calls would end the app"
     field "$after" NSCameraUsageDescription > /dev/null || fail "$arch: video would end the app"
     # Whoever has an older system loses the app, because nothing asks before.

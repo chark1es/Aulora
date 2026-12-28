@@ -17,6 +17,13 @@ use std::{
 
 pub(super) type Boxed<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 
+/// For statements that join whole tables. Freshly filled ones have no statistics, and if
+/// Postgres takes a set for tiny, a nested loop compares each row with each other one, for
+/// hours. Compiling a plan never pays off here either, and wrong costs could ask for it.
+///
+/// This doesn't make every join safe: join by one unique ID, and compare the rest after.
+pub const LARGE_SETS: [&str; 2] = ["SET LOCAL enable_nestloop = off", "SET LOCAL jit = off"];
+
 /// Where Better Auth kept accounts.
 pub const USER: &str = "_components/betterAuth/user";
 
@@ -242,6 +249,14 @@ impl Target {
     pub fn db(&mut self) -> &mut PgConnection {
         &mut self.tx
     }
+    /// Plans the rest of this transaction for [`LARGE_SETS`]. Don't use it before looking
+    /// up single rows of another table, because those want the loop.
+    pub async fn large_sets(&mut self) -> Result<()> {
+        for setting in LARGE_SETS {
+            sqlx::query(setting).execute(self.db()).await?;
+        }
+        Ok(())
+    }
     /// Opens what 1.x sealed, and seals what it left open.
     pub fn keys(&self) -> Arc<Keyring> {
         self.source.keys.clone()
@@ -323,6 +338,7 @@ impl Target {
             "SELECT id FROM import_rows WHERE feature = $1 AND source = $2
              AND outcome = 'stored' AND id = ANY($3)",
         )
+        .persistent(false)
         .bind(feature)
         .bind(table)
         .bind(ids)
@@ -339,6 +355,7 @@ impl Target {
             "SELECT id FROM users u WHERE id = ANY($1) AND NOT EXISTS (SELECT 1 FROM import_rows r
                 WHERE r.feature = 'import' AND r.source = 'former' AND r.id = u.id)",
         )
+        .persistent(false)
         .bind(ids)
         .fetch_all(self.db())
         .await?;

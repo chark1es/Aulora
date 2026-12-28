@@ -14,7 +14,9 @@ let text = pages.text(0)?;                             // letters, and where eac
 | --- | --- |
 | [`pages.rs`](src/pages.rs) | The app's side: one open file, its limits, and what went wrong |
 | [`process`](src/process/mod.rs) | Starting and ending the process on each system |
-| [`worker.rs`](src/worker.rs), [`pdfium.rs`](src/pdfium.rs) | The process's side, and the 18 functions of PDFium that it calls |
+| [`worker.rs`](src/worker.rs), [`pdfium.rs`](src/pdfium.rs) | The process's side, and the 44 functions of PDFium that it calls |
+| [`fields.rs`](src/pdfium/fields.rs) | What is written in fields, and where in the text of the page it belongs |
+| [`fonts.rs`](src/pdfium/fonts.rs) | The two fonts for letters that PDFium lacks, and when it gets them |
 | [`guard`](src/guard/mod.rs) | What the process gives up before it sees a file |
 | [`trial.rs`](src/bin/trial.rs), [`synthetic.rs`](src/synthetic.rs) | The measurement, and the harmless and hostile files for it |
 
@@ -26,11 +28,25 @@ let text = pages.text(0)?;                             // letters, and where eac
   and text, and never anything to open or to run.
 - **Text** has a place for every letter, in points from the top left corner of the page as it is shown. That is
   enough to select, to search and to tell screen readers. The order is the one in which the page draws.
-- **No fonts of the system.** Fonts inside the file are used, and PDFium's own ones for the standard names. A
-  file that names another font without bringing it along looks different than in a reader that finds it. For
-  letters outside of the Latin alphabet it can show nothing.
-- **No forms, scripts or links.** The build has no JavaScript and no XFA. Fields of forms show what is stored
-  in the file.
+- **No fonts of the system.** Fonts inside the file are used, and PDFium's own ones for Latin letters. A file that names
+  another font without bringing it along would have holes, and two more fonts fill them. Both are opened before the
+  sandbox closes, and read only if a page needs them:
+  - `Setup::fallback` for Chinese, Japanese and Korean.
+  - `Setup::letters` for single letters that a font lacks: Greek, Cyrillic and Hebrew ones. It is used only for these, so
+    that Latin text looks as it does without it. Notes and fields in Helvetica may use it as a whole.
+- **Arabic has no font.** PDFium takes the basic shape of each letter and joins none, which is wrong in Arabic. A hole that
+  is announced is better.
+- **Holes are announced.** If letters are missing all the same, `Text::missing` says so, and a viewer has to say
+  it too. It isn't noticed if every missing letter stands alone in its own piece of text: PDFium then leaves them out.
+- **Fields of forms** show what is stored in the file. PDFium draws them only through its functions for filling in
+  forms, so those run too, with nothing to call: no scripts, no addresses, no clock. The build has no JavaScript and no XFA.
+  Links do nothing.
+- **What fields say is part of the page's text,** so it can be selected, searched and read aloud. It stands behind the
+  words to its left, or else before those to its right, or else behind those above. A box to tick is ☑ or ☐, and
+  a list gives what is chosen in it. Text typed on the page without a form counts too. Hidden fields and passwords are
+  left out, and the words on buttons aren't given. PDFium says where a field is, but not where its letters are, so each one gets
+  the same part of the field. It is the value stored in the file: a file can show something else, as it can with any text.
+  `Text::missing` doesn't notice letters that are missing in a field.
 
 ## What keeps the process in
 
@@ -73,12 +89,16 @@ unpacks nothing with another checksum.
 the case that PDFium has a flaw or is one. Keep a copy of the pinned archives with our releases, so that nobody
 can take them away. Build it ourselves if the project stops, its statements are missing, or we need a setting.
 
+**Licences.** The archive's `LICENSE` and `licenses/` have to go along with the library, and three texts from here:
+OpenJPEG's, of which the archive has only a part, and those of libc++ and libc++abi, which it leaves out. With each update,
+fetch them again at the revisions in the archive's `revinfo.json`, and correct their checksums.
+
 **Updates.** [`check.sh`](check.sh) warns once the pinned version is older than 60 days, and fails if the server's
 image has another one. The workflow that builds the server's images runs it, and so has every release workflow to.
 Who looks at security fixes, and how fast one has to reach servers, is in the
 [architecture](../../docs/rust-redesign/architecture.md#m0d-pdf-saves-23-december-2026).
 
-The app doesn't use the crate `pdfium-render`, which the architecture names: 18 functions are less than it brings
+The app doesn't use the crate `pdfium-render`, which the architecture names: 44 functions are less than it brings
 along, and the process has to decide what is loaded before it closes itself.
 
 ## What the trial has to show
@@ -131,13 +151,35 @@ no network. The numbers are from 28 December 2026, commit `15948541`. The middle
   four or eight it is the same number, and each only waits longer.
 - The process is as closed there as on the runner itself, also in a container without any capability.
 
+## Known limits
+
+- **Bold and slanted letters from `Setup::letters` look regular.** If a file names Arial Bold without bringing it along,
+  its Latin letters are bold, and its Greek, Cyrillic and Hebrew ones aren't. This goes for text of the page and for fields.
+- **Old files with fonts of the kind Type 1** that name Greek, Cyrillic or Hebrew letters and don't bring the font along
+  still have holes. PDFium looks for no other font there. `Text::missing` says so.
+- **Arabic** without its font has holes, as said above.
+- **In fields** the place of a single letter is only roughly right, and `Text::missing` doesn't notice letters that are
+  missing there.
+
 ## Not tried yet
 
 - The packaged app: signing PDFium's library on macOS, and the rights for the container on Windows in an
   installation for one person. The workflow sets those rights by hand.
-- Real files. The trial makes its own, and has none with unusual fonts, scans or thousands of pictures.
-- Fuzzing for longer than a few hundred files.
 - Printing, and files with a password, which the interface has but no test.
+
+## In depth, once a week
+
+[`rust-pdf-deep.yml`](../../.github/workflows/rust-pdf-deep.yml) runs weekly or by hand, and not on a push:
+
+- **Real files** without fonts of the system. [`real.sh`](real.sh) fetches the 56 files of [`real.sha256`](real.sha256):
+  tax forms and gazettes of the US government, old scans, Arabic, Chinese, Japanese, Korean and Russian, and fonts that
+  are named and missing, filled-in forms, ticks, stamps and notes. All are public domain, CC BY-SA or from Mozilla's tests under Apache 2.0, and none is kept here.
+  [`real_files`](examples/real_files.rs) puts each page beside Poppler's, which has fonts, and says where one of
+  the two has something and the other nothing. The job fails if a listed file or page isn't compared. If a file has
+  changed at its address, look at the new one and correct the list.
+- **Damaged files,** for two hours. [`long_fuzz`](examples/long_fuzz.rs) unpacks streams, damages them and packs them
+  again, and leaves pictures alone. What ends PDFium's process is kept with the run, for a report to its authors. The
+  job fails if a file does more than that, or if the process doesn't start.
 
 ## Checks
 
