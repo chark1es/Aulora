@@ -241,7 +241,7 @@ pub(crate) fn links(
         let items = runs.0.iter().zip(runs.spans());
         let mut items = items.filter(|(item, _)| item.element.is_some_and(own));
         let (_, (start, end)) = items.next()?;
-        let end = items.last().map_or(end, |(_, last)| last.1);
+        let end = items.next_back().map_or(end, |(_, last)| last.1);
         let target = match xml.linked(node).next() {
             Some(id) => known.get(id).cloned(),
             None => xml.own(node, "anchor").map(|name| format!("#{name}")),
