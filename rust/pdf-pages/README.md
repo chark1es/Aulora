@@ -64,8 +64,11 @@ let text = pages.text(0)?;                             // letters, and where eac
 
 - **All systems:** using the processor for as long as an answer may take. A wrong picture or text of the file
   itself. A flaw in the kernel, which the process still talks to.
-- **Linux:** without seccomp or Landlock, as on an old kernel, less of this holds. `Guard::closed` is false if
-  neither works, and the app must then not open PDFs. Only x86-64 and ARM64 have the seccomp filter.
+- **Linux:** without seccomp filters nothing is opened: `Pages::open` says `Unguarded`, and the process never gets
+  the file. Landlock comes on top where the kernel has it. It isn't enough alone: before Linux 7.2 it leaves some
+  connections open, and before 6.7 all of them. So no PDF opens on a kernel built without `CONFIG_SECCOMP_FILTER`, on
+  Linux before 3.17 (3.19 on ARM64), in a container whose runtime doesn't let a program set a filter, and on
+  processors other than x86-64 and ARM64.
 - **macOS:** a file can pass the memory limit for a moment. `sandbox_init` has been called deprecated by Apple
   for years. Chromium and others depend on it, and there is no other way for a helper that isn't an app.
 - **Windows:** the process can read what every AppContainer can, such as Windows itself and Program Files. It
@@ -179,7 +182,17 @@ no network. The numbers are from 28 December 2026, commit `15948541`. The middle
   changed at its address, look at the new one and correct the list.
 - **Damaged files,** for two hours. [`long_fuzz`](examples/long_fuzz.rs) unpacks streams, damages them and packs them
   again, and leaves pictures alone. What ends PDFium's process is kept with the run, for a report to its authors. The
-  job fails if a file does more than that, or if the process doesn't start.
+  job fails if a file does more than that, or if the process doesn't start. It also fails if it did too little to count:
+  fewer than 40 real files, fewer than 10 files a second, or hardly any that got as far as being drawn.
+
+**Before a release** start it by hand, on the branch that is released. It then damages files for our own engine as well,
+and the job `result` says first of all whether everything passed:
+
+```sh
+gh workflow run rust-pdf-deep.yml --ref <branch> -f seconds=7200
+```
+
+It takes the seconds, up to 18,000, and about ten minutes more. The runs go side by side.
 
 ## Checks
 

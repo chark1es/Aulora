@@ -13,7 +13,7 @@ use aulora_api::{
 use aulora_backend::Env;
 use aulora_crypto::{Context, scope};
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const HOUR: i64 = 60 * MINUTE;
 
@@ -568,6 +568,60 @@ async fn a_watch_answers_as_soon_as_something_changes() {
     let both = async { tokio::join!(wait, answer).0 };
     let status = tokio::time::timeout(Duration::from_secs(15), both).await;
     assert_eq!(status.unwrap(), GuestStatus::Admitted);
+    hall.close().await;
+}
+
+/// The lobby is enough to ask, so anybody with a link could.
+#[tokio::test(flavor = "multi_thread")]
+async fn many_watches_of_one_guest_end_each_other_and_hold_up_nobody_else() {
+    const MANY: usize = 200;
+    let Some(hall) = Hall::new().await else {
+        return;
+    };
+    let mira = hall.person("mira").await;
+    let (call, _, _) = hall.arrive(&mira, "voice").await;
+    let link = hall.link(&mira, |_| {}).await;
+    let guest = Guest::new("Sam");
+    guest.knock(&hall, &link).await;
+    let known = guest.look(&hall).await.version;
+
+    let client = reqwest::Client::new();
+    let mut watches = tokio::task::JoinSet::new();
+    for _ in 0..MANY {
+        let request = client
+            .post(format!("http://{}{}", hall.server.address, path::WATCH))
+            .bearer_auth(&guest.token)
+            .header("content-type", "application/json")
+            .body(json!({"known": known}).to_string());
+        watches.spawn(async move {
+            let reply = request.send().await.unwrap();
+            (reply.status().as_u16(), reply.text().await.unwrap())
+        });
+    }
+    // Mira works on meanwhile.
+    let lobby = GetLobby { call: call.clone() };
+    for _ in 0..20 {
+        let asked = Instant::now();
+        hall.ask(&mira, &lobby).await.unwrap();
+        assert!(asked.elapsed() < Duration::from_secs(1));
+    }
+    let mut next = async |time| tokio::time::timeout(time, watches.join_next()).await;
+    for _ in 0..MANY - 3 {
+        let ended = next(Duration::from_secs(15)).await.unwrap();
+        let (status, answer) = ended.unwrap().unwrap();
+        assert_eq!(status, 429, "{answer}");
+    }
+    // The three newest go on, and hear of what happens in their call.
+    assert!(next(Duration::from_millis(500)).await.is_err());
+    let waiting = hall.lobby(&mira, &call).await.pop().unwrap().guest;
+    let admit = AdmitGuest { guest: waiting };
+    hall.run(&mira, &admit).await.unwrap();
+    for _ in 0..3 {
+        let told = next(Duration::from_secs(5)).await.unwrap();
+        let (status, view) = told.unwrap().unwrap();
+        let view: GuestView = serde_json::from_str(&view).unwrap();
+        assert_eq!((status, view.status), (200, GuestStatus::Admitted));
+    }
     hall.close().await;
 }
 

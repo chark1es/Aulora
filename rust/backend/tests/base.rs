@@ -8,7 +8,10 @@ use aulora_backend::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::time::{Duration, Instant};
+use std::{
+    sync::atomic::{AtomicUsize, Ordering},
+    time::{Duration, Instant},
+};
 use support::{Fixture, Socket, call, server};
 
 const TABLES: &str = "
@@ -909,6 +912,119 @@ async fn a_long_absence_in_one_stream_holds_up_nothing_else() {
         panic!("it was read out");
     };
     assert_eq!(head, 5_001);
+    server.close().await;
+}
+
+/// How often [`Counts`] was asked, for however many lists.
+static ASKED: AtomicUsize = AtomicUsize::new(0);
+
+/// How many items a list has. Nobody looks at it by itself.
+struct Counts;
+impl Stream for Counts {
+    const PREFIX: &'static str = "count";
+    const BESIDE: bool = true;
+    async fn authorize(view: &mut View, key: &str) -> Result<()> {
+        List::authorize(view, key).await
+    }
+    async fn allowed(view: &mut View, keys: &[String]) -> Result<Vec<bool>> {
+        ASKED.fetch_add(1, Ordering::SeqCst);
+        let user = view.caller.user.clone();
+        let lists: Vec<String> = sqlx::query_scalar("SELECT list FROM readers WHERE user_id = $1")
+            .bind(user.as_str())
+            .fetch_all(view.db())
+            .await?;
+        Ok(keys.iter().map(|key| lists.contains(key)).collect())
+    }
+    async fn snapshot(_: &mut View, _: &str) -> Result<Value> {
+        panic!("they are read together")
+    }
+    async fn snapshots(view: &mut View, keys: &[String]) -> Result<Vec<Value>> {
+        ASKED.fetch_add(1, Ordering::SeqCst);
+        let counts: Vec<i64> = sqlx::query_scalar(
+            "SELECT (SELECT count(*) FROM items WHERE list = w.key)
+             FROM unnest($1::text[]) WITH ORDINALITY AS w(key, place) ORDER BY w.place",
+        )
+        .bind(keys)
+        .fetch_all(view.db())
+        .await?;
+        Ok(counts.into_iter().map(Value::from).collect())
+    }
+}
+
+fn follow(stream: &str, cursor: Option<i64>) -> Client {
+    Client::Subscribe {
+        stream: stream.into(),
+        cursor,
+    }
+}
+
+/// A device asks for everything when it connects, in the order of the names.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_arrives_together_is_opened_together_and_the_screen_comes_first() {
+    let Some(server) = server(vec![feature().stream::<Counts>()]).await else {
+        return;
+    };
+    for list in ["a", "b", "c"] {
+        allow(&server, list, "mira").await;
+    }
+    let (mira, token) = server.sign_in("mira").await;
+    let wanted = call("one", server.now(), &add(&["a", "b", "b"], "one"));
+    execute(&server.state, &mira, &wanted).await.unwrap();
+    let mut socket = server.connect(&token).await;
+    let asked = ASKED.load(Ordering::SeqCst);
+    socket
+        .send_all(&[
+            follow("count:a", None),
+            follow("count:b", None),
+            follow("count:hidden", None),
+            follow("count:c", Some(0)),
+            follow("list:a", None),
+            follow("list:b", Some(1)),
+            Client::Ping,
+        ])
+        .await;
+    let mut found = Vec::new();
+    loop {
+        found.push(match socket.next().await.unwrap() {
+            Server::Snapshot { stream, data, .. } => format!("{stream} is {data}"),
+            Server::Event { stream, seq, .. } => format!("{stream} has {seq}"),
+            Server::Ready { stream, cursor } => format!("{stream} is ready at {cursor}"),
+            Server::Closed { stream, error } => format!("{stream}: {:?}", error.code),
+            Server::Pong => break,
+            other => panic!("{other:?}"),
+        });
+    }
+    let expected = [
+        r#"list:a is ["one"]"#,
+        "list:a is ready at 1",
+        "list:b has 2",
+        "list:b is ready at 2",
+        "count:a is 1",
+        "count:a is ready at 0",
+        "count:b is 2",
+        "count:b is ready at 0",
+        "count:hidden: NotFound",
+        // This device had everything already.
+        "count:c is ready at 0",
+    ];
+    assert_eq!(found, expected);
+    // Once for who may see them, and once for what they are.
+    assert_eq!(ASKED.load(Ordering::SeqCst) - asked, 2);
+
+    // Whoever asks twice hears it twice, and afterwards each change once.
+    let again = [follow("list:c", None), follow("list:c", None)];
+    socket.send_all(&again).await;
+    for _ in 0..2 {
+        assert!(matches!(socket.next().await, Some(Server::Snapshot { .. })));
+        assert!(matches!(socket.next().await, Some(Server::Ready { .. })));
+    }
+    let more = call("two", server.now(), &add(&["c"], "two"));
+    execute(&server.state, &mira, &more).await.unwrap();
+    assert!(matches!(
+        socket.next().await,
+        Some(Server::Event { seq: 1, .. })
+    ));
+    assert!(socket.quiet(Duration::from_millis(300)).await);
     server.close().await;
 }
 

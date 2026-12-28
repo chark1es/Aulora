@@ -8,6 +8,8 @@ use std::{
 mod common;
 #[path = "../src/damage.rs"]
 mod damage;
+#[path = "../src/verdict.rs"]
+mod verdict;
 use common::{all, page_with, setup, synthetic};
 use synthetic::{Dice, damaged, hostile, report, simple};
 
@@ -258,6 +260,40 @@ fn another_program_in_its_place_is_not_believed() {
     assert!(matches!(found, Err(Fault::Io(_))), "{found:?}");
 }
 
+/// It says so before it could do anything with a file from a stranger.
+#[cfg(unix)]
+#[test]
+fn a_process_that_is_not_closed_never_gets_the_file() {
+    let folder = std::env::temp_dir().join(format!("aulora-pdf-open-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let [script, answer, seen] = ["script", "answer", "seen"].map(|name| folder.join(name));
+    let ready = br#"{"Ready":{"closed":false,"memory":true,"ends":false}}"#;
+    let lengths = [(ready.len() as u64).to_le_bytes(), [0; 8]].concat();
+    std::fs::write(&answer, [&lengths[..], ready].concat()).unwrap();
+    let says = format!(
+        "/bin/cat '{}'\nexec /bin/cat > '{}'\n",
+        answer.display(),
+        seen.display()
+    );
+    std::fs::write(&script, says).unwrap();
+    let setup = Setup {
+        worker: "/bin/sh".into(),
+        argument: Some(&*String::leak(script.display().to_string())),
+        library: "/nowhere".into(),
+        fallback: None,
+        letters: None,
+        limits: Limits {
+            open: Duration::from_secs(5),
+            ..Limits::default()
+        },
+    };
+    let found = Pages::open(&setup, &simple(""), None).map(drop);
+    assert!(matches!(found, Err(Fault::Unguarded)), "{found:?}");
+    let seen = std::fs::read(&seen).unwrap_or_default();
+    assert!(!seen.windows(4).any(|it| it == b"%PDF"));
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
 /// The process starts in another folder than the one that this test runs in.
 #[cfg(unix)]
 #[test]
@@ -273,6 +309,50 @@ fn a_relative_path_leads_to_the_process() {
 }
 
 /// Damage reaches what is compressed, in every stream, and never a picture.
+#[test]
+fn a_long_run_that_did_too_little_has_not_passed() {
+    use verdict::{REAL, Run, faults};
+    let good = Run {
+        seconds: 7_200,
+        real: REAL,
+        all: 600_000,
+        drawn: 480_000,
+        wrong: 0,
+        broken: false,
+    };
+    assert!(faults(&good).is_empty());
+    let bad = [
+        Run { wrong: 1, ..good },
+        Run {
+            broken: true,
+            ..good
+        },
+        Run {
+            real: REAL - 1,
+            ..good
+        },
+        Run {
+            all: 500,
+            drawn: 400,
+            ..good
+        },
+        Run {
+            drawn: 1_000,
+            ..good
+        },
+    ];
+    for run in bad {
+        assert_eq!(faults(&run).len(), 1, "{run:?}");
+    }
+    assert!(
+        !faults(&Run {
+            seconds: 60,
+            ..Run::default()
+        })
+        .is_empty()
+    );
+}
+
 #[test]
 fn damage_gets_inside_of_every_stream_but_a_picture() {
     use damage::{Kind, damaged as deep, parts};

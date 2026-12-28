@@ -75,6 +75,11 @@ impl Ctx {
         self.wakes.push(hub::Wake::Access(user.cloned()));
     }
 
+    /// Wakes those who came to this call or this meeting without an account.
+    pub(crate) fn guests_look(&mut self, id: &Id) {
+        self.wakes.push(hub::Wake::Guests(id.clone()));
+    }
+
     /// Lets every feature clean up after these sessions. Call it in the
     /// transaction that ends them, and with every ID that ends.
     pub async fn sessions_ended(&mut self, user: &Id, sessions: &[Id]) -> Result<()> {

@@ -214,8 +214,10 @@ async fn take_in(
     let now = state.now();
     let mut db = state.pool().acquire().await?;
     if index == 0 && variant == Variant::Original {
-        let key = format!("upload.address:{}", address.as_str());
-        throttle(state, &mut db, &key, 5, now).await?;
+        for (network, times) in address.networks() {
+            let key = format!("upload.address:{network}");
+            throttle(state, &mut db, &key, 5 * times, now).await?;
+        }
     }
     let user = &caller.user;
     places::check(&mut db, user, user, &row.place, Want::Add, now).await?;

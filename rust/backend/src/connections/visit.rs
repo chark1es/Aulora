@@ -123,8 +123,7 @@ pub(super) async fn start(
 
 async fn limited(state: &State, action: &str, address: &Address) -> Result<()> {
     let mut db = state.pool().acquire().await?;
-    let key = format!("{action}:{}", address.as_str());
-    limit::take(&mut db, state.now(), &key, 60, 60).await
+    limit::take_from(&mut db, state.now(), action, address, 60, 60).await
 }
 
 type Known = (Option<String>, Option<String>, Option<String>, Vec<String>);

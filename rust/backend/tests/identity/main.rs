@@ -2,6 +2,7 @@
 //! real routes. Other servers are played by [`net`].
 mod account;
 mod admin;
+mod bans;
 mod factor;
 mod invite;
 mod mail;

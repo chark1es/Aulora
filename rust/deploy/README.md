@@ -261,6 +261,26 @@ auloractl go-live
 - **If the database is gone and one from before a restore is still there,** the server doesn't start with an
   empty one. `auloractl restore --undo` brings it back.
 
+## What stays of somebody who was banned
+
+Whoever deletes their account takes their name, address and ways to sign in with them. **If they are banned at
+that moment, the ban keeps a digest** of the address and of each account at a provider that they signed in with
+(table `ban_marks`). Without it they could register again right away, and the ban would mean nothing. Somebody who
+is banned and only disconnects a provider leaves the digest of that one.
+
+- **What:** HMAC-SHA256 under a secret of this server, which is sealed with the root key. A copy of the database
+  shows no address and can't confirm a guess. Whoever has the database and the root key can check whether a
+  certain address is in there, so it still counts as personal data. The reason that a moderator wrote stays in the
+  list of bans too, so it shouldn't name anybody.
+- **Why:** only to refuse whoever proves that same address or account again. They read what everybody reads who is
+  banned. Whoever only types the address learns nothing.
+- **Until when:** as long as the ban. When somebody lifts it, the digests go at once, and when it ends by itself,
+  within an hour. A ban for good keeps them for good, so lift the ones that you no longer need: the list of
+  bans shows "A deleted account". Nothing is kept of anybody who wasn't banned.
+- **Backups** hold them like everything else, and a restored server has the bans of that day. Changing the root key
+  carries them over. If the root key is lost, nobody can make an account or connect a provider while such a ban is
+  in force, because the server can't tell who it is about. Lifting those bans helps.
+
 ## One server process, or several
 
 The Compose files run one `server`, and one is enough for what has been measured. Whoever runs several on one database,
@@ -269,8 +289,8 @@ with a load balancer of their own in front, has to know what is counted where:
 | What | Where it is counted | With several |
 | --- | --- | --- |
 | Tries to sign in, guesses of codes, how fast somebody sends messages, uploads or rings | In the database | The same as with one |
-| What one account may use at once: 6 database connections, 64 open connections, 5,000 subscriptions, and 1,000 changes with 10 more each second | In each process | As many times as there are processes. With three, one account can use 18 database connections |
-| Workers for background jobs: 19 | In each process | As many times. No job runs twice |
+| What one account may use at once: 6 database connections, 64 open connections, 5,000 subscriptions, and 1,000 changes with 10 more each second. All guests together have 6 database connections too | In each process | As many times as there are processes. With three, one account can use 18 database connections |
+| Workers for background jobs: 22 | In each process | As many times. No job runs twice |
 | Database connections: 32, of which two always listen for news, and one more at times for the health check | In each process | As many times. Postgres has to allow the sum, and some more for backups and `auloractl`. The bundled one allows 100, which is enough for two |
 
 So a limit gets looser with each process and never stricter. If one account must not use more than now, give the load

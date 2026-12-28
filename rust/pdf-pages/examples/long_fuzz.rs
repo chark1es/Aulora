@@ -6,7 +6,8 @@
 //!
 //! A file may end its own process, and that is written down, for PDFium's authors. It fails if
 //! one does more than that: an answer that makes no sense, a call that isn't allowed, or a
-//! process that isn't ended in time.
+//! process that isn't ended in time. It also fails if it did too little to say anything.
+//! The first line says which, and [`verdict`] decides it.
 use aulora_pdf_pages::{Area, Fault, Limits, Pages, Setup};
 use std::{
     collections::BTreeMap,
@@ -22,11 +23,16 @@ use std::{
 mod damage;
 #[path = "../src/synthetic.rs"]
 mod synthetic;
+#[path = "../src/verdict.rs"]
+mod verdict;
 use damage::damaged;
 use synthetic::{Dice, hostile, report, simple};
+use verdict::{Run, faults};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+/// How often it says how far it is, so that a run that is stopped has said something.
+const TELLS: Duration = Duration::from_secs(300);
 /// How many files are kept of each kind of end, and of those that did more than they may. A
 /// disk that is full would end the whole run.
 const KEPT: u64 = 20;
@@ -69,7 +75,9 @@ fn name(end: &std::result::Result<(), Fault>) -> (&'static str, bool) {
         Err(Fault::TooMuchMemory) => ("too much memory", true),
         Err(Fault::Forbidden) => ("a forbidden call", false),
         Err(Fault::Nonsense) => ("an answer without sense", false),
-        Err(Fault::Broken(_) | Fault::Io(_)) => ("the process didn't work", false),
+        Err(Fault::Unguarded | Fault::Broken(_) | Fault::Io(_)) => {
+            ("the process didn't work", false)
+        }
     }
 }
 
@@ -86,12 +94,14 @@ fn main() -> Result<()> {
             .map(|it| it.1)
             .filter(|it| it.len() < 100_000),
     );
+    let made = seeds.len();
     for file in args {
         let bytes = std::fs::read(file)?;
         if bytes.len() < 1_500_000 {
             seeds.push(bytes);
         }
     }
+    let real = seeds.len() - made;
     let setup = Setup {
         worker,
         argument: None,
@@ -111,6 +121,18 @@ fn main() -> Result<()> {
     let broken = AtomicBool::new(false);
     let many = std::thread::available_parallelism()?.get();
     std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut told = Instant::now();
+            while Instant::now() < until && !broken.load(Relaxed) {
+                std::thread::sleep(Duration::from_secs(1));
+                if told.elapsed() >= TELLS {
+                    told = Instant::now();
+                    let left = until.saturating_duration_since(told).as_secs() / 60;
+                    let (all, wrong) = (number.load(Relaxed), wrong.load(Relaxed));
+                    eprintln!("{all} files, {wrong} of them wrong, {left} minutes left");
+                }
+            }
+        });
         for _ in 0..many {
             scope.spawn(|| {
                 while Instant::now() < until && !broken.load(Relaxed) {
@@ -122,7 +144,7 @@ fn main() -> Result<()> {
                     let end = once(&setup, &file);
                     let took = started.elapsed();
                     slowest.fetch_max(took.as_millis() as u64, Relaxed);
-                    if let Err(why @ (Fault::Broken(_) | Fault::Io(_))) = &end {
+                    if let Err(why @ (Fault::Unguarded | Fault::Broken(_) | Fault::Io(_))) = &end {
                         // That is this machine's fault, and goes on with every file.
                         eprintln!("the process doesn't start any more: {why}");
                         broken.store(true, Relaxed);
@@ -144,24 +166,35 @@ fn main() -> Result<()> {
             });
         }
     });
-    let all = number.load(Relaxed);
+    let ends = ends.into_inner().unwrap_or_else(|e| e.into_inner());
+    let run = Run {
+        seconds,
+        real,
+        all: ends.values().sum(),
+        drawn: ends.get("drawn").copied().unwrap_or_default(),
+        wrong: wrong.load(Relaxed),
+        broken: broken.load(Relaxed),
+    };
+    let why = faults(&run);
+    let word = if why.is_empty() { "Passed" } else { "Failed" };
     println!(
-        "## {all} damaged files in {seconds} s, from {} good ones\n",
+        "## {word}: {} damaged files in {seconds} s, from {} good ones, of which {real} are real\n",
+        run.all,
         seeds.len()
     );
-    println!("| What became of them | How many |\n| --- | --- |");
-    for (name, count) in ends.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+    for why in &why {
+        println!("- {why}");
+    }
+    println!("\n| What became of them | How many |\n| --- | --- |");
+    for (name, count) in &ends {
         println!("| {name} | {count} |");
     }
     println!(
         "\nThe slowest took {} ms. The first has the number {first}.",
         slowest.load(Relaxed)
     );
-    if broken.load(Relaxed) {
-        return Err("the process stopped working before the time was over".into());
-    }
-    match wrong.load(Relaxed) {
-        0 => Ok(()),
-        wrong => Err(format!("{wrong} files did more than they may").into()),
+    match why.is_empty() {
+        true => Ok(()),
+        false => Err(why.join(" ").into()),
     }
 }

@@ -281,6 +281,185 @@ async fn a_series_has_its_exceptions_and_its_local_time() {
     world.server.close().await;
 }
 
+/// Whoever may write to a calendar decides what the others' requests cost.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_thousand_long_series_give_the_earliest_and_say_that_there_is_more() {
+    let Some((world, mira)) = world(Access::Read).await else {
+        return;
+    };
+    let first = at("2027-01-16T00:00:00Z");
+    let moment = |at: i64| jiff::Timestamp::from_millisecond(at).unwrap();
+    {
+        let mut google = world.net.google.lock().unwrap();
+        for n in 0..2000 {
+            let start = first + n * 1000;
+            let mut series = hour("Daily", &moment(start).to_string());
+            series["description"] = "x".repeat(8 * 1024).into();
+            // Half of them name their days.
+            let days = (0..80).map(|day| {
+                let at = moment(start + day * DAY);
+                at.strftime("%Y%m%dT%H%M%SZ").to_string()
+            });
+            let line = match n % 2 {
+                0 => "RRULE:FREQ=DAILY".to_owned(),
+                _ => format!("RDATE:{}", days.collect::<Vec<_>>().join(",")),
+            };
+            series["recurrence"] = json!([line]);
+            google.put(TEAM, &format!("long{n:04}"), series);
+        }
+    }
+    refresh(&world, &mira).await;
+    let starts = |list: &EventList| -> Vec<i64> {
+        let starts = list.events.iter().map(|event| match event.start {
+            When::Time { at, .. } => at,
+            When::Day { .. } => panic!("a whole day"),
+        });
+        starts.collect()
+    };
+    let from = at("2027-02-01T00:00:00Z");
+    let all = Events {
+        from,
+        to: from + MAX_RANGE_MS,
+    };
+    let list: EventList = world.query(&mira, &all).await.read();
+    // 124,000 times of 8 kB each would be a gigabyte.
+    assert!(list.more);
+    let size = serde_json::to_string(&list).unwrap().len();
+    assert!(size <= 4 * 1024 * 1024, "{size}");
+    assert!((200..=2000).contains(&list.events.len()));
+    let expected: Vec<i64> = (0..)
+        .take(list.events.len())
+        .map(|n| from + n * 1000)
+        .collect();
+    assert_eq!(starts(&list), expected);
+    let text = |event: &Event| event.description.as_ref().map(String::len);
+    assert!(list.events.iter().all(|event| text(event) == Some(8192)));
+    // A shorter range has all of it.
+    let few = Events {
+        from: first,
+        to: first + 5000,
+    };
+    let list: EventList = world.query(&mira, &few).await.read();
+    assert_eq!((list.events.len(), list.more), (5, false));
+    world.server.close().await;
+}
+
+/// Fills the team's calendar beyond what is kept. Nobody asks for these events.
+async fn fill(world: &World, count: i64, columns: &str) {
+    let filled = format!(
+        "INSERT INTO calendar_events (calendar_id, external_id, starts_at, ends_at, recurring,
+            cancelled, version, details)
+         SELECT c.id, 'fill' || n, {columns} FROM calendars c, generate_series(1, {count}) n
+         WHERE c.external_id = '{TEAM}'"
+    );
+    assert_eq!(world.sql(&filled).await as i64, count);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_calendar_with_too_much_keeps_what_is_nearest_to_today() {
+    let Some((world, mira)) = world(Access::Read).await else {
+        return;
+    };
+    let now = world.server.now();
+    // One for each hour, before and after today by turns, far from the days in question.
+    let away = format!("(100 * 24 + n) * {HOUR} * (CASE WHEN n % 2 = 0 THEN 1 ELSE -1 END)");
+    let columns = format!("{now} + {away}, {now} + {away} + 1, false, false, '', ''");
+    fill(&world, 17_000, &columns).await;
+    let full = world.net.count("timeMin=");
+    let put = |id: &str, title: &str, start: &str| {
+        let mut google = world.net.google.lock().unwrap();
+        google.put(TEAM, id, hour(title, start));
+    };
+    put("new01", "New", "2027-01-21T09:00:00Z");
+    refresh(&world, &mira).await;
+    let stored = "calendar_events e JOIN calendars c ON c.id = e.calendar_id
+        WHERE c.external_id = 'team@group.calendar.example'";
+    assert_eq!(world.count(stored).await, 16_000);
+    // The furthest ones went, on both sides.
+    let furthest = format!("{stored} AND abs(e.starts_at - {now}) > (100 * 24 + 16000) * {HOUR}");
+    assert_eq!(world.count(&furthest).await, 0);
+    let shown = events(&world, &mira).await;
+    assert_eq!(titles(&shown), ["Planning", "Team lunch", "New"]);
+    assert!(calendar(&world, &mira, "Team").await.limited);
+    assert!(!calendar(&world, &mira, "Mira").await.limited);
+    let late = Events {
+        from: at("2030-01-01T00:00:00Z"),
+        to: at("2030-02-01T00:00:00Z"),
+    };
+    let list: EventList = world.query(&mira, &late).await.read();
+    assert_eq!((list.events.len(), list.more), (0, true));
+
+    // Changes still come by themselves, and those far away take no place.
+    put("new02", "Too late", "2030-01-21T09:00:00Z");
+    put("new01", "Moved away", "2031-01-21T09:00:00Z");
+    put("new03", "Near", "2027-01-22T09:00:00Z");
+    refresh(&world, &mira).await;
+    let shown = events(&world, &mira).await;
+    assert_eq!(titles(&shown), ["Planning", "Team lunch", "Near"]);
+    let far = format!("{stored} AND e.external_id IN ('new01', 'new02')");
+    assert_eq!(world.count(&far).await, 0);
+    assert_eq!(world.net.count("timeMin="), full);
+
+    // After a week it is read anew. By now it has only a few.
+    world.advance(8 * DAY);
+    refresh(&world, &mira).await;
+    let again = world.net.count("timeMin=");
+    assert!(again > full);
+    refresh(&world, &mira).await;
+    assert_eq!(world.net.count("timeMin="), again);
+    assert!(!calendar(&world, &mira, "Team").await.limited);
+    let list: EventList = world.query(&mira, &late).await.read();
+    assert_eq!((titles(&list.events), list.more), (vec!["Too late"], false));
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn long_events_and_series_have_limits_too() {
+    let Some((world, mira)) = world(Access::Read).await else {
+        return;
+    };
+    let now = world.server.now();
+    // 60 single ones of a MiB each, a year away.
+    let at = format!("{now} + (365 + n) * {DAY}");
+    let long = format!("{at}, {at} + 1, false, false, '', repeat('x', 1024 * 1024)");
+    fill(&world, 60, &long).await;
+    {
+        let mut google = world.net.google.lock().unwrap();
+        google.put(TEAM, "new01", hour("New", "2027-01-21T09:00:00Z"));
+    }
+    refresh(&world, &mira).await;
+    let singles = "calendar_events WHERE external_id LIKE 'fill%' AND NOT recurring";
+    assert_eq!(world.count(singles).await, 47);
+
+    // Series that begin next year.
+    world
+        .sql("DELETE FROM calendar_events WHERE external_id LIKE 'fill%'")
+        .await;
+    let series = format!("{at}, {at} + 1, true, false, '', ''");
+    fill(&world, 4_100, &series).await;
+    {
+        let mut google = world.net.google.lock().unwrap();
+        let mut daily = hour("Stand-up", "2027-01-18T08:00:00Z");
+        daily["recurrence"] = json!(["RRULE:FREQ=DAILY;COUNT=2"]);
+        google.put(TEAM, "daily", daily);
+    }
+    refresh(&world, &mira).await;
+    let series = "calendar_events WHERE recurring";
+    assert_eq!(world.count(series).await, 4_000);
+    let shown = events(&world, &mira).await;
+    let expected = ["Stand-up", "Planning", "Stand-up", "Team lunch", "New"];
+    assert_eq!(titles(&shown), expected);
+    assert!(calendar(&world, &mira, "Team").await.limited);
+    // Without the calendar there is nothing to say about it.
+    let select = Select {
+        calendar: calendar(&world, &mira, "Team").await.id,
+        selected: false,
+    };
+    world.command(&mira, &select).await.ok();
+    assert!(!calendar(&world, &mira, "Team").await.limited);
+    world.server.close().await;
+}
+
 async fn notify(world: &World, headers: &[(&str, &str)]) -> u16 {
     let mut request = world.http.post(world.url("/v2/calendar/notify"));
     for (name, value) in headers {

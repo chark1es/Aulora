@@ -9,7 +9,7 @@ use aulora_api::{
     connections::GetSetup,
     identity::{GetMe, Me, Methods},
     operations::{Backup, BackupState, UpdatePhase, Updates},
-    transcripts::GetTranscriptionSettings,
+    transcripts::{GetTranscriptionSettings, TranscriptionSettings},
 };
 use aulora_api_client::{News, Reader, Secret, sign_in::PendingVisit};
 use aulora_client_settings::features::Equipment;
@@ -585,7 +585,8 @@ impl Settings {
         }
         // An answer from before the last change says nothing about it.
         let newest = !slot.dirty;
-        if newest && goes_on(slot) {
+        let watched = self.open.contains_key(&Page::Transcripts) && is_about_transcripts(slot);
+        if newest && (watched || goes_on(slot)) {
             slot.dirty = true;
             slot.again = Some(now.ticks + WATCH);
         }
@@ -780,6 +781,12 @@ fn needs_of(
         needs.push(one(source_of(bot, runs)));
     }
     needs
+}
+
+/// Somebody watches a download there, or another person changes the same settings, and no stream
+/// tells everybody who may do that.
+fn is_about_transcripts(slot: &Slot) -> bool {
+    slot.seen::<TranscriptionSettings>(true).value.is_some()
 }
 
 /// Whether the server is still at it, and no stream says when that is over.

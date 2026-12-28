@@ -25,6 +25,7 @@ const MAX_BLOCKED: i64 = 50;
 
 pub(in crate::meetings) fn lobby_changed(ctx: &mut Ctx, call: &Id) {
     ctx.emit(STREAM, "lobby", json!({"call": call}));
+    ctx.guests_look(call);
 }
 
 /// Whether this member answers for the guests of a call: with

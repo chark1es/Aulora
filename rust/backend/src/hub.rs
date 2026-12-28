@@ -25,6 +25,8 @@ pub enum Wake {
     Access(Option<Id>),
     /// These attachments are gone, or only their uploader may still read them.
     Released(Vec<Id>),
+    /// What the guests of this call or this meeting see may have changed. They follow no stream.
+    Guests(Id),
     /// Passed on as it is and never stored. `from` doesn't get it back.
     Signal {
         stream: String,

@@ -4,9 +4,12 @@
 //! page has a sync token, and from then on Google sends only what changed. Each
 //! page and the place to go on are saved together, so a restart repeats at most
 //! one page. If Google forgets the token (410), everything is read again, and
-//! the old events stay until the new read is complete.
+//! the old events stay until the new read is complete. How much of it is stored
+//! is in [`keep`].
 use super::{
-    CALENDAR, EVENT, POLL_MS, PUSHED_MS, meetings, push,
+    CALENDAR, EVENT, POLL_MS, PUSHED_MS,
+    keep::{self, Window},
+    meetings, push,
     wire::{Entry, Found, entry},
 };
 use crate::{
@@ -22,7 +25,7 @@ use url::form_urlencoded::byte_serialize;
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 /// How far back events are read.
-const PAST_MS: i64 = 365 * DAY_MS;
+pub(super) const PAST_MS: i64 = 365 * DAY_MS;
 const LIST_MS: i64 = 60 * 60 * 1000;
 /// Google may answer 410 again. Then the next round tries.
 const RESTARTS: usize = 2;
@@ -238,6 +241,8 @@ type Row = (
     Option<String>,
     Option<String>,
     Option<i64>,
+    Option<i64>,
+    Option<i64>,
 );
 
 /// Where the read of a calendar stands.
@@ -251,20 +256,23 @@ struct Place {
     page_token: Option<String>,
     full_run: Option<String>,
     since: Option<i64>,
+    /// If not everything is stored.
+    kept: Option<Window>,
 }
 
 const PLACE: &str = "SELECT c.connection_id, n.user_id, c.external_id, c.time_zone, c.sync_token,
-        c.page_token, c.full_run, c.since
+        c.page_token, c.full_run, c.since, c.kept_from, c.kept_to
      FROM calendars c JOIN connections n ON n.id = c.connection_id
      WHERE c.id = $1 AND c.selected AND n.tokens IS NOT NULL";
 const PLACE_LOCKED: &str = "SELECT c.connection_id, n.user_id, c.external_id, c.time_zone,
-        c.sync_token, c.page_token, c.full_run, c.since
+        c.sync_token, c.page_token, c.full_run, c.since, c.kept_from, c.kept_to
      FROM calendars c JOIN connections n ON n.id = c.connection_id
      WHERE c.id = $1 AND c.selected AND n.tokens IS NOT NULL
      FOR NO KEY UPDATE OF c FOR SHARE OF n";
 
 fn place(row: Row) -> Result<Place> {
-    let (connection, owner, external, zone, sync_token, page_token, full_run, since) = row;
+    let (connection, owner, external, zone, sync_token, page_token, full_run, since, from, to) =
+        row;
     Ok(Place {
         connection: stored_id(connection)?,
         owner: stored_id(owner)?,
@@ -274,6 +282,7 @@ fn place(row: Row) -> Result<Place> {
         page_token,
         full_run,
         since,
+        kept: from.zip(to),
     })
 }
 
@@ -295,8 +304,8 @@ impl Pull {
         let run_id = ctx.new_id();
         let since = ctx.now - PAST_MS;
         sqlx::query(
-            "UPDATE calendars SET sync_token = NULL, page_token = NULL, full_run = $2, since = $3
-             WHERE id = $1",
+            "UPDATE calendars SET sync_token = NULL, page_token = NULL, full_run = $2, since = $3,
+                kept_from = NULL, kept_to = NULL WHERE id = $1",
         )
         .bind(self.calendar.as_str())
         .bind(run_id.as_str())
@@ -321,8 +330,11 @@ impl Pull {
             .unwrap_or_default();
         for row in rows {
             if let Some(entry) = entry(row, &before.zone) {
-                apply(&mut ctx, id, entry).await?;
+                store(&mut ctx, id, entry, before.kept).await?;
             }
+        }
+        if !rows.is_empty() {
+            keep::prune(&mut ctx, id, before.full_run.as_deref()).await?;
         }
         if let Some(token) = value["nextPageToken"].as_str() {
             sqlx::query("UPDATE calendars SET page_token = $2 WHERE id = $1")
@@ -345,7 +357,7 @@ impl Pull {
         // Without a token the next round reads everything again.
         sqlx::query(
             "UPDATE calendars SET sync_token = $2, page_token = NULL, full_run = NULL,
-                synced_at = $3, due_at = $3 + CASE WHEN EXISTS (
+                limited = kept_from IS NOT NULL, synced_at = $3, due_at = $3 + CASE WHEN EXISTS (
                     SELECT 1 FROM calendar_channels h WHERE h.calendar_id = calendars.id
                         AND h.resource_id IS NOT NULL AND h.expires_at > $3)
                     THEN $5::bigint ELSE $4::bigint END
@@ -382,7 +394,9 @@ impl Job for Pull {
             let Some(place) = row.map(place).transpose()? else {
                 return Ok(());
             };
-            if place.sync_token.is_none() && place.full_run.is_none() {
+            let is_new = place.sync_token.is_none();
+            let is_due = keep::is_due(place.kept, place.since, state.now());
+            if place.full_run.is_none() && (is_new || is_due) {
                 self.restart(run, &place).await?;
                 continue;
             }
@@ -443,10 +457,37 @@ impl Job for Pull {
     }
 }
 
-/// Stores one entry. It counts for a full read that goes on, so that the read
-/// doesn't remove what a change of ours just brought.
+/// Stores what a change of ours brought.
 pub(super) async fn apply(ctx: &mut Ctx, calendar: &str, entry: Entry) -> Result<()> {
+    let kept: Option<(Option<i64>, Option<i64>)> =
+        sqlx::query_as("SELECT kept_from, kept_to FROM calendars WHERE id = $1")
+            .bind(calendar)
+            .fetch_optional(ctx.db())
+            .await?;
+    let kept = kept.and_then(|(from, to)| from.zip(to));
+    store(ctx, calendar, entry, kept).await
+}
+
+/// Stores one entry, if it is in what is kept. It counts for a full read that goes on, so
+/// that the read doesn't remove what a change of ours just brought.
+async fn store(ctx: &mut Ctx, calendar: &str, entry: Entry, kept: Option<Window>) -> Result<()> {
     let state = ctx.state.clone();
+    let outside = kept.and_then(|window| match &entry {
+        Entry::Gone(_) => None,
+        Entry::Cancelled {
+            id, original_at, ..
+        } => (!keep::holds_moment(window, *original_at)).then_some(id),
+        Entry::Event(found) => (!keep::holds(window, found)).then_some(&found.id),
+    });
+    if let Some(id) = outside {
+        // It can have been nearer before.
+        sqlx::query("DELETE FROM calendar_events WHERE calendar_id = $1 AND external_id = $2")
+            .bind(calendar)
+            .bind(id)
+            .execute(ctx.db())
+            .await?;
+        return Ok(());
+    }
     const SAVE: &str = "INSERT INTO calendar_events (calendar_id, external_id, series_id,
             original_at, starts_at, ends_at, recurring, cancelled, version, details, run)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,

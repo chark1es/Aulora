@@ -8,6 +8,7 @@ mod import;
 mod meetings;
 mod preferences;
 mod push;
+mod room;
 mod spread;
 #[cfg(test)]
 mod tests;
@@ -15,6 +16,7 @@ mod wakes;
 
 pub(crate) use for_you::{Entry, add as wait_for};
 pub(crate) use hush::read;
+pub(crate) use room::Room;
 #[allow(unused_imports)] // For the board and connected accounts.
 pub(crate) use spread::{Audience, Notice, notify, told_since, withdraw};
 
@@ -56,6 +58,7 @@ pub fn module() -> Module {
         )
         .sealed("devices", "address", devices::ADDRESS, "id")
         .job::<spread::Deliver>()
+        .job::<spread::Ring>()
         .job::<spread::Sweep>()
         .job::<for_you::Trim>()
         .job::<hush::Look>()

@@ -3,12 +3,15 @@
 use aulora_api::{
     Id,
     access::{Addon, Decision, InviteMail, InviteStatus, Permission, Scope, Source, Target},
-    administration::{KeyHealth, Level},
+    administration::{Backups, KeyHealth, Level},
     bots,
     licensing::LicenseState,
-    operations::{BackupState, UpdatePhase},
+    operations::{BackupState, UpdatePhase, UpdateProvider, Updates},
     people::Choice,
 };
+
+/// In the list of bans, for somebody who has deleted their account since.
+pub const DELETED_ACCOUNT: &str = "A deleted account";
 
 /// Every right that can be given, in groups and in the order in which people look for them.
 /// The retired ones aren't here.
@@ -257,6 +260,69 @@ pub fn backup(state: BackupState) -> &'static str {
     }
 }
 
+/// Why nobody can switch the nightly backups here. Nothing if an owner can.
+pub fn fixed_nights(backups: &Backups) -> Option<&'static str> {
+    if backups.can_switch {
+        None
+    } else if backups.nightly {
+        // One from before this could be changed in an app.
+        Some("This server can’t change that from here. Update it first.")
+    } else {
+        Some(
+            "Whoever runs this server has turned them off with BACKUP_ENABLED, so they can’t be \
+             turned on here.",
+        )
+    }
+}
+
+/// For a bot of 1.x that the old server ran, and that nothing runs since the move.
+pub const STANDS_STILL: &str = "This bot has stood still since the move from 1.x. Deploy it here, \
+    or start its program elsewhere with its token.";
+
+/// What somebody should know before they give a right. Its name says the rest.
+pub fn about_right(permission: Permission) -> Option<&'static str> {
+    match permission {
+        Permission::ManageBots => {
+            Some("They can read what a bot’s program prints, which may contain messages.")
+        }
+        _ => None,
+    }
+}
+
+/// For a page about a bot, before somebody is refused.
+pub const NOT_THROUGH_A_BOT: &str = "Whoever has a bot’s token, writes its code or reads its log \
+    reads what the bot reads. So that takes somebody who can read every channel that it reads. \
+    With another token or program, a bot leaves the conversations of everybody else.";
+
+/// How new versions come to this server, and where that is changed. No app can change it.
+/// Nothing while the server doesn't know.
+pub fn how_updates_come(updates: &Updates) -> Option<&'static str> {
+    match updates.provider {
+        UpdateProvider::Coolify => Some(
+            "Coolify downloads a new version when it installs it, and an owner starts that here.",
+        ),
+        UpdateProvider::Host if !updates.connected => None,
+        UpdateProvider::Host if updates.automatic => Some(
+            "New versions are downloaded by themselves, and only installed when an owner says so. \
+             Whoever runs this server can change that there, with AULORA_AUTO_UPDATE.",
+        ),
+        UpdateProvider::Host => Some(
+            "New versions are only downloaded when an owner asks for it. Whoever runs this server \
+             can change that there, with AULORA_AUTO_UPDATE.",
+        ),
+    }
+}
+
+/// Which version is there, beside the one that runs.
+pub fn newest_version(updates: &Updates) -> String {
+    match &updates.latest_version {
+        Some(latest) if *latest != updates.current_version => format!("{latest} is there"),
+        Some(_) => "The newest one".into(),
+        None if updates.checked_at.is_some() => "Nobody has found a newer one".into(),
+        None => "Nobody has looked for a newer one yet".into(),
+    }
+}
+
 pub fn update(phase: UpdatePhase) -> &'static str {
     match phase {
         UpdatePhase::Idle => "Nothing to do",
@@ -318,6 +384,7 @@ pub fn action(action: &str) -> &str {
         "factor.recover" => "Removed someone’s second factor",
         "instance.authProviders.update" => "Switched ways to sign in",
         "instance.backup.request" => "Asked for a backup",
+        "instance.backups.update" => "Switched the nightly backups",
         "instance.env.override" => "Changed the server’s settings",
         "instance.env.reset" => "Reset the server’s settings",
         "instance.jobs.retry" => "Repeated work that had failed",
