@@ -276,29 +276,62 @@ test("relaunches a crashed bot after a backoff", async (t) => {
   });
 });
 
+// Holds back every timer of one of these lengths until the test runs it, so the
+// poll loop goes one step at a time however slow the machine is. All other timers
+// are real.
+function holdTimers(t, lengths) {
+  const held = [];
+  const realSetTimeout = globalThis.setTimeout;
+  t.mock.method(globalThis, "setTimeout", (callback, ms, ...args) => {
+    if (!lengths.includes(ms)) return realSetTimeout(callback, ms, ...args);
+    const timer = { callback, ms };
+    held.push(timer);
+    return timer;
+  });
+  return held;
+}
+
 test("polls on the active cadence with a bot and backs off once none remain", async (t) => {
+  const ACTIVE_MS = 3000;
+  const IDLE_MS = 20_000;
   await withHarness(t, async ({ fake, start }) => {
     const botId = "bot_poll";
     fake.state.desired = [desiredBot(botId)];
     fake.state.bundles.set(botId, bundleFor(botId, [file("main.mjs", markerSource("POLL"))]));
 
-    // Active interval stays 20 ms (makeConfig); idle is 1 s with no jitter so the
-    // two cadences are clearly distinguishable.
-    start({ pollIdleIntervalMs: 1000, pollJitter: 0 });
-    await waitFor(() => reportCount(fake, botId, "running") >= 1, { message: "running report" });
+    const held = holdTimers(t, [ACTIVE_MS, IDLE_MS]);
+    // The wait the loop asks for after its nth poll. Nothing polls until it is run.
+    const waitAfterPoll = async (n) => {
+      await waitFor(() => held.length > 0, { message: `the wait after poll ${n}` });
+      assert.equal(held.length, 1, "expected one poll loop");
+      assert.equal(fake.state.desiredCalls, n);
+      return held.shift();
+    };
 
-    const activeStart = fake.state.desiredCalls;
-    await new Promise((resolve) => setTimeout(resolve, 120));
-    const activePolls = fake.state.desiredCalls - activeStart;
-    assert.ok(activePolls >= 3, `expected fast polls with a bot, saw ${activePolls}`);
+    start({ pollIntervalMs: ACTIVE_MS, pollIdleIntervalMs: IDLE_MS, pollJitter: 0 });
+    let wait = await waitAfterPoll(1);
+    await waitFor(() => reportCount(fake, botId, "running") >= 1, { message: "running report" });
+    for (const poll of [2, 3, 4]) {
+      assert.equal(wait.ms, ACTIVE_MS, "expected the active cadence with a bot");
+      wait.callback();
+      wait = await waitAfterPoll(poll);
+    }
+    assert.equal(wait.ms, ACTIVE_MS, "expected the active cadence with a bot");
 
     fake.state.desired = [];
-    await waitFor(() => reportCount(fake, botId, "stopped") >= 1, { message: "stopped report" });
+    wait.callback();
+    wait = await waitAfterPoll(5);
+    assert.equal(reportCount(fake, botId, "stopped"), 1);
+    assert.equal(wait.ms, IDLE_MS, "expected the idle cadence without a bot");
+    wait.callback();
+    wait = await waitAfterPoll(6);
+    assert.equal(wait.ms, IDLE_MS, "expected the idle cadence to stay");
 
-    const idleStart = fake.state.desiredCalls;
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    const idlePolls = fake.state.desiredCalls - idleStart;
-    assert.ok(idlePolls <= 1, `expected idle backoff, saw ${idlePolls} polls in 300 ms`);
+    // A new bot brings the active cadence back.
+    fake.state.desired = [desiredBot(botId)];
+    wait.callback();
+    wait = await waitAfterPoll(7);
+    assert.equal(wait.ms, ACTIVE_MS, "expected the active cadence with a bot again");
   });
 });
 
