@@ -8,6 +8,7 @@ publish.workspace = true
 aulora-api.workspace = true
 aulora-client-avatars.workspace = true
 aulora-client-chat.workspace = true
+aulora-client-emoji.workspace = true
 aulora-client-settings.workspace = true
 aulora-web-attachments.workspace = true
 aulora-web-client.workspace = true
@@ -25,14 +26,25 @@ wasm-bindgen-futures = "0.4"
 workspace = true
 features = [
     "Blob",
+    "CanvasRenderingContext2d",
     "Clipboard",
     "Crypto",
+    "Document",
+    "Element",
+    "HtmlCanvasElement",
+    "HtmlDocument",
+    "HtmlElement",
+    "HtmlTextAreaElement",
+    "ImageData",
     "IntersectionObserver",
     "IntersectionObserverEntry",
     "IntersectionObserverInit",
     "Location",
+    "MediaQueryList",
+    "MouseEvent",
     "Navigator",
     "Response",
+    "TextMetrics",
     "Url",
     "Window",
 ]

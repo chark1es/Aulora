@@ -117,8 +117,13 @@ and access.
 | `tokenHash`, `botMcpTokens` | The same digests, so tokens go on working. An MCP token without any of its bots stays behind and never becomes one for all |
 | `botFiles` | `bot_files`, in that one revision |
 | `botLogs` | `bot_logs`, by the time of each line. They keep what 1.x hadn't blacked out |
-| `status`, `restartNonce`, `hostedTokenHash`, `botEvents`, `botRunner` | Nothing |
+| `status`, `hostedTokenHash` | Only `stands_still`, if the old server ran its program |
+| `restartNonce`, `botEvents`, `botRunner` | Nothing |
 
 **No program starts by itself.** Bots that ran in the 1.x runner stand still after the move until a person
 deploys them. The report has the name of each, under "Good to know". A bot that runs elsewhere goes on
 with its token.
+
+**Whoever misses such a bot has to learn why.** `Bot::stands_still` marks it, for the app's page and for
+its profile. `aulora doctor` and the owners' overview count them, and so does the end of the import's
+report. The mark goes when somebody deploys the bot, or when a program elsewhere signs in with its token.

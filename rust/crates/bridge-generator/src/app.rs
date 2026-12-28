@@ -1,6 +1,6 @@
-//! The app's activities, its audio service, and its network.
+//! The app's activities, its audio service, its network, and what wakes it.
 
-use super::*;
+use super::{google::*, *};
 
 const INTENT: Type = Type("android.content.Intent", "Intent");
 const DECODER: Type = Type("android.graphics.ImageDecoder", "ImageDecoder");
@@ -11,9 +11,9 @@ const DEVICE: Type = Type("android.media.AudioDeviceInfo", "");
 const DEVICES: Type = Type("android.media.AudioDeviceInfo[]", "");
 
 pub const APP: Bridge = Bridge {
-    package: "dev.spwnd.aulora.rustspike",
+    package: "dev.spwnd.aulora",
     stubs: STUBS,
-    libraries: &[],
+    libraries: LIBRARIES,
 };
 
 const STUBS: &[Stub] = &[
@@ -138,6 +138,17 @@ const STUBS: &[Stub] = &[
                     pass(INTENT, "intent"),
                 ],
             ),
+            Method {
+                visibility: "public",
+                ..step(
+                    "onRequestPermissionsResult",
+                    &[
+                        pass(INT, "code"),
+                        pass(Type("java.lang.String[]", "JString[]"), "permissions"),
+                        pass(Type("int[]", "jint[]"), "results"),
+                    ],
+                )
+            },
             event(
                 "dump",
                 &[
@@ -197,6 +208,46 @@ const STUBS: &[Stub] = &[
             ],
         )],
         module: "pictures",
+        ..LISTENER
+    },
+    // Google wakes the app with this. It runs beside the main thread.
+    Stub {
+        class: "PushService",
+        parent: MESSAGING_SERVICE,
+        interface: false,
+        system: true,
+        methods: &[
+            event("onMessageReceived", &[pass(MESSAGE, "message")]),
+            event(
+                "onNewToken",
+                &[pass(Type("java.lang.String", "JString"), "token")],
+            ),
+        ],
+        module: "push",
+        ..LISTENER
+    },
+    // Where Google finds this phone.
+    Stub {
+        class: "TokenListener",
+        parent: ON_COMPLETE,
+        methods: &[event("onComplete", &[pass(TASK, "task")])],
+        module: "push",
+        ..LISTENER
+    },
+    // The button of a notice that opens no window.
+    Stub {
+        class: "NoticeReceiver",
+        parent: Type("android.content.BroadcastReceiver", "BroadcastReceiver"),
+        interface: false,
+        system: true,
+        methods: &[event(
+            "onReceive",
+            &[
+                pass(Type("android.content.Context", "Context"), "context"),
+                pass(INTENT, "intent"),
+            ],
+        )],
+        module: "push",
         ..LISTENER
     },
 ];

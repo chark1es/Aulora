@@ -7,11 +7,11 @@ use std::ptr::NonNull;
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send};
 use objc2_foundation::NSArray;
 use objc2_ui_kit::{
-    UINavigationController, UINavigationControllerDelegate, UIView, UIViewAutoresizing,
-    UIViewController, UIViewControllerTransitionCoordinator,
+    NSLayoutConstraint, UIEdgeInsets, UINavigationController, UINavigationControllerDelegate,
+    UIView, UIViewAutoresizing, UIViewController, UIViewControllerTransitionCoordinator,
     UIViewControllerTransitionCoordinatorContext,
 };
 
@@ -130,11 +130,16 @@ impl Stack {
     }
 }
 
+/// The height of the line above every stack, in points. A finger has to hit it.
+const BAR: f64 = 44.;
+
 #[derive(Default)]
 pub struct DeckIvars {
     /// Never borrowed across a call to UIKit.
     stacks: RefCell<BTreeMap<u64, Retained<Stack>>>,
     front: Cell<Option<u64>>,
+    /// What stands above every stack.
+    bar: RefCell<Option<Retained<UIView>>>,
 }
 
 define_class!(
@@ -168,11 +173,56 @@ impl Deck {
         self.ivars().front.get() == Some(workspace)
     }
 
+    /// Puts one line above every stack, below the clock, or takes it away. The stacks make place
+    /// for it.
+    pub fn set_bar(&self, bar: Option<&UIView>) {
+        let old = self.ivars().bar.replace(bar.map(|bar| bar.retain()));
+        if let Some(old) = old {
+            old.removeFromSuperview();
+        }
+        if let (Some(bar), Some(own)) = (bar, self.view()) {
+            bar.setTranslatesAutoresizingMaskIntoConstraints(false);
+            own.addSubview(bar);
+            let limits = [
+                bar.topAnchor().constraintEqualToAnchor(&own.topAnchor()),
+                bar.leadingAnchor()
+                    .constraintEqualToAnchor(&own.leadingAnchor()),
+                bar.trailingAnchor()
+                    .constraintEqualToAnchor(&own.trailingAnchor()),
+                bar.bottomAnchor()
+                    .constraintEqualToAnchor_constant(&own.safeAreaLayoutGuide().topAnchor(), BAR),
+            ];
+            let limits = NSArray::from_retained_slice(&limits);
+            NSLayoutConstraint::activateConstraints(&limits, self.mtm());
+        }
+        let stacks: Vec<_> = self.ivars().stacks.borrow().values().cloned().collect();
+        for stack in stacks {
+            self.make_place(&stack);
+        }
+    }
+
+    fn make_place(&self, stack: &Stack) {
+        let top = if self.ivars().bar.borrow().is_some() {
+            BAR
+        } else {
+            0.
+        };
+        stack.setAdditionalSafeAreaInsets(UIEdgeInsets {
+            top,
+            left: 0.,
+            bottom: 0.,
+            right: 0.,
+        });
+    }
+
     /// Takes a stack in, without showing it.
     pub fn add(&self, stack: &Retained<Stack>) {
         let workspace = stack.ivars().workspace;
-        let mut stacks = self.ivars().stacks.borrow_mut();
-        stacks.insert(workspace, stack.clone());
+        self.ivars()
+            .stacks
+            .borrow_mut()
+            .insert(workspace, stack.clone());
+        self.make_place(stack);
     }
 
     /// Shows the stack of a workspace, as someone left it. Nothing changes without one.
@@ -211,6 +261,10 @@ impl Deck {
             UIViewAutoresizing::FlexibleWidth | UIViewAutoresizing::FlexibleHeight,
         );
         own.addSubview(&view);
+        let bar = self.ivars().bar.borrow().clone();
+        if let Some(bar) = bar {
+            own.bringSubviewToFront(&bar);
+        }
         stack.didMoveToParentViewController(Some(self));
         let top: Option<Retained<UIView>> = stack.topViewController().and_then(|top| top.view());
         speech::screen_changed(top.as_deref().unwrap_or(&view));

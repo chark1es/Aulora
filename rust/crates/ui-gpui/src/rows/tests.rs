@@ -335,3 +335,55 @@ fn a_width_seen_before_needs_no_new_measurements_out_of_view() {
         "{first} then {again}, {shown} shown"
     );
 }
+
+#[test]
+fn a_list_from_the_top_stays_there_when_rows_are_added() {
+    let mut rig = Rig::new(2, 0);
+    let _ = rig.list.clone().from_top();
+    rig.frame();
+    let top = rig.list.viewport_bounds().top().as_f32();
+    assert_eq!(rig.shown()[0], (0, top), "a short list isn't at the bottom");
+    assert_eq!(rig.list.in_view(), 0..2);
+    rig.insert(2, 2..3);
+    rig.frame();
+    assert_eq!((rig.shown()[0], rig.list.in_view()), ((0, top), 0..3));
+    rig.insert(3, 3..200);
+    rig.frame();
+    assert_eq!(rig.shown()[0], (0, top));
+    assert_eq!(rig.list.in_view().start, 0);
+    // The end is no other place than the rest.
+    rig.list.scroll_to_end();
+    rig.frame();
+    let (id, before) = rig.shown()[0];
+    assert!(rig.shown().iter().any(|(id, _)| *id == 199));
+    rig.insert(200, 200..210);
+    let work = rig.frame();
+    let (same, after) = rig.shown()[0];
+    assert!(same == id && (after - before).abs() < 0.02);
+    assert_small(work, "rows were added below");
+}
+
+#[test]
+fn a_list_from_the_top_is_filled_from_its_beginning() {
+    // As a view does it: the rows arrive later than the list.
+    let mut rig = Rig::new(0, 0);
+    let _ = rig.list.clone().from_top();
+    rig.frame();
+    rig.insert(0, 0..500);
+    rig.frame();
+    let top = rig.list.viewport_bounds().top().as_f32();
+    assert_eq!(rig.shown()[0], (0, top));
+    assert_eq!(rig.list.in_view().start, 0);
+    // Whoever is at the top sees what is new there.
+    rig.insert(0, 500..501);
+    rig.frame();
+    assert_eq!(rig.shown()[0], (500, top));
+    // Further down, what someone looks at stays.
+    rig.scroll(3_000.);
+    rig.frame();
+    let before = rig.shown()[0];
+    rig.insert(0, 501..510);
+    rig.frame();
+    let after = rig.shown()[0];
+    assert!(after.0 == before.0 && (after.1 - before.1).abs() < 0.02);
+}

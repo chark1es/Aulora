@@ -296,6 +296,10 @@ name = "aulora-client-clean"
 version = "0.1.0"
 
 [[package]]
+name = "aulora-client-emoji"
+version = "0.1.0"
+
+[[package]]
 name = "aulora-client-files"
 version = "0.1.0"
 dependencies = [
@@ -695,6 +699,7 @@ dependencies = [
  "aulora-api",
  "aulora-client-avatars",
  "aulora-client-chat",
+ "aulora-client-emoji",
  "aulora-client-settings",
  "aulora-web-attachments",
  "aulora-web-client",

@@ -17,9 +17,9 @@
 //!
 //! The rows aren't a Leptos `<For>`. That moves rows that were already there
 //! when others come before them, and a moved element loses focus and selection.
-use crate::Heights;
+use crate::{Heights, Menu};
 use leptos::{
-    ev::KeyboardEvent,
+    ev::{KeyboardEvent, MouseEvent},
     html::{Div, Ol},
     prelude::*,
     tachys::view::{Mountable, Render, any_view::AnyViewState},
@@ -553,6 +553,12 @@ impl Rows {
         self.active
             .get()
             .or_else(|| self.shown.with(|shown| shown.last().copied()))
+    }
+
+    /// The row that a menu was asked for: see [`Menu::asked`].
+    pub fn asked(&self, event: &MouseEvent) -> Option<(i64, HtmlElement)> {
+        let row = Menu::asked(event, &format!("[{ROW}]"))?;
+        Some((number(&row)?, row))
     }
 
     fn key(&self, event: &KeyboardEvent) {

@@ -7,17 +7,22 @@ use std::{
     cell::{Cell, RefCell},
     ffi::OsStr,
     fs,
+    ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
+    sync::mpsc::Sender,
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use aulora_account::{Chance, Do, Now, thread::Net};
-use aulora_api::{Id, attachments::Variant, identity::Device};
+use aulora_api::{Id, attachments::Variant, identity::Device, notifications::PushTarget};
 use aulora_screens::{
     Client,
+    calling::{Act, Call, Output, Sound},
     chat::{Board, Hint, Room, Said},
+    paper::{Page, Typing},
     pictures::{Key, Pictures},
+    reacting::{Picker, Support, Tone},
     stores::Stores,
     view::{Action, Kind, Shape, Spot, Typed, View as Described},
 };
@@ -35,13 +40,19 @@ use jni::{
 
 use crate::{
     android::*,
+    call,
     files::{Chosen, Done, Files, Held, Saving},
     net::{self, PhoneKeys},
+    notices::{self, Heard, Touch},
     ui,
 };
 
-/// The version that a server's minimum is compared with.
-pub const VERSION: &str = "2.0.0";
+/// What a server's minimum is compared with. Packages name the version of their release when
+/// they are built. With a fixed one, an updated app would be told to update for ever.
+pub const VERSION: &str = match option_env!("AULORA_VERSION") {
+    Some(version) => version,
+    None => "2.0.0",
+};
 
 const AUTHORITY: &str = "This phone doesn’t know who issued the server’s certificate, so nothing \
     was sent. If your organization has its own certificate authority, install its certificate in \
@@ -100,8 +111,14 @@ pub struct App {
     cursor: Cell<Option<Cursor>>,
     /// The same for the field of a conversation.
     writing: RefCell<Option<Writing>>,
+    /// And for a field of a text that stays.
+    field: RefCell<Option<(ui::At, usize, bool)>>,
     /// Where the list of messages has to go.
     moves: RefCell<Vec<Hint>>,
+    context: Global<Context<'static>>,
+    notices: notices::Files,
+    /// The threads of Google's that wait until everything about their push is done.
+    pushes: RefCell<Vec<(Option<Id>, Sender<()>)>>,
     /// Tells about the network for as long as the process lives.
     _network: Option<Global<NetworkListener<'static>>>,
 }
@@ -164,10 +181,9 @@ const CHANCE: Chance = Chance {
 };
 
 fn now(env: &mut Env) -> Result<Now> {
-    let unix = SystemTime::now().duration_since(UNIX_EPOCH);
     Ok(Now {
         ticks: SystemClock::elapsed_realtime(env)?.cast_unsigned(),
-        unix: unix.map_or(0, |since| since.as_millis() as i64),
+        unix: unix(),
     })
 }
 
@@ -176,12 +192,17 @@ pub fn running() -> Option<Rc<App>> {
     APP.with_borrow(Clone::clone)
 }
 
-/// The app, which starts with its first activity.
-pub fn start(env: &mut Env, activity: &Activity) -> Result<Rc<App>> {
+/// By the phone's clock, in Unix milliseconds.
+pub fn unix() -> i64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |since| since.as_millis() as i64)
+}
+
+/// The app, which starts with its first activity, or with a push.
+pub fn start(env: &mut Env, context: &Context) -> Result<Rc<App>> {
     if let Some(app) = running() {
         return Ok(app);
     }
-    let context: &Context = activity.as_ref();
     let folder = private_folder(env, context);
     let net = net::start(env, folder.as_deref())?;
     let stores = net::stores(env, folder.as_deref())?;
@@ -191,7 +212,23 @@ pub fn start(env: &mut Env, activity: &Activity) -> Result<Rc<App>> {
         name: Build::model(env)?.try_to_string(env)?,
         platform: "android".into(),
     };
-    let (client, first) = Client::new(device, CHANCE, AUTHORITY);
+    let (mut client, first) = Client::new(device, CHANCE, AUTHORITY);
+    match emojis(env) {
+        Ok(support) => client.draws_emojis(support),
+        // Then all are offered, also those that this phone shows as a box.
+        Err(_) => env.exception_clear(),
+    }
+    if let Some(own) = folder.as_deref().and_then(installation) {
+        let wake = net::waker(env, net::CALLS)?;
+        // This build has no engine, and whoever joins is told. It comes with LiveKit, in a build
+        // of its own.
+        client.with_calls(own, None, move || {
+            wake();
+        });
+    }
+    let own = notices::Files::new(folder.as_deref());
+    client.use_notices(own.kept().as_deref(), notices::zone(env, unix())?);
+    let context = context.get_application_context(env)?;
     let app = Rc::new(App {
         client: RefCell::new(client),
         net,
@@ -200,15 +237,19 @@ pub fn start(env: &mut Env, activity: &Activity) -> Result<Rc<App>> {
         pictures: RefCell::default(),
         picking: RefCell::new(None),
         shared: RefCell::default(),
-        photos: photo_folder(env, context),
+        photos: photo_folder(env, &context),
         timer: Timer::new(env)?,
         writing: RefCell::new(None),
+        field: RefCell::new(None),
         moves: RefCell::default(),
         windows: RefCell::default(),
         view: RefCell::new(None),
         asked: Cell::new(None),
         cursor: Cell::new(None),
-        _network: listen(env, context),
+        _network: listen(env, &context),
+        context: env.new_global_ref(&context)?,
+        notices: own,
+        pushes: RefCell::default(),
     });
     APP.set(Some(app.clone()));
     app.carry_out(env, first)?;
@@ -226,6 +267,47 @@ fn private_folder(env: &mut Env, context: &Context) -> Option<PathBuf> {
         env.exception_clear();
     }
     path.ok().map(PathBuf::from)
+}
+
+/// Names this installation, by which a server knows which seat in a call is this phone's. It goes
+/// with the app.
+fn installation(folder: &Path) -> Option<Id> {
+    let file = folder.join("installation");
+    let known = fs::read_to_string(&file).ok().and_then(Id::new);
+    known.or_else(|| {
+        let new: [u8; 16] = random()?;
+        let new: String = new.iter().map(|byte| format!("{byte:02x}")).collect();
+        // Without a place for it, it lasts as long as the app runs.
+        let _ = fs::write(&file, &new);
+        Id::new(new)
+    })
+}
+
+/// Which emojis this phone can draw. A sequence that it doesn't know falls apart into several
+/// pictures next to each other, so the width counts as well.
+fn emojis(env: &mut Env) -> Result<Support> {
+    const PIXELS: f32 = 64.;
+    let paint = Paint::new(env)?;
+    paint.set_text_size(env, PIXELS)?;
+    let face = env.new_string("😀")?;
+    let width = paint.measure_text(env, &face)?;
+    let mut problem = None;
+    let support = Support::probe(|text| {
+        let drawn = draws(env, &paint, text, width);
+        drawn.unwrap_or_else(|error| {
+            problem = Some(error);
+            false
+        })
+    });
+    match problem {
+        Some(error) => Err(error),
+        None => Ok(support),
+    }
+}
+
+fn draws(env: &mut Env, paint: &Paint, text: &str, width: f32) -> Result<bool> {
+    let text = env.new_string(text)?;
+    Ok(paint.has_glyph(env, &text)? && paint.measure_text(env, &text)? < width * 1.5)
 }
 
 /// For photos while they are being taken. What an earlier run left goes.
@@ -282,6 +364,8 @@ impl App {
         };
         self.carry_out(env, todo)?;
         self.draw(env)?;
+        // Also without an activity, because a call goes on without one.
+        call::follow(env, self)?;
         self.load_pictures(env)
     }
 
@@ -343,15 +427,22 @@ impl App {
                 order => self.net.order(order),
             }
         }
-        let (errands, chores, wake) = {
+        let (errands, chores, alerts, wake) = {
             let mut client = self.client.borrow_mut();
-            (client.errands(), client.chores(), client.wake())
+            let alerts = client.alerts();
+            (client.errands(), client.chores(), alerts, client.wake())
         };
         for chore in chores {
             self.files.carry_out(chore);
         }
         for errand in errands {
             self.stores.borrow_mut().carry_out(errand);
+        }
+        for alert in alerts {
+            // One notice that Android refuses must not take the rest with it.
+            if notices::carry_out(env, self, alert).is_err() {
+                env.exception_clear();
+            }
         }
         self.timer.set(env, wake)
     }
@@ -382,8 +473,17 @@ impl App {
             .borrow_mut()
             .retain(|number| client.has(number));
         drop(client);
+        let Some(window) = self.newest() else {
+            // A call goes on without a screen. What was meant for this moment would all be said
+            // at once when someone comes back, and only where a list goes still matters then.
+            let hints = self.client.borrow_mut().hints();
+            self.moves
+                .borrow_mut()
+                .extend(hints.into_iter().filter(is_move));
+            return Ok(());
+        };
         // Until the sign-ins are here, Android's launch window stays.
-        let (Some(view), Some(window)) = (view, self.newest()) else {
+        let Some(view) = view else {
             return Ok(());
         };
         let hints = self.client.borrow_mut().hints();
@@ -394,20 +494,24 @@ impl App {
                 | Hint::Copy(_)
                 | Hint::Open(_)
                 | Hint::Save { .. }
-                | Hint::Shared(_) => {
+                | Hint::Shared(_)
+                | Hint::Microphone => {
                     after.push(hint);
                 }
                 Hint::Rested => {}
                 to => self.moves.borrow_mut().push(to),
             }
         }
-        let same = window.shape.borrow().as_ref() == Some(&view.shape);
-        if same {
+        let old = window.shape.replace(Some(view.shape.clone()));
+        if old.is_some_and(|old| ui::is_same(&old, &view.shape)) {
             window.host.refresh(env)?;
         } else {
-            window.shape.replace(Some(view.shape.clone()));
             ui::show(env, &window.host, self, &view)?;
         }
+        // The call has all of that on its own screen.
+        let call = self.call().filter(|_| !view.shape.call);
+        let line = call.map(|call| call.line());
+        window.host.show_line(env, line.as_deref())?;
         let activity = &window.host.activity;
         for hint in after {
             let text = match hint {
@@ -426,6 +530,10 @@ impl App {
                     NO_BROWSER.to_owned()
                 }
                 Hint::Say(text) => text,
+                Hint::Microphone => {
+                    call::ask_for_microphone(env, self, activity)?;
+                    continue;
+                }
                 Hint::Save {
                     account,
                     file,
@@ -695,6 +803,138 @@ impl App {
         (own == *room).then_some((cursor, keyboard))
     }
 
+    /// The call that someone is in, or what became of the last one.
+    pub fn call(&self) -> Option<Call> {
+        self.client.borrow().call()
+    }
+
+    /// The activity that is there, if there is one.
+    pub fn front(&self) -> Option<Rc<Host>> {
+        self.newest().map(|window| window.host.clone())
+    }
+
+    /// The engine has something to do or to show.
+    pub fn calls_work(self: &Rc<Self>, env: &mut Env) -> Result<()> {
+        self.run(env, |client, now| client.calls_work(now))
+    }
+
+    /// Something in the call that there is.
+    pub fn act_in_call(self: &Rc<Self>, env: &mut Env, act: Act) -> Result<()> {
+        match self.call() {
+            Some(call) => self.act(env, &Action::Call(call.account, act), &Typed::default()),
+            None => Ok(()),
+        }
+    }
+
+    /// Goes to the screen of the call.
+    pub fn open_call(self: &Rc<Self>, env: &mut Env) -> Result<()> {
+        match self.call() {
+            Some(call) => self.act(env, &Action::OpenCall(call.account), &Typed::default()),
+            None => Ok(()),
+        }
+    }
+
+    /// The call can't go on, and `why` is what someone reads about it.
+    pub fn leave_call(self: &Rc<Self>, env: &mut Env, why: Option<&str>) -> Result<()> {
+        self.act_in_call(env, Act::Leave)?;
+        self.run(env, |client, _| {
+            if let Some(why) = why {
+                client.inform(why);
+            }
+            Vec::new()
+        })
+    }
+
+    pub fn call_sound(self: &Rc<Self>, env: &mut Env, sound: Sound) -> Result<()> {
+        self.run(env, |client, now| client.call_sound(sound, now))
+    }
+
+    pub fn outputs(
+        self: &Rc<Self>,
+        env: &mut Env,
+        outputs: Vec<Output>,
+        current: Option<jint>,
+    ) -> Result<()> {
+        self.run(env, |client, _| {
+            client.outputs(outputs, current);
+            Vec::new()
+        })
+    }
+
+    pub fn microphone(self: &Rc<Self>, env: &mut Env, allowed: bool) -> Result<()> {
+        self.run(env, |client, now| client.microphone(allowed, now))
+    }
+
+    /// Whether the sentences about a transcript can be read now. Nothing is drawn, because that
+    /// is going on.
+    pub fn notice_shown(&self, shown: bool) {
+        self.client.borrow_mut().notice_shown(shown);
+    }
+
+    /// What someone writes on this screen. Nothing if that is gone.
+    pub fn page(&self, env: &mut Env, at: &ui::At) -> Result<Option<Page>> {
+        let now = now(env)?;
+        let client = self.client.borrow();
+        let page = at.as_ref();
+        Ok(page.and_then(|(account, paper)| client.page(*account, paper, now)))
+    }
+
+    /// Its fields were built, and have nothing in them yet.
+    pub fn page_is_new(&self, at: &ui::At) {
+        if let Some((account, paper)) = at {
+            self.client.borrow_mut().page_is_new(*account, paper);
+        }
+    }
+
+    /// The field has this now.
+    pub fn wrote(
+        self: &Rc<Self>,
+        env: &mut Env,
+        at: &ui::At,
+        field: usize,
+        typing: Typing,
+    ) -> Result<()> {
+        match at {
+            Some((account, paper)) => self.run(env, |client, now| {
+                client.wrote_page((*account, paper, field), typing, now)
+            }),
+            None => Ok(()),
+        }
+    }
+
+    /// Only the caret or the selection moved.
+    pub fn chose(&self, at: &ui::At, field: usize, chosen: Range<usize>) {
+        if let Some((account, paper)) = at {
+            let mut client = self.client.borrow_mut();
+            client.chose((*account, paper, field), chosen);
+        }
+    }
+
+    pub fn take_offer(
+        self: &Rc<Self>,
+        env: &mut Env,
+        at: &ui::At,
+        field: usize,
+        name: &str,
+    ) -> Result<()> {
+        match at {
+            Some((account, paper)) => self.run(env, |client, now| {
+                client.take_offer((*account, paper, field), name, now)
+            }),
+            None => Ok(()),
+        }
+    }
+
+    pub fn leave_field(&self, at: &ui::At, field: usize, keyboard: bool) {
+        self.field.replace(Some((at.clone(), field, keyboard)));
+    }
+
+    /// Where someone was writing on this screen, for an activity that takes over.
+    pub fn take_field(&self, at: &ui::At) -> Option<(usize, bool)> {
+        let (own, field, keyboard) = self.field.take()?;
+        (own == *at).then_some((field, keyboard))
+    }
+
     /// What a screen should show now.
     pub fn view(&self) -> Option<Described> {
         self.view.borrow().clone()
@@ -731,6 +971,33 @@ impl App {
         self.client.borrow().searched().to_owned()
     }
 
+    /// What the emoji screen shows, while it is open.
+    pub fn picker<T>(&self, read: impl FnOnce(&Picker) -> T) -> Option<T> {
+        self.client.borrow().picker().map(read)
+    }
+
+    pub fn find_emoji(self: &Rc<Self>, env: &mut Env, words: &str) -> Result<()> {
+        self.run(env, |client, now| {
+            client.find_emoji(words, now);
+            Vec::new()
+        })
+    }
+
+    pub fn emoji_columns(self: &Rc<Self>, env: &mut Env, columns: usize) -> Result<()> {
+        self.run(env, |client, _| {
+            client.emoji_columns(columns);
+            Vec::new()
+        })
+    }
+
+    pub fn emoji_tone(self: &Rc<Self>, env: &mut Env, tone: Option<Tone>) -> Result<()> {
+        self.run(env, |client, now| client.emoji_tone(tone, now))
+    }
+
+    pub fn pick_emoji(self: &Rc<Self>, env: &mut Env, emoji: &str) -> Result<()> {
+        self.run(env, |client, now| client.pick_emoji(emoji, now))
+    }
+
     pub fn search(self: &Rc<Self>, env: &mut Env, words: &str) -> Result<()> {
         self.run(env, |client, now| client.search(words, now))
     }
@@ -745,8 +1012,25 @@ impl App {
         let files = self.files.events();
         // Whatever still has to wait sets it again.
         self.timer.at.set(None);
+        let heard = notices::take();
         self.run(env, |client, now| {
             let mut todo = Vec::new();
+            for heard in heard {
+                match heard {
+                    Heard::Address(token) => {
+                        let address = token.map(|token| PushTarget::Android { token });
+                        todo.extend(client.reachable_at(address, now));
+                    }
+                    Heard::Declined(id, place) => {
+                        todo.extend(client.declined(&id, place, now));
+                    }
+                    Heard::Push { server, wake, done } => {
+                        let wake = wake.and_then(Id::new);
+                        self.pushes.borrow_mut().push((wake.clone(), done));
+                        todo.extend(client.woken(&server, wake, now));
+                    }
+                }
+            }
             for event in events {
                 todo.extend(client.handle(event, now));
             }
@@ -776,7 +1060,67 @@ impl App {
 
     pub fn shown(self: &Rc<Self>, env: &mut Env, shown: bool) -> Result<()> {
         self.asked.set(None);
-        self.run(env, |client, now| client.shown(shown, now))
+        self.run(env, |client, now| client.shown(shown, now))?;
+        if !shown {
+            return Ok(());
+        }
+        // Both can be others since someone last looked.
+        let zone = notices::zone(env, unix())?;
+        self.run(env, |client, now| client.zone(zone, now))?;
+        notices::hide_unknown(env, &self.context)?;
+        self.look_at_permission(env)?;
+        // Android can only ask while the app is in front, so the question may have waited.
+        let waits = self.call().is_some_and(|call| call.wants_microphone);
+        match self.newest() {
+            Some(window) if waits => call::ask_for_microphone(env, self, &window.host.activity),
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether Android lets the app show notices.
+    pub fn look_at_permission(self: &Rc<Self>, env: &mut Env) -> Result<()> {
+        let allowed = notices::allowed(env, &self.context, &self.notices)?;
+        self.run(env, |client, now| client.allowed(allowed, now))
+    }
+
+    /// Where Google finds this phone, or nothing if it couldn't say.
+    pub fn found(self: &Rc<Self>, env: &mut Env, token: Option<String>) -> Result<()> {
+        let address = token.map(|token| PushTarget::Android { token });
+        self.run(env, |client, now| client.reachable_at(address, now))
+    }
+
+    /// Someone touched a notice.
+    pub fn touched(self: &Rc<Self>, env: &mut Env, touch: Touch) -> Result<()> {
+        self.run(env, |client, now| match touch {
+            Touch::Notice(id, place) => client.tapped(&id, place, now),
+            Touch::Answer(id, place) => client.answered(&id, place, now),
+            Touch::Push(server, wake) => client.tapped_push(&server, wake, now),
+        })
+    }
+
+    /// Everything about this push is done.
+    pub fn woke(&self, wake: Option<&Id>) {
+        self.pushes.borrow_mut().retain(|(own, done)| {
+            let waits = own.as_ref() != wake;
+            if !waits {
+                // Google's thread may have given up.
+                let _ = done.send(());
+            }
+            waits
+        });
+    }
+
+    pub fn context(&self) -> &Context<'static> {
+        &self.context
+    }
+
+    pub fn notice_files(&self) -> &notices::Files {
+        &self.notices
+    }
+
+    /// The activity that someone looks at, if there is one.
+    pub fn activity(&self) -> Option<Rc<Host>> {
+        self.newest().map(|window| window.host.clone())
     }
 
     /// The system opened an activity with this address.
@@ -815,8 +1159,16 @@ impl App {
     /// Numbers for `adb shell dumpsys activity`.
     pub fn report(&self) -> impl Iterator<Item = (&'static str, u64)> {
         let own = self.client.borrow().report();
-        own.into_iter().chain(net::report())
+        own.into_iter().chain(net::report()).chain(call::report())
     }
+}
+
+/// Whether it says where the list of a room goes, or its field.
+fn is_move(hint: &Hint) -> bool {
+    matches!(
+        hint,
+        Hint::Show(..) | Hint::End(_) | Hint::Write(_) | Hint::Ask(..)
+    )
 }
 
 /// Something happened to a file.

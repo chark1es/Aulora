@@ -360,6 +360,7 @@ pub fn problems(env: &EnvFile) -> Vec<String> {
                 .into(),
         );
     }
+    problems.extend(crate::push_relay::problems(env));
     let secure = get("TURN_URLS").is_some_and(|urls| urls.contains("turns:"));
     if on("turn") && secure && get("AULORA_TLS") != Some("on") {
         problems.push(

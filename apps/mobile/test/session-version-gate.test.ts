@@ -4,13 +4,22 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 /** The 2.0 cutover sets the minimum to 2.0.0. No session state may bypass it. */
 
 const state = vi.hoisted(() => ({ config: undefined as unknown }));
+const system = vi.hoisted(() => ({ version: "18.0" }));
+const ADDRESS = "https://chat.example.com";
 
 vi.mock("react", async (original) => ({
   ...(await original<typeof import("react")>()),
   useState: (initial: unknown) => [initial, vi.fn()],
   useEffect: vi.fn(),
 }));
-vi.mock("react-native", () => ({ Platform: { OS: "ios" } }));
+vi.mock("react-native", () => ({
+  Platform: {
+    OS: "ios",
+    get Version() {
+      return system.version;
+    },
+  },
+}));
 vi.mock("expo-application", () => ({ nativeApplicationVersion: "1.9.1" }));
 vi.mock("expo-router", () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock("convex/react", () => ({ useQuery: () => state.config }));
@@ -57,7 +66,7 @@ const SESSIONS = {
 function gate(session: object) {
   const authClient = { useSession: () => ({ ...session, refetch: vi.fn() }) };
   return SessionGate({
-    profile: { id: "p1", name: "Acme" },
+    profile: { id: "p1", name: "Acme", baseUrl: ADDRESS },
     authClient,
     cookieStore: {},
     client: {},
@@ -83,6 +92,19 @@ describe("mobile session gate", () => {
       serverVersion: "1.9.2",
       onSwitchServer: expect.any(Function),
     });
+  });
+
+  it("tells a phone that is too old once the server has moved", () => {
+    const minimum = { minClientVersion: "2.0.0", recommendedClientVersion: null };
+    const session = SESSIONS["signed out or expired"];
+    system.version = "17.7";
+    state.config = { ...config(minimum), version: "2.0.0" };
+    expect(gate(session).props).toMatchObject({ needs: "iOS 18", address: ADDRESS });
+    state.config = config(minimum);
+    expect(gate(session).props).toMatchObject({ needs: null });
+    system.version = "18.0";
+    state.config = { ...config(minimum), version: "2.0.0" };
+    expect(gate(session).props).toMatchObject({ needs: null });
   });
 
   it("does not block on a recommendation", () => {

@@ -14,7 +14,7 @@ fn features() -> Vec<Box<dyn View>> {
     vec![
         Box::new(aulora_web_chat::Chat),
         Box::new(Later(parts::CALL_PAGE, parts::CALL)),
-        Box::new(Later(parts::BOARDS, parts::BOARD)),
+        Box::new(parts::BOARDS),
         Box::new(Later(parts::LIBRARY, parts::NOTES)),
         Box::new(Later(parts::SHELVES, parts::FILES)),
         Box::new(Later(aulora_web_workspace::People, parts::PEOPLE)),
@@ -29,9 +29,9 @@ fn features() -> Vec<Box<dyn View>> {
 fn begin(shell: Shell) {
     aulora_web_ui::begin_faces(parts::PAINTER);
     aulora_web_identity::begin(shell, parts::VISIT);
-    aulora_web_workspace::begin(shell);
+    aulora_web_workspace::begin(shell, parts::DIALOGS, parts::JOIN, parts::EMOJIS);
     aulora_web_attachments::begin(shell, parts::ATTACHMENTS);
-    aulora_web_chat::begin(shell);
+    aulora_web_chat::begin(shell, parts::CHAT);
     aulora_web_calls::begin(shell, facts(), parts::CALL_ENGINE);
 }
 
@@ -63,6 +63,7 @@ fn above(shell: Shell) -> AnyView {
     view! {
         {aulora_web_identity::above(shell)}
         {aulora_web_workspace::above(shell)}
+        {aulora_web_chat::above(shell)}
         {aulora_web_calls::above(shell, parts::CALLS)}
     }
     .into_any()
@@ -82,8 +83,13 @@ pub fn start() {
             parts::ADMIN,
             parts::SIGN_IN,
             parts::PREFERENCES,
+            parts::HERE,
+            parts::EMOJI,
+            parts::JUMP,
             parts::PEOPLE,
             parts::BOARD_SETTINGS,
+            parts::BOARD_LIST,
+            parts::BOARD_TOOLS,
             parts::CARD,
             parts::FILE,
             parts::FILES,
@@ -92,6 +98,8 @@ pub fn start() {
             parts::BOARD,
             parts::TRAY,
             parts::ATTACHED,
+            parts::DIALOGS,
+            parts::THREADS,
             // On nearly every page.
             parts::FACES,
         ],

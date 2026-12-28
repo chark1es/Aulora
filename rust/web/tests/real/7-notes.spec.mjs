@@ -61,6 +61,24 @@ withNotes("a note is made, written and filed", async ({ owner, member, write }) 
   await expect(words(page)).toHaveValue("Bring **maps**");
   await words(page).press("ControlOrMeta+z");
   await expect(words(page)).toHaveValue("Bring maps");
+  await press(view(page), "Redo");
+  await expect(words(page)).toHaveValue("Bring **maps**");
+  await press(view(page), "Undo");
+  await expect(words(page)).toHaveValue("Bring maps");
+  // Keys as in 1.x, and what they choose is ready to be written over.
+  await words(page).press("ControlOrMeta+Shift+Digit7");
+  await expect(words(page)).toHaveValue("1. Bring maps");
+  await press(view(page), "Numbered list");
+  await expect(words(page)).toHaveValue("Bring maps");
+  await words(page).evaluate((area) => area.setSelectionRange(6, 10));
+  await words(page).press("ControlOrMeta+k");
+  await page.keyboard.type("https://a.example/map");
+  await expect(words(page)).toHaveValue("Bring [maps](https://a.example/map)");
+  await press(view(page), "Preview");
+  const preview = view(page).getByRole("region", { name: "Preview" });
+  await expect(preview).toHaveText("Bring maps (https://a.example/map)");
+  await expect(preview.getByRole("link")).toHaveAttribute("href", "https://a.example/map");
+  await press(view(page), "Preview");
   await words(page).fill("## Things\n\n- [ ] maps\n- [ ] **rope**");
   await press(view(page), "Done");
   await expect(view(page).getByRole("heading", { name: "Things" })).toBeVisible();
@@ -150,6 +168,27 @@ withNotes("two people write in one note, and nothing is lost", async ({ owner, m
   await expect.poll(() => text(owner, id)).toBe("one\n2\nthree\nfour");
   await press(view(theirs), "Done");
   await expect(words(theirs)).toHaveCount(0);
+});
+
+withNotes("what is open in the history stays open when something changes", async ({ owner, write }) => {
+  const { id, title } = await write("Ledger", "ten\ntwenty");
+  await owner.run("notes.update", { note: id, revision: 0, body: "ten\nthirty" });
+  const page = await owner.open(`/notes/${id}/history`);
+  await expect(heading(page)).toHaveText(`History of ${title}`);
+  const entries = list(page, "Changes of this note").locator("> li");
+  await expect(entries).toHaveCount(2);
+  const button = await entries.first().getByRole("button").first().elementHandle();
+  await button.click();
+  const changes = view(page).getByRole("list", { name: "Changes", exact: true });
+  await expect(changes).toContainText("Removed: twenty");
+  // The list of notes changes first, and the note itself after that.
+  await write("Another");
+  const { summary } = await owner.ask("notes.note", { note: id });
+  await owner.run("notes.update", { note: id, revision: summary.revision, body: "ten\nforty" });
+  await expect(entries).toHaveCount(3);
+  await expect(changes).toHaveCount(1);
+  await expect(changes).toContainText("Removed: twenty");
+  expect(await button.evaluate((one) => one.isConnected && one.getAttribute("aria-expanded"))).toBe("true");
 });
 
 withNotes("an earlier version is compared and brought back", async ({ owner, write }) => {

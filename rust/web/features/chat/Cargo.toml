@@ -23,4 +23,18 @@ wasm-bindgen.workspace = true
 
 [target.'cfg(target_family = "wasm")'.dependencies.web-sys]
 workspace = true
-features = ["Document", "HtmlTextAreaElement", "VisibilityState", "Window"]
+features = [
+    "Document",
+    "DomRect",
+    "Element",
+    "HtmlElement",
+    "HtmlTextAreaElement",
+    "KeyboardEvent",
+    "MouseEvent",
+    "Navigator",
+    "Node",
+    "NodeList",
+    "PointerEvent",
+    "VisibilityState",
+    "Window",
+]

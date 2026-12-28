@@ -34,6 +34,18 @@ fn status(response: &Response) -> Result<(), StoreError> {
     }
 }
 
+/// `TooLarge` beyond `max` bytes.
+async fn body(mut response: Response, max: usize) -> Result<Vec<u8>, StoreError> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(failed)? {
+        if bytes.len() + chunk.len() > max {
+            return Err(StoreError::TooLarge);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
 fn builder() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(5))
@@ -124,19 +136,35 @@ impl ObjectStore for S3 {
             .bucket
             .get_object(Some(&self.credentials), key)
             .sign(SIGNED_FOR);
-        let mut response = self.client.get(url).send().await.map_err(failed)?;
+        let response = self.client.get(url).send().await.map_err(failed)?;
         if response.status() == StatusCode::NOT_FOUND {
             return Ok(None);
         }
         status(&response)?;
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(failed)? {
-            if bytes.len() + chunk.len() > max {
-                return Err(StoreError::TooLarge);
-            }
-            bytes.extend_from_slice(&chunk);
+        body(response, max).await.map(Some)
+    }
+
+    async fn get_part(
+        &self,
+        key: &str,
+        from: usize,
+        length: usize,
+    ) -> Result<Option<Vec<u8>>, StoreError> {
+        let url = self
+            .bucket
+            .get_object(Some(&self.credentials), key)
+            .sign(SIGNED_FOR);
+        let last = (from + length).saturating_sub(1);
+        let asked = self.client.get(url);
+        let asked = asked.header("range", format!("bytes={from}-{last}"));
+        let response = asked.send().await.map_err(failed)?;
+        match response.status() {
+            StatusCode::NOT_FOUND => Ok(None),
+            // It ends before that.
+            StatusCode::RANGE_NOT_SATISFIABLE => Ok(Some(Vec::new())),
+            StatusCode::PARTIAL_CONTENT => body(response, length).await.map(Some),
+            other => Err(StoreError::Failed(format!("status {}", other.as_u16()))),
         }
-        Ok(Some(bytes))
     }
 
     async fn delete(&self, key: &str) -> Result<(), StoreError> {

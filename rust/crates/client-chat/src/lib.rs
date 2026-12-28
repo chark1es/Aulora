@@ -3,10 +3,14 @@
 pub mod authors;
 pub mod by_id;
 pub mod document;
+pub mod here;
 pub mod markup;
 pub mod mentions;
+pub mod merge;
+pub mod order;
 pub mod outbox;
 pub mod rights;
+pub mod rows;
 pub mod text;
 pub mod track;
 pub mod typing;

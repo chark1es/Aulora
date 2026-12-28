@@ -13,6 +13,7 @@ mod turn;
 mod watch;
 
 pub(crate) use plan::copies_ended;
+pub(crate) use stream::seen;
 pub use transcripts::{TranscriberHealth, transcriber_health};
 pub(crate) use transcripts::{ask_transcriber, summary_problem};
 pub(crate) use watch::WatchEntry;

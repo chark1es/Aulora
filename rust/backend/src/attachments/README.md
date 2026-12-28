@@ -30,6 +30,9 @@ The server serves one range per request. Only pictures, sound and video whose by
 are shown in a page. Everything else, SVG and HTML included, is sent as bytes to save, and no response
 may run a script.
 
+**Whoever may not read a file gets `not_found`,** whatever the reason, so nobody learns from an ID that
+there is one. Only uploading says `denied`.
+
 ## Use it from another feature
 
 Call these after your own checks. Each works in your transaction.

@@ -1,4 +1,5 @@
 //! Ember Loam tokens as UIKit colors, and text that follows Dynamic Type.
+use std::ffi::c_void;
 use std::ptr::NonNull;
 
 use aulora_tokens::{Color, Palette, Scheme};
@@ -11,10 +12,10 @@ use objc2_foundation::{
     NSAttributedStringKey, NSDictionary, NSInteger, NSMutableDictionary, NSString, ns_string,
 };
 use objc2_ui_kit::{
-    NSFontAttributeName, UIButtonConfiguration, UIColor, UIContentSizeCategoryAdjusting,
-    UIContentSizeCategoryLarge, UIFont, UIFontMetrics, UIFontTextStyle, UIFontTextStyleHeadline,
-    UILabel, UIListContentTextProperties, UINavigationBar, UINavigationBarAppearance,
-    UITraitCollection, UIUserInterfaceStyle,
+    NSFontAttributeName, NSStringDrawing, UIButtonConfiguration, UIColor,
+    UIContentSizeCategoryAdjusting, UIContentSizeCategoryLarge, UIFont, UIFontMetrics,
+    UIFontTextStyle, UIFontTextStyleHeadline, UILabel, UIListContentTextProperties,
+    UINavigationBar, UINavigationBarAppearance, UITraitCollection, UIUserInterfaceStyle,
 };
 
 /// Picks one color role, such as `|p| p.text`.
@@ -40,9 +41,16 @@ pub fn color(role: Role) -> Retained<UIColor> {
     unsafe { UIColor::colorWithDynamicProvider(&provider) }
 }
 
-fn fixed(Color(rgb): Color) -> Retained<UIColor> {
+/// A color that is the same in light and in dark, such as one that a person chose.
+pub fn fixed(Color(rgb): Color) -> Retained<UIColor> {
     let channel = |shift: u32| f64::from((rgb >> shift) & 255) / 255.;
     UIColor::colorWithRed_green_blue_alpha(channel(16), channel(8), channel(0), 1.)
+}
+
+/// The same from `#rrggbb`.
+pub fn hex(color: &str) -> Option<Retained<UIColor>> {
+    let digits = color.strip_prefix('#').filter(|own| own.len() == 6)?;
+    Some(fixed(Color(u32::from_str_radix(digits, 16).ok()?)))
 }
 
 /// The app's font for a text style. It grows with the person's text size, as the system's own
@@ -85,6 +93,14 @@ pub fn slanted(style: &UIFontTextStyle, is_strong: bool) -> Retained<UIFont> {
     })
 }
 
+/// For letters inside a picture, which has a size of its own and doesn't grow with the text.
+pub fn lettering(size: f64) -> Retained<UIFont> {
+    UIFont::fontWithName_size(ns_string!("DMSans-SemiBold"), size).unwrap_or_else(|| {
+        // SAFETY: a constant on every iOS.
+        font(unsafe { UIFontTextStyleHeadline })
+    })
+}
+
 /// The same for code. Every iPhone has this font.
 pub fn code(style: &UIFontTextStyle) -> Retained<UIFont> {
     scaled(ns_string!("Menlo-Regular"), style)
@@ -113,6 +129,52 @@ fn made(
         // Without the files. Text in another font is better than none.
         None => UIFont::preferredFontForTextStyle(style),
     }
+}
+
+// The way from a character to its picture. `UIFont` is a `CTFont` too.
+#[link(name = "CoreText", kind = "framework")]
+unsafe extern "C-unwind" {
+    fn CTFontGetGlyphsForCharacters(
+        font: NonNull<c_void>,
+        characters: NonNull<u16>,
+        glyphs: NonNull<u16>,
+        count: isize,
+    ) -> bool;
+}
+
+/// Whether this phone has one picture for all of this emoji. Without one, it shows an empty box,
+/// or the parts next to each other.
+pub fn draws_emoji(emoji: &str) -> bool {
+    let Some(font) = UIFont::fontWithName_size(ns_string!("AppleColorEmoji"), 32.) else {
+        return true;
+    };
+    let has = |c: char| {
+        // Joiners and tags have no picture of their own.
+        if matches!(c, '\u{200d}' | '\u{fe0f}' | '\u{e0020}'..='\u{e007f}') {
+            return true;
+        }
+        let mut units = [0; 2];
+        let count = c.encode_utf16(&mut units).len() as isize;
+        let mut glyphs = [0_u16; 2];
+        // SAFETY: both have place for as many as `count` says.
+        unsafe {
+            CTFontGetGlyphsForCharacters(
+                NonNull::from(&*font).cast(),
+                NonNull::from(&mut units).cast(),
+                NonNull::from(&mut glyphs).cast(),
+                count,
+            )
+        }
+    };
+    let width = |text: &str| {
+        let ink: &AnyObject = &font;
+        // SAFETY: a constant on every iOS, with the kind of value that it expects.
+        unsafe {
+            let look = NSDictionary::from_slices(&[NSFontAttributeName], &[ink]);
+            string(text).sizeWithAttributes(Some(&look)).width
+        }
+    };
+    emoji.chars().all(has) && (width(emoji) - width("😀")).abs() < 1.
 }
 
 /// What text looks like, by the names of the attributes.

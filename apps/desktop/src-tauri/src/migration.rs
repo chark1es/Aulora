@@ -34,6 +34,80 @@ struct HandoffProfile {
     name: String,
 }
 
+/// What the person chose for this device. Like the profiles, it has room for
+/// nothing else. An older file or a missing part means that nobody changed it.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ChoicesHandoff {
+    format: String,
+    version: u32,
+    theme: Option<Theme>,
+    message_alignment: Option<Alignment>,
+    voice: Option<VoiceChoices>,
+    sounds: Option<SoundChoices>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Theme {
+    System,
+    Dark,
+    Light,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Alignment {
+    Left,
+    Right,
+}
+
+/// The webview checks the values. This checks the names and kinds, so neither
+/// an ID of a device nor anything new gets in by accident.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct VoiceChoices {
+    echo_cancellation: bool,
+    noise_suppression: bool,
+    enhanced_noise_suppression: bool,
+    voice_isolation: bool,
+    auto_gain_control: bool,
+    input_volume: f64,
+    output_volume: f64,
+    push_to_talk: bool,
+    noise_gate_threshold: f64,
+    mirror_camera: bool,
+    video_resolution: String,
+    background_effect: String,
+    background_blur: String,
+    background_image: String,
+    screen_codec: String,
+    stream_resolution: String,
+    stream_frame_rate: u32,
+    stream_audio: bool,
+    join_muted: bool,
+    join_with_camera: bool,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SoundChoices {
+    enabled: bool,
+    volume: f64,
+    events: SoundEvents,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct SoundEvents {
+    message: bool,
+    mention: bool,
+    call_ring: bool,
+    call_connect: bool,
+    call_join: bool,
+    call_leave: bool,
+}
+
 /// The path chosen in the save dialog, held until the archive arrives. The
 /// webview never names a path itself.
 #[derive(Default)]
@@ -105,6 +179,18 @@ pub fn write_recovery_snapshot(
     write_migration(&app, "recovery.json", snapshot.as_bytes())
 }
 
+/// Refreshes `migration/v1/choices.json`.
+#[tauri::command]
+pub fn write_choices_handoff(
+    app: AppHandle,
+    window: WebviewWindow,
+    handoff: ChoicesHandoff,
+) -> Result<(), String> {
+    require_main(&window)?;
+    let bytes = serde_json::to_vec(&handoff).map_err(|error| error.to_string())?;
+    write_migration(&app, "choices.json", &bytes)
+}
+
 /// Asks where to save the archive. Returns whether a place was chosen.
 #[tauri::command]
 pub async fn choose_recovery_destination(
@@ -161,7 +247,7 @@ pub fn write_recovery_archive(
 
 #[cfg(test)]
 mod tests {
-    use super::{replace_file, ProfileHandoff};
+    use super::{replace_file, ChoicesHandoff, ProfileHandoff};
 
     #[test]
     fn replaces_the_whole_file_and_leaves_no_temporary() {
@@ -183,5 +269,36 @@ mod tests {
         assert!(serde_json::from_str::<ProfileHandoff>(valid).is_ok());
         let token = valid.replace("\"name\"", "\"token\":\"x\",\"name\"");
         assert!(serde_json::from_str::<ProfileHandoff>(&token).is_err());
+    }
+
+    /// The same object that `packages/core/test/choices-handoff.test.ts` expects.
+    const CHOICES: &str = include_str!("../../../../packages/core/test/fixtures/choices.json");
+
+    #[test]
+    fn choices_go_into_the_file_as_they_came() {
+        let given: serde_json::Value = serde_json::from_str(CHOICES).expect("fixture");
+        let read: ChoicesHandoff = serde_json::from_str(CHOICES).expect("choices");
+        assert_eq!(serde_json::to_value(read).expect("written"), given);
+        let none = r#"{"format":"aulora-choices-handoff","version":1,"theme":null,
+            "messageAlignment":null,"voice":null,"sounds":null}"#;
+        assert!(serde_json::from_str::<ChoicesHandoff>(none).is_ok());
+    }
+
+    #[test]
+    fn choices_refuse_any_other_field_or_kind() {
+        for (from, to) in [
+            ("\"theme\"", "\"token\": \"x\", \"theme\""),
+            ("\"pushToTalk\"", "\"inputDeviceId\": \"x\", \"pushToTalk\""),
+            ("\"volume\"", "\"token\": \"x\", \"volume\""),
+            ("\"mention\"", "\"token\": \"x\", \"mention\""),
+            ("\"light\",", "\"https://chat.example.com\","),
+        ] {
+            let changed = CHOICES.replacen(from, to, 1);
+            assert_ne!(changed, CHOICES, "{from}");
+            assert!(
+                serde_json::from_str::<ChoicesHandoff>(&changed).is_err(),
+                "{to}"
+            );
+        }
     }
 }

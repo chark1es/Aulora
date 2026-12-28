@@ -307,6 +307,10 @@ async fn a_deleted_account_takes_its_reactions_and_marks_with_it() {
     };
     let root = say(&server, "mira", "general", "root").await;
     let written = run(&server, "theo", reply(&root, "theirs")).await.unwrap();
+    // Threads that begin only after they are gone: one of theirs, and one that names them.
+    let begun = say(&server, "theo", "general", "my own").await;
+    let named = run(&server, "mira", naming("@theo", &["theo"])).await;
+    let named = named.unwrap();
     // More than one step of the job.
     let (theo, _) = server.sign_in("theo").await;
     for n in 0..130 {
@@ -349,11 +353,20 @@ async fn a_deleted_account_takes_its_reactions_and_marks_with_it() {
         ("SELECT count(*) FROM reactions", 1),
         ("SELECT count(*) FROM reaction_emojis", 1),
         ("SELECT count(*) FROM read_states", 0),
-        ("SELECT count(*) FROM thread_participants", 0),
         ("SELECT count(*) FROM jobs WHERE kind = 'chat.forget'", 0),
     ] {
         assert_eq!(count(&server, left).await, expected, "{left}");
     }
+    let follows = async |user: &str| {
+        let sql = format!("SELECT count(*) FROM thread_participants WHERE user_id = '{user}'");
+        count(&server, &sql).await
+    };
+    // Mira began that thread, and still follows it.
+    assert_eq!((follows("theo").await, follows("mira").await), (0, 1));
+    for root in [&root, &begun, &named] {
+        run(&server, "mira", reply(root, "later")).await.unwrap();
+    }
+    assert_eq!((follows("theo").await, follows("mira").await), (0, 3));
     // What they said is part of what the others said.
     let seen = look(&server, "mira", &written).await.unwrap();
     assert_eq!(seen.body.as_deref(), Some("theirs"));
