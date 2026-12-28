@@ -286,3 +286,19 @@ since d7bc9fa5. With an image that has that check, or with a relay in Rust:
 - change the digest in both Compose files, and pass on `UNIFIEDPUSH_ENABLED` and `UNIFIEDPUSH_ALLOWED_HOSTS`
 - let `import --old-env` take the first one along (`silent_phones` in `old_env.rs`)
 - change the test `the_push_relay_is_off_by_default_and_serves_only_apple_and_google`.
+
+## Colors of a call that aren't BT.601
+
+A picture in a call is light and color in one of several ways. All apps here read every one as BT.601 with
+light from 16 to 235, which is what they send themselves. Others don't have to: Chromium encodes whatever it
+paints, such as a canvas and probably a shared screen, in BT.709 from 0 to 255. Then 00c800 becomes 02fc00 on a
+phone, dark parts turn black and light ones white. A check on an emulator showed it.
+
+WebRTC sends the color space along (`rtp-hdrext/color-space`, which our side offers), and its decoded frames have
+it: `webrtc::VideoFrame::color_space()`. `webrtc-sys` 0.4.2 has no function for that, so nobody in Rust can ask.
+
+- Get it from there, with a function more in `webrtc-sys`: upstream, or in a copy of our own.
+- Give it to the apps in `Planes`, with BT.601 as before if nobody says anything.
+- Use it in `rgbx` of the Android app ([canvas.rs](apps/mobile-android/src/canvas.rs)), in the iPhone's
+  buffers, and in `write_bgra` of the call engine, which the desktop uses.
+- Then the check `the other one’s camera is on the screen` can ask for the painted green too.

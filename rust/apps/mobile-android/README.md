@@ -436,8 +436,9 @@ fault on the other side. LiveKit is behind TLS with the authority made for that 
 - Sound arrives there, stops being offered when the phone mutes, and comes again. Android plays the call's sound.
 - It goes on for ten seconds behind the home screen, where Android takes the microphone from other apps.
 - After leaving, the other person is alone, and the app holds neither the sound nor its service.
-- The color of the other person's camera is on the screen, also after someone has turned the phone, and in the
-  small window that stays over other apps.
+- The very color of the other person's camera is on the screen, also after someone has turned the phone, and in the
+  small window that stays over other apps. What a browser paints itself still looks too bright: the report says how
+  much, and [the backlog](../../BACKLOG.md) why.
 - The phone's own camera asks first. The other person sees it from either side, the right way up however the phone
   is held, and it goes off when someone leaves the app.
 - Android asks before the other person sees the phone's screen. They see it behind other apps too, and Android

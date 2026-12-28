@@ -192,8 +192,19 @@ pub fn calls(phone: &Phone) -> Outcome {
     leaves(phone)
 }
 
-/// Waits until her camera's green is on the screen, and not only a place for it.
+/// What her camera sees, 0xRRGGBB. `mira.mjs` has it too.
+const HER_GREEN: u32 = 0x00_c800;
+
+/// Waits until her camera's green is on the screen, and not only a place for it. It has to be that
+/// very green, but for what two conversions and the encoder take away.
 fn sees_green(phone: &Phone, when: &str) -> Outcome<Node> {
+    sees_color(phone, when, |now| {
+        let parts = now.to_be_bytes().into_iter().zip(HER_GREEN.to_be_bytes());
+        parts.map(|(now, wanted)| now.abs_diff(wanted)).max() <= Some(8)
+    })
+}
+
+fn sees_color(phone: &Phone, when: &str, is_it: impl Fn(u32) -> bool) -> Outcome<Node> {
     let mut last = 0;
     let seen = phone.until(&format!("green of her camera, {when}"), 40, || {
         let mut nodes = phone.app()?.into_iter();
@@ -202,8 +213,7 @@ fn sees_green(phone: &Phone, when: &str) -> Outcome<Node> {
         };
         let (x, y) = place.bounds.center();
         last = phone.pixel(x, y)?;
-        let [_, red, green, blue] = last.to_be_bytes();
-        Ok((green > 150 && red < 90 && blue < 90).then_some(place))
+        Ok(is_it(last).then_some(place))
     });
     seen.map_err(|error| format!("the last color was {last:06x}: {error}"))
 }
@@ -221,17 +231,9 @@ pub fn sees(phone: &Phone) -> Outcome {
         !phone.shows(HER_CAMERA)?,
         "there is a place for a camera that is off"
     );
-    let written = mira("camera")?;
+    mira("camera")?;
     let place = sees_green(phone, "upright")?;
     phone.picture("camera")?;
-    // She paints 00c800 and 00c900. This decides nothing yet, because nobody knows what the
-    // emulator's own decoder makes of it.
-    let (x, y) = place.bounds.center();
-    phone.note(&format!(
-        "her green is {:06x} on the phone, and her browser writes it as {}",
-        phone.pixel(x, y)?,
-        written["written"]
-    ))?;
     audit(
         phone,
         "a camera",
@@ -278,6 +280,21 @@ pub fn sees(phone: &Phone) -> Outcome {
         Ok((!phone.shows(HER_CAMERA)?).then_some(()))
     })?;
     sees_her(phone, HER)?;
+
+    // Whatever a browser paints, such as a shared screen, comes in BT.709 from 0 to 255. It says
+    // so, but LiveKit's Rust part doesn't pass that on. So this isn't her green yet, and only the
+    // report says what it is: BACKLOG.md, “Colors of a call that aren't BT.601”.
+    mira("canvas")?;
+    let place = sees_color(phone, "painted", |now| {
+        let [_, red, green, blue] = now.to_be_bytes();
+        green > 150 && red < 90 && blue < 90
+    })?;
+    let (x, y) = place.bounds.center();
+    phone.note(&format!(
+        "{HER_GREEN:06x}, painted in her browser, is {:06x} on the phone",
+        phone.pixel(x, y)?
+    ))?;
+    mira("dark")?;
     leaves(phone)
 }
 

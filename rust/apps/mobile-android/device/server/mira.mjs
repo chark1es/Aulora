@@ -143,41 +143,49 @@ async function watches(source) {
   };
 }
 
-/** In the page: a camera that sees nothing but green. */
-async function shows() {
+/** In the page: a camera that sees nothing but green, which is 00c800. It comes in the light and
+ * color that calls have unless they say otherwise, BT.601 from 16 to 235, or it is painted, and then
+ * the browser chooses. */
+async function shows(isPainted) {
   const { Track } = await import("/livekit-client.mjs");
-  const canvas = document.createElement("canvas");
-  Object.assign(canvas, { width: 640, height: 360 });
-  const pen = canvas.getContext("2d");
+  const [width, height] = [640, 360];
   let at = 0;
-  const paint = () => {
-    // A canvas only gives a picture when something in it has changed.
-    pen.fillStyle = `rgb(0 ${200 + (at++ % 2)} 0)`;
-    pen.fillRect(0, 0, 640, 360);
-  };
+  let [track, paint, ends] = [null, null, () => {}];
+  if (isPainted) {
+    const canvas = document.createElement("canvas");
+    Object.assign(canvas, { width, height });
+    const pen = canvas.getContext("2d");
+    paint = () => {
+      // A canvas only gives a picture when something in it has changed.
+      pen.fillStyle = `rgb(0 ${200 + (at++ % 2)} 0)`;
+      pen.fillRect(0, 0, width, height);
+    };
+    [track] = canvas.captureStream(15).getVideoTracks();
+  } else {
+    track = new MediaStreamTrackGenerator({ kind: "video" });
+    const writer = track.writable.getWriter();
+    const light = width * height;
+    const data = new Uint8Array(light * 1.5);
+    data.fill(117, 0, light).fill(70, light, light * 1.25).fill(54, light * 1.25);
+    const colorSpace = {
+      primaries: "smpte170m", transfer: "smpte170m", matrix: "smpte170m", fullRange: false,
+    };
+    paint = () => {
+      const timestamp = Math.round(performance.now() * 1000);
+      const form = { format: "I420", codedWidth: width, codedHeight: height, timestamp, colorSpace };
+      writer.write(new VideoFrame(data, form)).catch(() => {});
+    };
+    ends = () => writer.close().catch(() => {});
+  }
   paint();
   const painting = setInterval(paint, 66);
-  const [track] = canvas.captureStream(15).getVideoTracks();
   const source = Track.Source.Camera;
   await window.seat.room.localParticipant.publishTrack(track, { source });
   window.seat.hides = async () => {
     clearInterval(painting);
     await window.seat.room.localParticipant.unpublishTrack(track);
+    await ends();
   };
-  // How the browser writes that green down, which is part of what the phone shows. It decides
-  // nothing, so nothing fails without it.
-  const own = track.clone();
-  const looks = async () => {
-    const reader = new MediaStreamTrackProcessor({ track: own }).readable.getReader();
-    const { value: frame } = await reader.read();
-    const { format, colorSpace } = frame;
-    frame.close();
-    return `${format} ${JSON.stringify(colorSpace)}`;
-  };
-  const late = new Promise((done) => setTimeout(done, 5000, "nothing within 5 s"));
-  const written = await Promise.race([looks().catch(String), late]);
-  own.stop();
-  return written;
 }
 
 /** How much of what the emulator's speaker plays is her tone, in thousandths, over a second. */
@@ -205,6 +213,11 @@ async function speaker() {
 }
 
 let seat = null;
+async function films(isPainted) {
+  await page.evaluate(shows, isPainted);
+  await run("calls.set_media", { ...seat, camera: true });
+  return {};
+}
 const start = () => run("calls.start", { channel, kind: "voice", client: "mira-in-a-browser" });
 const does = {
   /** Starts the call of the conversation with Theo, or comes into the one that there is. */
@@ -240,11 +253,9 @@ const does = {
     return { shares, ...(await page.evaluate(watches, "screen_share")) };
   },
   speaker,
-  async camera() {
-    const written = await page.evaluate(shows);
-    await run("calls.set_media", { ...seat, camera: true });
-    return { written };
-  },
+  camera: () => films(false),
+  /** The same green, but painted. */
+  canvas: () => films(true),
   async dark() {
     await run("calls.set_media", { ...seat, camera: false });
     await page.evaluate(() => window.seat.hides());
