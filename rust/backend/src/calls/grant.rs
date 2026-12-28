@@ -5,7 +5,7 @@ use super::{
     livekit::{LiveKit, TOKEN_MS},
     store,
 };
-use crate::{Answer, Env, Error, Result, View, access};
+use crate::{Answer, Env, Result, View, access};
 use aulora_api::calls::{GetGrant, GetRelay, Grant, Granted, Relay, identity};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ring::hmac;

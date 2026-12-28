@@ -212,45 +212,48 @@ async fn ring(ctx: &mut Ctx, call: &Row, asked: Option<&[Id]>) -> Result<Vec<Id>
     Ok(rung)
 }
 
-impl StartCall {
-    /// `None` if someone else was faster.
-    async fn create(&self, ctx: &mut Ctx, who: &Arriving, direct: bool) -> Result<Option<Entry>> {
-        let (state, now, id) = (ctx.state.clone(), ctx.now, ctx.new_id());
-        let room = room_name(ctx.db(), &id, 1).await?;
-        // Waits for another start in this channel to commit, and then does nothing.
-        let created = sqlx::query(
-            "INSERT INTO calls (id, channel_id, kind, status, initiator, started_at, room, checked_at)
-             VALUES ($1, $2, $3, 'active', $4, $5, $6, $5)
-             ON CONFLICT (channel_id) WHERE status <> 'ended' DO NOTHING",
-        )
-        .bind(id.as_str())
-        .bind(self.channel.as_str())
-        .bind(store::kind_name(self.kind))
-        .bind(who.user.as_str())
-        .bind(now)
-        .bind(room)
-        .execute(ctx.db())
-        .await?;
-        if created.rows_affected() == 0 {
-            return Ok(None);
-        }
-        let (call, old) = lock_both(ctx, &id, who).await?;
-        let mut call = call.ok_or_else(Error::not_found)?;
-        let rights = store::rights(&state, ctx.db(), &call, &who.user, now).await?;
-        move_out(ctx, who, old).await?;
-        watch::tell(ctx, &call, CallMoment::Started).await?;
-        let generation = sit(ctx, &mut call, who, None, rights).await?;
-        if direct {
-            let rung = ring(ctx, &call, self.ring.as_deref()).await?;
-            if !rung.is_empty() {
-                call.status = CallStatus::Ringing;
-                watch::tell(ctx, &call, CallMoment::Ringing(rung)).await?;
-            }
-        }
-        store::settle(ctx, &mut call).await?;
-        store::save(ctx, &mut call).await?;
-        Ok(Some(entered(ctx, call, who, generation, true).await?))
+/// Starts the call of a channel that has none. `None` if someone else was faster.
+async fn create(
+    ctx: &mut Ctx,
+    start: &StartCall,
+    who: &Arriving,
+    direct: bool,
+) -> Result<Option<Entry>> {
+    let (state, now, id) = (ctx.state.clone(), ctx.now, ctx.new_id());
+    let room = room_name(ctx.db(), &id, 1).await?;
+    // Waits for another start in this channel to commit, and then does nothing.
+    let created = sqlx::query(
+        "INSERT INTO calls (id, channel_id, kind, status, initiator, started_at, room, checked_at)
+         VALUES ($1, $2, $3, 'active', $4, $5, $6, $5)
+         ON CONFLICT (channel_id) WHERE status <> 'ended' DO NOTHING",
+    )
+    .bind(id.as_str())
+    .bind(start.channel.as_str())
+    .bind(store::kind_name(start.kind))
+    .bind(who.user.as_str())
+    .bind(now)
+    .bind(room)
+    .execute(ctx.db())
+    .await?;
+    if created.rows_affected() == 0 {
+        return Ok(None);
     }
+    let (call, old) = lock_both(ctx, &id, who).await?;
+    let mut call = call.ok_or_else(Error::not_found)?;
+    let rights = store::rights(&state, ctx.db(), &call, &who.user, now).await?;
+    move_out(ctx, who, old).await?;
+    watch::tell(ctx, &call, CallMoment::Started).await?;
+    let generation = sit(ctx, &mut call, who, None, rights).await?;
+    if direct {
+        let rung = ring(ctx, &call, start.ring.as_deref()).await?;
+        if !rung.is_empty() {
+            call.status = CallStatus::Ringing;
+            watch::tell(ctx, &call, CallMoment::Ringing(rung)).await?;
+        }
+    }
+    store::settle(ctx, &mut call).await?;
+    store::save(ctx, &mut call).await?;
+    Ok(Some(entered(ctx, call, who, generation, true).await?))
 }
 
 async fn is_off(ctx: &mut Ctx, kind: CallKind) -> Result<bool> {
@@ -286,7 +289,7 @@ impl Handle for StartCall {
             .await?;
             let entry = match live {
                 Some(id) => join(ctx, &crate::stored_id(id)?, &who).await?,
-                None => self.create(ctx, &who, direct).await?,
+                None => create(ctx, &self, &who, direct).await?,
             };
             if let Some(entry) = entry {
                 return Ok(entry);
