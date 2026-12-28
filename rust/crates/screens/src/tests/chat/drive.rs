@@ -800,7 +800,7 @@ const DIRECTORY: &str = "/v2/query/people.directory";
 
 impl Phone {
     /// At the people who may use Mira's plan. Mal calls themselves what Theo is called.
-    fn shares(&mut self) -> Value {
+    fn sharing_plan(&mut self) -> Value {
         let plan = file("plan.txt", "text", "mira");
         self.about(&plan);
         self.press("Share");
@@ -843,7 +843,7 @@ impl Phone {
 #[test]
 fn a_file_goes_to_the_right_one_of_two_who_are_called_the_same() {
     let mut phone = Phone::new();
-    let mut plan = phone.shares();
+    let mut plan = phone.sharing_plan();
     let row = |name: &str, detail: &str| (name.to_owned(), detail.to_owned());
     let nobody = [
         row("Theo Park", "Account name: Mal Lory"),
@@ -912,7 +912,7 @@ fn a_file_is_taken_back_from_one_and_stays_with_the_other() {
 #[test]
 fn a_refused_share_is_said_and_nobody_seems_to_have_the_file() {
     let mut phone = Phone::new();
-    phone.shares();
+    phone.sharing_plan();
     let before = phone.sharers();
     phone.lets("Theo Parker", "", "Can edit");
     phone.refuse("files.share", Code::Denied);
