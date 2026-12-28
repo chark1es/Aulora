@@ -26,9 +26,10 @@ The measurements above still decide whether it is enough.
 - **Typing in a very long note on the phones, before 2.0.** In the part that both share, a letter takes 1.1 ms and a
   pause 3.0 ms on GitHub's machine. On the iPhone's simulator, a letter took 257 ms more in 500 paragraphs than in one,
   because the whole text was laid out again. A long text scrolls by itself now, and the check with a server fails if a
-  letter takes a frame more. Not measured again yet. Android lays out only the paragraph that changed, but copies the
-  whole text several times for each letter, which isn't measured. If a pause is too slow on a phone, read the text again
-  only when someone leaves its fields (`Desk::read` in `screens`).
+  letter takes a frame more. Not measured again yet. On Android 36 the app itself takes 3.3 ms for a letter in 500
+  paragraphs and 1.7 ms in a few words, so the copies of the text that it makes for each letter can stay. How long the
+  drawing takes only [a real phone](crates/notebook/README.md#how-long-a-letter-takes) can say. If a pause is too slow on
+  a phone, read the text again only when someone leaves its fields (`Desk::read` in `screens`).
 - **Typing in a very long note with a screen reader, on a slow computer.** Every frame describes the whole text to the
   screen reader again. That takes half a frame on a fast machine, so a slow laptop could leave out frames. Nothing to
   do now. If anybody says that typing is slow, look at this first: keep the description of the lines that didn't

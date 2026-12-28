@@ -275,6 +275,7 @@ and the steps in [the checks with real accounts](google-account-checks.md).
 | Real access to a copy: groups, inheritance, expiry, and a Workspace that shares new files with its domain | Fixture 4 |
 | **How many pins a busy file may cost.** At 6 on a busy day, 180 last for 16 to 30 such days | [The backlog](../../rust/BACKLOG.md#drive-sync-m0d-slices-3a-3b-and-4), decision |
 | Frames within 16.7 ms over five minutes on a real computer | M0g |
+| A letter in a long note within 16.7 ms on a real Android phone. The app, the layout and the recording take 6.4 ms of it in an emulator, which [can't say how long the drawing takes](../../rust/crates/notebook/README.md#how-long-a-letter-takes) | M4, notes |
 | Screen readers with a table, a slide and a PDF | D4 with M1's rule for controls |
 
 **Checkpoint C isn't passed.** It asks for the evidence of M0d and of M0f, and the half with real accounts hasn't begun.
