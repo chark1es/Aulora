@@ -9,14 +9,17 @@ use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use aulora_account::{Chance, Do, Now, shelf, thread::Net};
-use aulora_api::{Id, attachments::Variant, chat::MAX_ATTACHMENTS, identity::Device};
+use aulora_api::{
+    Id, attachments::Variant, board::MAX_FILES, chat::MAX_ATTACHMENTS, identity::Device,
+};
 use aulora_screens::{
     Client, Place,
+    board::{Source, Wall, Walled},
     chat::{Board, Hint, Room, Said},
     files::File as Shown,
     pictures::Key,
     stores::Stores,
-    view::{Action, Kind, Open, Typed},
+    view::{Action, Kind, Open, Row, Typed},
 };
 use aulora_storage::VaultKeys;
 use aulora_ui_uikit::{saved::File, speech, turn};
@@ -40,7 +43,7 @@ use crate::{
     keychain::{Keychain, StoreSecrets},
     look::Look,
     network::{Network, Path as Way, Power, is_saving},
-    pick::{self, Sheet},
+    pick::{self, Goal, Sheet},
     trust::AppleTrust,
     vault::Vault,
     visit::Visit,
@@ -441,6 +444,51 @@ fn is_open(open: &Open, hint: &Hint) -> bool {
     screens.any(|view| view.shape.room.as_ref() == Some(room))
 }
 
+// What a board asks and says.
+
+pub fn wall(account: u64, board: &Id) -> Option<Wall> {
+    let app = running()?;
+    let wall = app.client.borrow_mut().wall(account, board);
+    wall
+}
+
+/// One card of a board.
+pub fn walled(account: u64, board: &Id, column: &str, at: usize) -> Option<Walled> {
+    running()?
+        .client
+        .borrow()
+        .walled(account, board, column, at)
+}
+
+/// What someone can do with a card.
+pub fn card_menu(account: u64, card: &Id) -> Vec<Row> {
+    let app = running();
+    app.map_or_else(Vec::new, |app| {
+        app.client.borrow_mut().card_menu(account, card)
+    })
+}
+
+pub fn show_column(account: u64, board: &Id, column: &str) {
+    if let Some(app) = running() {
+        app.run(|client, _| {
+            client.show_column(account, board, column);
+            vec![]
+        });
+    }
+}
+
+pub fn drop_card(account: u64, board: &Id, card: &Id, column: &str, before: usize) {
+    if let Some(app) = running() {
+        app.run(|client, now| client.drop_card(account, board, card, (column, before), now));
+    }
+}
+
+pub fn choose_day(day: &str) {
+    if let Some(app) = running() {
+        app.run(|client, now| client.choose_day(day, now));
+    }
+}
+
 // What a conversation asks and says.
 
 /// Where the list of this room has to go now.
@@ -595,17 +643,21 @@ fn later() {
 // Files in messages.
 
 /// Someone wants to add files to what they write here. `has` is how many it has already.
-pub fn choose(room: &Room, from: pick::Origin, has: usize) {
+pub fn choose(goal: &Goal, from: pick::Origin, has: usize) {
     let Some(app) = running() else { return };
     if from == pick::Origin::Camera && pick::is_camera_off() {
         app.inform("Aulora may not use the camera. You can allow it in Settings.");
         return;
     }
-    app.run(|client, now| client.choosing(room.account, now));
+    app.run(|client, now| client.choosing(goal.account(), now));
     let window = app.window.borrow().clone();
     let Some(window) = window else { return };
-    let most = MAX_ATTACHMENTS.saturating_sub(has);
-    match Sheet::new(from, room, most, window.window().mtm()) {
+    let most = match goal {
+        Goal::Message(_) => MAX_ATTACHMENTS,
+        Goal::Card(..) => MAX_FILES,
+    };
+    let most = most.saturating_sub(has);
+    match Sheet::new(from, goal, most, window.window().mtm()) {
         Some(sheet) => {
             window.present(&sheet.sheet);
             app.picking.replace(Some(sheet));
@@ -615,39 +667,39 @@ pub fn choose(room: &Room, from: pick::Origin, has: usize) {
 }
 
 /// Someone took this photo.
-pub fn shot(room: &Room, shot: Retained<UIImage>) {
+pub fn shot(goal: &Goal, shot: Retained<UIImage>) {
     let Some(app) = running() else { return };
     let name = "Photo";
-    if let Some(file) = app.attach(room, name) {
+    if let Some(file) = app.attach(goal, name) {
         app.files
-            .take_shot((room.account, file), name.to_owned(), shot);
+            .take_shot((goal.account(), file), name.to_owned(), shot);
     }
 }
 
 /// Someone picked or pasted these.
-pub fn photos(room: &Room, photos: Vec<Retained<NSItemProvider>>) {
+pub fn photos(goal: &Goal, photos: Vec<Retained<NSItemProvider>>) {
     let Some(app) = running() else { return };
     for photo in photos {
         let name = pick::name(&photo);
-        let Some(file) = app.attach(room, &name) else {
+        let Some(file) = app.attach(goal, &name) else {
             break;
         };
-        app.files.take_photo((room.account, file), name, &photo);
+        app.files.take_photo((goal.account(), file), name, &photo);
     }
     app.watch();
 }
 
-pub fn documents(room: &Room, paths: Vec<PathBuf>) {
+pub fn documents(goal: &Goal, paths: Vec<PathBuf>) {
     let Some(app) = running() else { return };
     let mut paths = paths.into_iter();
     for path in paths.by_ref() {
         let name = path.file_name().map(|name| name.to_string_lossy());
         let name = name.map_or_else(|| "File".into(), |name| name.into_owned());
-        let Some(file) = app.attach(room, &name) else {
+        let Some(file) = app.attach(goal, &name) else {
             let _ = fs::remove_file(path);
             break;
         };
-        app.files.take_document((room.account, file), name, path);
+        app.files.take_document((goal.account(), file), name, path);
     }
     // There is no place for the rest, which only these copies are of.
     for path in paths {
@@ -821,10 +873,16 @@ impl App {
     }
 
     /// Shows a file above the field. Nothing if there is no place for it, which is said.
-    fn attach(&self, room: &Room, name: &str) -> Option<u64> {
+    fn attach(&self, goal: &Goal, name: &str) -> Option<u64> {
         let mut file = None;
         self.run(|client, now| {
-            let (number, todo) = client.attach(room, name.to_owned(), now);
+            let (number, todo) = match goal {
+                Goal::Message(room) => client.attach(room, name.to_owned(), now),
+                Goal::Card(account, card) => {
+                    let number = client.attach_to_card(*account, card, name.to_owned());
+                    (number, vec![])
+                }
+            };
             file = number;
             todo
         });
@@ -973,7 +1031,11 @@ impl App {
         let mut after = Vec::new();
         for hint in hints {
             match hint {
-                Hint::Say(_) | Hint::Copy(_) | Hint::Open(_) | Hint::Save { .. } => {
+                Hint::Say(_)
+                | Hint::Copy(_)
+                | Hint::Open(_)
+                | Hint::Choose(..)
+                | Hint::Save { .. } => {
                     after.push(hint);
                 }
                 Hint::Rested => self.rest.end(),
@@ -991,6 +1053,14 @@ impl App {
                 }
                 Hint::Open(address) => {
                     open_page(&address, window.window().mtm());
+                    continue;
+                }
+                Hint::Choose(account, card, source) => {
+                    let from = match source {
+                        Source::Photos => pick::Origin::Photos,
+                        Source::Files => pick::Origin::Documents,
+                    };
+                    choose(&Goal::Card(account, card), from, 0);
                     continue;
                 }
                 Hint::Save {

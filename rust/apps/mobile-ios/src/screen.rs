@@ -8,10 +8,12 @@ use objc2_foundation::NSArray;
 use objc2_ui_kit::{UIBarButtonItem, UINavigationItem, UIViewController};
 
 use crate::app;
+use crate::day::Day;
 use crate::form::Form;
 use crate::list::List;
 use crate::look::Look;
 use crate::talk::Talk;
+use crate::wall::Wall;
 
 /// Where a screen is, which decides how someone leaves it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,6 +31,10 @@ pub fn new(view: &View, place: Place, mtm: MainThreadMarker) -> Retained<UIViewC
         Retained::into_super(Talk::new(view, room, mtm))
     } else if let Some((account, file)) = &view.shape.picture {
         Retained::into_super(Look::new(view, place, *account, file, mtm))
+    } else if let Some((account, board)) = &view.shape.wall {
+        Retained::into_super(Wall::new(view, *account, board, mtm))
+    } else if let Some(first) = &view.shape.day {
+        Retained::into_super(Day::new(view, first, mtm))
     } else if view.shape.is_list {
         Retained::into_super(Retained::into_super(List::new(view, place, mtm)))
     } else {
@@ -46,6 +52,10 @@ pub fn show(screen: &UIViewController, view: &View) -> bool {
         talk.show(view)
     } else if let Some(look) = screen.downcast_ref::<Look>() {
         look.show(view)
+    } else if let Some(wall) = screen.downcast_ref::<Wall>() {
+        wall.show(view)
+    } else if let Some(day) = screen.downcast_ref::<Day>() {
+        day.show(view)
     } else {
         false
     }
@@ -59,6 +69,8 @@ pub fn is_same(old: &Shape, new: &Shape, place: Place) -> bool {
         && old.spot == new.spot
         && old.room == new.room
         && old.picture == new.picture
+        && old.wall == new.wall
+        && old.day == new.day
         && old.fields == new.fields
         && (!title_counts || old.title == new.title)
 }

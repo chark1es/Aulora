@@ -1,11 +1,14 @@
 //! The iPhone app. `aulora-screens` decides what is shown and what a tap means, without
 //! UIKit. `app` runs it on the main thread and carries out what it wants, and `form`, `list`,
 //! `talk` and `look` draw what it describes on the stacks of `aulora-ui-uikit`. `files`, `pick`,
-//! `image`, `going` and `tile` are for files in messages. `vault`, `keychain` and
+//! `image`, `going` and `tile` are for files in messages. `wall` draws a board, and `day` a
+//! calendar. `vault`, `keychain` and
 //! `trust` are what iOS adds to the network's thread of `aulora-account`.
 
 #[cfg(target_os = "ios")]
 pub mod app;
+#[cfg(target_os = "ios")]
+mod day;
 #[cfg(target_os = "ios")]
 mod entry;
 #[cfg(target_os = "ios")]
@@ -41,3 +44,5 @@ pub mod trust;
 pub mod vault;
 #[cfg(target_os = "ios")]
 mod visit;
+#[cfg(target_os = "ios")]
+mod wall;

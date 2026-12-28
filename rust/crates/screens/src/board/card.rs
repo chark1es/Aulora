@@ -12,7 +12,7 @@ use aulora_client_files::words::{clean, size};
 use aulora_conversation::Going as Way;
 
 use super::{
-    Act, Ask, List, Pane, Pick, Seen, Text, When,
+    Act, Ask, List, Pane, Pick, Seen, Source, Text, When,
     tile::UNREADABLE,
     words::{day, due, duration, priority, state},
 };
@@ -372,8 +372,12 @@ impl Seen<'_> {
             row.more = Some(super::action(self.account, Act::Stop(file.file)));
         }
         if may {
-            let act = Act::AddFile(id.clone());
-            list.tap("new file", "Add a photo or a file", "", act, "Add");
+            for (key, words, source) in [
+                ("new photo", "Add a photo", Source::Photos),
+                ("new file", "Add a file", Source::Files),
+            ] {
+                list.tap(key, words, "", Act::AddFile(id.clone(), source), "Add");
+            }
         }
     }
 

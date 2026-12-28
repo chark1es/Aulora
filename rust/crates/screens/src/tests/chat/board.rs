@@ -15,7 +15,7 @@ use serde::Serialize;
 
 use super::*;
 use crate::{
-    board::{Act, Ask, Pane, Pick, Sift, State, Text, When},
+    board::{Act, Ask, Pane, Pick, Sift, Source, State, Text, When},
     chat::Hint,
     files::{Chore, Picked, REMOVE, SEND, WARNING},
     paper::{Field, Page, Paper, Typing},
@@ -308,6 +308,11 @@ fn a_board_is_a_column_at_a_time_with_counts() {
 fn a_card_moves_with_its_menu_and_by_dragging_and_goes_back_if_refused() {
     let mut phone = Phone::at_board();
     phone.opens(Pane::Choices(id("c1")));
+    // The same is in the menu that opens on the card itself.
+    let rows = view(&mut phone.client).rows;
+    let menu = phone.client.card_menu(phone.account, &id("c1"));
+    let titles = |rows: &[Row]| rows.iter().map(|row| row.title.clone()).collect::<Vec<_>>();
+    assert_eq!(titles(&menu), titles(&rows));
     // The other column is full, and says so.
     assert_eq!(phone.row("Doing").tap, None);
     phone.tap("Down");
@@ -562,9 +567,12 @@ fn a_photo_that_says_where_it_was_taken_waits_for_an_answer() {
     };
     for sends in [true, false] {
         let mut phone = Phone::at_card();
-        phone.tap("Add a photo or a file");
+        phone.tap("Add a photo");
         let account = phone.account;
-        assert_eq!(phone.client.hints(), [Hint::Choose(account, id("c1"))]);
+        assert_eq!(
+            phone.client.hints(),
+            [Hint::Choose(account, id("c1"), Source::Photos)]
+        );
         let file = phone
             .client
             .attach_to_card(account, &id("c1"), "ladder.jpg".into());

@@ -32,6 +32,7 @@ use crate::{
     Numbers, rows,
     view::{Action, Button, Kind, Row, Shape, View},
 };
+pub use aulora_client_board::day::{day_of, start_of};
 
 /// Which day of a card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -80,6 +81,13 @@ pub enum Ask {
     Detach(Id, Id),
     /// Takes this address off the card.
     Unlink(Id, String),
+}
+
+/// What someone adds to a card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    Photos,
+    Files,
 }
 
 /// What can be open of boards, on top of a workspace's first screen.
@@ -203,7 +211,7 @@ pub enum Act {
     Older(Id),
     /// The app lets someone choose a photo or a file for this card, and hands it to
     /// [`Client::attach_to_card`](crate::Client::attach_to_card).
-    AddFile(Id),
+    AddFile(Id, Source),
     /// Opens a file of a card.
     File(Id),
     /// Sends a file again that didn't arrive.

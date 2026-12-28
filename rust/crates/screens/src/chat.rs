@@ -17,7 +17,7 @@ use aulora_conversation::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Client, Pane,
+    Client, Pane, board,
     files::{self, File, Going},
     naming::Offer,
     text::{self, Mark},
@@ -115,7 +115,7 @@ pub enum Hint {
     Ask(Room, u64),
     /// Let someone choose photos or files for this card, by its account, and add each with
     /// [`Client::attach_to_card`].
-    Choose(u64, Id),
+    Choose(u64, Id, board::Source),
     /// After [`Client::pause`]: the system can stop the app now.
     Rested,
 }

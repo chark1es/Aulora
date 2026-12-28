@@ -5,6 +5,7 @@
 //! There are no bindings for PhotosUI and AVFoundation here, so the few calls are below.
 use std::path::PathBuf;
 
+use aulora_api::Id;
 use aulora_screens::chat::Room;
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
@@ -27,6 +28,23 @@ unsafe extern "C" {}
 #[link(name = "AVFoundation", kind = "framework")]
 unsafe extern "C" {}
 
+/// What they are for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Goal {
+    Message(Room),
+    /// A card of a board, by its account.
+    Card(u64, Id),
+}
+
+impl Goal {
+    pub fn account(&self) -> u64 {
+        match self {
+            Self::Message(room) => room.account,
+            Self::Card(account, _) => *account,
+        }
+    }
+}
+
 /// Where files come from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Origin {
@@ -40,7 +58,7 @@ define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "AuloraChooser"]
-    #[ivars = Room]
+    #[ivars = Goal]
     pub struct Chooser;
 
     impl Chooser {
@@ -94,9 +112,9 @@ pub struct Sheet {
 }
 
 impl Sheet {
-    /// Lets someone pick up to `most` files for the message that they write in `room`.
-    pub fn new(from: Origin, room: &Room, most: usize, mtm: MainThreadMarker) -> Option<Self> {
-        let chooser = Chooser::alloc(mtm).set_ivars(room.clone());
+    /// Lets someone pick up to `most` files for `goal`.
+    pub fn new(from: Origin, goal: &Goal, most: usize, mtm: MainThreadMarker) -> Option<Self> {
+        let chooser = Chooser::alloc(mtm).set_ivars(goal.clone());
         // SAFETY: NSObject's initializer.
         let chooser: Retained<Chooser> = unsafe { msg_send![super(chooser), init] };
         let sheet = match from {

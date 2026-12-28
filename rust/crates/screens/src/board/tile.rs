@@ -169,6 +169,25 @@ impl Tile {
         }
     }
 
+    /// All of it below the title, in one line.
+    pub fn detail(&self) -> String {
+        let facts = self.facts.iter().map(|fact| match fact.mark {
+            Mark::Notes => "Description".to_owned(),
+            Mark::Files | Mark::Links => fact.spoken.clone(),
+            Mark::Due if fact.tone == Tone::Bad => fact.spoken.clone(),
+            _ => fact.text.clone(),
+        });
+        let labels = self.labels.iter().map(|(name, _)| name.clone());
+        let state = match &self.state {
+            State::Here => None,
+            State::Waiting | State::Making => Some("Not saved yet".to_owned()),
+            State::Failed(why) => Some(format!("Not saved: {why}")),
+        };
+        let people = self.people.iter().cloned();
+        let parts = state.into_iter().chain(facts).chain(labels).chain(people);
+        parts.collect::<Vec<_>>().join(" · ")
+    }
+
     /// What a screen reader says for the whole card.
     pub fn spoken(&self) -> String {
         let mut parts = vec![self.title.clone()];

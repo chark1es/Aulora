@@ -17,7 +17,7 @@ use crate::{
     paper::{At, Page, Paper, Typing},
     sections::{Outcome, Part},
     stores::Work,
-    view::View,
+    view::{Row, View},
 };
 
 /// Every account has one search over its boards, under this number.
@@ -442,6 +442,14 @@ impl Client {
         self.sections.board.seen(&self.accounts, account, self.now)
     }
 
+    /// Everything that someone can do with a card on a board, for a menu that opens on it. The
+    /// same is on a screen of its own, behind [`Walled::more`](super::Walled::more).
+    pub fn card_menu(&mut self, account: u64, card: &Id) -> Vec<Row> {
+        let pane = Pane::Choices(card.clone());
+        let view = self.board_view(account, &pane, None);
+        view.map(|view| view.rows).unwrap_or_default()
+    }
+
     /// One screen of boards.
     pub(crate) fn board_view(
         &mut self,
@@ -568,8 +576,9 @@ impl Client {
                 self.panes.push(account, crate::Pane::Board(pane.clone()));
                 return vec![];
             }
-            Act::AddFile(card) => {
-                self.hints.push(Hint::Choose(account, card.clone()));
+            Act::AddFile(card, source) => {
+                self.hints
+                    .push(Hint::Choose(account, card.clone(), *source));
                 return self.choosing(account, now);
             }
             Act::File(file) => {
@@ -974,7 +983,7 @@ fn changed(boards: &mut Boards, act: Act, now: Now) -> Out {
         }
         // The client itself does these.
         Act::Open(_)
-        | Act::AddFile(_)
+        | Act::AddFile(..)
         | Act::File(_)
         | Act::Copy(_)
         | Act::Browse(_)

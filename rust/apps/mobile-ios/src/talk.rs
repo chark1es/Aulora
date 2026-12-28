@@ -35,24 +35,24 @@ use crate::app;
 use crate::entry::Entry;
 use crate::going::List;
 use crate::message::Message;
-use crate::pick::{self, Origin};
+use crate::pick::{self, Goal, Origin};
 use crate::screen::{self, Place};
 
 /// The least that a finger hits, and the field's height with one line, in points.
-const TARGET: f64 = 44.;
+pub const TARGET: f64 = 44.;
 /// The field grows to this many lines, then scrolls.
 const LINES: f64 = 5.;
 /// Rows from the start of the list at which older ones are loaded.
 const NEAR: usize = 10;
 
 /// A line of text that takes no room while it has nothing to say.
-struct Line {
-    frame: Retained<UIStackView>,
+pub struct Line {
+    pub frame: Retained<UIStackView>,
     text: Retained<UILabel>,
 }
 
 impl Line {
-    fn new(ink: Role, lines: NSInteger, mtm: MainThreadMarker) -> Self {
+    pub fn new(ink: Role, lines: NSInteger, mtm: MainThreadMarker) -> Self {
         // SAFETY: a constant on every iOS.
         let small = unsafe { UIFontTextStyleFootnote };
         let text = label(ns_string!(""), small, lines, ink, mtm);
@@ -72,7 +72,7 @@ impl Line {
     }
 
     /// Whether that was new.
-    fn say(&self, words: Option<&str>) -> bool {
+    pub fn say(&self, words: Option<&str>) -> bool {
         let old = self.text.text().map(|text| text.to_string());
         let old = old.filter(|_| !self.frame.isHidden());
         if old.as_deref() == words {
@@ -250,17 +250,17 @@ define_class!(
     }
 );
 
-fn path(row: usize) -> Retained<NSIndexPath> {
+pub fn path(row: usize) -> Retained<NSIndexPath> {
     NSIndexPath::indexPathForRow_inSection(row as NSInteger, 0)
 }
 
-fn paths(rows: &[usize]) -> Retained<NSArray<NSIndexPath>> {
+pub fn paths(rows: &[usize]) -> Retained<NSArray<NSIndexPath>> {
     let paths: Vec<_> = rows.iter().map(|row| path(*row)).collect();
     NSArray::from_retained_slice(&paths)
 }
 
 /// A line of buttons that scrolls sideways, and what the buttons go into.
-fn names(mtm: MainThreadMarker) -> (Retained<UIScrollView>, Retained<UIStackView>) {
+pub fn names(mtm: MainThreadMarker) -> (Retained<UIScrollView>, Retained<UIStackView>) {
     let scroll = UIScrollView::new(mtm);
     scroll.setShowsHorizontalScrollIndicator(false);
     scroll.setHidden(true);
@@ -503,7 +503,8 @@ impl Talk {
         let choose = |from| {
             weakly(self, move |talk: &Self| {
                 let has = talk.parts().map_or(0, |parts| parts.files.count());
-                app::choose(&talk.ivars().room, from, has);
+                let goal = Goal::Message(talk.ivars().room.clone());
+                app::choose(&goal, from, has);
             })
         };
         let photos = action("Photos", Some("photo"), choose(Origin::Photos), mtm);
