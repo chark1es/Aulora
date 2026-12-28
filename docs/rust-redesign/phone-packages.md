@@ -27,6 +27,7 @@ report into names. A release keeps them for 90 days, so put them somewhere for l
 | --- | --- |
 | ID | `dev.spwnd.aulora` on both. Previews have others, and sit beside the released app |
 | Number | 1000000 and the number of the workflow run. 1.9.1 has 33 |
+| Version | The store, the package and what the app tells servers are the same, and the checks compare them. Apple takes only the digits of a preview such as `2.0.0-rc.1` |
 | Android's key | Its fingerprint is in [`signer.sh`](../../rust/apps/mobile-android/signer.sh), from the released APK. A release with any other key fails |
 | Android's icon on the home screen | It belongs to `dev.spwnd.aulora.MainActivity`. With another name it would go from the home screen |
 | iPhone **and** iPad | Apple refuses an update that leaves one out |
@@ -42,16 +43,26 @@ Aulora's servers belong to other people.
 
 ## What 1.x left on the phone
 
-| What | At the update |
+1.9.2 leaves [two files](client-handoff.md) for 2.0: the saved workspaces, and drafts with unsent messages. **The apps
+don't read them yet.** One shared crate will, for desktop and phones. Until then people type the address again.
+
+| What those files don't have | At the update |
 | --- | --- |
 | The session | Not taken over. Everybody signs in again |
-| Saved workspaces | 1.9.2 leaves them in `migration/v1/profiles.json` ([the contract](client-handoff.md)). **2.0 doesn't read that yet**, so people type the address again |
-| Drafts and unsent messages | 1.9.2 leaves them in `migration/v1/recovery.json`. **2.0 doesn't show them yet.** They stay on the phone |
+| Which of a person's devices get notices | A device registers again once it is signed in |
 | Notification settings of a workspace | They are on the server, and the import takes them over |
-| Settings of this phone, such as sounds | Not taken over |
+| Settings of this phone: sounds, microphone and camera in calls | Not taken over |
+| The last searches | Not taken over |
 | Permissions, such as for notices and the camera | The system keeps them |
-| Android's notification channels | The system keeps `default` and `calls` until 2.0 deletes them |
-| Everything else in 1.x's folders | Stays where it is, and 2.0 doesn't look at it. Removing the app removes it |
+| Android's notification channels, with what someone changed there | The system keeps `default` and `calls`. 2.0 has to use or delete them |
+| Notices that are on screen | They stay until someone puts them away, and lead to the app only |
+| Files that 1.x had opened | In the cache, which the system clears by itself |
+
+Someone who updates from 1.9.1 or older has no such files. 2.0 then finds only 1.x's own store.
+
+**1.x's session stays on the phone as plain text**, in its store: `databases/RKStorage` on Android, and
+`RCTAsyncLocalStorage_V1` on iOS. While a server still runs 1.x, it is worth something. So 2.0 should delete that store
+once it has taken over what it can. Nobody has built that yet.
 
 ## Calls
 

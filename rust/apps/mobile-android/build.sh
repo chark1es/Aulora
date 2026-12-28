@@ -70,6 +70,8 @@ if [[ $ships ]]; then
     for name in BUILD_NUMBER RELEASE_VERSION; do
         [[ -n ${!name:-} ]] || fail "what ships needs $name"
     done
+    # What the app tells servers. The checks compare it with the package's.
+    export AULORA_VERSION=$RELEASE_VERSION
     id=dev.spwnd.aulora name=Aulora manifests=${calls:+calls}
     # Slower to build, and smaller to download.
     export CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1

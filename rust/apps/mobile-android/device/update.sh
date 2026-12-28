@@ -2,7 +2,8 @@
 # Installs the released 1.x with what people have in it, puts this app over it, and looks
 # whether it starts. Everything in it is made up.
 # Usage: apps/mobile-android/device/update.sh <1.x apk> <new apk> <output directory>
-# Both have to be signed with the same key. The emulator has to allow root.
+# RELEASE_VERSION is the new one's version. Both have to be signed with the same key, and the
+# emulator has to allow root.
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -104,7 +105,8 @@ echo "== The update"
 adb logcat -c
 adb install -r "$new"
 now=$(starts)
-echo "version code $(fact versionCode), in launchers: $now"
+echo "$(fact versionName), version code $(fact versionCode), in launchers: $now"
+[[ $(fact versionName) = "${RELEASE_VERSION:?}" ]] || fail "Android calls it another version"
 [[ $(fact firstInstallTime) = "$since" ]] || fail "it was installed anew, and didn't replace 1.x"
 [[ $now = "$app/.MainActivity" ]] || fail "launchers should show one entry, and show: ${now:-none}"
 [[ $now = "$before" ]] || fail "the entry was $before, so the icon goes from home screens"

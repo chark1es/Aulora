@@ -17,9 +17,10 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 mkdir -p "$1"
 out=$(cd "$1" && pwd)
 [[ "${BUILD_NUMBER:-}" =~ ^[1-9][0-9]*$ ]] || { echo "BUILD_NUMBER has to be a whole number" >&2; exit 1; }
+# What the app tells servers. check.py compares it with the package's.
+export AULORA_VERSION=${RELEASE_VERSION:?}
 # Apple takes only digits. The build number tells previews of one version apart.
-version=${RELEASE_VERSION:?}
-version=${version%%-*}
+version=${RELEASE_VERSION%%-*}
 cd "$here/../.."
 triple=aarch64-apple-ios
 name=aulora-mobile-ios

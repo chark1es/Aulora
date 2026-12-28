@@ -2,6 +2,7 @@
 """Checks that an .ipa from sign.py can replace 1.x, and has what the store asks for.
 
 Usage: apps/mobile-ios/check.py <ipa>
+RELEASE_VERSION is what the version has to be, also in what the app tells servers.
 With AULORA_RELEASE_BUILD=true it has to be signed for the store too. It names every problem.
 """
 
@@ -23,6 +24,7 @@ REASONS = {
     "NSPrivacyAccessedAPICategoryDiskSpace": {"statfs", "statvfs", "fstatfs", "fstatvfs"},
     "NSPrivacyAccessedAPICategoryUserDefaults": {"OBJC_CLASS_$_NSUserDefaults"},
 }
+RELEASE = os.environ.get("RELEASE_VERSION", "")
 problems = []
 
 
@@ -43,6 +45,8 @@ def check_info(info):
     need(int(info["CFBundleVersion"]) >= 1_000_000, "the build number isn't above 1.x")
     need(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", info["CFBundleShortVersionString"]),
          "Apple doesn't take this version")
+    need(info["CFBundleShortVersionString"] == RELEASE.split("-")[0],
+         f"the store wouldn't call it {RELEASE or 'anything: RELEASE_VERSION is missing'}")
     need(info["UIDeviceFamily"] == [1, 2], "1.x runs on iPhone and iPad, and this doesn't")
     need(info.get("CFBundleIcons", {}).get("CFBundlePrimaryIcon", {}).get("CFBundleIconName"),
          "it doesn't name its icon")
@@ -61,6 +65,9 @@ def check_info(info):
 def check_program(app, info):
     program = app / info["CFBundleExecutable"]
     need(run("lipo", "-archs", str(program)).split() == ["arm64"], "the program isn't only for arm64")
+    # An app that says another version is told to update for ever.
+    need(RELEASE and RELEASE.encode() in program.read_bytes(),
+         f"it doesn't tell servers that it is {RELEASE}")
     load = run("otool", "-l", str(program))
     need(re.search(r"platform 2\n\s+minos " + re.escape(info["MinimumOSVersion"]) + r"\n", load),
          "the program is for another system than its Info.plist says")

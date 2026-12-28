@@ -3,7 +3,8 @@
 # still find everything it names, and that the libraries' own parts are in it. Every
 # failure says which check it was.
 # Usage: apps/mobile-android/check-apk.sh [--ships] [--calls] <apk> <its generated keep.pro> <abi>...
-#   --ships    it replaces 1.x, so it needs what 1.x had and must not have the trial
+#   --ships    it replaces 1.x, so it needs what 1.x had and must not have the trial. It has
+#              to be the version RELEASE_VERSION, also in what it tells servers
 #   --calls    it has voice calls. One that ships without them must not ask for anything of theirs
 set -euo pipefail
 
@@ -90,6 +91,8 @@ done
 if [[ $ships ]]; then
     read -r id code < <(sed -nE "s/^package: name='([^']*)' versionCode='([^']*)'.*/\1 \2/p" "$work/badging")
     [[ $id = dev.spwnd.aulora ]] || fail "it is $id, which doesn't replace 1.x"
+    grep -qF " versionName='${RELEASE_VERSION:?}'" "$work/badging" ||
+        fail "the store wouldn't call it $RELEASE_VERSION"
     # 1.x counts its runs from 1, and Android never goes back to a lower number.
     ((code >= 1000000)) || fail "its version code $code isn't above every one of 1.x"
     grep -qx "application-label:'Aulora'" "$work/badging" || fail "its name isn't Aulora"
@@ -134,6 +137,9 @@ for abi in "$@"; do
     for library in libaulora_mobile_android.so libdatastore_shared_counter.so; do
         [[ -s $work/apk/lib/$abi/$library ]] || fail "there is no $library for $abi"
     done
+    # An app that says another version is told to update for ever.
+    [[ -z $ships ]] || grep -qaF "$RELEASE_VERSION" "$work/apk/lib/$abi/libaulora_mobile_android.so" ||
+        fail "for $abi it doesn't tell servers that it is $RELEASE_VERSION"
 done
 has=$(cd "$work/apk/lib" && printf '%s\n' * | sort)
 [[ $has = "$(printf '%s\n' "$@" | sort)" ]] || fail "it has libraries for ${has//$'\n'/, }"
