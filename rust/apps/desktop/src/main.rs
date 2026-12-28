@@ -48,6 +48,9 @@ pub enum Event {
     ReducedMotion(bool),
     /// The system wants the app to end, and something would be lost.
     Quit,
+    /// Someone logs out, and the desktop waits for an answer.
+    #[cfg(target_os = "linux")]
+    SessionEnds,
 }
 
 /// Errors go to the terminal and to the Diagnostics screen.

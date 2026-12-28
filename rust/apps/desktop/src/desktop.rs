@@ -1083,6 +1083,8 @@ impl Desktop {
             Event::Show => self.show(cx),
             Event::Open(url) => self.follow(&url, cx),
             Event::Quit => self.request_quit(cx),
+            #[cfg(target_os = "linux")]
+            Event::SessionEnds => session::answer(),
             Event::ReducedMotion(reduce_motion) => {
                 let system = Settings::get(cx).system();
                 Settings::set_system(
