@@ -4,10 +4,10 @@ on:
   push:
     branches: [main]
     # The excluded folders are Cargo workspaces of their own with their own
-    # workflows. Nothing in this workspace reads them.
+    # workflows. Nothing in this workspace reads them. `rust/files` is one too, but
+    # the backend is built with it.
     paths:
       - "rust/**"
-      - "!rust/files/**"
       - "!rust/web/**"
       - "!rust/crates/media/**"
       - "!rust/m0e/**"
@@ -15,10 +15,10 @@ on:
       - ".github/workflows/rust-shell.yml"
   pull_request:
     # The excluded folders are Cargo workspaces of their own with their own
-    # workflows. Nothing in this workspace reads them.
+    # workflows. Nothing in this workspace reads them. `rust/files` is one too, but
+    # the backend is built with it.
     paths:
       - "rust/**"
-      - "!rust/files/**"
       - "!rust/web/**"
       - "!rust/crates/media/**"
       - "!rust/m0e/**"

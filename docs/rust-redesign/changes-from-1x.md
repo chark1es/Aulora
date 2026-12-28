@@ -73,3 +73,25 @@ These were checked because they may look like changes.
 | `X-Real-IP` was believed. | Only listed proxies are, through `X-Forwarded-For`. | Operators behind a proxy | Set `AULORA_TRUSTED_PROXIES` |
 | Sensitive changes needed a session. | They need a password or code from the last ten minutes. | Everyone, now and then | Nothing |
 | `SETUP_TOKEN` could be short. | It needs 16 characters. | Automated installs | Use a longer one |
+
+## Attachments
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| An upload was one request. An interruption meant starting again. | It is sent in parts of 4 MiB, and goes on where it stopped. | Bots and scripts that upload files. The importer changes nothing for stored ones. | Move them to the new addresses. |
+| The type was what the uploader said. | Pictures, sound and video count as that only if their bytes agree. Otherwise the file is offered to save. | People who send a file with the wrong ending. It still downloads. | Nothing. |
+| An unfinished or unused upload could stay in the storage. | It is deleted after a day. | Nobody, unless a script uploads today and posts days later. | Attach the file on the same day. |
+| A download address worked for five minutes, whatever happened to the session. | It also ends when the person signs out or loses access, also in the middle of a file. | People who sign out during a download. | Nothing. |
+| Profile pictures and the logo were stored as they were. | They are sealed like every other file. | Nobody. | Nothing. |
+| A logo could be any file that said it was a picture. | It is a PNG, JPEG, GIF, WebP or AVIF by its bytes, up to 4 MB as before. | Owners with an SVG as the logo, when they upload it again. | Export it as PNG. |
+| Files over the limit were refused after the upload. | They are refused before it. | Nobody. | Nothing. |
+| A picture without a preview answered with the original when the preview was asked for. | There is no address for a preview then. | Bots that always ask for the preview. | Use the original if `thumbnailUrl` is missing. |
+
+## Files with a history
+
+1.x had none, so nothing here takes anything away. These may surprise:
+
+- A server's owner can't open a private file, and neither can an administrator.
+- Linking a file in a channel to Google Drive needs `ManageWorkspace`.
+- When the people who may use a linked file change, sync stops until somebody approves them.
+- A deleted file can be brought back for 30 days, by whoever may manage it.
