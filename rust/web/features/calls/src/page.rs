@@ -13,7 +13,7 @@ use aulora_api::{
 };
 use aulora_client_calls::{Off, Target, stopped};
 use aulora_web_shell::{Part, Place, Route, Shell, piece};
-use aulora_web_ui::{Confirm, For, Show};
+use aulora_web_ui::{For, Show};
 use leptos::{prelude::*, task::spawn_local};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -28,7 +28,7 @@ enum Shown {
     Stopped,
 }
 
-pub fn page(shell: Shell, place: Place, stage: Part) -> AnyView {
+pub fn page(shell: Shell, place: Place, stage: Part, moderate: Part) -> AnyView {
     let desk = desk();
     let Route::Call(id) = place.route.get_untracked() else {
         return ().into_any();
@@ -36,7 +36,9 @@ pub fn page(shell: Shell, place: Place, stage: Part) -> AnyView {
     let id = StoredValue::new(id);
     let visible = place.visible;
     let manage = Manage::new(id);
-    let ending = RwSignal::new(false);
+    // Once somebody wanted something of it, it stays.
+    let moderates =
+        Memo::new(move |was: Option<&bool>| was == Some(&true) || manage.is_asked(desk));
     let call = move || {
         desk.read(|session| id.with_value(|id| session.find(id).cloned()))
             .flatten()
@@ -148,22 +150,21 @@ pub fn page(shell: Shell, place: Place, stage: Part) -> AnyView {
                     </button>
                 </p>
             </Show>
-            {manage.put_out(desk)}
             <Show when=can_end>
                 <p>
-                    <button class="button danger" type="button" on:click=move |_| ending.set(true)>
+                    <button class="button danger" type="button" on:click=move |_| manage.ending.set(true)>
                         "End for everyone…"
                     </button>
                 </p>
             </Show>
-            {manage.dialog(desk)}
-            <Confirm
-                open=ending
-                title="End this call for everyone?"
-                text="Everybody is out at once. Whoever only wants to go can leave instead."
-                action="End the call"
-                on_yes=Callback::new(move |()| desk.end(id.get_value()))
-            />
+            {move || {
+                moderates
+                    .get()
+                    .then(|| {
+                        provide_context(manage);
+                        piece(shell, moderate, "stack")
+                    })
+            }}
         </div>
     }
     .into_any()
