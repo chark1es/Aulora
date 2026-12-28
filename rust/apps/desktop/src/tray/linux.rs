@@ -5,7 +5,7 @@ use super::*;
 use async_channel::Sender;
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc},
     thread,
 };
 use zbus::{
@@ -124,20 +124,36 @@ impl Tray {
             &connection,
             Some(64),
         )?;
-        self.look(&connection, events);
-        let (tray, bus, sent) = (self.clone(), connection.clone(), events.clone());
+        // Only this thread looks. Two at once could report in the wrong order
+        // and leave the app closing to a tray that has gone.
+        let (changed, changes) = mpsc::channel();
+        let other = changed.clone();
         thread::Builder::new()
             .name("tray-hosts".into())
             .spawn(move || {
                 for message in hosts.flatten() {
                     let header = message.header();
                     let member = header.member().map(|member| member.as_str());
-                    if member.is_some_and(|it| it.starts_with("StatusNotifierHost")) {
-                        tray.look(&bus, &sent);
+                    if member.is_some_and(|it| it.starts_with("StatusNotifierHost"))
+                        && other.send(()).is_err()
+                    {
+                        break;
                     }
                 }
             })?;
-        for _ in owners.flatten() {
+        thread::Builder::new()
+            .name("tray-owner".into())
+            .spawn(move || {
+                for _ in owners.flatten() {
+                    if changed.send(()).is_err() {
+                        break;
+                    }
+                }
+            })?;
+        self.look(&connection, events);
+        while changes.recv().is_ok() {
+            // One look answers for all that has happened until now.
+            while changes.try_recv().is_ok() {}
             self.look(&connection, events);
         }
         Ok(())

@@ -117,11 +117,32 @@ impl Desktop {
             match tray::Tray::start(CallState::default(), desktop.events.clone()) {
                 Ok(tray) => {
                     desktop.tray.replace(Some(tray));
+                    #[cfg(target_os = "windows")]
+                    desktop.watch_tray(cx);
                 }
                 Err(error) => record(Level::Warning, "tray", error),
             }
         }
         desktop
+    }
+
+    /// Windows doesn't tell when the icon goes or comes back. The question is
+    /// cheap, and the answer matters most while there is no window.
+    #[cfg(target_os = "windows")]
+    fn watch_tray(self: &Rc<Self>, cx: &mut App) {
+        const EVERY: std::time::Duration = std::time::Duration::from_secs(3);
+        let desktop = Rc::downgrade(self);
+        cx.spawn(async move |cx| {
+            while let Some(desktop) = desktop.upgrade() {
+                let changed = desktop.tray.borrow().as_ref().and_then(tray::Tray::look);
+                if let Some(present) = changed {
+                    cx.update(|cx| desktop.handle(Event::TrayPresent(present), cx));
+                }
+                drop(desktop);
+                cx.background_executor().timer(EVERY).await;
+            }
+        })
+        .detach();
     }
 
     /// Follows its windows, without anything from outside them.
@@ -245,6 +266,19 @@ impl Desktop {
     /// Whether the window may close now. If not, a question is on screen.
     fn request_close(&self, shell: &Entity<Shell>, window: &mut Window, cx: &mut App) -> bool {
         let last = self.windows.count() <= 1;
+        // The last look can be a few seconds old. Never vanish into a tray
+        // that has gone since.
+        #[cfg(target_os = "windows")]
+        if last && self.tray.borrow().as_ref().is_some_and(|it| !it.check()) {
+            let system = Settings::get(cx).system();
+            Settings::set_system(
+                System {
+                    tray: false,
+                    ..system
+                },
+                cx,
+            );
+        }
         let quits = Settings::get(cx).quits_on_close();
         let has = Loss {
             call: self.call(cx).active,

@@ -23,6 +23,38 @@ pub enum Choice {
     Quit,
 }
 
+/// Follows an icon that has to be asked about. Explorer is gone for a moment
+/// when it restarts, which is no reason to bring a window back.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[derive(Debug, Default)]
+pub struct Sighting {
+    present: bool,
+    missed: u8,
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+impl Sighting {
+    /// How often to miss it before it counts as gone.
+    const PATIENCE: u8 = 3;
+
+    /// Takes the latest answer. Returns whether the icon is there if that has
+    /// changed.
+    pub fn saw(&mut self, there: bool) -> Option<bool> {
+        self.missed = if there {
+            0
+        } else {
+            self.missed.saturating_add(1)
+        };
+        let present = there || (self.present && self.missed < Self::PATIENCE);
+        (std::mem::replace(&mut self.present, present) != present).then_some(present)
+    }
+
+    /// It is gone, and there is no time to wait.
+    pub fn lost(&mut self) {
+        self.present = false;
+    }
+}
+
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Item {
@@ -111,6 +143,21 @@ mod tests {
         );
         let checks: Vec<_> = items(call).iter().map(|it| it.checked).collect();
         assert_eq!(checks, [Some(true), Some(false), None, None, None]);
+    }
+
+    #[test]
+    fn an_icon_counts_once_it_is_seen_and_until_it_stays_away() {
+        let mut icon = Sighting::default();
+        // Windows refused it at first.
+        assert_eq!([icon.saw(false), icon.saw(false)], [None, None]);
+        assert_eq!([icon.saw(true), icon.saw(true)], [Some(true), None]);
+        // Explorer restarts.
+        assert_eq!([icon.saw(false), icon.saw(true)], [None, None]);
+        assert_eq!([icon.saw(false), icon.saw(false)], [None, None]);
+        assert_eq!([icon.saw(false), icon.saw(false)], [Some(false), None]);
+        assert_eq!(icon.saw(true), Some(true));
+        icon.lost();
+        assert_eq!([icon.saw(false), icon.saw(true)], [None, Some(true)]);
     }
 
     #[test]

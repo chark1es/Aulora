@@ -1,14 +1,15 @@
-//! The notification area. `tray-icon` adds the icon again when Explorer
-//! restarts, so once it is there it stays.
+//! The notification area. `tray-icon` succeeds also when Windows didn't take
+//! the icon, such as before Explorer is ready, and adds it once Explorer
+//! starts again. So ask Windows whether the icon is there now.
 use super::*;
 use async_channel::Sender;
-use std::sync::Arc;
+use std::{cell::RefCell, sync::Arc};
 use tray_icon::{
     Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
     menu::{CheckMenuItem, Menu, MenuEvent, MenuItem},
 };
 
-pub struct Tray(TrayIcon);
+pub struct Tray(TrayIcon, RefCell<Sighting>);
 
 const CHOICES: [(Choice, &str); 5] = [
     (Choice::Mute, "mute"),
@@ -53,7 +54,7 @@ impl Tray {
                 send(&chosen, *choice);
             }
         })));
-        let clicked = events.clone();
+        let clicked = events;
         TrayIconEvent::set_event_handler(Some(move |event| {
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
@@ -64,8 +65,29 @@ impl Tray {
                 send(&clicked, Choice::Show);
             }
         }));
-        let _ = events.try_send(Event::TrayPresent(true));
-        Ok(Self(tray))
+        Ok(Self(tray, RefCell::default()))
+    }
+
+    /// Whether Windows has the icon, also when it is in the hidden part.
+    /// Changing an icon fails unless it is registered.
+    fn is_there(&self) -> bool {
+        self.0.set_tooltip(Some("Aulora")).is_ok()
+    }
+
+    /// Looks again. Returns whether the icon is there if that has changed.
+    pub fn look(&self) -> Option<bool> {
+        let there = self.is_there();
+        self.1.borrow_mut().saw(there)
+    }
+
+    /// Whether the app may leave its icon alone now. After a no it counts as
+    /// gone until it is seen again.
+    pub fn check(&self) -> bool {
+        let there = self.is_there();
+        if !there {
+            self.1.borrow_mut().lost();
+        }
+        there
     }
 
     pub fn update(&self, call: CallState) {
