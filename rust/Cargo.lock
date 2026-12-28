@@ -771,6 +771,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-drive"
+version = "0.1.0"
+dependencies = [
+ "aulora-account",
+ "aulora-api",
+ "aulora-api-client",
+ "aulora-client-files",
+ "aulora-conversation",
+ "aulora-storage",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "aulora-drive-sync"
 version = "0.1.0"
 dependencies = [
