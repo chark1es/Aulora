@@ -222,7 +222,10 @@ async function checkPlaces(state, visitors) {
   const channel = await changed.query("access.channel", room);
   must(channel.private === true && channel.name === "private", "the private channel changed");
   const readers = await owner.query("access.readers", room);
-  must(people.slice(0, 5).every(({ id }) => readers.includes(id)), "a private channel lost people");
+  must(
+    people.slice(0, 5).every(({ id }) => readers.includes(id)),
+    "a private channel lost people",
+  );
   must(!readers.includes(people[WHO.outsider].id), "a private channel got new readers");
   await refusedAs(HIDDEN, () => outsider.query("access.channel", room), "A private channel");
   const newest = { ...room, from: { type: "newest" } };
@@ -296,7 +299,10 @@ async function checkBoard(state, { assignee, outsider }) {
   must(comments[0]?.body === TEXTS.cardComment, "the comment on the card changed");
   must(comments[0].author === people[WHO.assignee].id, "somebody else wrote the comment");
   const archived = await assignee.query("board.search", { board: board.id, archived: true });
-  must(archived.hits.some((hit) => hit.card.id === board.archivedCard), "no card is archived");
+  must(
+    archived.hits.some((hit) => hit.card.id === board.archivedCard),
+    "no card is archived",
+  );
   const hidden = { card: hiddenBoard.card };
   const seen = await assignee.query("board.card", hidden);
   must(seen.summary.title === TEXTS.hiddenCard, "a card on the private board changed");
@@ -360,7 +366,10 @@ async function checkBot(state, { owner }) {
   const { files, env } = await owner.query("bots.source", { bot: bot.id });
   const saved = files.find(({ path }) => path === "lib/words.ts");
   must(saved?.content === TEXTS.botFile, "the bot lost its code");
-  must(env.some(({ name }) => name === "GREETING"), "the bot lost its variables");
+  must(
+    env.some(({ name }) => name === "GREETING"),
+    "the bot lost its variables",
+  );
   console.log("the bot is there with its code and stands still");
 }
 
