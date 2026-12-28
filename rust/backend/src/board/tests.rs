@@ -1,9 +1,9 @@
 //! What other features call. Commands are tested in `tests/board.rs`.
-#[path = "../../tests/support/mod.rs"]
-mod support;
-
 use super::*;
-use crate::{Caller, execute, modules, run_next};
+use crate::{
+    Caller, execute, modules, run_next,
+    support::{Fixture, call, server},
+};
 use aulora_api::{
     Command,
     access::Permissions,
@@ -11,7 +11,6 @@ use aulora_api::{
         ArchiveBoard, AttachFile, CreateBoard, CreateCard, DeleteBoard, DeleteCard, DetachFile,
     },
 };
-use support::{Fixture, call, server};
 
 fn id(name: &str) -> Id {
     Id::new(name).unwrap()
