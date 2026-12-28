@@ -261,7 +261,8 @@ uploads and shared copies. `disconnect` is refused if that list has changed sinc
 From then on the credential is not used, whatever was queued. `reconnect` takes the
 same Drive account only, and brings back no file by itself: `repick` takes each one
 that waits, checks it, takes a new Changes token and compares both sides. `resume`
-does the same for a file that was in the trash, unshared, read-only or moved. An editor
+does the same for a file that was in the trash, unshared, read-only or moved, and for one
+whose content was refused or whose head went back: the next pull judges that again. An editor
 may do that, but only the holder can let a link follow a file that was moved to or from a
 shared drive: others may see it there, and what is saved goes there in the holder's name.
 Who saw it before isn't recorded, so nobody can tell that they are the same people.
@@ -269,6 +270,30 @@ Who saw it before isn't recorded, so nobody can tell that they are the same peop
 A server that ends connections in transactions of its own calls `grants_stop` and
 `end_grants` instead, which do the same for all grants of a member. `connect` gives an
 account that was connected before its old grant back, whatever its new reference is.
+
+### Ending one link
+
+`end_link` ends the link of one file for good. Whoever linked it, whoever's account it
+uses and whoever manages the file (`Host::manages`) may do that, if they can read it.
+Both files stay as they are. `status` shows them first what is still open (`Ending`): a
+save that Drive does not have, an upload that nobody is sure of, a version that only
+Drive has, a conflict, and the conflicted copy. They hand that back, and if more is open
+by then, nothing happens and they look again.
+
+- Drive is asked nothing more for the link, as after a disconnect. A push whose last
+  bytes may have arrived ends in G8, and its editor is told to look in Drive.
+- The conflicted copy's link ends with it. The copy stays in Drive, and so does who can
+  see it. A copy that was just being made stays its holder's alone.
+- Every version stays in Aulora, and a conflict can still be decided there. Its reminders
+  end.
+- Nothing brings the link back: no `retry`, `resume` or `repick`, and the database refuses
+  it too. Whoever picks the file again gets a new Aulora file with a link of its own.
+- The ledger, the digests, the gaps and the pins stay (RT6). A late upload of the old link
+  that shows up under a new one is an ordinary change from Drive there.
+- What the old link held for a push, a conflict or an inspection is never released, so
+  retention keeps those few versions.
+- If somebody else ended it, the holder and whoever linked the file get a notice. It names
+  the conflicted copy if there is one, since only its holder can still end who sees it.
 
 ## Whose turn it is
 
@@ -377,7 +402,7 @@ state is the worst of the open ones.
 | --- | --- | --- |
 | `active` | Pushes and pulls go on | |
 | `blocked` | No pushes; pulls go on. Both sides changed, a copy's access that is not equal, a revision that may be newer than the pair, an uninspected interval, or an ID contradiction | The first closes when that revision is captured or gone, when it or a later one is imported, or, if it was once head, when a later head is another. An interval closes once an inspection has listed the file and each candidate is captured, imported or named by a gap. A contradiction closes with the next listing |
-| `stopped` | Nothing moves: G8, lost access, the file gone or moved, a disconnected grant, content the log refuses, a version that a restore lost, a changed audience | A person: `review`, `resume`, `reconnect` and `repick`, or `approve_audience` with the audience `status` showed an editor, refused if it has changed since. Each closes its own reasons and no other |
+| `stopped` | Nothing moves: G8, lost access, the file gone or moved, a disconnected grant, content the log refuses, a version that a restore lost, a changed audience, a link that somebody ended | A person: `review`, `resume`, `reconnect` and `repick`, or `approve_audience` with the audience `status` showed an editor, refused if it has changed since. Each closes its own reasons and no other. Nothing closes the end of a link |
 
 A notice is the reason of a paused job. It stays until a later job of the same
 kind has ended or an editor asks for a `retry`, so a pull never silences a push.
@@ -474,6 +499,7 @@ Each test below runs as `<name>::my_drive` and `<name>::shared_drive`.
 | Fixture (g), delivery of notices | `tests/cases_notices.rs` |
 | Review of G8, supplied bytes, accepted loss | `tests/cases_review.rs` |
 | Disconnect, reconnect and re-pick | `tests/cases_connect.rs` |
+| Ending one link, RT6 with a new link | `tests/cases_end.rs` |
 
 ## Invariants
 
@@ -613,8 +639,7 @@ Each takes the side that cannot lose a version or write to Drive on a guess.
   fake counts it as a stale write that the engine has to notice.
 - Linking only imports a picked file as a new Aulora file. Files the app creates,
   and linking an existing Aulora file, need `files.create` or a later decision.
-- Private and workspace links and a manager's approval are not modelled. There is no
-  unlink. A disconnect does not revoke the token at Google: the connection service
+- Private and workspace links and a manager's approval are not modelled. A disconnect does not revoke the token at Google: the connection service
   does that.
 - An author who cannot be matched to a member is only ever replaced by the holder.
   The two never learn of each other.

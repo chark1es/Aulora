@@ -339,6 +339,8 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
              WHERE NOT retired AND state<>'active' AND NOT EXISTS
              (SELECT FROM drive_jobs j WHERE j.session_id=s.id AND j.kind='retire'
               AND j.state<>'done')
+             AND NOT EXISTS (SELECT FROM drive_links l WHERE l.id=s.link_id
+              AND l.ended_at IS NOT NULL)
              ORDER BY id",
         )
         .fetch_all(&self.pool)

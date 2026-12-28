@@ -93,7 +93,13 @@ One leased job for each notice writes down 100 people's devices, wakes those tha
 back of the queue. The row in `wakes` keeps a device from being woken twice.
 
 - **At most once.** A wake is marked as sent just before its request. If the server stops there, or the
-  connection breaks after the request has left, it isn't repeated. A crash can lose up to 25 wakes.
+  connection breaks after the request has left, it isn't repeated. A crash can lose the wakes that are under
+  way, which are 192 at most.
+- **Nobody holds up the others.** Members name the addresses, and one can answer slowly on purpose. A job waits
+  one second for its answers, and the others are written down when they come. One person has at most 8 wakes
+  under way, and 8 rings. Rings have workers and places of their own.
+- **Left alone:** an address in a browser or of UnifiedPush that gives no answer, or one after more than 3
+  seconds, three times in a row, gets nothing for 15 minutes. One quick answer makes up for the slow ones.
 - **Again** only after a certain failure: no connection, or 429, 500, 502 or 503 from the push service. The
   pause doubles from two seconds up to an hour, for at most 12 tries.
 - **Gone** (404 or 410) removes the device. Other refusals drop the wake and are logged as a number.
@@ -132,13 +138,20 @@ gets its usual fields, with a random ID for this wake as `messageId` and `-` as 
 
 Push addresses come from people. They must be public https addresses, and a name that leads into the
 server's network is never connected. They are sealed. Only for UnifiedPush can an operator list hosts that
-may use HTTP and a private address. The relay makes that request, looks the name up, and has the same list.
+may use HTTP and a private address.
+
+**UnifiedPush has no relay.** A relay holds the keys of an app at Apple and Google, and here there are none: the push
+server takes a wake from everybody who knows the address. So the server sends it like one for a browser, with the same
+checks and limits: the name is looked up once and only that address is connected, no redirect is followed, one person
+has at most 8 under way, and an address that is slow or silent is left alone. The phone gets JSON with `serverId`,
+`messageId` (the wake), `kind` (`message`, `call`, `seen` or `ended`) and `channelId`, which is `-`.
 
 | Variable | For |
 | --- | --- |
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Browsers, as in 1.x. The subject is the server's own address by default |
-| `UNIFIEDPUSH_ALLOWED_HOSTS` | `host` or `host:port`, separated by commas. The same value as for the relay. Without a port, only 80 and 443 |
-| `PUSH_RELAY_URL`, `PUSH_RELAY_TOKEN`, `AULORA_SERVER_ID` | Phones, as in 1.x. The relay may be inside of the network |
+| `UNIFIEDPUSH_ENABLED` | On unless it says something else than `1` or `true` |
+| `UNIFIEDPUSH_ALLOWED_HOSTS` | `host` or `host:port`, separated by commas. Without a port, only 80 and 443 |
+| `PUSH_RELAY_URL`, `PUSH_RELAY_TOKEN`, `AULORA_SERVER_ID` | Phones of Apple and Google, as in 1.x. The relay may be inside of the network |
 
 An owner can change the relay and `AULORA_SERVER_ID` in the app, and turn the relay off there. Every batch of
 wakes reads [`administration::environment`](../administration/README.md) again, so a change counts for the

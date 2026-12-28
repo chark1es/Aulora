@@ -109,12 +109,12 @@ jobs:
           # In a process of its own, because it measures that.
           cargo test -p aulora-backend --lib --locked -- --ignored --exact --nocapture \
             operations::backup::tests::the_lists_of_a_backup_take_what_the_guide_says
-      - name: Bundle two stand-ins for the web client
+      - name: Bundle stand-ins for the web client
         working-directory: rust/web
         run: |
           echo '{"parts": [{"name": "stand-in", "version": "1", "license": "MIT", "texts": [0]}], "texts": ["MIT"]}' \
             > "$RUNNER_TEMP/licences.json"
-          for version in first next; do
+          for version in previous first next; do
             for entry in app guest; do
               mkdir -p "$RUNNER_TEMP/bindings/$version/$entry"
               printf '// %s\n' "$version" > "$RUNNER_TEMP/bindings/$version/$entry/app.js"
@@ -247,7 +247,6 @@ jobs:
     # The programs and images of two versions, once for all the jobs below.
     needs: [quick, web]
     runs-on: ubuntu-24.04
-    # The version before builds its web client here too.
     timeout-minutes: 90
     env:
       REGISTRY: 127.0.0.1:5000
@@ -308,11 +307,15 @@ jobs:
       - name: Build the images
         run: |
           rust/pdf-pages/check.sh
-          # The next version has another client: one with next to nothing in it. So the tests
-          # see what becomes of a page that was open during an update.
-          mkdir -p "$RUNNER_TEMP/client/next/srv"
-          cp -R "$RUNNER_TEMP/web/next" "$RUNNER_TEMP/client/next/srv/aulora"
-          mv "$RUNNER_TEMP/client/next/srv/aulora/headers.json" "$RUNNER_TEMP/client/next/srv/headers.json"
+          # Two versions have a client with next to nothing in it. With the next one the tests
+          # see what becomes of a page that was open during an update. The one before is there
+          # for its server, its database and its files, and whatever keeps its real client from
+          # being built says nothing about an update.
+          for client in previous next; do
+            mkdir -p "$RUNNER_TEMP/client/$client/srv"
+            cp -R "$RUNNER_TEMP/web/$client" "$RUNNER_TEMP/client/$client/srv/aulora"
+            mv "$RUNNER_TEMP/client/$client/srv/aulora/headers.json" "$RUNNER_TEMP/client/$client/srv/headers.json"
+          done
           # build <tag> <version> <features> <source> [<client>]
           build() {
             for target in server tools proxy; do
@@ -326,7 +329,7 @@ jobs:
               fi
             done
           }
-          build previous "$PREVIOUS" '' "$SOURCE"
+          build previous "$PREVIOUS" '' "$SOURCE" "$RUNNER_TEMP/client/previous"
           build first "$FROM" '' . "$RUNNER_TEMP/client/first"
           build next "$TO" rehearsal . "$RUNNER_TEMP/client/next"
           # A version whose server never answers.

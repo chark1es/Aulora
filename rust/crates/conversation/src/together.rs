@@ -1652,6 +1652,37 @@ fn a_download_comes_in_parts_and_asks_for_a_new_address() {
 }
 
 #[test]
+fn a_picture_waits_for_a_busy_server_and_not_forever_for_a_broken_one() {
+    let mut app = App::in_c();
+    app.call(|talks, accounts, now| talks.describe(accounts, &id("c"), vec![id("a1")], now));
+    app.answer("attachments.get", &about("/v2/attachments/content/t1"));
+    let load = |app: &mut App| {
+        app.call(|talks, accounts, now| talks.load(accounts, &id("a1"), Variant::Original, now).1);
+    };
+    // Its answer when nobody had a place in time.
+    let busy = json!({"code": "unavailable", "message": "Busy.", "retryAfterMs": 2_000});
+    load(&mut app);
+    for _ in 0..12 {
+        app.fetched(503, busy.to_string().into_bytes());
+        assert!(app.fetches.is_empty(), "not at once");
+        app.pass(8_000);
+        assert_eq!(app.fetches.len(), 1);
+    }
+    app.fetched(206, vec![7; usize::try_from(PART).unwrap()]);
+    assert!(app.parts.remove(0).bytes.is_ok());
+
+    let broken = json!({"code": "unavailable", "message": "Broken."});
+    load(&mut app);
+    for _ in 0..4 {
+        app.fetched(503, broken.to_string().into_bytes());
+        app.pass(8_000);
+    }
+    assert!(app.parts.is_empty());
+    app.fetched(503, broken.to_string().into_bytes());
+    assert!(app.parts.remove(0).bytes.is_err());
+}
+
+#[test]
 fn lost_access_takes_the_files_too_and_hands_the_words_back() {
     let mut app = App::in_c();
     let file = app.add("tiles.png");

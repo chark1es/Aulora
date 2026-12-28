@@ -138,6 +138,7 @@ fn subject(event: &Event) -> Option<Id> {
 pub(super) struct Activity;
 impl Stream for Activity {
     const PREFIX: &'static str = "activity";
+    const BESIDE: bool = true;
 
     async fn authorize(view: &mut View, key: &str) -> Result<()> {
         let (user, now) = (view.caller.user.clone(), view.now);
@@ -154,6 +155,14 @@ impl Stream for Activity {
         let counts = unread::load(view.db(), &user, &[key.to_owned()]).await?;
         let counts = counts.into_iter().next().ok_or_else(Error::not_found)?;
         Ok(serde_json::to_value(counts)?)
+    }
+
+    async fn snapshots(view: &mut View, keys: &[String]) -> Result<Vec<Value>> {
+        let user = view.caller.user.clone();
+        // In the order of the keys.
+        let counts = unread::load(view.db(), &user, keys).await?;
+        let counts = counts.into_iter().map(serde_json::to_value);
+        Ok(counts.collect::<std::result::Result<_, _>>()?)
     }
 
     async fn hydrate(view: &mut View, key: &str, events: &[Event]) -> Result<Vec<Option<Value>>> {

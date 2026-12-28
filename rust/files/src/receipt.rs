@@ -1,7 +1,7 @@
 //! Save receipts: claimed first by a commit, and read by replays.
 
 use crate::{Actor, Command, Error, Files, ObjectStore, newfile::taken, payload::Content, tx};
-use sqlx::PgConnection;
+use sqlx::{AssertSqlSafe, PgConnection};
 
 /// What a command committed. A replay returns the same one.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,11 +55,11 @@ pub(crate) async fn claim(
     payload: &[u8],
     now: i64,
 ) -> Result<Prior, Error> {
-    let stored = sqlx::query_as::<_, Stored>(&format!(
+    let stored = sqlx::query_as::<_, Stored>(AssertSqlSafe(format!(
         "INSERT INTO file_receipts(file_id,save_id,payload,created_at) VALUES ($1,$2,$3,$4)
          ON CONFLICT (file_id,save_id) DO UPDATE SET save_id=excluded.save_id
          RETURNING {STORED}"
-    ))
+    )))
     .bind(command.file())
     .bind(command.save())
     .bind(payload)
@@ -121,9 +121,9 @@ impl<S: ObjectStore> Files<S> {
         command.validate()?;
         let mut db = tx::snapshot(&self.pool).await?;
         self.may_replay(&mut db, actor, command).await?;
-        let stored = sqlx::query_as::<_, Stored>(&format!(
+        let stored = sqlx::query_as::<_, Stored>(AssertSqlSafe(format!(
             "SELECT {STORED} FROM file_receipts WHERE file_id=$1 AND save_id=$2"
-        ))
+        )))
         .bind(command.file())
         .bind(command.save())
         .fetch_optional(&mut *db)

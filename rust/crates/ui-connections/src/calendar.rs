@@ -3,12 +3,14 @@
 
 use aulora_api::{
     Id,
-    calendar::{COPY_NOTICE, Event},
+    calendar::{COPY_NOTICE, Event, LIMITED_NOTICE},
     connections::{Access, Service},
     meetings::Meeting,
 };
 use aulora_client_connections::{
-    calendar::{Change, Entry, Key, Piece, Plan, REMINDERS, Span, View, answer, plan, writable},
+    calendar::{
+        Change, Entry, Key, Piece, Plan, REMINDERS, Span, View, answer, missing, plan, writable,
+    },
     day::{Date, FULL, clock as show_clock, local},
     event::soon,
     words::length,
@@ -384,18 +386,9 @@ impl CalendarView {
             let words = Age::of(list).words(services.is_online(), now, &offset);
             look.status("age", words).flex_1()
         });
-        let missing = list.and_then(|list| list.get()).and_then(|list| {
-            if list.more {
-                Some(
-                    "There is more than fits here. Look at fewer days to see all of it.".to_owned(),
-                )
-            } else {
-                let since = list.since.filter(|since| *since > range.0)?;
-                let day = local(since, &offset).0;
-                let day = day.short(local(now, &offset).0);
-                Some(format!("Events before {day} aren’t read from Google."))
-            }
-        });
+        let missing = list
+            .and_then(|list| list.get())
+            .and_then(|list| missing(list, range, local(now, &offset).0, &offset));
         let odd = list
             .and_then(|list| list.get())
             .is_some_and(|list| list.events.iter().any(|event| event.incomplete));
@@ -961,6 +954,8 @@ impl CalendarView {
                 Some("It only says when someone is busy, which Aulora can’t show yet.")
             } else if on && one.synced_at.is_none() {
                 Some("It is being read from Google for the first time.")
+            } else if on && one.limited {
+                Some(LIMITED_NOTICE)
             } else {
                 None
             };

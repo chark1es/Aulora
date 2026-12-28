@@ -387,7 +387,8 @@ pub(crate) async fn to_remind(db: &mut PgConnection) -> Result<Vec<(i64, String,
     Ok(sqlx::query_as(
         "SELECT d.id, d.link_id, d.remind_at FROM drive_divergences d
            JOIN file_conflicts c ON c.id=d.conflict_id JOIN drive_links l ON l.id=d.link_id
-         WHERE d.closed_at IS NULL AND c.resolved_by IS NULL ORDER BY d.id",
+         WHERE d.closed_at IS NULL AND c.resolved_by IS NULL AND l.ended_at IS NULL
+         ORDER BY d.id",
     )
     .fetch_all(db)
     .await?)

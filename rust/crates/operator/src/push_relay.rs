@@ -3,7 +3,7 @@
 //!
 //! It is the program of 1.9.1. That one sends a wake for UnifiedPush to any address that a
 //! member's app names, also into this network. So here it gets only the keys of Apple and
-//! Google, whose addresses are fixed. The next version checks the address first.
+//! Google, whose addresses are fixed. Phones with UnifiedPush are woken by the server itself.
 use crate::{
     check::has_profile,
     env_file::EnvFile,
@@ -164,7 +164,7 @@ pub fn off(machine: &dyn Machine, folder: &Folder) -> anyhow::Result<()> {
     machine.docker(&remove, None)?;
     machine.docker(&["compose", "up", "-d", "server"], None)?;
     updater.gate()?;
-    machine.say("The push relay is off. Phones get no notifications while they sleep");
+    machine.say("The push relay is off. Phones get no notifications while they sleep, unless they use UnifiedPush");
     Ok(())
 }
 

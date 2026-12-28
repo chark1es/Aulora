@@ -1,9 +1,7 @@
 //! Landlock, seccomp and resource limits, as for the server's document worker in
 //! `rust/backend/src/files/engines/guard.rs`. The two should become one once both are in.
 use super::{Guard, MOST_SECONDS};
-use landlock::{
-    ABI, Access, AccessFs, AccessNet, Ruleset, RulesetAttr, RulesetError, RulesetStatus, Scope,
-};
+use landlock::{ABI, Access, AccessFs, AccessNet, Ruleset, RulesetAttr, RulesetError, Scope};
 use rustix::process::{Resource, Rlimit, setrlimit};
 use std::io;
 
@@ -12,11 +10,14 @@ pub(super) fn close(memory: u64) -> io::Result<Guard> {
     limit(memory)?;
     // Both of the others need it, and set it too.
     let _ = rustix::thread::set_no_new_privs(true);
-    let landlock = landlock();
-    // Last, because Landlock's calls aren't on the list.
+    // How much it holds depends on the kernel: before Linux 6.7 it leaves the whole network open,
+    // and before 7.2 some connections. So it only comes on top.
+    landlock();
+    // Last, because Landlock's calls aren't on the list. This alone keeps every file and every
+    // connection out, or else the process isn't closed.
     let seccomp = filter();
     Ok(Guard {
-        closed: is_closed(&landlock, seccomp),
+        closed: seccomp,
         memory: true,
         ends: seccomp,
     })
@@ -59,13 +60,8 @@ fn limit(memory: u64) -> io::Result<()> {
     Ok(())
 }
 
-/// Whether nothing can be opened any more. The filter alone sees to that. Landlock does only with
-/// all of what is asked for here, which Linux has since 7.2: before, some connections stay open.
-fn is_closed(landlock: &RulesetStatus, seccomp: bool) -> bool {
-    seccomp || *landlock == RulesetStatus::FullyEnforced
-}
-
-fn landlock() -> RulesetStatus {
+/// Goes on without whatever the kernel doesn't have.
+fn landlock() {
     let close = || -> Result<_, RulesetError> {
         Ruleset::default()
             .handle_access(AccessFs::from_all(ABI::V10))?
@@ -74,7 +70,7 @@ fn landlock() -> RulesetStatus {
             .create()?
             .restrict_self()
     };
-    close().map_or(RulesetStatus::NotEnforced, |status| status.ruleset)
+    let _ = close();
 }
 
 /// What PDFium, the allocator and the end of a process need. None of them takes a name of
@@ -147,22 +143,4 @@ fn filter() -> bool {
 #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
 fn filter() -> bool {
     false
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_part_of_landlock_does_not_close_the_process() {
-        use RulesetStatus::{FullyEnforced, NotEnforced, PartiallyEnforced};
-        for (landlock, alone) in [
-            (NotEnforced, false),
-            (PartiallyEnforced, false),
-            (FullyEnforced, true),
-        ] {
-            assert_eq!(is_closed(&landlock, false), alone, "{landlock:?}");
-            assert!(is_closed(&landlock, true), "{landlock:?}");
-        }
-    }
 }

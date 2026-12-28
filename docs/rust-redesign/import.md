@@ -26,7 +26,7 @@ you allow.
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Browsers know the server by that key. With another one everyone's browser notifications end. Verification fails if there is none here. The export doesn't say which it was, so compare it with the old `.env` |
 | `SUMMARY_ALLOWED_HOSTS` | `host:port` of a model in your own network that writes summaries. The report says if it is missing |
 | `PUSH_RELAY_URL`, `PUSH_RELAY_TOKEN`, `AULORA_SERVER_ID` | Wake phones. The switch and address in the old settings don't move |
-| `UNIFIEDPUSH_ALLOWED_HOSTS` | The same list as for the relay, for push servers at home |
+| `UNIFIEDPUSH_ALLOWED_HOSTS`, `UNIFIEDPUSH_ENABLED` | The list that the relay had, for push servers at home. The second one only if it was off |
 | `S3_*` | Where the new server keeps files. The bucket must exist. It needs room for all stored files, and may hold other things |
 | `SEND_RATE_LIMIT`, `SEND_RATE_WINDOW_MS`, `UPLOAD_*`, `BACKUP_HOUR_UTC`, `BACKUP_RETENTION` | Limits and habits that people notice. Without them this server has its own, such as 30 messages in 10 seconds |
 | `AUDIT_LOG_RETENTION_DAYS` | Set `180` if the old server didn't set it. Without it, the log is kept until an owner decides |

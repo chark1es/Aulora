@@ -3,7 +3,7 @@
 
 use crate::{Access, Actor, Error, Host, NewFile, Step, tx};
 use sha2::{Digest, Sha256};
-use sqlx::{PgConnection, PgPool};
+use sqlx::{AssertSqlSafe, PgConnection, PgPool};
 use std::collections::HashSet;
 
 const EPOCH: &str = "floor(extract(epoch FROM expires))::bigint";
@@ -32,11 +32,11 @@ pub async fn migrate(pool: &PgPool) -> Result<(), Error> {
 impl Actor {
     pub async fn authenticate(pool: &PgPool, token: &str) -> Result<Self, Error> {
         let token_hash = Sha256::digest(token).to_vec();
-        let row = sqlx::query_as::<_, (String, i64)>(&format!(
+        let row = sqlx::query_as::<_, (String, i64)>(AssertSqlSafe(format!(
             "SELECT s.member, {EPOCH} FROM sessions s JOIN members m ON m.name=s.member
              WHERE token_hash=$1 AND s.revoked_at IS NULL AND m.revoked_at IS NULL
              AND expires>clock_timestamp()"
-        ))
+        )))
         .bind(&token_hash)
         .fetch_optional(pool)
         .await?;
@@ -67,10 +67,10 @@ pub struct Standalone;
 async fn live(db: &mut PgConnection, actor: &Actor, lock: bool) -> Result<String, Error> {
     let share = if lock { " FOR SHARE" } else { "" };
     if !actor.credential().is_empty() {
-        sqlx::query(&format!(
+        sqlx::query(AssertSqlSafe(format!(
             "SELECT 1 FROM sessions WHERE token_hash=$1 AND member=$2 AND revoked_at IS NULL
              AND expires>clock_timestamp() AND {EPOCH}=$3{share}"
-        ))
+        )))
         .bind(actor.credential())
         .bind(&actor.member)
         .bind(actor.epoch)
@@ -78,9 +78,9 @@ async fn live(db: &mut PgConnection, actor: &Actor, lock: bool) -> Result<String
         .await?
         .ok_or(Error::Denied)?;
     }
-    sqlx::query_scalar(&format!(
+    sqlx::query_scalar(AssertSqlSafe(format!(
         "SELECT workspace FROM members WHERE name=$1 AND revoked_at IS NULL{share}"
-    ))
+    )))
     .bind(&actor.member)
     .fetch_optional(db)
     .await?
@@ -96,10 +96,10 @@ async fn access(
 ) -> Result<Access, Error> {
     let workspace = live(db, actor, lock).await?;
     let share = if lock { " FOR SHARE OF g" } else { "" };
-    let editor = sqlx::query_scalar::<_, bool>(&format!(
+    let editor = sqlx::query_scalar::<_, bool>(AssertSqlSafe(format!(
         "SELECT g.editor FROM file_grants g JOIN files f ON f.id=g.file_id
          WHERE g.file_id=$1 AND g.member=$2 AND f.workspace=$3 AND g.revoked_at IS NULL{share}"
-    ))
+    )))
     .bind(file)
     .bind(&actor.member)
     .bind(&workspace)
@@ -239,5 +239,10 @@ impl Host for Standalone {
         member: &'a str,
     ) -> Step<'a, bool> {
         Box::pin(granted(db, file, member, true))
+    }
+
+    /// A file is in no place here: only its list of people counts.
+    fn agrees<'a>(&'a self, _: &'a mut PgConnection, _: &'a str, _: &'a str) -> Step<'a, bool> {
+        Box::pin(async { Ok(true) })
     }
 }

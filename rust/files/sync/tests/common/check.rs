@@ -20,6 +20,7 @@ pub use dump::dump;
 
 use super::{World, Writer, fake::Write};
 use access::nobody_sees_more;
+use sqlx::AssertSqlSafe;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 type Check = Result<(), String>;
@@ -199,7 +200,7 @@ async fn pairs<T>(world: &World, query: &str) -> HashMap<String, T>
 where
     T: for<'r> sqlx::Decode<'r, sqlx::Postgres> + sqlx::Type<sqlx::Postgres> + Send + Unpin,
 {
-    let rows: Vec<(String, T)> = sqlx::query_as(query)
+    let rows: Vec<(String, T)> = sqlx::query_as(AssertSqlSafe(query))
         .bind(&world.link)
         .fetch_all(&world.base.pool)
         .await

@@ -20,6 +20,11 @@ pub fn token_hash(token: &str) -> Vec<u8> {
 }
 
 impl Caller {
+    /// Under which name it takes places for what costs much memory.
+    pub(crate) fn places(&self) -> String {
+        format!("user:{}", self.user)
+    }
+
     pub async fn authenticate(db: &mut PgConnection, token: &str, now: i64) -> Result<Self> {
         let caller = Self::find(db, token_hash(token), now, false).await?;
         caller.touch(db, now).await?;

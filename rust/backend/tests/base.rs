@@ -4,11 +4,17 @@ mod support;
 use aulora_api::{Call, Client, Code, Command, EPOCH_MS, Id, Query, Server};
 use aulora_backend::{
     Answer, Ctx, Error, Event, Handle, Job, Lane, Module, Result, Run, SETTLE, Stream, View, check,
-    execute, limit, query, run_next, spawn_workers,
+    execute, limit, query, run_next, spawn_workers, start,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::time::{Duration, Instant};
+use sqlx::postgres::PgPoolOptions;
+use std::{
+    future::poll_fn,
+    sync::atomic::{AtomicUsize, Ordering},
+    task::Poll,
+    time::{Duration, Instant},
+};
 use support::{Fixture, Socket, call, server};
 
 const TABLES: &str = "
@@ -912,6 +918,119 @@ async fn a_long_absence_in_one_stream_holds_up_nothing_else() {
     server.close().await;
 }
 
+/// How often [`Counts`] was asked, for however many lists.
+static ASKED: AtomicUsize = AtomicUsize::new(0);
+
+/// How many items a list has. Nobody looks at it by itself.
+struct Counts;
+impl Stream for Counts {
+    const PREFIX: &'static str = "count";
+    const BESIDE: bool = true;
+    async fn authorize(view: &mut View, key: &str) -> Result<()> {
+        List::authorize(view, key).await
+    }
+    async fn allowed(view: &mut View, keys: &[String]) -> Result<Vec<bool>> {
+        ASKED.fetch_add(1, Ordering::SeqCst);
+        let user = view.caller.user.clone();
+        let lists: Vec<String> = sqlx::query_scalar("SELECT list FROM readers WHERE user_id = $1")
+            .bind(user.as_str())
+            .fetch_all(view.db())
+            .await?;
+        Ok(keys.iter().map(|key| lists.contains(key)).collect())
+    }
+    async fn snapshot(_: &mut View, _: &str) -> Result<Value> {
+        panic!("they are read together")
+    }
+    async fn snapshots(view: &mut View, keys: &[String]) -> Result<Vec<Value>> {
+        ASKED.fetch_add(1, Ordering::SeqCst);
+        let counts: Vec<i64> = sqlx::query_scalar(
+            "SELECT (SELECT count(*) FROM items WHERE list = w.key)
+             FROM unnest($1::text[]) WITH ORDINALITY AS w(key, place) ORDER BY w.place",
+        )
+        .bind(keys)
+        .fetch_all(view.db())
+        .await?;
+        Ok(counts.into_iter().map(Value::from).collect())
+    }
+}
+
+fn follow(stream: &str, cursor: Option<i64>) -> Client {
+    Client::Subscribe {
+        stream: stream.into(),
+        cursor,
+    }
+}
+
+/// A device asks for everything when it connects, in the order of the names.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_arrives_together_is_opened_together_and_the_screen_comes_first() {
+    let Some(server) = server(vec![feature().stream::<Counts>()]).await else {
+        return;
+    };
+    for list in ["a", "b", "c"] {
+        allow(&server, list, "mira").await;
+    }
+    let (mira, token) = server.sign_in("mira").await;
+    let wanted = call("one", server.now(), &add(&["a", "b", "b"], "one"));
+    execute(&server.state, &mira, &wanted).await.unwrap();
+    let mut socket = server.connect(&token).await;
+    let asked = ASKED.load(Ordering::SeqCst);
+    socket
+        .send_all(&[
+            follow("count:a", None),
+            follow("count:b", None),
+            follow("count:hidden", None),
+            follow("count:c", Some(0)),
+            follow("list:a", None),
+            follow("list:b", Some(1)),
+            Client::Ping,
+        ])
+        .await;
+    let mut found = Vec::new();
+    loop {
+        found.push(match socket.next().await.unwrap() {
+            Server::Snapshot { stream, data, .. } => format!("{stream} is {data}"),
+            Server::Event { stream, seq, .. } => format!("{stream} has {seq}"),
+            Server::Ready { stream, cursor } => format!("{stream} is ready at {cursor}"),
+            Server::Closed { stream, error } => format!("{stream}: {:?}", error.code),
+            Server::Pong => break,
+            other => panic!("{other:?}"),
+        });
+    }
+    let expected = [
+        r#"list:a is ["one"]"#,
+        "list:a is ready at 1",
+        "list:b has 2",
+        "list:b is ready at 2",
+        "count:a is 1",
+        "count:a is ready at 0",
+        "count:b is 2",
+        "count:b is ready at 0",
+        "count:hidden: NotFound",
+        // This device had everything already.
+        "count:c is ready at 0",
+    ];
+    assert_eq!(found, expected);
+    // Once for who may see them, and once for what they are.
+    assert_eq!(ASKED.load(Ordering::SeqCst) - asked, 2);
+
+    // Whoever asks twice hears it twice, and afterwards each change once.
+    let again = [follow("list:c", None), follow("list:c", None)];
+    socket.send_all(&again).await;
+    for _ in 0..2 {
+        assert!(matches!(socket.next().await, Some(Server::Snapshot { .. })));
+        assert!(matches!(socket.next().await, Some(Server::Ready { .. })));
+    }
+    let more = call("two", server.now(), &add(&["c"], "two"));
+    execute(&server.state, &mira, &more).await.unwrap();
+    assert!(matches!(
+        socket.next().await,
+        Some(Server::Event { seq: 1, .. })
+    ));
+    assert!(socket.quiet(Duration::from_millis(300)).await);
+    server.close().await;
+}
+
 /// A question that takes its time.
 #[derive(Serialize, Deserialize)]
 struct Ponder {
@@ -1055,5 +1174,96 @@ async fn a_check_of_everything_finds_what_was_missed_and_what_is_over() {
     };
     assert_eq!(stream, "list:c");
     assert!(theo.quiet(Duration::from_millis(500)).await);
+    server.close().await;
+}
+
+/// Gives up on this at the moment when it waits for the `times`th time, as when a connection
+/// closes or a timeout passes. Nothing if it was done before that.
+async fn broken_off<F: Future>(future: F, times: usize) -> Option<F::Output> {
+    let mut future = Box::pin(future);
+    let mut waited = 0;
+    poll_fn(move |cx| match future.as_mut().poll(cx) {
+        Poll::Ready(output) => Poll::Ready(Some(output)),
+        Poll::Pending => {
+            waited += 1;
+            if waited < times {
+                Poll::Pending
+            } else {
+                Poll::Ready(None)
+            }
+        }
+    })
+    .await
+}
+
+/// A person can close a page at any moment. The next one gets the same connection, and what
+/// they write would be in a transaction that nobody commits.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_breaks_off_leaves_no_transaction_to_the_next_one() {
+    const NAME: &str = "broken off";
+    let Some(server) = server(vec![feature()]).await else {
+        return;
+    };
+    allow(&server, "a", "mira").await;
+    let (mira, _) = server.sign_in("mira").await;
+    // The same server with few connections. One of them listens, so two are for requests.
+    let options = sqlx::postgres::PgConnectOptions::clone(&server.state.pool().connect_options());
+    let pool = PgPoolOptions::new()
+        .max_connections(3)
+        .connect_with(options.application_name(NAME))
+        .await
+        .unwrap();
+    let settings = server.state.settings().clone();
+    let (_, state) = start(pool, settings, vec![feature()]).await.unwrap();
+    let pool = state.pool();
+
+    let mut saved = 0;
+    for what in ["begin", "query", "command"] {
+        for times in 1.. {
+            assert!(times < 1_000, "{what} never ends");
+            let done = match what {
+                "begin" => broken_off(pool.begin(), times).await.is_some(),
+                "query" => {
+                    let count = query(&state, &mira, CountItems::NAME, json!({}));
+                    broken_off(count, times).await.is_some()
+                }
+                _ => {
+                    let op = format!("op-{times}");
+                    let command = call(&op, server.now(), &add(&["a"], "hello"));
+                    let run = execute(&state, &mira, &command);
+                    broken_off(run, times).await.is_some()
+                }
+            };
+            // Both of them, whichever had the request.
+            let mut both = [pool.acquire().await.unwrap(), pool.acquire().await.unwrap()];
+            for db in &mut both {
+                sqlx::query("INSERT INTO runs VALUES ($1, 1)")
+                    .bind(format!("kept-{saved}"))
+                    .execute(&mut **db)
+                    .await
+                    .unwrap();
+                saved += 1;
+            }
+            // Seen from a connection of the other server.
+            let (open, there): (i64, i64) = sqlx::query_as(
+                "SELECT (SELECT count(*) FROM pg_stat_activity WHERE application_name = $1
+                        AND datname = current_database() AND state LIKE 'idle in transaction%'),
+                    (SELECT count(*) FROM runs)",
+            )
+            .bind(NAME)
+            .fetch_one(server.state.pool())
+            .await
+            .unwrap();
+            assert_eq!(
+                (open, there),
+                (0, saved),
+                "open transactions and saved rows, after {what} was broken off at wait {times}"
+            );
+            if done {
+                break;
+            }
+        }
+    }
+    pool.close().await;
     server.close().await;
 }

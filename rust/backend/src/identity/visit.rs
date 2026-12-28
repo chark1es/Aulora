@@ -12,7 +12,7 @@
 use super::{
     Client, MINUTE_MS, Private,
     accounts::{self, Identity, Resolved},
-    digest, hex, limited,
+    digest, hex, limited, limited_from,
     oidc::Problem,
     proof::{self, Purpose},
     providers::{self, Trip},
@@ -161,7 +161,7 @@ pub(super) async fn start(
         ));
     };
     let fail = |error| Ok(send_back(&state, back, tx, ("error", error)));
-    let one = limited(&state, &format!("visit:{}", address.as_str()), 30, 30).await;
+    let one = limited_from(&state, "visit", &address, 30, 30).await;
     if one.is_err() || limited(&state, "visit", 600, 600).await.is_err() {
         return fail("rate_limited");
     }
@@ -281,8 +281,10 @@ async fn come_back(
 ) -> Result<Response> {
     let get = |name: &str| params.get(name).map(String::as_str);
     let lost = |error| Ok(send_back(state, Return::Web, None, ("error", error)));
-    let key = format!("callback:{}", address.as_str());
-    if limited(state, &key, 60, 60).await.is_err() {
+    if limited_from(state, "callback", address, 60, 60)
+        .await
+        .is_err()
+    {
         return lost("rate_limited");
     }
     let Some(visit) = get("state") else {

@@ -6,7 +6,7 @@ use aulora_backend::{
     modules, new_id, start, token_hash,
 };
 use serde_json::Value;
-use sqlx::{PgPool, postgres::PgPoolOptions};
+use sqlx::{AssertSqlSafe, PgPool, postgres::PgPoolOptions};
 use std::{
     collections::BTreeMap,
     net::SocketAddr,
@@ -86,7 +86,7 @@ impl World {
         let admin = PgPool::connect(&url).await.unwrap();
         let database = format!("test_import_{:032x}", rand::random::<u128>());
         // Only the generated hexadecimal name goes into the statement.
-        sqlx::query(&format!("CREATE DATABASE {database}"))
+        sqlx::query(AssertSqlSafe(format!("CREATE DATABASE {database}")))
             .execute(&admin)
             .await
             .unwrap();
@@ -171,10 +171,13 @@ impl World {
     }
 
     pub async fn sql(&self, sql: &str) {
-        sqlx::raw_sql(sql).execute(&self.pool).await.unwrap();
+        sqlx::raw_sql(AssertSqlSafe(sql))
+            .execute(&self.pool)
+            .await
+            .unwrap();
     }
     pub async fn count(&self, sql: &str) -> i64 {
-        sqlx::query_scalar(&format!("SELECT count(*) FROM {sql}"))
+        sqlx::query_scalar(AssertSqlSafe(format!("SELECT count(*) FROM {sql}")))
             .fetch_one(&self.pool)
             .await
             .unwrap()
@@ -218,10 +221,10 @@ impl World {
                 "devices" => "- 'address'",
                 _ => "",
             };
-            let rows: Value = sqlx::query_scalar(&format!(
+            let rows: Value = sqlx::query_scalar(AssertSqlSafe(format!(
                 "SELECT coalesce(jsonb_agg(item ORDER BY item::text), '[]')
                  FROM (SELECT to_jsonb(t) {random} AS item FROM {table} t) items"
-            ))
+            )))
             .fetch_one(&self.pool)
             .await
             .unwrap();
@@ -247,10 +250,13 @@ impl World {
         // Missing if the test never wrote an export.
         drop(std::fs::remove_dir_all(&self.directory));
         self.pool.close().await;
-        sqlx::query(&format!("DROP DATABASE {} WITH (FORCE)", self.database))
-            .execute(&self.admin)
-            .await
-            .unwrap();
+        sqlx::query(AssertSqlSafe(format!(
+            "DROP DATABASE {} WITH (FORCE)",
+            self.database
+        )))
+        .execute(&self.admin)
+        .await
+        .unwrap();
     }
 }
 

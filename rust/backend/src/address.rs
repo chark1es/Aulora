@@ -136,22 +136,42 @@ impl Proxies {
     }
 }
 
-/// Where a request comes from, as a key for [`crate::limit::take`]. One IPv6
-/// customer usually has a whole /64, so that counts as one.
+/// The networks around an IPv6 address, and how many times as much as one place each
+/// of them may do. A place has a /64. But whoever asks a provider gets a /56 or a /48,
+/// and those are 256 and 65,536 places. The /56 has less than the /48, so that one
+/// customer can't use up what the neighbours share.
+const NETWORKS: [(u32, u32); 3] = [(64, 1), (56, 2), (48, 4)];
+
+/// Where a request comes from, for [`crate::limit::take_from`] and the places in `seats`.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Address(String);
+pub struct Address(Vec<(String, u32)>);
 
 impl Address {
-    fn new(ip: IpAddr) -> Self {
+    pub(crate) fn new(ip: IpAddr) -> Self {
         Self(match ip.to_canonical() {
-            IpAddr::V4(ip) => ip.to_string(),
-            IpAddr::V6(ip) => {
-                format!("{}/64", Ipv6Addr::from_bits(ip.to_bits() >> 64 << 64))
-            }
+            IpAddr::V4(ip) => vec![(ip.to_string(), 1)],
+            IpAddr::V6(ip) => NETWORKS
+                .into_iter()
+                .map(|(length, times)| {
+                    let rest = 128 - length;
+                    let network = Ipv6Addr::from_bits(ip.to_bits() >> rest << rest);
+                    (format!("{network}/{length}"), times)
+                })
+                .collect(),
         })
     }
+
+    /// The nearest network alone. A limit needs all of [`Self::networks`].
     pub fn as_str(&self) -> &str {
-        &self.0
+        &self.0[0].0
+    }
+
+    /// Every network that this address counts for, from the nearest to the widest, and
+    /// how many times the limit of one place it has.
+    pub(crate) fn networks(&self) -> impl Iterator<Item = (&str, u32)> {
+        self.0
+            .iter()
+            .map(|(network, times)| (network.as_str(), *times))
     }
 }
 
@@ -166,7 +186,7 @@ impl FromRequestParts<State> for Address {
                 let proxies = &state.settings().proxies;
                 Self::new(proxies.client(peer.ip(), &parts.headers))
             }
-            None => Self("unknown".into()),
+            None => Self(vec![("unknown".into(), 1)]),
         })
     }
 }
@@ -181,7 +201,8 @@ mod tests {
             headers.append("x-forwarded-for", value.parse().unwrap());
         }
         let proxies = Proxies::parse(proxies).unwrap();
-        Address::new(proxies.client(peer.parse().unwrap(), &headers)).0
+        let address = Address::new(proxies.client(peer.parse().unwrap(), &headers));
+        address.as_str().to_owned()
     }
 
     #[test]
@@ -213,6 +234,41 @@ mod tests {
         assert_eq!(mapped, "9.9.9.9");
         assert_eq!(client("fd00::/8", "fd00::1", &["9.9.9.9"]), "9.9.9.9");
         assert_eq!(client("fd00::/8", "fe00::1", &["9.9.9.9"]), "fe00::/64");
+    }
+
+    #[test]
+    fn many_places_of_one_network_count_together() {
+        let networks = |ip: &str| {
+            let address = Address::new(ip.parse().unwrap());
+            let all = address
+                .networks()
+                .map(|(network, times)| (network.to_owned(), times));
+            all.collect::<Vec<_>>()
+        };
+        let one = networks("2001:db8:1:203::4");
+        let expected = [
+            ("2001:db8:1:203::/64", 1),
+            ("2001:db8:1:200::/56", 2),
+            ("2001:db8:1::/48", 4),
+        ];
+        assert_eq!(
+            one,
+            expected.map(|(network, times)| (network.to_owned(), times))
+        );
+        // Another place, another customer, and another network altogether.
+        let shared = |ip: &str| {
+            networks(ip)
+                .iter()
+                .filter(|network| one.contains(network))
+                .count()
+        };
+        assert_eq!(shared("2001:db8:1:203:ffff::1"), 3);
+        assert_eq!(shared("2001:db8:1:2ff::1"), 2);
+        assert_eq!(shared("2001:db8:1:300::1"), 1);
+        assert_eq!(shared("2001:db8:2:203::4"), 0);
+        // An IPv4 address is one, however it is written.
+        assert_eq!(networks("9.9.9.9"), [("9.9.9.9".to_owned(), 1)]);
+        assert_eq!(networks("::ffff:9.9.9.9"), networks("9.9.9.9"));
     }
 
     #[test]

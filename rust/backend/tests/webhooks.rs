@@ -4,6 +4,7 @@ mod support;
 use aulora_api::{Code, Command, Id, Query, access::*, chat::*, webhooks::*};
 use aulora_backend::{Result, execute, modules, query};
 use serde_json::{Value, json};
+use sqlx::AssertSqlSafe;
 use support::{Fixture, ORIGIN, call, server_with};
 
 fn id(name: &str) -> Id {
@@ -22,14 +23,14 @@ fn secret() -> String {
 }
 
 async fn sql(server: &Fixture, text: &str) {
-    sqlx::raw_sql(text)
+    sqlx::raw_sql(AssertSqlSafe(text))
         .execute(server.state.pool())
         .await
         .unwrap();
 }
 
 async fn count(server: &Fixture, text: &str) -> i64 {
-    sqlx::query_scalar(text)
+    sqlx::query_scalar(AssertSqlSafe(text))
         .fetch_one(server.state.pool())
         .await
         .unwrap()

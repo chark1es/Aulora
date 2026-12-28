@@ -43,6 +43,7 @@ pub use retention::{Expired, Hold, hold_in, lock_file, release_in};
 pub use s3::S3;
 pub use stage::{
     Capture, Choice, Command, Create, Fork, Import, Member, Resolve, Save, Side, Staged,
+    fitting_name,
 };
 #[cfg(feature = "standalone")]
 pub use standalone::{Standalone, migrate, revoke_grant};
