@@ -1,41 +1,97 @@
 //! What can be done with one message, in one dialog. It works the same with a
-//! mouse, a keyboard and a finger.
-use crate::room::Room;
+//! mouse, a keyboard and a finger. The menu of a right click offers the same.
+use crate::{
+    dialogs::{Late, late},
+    line::Line,
+    room::Room,
+};
 use aulora_api::{
     Id,
     chat::{Delete, Edit, Message, Pin, React},
 };
-use aulora_client_chat::text;
+use aulora_client_chat::{Rights, text};
 use aulora_web_identity::{act, run};
 use aulora_web_shell::Route;
-use aulora_web_ui::{Confirm, Dialog, Show, TextArea, TextField, once_drawn};
-use aulora_web_workspace::copy;
-use leptos::{prelude::*, task::spawn_local};
+use aulora_web_ui::{
+    Confirm, Dialog, For, Icon, IconButton, Menu, MenuItem, Show, TextArea, icons, once_drawn,
+};
+use aulora_web_workspace::{EmojiPicker, copy, emojis, workspace};
+use leptos::{ev::MouseEvent, html::Textarea, prelude::*, task::spawn_local};
 
-const EMOJIS: [&str; 24] = [
-    "👍", "❤️", "😂", "🎉", "😮", "😢", "🙏", "👀", "✅", "❌", "🔥", "👏", "🚀", "🤔", "💯", "😄",
-    "😍", "😅", "🙌", "💡", "⚠️", "👋", "🤝", "☕",
-];
+/// How many emojis are offered before the picker.
+const QUICK: usize = 8;
 
-/// The dialogs of one view. A copy refers to the same ones.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Action {
+    Reply,
+    OpenThread,
+    Edit,
+    Pin,
+    Unpin,
+    CopyText,
+    CopyLink,
+    Delete,
+}
+
+impl Action {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Reply => "Reply",
+            Self::OpenThread => "Open thread",
+            Self::Edit => "Edit",
+            Self::Pin => "Pin",
+            Self::Unpin => "Unpin",
+            Self::CopyText => "Copy text",
+            Self::CopyLink => "Copy link",
+            Self::Delete => "Delete",
+        }
+    }
+
+    fn icon(self) -> Icon {
+        match self {
+            Self::Reply => icons::REPLY,
+            Self::OpenThread => icons::COMMENT,
+            Self::Edit => icons::EDIT,
+            Self::Pin | Self::Unpin => icons::PIN,
+            Self::CopyText => icons::COPY,
+            Self::CopyLink => icons::LINK,
+            Self::Delete => icons::TRASH,
+        }
+    }
+}
+
+/// The dialogs and the menu of one view. A copy refers to the same ones.
 #[derive(Clone, Copy)]
 pub struct Actions {
+    room: Room,
+    in_thread: bool,
     message: RwSignal<Option<Message>>,
     choosing: RwSignal<bool>,
     editing: RwSignal<bool>,
+    edited: RwSignal<String>,
+    problem: RwSignal<Option<String>>,
     deleting: RwSignal<bool>,
+    menu: Menu,
     /// The message that the next one replies to.
     pub quoting: RwSignal<Option<Message>>,
+    /// Where someone writes. A reply takes the focus there.
+    pub writing: NodeRef<Textarea>,
 }
 
 impl Actions {
-    pub fn new() -> Self {
+    pub fn new(room: Room, in_thread: bool) -> Self {
         Self {
+            room,
+            in_thread,
             message: RwSignal::new(None),
             choosing: RwSignal::new(false),
             editing: RwSignal::new(false),
+            edited: RwSignal::new(String::new()),
+            problem: RwSignal::new(None),
             deleting: RwSignal::new(false),
+            menu: Menu::default(),
             quoting: RwSignal::new(None),
+            writing: NodeRef::new(),
         }
     }
 
@@ -44,34 +100,137 @@ impl Actions {
         self.choosing.set(true);
     }
 
+    /// For the `contextmenu` event of a timeline.
+    pub fn asked(&self, line: Line, event: &MouseEvent) {
+        let Some((number, row)) = line.rows.asked(event) else {
+            return;
+        };
+        let message = line.message(number);
+        let Some(message) = message.filter(|m| m.deleted_at.is_none()) else {
+            return;
+        };
+        let actions = *self;
+        let name = workspace().name(&message.author);
+        self.message.set(Some(message));
+        let mut items = vec![];
+        if untrack(|| self.may(|rights, message| rights.react(message).is_ok())) {
+            let react = move || actions.choosing.set(true);
+            items.push(MenuItem::new("Add a reaction", react).icon(icons::ADD_REACTION));
+        }
+        items.extend(untrack(|| self.offered()).into_iter().map(|action| {
+            MenuItem::new(action.name(), move || actions.choose(action))
+                .icon(action.icon())
+                .danger(action == Action::Delete)
+        }));
+        let label = format!("Actions for the message by {name}");
+        self.menu.open(event, &row, label, items);
+    }
+
     fn id(&self) -> Option<Id> {
         self.message
             .with_untracked(|m| m.as_ref().map(|m| m.id.clone()))
     }
+
+    /// Asks the shared rules about the message.
+    fn may(&self, ask: fn(Rights<'_>, &Message) -> bool) -> bool {
+        self.message.with(|m| {
+            let m = m.as_ref()?;
+            self.room.rights(|rights| ask(rights, m))
+        }) == Some(true)
+    }
+
+    fn offered(&self) -> Vec<Action> {
+        let threads = !self.in_thread
+            && self.may(|r, m| m.system.is_none() && (m.replies.is_some() || r.reply(m).is_ok()));
+        let (pinned, words) = self.message.with(|m| {
+            let m = m.as_ref();
+            let words = m.and_then(|m| m.body.as_ref());
+            let pinned = m.is_some_and(|m| m.pinned_at.is_some());
+            (pinned, words.is_some_and(|words| !words.is_empty()))
+        });
+        let pin = if pinned { Action::Unpin } else { Action::Pin };
+        [
+            (Action::Reply, self.may(|r, _| r.send().is_ok())),
+            (Action::OpenThread, threads),
+            (Action::Edit, self.may(|r, m| r.edit(m).is_ok())),
+            (pin, self.may(|r, m| r.pin(m).is_ok())),
+            (Action::CopyText, words),
+            (Action::CopyLink, true),
+            (Action::Delete, self.may(|r, m| r.delete(m).is_ok())),
+        ]
+        .into_iter()
+        .filter_map(|(action, offered)| offered.then_some(action))
+        .collect()
+    }
+
+    fn choose(&self, action: Action) {
+        self.choosing.set(false);
+        let Some(message) = self.message.get_untracked() else {
+            return;
+        };
+        let (room, shell) = (self.room, self.room.shell);
+        match action {
+            Action::Reply => {
+                self.quoting.set(Some(message));
+                let writing = self.writing;
+                // Closing the dialog gives the focus back first.
+                once_drawn(move || {
+                    if let Some(area) = writing.try_get_untracked().flatten() {
+                        let _ = area.focus();
+                    }
+                });
+            }
+            Action::OpenThread => room.open_thread(message.id),
+            Action::Edit => {
+                self.edited.set(message.body.unwrap_or_default());
+                self.problem.set(None);
+                self.editing.set(true);
+            }
+            Action::Pin | Action::Unpin => {
+                let pinned = action == Action::Pin;
+                let message = message.id;
+                run(shell, Pin { message, pinned }, |()| {});
+            }
+            Action::CopyText => copy(shell, message.body.unwrap_or_default()),
+            Action::CopyLink => {
+                let route = Route::Message {
+                    channel: room.id(),
+                    message: message.id,
+                };
+                if let Ok(origin) = window().location().origin() {
+                    copy(shell, format!("{origin}{route}"));
+                }
+            }
+            Action::Delete => self.deleting.set(true),
+        }
+    }
 }
 
-/// `after_quote` moves the focus to the composer.
+/// The menu is here at once, and the dialogs come with the first one that is opened.
 #[component]
-pub fn ActionDialogs(
-    room: Room,
-    actions: Actions,
-    in_thread: bool,
-    after_quote: Callback<()>,
-) -> impl IntoView {
+pub fn ActionDialogs(actions: Actions) -> impl IntoView {
+    let opens = vec![actions.choosing, actions.editing, actions.deleting];
+    let dialogs = late(actions.room.shell, opens, Late::Message(Box::new(actions)));
+    view! {
+        {actions.menu.draw()}
+        {dialogs}
+    }
+}
+
+/// Only for the part: see `dialogs.rs`.
+#[component]
+pub(crate) fn MessageDialogs(actions: Actions) -> impl IntoView {
     let Actions {
+        room,
         message,
         choosing,
         editing,
+        edited,
+        problem,
         deleting,
-        quoting,
+        ..
     } = actions;
     let shell = room.shell;
-    let may = move |ask: fn(aulora_client_chat::Rights<'_>, &Message) -> bool| {
-        message.with(|m| {
-            let m = m.as_ref()?;
-            room.rights(|rights| ask(rights, m))
-        }) == Some(true)
-    };
     let react = move |emoji: String| {
         if let Some(message) = actions.id() {
             choosing.set(false);
@@ -79,23 +238,40 @@ pub fn ActionDialogs(
             run(shell, React { message, emoji, on }, |()| {});
         }
     };
-    let other = RwSignal::new(String::new());
-    let words = move || message.with(|m| m.as_ref().and_then(|m| m.body.clone()));
-    let is_pinned = move || message.with(|m| m.as_ref().is_some_and(|m| m.pinned_at.is_some()));
-    let link = move || {
-        let message = actions.id()?;
-        let channel = room.id();
-        let route = Route::Message { channel, message };
-        let origin = window().location().origin().ok()?;
-        Some(format!("{origin}{route}"))
+    let picking = RwSignal::new(false);
+    // Read each time the dialog opens.
+    let quick = move || {
+        let recent = emojis().recent();
+        let button = |(emoji, name): (&str, &str)| {
+            let (emoji, name) = (emoji.to_owned(), name.to_owned());
+            let text = emoji.clone();
+            view! {
+                <button
+                    class="emoji"
+                    type="button"
+                    data-tip=name.clone()
+                    aria-label=name
+                    on:click=move |_| {
+                        emojis().used(&emoji);
+                        react(emoji.clone());
+                    }
+                >
+                    {text}
+                </button>
+            }
+        };
+        recent.quick(QUICK).into_iter().map(button).collect_view()
     };
-    let edited = RwSignal::new(String::new());
-    let problem = RwSignal::new(None::<String>);
+    let words = move || message.with(|m| m.as_ref().and_then(|m| m.body.clone()));
     let save = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
-        let Some(message) = actions.id() else { return };
+        let Some(id) = actions.id() else { return };
         let body = edited.with_untracked(|text| text::trimmed(text).to_owned());
+        let has_files = message
+            .with_untracked(|own| own.as_ref().is_some_and(|own| !own.attachments.is_empty()));
         match text::check(&body) {
+            // Files need no words.
+            Err(text::Unsendable::Empty) if has_files => problem.set(None),
             Err(text::Unsendable::Empty) => {
                 problem.set(Some("Write something, or delete the message.".into()));
                 return;
@@ -107,7 +283,7 @@ pub fn ActionDialogs(
             Ok(()) => problem.set(None),
         }
         spawn_local(async move {
-            if act(shell, &Edit { message, body }).await.is_some() {
+            if act(shell, &Edit { message: id, body }).await.is_some() {
                 editing.try_set(false);
             }
         });
@@ -119,137 +295,34 @@ pub fn ActionDialogs(
     shell.protect(unsaved);
     view! {
         <Dialog open=choosing title="Message">
-            <Show when=move || may(|r, m| r.react(m).is_ok())>
+            <Show when=move || actions.may(|r, m| r.react(m).is_ok())>
                 <div class="emojis" role="group" aria-label="Add a reaction">
-                    {EMOJIS
-                        .map(|emoji| {
-                            view! {
-                                <button
-                                    class="emoji"
-                                    type="button"
-                                    on:click=move |_| react(emoji.to_owned())
-                                >
-                                    {emoji}
-                                </button>
-                            }
+                    {quick}
+                    <IconButton
+                        icon=icons::ADD_REACTION
+                        label="Another emoji"
+                        on_click=Callback::new(move |()| {
+                            choosing.set(false);
+                            picking.set(true);
                         })
-                        .collect_view()}
+                        dialog=true
+                    />
                 </div>
-                <form
-                    class="inline"
-                    on:submit=move |event| {
-                        event.prevent_default();
-                        react(other.get_untracked().trim().to_owned());
-                        other.set(String::new());
-                    }
-                >
-                    <TextField label="Another emoji" value=other />
-                    <button class="button" type="submit">
-                        "React"
-                    </button>
-                </form>
             </Show>
             <div class="stack">
-                <Show when=move || room.rights(|r| r.send().is_ok()) == Some(true)>
+                <For each=move || actions.offered() key=|action| *action let(action)>
                     <button
                         class="button"
+                        class:danger=action == Action::Delete
                         type="button"
-                        on:click=move |_| {
-                            quoting.set(message.get_untracked());
-                            choosing.set(false);
-                            // Closing the dialog gives the focus back first.
-                            once_drawn(move || {
-                                after_quote.try_run(());
-                            });
-                        }
+                        on:click=move |_| actions.choose(action)
                     >
-                        "Reply"
+                        {action.name()}
                     </button>
-                </Show>
-                <Show when=move || {
-                    !in_thread
-                        && may(|r, m| m.system.is_none() && (m.replies.is_some() || r.reply(m).is_ok()))
-                }>
-                    <button
-                        class="button"
-                        type="button"
-                        on:click=move |_| {
-                            choosing.set(false);
-                            if let Some(root) = actions.id() {
-                                room.open_thread(root);
-                            }
-                        }
-                    >
-                        "Open thread"
-                    </button>
-                </Show>
-                <Show when=move || may(|r, m| r.edit(m).is_ok())>
-                    <button
-                        class="button"
-                        type="button"
-                        on:click=move |_| {
-                            edited.set(words().unwrap_or_default());
-                            problem.set(None);
-                            choosing.set(false);
-                            editing.set(true);
-                        }
-                    >
-                        "Edit"
-                    </button>
-                </Show>
-                <Show when=move || may(|r, m| r.pin(m).is_ok())>
-                    <button
-                        class="button"
-                        type="button"
-                        on:click=move |_| {
-                            if let Some(message) = actions.id() {
-                                let pinned = !is_pinned();
-                                choosing.set(false);
-                                run(shell, Pin { message, pinned }, |()| {});
-                            }
-                        }
-                    >
-                        {move || if is_pinned() { "Unpin" } else { "Pin" }}
-                    </button>
-                </Show>
-                <Show when=move || words().is_some_and(|w| !w.is_empty())>
-                    <button
-                        class="button"
-                        type="button"
-                        on:click=move |_| {
-                            choosing.set(false);
-                            copy(shell, words().unwrap_or_default());
-                        }
-                    >
-                        "Copy text"
-                    </button>
-                </Show>
-                <button
-                    class="button"
-                    type="button"
-                    on:click=move |_| {
-                        choosing.set(false);
-                        if let Some(link) = link() {
-                            copy(shell, link);
-                        }
-                    }
-                >
-                    "Copy link"
-                </button>
-                <Show when=move || may(|r, m| r.delete(m).is_ok())>
-                    <button
-                        class="button danger"
-                        type="button"
-                        on:click=move |_| {
-                            choosing.set(false);
-                            deleting.set(true);
-                        }
-                    >
-                        "Delete"
-                    </button>
-                </Show>
+                </For>
             </div>
         </Dialog>
+        <EmojiPicker open=picking on_choose=Callback::new(react) />
         <Dialog open=editing title="Edit message">
             <form on:submit=save>
                 <TextArea label="Text" value=edited />

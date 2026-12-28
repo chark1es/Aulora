@@ -252,6 +252,24 @@ The owner made this decision on 16 December 2026.
 - (DeepSeek) `build.json` has no schema version, so older manifests get a generic “differs” error. Verification still rejects them and binds each manifest to its revision.
 - (Astra) (Opus) A writer racing the pre-launch hash check and execution would have to guess a fresh path inside a private `0700` directory. Such interference falls outside the honest-operator model.
 
+## Post-quantum key exchange for all connections
+
+Before 2.0, if it is small. Nobody has sized it up yet.
+
+Someone can record a connection today and read it once there is a large enough quantum computer.
+`rustls` has a key exchange against that, but not with `ring`, the provider of every connection
+in the workspace. Since 0.23.48 it marks `ring`'s default provider as deprecated for that reason,
+and since 0.23.49 also `ClientConfig::builder()` and `ServerConfig::builder()`, which choose a
+provider by themselves. The workspace has 0.23.48. So the next update brings Clippy errors wherever
+these are called, and this is best done together with it.
+
+- The provider that has it is `aws-lc-rs`. It brings C and assembler for every system and phone,
+  licences of its own, and more to download.
+- One provider has to serve all: the server, the apps' connections, and LiveKit's in
+  [trust.rs](crates/media/src/livekit/trust.rs), which takes what the process already has. With two
+  in one build, `rustls` can't choose and ends the app at the first connection.
+- The sound and pictures of calls are encrypted by libwebrtc, which this doesn't change.
+
 ## The bundled push relay serves no UnifiedPush
 
 `push-relay` in the Compose files is the image of 1.9.1. Its UnifiedPush adapter sends a wake to any address

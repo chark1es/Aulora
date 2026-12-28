@@ -30,6 +30,8 @@ evidence=${AULORA_EVIDENCE:-$work/evidence}
 mkdir -p "$evidence"
 runs=0
 said=()
+# With a place in it, as a camera writes it. Made up, like everything on the server.
+photo=$work/aulora-photo.jpg
 # How long each start of the runner took.
 starts=()
 # Xcode takes up to a minute after a failure to collect diagnostics of the whole system. Most
@@ -118,6 +120,7 @@ describe_run() {
 			<key>AULORA_APP</key><string>$(plutil -extract CFBundleIdentifier raw -o - "$2/Info.plist")</string>
 			<key>AULORA_LOOK_FOR</key><string>$3</string>
 			<key>AULORA_SERVER</key><string>${AULORA_SERVER:-}</string>
+			<key>AULORA_PHOTO</key><string>$photo</string>
 			<key>AULORA_PICTURES</key><string>$(cd "$evidence" && pwd)/$version-run-$runs</string>
 		</dict>
 		<key>TestingEnvironmentVariables</key>
@@ -203,6 +206,23 @@ can_fail() {
   [[ "$passed/$failed" == 0/1 ]] && grep -q "doesn't show" "$1/summary.json"
 }
 
+# What the audit has to find in the probe. The order differs between versions of iOS.
+faults='“Contrast failed” “Hardly to be seen”
+“Dynamic Type font sizes are unsupported” “Hardly to be seen”
+“Dynamic Type font sizes are unsupported” “Ready”
+“Element has no description” “”'
+
+# <folder> <simulator> <app>. The audit finds all that is wrong with the probe, and nothing else.
+finds_faults() {
+  local found
+  run_checks "$1" "$2" "$3" "" AuloraProbeChecks/testAudit
+  found=$(sed -nE 's/.*checks: the audit found (“[^”]*”) .*, about (“[^”]*”), element type .*/\1 \2/p' "$log" |
+    LC_ALL=C sort -u)
+  [[ "$passed/$failed" == 0/1 && "$found" == "$faults" ]] && return 0
+  printf 'It found:\n%s\n' "$found"
+  return 1
+}
+
 # <folder> <simulator> <app> <text>. One that isn't found must not go unnoticed.
 passes() {
   local count
@@ -286,12 +306,41 @@ check_server() {
   step "nothing comes in while nobody writes" "${run[@]}" testServerNews 0/1 chat.send || true
   step "nobody comes back to a conversation that they never opened" \
     "${run[@]}" testServerReturns 0/1 conversation || true
+  step "a message that isn't an answer doesn't look like one" \
+    "${run[@]}" testTalkAnswer 0/1 reply || true
+  step "another emoji isn't taken for the right one" \
+    "${run[@]}" testTalkReaction 0/1 rocket || true
+  step "nobody else's reaction is made up" "${run[@]}" testTalkReaction 0/1 chat.react || true
+  step "the search finds nothing that nobody wrote" \
+    "${run[@]}" testTalkSearch 0/1 chat.send || true
+  step "nobody hears of calls without asking" "${run[@]}" testTalkNoCalls 0/1 call || true
+  # Among the simulator's own photos, it is the only new one.
+  local photos=()
+  if step "the phone has a photo" xcrun simctl addmedia "$2" "$photo"; then
+    step "no photo is sent that nobody picked" "${run[@]}" testTalkPhoto 0/1 photo || true
+    step "a photo that still says its place is noticed" \
+      "${run[@]}" testTalkPhoto 0/1 cleaning || true
+    photos=(testTalkPhoto passed "a photo is sent without its place, and opened")
+  else
+    said+=("iOS $version: no photo was sent, because the phone has none")
+  fi
 
   "${all[@]}" "signed in" \
     testServerMessage passed "they read and answer a message" \
     testServerNews passed "what somebody else writes comes in" \
     testServerReturns passed "the app opens there again, and the lists are behind it" \
-    testServerStays passed "they are still signed in after a restart" || true
+    testServerStays passed "they are still signed in after a restart" \
+    testTalkAnswer passed "they answer one message" \
+    testTalkAudit passed "everyone can use the conversations" \
+    testTalkNoCalls passed "a server without calls says so" \
+    ${photos[@]+"${photos[@]}"} \
+    testTalkReaction passed "an emoji is found by its name, and said by it" \
+    testTalkSearch passed "the search leads to a message, and back" \
+    testTalkTitle failed "the usual letters aren't taken for the largest ones" || true
+  xcrun simctl ui "$2" content_size accessibility-extra-extra-extra-large || true
+  "${all[@]}" "with the largest letters" \
+    testTalkTitle passed "a title keeps its place beside its buttons" || true
+  xcrun simctl ui "$2" content_size large || true
   step "every check has a step that it has to pass" all_proven || true
 }
 
@@ -354,6 +403,9 @@ cargo rustc --locked -p aulora-mobile-ios --target "$triple" --example probe -- 
   -C "link-arg=-Wl,-sectcreate,__TEXT,__entitlements,$entitlements"
 package_probe "$work"
 package_checks "$work/checks" "$built/libchecks.dylib"
+if [[ -n "${AULORA_SERVER:-}" ]]; then
+  node "$here/../../mobile-android/device/server/photo.mjs" "$photo"
+fi
 
 worked=0 took=0
 for version in "$@"; do
@@ -377,6 +429,8 @@ for version in "$@"; do
   if step "the app opens and goes on" opens "$phone" "$app"; then
     step "the runner runs a Rust check, which can fail" \
       can_fail "$work/checks" "$phone" "$work/Probe.app" || true
+    step "an audit finds what nobody can use" \
+      finds_faults "$work/checks" "$phone" "$work/Probe.app" || true
     step "the app passes every check" passes "$work/checks" "$phone" "$app" \
       "Enter the address of your workspace’s server." || true
   fi

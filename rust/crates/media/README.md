@@ -210,6 +210,9 @@ the same between starts.
 - If the app's own crates bring rustls with another provider than `ring`, install one
   with `CryptoProvider::install_default` at the start. Otherwise rustls can't choose,
   and connecting to a call or the transcriber panics.
+- On Android and iOS, call [`livekit::trust::trust`](src/livekit/trust.rs) before the first call,
+  with the judge that the app's own connection has. LiveKit's SDK finds no certificate authorities
+  there, and refuses every `wss` address without it.
 - On Linux it needs clang 21 or later, in `CC` and `CXX`. Ubuntu 24.04 has 18.
 - [webrtc.py](webrtc.py) downloads libwebrtc and checks its digest. Set
   `LK_CUSTOM_WEBRTC` to the directory that it prints.
