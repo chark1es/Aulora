@@ -1,6 +1,7 @@
 mod desktop;
 mod instance;
 mod motion;
+mod session;
 mod tray;
 mod window;
 
@@ -35,6 +36,8 @@ pub enum Event {
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     Tray(tray::Choice),
     ReducedMotion(bool),
+    /// The system wants the app to end, and something would be lost.
+    Quit,
 }
 
 /// Errors go to the terminal and to the Diagnostics screen.
@@ -285,6 +288,8 @@ fn main() {
     application.on_reopen(move |_| {
         let _ = sent.try_send(Event::Show);
     });
+    #[cfg(target_os = "macos")]
+    session::install();
     application.run(move |cx: &mut App| {
         init(cx);
         if cfg!(target_os = "linux") {

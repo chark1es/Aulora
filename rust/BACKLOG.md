@@ -26,6 +26,9 @@ The measurements above still decide whether it is enough.
   or reordering one needs its tabs, drafts and closed tabs to be kept by ID.
 - **Unsent messages** in the sample live only in memory, so quitting asks before
   it loses them. That question goes away once `account` stores drafts.
+- **Logging out on Linux** ends Aulora without that question. Asking needs the
+  session manager's own protocol, which GPUI 0.3 doesn't speak. macOS and Windows
+  wait for the answer.
 - **Focus** inside a pane isn't restored when a window returns from the tray.
 - **A link on Wayland** may open in Aulora without bringing its window to the
   front. The second process has the activation token that the compositor asks
