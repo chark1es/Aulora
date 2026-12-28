@@ -2,6 +2,8 @@
 
 use std::{
     cell::RefCell,
+    fs, io,
+    path::PathBuf,
     rc::Rc,
     thread,
     time::{Duration, Instant},
@@ -12,12 +14,12 @@ use aulora_calls::{
     MakeHosts,
     fixtures::{Room as Seats, hosts},
 };
-use aulora_client_notices::{Cue, Notice, Outcome, Place};
+use aulora_client_notices::{Content, Cue, Notice, Outcome, Place};
 
 use super::*;
 use crate::{
     account,
-    alerts::{Alert, Allowed},
+    alerts::{Alert, Allowed, KeptFile, is_left_over},
     apart::{Apart, Ledgers},
     calling::Act,
     unified::{Distributor, Registration, Said, Wakers, read_push, registration},
@@ -594,6 +596,197 @@ fn a_process_beside_the_app_keeps_to_what_someone_chose() {
         panic!("it wasn’t shown")
     };
     assert!(!format!("{notice:?}").contains("text 7"));
+}
+
+/// Where the app and the process for pushes have the settings.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new(name: &str) -> Self {
+        let name = format!("aulora-notices-{name}-{}", std::process::id());
+        let folder = Self(std::env::temp_dir().join(name));
+        let _ = fs::remove_dir_all(&folder.0);
+        fs::create_dir_all(&folder.0).unwrap();
+        folder
+    }
+
+    fn file(&self) -> KeptFile {
+        KeptFile::new(self.0.join("notices.json"))
+    }
+
+    /// What a process that starts now says about this push.
+    fn says(&self, wake: &str) -> String {
+        let kept = self.file().read().expect("there is a file");
+        let Outcome::Shown(notice) = beside(&kept, &Shared::default(), wake, true) else {
+            panic!("it wasn’t shown")
+        };
+        format!("{notice:?}")
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+impl Phone {
+    /// Someone chooses how much a notice shows. Returns what the app has to write.
+    fn shows(&mut self, content: Content) -> String {
+        let mut settings = self.client.notice_settings().unwrap().clone();
+        settings.content = content;
+        self.call(|client, now| client.settle_notices(settings, now));
+        let alerts = self.client.alerts();
+        kept(&alerts).expect("it is written").to_owned()
+    }
+
+    fn notes_of_settings(&mut self) -> Vec<String> {
+        self.act(&Action::OpenAccount(self.account));
+        self.press("Notifications");
+        let rows = view(&mut self.client).rows.into_iter();
+        let titles = rows.map(|row| row.title);
+        let titles = titles.filter(|title| title.starts_with("What you chose"));
+        let titles = titles.collect();
+        for _ in 0..2 {
+            self.act(&Action::Back);
+        }
+        titles
+    }
+}
+
+/// The disk is full, or iOS doesn't let the app replace the file. Then nobody may see more than
+/// what was chosen last.
+#[test]
+fn a_choice_that_cant_be_written_shows_the_least_and_is_tried_again() {
+    for fails in ["to write", "to rename"] {
+        let folder = Folder::new(&fails.replace(' ', "-"));
+        let file = folder.file();
+        let mut phone = Phone::noticing(true, None);
+        let before = phone.shows(Content::Who);
+        assert!(file.write(&before));
+        phone.call(|client, now| {
+            client.kept_notices(true, now);
+            vec![]
+        });
+        assert!(folder.says("w5").contains("Theo Park"));
+        assert!(phone.notes_of_settings().is_empty());
+
+        let wanted = phone.shows(Content::Nothing);
+        let part = folder.0.join("notices.part");
+        let is_written = if fails == "to write" {
+            // Nobody can write a file where a folder is.
+            fs::create_dir(&part).unwrap();
+            file.write(&wanted)
+        } else {
+            file.put(&wanted, |_, _| Err(io::Error::other("made up")))
+        };
+        assert!(!is_written, "{fails}");
+        phone.call(|client, now| {
+            client.kept_notices(is_written, now);
+            vec![]
+        });
+        let said = folder.says("w6");
+        assert!(!said.contains("Theo") && !said.contains("text 6"), "{said}");
+        assert_eq!(
+            phone.notes_of_settings(),
+            ["What you chose isn’t saved yet"]
+        );
+
+        // After a while it tries again by itself.
+        let _ = fs::remove_dir(&part);
+        phone.client.alerts();
+        phone.pass(29_000);
+        assert_eq!(kept(&phone.client.alerts()), None);
+        phone.pass(1_000);
+        let alerts = phone.client.alerts();
+        assert_eq!(kept(&alerts), Some(wanted.as_str()));
+        assert!(file.write(&wanted));
+        phone.call(|client, now| {
+            client.kept_notices(true, now);
+            vec![]
+        });
+        assert!(phone.notes_of_settings().is_empty());
+        let mut next = Phone::noticing(true, file.read().as_deref());
+        assert!(next.notes_of_settings().is_empty());
+        let settings = next.client.notice_settings().unwrap();
+        assert_eq!(settings.content, Content::Nothing);
+    }
+}
+
+/// Something else couldn't be written, such as the address of the phone. What someone chose is
+/// still what stands there.
+#[test]
+fn a_write_that_changes_no_choice_leaves_the_file_alone() {
+    let folder = Folder::new("same");
+    let file = folder.file();
+    let kept = r#"{"settings":{"content":"who"},"later":false}"#;
+    assert!(file.write(kept));
+    let next = r#"{"settings":{"content":"who"},"later":true}"#;
+    assert!(!file.put(next, |_, _| Err(io::Error::other("made up"))));
+    assert_eq!(file.read().as_deref(), Some(kept));
+}
+
+#[test]
+fn settings_that_cant_be_read_show_the_least() {
+    let folder = Folder::new("broken");
+    let file = folder.0.join("notices.json");
+    let broken = [
+        "",
+        "null",
+        r#"{"settings":{"content":"full""#,
+        r#"{"settings":{"content":"of a later version"}}"#,
+        r#"{"settings":null,"later":true}"#,
+    ];
+    for text in broken {
+        fs::write(&file, text).unwrap();
+        let said = folder.says("w5");
+        let is_quiet = !said.contains("Theo") && !said.contains("text 5");
+        assert!(is_quiet, "{text:?} says {said}");
+    }
+    fs::write(&file, [0xff, 0xfe]).unwrap();
+    assert_eq!(folder.file().read().as_deref(), Some(""));
+
+    // The app says so too, until someone chooses again.
+    let mut phone = Phone::noticing(true, Some(""));
+    let settings = phone.client.notice_settings().unwrap();
+    assert_eq!(settings.content, Content::Nothing);
+    assert_eq!(
+        phone.notes_of_settings(),
+        ["What you chose can’t be read any more"]
+    );
+    phone.client.alerts();
+    // Also if they choose what is there already.
+    let wanted = phone.shows(Content::Nothing);
+    phone.call(|client, now| {
+        client.kept_notices(true, now);
+        vec![]
+    });
+    assert!(phone.notes_of_settings().is_empty());
+    let mut next = Phone::noticing(true, Some(&wanted));
+    assert!(next.notes_of_settings().is_empty());
+
+    // On a new phone nobody has chosen anything.
+    fs::remove_file(&file).unwrap();
+    assert_eq!(folder.file().read(), None);
+    let phone = Phone::noticing(true, None);
+    let settings = phone.client.notice_settings().unwrap();
+    assert_eq!(settings.content, Content::Full);
+}
+
+#[test]
+fn whoever_signs_out_has_every_notice_hidden_that_the_system_still_shows() {
+    let mut phone = Phone::noticing(true, None);
+    phone.client.alerts();
+    let begins = phone.client.begins().unwrap();
+    let own = "chat.example.org/mira/message:m1";
+    assert!(!is_left_over(own, &begins));
+    // Somebody else on the same server, and nobody at all.
+    assert!(is_left_over("chat.example.org/theo/message:m1", &begins));
+    assert!(!is_left_over("trial", &begins));
+    phone.act(&Action::SignOut(phone.account));
+    let hides = Alert::HideAll("chat.example.org/mira/".into());
+    assert!(phone.client.alerts().contains(&hides));
+    assert!(is_left_over(own, &phone.client.begins().unwrap()));
 }
 
 fn named(name: &str) -> String {

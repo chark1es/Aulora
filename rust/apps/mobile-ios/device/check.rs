@@ -62,6 +62,7 @@ extern "C" fn register() {
     checks! { c"AuloraServerChecks":
         testAccountLook: account::looks,
         testAccountSignOut: account::signs_out,
+        testAccountTwo: account::signs_out_of_two,
         testServerRefused: server::refuses,
         testServerSignIn: server::signs_in,
         testServerStays: server::stays,

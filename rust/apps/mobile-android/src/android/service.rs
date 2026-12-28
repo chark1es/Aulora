@@ -100,12 +100,17 @@ bind! { NotificationManager => "android.app.NotificationManager",
         fn are_notifications_enabled() -> jboolean,
         fn create_notification_channel(channel: NotificationChannel),
         fn cancel(tag: JString, id: jint),
+        fn get_active_notifications() -> StatusBarNotification[],
         fn notify(id: jint, notification: Notification),
         fn notify_tagged {
             sig = (tag: JString, id: jint, notification: Notification),
             name = "notify",
         },
     },
+}
+
+bind! { StatusBarNotification => "android.service.notification.StatusBarNotification",
+    methods { fn get_tag() -> JString },
 }
 
 bind! { AlarmManager => "android.app.AlarmManager",

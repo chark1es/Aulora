@@ -23,7 +23,8 @@ use crate::{
     phone::{App, Element, Kind, PATIENCE, PAUSE, until},
 };
 
-const THEO: &str = "theo@example.test";
+pub const THEO: &str = "theo@example.test";
+pub const MIRA: &str = "owner@example.test";
 const PASSWORD: &str = "a-long-Fixture-passphrase-1";
 pub const CHANNEL: &str = "north-ridge";
 /// From `sections.mjs`.
@@ -193,10 +194,14 @@ pub fn refuses() {
 
 /// All the way to the lists.
 pub fn signs_in() {
-    let app = open();
-    choose(&app);
+    signs_in_as(&open(), THEO);
+}
+
+/// From where the app asks for the server.
+pub fn signs_in_as(app: &App, email: &str) {
+    choose(app);
     app.element(Kind::Field, "Email").tap();
-    app.types(THEO);
+    app.types(email);
     app.element(Kind::Secret, "Password").tap();
     app.types(PASSWORD);
     app.element(Kind::Button, "Sign in").tap();

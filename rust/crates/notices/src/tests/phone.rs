@@ -3,7 +3,7 @@
 use aulora_account::fixtures::id;
 use serde_json::{Value, json};
 
-use super::world::{App, MINUTE, call, meeting, review};
+use super::world::{App, HOME, MINUTE, call, meeting, review};
 use crate::*;
 
 fn woken(kind: &str, subject: &str, at: i64) -> Value {
@@ -152,4 +152,110 @@ fn a_process_beside_the_app_shares_what_was_decided() {
     app.call(|notices, accounts, now| notices.reopened(accounts, number, &left.ledger, now));
     app.reconnect();
     assert_eq!(app.shown.len(), 1);
+}
+
+/// An iPhone's process for pushes left something, and the store hasn't opened when someone signs
+/// out. Nobody would know of those notices any more.
+#[test]
+fn whoever_signs_out_takes_waiting_notices_along_and_nobody_elses() {
+    let mut other = App::start();
+    let first = other.say("general", "theo", "one");
+    let ledger = other.ledger.clone();
+    let second = other.say("general", "theo", "two");
+    let later = other.ledger.clone();
+    assert!(ledger.contains(&first) && later.contains(&second));
+
+    let mut app = App::with_two();
+    let now = app.now();
+    let numbers: Vec<u64> = app.accounts.all().iter().map(|own| own.number).collect();
+    let [gone, stays] = numbers[..] else {
+        panic!("{numbers:?}")
+    };
+    let mut notices = Notices::new(Settings::default(), 0);
+    // The jobs for the stores aren't done.
+    notices.told(&mut app.accounts, &[], now);
+    let begins = Notices::begins(&app.accounts);
+    assert_ne!(begins[0], begins[1]);
+    // Twice, because the app came to the front again.
+    for text in [&ledger, &later] {
+        for number in [gone, stays] {
+            notices.reopened(&mut app.accounts, number, text, now);
+        }
+    }
+    drop(app.accounts.sign_out(gone, now));
+    let step = notices.told(&mut app.accounts, &[], now);
+    for message in [&first, &second] {
+        let own = |hidden: &&String| hidden.contains(message.as_str());
+        assert_eq!(step.hides.iter().filter(own).count(), 1, "{:?}", step.hides);
+    }
+    assert!(step.hides.iter().all(|id| id.starts_with(&begins[0])));
+    assert_eq!(step.leaves, begins[..1]);
+    assert_eq!(Notices::begins(&app.accounts), begins[1..]);
+}
+
+#[test]
+fn what_another_process_left_is_taken_once_the_store_has_it() {
+    let mut other = App::start();
+    let message = other.say("general", "theo", "one");
+    let ledger = other.ledger.clone();
+
+    let mut app = App::start();
+    let (now, number) = (app.now(), app.number());
+    let mut notices = Notices::new(Settings::default(), 0);
+    let open = notices.told(&mut app.accounts, &[], now).jobs;
+    let step = notices.reopened(&mut app.accounts, number, &ledger, now);
+    let saves = |jobs: &[Job]| jobs.iter().any(|job| job.ledger().is_some());
+    assert!(!saves(&step.jobs) && step.taken.is_empty());
+
+    let mut backs = vec![];
+    for job in open {
+        backs.extend(job.run(app.store(HOME)));
+    }
+    let mut first = vec![];
+    for back in backs {
+        let step = notices.back(&mut app.accounts, back, now);
+        assert!(step.taken.is_empty(), "nobody has saved it");
+        first.extend(step.jobs);
+    }
+    // It comes to the front again before that save is done.
+    let step = notices.reopened(&mut app.accounts, number, &ledger, now);
+    let again = step.jobs;
+    assert!(saves(&first) && saves(&again));
+    let mut taken = vec![];
+    for job in first.into_iter().chain(again) {
+        assert!(taken.is_empty(), "one save was still to come");
+        let is_kept = job.ledger().is_some_and(|text| text.contains(&message));
+        let Some(back) = job.run(app.store(HOME)) else {
+            continue;
+        };
+        assert!(is_kept);
+        // Nothing is saved because something was saved, or it would never end.
+        let step = notices.back(&mut app.accounts, back, now);
+        assert!(!saves(&step.jobs), "{:?}", step.jobs);
+        taken = step.taken;
+    }
+    assert_eq!(taken, [number]);
+}
+
+/// A web page hands on whatever comes of each job, too.
+#[test]
+fn a_save_of_its_own_says_nothing() {
+    let mut app = App::start();
+    let now = app.now();
+    let mut notices = Notices::new(Settings::default(), 0);
+    let mut jobs = notices.told(&mut app.accounts, &[], now).jobs;
+    let mut rounds = 0;
+    while !jobs.is_empty() {
+        rounds += 1;
+        assert!(rounds < 5, "it saves in a loop");
+        for job in std::mem::take(&mut jobs) {
+            let is_save = job.ledger().is_some();
+            let back = job.run(app.store(HOME));
+            assert!(back.is_none() || !is_save);
+            if let Some(back) = back {
+                jobs.extend(notices.back(&mut app.accounts, back, now).jobs);
+            }
+        }
+    }
+    assert!(rounds > 1);
 }

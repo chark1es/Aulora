@@ -412,7 +412,8 @@ check_server() {
   xcrun simctl ui "$2" content_size large || true
   # Nobody is signed in after it.
   "${all[@]}" "at the end" \
-    testAccountSignOut passed "signing out leaves nothing" || true
+    testAccountSignOut passed "signing out leaves nothing" \
+    testAccountTwo passed "one of two signs out, and only theirs goes" || true
   step "every check has a step that it has to pass" all_proven || true
 }
 

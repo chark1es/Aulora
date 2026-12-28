@@ -22,6 +22,7 @@ use aulora_from_1x_phone::Store as OldStore;
 use aulora_media::{engine::TileKey, video::Planes};
 use aulora_screens::{
     Client, TURN,
+    alerts::Alert,
     arriving::Disk,
     board::{Wall, Walled},
     calling::{Act, Call, Output, Sound},
@@ -632,6 +633,11 @@ impl App {
     }
 
     fn carry_out(&self, env: &mut Env, todo: Vec<Do>) -> Result<()> {
+        // The stores first: whoever signs out has theirs marked before the sign-in is forgotten.
+        let errands = self.client.borrow_mut().errands();
+        for errand in errands {
+            self.stores.borrow_mut().carry_out(errand);
+        }
         for one in todo {
             match one {
                 Do::Browse(page) => self.browse(env, &page),
@@ -649,7 +655,15 @@ impl App {
         for errand in errands {
             self.stores.borrow_mut().carry_out(errand);
         }
+        let mut wake = wake;
         for alert in alerts {
+            if let Alert::Keep(text) = &alert {
+                let is_written = self.notice_files().keep(text);
+                let now = now(env)?;
+                let mut client = self.client.borrow_mut();
+                client.kept_notices(is_written, now);
+                wake = client.wake();
+            }
             // One notice that Android refuses must not take the rest with it.
             if notices::carry_out(env, self, alert).is_err() {
                 env.exception_clear();
@@ -1712,6 +1726,10 @@ impl App {
             client.zone(notices::zone(unix()), now)
         })?;
         notices::hide_unknown(env, &self.context)?;
+        let begins = self.client.borrow().begins();
+        if let Some(begins) = begins {
+            notices::hide_left_over(env, &self.context, &begins)?;
+        }
         self.look_at_permission(env)?;
         // Android can only ask while the app is in front, so the question may have waited.
         let waits = self.call().is_some_and(|call| call.wants_microphone);

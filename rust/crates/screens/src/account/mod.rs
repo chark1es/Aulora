@@ -512,6 +512,8 @@ impl Client {
                 log: &self.log,
                 told: Told {
                     settings: self.notice_settings(),
+                    is_unkept: self.has_unkept_notices(),
+                    is_lost: self.has_lost_notices(),
                     choices: self.notice_choices(account.number),
                     allowed: self.notices_allowed(),
                     quiet_until: self.quiet_until(),

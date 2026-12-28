@@ -11,7 +11,7 @@ use std::{
 
 use aulora_account::{Chance, Now};
 use aulora_client_notices::{Cue, Notice};
-use aulora_screens::apart::Ledgers;
+use aulora_screens::{alerts::KeptFile, apart::Ledgers};
 use objc2::{rc::Retained, runtime::AnyObject};
 use objc2_foundation::{
     NSDate, NSDateFormatter, NSDateFormatterStyle, NSDictionary, NSFileManager, NSLocale, NSString,
@@ -101,8 +101,8 @@ pub fn write(file: &Path, text: &str) {
 }
 
 /// What the app keeps of its settings, for the next start and for the other process.
-pub fn kept(folder: &Path) -> PathBuf {
-    folder.join("notices.json")
+pub fn kept(folder: &Path) -> KeptFile {
+    KeptFile::new(folder.join("notices.json"))
 }
 
 /// The two files of an account. Each process writes only its own.

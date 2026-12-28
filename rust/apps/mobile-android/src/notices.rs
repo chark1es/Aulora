@@ -12,7 +12,7 @@ use std::{
 use aulora_api::Id;
 use aulora_client_notices::{Cue, Kind, Notice, Outcome, Place};
 use aulora_screens::{
-    alerts::{Alert, Allowed},
+    alerts::{Alert, Allowed, KeptFile, is_left_over},
     unified::Said,
 };
 use jni::{
@@ -152,16 +152,13 @@ impl Files {
     }
 
     pub fn kept(&self) -> Option<String> {
-        fs::read_to_string(self.at("notices.json")?).ok()
+        KeptFile::new(self.at("notices.json")?).read()
     }
 
-    fn keep(&self, text: &str) {
-        // In one step, so that nobody finds half of it.
-        if let (Some(file), Some(next)) = (self.at("notices.json"), self.at("notices.new"))
-            && fs::write(&next, text).is_ok()
-        {
-            let _ = fs::rename(next, file);
-        }
+    /// Whether the text is in the file. See [`aulora_screens::Client::kept_notices`].
+    pub fn keep(&self, text: &str) -> bool {
+        let file = self.at("notices.json");
+        file.is_some_and(|file| KeptFile::new(file).write(text))
     }
 
     /// Android asks only once, and doesn't say whether it has.
@@ -281,6 +278,7 @@ pub fn carry_out(env: &mut Env, app: &App, alert: Alert) -> Result<()> {
     let context = app.context();
     match alert {
         Alert::Hide(id) => hide(env, context, &id),
+        Alert::HideAll(begins) => hide_those(env, context, |id| id.starts_with(&begins)),
         Alert::Show(notice) => show(env, context, &notice),
         Alert::Later(at, notice) => reminders::give(env, context, app.reminders(), at, &notice),
         Alert::TakeBack(id) => reminders::take_back(env, context, app.reminders(), &id),
@@ -302,13 +300,9 @@ pub fn carry_out(env: &mut Env, app: &App, alert: Alert) -> Result<()> {
         }
         Alert::Register(at) => unified::register(env, context, &at),
         Alert::Unregister(at) => unified::unregister(env, context, &at),
-        Alert::Keep(text) => {
-            app.notice_files().keep(&text);
-            Ok(())
-        }
-        // Android puts a dot on the icon by itself, and has no number for it. The other one is
-        // only for iPhones.
-        Alert::Badge(_) | Alert::Ledger { .. } => Ok(()),
+        // The app does the first one itself. Android puts a dot on the icon by itself, and has no
+        // number for it. The others are only for iPhones.
+        Alert::Keep(_) | Alert::Badge(_) | Alert::Ledger { .. } | Alert::TookIn { .. } => Ok(()),
     }
 }
 
@@ -360,6 +354,27 @@ fn find(env: &mut Env) -> Result<()> {
 pub fn hide(env: &mut Env, context: &Context, id: &str) -> Result<()> {
     let tag = env.new_string(id)?;
     manager(env, context)?.cancel(env, &tag, 0)
+}
+
+fn hide_those(env: &mut Env, context: &Context, is_gone: impl Fn(&str) -> bool) -> Result<()> {
+    let manager = manager(env, context)?;
+    let there = manager.get_active_notifications(env)?;
+    for at in 0..there.len(env)? {
+        let tag = there.get_element(env, at)?.get_tag(env)?;
+        // Such as the one of a call that goes on.
+        if tag.is_null() {
+            continue;
+        }
+        if is_gone(&tag.try_to_string(env)?) {
+            manager.cancel(env, &tag, 0)?;
+        }
+    }
+    Ok(())
+}
+
+/// The app can end before everything of an account that is gone is hidden.
+pub fn hide_left_over(env: &mut Env, context: &Context, begins: &[String]) -> Result<()> {
+    hide_those(env, context, |id| is_left_over(id, begins))
 }
 
 /// The person looks at the app, so nothing has to say that there is something.

@@ -2,7 +2,8 @@
 //! them, finds out where a touch on one leads, and says where Apple finds this phone.
 
 use std::{
-    cell::{Cell, OnceCell},
+    cell::{Cell, OnceCell, RefCell},
+    collections::BTreeMap,
     fs,
     path::PathBuf,
     ptr::NonNull,
@@ -12,7 +13,7 @@ use aulora_api::{Id, notifications::PushTarget};
 use aulora_client_notices::Notice;
 use aulora_screens::{
     Client,
-    alerts::{Alert, Allowed},
+    alerts::{Alert, Allowed, is_left_over},
 };
 use block2::{DynBlock, RcBlock};
 use dispatch2::DispatchQueue;
@@ -146,6 +147,8 @@ pub struct Notices {
     files: shared::Files,
     /// The other process may have left something.
     reads: Cell<bool>,
+    /// What the client got of that and has not saved yet, by account.
+    taken: RefCell<BTreeMap<String, String>>,
 }
 
 impl Notices {
@@ -157,6 +160,7 @@ impl Notices {
         Self {
             files: shared::Files(folder),
             reads: Cell::new(true),
+            taken: RefCell::default(),
         }
     }
 
@@ -165,7 +169,7 @@ impl Notices {
     }
 
     pub fn kept(&self) -> Option<String> {
-        fs::read_to_string(shared::kept(&self.files.0)).ok()
+        shared::kept(&self.files.0).read()
     }
 
     /// The app came to the front.
@@ -180,25 +184,57 @@ impl Notices {
         client: &mut Client,
         now: aulora_account::Now,
     ) -> Vec<aulora_account::Do> {
-        let Some(owners) = client.owners().filter(|_| self.reads.take()) else {
+        let known = client.owners().zip(client.begins());
+        let Some((owners, begins)) = known.filter(|_| self.reads.take()) else {
             return vec![];
         };
+        self.purge(&owners);
+        // A push can come while someone signs out, and the app can end before all is hidden.
+        hide_those(move |id| is_left_over(id, &begins));
         let mut out = vec![];
-        let there = fs::read_dir(&self.files.0).into_iter().flatten().flatten();
-        for file in there {
-            let name = file.file_name().to_string_lossy().into_owned();
-            let owner = name.strip_prefix("push-").or(name.strip_prefix("app-"));
-            let Some(owner) = owner else { continue };
-            if !owners.iter().any(|own| own == owner) {
-                let _ = fs::remove_file(file.path());
-            } else if name.starts_with("push-")
-                && let Ok(text) = fs::read_to_string(file.path())
-            {
-                out.extend(client.reopened(owner, &text, now));
-                let _ = fs::remove_file(file.path());
+        for owner in owners {
+            let Ok(text) = fs::read_to_string(self.files.of_pushes(&owner)) else {
+                continue;
+            };
+            let mut taken = self.taken.borrow_mut();
+            if taken.get(&owner) != Some(&text) {
+                out.extend(client.reopened(&owner, &text, now));
+                taken.insert(owner, text);
             }
         }
         out
+    }
+
+    /// Deletes the files of everybody but these.
+    pub fn purge(&self, owners: &[String]) {
+        self.taken
+            .borrow_mut()
+            .retain(|owner, _| owners.contains(owner));
+        let there = fs::read_dir(&self.files.0).into_iter().flatten().flatten();
+        for file in there {
+            let name = file.file_name().to_string_lossy().into_owned();
+            // Also one of which the app or the other process wrote only a part.
+            let name = name.strip_suffix(".part").unwrap_or(&name);
+            let owner = name.strip_prefix("push-").or(name.strip_prefix("app-"));
+            if owner.is_some_and(|owner| !owners.iter().any(|own| own == owner)) {
+                let _ = fs::remove_file(file.path());
+            }
+        }
+    }
+
+    /// What the other process left for this account is in its store.
+    fn took_in(&self, owner: &str) {
+        let file = self.files.of_pushes(owner);
+        let taken = self.taken.borrow_mut().remove(owner);
+        // Another push may have come since. That one is for the next time.
+        if taken.is_some() && fs::read_to_string(&file).ok() == taken {
+            let _ = fs::remove_file(file);
+        }
+    }
+
+    /// Whether the text is in the file, see [`Client::kept_notices`].
+    pub fn keep(&self, text: &str) -> bool {
+        shared::kept(&self.files.0).write(text)
     }
 
     /// Everything that the client wants of the system.
@@ -206,6 +242,7 @@ impl Notices {
         let center = UNUserNotificationCenter::currentNotificationCenter();
         match alert {
             Alert::Hide(id) => hide(&center, id),
+            Alert::HideAll(begins) => hide_those(move |id| id.starts_with(&begins)),
             Alert::Show(notice) => show(&center, &notice, None),
             Alert::Later(at, notice) => {
                 // It counts the time that passes, and takes nothing that is over.
@@ -246,10 +283,11 @@ impl Notices {
             Alert::DropAddress => {
                 UIApplication::sharedApplication(mtm).unregisterForRemoteNotifications();
             }
-            Alert::Keep(text) => shared::write(&shared::kept(&self.files.0), &text),
+            Alert::TookIn { owner } => self.took_in(&owner),
             Alert::Ledger { owner, text } => shared::write(&self.files.of_app(&owner), &text),
-            // Only the other process gets pushes, and only Apple wakes an iPhone.
-            Alert::Done(..) | Alert::Register(_) | Alert::Unregister(_) => {}
+            // The app does the first one itself. Only the other process gets pushes, and only Apple
+            // wakes an iPhone.
+            Alert::Keep(_) | Alert::Done(..) | Alert::Register(_) | Alert::Unregister(_) => {}
         }
     }
 }
@@ -268,6 +306,11 @@ fn show(center: &UNUserNotificationCenter, notice: &Notice, then: Option<&UNNoti
 fn hide(center: &UNUserNotificationCenter, id: String) {
     let own = NSString::from_str(&id);
     center.removeDeliveredNotificationsWithIdentifiers(&NSArray::from_slice(&[&*own]));
+    hide_those(move |one| one == id);
+}
+
+/// Looks at our own names of all that iOS shows.
+fn hide_those(is_gone: impl Fn(&str) -> bool + 'static) {
     let there = RcBlock::new(move |all: NonNull<NSArray<UNNotification>>| {
         // SAFETY: valid for the whole call.
         let all = unsafe { all.as_ref() };
@@ -277,7 +320,7 @@ fn hide(center: &UNUserNotificationCenter, id: String) {
             .map(|one| one.request())
             .filter(|one| {
                 let along = one.content().userInfo();
-                shared::text(&along, shared::ID).as_deref() == Some(id.as_str())
+                shared::text(&along, shared::ID).is_some_and(|id| is_gone(&id))
             })
             .map(|one| one.identifier())
             .collect();
@@ -286,5 +329,6 @@ fn hide(center: &UNUserNotificationCenter, id: String) {
                 .removeDeliveredNotificationsWithIdentifiers(&NSArray::from_retained_slice(&gone));
         }
     });
-    center.getDeliveredNotificationsWithCompletionHandler(&there);
+    UNUserNotificationCenter::currentNotificationCenter()
+        .getDeliveredNotificationsWithCompletionHandler(&there);
 }

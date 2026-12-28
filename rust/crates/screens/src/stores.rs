@@ -10,6 +10,7 @@ use std::{
         atomic::{AtomicBool, Ordering::SeqCst},
         mpsc::{Receiver, Sender, channel},
     },
+    thread,
 };
 
 use aulora_account::shelf::{Place, Shelf};
@@ -182,8 +183,19 @@ impl<K: KeyProvider + 'static> Stores<K> {
     /// [`Stores::events`] soon, and returns false if it couldn't. It has to return at once.
     pub fn new(place: Option<Place<K>>, wake: impl Fn() -> bool + Send + Sync + 'static) -> Self {
         let (desk, events) = Desk::new(wake);
+        let place = place.map(Arc::new);
+        if let Some(place) = place.clone() {
+            let desk = desk.clone();
+            // What someone signed out of just before the app ended. Without this thread, the next
+            // start tries again.
+            let _ = thread::Builder::new().name("store".into()).spawn(move || {
+                if !place.finish() {
+                    desk.tell(Stored::Uncleared);
+                }
+            });
+        }
         Self {
-            place: place.map(Arc::new),
+            place,
             shelves: HashMap::new(),
             owners: BTreeMap::new(),
             desk,
@@ -239,22 +251,37 @@ impl<K: KeyProvider + 'static> Stores<K> {
                     },
                 );
             }
-            Errand::Close(account) => drop(self.take(account)),
-            Errand::Clear(account) => {
-                if let Some(shelf) = self.take(account) {
-                    let desk = self.desk.clone();
-                    // The server hears of it from the network thread. Waiting for that would
-                    // only keep the data here for longer.
-                    shelf.sign_out(
-                        || true,
-                        move |cleared| {
-                            if !cleared {
-                                desk.tell(Stored::Uncleared);
-                            }
-                        },
-                    );
-                }
+            Errand::Close(account) => drop(self.leave(account)),
+            Errand::Clear(account) => self.clear(account),
+        }
+    }
+
+    /// Someone signed out. The mark is on the disk when this returns, however long the store has
+    /// other work: the app can end at any moment, and nobody looks for the store after that.
+    fn clear(&mut self, account: u64) {
+        let Some((owner, shelf)) = self.leave(account) else {
+            return;
+        };
+        if let Some(place) = &self.place {
+            place.mark(&owner);
+        }
+        let desk = self.desk.clone();
+        let done = move |cleared| {
+            if !cleared {
+                desk.tell(Stored::Uncleared);
             }
+        };
+        match (shelf, self.place.clone()) {
+            // The server hears of it from the network thread. Waiting for that would only keep
+            // the data here for longer.
+            (Some(shelf), _) => shelf.sign_out(|| true, done),
+            // There was no thread for the store. What is on the disk has to go all the same.
+            // If there is none for this either, the next start does it.
+            (None, Some(place)) => {
+                let work = move || done(place.finish());
+                let _ = thread::Builder::new().name("store".into()).spawn(work);
+            }
+            (None, None) => {}
         }
     }
 
@@ -276,22 +303,24 @@ impl<K: KeyProvider + 'static> Stores<K> {
         }
     }
 
-    /// The store of an account that is gone, unless another sign-in goes on with it.
-    fn take(&mut self, account: u64) -> Option<Shelf> {
+    /// Whose store this account had, and the store if it was open. Nothing if another sign-in
+    /// goes on with it.
+    fn leave(&mut self, account: u64) -> Option<(Owner, Option<Shelf>)> {
         let (owner, _) = self.owners.remove(&account)?;
         if self.owners.values().any(|(other, _)| *other == owner) {
             return None;
         }
-        self.shelves.remove(&owner)
+        let shelf = self.shelves.remove(&owner);
+        Some((owner, shelf))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use std::{
+        fs,
         path::PathBuf,
         sync::{Condvar, mpsc},
-        thread,
         time::{Duration, Instant},
     };
 
@@ -300,10 +329,10 @@ mod tests {
     use aulora_api_client::{News, Origin, Secret};
     use aulora_client_chat::Names;
     use aulora_conversation::Slot;
-    use aulora_storage::{Account, DataKey, KeyError};
+    use aulora_storage::{Account, DataKey, KeyError, SqliteBackend};
 
     use super::*;
-    use crate::rooms::Rooms;
+    use crate::{chores::Helper, rooms::Rooms};
 
     const SOON: Duration = Duration::from_secs(20);
     const NOW: Now = Now {
@@ -444,5 +473,144 @@ mod tests {
         stores.carry_out(Errand::Clear(number));
         drop(stores);
         let _ = std::fs::remove_dir_all(folder());
+    }
+
+    /// Remembers which keys there are.
+    struct Held;
+    static HELD: Mutex<Vec<String>> = Mutex::new(vec![]);
+
+    impl KeyProvider for Held {
+        fn wrap(&self, account: &Account, key: &DataKey) -> Result<Vec<u8>, KeyError> {
+            HELD.lock().unwrap().push(account.storage_name());
+            Ok(key.bytes().to_vec())
+        }
+        fn unwrap(&self, _: &Account, _: &[u8]) -> Result<DataKey, KeyError> {
+            Err(KeyError::Missing)
+        }
+        fn destroy(&self, account: &Account) -> Result<(), KeyError> {
+            self.destroy_named(&account.storage_name())
+        }
+        fn destroy_named(&self, name: &str) -> Result<(), KeyError> {
+            HELD.lock().unwrap().retain(|own| own != name);
+            Ok(())
+        }
+    }
+
+    fn until(what: &str, mut is_done: impl FnMut() -> bool) {
+        let end = Instant::now() + SOON;
+        while !is_done() {
+            assert!(Instant::now() < end, "never: {what}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The app can end at any moment, also right after someone signed out, and then nobody knows
+    /// that account any more. Another one is on the phone too, and keeps everything.
+    #[test]
+    fn an_app_that_ends_while_someone_signs_out_finishes_it_at_the_next_start() {
+        let root = folder().with_extension("ends");
+        let _ = fs::remove_dir_all(&root);
+        let (first, next) = (root.join("first"), root.join("next"));
+        let owner = |user| Owner::new("https://chat.example.org", user).unwrap();
+        let (mira, theo) = (owner("mira"), owner("theo"));
+        let names = [mira.storage_name(), theo.storage_name()];
+        let place = |root: &PathBuf| Place::new(root.join("stores"), || Held);
+
+        let mut stores = Stores::new(Some(place(&first)), || true);
+        let (told, tells) = mpsc::channel();
+        for (account, owner) in [(1, &mira), (2, &theo)] {
+            stores.carry_out(Errand::Open {
+                account,
+                owner: owner.clone(),
+            });
+            let told = told.clone();
+            let write = |store: &mut Store| {
+                store.authorize()?;
+                store.save_draft("chat:general", "", 0, "a thought")
+            };
+            let done = move |saved: Result<_, _>| told.send(saved.is_ok()).unwrap();
+            stores.shelves[owner].run(write, done);
+            assert!(tells.recv_timeout(SOON).unwrap());
+        }
+        for name in &names {
+            for copies in ["copies", "copies-drive"] {
+                let own = first.join(copies).join(name);
+                fs::create_dir_all(&own).unwrap();
+                fs::write(own.join("photo"), "private").unwrap();
+            }
+        }
+
+        // The store has something else to do for as long as this waits.
+        let (go_on, waits) = mpsc::channel::<()>();
+        let slow = move |_: &mut Store| {
+            told.send(true).unwrap();
+            let _ = waits.recv_timeout(SOON);
+        };
+        stores.shelves[&mira].run(slow, |()| {});
+        assert!(tells.recv_timeout(SOON).unwrap());
+        stores.carry_out(Errand::Clear(1));
+
+        // This is what the disk has if the app ends now.
+        for name in &names {
+            for folder in ["stores", "copies", "copies-drive"] {
+                let (from, to) = (first.join(folder).join(name), next.join(folder).join(name));
+                fs::create_dir_all(&to).unwrap();
+                for file in fs::read_dir(from).unwrap() {
+                    let file = file.unwrap();
+                    // Nobody has the next one open, and some systems don't let others read it.
+                    if file.file_name() != "lock" {
+                        fs::copy(file.path(), to.join(file.file_name())).unwrap();
+                    }
+                }
+            }
+        }
+        let has_key = |name: &String| HELD.lock().unwrap().contains(name);
+        assert!(names.iter().all(has_key), "nothing is cleared yet");
+        assert_eq!(SqliteBackend::marked(&next.join("stores")), names[..1]);
+
+        // Nobody has opened anything when the next run begins.
+        let again = Stores::new(Some(place(&next)), || true);
+        let held = next.join("stores");
+        let has_store = move |name: &str| SqliteBackend::holds(&held, name);
+        let (copies, loads) = (next.join("copies"), next.join("loads"));
+        let helper = Helper::start(copies, loads, has_store, || true).unwrap();
+        let stays = |name: &String| {
+            let files = ["stores", "copies", "copies-drive"].map(|folder| {
+                let there = fs::read_dir(next.join(folder).join(name));
+                let there = there.into_iter().flatten().flatten();
+                // An empty file, so that nobody opens a store that another one removes.
+                there.filter(|file| file.file_name() != "lock").count()
+            });
+            (files, has_key(name))
+        };
+        until("everything of hers goes", || {
+            stays(&names[0]) == ([0; 3], false)
+        });
+        let (files, has_key) = stays(&names[1]);
+        assert!(files[0] > 0 && files[1..] == [1, 1] && has_key, "{files:?}");
+        assert!(again.events().is_empty());
+
+        drop((again, helper, go_on));
+        drop(stores);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_account_that_signed_in_again_keeps_its_store() {
+        let root = folder().with_extension("again");
+        let _ = fs::remove_dir_all(&root);
+        let owner = Owner::new("https://chat.example.org", "nora").unwrap();
+        let mut stores = Stores::new(Some(Place::new(root.clone(), || Held)), || true);
+        for account in [1, 2] {
+            stores.carry_out(Errand::Open {
+                account,
+                owner: owner.clone(),
+            });
+        }
+        stores.carry_out(Errand::Clear(1));
+        assert!(SqliteBackend::marked(&root).is_empty());
+        assert!(stores.shelves.contains_key(&owner));
+        drop(stores);
+        let _ = fs::remove_dir_all(&root);
     }
 }

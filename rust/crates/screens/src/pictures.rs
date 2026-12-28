@@ -152,6 +152,36 @@ impl<T> Pictures<T> {
     }
 }
 
+/// What a picture is read for. How much of it a phone lets into its memory depends on that,
+/// because anyone can send a small file that says that it has very many pixels. An app reads one
+/// at a time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reading {
+    /// One that came from someone, in a row or a list. Nobody asked for it.
+    Preview,
+    /// The same, and someone opened it.
+    Whole,
+    /// One that the person takes or chooses.
+    Own,
+}
+
+impl Reading {
+    /// `is_jpeg` tells one that is made smaller while it is read. Of the others, a phone has every
+    /// pixel in memory at once, with four bytes for each.
+    pub fn allows(self, (width, height): (u32, u32), is_jpeg: bool) -> bool {
+        let most = match self {
+            // The camera of a phone makes twelve million, and some make fifty.
+            Self::Preview if is_jpeg => 50_000_000,
+            Self::Preview => 16_000_000,
+            Self::Whole if is_jpeg => 110_000_000,
+            Self::Whole => 64_000_000,
+            // The largest cameras make two hundred million.
+            Self::Own => 256_000_000,
+        };
+        (1..=most).contains(&(u64::from(width) * u64::from(height)))
+    }
+}
+
 /// The size to draw a picture in whose sides aren't to be longer than `side`. Nothing if it
 /// is small enough.
 pub fn shrink((width, height): (i32, i32), side: i32) -> Option<(i32, i32)> {
@@ -169,6 +199,25 @@ pub fn shrink((width, height): (i32, i32), side: i32) -> Option<(i32, i32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_small_file_with_very_many_pixels_is_not_read() {
+        let of_a_phone = (4_032, 3_024);
+        for reading in [Reading::Preview, Reading::Whole, Reading::Own] {
+            for is_jpeg in [false, true] {
+                assert!(reading.allows(of_a_phone, is_jpeg), "{reading:?}");
+                assert!(reading.allows((1, 1), is_jpeg));
+                assert!(!reading.allows((0, 640), is_jpeg));
+                assert!(!reading.allows((u32::MAX, u32::MAX), is_jpeg));
+            }
+        }
+        // As a PNG of one color that is some kilobytes.
+        let huge = (10_000, 10_000);
+        assert!(!Reading::Preview.allows(huge, false) && !Reading::Preview.allows(huge, true));
+        assert!(!Reading::Whole.allows(huge, false));
+        assert!(!Reading::Preview.allows((8_000, 6_000), false));
+        assert!(Reading::Preview.allows((8_000, 6_000), true));
+    }
 
     fn key(file: &str) -> Key {
         Key {

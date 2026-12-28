@@ -71,7 +71,8 @@ write a file for each other. Each one only writes its own, and both have IDs and
 - The app: whenever a job has a `Job::ledger`, write that too.
 - The process: `Notices::new` with the app's `Settings`, and `Job::run_apart` with both files in place of
   `Job::run`. `Apart::Write` is what to put into its own file.
-- The app comes to the front: hand it that file with `reopened`, and delete it after the jobs of that step.
+- The app comes to the front: hand it that file with `reopened`, and delete it once `Step::taken` has the account.
+  Until then only this process and that file know what it says.
 
 If both decide at the same moment, a notice can come twice. It has the same `Notice::id`, so it replaces itself.
 In that process nobody knows the channels, so the title has only the person's name.

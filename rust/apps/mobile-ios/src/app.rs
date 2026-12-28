@@ -14,6 +14,7 @@ use aulora_from_1x_phone::Store as OldStore;
 use aulora_media::{engine::TileKey, video::PlaneSink};
 use aulora_screens::{
     Client, Place, TURN,
+    alerts::Alert,
     arriving::Disk,
     board::{Source, Wall, Walled},
     calling::{Call, Sound},
@@ -1441,8 +1442,14 @@ impl App {
         };
         self.inform("The file is here.");
         let done = RcBlock::new(
-            move |_: *mut UIActivityType, _: Bool, _: *mut NSArray, _: *mut NSError| {
-                if let Some(app) = running() {
+            move |chosen: *mut UIActivityType,
+                  completed: Bool,
+                  _: *mut NSArray,
+                  _: *mut NSError| {
+                // Someone can come back from one thing and choose another, for which it has to be
+                // there. Whatever stays goes at the next start.
+                let is_over = completed.as_bool() || chosen.is_null();
+                if let Some(app) = running().filter(|_| is_over) {
                     app.files.forget(named.clone());
                 }
             },
@@ -1463,16 +1470,21 @@ impl App {
     }
 
     fn carry_out(&self, todo: Vec<Do>) {
+        // The stores first: whoever signs out has theirs marked before the sign-in is forgotten.
+        let errands = self.client.borrow_mut().errands();
+        for errand in errands {
+            self.stores.borrow_mut().carry_out(errand);
+        }
         for one in todo {
             match one {
                 Do::Browse(page) => self.browse(&page),
                 order => self.net.order(order),
             }
         }
-        let (errands, chores, wake, is_busy) = {
+        let (errands, chores, is_busy) = {
             let mut client = self.client.borrow_mut();
             let (errands, chores) = (client.errands(), client.chores());
-            (errands, chores, client.wake(), client.is_busy())
+            (errands, chores, client.is_busy())
         };
         for chore in chores {
             self.files.carry_out(chore);
@@ -1486,10 +1498,22 @@ impl App {
         let alerts = self.client.borrow_mut().alerts();
         if let Some(mtm) = MainThreadMarker::new() {
             for alert in alerts {
+                match &alert {
+                    Alert::Keep(text) => {
+                        let is_written = self.notices.keep(text);
+                        self.client.borrow_mut().kept_notices(is_written, now());
+                    }
+                    Alert::HideAll(_) => {
+                        if let Some(owners) = self.client.borrow().owners() {
+                            self.notices.purge(&owners);
+                        }
+                    }
+                    _ => {}
+                }
                 self.notices.carry_out(alert, mtm);
             }
         }
-        self.pause.set(wake);
+        self.pause.set(self.client.borrow().wake());
     }
 
     fn browse(&self, page: &str) {

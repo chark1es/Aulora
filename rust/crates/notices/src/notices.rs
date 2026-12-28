@@ -14,7 +14,8 @@ use aulora_client_chat::unread::Total;
 
 use crate::{
     Back, Choices, Cue, Edit, Host, Inbox, Notice, Outcome, Place, Settings, Step, View,
-    account::{Cx, One, Shared},
+    account::{Cx, One, Shared, prefix},
+    book::Came,
     choices::{One as Single, split},
     table::Table,
 };
@@ -113,10 +114,24 @@ impl Notices {
     /// What came of a [`Job`](crate::Job).
     pub fn back(&mut self, accounts: &mut dyn Host, back: Back, now: Now) -> Step {
         let mut step = Step::default();
-        self.with(accounts, back.account, &mut step, now, |one, cx| {
-            one.opened(back.book, *back.list, cx);
-        });
+        self.with(
+            accounts,
+            back.account,
+            &mut step,
+            now,
+            |one, cx| match back.what {
+                Came::Opened { book, list } => one.opened(book, *list, cx),
+                Came::TookIn => one.took_in(cx.step),
+            },
+        );
         self.finish(accounts, step, now)
+    }
+
+    /// How the IDs of all notices begin that belong to someone who is signed in.
+    pub fn begins(accounts: &dyn Host) -> Vec<String> {
+        let numbers = accounts.numbers().into_iter();
+        let all = numbers.filter_map(|number| Some(prefix(accounts.account(number)?)));
+        all.collect()
     }
 
     /// Call it when [`Step::wake`] says so. Unlike the others it takes any [`Host`] by its type,
@@ -127,7 +142,7 @@ impl Notices {
 
     /// On an iPhone, when the app comes to the front: what the process that a push woke left
     /// for this account, see [`Job::run_apart`](crate::Job::run_apart). Its file can go once
-    /// [`Step::jobs`] are done.
+    /// [`Step::taken`] has the account.
     pub fn reopened(
         &mut self,
         accounts: &mut dyn Host,
