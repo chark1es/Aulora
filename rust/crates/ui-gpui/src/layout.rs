@@ -319,6 +319,7 @@ impl Shell {
         if std::mem::take(&mut self.refocus) {
             w.focus(&self.target(self.workspace.current().active(), cx), cx);
         }
+        dialog::hold_focus(w, cx);
         self.dismiss_abandoned_menu(w, cx);
         self.refresh_lookup(w, cx);
         self.expect_message_button();

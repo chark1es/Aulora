@@ -31,7 +31,32 @@ fn ask(
             .map(|answer| (answer.clone(), cx.focus_handle().tab_stop(true)))
             .collect(),
     });
+    let window = w.window_handle().window_id();
+    let open = &mut cx.default_global::<Questions>().0;
+    open.retain(|_, question| question.upgrade().is_some());
+    open.insert(window, question.downgrade());
     handle.with_view(question, w, cx)
+}
+
+/// The latest question of each window, for the shell behind it.
+#[derive(Default)]
+struct Questions(HashMap<WindowId, WeakEntity<Question>>);
+impl Global for Questions {}
+
+/// Gives the keyboard back to an open question if something else has taken it.
+/// Call this before the frame's first element. Elements report the focus to
+/// screen readers as they are drawn, and there can be only one per frame.
+pub(super) fn hold_focus(w: &mut Window, cx: &mut App) {
+    if !w.has_active_prompt() {
+        return;
+    }
+    let id = w.window_handle().window_id();
+    let open = cx.try_global::<Questions>().and_then(|it| it.0.get(&id));
+    if let Some(question) = open.and_then(|question| question.upgrade())
+        && !question.read(cx).focused(w)
+    {
+        w.focus(&question.focus_handle(cx), cx);
+    }
 }
 
 struct Question {
@@ -57,6 +82,10 @@ impl Question {
     fn safe(&self) -> usize {
         let mut answers = self.answers.iter();
         answers.position(|it| it.0.is_cancel()).unwrap_or(0)
+    }
+
+    fn focused(&self, w: &Window) -> bool {
+        self.answers.iter().any(|it| it.1.is_focused(w))
     }
 
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
@@ -92,11 +121,7 @@ impl Question {
 }
 
 impl Render for Question {
-    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Nothing behind the question may keep the keyboard.
-        if !self.answers.iter().any(|it| it.1.is_focused(w)) {
-            w.focus(&self.focus_handle(cx), cx);
-        }
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shell = self.shell.as_ref().and_then(|shell| shell.upgrade());
         let colors = shell.map_or(Scheme::Dark.palette(), |shell| shell.read(cx).colors());
         row()
