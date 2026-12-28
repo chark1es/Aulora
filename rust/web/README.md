@@ -162,7 +162,11 @@ the message that quotes it.
 | Later: people and invites | 33 kB (now 30 kB) |
 | Later: settings | 43 kB (now 41 kB) |
 | Later: administration | 65 kB (now 60 kB) |
-| Later: what these share | 50 kB (now 47 kB, and 19 kB before the parser for addresses moved here) |
+| Later: calls | 40 kB (now 36 kB) |
+| With the first call: its engine | 38 kB (now 35 kB) |
+| With the first call: its stage | 18 kB (now 15 kB) |
+| Later: what calls and their stage share | 62 kB (now 60 kB) |
+| Later: what the others share | 50 kB (now 47 kB, and 19 kB before the parser for addresses moved here) |
 
 [`budget.mjs`](tests/budget.mjs) fails the build above these. Near the limit, move something that the
 first screen doesn't need into a part instead of raising it.

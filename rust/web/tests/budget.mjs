@@ -8,6 +8,21 @@ import { brotliCompressSync } from "node:zlib";
 const assets = join(process.argv[2], "assets");
 const left = new Set(readdirSync(assets).filter((name) => /\.(wasm|ttf)$/.test(name)));
 
+// What several parts share is cut into files with numbers for names. The program
+// that loads the parts says above each one whose it is: `/* calls, stage */`.
+const users = new Map();
+for (const file of readdirSync(assets).filter((name) => /^app-parts\..*\.js$/.test(name))) {
+  const loader = readFileSync(join(assets, file), "utf8");
+  for (const [, names, chunk] of loader.matchAll(
+    /\/\* ([\w, ]+) \*\/\s*const __chunk_\d+ = [^;]*?"\.\/(part-chunk_[^"]+)"/g,
+  )) {
+    users.set(chunk, names.split(", "));
+  }
+}
+const ofCalls = {
+  test: (file) => users.get(file)?.every((name) => name === "calls" || name === "stage") ?? false,
+};
+
 // Each file counts for the first line that it matches.
 const limits = [
   ["First screen, Wasm", /^app\..*\.wasm$/, 550_000],
@@ -20,9 +35,8 @@ const limits = [
   ["Later: calls", /^part-calls\./, 40_000],
   ["With the first call: its engine", /^part-call\./, 38_000],
   ["With the first call: its stage", /^part-stage\./, 18_000],
-  // 60 kB of it are what the calls and their stage have in common, which is loaded
-  // with the calls.
-  ["Later: what these share", /^part-chunk_/, 110_000],
+  ["Later: what calls and their stage share", ofCalls, 62_000],
+  ["Later: what the others share", /^part-chunk_/, 50_000],
 ];
 console.log("| part | brotli | limit |\n|---|---|---|");
 let over = false;
