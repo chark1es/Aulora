@@ -135,7 +135,7 @@ impl AccountView {
         };
         let Some(sessions) = &account.sessions else {
             let words = "Your devices show here once the server answers.";
-            return vec![kit::text(words).into_any_element()];
+            return vec![kit::paragraph(id("account.waits"), words).into_any_element()];
         };
         let now = aulora_account::now();
         let now = account.server_time(now.ticks).unwrap_or(now.unix);
@@ -157,8 +157,11 @@ impl AccountView {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(name.clone())
-                        .child(kit::muted(colors, seen)),
+                        .child(kit::paragraph(
+                            id(&format!("account.device.{at}")),
+                            name.clone(),
+                        ))
+                        .child(kit::note(colors, id(&format!("account.seen.{at}")), seen)),
                 )
                 .when(!session.current, |x| {
                     let words = format!("End session on {name}");
@@ -190,7 +193,10 @@ impl Render for AccountView {
         let id = |name: &str| self.host.control_id(name);
         let page = kit::page(id("account"), "Account").track_focus(&self.focus);
         let Some(number) = self.number(cx) else {
-            return page.child(kit::text("Nobody is signed in here."));
+            return page.child(kit::paragraph(
+                id("account.nobody"),
+                "Nobody is signed in here.",
+            ));
         };
         let people = self.people.read(cx);
         let account = people.accounts().account(number);
@@ -214,8 +220,8 @@ impl Render for AccountView {
                     id("account.title"),
                     name.unwrap_or_else(|| "Account".into()),
                 ))
-                .children(email.map(kit::text))
-                .children(host.map(|host| kit::muted(colors, host)))
+                .children(email.map(|email| kit::paragraph(id("account.email"), email)))
+                .children(host.map(|host| kit::note(colors, id("account.host"), host)))
                 .children(
                     trouble.map(|words| kit::status(colors, id("account.link"), words, false)),
                 )
