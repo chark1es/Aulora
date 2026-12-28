@@ -1469,10 +1469,10 @@ fn picked(size: u64) -> Picked {
 }
 
 impl Rig {
-    fn attach(&mut self) -> u64 {
+    fn attach(&mut self, asks: bool) -> u64 {
         let mut file = None;
         self.call(|boards, now| {
-            let (number, out) = boards.attach(&id("c1"), picked(4), now);
+            let (number, out) = boards.attach(&id("c1"), picked(4), asks, now);
             file = number;
             out
         });
@@ -1516,7 +1516,7 @@ fn started() -> Started {
 fn a_file_goes_up_and_then_onto_the_card() {
     let mut rig = Rig::ready();
     rig.open_card();
-    rig.attach();
+    rig.attach(false);
     let (act, sent) = rig.sent();
     let Act::Start(sent) = sent else {
         panic!("{sent:?}");
@@ -1560,11 +1560,35 @@ fn a_file_goes_up_and_then_onto_the_card() {
 }
 
 #[test]
+fn nothing_of_a_file_leaves_before_someone_has_agreed() {
+    let mut rig = Rig::ready();
+    rig.open_card();
+    let file = rig.attach(true);
+    // Neither time nor another connection answers for them.
+    rig.waits(60_000);
+    rig.cut();
+    rig.hear(News::Link(Link::Online));
+    rig.call(|boards, now| boards.retry(file, now));
+    rig.sends_nothing();
+    assert_eq!(rig.going(), Going::Asks);
+    rig.call(|boards, now| boards.send_anyway(file, now));
+    assert_eq!(rig.sent().1.name(), "attachments.start");
+
+    let mut rig = Rig::ready();
+    rig.open_card();
+    let file = rig.attach(true);
+    rig.call(|boards, now| boards.stop(file, now));
+    rig.sends_nothing();
+    assert!(rig.boards.uploads(&id("c1")).is_empty());
+    assert!(rig.wants.contains(&Want::Free("copy-1".into())));
+}
+
+#[test]
 fn a_file_waits_for_the_connection_and_goes_on() {
     let mut rig = Rig::ready();
     rig.open_card();
     rig.cut();
-    let file = rig.attach();
+    let file = rig.attach(false);
     rig.sends_nothing();
     let waiting = Going::Sending {
         done: 0,

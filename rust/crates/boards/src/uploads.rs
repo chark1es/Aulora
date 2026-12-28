@@ -39,6 +39,8 @@ pub struct Read {
 
 #[derive(Debug)]
 enum Stage {
+    /// It may say where it was taken. Nothing of it leaves before someone has agreed.
+    Asks,
     /// The server has to hear of it, not before this time.
     Due(u64),
     Starting,
@@ -68,13 +70,13 @@ pub(crate) enum Move {
 }
 
 impl Sending {
-    pub(crate) fn new(number: u64, board: Id, card: Id, picked: Picked) -> Self {
+    pub(crate) fn new(number: u64, board: Id, card: Id, picked: Picked, asks: bool) -> Self {
         Self {
             number,
             board,
             card,
             picked,
-            stage: Stage::Due(0),
+            stage: if asks { Stage::Asks } else { Stage::Due(0) },
             tries: 0,
         }
     }
@@ -207,6 +209,13 @@ impl Sending {
         }
     }
 
+    /// Someone sends it although it may say where it was taken.
+    pub(crate) fn anyway(&mut self) {
+        if matches!(self.stage, Stage::Asks) {
+            self.stage = Stage::Due(0);
+        }
+    }
+
     /// Once more, from its beginning.
     pub(crate) fn again(&mut self) {
         if matches!(self.stage, Stage::Failed(_)) {
@@ -240,6 +249,7 @@ impl Sending {
             name: self.picked.name.clone(),
             size: Some(size),
             going: match &self.stage {
+                Stage::Asks => Going::Asks,
                 Stage::Due(_) | Stage::Starting => sending((0, size), self.tries > 0),
                 Stage::Up(upload) => sending(upload.bytes(), *upload.state() != State::Running),
                 Stage::There(..) | Stage::Attaching(_) => sending((size, size), self.tries > 0),

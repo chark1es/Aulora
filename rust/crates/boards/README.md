@@ -77,6 +77,10 @@ call asks them again by itself. The server has the last word.
 
 **Before the app ends,** ask if `is_busy`. **When the system stops it,** call `pause`.
 
+**Adding a file.** Others on the board get it as the app hands it over. So take the place and the camera out of a
+photo, a film or a voice before `attach`, and say with `asks` if that couldn't be done. Then the file is
+`Going::Asks`: show the warning with `send_anyway` and `stop`, and nothing chosen beforehand.
+
 **Opening a file.** `Sheet::file` has its name and size. Its bytes come from `Talks::load`, which takes the ID of
 any attachment.
 

@@ -1,6 +1,8 @@
 //! The pages of the Board, with real accounts and a store in memory. The test plays the
 //! server, and nothing here ever reaches a network.
 
+use std::path::PathBuf;
+
 use aulora_account::fixtures;
 use aulora_api::{
     Code, Failure, Id, Server,
@@ -427,4 +429,93 @@ fn the_settings_read_out_what_a_choice_means(cx: &mut TestAppContext) {
         "An archived board can still be read.",
     ];
     reads(&stage, &words, cx);
+}
+
+/// A photo with notes in it that name a place.
+fn photo() -> Vec<u8> {
+    let mut plain = vec![];
+    let picture = image::RgbImage::from_pixel(40, 30, image::Rgb([90, 120, 30]));
+    let to = &mut std::io::Cursor::new(&mut plain);
+    picture.write_to(to, image::ImageFormat::Jpeg).unwrap();
+    let notes = b"Exif\0\0MM\0\x2a\0\0\0\x08\0\0\0\0\0\0 the boat house";
+    let length = u16::try_from(notes.len() + 2).unwrap().to_be_bytes();
+    let mut photo = plain[..2].to_vec();
+    photo.extend([0xff, 0xe1]);
+    photo.extend(length);
+    photo.extend(notes);
+    photo.extend(&plain[2..]);
+    photo
+}
+
+/// Puts this file on the card, with the dialog of the system.
+fn add_file(stage: &mut Stage, name: &str, bytes: &[u8], cx: &mut TestAppContext) -> PathBuf {
+    let folder = format!("aulora-card-{name}-{}", std::process::id());
+    let folder = std::env::temp_dir().join(folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let source = folder.join(name);
+    std::fs::write(&source, bytes).unwrap();
+    follows(stage, "card:c1", cx);
+    stage.snapshot("card:c1", 1, whole(""), cx);
+    follows(stage, "board:b1", cx);
+    stage.snapshot("board:b1", 1, board(&three()), cx);
+    stage.page(cx);
+    tab_to(stage, "Add files", cx);
+    stage.press("enter", cx);
+    cx.simulate_path_prompt_response(move |_| Some(vec![source]));
+    folder
+}
+
+#[gpui::test]
+fn a_photo_reaches_the_board_without_its_place(cx: &mut TestAppContext) {
+    let mut stage = stage("board/card/c1", cx);
+    let photo = photo();
+    let folder = add_file(&mut stage, "lake.jpg", &photo, cx);
+    let start = sent(&mut stage, "attachments.start", cx);
+    let place = json!({"kind": "board", "id": "b1"});
+    assert_eq!(start["args"]["place"], place);
+    let size = start["args"]["size"].as_u64().unwrap();
+    assert!(size < photo.len() as u64);
+    let started = json!({"id": "u1", "partSize": 4 * 1024 * 1024, "parts": 1});
+    done(&stage, &start, started, cx);
+    stage.wait("the photo", cx, |this, _| {
+        let mut parts = this.puts.iter();
+        parts.any(|(_, bytes)| bytes.len() as u64 == size)
+    });
+    let words = b"the boat house";
+    let says = |bytes: &[u8]| bytes.windows(words.len()).any(|some| some == words);
+    assert!(says(&photo));
+    for (_, bytes) in &stage.puts {
+        assert!(!says(bytes), "the place left this computer");
+    }
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[gpui::test]
+fn a_card_asks_before_a_place_can_leave(cx: &mut TestAppContext) {
+    // What cameras store without developing it can't be cleaned.
+    let mut raw = b"II*\0\x08\0\0\0".to_vec();
+    raw.resize(64, 0);
+    let mut stage = stage("board/card/c1", cx);
+    let folder = add_file(&mut stage, "lake.tif", &raw, cx);
+    stage.wait("the question", cx, |this, cx| {
+        this.page(cx).contains("Send anyway lake.tif")
+    });
+    reads(&stage, &["Whoever gets it may see where it was taken."], cx);
+    assert!(stage.left("attachments.start").is_empty());
+    tab_to(&stage, "Remove lake.tif", cx);
+    stage.press("enter", cx);
+    let page = stage.page(cx);
+    assert!(!page.contains("lake.tif") && stage.left("attachments.start").is_empty());
+
+    tab_to(&stage, "Add files", cx);
+    stage.press("enter", cx);
+    let source = folder.join("lake.tif");
+    cx.simulate_path_prompt_response(move |_| Some(vec![source]));
+    stage.wait("the question again", cx, |this, cx| {
+        this.page(cx).contains("Send anyway lake.tif")
+    });
+    tab_to(&stage, "Send anyway lake.tif", cx);
+    stage.press("enter", cx);
+    sent(&mut stage, "attachments.start", cx);
+    std::fs::remove_dir_all(&folder).unwrap();
 }

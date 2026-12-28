@@ -40,7 +40,7 @@ pub use self::{
     post::{Leave, Post},
     search::{Archives, Fill, Find, Found, Index, Next, Search},
     shelf::{Edge, Keep, Kept, Shelf, Unfinished},
-    talks::{Say, Step, Talks},
+    talks::{Pressed, Say, Step, Talks},
 };
 
 /// Two clocks. `ticks` is in milliseconds, from any start, and never goes back. `server` is

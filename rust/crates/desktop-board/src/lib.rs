@@ -14,14 +14,14 @@ mod talk;
 #[cfg(test)]
 mod tests;
 
-use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use aulora_api::Id;
 use aulora_ui_gpui::features::{Feature, Host, Manifest, Screen};
 use aulora_workspace::Route;
 use gpui::{App, AppContext as _, Entity, SharedString};
 
-pub use self::model::{Disk, Model, Said, Save, Saving};
+pub use self::model::{Model, Said, Saving};
 use self::page::{Page, PageScreen, Target};
 
 /// The models of all accounts that someone has looked at, by the server's ID. They stay when
@@ -29,18 +29,9 @@ use self::page::{Page, PageScreen, Target};
 type Models = Rc<RefCell<HashMap<String, Entity<Model>>>>;
 
 /// Register it once, before the first window opens.
+#[derive(Default)]
 pub struct BoardFeature {
-    disk: Arc<dyn Disk>,
     models: Models,
-}
-
-impl BoardFeature {
-    pub fn new(disk: impl Disk) -> Self {
-        Self {
-            disk: Arc::new(disk),
-            models: Rc::default(),
-        }
-    }
 }
 
 /// The page with every board.
@@ -92,8 +83,8 @@ impl Feature for BoardFeature {
             (Some("settings"), Some(id)) => Target::Settings(id),
             _ => Target::Home,
         };
-        let (disk, models) = (self.disk.clone(), self.models.clone());
-        let page = cx.new(|cx| Page::new(host, target, disk, models, cx));
+        let models = self.models.clone();
+        let page = cx.new(|cx| Page::new(host, target, models, cx));
         Rc::new(PageScreen(page))
     }
 }

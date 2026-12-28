@@ -997,7 +997,18 @@ impl Boards {
     // Files.
 
     /// Adds a file to a card. [`Boards::uploads`] says how far it is. Nothing if they may not.
-    pub fn attach(&mut self, card: &Id, picked: Picked, now: Now) -> (Option<u64>, Out) {
+    ///
+    /// The app takes out of a photo, a film or a voice where it was recorded, before it calls
+    /// this: others on the board get the file as it is here. `asks` if that couldn't be done.
+    /// Then it is [`Going::Asks`](crate::Going::Asks), and nothing of it leaves before
+    /// [`Boards::send_anyway`] or [`Boards::stop`].
+    pub fn attach(
+        &mut self,
+        card: &Id,
+        picked: Picked,
+        asks: bool,
+        now: Now,
+    ) -> (Option<u64>, Out) {
         let may = self.may_card(card, now, |rights, own| rights.attach(own));
         let board = self.board_of(card);
         let (Ok(()), Some(board)) = (may, board) else {
@@ -1006,10 +1017,16 @@ impl Boards {
             return (None, self.finish(now));
         };
         let number = self.number();
-        self.uploads
-            .push(Sending::new(number, board, card.clone(), picked));
+        let sending = Sending::new(number, board, card.clone(), picked, asks);
+        self.uploads.push(sending);
         self.out.say(Say::Card(card.clone()));
         (Some(number), self.finish(now))
+    }
+
+    /// Someone sends a file although it may say where it was taken.
+    pub fn send_anyway(&mut self, file: u64, now: Now) -> Out {
+        self.with_upload(file, now, Sending::anyway);
+        self.finish(now)
     }
 
     /// Stops a file that isn't on its card yet, or takes one away that failed.

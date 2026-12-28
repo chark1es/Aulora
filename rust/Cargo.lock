@@ -779,6 +779,7 @@ dependencies = [
  "aulora-conversation",
  "aulora-desktop-board",
  "aulora-feature",
+ "aulora-local-files",
  "aulora-preferences",
  "aulora-prose",
  "aulora-storage",
@@ -813,6 +814,7 @@ dependencies = [
  "aulora-client-files",
  "aulora-conversation",
  "aulora-feature",
+ "aulora-local-files",
  "aulora-prose",
  "aulora-tokens",
  "aulora-ui-gpui",
@@ -936,6 +938,19 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "tower-http",
+]
+
+[[package]]
+name = "aulora-local-files"
+version = "0.1.0"
+dependencies = [
+ "aulora-account",
+ "aulora-api",
+ "aulora-client-clean",
+ "aulora-client-files",
+ "aulora-conversation",
+ "gpui",
+ "image",
 ]
 
 [[package]]

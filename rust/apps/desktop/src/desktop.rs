@@ -445,7 +445,7 @@ impl Desktop {
         features::register(AccountFeature(people.clone()));
         features::register(WorkspaceFeature(people.clone()));
         // Every section of its own, one a line.
-        features::register(BoardFeature::new(crate::disk::Cards));
+        features::register(BoardFeature::default());
         let desktop = Rc::downgrade(self);
         cx.observe(&people, move |_, cx| {
             if let Some(desktop) = desktop.upgrade() {
