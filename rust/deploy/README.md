@@ -254,9 +254,14 @@ digests of `server`, `tools` and `proxy`. A release also fills in `@VERSION@` an
   `state.held()`.
 - **A new address** needs a place in [site.conf](proxy/site.conf) unless it begins with `/v2/` or `/api/`.
   Otherwise visitors get the client's page there. A test compares it with every route of the server.
-- **The web client** replaces `index.html` and `guest.html` in `/srv/aulora` of the proxy's image and puts its
+- **The web client** is the output of `rust/web/crates/bundle`. It replaces `index.html` and `guest.html` in
+  `/srv/aulora` of the proxy's image and puts its
   files beside them. `/call/guest` always shows `guest.html`, with a stricter policy, no referrer and no copy
-  in any cache. If `headers.json` of the bundle changes, change `site.conf` too.
+  in any cache. If `headers.json` of the bundle changes, change `page.conf`, `files.conf` or `site.conf` too:
+  `test/web.py` compares them with the real bundler, also after a change of that alone.
+- **After an update**, files with a digest in their name are other files. An open tab has its own ones from the
+  service worker until somebody switches to the new version. Without one it gets a 404 that nothing
+  remembers, and the client then says that the page has to be reloaded.
 - **A new setting** goes into [settings.rs](../crates/operator/src/settings.rs), the Compose files and
   SETTINGS.md. Tests compare them with the server's source.
 

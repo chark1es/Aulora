@@ -36,8 +36,9 @@ CMD ["help"]
 
 FROM nginx:1.30.0-alpine@sha256:0272e4604ed93c1792f03695a033a6e8546840f86e0de20a884bb17d2c924883 AS proxy
 COPY deploy/proxy/nginx.conf /etc/nginx/nginx.conf
-COPY deploy/proxy/headers.conf deploy/proxy/legacy.conf deploy/proxy/legacy-host.conf \
-  deploy/proxy/server.conf deploy/proxy/site.conf deploy/proxy/tls.conf /etc/nginx/aulora/
+COPY deploy/proxy/files.conf deploy/proxy/fresh.conf deploy/proxy/headers.conf \
+  deploy/proxy/legacy.conf deploy/proxy/legacy-host.conf deploy/proxy/page.conf deploy/proxy/server.conf \
+  deploy/proxy/site.conf deploy/proxy/tls.conf /etc/nginx/aulora/
 # What the web client replaces: these two pages, and its files beside them.
 COPY deploy/proxy/index.html deploy/proxy/guest.html /srv/aulora/
 COPY deploy/proxy/start.sh deploy/proxy/certificate.sh /

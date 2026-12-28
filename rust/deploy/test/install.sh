@@ -134,12 +134,37 @@ grep -q '<form method="post" action="https://github.com/settings/apps/new' "$wor
 tr -d '\r' < "$work/page.headers" | grep -i '^content-security-policy:' > "$work/policies"
 [ -s "$work/policies" ]
 if grep -vq "form-action https://github.com;" "$work/policies"; then fail 'a policy stops the form'; fi
+# Its style is allowed by its digest, and nothing else inside the page is.
+style=$(python3 -I -c 'import base64, hashlib, re, sys
+found = re.search("<style>(.*?)</style>", open(sys.argv[1]).read(), re.S)[1]
+print(base64.b64encode(hashlib.sha256(found.encode()).digest()).decode())' "$work/page")
+if grep -vqF "style-src 'sha256-$style';" "$work/policies"; then fail 'the page has lost its style'; fi
+if grep -q unsafe-inline "$work/policies"; then fail 'the page allows any style'; fi
+for header in 'referrer-policy: strict-origin' 'x-frame-options: DENY'; do
+  [ "$(tr -d '\r' < "$work/page.headers" | grep -cix "$header")" = 1 ] || fail "the page needs $header, once"
+done
 rm -f -- "$work/page" "$work/page.headers"
 for path in '' v2/config v2/connections/github-app/start v2/connections/github-app/go/ v2/connections/go oauth/github; do
   policies "http://localhost:8080/$path" > "$work/policies"
-  grep -q "form-action 'self'" "$work/policies" || fail "/$path has no policy for forms"
+  grep -q "form-action 'none'" "$work/policies" || fail "/$path has no policy for forms"
   if grep -q 'github' "$work/policies"; then fail "/$path may send forms to GitHub"; fi
 done
+
+step 'the web client gets the headers that it asks for, and an old tab hears what is gone'
+# Two versions, by the real bundler and with next to nothing in them.
+client() {
+  printf 'services: {proxy: {volumes: ["%s:/srv/aulora:ro"]}}\n' "$WEB/$1" > "$site/compose.override.yaml"
+  compose up -d proxy
+  wait_for 60 "the $1 client" eval 'get http://localhost:8080/ | cmp -s - "$WEB/'"$1"'/index.html"'
+}
+: "${WEB:?the bundles of the quick job}"
+client first
+python3 -I "$here/web.py" http://localhost:8080 "$WEB/first"
+client next
+python3 -I "$here/web.py" http://localhost:8080 "$WEB/next" "$WEB/first"
+rm -f -- "$site/compose.override.yaml"
+compose up -d proxy
+proxy_ready
 
 step 'uploads over the limit stop at the proxy'
 truncate -s 105000000 "$work/large"
