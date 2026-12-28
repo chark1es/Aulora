@@ -16,8 +16,6 @@ The measurements above still decide whether it is enough.
 
 ## Desktop client (slices 6 and later)
 
-- **Jump offers only people one has a conversation with.** For anyone else it would have to ask the server
-  who there is, and to begin a conversation.
 - **macOS doesn't say whether a connection is metered** without an app that watches the network all the time
   (`NWPathMonitor`). Until then the search index also fills over a phone's hotspot. Low power mode stops it.
 - **A film or a recording plays once all of it is here**, and its row shows how far that is. To play it while it loads,
@@ -150,6 +148,9 @@ What it would take:
 - **Tabs of a Google Doc** can be opened and changed, but not added, renamed or removed. The server takes all three
   (`GoogleChange::AddTab` and the two after it).
 - **Two versions side by side.** Someone who decides between two versions looks at one after the other.
+- **Merging two versions by hand.** Someone can keep one of the two, or both as two files, and nothing gets lost by that.
+  The server also takes a third version that somebody made of both (`Decision::Merged`), and no client offers it. That
+  needs both versions side by side first.
 
 ## Drive sync (M0d slices 3a, 3b and 4)
 

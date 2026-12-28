@@ -1,0 +1,88 @@
+name: Rust frame times
+
+# How long the desktop app needs for one picture of a large table and of a presentation. It runs by
+# hand, and when what draws them changes:
+#
+#   gh workflow run rust-frames.yml --ref <branch>
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/rust-frames.yml"
+      - "rust/crates/client-edit/src/canvas.rs"
+      - "rust/crates/client-edit/src/grid.rs"
+      - "rust/crates/drive-gpui/src/canvas.rs"
+      - "rust/crates/drive-gpui/src/grid.rs"
+  workflow_dispatch:
+
+concurrency:
+  group: rust-frames-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  frames:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libfontconfig-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwayland-dev
+      - run: rustup toolchain install 1.100.0 --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+          key: frames-v1
+      - run: cargo test --release --locked -p aulora-desktop --no-run
+      - name: Measure one after another, since they would slow each other down
+        run: |
+          set -o pipefail
+          status=0
+          for what in workbook csv_file presentation; do
+            # One that fails doesn't hide the others.
+            cargo test --release --locked -p aulora-desktop "how_long_a_frame_takes_in_a_$what" -- --ignored --nocapture 2>&1 | tee -a "$RUNNER_TEMP/frames.txt" || status=1
+          done
+          exit "$status"
+      - name: Report, also after a failure
+        if: ${{ !cancelled() }}
+        run: |
+          cat > "$RUNNER_TEMP/report.py" <<'EOF'
+          import pathlib, re, sys
+
+          # One frame at 60 pictures a second, in microseconds.
+          FRAME = 1_000_000 / 60
+          file = pathlib.Path(sys.argv[1])
+          text = file.read_text() if file.exists() else ""
+          rows, slow = [], []
+          for what, times in re.findall(r"frames: (.+?) \| ([\d ]+)", text):
+              times = sorted(map(int, times.split()))
+              if not times:
+                  continue
+              at = lambda percent: times[-(-len(times) * percent // 100) - 1]
+              middle, most, worst = (f"{time / 1000:.1f} ms" for time in (at(50), at(95), times[-1]))
+              if at(95) > FRAME:
+                  slow.append(what)
+              verdict = "**no**" if at(95) > FRAME else "yes"
+              rows.append(f"| {what} | {len(times)} | {middle} | {most} | {worst} | {verdict} |")
+
+          print("## How long one picture takes\n")
+          print("| | Pictures | Median | 95th percentile | Worst | Within 16.7 ms |")
+          print("| --- | ---: | ---: | ---: | ---: | --- |")
+          print("\n".join(rows))
+          print("\nThis is what the app works out with a screen reader on. The graphics card isn't in it, and GitHub's machines vary, so it is a hint. What counts is a run on a real computer.")
+          if len(rows) < 4:
+              print(f"::error::Only {len(rows)} of 4 were measured", file=sys.stderr)
+              sys.exit(1)
+          if slow:
+              print("::warning::Longer than a frame in the 95th percentile: " + "; ".join(slow), file=sys.stderr)
+          EOF
+          set -o pipefail
+          python3 -I "$RUNNER_TEMP/report.py" "$RUNNER_TEMP/frames.txt" | tee -a "$GITHUB_STEP_SUMMARY"

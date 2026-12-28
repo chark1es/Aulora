@@ -29,7 +29,7 @@ other side of a process or a network can use them.
 Marks that aren't saved are a list in the `Session`. Each edit names an undo
 group, a number the caller picks; edits made one after another in the same group
 go together. Undoing everything gives back the file as it was opened. A mark
-that was saved is part of the file, and can't be removed yet.
+that was saved is part of the file: see below.
 
 ## Marks
 
@@ -40,6 +40,13 @@ that was saved is part of the file, and can't be removed yet.
 | Comment | `/Text`: a small note, upright on a turned page, and its text |
 
 Every one has an appearance of its own, so readers needn't draw it their way.
+
+**`Document::change` takes marks off again**, in the same update as new ones. A mark
+is found by its name on its page, and what it says has to be what the caller saw.
+It is refused if there are two of that name, if it is locked, or if another comment
+answers it. The window of a comment goes with it. Links and form fields belong to
+the document and stay. **It isn't redaction:** the objects are still in the earlier
+part of the file.
 
 ## Text
 
@@ -100,5 +107,5 @@ As for [highlights](../README.md#pdf-checks), and in the same run:
 ## Not covered
 
 Acrobat, Preview and browser viewers, and printing, still need someone to look.
-Removing or changing an annotation that is in the file, filling in forms,
+Changing an annotation that is in the file, filling in forms,
 vertical text, right-to-left order, and text that only a font program explains.
