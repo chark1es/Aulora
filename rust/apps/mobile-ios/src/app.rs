@@ -542,6 +542,16 @@ pub fn wrote(room: &Room, text: String) {
     }
 }
 
+/// Whether the next reply goes to the channel too.
+pub fn also(room: &Room, on: bool) {
+    if let Some(app) = running() {
+        app.run(|client, _| {
+            client.also(room, on);
+            vec![]
+        });
+    }
+}
+
 pub fn send(room: &Room) {
     if let Some(app) = running() {
         app.run(|client, now| client.send(room, now));
