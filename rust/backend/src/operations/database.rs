@@ -1,6 +1,10 @@
 //! Database roles, and running Postgres's own tools.
 use super::replaced::{BEFORE, FAILED, set_aside};
-use crate::{Env, modules, prepare_database};
+use crate::{
+    Env,
+    installation::{Schema, schema},
+    migrations_of, modules, prepare_database,
+};
 use anyhow::{Context, bail, ensure};
 use sqlx::{PgConnection, PgPool};
 use std::time::Duration;
@@ -265,6 +269,13 @@ impl Accounts {
     pub async fn prepare(&self, name: &str) -> anyhow::Result<()> {
         let owner = self.owner.with_database(name).pool().await?;
         let server = self.server.with_database(name).pool().await?;
+        // On Coolify nothing else says it: there somebody goes back by typing the old version.
+        if let Schema::Ahead(version) = schema(&owner, &migrations_of(modules())?).await? {
+            bail!(
+                "the database was changed by a newer version (migration {version}). Install that \
+                 one again, or restore a backup from before the update with this one"
+            );
+        }
         prepare_database(&owner, &server, modules()).await?;
         if let Some(backup) = &self.backup {
             let sql = "GRANT SELECT, INSERT, UPDATE ON backup_runs TO %I";
