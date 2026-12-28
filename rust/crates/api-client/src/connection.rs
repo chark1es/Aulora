@@ -177,6 +177,8 @@ struct Stream {
     resting: bool,
     /// The last event told. Nothing until its snapshot comes.
     cursor: Option<i64>,
+    /// Something was missing and is asked for.
+    repairing: bool,
     /// How often in a row the server couldn't serve it.
     tries: u32,
     /// Ask for it again at this time.
@@ -430,6 +432,7 @@ impl Connection {
         for stream in self.streams.values_mut() {
             stream.cursor = None;
             stream.after = None;
+            stream.repairing = false;
         }
         let mut out = vec![Effect::Close];
         self.become_link(Link::Suspended, &mut out);
@@ -888,6 +891,7 @@ impl Connection {
                     }
                     stream.after = None;
                     stream.firm = false;
+                    stream.repairing = false;
                     if !stream.resting {
                         out.push(subscribe(name, stream.cursor));
                     }
@@ -901,6 +905,7 @@ impl Connection {
             Server::Snapshot { stream, head, data } => {
                 if let Some(held) = self.streams.get_mut(&stream) {
                     held.cursor = Some(head);
+                    held.repairing = false;
                     out.push(Effect::Tell(News::Snapshot { stream, head, data }));
                 }
             }
@@ -915,6 +920,7 @@ impl Connection {
                         Some(at) if seq <= at => {}
                         Some(at) if seq == at + 1 => {
                             held.cursor = Some(seq);
+                            held.repairing = false;
                             out.push(Effect::Tell(News::Event {
                                 stream,
                                 seq,
@@ -924,15 +930,25 @@ impl Connection {
                         }
                         // Its snapshot is on the way and includes this.
                         None => {}
-                        _ if held.resting => {}
+                        // What follows a gap was sent before the server read the
+                        // question. All of it comes again.
+                        _ if held.resting || held.repairing => {}
                         // Something is missing. Ask again from what is held.
-                        at => out.push(subscribe(&stream, at)),
+                        at => {
+                            held.repairing = true;
+                            out.push(subscribe(&stream, at));
+                        }
                     }
                 }
             }
-            Server::Ready { stream, .. } => {
-                if let Some(held) = self.streams.get_mut(&stream) {
+            Server::Ready { stream, cursor } => {
+                // Not while something is missing. The answer to the question
+                // about it ends with a `Ready` of its own.
+                if let Some(held) = self.streams.get_mut(&stream)
+                    && held.cursor.is_some_and(|at| at >= cursor)
+                {
                     held.tries = 0;
+                    held.repairing = false;
                     out.push(Effect::Tell(News::Ready { stream }));
                 }
             }
@@ -1206,6 +1222,41 @@ mod tests {
         };
         assert_eq!(sent(&out), [again]);
         assert_eq!(told(&c.received(event(6), 4)).len(), 1);
+    }
+
+    #[test]
+    fn a_gap_is_asked_about_once_and_not_called_caught_up() {
+        let ready = |cursor| Server::Ready {
+            stream: "chat:a".into(),
+            cursor,
+        };
+        let mut c = online();
+        follow(&mut c, None);
+        c.received(snapshot(4), 1);
+        assert_eq!(sent(&c.received(event(6), 2)), [asks(Some(4))]);
+        // The rest of the burst, and its end.
+        for seq in 7..20 {
+            assert!(
+                c.received(event(seq), 3)
+                    .iter()
+                    .all(|e| matches!(e, Effect::Wake(_)))
+            );
+        }
+        assert!(told(&c.received(ready(19), 4)).is_empty());
+        // The answer brings everything, in order.
+        for seq in 5..20 {
+            assert_eq!(told(&c.received(event(seq), 5)).len(), 1, "{seq}");
+        }
+        let caught_up = News::Ready {
+            stream: "chat:a".into(),
+        };
+        assert_eq!(told(&c.received(ready(19), 6)), [caught_up]);
+        // A later gap is a question of its own.
+        assert_eq!(sent(&c.received(event(21), 7)), [asks(Some(19))]);
+
+        // Nor is a view caught up before its own snapshot is there.
+        follow(&mut c, None);
+        assert!(told(&c.received(ready(19), 8)).is_empty());
     }
 
     #[test]
