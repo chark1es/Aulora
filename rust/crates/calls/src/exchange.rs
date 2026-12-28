@@ -53,6 +53,14 @@ struct Wishes {
     next: Option<Id>,
     /// Questions without an answer.
     open: usize,
+    /// The server couldn't answer one of them.
+    failed: bool,
+}
+
+impl Wishes {
+    fn is_complete(&self) -> bool {
+        self.open == 0 && self.next.is_none() && !self.failed
+    }
 }
 
 fn lock(wishes: &Mutex<Wishes>) -> MutexGuard<'_, Wishes> {
@@ -71,7 +79,10 @@ pub struct Exchange {
     /// For these the wishes were asked, the last time at `asked_at`.
     asked: BTreeSet<Id>,
     asked_at: u64,
+    has_asked: bool,
     wishes: Arc<Mutex<Wishes>>,
+    /// What the server said before, for when it doesn't answer.
+    before: Arc<Mutex<Wishes>>,
     /// Changes that only the person waits for.
     own: BTreeSet<Id>,
     refused: Option<Code>,
@@ -91,7 +102,9 @@ impl Exchange {
             quiet: BTreeSet::new(),
             asked: BTreeSet::new(),
             asked_at: 0,
+            has_asked: false,
             wishes: Arc::default(),
+            before: Arc::default(),
             own: BTreeSet::new(),
             refused: None,
             waiting: BTreeMap::new(),
@@ -132,7 +145,8 @@ impl Exchange {
     }
 
     /// Whether a call that rings may be heard, by the same rule as the server's for waking
-    /// phones: levels, mutes and Do Not Disturb. Without an answer it may, as usual.
+    /// phones: levels, mutes and Do Not Disturb. Without an answer, what the server said
+    /// before counts, and a call is heard if it never said anything.
     pub(crate) fn is_loud(&self, call: &Id, now: Now) -> bool {
         let Some(call) = self
             .calls
@@ -146,13 +160,19 @@ impl Exchange {
         if waits && now.ticks < self.asked_at + PATIENCE_MS {
             return false;
         }
-        let Some(own) = &wishes.preferences else {
+        // Each part by itself, because only one of the answers can be missing.
+        let before = lock(&self.before);
+        let choice = wishes.choice.or(before.choice);
+        let known = wishes.preferences.as_ref();
+        let Some(own) = known.or(before.preferences.as_ref()) else {
             return true;
         };
-        let mut places = own.channels.iter();
+        let older = before.preferences.iter();
+        let older = older.filter(|_| !wishes.is_complete());
+        let mut places = [own].into_iter().chain(older).flat_map(|all| &all.channels);
         let place = places.find(|one| Some(&one.channel) == call.channel.as_ref());
         let place = place.map(|one| &one.preference);
-        let is_disturbed = wishes.choice == Some(Choice::Dnd) && own.dnd.silences(Reason::Call);
+        let is_disturbed = choice == Some(Choice::Dnd) && own.dnd.silences(Reason::Call);
         Effective::of(&own.workspace, place, now.unix).wants(Reason::Call) && !is_disturbed
     }
 
@@ -162,18 +182,31 @@ impl Exchange {
             .ringing(user, now)
             .map(|call| call.id.clone())
             .find(|id| !self.asked.contains(id));
-        let Some(call) = new else {
+        // Once without a call too, so that there is something to go by.
+        let is_first = self.available.is_some() && !self.has_asked;
+        if new.is_none() && !is_first {
             return self.ask_for_more(accounts);
-        };
-        self.asked.insert(call);
+        }
+        self.has_asked = true;
+        self.asked.extend(new);
         self.asked_at = now.ticks;
-        // Answers to earlier questions go nowhere.
-        self.wishes = Arc::default();
+        self.remember();
         let mut out = self.ask(&GetStatus {}, accounts, |wishes, own: OwnPresence| {
             wishes.choice = Some(own.choice);
         });
         out.extend(self.ask_page(None, accounts));
         out
+    }
+
+    /// Begins anew, and keeps what the last answers said.
+    fn remember(&mut self) {
+        let last = std::mem::take(&mut self.wishes);
+        let mut last = lock(&last);
+        let mut before = lock(&self.before);
+        before.choice = last.choice.take().or(before.choice);
+        if last.is_complete() || before.preferences.is_none() {
+            before.preferences = last.preferences.take().or(before.preferences.take());
+        }
     }
 
     fn ask_for_more(&mut self, accounts: &mut Accounts) -> Vec<Do> {
@@ -210,6 +243,8 @@ impl Exchange {
                 && let Ok(answer) = serde_json::from_str(&text)
             {
                 take(&mut wishes, answer);
+            } else {
+                wishes.failed = true;
             }
         });
         self.waiting.insert(Key::Question(ticket), finish);

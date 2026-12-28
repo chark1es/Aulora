@@ -411,10 +411,12 @@ fn a_call_is_only_heard_as_the_person_wants_it() {
     ] {
         let mut stage = Stage::new();
         let number = stage.number(0);
+        // What was asked at the start stays without an answer.
+        stage.asked.clear();
         stage.event(2, json!({"id": "c2", "call": ringing(1)}));
         let is_loud = |stage: &Stage, now: Now| stage.calls.is_loud(number, &id("c2"), now);
         assert!(!is_loud(&stage, at(1_000)), "nobody knows yet");
-        // Without an answer it rings after a while.
+        // Without any answer it rings after a while.
         assert!(is_loud(&stage, at(4_000)));
         stage.answer("people.status", &status(choice));
         // The mute is on the second page.
@@ -432,6 +434,14 @@ fn a_call_is_only_heard_as_the_person_wants_it() {
         stage.event(3, json!({"id": "c2", "call": ringing(2)}));
         assert_eq!(stage.asked.len(), asked);
         assert_eq!(is_loud(&stage, at(1_000)), loud);
+        // The next call comes while the server doesn't answer, and this app remembers.
+        let mut next = ringing(1);
+        next["id"] = json!("c3");
+        stage.event(4, json!({"id": "c3", "call": next}));
+        assert!(stage.asked.len() > asked);
+        assert!(!stage.calls.is_loud(number, &id("c3"), at(1_000)));
+        let is_loud = stage.calls.is_loud(number, &id("c3"), at(4_000));
+        assert_eq!(is_loud, loud, "{choice}, {dnd}, {muted:?}");
     }
 }
 
