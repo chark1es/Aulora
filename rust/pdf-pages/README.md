@@ -130,9 +130,20 @@ no network. The numbers are from 28 December 2026, commit `15948541`. The middle
 
 - The packaged app: signing PDFium's library on macOS, and the rights for the container on Windows in an
   installation for one person. The workflow sets those rights by hand.
-- Real files. The trial makes its own, and has none with unusual fonts, scans or thousands of pictures.
-- Fuzzing for longer than a few hundred files.
 - Printing, and files with a password, which the interface has but no test.
+
+## In depth, once a week
+
+[`rust-pdf-deep.yml`](../../.github/workflows/rust-pdf-deep.yml) runs weekly or by hand, and not on a push:
+
+- **Real files** without fonts of the system. [`real.sh`](real.sh) fetches the 35 files of [`real.sha256`](real.sha256):
+  tax forms and gazettes of the US government, old scans, Arabic, Chinese, Japanese, Korean and Russian, and fonts that
+  are named and missing. All are public domain, CC BY-SA or from Mozilla's tests under Apache 2.0, and none is kept here.
+  [`real_files`](examples/real_files.rs) puts each page beside Poppler's, which has fonts, and says where one of
+  the two has something and the other nothing.
+- **Damaged files,** for two hours. [`long_fuzz`](examples/long_fuzz.rs) unpacks streams, damages them and packs them
+  again, and leaves pictures alone. What ends PDFium's process is kept with the run, for a report to its authors. The
+  job fails only if a file does more than that.
 
 ## Checks
 
