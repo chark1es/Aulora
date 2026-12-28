@@ -52,6 +52,7 @@ use crate::{
     emojis::Grid,
     face,
     files::{Done, Files, Purpose},
+    gate,
     keychain::{Keychain, StoreSecrets},
     look::Look,
     network::{Network, Path as Way, Power, is_saving},
@@ -409,7 +410,7 @@ fn news() {
 /// iOS opened the app with this address.
 pub fn opened(address: String) {
     if let Some(app) = running() {
-        app.run(|client, now| client.returned(address, now));
+        gate::by_hand(|| app.run(|client, now| client.returned(address, now)));
     }
 }
 
@@ -443,7 +444,7 @@ pub fn draw() {
 /// UIKit went back by itself.
 pub fn settled(workspace: u64, screens: usize) {
     if let Some(app) = running() {
-        app.run(|client, now| client.settle(workspace, screens, now));
+        gate::by_hand(|| app.run(|client, now| client.settle(workspace, screens, now)));
     }
 }
 
@@ -452,7 +453,7 @@ pub fn act(action: &Action, typed: &Typed) {
     if let Some(app) = running() {
         // Whoever can tap doesn't look at the sheet any more.
         app.end_visit();
-        app.run(|client, now| client.act(action, typed, now));
+        gate::by_hand(|| app.run(|client, now| client.act(action, typed, now)));
     }
 }
 
@@ -800,7 +801,7 @@ pub fn find_emoji(words: &str) {
 
 pub fn pick_emoji(emoji: &str) {
     if let Some(app) = running() {
-        app.run(|client, now| client.pick_emoji(emoji, now));
+        gate::by_hand(|| app.run(|client, now| client.pick_emoji(emoji, now)));
     }
 }
 

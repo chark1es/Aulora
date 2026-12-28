@@ -1,6 +1,4 @@
 //! The card for a call that rings. It lies over everything in the window, whatever is open.
-use std::rc::Rc;
-
 use aulora_screens::calling::Ringing;
 use aulora_screens::view::Typed;
 use aulora_tokens as tokens;
@@ -15,8 +13,7 @@ use objc2_ui_kit::{
     UIStackViewAlignment, UIStackViewDistribution, UIView, UIWindow,
 };
 
-use crate::touches::Fresh;
-use crate::{app, form};
+use crate::{app, form, gate};
 
 /// How large the picture of whoever calls is.
 const FACE: f64 = 48.;
@@ -51,18 +48,13 @@ impl Card {
         let bar = UIStackView::new(mtm);
         bar.setSpacing(gap);
         bar.setDistribution(UIStackViewDistribution::FillEqually);
-        // It comes by itself, and nobody should answer because they tapped on something else.
-        let fresh = Fresh::now();
         for own in &ringing.buttons {
-            let (means, card) = (own.action.clone(), Rc::clone(&fresh));
+            let means = own.action.clone();
             let tap = move || {
-                if card.counts() {
-                    app::act(&means, &Typed::default());
-                }
+                gate::answers();
+                app::act(&means, &Typed::default());
             };
-            let button = form::button(own, tap, mtm);
-            fresh.watch(&button, mtm);
-            bar.addArrangedSubview(&button);
+            bar.addArrangedSubview(&form::button(own, tap, mtm));
         }
         let column = UIStackView::new(mtm);
         column.setAxis(UILayoutConstraintAxis::Vertical);
@@ -109,6 +101,8 @@ impl Card {
             frame,
             image,
         };
+        // It has its place then.
+        window.layoutIfNeeded();
         card.paint();
         speech::screen_changed(&card.frame);
         card
@@ -131,6 +125,8 @@ impl Card {
         if let Some(window) = self.frame.superview() {
             window.bringSubviewToFront(&self.frame);
         }
+        // Another one if the phone was turned.
+        gate::lies(self.frame.frame());
     }
 
     pub fn close(&self) {

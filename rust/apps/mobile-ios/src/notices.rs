@@ -29,7 +29,7 @@ use objc2_user_notifications::{
     UNNotificationSettings, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
 };
 
-use crate::{app, shared};
+use crate::{app, gate, shared};
 
 define_class!(
     // SAFETY: NSObject has no subclassing requirements, and no Drop here.
@@ -74,13 +74,17 @@ define_class!(
             let push = shared::push(&along);
             on_main(move |mtm| {
                 app::start(mtm);
-                app::tell(|client, now| match (own, push) {
-                    (Some(id), _) => {
-                        let place = place.and_then(|text| serde_json::from_str(&text).ok());
-                        client.tapped(&id, place, now)
-                    }
-                    (None, Some((server, wake))) => client.tapped_push(&server, Id::new(wake), now),
-                    (None, None) => vec![],
+                gate::by_hand(|| {
+                    app::tell(|client, now| match (own, push) {
+                        (Some(id), _) => {
+                            let place = place.and_then(|text| serde_json::from_str(&text).ok());
+                            client.tapped(&id, place, now)
+                        }
+                        (None, Some((server, wake))) => {
+                            client.tapped_push(&server, Id::new(wake), now)
+                        }
+                        (None, None) => vec![],
+                    });
                 });
             });
             done.call(());
