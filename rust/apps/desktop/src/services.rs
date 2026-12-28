@@ -77,6 +77,22 @@ fn a_comment_is_written_and_sent_with_the_keyboard_alone(cx: &mut TestAppContext
     );
     // The server doesn't have it yet, and the page says so.
     assert!(stage.page(cx).contains("Not sent yet"));
+
+    // GitHub refuses it later. Then the words are only here, so they can be copied.
+    done(&stage, "github.comment", json!("m1"), cx);
+    let refused = json!({"state": "failed", "message": "This conversation is locked."});
+    stage.answer("github.sent", &refused, cx);
+    let page = stage.page(cx);
+    assert!(page.contains("This conversation is locked."), "{page}");
+    stage.tab_to("Copy", cx);
+    stage.press("enter", cx);
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some("Looks good"));
+    // Its page can be closed, and whoever comes back finds it.
+    stage.go("github", cx);
+    let page = stage.page(cx);
+    assert!(page.contains("Comments that didn’t arrive"), "{page}");
+    assert!(page.contains("This conversation is locked."), "{page}");
 }
 
 #[gpui::test]

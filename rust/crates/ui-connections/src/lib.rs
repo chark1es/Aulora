@@ -110,7 +110,8 @@ pub fn meeting_of(account: u64, call: &Id, cx: &App) -> Option<(Id, SharedString
     Some((meeting.id.clone(), meeting.title.clone().into()))
 }
 
-/// Stands for the forms and comments of this account that aren't sent, also without a tab.
+/// Stands for the forms and comments of this account that aren't sent, and those that GitHub or
+/// Google has refused, also without a tab.
 /// Another number after each change. Nothing right after a start, and for an account that
 /// [`keep`] doesn't follow: ask [`has_unsaved`] about those.
 pub fn unsaved_mark(account: u64, cx: &App) -> Option<u64> {

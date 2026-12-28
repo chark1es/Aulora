@@ -35,9 +35,11 @@ Tell it what happens:
   the content. `is_online` says whether anything new can come. What the person may no longer see is gone from there.
 - **It never says that something is done which isn't.** `letters` has every comment and every change of an event,
   until GitHub or Google has it. `Standing` tells how far it is, and why it was refused. If GitHub's answer got
-  lost, nobody knows whether a comment arrived: it says so, and the person looks and sends it again or not.
+  lost, nobody knows whether a comment arrived: it says so, and the person looks and sends it again or not. What was
+  refused stays on the device with its reason, also after a restart, until someone calls `try_again` or `give_up`.
+  `Wish::text` is what they wrote, for copying it.
 - **It keeps what someone writes** with `open_draft`, `draft` and `typed`. A form is JSON. `has_drafts` says whether
-  anything is written anywhere, for the question before someone signs out.
+  anything is written or was refused anywhere, for the question before someone signs out.
 - **It asks before `agree`,** with the name of the account, from `connect::confirm`.
 
 A meeting is planned and changed with `plan` and `replan`. They return an ID: keep the form and its draft until
