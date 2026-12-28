@@ -1,7 +1,9 @@
 //! One socket for one account on one server. This decides what to send and when
 //! to try again. It holds no socket and no clock: the caller passes in what
 //! happened and the time, and carries out the [`Effect`]s in order.
-use aulora_api::{Call, Client, Code, EPOCH_MS, Failure, Id, MAX_CLIENT_FRAME, Server};
+use aulora_api::{
+    Call, Client, Code, EPOCH_MS, Failure, Id, MAX_CLIENT_FRAME, MAX_LARGE_FRAME, Server,
+};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -757,6 +759,16 @@ impl Connection {
     /// once if it is larger than a frame may be, or if too much waits already:
     /// see [`MAX_WAITING`] and [`MAX_WAITING_BYTES`].
     pub fn command(&mut self, op: Id, name: &str, args: Value, now: u64) -> Effects {
+        self.queue(op, name, args, MAX_CLIENT_FRAME, now)
+    }
+
+    /// The same for a command that carries a whole document, such as a long note. The
+    /// server takes a larger frame for those: see [`aulora_api::Command::LARGE`].
+    pub fn large_command(&mut self, op: Id, name: &str, args: Value, now: u64) -> Effects {
+        self.queue(op, name, args, MAX_LARGE_FRAME, now)
+    }
+
+    fn queue(&mut self, op: Id, name: &str, args: Value, limit: usize, now: u64) -> Effects {
         if self.link == Link::SignedOut {
             return vec![Effect::Tell(News::Failed {
                 op,
@@ -773,7 +785,7 @@ impl Connection {
         let frame = Client::Command(call.clone());
         let size = serde_json::to_string(&frame).map_or(usize::MAX, |text| text.len());
         let waiting: usize = self.pending.iter().map(|p| p.size).sum();
-        let refused = if size > MAX_CLIENT_FRAME {
+        let refused = if size > limit {
             Some(failure(Code::Invalid, "This is too large to send."))
         } else if self.pending.len() >= MAX_WAITING || waiting + size > MAX_WAITING_BYTES {
             Some(failure(
@@ -1553,6 +1565,24 @@ mod tests {
         assert_eq!(fit.count(), 4);
         let huge = json!("x".repeat(MAX_CLIENT_FRAME));
         let out = c.command(id("huge"), "a.b", huge, 8);
+        assert_eq!(refused(&out), Some(Code::Invalid));
+    }
+
+    /// 100,000 characters that take three bytes each, as in Japanese.
+    #[test]
+    fn a_whole_document_may_be_larger() {
+        let refused = |out: &[Effect]| match &told(out)[..] {
+            [News::Failed { error, .. }] => Some(error.code),
+            _ => None,
+        };
+        let mut c = online();
+        let long = json!({"body": "あ".repeat(100_000)});
+        let out = c.command(id("small"), "a.b", long.clone(), 1);
+        assert_eq!(refused(&out), Some(Code::Invalid));
+        let out = c.large_command(id("large"), "a.b", long, 1);
+        assert_eq!(commands(&out), ["large"]);
+        let huge = json!("x".repeat(MAX_LARGE_FRAME));
+        let out = c.large_command(id("huge"), "a.b", huge, 1);
         assert_eq!(refused(&out), Some(Code::Invalid));
     }
 
