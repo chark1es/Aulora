@@ -1,4 +1,4 @@
-use crate::{Place, Shell, Storage, ThemePicker, View, shell::Phase};
+use crate::{Part, Place, Shell, Storage, ThemePicker, View, part::load_all, shell::Phase};
 use aulora_web_client::{Gate, Link, OLD_SERVER, Owner, Route};
 use aulora_web_storage::Saving;
 use leptos::prelude::*;
@@ -20,6 +20,9 @@ pub struct Options {
     pub above: fn(Shell) -> AnyView,
     /// Where `/` leads for someone who wasn't anywhere before.
     pub start: Option<Route>,
+    /// What to load in the background once someone is connected, the last one
+    /// first.
+    pub parts: Vec<Part>,
 }
 
 impl Options {
@@ -30,6 +33,7 @@ impl Options {
             begin: |_| {},
             above: |_| ().into_any(),
             start: None,
+            parts: vec![],
         }
     }
 }
@@ -41,6 +45,7 @@ pub fn run(options: Options) {
     leptos::mount::mount_to_body(move || {
         let shell = Shell::new(options.features, options.start);
         (options.begin)(shell);
+        load_all(shell, options.parts);
         shell.begin();
         frame(shell, options.sign_in, options.above)
     });

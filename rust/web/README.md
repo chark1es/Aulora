@@ -131,6 +131,8 @@ the server is busy costs nothing: only `Denied` and `NotFound` mean lost access.
   [`visits.rs`](features/identity/src/visits.rs).
 - The way back from a provider and the link in a password mail have a secret in the fragment. `arrive()`
   takes it out of the address before anything else runs.
+- The browser takes the cookie of every answer, also of one that nobody waits for any more. So requests
+  that can sign someone in go one at a time, and a session that was given up is ended.
 - Signing out deletes what this browser stored, says so if it can't confirm that, and starts the next
   person at the beginning.
 
@@ -151,15 +153,32 @@ the message that quotes it.
 
 ## Budget
 
-| Part | Limit, Brotli | Target |
-| --- | --- | --- |
-| Signed-in client, Wasm | 800 kB (now 792 kB) | 550 kB for the first screen |
-| Guest page, Wasm | 60 kB | 60 kB |
-| Fonts | 120 kB (now 118 kB) | 120 kB |
+| Part | Limit, Brotli |
+| --- | --- |
+| First screen of the signed-in client, Wasm | 550 kB (now 526 kB) |
+| Guest page, Wasm | 60 kB (now 43 kB) |
+| Fonts | 120 kB (now 118 kB) |
+| Later: signing in | 30 kB (now 27 kB) |
+| Later: people and invites | 33 kB (now 30 kB) |
+| Later: settings | 43 kB (now 41 kB) |
+| Later: administration | 65 kB (now 60 kB) |
+| Later: what these share | 50 kB (now 47 kB, and 19 kB before the parser for addresses moved here) |
 
-[`budget.mjs`](tests/budget.mjs) fails the build above these limits. Near the limit, load a part when
-it is first opened instead of raising it. The client's limit is only a ceiling against growth for now:
-splitting the client lowers it to the target.
+[`budget.mjs`](tests/budget.mjs) fails the build above these. Near the limit, move something that the
+first screen doesn't need into a part instead of raising it.
+
+[`parts.rs`](apps/web/src/parts.rs) names the parts: signing in, people and invites, settings, and
+administration. `wasm-split-cli` cuts the client apart at those functions. A part is loaded when it is
+opened, or in the background three seconds after someone is connected, so that it also opens without a
+connection. If it can't be loaded, its page says so and offers another try.
+
+Leptos uses one type for all views (`--cfg erase_components`). That saved 60 kB. On a processor slowed down
+four times, scrolling 14,400 pixels cost 1,194 instead of 1,143 ms of work. The start (576 and 578 ms), a
+change of view (33 ms) and typing a letter (4 ms) stayed the same ([run
+52231624439](https://github.com/chark1es/Aulora/actions/runs/52231624439)).
+
+The browser's own tables of letters serve the search. `url` has none for foreign letters in domain
+names, because the browser has written such a name in ASCII before the client sees it.
 
 ## An account in memory
 
@@ -200,7 +219,7 @@ something newer was stored: see [`journal.rs`](crates/storage/src/journal.rs).
 | [`crates/fake`](crates/fake/src/main.rs), [`crates/harness`](crates/harness/src/lib.rs), [`crates/demo`](crates/demo/src/lib.rs) | For browser tests only |
 | [`trial`](trial/leptos/src/lib.rs) | The trial's screens, which the [component checks](trial/tests/trial.spec.mjs) run on |
 
-`./build.sh <package> <name>` writes `dist/<name>`, and `trial/build.sh` writes the trial to `dist/`.
+`./build.sh <package> <name>` writes `dist/<name>`, with `parts` at the end for the released client, and `trial/build.sh` writes the trial to `dist/`.
 The [platform checks](tests/harness.spec.mjs) cover storage, the connection, the gate, the worker and
 the guest page. The [shell checks](tests/demo.spec.mjs) cover everything around the features.
 The released client runs with the real server and Postgres: a [stage](tests/real/stage.mjs) puts HTTPS, a

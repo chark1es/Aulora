@@ -1,0 +1,24 @@
+# Calls, for every client
+
+The rules of being in a call: [`Session`](src/lib.rs) is told what the person did, what the server said and how
+the connection to LiveKit is, and answers with what to do. It has no network, no clock and no renderer.
+
+- **The server decides who is in a call.** LiveKit only says how a connection is. If LiveKit ends one that the
+  server still has a seat for, it is tried again a few times.
+- **Only people of the newest [`Call`](../api/src/calls.rs) are heard.** `Allow` has their identities.
+- **An answer that comes too late** gives its seat back, and names it, so that it can't touch a newer one.
+- **When the call moves to another room,** the new connection comes first and the old one goes after it.
+- **A server without calls** says so, and [`service`](src/service.rs) has the words: that they aren't set up, or were
+  switched off. The button for calls stays there, quiet, and says so when it is pressed. Only the page of a call
+  says it by itself. A running call that the server stops then is `Stopped`, not `Ended`.
+  Follow the stream `calls` from a new snapshot after each reconnect: a server that was set up in the meantime has no
+  event about it.
+- **Two answers are read by hand** in [`answer`](src/answer.rs), because serde's code for them is large and the web
+  client has to load it.
+- **Sound is held back for three seconds** for someone who enters a call that is being transcribed. When a transcript
+  begins in the middle of a call, the call goes on: the server's rule is about the sound for the transcriber, which
+  always has to wait until its notice was on screen for that long.
+- **Asked before anything is taken:** the seat from another device, or the way out of the present call.
+
+The web client uses it in [`features/calls`](../../web/features/calls/src/lib.rs). The desktop's engine has its own
+copy from before the server was written, and is to move here.

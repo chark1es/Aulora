@@ -1,13 +1,16 @@
 //! The service worker's page side: offline start, updates and wakes.
-use crate::Shell;
+use crate::{Shell, session::pause};
 use js_sys::{Object, Reflect};
 use leptos::{prelude::*, task::spawn_local};
+use std::time::Duration;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{
     MessageEvent, ServiceWorker, ServiceWorkerContainer, ServiceWorkerRegistration,
     ServiceWorkerState,
 };
+
+const FIRST_SCREEN: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Copy)]
 pub struct Worker {
@@ -81,6 +84,11 @@ impl Worker {
             container.add_event_listener_with_callback("message", heard.as_ref().unchecked_ref());
         heard.forget();
         spawn_local(async move {
+            if container.controller().is_none() {
+                // On a first visit, the worker downloads everything that comes
+                // later. The first screen has the network before that.
+                pause(FIRST_SCREEN).await;
+            }
             // This also replaces the 1.x worker, which had the same scope.
             let Ok(registration) = JsFuture::from(container.register("/sw.js")).await else {
                 return;

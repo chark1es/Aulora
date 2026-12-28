@@ -22,7 +22,7 @@ thread_local! {
     static PROVER: Cell<Option<Prover>> = const { Cell::new(None) };
 }
 
-pub(crate) fn begin() {
+pub(crate) fn begin(shell: Shell) {
     let prover = Prover {
         open: RwSignal::new(false),
         waiting: StoredValue::new_local(None),
@@ -33,6 +33,13 @@ pub(crate) fn begin() {
             // Closed without a proof, or after one was used.
             prover.waiting.set_value(None);
         }
+    });
+    // What waits for a proof was wanted by this account, and not by the next.
+    let account = shell.account();
+    let account = Memo::new(move |_| account.get());
+    Effect::new(move |_| {
+        account.track();
+        prover.open.set(false);
     });
 }
 
@@ -121,7 +128,12 @@ pub(crate) fn Prove(shell: Shell) -> impl IntoView {
             Confirm::Password(text)
         };
         spawn_local(async move {
-            match shell.http().call::<()>(path::CONFIRM, &confirm).await {
+            let done = shell.http().call::<()>(path::CONFIRM, &confirm).await;
+            if problem.is_disposed() {
+                // Whoever waits now is someone else.
+                return;
+            }
+            match done {
                 Ok(()) => {
                     let waiting = prover.waiting.try_update_value(Option::take).flatten();
                     if let Some(waiting) = waiting {

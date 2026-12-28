@@ -186,6 +186,14 @@ impl Shell {
         self.show(Some(route.clone()));
     }
 
+    /// Opens what an answer brought, unless the reader has gone elsewhere since
+    /// they were at `from`.
+    pub fn follow(&self, from: Option<&Route>, to: &Route) {
+        if self.route.with_untracked(|now| now.as_ref() == from) {
+            self.go(to);
+        }
+    }
+
     /// Changes the address of the present view without a new history entry.
     pub fn replace(&self, route: &Route) {
         if let Ok(history) = window().history() {
@@ -199,6 +207,11 @@ impl Shell {
     /// view on screen changes.
     pub fn retitle(&self) {
         request_animation_frame(entitle);
+    }
+
+    /// The heading of the present view is another one now, or has just come.
+    pub(crate) fn arrive(&self) {
+        request_animation_frame(arrive);
     }
 
     /// Has a screen reader say something that has no other element. Don't put
@@ -610,6 +623,11 @@ fn heading() -> Option<HtmlElement> {
         .ok()??
         .dyn_into()
         .ok()
+}
+
+pub(crate) fn heading_focused() -> bool {
+    let focused = document().active_element();
+    focused.is_some() && focused == heading().map(Into::into)
 }
 
 /// Names the page after its heading.

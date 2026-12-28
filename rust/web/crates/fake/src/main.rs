@@ -3,6 +3,7 @@
 //! and query are called `demo`: they are not product types.
 //!
 //! `POST /test/<name>` changes what it does. Nothing here is a security model.
+mod scripted;
 mod tls;
 
 use aulora_api::{
@@ -50,6 +51,8 @@ enum Wake {
     SignedOut,
     /// Ends the stream for this reason.
     Close(Code),
+    /// Something in a stream that a test plays: see [`scripted`].
+    Played(Server),
 }
 
 struct World {
@@ -66,6 +69,7 @@ struct World {
     release: u32,
     /// Refuses questions and sockets, like a proxy without its server.
     outage: bool,
+    script: scripted::Script,
 }
 
 impl World {
@@ -81,6 +85,7 @@ impl World {
             next_session: 1,
             release: 0,
             outage: false,
+            script: scripted::Script::default(),
         }
     }
     fn head(&self) -> i64 {
@@ -189,7 +194,7 @@ async fn config(State(shared): App) -> Json<Config> {
         version: "2.0.0".into(),
         min_client_version: shared.world().minimum.clone(),
         recommended_client_version: None,
-        capabilities: vec!["chat".into()],
+        capabilities: shared.world().script.capabilities(),
     })
 }
 
@@ -222,6 +227,12 @@ async fn query(
             backup_codes_left: 0,
         })
         .into_response();
+    }
+    if let Some(answer) = shared.world().script.answer(&name) {
+        return match answer {
+            Ok(output) => Json(output).into_response(),
+            Err(failure) => (StatusCode::BAD_REQUEST, Json(failure)).into_response(),
+        };
     }
     if name != "demo.page" {
         return refuse(StatusCode::NOT_FOUND, Code::NotFound, "Unknown query.");
@@ -291,6 +302,7 @@ async fn serve(mut socket: WebSocket, shared: &Shared) -> Result<(), axum::Error
     };
     send(&mut socket, &welcome).await?;
     let mut cursor = None::<i64>;
+    let mut played = BTreeSet::<String>::new();
     loop {
         tokio::select! {
             wake = wakes.recv() => match wake {
@@ -311,6 +323,11 @@ async fn serve(mut socket: WebSocket, shared: &Shared) -> Result<(), axum::Error
                     };
                     let stream = ROOM.into();
                     send(&mut socket, &Server::Closed { stream, error }).await?;
+                }
+                Ok(Wake::Played(frame)) => {
+                    if scripted::stream(&frame).is_some_and(|name| played.contains(name)) {
+                        send(&mut socket, &frame).await?;
+                    }
                 }
                 Ok(Wake::SignedOut) => return send(&mut socket, &Server::SignInRequired).await,
                 _ => return Ok(()),
@@ -336,6 +353,15 @@ async fn serve(mut socket: WebSocket, shared: &Shared) -> Result<(), axum::Error
                         let ready = Server::Ready { stream, cursor: head };
                         send(&mut socket, &ready).await?;
                     }
+                    Client::Subscribe { stream, cursor: from }
+                        if shared.world().script.has(&stream) =>
+                    {
+                        let frames = shared.world().script.open(&stream, from);
+                        played.insert(stream);
+                        for frame in &frames {
+                            send(&mut socket, frame).await?;
+                        }
+                    }
                     Client::Subscribe { stream, .. } => {
                         let error = Failure {
                             code: Code::NotFound,
@@ -344,7 +370,11 @@ async fn serve(mut socket: WebSocket, shared: &Shared) -> Result<(), axum::Error
                         };
                         send(&mut socket, &Server::Closed { stream, error }).await?;
                     }
-                    Client::Unsubscribe { .. } => cursor = None,
+                    Client::Unsubscribe { stream } => {
+                        if !played.remove(&stream) {
+                            cursor = None;
+                        }
+                    }
                     Client::Ping => send(&mut socket, &Server::Pong).await?,
                     Client::Signal { .. } | Client::Activity { .. } => {}
                     Client::Check(call) => {
@@ -385,6 +415,16 @@ fn run(world: &mut World, call: Call) -> Server {
             Server::Done { op, output }
         } else {
             fail(op, Code::Conflict, "That ID was used for something else.")
+        };
+    }
+    if let Some(answer) = world.script.answer(&name) {
+        return match answer {
+            Ok(output) => {
+                let receipt = (name, args, output.clone());
+                world.receipts.insert(op.clone(), receipt);
+                Server::Done { op, output }
+            }
+            Err(error) => Server::Failed { op, error },
         };
     }
     if name != "demo.send" || !args["body"].is_string() {
@@ -441,6 +481,16 @@ async fn control(
         }
         "lose-next-answer" => world.lose_next_answer = true,
         "release" => world.release += 1,
+        "play" => {
+            if let Some(frame) = world.script.play(&args) {
+                let _ = shared.wakes.send(Wake::Played(frame));
+            }
+        }
+        "answer" => {
+            if !world.script.expect(&args) {
+                return StatusCode::BAD_REQUEST.into_response();
+            }
+        }
         "outage" => {
             world.outage = args["on"] == json!(true);
             let _ = shared.wakes.send(Wake::Drop);

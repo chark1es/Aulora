@@ -1,0 +1,174 @@
+//! Calls over the fake server, with an engine that a test plays. The functions
+//! here are what the test calls in the page.
+use aulora_web_call::{Mine, Over, Page, Sound, Source, State, Status};
+use aulora_web_calls::{Engine, Facts, Line, Open, Opening, Room, everywhere};
+use aulora_web_shell::{Draw, Part, Shell};
+use js_sys::Array;
+use leptos::prelude::*;
+use serde_json::{Value, json};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+use wasm_bindgen::prelude::*;
+
+struct Played {
+    page: Rc<dyn Page>,
+    heard: Rc<RefCell<Vec<Value>>>,
+}
+
+thread_local! {
+    static LINES: RefCell<Vec<Played>> = const { RefCell::new(vec![]) };
+    /// The error that the browser gives instead of a microphone.
+    static MICROPHONE: RefCell<String> = const { RefCell::new(String::new()) };
+    static MISSING: Cell<bool> = const { Cell::new(false) };
+    /// Whether the workspace wants calls.
+    static SWITCHED_ON: Cell<bool> = const { Cell::new(true) };
+}
+
+struct Fake(Rc<RefCell<Vec<Value>>>);
+
+impl Fake {
+    fn note(&self, what: Value) {
+        self.0.borrow_mut().push(what);
+    }
+}
+
+impl Line for Fake {
+    fn join(&self) {
+        self.note(json!(["join"]));
+    }
+    fn grant(&self, url: String, token: String, relays: Array) {
+        self.note(json!(["grant", url, token, relays.length()]));
+    }
+    fn refuse(&self) {
+        self.note(json!(["refuse"]));
+    }
+    fn leave(&self) {
+        self.note(json!(["leave"]));
+    }
+    fn allow(&self, identities: Vec<String>) {
+        self.note(json!(["allow", identities]));
+    }
+    fn microphone(&self, _: JsValue) -> Opening {
+        self.note(json!(["microphone"]));
+        let name = MICROPHONE.with_borrow(Clone::clone);
+        Box::pin(async move {
+            if name.is_empty() {
+                return Ok(true);
+            }
+            let error = js_sys::Error::new("The test says no.");
+            error.set_name(&name);
+            Err(error.into())
+        })
+    }
+    fn stop(&self, source: Source) {
+        self.note(json!(["stop", source.name()]));
+    }
+    fn mute(&self, source: Source, muted: bool) {
+        self.note(json!(["mute", source.name(), muted]));
+    }
+    fn deafen(&self, deaf: bool) {
+        self.note(json!(["deafen", deaf]));
+    }
+    fn listen(&self) {
+        self.note(json!(["listen"]));
+    }
+}
+
+const OPEN: Open = |page| {
+    let heard = Rc::new(RefCell::new(vec![]));
+    LINES.with_borrow_mut(|lines| {
+        lines.push(Played {
+            page,
+            heard: heard.clone(),
+        });
+    });
+    Rc::new(Fake(heard))
+};
+
+const ENGINE: Engine = || Box::pin(async { (!MISSING.get()).then_some(OPEN) });
+const EVERYWHERE: Part = || {
+    Box::pin(async {
+        let draw: Draw = |shell, _| everywhere(shell);
+        Some(draw)
+    })
+};
+
+pub fn begin(shell: Shell) {
+    let facts = Facts {
+        person: |id| match id.as_str() {
+            "eli" => "Eli Rowan".into(),
+            "mira" => "Mira Solen".into(),
+            "theo" => "Theo Park".into(),
+            other => other.to_owned(),
+        },
+        channel: |id| {
+            let (title, voice, direct) = match id.as_str() {
+                "porch" => ("Porch", true, false),
+                "mira" => ("Mira Solen", false, true),
+                _ => return None,
+            };
+            Some(Room {
+                title: title.into(),
+                voice,
+                direct,
+            })
+        },
+        switched_on: || Some(SWITCHED_ON.get()),
+        owner: || true,
+    };
+    aulora_web_calls::begin(shell, facts, ENGINE);
+}
+
+pub fn above(shell: Shell) -> AnyView {
+    aulora_web_calls::above(shell, EVERYWHERE)
+}
+
+/// What each line was told since the last look.
+#[wasm_bindgen]
+#[must_use]
+pub fn engine_heard() -> String {
+    LINES.with_borrow(|lines| {
+        let all = lines.iter().map(|line| line.heard.take());
+        json!(all.collect::<Vec<_>>()).to_string()
+    })
+}
+
+/// The next microphones fail with this error, or work if it is empty.
+#[wasm_bindgen]
+pub fn engine_microphone(error: String) {
+    MICROPHONE.set(error);
+}
+
+/// Whether loading the engine fails.
+#[wasm_bindgen]
+pub fn engine_missing(missing: bool) {
+    MISSING.set(missing);
+}
+
+/// Whether the workspace wants calls. The next news of the server shows it.
+#[wasm_bindgen]
+pub fn calls_switched(on: bool) {
+    SWITCHED_ON.set(on);
+}
+
+/// Has a line say something, counted from 0.
+#[wasm_bindgen]
+pub fn engine_says(line: usize, what: &str, who: &str) {
+    let page = LINES.with_borrow(|lines| lines[line].page.clone());
+    match what {
+        "grant" => page.grant(),
+        "connected" => page.status(Status::Now(State::Connected)),
+        "resuming" => page.status(Status::Now(State::Resuming)),
+        "closed" => page.status(Status::Over(Over::Closed)),
+        "lost" => page.status(Status::Over(Over::Lost)),
+        "loud" => page.speaking(who, 0.5),
+        "silent" => page.speaking(who, 0.0),
+        "blocked" => page.sound(Sound::Blocked),
+        "nothing" => page.sound(Sound::Nothing),
+        "plays" => page.sound(Sound::Plays),
+        "unplugged" => page.mine(Source::Microphone, Mine::Lost),
+        _ => unreachable!("the test says something else: {what}"),
+    }
+}
