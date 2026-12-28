@@ -271,12 +271,7 @@ impl Session {
     /// workspace, and `None` until that is known.
     #[must_use]
     pub fn service(&self, switched_on: Option<bool>) -> Service {
-        match (self.available, switched_on) {
-            (Some(true), _) => Service::On,
-            (Some(false), Some(true)) => Service::Off(Off::NotSetUp),
-            (Some(false), Some(false)) => Service::Off(Off::SwitchedOff),
-            _ => Service::Unknown,
-        }
+        Service::of(self.available, switched_on)
     }
 
     /// Whether this call ended because the server has no calls any more.

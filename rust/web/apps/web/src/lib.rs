@@ -15,8 +15,9 @@ fn features() -> Vec<Box<dyn View>> {
         Box::new(aulora_web_chat::Chat),
         Box::new(Later(parts::CALL_PAGE, parts::CALL)),
         Box::new(Later(parts::MEETINGS_PAGE, parts::MEETINGS)),
-        Box::new(Later(parts::BOARDS, parts::BOARD)),
+        Box::new(parts::BOARDS),
         Box::new(Later(parts::LIBRARY, parts::NOTES)),
+        Box::new(Later(parts::SHELVES, parts::FILES)),
         Box::new(Later(aulora_web_workspace::People, parts::PEOPLE)),
         Box::new(Later(aulora_web_workspace::Invitation, parts::INVITATION)),
         Box::new(Later(parts::SETTINGS, parts::PREFERENCES)),
@@ -28,8 +29,9 @@ fn features() -> Vec<Box<dyn View>> {
 /// Each part finds the ones before it.
 fn begin(shell: Shell) {
     aulora_web_identity::begin(shell, parts::VISIT);
-    aulora_web_workspace::begin(shell);
-    aulora_web_chat::begin(shell);
+    aulora_web_workspace::begin(shell, parts::DIALOGS, parts::JOIN, parts::EMOJIS);
+    aulora_web_attachments::begin(shell, parts::ATTACHMENTS);
+    aulora_web_chat::begin(shell, parts::CHAT);
     aulora_web_chat::under_channels(aulora_web_calls::occupants);
     aulora_web_calls::begin(shell, facts(), parts::CALL_ENGINE, parts::CALL_VOICE);
     aulora_web_meetings::begin(shell);
@@ -84,6 +86,7 @@ fn above(shell: Shell) -> AnyView {
     view! {
         {aulora_web_identity::above(shell)}
         {aulora_web_workspace::above(shell)}
+        {aulora_web_chat::above(shell)}
         {aulora_web_calls::above(shell, parts::CALLS)}
         {aulora_web_meetings::above(shell, parts::DOORS)}
     }
@@ -104,15 +107,26 @@ pub fn start() {
             parts::ADMIN,
             parts::SIGN_IN,
             parts::PREFERENCES,
+            parts::HERE,
+            parts::EMOJI,
+            parts::JUMP,
             parts::PEOPLE,
             parts::BOARD_SETTINGS,
+            parts::BOARD_LIST,
+            parts::BOARD_TOOLS,
             parts::CARD,
+            parts::FILE,
+            parts::FILES,
             parts::NOTE,
             parts::NOTES,
             parts::LINKS,
             parts::PLANNING,
             parts::MEETINGS,
             parts::BOARD,
+            parts::TRAY,
+            parts::ATTACHED,
+            parts::DIALOGS,
+            parts::THREADS,
         ],
         ..Options::new(features(), sign_in)
     });

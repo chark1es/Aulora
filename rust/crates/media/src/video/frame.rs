@@ -1,5 +1,7 @@
 //! Picture formats.
 
+use super::Rotation;
+
 /// Planar YUV 4:2:0, tightly packed, in the BT.601 studio range.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct I420Frame {
@@ -8,6 +10,9 @@ pub struct I420Frame {
     pub y: Vec<u8>,
     pub u: Vec<u8>,
     pub v: Vec<u8>,
+    /// How the camera was held. It goes with the picture, and whoever gets it turns it. A
+    /// new size leaves it as it is.
+    pub rotation: Rotation,
 }
 
 impl I420Frame {
@@ -54,13 +59,30 @@ pub enum Picture<'a> {
         stride: usize,
         data: &'a [u8],
     },
+    /// Red first, as Android records its screen.
+    Rgba {
+        width: u32,
+        height: u32,
+        /// Bytes from one row to the next.
+        stride: usize,
+        data: &'a [u8],
+    },
 }
 
 impl Picture<'_> {
     pub fn size(&self) -> (u32, u32) {
         match self {
             Self::I420(frame) => (frame.width, frame.height),
-            Self::Bgra { width, height, .. } => (*width, *height),
+            Self::Bgra { width, height, .. } | Self::Rgba { width, height, .. } => {
+                (*width, *height)
+            }
+        }
+    }
+
+    pub fn rotation(&self) -> Rotation {
+        match self {
+            Self::I420(frame) => frame.rotation,
+            Self::Bgra { .. } | Self::Rgba { .. } => Rotation::None,
         }
     }
 }

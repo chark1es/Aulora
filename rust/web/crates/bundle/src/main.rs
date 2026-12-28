@@ -1,6 +1,8 @@
 //! Assembles what a server hands to browsers: content-addressed assets, the
-//! two pages, the service worker and `headers.json`, which says what to send
+//! pages, the service worker and `headers.json`, which says what to send
 //! with each. Whoever serves the client applies that file.
+mod licences;
+
 use aulora_web_theme::icons::sprite;
 use sha2::{Digest, Sha256};
 use std::{
@@ -13,12 +15,12 @@ const WORKER: &str = include_str!("sw.js");
 const BOOT: &str = include_str!("boot.js");
 /// Runs beside the page, so it can't be a part of a program.
 const VOICE: &str = include_str!("../../call/src/voice.js");
-/// Has to be there for whoever gets the network.
-const QUIET_LICENCE: &str = include_str!("../../quiet/licenses/RNNOISE.txt");
 const ICON: &[u8] = include_bytes!("../../../../crates/ui-gpui/assets/aulora.svg");
 /// What `wasm-split-cli` writes to load the parts.
 const LOADER: &str = "__wasm_split.js";
 const LOADER_PATH: &str = "./__wasm_split.js";
+/// Without an account and without a connection too.
+const LICENCES: &str = "licences.html";
 const FONTS: &str = "../crates/ui-gpui/assets/fonts";
 
 /// `extra` is what one page needs and the other doesn't.
@@ -75,11 +77,11 @@ fn headers() -> Headers {
             ("cross-origin-resource-policy", "same-origin".to_owned()),
         ])
     };
+    let index = page(policy("worker-src 'self'; manifest-src 'self'"), "self");
     BTreeMap::from([
-        (
-            "index.html",
-            page(policy("worker-src 'self'; manifest-src 'self'"), "self"),
-        ),
+        // It has no script. With the headers of the client, a server needs no rule for it.
+        (LICENCES, index.clone()),
+        ("index.html", index),
         ("guest.html", guest),
         // A stale worker would keep an old client alive.
         ("sw.js", {
@@ -152,10 +154,8 @@ impl Output {
             return Ok(String::new());
         }
         let network = self.asset("quiet", "wasm", &stripped(&fs::read(file)?)?)?;
-        let licence = self.asset("quiet-licence", "txt", QUIET_LICENCE.as_bytes())?;
         Ok(format!(
-            "\n    <meta name=\"quiet\" content=\"/assets/{network}\" />\
-             \n    <meta name=\"quiet-licence\" content=\"/assets/{licence}\" />"
+            "\n    <meta name=\"quiet\" content=\"/assets/{network}\" />"
         ))
     }
 
@@ -277,7 +277,8 @@ fn page(title: &str, style: &str, boot: &str, head: &str, icons: &str) -> String
     )
 }
 
-fn build(app: &Path, guest: &Path, fonts: &Path, root: &Path) -> io::Result<()> {
+/// `licences` is what `release.py licences` wrote.
+fn build(app: &Path, guest: &Path, licences: &Path, fonts: &Path, root: &Path) -> io::Result<()> {
     fs::create_dir_all(root.join("assets"))?;
     let mut out = Output {
         root: root.into(),
@@ -303,8 +304,11 @@ fn build(app: &Path, guest: &Path, fonts: &Path, root: &Path) -> io::Result<()> 
     // The worker keeps only what the signed-in client needs. Few people choose the noise
     // network, and the browser keeps it for them.
     let kept = out.assets.iter().filter(|name| !name.starts_with("quiet"));
-    let kept: Vec<String> = kept.map(|name| format!("/assets/{name}")).collect();
-    let version = digest(index.as_bytes());
+    let mut kept: Vec<String> = kept.map(|name| format!("/assets/{name}")).collect();
+    let licences = licences::page(&fs::read_to_string(licences)?, &style)?;
+    fs::write(root.join(LICENCES), &licences)?;
+    kept.push(format!("/{LICENCES}"));
+    let version = digest(format!("{index}{licences}").as_bytes());
     let worker = WORKER
         .replace("__VERSION__", &version)
         .replace("__ASSETS__", &serde_json::to_string(&kept)?);
@@ -331,12 +335,13 @@ fn build(app: &Path, guest: &Path, fonts: &Path, root: &Path) -> io::Result<()> 
 
 fn main() -> io::Result<()> {
     let args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
-    let [app, guest, root] = &args[..] else {
+    let [app, guest, licences, root] = &args[..] else {
         return Err(io::Error::other(
-            "usage: aulora-web-bundle <app bindings> <guest bindings> <output>, from rust/web",
+            "usage: aulora-web-bundle <app bindings> <guest bindings> <licences.json> <output>, \
+             from rust/web",
         ));
     };
-    build(app, guest, Path::new(FONTS), root)
+    build(app, guest, licences, Path::new(FONTS), root)
 }
 
 #[cfg(test)]
@@ -446,7 +451,18 @@ mod tests {
             .join("../../")
             .join(FONTS);
         let out = root.join("out");
-        build(&app, &guest, &fonts, &out).unwrap();
+        let list = root.join("licences.json");
+        let licences = |version: &str| {
+            let part = serde_json::json!({
+                "name": "ring", "version": version, "license": "ISC", "texts": [0],
+            });
+            let data = serde_json::json!({"parts": [part], "texts": ["Copyright of ring"]});
+            fs::write(&list, data.to_string()).unwrap();
+            build(&app, &guest, &list, &fonts, &out).unwrap();
+            fs::read_to_string(out.join("sw.js")).unwrap()
+        };
+        let before = licences("1");
+        assert_ne!(before, licences("2"), "browsers would keep the old page");
         let has_quiet = |page: &str| {
             let page = fs::read_to_string(out.join(page)).unwrap();
             page.contains("name=\"quiet\"")
@@ -454,7 +470,7 @@ mod tests {
         assert!(!has_quiet("index.html"));
         fs::create_dir(app.join("beside")).unwrap();
         fs::write(app.join("beside/quiet.wasm"), wasm("network")).unwrap();
-        build(&app, &guest, &fonts, &out).unwrap();
+        build(&app, &guest, &list, &fonts, &out).unwrap();
         assert!(has_quiet("index.html") && !has_quiet("guest.html"));
         let network = format!(
             "quiet.{}.wasm",
@@ -488,13 +504,15 @@ mod tests {
         let worker = read("sw.js");
         assert!(worker.contains(&wasm) && !worker.contains("/assets/guest"));
         assert!(!worker.contains("__"), "a placeholder is left");
+        assert!(worker.contains("\"/licences.html\""));
+        assert!(read("licences.html").contains("Copyright of ring"));
         assert!(!read("guest.html").contains("manifest"));
         for page in ["index.html", "guest.html"] {
             assert!(!read(page).contains("<script>") && !read(page).contains("style="));
             assert!(read(page).contains("<a class=\"button\" href=\"\">Reload</a>"));
         }
         fs::create_dir(app.join("snippets")).unwrap();
-        assert!(build(&app, &guest, &fonts, &out).is_err());
+        assert!(build(&app, &guest, &list, &fonts, &out).is_err());
         fs::remove_dir_all(&root).unwrap();
     }
 }

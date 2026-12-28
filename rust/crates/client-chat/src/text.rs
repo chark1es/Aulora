@@ -52,6 +52,35 @@ pub fn to_utf16(text: &str, byte: usize) -> usize {
     text[..byte].encode_utf16().count()
 }
 
+/// `@` or `#` for a button that writes it behind `before`, apart from the word there.
+/// Otherwise it would name nobody.
+pub fn apart(before: &str, mark: char) -> String {
+    let joined = before.chars().next_back().is_some_and(|c| !is_blank(c));
+    let space = if joined { " " } else { "" };
+    format!("{space}{mark}")
+}
+
+/// What takes the place of `over` to make it a block of code on lines of its own, and the
+/// caret in it, at the end of the code.
+pub fn fenced(text: &str, over: Range<usize>) -> (String, usize) {
+    let code = &text[over.clone()];
+    // One of the code's own can't end the block then.
+    let longest = code
+        .split(|c: char| c != '`')
+        .map(str::len)
+        .max()
+        .unwrap_or(0);
+    let fence = "`".repeat(longest.saturating_add(1).max(3));
+    let new_line = |needed: bool| if needed { "\n" } else { "" };
+    let (before, after) = (&text[..over.start], &text[over.end..]);
+    let above = new_line(!before.is_empty() && !before.ends_with('\n'));
+    let below = new_line(!after.is_empty() && !after.starts_with('\n'));
+    let start = format!("{above}{fence}\n{code}");
+    let caret = start.len();
+    let end = new_line(!code.ends_with('\n'));
+    (format!("{start}{end}{fence}{below}"), caret)
+}
+
 pub(crate) fn is_word(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
@@ -234,6 +263,29 @@ mod tests {
         assert_eq!(check(&"😀".repeat(MAX_BODY / 2)), Ok(()));
         let long = "😀".repeat(MAX_BODY / 2 + 1);
         assert_eq!(check(&long), Err(Unsendable::TooLong(2)));
+    }
+
+    #[test]
+    fn a_mark_from_a_button_stands_apart() {
+        for (before, with) in [("", "@"), ("hi", " @"), ("hi ", "@"), ("hi\n", "@")] {
+            assert_eq!(apart(before, '@'), with, "{before:?}");
+        }
+    }
+
+    #[test]
+    fn code_gets_lines_of_its_own() {
+        for (text, over, done, code_ends) in [
+            ("", 0..0, "```\n\n```", 4),
+            ("see", 3..3, "see\n```\n\n```", 8),
+            ("a b c", 2..3, "a \n```\nb\n```\n c", 8),
+            ("a\nb\nc", 2..4, "a\n```\nb\n```\nc", 8),
+            ("```", 0..3, "````\n```\n````", 8),
+        ] {
+            let (with, caret) = fenced(text, over.clone());
+            let whole = [&text[..over.start], &with, &text[over.end..]].concat();
+            assert_eq!(whole, done, "{text:?}");
+            assert_eq!(over.start + caret, code_ends, "{text:?}");
+        }
     }
 
     #[test]

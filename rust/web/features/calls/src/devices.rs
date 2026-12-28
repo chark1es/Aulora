@@ -1,7 +1,9 @@
 //! Choosing microphone, speaker and camera, and how they are used. Everything holds at
 //! once and stays in this browser.
 use crate::desk::{Desk, can_share, desk, on_change};
-use aulora_client_calls::devices::{Kind, Level, Noise, RATES, SHARES, SIZES, Switch, loudness};
+use aulora_client_calls::devices::{
+    Devices, Kind, Level, NO_ISOLATION, Noise, RATES, SHARES, SIZES, Switch, loudness,
+};
 use aulora_web_call::{Meter, Trouble, devices_of, named};
 use aulora_web_ui::{Choice, Show, Toggle, fresh_id};
 use js_sys::Reflect;
@@ -205,9 +207,8 @@ fn noise(desk: Desk) -> AnyView {
             "Remove more, such as keys and fans",
         ),
     ];
-    let licence = named("quiet-licence");
     // A build without the network doesn't offer it.
-    let has_network = licence.is_some();
+    let has_network = named("quiet").is_some();
     let offered = ALL
         .into_iter()
         .filter(move |(noise, ..)| has_network || *noise != Noise::Network);
@@ -225,15 +226,19 @@ fn noise(desk: Desk) -> AnyView {
         }
     });
     let is_network = move || desk.devices.with(|devices| devices.noise()) == Noise::Network;
+    let isolated = move || desk.devices.with(Devices::wanted_isolation);
     view! {
         <Choice label="Noise" options value on_change=choose />
         <Show when=is_network>
             <p class="hint">
                 "It runs on this device, and your voice arrives a hundredth of a second later. "
-                <a href=licence.clone() target="_blank">
+                <a href="/licences.html" target="_blank">
                     "Licence of RNNoise"
                 </a>
             </p>
+            <Show when=isolated>
+                <p class="hint">{NO_ISOLATION}</p>
+            </Show>
         </Show>
     }
     .into_any()

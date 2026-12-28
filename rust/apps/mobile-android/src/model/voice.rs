@@ -1,6 +1,8 @@
 //! When audio runs, waits and ends. Android reports focus and devices as
 //! numbers, which only this file interprets.
 
+use aulora_screens::calling::Sound;
+
 /// Values of public constants in `AudioManager`.
 const FOCUS_GAIN: i32 = 1;
 const FOCUS_LOSS: i32 = -1;
@@ -98,6 +100,16 @@ impl Voice {
             }
             Phase::Stopped(Reason::Failed) => "The audio stopped working",
         }
+    }
+}
+
+/// What a change of the audio focus means for a call. The same as in [`Voice::focus`].
+pub fn sound(change: i32) -> Option<Sound> {
+    match change {
+        FOCUS_GAIN => Some(Sound::Returned),
+        FOCUS_LOSS_TRANSIENT | FOCUS_LOSS_TRANSIENT_CAN_DUCK => Some(Sound::Interrupted),
+        FOCUS_LOSS => Some(Sound::Ended),
+        _ => None,
     }
 }
 
@@ -237,6 +249,18 @@ mod tests {
         }
         assert_eq!(Voice::default().focus(FOCUS_GAIN), None);
         assert_eq!(live().focus(99), None);
+    }
+
+    #[test]
+    fn a_call_waits_for_a_phone_call_and_ends_for_what_stays() {
+        assert_eq!(sound(FOCUS_LOSS_TRANSIENT), Some(Sound::Interrupted));
+        assert_eq!(
+            sound(FOCUS_LOSS_TRANSIENT_CAN_DUCK),
+            Some(Sound::Interrupted)
+        );
+        assert_eq!(sound(FOCUS_GAIN), Some(Sound::Returned));
+        assert_eq!(sound(FOCUS_LOSS), Some(Sound::Ended));
+        assert_eq!(sound(99), None);
     }
 
     fn outputs(kinds: &[i32]) -> Vec<Output> {

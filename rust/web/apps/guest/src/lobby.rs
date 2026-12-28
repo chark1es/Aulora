@@ -167,9 +167,15 @@ pub async fn ask(http: Http, code: &str) -> Result<String, End> {
         "hint",
         "People in the call see your name, and hear and see you if you turn that on. Calls can be transcribed. You are told if so, and can keep your voice out.",
     );
+    // In a tab of its own, so that the form keeps what was typed.
+    let licences = text("a", "", "Licences");
+    attribute(&licences, "href", "/licences.html");
+    attribute(&licences, "target", "_blank");
+    let below = node("p", "hint");
+    put(&below, &[&licences]);
     put(
         &form,
-        &[&name.all, &company.all, &problem, &submit, &privacy],
+        &[&name.all, &company.all, &problem, &submit, &privacy, &below],
     );
     let check = node("section", "");
     attribute(&check, "aria-label", "Camera and microphone");

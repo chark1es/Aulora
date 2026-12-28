@@ -4,6 +4,7 @@ writes the files that people download. It never publishes anything.
 
     release.py plan                       may this go out? For GITHUB_OUTPUT
     release.py crates <package> <out>     licence texts and SBOM of a program
+    release.py licences <package> <file>  the same texts as data, for a page that shows them
     release.py images <archives> <out>    one image for both processors
     release.py assemble <in> <out>        every file of the release
     release.py sums <folder> [--check]    SHA256SUMS
@@ -66,8 +67,9 @@ ASSETS = {
         "Space Grotesk": "crates/ui-gpui/assets/fonts/spacegrotesk-OFL.txt",
     },
 }
-# The web client is a workspace of its own, and its guest page a second program.
-WEB = {"aulora-web": ("aulora-web", "aulora-web-guest")}
+# The web client is a workspace of its own, its guest page a second program, and what runs
+# beside the page is more of them.
+WEB = {"aulora-web": ("aulora-web", "aulora-web-guest", "aulora-web-quiet")}
 # What tools write into the client's scripts, under a licence of theirs.
 WRITTEN = {"aulora-web": [("wasm_split_cli_support", "0.2.5", "MIT OR Apache-2.0")]}
 # Crates that come without the text, by their repository or their name. The texts are those
@@ -368,27 +370,49 @@ def texts(package):
     return [path.read_text(errors="replace").strip() for path in files]
 
 
-def notices(crates, assets=()):
-    """The licence texts, each once, with everything that it belongs to."""
-    groups, apache, without = {}, None, []
+def attributed(crates, assets=()):
+    """Everything with the places of its licence texts, and those texts, each once."""
+    parts, found, places, apache, without = [], [], {}, None, []
+
+    def place(text):
+        # Lines end differently, and that makes no other licence.
+        key = " ".join(text.split())
+        if key not in places:
+            places[key] = len(found)
+            found.append(text)
+        return places[key]
+
     for crate in crates:
-        name = f"{crate['name']} {crate['version']}"
-        found = texts(crate)
-        for text in found:
-            # Lines end differently, and that makes no other licence.
-            key = " ".join(text.split())
-            groups.setdefault(key, (text, []))[1].append(name)
-            if "Apache License" in key[:80] and "Version 2.0" in key[:120]:
-                apache = apache or key
-        if not found:
-            without.append((name, expression(crate["license"])))
-    for name, license in without:
+        part = {
+            "name": crate["name"], "version": crate["version"], "license": expression(crate["license"]),
+            "texts": [place(text) for text in texts(crate)],
+        }
+        for at in part["texts"]:
+            start = " ".join(found[at].split())[:120]
+            if "Apache License" in start[:80] and "Version 2.0" in start and apache is None:
+                apache = at
+        (parts if part["texts"] else without).append(part)
+    for part in without:
+        name, license = f"{part['name']} {part['version']}", part["license"]
         # Whoever may choose Apache-2.0 needs only its text, which is the same for all.
-        if "Apache-2.0" not in license.split(" AND ")[0] or " AND " in license or not apache:
+        if "Apache-2.0" not in license.split(" AND ")[0] or " AND " in license or apache is None:
             raise Refused(f"{name} ({license}) comes without its licence. Add it by hand")
-        groups[apache][1].append(f"{name}, under Apache-2.0")
-    for name, text in assets:
-        groups.setdefault(" ".join(text.split()), (text.strip(), []))[1].append(name)
+        parts.append({**part, "texts": [apache], "note": "under Apache-2.0"})
+    parts += [
+        {"name": name, "version": "", "license": "", "texts": [place(text.strip())]} for name, text in assets
+    ]
+    return parts, found
+
+
+def notices(crates, assets=()):
+    """The licence texts, each with everything that it belongs to."""
+    parts, found = attributed(crates, assets)
+    groups = {}
+    for part in parts:
+        name = f"{part['name']} {part['version']}".strip()
+        name += f", {part['note']}" if "note" in part else ""
+        for at in part["texts"]:
+            groups.setdefault(at, (found[at], []))[1].append(name)
     out = ["Aulora contains the software below. Each text applies to the packages above it.\n"]
     for text, names in sorted(groups.values(), key=lambda group: group[1][0]):
         out.append("=" * 80)
@@ -429,9 +453,9 @@ def locked(workspace):
     return {(p["name"], p["version"]): p["checksum"] for p in lock["package"] if "checksum" in p}
 
 
-def write_crates(package, out):
-    out = pathlib.Path(out)
-    out.mkdir(parents=True, exist_ok=True)
+def gathered(package):
+    """Every crate of a program, and what else is in it: what tools wrote into it, and the
+    names and texts of what is no crate."""
     everything = {}
     workspace = RUST / "web" if package in WEB else RUST
     for target in os.environ["TARGETS"].split():
@@ -444,7 +468,6 @@ def write_crates(package, out):
             for crate in shipped(metadata, program):
                 everything[crate["name"], crate["version"], crate["source"] or ""] = crate
     crates = [everything[key] for key in sorted(everything, key=lambda key: key[:2])]
-    third = [crate for crate in crates if crate["source"]]
     assets = [(name, (RUST / path).read_text()) for name, path in ASSETS.get(package, {}).items()]
     assets += [one for crate in crates if not crate["source"] for one in data(crate)]
     assets += library(os.environ["TARGETS"].split())
@@ -452,6 +475,24 @@ def write_crates(package, out):
         {"name": name, "version": version, "license": license, "manifest_path": str(HERE / "none/Cargo.toml")}
         for name, version, license in WRITTEN.get(package, ())
     ]
+    return crates, written, assets
+
+
+def write_licences(package, file):
+    """In the form of licenses/notices/README.md, without names for the texts."""
+    crates, written, assets = gathered(package)
+    parts, found = attributed([*(crate for crate in crates if crate["source"]), *written], assets)
+    parts.sort(key=lambda part: (part["name"].lower(), part["version"]))
+    pathlib.Path(file).write_text(json.dumps({"parts": parts, "texts": found}, ensure_ascii=False, indent=1) + "\n")
+    print(f"{package}: {len(parts)} parts, {len(found)} texts")
+
+
+def write_crates(package, out):
+    out = pathlib.Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    crates, written, assets = gathered(package)
+    third = [crate for crate in crates if crate["source"]]
+    workspace = RUST / "web" if package in WEB else RUST
     (out / f"{package}-licenses.txt").write_text(notices([*third, *written], assets))
     listed = bill(crates, package, os.environ["VERSION"], locked(workspace))
     (out / f"{package}.cdx.json").write_text(json.dumps(listed, indent=1) + "\n")
@@ -665,6 +706,8 @@ def main(args):
             plan()
         case ["crates", package, out]:
             write_crates(package, out)
+        case ["licences", package, file]:
+            write_licences(package, file)
         case ["images", archives, out]:
             print(json.dumps(join_images(archives, out, env["VERSION"]), indent=2))
         case ["assemble", given, out]:

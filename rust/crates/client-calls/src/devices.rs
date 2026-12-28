@@ -68,6 +68,9 @@ const NOISE: [&str; 3] = [
     "voiceIsolation",
 ];
 
+/// For whoever had voice isolation in 1.x, and gets [`Noise::Network`] here.
+pub const NO_ISOLATION: &str = "You used voice isolation before. This version doesn’t have it yet, so people beside you can be heard.";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Level {
     /// Of the microphone, where 1 leaves it alone.
@@ -185,6 +188,13 @@ impl Devices {
         } else {
             Noise::Usual
         }
+    }
+
+    /// Whether 1.x took other people's voices away too. Any choice made here forgets it.
+    #[must_use]
+    pub fn wanted_isolation(&self) -> bool {
+        self.noise() == Noise::Network
+            && self.0.get(NOISE[2]).and_then(Value::as_bool) == Some(true)
     }
 
     pub fn set_noise(&mut self, noise: Noise) {
@@ -496,6 +506,13 @@ mod tests {
         assert_eq!(of("{}"), Noise::Usual);
         assert_eq!(of(r#"{"enhancedNoiseSuppression":true}"#), Noise::Network);
         assert_eq!(of(r#"{"voiceIsolation":true}"#), Noise::Network);
+        // They hear that this is less, until they choose anything here.
+        let mut isolated = Devices::read(Some(r#"{"voiceIsolation":true}"#));
+        assert!(isolated.wanted_isolation());
+        isolated.set_noise(Noise::Network);
+        assert!(!isolated.wanted_isolation());
+        let off = r#"{"noiseSuppression":false,"voiceIsolation":true}"#;
+        assert!(!Devices::read(Some(off)).wanted_isolation());
         let none = r#"{"noiseSuppression":false,"enhancedNoiseSuppression":true}"#;
         assert_eq!(of(none), Noise::Kept);
         for noise in [Noise::Kept, Noise::Usual, Noise::Network] {

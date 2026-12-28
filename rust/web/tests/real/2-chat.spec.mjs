@@ -1,5 +1,7 @@
 // Channels and conversations, with the real server and two people.
+import { randomBytes, randomUUID } from "node:crypto";
 import {
+  SITE,
   choose,
   composer,
   expect,
@@ -62,7 +64,7 @@ test("a message is edited, reacted to, quoted, pinned and deleted", async ({
   await mine.getByRole("button", { name: "Save" }).click();
   await expect(row(theirs, "Meet at eight")).toContainText("(edited)");
 
-  await choose(theirs, "Meet at eight", "👍");
+  await choose(theirs, "Meet at eight", "thumbs up");
   const chip = row(mine, "Meet at eight").getByRole("button", { name: /^👍/ });
   await expect(chip).toHaveAttribute("aria-pressed", "false");
   await expect(chip).toContainText("1");
@@ -164,6 +166,106 @@ test("a name can be chosen by keyboard, and calls that person", async ({
   await expect(row(theirs, "Look,")).toBeVisible();
   // Reading it takes the number away. Channels of other tests can be unread.
   await expect(rail.getByRole("link", { name: /^Chat(, new activity)?$/ })).toBeVisible();
+});
+
+test("an emoji is found by its code, by its name and by keys", async ({ owner, newChannel }) => {
+  const id = await newChannel("emojis");
+  const page = await owner.open(`/chat/${id}`);
+  const field = composer(page);
+  const names = view(page).getByRole("listbox", { name: "Suggestions" });
+  await field.pressSequentially("Well :tad");
+  // The list is loaded with the first code.
+  await expect(names.getByRole("option", { name: /:tada:/ })).toHaveAttribute("aria-selected", "true");
+  await field.press("Enter");
+  await expect(field).toHaveValue("Well 🎉");
+  await field.pressSequentially(" :smile");
+  await expect(names).toBeVisible();
+  await field.press("Escape");
+  await expect(names).toHaveCount(0);
+  await field.press(":");
+  await expect(field).toHaveValue("Well 🎉 😄");
+  await expect(names).toHaveCount(0);
+  // A face stays what it is, and so does code.
+  await field.pressSequentially(" `:x:` :-P");
+  await expect(names).toHaveCount(0);
+  await field.press("Enter");
+  await expect(row(page, "Well 🎉 😄 :x: :-P")).toBeVisible();
+
+  const picker = page.getByRole("dialog", { name: "Choose an emoji" });
+  const search = picker.getByRole("combobox", { name: "Search emojis" });
+  const marked = picker.getByRole("gridcell", { selected: true });
+  const open = view(page).getByRole("button", { name: "Add an emoji" });
+  await field.fill("Up ! now");
+  await field.evaluate((area) => area.setSelectionRange(3, 4));
+  await open.click();
+  await search.fill("rocket");
+  await expect(marked).toHaveAccessibleName("rocket");
+  await expect(picker.getByRole("status")).toHaveText(/ found$/);
+  await search.press("Enter");
+  await expect(picker).toHaveCount(0);
+  // It takes the place of what was selected, and one goes on writing behind it.
+  await expect(field).toHaveValue("Up 🚀 now");
+  await expect(field).toBeFocused();
+  await page.keyboard.type("!");
+  await expect(field).toHaveValue("Up 🚀! now");
+
+  await open.click();
+  await search.press("ArrowDown");
+  // The last one that was used comes first.
+  await expect(marked).toHaveAccessibleName("rocket");
+  await search.press("ArrowRight");
+  await expect(marked).toHaveAccessibleName("grinning face with smiling eyes");
+  await search.press("Control+End");
+  await expect(marked).toBeInViewport();
+  await search.press("Control+Home");
+  await expect(marked).toHaveAccessibleName("rocket");
+  await picker.getByRole("button", { name: "Flags" }).click();
+  await expect(picker.getByRole("gridcell", { name: "chequered flag" })).toBeInViewport();
+  await picker.getByRole("button", { name: "dark skin tone", exact: true }).click();
+  await search.fill("thumbs up");
+  await picker.getByRole("gridcell", { name: "thumbs up, dark skin tone" }).click();
+  await expect(field).toHaveValue("Up 🚀!👍🏿 now");
+  await field.press("Enter");
+
+  await row(page, "Up 🚀!").getByRole("button", { name: /^Actions for/ }).click();
+  const dialog = page.getByRole("dialog", { name: "Message" });
+  await expect(dialog.getByRole("button", { name: "thumbs up, dark skin tone" })).toBeVisible();
+  await dialog.getByRole("button", { name: "Another emoji" }).click();
+  await search.fill("eyes");
+  await expect(marked).toHaveAccessibleName("eyes");
+  await search.press("Enter");
+  const chip = row(page, "Up 🚀!").getByRole("button", { name: /^👀/ });
+  await expect(chip).toHaveAttribute("aria-pressed", "true");
+});
+
+test("buttons write a mention, a channel and a block of code", async ({
+  owner,
+  member,
+  newChannel,
+}) => {
+  await member("Theo Park");
+  const id = await newChannel("buttons");
+  const page = await owner.open(`/chat/${id}`);
+  const field = composer(page);
+  const button = (name) => view(page).getByRole("button", { name });
+  const names = view(page).getByRole("listbox", { name: "Suggestions" });
+  await field.fill("Ask");
+  await button("Mention someone").click();
+  await expect(field).toHaveValue("Ask @");
+  await expect(names).toBeVisible();
+  await field.pressSequentially("theo p");
+  await names.getByRole("option", { name: /Theo Park/ }).first().click();
+  await expect(field).toHaveValue("Ask @Theo Park ");
+  await button("Mention a channel").click();
+  await expect(field).toHaveValue("Ask @Theo Park #");
+  await expect(names).toBeVisible();
+  await field.fill("let tea = 2;");
+  await field.press("ControlOrMeta+a");
+  await button("Code block").click();
+  await expect(field).toHaveValue("```\nlet tea = 2;\n```");
+  await expect(field).toBeFocused();
+  await field.press("Enter");
+  await expect(row(page, "let tea = 2;").locator("pre")).toBeVisible();
 });
 
 test("blanks at the end are neither sent nor saved", async ({ owner, member, newChannel }) => {
@@ -300,6 +402,145 @@ test("the mark stands over the first missed message, and nothing missed is spoke
   // Each group of channels has the name of its own heading.
   await expect(list.getByRole("list", { name: "Conversations" })).toHaveCount(1);
   await expect(list.getByRole("list", { name: "Channels" })).toHaveCount(1);
+});
+
+test("a channel, a person and a message are found by keys alone", async ({
+  owner,
+  member,
+  newChannel,
+}) => {
+  const theo = await member(`Theo ${randomUUID().slice(0, 6)}`);
+  const [name] = (await owner.ask("people.by_id", { users: [theo.user] })).map((one) => one.name);
+  const id = await newChannel("lookout");
+  await owner.say(id, "The larch has fallen over the path");
+  const page = await owner.open("/chat");
+  const button = page.getByRole("button", { name: /^Go to/ }).filter({ visible: true });
+  // The page says which keys it takes, because a Mac has others.
+  const keys = await button.getAttribute("aria-keyshortcuts");
+  const dialog = page.getByRole("dialog", { name: "Go to" });
+  const field = dialog.getByRole("combobox");
+  await page.keyboard.press(keys);
+  await expect(field).toBeFocused();
+  await page.keyboard.press(keys);
+  await expect(dialog).toHaveCount(0);
+
+  await page.keyboard.press(keys);
+  await field.fill("lookout");
+  await expect(dialog.getByRole("option", { selected: true })).toContainText("lookout");
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(new RegExp(`/chat/${id}$`));
+
+  await page.keyboard.press(keys);
+  await field.fill(name);
+  // The server finds people, so they come a moment later.
+  await expect(dialog.getByRole("option").filter({ hasText: "person" })).toContainText(name);
+  await page.keyboard.press("Enter");
+  await expect(heading(page)).toHaveText(name);
+
+  await page.keyboard.press(keys);
+  await field.fill("board");
+  await expect(dialog.getByRole("option").last()).toHaveText(/^Search messages for “board”/);
+  await field.fill("larch");
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.press("Enter");
+  const search = page.getByRole("dialog", { name: "Search messages" });
+  await expect(search.getByRole("textbox", { name: "Words" })).toHaveValue("larch");
+});
+
+test("who is here stands beside the channel, by role", async ({ owner, member, newChannel }) => {
+  const theo = await member("Theo Park");
+  const nora = await member("Nora Lind");
+  const crew = `Crew ${randomUUID().slice(0, 6)}`;
+  const role = await owner.run("access.create_role", { name: crew, permissions: "0", hoisted: true });
+  await owner.run("access.assign_role", { user: theo.user, role });
+  const id = await newChannel("camp", [theo, nora]);
+  await theo.open("/chat");
+  const page = await owner.open(`/chat/${id}`);
+  await view(page).getByRole("button", { name: "Who is here" }).click();
+  const list = view(page).getByRole("complementary", { name: "Who is here" });
+  const group = (name) => list.getByRole("region", { name: new RegExp(`^${name}`) });
+  await expect(group(crew).getByRole("link", { name: "Theo Park, Online" })).toBeVisible();
+  await expect(group("Online").getByRole("link", { name: /, Online$/ })).toHaveCount(1);
+  // Those who are away are counted, and shown on request.
+  await expect(group("Offline")).toContainText("1");
+  await expect(list.getByText("Nora Lind")).toHaveCount(0);
+  await group("Offline").getByRole("button", { name: "Show who is offline" }).click();
+  await expect(group("Offline").getByRole("link", { name: "Nora Lind, Offline" })).toBeVisible();
+  // It follows who comes and goes.
+  await theo.run("people.set_status", { choice: "invisible" });
+  await expect(group("Offline").getByRole("link", { name: "Theo Park, Offline" })).toBeVisible();
+  await expect(group(crew)).toHaveCount(0);
+  await list.getByRole("button", { name: "Close the list" }).click();
+  await expect(composer(page)).toBeVisible();
+
+  // Everybody sees a public channel, so there the server makes the groups.
+  await owner.run("access.unassign_role", { user: theo.user, role });
+  await owner.run("access.assign_role", { user: owner.user, role });
+  await page.goto(`/chat/${await newChannel("square")}`);
+  await view(page).getByRole("button", { name: "Who is here" }).click();
+  await expect(group(crew).getByRole("link", { name: /^Mira Solen, / })).toBeVisible();
+  await expect(group("Offline")).toBeVisible();
+  await owner.run("access.delete_role", { role });
+});
+
+test("a channel that was just read for the search still speaks what arrives", async ({
+  owner,
+  member,
+  newChannel,
+}) => {
+  const theo = await member("Theo Park");
+  const id = await newChannel("visited");
+  await owner.say(id, "seen before");
+  // The search reads each channel once by itself, and the server keeps the stream for a while.
+  const visited = new Promise((done) => {
+    theo.context.on("page", (page) =>
+      page.on("websocket", (socket) =>
+        socket.on("framesent", ({ payload }) => {
+          if (String(payload).includes(`chat:${id}`)) done();
+        }),
+      ),
+    );
+  });
+  const page = await theo.open("/chat");
+  await visited;
+  await page.locator(`a[href="/chat/${id}"]:visible`).click();
+  await expect(row(page, "seen before")).toBeVisible();
+  const unread = async () => (await theo.ask("chat.unread", { channels: [id] }))[0].unread;
+  await expect.poll(unread).toBe(0);
+  await owner.say(id, "good morning");
+  await expect(page.getByText("Mira Solen: good morning")).toHaveCount(1);
+});
+
+test("a webhook has its name, also after it is deleted", async ({ owner, newChannel }) => {
+  const channel = await newChannel("reports");
+  const token = `awh_${randomBytes(32).toString("base64url")}`;
+  const name = `Trail reports ${randomUUID().slice(0, 8)}`;
+  const hook = await owner.run("webhooks.create", { channel, name, token });
+  const page = await owner.open(`/chat/${channel}`);
+  const post = async (content) => {
+    const answer = await owner.context.request.post(`${SITE}/api/webhooks/${hook}/${token}`, {
+      data: { content },
+    });
+    expect(answer.ok()).toBe(true);
+  };
+  await post("The bridge is open");
+  await expect(row(page, "The bridge is open")).toBeVisible();
+  // What was there before isn't spoken, so the channel has to be read first.
+  const unread = async () => (await owner.ask("chat.unread", { channels: [channel] }))[0].unread;
+  await expect.poll(unread).toBe(0);
+  await post("The bridge is out");
+  // The second one stands below the same name, which only the first one has.
+  await expect(row(page, "The bridge is out")).toBeVisible();
+  const message = row(page, "The bridge is open");
+  // Beside the name it says what it is, because anyone can choose one like a member's.
+  await expect(message).toContainText(name);
+  await expect(message.getByText("Webhook", { exact: true })).toBeVisible();
+  await expect(message.getByRole("link", { name })).toHaveCount(0);
+  await expect(page.getByText(`${name}: The bridge is out`)).toHaveCount(1);
+  await owner.run("webhooks.delete", { webhook: hook });
+  await page.reload();
+  await expect(message).toContainText(name);
+  await expect(page.getByText("Former member")).toHaveCount(0);
 });
 
 test("typing is shown and ends", async ({ owner, member, newChannel }) => {

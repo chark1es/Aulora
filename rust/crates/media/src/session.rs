@@ -668,7 +668,13 @@ impl Session {
         match refusal {
             Refusal::Unreachable => self.lost(now),
             Refusal::SeatTaken | Refusal::Elsewhere { .. } => self.close(Some(Notice::Displaced)),
-            Refusal::Forbidden | Refusal::Full => self.close(Some(Notice::Removed)),
+            // A grant is never refused with the last four.
+            Refusal::Forbidden
+            | Refusal::Full
+            | Refusal::NotOpen { .. }
+            | Refusal::MustAsk
+            | Refusal::InUse { .. }
+            | Refusal::Occupied => self.close(Some(Notice::Removed)),
             Refusal::Ended => self.close(Some(Notice::Closed)),
             Refusal::Unavailable => self.close(Some(Notice::Unavailable)),
         }
@@ -738,6 +744,7 @@ fn reaches(target: &JoinTarget, call: &CallSnapshot) -> bool {
     match target {
         JoinTarget::Call(id) => *id == call.id,
         JoinTarget::Channel { channel, .. } => call.channel.as_ref() == Some(channel),
+        JoinTarget::Meeting { call: known, .. } => known.as_ref() == Some(&call.id),
     }
 }
 

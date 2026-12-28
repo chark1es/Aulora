@@ -19,6 +19,8 @@ pub enum Wake {
     Stream(String),
     /// Someone's access changed. With no user, anyone's may have.
     Access(Option<Id>),
+    /// These attachments are gone, or only their uploader may still read them.
+    Released(Vec<Id>),
     /// Passed on as it is and never stored. `from` doesn't get it back.
     Signal {
         stream: String,

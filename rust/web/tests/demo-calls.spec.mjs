@@ -1300,7 +1300,7 @@ test("the network is offered with its licence, and takes the browser's place", a
   rust,
 }) => {
   // As 1.x kept it.
-  await equipped(page, { enhancedNoiseSuppression: true });
+  await equipped(page, { enhancedNoiseSuppression: true, voiceIsolation: true });
   const calls = await arrive(page, server, rust);
   await join(page, calls);
   const about = async (what) => (await calls.heard())[0].filter(([name]) => name === what);
@@ -1313,6 +1313,8 @@ test("the network is offered with its licence, and takes the browser's place", a
   const text = await page.request.get(licence);
   expect(text.ok()).toBe(true);
   expect(await text.text()).toContain("Xiph.Org Foundation");
+  // 1.x had something stronger, and this doesn't take its place without a word.
+  await expect(dialog).toContainText("You used voice isolation before.");
   const opened = (await about("microphone")).length;
   await noise.selectOption("Remove steady noise");
   await expect.poll(async () => (await about("microphone")).length).toBe(opened + 1);
