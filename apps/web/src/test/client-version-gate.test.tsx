@@ -1,8 +1,9 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ClientVersionNotice, ClientVersionRequired } from "../components/ClientVersionGate";
 import { CLIENT_VERSION } from "../lib/client-version";
+import type { TauriGlobal } from "../lib/desktop";
 
 beforeEach(() => {
   globalThis.localStorage.clear();
@@ -25,15 +26,94 @@ describe("client version gate", () => {
 
   it("shows a recommended update notice and dismisses it for that version", async () => {
     const user = userEvent.setup();
-    render(<ClientVersionNotice recommendedVersion="9.0.0" />);
+    render(<ClientVersionNotice recommendedVersion="1.99.0" />);
     expect(screen.getByTestId("client-version-notice")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Later" }));
     expect(screen.queryByTestId("client-version-notice")).not.toBeInTheDocument();
-    expect(globalThis.localStorage.getItem("aulora:client-version-dismissed")).toBe("9.0.0");
+    expect(globalThis.localStorage.getItem("aulora:client-version-dismissed")).toBe("1.99.0");
   });
 
   it("renders no notice when the client meets the recommendation", () => {
     render(<ClientVersionNotice recommendedVersion={CLIENT_VERSION} />);
     expect(screen.queryByTestId("client-version-notice")).not.toBeInTheDocument();
+  });
+
+  it("does not recommend an app that could not open this server", () => {
+    render(<ClientVersionNotice recommendedVersion="2.0.0" />);
+    expect(screen.queryByTestId("client-version-notice")).not.toBeInTheDocument();
+  });
+});
+
+describe("a server that moves to 2.0", () => {
+  const policy = { minClientVersion: "2.0.0" };
+  const shell = globalThis as { __TAURI__?: TauriGlobal };
+  const saved = shell.__TAURI__;
+  afterEach(() => {
+    if (saved === undefined) delete shell.__TAURI__;
+    else shell.__TAURI__ = saved;
+  });
+
+  it("offers no update while the server still runs 1.x", async () => {
+    const onSwitchServer = vi.fn();
+    render(
+      <ClientVersionRequired
+        policy={policy}
+        serverVersion="1.9.2"
+        onSwitchServer={onSwitchServer}
+      />,
+    );
+    expect(screen.getByText("This server is moving")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /update/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Export unsent messages" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Use a different server" }));
+    expect(onSwitchServer).toHaveBeenCalledOnce();
+  });
+
+  it("looks for the 2.0 app once the server has moved, and names the way out", async () => {
+    const invoke = vi.fn(async (command: string) =>
+      command === "check_for_app_update"
+        ? { updateAvailable: false, currentVersion: "1.9.2" }
+        : undefined,
+    );
+    shell.__TAURI__ = { core: { invoke } };
+    render(
+      <ClientVersionRequired policy={policy} serverVersion="2.0.0" onSwitchServer={vi.fn()} />,
+    );
+    expect(screen.getByText(/works only with servers that have moved/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Get Aulora 2" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Use a different server" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Update now" }));
+    expect(invoke).toHaveBeenCalledWith("check_for_app_update", { nextMajor: true });
+    await userEvent.click(await screen.findByRole("button", { name: "Get Aulora 2" }));
+    expect(invoke).toHaveBeenCalledWith("open_external", {
+      url: "https://github.com/chark1es/Aulora/releases/tag/apps-stable",
+    });
+  });
+
+  it("downloads and installs the 2.0 app from the same place", async () => {
+    const invoke = vi.fn(async (command: string) =>
+      command === "check_for_app_update"
+        ? { updateAvailable: true, currentVersion: "1.9.2", version: "2.0.0" }
+        : undefined,
+    );
+    shell.__TAURI__ = { core: { invoke } };
+    render(<ClientVersionRequired policy={policy} serverVersion="2.0.0" />);
+    await userEvent.click(screen.getByRole("button", { name: "Update now" }));
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith("install_app_update", undefined);
+    });
+    expect(invoke).toHaveBeenCalledWith("download_app_update", { nextMajor: true });
+  });
+
+  it("keeps asking the usual feed for an update within 1.x, and says why it failed", async () => {
+    const error = "The update server did not answer.";
+    const invoke = vi.fn(async () => ({ updateAvailable: false, currentVersion: "1.9.2", error }));
+    shell.__TAURI__ = { core: { invoke } };
+    const within = { minClientVersion: "1.99.0" };
+    render(<ClientVersionRequired policy={within} serverVersion="1.99.0" />);
+    await userEvent.click(screen.getByRole("button", { name: "Update now" }));
+    expect(invoke).toHaveBeenCalledWith("check_for_app_update", undefined);
+    expect(await screen.findByText(error)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Get Aulora 2" })).not.toBeInTheDocument();
   });
 });

@@ -21,6 +21,11 @@ describe("mobile client version", () => {
     expect(mobileVersionState(null)).toBe("ok");
   });
 
+  it("doesn't recommend an app that could not open this server", () => {
+    expect(mobileVersionState({ recommendedClientVersion: "1.3.0" })).toBe("recommended");
+    expect(mobileVersionState({ recommendedClientVersion: "2.0.0" })).toBe("ok");
+  });
+
   it("links to the beta channel for each platform", () => {
     expect(mobileStoreUrl("ios")).toContain("testflight.apple.com");
     expect(mobileStoreUrl("android")).toContain("play.google.com");

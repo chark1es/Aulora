@@ -173,11 +173,23 @@ AULORA_UPDATE_MANIFEST_URL=http://127.0.0.1:$FEED/latest.json
 OWNER_EMAIL=owner@example.test
 OWNER_PASSWORD=synthetic-$(openssl rand -hex 16)
 EOF
+# Its setup stops when a token that it generates starts with "-", which happens to
+# one new server in 21. It has not saved any by then, so the next try gets others.
+first_start() {
+  local setup
+  for _ in 1 2 3; do
+    ! run docker compose up -d --no-build || return 0
+    setup="$(compose logs --no-color setup)"
+    [[ "$setup" == *"error: unknown option '-"* ]] || return 1
+    echo "a generated token starts with a dash; trying again"
+  done
+  return 1
+}
 # The commands of its install.sh, including the backup runner.
 {
   # Also gets the engine, Postgres and MinIO, from ghcr.io and Docker Hub.
   download run docker compose pull --quiet
-  run docker compose up -d --no-build
+  first_start
   run docker compose up -d --no-deps --force-recreate bot-runner transcriber
   run docker compose --profile backups pull --quiet backup
   run docker compose --profile backups up -d --no-build
@@ -291,6 +303,8 @@ installed() {
 
 case "$SCENARIO" in
   apply)
+    # Setup has to pass on what looks like an option.
+    echo 'TURN_SECRET=--synthetic-secret' >> "$SERVER/infra/docker/.env"
     step "./update.sh --apply"
     server ./update.sh --apply > "$WORK/update.log" 2>&1 || bad "the update failed"
     tail -n 5 "$WORK/update.log"

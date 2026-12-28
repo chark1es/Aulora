@@ -40,6 +40,9 @@ export {
   type ClientVersionState,
   clientVersionState,
   compareClientVersions,
+  type MajorMove,
+  majorMove,
+  NEXT_APPS_PAGE,
 } from "./client-version";
 export * from "./conversation-opening";
 export {
