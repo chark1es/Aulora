@@ -23,6 +23,9 @@ pub(crate) struct Tuning {
     /// Someone chose something in this version, or 1.x's choices are in it. Without that, the
     /// settings are only the defaults.
     is_own: bool,
+    /// It is known what 1.x has left, also if that is nothing. Until then someone may have hidden
+    /// what is behind them.
+    pub is_known: bool,
     /// The choices of 1.x were looked at. That happens once.
     has_1x: bool,
     /// The same when the app started, so it is on the disk.
@@ -43,6 +46,7 @@ impl Tuning {
                 settings => Settings::from_json(&settings.to_string()),
             },
             is_own: file["isOwn"] != false,
+            is_known: has_1x,
             has_1x,
             had_1x: has_1x,
         }
@@ -57,16 +61,18 @@ impl Tuning {
         .to_string()
     }
 
-    /// What someone chose here stays. Only what hides the room comes from 1.x in any case,
-    /// because nothing here has asked them about that yet.
+    /// What someone chose here stays. Only what hides the room comes from 1.x in any case, because
+    /// nobody can choose that here. If they were asked already, their answer stays too.
     fn take_1x(&mut self, text: &str) {
-        let old = Settings::from_1x(text);
+        let old = Settings {
+            background_shown: self.settings.background_shown,
+            ..Settings::from_1x(text)
+        };
         self.settings = if self.is_own {
             Settings {
                 background_effect: old.background_effect,
                 background_blur: old.background_blur,
                 background_image: old.background_image,
-                background_shown: false,
                 ..self.settings.clone()
             }
         } else {
@@ -74,6 +80,7 @@ impl Tuning {
         };
         self.is_own = true;
         self.has_1x = true;
+        self.is_known = true;
     }
 }
 
@@ -111,15 +118,32 @@ impl Client {
     }
 
     /// Takes what someone chose for calls in 1.x, from its `choices.json`, once. The text is
-    /// empty if the file can't be read. Returns whether the result was on the disk already when
-    /// the app started, so that nobody needs the old file for this any more.
+    /// empty if the file can't be read, and there is none if 1.x has left nothing. Call it at
+    /// every start: until then the camera asks before it goes on, because nobody knows whether
+    /// they hid their room. Returns whether the result was on the disk already when the app
+    /// started, so that nobody needs the old file for this any more.
     // Whatever takes the sounds from the same file calls it too.
-    pub fn calls_from_1x(&mut self, text: &str) -> bool {
-        if !self.calling.tuning.has_1x {
-            self.calling.tuning.take_1x(text);
-            self.keep_tuning();
+    pub fn calls_from_1x(&mut self, text: Option<&str>) -> bool {
+        let tuning = &mut self.calling.tuning;
+        if tuning.has_1x {
+            return tuning.had_1x;
         }
+        let Some(text) = text else {
+            tuning.is_known = true;
+            self.follow_tuning();
+            return true;
+        };
+        tuning.take_1x(text);
+        self.keep_tuning();
+        // A call can be going on by now, with a camera that they didn't hide.
+        self.follow_tuning();
         self.calling.tuning.had_1x
+    }
+
+    /// They were asked, and everyone may see what is behind them.
+    pub(crate) fn reveal_room(&mut self) {
+        self.calling.tuning.settings.background_shown = true;
+        self.keep_tuning();
     }
 
     pub(crate) fn join_muted(&mut self, on: bool) {

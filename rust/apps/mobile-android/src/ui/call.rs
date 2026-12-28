@@ -349,6 +349,7 @@ mod tests {
             stage: vec![],
             is_muted: true,
             is_deafened: false,
+            camera: None,
             is_interrupted: false,
             wants_microphone: false,
             transcript: None,

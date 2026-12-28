@@ -90,6 +90,7 @@ fn call() -> Call {
         stage: vec![],
         is_muted: true,
         is_deafened: false,
+        camera: None,
         is_interrupted: false,
         wants_microphone: false,
         transcript: None,
@@ -247,20 +248,20 @@ fn choices_of_1x_count_once_and_replace_nothing_new() {
     });
     let old = old.to_string();
     let mut phone = Phone::new();
-    assert!(!phone.client.calls_from_1x(&old));
+    assert!(!phone.client.calls_from_1x(Some(&old)));
     assert!(phone.client.call_settings().join_muted);
     // It is on the disk from the next start on, and then nobody reads the old file again.
     let text = kept(&mut phone).unwrap();
     let mut phone = Phone::new();
     phone.client.use_call_settings(Some(&text));
-    assert!(phone.client.calls_from_1x(""));
+    assert!(phone.client.calls_from_1x(Some("")));
     assert!(phone.client.call_settings().join_muted);
     assert_eq!(kept(&mut phone), None);
 
     // Somebody was faster. What hides their room comes along all the same.
     let mut phone = Phone::new();
     phone.act(&Action::Call(phone.account, Act::JoinMuted(false)));
-    assert!(!phone.client.calls_from_1x(&old));
+    assert!(!phone.client.calls_from_1x(Some(&old)));
     let settings = phone.client.call_settings();
     assert!(!settings.join_muted);
     assert_eq!(settings.background_effect, BackgroundEffect::Blur);
