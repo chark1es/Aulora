@@ -1827,7 +1827,7 @@ fn a_version_that_comes_meanwhile_is_compared_too(cx: &mut TestAppContext) {
     stage.answer_each("files/view", versions(&all), cx);
     says(
         &mut stage,
-        "Both versions have changed this. Choose one.",
+        "Both versions have changed this. Current: “blue”. Other: “green”. Nothing is chosen yet.",
         cx,
     );
     says(&mut stage, "One change has no choice yet.", cx);
