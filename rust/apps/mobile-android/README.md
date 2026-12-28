@@ -116,9 +116,9 @@ Drafts, pending replies, recent messages and the open conversation come back the
 time you open the app. They are stored on the device and the app doesn't encrypt them, so don't
 enter real data. Uninstalling the app or clearing its storage deletes them.
 
-**Audio** opens a check of the microphone and speaker. Start asks for the microphone and
-for notifications, then records and plays a quiet test tone until you press Stop, here or
-on the notification. It keeps going when you leave the app, and pauses while another app
+**Audio** opens a check of the microphone and speaker. Start asks for the microphone,
+then records and plays a quiet test tone until you press Stop, here or on the
+notification. Meanwhile it asks for notifications, and never waits for that answer. It keeps going when you leave the app, and pauses while another app
 uses the audio. Nothing is saved or sent. This is not a call: the call engine is separate.
 
 Colors follow the system's light or dark setting.
