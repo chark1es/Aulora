@@ -1,5 +1,6 @@
 //! GitHub through people's own accounts. See the README of `connections`.
 mod comment;
+mod import;
 mod links;
 mod queue;
 mod read;
@@ -130,6 +131,7 @@ pub fn module() -> Module {
             "github",
             include_str!("../../migrations/1120_github.sql"),
         )
+        .import::<import::Tokens>()
         .query::<GetQueue>()
         .query::<GetSent>()
         .command::<RefreshQueue>()
