@@ -63,6 +63,29 @@ ctl backup
 new=$(ctl backup list | grep -v 'off site' | tail -n 1)
 operator restore "$new" > "$work/report" || { cat "$work/report"; fail 'the new backup'; }
 
+step 'every backup has the storage of Vault, closed as it is'
+in_backups() { compose run --rm -T --entrypoint sh backup -c "$1"; }
+[ "$(operator backup vault)" = "$new" ]
+in_backups "cat /backup/runs/$new/vault.tar" > "$work/vault.tar"
+tar -tf "$work/vault.tar" | has 'core/_seal-config'
+for secret in unsealKey rootToken; do
+  value=$(python3 -I -c 'import json, sys; print(json.load(sys.stdin)[sys.argv[1]])' $secret < "$site/vault-unseal.json")
+  if grep -qaF -- "$value" "$work/vault.tar"; then fail "the backup holds the $secret"; fi
+done
+if operator backup vault "$old" 2> "$work/errors"; then fail 'the old backup has it too'; fi
+grep -q "doesn't have Vault's storage" "$work/errors"
+ctl check > "$work/check" || true
+if grep 'vault in backups' "$work/check"; then fail 'it warns although all is well'; fi
+# Without the copies a backup goes on, and says what is missing.
+compose stop vault-copy
+ctl backup
+if operator backup vault 2> "$work/errors"; then fail 'nobody sees that it is missing'; fi
+grep -q "doesn't have Vault's storage" "$work/errors"
+ctl check > "$work/check" || true
+grep -q '^warning  vault in backups: if this machine is lost' "$work/check" || { cat "$work/check"; fail 'nobody warns'; }
+sql "SELECT message FROM backup_runs ORDER BY requested_at DESC LIMIT 1" | has "Vault's storage isn't in this backup"
+compose start vault-copy
+
 step 'one that was replaced, as by an update, is opened again'
 closed() { compose exec -T vault vault status > /dev/null 2>&1 && return 1 || [ $? = 2 ]; }
 compose up -d --force-recreate vault
@@ -113,3 +136,33 @@ server_ready || fail 'the server did not come back'
 [ "$(since)" = "$started" ] || fail 'the server had to be restarted'
 ctl vault unseal | has 'open already'
 python3 -I "$here/client.py" $api alive "$token"
+
+step 'a new machine, with nothing but .env, the key of Vault and the backups'
+ctl backup
+last=$(operator backup vault)
+sql "UPDATE workspace SET name = 'lost with the machine'"
+in_backups "cd /backup && tar -c runs objects" > "$work/backups.tar"
+docker network disconnect aulora_front "$relay"
+compose --profile '*' down --volumes
+[ -z "$(docker volume ls -q --filter label=com.docker.compose.project=aulora)" ]
+status=0
+ctl install --yes > "$work/output" 2>&1 || status=$?
+[ "$status" = 3 ] || { cat "$work/output"; fail "it ended with $status"; }
+grep -q 'the one on this machine is empty' "$work/output"
+# Here they come from the old disk. backup.sh fetches one from the second store.
+compose run --rm -T --entrypoint sh backup -c 'cd /backup && tar -x' < "$work/backups.tar"
+if ctl restore "$last" --replace > "$work/output" 2>&1; then fail 'it opened Vault without its key'; fi
+grep -q 'it is closed. Put vault-unseal.json' "$work/output" || { cat "$work/output"; fail 'it does not say what to do'; }
+mv "$work/elsewhere.json" "$site/vault-unseal.json"
+ctl vault unseal
+ctl restore "$last" --replace > "$work/output" 2>&1 || { cat "$work/output"; fail 'the restore'; }
+server_ready
+proxy_ready
+[ "$(sql 'SELECT name FROM workspace')" != 'lost with the machine' ]
+[ "$(active)" = '2 vault' ]
+# What the lost key had sealed can be read, or nobody could sign in.
+ctl go-live
+server_ready
+token=$(session) || fail 'the second factor is unreadable'
+python3 -I "$here/client.py" $api alive "$token"
+aulora doctor | has 'active version 2 from vault'

@@ -88,6 +88,16 @@ pub struct Waiting {
     release: Release,
     files: Files,
     from: String,
+    /// Where it was announced. Another channel can have another version, so then it doesn't
+    /// count any more. Nor without this, which an earlier program didn't write.
+    #[serde(default)]
+    source: Option<String>,
+}
+
+impl Waiting {
+    pub fn release(&self) -> &Release {
+        &self.release
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,9 +108,11 @@ enum Stage {
     /// The backup is made, and the new files are being put in place. The new version is
     /// on trial: it does no work and lets nobody in, so going back loses nothing.
     Switched,
-    /// The new version wasn't well. From here on there is only the way back: the old server
-    /// may have been open again already, and people may have written into it.
+    /// The new version wasn't well. From here on there is only the way back.
     GoingBack,
+    /// The database fits the old version again, so the backup is done with. The old server may
+    /// have been open since, and people may have written into it.
+    Back,
     /// The new version has proven itself. People may have used it since, so
     /// from here on there is only forward.
     Accepted,
@@ -219,11 +231,30 @@ impl Updater<'_> {
     pub fn journal(&self) -> anyhow::Result<Option<Journal>> {
         read(&self.journal_path())
     }
-    /// The update that waits, unless another version came here since its download.
+    /// The update that waits, unless another version came here since its download, or this
+    /// server takes its versions from elsewhere now.
     pub fn waiting(&self) -> anyhow::Result<Option<Waiting>> {
         let waiting: Option<Waiting> = read(&self.waiting_path())?;
-        let current = self.current()?;
-        Ok(waiting.filter(|waiting| waiting.from == current))
+        let (current, source) = (self.current()?, self.source()?);
+        Ok(waiting
+            .filter(|waiting| waiting.from == current && waiting.source.as_ref() == Some(&source)))
+    }
+
+    /// Where this server looks for new versions.
+    fn source(&self) -> anyhow::Result<String> {
+        let env = self.folder.load()?;
+        let own = env.get("AULORA_UPDATE_MANIFEST_URL");
+        Ok(release::address(own, env.get("AULORA_UPDATE_CHANNEL")).to_owned())
+    }
+
+    /// Forgets a download that isn't what is offered now. Otherwise somebody would read about
+    /// one version and install the other.
+    pub fn keep_only_offered(&self, offered: &Release) -> anyhow::Result<()> {
+        let waiting = read::<Waiting>(&self.waiting_path());
+        if !waiting.is_ok_and(|waiting| waiting.is_none_or(|own| own.release == *offered)) {
+            std::fs::remove_file(self.waiting_path())?;
+        }
+        Ok(())
     }
     pub fn last(&self) -> anyhow::Result<Option<Last>> {
         read(&self.last_path())
@@ -325,12 +356,8 @@ impl Updater<'_> {
     /// The newest release, if its signature is good.
     pub fn check(&self) -> anyhow::Result<Release> {
         let env = self.folder.load()?;
-        let own = env.get("AULORA_UPDATE_MANIFEST_URL");
-        fetch(
-            self.machine,
-            release::address(own, env.get("AULORA_UPDATE_CHANNEL")),
-            env.get("AULORA_RELEASE_PUBLIC_KEY"),
-        )
+        let key = env.get("AULORA_RELEASE_PUBLIC_KEY");
+        fetch(self.machine, &self.source()?, key)
     }
 
     pub fn current(&self) -> anyhow::Result<String> {
@@ -360,6 +387,7 @@ impl Updater<'_> {
             release,
             files,
             from,
+            source: Some(self.source()?),
         };
         write_private(&self.waiting_path(), &serde_json::to_vec_pretty(&waiting)?)
     }
@@ -551,8 +579,18 @@ impl Updater<'_> {
     /// Puts the old files back, and the old data too if the new version
     /// changed the shape of the database. A version on trial does no work and
     /// lets nobody in, so nothing was written since the backup. Running it again is safe:
-    /// once the database has its old shape, it stays as it is.
+    /// before anybody gets in, the journal says that the backup must not come back again.
     fn rewind(&self, update: &mut Update) -> anyhow::Result<()> {
+        if update.stage != Stage::Back {
+            self.take_back(update)?;
+            update.stage = Stage::Back;
+            self.note(update)?;
+        }
+        self.keep_last();
+        self.come_back(&["--remove-orphans"])
+    }
+
+    fn take_back(&self, update: &mut Update) -> anyhow::Result<()> {
         update.stage = Stage::GoingBack;
         self.note(update)?;
         // It may not exist, or not stop in time.
@@ -562,14 +600,15 @@ impl Updater<'_> {
             .put(self.folder)?;
         let backup = update.backup.as_deref();
         let backup = backup.context("the journal names no backup")?;
-        // The old tools read the schema that the new version left.
-        if self.operator(&["schema"]).ok() != update.schema {
+        // The old tools read the schema that the new version left. Without an answer nobody
+        // knows, and then this stops: an earlier version of this program could have let people
+        // in already, with the same words in the journal.
+        let schema = self.operator(&["schema"])?;
+        if Some(&schema) != update.schema.as_ref() {
             self.step("Restoring the database");
             self.operator(&["restore", backup, "--rewind"])?;
         }
-        self.end_trial()?;
-        self.keep_last();
-        self.come_back(&["--remove-orphans"])
+        self.end_trial()
     }
 
     /// Finishes or undoes what was interrupted. Returns whether there was anything.
@@ -589,7 +628,7 @@ impl Updater<'_> {
                     self.maintenance(true);
                     self.finish(*update)?;
                 }
-                Stage::GoingBack => {
+                Stage::GoingBack | Stage::Back => {
                     self.step("The way back from an update was interrupted. Finishing it");
                     self.maintenance(true);
                     self.rewind(&mut update)?;
@@ -804,6 +843,8 @@ impl Updater<'_> {
     /// Puts a backup in place of the live data. The server stays away while
     /// that happens, and sends nothing afterwards until `go_live`.
     pub fn restore(&self, name: &str, force: bool) -> anyhow::Result<()> {
+        // Before the server stops, because nothing is changed yet if it fails.
+        vault::bring_back(self.machine, self.folder, name)?;
         self.step(
             "The database of now will be kept, so that `auloractl restore --undo` can go back to \
              it. As long as it is there, files that people delete stay in the storage, also after \
@@ -931,6 +972,8 @@ mod tests {
         migrates: bool,
         backup_fails: bool,
         restore_fails: bool,
+        /// So many of the next questions for the schema get no answer.
+        silent: u32,
         /// A backup took the place of the data, and people wrote since.
         replaced: bool,
         written_since: bool,
@@ -955,6 +998,10 @@ mod tests {
                 return Ok(r#"{"compose.yaml":"new"}"#.into());
             }
             if call.ends_with("operator schema") {
+                if self.silent > 0 {
+                    self.silent -= 1;
+                    bail!("the database doesn't answer");
+                }
                 return Ok(self.schema.clone());
             }
             if call.ends_with(MAINTENANCE) {
@@ -1359,6 +1406,58 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// The old server is back and people write, and only then something goes wrong twice.
+    #[test]
+    fn a_way_back_that_is_resumed_never_loses_what_people_wrote_since() {
+        // Ends at this call, right after it. Returns the calls and how much was written.
+        let end = |at: usize| {
+            let world = Rc::new(RefCell::new(World {
+                broken: vec!["2.1.0"],
+                migrates: true,
+                ..World::default()
+            }));
+            let (place, fake) = stage(world.clone());
+            let updater = updater(&place, &fake);
+            updater.download(release::example("2.1.0")).unwrap();
+            let begin = fake.calls.borrow().len();
+            (world.borrow_mut().calls, world.borrow_mut().cut) = (0, Some((at, true)));
+            let run = |work: &dyn Fn()| {
+                let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+                if let Err(cause) = done
+                    && !cause.is::<PowerCut>()
+                {
+                    std::panic::resume_unwind(cause);
+                }
+            };
+            run(&|| drop(updater.install()));
+            let calls = fake.calls.borrow()[begin..].to_vec();
+            // Somebody writes before anybody resumes anything.
+            world.borrow_mut().live();
+            let written = world.borrow().writes;
+            (world.borrow_mut().cut, world.borrow_mut().silent) = (None, 1);
+            let was_open = world.borrow().running.as_deref() == Some("2.0.0");
+            for _ in 0..3 {
+                run(&|| drop(updater.resume()));
+            }
+            let world = world.borrow();
+            assert!(updater.journal().unwrap().is_none());
+            assert_eq!(world.running.as_deref(), Some("2.0.0"));
+            assert_eq!(world.schema, "1601:9");
+            assert!(!was_open || world.writes >= written, "it is lost, at {at}");
+            assert!(fake.count("--rewind") <= 1 || !was_open, "at {at}");
+            calls
+        };
+        let calls = end(usize::MAX);
+        assert!(calls.last().unwrap().contains("rm -f"));
+        for at in 1..=calls.len() {
+            // It asks a broken version for three minutes whether it is well.
+            if at > 2 && calls[at - 1] == calls[at - 2] && calls[at - 1] == calls[at - 3] {
+                continue;
+            }
+            end(at);
         }
     }
 

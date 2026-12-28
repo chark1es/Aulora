@@ -8,6 +8,8 @@ Backups, restores, updates and what an operator asks at the machine. The
 | [`cli.rs`](cli.rs) | `aulora <command>` |
 | [`database.rs`](database.rs) | Roles, database and rights, before each start |
 | [`backup.rs`](backup.rs), [`archive.rs`](archive.rs), [`store.rs`](store.rs) | Making, keeping and copying backups |
+| [`off_site.rs`](off_site.rs) | The second copy, in a store that several servers may share |
+| [`vault.rs`](vault.rs) | The bundled Vault's storage in each backup |
 | [`restore.rs`](restore.rs) | A copy next to the live database, its checks, and the exchange |
 | [`doctor.rs`](doctor.rs), [`jobs.rs`](jobs.rs) | What replaces the Convex dashboard |
 | [`host.rs`](host.rs), [`coolify.rs`](coolify.rs) | Updates that an owner asks for |
@@ -24,6 +26,14 @@ Backups, restores, updates and what an operator asks at the machine. The
   made by hand is also held when it starts at another address.
 - **A held copy and a server without an owner never write off site.** They have the real server's settings.
   A manifest names the workspace that it belongs to, and retention removes only runs of its own.
+- **Off site each server has a place of its own,** by its workspace and address. The names of runs are only seconds, and
+  files of a run arrive before its manifest. So in one place, two servers could overwrite each other, or one could
+  remove what the other is just sending. At the top of the store, where the first previews wrote, only files go that a
+  removed run of this server named, and no other.
+- **Vault's storage is copied while it is in use.** Its file storage writes each entry to a new file and renames it
+  (`sdk/physical/file` in 1.21.4). So if every digest is the same before and after the copy, it is the storage of one
+  moment. The runner takes one from after the dump, or it could miss a key that the dump names.
+- **A backup that waits becomes the backup of an update** if one asks for it. Only those are pinned.
 - **Retention counts whole backups** (`surplus` in `archive.rs`). Runs with lost files never push out a whole
   one, and `auloractl` pins the one that its way back needs. A file that the bucket lost goes from the
   manifest of an earlier run into the new one, or retention would delete its last copy.

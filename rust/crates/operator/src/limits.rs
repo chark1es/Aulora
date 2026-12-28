@@ -11,7 +11,7 @@ pub const FILES: [&str; 4] = [
 ];
 
 /// Each service, and how the names of its two settings begin.
-pub const SERVICES: [(&str, &str); 13] = [
+pub const SERVICES: [(&str, &str); 14] = [
     ("backup", "BACKUP"),
     ("certificate", "AULORA_PROXY"),
     ("coturn", "TURN"),
@@ -25,6 +25,7 @@ pub const SERVICES: [(&str, &str); 13] = [
     ("setup", "AULORA_OPERATOR"),
     ("transcriber", "TRANSCRIBER"),
     ("vault", "VAULT"),
+    ("vault-copy", "VAULT"),
 ];
 
 pub fn setting(service: &str) -> Option<&'static str> {

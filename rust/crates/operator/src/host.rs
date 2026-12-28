@@ -324,7 +324,16 @@ impl Folder {
 
     /// One `auloractl` at a time changes an installation. The operating system
     /// lets go of the lock if the process dies.
+    ///
+    /// Fails where nothing is installed, and makes nothing there. In the wrong folder a
+    /// command would otherwise find that all is well.
     pub fn lock(&self) -> anyhow::Result<Lock> {
+        self.load()?;
+        self.lock_new()
+    }
+
+    /// The same for whoever installs something here.
+    pub fn lock_new(&self) -> anyhow::Result<Lock> {
         self.create()?;
         let file = std::fs::OpenOptions::new()
             .create(true)
@@ -549,7 +558,7 @@ pub mod fake {
 
 #[cfg(test)]
 mod tests {
-    use super::{Host, fake::Temporary, why_silent};
+    use super::{Folder, Host, fake::Temporary, why_silent};
 
     #[test]
     fn settings_come_from_the_file_and_not_from_the_shell() {
@@ -609,12 +618,27 @@ mod tests {
     #[test]
     fn a_lock_ends_even_if_a_starting_process_has_a_copy_of_it() {
         let place = Temporary::create();
-        let lock = place.0.lock().unwrap();
-        assert!(place.0.lock().is_err());
+        let lock = place.0.lock_new().unwrap();
+        assert!(place.0.lock_new().is_err());
         // What a child has between its start and its own program.
         let copy = lock.0.try_clone().unwrap();
         drop(lock);
-        place.0.lock().unwrap();
+        place.0.lock_new().unwrap();
         drop(copy);
+    }
+
+    #[test]
+    fn a_folder_without_an_installation_stays_as_it_is() {
+        let place = Temporary::create();
+        let wrong = Folder::new(place.0.path().join("aulora"));
+        let error = wrong.lock().err().unwrap().to_string();
+        assert!(error.contains("there is no installation"), "{error}");
+        assert!(!wrong.path().exists());
+        // Half of one is none either.
+        std::fs::create_dir(wrong.path()).unwrap();
+        std::fs::write(wrong.compose(), "").unwrap();
+        assert!(wrong.lock().is_err() && !wrong.state().exists());
+        std::fs::write(wrong.env(), "").unwrap();
+        wrong.lock().unwrap();
     }
 }

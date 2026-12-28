@@ -117,6 +117,32 @@ fn domain() -> anyhow::Result<String> {
     Ok(format!("gui/{}", String::from_utf8(id.stdout)?.trim()))
 }
 
+/// Where logind notes whose services go on without them.
+const LINGERING: &str = "/var/lib/systemd/linger";
+
+/// What happens to a service of this user once they sign out, if nobody has said that it goes
+/// on. An update that is under way then would leave the server away.
+fn ends_with_its_user(lingering: &Path, user: &str) -> Option<String> {
+    let goes_on = !user.is_empty() && lingering.join(user).exists();
+    (!goes_on).then(|| {
+        format!(
+            "updates from the app stop as soon as {user} signs out of this machine, also in the \
+             middle of one, and the server stays away then. Run this once: sudo loginctl \
+             enable-linger {user}"
+        )
+    })
+}
+
+/// The warning about that, for an installation whose service is there.
+pub fn warning(folder: &Path) -> Option<String> {
+    if !cfg!(target_os = "linux") || !places(folder).is_ok_and(|places| places.file.is_file()) {
+        return None;
+    }
+    let user = Command::new("id").arg("-un").output().ok()?;
+    let user = String::from_utf8(user.stdout).ok()?;
+    ends_with_its_user(Path::new(LINGERING), user.trim())
+}
+
 /// Starts the service again if there is one, because it goes on with the program
 /// that it began with, also after a newer one took its place.
 pub fn refresh(folder: &Path) -> anyhow::Result<()> {
@@ -159,7 +185,11 @@ pub fn install(folder: &Path) -> anyhow::Result<()> {
         let name = format!("{}.service", places.label);
         run("systemctl", &["--user", "enable", &name])?;
         run("systemctl", &["--user", "restart", &name])?;
-        println!("{name} runs now. To keep it after you log out: sudo loginctl enable-linger");
+        println!("{name} runs now");
+        match warning(folder) {
+            Some(warning) => println!("\nWARNING: {warning}\n"),
+            None => println!("It goes on after you sign out, and starts with the machine"),
+        }
     } else {
         bail!("there is no service for this system. Keep `auloractl watch` running yourself");
     }
@@ -202,6 +232,19 @@ mod tests {
             one.starts_with("io.aulora.updater.") && one.len() == 30,
             "{one}"
         );
+    }
+
+    #[test]
+    fn a_service_that_ends_with_its_user_says_so() {
+        let folder = std::env::temp_dir().join(format!("auloractl-linger-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("theo"), "").unwrap();
+        let text = ends_with_its_user(&folder, "mira").unwrap();
+        assert!(text.contains("sudo loginctl enable-linger mira"), "{text}");
+        assert_eq!(ends_with_its_user(&folder, "theo"), None);
+        // Nobody knows who that is, so nobody may say that all is well.
+        assert!(ends_with_its_user(&folder, "").is_some());
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
