@@ -213,6 +213,17 @@ const equal = (what, one, two) => {
   }
 };
 
+/** What is on in a tab, once the engine has done what it was told. */
+const devices = (tab, wanted) =>
+  until(
+    `on are ${wanted.join(" and ") || "no devices"}`,
+    async () => {
+      const on = await tab.run("open_devices");
+      return JSON.stringify(on) === JSON.stringify(wanted) || on;
+    },
+    5_000,
+  );
+
 /** What both ends say about a picture that stands still, and what helps. */
 async function why(room, viewer, sender, source = "camera", nudges = true) {
   const lines = [];
@@ -292,6 +303,106 @@ const scenarios = {
       await room.state(name, "left");
       equal("devices still on", await room.seats.get(name).run("open_devices"), []);
     }
+  },
+
+  async "a voice with a level of its own, and a gate"(room) {
+    await room.enter(["a", "b"]);
+    const level = async () => (await room.do("b", "hears"))[0]?.level ?? null;
+    /** The same tone, this many decibels below the first. */
+    const quieter = (what, first, by) =>
+      until(what, async () => {
+        const now = await level();
+        return (now !== null && Math.abs(first - by - now) <= 3) || { first, now };
+      });
+    equal("the microphone", await room.do("a", "speaks", TONES.a, 1, 0), true);
+    await room.hears("b", ["a"]);
+    await pause(500);
+    const first = await level();
+    await room.call("a", "filter", 0.25, 0);
+    await quieter("a is quieter", first, 12);
+    // The tone is lower than this gate, so nothing of it is sent.
+    await room.call("a", "filter", 1, 0.9);
+    await room.hears("b", []);
+    await room.call("a", "filter", 1, 0.1);
+    await room.hears("b", ["a"]);
+    await quieter("a is as loud as at first", first, 0);
+    await room.call("a", "mute", "microphone", true);
+    await room.hears("b", []);
+    const tab = room.seats.get("a");
+    equal("what listens while muted", await tab.run("busy_devices"), []);
+    await room.call("a", "mute", "microphone", false);
+    await room.hears("b", ["a"]);
+    await room.call("a", "leave");
+    await room.state("a", "left");
+    await devices(tab, []);
+  },
+
+  async "a filtered microphone is off once another takes its place, or it is turned off"(room) {
+    await room.enter(["a", "b"]);
+    const tab = room.seats.get("a");
+    const speak = (gain) => room.do("a", "speaks", TONES.a, gain, 0);
+    await speak(0.5);
+    await room.hears("b", ["a"]);
+    await devices(tab, ["audio"]);
+    // Another one with a filter, and then one without.
+    await speak(1.5);
+    await devices(tab, ["audio"]);
+    await room.call("a", "microphone", true);
+    await devices(tab, ["audio"]);
+    await speak(0.5);
+    await room.call("a", "stop", "microphone");
+    await devices(tab, []);
+    await speak(0.5);
+    await devices(tab, ["audio"]);
+    await stage.room("RemoveParticipant", { room: room.name, identity: room.id("a") });
+    await room.state("a", "removed");
+    await devices(tab, []);
+  },
+
+  async "a filtered microphone is off after a move, and on another device"(room) {
+    await room.enter(["a", "b"]);
+    const tab = room.seats.get("a");
+    await room.do("a", "speaks", TONES.a, 0.5, 0);
+    await room.hears("b", ["a"]);
+    // The next room is connected before the old one is left.
+    const next = new Room(room.tabs);
+    next.seats.set("a", tab);
+    stage.expect(next.id("a"), next.name, room.id("a"));
+    await next.do("a", "open", { allow: [room.id("b")], identity: room.id("a") });
+    await next.state("a", "connected");
+    await next.do("a", "speaks", TONES.a, 0.5, 0);
+    await room.call("a", "leave");
+    await room.state("a", "left");
+    await devices(tab, ["audio"]);
+    // The same person in the same room once more, as on another device.
+    const other = new Room(room.tabs);
+    other.seats.set("a", tab);
+    stage.expect(other.id("a"), next.name, room.id("a"));
+    await other.do("a", "open", { allow: [room.id("b")], identity: room.id("a") });
+    await next.state("a", "displaced");
+    await devices(tab, []);
+    await other.call("a", "leave");
+  },
+
+  async "a microphone whose filter doesn't start is sent as it is, and goes off too"(room) {
+    await room.enter(["a", "b"]);
+    const tab = room.seats.get("a");
+    await tab.run("breaks_filter", true);
+    try {
+      await room.do("a", "speaks", TONES.a, 0.25, 0);
+      await room.hears("b", ["a"]);
+      await devices(tab, ["audio"]);
+      await room.call("a", "leave");
+      await room.state("a", "left");
+      await devices(tab, []);
+    } finally {
+      await tab.run("breaks_filter", false);
+    }
+    // Whoever leaves while it starts isn't recorded afterwards.
+    const leaver = room.seats.get("b");
+    equal("what was opened too late", await room.do("b", "leaves_early", TONES.b), false);
+    await room.state("b", "left");
+    await devices(leaver, []);
   },
 
   async "four people, each heard and seen as themselves"(room) {

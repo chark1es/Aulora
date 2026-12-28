@@ -1,7 +1,8 @@
 //! What another feature draws under a message with a link that it knows. The chat only sees
 //! that there is one. Everything else is in a part, so the first screen stays small.
+use crate::parts;
 use aulora_api::{Id, chat::Message};
-use aulora_web_shell::{Part, Shared, Shell, piece};
+use aulora_web_shell::{Shared, Shell, piece};
 use leptos::prelude::*;
 use std::cell::Cell;
 
@@ -11,34 +12,25 @@ pub struct Linked {
     pub message: RwSignal<Message>,
 }
 
-#[derive(Clone, Copy)]
-struct Outside {
-    cards: Part,
-    shared: Shared<Option<Id>>,
-}
-
 thread_local! {
-    static OUTSIDE: Cell<Option<Outside>> = const { Cell::new(None) };
+    static SHARED: Cell<Option<Shared<Option<Id>>>> = const { Cell::new(None) };
 }
 
-pub(crate) fn begin(cards: Part) {
-    OUTSIDE.set(Some(Outside {
-        cards,
-        shared: Shared::new(None),
-    }));
+pub(crate) fn begin() {
+    SHARED.set(Some(Shared::new(None)));
 }
 
-fn outside() -> Outside {
-    OUTSIDE.get().expect("begin ran first")
+fn own() -> Shared<Option<Id>> {
+    SHARED.get().expect("begin ran first")
 }
 
 /// The message of which an author has just shared a link, or taken that back.
 pub fn shared() -> Signal<Option<Id>> {
-    outside().shared.signal()
+    own().signal()
 }
 
 pub(crate) fn told(message: Id) {
-    outside().shared.set(Some(message));
+    own().set(Some(message));
 }
 
 pub(crate) fn has_link(message: &Message) -> bool {
@@ -50,5 +42,5 @@ pub(crate) fn has_link(message: &Message) -> bool {
 /// for it.
 pub(crate) fn under(shell: Shell, message: RwSignal<Message>) -> AnyView {
     provide_context(Linked { message });
-    piece(shell, outside().cards, "github-cards")
+    piece(shell, parts().cards, "github-cards")
 }

@@ -80,6 +80,7 @@ pub struct Workspace {
     pub(crate) sending_moves: StoredValue<bool>,
     /// See `dialogs.rs`.
     pub(crate) dialogs: Part,
+    pub(crate) join: Part,
 }
 
 thread_local! {
@@ -91,7 +92,7 @@ pub fn workspace() -> Workspace {
     WORKSPACE.get().expect("begin ran first")
 }
 
-pub(crate) fn begin(shell: Shell, dialogs: Part) {
+pub(crate) fn begin(shell: Shell, dialogs: Part, join: Part) {
     let workspace = Workspace {
         shell,
         standing: Shared::new(Standing::Unknown),
@@ -117,6 +118,7 @@ pub(crate) fn begin(shell: Shell, dialogs: Part) {
         next_move: StoredValue::new(0),
         sending_moves: StoredValue::new(false),
         dialogs,
+        join,
     };
     WORKSPACE.set(Some(workspace));
     let user = shell.account();

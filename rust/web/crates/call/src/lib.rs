@@ -19,6 +19,8 @@ mod call;
 #[cfg(target_family = "wasm")]
 mod engine;
 #[cfg(target_family = "wasm")]
+mod filter;
+#[cfg(target_family = "wasm")]
 mod js;
 #[cfg(target_family = "wasm")]
 mod mail;
@@ -28,9 +30,19 @@ mod peer;
 mod sending;
 #[cfg(target_family = "wasm")]
 mod socket;
+#[cfg(target_family = "wasm")]
+mod trouble;
+#[cfg(target_family = "wasm")]
+mod voice;
 
 #[cfg(target_family = "wasm")]
-pub use call::{Call, Mine, Page, Status, Track, cameras};
+pub use {
+    aulora_client_calls::devices::Filter,
+    call::{Call, Mine, Page, Status, Track, cameras, devices_of, relays},
+    filter::Meter,
+    trouble::Trouble,
+    voice::{Clerk, Voice, Writer},
+};
 pub use {
     hearing::Sound,
     plan::{Over, State},

@@ -1,6 +1,6 @@
 //! One board: its columns side by side.
 use crate::{
-    Boards,
+    Inside,
     adding::NewCard,
     drag::Drag,
     filter::FilterBar,
@@ -16,8 +16,8 @@ use aulora_web_shell::{Place, Route, Shell, piece};
 use aulora_web_ui::{Dialog, For, Show};
 use leptos::prelude::*;
 
-pub fn board(shell: Shell, place: Place, id: Id, parts: Boards) -> AnyView {
-    let open = Open::new(shell, &id);
+pub fn board(shell: Shell, place: Place, id: Id, parts: Inside) -> AnyView {
+    let open = Open::new(shell, &id, parts.tools);
     let drag = Drag::new(open);
     let filter = RwSignal::new(Filter::default());
     let moving = RwSignal::new(None::<Id>);

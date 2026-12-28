@@ -3,6 +3,8 @@ use crate::{
     actions::{ActionDialogs, Actions},
     channel_menu::ChannelMenu,
     counts::counts,
+    here::Beside,
+    parts,
     room::Room,
     row::row,
     thread::ThreadPanel,
@@ -10,7 +12,7 @@ use crate::{
 };
 use aulora_api::{Id, access::Permission, attachments, chat::MAX_ATTACHMENTS};
 use aulora_web_attachments::Tray;
-use aulora_web_shell::{Place, Route, Shell};
+use aulora_web_shell::{Place, Route, Shell, piece};
 use aulora_web_ui::{Show, Timeline};
 use aulora_web_workspace::workspace;
 use leptos::prelude::*;
@@ -40,6 +42,7 @@ pub fn conversation(shell: Shell, place: Place, id: Id) -> AnyView {
     });
     let actions = Actions::new(room, false);
     let node = actions.writing;
+    let here = RwSignal::new(false);
     let tray = Tray::new(
         attachments::Place::Channel(room.id()),
         MAX_ATTACHMENTS,
@@ -68,7 +71,11 @@ pub fn conversation(shell: Shell, place: Place, id: Id) -> AnyView {
             .into_any();
         }
         view! {
-            <div class="room" class:split=move || thread.get().is_some()>
+            <div
+                class="room"
+                class:split=move || thread.get().is_some()
+                class:peopled=move || here.get() && thread.get().is_none()
+            >
                 <div
                     class="conversation"
                     on:drop=move |event| {
@@ -77,10 +84,18 @@ pub fn conversation(shell: Shell, place: Place, id: Id) -> AnyView {
                         }
                     }
                 >
-                    {header(room, title)} {timeline(room, actions)}
+                    {header(room, title, here)} {timeline(room, actions)}
                     <Writer room thread=None actions node tray />
                 </div>
                 {move || thread.get().map(|root| view! { <ThreadPanel room root /> })}
+                // A thread takes its place, and it comes back after that.
+                {move || {
+                    (here.get() && thread.get().is_none())
+                        .then(|| {
+                            provide_context(Beside { room, open: here });
+                            piece(room.shell, parts().here, "here")
+                        })
+                }}
             </div>
             <ActionDialogs actions />
         }
@@ -132,7 +147,7 @@ fn timeline(room: Room, actions: Actions) -> impl IntoView {
     }
 }
 
-fn header(room: Room, title: Memo<String>) -> impl IntoView {
+fn header(room: Room, title: Memo<String>, here: RwSignal<bool>) -> impl IntoView {
     let topic = move || room.channel().and_then(|channel| channel.topic);
     let menu = ChannelMenu::of_room(room);
     view! {
@@ -142,7 +157,7 @@ fn header(room: Room, title: Memo<String>) -> impl IntoView {
             </a>
             <h1>{move || title.get()}</h1>
             <p class="topic hint">{topic}</p>
-            {menu.buttons()} {menu.dialogs()}
+            {menu.buttons(here)} {menu.dialogs()}
         </header>
     }
 }

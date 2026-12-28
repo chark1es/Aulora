@@ -49,7 +49,10 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo deny check licenses
 cargo xtask license-drift
+cargo xtask test-only
 ```
+
+`test-only` finds functions of GPUI that exist only in tests. The checks above build everything with its tests, so without it nobody sees that the finished app doesn't compile.
 
 Install cargo-deny for the license check. M0a requires [the D11 inventory](docs/rust-redesign/architecture.md#d11-license-inventory) in `rust/licenses/inventory.toml` and policy in `rust/deny.toml`. Locally and in Rust CI, use `cargo xtask license-drift` to compare all third-party package names, versions and sources in `rust/Cargo.lock` against the inventory. Fail on drift or unreviewed entries. Review non-crate components by hand and include the reports in the PR.
 

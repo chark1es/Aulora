@@ -10,7 +10,7 @@ use aulora_api::{
 };
 use aulora_client_connections::{
     calendar::{Entry, Key, Plan, View, entries, plan, writable},
-    day::{DAY, Date, local},
+    day::{DAY, Date, local, moment},
     meeting::{Planned, STREAM},
 };
 use aulora_web_client::StreamUpdate;
@@ -380,6 +380,13 @@ impl Face {
             !writable(all).is_empty()
         });
         some && self.access() == Some(Access::Write)
+    }
+
+    /// Nine o'clock on the chosen day. Nothing if that is today, when the next half hour is a
+    /// better start.
+    pub fn morning(self) -> Option<i64> {
+        let on = self.on.get_untracked();
+        (on != self.today.get_untracked()).then(|| moment(on, 9 * 60, &offset).first())
     }
 
     pub fn can_write_untracked(self) -> bool {

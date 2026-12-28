@@ -1,7 +1,7 @@
 //! What is loaded after the first screen. `build.sh` cuts the client apart at
 //! these functions: whatever only they reach goes into the part, which has the
 //! name of the attribute. Reach it from anywhere else, and it moves back.
-use aulora_web_calls::{Engine, Open};
+use aulora_web_calls::{Engine, Kit, MakeWriter, Voices};
 use aulora_web_shell::{Draw, Loading, Part, View};
 use leptos::{
     prelude::*,
@@ -53,11 +53,79 @@ part!(
     feature!(aulora_web_workspace::People)
 );
 part!(
-    people,
+    join,
     draw_invitation,
     INVITATION,
     feature!(aulora_web_workspace::Invitation)
 );
+pub const MEETINGS_PAGE: aulora_web_meetings::Meetings = aulora_web_meetings::Meetings {
+    library: TRANSCRIPTS,
+    transcript: TRANSCRIPT,
+};
+part!(meetings, draw_meetings, MEETINGS, feature!(MEETINGS_PAGE));
+part!(library, draw_library, TRANSCRIPTS, |shell, _| {
+    aulora_web_meetings::library(shell, TRANSCRIPTION)
+});
+part!(
+    transcription,
+    draw_transcription,
+    TRANSCRIPTION,
+    |shell, _| { aulora_web_meetings::transcription(shell) }
+);
+part!(transcripts, draw_transcript, TRANSCRIPT, |shell, place| {
+    place.map_or_else(
+        || ().into_any(),
+        |place| aulora_web_meetings::transcript(shell, place),
+    )
+});
+part!(doors, draw_doors, DOORS, |_, _| {
+    aulora_web_meetings::everywhere(aulora_web_meetings::Dialogs {
+        form: PLANNING,
+        links: LINKS,
+    })
+});
+part!(planning, draw_planning, PLANNING, |_, _| {
+    aulora_web_meetings::form()
+});
+part!(links, draw_links, LINKS, |_, _| aulora_web_meetings::links(
+));
+part!(join, draw_join, JOIN, |shell, _| {
+    aulora_web_workspace::join(shell)
+});
+part!(threads, draw_threads, THREADS, |shell, _| {
+    aulora_web_chat::threads(shell)
+});
+part!(threads, fill_index, INDEX, |_, _| {
+    aulora_web_chat::fill();
+    ().into_any()
+});
+part!(jump, draw_jump, JUMP, |shell, _| {
+    aulora_web_chat::jump(shell)
+});
+part!(here, draw_here, HERE, |shell, _| {
+    aulora_web_chat::here(shell)
+});
+part!(emoji, draw_emoji, EMOJI, |shell, _| {
+    aulora_web_workspace::emoji_picker(shell)
+});
+part!(emoji, begin_emoji, EMOJI_LIST, |shell, _| {
+    aulora_web_workspace::emoji_list(shell)
+});
+part!(dialogs, draw_message_dialog, MESSAGE_DIALOGS, |_, _| {
+    aulora_web_chat::dialog()
+});
+pub const EMOJIS: aulora_web_workspace::EmojiParts = aulora_web_workspace::EmojiParts {
+    picker: EMOJI,
+    list: EMOJI_LIST,
+};
+pub const CHAT: aulora_web_chat::Parts = aulora_web_chat::Parts {
+    threads: THREADS,
+    fill: INDEX,
+    jump: JUMP,
+    here: HERE,
+    dialogs: MESSAGE_DIALOGS,
+    cards: GITHUB_CARDS,
+};
 /// A feature with settings of its own adds a [`Group`](aulora_web_identity::Group).
 pub const SETTINGS: aulora_web_identity::Preferences = aulora_web_identity::Preferences {
     groups: &[aulora_web_identity::Group {
@@ -70,15 +138,31 @@ part!(dialogs, draw_dialog, DIALOGS, |_, _| {
     aulora_web_workspace::dialog()
 });
 part!(calls, draw_calls, CALLS, |shell, _| {
-    aulora_web_calls::everywhere(shell)
+    aulora_web_calls::everywhere(shell, DEVICES)
 });
-pub const CALL_PAGE: aulora_web_calls::Calls = aulora_web_calls::Calls { stage: STAGE };
+part!(devices, draw_devices, DEVICES, |_, _| {
+    aulora_web_calls::devices()
+});
+pub const CALL_PAGE: aulora_web_calls::Calls = aulora_web_calls::Calls {
+    stage: STAGE,
+    moderate: MODERATE,
+};
 part!(calls, draw_call, CALL, feature!(CALL_PAGE));
 part!(stage, draw_stage, STAGE, |_, _| aulora_web_calls::stage());
+part!(moderate, draw_moderate, MODERATE, |_, _| {
+    aulora_web_calls::moderate()
+});
+
+/// The way of a voice into a transcript, for the first call that has one.
+#[wasm_split(voice, wasm_split_path = leptos::wasm_split, fallible)]
+fn call_voice() -> Result<MakeWriter, SplitLoaderError> {
+    Ok(aulora_web_calls::voice())
+}
+pub const CALL_VOICE: Voices = || Box::pin(async { call_voice().await.ok() });
 
 /// Sound and pictures, for whoever joins a call. It draws nothing.
 #[wasm_split(call, wasm_split_path = leptos::wasm_split, fallible)]
-fn call_engine() -> Result<Open, SplitLoaderError> {
+fn call_engine() -> Result<Kit, SplitLoaderError> {
     Ok(aulora_web_calls::engine())
 }
 /// The stage follows it, and is there when somebody opens the page of the call.
@@ -127,10 +211,26 @@ part!(bot, draw_bot, BOT, |shell, place| {
     place.map_or_else(|| ().into_any(), |place| aulora_web_bots::one(shell, place))
 });
 pub const BOARDS: aulora_web_board::Boards = aulora_web_board::Boards {
+    list: BOARD_LIST,
+    board: BOARD,
+};
+const IN_BOARD: aulora_web_board::Inside = aulora_web_board::Inside {
     card: CARD,
+    tools: BOARD_TOOLS,
     settings: BOARD_SETTINGS,
 };
-part!(board, draw_board, BOARD, feature!(BOARDS));
+part!(boards, draw_board_list, BOARD_LIST, |shell, _| {
+    aulora_web_board::list(shell)
+});
+part!(board, draw_board, BOARD, |shell, place| {
+    place.map_or_else(
+        || ().into_any(),
+        |place| aulora_web_board::board(shell, place, IN_BOARD),
+    )
+});
+part!(board_tools, draw_board_tools, BOARD_TOOLS, |_, _| {
+    aulora_web_board::tools()
+});
 part!(card, draw_card, CARD, |_, _| aulora_web_board::card());
 part!(
     board_settings,

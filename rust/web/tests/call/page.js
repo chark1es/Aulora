@@ -11,6 +11,8 @@ const devices = [];
 let audio;
 /** How often a microphone or camera was asked for. */
 let opened = 0;
+/** What the next microphone gives, if not what the computer has. */
+let speaks = null;
 /** How many of the next cameras give no pictures. */
 let blind = 0;
 const nevers = [];
@@ -39,6 +41,12 @@ if (media) {
     media[name] = async (options) => {
       if (name === "getUserMedia") {
         opened += 1;
+        if (options.audio && speaks) {
+          const { track } = tone(speaks);
+          speaks = null;
+          devices.push(track);
+          return new MediaStream([track]);
+        }
         // Live, and without a single picture, as a real camera can be too.
         if (options.video && blind > 0) {
           blind -= 1;
@@ -366,6 +374,12 @@ const trial = {
     if (old) setTimeout(old.end, 1000);
   },
 
+  /** Speaks this tone into a microphone, with this level and a gate that opens there. */
+  async speaks(name, hertz, gain, open) {
+    speaks = hertz;
+    return find(name).call.filtered(true, gain, open);
+  },
+
   /** Sends what another call already sends. */
   async lends(name, to, source, width, height) {
     find(to).call.send(source, find(name).made.get(source).track, width, height, RATE);
@@ -548,6 +562,25 @@ const trial = {
   /** As if the device was pulled out. */
   async unplugs(name, source) {
     senderOf(find(name), source).track.dispatchEvent(new Event("ended"));
+  },
+
+  /** Nothing can be done to a voice from now on, as in a browser that can't run it. */
+  async breaks_filter(broken) {
+    const file = broken ? "/missing.js" : "/voice.js";
+    document.querySelector("meta[name=voice]").content = file;
+  },
+
+  /** Leaves while a microphone is still being opened. */
+  async leaves_early(name, hertz) {
+    const opening = trial.speaks(name, hertz, 0.5, 0);
+    find(name).call.leave();
+    return opening;
+  },
+
+  /** Devices that listen or look. One that is muted is on, and does neither. */
+  async busy_devices() {
+    const busy = devices.filter((track) => track.readyState === "live" && track.enabled);
+    return busy.map((track) => track.kind);
   },
 
   /** Devices that are on, which is what the browser shows its mark for. */

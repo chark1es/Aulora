@@ -167,8 +167,15 @@ anything in it. The rail's icons are in [`glyph`](crates/shell/src/frame.rs), by
   so a channel shows before the server answers. Older pages come from the store first.
 - **Sending.** The [outbox](features/chat/src/outbox.rs) stores a message and clears its draft in one step,
   then sends it under one ID until there is an answer, also after a reload.
+- **Emojis.** [`aulora-client-emoji`](../crates/client-emoji/README.md) has the list. The
+  [picker](features/workspace/src/emoji_picker.rs) and the list are a part that loads when someone opens the
+  picker, types a `:code:`, or in the background. What stays in the first screen is
+  [`emojis()`](features/workspace/src/emoji.rs): the ones used last, for reactions, and what finds a code in a
+  text. A new use needs only `<EmojiPicker open on_choose />`. Two different skin tones for two people can't be
+  chosen yet.
 - **Search.** The [index](features/chat/src/search.rs) fills in the background, one page every half
-  second. Each hit is read from the server before it is shown.
+  second. Each hit is read from the server before it is shown. What fills it is in a part of its own. A
+  search that comes first says that it waits, and goes on without it if it can't be loaded.
 
 - **The list.** Channels and categories [move](features/chat/src/arrange.rs) by dragging, with Alt and the
   arrow keys, and from the menu. [`arranged()`](features/workspace/src/order.rs) shows a move at once and
@@ -187,6 +194,8 @@ the message that quotes it.
   dialog. All three make the same move, and a screen reader hears where the card went.
 - **Changing a card.** [`Whole::change`](features/board/src/card.rs) shows a change at once and sends one
   at a time. After a conflict it goes over the card as it is by then.
+- **Reading first.** What only changes something, such as the editor of the description and most dialogs, is a
+  part of its own: see [`tools.rs`](features/board/src/tools.rs). It comes with its first use, or in the background.
 - **Links.** A link names only a kind and an ID. The card [asks](features/board/src/facts.rs) for the title, and
   whoever may not see the target reads "A note" or "A file".
 - **Texts.** The [description](features/board/src/words.rs) is a draft until it is saved. If someone else
@@ -259,12 +268,18 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 
 | Part | Limit, Brotli |
 | --- | --- |
-| First screen of the signed-in client, Wasm | 550 kB (now 523 kB) |
-| Guest page, Wasm | 60 kB (now 52 kB) |
+| First screen of the signed-in client, Wasm | 550 kB (now 538 kB) |
+| Guest page, Wasm | 82 kB (now 78 kB) |
+| Guest page, later: the call | 90 kB (now 85 kB, with the way of a voice to transcripts) |
 | Fonts | 120 kB (now 118 kB) |
 | Later: signing in | 30 kB (now 27 kB) |
 | Later: people and invites | 37 kB (now 35 kB) |
 | Later: settings, with groups and other servers | 48 kB (now 46 kB) |
+| Later: going somewhere by name | 18 kB (now 14 kB) |
+| Later: who is here | 32 kB (now 28 kB) |
+| Later: emojis, of which the list is 31 kB | 66 kB (now 65 kB) |
+| Later: joining | 12 kB (not measured yet) |
+| Later: one's threads, and filling the index | 25 kB (not measured yet) |
 | Later: administration | 47 kB (now 43 kB) |
 | Later: invites, bans and the audit log | 45 kB (now 36 kB) |
 | Later: the server, for its owners | 51.5 kB (now 49 kB) |
@@ -277,18 +292,31 @@ reads only that: the titles of links on a card cost 11 kB when their code could 
 | Later: GitHub under messages | 28 kB (now 27 kB) |
 | Later: boards | 80 kB (was 80 kB with its settings) |
 | Later: one card | 85 kB (now 75 kB) |
+| Later: the list of boards, and the search in it | 30 kB (not measured yet) |
+| Later: changing a card, and the filter's choices | 40 kB (not measured yet) |
 | Later: settings of a board | 40 kB (not measured yet) |
 | Later: the library of notes | 45 kB (now 37 kB) |
 | Later: one note | 50 kB (now 41 kB) |
+| Later: calls | 44 kB (now 43 kB, with moderating) |
+| Later: choosing devices | 17 kB (now 16 kB) |
+| With the first call: its engine | 45 kB (now 44 kB, with voices and the gate) |
+| With the first call: its stage | 18 kB (now 14 kB) |
+| With the first transcript: the way of a voice | 12 kB (not measured yet) |
+| Later: moderating a call | 8 kB (not measured yet) |
+| Later: meetings | 35 kB (now 33 kB) |
+| Later: who waits for a meeting or a call | 6.5 kB (now 5.5 kB) |
+| Later: planning a meeting | 19.5 kB (now 18 kB) |
+| Later: links for guests | 17 kB (now 16 kB) |
+| Later: one transcript | 36.5 kB (now 35 kB) |
+| Later: the list of transcripts | 19 kB (now 18 kB) |
+| Later: settings for transcripts | 17 kB (now 16 kB) |
+| Later: what the parts of meetings share | 52 kB (now 50 kB) |
+| Later: what calls, their stage and meetings share | 80 kB (now 77 kB) |
 | Later: showing attachments | 30 kB (now 25 kB) |
 | Later: uploading, with what takes places out of photos | 88 kB (now 84 kB) |
 | Later: lists of files | 30 kB (now 24 kB) |
 | Later: one file | 35 kB (now 29 kB) |
-| Later: dialogs of channels | 25 kB (was 18 kB without the search for people) |
-| Later: calls | 40 kB (now 36 kB) |
-| With the first call: its engine | 38 kB (now 35 kB) |
-| With the first call: its stage | 18 kB (now 15 kB) |
-| Later: what calls and their stage share | 62 kB (now 60 kB) |
+| Later: dialogs of channels and messages | 48 kB (39 kB without the search for people) |
 
 What two parts have in common is a file of its own, which only those two load. So there is also a limit for
 what someone waits for who opens a page first: the first screen, its part, and what that shares with others.
@@ -297,17 +325,27 @@ what someone waits for who opens a page first: the first screen, its part, and w
 | --- | --- |
 | Signing in | 660 kB (now 600 kB) |
 | One card, by its link, with its board | 750 kB (now 715 kB) |
-| A call, by its link, with its stage and engine | 750 kB |
-| Any other page | 700 kB (now at most 631 kB, for a board) |
+| A call, by its link, with its stage and engine | 750 kB (now 714 kB) |
+| Something over the page of meetings, with that page | 750 kB (not measured yet) |
+| Any other page | 700 kB (now at most 666 kB, for the settings of a board) |
 
 [`budget.mjs`](tests/budget.mjs) fails the build above these. Near the limit, move something that the
 first screen doesn't need into a part instead of raising it.
 
+What a feature tells the others belongs to the first screen, and its part fills it in: see
+[`rooms.rs`](features/calls/src/rooms.rs). Otherwise whoever asks it one thing downloads all of it.
+
 [`parts.rs`](apps/web/src/parts.rs) names the parts: signing in, people and invites, settings,
-administration, and more. `on_first_use` draws a dialog that is in one when somebody opens it. `wasm-split-cli` cuts the client apart at those functions. A part is loaded when it is
+administration, and more. `on_first_use` draws a dialog that is in one when somebody
+opens it. If one can type into it at once, as in a search, only what stands below the field comes later: see
+[`dialogs.rs`](features/chat/src/dialogs.rs). `wasm-split-cli` cuts the client apart at those functions. A part is loaded when it is
 opened, or in the background three seconds after someone is connected, so that it also opens without a
 connection. The pages about the server and about bots only come when somebody opens them. If a part can't be
 loaded, its page says so and offers another try.
+
+An open channel stays in the first screen. As a part of its own it saved 133 kB there, but the messages of a
+channel came 90 to 237 ms later on a first visit with 80 ms to the server and back
+([run 52308862116](https://github.com/chark1es/Aulora/actions/runs/52308862116)).
 
 Leptos uses one type for all views (`--cfg erase_components`). That saved 60 kB. On a processor slowed down
 four times, scrolling 14,400 pixels cost 1,194 instead of 1,143 ms of work. The start (576 and 578 ms), a
@@ -316,6 +354,20 @@ change of view (33 ms) and typing a letter (4 ms) stayed the same ([run
 
 The browser's own tables of letters serve the search. `url` has none for foreign letters in domain
 names, because the browser has written such a name in ASCII before the client sees it.
+
+## Licences
+
+`/licences.html` says who made what is in the client, and under which licence. It is a page of its own without a
+script, so anyone can read it, also without an account, without a connection or in a browser that is too old. The
+sign-in page and the settings lead to it.
+
+- [`release.py`](../deploy/release/release.py) collects it from Cargo's metadata each time that the client is built, so
+  it can't be out of date. It is the same list as the one in the proxy's image. A package without a text stops the
+  build, until someone adds one to [`deploy/licenses/web`](../deploy/licenses/web/leptos.txt).
+- What is no package goes into `licenses/*.txt` beside the crate of ours that has it, as for the
+  [emojis](../crates/client-emoji/licenses/UNICODE.txt).
+- [`tests/licences.py`](tests/licences.py) asks `cargo tree` for the packages, and fails if the page of a built client
+  lacks one, or if there is a program that nobody named.
 
 ## Browsers
 
@@ -362,6 +414,11 @@ channels of 500, on CI machines (runs 52207788757 and 52209709123):
 
 Every run of `rust-web.yml` prints these for each browser. Phones still need measuring.
 
+Of a call with a transcript, the server never gets the sound. [`voice.rs`](crates/call/src/voice.rs) sends
+the person's own microphone to the transcriber, for members and guests alike. The browser runs
+[`voice.js`](crates/call/src/voice.js) beside the page for that. It is the only script that isn't written
+in Rust and takes part in a call, and the pages name it in `<meta name="voice">`.
+
 Views wait for the store to open. When a page is hidden or goes away, the writes that IndexedDB
 hasn't confirmed go to `localStorage`, still encrypted, and the next start applies them unless
 something newer was stored: see [`journal.rs`](crates/storage/src/journal.rs).
@@ -378,6 +435,8 @@ something newer was stored: see [`journal.rs`](crates/storage/src/journal.rs).
 | [`features/calendar`](features/calendar/src/lib.rs) | A day, a week, a month or a list with the events at Google and the meetings, and the form for an event |
 | [`features/workspace`](features/workspace/src/lib.rs) | Joining, people, channels, roles, invites and the audit log |
 | [`features/chat`](features/chat/src/lib.rs) | Channels and conversations |
+| [`features/calls`](features/calls/src/lib.rs) | Being in a call: joining, ringing, the bar and the stage |
+| [`features/meetings`](features/meetings/src/lib.rs) | Planned meetings with their doors, guests with their links, and transcripts |
 | [`crates/client`](crates/client/src/lib.rs) | The page's socket and requests, driven by [`aulora-api-client`](../crates/api-client/README.md), which also has every [route](../crates/api-client/src/route.rs), and the [feature interface](crates/client/src/feature.rs). No views |
 | [`crates/shell`](crates/shell/src/lib.rs) | The frame around the features: gate, session, navigation, kept views, notices, updates, themes and [push](crates/shell/src/push.rs) |
 | [`crates/storage`](crates/storage/src/lib.rs) | Runs [`aulora-storage`](../crates/storage/README.md) over IndexedDB, with one Web Lock for each account |
@@ -390,7 +449,10 @@ something newer was stored: see [`journal.rs`](crates/storage/src/journal.rs).
 `./build.sh <package> <name>` writes `dist/<name>`, with `parts` at the end for the released client, and `trial/build.sh` writes the trial to `dist/`.
 The [platform checks](tests/harness.spec.mjs) cover storage, the connection, the gate, the worker and
 the guest page. The [shell checks](tests/demo.spec.mjs) cover everything around the features.
-What the real server can't show in a test, such as an account that GitHub confirms, runs in the released
-client with the fake one: `tests/web-*.spec.mjs`. Everything else about it runs with the real server and Postgres: a [stage](tests/real/stage.mjs) puts HTTPS, a
+The [transcripts](tests/web-transcripts.spec.mjs) and [who is in a call](tests/web-calls.spec.mjs) run in the
+released client with the fake server, because the real one has none without a transcriber or LiveKit.
+What else the real server can't show in a test, such as an account that GitHub confirms, runs with the
+fake one too: `tests/web-*.spec.mjs`.
+The released client runs with the real server and Postgres: a [stage](tests/real/stage.mjs) puts HTTPS, a
 mail relay and an identity provider around them, and can cut the connection or end a stream.
 `rust-web.yml` fails when any check fails in any browser.

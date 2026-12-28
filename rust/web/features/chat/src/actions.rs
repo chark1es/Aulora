@@ -1,6 +1,10 @@
 //! What can be done with one message, in one dialog. It works the same with a
 //! mouse, a keyboard and a finger. The menu of a right click offers the same.
-use crate::{line::Line, room::Room};
+use crate::{
+    dialogs::{Late, late},
+    line::Line,
+    room::Room,
+};
 use aulora_api::{
     Id,
     chat::{Delete, Edit, Message, Pin, React},
@@ -9,15 +13,13 @@ use aulora_client_chat::{Rights, text};
 use aulora_web_identity::{act, run};
 use aulora_web_shell::Route;
 use aulora_web_ui::{
-    Confirm, Dialog, For, Icon, Menu, MenuItem, Show, TextArea, TextField, icons, once_drawn,
+    Confirm, Dialog, For, Icon, IconButton, Menu, MenuItem, Show, TextArea, icons, once_drawn,
 };
-use aulora_web_workspace::{copy, workspace};
+use aulora_web_workspace::{EmojiPicker, copy, emojis, workspace};
 use leptos::{ev::MouseEvent, html::Textarea, prelude::*, task::spawn_local};
 
-const EMOJIS: [&str; 24] = [
-    "👍", "❤️", "😂", "🎉", "😮", "😢", "🙏", "👀", "✅", "❌", "🔥", "👏", "🚀", "🤔", "💯", "😄",
-    "😍", "😅", "🙌", "💡", "⚠️", "👋", "🤝", "☕",
-];
+/// How many emojis are offered before the picker.
+const QUICK: usize = 8;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Action {
@@ -204,8 +206,20 @@ impl Actions {
     }
 }
 
+/// The menu is here at once, and the dialogs come with the first one that is opened.
 #[component]
 pub fn ActionDialogs(actions: Actions) -> impl IntoView {
+    let opens = vec![actions.choosing, actions.editing, actions.deleting];
+    let dialogs = late(actions.room.shell, opens, Late::Message(actions));
+    view! {
+        {actions.menu.draw()}
+        {dialogs}
+    }
+}
+
+/// Only for the part: see `dialogs.rs`.
+#[component]
+pub(crate) fn MessageDialogs(actions: Actions) -> impl IntoView {
     let Actions {
         room,
         message,
@@ -224,7 +238,30 @@ pub fn ActionDialogs(actions: Actions) -> impl IntoView {
             run(shell, React { message, emoji, on }, |()| {});
         }
     };
-    let other = RwSignal::new(String::new());
+    let picking = RwSignal::new(false);
+    // Read each time the dialog opens.
+    let quick = move || {
+        let recent = emojis().recent();
+        let button = |(emoji, name): (&str, &str)| {
+            let (emoji, name) = (emoji.to_owned(), name.to_owned());
+            let text = emoji.clone();
+            view! {
+                <button
+                    class="emoji"
+                    type="button"
+                    data-tip=name.clone()
+                    aria-label=name
+                    on:click=move |_| {
+                        emojis().used(&emoji);
+                        react(emoji.clone());
+                    }
+                >
+                    {text}
+                </button>
+            }
+        };
+        recent.quick(QUICK).into_iter().map(button).collect_view()
+    };
     let words = move || message.with(|m| m.as_ref().and_then(|m| m.body.clone()));
     let save = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
@@ -257,37 +294,20 @@ pub fn ActionDialogs(actions: Actions) -> impl IntoView {
     });
     shell.protect(unsaved);
     view! {
-        {actions.menu.draw()}
         <Dialog open=choosing title="Message">
             <Show when=move || actions.may(|r, m| r.react(m).is_ok())>
                 <div class="emojis" role="group" aria-label="Add a reaction">
-                    {EMOJIS
-                        .map(|emoji| {
-                            view! {
-                                <button
-                                    class="emoji"
-                                    type="button"
-                                    on:click=move |_| react(emoji.to_owned())
-                                >
-                                    {emoji}
-                                </button>
-                            }
+                    {quick}
+                    <IconButton
+                        icon=icons::ADD_REACTION
+                        label="Another emoji"
+                        on_click=Callback::new(move |()| {
+                            choosing.set(false);
+                            picking.set(true);
                         })
-                        .collect_view()}
+                        dialog=true
+                    />
                 </div>
-                <form
-                    class="inline"
-                    on:submit=move |event| {
-                        event.prevent_default();
-                        react(other.get_untracked().trim().to_owned());
-                        other.set(String::new());
-                    }
-                >
-                    <TextField label="Another emoji" value=other />
-                    <button class="button" type="submit">
-                        "React"
-                    </button>
-                </form>
             </Show>
             <div class="stack">
                 <For each=move || actions.offered() key=|action| *action let(action)>
@@ -302,6 +322,7 @@ pub fn ActionDialogs(actions: Actions) -> impl IntoView {
                 </For>
             </div>
         </Dialog>
+        <EmojiPicker open=picking on_choose=Callback::new(react) />
         <Dialog open=editing title="Edit message">
             <form on:submit=save>
                 <TextArea label="Text" value=edited />

@@ -2,14 +2,20 @@
 use crate::{
     days::days,
     face::{FIRST, Face, Wish},
+    has,
 };
-use aulora_api::calendar::Refresh;
+use aulora_api::{
+    access::{Addon, Permission},
+    calendar::Refresh,
+};
 use aulora_client_connections::{calendar::View, day::local, words::as_of};
 use aulora_web_client::Section;
 use aulora_web_connections::{links, offset};
 use aulora_web_identity::run;
+use aulora_web_meetings::plan;
 use aulora_web_shell::{Part, Place, Route, Shell, piece};
 use aulora_web_ui::{IconButton, Show, icon, icons};
+use aulora_web_workspace::workspace;
 use leptos::prelude::*;
 
 /// `dialogs` is the part that draws [`dialogs`](crate::dialogs).
@@ -51,6 +57,16 @@ pub fn page(shell: Shell, place: Place, dialogs: Part) -> AnyView {
                         on:click=move |_| face.wants(Wish::New(None))
                     >
                         {icon(icons::PLUS)} "New event"
+                    </button>
+                </Show>
+                <Show when=|| has(Addon::ScheduledCalls) && workspace().can(Permission::ScheduleCalls)>
+                    <button
+                        class="button"
+                        type="button"
+                        aria-haspopup="dialog"
+                        on:click=move |_| plan(face.morning(), None)
+                    >
+                        "Plan a meeting"
                     </button>
                 </Show>
                 <Show when=move || face.is_connected()>

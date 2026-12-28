@@ -85,7 +85,7 @@ class Hall {
     return this.server("play", { stream, snapshot: personal, kind, data });
   }
 
-  async opens({ access = "write", meetings = [] } = {}) {
+  async opens({ access = "write", meetings = [], permissions = "0" } = {}) {
     await this.server("sign-in");
     const play = (stream, snapshot) => this.server("play", { stream, snapshot });
     await play("user:eli", personal);
@@ -113,7 +113,7 @@ class Hall {
           nickname: null,
           roles: [],
           timeoutUntil: null,
-          permissions: "0",
+          permissions,
           sections: [],
         },
         channels: [],
@@ -267,6 +267,16 @@ withHall("without the right to write, nothing offers a change", async ({ page, h
   await expect(about.getByRole("button", { name: "Change" })).toHaveCount(0);
   await about.getByRole("link", { name: "Allow changes" }).click();
   await expect(heading(page)).toHaveText("Connected accounts");
+});
+
+withHall("a meeting is planned on the chosen day", async ({ page, hall }) => {
+  // Bit 47 is `ScheduleCalls`.
+  await hall.opens({ permissions: String(2n ** 47n) });
+  await start(page, `/calendar/day/${DAY}`);
+  await button(page, "Plan a meeting").click();
+  const form = page.getByRole("dialog").filter({ visible: true });
+  await expect(form.locator("input[type=date]")).toHaveValue(DAY);
+  await expect(form.locator("input[type=time]").first()).toHaveValue("09:00");
 });
 
 withHall("without Google the calendar still has the meetings", async ({ page, hall }) => {

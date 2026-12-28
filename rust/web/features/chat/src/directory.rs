@@ -4,6 +4,7 @@ use crate::{
     arrange::{Arranging, Thing},
     channel_menu::ChannelMenu,
     counts::counts,
+    jump,
     search::Search,
 };
 use aulora_api::{
@@ -15,6 +16,23 @@ use aulora_web_shell::{Draft, Route};
 use aulora_web_ui::{For, Menu, MenuItem, Show, fresh_id, icon, icons};
 use aulora_web_workspace::{LOOSE, LateDialog, OwnStatus, late, workspace};
 use leptos::{ev::MouseEvent, html::Nav, prelude::*};
+use std::cell::Cell;
+
+type Draw = fn(Id) -> AnyView;
+
+thread_local! {
+    static UNDER: Cell<Option<Draw>> = const { Cell::new(None) };
+}
+
+/// Draws something below each channel in the list, such as who is in its call. Call it
+/// once, before anything is drawn.
+pub fn under_channels(draw: Draw) {
+    UNDER.set(Some(draw));
+}
+
+fn under(channel: Id) -> Option<AnyView> {
+    UNDER.get().map(|draw| draw(channel))
+}
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Kind {
@@ -229,7 +247,8 @@ fn Line(id: Id, arranging: Arranging, #[prop(into)] folded: Signal<bool>) -> imp
                 }
             }
         >
-            <Entry id />
+            <Entry id=id.clone() />
+            {under(id)}
         </li>
     }
 }
@@ -253,6 +272,7 @@ fn GroupView(kind: Kind, all: Memo<Vec<Group>>, arranging: Arranging, folds: Fol
                     <For each=channels key=Clone::clone let(id)>
                         <li data-channel=id.to_string()>
                             <Entry id=id.clone() />
+                            {under(id)}
                         </li>
                     </For>
                 </ul>
@@ -351,6 +371,7 @@ pub fn Directory() -> impl IntoView {
         RwSignal::new(false),
         RwSignal::new(false),
     );
+    let (shown_keys, spoken_keys) = jump::keys();
     let name = move || {
         let about = workspace().about();
         about.with(|about| about.as_ref().map(|about| about.name.clone()))
@@ -415,6 +436,17 @@ pub fn Directory() -> impl IntoView {
         <nav class="directory" aria-label="Channels" node_ref=list on:contextmenu=asked>
             <p class="workspace">{name}</p>
             <OwnStatus />
+            <button
+                class="button"
+                type="button"
+                aria-haspopup="dialog"
+                aria-keyshortcuts=spoken_keys
+                on:click=move |_| jump::opened().set(true)
+            >
+                {icon(icons::RIGHT)}
+                "Go to "
+                <kbd aria-hidden="true">{shown_keys}</kbd>
+            </button>
             <button class="button" type="button" on:click=move |_| searching.set(true)>
                 {icon(icons::SEARCH)} "Search messages"
             </button>

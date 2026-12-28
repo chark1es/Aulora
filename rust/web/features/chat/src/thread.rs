@@ -186,7 +186,7 @@ fn FirstMessage(message: Message) -> impl IntoView {
     .into_any()
 }
 
-/// The threads that this account follows, mentions first.
+/// The threads that this account follows, mentions first. The start page has the heading.
 #[component]
 pub fn ThreadList(shell: Shell) -> impl IntoView {
     let found = RwSignal::new(None::<ThreadPage>);
@@ -254,9 +254,14 @@ pub fn ThreadList(shell: Shell) -> impl IntoView {
         })
     };
     view! {
-        <section aria-labelledby="threads-title">
-            <h2 id="threads-title">"Your threads"</h2>
+        <div>
             <p class="problem">{move || problem.get()}</p>
+            // The same words in the same place as before this part was here.
+            <Show when=move || found.with(Option::is_none) && problem.with(Option::is_none)>
+                <p class="hint" role="status">
+                    "Loading…"
+                </p>
+            </Show>
             <Show when=move || unseen().is_some()>
                 <button
                     class="button"
@@ -289,6 +294,6 @@ pub fn ThreadList(shell: Shell) -> impl IntoView {
                     "Show more"
                 </button>
             </Show>
-        </section>
+        </div>
     }
 }

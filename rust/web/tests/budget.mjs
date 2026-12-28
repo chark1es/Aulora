@@ -17,8 +17,12 @@ const like = (pattern) => [...sizes.keys()].filter((name) => pattern.test(name))
 
 // Each file by itself.
 const limits = [
-  ["First screen, Wasm", /^app\./, 550_000],
-  ["Guest page, Wasm", /^guest\./, 60_000],
+  ["First screen, Wasm", /^app\..*\.wasm$/, 550_000],
+  // Its largest part reads JSON: serde_json, with the tables of core for numbers.
+  ["Guest page, Wasm", /^guest\..*\.wasm$/, 82_000],
+  // The engine and the rules of a call. The client has them in two parts.
+  // Since a guest's voice goes to transcripts too, about 5 % above what it measures.
+  ["Guest page, later: the call", /^guest-part-/, 90_000],
   ["Fonts", /\.ttf$/, 120_000],
   ["Later: sign-in", /^part-sign_in\./, 30_000],
   // A person's page also says why they have each right, bans for a chosen time with a
@@ -26,6 +30,13 @@ const limits = [
   ["Later: people and invites", /^part-people\./, 37_000],
   // With their groups and the list of other servers, which took 8 kB.
   ["Later: settings", /^part-settings\./, 48_000],
+  ["Later: going somewhere by name", /^part-jump\./, 18_000],
+  ["Later: who is here", /^part-here\./, 32_000],
+  // For an account that isn't a member yet, and for whoever has an invite.
+  ["Later: joining", /^part-join\./, 12_000],
+  ["Later: one's threads, and filling the index", /^part-threads\./, 25_000],
+  // Half of it is the list: 1,923 emojis with their names, codes and search words.
+  ["Later: emojis", /^part-emoji\./, 66_000],
   ["Later: administration", /^part-admin\./, 47_000],
   ["Later: invites, bans and the log", /^part-comings\./, 45_000],
   ["Later: the server, for its owners", /^part-server\./, 51_500],
@@ -37,13 +48,31 @@ const limits = [
   ["Later: dialogs of the calendar", /^part-calendar_dialogs\./, 45_000],
   ["Later: GitHub", /^part-github\./, 76_000],
   ["Later: GitHub under messages", /^part-github_cards\./, 28_000],
+  // All boards with the search in them. The board had them, and so did a link to a card.
+  ["Later: the list of boards", /^part-boards\./, 30_000],
   ["Later: board", /^part-board\./, 80_000],
+  // Forms and dialogs that a card had, and the choices of the filter.
+  ["Later: changing a card", /^part-board_tools\./, 40_000],
   ["Later: one card", /^part-card\./, 85_000],
-  // Of the list of channels and a channel's header, which the first screen had before.
-  ["Later: dialogs of channels", /^part-dialogs\./, 25_000],
-  ["Later: calls", /^part-calls\./, 40_000],
-  ["With the first call: its engine", /^part-call\./, 38_000],
+  // Of the list of channels, a channel's header and a message, which the first screen had
+  // before, and what a search for messages finds. The search for people is in it too.
+  ["Later: dialogs of channels and messages", /^part-dialogs\./, 48_000],
+  // With moderating a call, and about 5 % above what it measures.
+  ["Later: calls", /^part-calls\./, 44_000],
+  ["Later: choosing devices", /^part-devices\./, 17_000],
+  // With the way of a voice to transcripts, and about 5 % above what it measures.
+  ["With the first call: its engine", /^part-call\./, 45_000],
   ["With the first call: its stage", /^part-stage\./, 18_000],
+  // Not measured yet.
+  ["With the first transcript: the way of a voice", /^part-voice\./, 12_000],
+  ["Later: moderating a call", /^part-moderate\./, 8_000],
+  ["Later: meetings", /^part-meetings\./, 35_000],
+  ["Later: who waits for a meeting or a call", /^part-doors\./, 6_500],
+  ["Later: planning a meeting", /^part-planning\./, 19_500],
+  ["Later: links for guests", /^part-links\./, 17_000],
+  ["Later: one transcript", /^part-transcripts\./, 36_500],
+  ["Later: the list of transcripts", /^part-library\./, 19_000],
+  ["Later: settings for transcripts", /^part-transcription\./, 17_000],
   ["Later: settings of a board", /^part-board_settings\./, 40_000],
   ["Later: showing attachments", /^part-attached\./, 30_000],
   // A third of it finds and takes out where and with what a photo, film or voice was
@@ -71,6 +100,17 @@ const waits = {
   bots: ["Webhooks, bots and tokens", ["bots"], USUAL],
   bot: ["One bot, by its link", ["bot"], USUAL],
   board_settings: ["Settings of a board", ["board", "board_settings"], USUAL],
+  // Who waits stands above every page, and there it is loaded at once.
+  meetings: ["Meetings", ["meetings", "doors"], USUAL],
+  // These open over that page, like a card over its board.
+  planning: ["Planning a meeting", ["meetings", "doors", "planning"], 750_000],
+  links: ["Links for guests", ["meetings", "doors", "links"], 750_000],
+  library: ["Meetings with the transcripts", ["meetings", "doors", "library"], 750_000],
+  transcription: [
+    "Settings for transcripts",
+    ["meetings", "doors", "library", "transcription"],
+    750_000,
+  ],
 };
 
 // The script that loads the parts says which shared files each of them needs.
@@ -97,13 +137,27 @@ const row = (name, bytes, limit) => {
 console.log("| file | brotli | limit |\n|---|---|---|");
 for (const [name, pattern, limit] of limits) row(name, sum(like(pattern)), limit);
 // Large enough to be watched by itself, so that it doesn't hide what the others share.
-const around = new Set(["calls", "stage"]);
+const ofMeetings = new Set([
+  "meetings",
+  "doors",
+  "planning",
+  "links",
+  "library",
+  "transcripts",
+  "transcription",
+]);
+const around = new Set(["calls", "stage", "devices", "moderate", "voice", ...ofMeetings]);
 const users = (chunk) =>
   [...needs.values()].filter(({ part, others }) => part && others.includes(chunk));
-const ofCalls = [...needs].filter(
-  ([name, { part }]) => !part && users(name).every((user) => around.has(user.part)),
-);
-row("Later: what calls and their stage share", sum(ofCalls.map(([, { file }]) => file)), 62_000);
+/** Which shared files only these load. */
+const only = (parts) =>
+  [...needs]
+    .filter(([name, { part }]) => !part && users(name).every((user) => parts.has(user.part)))
+    .map(([, { file }]) => file);
+const theirs = new Set(only(ofMeetings));
+const withCalls = only(around).filter((file) => !theirs.has(file));
+row("Later: what the parts of meetings share", sum([...theirs]), 52_000);
+row("Later: what calls, their stage and meetings share", sum(withCalls), 80_000);
 console.log("\n| opened first | brotli, all together | limit |\n|---|---|---|");
 const counted = new Set(limits.flatMap(([, pattern]) => like(pattern)));
 for (const name of [...needs.values()].flatMap(({ part }) => part ?? [])) {

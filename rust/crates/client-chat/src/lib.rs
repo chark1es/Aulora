@@ -3,6 +3,7 @@
 pub mod authors;
 pub mod by_id;
 pub mod document;
+pub mod here;
 pub mod markup;
 pub mod mentions;
 pub mod merge;

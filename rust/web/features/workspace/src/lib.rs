@@ -9,6 +9,8 @@ mod blocked;
 mod categories;
 mod channels;
 mod dialogs;
+mod emoji;
+mod emoji_picker;
 mod features;
 mod invites;
 mod join;
@@ -24,14 +26,17 @@ mod text;
 mod why;
 pub use admin::{Admin, administration, comings, pages, places_with};
 pub use dialogs::{LateDialog, choose_people, dialog, late};
-pub use join::Invitation;
+pub use emoji::{EmojiParts, EmojiPicker, emojis};
+pub use emoji_picker::{emoji_list, emoji_picker};
+pub use join::{Invitation, join};
 pub use model::{Standing, Workspace, chat_stream, workspace};
 pub use naming::{Naming, Suggestions};
 pub use order::LOOSE;
 pub use people::{OwnStatus, People, Presence};
+pub use picker::{Finder, talk_to};
 pub use text::{body, document, named};
 
-use aulora_web_shell::{Part, Shell};
+use aulora_web_shell::{Part, Shell, later_in};
 use aulora_web_ui::Show;
 use leptos::{prelude::*, task::spawn_local};
 
@@ -51,9 +56,10 @@ fn day_end(day: &str) -> Option<i64> {
 }
 
 /// Once, after `aulora_web_identity::begin`. `dialogs` is the part that draws
-/// [`dialog`].
-pub fn begin(shell: Shell, dialogs: Part) {
-    model::begin(shell, dialogs);
+/// [`dialog`], and `join` the one that draws [`join`](join()).
+pub fn begin(shell: Shell, dialogs: Part, join: Part, emojis: EmojiParts) {
+    model::begin(shell, dialogs, join);
+    emoji::begin(shell, emojis);
 }
 
 /// Above every view.
@@ -78,7 +84,16 @@ pub fn for_members(shell: Shell, view: impl Fn() -> AnyView + Send + Sync + 'sta
     let standing = Memo::new(move |_| standing.get());
     (move || match standing.get() {
         Standing::Member => view(),
-        Standing::Outside => join::join(shell),
+        // Most accounts see this once.
+        Standing::Outside => later_in(shell, workspace().join, None, |inside| {
+            view! {
+                <div class="page">
+                    <h1>"Join the workspace"</h1>
+                    {inside}
+                </div>
+            }
+            .into_any()
+        }),
         Standing::Unknown => view! {
             <div class="page">
                 <h1>"Aulora"</h1>

@@ -19,7 +19,9 @@ use aulora_client_files::viewer::{Can, Pdf};
 use aulora_drive::{Disk, Drive, Keeper, Now, Out, Part, Runner, Say, Step, To, others_read};
 use aulora_feature::{Access, Sending};
 use aulora_local_files::{disk, download, picture};
-use gpui::{App, Context, Entity, EventEmitter, RenderImage, Subscription, Task};
+use gpui::{
+    App, Context, Entity, EventEmitter, Global, RenderImage, Subscription, Task, WeakEntity,
+};
 
 use crate::adding::{Adding, Batch, Chosen, Goal, gather};
 
@@ -50,6 +52,15 @@ pub enum Picture {
     Failed,
 }
 
+/// The windows keep what they have drawn, until somebody says that it is gone.
+pub fn let_go(gone: impl IntoIterator<Item = Picture>, cx: &mut App) {
+    for picture in gone {
+        if let Picture::Here(picture) = picture {
+            cx.drop_image(picture, None);
+        }
+    }
+}
+
 type Targets = Arc<Mutex<HashMap<u64, PathBuf>>>;
 /// A picture of one page of a PDF.
 type Page = (Id, u32, u32);
@@ -75,10 +86,27 @@ pub struct Files {
     _follows: [Subscription; 2],
 }
 
+/// The files of each account that has them open, by its number.
+#[derive(Default)]
+struct Known(HashMap<u64, WeakEntity<Files>>);
+impl Global for Known {}
+
 /// Every view of an account's files shares one.
 pub fn files(access: &Access, cx: &mut App) -> Entity<Files> {
     let own = access.clone();
-    access.share("files", cx, move |cx| Files::new(own, cx))
+    let files = access.share("files", cx, move |cx| Files::new(own, cx));
+    let known = &mut cx.default_global::<Known>().0;
+    known.retain(|_, files| files.upgrade().is_some());
+    known.insert(access.number(), files.downgrade());
+    files
+}
+
+/// Whether something of this account is lost if the app ends now.
+pub fn is_changing(number: u64, cx: &App) -> bool {
+    let known = cx.try_global::<Known>();
+    let files = known.and_then(|known| known.0.get(&number)?.upgrade());
+    let files = files.as_ref().map(|files| files.read(cx));
+    files.is_some_and(|files| files.drive(cx).is_some_and(Drive::has_changes))
 }
 
 impl Files {
@@ -355,7 +383,7 @@ impl Files {
     }
 
     pub fn close_picture(&mut self, view: u64, cx: &mut Context<Self>) {
-        self.pictures.remove(&view);
+        let_go(self.pictures.remove(&view), cx);
         let loads = self.drive(cx).map(Drive::loads).unwrap_or_default();
         let own = loads.into_iter().find(|load| load.to == To::View(view));
         if let Some(load) = own {
@@ -380,8 +408,9 @@ impl Files {
         cx: &mut Context<Self>,
     ) {
         let near = |page: u32| wanted.iter().any(|it| it.page.abs_diff(page) <= 2);
-        self.pages
-            .retain(|(of, page, _), _| of != file || near(*page));
+        let far = |(of, page, _): &Page, _: &mut Picture| of == file && !near(*page);
+        let gone: Vec<_> = self.pages.extract_if(far).collect();
+        let_go(gone.into_iter().map(|(_, picture)| picture), cx);
         for one in wanted {
             let key = (file.clone(), one.page, one.width);
             if self.pages.contains_key(&key) {
@@ -420,8 +449,10 @@ impl Files {
         }
     }
 
-    pub fn close_pages(&mut self, file: &Id) {
-        self.pages.retain(|(of, ..), _| of != file);
+    pub fn close_pages(&mut self, file: &Id, cx: &mut Context<Self>) {
+        let own = |(of, ..): &Page, _: &mut Picture| of == file;
+        let gone: Vec<_> = self.pages.extract_if(own).collect();
+        let_go(gone.into_iter().map(|(_, picture)| picture), cx);
         self.refused.retain(|(of, ..)| of != file);
     }
 

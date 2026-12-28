@@ -125,6 +125,9 @@ fn of_open_channel(desk: Desk) -> AnyView {
                     String::from(if is_busy(desk) { "Joining…" } else { button })
                 }}
             </button>
+            <button class="button" type="button" on:click=move |_| desk.arranging.set(true)>
+                "Devices"
+            </button>
             // For whoever hears the page and only comes past the button.
             <span id=why hidden>
                 {move || sentence()}
@@ -155,6 +158,17 @@ fn asks(desk: Desk) -> (String, &'static str) {
                 "Move it here",
             )
         }
+        Some(Question::InUse { count, .. }) => {
+            let who = if count == 1 {
+                "One person who isn't invited is".to_owned()
+            } else {
+                format!("{count} people who aren't invited are")
+            };
+            (
+                format!("{who} in this channel's call. They're put out if you join."),
+                "Join and put them out",
+            )
+        }
         None => (String::new(), ""),
     }
 }
@@ -174,13 +188,12 @@ pub fn question(desk: Desk) -> AnyView {
         }
     });
     let title = Signal::derive(move || {
-        let switch = desk.read(|session| matches!(session.question(), Some(Question::Switch)));
-        let title = if switch == Some(true) {
-            "Leave this call?"
-        } else {
-            "Move the call here?"
-        };
-        title.to_owned()
+        let title = desk.read(|session| match session.question() {
+            Some(Question::Switch) => "Leave this call?",
+            Some(Question::InUse { .. }) => "Put others out?",
+            _ => "Move the call here?",
+        });
+        title.unwrap_or_default().to_owned()
     });
     view! {
         <Dialog open title>

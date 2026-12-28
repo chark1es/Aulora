@@ -13,6 +13,7 @@ Only [`outbox`](src/outbox.rs) uses the [store](../storage/README.md), and it to
 | [`markup`](src/markup.rs) | Bold, italic, code, links and names in a text. It returns data and never HTML |
 | [`document`](src/document.rs) | Headings, lists, boxes to tick, quotes and code in a longer text, such as a note |
 | [`rows`](src/rows.rs) | The same as rows of a list, for apps that only draw what is in view |
+| [`here`](src/here.rs) | Who is in a channel, by their highest role that is shown separately |
 | [`unread`](src/unread.rs) | Badges, their spoken form, and where the unread messages begin |
 | [`typing`](src/typing.rs) | Who is typing, and when to say so |
 | [`outbox`](src/outbox.rs) | How an unsent message, or any other command, is stored, which one leaves next, and what an answer means |

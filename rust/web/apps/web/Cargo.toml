@@ -19,6 +19,7 @@ aulora-web-connections.workspace = true
 aulora-web-files.workspace = true
 aulora-web-github.workspace = true
 aulora-web-identity.workspace = true
+aulora-web-meetings.workspace = true
 aulora-web-notes.workspace = true
 aulora-web-server.workspace = true
 aulora-web-shell.workspace = true

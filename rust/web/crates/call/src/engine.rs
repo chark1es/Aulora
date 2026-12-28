@@ -119,6 +119,8 @@ pub struct Engine {
     volumes: Vec<(String, f64)>,
     deaf: bool,
     speaker: String,
+    /// Of everybody.
+    loudness: f64,
     browser: (&'static str, &'static str),
 }
 
@@ -179,6 +181,7 @@ impl Engine {
             volumes: Vec::new(),
             deaf: false,
             speaker: String::new(),
+            loudness: 1.0,
             browser: js::browser(),
         }
     }
@@ -291,10 +294,21 @@ impl Engine {
                 self.deaf = deaf;
                 self.set_sound();
             }
+            Event::Loudness(loudness) => {
+                self.loudness = loudness.clamp(0.0, 1.0);
+                self.set_sound();
+            }
+            // Also back to the system's own, which has no name.
             Event::Speaker(id) => {
                 self.speaker = id;
                 for playing in &self.playing {
                     self.set_speaker(playing);
+                }
+            }
+            Event::Filter(filter) => {
+                let voice = |sending: &&Sending| sending.source == Source::Microphone;
+                if let Some(sending) = self.sending.iter().find(voice) {
+                    sending.shape(filter);
                 }
             }
             Event::Listen => {
@@ -641,6 +655,11 @@ impl Engine {
         }
         if source.is_video() {
             self.page.own(source, sending.stream().as_ref());
+        } else if source == Source::Microphone {
+            self.page.voice(sending.stream().as_ref());
+            if sending.is_on() {
+                self.page.shaped(sending.is_shaped());
+            }
         }
         self.page.mine(
             source,
@@ -655,7 +674,7 @@ impl Engine {
     async fn send(&mut self, capture: Capture) {
         let source = capture.source;
         // Before anything can leave: a new microphone is as quiet as the last.
-        capture.track.set_enabled(!self.muted.contains(&source));
+        capture.enable(!self.muted.contains(&source));
         let size = (capture.width, capture.height);
         let known = self
             .sending
@@ -715,6 +734,7 @@ impl Engine {
                             rate,
                             ours: true,
                             again: Some(options),
+                            shaper: None,
                         });
                         mail.push(Event::Again { ticket, capture });
                     });
@@ -843,7 +863,9 @@ impl Engine {
             source,
             sound,
         };
-        self.set_speaker(&playing);
+        if !self.speaker.is_empty() {
+            self.set_speaker(&playing);
+        }
         start(&playing, &self.mail, &mut self.hearing);
         self.playing.push(playing);
         self.set_sound();
@@ -862,7 +884,8 @@ impl Engine {
         for playing in &self.playing {
             if let Some(sound) = &playing.sound {
                 let chosen = self.volumes.iter().find(|(who, _)| *who == playing.who);
-                sound.set_volume(chosen.map_or(1.0, |(_, volume)| volume.clamp(0.0, 1.0)));
+                let own = chosen.map_or(1.0, |(_, volume)| volume.clamp(0.0, 1.0));
+                sound.set_volume(own * self.loudness);
                 sound.set_muted(self.deaf);
             }
         }
@@ -870,7 +893,6 @@ impl Engine {
 
     fn set_speaker(&self, playing: &Playing) {
         if let Some(sound) = &playing.sound
-            && !self.speaker.is_empty()
             && let Ok(chosen) = sound.unchecked_ref::<Speakers>().set_sink(&self.speaker)
         {
             // If the speaker is gone, the sound stays where it was.

@@ -1,6 +1,11 @@
 //! What can be done with a whole channel: in the dialog of the open one, and in
 //! the menu of a right click on any of the list.
-use crate::{room::Room, row::card, search::Search};
+use crate::{
+    dialogs::{Late, late as late_message},
+    room::Room,
+    row::card,
+    search::Search,
+};
 use aulora_api::{
     Id,
     access::{Cursor, HideChannel, JoinChannel, LeaveChannel, Permission, PinDirect, channel_link},
@@ -8,7 +13,7 @@ use aulora_api::{
 };
 use aulora_web_identity::run;
 use aulora_web_shell::Route;
-use aulora_web_ui::{Dialog, For, Icon, IconButton, Menu, MenuItem, Show, icons};
+use aulora_web_ui::{Dialog, For, Icon, IconButton, Menu, MenuItem, Show, icon, icons};
 use aulora_web_workspace::{LateDialog, copy, late, workspace};
 use leptos::{ev::MouseEvent, prelude::*, task::spawn_local};
 use web_sys::HtmlElement;
@@ -214,14 +219,24 @@ impl ChannelMenu {
     }
 
     /// The buttons in the header of the open channel, and the dialog of the last one.
-    pub fn buttons(self) -> AnyView {
+    /// `here` shows who is here, beside the channel.
+    pub fn buttons(self, here: RwSignal<bool>) -> AnyView {
         let button = move |icon: Icon, label: &'static str, open: RwSignal<bool>| {
             let on_click = Callback::new(move |()| open.set(true));
             view! { <IconButton icon label on_click dialog=true /> }
         };
         view! {
             {button(icons::SEARCH, "Search here", self.searching)}
-            {button(icons::PEOPLE, "Who is here", self.people)}
+            <button
+                class="icon-button"
+                type="button"
+                aria-label="Who is here"
+                data-tip="Who is here"
+                aria-pressed=move || here.get().to_string()
+                on:click=move |_| here.update(|here| *here = !*here)
+            >
+                {icon(icons::PEOPLE)}
+            </button>
             {button(icons::MORE, "Channel menu", self.choosing)}
             <Dialog open=self.choosing title=Signal::derive(move || self.title())>
                 <div class="stack">
@@ -249,11 +264,20 @@ impl ChannelMenu {
                 (None, None) => {}
             }
         });
+        let shell = workspace().shell();
         (move || {
             self.about.get().map(|id| {
                 view! {
                     <Search open=self.searching channel=Some(id.clone()) />
-                    <PinList open=self.pins channel=id.clone() show />
+                    {late_message(
+                        shell,
+                        vec![self.pins],
+                        Late::Pins {
+                            open: self.pins,
+                            channel: id.clone(),
+                            show,
+                        },
+                    )}
                     {late(LateDialog::ChannelPeople {
                         open: self.people,
                         channel: id.clone(),
@@ -269,8 +293,9 @@ impl ChannelMenu {
     }
 }
 
+/// Only for the part: see `dialogs.rs`.
 #[component]
-fn PinList(open: RwSignal<bool>, channel: Id, show: Callback<Id>) -> impl IntoView {
+pub(crate) fn PinList(open: RwSignal<bool>, channel: Id, show: Callback<Id>) -> impl IntoView {
     let shell = workspace().shell();
     let id = StoredValue::new(channel);
     let found = RwSignal::new(Vec::<Message>::new());

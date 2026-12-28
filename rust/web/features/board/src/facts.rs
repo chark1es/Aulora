@@ -2,12 +2,13 @@
 use crate::{
     card::Whole,
     tile::{date, priority_name},
+    tools::{Tool, dialog},
 };
 use aulora_api::{
     Id,
     attachments::Place,
     board::{
-        AttachFile, Card, DetachFile, GithubTarget, Link, LinkKind, MAX_FILES, Priority,
+        AttachFile, Card, DetachFile, GithubTarget, Label, Link, LinkKind, MAX_FILES, Priority,
         StartTimer, StopTimer, github_link,
     },
 };
@@ -233,10 +234,26 @@ pub fn People(whole: Whole) -> impl IntoView {
                     </button>
                 </div>
             </Show>
-            <Dialog open=choosing title="Who works on this card?">
-                <Chooser whole on_it />
-            </Dialog>
+            {dialog(
+                whole.open,
+                choosing,
+                Tool::People {
+                    whole,
+                    on_it,
+                    open: choosing,
+                },
+            )}
         </section>
+    }
+}
+
+/// Loaded with the first use, as [`LabelsDialog`] is: see `tools.rs`.
+#[component]
+pub fn PeopleDialog(whole: Whole, on_it: Memo<Vec<Id>>, open: RwSignal<bool>) -> impl IntoView {
+    view! {
+        <Dialog open title="Who works on this card?">
+            <Chooser whole on_it />
+        </Dialog>
     }
 }
 
@@ -336,7 +353,28 @@ pub fn Labels(whole: Whole) -> impl IntoView {
                 </Show>
             </section>
         </Show>
-        <Dialog open=choosing title="Labels of this card">
+        {dialog(
+            whole.open,
+            choosing,
+            Tool::Labels {
+                whole,
+                on_it,
+                all,
+                open: choosing,
+            },
+        )}
+    }
+}
+
+#[component]
+pub fn LabelsDialog(
+    whole: Whole,
+    on_it: Memo<Vec<String>>,
+    all: Memo<Vec<Label>>,
+    open: RwSignal<bool>,
+) -> impl IntoView {
+    view! {
+        <Dialog open title="Labels of this card">
             <For
                 each=move || all.get()
                 key=|label| (label.id.clone(), label.name.clone())

@@ -1,14 +1,16 @@
 //! The camera and the shared screen of this person. Both start with a click, and
 //! the server hears about them once the browser has given them.
-use super::{Desk, Trouble, trouble};
+use super::{Desk, constraints};
 use crate::line::{Line, Opening};
 use aulora_api::calls::Media;
-use aulora_client_calls::{Line as Number, Session};
-use aulora_web_call::{Mine, Source, cameras};
+use aulora_client_calls::{
+    Line as Number, Session,
+    devices::{Devices, Kind},
+};
+use aulora_web_call::{Mine, Source, Trouble, cameras};
 use aulora_web_shell::pause;
 use js_sys::{JSON, Reflect};
 use leptos::{prelude::*, task::spawn_local};
-use serde_json::json;
 use std::{
     future::ready,
     task::{Context, Poll, Waker},
@@ -16,8 +18,6 @@ use std::{
 };
 use wasm_bindgen::JsValue;
 
-/// The most that a camera sends. The engine sends smaller sizes too.
-const CAMERA: (u32, u32, u32) = (1280, 720, 30);
 /// Pictures of a shared screen in a second. Text is worth more than movement.
 const SHARE_RATE: u32 = 15;
 /// How long a camera stays off before it is turned on again.
@@ -77,18 +77,23 @@ impl Desk {
         }
     }
 
-    /// Also for a new line, while the camera is on.
-    fn open_camera(self) {
-        let (width, height, rate) = CAMERA;
-        let mut wanted = json!({
-            "width": { "ideal": width },
-            "height": { "ideal": height },
-            "frameRate": { "ideal": rate },
-        });
-        if let Some(id) = self.camera.get_value() {
-            wanted["deviceId"] = json!({ "exact": id });
+    /// The answer to the question about their room.
+    pub fn show_room(self) {
+        self.unveiling.set(false);
+        self.arrange(Devices::show_room);
+        self.turn_camera(true);
+    }
+
+    /// Also for a new line, while the camera is on. Every way to it goes through here.
+    pub(super) fn open_camera(self) {
+        // The most that it sends. The engine sends smaller sizes too.
+        let chosen = self.devices.get_untracked();
+        if chosen.asks_about_room() {
+            self.unveiling.set(true);
+            return;
         }
-        let wanted = JSON::parse(&wanted.to_string()).unwrap_or(JsValue::TRUE);
+        let (_, (width, height, rate)) = chosen.size();
+        let wanted = constraints(&chosen.camera());
         let asked = self.ask_line(|line| line.camera(wanted, width, height, rate));
         let Some((number, opening)) = asked else {
             return;
@@ -104,7 +109,7 @@ impl Desk {
                 Ok(false) => {}
                 Err(error) => {
                     self.change_media(|media| media.camera = false);
-                    self.picture.set(Some(trouble(&error)));
+                    self.picture.set(Some(Trouble::of(&error)));
                 }
             }
         });
@@ -125,10 +130,12 @@ impl Desk {
         self.turn_camera(false);
         spawn_local(async move {
             let all = cameras().await;
-            let now = self.camera.get_value();
-            let at = all.iter().position(|id| Some(id) == now.as_ref());
+            let now = self.devices.get_untracked();
+            let now = now.device(Kind::Camera);
+            let at = all.iter().position(|id| Some(id.as_str()) == now);
             let next = (at.unwrap_or_default() + 1) % all.len().max(1);
-            self.camera.set_value(all.into_iter().nth(next));
+            let next = all.get(next).map(String::as_str);
+            self.arrange(|devices| devices.choose(Kind::Camera, next));
             self.turn_camera(true);
         });
     }
