@@ -4,7 +4,7 @@ use super::{
     database::Connection,
     store::{Digested, Store, digest_file},
 };
-use crate::{Clock, Env, new_id};
+use crate::{Clock, Env, import, new_id};
 use anyhow::{Context, bail, ensure};
 use sqlx::{Connection as _, PgConnection, PgPool};
 use std::{
@@ -86,7 +86,7 @@ impl Settings {
             Ok(value)
         };
         Ok(Self {
-            enabled: env.get("BACKUP_ENABLED") != Some("false"),
+            enabled: super::nights_allowed(env),
             hour: number("BACKUP_HOUR_UTC", 3, 0..=23)?,
             keep: number("BACKUP_RETENTION", 7, 1..=3650)? as usize,
             separate_disk: env.get("BACKUP_SEPARATE_DISK") == Some("true"),
@@ -170,9 +170,7 @@ impl Runner {
 
     async fn turn(&self) -> anyhow::Result<()> {
         self.bury_silent().await?;
-        if self.settings.enabled {
-            self.schedule().await?;
-        }
+        self.schedule().await?;
         let claimed: Option<String> = sqlx::query_scalar(
             "UPDATE backup_runs SET state = 'running', beat_at = $1 WHERE id = (
                 SELECT id FROM backup_runs WHERE state = 'requested' FOR UPDATE SKIP LOCKED)
@@ -189,13 +187,19 @@ impl Runner {
     }
 
     /// Asks for the nightly backup if none has started since it was due. A
-    /// machine that was off at night makes up for it.
-    async fn schedule(&self) -> anyhow::Result<()> {
+    /// machine that was off at night makes up for it. The deployment or an owner can have
+    /// turned these off.
+    pub async fn schedule(&self) -> anyhow::Result<()> {
+        if !self.settings.enabled {
+            return Ok(());
+        }
         let now = now();
         sqlx::query(
             "INSERT INTO backup_runs (id, trigger, state, requested_at)
              SELECT $1, 'scheduled', 'requested', $2 WHERE NOT EXISTS (
                 SELECT 1 FROM backup_runs WHERE trigger = 'scheduled' AND requested_at >= $3)
+                AND NOT EXISTS (
+                    SELECT 1 FROM installation WHERE nights_off_since IS NOT NULL)
              ON CONFLICT DO NOTHING",
         )
         .bind(new_id(now).as_str())
@@ -361,16 +365,18 @@ impl Runner {
         })
     }
 
-    /// Whether this is a copy of another server. It has the same settings, and
-    /// would push the real server's backups out of the store off site.
-    async fn held(&self) -> anyhow::Result<bool> {
-        Ok(sqlx::query_scalar(
+    /// Whether this is a copy of another server, or a rehearsal of the move from 1.x.
+    /// It has the same settings, and would push the real server's backups out of the
+    /// store off site.
+    pub(super) async fn held(&self) -> anyhow::Result<bool> {
+        let copy: bool = sqlx::query_scalar(
             "SELECT held_since IS NOT NULL OR (origin IS NOT NULL AND origin <> $1)
              FROM installation",
         )
         .bind(&self.site)
         .fetch_one(&self.pool)
-        .await?)
+        .await?;
+        Ok(copy || import::is_rehearsal(&self.pool).await?)
     }
 
     /// Dumps Postgres, and reads what it says about files and keys in the same

@@ -162,7 +162,7 @@ impl Peer {
                     {
                         dirty.signals.push(wake.clone());
                     }
-                    Wake::Stream(_) | Wake::Signal { .. } => {}
+                    Wake::Stream(_) | Wake::Released(_) | Wake::Signal { .. } => {}
                 }
             }
             match wakes.try_recv() {

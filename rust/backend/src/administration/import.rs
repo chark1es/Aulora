@@ -20,8 +20,11 @@ const MOVED: [&str; 4] = [
 
 const RELAY: &str = "the push relay in the panel stays behind: 1.x only showed it, and here it \
                      could stop push that works. PUSH_RELAY_URL and PUSH_RELAY_TOKEN count";
-const NIGHTS: &str = "the switch for nightly backups stays behind. Here BACKUP_ENABLED turns \
-                      them off";
+const NIGHTS: &str = "an owner had turned the nightly backups off, and they stay off. An owner can \
+                      turn them on in the app";
+/// Until its last versions, 1.x showed the switch and made the backup all the same.
+const NIGHTS_ON: &str = "the switch for nightly backups was off, but 1.x hadn't followed it. Here \
+                         they are on, and an owner can turn them off in the app";
 
 pub(super) fn importers(module: Module) -> Module {
     module.import::<Overrides>().import::<Limits>()
@@ -131,6 +134,8 @@ struct LimitsRow {
     server_id: Option<String>,
     #[serde(default = "yes")]
     backups_enabled: bool,
+    /// Since when 1.x really followed the switch.
+    backups_changed_at: Option<Ms>,
 }
 
 fn yes() -> bool {
@@ -138,6 +143,12 @@ fn yes() -> bool {
 }
 
 impl LimitsRow {
+    /// Since when an owner wants no nightly backups.
+    fn nights_off(&self) -> Option<i64> {
+        let since = self.backups_changed_at.as_ref().map(|at| at.0);
+        since.filter(|_| !self.backups_enabled)
+    }
+
     /// `None` if they aren't whole numbers that a float can hold.
     fn limits(&self) -> Option<(i64, i64)> {
         let whole = |bytes: f64| {
@@ -172,8 +183,13 @@ impl Import for Limits {
         if row.push_relay_enabled || row.push_relay_url.is_some() || row.server_id.is_some() {
             to.noted(&id, RELAY);
         }
+        let off = row.nights_off();
+        sqlx::query("UPDATE installation SET nights_off_since = $1")
+            .bind(off)
+            .execute(to.db())
+            .await?;
         if !row.backups_enabled {
-            to.noted(&id, NIGHTS);
+            to.noted(&id, if off.is_some() { NIGHTS } else { NIGHTS_ON });
         }
         Ok(())
     }
@@ -187,6 +203,12 @@ impl Import for Limits {
             .await?;
             if quota.zip(upload) != row.limits() {
                 to.differs(&id, "the storage limits aren't the same");
+            }
+            let off: Option<i64> = sqlx::query_scalar("SELECT nights_off_since FROM installation")
+                .fetch_one(to.db())
+                .await?;
+            if off != row.nights_off() {
+                to.differs(&id, "the switch for nightly backups isn't the same");
             }
         }
         Ok(())

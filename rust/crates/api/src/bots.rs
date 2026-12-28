@@ -135,6 +135,11 @@ pub struct Bot {
     pub status: Status,
     pub status_message: Option<String>,
     pub status_at: i64,
+    /// The old server ran its program, and since the move from 1.x nothing does. Say so
+    /// next to its name. It ends when a person deploys it, or when a program elsewhere
+    /// signs in with its token.
+    #[serde(default)]
+    pub stands_still: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

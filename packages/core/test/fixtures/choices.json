@@ -1,0 +1,40 @@
+{
+  "format": "aulora-choices-handoff",
+  "version": 1,
+  "theme": "light",
+  "messageAlignment": "right",
+  "voice": {
+    "echoCancellation": true,
+    "noiseSuppression": true,
+    "enhancedNoiseSuppression": true,
+    "voiceIsolation": false,
+    "autoGainControl": false,
+    "inputVolume": 1.4,
+    "outputVolume": 0.5,
+    "pushToTalk": true,
+    "noiseGateThreshold": 0.2,
+    "mirrorCamera": false,
+    "videoResolution": "1080p",
+    "backgroundEffect": "blur",
+    "backgroundBlur": "light",
+    "backgroundImage": "aurora",
+    "screenCodec": "vp9",
+    "streamResolution": "1440p",
+    "streamFrameRate": 30,
+    "streamAudio": false,
+    "joinMuted": true,
+    "joinWithCamera": false
+  },
+  "sounds": {
+    "enabled": true,
+    "volume": 0.3,
+    "events": {
+      "message": true,
+      "mention": true,
+      "call-ring": false,
+      "call-connect": true,
+      "call-join": false,
+      "call-leave": true
+    }
+  }
+}

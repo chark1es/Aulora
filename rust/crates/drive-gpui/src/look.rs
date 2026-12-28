@@ -1,0 +1,633 @@
+//! What a file holds, as lines and tables that can be drawn, and what a change on screen is for
+//! the server. Nothing here draws.
+
+use std::ops::Range;
+
+use aulora_api::documents::{
+    Block, CellContent, CellResult, Content, Edits, GridEdit, ListKind, Paragraph, SheetEdit,
+    SlideEdit, TextEdit, WordEdit,
+};
+
+/// More rows and columns of a sheet than these aren't drawn.
+pub const MOST_ROWS: usize = 20_000;
+pub const MOST_COLUMNS: usize = 200;
+
+/// Where a line is, in the words of an edit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Spot {
+    /// Of a Word document.
+    Paragraph(usize),
+    /// Of a presentation.
+    Slide {
+        slide: usize,
+        text: usize,
+        paragraph: usize,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Look {
+    Plain,
+    /// A heading of this level, from 1.
+    Heading(u8),
+    /// So far in, from 0.
+    Item(u8),
+    /// It stands in a table.
+    Cell,
+    /// The beginning of this slide, from 1. Nobody can change it.
+    Slide(usize),
+    /// Something that isn't shown here, such as a picture.
+    Missing,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Line {
+    /// Nothing for a line that is no text of the file.
+    pub spot: Option<Spot>,
+    pub text: String,
+    pub look: Look,
+    /// Why it can't be changed here.
+    pub locked: Option<String>,
+}
+
+fn plain(text: &str, look: Look) -> Line {
+    Line {
+        spot: None,
+        text: text.to_owned(),
+        look,
+        locked: None,
+    }
+}
+
+fn paragraph(of: &Paragraph, heading: Option<u8>, cell: bool) -> Line {
+    let look = match (heading, &of.list) {
+        (Some(level), _) => Look::Heading(level),
+        (None, Some(item)) => Look::Item(item.level),
+        (None, None) if cell => Look::Cell,
+        (None, None) => Look::Plain,
+    };
+    Line {
+        spot: Some(Spot::Paragraph(of.index)),
+        text: of.text.clone(),
+        look,
+        locked: of.locked.first().map(|locked| locked.reason.clone()),
+    }
+}
+
+/// A document or a presentation, line by line.
+pub fn lines(content: &Content) -> Vec<Line> {
+    match content {
+        Content::Word(word) => {
+            let heading = |style: Option<&String>| {
+                let own = word.styles.iter().find(|own| Some(&own.id) == style)?;
+                own.heading
+            };
+            let mut all = vec![];
+            for block in &word.blocks {
+                block_lines(block, false, &heading, &mut all);
+            }
+            all
+        }
+        Content::Deck(deck) => {
+            let mut all = vec![];
+            for (slide, of) in deck.slides.iter().enumerate() {
+                let hidden = if of.hidden { ", hidden" } else { "" };
+                let words = format!("Slide {}{hidden}", slide + 1);
+                all.push(plain(&words, Look::Slide(slide + 1)));
+                for shape in &of.shapes {
+                    let Some(text) = shape.text else {
+                        all.push(plain(&shape.name, Look::Missing));
+                        continue;
+                    };
+                    let title = matches!(shape.placeholder.as_deref(), Some("title" | "ctrTitle"));
+                    for (paragraph, own) in shape.paragraphs.iter().enumerate() {
+                        let look = match (title, own.list) {
+                            (true, _) => Look::Heading(1),
+                            (_, Some(ListKind::Bullet | ListKind::Number | ListKind::Check)) => {
+                                Look::Item(own.level)
+                            }
+                            _ => Look::Plain,
+                        };
+                        all.push(Line {
+                            spot: Some(Spot::Slide {
+                                slide,
+                                text,
+                                paragraph,
+                            }),
+                            text: own.text.clone(),
+                            look,
+                            locked: own.locked.first().map(|locked| locked.reason.clone()),
+                        });
+                    }
+                }
+            }
+            all
+        }
+        _ => vec![],
+    }
+}
+
+fn block_lines(
+    block: &Block,
+    cell: bool,
+    heading: &impl Fn(Option<&String>) -> Option<u8>,
+    all: &mut Vec<Line>,
+) {
+    match block {
+        Block::Paragraph(own) => all.push(paragraph(own, heading(own.style.as_ref()), cell)),
+        Block::Table(table) => {
+            let cells = table.rows.iter().flat_map(|row| &row.cells);
+            for block in cells.flat_map(|cell| &cell.blocks) {
+                block_lines(block, true, heading, all);
+            }
+        }
+        Block::Other => all.push(plain("Something that isn’t shown here", Look::Missing)),
+    }
+}
+
+/// A sheet of a workbook, or a CSV file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Table {
+    pub name: String,
+    pub columns: usize,
+    pub rows: Vec<Vec<TableCell>>,
+    /// Not all of it is drawn.
+    pub cut: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TableCell {
+    /// What it shows.
+    pub shown: String,
+    /// What stands in the field for changing it.
+    pub typed: String,
+    /// What it holds, for a sheet. Nothing for a cell that was never filled.
+    pub holds: Option<CellContent>,
+    /// What to say about its result.
+    pub note: Option<String>,
+    pub locked: bool,
+}
+
+/// `B7` as the row and column, from zero.
+pub fn place(at: &str) -> Option<(usize, usize)> {
+    let split = at.find(|letter: char| letter.is_ascii_digit())?;
+    let (letters, digits) = at.split_at(split);
+    let mut column = 0_usize;
+    for letter in letters.bytes() {
+        let value = usize::from(letter.to_ascii_uppercase().checked_sub(b'A')?);
+        if value > 25 {
+            return None;
+        }
+        column = column.checked_mul(26)?.checked_add(value + 1)?;
+    }
+    let row: usize = digits.parse().ok()?;
+    Some((row.checked_sub(1)?, column.checked_sub(1)?))
+}
+
+/// The letters over a column.
+pub fn letters(mut column: usize) -> String {
+    let mut name = vec![];
+    loop {
+        name.push(char::from(b'A' + (column % 26) as u8));
+        match (column / 26).checked_sub(1) {
+            Some(rest) => column = rest,
+            None => break,
+        }
+    }
+    name.iter().rev().collect()
+}
+
+pub fn name_of(row: usize, column: usize) -> String {
+    format!("{}{}", letters(column), row + 1)
+}
+
+fn words(content: &CellContent) -> String {
+    match content {
+        CellContent::Empty => String::new(),
+        CellContent::Number(number) => number.to_string(),
+        CellContent::Text(text) | CellContent::Error(text) => text.clone(),
+        CellContent::Bool(is) => if *is { "TRUE" } else { "FALSE" }.to_owned(),
+        CellContent::Formula(formula) => format!("={formula}"),
+        CellContent::Unreadable => "(a formula that isn’t shown here)".to_owned(),
+    }
+}
+
+fn cell(holds: &CellContent, result: Option<&CellResult>) -> TableCell {
+    let typed = words(holds);
+    let (shown, note) = match result {
+        Some(CellResult::Known { value, differs }) => {
+            let note = (!differs.is_empty()).then(|| differs.join(" "));
+            (words(value), note)
+        }
+        Some(CellResult::Unknown { why }) => (typed.clone(), Some(why.clone())),
+        None => (typed.clone(), None),
+    };
+    TableCell {
+        shown,
+        typed,
+        holds: Some(holds.clone()),
+        note,
+        locked: *holds == CellContent::Unreadable,
+    }
+}
+
+/// The sheets of a workbook, or the one table of a CSV file.
+pub fn tables(content: &Content) -> Vec<Table> {
+    match content {
+        Content::Workbook(book) => {
+            let sheets = book.sheets.iter().enumerate();
+            let shown = sheets.filter(|(_, sheet)| sheet.cells && !sheet.hidden);
+            let table = |(at, sheet): (usize, &aulora_api::documents::Sheet)| {
+                let mut table = Table {
+                    name: sheet.name.clone(),
+                    columns: 0,
+                    rows: vec![],
+                    cut: false,
+                };
+                let cells = book.cells.iter().filter(|cells| cells.sheet == at);
+                for own in cells.flat_map(|cells| &cells.cells) {
+                    let Some((row, column)) = place(&own.at) else {
+                        continue;
+                    };
+                    if row >= MOST_ROWS || column >= MOST_COLUMNS {
+                        table.cut = true;
+                        continue;
+                    }
+                    table.put(row, column, cell(&own.holds, own.result.as_ref()));
+                }
+                table
+            };
+            shown.map(table).collect()
+        }
+        Content::Grid(grid) => {
+            let mut table = Table {
+                name: String::new(),
+                columns: 0,
+                rows: vec![],
+                cut: grid.rows.len() > MOST_ROWS,
+            };
+            for (row, cells) in grid.rows.iter().take(MOST_ROWS).enumerate() {
+                table.cut |= cells.len() > MOST_COLUMNS;
+                for (column, text) in cells.iter().take(MOST_COLUMNS).enumerate() {
+                    let cell = TableCell {
+                        shown: text.clone(),
+                        typed: text.clone(),
+                        ..TableCell::default()
+                    };
+                    table.put(row, column, cell);
+                }
+            }
+            vec![table]
+        }
+        _ => vec![],
+    }
+}
+
+impl Table {
+    pub fn put(&mut self, row: usize, column: usize, cell: TableCell) {
+        if self.rows.len() <= row {
+            self.rows.resize_with(row + 1, Vec::new);
+        }
+        let cells = &mut self.rows[row];
+        if cells.len() <= column {
+            cells.resize_with(column + 1, TableCell::default);
+        }
+        cells[column] = cell;
+        self.columns = self.columns.max(column + 1);
+    }
+
+    pub fn get(&self, row: usize, column: usize) -> Option<&TableCell> {
+        self.rows.get(row)?.get(column)
+    }
+}
+
+/// What somebody means by what they type into a cell.
+pub fn meant(text: &str) -> CellContent {
+    let trimmed = text.trim();
+    if text.is_empty() {
+        CellContent::Empty
+    } else if let Some(formula) = trimmed.strip_prefix('=').filter(|rest| !rest.is_empty()) {
+        CellContent::Formula(formula.to_owned())
+    } else if let Some(number) = number(trimmed) {
+        CellContent::Number(number)
+    } else {
+        match trimmed.to_ascii_uppercase().as_str() {
+            "TRUE" => CellContent::Bool(true),
+            "FALSE" => CellContent::Bool(false),
+            _ => CellContent::Text(text.to_owned()),
+        }
+    }
+}
+
+/// Only what reads the same as a number again. `007` and a telephone number stay text.
+fn number(text: &str) -> Option<f64> {
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    let whole = digits.split('.').next().unwrap_or_default();
+    let plain = digits.bytes().all(|b| b.is_ascii_digit() || b == b'.');
+    let padded = whole.len() > 1 && whole.starts_with('0');
+    let short = digits.len() <= 15;
+    (plain && !whole.is_empty() && !padded && short)
+        .then(|| text.parse().ok())
+        .flatten()
+}
+
+/// The step that sets a cell. Nothing if it holds that already.
+pub fn cell_change(
+    content: &Content,
+    table: &Table,
+    (row, column): (usize, usize),
+    new: &str,
+) -> Option<Edits> {
+    let old = table.get(row, column);
+    let typed = old.map(|cell| cell.typed.as_str()).unwrap_or_default();
+    if typed == new || old.is_some_and(|cell| cell.locked) {
+        return None;
+    }
+    match content {
+        Content::Workbook(_) => Some(Edits::Workbook(vec![SheetEdit::Set {
+            sheet: table.name.clone(),
+            cell: name_of(row, column),
+            seen: old
+                .and_then(|cell| cell.holds.clone())
+                .unwrap_or(CellContent::Empty),
+            content: meant(new),
+        }])),
+        Content::Grid(_) if old.is_some() => Some(Edits::Grid(vec![GridEdit::Set {
+            row,
+            column,
+            seen: typed.to_owned(),
+            value: new.to_owned(),
+        }])),
+        _ => None,
+    }
+}
+
+/// Which bytes of `old` have become which text of `new`. Nothing if both are the same.
+pub fn differ<'a>(old: &str, new: &'a str) -> Option<(Range<usize>, &'a str)> {
+    if old == new {
+        return None;
+    }
+    let same = |(a, b): &(char, char)| a == b;
+    let front: usize = old
+        .chars()
+        .zip(new.chars())
+        .take_while(same)
+        .map(|(letter, _)| letter.len_utf8())
+        .sum();
+    let back: usize = old[front..]
+        .chars()
+        .rev()
+        .zip(new[front..].chars().rev())
+        .take_while(same)
+        .map(|(letter, _)| letter.len_utf8())
+        .sum();
+    Some((front..old.len() - back, &new[front..new.len() - back]))
+}
+
+/// The step that makes one text file of another.
+pub fn text_change(old: &str, new: &str) -> Option<Edits> {
+    let (range, typed) = differ(old, new)?;
+    Some(Edits::Text(vec![TextEdit {
+        start: range.start,
+        end: range.end,
+        seen: old[range].to_owned(),
+        new: typed.to_owned(),
+    }]))
+}
+
+/// A text with these steps in it, such as those that weren't saved before a restart. Nothing if
+/// they don't fit.
+pub fn with_steps(text: &str, edits: &Edits) -> Option<String> {
+    let Edits::Text(steps) = edits else {
+        return None;
+    };
+    let mut text = text.to_owned();
+    for step in steps {
+        if text.get(step.start..step.end)? != step.seen {
+            return None;
+        }
+        text.replace_range(step.start..step.end, &step.new);
+    }
+    Some(text)
+}
+
+/// The step that changes one line. Offsets there count characters.
+pub fn line_change(spot: Spot, old: &str, new: &str) -> Option<Edits> {
+    let (range, typed) = differ(old, new)?;
+    let start = old[..range.start].chars().count();
+    let end = start + old[range].chars().count();
+    let (seen, new) = (old.to_owned(), typed.to_owned());
+    Some(match spot {
+        Spot::Paragraph(paragraph) => Edits::Word(vec![WordEdit::Type {
+            paragraph,
+            seen,
+            start,
+            end,
+            new,
+        }]),
+        Spot::Slide {
+            slide,
+            text,
+            paragraph,
+        } => Edits::Deck(vec![SlideEdit::Type {
+            slide,
+            text,
+            paragraph,
+            seen,
+            start,
+            end,
+            new,
+        }]),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aulora_api::documents::{Cell, Cells, Grid, Locked, Sheet, Style, Word, Workbook};
+
+    fn own(index: usize, text: &str, style: Option<&str>) -> Paragraph {
+        Paragraph {
+            index,
+            text: text.into(),
+            locked: vec![],
+            runs: vec![],
+            style: style.map(Into::into),
+            align: None,
+            list: None,
+        }
+    }
+
+    #[test]
+    fn a_document_is_shown_line_by_line_with_what_is_locked() {
+        let mut locked = own(1, "\u{fffc}", None);
+        locked.locked.push(Locked {
+            start: 0,
+            end: 1,
+            reason: "A picture.".into(),
+        });
+        let title = Style {
+            id: "H1".into(),
+            name: "Heading 1".into(),
+            kind: "paragraph".into(),
+            based_on: None,
+            heading: Some(1),
+            format: aulora_api::documents::TextFormat::default(),
+        };
+        let word = Content::Word(Word {
+            styles: vec![title],
+            blocks: vec![
+                Block::Paragraph(own(0, "Trail", Some("H1"))),
+                Block::Paragraph(locked),
+                Block::Other,
+            ],
+        });
+        let lines = lines(&word);
+        assert_eq!(lines[0].look, Look::Heading(1));
+        assert_eq!(lines[1].locked.as_deref(), Some("A picture."));
+        assert_eq!((lines[2].look, lines[2].spot), (Look::Missing, None));
+    }
+
+    #[test]
+    fn cells_have_names_and_places() {
+        for (at, there) in [
+            ("A1", (0, 0)),
+            ("Z2", (1, 25)),
+            ("AA10", (9, 26)),
+            ("ZZ1", (0, 701)),
+        ] {
+            assert_eq!(place(at), Some(there));
+            assert_eq!(name_of(there.0, there.1), at);
+        }
+        for odd in ["", "7", "A", "A0", "Ä1", "A-1"] {
+            assert_eq!(place(odd), None, "{odd}");
+        }
+    }
+
+    #[test]
+    fn a_sheet_shows_results_and_changes_what_was_seen() {
+        let sheet = Sheet {
+            name: "Costs".into(),
+            hidden: false,
+            cells: true,
+            columns: vec![],
+            rows: vec![],
+            merged: vec![],
+            frozen: (0, 0),
+        };
+        let sum = Cell {
+            at: "B2".into(),
+            holds: CellContent::Formula("A1*2".into()),
+            result: Some(CellResult::Known {
+                value: CellContent::Number(4.5),
+                differs: vec![],
+            }),
+            format: 0,
+        };
+        let book = Content::Workbook(Workbook {
+            sheets: vec![sheet],
+            formats: vec![],
+            cells: vec![Cells {
+                sheet: 0,
+                cells: vec![sum],
+            }],
+        });
+        let table = tables(&book).remove(0);
+        let cell = table.get(1, 1).unwrap();
+        assert_eq!((cell.shown.as_str(), cell.typed.as_str()), ("4.5", "=A1*2"));
+        assert_eq!(cell_change(&book, &table, (1, 1), "=A1*2"), None);
+        let set = |at, new: &str| match cell_change(&book, &table, at, new) {
+            Some(Edits::Workbook(mut all)) => match all.remove(0) {
+                SheetEdit::Set {
+                    cell,
+                    seen,
+                    content,
+                    ..
+                } => (cell, seen, content),
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        };
+        let (at, seen, content) = set((1, 1), "7");
+        assert_eq!(at, "B2");
+        assert_eq!(seen, CellContent::Formula("A1*2".into()));
+        assert_eq!(content, CellContent::Number(7.));
+        // One that was empty until now.
+        assert_eq!(set((8, 0), "x").1, CellContent::Empty);
+    }
+
+    #[test]
+    fn a_table_of_text_stays_text() {
+        let grid = Content::Grid(Grid {
+            rows: vec![vec!["=1+1".into(), "b".into()], vec!["c".into()]],
+        });
+        let table = tables(&grid).remove(0);
+        assert_eq!((table.columns, table.rows.len()), (2, 2));
+        assert_eq!(table.get(0, 0).unwrap().shown, "=1+1");
+        let edit = cell_change(&grid, &table, (0, 1), "x");
+        assert!(matches!(edit, Some(Edits::Grid(_))));
+        // There is no cell there, and the server would refuse to set one.
+        assert_eq!(cell_change(&grid, &table, (1, 1), "x"), None);
+    }
+
+    #[test]
+    fn what_is_typed_into_a_cell_means_what_it_looks_like() {
+        assert_eq!(meant("-1.5"), CellContent::Number(-1.5));
+        assert_eq!(meant("0"), CellContent::Number(0.));
+        for text in ["007", "+49 30 1234", "1e5", "nan", ".5", "1.2.3", "="] {
+            assert_eq!(meant(text), CellContent::Text(text.into()), "{text}");
+        }
+        assert_eq!(meant("true"), CellContent::Bool(true));
+        assert_eq!(
+            meant("=SUM(A1:A2)"),
+            CellContent::Formula("SUM(A1:A2)".into())
+        );
+        assert_eq!(meant(""), CellContent::Empty);
+    }
+
+    #[test]
+    fn steps_that_were_not_saved_are_put_into_the_text_again() {
+        let mut edits = vec![];
+        let mut text = "one".to_owned();
+        for new in ["one two", "öne two", "öne"] {
+            let Some(Edits::Text(step)) = text_change(&text, new) else {
+                unreachable!()
+            };
+            edits.extend(step);
+            text = new.to_owned();
+        }
+        let edits = Edits::Text(edits);
+        assert_eq!(with_steps("one", &edits).as_deref(), Some("öne"));
+        // Somebody else has changed it since.
+        assert_eq!(with_steps("two", &edits), None);
+    }
+
+    #[test]
+    fn a_change_is_as_small_as_it_can_be() {
+        assert_eq!(differ("same", "same"), None);
+        assert_eq!(differ("one two", "one new two"), Some((4..4, "new ")));
+        // Letters of several bytes are never cut.
+        assert_eq!(differ("aäb", "aöb"), Some((1..3, "ö")));
+        assert_eq!(differ("aa", "aaa"), Some((2..2, "a")));
+        assert_eq!(differ("abab", "ab"), Some((2..4, "")));
+        let Some(Edits::Word(edit)) = line_change(Spot::Paragraph(3), "äö x", "äö y") else {
+            unreachable!()
+        };
+        // Characters there, and bytes in a text file.
+        assert!(matches!(
+            edit[0],
+            WordEdit::Type {
+                start: 3,
+                end: 4,
+                ..
+            }
+        ));
+        let Some(Edits::Text(edit)) = text_change("äö x", "äö y") else {
+            unreachable!()
+        };
+        assert_eq!(
+            (edit[0].start, edit[0].end, edit[0].seen.as_str()),
+            (5, 6, "x")
+        );
+    }
+}
