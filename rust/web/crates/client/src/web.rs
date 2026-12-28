@@ -348,11 +348,16 @@ impl Live {
         self.0.epoch.get().filter(|_| self.link() == Link::Online)
     }
 
+    /// Milliseconds that never go back, for pauses.
+    pub fn clock(&self) -> u64 {
+        now()
+    }
+
     /// The server's time in Unix milliseconds, for what the server dates.
     pub fn server_time(&self) -> i64 {
         let now = now();
         let time = self.0.connection.borrow().server_time(now);
-        time.unwrap_or(now as i64)
+        time.unwrap_or_else(|| js_sys::Date::now() as i64)
     }
 
     /// Whether someone is at this page. Only a change is sent.
