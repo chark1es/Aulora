@@ -278,6 +278,18 @@ impl CallsView {
         all.extend(devices.into_iter().flatten());
         all.extend(switch.map(IntoElement::into_any_element));
         all.push(buttons.into_any_element());
+        let words = "More about sound and camera";
+        let tunes = self.tunes;
+        let more = self
+            .act("before.more", words, Kind::Quiet, cx, |this, _, cx| {
+                this.tunes = !this.tunes;
+                cx.notify();
+            })
+            .aria_expanded(tunes);
+        all.push(div().flex().child(more).into_any_element());
+        if tunes {
+            all.extend(self.tuning(cx));
+        }
         all
     }
 

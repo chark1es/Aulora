@@ -12,7 +12,7 @@ use aulora_calls::fixtures::{Room, call, hosts};
 use aulora_media::{
     audio::device::Broken,
     engine::TileKey,
-    settings::ShareResolution,
+    settings::{CameraResolution, ShareResolution, Suppression},
     synthetic::{ColourScreen, ToneAudio},
     transcriber::TranscriberState,
 };
@@ -525,6 +525,27 @@ fn someone_sees_themselves_before_the_call(cx: &mut TestAppContext) {
     stage.wait("the camera", cx, own);
     stage.choose("Back", cx);
     stage.wait("the camera's end", cx, move |stage, cx| !own(stage, cx));
+}
+
+#[gpui::test]
+fn someone_says_how_they_sound_and_look(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let settings = |stage: &Stage, cx: &mut TestAppContext| {
+        cx.update(|cx| stage.calling.read(cx).settings(cx).clone())
+    };
+    stage.sees("Join the call in voice", cx);
+    stage.choose("Join the call in voice", cx);
+    stage.choose("More about sound and camera", cx);
+    stage.choose("Enhanced", cx);
+    stage.choose("Echo cancellation", cx);
+    stage.choose("More: Noise gate, now 8 percent", cx);
+    stage.sees("Noise gate, now 10 percent", cx);
+    stage.choose("360p", cx);
+    let now = settings(&stage, cx);
+    assert_eq!(now.suppression(), Suppression::Enhanced);
+    assert!(!now.echo_cancellation && now.auto_gain_control);
+    assert_eq!(now.noise_gate_threshold, 0.1);
+    assert_eq!(now.video_resolution, CameraResolution::P360);
 }
 
 #[gpui::test]

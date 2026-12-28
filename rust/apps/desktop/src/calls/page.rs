@@ -52,6 +52,8 @@ pub struct CallsView {
     pub(super) unsent: Option<SharedString>,
     pub(super) picker: Option<Picker>,
     pub(super) meter: Option<Task<()>>,
+    /// The page before a call shows how someone sounds and looks, too.
+    pub(super) tunes: bool,
     beside: Option<Beside>,
     stage: Stage,
     /// Of the button for push-to-talk.
@@ -114,6 +116,7 @@ impl CallsView {
             unsent: None,
             picker: None,
             meter: None,
+            tunes: false,
             beside: None,
             stage: Stage::default(),
             talk: cx.focus_handle().tab_stop(true),
@@ -1022,15 +1025,9 @@ impl CallsView {
             (Some(picker), _) => Some(self.picker(picker, cx)),
             (None, Some(Beside::People)) => Some(self.everyone(view, account, cx)),
             (None, Some(Beside::Devices)) => {
-                let holds = self.calling.read(cx).settings(cx).push_to_talk;
-                let words = "Only be heard while you hold Space";
-                let hold = self.toggle("devices.talk", words, holds, cx, move |this, _, cx| {
-                    this.calling.update(cx, |calling, cx| {
-                        calling.set(|settings| settings.push_to_talk = !holds, cx);
-                    });
-                });
-                let panel = self.panel("Devices", cx).child(self.level(cx)).child(hold);
-                Some(panel.children(self.devices(view, cx)).into_any_element())
+                let panel = self.panel("Devices", cx).child(self.level(cx));
+                let panel = panel.children(self.devices(view, cx));
+                Some(panel.children(self.tuning(cx)).into_any_element())
             }
             (None, None) => None,
         };
