@@ -1,0 +1,173 @@
+# Files with a history
+
+Word, Excel, PowerPoint, PDF, pictures and text with every version they ever had, and the same files
+in Google Drive. The history is [`rust/files`](../../../files/README.md) and the sync
+[`rust/files/sync`](../../../files/sync/README.md). This module mounts both. The wire types and every
+address are in [`aulora_api::files`](../../../crates/api/src/files.rs).
+
+| File | What is in it |
+| --- | --- |
+| [`host.rs`](host.rs) | What the log asks the server: sessions, access, names, events |
+| [`rights.rs`](rights.rs) | Who may do what with a file |
+| [`act.rs`](act.rs) | Create, save, view, edit, restore, resolve, and downloads |
+| [`edit.rs`](edit.rs), [`engines`](engines/README.md) | What an editor is, and the document engines in their worker process |
+| [`change.rs`](change.rs) | Rename, move, share, delete and bring back |
+| [`list.rs`](list.rs), [`stream.rs`](stream.rs) | Queries and live news |
+| [`drive.rs`](drive.rs), [`grants.rs`](grants.rs) | Google Drive, and the connection to it |
+| [`keep.rs`](keep.rs) | Retention, purging and deleted accounts |
+| [`restore.rs`](restore.rs) | What a restore calls |
+
+## Who may use a file
+
+- The **owner** does everything.
+- **People it is shared with** read it, or read and edit it, wherever it is.
+- In a **channel**, whoever sees the channel reads it, whoever may send files there edits it, and
+  whoever manages messages there may also rename, move, share and delete it.
+
+Everybody has to be a member of the workspace. A timeout leaves reading. An archived channel takes no
+changes from it. A server's owner has no way into a private file.
+
+## Saving
+
+Content comes as an upload of [`attachments`](../attachments/README.md) for `Place::Own`. A `POST` then
+turns it into a version. These are routes and not commands, because they talk to the bucket, which no
+command may do while it holds its locks. The log applies each at most once for its `save` ID, for as
+long as the file exists. A save over an old version waits beside the file as a conflict until
+somebody decides.
+
+The log commits at `SERIALIZABLE`, whose snapshot is older than any wait for a lock. So every change of
+roles, members and channels moves the one row of `file_policy` on, by triggers, and every change of a
+file's own readers moves `file_details.generation` on. A save that was allowed before then starts
+again and is checked again.
+
+At most four changes and sixteen downloads hold a whole file in memory at once. Others wait up to 30
+seconds. A file has at most 100 MB, or less if the upload limit is lower. A download checks access
+again after every MiB.
+
+## Viewing and editing
+
+`New` makes an empty file. `View` says what a version holds, and `Edit` changes it and saves a new
+version. The words for both are in [`aulora_api::documents`](../../../crates/api/src/documents.rs) and
+the same for every client. How the engines run is in [their README](engines/README.md).
+
+**Views come in parts** of about 1 MiB of JSON, 64 MiB in all. The server keeps them for five minutes,
+128 MiB at most, so that the next part doesn't read the file again. Access is checked for every part.
+
+**An edit counts places in the version it names.** If that isn't the current one any more, the edit is
+made to both. In the old one it has to be right, or it is refused for its own sake. In the current one
+each place is looked up again, and it has to be the same thing: a paragraph with the same text, a slide
+that is where it was or unchanged, a cell in a sheet whose rows and columns haven't shifted. Then the
+result is a version over the current one, and `merged` says that somebody else's changes are in it.
+Anything less certain is `Moved`, with the current version and the reason. Nothing is saved then, and
+the client still has what was typed. It can show the current version and make the change again there, or
+send it with `beside`, which saves over the old version and leaves a conflict to decide, as a stale
+save does. A picture never fits another one.
+
+Edits of one file wait for each other in this process. What saves in between by another way, such as
+Drive or an upload, makes the edit a conflict, and neither is lost.
+
+**At most once.** `file_edits` keeps a keyed digest of what was asked under a save ID, and the log's
+receipt what came of it. A repeat gets the same answer, at any time and whatever is current by then. The
+same ID for something else is refused. A refused edit leaves its ID free.
+
+**Results of formulas** say with `differs` that LibreOffice may show something else, and with `unknown`
+that and why the result can't be told here. `staleCharts` says after an edit that charts or pivot
+tables still show the old numbers until Excel opens the file. An app has to say all three.
+
+A PDF's text and its places aren't in a view: a client draws the pages from the bytes, and selects with
+the library that draws them.
+
+## Seams for other packages
+
+**Connections** are joined. They implement [`Grants`](grants.rs) and call `use_grants` if the server has a
+client for Drive: `owns` says whether a
+connection to Drive is the caller's own, and `token` gives an access token, which is their
+`seams::drive_token`. The engine's grant refers to the connection's ID. Without this nothing can be
+linked, and everything else works. Their seams call
+
+| Theirs | Here |
+| --- | --- |
+| `drive_picked` | `files::picked(ctx, user, connection, files)`. Links that had stopped go on in a job. New files wait for `Link`. |
+| `drive_disconnecting` | `files::disconnecting(ctx, user, reviewed)`. The client gets the links to show from `files.driveAffected`. |
+| `drive_ended` | Nothing. This module's own `Cleanup` does it. |
+
+The same Google account under a new connection goes on with its old grant, so its files can too, each
+once it has been picked again.
+
+**Notifications** find what the sync has to tell somebody in `file_notices`, and hear of it as
+`file_notice` on `user:<id>`. A notice names versions and reasons, never content.
+
+**Operations.** `stored_objects_files` lists the objects that a backup needs. On a restored copy that is
+held, the Drive jobs don't run: the adapter doesn't use `state.outbound()`, so a client that reaches
+nobody wouldn't stop it. `turn` and `sync` in `drive.rs` ask `state.held()` first.
+
+## After a restore
+
+Restore calls [two functions](restore.rs) on the copy, before it takes the live database's place. They
+need the pool, the keys and the settings, and no running server.
+
+1. `files::mark_restored(pool)`, as soon as the tables are filled and migrated. Nothing can be saved or
+   collected from then on, and nothing goes to Drive.
+2. `files::verify_restore(pool, keys, settings, accepted)`, once the bucket's objects are back. It reads
+   every object that a version needs. If all are whole, it ends the uploads that were in flight, and
+   files are open again: `Checked::Open`.
+
+If some are missing or altered, it changes nothing and gives `Checked::Lost` with all of them: the
+object's key, its file, its versions, and whether one is the current version. A forced restore shows
+that list, and calls it again with the keys that the operator gives up. One loss that isn't among them
+keeps files closed. A key that turns out to be fine is not given up. The affected versions stay in the
+history as lost, and the file opens with that reason and without an address for its content. Anybody who
+may edit it can restore an older version or save a new one. This can't be undone, except by restoring
+again. A linked file whose lost version Drive doesn't have yet stops until it is saved again.
+
+An error means that the storage, the database or a key didn't answer, which says nothing about the
+files. Run it again.
+
+- A restore onto the same installation after a failed update needs neither, because nobody wrote since
+  the backup. Going back **later**, when people have written, needs both.
+- `mark_restored` says that this is a restored database, so never call it on a live one.
+- Both databases use one bucket, and what the restored one doesn't know counts as left over. So no object
+  may be deleted while the replaced database exists. `NoBackup::hold` is the place for that rule, and
+  every deletion here goes through it.
+
+## Google Drive
+
+Before a file is linked, a client shows the text of `files.driveTerms` in full: what is pinned in Drive
+for good, what can't be detected, and that a conflicted copy can stay visible for up to 90 minutes to
+somebody who lost access. The link carries the ID of that text, and an old one is refused.
+
+The engine's jobs run in the server's queue: `files.drive` once a minute, and `files.drive.now` after a
+save or a decision. The engine has claims and a journal of its own, so two turns at once do no harm.
+
+A file in a channel can only be linked, and its readers only be approved, by somebody who manages the
+workspace: everybody in the channel then writes to that Drive file in the name of the account's holder.
+When a file's readers change, the link stops until somebody approves the new ones.
+
+The adapter has HTTP connections of its own. An upload to Drive must never be sent twice by any layer,
+and the server's shared client can't promise that.
+
+`AULORA_DRIVE_ENDPOINT` names a stand-in for Google in tests. It works only for `http://127.0.0.1:`.
+
+## What goes away
+
+- `FILE_RETENTION_DAYS` removes the content of versions that were replaced longer ago than that, at
+  least 30 days. Without it every version stays. The history always keeps its entries.
+- A deleted file can be brought back for 30 days. Then its content, its name and the digests of its
+  edits go.
+- Bytes stay for seven days, and are deleted only under `NoBackup::hold`. See
+  [attachments](../attachments/README.md#what-goes-away).
+- With an account go its private files. One that others may edit becomes the first one's among them.
+  What is in a channel stays.
+
+## Decisions
+
+- **The engine's tables are the server's**, in migrations 1300 and 1301, with the prefixes `file_` and
+  `drive_`. Access is checked, the version written and the event sent in one transaction, foreign keys
+  hold between them, and the serving role, backups and the installer need no special case.
+- **Digests are keyed.** Nobody can confirm from a copy of the database that a file is a certain known
+  document. The key is version 0 in `file_keys`, sealed by the server's own key. It never changes,
+  because repeated saves are recognized by it. Visible are only a file's length, whether two versions
+  are alike, and the digest of each sealed object, which backups need.
+- **Names are sealed**, with the file's ID.
+- **Locks.** The save's receipt, the log's gate, the policy, the file's row, heads by ID, objects by
+  key, then streams by name.

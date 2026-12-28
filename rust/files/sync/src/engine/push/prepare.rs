@@ -6,7 +6,6 @@ use super::super::{
     access::lost,
     call::{context, point, request},
     drain::Log,
-    link::md5_hex,
     observe::About,
     worker::{Claim, Outcome},
 };
@@ -95,7 +94,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let link = &claim.link;
         let (base, base_version) = link.against();
         let operation = self.id();
-        let md5 = md5_hex(bytes);
+        let md5 = self.drive.of(bytes);
         let mut db = self.begin().await?;
         // Held for this operation until it commits, or its session's watch ends.
         let hold = aulora_files::Hold::PendingDelivery;

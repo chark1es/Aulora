@@ -21,11 +21,37 @@ pub(super) async fn claimed(db: &mut PgConnection) -> Result<bool> {
     )
 }
 
-pub(super) async fn load(db: &mut PgConnection) -> Result<Settings> {
+pub(crate) async fn load(db: &mut PgConnection) -> Result<Settings> {
     let value: Value = sqlx::query_scalar("SELECT settings FROM workspace")
         .fetch_one(db)
         .await?;
     Ok(serde_json::from_value(value)?)
+}
+
+/// What the workspace shows to people who haven't signed in.
+pub(crate) struct Front {
+    pub name: String,
+    pub description: String,
+    pub icon_seed: String,
+    pub signup: bool,
+    pub invite_only: bool,
+}
+
+/// For 1.x clients, which show it next to the request to update.
+pub(crate) async fn for_legacy(db: &mut PgConnection) -> Result<Front> {
+    let (name, description, icon_seed) = sqlx::query_as::<_, (String, String, String)>(
+        "SELECT name, description, icon_seed FROM workspace",
+    )
+    .fetch_one(&mut *db)
+    .await?;
+    let settings = load(db).await?;
+    Ok(Front {
+        name,
+        description,
+        icon_seed,
+        signup: settings.signup_enabled,
+        invite_only: settings.invite_only,
+    })
 }
 
 pub(super) async fn save(db: &mut PgConnection, settings: &Settings) -> Result<()> {
@@ -159,6 +185,10 @@ impl Handle for UpdateSettings {
         }
         save(ctx.db(), &next).await?;
         ctx.emit(WORKSPACE, "workspace", json!({}));
+        let calls = |s: &Settings| (s.voice_enabled, s.video_enabled, s.screen_share_enabled);
+        if calls(&next) != calls(&before) {
+            ctx.access_changed(None);
+        }
         let changed = changes(&serde_json::to_value(before)?, &serde_json::to_value(next)?);
         audit(ctx, "server.updateSettings", None, changed).await
     }

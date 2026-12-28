@@ -227,13 +227,13 @@ pub type Reply<T> = Result<T, DriveError>;
 /// removed only on a copy that Aulora made.
 ///
 /// ```compile_fail,E0599
-/// # use aulora_sync::{Call, Drive};
+/// # use aulora_drive_sync::{Call, Drive};
 /// async fn deletes<D: Drive>(drive: &D, call: &Call) {
 ///     let _ = drive.delete_revision(call, "file", "revision").await;
 /// }
 /// ```
 /// ```no_run
-/// # use aulora_sync::{Call, Drive};
+/// # use aulora_drive_sync::{Call, Drive};
 /// async fn reads<D: Drive>(drive: &D, call: &Call) {
 ///     let _ = drive.revision(call, "file", "revision").await;
 /// }

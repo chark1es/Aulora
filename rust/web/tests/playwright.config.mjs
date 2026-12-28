@@ -1,6 +1,7 @@
 import { defineConfig, devices } from "@playwright/test";
 
-// CLIENT is the build in dist/ and the checks for it: harness, demo or web.
+// CLIENT is the build in dist/ and the checks for it: harness or demo. The
+// released client runs with the real server: see real/.
 
 const desktop = { width: 1280, height: 800 };
 const projects = (name, use) => [
@@ -8,7 +9,8 @@ const projects = (name, use) => [
 ];
 export default defineConfig({
   testDir: ".",
-  testMatch: `${process.env.CLIENT}.spec.mjs`,
+  // speed.spec.mjs runs with builds that have names of their own.
+  testMatch: `${process.env.SPEC ?? process.env.CLIENT}.spec.mjs`,
   outputDir: `../results/files/${process.env.CLIENT}`,
   timeout: 60_000,
   expect: { timeout: 15_000 },

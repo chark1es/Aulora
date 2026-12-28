@@ -1,0 +1,29 @@
+[package]
+name = "aulora-web-identity"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+aulora-api.workspace = true
+aulora-web-client.workspace = true
+aulora-web-shell.workspace = true
+aulora-web-ui.workspace = true
+futures-channel = "0.3"
+js-sys.workspace = true
+leptos.workspace = true
+qrcodegen = "1.8"
+serde_json = "1"
+wasm-bindgen.workspace = true
+
+[target.'cfg(target_family = "wasm")'.dependencies.web-sys]
+workspace = true
+features = [
+    "Crypto",
+    "History",
+    "HtmlElement",
+    "Location",
+    "Navigator",
+    "Storage",
+    "Window",
+]

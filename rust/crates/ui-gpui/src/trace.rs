@@ -22,6 +22,9 @@ fn with_capture(f: impl FnOnce(&mut presentation::Presentation)) {
 
 pub struct Trace {
     pub calibration: bool,
+    long: bool,
+    /// The second [`Self::phrase`] last answered in.
+    asked: u64,
     warmed: bool,
     start: Instant,
     times: Rc<RefCell<Vec<f64>>>,
@@ -46,6 +49,8 @@ impl Trace {
         let calibration = Self::requested("--calibrate");
         (calibration || Self::requested("--trace")).then(|| Self {
             calibration,
+            long: Self::requested("--long-chat"),
+            asked: 0,
             warmed: false,
             start: Instant::now(),
             times: Default::default(),
@@ -100,11 +105,27 @@ impl Trace {
             );
         }
     }
+    /// Whether to trace 100,000 messages of mixed height instead of the 1,000
+    /// that the registered runs have.
+    pub fn long(&self) -> bool {
+        self.long
+    }
+    /// What to look for now. The long trace gives Find another phrase every
+    /// second, as someone who types does.
+    pub fn phrase(&mut self) -> Option<&'static str> {
+        const PHRASES: [&str; 4] = ["loop", "spare batteries", "theo", "nothing like it"];
+        let second = self.start.elapsed().as_secs();
+        if !self.long || !self.warmed || second == std::mem::replace(&mut self.asked, second) {
+            return None;
+        }
+        Some(PHRASES[second as usize % PHRASES.len()])
+    }
     fn animate(elapsed: f32, list: &ListState, workspace: &mut Workspace, width: f32) {
-        // 30 sweeps of the 1,000 rows, with a simultaneous 6 second split oscillation.
+        // 30 sweeps of all the rows, with a simultaneous 6 second split oscillation.
         let phase = 1. - ((elapsed % 10.) / 5. - 1.).abs();
+        let last = list.item_count().saturating_sub(1) as f32;
         list.scroll_to(ListOffset {
-            item_ix: ((1. - phase) * 999.) as usize,
+            item_ix: ((1. - phase) * last) as usize,
             offset_in_item: px(0.),
         });
         workspace.resize(
@@ -219,6 +240,8 @@ mod tests {
             shell.update(cx, |shell, cx| {
                 shell.trace = Some(Trace {
                     calibration: false,
+                    long: true,
+                    asked: u64::MAX,
                     warmed: true,
                     start: Instant::now(),
                     times: times.clone(),
@@ -230,6 +253,8 @@ mod tests {
             w.draw(cx).clear(cx);
         });
         assert!(!times.borrow().is_empty());
+        // The long trace looks for something as well.
+        view.update(|_, cx| assert_eq!(shell.read(cx).find_query(DESIGN), Some("loop")));
         view.update(|_, cx| shell.update(cx, |shell, _| shell.trace = None));
     }
 }

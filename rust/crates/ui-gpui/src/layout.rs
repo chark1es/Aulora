@@ -118,14 +118,9 @@ impl Shell {
             .stable(["left", "right", "pane.2", "pane.3"][id.0 as usize])
             .role(Role::Group)
             .aria_label(if self.workspace.focused() == id {
-                [
-                    "Left pane, focused",
-                    "Right pane, focused",
-                    "Pane 3, focused",
-                    "Pane 4, focused",
-                ][id.0 as usize]
+                SharedString::from(format!("{}, focused", self.pane_name(id)))
             } else {
-                ["Left pane", "Right pane", "Pane 3", "Pane 4"][id.0 as usize]
+                self.pane_name(id).into()
             })
             .w(d(width))
             .h_full()
@@ -139,7 +134,8 @@ impl Shell {
             .child(self.strip(leaf, width, w, cx))
             .child(self.tab_content(tab, width, w, cx))
             .when(cx.has_active_drag(), |x| {
-                x.child(self.drop_zone(id, true, cx))
+                x.child(self.merge_zone(id, cx))
+                    .child(self.drop_zone(id, true, cx))
                     .child(self.drop_zone(id, false, cx))
             })
     }
@@ -162,7 +158,7 @@ impl Shell {
             return col()
                 .flex_1()
                 .min_h_0()
-                .child(self.landmark(tab, route, screen.view()));
+                .child(self.landmark(tab, screen.view()));
         }
         match route {
             ROADMAP => return self.document(tab, w, cx),
@@ -201,12 +197,12 @@ impl Shell {
         self.preview(tab, cx)
     }
     /// Names a feature's view for readers, as the sample views name theirs.
-    fn landmark(&self, tab: Tab, route: Tab, view: AnyView) -> Control {
+    fn landmark(&self, tab: Tab, view: AnyView) -> Control {
         col()
             .id(("screen", tab.0 as usize))
             .stable(format!("screen.{}", tab.0))
             .role(Role::Group)
-            .aria_label(features::title_of(route))
+            .aria_label(self.tab_title(tab))
             .size_full()
             .child(view)
     }
@@ -239,7 +235,7 @@ impl Shell {
         col()
             .id("workspace")
             .size_full()
-            .when(self.popup.is_some() && self.menu().is_none(), |x| {
+            .when(self.covered() || w.has_active_prompt(), |x| {
                 // Keep the rendered background available for focus restoration,
                 // but remove it from platform reader navigation during a dialog.
                 x.stable("background")
@@ -260,8 +256,8 @@ impl Shell {
                 row()
                     .flex_1()
                     .min_h_0()
-                    .when(self.server_list, |x| x.child(self.servers(cx)))
-                    .child(self.rail(cx))
+                    .when(self.server_list, |x| x.child(self.servers(w, cx)))
+                    .child(self.rail(w, cx))
                     .child(body),
             )
             .child(self.connector(w))
@@ -318,6 +314,7 @@ impl Shell {
         if std::mem::take(&mut self.refocus) {
             w.focus(&self.target(self.workspace.current().active(), cx), cx);
         }
+        dialog::hold_focus(w, cx);
         self.dismiss_abandoned_menu(w, cx);
         self.refresh_lookup(w, cx);
         self.expect_message_button();
@@ -368,6 +365,9 @@ impl Render for Shell {
             && self.pane_width(p, w) >= t::DIRECTORY_WIDTH + t::CONVERSATION_MIN
         {
             self.directory_overlay = None;
+        }
+        if let Some(phrase) = self.trace.as_mut().and_then(trace::Trace::phrase) {
+            self.open_find(Some(phrase.into()), w, cx);
         }
         let marker = self.begin_frame(w, cx);
         let body = self.workspace_body(width, w, cx);

@@ -16,7 +16,8 @@ const SHEETS: [&str; 2] = ["xl/worksheets/sheet1.xml", "xl/worksheets/sheet2.xml
 
 /// `Costs!B7` and `Summary!B2` of a workbook, with the latter's stored result.
 fn read(bytes: &[u8]) -> (CellContent, CellContent, Option<CellContent>) {
-    let document = Document::open(Format::Xlsx, bytes, Limits::default()).unwrap();
+    let document =
+        Document::open(aulora_documents::Format::Xlsx, bytes, Limits::default()).unwrap();
     let Outline::Sheets(sheets) = document.outline().unwrap() else {
         panic!("not a workbook");
     };
@@ -50,7 +51,8 @@ async fn round(env: &Env, mira: &Actor, number: usize) {
         seen: CellContent::Number(10.0),
         content: CellContent::Number(12.0),
     });
-    let document = Document::open(Format::Xlsx, &opened, Limits::default()).unwrap();
+    let document =
+        Document::open(aulora_documents::Format::Xlsx, &opened, Limits::default()).unwrap();
     let done = document.apply(&[edit]).unwrap();
     let command = over(mira, &file, "edit", created.revision);
     let saved = env.files.save(mira, command, &done.bytes).await.unwrap();
@@ -100,8 +102,8 @@ async fn ten_saves_of_the_budget_each_make_one_new_head() {
         round(&env, &mira, number).await;
     }
     let heads = env.count("SELECT count(*) FROM file_heads").await;
-    let revisions = env.count("SELECT count(*) FROM revisions").await;
-    let conflicts = env.count("SELECT count(*) FROM conflicts").await;
+    let revisions = env.count("SELECT count(*) FROM file_revisions").await;
+    let conflicts = env.count("SELECT count(*) FROM file_conflicts").await;
     assert_eq!((heads, revisions, conflicts), (10, 20, 0));
     env.consistent().await;
     env.drop_database().await;

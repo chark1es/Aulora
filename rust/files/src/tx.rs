@@ -53,7 +53,7 @@ pub(crate) async fn snapshot(pool: &PgPool) -> Result<Transaction<'static, Postg
 /// Share the gate for the rest of the transaction, so that a restore waits for
 /// this writer.
 pub async fn gate(db: &mut PgConnection) -> Result<(), Error> {
-    let open = sqlx::query_scalar::<_, bool>("SELECT writes_open FROM gate FOR SHARE")
+    let open = sqlx::query_scalar::<_, bool>("SELECT writes_open FROM file_gate FOR SHARE")
         .fetch_one(db)
         .await?;
     if open { Ok(()) } else { Err(Error::Closed) }

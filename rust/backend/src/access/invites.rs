@@ -2,7 +2,9 @@
 use super::{
     Permission, Scope,
     account::{admit, normal_email},
-    audit, change, manage, maybe, settings,
+    audit, change,
+    codes::{CodeKey, digest},
+    manage, maybe, settings,
     store::{self, look},
     views,
 };
@@ -20,7 +22,6 @@ use aulora_api::{
     },
 };
 use serde_json::json;
-use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
 use std::collections::HashMap;
 
@@ -30,10 +31,6 @@ const MAX_NOTE: usize = 80;
 /// Invites of one person that still work.
 const MAX_PENDING: i64 = 50;
 const MAX_ALLOWLIST: i64 = 1000;
-
-fn hash(code: &str) -> Vec<u8> {
-    Sha256::digest(normalize_code(code).as_bytes()).to_vec()
-}
 
 fn is_email(value: &str) -> bool {
     let Some((local, domain)) = value.split_once('@') else {
@@ -132,12 +129,17 @@ impl Stored {
 
 /// The invite that a typed code stands for. A code may have had older invites,
 /// so one that works wins, and otherwise the newest gives the reason.
-async fn find(db: &mut PgConnection, code: &str, now: i64) -> Result<Option<Stored>> {
+async fn find(
+    key: &CodeKey,
+    db: &mut PgConnection,
+    code: &str,
+    now: i64,
+) -> Result<Option<Stored>> {
     let rows: Vec<Stored> = sqlx::query_as::<_, StoredRow>(
         "SELECT id, max_uses, uses, expires_at, revoked_at, email FROM invites
-         WHERE code_hash = $1 ORDER BY created_at DESC, id DESC",
+         WHERE code_mac = $1 ORDER BY created_at DESC, id DESC",
     )
-    .bind(hash(code))
+    .bind(key.mac(&digest(code)))
     .fetch_all(db)
     .await?
     .into_iter()
@@ -156,6 +158,20 @@ async fn find(db: &mut PgConnection, code: &str, now: i64) -> Result<Option<Stor
         .iter()
         .find(|row| row.status(now) == InviteStatus::Active);
     Ok(active.or(rows.first()).cloned())
+}
+
+/// [`find`] for someone who isn't making an invite. Without a secret there has
+/// never been one.
+async fn look_up(
+    state: &State,
+    db: &mut PgConnection,
+    code: &str,
+    now: i64,
+) -> Result<Option<Stored>> {
+    match CodeKey::load(state.keys(), &mut *db).await? {
+        Some(key) => find(&key, db, code, now).await,
+        None => Ok(None),
+    }
 }
 
 /// Counts a guess, also when it is refused. On a connection of its own, because
@@ -232,7 +248,9 @@ impl Handle for CreateInvite {
                 "You have too many open invites. Revoke some first.",
             ));
         }
-        let same = find(ctx.db(), code, now).await?;
+        let state = ctx.state.clone();
+        let key = CodeKey::load_or_make(state.keys(), ctx.db()).await?;
+        let same = find(&key, ctx.db(), code, now).await?;
         if same.is_some_and(|invite| invite.status(now) == InviteStatus::Active) {
             return Err(Error::conflict("That code is already in use."));
         }
@@ -245,12 +263,12 @@ impl Handle for CreateInvite {
         let hint = &shown[shown.len() - if shown.len() < 12 { 2 } else { 4 }..];
         let id = ctx.new_id();
         sqlx::query(
-            "INSERT INTO invites (id, kind, code_hash, hint, created_by, created_at, max_uses,
+            "INSERT INTO invites (id, kind, code_mac, hint, created_by, created_at, max_uses,
                 expires_at, email, note) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
         )
         .bind(id.as_str())
         .bind(kind)
-        .bind(hash(code))
+        .bind(key.mac(&digest(code)))
         .bind(hint)
         .bind(user.as_str())
         .bind(now)
@@ -329,7 +347,8 @@ impl Handle for RedeemInvite {
         // Alone from here on, so the last use can't be taken twice and a ban
         // can't slip in between.
         change(ctx.db()).await?;
-        let invite = find(ctx.db(), &self.code, now)
+        let state = ctx.state.clone();
+        let invite = look_up(&state, ctx.db(), &self.code, now)
             .await?
             .ok_or_else(|| Error::new(Code::NotFound, "There's no invite with that code."))?;
         let status = invite.status(now);
@@ -603,7 +622,8 @@ impl Answer for InspectInvite {
     async fn run(self, view: &mut View) -> Result<InvitePreview> {
         let (user, now) = (view.caller.user.clone(), view.now);
         guess(&view.state, "inspect", &user, now).await?;
-        let invite = find(view.db(), &self.code, now).await?;
+        let state = view.state.clone();
+        let invite = look_up(&state, view.db(), &self.code, now).await?;
         Ok(InvitePreview {
             workspace: workspace_name(view.db()).await?,
             status: invite.as_ref().map(|invite| invite.status(now)),

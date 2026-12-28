@@ -26,7 +26,9 @@ pub struct Reply {
     pub body: String,
 }
 
-/// Same-origin `GET` that follows no redirect. `None` when nothing answered.
+/// `GET` of a path on one server, which a page came from or someone typed as an
+/// [`Origin`](crate::Origin). It must follow no redirect: that would lead a
+/// password to a server that nobody named. `None` when nothing answered.
 #[allow(async_fn_in_trait)]
 pub trait Fetch {
     async fn get(&self, path: &str) -> Option<Reply>;
@@ -41,19 +43,37 @@ struct Legacy {
     convex_url: String,
 }
 
-/// Major, minor and patch. A prerelease counts as its release, so that a
-/// release candidate can use a server that asks for the release.
+/// Major, minor and patch of a [semantic version](https://semver.org). A
+/// prerelease counts as its release, so that a release candidate can use a
+/// server that asks for the release.
 fn version(text: &str) -> Option<[u32; 3]> {
-    let core = text.split(['-', '+']).next()?;
-    let mut parts = core.split('.');
-    let mut next = || {
-        let part = parts.next()?;
-        part.bytes()
-            .all(|b| b.is_ascii_digit())
-            .then(|| part.parse().ok())?
+    let (text, build) = split(text, '+');
+    let (core, before) = split(text, '-');
+    let named = |part: &str| {
+        !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
     };
-    let version = [next()?, next()?, next()?];
-    next().is_none().then_some(version)
+    if ![before, build]
+        .into_iter()
+        .flatten()
+        .all(|labels| labels.split('.').all(named))
+    {
+        return None;
+    }
+    let numbers: Option<Vec<u32>> = core.split('.').map(number).collect();
+    numbers?.try_into().ok()
+}
+
+fn split(text: &str, mark: char) -> (&str, Option<&str>) {
+    match text.split_once(mark) {
+        Some((front, rest)) => (front, Some(rest)),
+        None => (text, None),
+    }
+}
+
+/// One spelling for each number, and no sign.
+fn number(text: &str) -> Option<u32> {
+    let number: u32 = text.parse().ok()?;
+    (number.to_string() == text).then_some(number)
 }
 
 pub async fn check(fetch: &impl Fetch, client: &str) -> Gate {
@@ -185,7 +205,13 @@ mod tests {
 
     #[test]
     fn opens_for_a_supported_client() {
-        for client in ["2.0.0", "2.0.0-rc.1", "2.10.0"] {
+        for client in [
+            "2.0.0",
+            "2.0.0-rc.1",
+            "2.0.0-rc-1+build.7",
+            "2.0.0+5-x",
+            "2.10.0",
+        ] {
             assert!(matches!(run(&modern("2.0.0"), client), Gate::Open(_)));
         }
     }
@@ -227,9 +253,35 @@ mod tests {
     fn an_old_client_must_update_and_a_bad_minimum_opens_nothing() {
         let minimum = "2.1.0".to_owned();
         assert_eq!(run(&modern("2.1.0"), "2.0.9"), Gate::OldClient { minimum });
-        for bad in ["", "2", "2.x.0", "2.0.0.0"] {
+        for bad in [
+            "",
+            "2",
+            "2.0",
+            "2.x.0",
+            "2.0.0.0",
+            "2.0.0.",
+            "2.0.0.invalid",
+            ".2.0.0",
+            "2..0",
+            "2.0.+1",
+            "02.0.0",
+            "2.0.0-",
+            "2.0.0-rc..1",
+            "2.0.0-rc 1",
+            "2.0.0+",
+            " 2.0.0",
+            "v2.0.0",
+            "99999999999.0.0",
+        ] {
             assert_eq!(run(&modern(bad), "2.0.0"), Gate::Unknown, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_redirect_is_not_a_server() {
+        let mut server = modern("2.0.0");
+        server.pages[0].1 = 301;
+        assert_eq!(run(&server, "2.0.0"), Gate::Unknown);
     }
 
     #[test]

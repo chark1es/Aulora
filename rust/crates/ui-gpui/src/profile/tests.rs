@@ -56,6 +56,51 @@ fn the_frame_shows_whatever_the_profile_says() {
     }
 }
 
+/// Quitting asks about unsent messages, and these are in no conversation any
+/// more.
+#[test]
+fn nothing_written_in_a_sample_outlives_it() {
+    let (mut v, s) = shell();
+    v.update(|_, cx| s.update(cx, |s, cx| s.join_desktop(None, cx)));
+    for (server, text) in [(0, "On the first"), (1, "On the second")] {
+        v.update(|w, cx| {
+            s.update(cx, |s, cx| {
+                s.switch_server(server, w, cx);
+                s.visit(GENERAL, false, false, false, w, cx);
+            })
+        });
+        // A new field reports its changes from the next update on.
+        v.run_until_parked();
+        v.update(|_, cx| {
+            s.update(cx, |s, cx| {
+                let tab = s.workspace.current().active();
+                s.set_reply(tab, Some("A quote".into()), cx);
+                let field = s.editor(tab).clone();
+                field.update(cx, |f, cx| f.restore(text.into(), cx));
+            })
+        });
+        v.run_until_parked();
+    }
+    let go_live = |v: &mut VisualTestContext, server: usize| {
+        v.update(|_, cx| {
+            s.update(cx, |s, cx| {
+                let mut profile = s.profile.read(cx).clone();
+                profile.servers[server].live = true;
+                s.set_profile(profile, cx).unwrap();
+            })
+        });
+        v.run_until_parked();
+        v.update(|_, cx| {
+            let s = s.read(cx);
+            assert!(s.views.drafts.keys().all(|(on, _)| *on != server));
+            assert!(s.views.replies.keys().all(|(on, _)| *on != server));
+            s.unsent()
+        })
+    };
+    assert!(go_live(&mut v, 0), "the other server still has one");
+    assert!(!go_live(&mut v, 1));
+}
+
 #[test]
 fn a_live_server_never_shows_sample_screens() {
     let (mut v, s) = shell();
@@ -86,9 +131,21 @@ fn a_live_server_never_shows_sample_screens() {
             assert!(!page.contains(sample), "{sample} with feature {key}");
         }
     }
+    // A link can name the sample conversation, which has no timeline here.
+    let link = "aulora://open/srv-5/chat/channel/design-review";
+    v.update(|w, cx| {
+        s.update(cx, |s, cx| {
+            s.follow_link(&link.parse().unwrap(), w, cx).unwrap();
+            let tab = s.workspace.current().active();
+            assert_eq!(s.views.routes[&tab], DESIGN);
+            assert!(s.views.screens.contains_key(&tab));
+        })
+    });
+    v.run_until_parked();
     // Its tabs return after a restart, under the server's own ID.
     let saved = v.update(|_, cx| s.read(cx).snapshot(cx).unwrap());
     assert!(saved.starts_with("v1 srv-5 "), "{saved}");
+    assert!(saved.contains(" 0:false:::"), "{saved}");
 }
 
 #[test]
@@ -114,6 +171,93 @@ fn a_profile_that_would_mix_up_servers_is_refused() {
     assert_eq!(set(&mut v, &|all| all.swap(0, 1)), Err(BadProfile::Order));
     assert_eq!(set(&mut v, &|all| drop(all.pop())), Err(BadProfile::Order));
     assert_eq!(set(&mut v, &|all| all.push(live("x", "X"))), Ok(()));
+}
+
+/// A window that opens later starts with the sample's four servers.
+#[test]
+fn a_new_window_has_room_for_every_server_of_the_account() {
+    let (mut v, first) = shell();
+    v.update(|_, cx| {
+        first.update(cx, |s, cx| {
+            let mut profile = Profile::default();
+            profile.servers.push(live("srv-5", "Harbor Works"));
+            profile.servers.push(live("srv-6", "Quiet Pines"));
+            s.join_desktop(None, cx);
+            s.set_profile(profile, cx).unwrap();
+        })
+    });
+    let window = v.cx.open_window(size(px(1440.), px(900.)), Shell::new);
+    window
+        .update(&mut v.cx, |s, w, cx| {
+            s.join_desktop(Some(&first), cx);
+            for server in [5, 4, 5] {
+                s.switch_server(server, w, cx);
+                // Both look up what is kept for each server.
+                s.visit(DESIGN, false, true, false, w, cx);
+                let tab = s.workspace.current().active();
+                s.command(Command::Close(tab), w, cx);
+                s.reopen_tab(w, cx);
+                assert_eq!(s.design_len(), s.messages.len());
+            }
+        })
+        .unwrap();
+}
+
+/// Every tab that is open somewhere has a view, and one of that server.
+fn check_trees(s: &Shell) {
+    let mut seen = std::collections::HashSet::new();
+    for (server, workspace, ..) in s.trees() {
+        for tab in workspace.root().leaves().iter().flat_map(|it| it.tabs()) {
+            assert!(seen.insert(*tab), "{tab:?} is on two servers");
+            assert!(s.views.tabs.contains_key(tab) && s.views.routes.contains_key(tab));
+            if let Some(editor) = s.views.editors.get(tab) {
+                assert_eq!(editor.draft.0, server, "{tab:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn another_server_going_live_leaves_the_one_on_screen_alone() {
+    let (mut v, s) = shell();
+    v.update(|w, cx| {
+        s.update(cx, |s, cx| {
+            s.switch_server(1, w, cx);
+            s.visit(GENERAL, false, true, false, w, cx);
+            s.switch_server(0, w, cx);
+            check_trees(s);
+        })
+    });
+    let shown = |v: &mut VisualTestContext| {
+        v.update(|_, cx| {
+            let s = s.read(cx);
+            assert_eq!(s.server, 0);
+            check_trees(s);
+            s.workspace.snapshot(|tab| tab.0.to_string()).unwrap()
+        })
+    };
+    let before = shown(&mut v);
+    v.update(|_, cx| {
+        s.update(cx, |s, cx| {
+            let mut profile = Profile::default();
+            profile.servers[1].live = true;
+            s.set_profile(profile, cx).unwrap();
+        })
+    });
+    v.run_until_parked();
+    assert_eq!(shown(&mut v), before);
+    // There and back, both with tabs that can be drawn.
+    for server in [1, 0] {
+        v.update(|w, cx| s.update(cx, |s, cx| s.switch_server(server, w, cx)));
+        v.run_until_parked();
+        v.update(|_, cx| {
+            let s = s.read(cx);
+            check_trees(s);
+            let tab = s.workspace.current().active();
+            assert_eq!(s.views.screens.contains_key(&tab), server == 1);
+        });
+    }
+    assert_eq!(shown(&mut v), before);
 }
 
 #[test]
@@ -154,4 +298,64 @@ fn a_server_that_goes_live_loses_its_sample_tabs() {
     v.update(|w, cx| s.update(cx, |s, cx| assert!(s.restore_layout(&saved, w, cx))));
     v.run_until_parked();
     check(&mut v, &s);
+}
+
+#[test]
+fn the_account_looks_as_present_as_it_says() {
+    let (mut v, s) = shell();
+    for (place, presence) in [
+        Presence::Online,
+        Presence::Away,
+        Presence::DoNotDisturb,
+        Presence::Offline,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let ink = v.update(|w, cx| {
+            let ink = s.update(cx, |s, cx| {
+                s.dismiss(w, cx);
+                let mut profile = Profile::default();
+                profile.account.presence = presence;
+                s.set_profile(profile, cx).unwrap();
+                // The directory has dots of its own.
+                s.visit(BOARD, false, false, false, w, cx);
+                let colors = s.colors();
+                match presence {
+                    Presence::Online => colors.success,
+                    Presence::Away => colors.away,
+                    Presence::DoNotDisturb => colors.danger,
+                    Presence::Offline => colors.surface_1,
+                }
+            });
+            Background::from(c(ink))
+        });
+        v.run_until_parked();
+        assert!(label(&mut v, "account").contains(presence.name()));
+        let account = v.debug_bounds("account").unwrap();
+        let quads = v.update(|w, cx| {
+            w.draw(cx).clear(cx);
+            w.painted_quads()
+        });
+        let scale = v.update(|w, _| w.scale_factor());
+        let inside = |bounds: Bounds<ScaledPixels>| {
+            let (at, size) = (bounds.origin, bounds.size);
+            let x = at.x.as_f32() + size.width.as_f32() / 2.;
+            let y = at.y.as_f32() + size.height.as_f32() / 2.;
+            account.contains(&point(px(x / scale), px(y / scale)))
+        };
+        let dot = quads
+            .iter()
+            .any(|quad| inside(quad.bounds) && quad.background == ink);
+        assert!(dot, "{presence:?}");
+        v.update(|w, cx| s.update(cx, |s, cx| s.open_menu(Menu::Account, None, w, cx)));
+        v.run_until_parked();
+        let page = tree(&mut v);
+        let nodes = crate::tests::manifest::controls(&page);
+        for item in 1..=4 {
+            let on = if item == place + 1 { "True" } else { "False" };
+            let id = format!("menu.{item}");
+            assert_eq!(nodes[id.as_str()]["toggled"], on, "{presence:?} {item}");
+        }
+    }
 }

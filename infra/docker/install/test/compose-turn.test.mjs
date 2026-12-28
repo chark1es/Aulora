@@ -54,6 +54,10 @@ for (const file of ["docker-compose.yml", "docker-compose.coolify.yml"]) {
     assert.equal(exceptions?.length, 1);
     assert.ok(exceptions[0].startsWith("--allowed-peer-ip=$$(hostname -i "));
     assert.match(block, /^ {6}REAL_EXTERNAL_IP: \$\{TURN_EXTERNAL_IP:-\}$/m);
+    // The image runs its arguments through a shell, so no setting may be part of one.
+    const command = block.slice(block.indexOf("    command:"), block.indexOf("    ports:"));
+    assert.ok(command.includes(`'--realm="$$TURN_REALM"'`));
+    assert.doesNotMatch(command, /(?<!\$)\$\{/);
   });
 }
 

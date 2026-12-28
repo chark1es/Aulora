@@ -118,7 +118,8 @@ To rotate, configure the new version, keep the old one in `AULORA_RETIRED_KEYS`,
 
 Any failure leaves the old version active. Call `rotate` again to continue. Rotating back to a retired
 version undoes it. If several server processes run, restart all of them with the new configuration
-first, and call `Keyring::refresh` when one meets an `UnknownVersion`.
+first, and call `Keyring::refresh` when one meets an `UnknownVersion`. `Keyring::retry` asks again for
+versions whose manager was away, and for nothing else.
 
 A new version of an unchanged local key gives new data keys but no protection if that key leaked.
 

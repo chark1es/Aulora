@@ -5,7 +5,7 @@ use super::{
     Effect, Fake, Kind, Lie, Sender,
     state::{Pending, Session, Writer, md5_hex},
 };
-use aulora_sync::{Call, Chunk, CompletedFile, DriveError, Reply, SessionUri, UploadReply};
+use aulora_drive_sync::{Call, Chunk, CompletedFile, DriveError, Reply, SessionUri, UploadReply};
 
 /// Fact O: a week without use.
 const TTL: i64 = 7 * 24 * 60 * 60_000;

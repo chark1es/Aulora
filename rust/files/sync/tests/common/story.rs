@@ -1,8 +1,8 @@
 //! What step 4 made of a story, as its cases ask for it.
 
 use super::{World, pdf};
+use aulora_drive_sync::Capture;
 use aulora_files::{Choice, Resolve};
-use aulora_sync::Capture;
 
 impl World {
     /// Another user's revision, by its content.

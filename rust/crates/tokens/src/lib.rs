@@ -331,6 +331,8 @@ mod tests {
                 ("toast border", p.control, p.surface_3),
                 ("online on cutout", p.success, p.surface_1),
                 ("away on cutout", p.away, p.surface_1),
+                ("do not disturb on cutout", p.danger, p.surface_1),
+                ("offline on cutout", p.text_muted, p.surface_1),
                 ("call glyph on call", p.secondary, p.call),
                 ("call glyph on surface 1", p.secondary, p.surface_1),
                 ("thread on chat", p.thread, p.chat),
