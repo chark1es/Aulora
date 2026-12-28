@@ -399,6 +399,7 @@ impl Shell {
         let phrase = (row.matches != 0).then(|| self.lookup.query.clone());
         if let Destination::Found(page) = target {
             let server = self.server_info(cx).id.clone();
+            let _lent = self.lend(page, "Feature::search", cx);
             features::search(page, &server, self.lookup.query.trim(), cx);
         }
         self.visit(route, false, false, false, w, cx);
