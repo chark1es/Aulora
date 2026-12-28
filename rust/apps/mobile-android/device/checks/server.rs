@@ -357,7 +357,7 @@ pub fn reacts(phone: &Phone) -> Outcome {
 /// From Android's own app for files to the server and back. What comes back is what everyone
 /// else gets.
 pub fn sends_a_photo(phone: &Phone) -> Outcome {
-    phone.shell(&format!("rm -f {SAVED}"))?;
+    unsave(phone, PHOTO)?;
 
     is_listed(phone)?;
     signed_in(phone)?;
@@ -439,6 +439,18 @@ pub fn sends_from_the_keyboard(phone: &Phone) -> Outcome {
     saves_clean(phone, NAME)
 }
 
+/// Takes a file out of Downloads again. Before Android 11 the system keeps its entry, and would
+/// still offer it for picking.
+pub(super) fn unsave(phone: &Phone, name: &str) -> Outcome {
+    phone.shell(&format!("rm -f /sdcard/Download/{name}"))?;
+    phone
+        .shell(&format!(
+            "content delete --uri content://media/external/file \
+             --where _data='/storage/emulated/0/Download/{name}'"
+        ))
+        .map(drop)
+}
+
 /// Saves the photo that is open. What others get says nothing of its place.
 pub(super) fn saves_clean(phone: &Phone, name: &str) -> Outcome {
     let saved_as = format!("/sdcard/Download/{name}");
@@ -452,7 +464,7 @@ pub(super) fn saves_clean(phone: &Phone, name: &str) -> Outcome {
         original.len()
     );
     // The one that was picked can lie there. What is there afterwards has to be the app's.
-    phone.shell(&format!("rm -f {saved_as}"))?;
+    unsave(phone, name)?;
     press_button(phone, "Save")?;
     phone.find("Saved in Downloads.")?;
     let saved = phone.shell_bytes(&format!("cat {saved_as}"))?;
@@ -468,6 +480,9 @@ pub(super) fn saves_clean(phone: &Phone, name: &str) -> Outcome {
             String::from_utf8_lossy(word)
         );
     }
+    // It has the name of the original, and the next check could pick it instead. There would be
+    // nothing to ask about it.
+    unsave(phone, name)?;
     phone.note(&format!(
         "the photo had {} bytes, and {} without its place",
         original.len(),

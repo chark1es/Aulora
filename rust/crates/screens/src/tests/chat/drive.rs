@@ -840,6 +840,35 @@ fn others_see_a_picture_only_after_an_answer() {
 }
 
 #[test]
+fn nothing_goes_to_others_before_a_picture_was_looked_at() {
+    let mut phone = Phone::new();
+    phone.copying();
+    let mut lake = file("lake.jpg", "jpeg", "mira");
+    lake["place"] = json!({"kind": "channel", "id": "general"});
+    phone.about(&lake);
+    // A new file in a channel, and the next version of one that is there.
+    for (before, goes) in [general(), Goes::Version(id("lake"), 4)].iter().enumerate() {
+        let file = phone.hand_over(goes, "hut.jpg").unwrap();
+        assert!(matches!(phone.copying()[..], [Copying::Look { .. }]));
+        // Reading it takes long.
+        for _ in 0..5 {
+            phone.pass(2_000);
+        }
+        assert_eq!(phone.started().len(), before);
+        assert_ne!(phone.title(), "Before others can see it");
+        // And then it can't be read.
+        phone.looked(file, Finding::Unsure);
+        assert_eq!(phone.title(), "Before others can see it");
+        phone.pass(100);
+        assert_eq!(phone.started().len(), before);
+        // Only the answer lets it go.
+        let buttons = view(&mut phone.client).shape.buttons;
+        phone.act(&buttons[0].action);
+        assert_eq!(phone.started().len(), before + 1);
+    }
+}
+
+#[test]
 fn whoever_goes_back_from_the_question_adds_nothing() {
     let mut phone = Phone::new();
     phone.copying();

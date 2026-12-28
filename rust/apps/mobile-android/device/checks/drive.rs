@@ -8,7 +8,7 @@ use super::{
     ensure,
     server::{
         CHANNEL, PHOTO, field, is_listed, network, open, pick, press_button, press_row,
-        saves_clean, signed_in,
+        saves_clean, signed_in, unsave,
     },
 };
 use crate::phone::{
@@ -78,6 +78,8 @@ pub fn adds_a_photo(phone: &Phone) -> Outcome {
     const QUESTION: &str = "Before others can see it";
     const CLEAN: &str = "Add without the place";
     const NOTHING: &str = "Add nothing";
+    // Only the one with a place may be there to pick.
+    unsave(phone, PHOTO)?;
     is_listed(phone)?;
     signed_in(phone)?;
     phone.press("Drive")?;
@@ -94,7 +96,19 @@ pub fn adds_a_photo(phone: &Phone) -> Outcome {
 
     phone.press("Add")?;
     pick(phone, "Add")?;
-    phone.find(QUESTION)?;
+    phone.until("question before others see the photo", 15, || {
+        let nodes = phone.app()?;
+        if let Some(node) = nodes.iter().find(|node| node.label().starts_with(&row)) {
+            // Its size says which one it is.
+            return Err(format!(
+                "“{}” is there, and nobody was asked. Either it left with its place, or a copy \
+                 without one was picked",
+                node.label()
+            ));
+        }
+        let asks = nodes.iter().any(|node| node.label() == QUESTION);
+        Ok(asks.then_some(()))
+    })?;
     audit(phone, "a question", &[(CLEAN, BUTTON), (NOTHING, BUTTON)])?;
     phone.picture("drive-question")?;
     phone.press("Back")?;
