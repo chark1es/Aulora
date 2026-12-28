@@ -18,9 +18,9 @@ use aulora_api::{
     github::{Kind, Repository},
 };
 use aulora_client_connections::github::parts;
-use aulora_web_client::Name;
+use aulora_web_client::{Name, Section};
 use aulora_web_connections::links;
-use aulora_web_shell::{Feature, Part, Place, Route, Section, Shell, View, piece};
+use aulora_web_shell::{Feature, Part, Place, Route, Shell, View, piece};
 use aulora_web_workspace::{for_members, workspace};
 use leptos::prelude::*;
 
