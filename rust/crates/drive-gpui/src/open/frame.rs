@@ -12,6 +12,7 @@ use gpui::{
 };
 
 use super::*;
+use crate::model::let_go;
 
 const HOW: &str = "Drag over the part to keep. Or use the arrow keys to move the frame, and Shift with them to change \
                    its size.";
@@ -34,6 +35,12 @@ pub(super) struct Frame {
 }
 
 impl Frame {
+    /// What was drawn only for this. A picture that isn't turned is that of the file.
+    fn own(&mut self) -> Option<Picture> {
+        let (turns, drawn) = self.drawn.take()?;
+        (turns != 0).then_some(Picture::Here(drawn))
+    }
+
     pub(super) fn is_changed(&self) -> bool {
         self.framing.edits().is_some()
     }
@@ -154,11 +161,17 @@ impl FileView {
         cx.spawn(async move |this, cx| {
             let made = made.await;
             let _ = this.update(cx, |this, cx| {
-                if let Some(frame) = &mut this.frame
-                    && frame.framing.turns() == turns
-                {
-                    frame.drawn = made.map(|made| (turns, made));
+                let made = made.map(|made| (turns, made));
+                let mut gone = None;
+                match &mut this.frame {
+                    Some(frame) if frame.framing.turns() == turns => {
+                        gone = frame.own();
+                        frame.drawn = made;
+                    }
+                    // Nothing has drawn it yet, so nothing keeps it.
+                    _ => {}
                 }
+                let_go(gone, cx);
                 cx.notify();
             });
         })
@@ -178,12 +191,13 @@ impl FileView {
     /// One version of everything. If somebody else has saved meanwhile, the server says so, and
     /// this person decides.
     fn save_frame(&mut self, cx: &mut Context<Self>) {
-        let Some(frame) = self.frame.take() else {
+        let Some(mut frame) = self.frame.take() else {
             return;
         };
         self.next = Some(self.focus.clone());
         cx.notify();
         let Some(edits) = frame.framing.edits() else {
+            let_go(frame.own(), cx);
             self.said = Some(("The picture is as it was.".into(), false));
             return;
         };
@@ -196,11 +210,19 @@ impl FileView {
             self.said = Some((why.into(), true));
             self.next = Some(frame.focus.clone());
             self.frame = Some(frame);
+        } else {
+            let_go(frame.own(), cx);
         }
     }
 
+    pub(super) fn forget_frame(&mut self, cx: &mut App) {
+        self.framing = None;
+        let gone = self.frame.take().and_then(|mut frame| frame.own());
+        let_go(gone, cx);
+    }
+
     pub(super) fn drop_frame(&mut self, cx: &mut Context<Self>) {
-        (self.frame, self.framing) = (None, None);
+        self.forget_frame(cx);
         self.next = Some(self.focus.clone());
         // A newer picture can have come meanwhile.
         self.follow(cx);

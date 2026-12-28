@@ -129,12 +129,13 @@ impl FileView {
             }),
             cx.subscribe(&files, |this, _, heard: &Heard, cx| this.hear(&heard.0, cx)),
             cx.on_release(|this, cx| {
+                this.forget_frame(cx);
                 let (id, picture) = (this.id.clone(), this.picture);
                 this.files.update(cx, |files, cx| {
                     if let Some((_, view)) = picture {
                         files.close_picture(view, cx);
                     }
-                    files.close_pages(&id);
+                    files.close_pages(&id, cx);
                     files.call(cx, |drive, now| drive.close_file(&id, now));
                 });
             }),
@@ -245,14 +246,16 @@ impl FileView {
         let Some(sheet) = self.sheet(cx) else {
             // Nobody is signed in there any more.
             self.paper.clear();
-            (self.writing, self.frame, self.framing) = (None, None, None);
+            self.writing = None;
+            self.forget_frame(cx);
             return;
         };
         if sheet.fresh().is_gone() {
             // `Say::Rescue` has taken it along if there was more.
             let typed = self.paper.typed(cx);
             self.paper.clear();
-            (self.writing, self.frame, self.framing) = (None, None, None);
+            self.writing = None;
+            self.forget_frame(cx);
             if let Some(typed) = typed {
                 cx.write_to_clipboard(ClipboardItem::new_string(typed));
                 self.said = Some((RESCUED.into(), true));

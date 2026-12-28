@@ -10,6 +10,7 @@ What isn't saved yet, and when others were faster, is in [`aulora-client-files`]
 | --- | --- |
 | [`look`](src/look.rs) | What a file holds as lines and tables, and which step a change of a line, a cell or a text is |
 | [`format`](src/format.rs) | How a whole line or cell looks: bold and the like, headings, lists, and which side it is on |
+| [`marks`](src/marks.rs) | Highlights, comments and drawings in a PDF: from a place on the shown page to that in the file and back, for all four turns, and the list of comments |
 | [`picture`](src/picture.rs) | Turning a picture and keeping a part of it, and what to say before that is saved |
 | [`structure`](src/structure.rs) | Paragraphs, rows, columns, slides and sheets: what can be added, moved and deleted where somebody is |
 | [`told`](src/told.rs) | What somebody did, in words, and whether it can be done to a newer version |
