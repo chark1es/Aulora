@@ -32,7 +32,7 @@ use aulora_ui_android::{
 use jni::{
     Env,
     errors::{Error, Result},
-    objects::JObjectArray,
+    objects::{JCharSequence, JObjectArray},
     refs::{Global, Reference as _},
     sys::{jint, jlong},
 };
@@ -67,7 +67,6 @@ const ACTION_IMAGE_CAPTURE: &str = "android.media.action.IMAGE_CAPTURE";
 const EXTRA_OUTPUT: &str = "output";
 const ACTION_VIEW: &str = "android.intent.action.VIEW";
 const ACTION_SEND: &str = "android.intent.action.SEND";
-const EXTRA_TEXT: &str = "android.intent.extra.TEXT";
 const NOT_SHARED: &str = "This phone has no app to share it with. Copy it instead.";
 const CATEGORY_BROWSABLE: &str = "android.intent.category.BROWSABLE";
 
