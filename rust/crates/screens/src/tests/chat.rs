@@ -72,8 +72,9 @@ struct Phone {
     account: u64,
     socket: u64,
     ticks: u64,
-    /// Of the last event that a test made up.
-    seq: i64,
+    /// The last event that a test made up, of each stream. The connection takes a gap for a
+    /// loss.
+    seqs: BTreeMap<String, i64>,
     /// Everything that left, since someone looked.
     out: Vec<Do>,
     errands: Vec<String>,
@@ -88,7 +89,7 @@ impl Phone {
             stores,
             socket: socket(out),
             ticks: 0,
-            seq: 1,
+            seqs: BTreeMap::new(),
             out: vec![],
             errands: vec![],
         }

@@ -708,14 +708,15 @@ impl Client {
             let Some(own) = self.accounts.account(account) else {
                 continue;
             };
-            if own.lists.standing() == Standing::Outside {
+            let is_outside = own.lists.standing() == Standing::Outside;
+            if is_outside {
                 // Nothing about anybody there may stay in sight.
                 self.panes.cut_in(&account, |pane| {
                     matches!(pane, crate::Pane::People(_) | crate::Pane::Channels(_))
                 });
             }
             let me = &own.kept.user;
-            if self.panes.here() == Some(&account) {
+            if self.panes.here() == Some(&account) && !is_outside {
                 // Those beside the conversations on the first screen.
                 let groups = own.lists.groups().into_iter();
                 let groups = groups.filter(|group| group.kind == GroupKind::Conversations);
@@ -725,7 +726,10 @@ impl Client {
                 let people = directs.flat_map(|channel| channel.people.iter());
                 wanted.people = people.filter(|user| *user != me).cloned().collect();
             }
-            for pane in self.panes.open(&account) {
+            // A conversation can stay open meanwhile. Whoever comes back to it needs its people
+            // again, because they are forgotten outside: so nobody is wanted until then.
+            let open = self.panes.open(&account).iter();
+            for pane in open.filter(|_| !is_outside) {
                 match pane {
                     crate::Pane::People(pane) => pane.wants(&mut wanted),
                     crate::Pane::Channels(pane) => wanted.lists.extend(pane.list()),
