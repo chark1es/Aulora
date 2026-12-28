@@ -121,6 +121,12 @@ The server's rights decide what is offered. When it takes a channel away, the op
 messages, search index, drafts and unsent messages leave the store at once. A stream that ends because
 the server is busy costs nothing: only `Denied` and `NotFound` mean lost access.
 
+## Other servers
+
+The rail and the settings have links to [other servers](crates/shell/src/servers.rs) that someone uses. They are names
+and addresses in this browser, taken over once from 1.x. The page never asks another server for anything. `Options`
+also has `rail_end`, a place at the end of the rail for something like the controls of a call.
+
 ## Icons and tips
 
 [`aulora_web_ui::icons`](crates/theme/src/icons.rs) names every icon, and `icon(icons::HASH)` draws one in the size

@@ -80,6 +80,7 @@ pub struct Shell {
     account: Signal<Option<Id>>,
     start: StoredValue<Option<Route>>,
     worker: Worker,
+    servers: Servers,
 }
 
 fn here() -> Option<Route> {
@@ -117,10 +118,16 @@ impl Shell {
             account,
             start: StoredValue::new(start),
             worker: Worker::new(),
+            servers: Servers::new(),
         }
     }
 
     // What features use.
+
+    /// Links to other servers.
+    pub fn servers(&self) -> Servers {
+        self.servers
+    }
 
     /// The connection: streams, commands and signals.
     pub fn live(&self) -> Live {

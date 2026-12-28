@@ -3,6 +3,7 @@ import {
   CODE,
   PASSWORD,
   Person,
+  SITE,
   expect,
   fresh,
   heading,
@@ -70,6 +71,48 @@ test("the rail has icons, and says what they mean", async ({ owner }) => {
   await expect(tip).toHaveText("People");
   await page.keyboard.press("Tab");
   await expect(tip).not.toHaveText("People");
+});
+
+test("other servers are links, taken over from 1.x", async ({ owner }) => {
+  const saved = [
+    { id: SITE, baseUrl: SITE, name: "Ridgeline" },
+    { id: "https://north.example.test", baseUrl: "https://north.example.test", name: "North Bay" },
+    { id: "bad", baseUrl: "javascript:alert(1)", name: "Trap" },
+  ];
+  await owner.context.addInitScript((saved) => {
+    if (!localStorage.getItem("aulora.servers")) {
+      localStorage.setItem("aulora.profiles.v1", JSON.stringify(saved));
+    }
+  }, saved);
+  const page = await owner.open("/settings");
+  const asked = [];
+  page.on("request", (one) => asked.push(new URL(one.url()).hostname));
+  const list = view(page).getByRole("list", { name: "Other servers" });
+  await expect(list.getByRole("link")).toHaveText(["North Bay"]);
+  const rail = page.getByRole("navigation", { name: "Aulora" }).getByRole("list", { name: "Servers" });
+  if (!phone()) {
+    await expect(rail.getByRole("link", { name: "North Bay" })).toHaveText("NB");
+    await expect(rail.getByRole("link", { name: /, this server$/ })).toHaveAttribute("href", "/");
+  }
+  const form = view(page).getByRole("region", { name: "Other servers" });
+  const address = form.getByRole("textbox", { name: "Address of the server" });
+  await address.fill("not an address");
+  await form.getByRole("button", { name: "Add server" }).click();
+  await expect(form.getByRole("alert")).toContainText("isn't a server address");
+  await address.fill("trail.example.test/chat");
+  await form.getByRole("textbox", { name: "What you call it" }).fill("Open Trail");
+  await form.getByRole("button", { name: "Add server" }).click();
+  await expect(list.getByRole("link", { name: "Open Trail" })).toHaveAttribute(
+    "href",
+    "https://trail.example.test",
+  );
+  await form.getByRole("button", { name: "Change North Bay" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Remove from the list" }).click();
+  await expect(list.getByRole("link")).toHaveText(["Open Trail"]);
+  // The old list isn't taken over again.
+  await page.reload();
+  await expect(list.getByRole("link")).toHaveText(["Open Trail"]);
+  expect(asked.filter((host) => host !== "localhost")).toEqual([]);
 });
 
 test("a role is made and given to someone", async ({ owner, member }) => {

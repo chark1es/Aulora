@@ -514,6 +514,7 @@ dependencies = [
  "aulora-web-ui",
  "js-sys",
  "leptos",
+ "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",

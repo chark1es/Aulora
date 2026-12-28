@@ -4,6 +4,7 @@
 #![cfg(target_family = "wasm")]
 mod account;
 mod act;
+mod elsewhere;
 mod preferences;
 mod profile;
 mod security;

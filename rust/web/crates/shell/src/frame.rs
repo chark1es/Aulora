@@ -1,5 +1,6 @@
 use crate::{
-    Part, Place, Shell, Storage, ThemePicker, View, part::load_all, shell::Phase, tips::tips,
+    Part, Place, Server, Shell, Storage, ThemePicker, View, initials, part::load_all, shell::Phase,
+    tips::tips,
 };
 use aulora_web_client::{Gate, Link, OLD_SERVER, Owner, Route};
 use aulora_web_storage::Saving;
@@ -21,6 +22,10 @@ pub struct Options {
     /// Drawn above the views while someone is signed in, for notices and
     /// dialogs that belong to no view.
     pub above: fn(Shell) -> AnyView,
+    /// Drawn at the end of the rail while someone is signed in, such as the
+    /// controls of a call. A narrow page has no such place, so nothing can be
+    /// only here.
+    pub rail_end: fn(Shell) -> AnyView,
     /// Where `/` leads for someone who wasn't anywhere before.
     pub start: Option<Route>,
     /// What to load in the background once someone is connected, the last one
@@ -35,6 +40,7 @@ impl Options {
             sign_in,
             begin: |_| {},
             above: |_| ().into_any(),
+            rail_end: |_| ().into_any(),
             start: None,
             parts: vec![],
         }
@@ -51,7 +57,7 @@ pub fn run(options: Options) {
         (options.begin)(shell);
         load_all(shell, options.parts);
         shell.begin();
-        frame(shell, options.sign_in, options.above)
+        frame(shell, options.sign_in, options.above, options.rail_end)
     });
 }
 
@@ -59,6 +65,7 @@ fn frame(
     shell: Shell,
     sign_in: fn(Shell) -> AnyView,
     above: fn(Shell) -> AnyView,
+    rail_end: fn(Shell) -> AnyView,
 ) -> impl IntoView {
     // A memo, so that a page isn't built again for the same phase.
     let phase = shell.phase();
@@ -82,7 +89,7 @@ fn frame(
             Phase::SignedOut => sign_in(shell),
             Phase::Leaving => leaving(shell),
             Phase::SomeoneElse => someone_else(shell),
-            Phase::Open => open(shell, above),
+            Phase::Open => open(shell, above, rail_end),
         }}
         {told(shell)}
         <p class="quiet" role="status">{move || announcement.get()}</p>
@@ -192,14 +199,14 @@ fn blocked(shell: Shell, gate: &Gate) -> AnyView {
     .into_any()
 }
 
-fn open(shell: Shell, above: fn(Shell) -> AnyView) -> AnyView {
+fn open(shell: Shell, above: fn(Shell) -> AnyView, rail_end: fn(Shell) -> AnyView) -> AnyView {
     let (route, kept) = (shell.route(), shell.kept());
     let current = Memo::new(move |_| route.with(|r| r.as_ref().map(Route::view)));
     let views = Memo::new(move |_| kept.with(|k| k.views().cloned().collect::<Vec<_>>()));
     view! {
         <a class="skip" href="#view">"Skip to content"</a>
         <div class="shell">
-            {rail(shell)}
+            {rail(shell, rail_end)}
             <div class="notices">{notices(shell)} {above(shell)}</div>
             {panes(shell)}
             <main id="view" class="views" tabindex="-1">
@@ -356,12 +363,55 @@ fn glyph(feature: &str) -> Icon {
     }
 }
 
-fn rail(shell: Shell) -> impl IntoView {
+/// This server and the others, once there are others.
+fn servers(shell: Shell) -> impl IntoView {
+    let (others, own) = (shell.servers().others(), shell.servers().own());
+    let row = |server: Server| {
+        view! {
+            <li>
+                <a
+                    class="server"
+                    href=server.address
+                    rel="noreferrer"
+                    aria-label=server.name.clone()
+                    data-tip=server.name.clone()
+                >
+                    {initials(&server.name)}
+                </a>
+            </li>
+        }
+    };
+    view! {
+        <Show when=move || others.with(|others| !others.is_empty())>
+            <ul role="list" class="servers" aria-label="Servers">
+                <li>
+                    <a
+                        class="server"
+                        href="/"
+                        aria-current="true"
+                        aria-label=move || format!("{}, this server", own.get())
+                        data-tip=move || own.get()
+                    >
+                        {move || initials(&own.get())}
+                    </a>
+                </li>
+                <For
+                    each=move || others.get()
+                    key=|one| (one.address.clone(), one.name.clone())
+                    children=row
+                />
+            </ul>
+        </Show>
+    }
+}
+
+fn rail(shell: Shell, rail_end: fn(Shell) -> AnyView) -> impl IntoView {
     let route = shell.route();
     let feature = Memo::new(move |_| route.with(|r| r.as_ref().map(Route::feature)));
     view! {
         <nav class="rail" aria-label="Aulora" tabindex="-1">
-            <ul role="list">
+            {servers(shell)}
+            <ul role="list" class="features">
                 {places(shell)
                     .into_iter()
                     .map(|RailPlace { label, home, name, badge, shown }| {
@@ -401,6 +451,7 @@ fn rail(shell: Shell) -> impl IntoView {
                     })
                     .collect_view()}
             </ul>
+            <div class="rail-end">{rail_end(shell)}</div>
         </nav>
     }
 }

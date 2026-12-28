@@ -1,4 +1,5 @@
 use crate::{
+    elsewhere::OtherServers,
     profile::{Address, ProfileForm},
     security::{LeaveForGood, PasswordForm, SecondFactor},
     sessions::SessionList,
@@ -29,6 +30,7 @@ impl View for Preferences {
                 <h1>"Settings"</h1>
                 <ProfileForm shell />
                 <ThemePicker />
+                <OtherServers shell />
                 <Address shell />
                 <PasswordForm shell />
                 <SecondFactor shell />

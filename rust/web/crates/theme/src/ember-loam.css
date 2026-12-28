@@ -152,8 +152,14 @@ dialog::backdrop { background: var(--scrim); }
   border-right: 1px solid var(--border); background: var(--surface-1);
 }
 .pane[hidden], .rail li[hidden], .narrow { display: none; }
-.rail { grid-area: rail; overflow-y: auto; padding: 0.75rem 0.625rem; background: var(--rail); }
-.rail ul { min-height: 100%; display: flex; flex-direction: column; gap: 0.5rem; }
+.rail {
+  grid-area: rail; display: flex; flex-direction: column; gap: 0.5rem; overflow-y: auto;
+  padding: 0.75rem 0.625rem; background: var(--rail);
+}
+.rail ul { display: flex; flex-direction: column; gap: 0.5rem; }
+.rail .features { flex: 1 0 auto; }
+.rail .servers { padding-bottom: 0.5rem; border-bottom: 1px solid var(--border); }
+.rail-end:empty { display: none; }
 /* What is about oneself and the server stands at the end. */
 .rail .apart { margin-top: auto; }
 .rail a {
@@ -162,6 +168,11 @@ dialog::backdrop { background: var(--scrim); }
 }
 .rail a:hover, .rail a[aria-current="page"] { background: var(--surface-3); color: var(--text); }
 .rail a[aria-current="page"] { box-shadow: inset 0.125rem 0 var(--text); }
+.rail a.server {
+  height: 2.25rem; margin: 0.25rem; border: 1px solid var(--border); background: var(--surface-2);
+  font-size: 0.75rem; font-weight: 700; overflow-wrap: normal;
+}
+.rail a.server[aria-current="true"] { background: var(--surface-3); color: var(--text); }
 .rail .icon { width: 1.25rem; height: 1.25rem; }
 .rail .label { display: none; }
 .rail .badge { position: absolute; top: 0; right: 0; box-shadow: 0 0 0 0.125rem var(--rail); }
@@ -442,6 +453,8 @@ dialog::backdrop { background: var(--scrim); }
   .sheet { grid-column: 1; border-left: 0; }
   .shelves, .writing.split { grid-template-columns: minmax(0, 1fr); }
   .rail { padding: 0.25rem; }
+  /* The settings have the servers too, and whatever stands at the end is elsewhere as well. */
+  .rail .servers, .rail-end { display: none; }
   /* At the end it would cover the rail, and an on-screen keyboard would cover it. */
   .told { top: 0.5rem; bottom: auto; }
   .rail ul { flex-direction: row; overflow-x: auto; }
