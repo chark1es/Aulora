@@ -529,6 +529,17 @@ impl Notebook {
         out.keep(Work::Purge);
     }
 
+    /// The account is gone from this device, and its store with it. These are the words that
+    /// this person wrote and that the server doesn't have.
+    pub fn leave(&mut self) -> Vec<Rescued> {
+        let pages = std::mem::take(&mut self.pages).into_iter();
+        let words = pages.map(|(note, page)| Rescued {
+            note,
+            text: page.own_words(),
+        });
+        words.filter(|own| !own.text.is_empty()).collect()
+    }
+
     fn standing(&self, whole: bool) -> About {
         About {
             at: self.at.unwrap_or_default(),

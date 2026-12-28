@@ -1,0 +1,124 @@
+//! The desktop's Notes: the library of a workspace, and each note with its text, its history
+//! and what isn't saved. `aulora-notebook` decides everything, and this draws it. See the
+//! README.
+
+mod compare;
+mod details;
+mod library;
+mod list;
+mod model;
+mod note;
+#[cfg(test)]
+mod tests;
+mod view;
+
+use std::rc::Rc;
+
+use aulora_api::Id;
+use aulora_client_notes::Which;
+use aulora_feature::account;
+use aulora_ui_gpui::features::{Feature, Host, Manifest, Screen, register as add};
+use aulora_workspace::Route;
+use gpui::{App, SharedString};
+use jiff::{Timestamp, tz::TimeZone};
+
+use crate::{
+    model::{Model, Rescue},
+    view::{NotesScreen, What},
+};
+
+const ID: &str = "notes";
+/// So many notes are in Jump: those that changed last. The search finds the others.
+const JUMP: usize = 50;
+
+/// Adds the feature. Call it once, before the first window opens. `rescue` offers words for
+/// copying that have no place any more, because access to the notes has ended.
+pub fn register(rescue: impl Fn(Vec<String>, &mut App) + 'static, cx: &mut App) {
+    cx.set_global(Rescue(Rc::new(rescue)));
+    add(Notes);
+}
+
+/// Begins with the notes of a server, by its ID in the shell, before anybody opens them. What
+/// an earlier start couldn't save is saved then. Nothing happens if they are there already.
+pub fn attend(server: &str, cx: &mut App) {
+    if let Some(access) = account(server, cx) {
+        Model::of(&access, cx);
+    }
+}
+
+struct Notes;
+
+pub(crate) fn route_to(note: &Id) -> Option<Route> {
+    Route::object(ID, "note", note.as_str()).ok()
+}
+
+pub(crate) fn home() -> Option<Route> {
+    Route::home(ID).ok()
+}
+
+/// Such as `28 Dec 2026, 14:05`, where the reader is.
+pub(crate) fn moment(at: i64) -> String {
+    let time = Timestamp::from_millisecond(at).unwrap_or_default();
+    let time = time.to_zoned(TimeZone::system());
+    time.strftime("%-d %b %Y, %H:%M").to_string()
+}
+
+/// What is stored can be damaged, and then it has no name.
+pub(crate) fn named(name: &str, what: &str) -> String {
+    if name.is_empty() {
+        format!("A {what} that can’t be read")
+    } else {
+        name.to_owned()
+    }
+}
+
+impl Feature for Notes {
+    fn manifest(&self) -> Manifest {
+        Manifest {
+            id: ID,
+            name: "Notes",
+            glyph: "notes",
+        }
+    }
+
+    fn title(&self, route: &Route) -> Option<SharedString> {
+        match route.kind() {
+            None => Some("Notes".into()),
+            Some("note") => Some("Note".into()),
+            Some("search") => Some("Search notes".into()),
+            Some(_) => None,
+        }
+    }
+
+    fn destinations(&self, server: &str, cx: &App) -> Vec<(SharedString, Route)> {
+        let model = account(server, cx).and_then(|access| Model::known(&access, cx));
+        let book = model.as_ref().and_then(|model| model.read(cx).book());
+        let notes = book.map(|book| book.list(&Which::All)).unwrap_or_default();
+        let notes = notes.into_iter().take(JUMP);
+        let entry = |title: &str, id| Some((named(title, "note").into(), route_to(id)?));
+        notes
+            .filter_map(|note| entry(&note.title, &note.id))
+            .collect()
+    }
+
+    fn results(&self) -> Option<Route> {
+        Route::object(ID, "search", "all").ok()
+    }
+
+    fn search(&self, server: &str, phrase: &str, cx: &mut App) {
+        if let Some(model) = account(server, cx).and_then(|access| Model::of(&access, cx)) {
+            model.update(cx, |model, cx| {
+                model.with(cx, |book, now| book.look_for(phrase, now));
+            });
+        }
+    }
+
+    fn open(&self, route: &Route, host: Host, cx: &mut App) -> Rc<dyn Screen> {
+        let object = |kind: &str| route.id().filter(|_| route.kind() == Some(kind));
+        let what = match object("note").and_then(Id::new) {
+            Some(note) => What::Note(note),
+            None => What::Library,
+        };
+        Rc::new(NotesScreen::new(what, host, cx))
+    }
+}

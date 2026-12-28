@@ -226,6 +226,18 @@ impl Notebook {
         self.finish(out, now)
     }
 
+    /// The note itself shows again, and the list of its changes stays.
+    pub fn stop_comparing(&mut self, note: &Id, now: Now) -> Out {
+        let mut out = Out::default();
+        let page = self.pages.get_mut(note);
+        if let Some(history) = page.and_then(|page| page.history.as_mut()) {
+            (history.picked, history.compared) = (None, None);
+            history.problem = None;
+            out.say(Say::Note(note.clone()));
+        }
+        self.finish(out, now)
+    }
+
     /// Someone is done with the history.
     pub fn look_away(&mut self, note: &Id, now: Now) -> Out {
         let mut out = Out::default();

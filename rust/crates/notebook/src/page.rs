@@ -113,6 +113,12 @@ impl Page {
         !self.is_unsaved() || (self.write_at.is_none() && self.kept == Some(true))
     }
 
+    /// This device can't keep what isn't saved, such as because its disk is full. Then it is
+    /// nowhere but in memory.
+    pub fn is_refused_here(&self) -> bool {
+        self.kept == Some(false)
+    }
+
     /// Someone deleted it.
     pub fn is_gone(&self) -> bool {
         self.gone

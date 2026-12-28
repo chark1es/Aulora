@@ -780,6 +780,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-desktop-notes"
+version = "0.1.0"
+dependencies = [
+ "aulora-account",
+ "aulora-api",
+ "aulora-client-chat",
+ "aulora-client-notes",
+ "aulora-feature",
+ "aulora-notebook",
+ "aulora-prose",
+ "aulora-tokens",
+ "aulora-ui-gpui",
+ "aulora-workspace",
+ "gpui",
+ "jiff 0.2.46",
+ "serde_json",
+]
+
+[[package]]
 name = "aulora-documents"
 version = "0.1.0"
 dependencies = [

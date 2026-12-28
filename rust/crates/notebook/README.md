@@ -40,7 +40,7 @@ let (act, step) = runner.with(accounts, now, |book, now| book.file(&note, Some(f
 | shows the library | `state`, `age`, `is_whole`, `trouble`, `places`, `list`, `version` | `act` with any command but `UpdateNote`, `file`, `tag` |
 | shows a note | `page`: `title`, `body`, `note`, `version`, `is_gone`, `problem`; `is_behind` | `open`, `close`, `tick_box` |
 | lets someone write | `saving` with `words::saving`, `Page::conflict`, `may` | `begin_writing`, `typed_title`, `typed_body`, `save`, `end_writing`, `discard`, `keep_mine`, `take_theirs`, `as_new` |
-| shows the history | `Page::history` with `entries`, `compared`, `problem` | `look_back`, `compare`, `restore`, `look_away` |
+| shows the history | `Page::history` with `entries`, `compared`, `problem` | `look_back`, `compare`, `stop_comparing`, `restore`, `look_away` |
 | searches | `search` with `hits` and `words::found` | `look_for`, `look_further` |
 
 - **`open` and `close`** are for each view that shows a note. The last `close` saves at once.

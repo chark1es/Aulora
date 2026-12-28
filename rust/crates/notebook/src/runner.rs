@@ -8,7 +8,7 @@ use aulora_account::{Account, Accounts, Do, Now as Clock, Told};
 use aulora_api::{Code, Command, Failure, Id, Query, access::Addon};
 use aulora_api_client::{Link, News, Reader};
 
-use crate::{Asker, Back, Changer, Job, Notebook, Now, Out, STREAM, Say, Want};
+use crate::{Asker, Back, Changer, Job, Notebook, Now, Out, Rescued, STREAM, Say, Want};
 
 /// What an app has to do after a call, all of it before the next one. Afterwards take
 /// [`Accounts::told`] too, as after every use of the accounts, and pass it on.
@@ -85,6 +85,11 @@ impl Runner {
             this.hear(accounts, &link, now, &mut step);
         }
         (this, step)
+    }
+
+    /// The account is gone from this device. See [`Notebook::leave`].
+    pub fn leave(&mut self) -> Vec<Rescued> {
+        self.book.leave()
     }
 
     pub fn book(&self) -> &Notebook {
