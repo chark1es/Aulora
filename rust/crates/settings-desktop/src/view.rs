@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, rc::Rc};
 
-use aulora_account::{Accounts, Now};
+use aulora_account::{Accounts, Now, Status};
 use aulora_api::Id;
 use aulora_api_client::Secret;
 use aulora_feature::HostAccount as _;
@@ -382,6 +382,13 @@ impl View {
         }
     }
 
+    pub fn new_line(&mut self, key: &str, w: &mut Window, cx: &mut Context<Self>) {
+        let input = self.typed.get(key).map(|typed| typed.input.clone());
+        if let Some((input, at)) = input.and_then(|input| Some((input.clone(), input.caret(cx)?))) {
+            input.replace(at..at, "\n", w, cx);
+        }
+    }
+
     /// What someone typed for this tab alone.
     pub fn value(&self, key: &str, cx: &App) -> String {
         let typed = self.typed.get(key);
@@ -600,7 +607,9 @@ impl View {
         }
         let refused = settings.sees(account, &page, access.now(form.cx)).err();
         let problem = settings.problem(&page).map(str::to_owned);
-        let trouble = account.status().map(|status| status.message());
+        // Each answer says by itself that it's on its way.
+        let trouble = account.status().filter(|it| *it != Status::Loading);
+        let trouble = trouble.map(Status::message);
         let busy = settings.is_busy(&page);
         if let Some(behind) = self.behind.clone() {
             let words = format!("Back to {}", behind.title());

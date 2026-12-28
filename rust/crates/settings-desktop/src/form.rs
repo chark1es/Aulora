@@ -211,8 +211,14 @@ impl<'a, 'b> Form<'a, 'b> {
             self.row(&key, label, text, vec![]);
             return;
         }
-        let save: Act = Rc::new(View::save);
-        let input = view.input(key.clone(), Some(field.clone()), Some(save), make, self.cx);
+        let enter: Act = if matches!(field, Field::File(_)) {
+            // In code it begins a new line, as in any editor.
+            let own = key.clone();
+            Rc::new(move |view, w, cx| view.new_line(&own, w, cx))
+        } else {
+            Rc::new(View::save)
+        };
+        let input = view.input(key.clone(), Some(field.clone()), Some(enter), make, self.cx);
         self.add(input.show(self.colors, self.w, self.cx));
         if let Some(theirs) = written.meanwhile {
             self.status(
@@ -270,14 +276,14 @@ impl<'a, 'b> Form<'a, 'b> {
 
     /// A field for this tab alone, such as the name of something new.
     pub fn own(&mut self, view: &mut View, key: &str, label: &'static str, enter: Option<Act>) {
-        let make = |id, cx: &mut gpui::App| Input::line(id, label, cx);
+        let make = |id: SharedString, cx: &mut gpui::App| Input::line(id, label, cx);
         let input = view.input(key.to_owned(), None, enter, make, self.cx);
         self.add(input.show(self.colors, self.w, self.cx));
     }
 
     /// The same for something that nobody else may see.
     pub fn secret(&mut self, view: &mut View, key: &str, label: &'static str, enter: Option<Act>) {
-        let make = |id, cx: &mut gpui::App| Input::password(id, label, cx);
+        let make = |id: SharedString, cx: &mut gpui::App| Input::password(id, label, cx);
         let input = view.input(key.to_owned(), None, enter, make, self.cx);
         self.add(input.show(self.colors, self.w, self.cx));
     }
