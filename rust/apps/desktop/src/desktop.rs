@@ -9,10 +9,12 @@ use crate::{
     session,
     sign_in::SignIn,
     tray,
+    update::{UpdatesFeature, Updating, Wish},
     window::Windows,
     workspace::WorkspaceFeature,
 };
 use async_channel::Sender;
+use aulora_client_update::{Done, Phase};
 use aulora_conversation::Say;
 use aulora_preferences::{SavedSettings, SettingsFile, diagnostic_run, run_dir};
 use aulora_ui_gpui::{
@@ -70,6 +72,12 @@ pub struct Desktop {
     asking: Cell<Option<AnyWindowHandle>>,
     /// Quit was chosen without a window, and the question needs one.
     quitting: Cell<bool>,
+    /// Newer versions of the app. Without it there are none, such as in a test.
+    updating: OnceCell<Entity<Updating>>,
+    /// The question is about restarting, and not about quitting.
+    restarting: Cell<bool>,
+    /// What somebody has agreed to lose for the new version.
+    agreed: RefCell<Stake>,
     /// Whether quitting would lose anything, as of the last change without a
     /// window. The system can ask when nothing else can be read.
     loses: Cell<bool>,
@@ -121,6 +129,8 @@ enum Notice {
     Unasked,
     /// The saved windows can't be used, and stay as they are.
     Kept,
+    /// A newer version is ready, or can be loaded.
+    Update { version: String, ready: bool },
 }
 
 /// What the reader is about to close.
@@ -204,6 +214,7 @@ impl Desktop {
             desktop.clone().take_commands(cx);
             desktop.watch_session(cx);
             desktop.clone().sign_in(cx);
+            desktop.keep_updated(Updating::start(run_dir(), cx), cx);
             motion::watch(&desktop.events);
             #[cfg(any(target_os = "linux", target_os = "windows"))]
             match tray::Tray::start(CallState::default(), desktop.events.clone()) {
@@ -257,6 +268,9 @@ impl Desktop {
             menu_keys: RefCell::default(),
             asking: Cell::default(),
             quitting: Cell::default(),
+            updating: OnceCell::new(),
+            restarting: Cell::default(),
+            agreed: RefCell::default(),
             loses: Cell::default(),
             events,
         });
@@ -410,6 +424,9 @@ impl Desktop {
                     return;
                 }
                 motion::watch(&desktop.events);
+                // Somebody comes back, and isn't in the middle of a sentence.
+                let told = desktop.clone();
+                cx.defer(move |cx| told.tell_of_update(cx));
                 if let Some(people) = desktop.people.get().cloned() {
                     // It can change the shell, which is busy now.
                     cx.defer(move |cx| people.update(cx, |people, cx| people.nudge(cx)));
@@ -464,6 +481,72 @@ impl Desktop {
         let _ = self.people.set(people);
     }
 
+    /// Follows the newer versions of the app, and restarts for one when somebody agrees.
+    pub(crate) fn keep_updated(self: &Rc<Self>, updating: Entity<Updating>, cx: &mut App) {
+        features::register(UpdatesFeature(updating.clone()));
+        let desktop = Rc::downgrade(self);
+        cx.subscribe(&updating, move |_, wish: &Wish, cx| {
+            let Some(desktop) = desktop.upgrade() else {
+                return;
+            };
+            let wish = wish.clone();
+            // The window that asks is busy now.
+            cx.defer(move |cx| match wish {
+                Wish::Restart => desktop.request_restart(cx),
+                Wish::Finish(done) => desktop.finish_update(done, cx),
+            });
+        })
+        .detach();
+        let _ = self.updating.set(updating);
+    }
+
+    /// Says once that there is a newer version. During a call it can wait.
+    fn tell_of_update(self: &Rc<Self>, cx: &mut App) {
+        if self.call(cx).active {
+            return;
+        }
+        let Some(updating) = self.updating.get().cloned() else {
+            return;
+        };
+        if let Some((phase, version)) = updating.update(cx, |it, _| it.take_news()) {
+            let ready = phase == Phase::Ready;
+            let update = Notice::Update { version, ready };
+            self.notices.borrow_mut().push_back(update);
+            self.go_on(cx);
+        }
+    }
+
+    /// Somebody agreed to the new version. Asks first if anything would be lost, and never
+    /// ends a call.
+    pub(crate) fn request_restart(self: &Rc<Self>, cx: &mut App) {
+        if self.updating.get().is_some() && !self.call(cx).active {
+            self.restarting.set(true);
+            self.leave(cx);
+        }
+    }
+
+    /// The new version is in its place, or its installer waits for this app to end.
+    fn finish_update(self: &Rc<Self>, done: Done, cx: &mut App) {
+        let path = match done {
+            // The installer closes the app in any case, and it has just been asked.
+            Done::Quit => {
+                session::agree();
+                return cx.quit();
+            }
+            Done::Restart(path) => path,
+        };
+        if let Some(path) = path {
+            cx.set_restart_path(path);
+        }
+        // People can go on writing while the system asks for a password.
+        let now = self.losing(None, cx).1;
+        if !now.loss.call && self.agreed.borrow().covers(&now) {
+            session::agree();
+            cx.restart();
+        }
+        // Otherwise the new version comes with the next start.
+    }
+
     /// Shows a new window what the others show. The first one leaves the sample.
     pub fn dress(&self, shell: &Entity<Shell>, first: bool, cx: &mut App) {
         let Some(people) = self.people.get().filter(|_| first) else {
@@ -510,6 +593,12 @@ impl Desktop {
         let Some(people) = self.people.get().cloned() else {
             return;
         };
+        if let Some(updating) = self.updating.get() {
+            let online = people.read(cx).accounts().all().iter();
+            let online = online.filter(|account| account.is_online());
+            let online = online.map(|account| account.kept.origin.clone()).collect();
+            updating.update(cx, |it, cx| it.follow(online, cx));
+        }
         let profile = people.read(cx).profile();
         let shown = self.servers.borrow().as_ref() == Some(&profile);
         if !shown && let Some(peer) = self.peer() {
@@ -721,13 +810,32 @@ impl Desktop {
     }
 
     /// The reader knows what goes with the app.
-    fn end(&self, cx: &App) {
+    fn end(&self, cx: &mut App) {
+        if self.restarting.take() {
+            let now = self.losing(None, cx).1;
+            if let Some(updating) = self.updating.get().filter(|_| !now.loss.call) {
+                self.agreed.replace(now);
+                updating.update(cx, |updating, cx| updating.install(cx));
+            }
+            return;
+        }
         session::agree();
         cx.quit();
     }
 
     /// Quits, after asking if that would end a call or lose work.
     pub fn request_quit(self: &Rc<Self>, cx: &mut App) {
+        self.restarting.set(false);
+        self.leave(cx);
+    }
+
+    /// Quits, or restarts if that is what somebody wants.
+    fn leave(self: &Rc<Self>, cx: &mut App) {
+        if self.restarting.get() && self.call(cx).active {
+            // It began while the question was open.
+            self.restarting.set(false);
+            return;
+        }
         if self.losing(None, cx).1.loss == Loss::default() {
             return self.end(cx);
         }
@@ -763,9 +871,13 @@ impl Desktop {
         cx: &mut App,
     ) -> bool {
         let (ending, asked) = self.losing(closing, cx);
-        let Some((question, detail, leave)) = asked.loss.question(ending) else {
+        let Some((mut question, detail, mut leave)) = asked.loss.question(ending) else {
             return false;
         };
+        if ending == Ending::App && self.restarting.get() {
+            question = "Restart Aulora without saving your changes?";
+            leave = "Discard and restart";
+        }
         let handle = window.window_handle();
         if let Some(other) = self.asking.get() {
             // It can be behind this one.
@@ -800,6 +912,7 @@ impl Desktop {
             desktop.asking.set(None);
             session::settle();
             if !matches!(chosen, Ok(1)) {
+                desktop.restarting.set(false);
                 return cx.update(|cx| desktop.go_on(cx));
             }
             let Some(closing) = closing else {
@@ -807,7 +920,7 @@ impl Desktop {
                     if asked.covers(&desktop.losing(None, cx).1) {
                         desktop.end(cx);
                     } else {
-                        desktop.request_quit(cx);
+                        desktop.leave(cx);
                     }
                 });
             };
@@ -902,7 +1015,25 @@ impl Desktop {
             let Some(notice) = desktop.notices.borrow_mut().pop_front() else {
                 return !desktop.later.get() && desktop.show_refused(None, window, cx);
             };
+            let ready;
             let (message, detail) = match &notice {
+                Notice::Update {
+                    version,
+                    ready: true,
+                } => {
+                    ready = format!(
+                        "Aulora {version} is here. It closes for a moment and opens again. Your \
+                         messages and drafts stay."
+                    );
+                    ("An update is ready", ready.as_str())
+                }
+                Notice::Update { version, .. } => {
+                    ready = format!(
+                        "Aulora {version} is out. This computer saves data or battery, so \
+                         Aulora hasn’t downloaded it yet."
+                    );
+                    ("There is an update", ready.as_str())
+                }
                 Notice::Account(text) => ("About your account", text.as_str()),
                 Notice::Beside => (
                     "Aulora is already running",
@@ -920,15 +1051,33 @@ impl Desktop {
                      aside. It leaves the file alone until the next start.",
                 ),
             };
-            let answers = [PromptButton::cancel("Continue")];
-            let answer = window.prompt(PromptLevel::Warning, message, Some(detail), &answers, cx);
+            let (level, answers) = match &notice {
+                Notice::Update { ready, .. } => {
+                    let agree = if *ready { "Restart now" } else { "Download" };
+                    let answers = vec![PromptButton::cancel("Later"), PromptButton::new(agree)];
+                    (PromptLevel::Info, answers)
+                }
+                _ => (PromptLevel::Warning, vec![PromptButton::cancel("Continue")]),
+            };
+            let answer = window.prompt(level, message, Some(detail), &answers, cx);
             cx.spawn(async move |cx| {
+                let answer = answer.await;
                 // If its window closed, whatever was to come after this isn't
                 // wanted any more.
-                if answer.await.is_err() || !desktop.quitting.get() {
+                if answer.is_err() || !desktop.quitting.get() {
                     desktop.give_up();
                 }
-                cx.update(|cx| desktop.go_on(cx));
+                cx.update(|cx| {
+                    if let (Ok(1), Notice::Update { ready, .. }) = (answer, notice) {
+                        if ready {
+                            return desktop.request_restart(cx);
+                        }
+                        if let Some(updating) = desktop.updating.get() {
+                            updating.update(cx, |it, cx| it.load(cx));
+                        }
+                    }
+                    desktop.go_on(cx);
+                });
             })
             .detach();
             true
@@ -1026,13 +1175,14 @@ impl Desktop {
     /// The app doesn't quit after all.
     fn give_up(&self) {
         self.quitting.set(false);
+        self.restarting.set(false);
         session::settle();
     }
 
     /// Goes on with what waited for a window, once it has said what it has to.
     fn go_on(self: &Rc<Self>, cx: &mut App) {
         if !self.tell(cx) && self.front(cx).is_some() && self.quitting.take() {
-            self.request_quit(cx);
+            self.leave(cx);
         }
     }
 
@@ -1164,6 +1314,9 @@ impl Desktop {
         let before = self.menus.replace(Some(state));
         if before == Some(state) {
             return;
+        }
+        if let Some(updating) = self.updating.get() {
+            updating.update(cx, |it, cx| it.set_call(state.call.active, cx));
         }
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         if before.map(|it| it.call) != Some(state.call)
@@ -1542,6 +1695,49 @@ pub(crate) mod tests {
     }
     fn unsent(window: WindowHandle<Shell>, cx: &mut TestAppContext) -> bool {
         window.update(cx, |shell, _, _| shell.unsent()).unwrap()
+    }
+
+    #[gpui::test]
+    fn a_restart_asks_about_unsaved_work_and_never_ends_a_call(cx: &mut TestAppContext) {
+        let (desktop, _events) = start(cx);
+        let window = write(&desktop, "lamp", cx);
+        let updating = cx.update(crate::update::tests::played);
+        cx.update(|cx| {
+            desktop.keep_updated(updating.clone(), cx);
+            crate::update::tests::make_ready(&updating, cx);
+            let news = updating.update(cx, |it, _| it.take_news());
+            assert_eq!(news, Some((Phase::Ready, "2.0.1".to_owned())));
+        });
+        let phase = |cx: &mut TestAppContext| updating.read_with(cx, |it, _| it.phase());
+        let restart = |cx: &mut TestAppContext| {
+            cx.update(|cx| desktop.request_restart(cx));
+            cx.run_until_parked();
+        };
+        // The sample is in a call.
+        restart(cx);
+        assert!(!cx.has_pending_prompt());
+        assert_eq!(phase(cx), Phase::Ready);
+        window.update(cx, leave_call).unwrap();
+        cx.run_until_parked();
+
+        restart(cx);
+        let (question, _) = cx.pending_prompt().unwrap();
+        assert_eq!(question, "Restart Aulora without saving your changes?");
+        answer("Cancel", cx);
+        assert_eq!(phase(cx), Phase::Ready);
+        // After that, to quit means to quit.
+        cx.update(|cx| desktop.request_quit(cx));
+        cx.run_until_parked();
+        let (question, _) = cx.pending_prompt().unwrap();
+        assert_eq!(question, "Quit Aulora without saving your changes?");
+        answer("Cancel", cx);
+
+        restart(cx);
+        answer("Discard and restart", cx);
+        assert_eq!(phase(cx), Phase::Installing);
+        // It ends only once the new version is in its place.
+        assert!(!session::has_agreed());
+        assert!(unsent(window, cx));
     }
 
     /// Each window can go alone, but not both on the strength of that.

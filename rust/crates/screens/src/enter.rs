@@ -41,7 +41,7 @@ pub fn meaning<'a>(enter: &Enter, action: &'a Action, typed: &'a Typed) -> Optio
 fn said(problem: &Problem, authority: &'static str) -> String {
     match problem {
         Problem::Refused(why) => refusal(*why, authority).to_owned(),
-        Problem::Said(text) => text.clone(),
+        Problem::OldApp | Problem::Said(_) => problem.message().to_owned(),
     }
 }
 

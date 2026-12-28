@@ -44,6 +44,14 @@ Names only. The values are in the environment `release-signing` since 1.x, and n
       accepted. Otherwise the notarization is refused
 - [ ] `release-signing` allows the tags `aulora-*` beside `main`, and has a reviewer
 - [ ] The Windows installer stays without a signature, as in 1.x. Windows then warns people who install it by hand
+- [ ] The oldest systems, because the updater of 1.x asks nobody. Nobody has started 2.0 on one of them yet:
+
+      | | 1.x | 2.0, as the packages are made now |
+      | --- | --- | --- |
+      | Windows | 10, with WebView2 | 10, version 1809. The installer refuses older ones, and 1.x stays |
+      | Mac with an Intel chip | macOS 10.15 | macOS 10.15 |
+      | Mac with an Apple chip | macOS 11 | macOS 11 |
+      | Linux | glibc of Ubuntu 22.04 | the same, and a driver for Vulkan or EGL |
 - [ ] One dry run on `main` with `signed`. After that `ready` in `parts.json` can become `true`
 
 ## On every system
@@ -58,7 +66,8 @@ Names only. The values are in the environment `release-signing` since 1.x, and n
   hold back: compare the oldest macOS, Windows, glibc and graphics driver that 2.0 needs with those of
   1.x (macOS 10.15, glibc of Ubuntu 22.04), and tell the release worker if 2.0 needs more.
 - **It doesn't go back.** Once the new package is in place, 1.x is gone.
-- **Data stays**, because no installer touches it. 2.0 reads `migration/v1` in the folder of `dev.spwnd.aulora`
+- **Data stays**, because no installer touches it. 2.0 keeps its own in `dev.spwnd.aulora/2`, inside of 1.x's folder and
+  apart from its files. Whoever goes back finds everything as it was. 2.0 reads `migration/v1` in the folder of `dev.spwnd.aulora`
   ([the contract](client-handoff.md)). Delete nothing else there before that has worked.
 
 ## macOS
@@ -128,6 +137,20 @@ installs 1.x and then 2.0 in fresh systems of Ubuntu 22.04, Ubuntu 24.04 and Deb
 
 `dpkg` removes the files of the old package. Our entry is called `dev.spwnd.aulora.desktop` and that of 1.x
 `Aulora.desktop`, so a pin in the dock can get lost.
+
+## How 2.0 updates itself
+
+[`aulora-client-update`](../../rust/crates/client-update/README.md) does it, with the same feed, key and packages. Three
+things are stricter than in 1.x:
+
+- **The signature has to name the version.** `signatures.sh` signs it with each package. So nobody who can change the feed
+  can hand out an old release as a new one.
+- **An AppImage and a Mac app are exchanged in one step,** beside the old one. If that fails, the old one is still there.
+- **A `.deb` asks for the password only through the system** (`pkexec`). 1.x also asked in a window of its own, and passed
+  the password on. Without `pkexec` the app says that the package has to be installed by hand.
+
+The job `exchange` tries this on each system with a feed on that machine: a good package, a changed one, one with the
+signature of another file, and an old one that calls itself new.
 
 ## Try before the release
 

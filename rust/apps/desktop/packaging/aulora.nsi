@@ -10,7 +10,7 @@
 ;   /S       asks and shows nothing
 ;   /P       shows only how far it is
 ;   /UPDATE  leaves the shortcuts as somebody arranged them
-;   /R       starts the app afterwards, with what follows /ARGS
+;   /R       starts the app afterwards, with a link if one follows /ARGS
 ;   /NS      makes no shortcuts
 ;   /D=path  another folder. It has to be the last
 Unicode true
@@ -213,8 +213,15 @@ Function StartAgain
   ${IfNot} ${Errors}
   ${AndIf} ${FileExists} "$INSTDIR\${EXE}"
     ${GetOptions} $CMDLINE "/ARGS" $1
+    ; With any other argument the app keeps nothing that somebody does in it.
+    StrCpy $2 $1 9
+    ${If} $2 == "aulora://"
+      StrCpy $1 ' "$1"'
+    ${Else}
+      StrCpy $1 ""
+    ${EndIf}
     SetOutPath $INSTDIR
-    Exec '"$INSTDIR\${EXE}" $1'
+    Exec '"$INSTDIR\${EXE}"$1'
   ${EndIf}
 FunctionEnd
 
@@ -335,7 +342,5 @@ Section Uninstall
     DeleteRegKey /ifempty HKCU "Software\${MAKER}"
     RMDir /r "$APPDATA\${ID}"
     RMDir /r "$LOCALAPPDATA\${ID}"
-    ; TODO before 2.0: `NAMESPACE` in aulora-preferences still has the name of the preview.
-    RMDir /r "$APPDATA\${ID}.rust-preview"
   ${EndIf}
 SectionEnd

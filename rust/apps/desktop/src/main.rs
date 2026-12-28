@@ -12,6 +12,7 @@ mod sign_in;
 mod spare;
 mod tray;
 mod trust;
+mod update;
 mod window;
 mod workspace;
 

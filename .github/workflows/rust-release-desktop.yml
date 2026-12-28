@@ -24,6 +24,7 @@ on:
   pull_request:
     paths:
       - "rust/apps/desktop/packaging/**"
+      - "rust/crates/client-update/**"
       - "rust/deploy/release/check-packages.*"
       - "rust/deploy/release/parts.json"
       - ".github/workflows/rust-release-desktop.yml"
@@ -101,6 +102,17 @@ jobs:
           # shellcheck disable=SC2086
           cargo build --release --locked -p aulora-desktop --bin aulora-desktop $FEATURES
       - run: rust/apps/desktop/packaging/linux.sh "$VERSION" rust/target/release/aulora-desktop "$RUNNER_TEMP/icons" "$RUNNER_TEMP/packages"
+      - name: Build what tries the update
+        if: inputs.version == ''
+        working-directory: rust
+        run: cargo build --release --locked -p aulora-client-update --features trial --example exchange
+      - if: inputs.version == ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-exchange-linux
+          path: rust/target/release/examples/exchange
+          if-no-files-found: error
+          retention-days: 3
       - name: Start both programs far enough to see that all libraries are there
         run: |
           mkdir "$RUNNER_TEMP/look"
@@ -147,6 +159,20 @@ jobs:
           MSYS2_ARG_CONV_EXCL='*' cargo rustc --release --locked -p aulora-desktop --bin aulora-desktop --target "$TARGET" $FEATURES -- \
             -C link-arg="$(cygpath -m "$PWD/aulora.res")" -C link-arg=/MANIFEST:NO \
             -C link-arg=/SUBSYSTEM:WINDOWS -C link-arg=/ENTRY:mainCRTStartup
+      - name: Build what tries the update
+        if: inputs.version == ''
+        working-directory: rust
+        env:
+          TARGET: x86_64-pc-windows-msvc
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo build --release --locked -p aulora-client-update --features trial --example exchange --target "$TARGET"
+      - if: inputs.version == ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-exchange-windows
+          path: rust/target/x86_64-pc-windows-msvc/release/examples/exchange.exe
+          if-no-files-found: error
+          retention-days: 3
       - shell: pwsh
         run: |
           rust/apps/desktop/packaging/windows.ps1 installer $env:VERSION rust/target/x86_64-pc-windows-msvc/release/aulora-desktop.exe icons packages
@@ -191,6 +217,17 @@ jobs:
         run: |
           # shellcheck disable=SC2086
           cargo build --release --locked -p aulora-desktop --bin aulora-desktop --target "$TARGET" $FEATURES
+      - name: Build what tries the update
+        if: inputs.version == '' && matrix.arch == 'aarch64'
+        working-directory: rust
+        run: cargo build --release --locked -p aulora-client-update --features trial --example exchange --target "$TARGET"
+      - if: inputs.version == '' && matrix.arch == 'aarch64'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-exchange-mac
+          path: rust/target/aarch64-apple-darwin/release/examples/exchange
+          if-no-files-found: error
+          retention-days: 3
       - name: Put the app together
         run: |
           app=$RUNNER_TEMP/Aulora.app
@@ -358,3 +395,43 @@ jobs:
       version: 2.0.0-rc.1
       artifact: part-desktop
       unsigned: true
+
+  exchange:
+    # Whether 2.0 can replace itself with the next one, with the same code as in the app.
+    if: ${{ inputs.version == '' }}
+    needs: unsigned
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, system: linux, ways: appimage deb }
+          - { runner: macos-latest, system: mac, ways: mac }
+          - { runner: windows-latest, system: windows, ways: windows }
+    env:
+      SYSTEM: ${{ matrix.system }}
+      WAYS: ${{ matrix.ways }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: part-desktop, path: packages }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: desktop-test-key, path: key }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: "desktop-exchange-${{ matrix.system }}", path: tool }
+      - name: Replace an installed app
+        run: |
+          tool=tool/exchange python=python3
+          case $SYSTEM in
+            windows) tool=$tool.exe python=python ;;
+            linux) sudo apt-get update; chmod +x "$tool" ;;
+            *) chmod +x "$tool" ;;
+          esac
+          for way in $WAYS; do
+            # An update of the package needs an administrator. Here nobody can enter a password.
+            if [ "$way" = deb ]; then as=(sudo); else as=(); fi
+            ${as[@]+"${as[@]}"} "$python" rust/apps/desktop/packaging/try_exchange.py "$VERSION" packages key/update.pub "$tool" "$way"
+          done

@@ -17,8 +17,9 @@ named() { jq -r --arg version "$version" "$1 | gsub(\"[{]version[}]\"; \$version
 
 named '.desktop.updates[]' | while read -r file; do
   [ -f "$folder/$file" ] || { echo "::error::$file is missing"; exit 1; }
-  # It prints the signature, which is no secret.
-  (cd "$root/apps/desktop" && bunx tauri signer sign "$folder/$file" < /dev/null)
+  # With the version in it, nobody can hand out an old package as a new one: 2.0 refuses
+  # one without, and 1.x one that says another. It prints the signature, which is no secret.
+  (cd "$root/apps/desktop" && bunx tauri signer sign --app-version "$version" "$folder/$file" < /dev/null)
 done
 diff <(named '.desktop.files[]' | sort) <(find "$folder" -mindepth 1 -printf '%P\n' | sort) ||
   { echo '::error::these are not the files that parts.json names'; exit 1; }
