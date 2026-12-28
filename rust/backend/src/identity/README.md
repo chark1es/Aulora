@@ -1,0 +1,73 @@
+# Identity
+
+Accounts, sign-in, second factors, sessions, the first owner and sign-in settings. The wire types
+and every address are in [`aulora_api::identity`](../../../crates/api/src/identity.rs).
+
+## What must stay true
+
+- **One answer.** An unknown address, a wrong password and an account without a password look the
+  same, and all of them cost one Argon2id and one scrypt check. Registration, reset and "send the
+  code again" answer the same for a taken and a free address. Its owner learns the rest by mail.
+- **An address is proven before it counts.** An account with a password exists only after the
+  mailed code. The code works only with the secret that the asking client got.
+- **Single use is one statement.** Every token is a digest, and is used up by `DELETE … RETURNING`
+  or under a row lock, together with what it allows. It is valid while `expires_at > now`.
+- **A checked password must still be the current one** when the session starts, so a sign-in can't
+  slip in behind a password change.
+- **Every way in asks for the second factor,** providers included. 1.x didn't ask after a provider.
+- **Failures count.** Limits use a connection of their own, and a wrong code commits its count
+  before the request fails.
+
+## Joining accounts
+
+A provider identity is the pair of issuer and subject. A known one always opens its own account,
+whatever its address says later. A new one joins the account with the same address if the provider
+says that the address is verified, or `OIDC_TRUST_EMAIL` vouches for the provider. Otherwise the
+person must type a mailed code first.
+
+Microsoft's plain `email` claim never counts as verified, because any tenant can write any address.
+
+If nobody had proven the address of the existing account, whoever set it up may be someone else. A
+sign-in from outside then removes its password, providers and sessions, and a reset by mail removes
+its providers. The answer and a mail both say what went. The second factor stays. This can only
+concern accounts from 1.x and the first owner.
+
+Nothing goes if the person starts from the account itself. They can confirm their address with a
+mailed code, or connect a provider with `/v2/auth/connect`. That is the same visit as for a sign-in,
+collected by a session that recently confirmed itself. The provider must use the account's address.
+
+## Providers
+
+`GET /v2/auth/start` sends the system browser to a provider, and the callback keeps what it learned
+for two minutes. Only the client that knows the verifier can collect it with `/v2/auth/exchange`.
+Nothing is created or linked before that. The callback addresses are those of 1.x, so operators
+don't have to register new ones.
+
+## Second factors
+
+Authenticator codes (SHA-1, six digits, 30 seconds, one step of drift) and ten backup codes. A step
+is accepted once. Five wrong codes in a row rest the factor for 15 minutes.
+
+The database refuses to delete or weaken a confirmed factor without a grant that works once. The
+trigger comes from [the crypto crate](../../../crates/crypto/README.md#second-factors). It holds
+because the server's role owns none of these tables. A grant follows only
+
+- a code of the factor itself
+- deleting the account, from a session that recently showed the factor
+- an owner who recently confirmed (`identity.recover_factor`), or
+- an operator at the machine: `aulora recover-factor <email>`.
+
+A password reset makes no grant and signs nobody in.
+
+## First start
+
+`aulora setup-token` prints a token that works for a day, and `--rotate` replaces it. `SETUP_TOKEN`
+sets a fixed one of at least 16 characters. `OWNER_EMAIL` and `OWNER_PASSWORD` claim the server
+without anyone at a screen. Nobody else can join until an owner's test mail was accepted by a relay.
+
+## Mail
+
+An owner's settings, or `RESEND_API_KEY`, or `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`,
+`SMTP_PASSWORD` and `SMTP_TLS` (`starttls`, `implicit` or `none`), with `AULORA_EMAIL_FROM`. The
+SMTP gateway of 1.x isn't needed. Unlike 1.x, STARTTLS is required and never optional, and a password
+is never sent without encryption.

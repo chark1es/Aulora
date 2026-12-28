@@ -10,7 +10,7 @@ use aulora_api::{
 };
 use aulora_crypto::{Context, scope};
 use axum::{Json, extract::State as Shared};
-use serde_json::Value;
+use serde_json::{Value, json};
 use sqlx::PgConnection;
 use std::collections::BTreeMap;
 
@@ -443,8 +443,27 @@ pub(super) async fn change(
              first.",
         ));
     }
+    log(&mut ctx, &wire).await?;
     ctx.commit().await?;
     Ok(Json(()))
+}
+
+/// Names what an owner changed. The values stay out of the log.
+async fn log(ctx: &mut Ctx, wire: &ChangeSettings) -> Result<()> {
+    if !wire.set.is_empty() {
+        let keys: Vec<&String> = wire.set.iter().map(|(key, _)| key).collect();
+        access::audit(ctx, "instance.env.override", None, json!({"keys": keys})).await?;
+    }
+    if !wire.clear.is_empty() {
+        let keys = json!({"keys": wire.clear});
+        access::audit(ctx, "instance.env.reset", None, keys).await?;
+    }
+    if !wire.switches.is_empty() {
+        let methods: Vec<&String> = wire.switches.iter().map(|switch| &switch.method).collect();
+        let methods = json!({"methods": methods});
+        access::audit(ctx, "instance.authProviders.update", None, methods).await?;
+    }
+    Ok(())
 }
 
 /// Asks a provider for its description, to find mistakes before people do.

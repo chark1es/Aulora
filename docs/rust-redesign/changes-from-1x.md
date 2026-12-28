@@ -57,6 +57,23 @@ These were checked because they may look like changes.
 - A bot holds exactly its grants and never the rights of everyone.
 - All 200 decisions of the M0c answer key.
 
+## Identity
+
+| 1.x | 2.0 | Who notices | What an operator can do |
+| --- | --- | --- | --- |
+| A provider sign-in skipped the second factor. | Every sign-in asks for it. | People who turned one on | `aulora recover-factor <email>`, or an owner in the app, for someone who lost theirs |
+| A Microsoft account could join an account with the same address if Better Auth took the address as verified. | Microsoft's plain `email` claim never counts. The person types a mailed code once. | People who sign in with Microsoft for the first time | Add the optional `xms_edov` claim to the Entra app |
+| A provider that didn't vouch for the address made a separate account or was refused. | The person types a mailed code, and then joins their account. | First sign-ins through such a provider | `OIDC_TRUST_EMAIL=true`, for a provider that owns its addresses |
+| An address was never checked. A first provider sign-in ended older sessions and kept the password. | It also removes the old password and providers, and says so. | People with an unconfirmed address who use a provider for the first time | Ask people to confirm their address, or to connect the provider in their settings, before they sign in with it |
+| An account existed right after registration. | It exists after the mailed code. | New members | Mail must work |
+| Mail was optional. | Nobody but the owner can join until a relay accepted a test mail. | Operators | Set up SMTP or Resend and send the test |
+| STARTTLS was used if the relay offered it. | It is required, and a password is never sent without encryption. | Operators with an old or internal relay | `SMTP_TLS=implicit`, or `none` for an internal relay without a password |
+| Mail went through the SMTP gateway container. | The server speaks SMTP itself. | Operators | Remove `SMTP_GATEWAY_URL` and `SMTP_GATEWAY_TOKEN`. Set `SMTP_HOST` and the other `SMTP_` variables |
+| One database login did everything. | The tables belong to a second role. | Operators | Set `AULORA_MIGRATION_DATABASE_URL` |
+| `X-Real-IP` was believed. | Only listed proxies are, through `X-Forwarded-For`. | Operators behind a proxy | Set `AULORA_TRUSTED_PROXIES` |
+| Sensitive changes needed a session. | They need a password or code from the last ten minutes. | Everyone, now and then | Nothing |
+| `SETUP_TOKEN` could be short. | It needs 16 characters. | Automated installs | Use a longer one |
+
 ## Import
 
 [The guide](import.md) has the procedure. Everyone signs in once more after the move. The report names

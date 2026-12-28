@@ -1,0 +1,255 @@
+use crate::{
+    support::ORIGIN,
+    world::{DAY, MINUTE, OWNER, PASSWORD, World, pair},
+};
+use aulora_api::{
+    Id,
+    identity::{Confirm, DeleteAccount, RevokeOthers, RevokeSession, Sessions, path},
+};
+use aulora_backend::{COOKIE, Cleanup, Ctx, Module, Result};
+use serde_json::{Value, json};
+
+const MIRA: &str = "mira@example.com";
+
+fn password() -> Value {
+    json!({"email": OWNER, "password": PASSWORD})
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_gets_a_cookie_that_only_our_pages_can_use() {
+    let Some((world, _)) = World::new(&[]).await else {
+        return;
+    };
+    let answer = world
+        .post_from_browser(path::SIGN_IN, password())
+        .await
+        .ok();
+    assert_eq!(answer.body["type"], "session");
+    assert!(answer.body.get("token").is_none());
+    let cookie = answer.cookie.unwrap();
+    for part in [
+        "__Host-aulora=",
+        "Path=/",
+        "Secure",
+        "HttpOnly",
+        "SameSite=Lax",
+    ] {
+        assert!(cookie.contains(part), "{cookie}");
+    }
+    assert!(!cookie.contains("Domain"));
+
+    let me = format!("{}/identity.me", aulora_api::QUERY);
+    let with = |origin: Option<&str>| {
+        let mut request = world
+            .request(&me, &json!({}))
+            .header("cookie", pair(&cookie));
+        if let Some(origin) = origin {
+            request = request.header("origin", origin);
+        }
+        world.send(request)
+    };
+    with(Some(ORIGIN)).await.ok();
+    for origin in [None, Some("https://evil.example"), Some("null")] {
+        assert_eq!(with(origin).await.status, 401, "{origin:?}");
+    }
+
+    // Another site can't sign its visitor in or out.
+    let before = world.count("sessions").await;
+    let forged = world
+        .request(path::SIGN_IN, &password())
+        .header("origin", "https://evil.example");
+    world.send(forged).await.refused("denied");
+    assert_eq!(world.count("sessions").await, before);
+
+    let out = world
+        .request(path::SIGN_OUT, &json!({}))
+        .header("origin", ORIGIN)
+        .header("cookie", pair(&cookie));
+    let out = world.send(out).await.ok();
+    let cleared = out.cookie.unwrap();
+    assert!(cleared.starts_with(&format!("{COOKIE}=;")) && cleared.contains("Max-Age=0"));
+    assert_eq!(with(Some(ORIGIN)).await.status, 401);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_lasts_thirty_days_from_its_last_use() {
+    let Some((world, token)) = World::new(&[]).await else {
+        return;
+    };
+    for _ in 0..3 {
+        world.server.advance(29 * DAY);
+        assert!(world.works(&token).await);
+    }
+    world.server.advance(30 * DAY - 1);
+    assert!(world.works(&token).await);
+    world.server.advance(30 * DAY);
+    assert!(!world.works(&token).await);
+    world.server.close().await;
+}
+
+/// Stands for push devices, which belong to a session.
+struct Push;
+impl Cleanup for Push {
+    async fn sessions(ctx: &mut Ctx, _: &Id, sessions: &[Id]) -> Result<()> {
+        for session in sessions {
+            sqlx::query("DELETE FROM push WHERE session = $1")
+                .bind(session.as_str())
+                .execute(ctx.db())
+                .await?;
+        }
+        Ok(())
+    }
+    async fn account(ctx: &mut Ctx, user: &Id) -> Result<()> {
+        sqlx::query("INSERT INTO push VALUES ($1)")
+            .bind(format!("deleted {user}"))
+            .execute(ctx.db())
+            .await?;
+        Ok(())
+    }
+}
+
+fn push() -> Module {
+    Module::new()
+        .migration(90_001, "push", "CREATE TABLE push (session text)")
+        .cleanup::<Push>()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sessions_are_listed_and_end_with_their_devices() {
+    let Some(world) = World::with(&[], vec![push()]).await else {
+        return;
+    };
+    let one = world.claim(crate::world::TOKEN).await.ok().token();
+    world.test_mail(&one).await.ok();
+    world.server.advance(MINUTE);
+    let two = world.sign_in(OWNER, PASSWORD).await.ok().token();
+    world.server.advance(MINUTE);
+    let three = world.sign_in(OWNER, PASSWORD).await.ok().token();
+    let list = async |token: &str| world.query(token, &Sessions {}).await.ok().body;
+    let sessions = list(&three).await;
+    let sessions = sessions.as_array().unwrap();
+    assert_eq!(sessions.len(), 3);
+    assert_eq!(sessions[0]["current"], true);
+    assert_eq!(
+        sessions[0]["device"],
+        json!({"name": "Laptop", "platform": "linux"})
+    );
+    assert!(sessions[0]["seenAt"].as_i64() > sessions[2]["seenAt"].as_i64());
+    for session in sessions {
+        let id = session["id"].as_str().unwrap();
+        let add = format!("INSERT INTO push VALUES ('{id}')");
+        world.sql(&add).await.unwrap();
+    }
+
+    let id = |value: &Value| Id::new(value["id"].as_str().unwrap()).unwrap();
+    // Someone else's session doesn't exist for Mira.
+    let mira = world.account(MIRA).await;
+    let session = id(&sessions[1]);
+    let revoke = RevokeSession { session };
+    world.command(&mira, &revoke).await.refused("not_found");
+    assert!(world.works(&two).await);
+    world.command(&three, &revoke).await.ok();
+    assert!(!world.works(&two).await && world.works(&one).await);
+    assert_eq!(world.count("push").await, 2);
+    world.command(&three, &revoke).await.refused("not_found");
+    world.command(&three, &RevokeOthers {}).await.ok();
+    assert!(!world.works(&one).await && world.works(&three).await);
+    assert!(world.works(&mira).await);
+    assert_eq!(world.count("push").await, 1);
+    world.post_as(path::SIGN_OUT, &three, json!({})).await.ok();
+    assert!(!world.works(&three).await);
+    assert_eq!(world.count("push").await, 0);
+
+    // One that nobody used ends by itself, and its device with it.
+    let last = world.sign_in(OWNER, PASSWORD).await.ok();
+    let add = format!("INSERT INTO push VALUES ('{}')", last.text("session"));
+    world.sql(&add).await.unwrap();
+    world.server.advance(30 * DAY);
+    world.drain().await;
+    assert_eq!(world.count("push").await, 0);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_account_is_deleted_with_what_is_personal() {
+    let Some(world) = World::with(&[], vec![push()]).await else {
+        return;
+    };
+    let owner = world.claim(crate::world::TOKEN).await.ok().token();
+    world.test_mail(&owner).await.ok();
+    world.take_letters();
+    // Mira never joined the workspace.
+    let mira = world.account(MIRA).await;
+    let app = world.protect(&mira).await;
+    let user = world.user(&mira).await;
+    let other = world.sign_in(MIRA, PASSWORD).await.ok().text("challenge");
+    world.server.advance(10 * MINUTE);
+    let delete = DeleteAccount {};
+    world
+        .command(&mira, &delete)
+        .await
+        .refused("confirm_required");
+    let code = app.code(world.server.now());
+    world.confirm(&mira, Confirm::Code(code)).await.ok();
+    world.command(&mira, &delete).await.ok();
+    assert!(!world.works(&mira).await);
+    for (table, left) in [
+        ("factors", 0),
+        ("logins", 0),
+        ("factor_challenges", 0),
+        ("accounts", 1),
+        ("users", 2),
+    ] {
+        assert_eq!(world.count(table).await, left, "{table}");
+    }
+    let hook = format!("SELECT 1 FROM push WHERE session = 'deleted {user}'");
+    assert_eq!(world.sql(&hook).await, Ok(1));
+    world
+        .answer(&other, &app.codes[0])
+        .await
+        .refused("sign_in_required");
+    world.sign_in(MIRA, PASSWORD).await.refused("invalid");
+    // The address is free again, for someone else as far as we know.
+    let again = world.account(MIRA).await;
+    assert_ne!(world.user(&again).await, user);
+
+    // The last owner has to stay, and nothing has changed.
+    world
+        .confirm(&owner, Confirm::Password(PASSWORD.into()))
+        .await
+        .ok();
+    world.command(&owner, &delete).await.refused("conflict");
+    assert!(world.works(&owner).await);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_proof_is_fresh_for_ten_minutes() {
+    let Some((world, _)) = World::new(&[]).await else {
+        return;
+    };
+    let mira = world.account(MIRA).await;
+    let enroll = || world.post_as(path::FACTOR_ENROLL, &mira, json!({}));
+    world.server.advance(10 * MINUTE - 1);
+    enroll().await.ok();
+    world.server.advance(1);
+    enroll().await.refused("confirm_required");
+    let confirm = |proof| world.confirm(&mira, proof);
+    confirm(Confirm::Password("wrong".into()))
+        .await
+        .refused("invalid");
+    confirm(Confirm::Code("123456".into()))
+        .await
+        .refused("conflict");
+    enroll().await.refused("confirm_required");
+    confirm(Confirm::Password(PASSWORD.into())).await.ok();
+    enroll().await.ok();
+    // Guesses are limited, also for someone who found an open laptop.
+    let mut statuses = vec![];
+    for _ in 0..12 {
+        statuses.push(confirm(Confirm::Password("wrong".into())).await.status);
+    }
+    assert!(statuses.contains(&429));
+    world.server.close().await;
+}
