@@ -836,8 +836,12 @@ impl Talk {
                     self.ivars().writes.set(true);
                     app::soon();
                 }
-                Hint::Say(_) | Hint::Copy(_) | Hint::Open(_) | Hint::Save { .. } | Hint::Rested => {
-                }
+                Hint::Say(_)
+                | Hint::Copy(_)
+                | Hint::Open(_)
+                | Hint::Save { .. }
+                | Hint::Shared(_)
+                | Hint::Rested => {}
             }
         }
     }

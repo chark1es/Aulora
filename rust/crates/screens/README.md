@@ -13,6 +13,7 @@ desktop has its own screens.
 | [`chat`](src/chat.rs) | A channel, a conversation or a thread: its rows, its field, and what someone can do with a message |
 | [`text`](src/text.rs), [`naming`](src/naming.rs) | How a message is formatted, and the names that are offered while someone types |
 | [`files`](src/files.rs) | A file in a message, one that is on its way into it, and a page of a PDF |
+| [`sharing`](src/sharing.rs) | Where something from another app goes |
 | [`finding`](src/finding.rs) | The search for messages |
 | [`licences`](src/licences.rs) | What others made that is in the app |
 | [`stores`](src/stores.rs) | Runs each account's store in a thread of its own |
@@ -82,6 +83,13 @@ for the next ones. `Hint::Save` asks to load a file and to save it where someone
 
 **Stopping.** `is_busy` says whether something is still on its way. Before the system stops the app, call `pause`, and
 wait for `Hint::Rested`. `go_on` is for when it doesn't stop after all.
+
+## Sharing from other apps
+
+`share(text, files, now)` opens a list of the conversations where someone can write, on top of everything else. It can
+come before the accounts are here. After a tap, the text stands below whatever was written there, and `Hint::Shared`
+names the conversation for the files: add each with `attach`, as if it had been picked there. Nothing is sent by
+itself. Keep the files while `is_sharing()`, and until the hint has come.
 
 ## Search
 
