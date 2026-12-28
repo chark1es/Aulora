@@ -2,7 +2,11 @@
 
 use std::rc::Rc;
 
-use aulora_screens::view::{self, Action, Kind, Typed};
+use aulora_api::attachments::Variant;
+use aulora_screens::{
+    pictures::Key,
+    view::{self, Action, Kind, Typed},
+};
 use aulora_tokens::Size;
 use aulora_ui_android::{Base, Host, Screen, widgets::*};
 use jni::{Env, errors::Result, refs::Global, sys::jint};
@@ -10,10 +14,15 @@ use jni::{Env, errors::Result, refs::Global, sys::jint};
 use super::{FIRST_BUTTON, add_buttons, say_status, status_line};
 use crate::{android::*, app::App};
 
+/// The longest side of a picture on a screen of its own, in pixels.
+const LARGE: jint = 2048;
+const NO_PICTURE: &str = "This picture can’t be shown here. Save it to open it.";
+
 pub struct Form {
     app: Rc<App>,
     base: Base,
     status: Global<TextView<'static>>,
+    picture: Option<(Key, Global<ImageView<'static>>)>,
     fields: Vec<(Kind, Global<EditText<'static>>)>,
     buttons: Vec<(Action, Global<Button<'static>>)>,
 }
@@ -71,6 +80,22 @@ impl Form {
             style.pad(env, text.as_ref(), 0, 2)?;
             add(env, &column, &text, MATCH_PARENT, WRAP_CONTENT, 0.)?;
         }
+        let mut picture = None;
+        if let Some((account, file)) = &shape.picture {
+            let image = ImageView::new(env, context)?;
+            // As wide as the screen, and as high as that makes it.
+            image.set_adjust_view_bounds(env, true)?;
+            name(env, image.as_ref(), &shape.title)?;
+            add(env, &column, &image, MATCH_PARENT, WRAP_CONTENT, 0.)?;
+            style.gap_below(env, context, &column)?;
+            let key = Key {
+                account: *account,
+                file: file.clone(),
+                variant: Variant::Original,
+                side: LARGE,
+            };
+            picture = Some((key, env.new_global_ref(&image)?));
+        }
         let mut fields = Vec::new();
         for kind in &shape.fields {
             let (input_type, autofill) = input(*kind);
@@ -93,6 +118,7 @@ impl Form {
         Ok(Self {
             app,
             status: env.new_global_ref(&status)?,
+            picture,
             fields,
             buttons,
             base: Base::new(env, frame)?,
@@ -155,7 +181,17 @@ impl Screen for Form {
         let Some(view) = self.app.view() else {
             return Ok(());
         };
-        say_status(env, &self.status, view.status.as_deref())?;
+        let mut status = view.status.as_deref();
+        if let Some((key, image)) = &self.picture {
+            if let Some(picture) = self.app.picture(key) {
+                image.set_image_bitmap(env, &**picture)?;
+            } else if self.app.has_no_picture(key) {
+                status = status.or(Some(NO_PICTURE));
+            } else {
+                status = status.or(Some("Loading…"));
+            }
+        }
+        say_status(env, &self.status, status)?;
         for (action, button) in &self.buttons {
             // Nobody should have to wait for a way out.
             let waits = view.busy && *action != Action::Back;

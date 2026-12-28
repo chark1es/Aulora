@@ -1,0 +1,378 @@
+//! Files in messages, as far as someone sees them.
+
+use aulora_account::Bytes;
+use aulora_api::attachments::Variant;
+use aulora_conversation::{Picked, Read};
+
+use super::*;
+use crate::files::{Chore, Fetched, Kind as Of, Lost, WARNING};
+
+/// Smaller than one part.
+const CONTENT: &[u8] = b"sound";
+
+fn about(id: &str, name: &str, mime: &str) -> Value {
+    json!({
+        "id": id,
+        "uploader": "theo",
+        "size": 2_400_000,
+        "name": name,
+        "mime": mime,
+        "dimensions": "1280x720",
+        "blurhash": null,
+        "createdAt": 0,
+        "url": format!("/v2/attachments/content/{id}"),
+        "thumbnailUrl": null,
+    })
+}
+
+impl Phone {
+    fn attach(&mut self, name: &str) -> u64 {
+        let (room, now) = (self.room(), self.now());
+        let (file, out) = self.client.attach(&room, name.into(), now);
+        self.settle(out);
+        file.unwrap()
+    }
+
+    fn picked(&mut self, file: u64) {
+        let account = self.account;
+        let picked = Picked {
+            source: "copy1".into(),
+            name: "song.mp3".into(),
+            mime: "audio/mpeg".into(),
+            size: CONTENT.len() as u64,
+            modified: None,
+            dimensions: None,
+            thumbnail_size: None,
+        };
+        self.call(|client, now| client.picked(account, file, picked, now));
+    }
+
+    /// The only part that has to be read now.
+    fn reading(&mut self) -> Read {
+        let chores = self.client.chores();
+        let mut reads = chores.into_iter().filter_map(|chore| match chore {
+            Chore::Read { read, .. } => Some(read),
+            _ => None,
+        });
+        let read = reads.next().expect("something to read");
+        assert_eq!(reads.next(), None);
+        read
+    }
+
+    /// The server takes the file, and calls it `id`.
+    fn upload(&mut self, id: &str) {
+        let start = self.left("attachments.start").pop().unwrap();
+        let started = json!({"id": id, "partSize": 4 * 1024 * 1024, "parts": 1});
+        self.done(&start, started);
+        let (account, read) = (self.account, self.reading());
+        assert_eq!((read.source.as_str(), read.bytes.clone()), ("copy1", 0..5));
+        assert_eq!(read.variant, Variant::Original);
+        self.call(|client, now| client.read(account, &read, Some(Bytes(CONTENT.to_vec())), now));
+        let ticket = self.out.iter().find_map(|one| match one {
+            Do::Put { ticket, bytes, .. } if bytes.0 == CONTENT => Some(*ticket),
+            _ => None,
+        });
+        let arrived = Event::Replied {
+            ticket: ticket.expect("the part leaves"),
+            reply: Some(Reply {
+                status: 204,
+                body: String::new(),
+            }),
+            refused: None,
+        };
+        self.call(|client, now| client.handle(arrived, now));
+        let finish = self.left("attachments.finish").pop().unwrap();
+        self.done(&finish, json!(id));
+    }
+
+    /// Answers the last question of this kind.
+    fn answered(&mut self, query: &str, answer: Value) {
+        let to = format!("/v2/query/{query}");
+        let asked = sent(&self.out);
+        let found = asked.iter().rev().find(|(_, path, _)| *path == to);
+        let ticket = found.expect("a question").0;
+        self.call(|client, now| client.handle(reply(ticket, 200, answer), now));
+    }
+
+    fn described(&mut self, files: Value) {
+        self.answered("attachments.get", files);
+    }
+}
+
+fn with_files(files: &[&str]) -> Message {
+    Message {
+        body: Some(String::new()),
+        attachments: files.iter().map(|file| id(file)).collect(),
+        ..message(1, "theo")
+    }
+}
+
+#[test]
+fn a_file_goes_with_a_message_that_was_sent_before_it_was_there() {
+    let mut phone = Phone::with(vec![message(1, "theo")]);
+    assert!(phone.board().field.may_attach);
+    let file = phone.attach("song.mp3");
+    let detail = |phone: &mut Phone| phone.board().field.files[0].detail.clone();
+    assert_eq!(detail(&mut phone), "Preparing");
+    let fetched = Fetched {
+        size: None,
+        done: Some(40),
+    };
+    phone.client.fetching(phone.account, file, fetched);
+    assert_eq!(detail(&mut phone), "Preparing, 40%");
+
+    // It needs no words.
+    phone.send();
+    assert!(phone.board().field.files.is_empty());
+    let waiting = phone.rows().pop().unwrap();
+    assert_eq!(waiting.state, State::Sending);
+    assert_eq!(
+        waiting.spoken(None),
+        "You: song.mp3, Preparing, 40%. Sending"
+    );
+    assert!(phone.left("chat.send").is_empty());
+    let before = phone.board().keys.pop().unwrap();
+    phone.picked(file);
+    let after = phone.board().keys.pop().unwrap();
+    // The same row, and it looks different.
+    assert_eq!(before.0, after.0);
+    assert_ne!(before.1, after.1);
+    assert!(phone.client.is_busy());
+
+    phone.upload("a1");
+    let call = phone.left("chat.send").pop().unwrap();
+    assert_eq!(call["args"]["attachments"], json!(["a1"]));
+    let owner = phone.client.owner(phone.account).unwrap().to_owned();
+    let free = Chore::Free {
+        owner,
+        source: "copy1".into(),
+    };
+    assert!(phone.client.chores().contains(&free));
+}
+
+#[test]
+fn a_file_that_nobody_can_read_is_said_and_can_be_left_out() {
+    let mut phone = Phone::with(vec![message(1, "theo")]);
+    let (account, file) = (phone.account, phone.attach("song.mp3"));
+    phone.call(|client, now| client.lost(account, file, Lost::Unreadable, now));
+    let own = phone.board().field.files.remove(0);
+    assert!(own.is_stuck && !own.can_retry);
+    phone.write("listen");
+    phone.send();
+    let waiting = phone.rows().pop().unwrap();
+    assert!(matches!(waiting.state, State::Failed(_)));
+    phone.does(waiting.message.as_str(), Does::Choose);
+    let title = "Send without song.mp3".to_owned();
+    assert!(titles(&mut phone.client).contains(&title));
+    phone.does(waiting.message.as_str(), Does::Without(file));
+    let call = phone.left("chat.send").pop().unwrap();
+    assert_eq!(call["args"]["body"], "listen");
+
+    // One that is still in the field just goes.
+    let file = phone.attach("song.mp3");
+    phone.call(|client, now| client.take_out(account, file, now));
+    assert!(phone.board().field.files.is_empty());
+}
+
+/// A photo from which the place couldn't be taken out.
+fn raw() -> Picked {
+    Picked {
+        source: "copy1".into(),
+        name: "Lake.dng".into(),
+        mime: "image/x-adobe-dng".into(),
+        size: CONTENT.len() as u64,
+        modified: None,
+        dimensions: None,
+        thumbnail_size: None,
+    }
+}
+
+impl Phone {
+    /// A photo with a question, and that nothing of it has left.
+    fn asks(&mut self) -> u64 {
+        let file = self.attach("Lake.dng");
+        self.client.ask_about(self.account, file, raw());
+        let own = self.board().field.files.pop().unwrap();
+        assert_eq!(own.question, Some(WARNING));
+        assert!(!own.is_stuck && own.spoken().ends_with(WARNING));
+        self.client.hints();
+        file
+    }
+
+    fn frees_the_copy(&mut self) -> bool {
+        let frees =
+            |chore: &Chore| matches!(chore, Chore::Free { source, .. } if source == "copy1");
+        self.client.chores().iter().any(frees)
+    }
+}
+
+#[test]
+fn a_photo_that_may_give_a_place_away_waits_for_an_answer() {
+    let mut phone = Phone::with(vec![message(1, "theo")]);
+    let (account, file) = (phone.account, phone.asks());
+    phone.write("the lake");
+    phone.send();
+    // It is still in the field, and the question gets the focus.
+    assert_eq!(phone.client.hints(), [Hint::Ask(phone.room(), file)]);
+    assert_eq!(phone.board().field.files.len(), 1);
+    assert!(phone.left("attachments.start").is_empty());
+    phone.call(|client, now| client.send_anyway(account, file, now));
+    // Now both go, without another tap.
+    assert!(phone.board().field.files.is_empty());
+    phone.upload("a1");
+    let call = phone.left("chat.send").pop().unwrap();
+    assert_eq!(call["args"]["attachments"], json!(["a1"]));
+    assert_eq!(call["args"]["body"], "the lake");
+}
+
+#[test]
+fn without_the_photo_the_message_goes_if_something_is_left() {
+    for (text, sent) in [("the lake", 1), ("", 0)] {
+        let mut phone = Phone::with(vec![message(1, "theo")]);
+        let (account, file) = (phone.account, phone.asks());
+        phone.write(text);
+        phone.send();
+        assert!(!phone.frees_the_copy());
+        phone.call(|client, now| client.take_out(account, file, now));
+        assert_eq!(phone.left("chat.send").len(), sent, "{text:?}");
+        assert!(phone.frees_the_copy());
+        assert!(phone.left("attachments.start").is_empty());
+    }
+}
+
+#[test]
+fn whoever_goes_on_writing_sends_again_themselves() {
+    let mut phone = Phone::with(vec![message(1, "theo")]);
+    let (account, file) = (phone.account, phone.asks());
+    phone.write("the lake");
+    phone.send();
+    phone.write("the lake at");
+    phone.call(|client, now| client.send_anyway(account, file, now));
+    assert_eq!(phone.board().field.files.len(), 1);
+    assert_eq!(phone.board().field.files[0].question, None);
+    assert!(phone.left("chat.send").is_empty());
+}
+
+#[test]
+fn a_question_that_comes_after_the_message_is_answered_there() {
+    let mut phone = Phone::with(vec![message(1, "theo")]);
+    let (account, file) = (phone.account, phone.attach("Lake.dng"));
+    phone.write("the lake");
+    phone.send();
+    phone.client.ask_about(account, file, raw());
+    let waiting = phone.rows().pop().unwrap();
+    assert_eq!(waiting.going[0].question, Some(WARNING));
+    let message = waiting.message.as_str().to_owned();
+    phone.does(&message, Does::Choose);
+    let shown = titles(&mut phone.client);
+    for title in ["Send Lake.dng anyway", "Send without Lake.dng"] {
+        assert!(shown.contains(&title.to_owned()), "{shown:?}");
+    }
+    assert_eq!(status(&mut phone.client), WARNING);
+    phone.does(&message, Does::Anyway(file));
+    phone.upload("a1");
+    assert_eq!(phone.left("chat.send").len(), 1);
+    // Someone took this one out before the app was done with it.
+    let file = phone.attach("Lake.dng");
+    phone.call(|client, now| client.take_out(account, file, now));
+    phone.client.chores();
+    phone.client.ask_about(account, file, raw());
+    assert!(phone.frees_the_copy());
+}
+
+#[test]
+fn a_file_that_is_too_large_says_how_large_one_can_be() {
+    let mut phone = Phone::with(vec![message(1, "theo")]);
+    let account = phone.account;
+    let refused = |phone: &mut Phone| {
+        let file = phone.attach("film.mov");
+        phone.call(|client, now| client.lost(account, file, Lost::TooLarge, now));
+        let own = phone.board().field.files.pop().unwrap();
+        assert!(own.is_stuck && !own.can_retry);
+        own.detail
+    };
+    // Nobody knows the limit yet, so an app copies the file all the same.
+    phone.call(|client, now| client.choosing(account, now));
+    assert_eq!(phone.client.largest(account), None);
+    assert_eq!(refused(&mut phone), "This file is too large.");
+    let limits = |megabytes: u64| {
+        json!({"maxBytes": megabytes * 1024 * 1024, "partSize": 4 * 1024 * 1024,
+            "maxThumbnail": 1024})
+    };
+    phone.answered("attachments.limits", limits(25));
+    assert_eq!(phone.client.largest(account), Some(25 * 1024 * 1024));
+    let words = "This file is too large. The server takes up to 25 MB.";
+    assert_eq!(refused(&mut phone), words);
+    // An owner can change it, so it is asked for each time that someone chooses.
+    phone.call(|client, now| client.choosing(account, now));
+    phone.answered("attachments.limits", limits(50));
+    assert!(refused(&mut phone).ends_with("up to 50 MB."));
+}
+
+#[test]
+fn a_picture_in_a_message_is_opened_and_saved() {
+    let mut phone = Phone::with(vec![with_files(&["a1", "a2"])]);
+    let row = phone.rows().remove(0);
+    assert_eq!(row.files.len(), 2);
+    assert_eq!(row.files[0].kind, None);
+    let before = phone.board().keys[0];
+    let name = "Lake\u{202e}gnp.exe";
+    phone.described(json!([about("a1", name, "image/png")]));
+    assert_ne!(before.1, phone.board().keys[0].1);
+    let files = phone.rows().remove(0).files;
+    assert_eq!(files[0].kind, Some(Of::Picture));
+    assert_eq!(files[0].spoken(), "Lakegnp.exe, Picture, 2.4 MB");
+    // The server didn't name the other one, so it is gone.
+    assert_eq!(files[1].name, "This file isn’t here any more.");
+
+    phone.does("m1", Does::Choose);
+    let all = titles(&mut phone.client);
+    let open: Vec<_> = all
+        .iter()
+        .filter(|title| title.starts_with("Open L"))
+        .collect();
+    assert_eq!(open, ["Open Lakegnp.exe"]);
+    phone.does("m1", Does::OpenFile(id("a1")));
+    let shown = view(&mut phone.client);
+    let (account, file) = (phone.account, id("a1"));
+    assert_eq!(shown.shape.title, "Lakegnp.exe");
+    assert_eq!(shown.shape.picture, Some((account, file.clone())));
+    phone.client.hints();
+    phone.act(&Action::SaveFile(account, file.clone()));
+    let save = Hint::Save {
+        account,
+        file,
+        name: "Lakegnp.exe".into(),
+        mime: Some("image/png".into()),
+        size: 2_400_000,
+    };
+    assert_eq!(phone.client.hints(), [save]);
+}
+
+#[test]
+fn copies_go_when_someone_signs_out_and_stay_when_the_server_says_so() {
+    let mut phone = Phone::new();
+    let account = phone.account;
+    let owner = phone.client.owner(account).unwrap().to_owned();
+    let keep = Chore::KeepOnly {
+        owner: owner.clone(),
+        sources: BTreeSet::new(),
+    };
+    assert_eq!(phone.client.chores(), [keep]);
+    phone.act(&Action::SignOut(account));
+    assert_eq!(phone.client.chores(), [Chore::Clear { owner }]);
+
+    let mut phone = Phone::new();
+    phone.client.chores();
+    phone.hear(Server::SignInRequired);
+    assert!(phone.client.chores().is_empty());
+}
+
+#[test]
+fn the_system_hears_when_everything_is_written_down() {
+    let mut phone = Phone::with(vec![message(1, "theo")]);
+    phone.attach("song.mp3");
+    phone.client.hints();
+    phone.call(Client::pause);
+    assert_eq!(phone.client.hints(), [Hint::Rested]);
+}

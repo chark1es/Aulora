@@ -216,7 +216,15 @@ fn reconnecting_purges_every_stream_the_server_no_longer_lists() -> Result<()> {
     device.fail(&[]);
     drop(store);
     let mut store = device.open()?;
-    let purged = store.retain(&BTreeSet::from(["random"]));
+    // A list of other streams says nothing about these.
+    assert!(
+        store
+            .retain("board:", &BTreeSet::new())
+            .operations
+            .is_empty()
+    );
+    assert_eq!(store.cursor("random")?, Some(1));
+    let purged = store.retain("", &BTreeSet::from(["random"]));
     assert!(purged.confirmed);
     assert_eq!(purged.operations, ["mine"]);
     drop(store);

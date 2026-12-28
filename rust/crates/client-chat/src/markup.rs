@@ -38,11 +38,32 @@ const FENCE: &str = "```";
 
 pub fn parse(text: &str, names: &Names) -> Vec<Block> {
     let mut blocks = vec![];
+    for section in sections(text) {
+        match section {
+            Section::Code { language, text } => blocks.push(Block::Code { language, text }),
+            Section::Prose { text, .. } => paragraph(&mut blocks, text, names),
+        }
+    }
+    blocks
+}
+
+/// A text cut at its fenced code.
+pub(crate) enum Section<'a> {
+    Code {
+        language: Option<String>,
+        text: String,
+    },
+    /// Everything between, which can be empty. `at` is where it begins.
+    Prose { text: &'a str, at: usize },
+}
+
+pub(crate) fn sections(text: &str) -> Vec<Section<'_>> {
+    let mut found = vec![];
     let mut rest = text;
     let mut searched = 0;
     // A fence is three backticks, a language, and everything up to the next.
-    while let Some(found) = rest[searched..].find(FENCE) {
-        let start = searched + found;
+    while let Some(fence) = rest[searched..].find(FENCE) {
+        let start = searched + fence;
         let inside = &rest[start + FENCE.len()..];
         let line = inside.find('\n').unwrap_or(inside.len());
         let head = &inside[..line];
@@ -62,18 +83,24 @@ pub fn parse(text: &str, names: &Names) -> Vec<Block> {
                 None => break,
             }
         };
-        paragraph(&mut blocks, &rest[..start], names);
+        found.push(Section::Prose {
+            text: &rest[..start],
+            at: text.len() - rest.len(),
+        });
         let after = body.end + FENCE.len();
         let code = &inside[body];
-        blocks.push(Block::Code {
+        found.push(Section::Code {
             language: (!language.is_empty()).then(|| language.into()),
             text: code.strip_suffix('\n').unwrap_or(code).into(),
         });
         rest = &inside[after..];
         searched = 0;
     }
-    paragraph(&mut blocks, rest, names);
-    blocks
+    found.push(Section::Prose {
+        text: rest,
+        at: text.len() - rest.len(),
+    });
+    found
 }
 
 fn paragraph(blocks: &mut Vec<Block>, text: &str, names: &Names) {
@@ -83,7 +110,7 @@ fn paragraph(blocks: &mut Vec<Block>, text: &str, names: &Names) {
     }
 }
 
-fn inline(text: &str, masked: &str, names: &Names) -> Vec<Span> {
+pub(crate) fn inline(text: &str, masked: &str, names: &Names) -> Vec<Span> {
     let mut spans = vec![];
     let mut plain = String::new();
     let mut at = 0;

@@ -8,8 +8,9 @@ use crate::{Command, Id, Query};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
-/// Clients show the notice for this long before they send any sound, so that
-/// people can opt out first.
+/// Clients show the notice for this long before they send any sound to the transcriber,
+/// so that people can opt out first. Whoever joins a call that is being transcribed
+/// already isn't heard in the call either until then.
 pub const NOTICE_MS: i64 = 3_000;
 /// Where clients reach the transcriber, on the site's own address.
 pub const SOCKET: &str = "/transcribe/ws";

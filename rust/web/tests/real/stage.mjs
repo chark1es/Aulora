@@ -252,6 +252,8 @@ let outage = false;
 let mute = false;
 /** Files with this in their name aren't here, as after a new release. */
 let lost = null;
+/** Such a file breaks off instead, as when the connection is lost. */
+let cut = false;
 /** Requests of pages to this path wait until it is null again. */
 let held = null;
 let waiting = [];
@@ -263,7 +265,10 @@ function file(path, response) {
   const wanted = normalize(join(dist, decodeURIComponent(path)));
   const inside = wanted.startsWith(normalize(dist)) && existsSync(wanted);
   let found = inside && statSync(wanted).isFile() ? wanted : null;
-  if (lost && path.includes(lost)) found = null;
+  if (lost && path.includes(lost)) {
+    if (cut) return response.destroy();
+    found = null;
+  }
   if (!found && /\.[^/]*$/.test(path)) {
     response.writeHead(404);
     return response.end();
@@ -325,7 +330,7 @@ async function control(name, request, response) {
   }
   if (name === "person") person = args;
   if (name === "mute") mute = args.on;
-  if (name === "lose") lost = args.file ?? null;
+  if (name === "lose") [lost, cut] = [args.file ?? null, !!args.cut];
   if (name === "hold") {
     held = args.path ?? null;
     const now = waiting;

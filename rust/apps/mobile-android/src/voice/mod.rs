@@ -35,6 +35,7 @@ const END: &str = "end";
 
 // Values of public constants in the Android SDK.
 const AUDIO_SERVICE: &str = "audio";
+const FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK: jint = 2;
 const FOREGROUND_SERVICE_TYPE_MICROPHONE: jint = 128;
 /// Whatever the manifest says.
 const FOREGROUND_SERVICE_TYPE_MANIFEST: jint = -1;
@@ -55,6 +56,8 @@ thread_local! {
     }) };
     static CALL: RefCell<Option<Call>> = const { RefCell::new(None) };
     static LATE: Cell<u64> = const { Cell::new(0) };
+    /// Whether this run has asked for notifications.
+    static ASKED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// What Android holds while audio is on.
@@ -95,26 +98,35 @@ fn change(env: &mut Env, change: impl FnOnce(&mut Voice)) -> Result<()> {
     Host::refresh_all(env)
 }
 
-/// Asks for the microphone, and for a notification while it is on. Android
-/// answers at once if the person decided before.
+/// Asks for the microphone. Android answers at once if the person decided before.
 pub fn ask(env: &mut Env, activity: &Activity) -> Result<()> {
-    let mut permissions = vec![MICROPHONE];
-    if since(33) {
-        // Before that, notifications are allowed until someone turns them off.
-        permissions.push(NOTIFICATIONS);
-    }
-    let array = JObjectArray::<JString>::new(env, permissions.len(), JString::null())?;
-    for (index, name) in permissions.into_iter().enumerate() {
-        let name = env.new_string(name)?;
-        array.set_element(env, index, &name)?;
-    }
+    request(env, activity, MICROPHONE)
+}
+
+fn request(env: &mut Env, activity: &Activity, permission: &str) -> Result<()> {
+    let permission = env.new_string(permission)?;
+    let array = JObjectArray::<JString>::new(env, 1, &permission)?;
     activity.request_permissions(env, &array, 1)
+}
+
+/// Asks for the notification that shows while the microphone is on. Sound never waits for the
+/// answer, and Android repeats the question after a first no, so each run asks once at most.
+fn ask_for_notifications(env: &mut Env, activity: &Activity) -> Result<()> {
+    // Before Android 13, notifications are allowed until someone turns them off.
+    if !since(33) || ASKED.get() || notification::allowed(env, activity.as_ref())? {
+        return Ok(());
+    }
+    ASKED.set(true);
+    request(env, activity, NOTIFICATIONS)
 }
 
 pub fn answered(env: &mut Env, activity: &Activity, answers: &[(String, bool)]) -> Result<()> {
     // There is no answer if something interrupted the question.
-    let microphone = answers.iter().find(|(name, _)| name == MICROPHONE);
-    match microphone {
+    let said = |wanted: &str| answers.iter().find(|(name, _)| name == wanted);
+    if said(NOTIFICATIONS).is_some() {
+        return notifications_answered(env, activity);
+    }
+    match said(MICROPHONE) {
         Some((_, true)) => {
             let context: &Context = activity.as_ref();
             let started = notification::service_intent(env, context, None)
@@ -124,13 +136,28 @@ pub fn answered(env: &mut Env, activity: &Activity, answers: &[(String, bool)]) 
                 env.exception_clear();
                 return change(env, |state| state.phase = Phase::Stopped(Reason::Refused));
             }
-            Ok(())
+            ask_for_notifications(env, activity)
         }
         Some((_, false)) => change(env, |state| {
             state.phase = Phase::Stopped(Reason::MicrophoneDenied);
         }),
         None => Ok(()),
     }
+}
+
+/// Usually sound is on by now. If it isn't, it finds out itself when it begins.
+fn notifications_answered(env: &mut Env, activity: &Activity) -> Result<()> {
+    if CALL.with_borrow(Option::is_none) {
+        return Ok(());
+    }
+    let context: &Context = activity.as_ref();
+    let allowed = notification::allowed(env, context)?;
+    change(env, |state| state.hidden = !allowed)?;
+    if !allowed {
+        return Ok(());
+    }
+    // Android didn't show the one that is there already.
+    notification::update(env, context, STATE.get().phase)
 }
 
 /// Whether a service was started by the notification's button.
@@ -154,7 +181,7 @@ pub fn begin(env: &mut Env, id: jlong, service: &Service) -> Result<()> {
     let started = notification::build(env, context, Phase::Live).and_then(|notification| {
         // Android 11 brought the type for the microphone.
         let kind = if since(30) {
-            FOREGROUND_SERVICE_TYPE_MICROPHONE
+            FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK | FOREGROUND_SERVICE_TYPE_MICROPHONE
         } else {
             FOREGROUND_SERVICE_TYPE_MANIFEST
         };

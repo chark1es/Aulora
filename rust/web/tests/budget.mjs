@@ -1,39 +1,75 @@
 // Fails when a page has grown past what it may cost to download. If the first
 // screen comes near its limit, move something that it doesn't need into a part
 // (see apps/web/src/parts.rs) instead of raising this.
+// usage: budget.mjs <built client>
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { brotliCompressSync } from "node:zlib";
 
 const assets = join(process.argv[2], "assets");
-const left = new Set(readdirSync(assets).filter((name) => /\.(wasm|ttf)$/.test(name)));
+const files = readdirSync(assets);
+const size = (name) => brotliCompressSync(readFileSync(join(assets, name))).length;
+const sizes = new Map(
+  files.filter((name) => /\.(wasm|ttf)$/.test(name)).map((name) => [name, size(name)]),
+);
+const sum = (names) => names.reduce((all, name) => all + sizes.get(name), 0);
+const like = (pattern) => [...sizes.keys()].filter((name) => pattern.test(name));
 
-// Each file counts for the first line that it matches.
+// Each file by itself.
 const limits = [
-  ["First screen, Wasm", /^app\..*\.wasm$/, 550_000],
-  ["Guest page, Wasm", /^guest\..*\.wasm$/, 60_000],
+  ["First screen, Wasm", /^app\./, 550_000],
+  ["Guest page, Wasm", /^guest\./, 60_000],
   ["Fonts", /\.ttf$/, 120_000],
   ["Later: sign-in", /^part-sign_in\./, 30_000],
   ["Later: people and invites", /^part-people\./, 33_000],
   ["Later: settings", /^part-settings\./, 43_000],
   ["Later: administration", /^part-admin\./, 65_000],
-  ["Later: what these share", /^part-chunk_/, 50_000],
+  ["Later: board", /^part-board\./, 80_000],
+  ["Later: one card", /^part-card\./, 85_000],
 ];
-console.log("| part | brotli | limit |\n|---|---|---|");
-let over = false;
-for (const [name, pattern, limit] of limits) {
-  const own = [...left].filter((file) => pattern.test(file));
-  for (const file of own) left.delete(file);
-  const bytes = own
-    .map((file) => brotliCompressSync(readFileSync(join(assets, file))).length)
-    .reduce((sum, one) => sum + one, 0);
-  // Nothing found means that the names changed, and not that it is small. Only
-  // the parts can do without a shared one.
-  const missing = bytes === 0 && !name.includes("share");
-  over ||= bytes > limit || missing;
-  console.log(`| ${name} | ${bytes} | ${limit} |`);
+// What someone waits for who opens such a page first: the first screen, these
+// parts, and what they share with others.
+const USUAL = 700_000;
+const waits = {
+  sign_in: ["Sign-in", ["sign_in"], 660_000],
+  // The card opens beside its board.
+  card: ["One card, by its link", ["board", "card"], 750_000],
+};
+
+// The script that loads the parts says which shared files each of them needs.
+const loader = readFileSync(join(assets, files.find((name) => /^app-parts\./.test(name))), "utf8");
+const needs = new Map();
+const entry =
+  /(?:const (\w+) = |__wasm_split_load_(\w+) = wrapAsyncCb\()makeLoad\([^]*?"\.\/(part-[^"]+)"[^]*?, \[([^\]]*)\]\)/g;
+for (const [, shared, part, file, others] of loader.matchAll(entry)) {
+  needs.set(shared ?? part, { file, others: others.match(/\w+/g) ?? [], part });
 }
-for (const file of left) {
+const wanted = (name, all = new Set()) => {
+  const { file, others } = needs.get(name);
+  all.add(file);
+  for (const other of others) wanted(other, all);
+  return all;
+};
+
+let over = false;
+const row = (name, bytes, limit) => {
+  // Nothing found means that the names changed, and not that it is small.
+  over ||= bytes > limit || bytes === 0;
+  console.log(`| ${name} | ${bytes} | ${limit} |`);
+};
+console.log("| file | brotli | limit |\n|---|---|---|");
+for (const [name, pattern, limit] of limits) row(name, sum(like(pattern)), limit);
+console.log("\n| opened first | brotli, all together | limit |\n|---|---|---|");
+const counted = new Set(limits.flatMap(([, pattern]) => like(pattern)));
+for (const name of [...needs.values()].flatMap(({ part }) => part ?? [])) {
+  const [title, parts, limit] = waits[name] ?? [name, [name], USUAL];
+  const loaded = new Set([...like(/^app\./), ...parts.flatMap((part) => [...wanted(part)])]);
+  row(title, sum([...loaded]), limit);
+  // A shared file has no limit of its own, because it counts here.
+  for (const file of loaded) if (/^part-chunk_/.test(file)) counted.add(file);
+}
+for (const file of sizes.keys()) {
+  if (counted.has(file)) continue;
   over = true;
   console.error(`${file} has no limit`);
 }
