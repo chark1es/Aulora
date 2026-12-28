@@ -6,17 +6,14 @@ use std::{
     time::Duration,
 };
 
-use aulora_account::{Accounts, Now, Told};
+use aulora_account::{Accounts, Now, Standing, Told};
 use aulora_api::Id;
 use aulora_api_client::News;
 use aulora_feature::Access;
 use aulora_people::{People, Say, Step};
 use aulora_storage::Store;
 use aulora_tokens::Palette;
-use gpui::{
-    App, AppContext as _, Context, Entity, EntityId, EventEmitter, Rgba, SharedString,
-    Subscription, Task,
-};
+use gpui::{App, Context, Entity, EntityId, EventEmitter, Rgba, SharedString, Subscription, Task};
 
 use crate::{faces::Faces, parts::color_of};
 
@@ -30,6 +27,8 @@ pub struct Model {
     pub(crate) faces: Faces,
     /// Whom views outside of this crate show now.
     shown: BTreeMap<EntityId, Vec<Id>>,
+    /// Whether this person was in the workspace at the last look.
+    is_inside: bool,
     /// What the store has of the notes.
     kept: Option<String>,
     /// Until the store has said what an earlier start left there, nothing is written to it.
@@ -58,6 +57,7 @@ impl Model {
             access.hear(cx, |this, told, cx| {
                 if this.concerns(told) {
                     this.follow(cx, |people, accounts, now| people.told(accounts, told, now));
+                    this.look_for_return(cx);
                 }
             }),
             access.watch(cx, |this, cx| {
@@ -81,6 +81,7 @@ impl Model {
             access,
             faces: Faces::default(),
             shown: BTreeMap::new(),
+            is_inside: false,
             kept: None,
             is_open: false,
             notice: None,
@@ -253,6 +254,17 @@ impl Model {
         if self.shown.remove(&view).is_some() {
             self.show(cx);
         }
+    }
+
+    /// Whoever loses the workspace loses everything about its people. If they come back, the
+    /// views may be the same, and nobody else says whom they show.
+    fn look_for_return(&mut self, cx: &mut Context<Self>) {
+        let account = self.access.workspace(cx);
+        let now = account.is_some_and(|it| it.lists.standing() == Standing::Member);
+        if now && !self.is_inside {
+            self.show(cx);
+        }
+        self.is_inside = now;
     }
 
     pub(crate) fn seen(&self) -> BTreeSet<Id> {

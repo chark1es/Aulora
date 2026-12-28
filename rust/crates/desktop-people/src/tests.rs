@@ -38,6 +38,14 @@ impl Stage {
         model
     }
 
+    /// Look-ups gather for a moment, on the clocks of the accounts and of the window.
+    fn later(&self, cx: &mut TestAppContext) {
+        self.server.update(cx, |server, _| server.pass(200));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(200));
+        cx.run_until_parked();
+    }
+
     fn play(&self, cx: &mut TestAppContext, act: impl FnOnce(&mut Played, &mut Context<Played>)) {
         self.server.update(cx, act);
         cx.run_until_parked();
@@ -115,9 +123,7 @@ fn an_uploaded_picture_takes_the_place_of_the_generated_one(cx: &mut TestAppCont
     let users = ["theo", "ana", "sam"].map(id).to_vec();
     model.update(cx, |model, cx| model.look(view.entity_id(), users, cx));
     cx.run_until_parked();
-    cx.executor()
-        .advance_clock(std::time::Duration::from_millis(200));
-    cx.run_until_parked();
+    stage.later(cx);
     let people = json!([
         with_picture("theo", "f1"),
         with_picture("ana", "f2"),
@@ -147,6 +153,39 @@ fn an_uploaded_picture_takes_the_place_of_the_generated_one(cx: &mut TestAppCont
     });
     stage.play(cx, Played::sign_out);
     assert_eq!(has(cx), 0);
+}
+
+#[gpui::test]
+fn whoever_comes_back_into_the_workspace_sees_faces_again(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let model = stage.model(cx);
+    let view = cx.new(|_| ());
+    let theo = json!([person("theo", "Theo Park", None)]);
+    let knows = |cx: &mut TestAppContext| {
+        model.read_with(cx, |model, _| {
+            model.people().unwrap().person(&id("theo")).is_some()
+        })
+    };
+    model.update(cx, |model, cx| {
+        model.look(view.entity_id(), vec![id("theo")], cx);
+    });
+    stage.later(cx);
+    stage.play(cx, |server, cx| server.answer("people.by_id", &theo, cx));
+    assert!(knows(cx));
+    // Out of the workspace, and nothing about anybody stays.
+    let user =
+        |member: bool| json!({"member": member, "directs": [], "more": false, "preferences": []});
+    stage.play(cx, |server, cx| {
+        server.snapshot("user:mira", 2, user(false), cx);
+    });
+    assert!(!knows(cx));
+    // Back in. The view is the same and says nothing.
+    stage.play(cx, |server, cx| {
+        server.snapshot("user:mira", 3, user(true), cx);
+    });
+    stage.later(cx);
+    stage.play(cx, |server, cx| server.answer("people.by_id", &theo, cx));
+    assert!(knows(cx));
 }
 
 #[gpui::test]
