@@ -109,23 +109,37 @@ fn only_pictures_of_the_file_are_given_out() {
     let mut shapes = found.slides[0].shapes.iter();
     let picture = shapes.find(|own| own.kind == ShapeKind::Picture).unwrap();
     let part = &picture.image.as_ref().unwrap().part;
-    // The one in the fixture says that it is a PNG only by its name.
+    let with_picture = |picture: &[u8]| {
+        let mut parts = unzip(&bytes);
+        let (_, own) = parts.iter_mut().find(|own| own.0 == *part).unwrap();
+        *own = picture.to_vec();
+        let parts: Vec<(&str, &[u8])> = parts
+            .iter()
+            .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+            .collect();
+        fixtures::zip(&parts)
+    };
     let missing = "there is no such picture in the file";
-    assert_eq!(
-        open(Format::Pptx, &bytes).image(part).unwrap_err().0,
-        missing
-    );
-    let real = b"\x89PNG\r\n\x1a\nand so on";
-    let mut parts = unzip(&bytes);
-    let (_, own) = parts.iter_mut().find(|own| own.0 == *part).unwrap();
-    *own = real.to_vec();
-    let parts: Vec<(&str, &[u8])> = parts
-        .iter()
-        .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
-        .collect();
-    let bytes = fixtures::zip(&parts);
+    // These say that they are a PNG only by the name of their part.
+    let fakes: [&[u8]; 4] = [
+        b"",
+        b"<html><script>alert(1)</script>",
+        b"\x89PNG without the rest",
+        b"RIFF\x04\0\0\0WAVE",
+    ];
+    for fake in fakes {
+        let file = with_picture(fake);
+        let refused = open(Format::Pptx, &file).image(part).unwrap_err();
+        assert_eq!(refused.0, missing, "{fake:?}");
+    }
     let document = open(Format::Pptx, &bytes);
-    assert_eq!(document.image(part).unwrap(), real);
+    let own = unzip(&bytes).into_iter().find(|own| own.0 == *part);
+    assert_eq!(document.image(part).unwrap(), own.unwrap().1);
+    // It isn't decoded here. That is for whoever gives it out.
+    let half = b"\x89PNG\r\n\x1a\nand so on";
+    let file = with_picture(half);
+    assert_eq!(open(Format::Pptx, &file).image(part).unwrap(), half);
+    // Neither another part of the file nor anything outside of it.
     for other in [FIRST, "ppt/media/image9.png", "../../etc/passwd", ""] {
         assert_eq!(document.image(other).unwrap_err().0, missing, "{other}");
     }
