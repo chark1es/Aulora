@@ -67,7 +67,7 @@ fn directory() -> AnyView {
     };
     // Someone who has left, or was removed just now, isn't listed any more.
     let present = move || {
-        let mut present = finder.people.get();
+        let mut present = finder.found();
         workspace().members().with(|members| {
             present.retain(|id| members.get(id).is_none_or(Option::is_some));
         });
