@@ -4,25 +4,34 @@
 //! page has a sync token, and from then on Google sends only what changed. Each
 //! page and the place to go on are saved together, so a restart repeats at most
 //! one page. If Google forgets the token (410), everything is read again, and
-//! the old events stay until the new read is complete.
+//! the old events stay until the new read is complete. How much of it is stored
+//! is in [`keep`].
 use super::{
-    CALENDAR, EVENT, POLL_MS, PUSHED_MS, meetings, push,
+    CALENDAR, EVENT, POLL_MS, PUSHED_MS, busy,
+    keep::{self, Window},
+    meetings, push,
     wire::{Entry, Found, entry},
 };
 use crate::{
     Ctx, Job, Request, Result, Run, State, access,
-    connections::{Access, Answer, GOOGLE_API, Trouble, Whose, call, open, personal, seal},
+    connections::{
+        Access, Answer, GOOGLE_API, Trouble, Whose, call, open, personal, seal, sees_busy,
+    },
     new_id, stored_id,
 };
-use aulora_api::{Id, access::Addon, calendar::Role};
+use aulora_api::{
+    Id,
+    access::Addon,
+    calendar::{MAX_SELECTED, Role},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 use url::form_urlencoded::byte_serialize;
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 /// How far back events are read.
-const PAST_MS: i64 = 365 * DAY_MS;
+pub(super) const PAST_MS: i64 = 365 * DAY_MS;
 const LIST_MS: i64 = 60 * 60 * 1000;
 /// Google may answer 410 again. Then the next round tries.
 const RESTARTS: usize = 2;
@@ -152,16 +161,38 @@ impl Job for List {
         }
         let mut ctx = run.begin().await?;
         let now = ctx.now;
-        let owner: Option<String> = sqlx::query_scalar(
-            "SELECT user_id FROM connections WHERE id = $1 AND tokens IS NOT NULL FOR SHARE",
+        let owner: Option<(String, Vec<String>)> = sqlx::query_as(
+            "SELECT user_id, scopes FROM connections WHERE id = $1 AND tokens IS NOT NULL
+             FOR SHARE",
         )
         .bind(id)
         .fetch_optional(ctx.db())
         .await?;
-        let Some(owner) = owner else { return Ok(()) };
+        let Some((owner, scopes)) = owner else {
+            return Ok(());
+        };
+        let sees_busy = sees_busy(&scopes);
+        let owner = stored_id(owner)?;
+        // New ones are shown as at Google, as long as there is room. The main one comes first.
+        let mut selected = super::selected(&mut ctx, &owner).await?;
+        let known: Vec<(String, String)> =
+            sqlx::query_as("SELECT external_id, role FROM calendars WHERE connection_id = $1")
+                .bind(id)
+                .fetch_all(ctx.db())
+                .await?;
+        let known: HashMap<String, String> = known.into_iter().collect();
+        found.sort_by_key(|one| !one.primary);
         let names: Vec<String> = found.iter().map(|one| one.external.clone()).collect();
         for one in found {
-            let readable = one.role != Role::FreeBusy;
+            let readable = one.role != Role::FreeBusy || sees_busy;
+            let before = known.get(&one.external).map(|before| role(before));
+            let is_new = before.is_none();
+            // Then nothing that was read before is of any use, or may be shown.
+            let turns = before.is_some_and(|before| {
+                before != one.role && [before, one.role].contains(&Role::FreeBusy)
+            });
+            let shows = is_new && one.shown && readable && selected < MAX_SELECTED;
+            selected += usize::from(shows);
             let calendar = new_id(now);
             // The details are bound to the row's own ID, so they come second.
             let (calendar, due) = sqlx::query_as::<_, (String, bool)>(
@@ -180,7 +211,7 @@ impl Job for List {
             .bind(&one.zone)
             .bind(role_name(one.role))
             .bind(one.primary)
-            .bind(one.shown && readable)
+            .bind(shows)
             .bind(now)
             .bind(readable)
             .fetch_one(ctx.db())
@@ -190,7 +221,7 @@ impl Job for List {
                 .bind(seal(state, CALENDAR, &calendar, &one.details)?)
                 .execute(ctx.db())
                 .await?;
-            if !readable {
+            if !readable || turns {
                 super::clear(&mut ctx, &calendar).await?;
             }
             if due {
@@ -210,7 +241,7 @@ impl Job for List {
         .bind(now + LIST_MS)
         .execute(ctx.db())
         .await?;
-        ctx.emit(personal(&stored_id(owner)?), "calendar", json!({}));
+        ctx.emit(personal(&owner), "calendar", json!({}));
         ctx.commit().await
     }
 }
@@ -238,6 +269,9 @@ type Row = (
     Option<String>,
     Option<String>,
     Option<i64>,
+    Option<i64>,
+    Option<i64>,
+    String,
 );
 
 /// Where the read of a calendar stands.
@@ -251,20 +285,35 @@ struct Place {
     page_token: Option<String>,
     full_run: Option<String>,
     since: Option<i64>,
+    /// If not everything is stored.
+    kept: Option<Window>,
+    role: Role,
 }
 
 const PLACE: &str = "SELECT c.connection_id, n.user_id, c.external_id, c.time_zone, c.sync_token,
-        c.page_token, c.full_run, c.since
+        c.page_token, c.full_run, c.since, c.kept_from, c.kept_to, c.role
      FROM calendars c JOIN connections n ON n.id = c.connection_id
      WHERE c.id = $1 AND c.selected AND n.tokens IS NOT NULL";
 const PLACE_LOCKED: &str = "SELECT c.connection_id, n.user_id, c.external_id, c.time_zone,
-        c.sync_token, c.page_token, c.full_run, c.since
+        c.sync_token, c.page_token, c.full_run, c.since, c.kept_from, c.kept_to, c.role
      FROM calendars c JOIN connections n ON n.id = c.connection_id
      WHERE c.id = $1 AND c.selected AND n.tokens IS NOT NULL
      FOR NO KEY UPDATE OF c FOR SHARE OF n";
 
 fn place(row: Row) -> Result<Place> {
-    let (connection, owner, external, zone, sync_token, page_token, full_run, since) = row;
+    let (
+        connection,
+        owner,
+        external,
+        zone,
+        sync_token,
+        page_token,
+        full_run,
+        since,
+        from,
+        to,
+        name,
+    ) = row;
     Ok(Place {
         connection: stored_id(connection)?,
         owner: stored_id(owner)?,
@@ -274,6 +323,8 @@ fn place(row: Row) -> Result<Place> {
         page_token,
         full_run,
         since,
+        kept: from.zip(to),
+        role: role(&name),
     })
 }
 
@@ -295,8 +346,8 @@ impl Pull {
         let run_id = ctx.new_id();
         let since = ctx.now - PAST_MS;
         sqlx::query(
-            "UPDATE calendars SET sync_token = NULL, page_token = NULL, full_run = $2, since = $3
-             WHERE id = $1",
+            "UPDATE calendars SET sync_token = NULL, page_token = NULL, full_run = $2, since = $3,
+                kept_from = NULL, kept_to = NULL WHERE id = $1",
         )
         .bind(self.calendar.as_str())
         .bind(run_id.as_str())
@@ -321,8 +372,11 @@ impl Pull {
             .unwrap_or_default();
         for row in rows {
             if let Some(entry) = entry(row, &before.zone) {
-                apply(&mut ctx, id, entry).await?;
+                store(&mut ctx, id, entry, before.kept).await?;
             }
+        }
+        if !rows.is_empty() {
+            keep::prune(&mut ctx, id, before.full_run.as_deref()).await?;
         }
         if let Some(token) = value["nextPageToken"].as_str() {
             sqlx::query("UPDATE calendars SET page_token = $2 WHERE id = $1")
@@ -345,7 +399,7 @@ impl Pull {
         // Without a token the next round reads everything again.
         sqlx::query(
             "UPDATE calendars SET sync_token = $2, page_token = NULL, full_run = NULL,
-                synced_at = $3, due_at = $3 + CASE WHEN EXISTS (
+                limited = kept_from IS NOT NULL, synced_at = $3, due_at = $3 + CASE WHEN EXISTS (
                     SELECT 1 FROM calendar_channels h WHERE h.calendar_id = calendars.id
                         AND h.resource_id IS NOT NULL AND h.expires_at > $3)
                     THEN $5::bigint ELSE $4::bigint END
@@ -382,7 +436,17 @@ impl Job for Pull {
             let Some(place) = row.map(place).transpose()? else {
                 return Ok(());
             };
-            if place.sync_token.is_none() && place.full_run.is_none() {
+            if place.role == Role::FreeBusy {
+                let of = busy::Of {
+                    connection: &place.connection,
+                    owner: &place.owner,
+                    external: &place.external,
+                };
+                return busy::read(run, &self, of).await;
+            }
+            let is_new = place.sync_token.is_none();
+            let is_due = keep::is_due(place.kept, place.since, state.now());
+            if place.full_run.is_none() && (is_new || is_due) {
                 self.restart(run, &place).await?;
                 continue;
             }
@@ -415,24 +479,8 @@ impl Job for Pull {
                     }
                     continue;
                 }
-                // No longer shared with this person.
                 Err(Trouble::Refused(403 | 404)) => {
-                    let mut ctx = run.begin().await?;
-                    let now = ctx.now;
-                    super::clear(&mut ctx, self.calendar.as_str()).await?;
-                    // The list says whether it is still there at all.
-                    sqlx::query("UPDATE calendars SET selected = false WHERE id = $1")
-                        .bind(self.calendar.as_str())
-                        .execute(ctx.db())
-                        .await?;
-                    let job = List {
-                        connection: place.connection.clone(),
-                    };
-                    let key = place.connection.as_str();
-                    ctx.enqueue(&job, Some(key), now).await?;
-                    let data = json!({"calendar": self.calendar});
-                    ctx.emit(personal(&place.owner), "calendar", data);
-                    return ctx.commit().await;
+                    return unshared(run, &self.calendar, &place.connection, &place.owner).await;
                 }
                 Err(trouble) => return trouble.for_job(),
             };
@@ -443,10 +491,55 @@ impl Job for Pull {
     }
 }
 
-/// Stores one entry. It counts for a full read that goes on, so that the read
-/// doesn't remove what a change of ours just brought.
+/// It is no longer shared with this person.
+pub(super) async fn unshared(run: &Run, calendar: &Id, connection: &Id, owner: &Id) -> Result<()> {
+    let mut ctx = run.begin().await?;
+    let now = ctx.now;
+    super::clear(&mut ctx, calendar.as_str()).await?;
+    // The list says whether it is still there at all.
+    sqlx::query("UPDATE calendars SET selected = false WHERE id = $1")
+        .bind(calendar.as_str())
+        .execute(ctx.db())
+        .await?;
+    let job = List {
+        connection: connection.clone(),
+    };
+    ctx.enqueue(&job, Some(connection.as_str()), now).await?;
+    ctx.emit(personal(owner), "calendar", json!({"calendar": calendar}));
+    ctx.commit().await
+}
+
+/// Stores what a change of ours brought.
 pub(super) async fn apply(ctx: &mut Ctx, calendar: &str, entry: Entry) -> Result<()> {
+    let kept: Option<(Option<i64>, Option<i64>)> =
+        sqlx::query_as("SELECT kept_from, kept_to FROM calendars WHERE id = $1")
+            .bind(calendar)
+            .fetch_optional(ctx.db())
+            .await?;
+    let kept = kept.and_then(|(from, to)| from.zip(to));
+    store(ctx, calendar, entry, kept).await
+}
+
+/// Stores one entry, if it is in what is kept. It counts for a full read that goes on, so
+/// that the read doesn't remove what a change of ours just brought.
+async fn store(ctx: &mut Ctx, calendar: &str, entry: Entry, kept: Option<Window>) -> Result<()> {
     let state = ctx.state.clone();
+    let outside = kept.and_then(|window| match &entry {
+        Entry::Gone(_) => None,
+        Entry::Cancelled {
+            id, original_at, ..
+        } => (!keep::holds_moment(window, *original_at)).then_some(id),
+        Entry::Event(found) => (!keep::holds(window, found)).then_some(&found.id),
+    });
+    if let Some(id) = outside {
+        // It can have been nearer before.
+        sqlx::query("DELETE FROM calendar_events WHERE calendar_id = $1 AND external_id = $2")
+            .bind(calendar)
+            .bind(id)
+            .execute(ctx.db())
+            .await?;
+        return Ok(());
+    }
     const SAVE: &str = "INSERT INTO calendar_events (calendar_id, external_id, series_id,
             original_at, starts_at, ends_at, recurring, cancelled, version, details, run)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,

@@ -12,10 +12,23 @@ pub const MAX_RANGE_MS: i64 = 62 * 24 * 60 * 60 * 1000;
 pub const COPY_NOTICE: &str = "Aulora keeps this copy up to date. Changes that you make to it in \
      Google Calendar can be overwritten. If you delete it there, the meeting stays.";
 
+/// Beside every choice not to mail the guests of an event.
+pub const MAIL_NOTICE: &str = "Guests without Google Calendar always get a mail from Google, \
+     because their copy would be wrong otherwise.";
+/// The longest note to an answer, in characters.
+pub const MAX_NOTE: usize = 1000;
+
+/// How many calendars one person may show. Whoever had more selected before keeps them.
+pub const MAX_SELECTED: usize = 50;
+
+/// Say this beside a calendar that is [`limited`](Calendar::limited).
+pub const LIMITED_NOTICE: &str =
+    "There is very much in this calendar. Only the events nearest to today are kept.";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Role {
-    /// Only shows when someone is busy. Aulora can't show it yet.
+    /// Only shows when someone is busy.
     FreeBusy,
     Reader,
     Writer,
@@ -37,6 +50,13 @@ pub struct Calendar {
     pub selected: bool,
     /// `None` before the first complete read.
     pub synced_at: Option<i64>,
+    /// It has more than Aulora stores of one calendar. Show [`LIMITED_NOTICE`].
+    #[serde(default)]
+    pub limited: bool,
+    /// The person has to connect the account again before it can be shown, because Aulora may
+    /// not ask yet when others are busy.
+    #[serde(default)]
+    pub needs_access: bool,
 }
 #[derive(Serialize, Deserialize)]
 pub struct Calendars {}
@@ -87,9 +107,23 @@ pub struct Guest {
     pub email: String,
     pub name: Option<String>,
     pub answer: Answer,
+    /// What they wrote with it.
+    #[serde(default)]
+    pub note: Option<String>,
     /// This is the person themselves.
     pub own: bool,
     pub organizer: bool,
+}
+
+/// Which times of a series a change is for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Reach {
+    #[default]
+    One,
+    /// This one and all later ones. Those that were changed on their own go back to the series.
+    Later,
+    All,
 }
 
 /// One time that something happens. A series has one of these for each time.
@@ -112,8 +146,19 @@ pub struct Event {
     pub url: Option<String>,
     pub guests: Vec<Guest>,
     /// Whether this person may change it in Google Calendar. [`Update`] and
-    /// [`Delete`] don't accept a series yet. They also need write access.
+    /// [`Delete`] also need write access.
     pub editable: bool,
+    /// What a change can be for, if it is one of a series. Empty for a single event, and from a
+    /// server that can't change series.
+    #[serde(default)]
+    pub reaches: Vec<Reach>,
+    /// The person is a guest, and can say with [`Respond`] whether they come. That needs write
+    /// access too.
+    #[serde(default)]
+    pub invited: bool,
+    /// Somebody is busy then, and nobody may see more. It has no title, and `event` is no ID.
+    #[serde(default)]
+    pub busy: bool,
     /// Send it back with a change.
     pub version: String,
     /// This is the copy of an Aulora meeting. Show only one of the two.
@@ -131,12 +176,20 @@ pub struct Events {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EventList {
-    /// By start.
+    /// By start. The earliest ones, if there are more.
     pub events: Vec<Event>,
-    /// There were too many. Ask for a shorter range.
+    /// Some are missing, because there are too many or because they say too much. Tell the
+    /// person, and ask for a shorter range.
     pub more: bool,
+    /// Some are missing that no shorter range has: a [`limited`](Calendar::limited) calendar
+    /// doesn't reach all of these days.
+    #[serde(default)]
+    pub limited: bool,
     /// Nothing before this was read from Google.
     pub since: Option<i64>,
+    /// When others are busy is only known until here, which is before the end of the range.
+    #[serde(default)]
+    pub busy_until: Option<i64>,
 }
 impl Query for Events {
     const NAME: &'static str = "calendar.events";
@@ -176,9 +229,16 @@ pub struct Update {
     pub event: String,
     /// From the [`Event`] that the person changed.
     pub version: String,
+    /// Of the time that the person changed, whatever `reach` is. The others move along.
     pub draft: Draft,
-    /// Let Google mail the guests about it.
+    /// Let Google mail the guests about it. Show [`MAIL_NOTICE`] beside a no.
     pub notify: bool,
+    /// One of [`Event::reaches`].
+    #[serde(default)]
+    pub reach: Reach,
+    /// The start of the time that the person changed, as it was, for one of a series.
+    #[serde(default)]
+    pub at: Option<When>,
 }
 impl Command for Update {
     const NAME: &'static str = "calendar.update";
@@ -190,9 +250,37 @@ pub struct Delete {
     pub event: String,
     pub version: String,
     pub notify: bool,
+    #[serde(default)]
+    pub reach: Reach,
+    #[serde(default)]
+    pub at: Option<When>,
 }
 impl Command for Delete {
     const NAME: &'static str = "calendar.delete";
+    type Output = Write;
+}
+
+/// Answers an invitation, or changes the answer. Everybody who sees the guests sees it.
+#[derive(Serialize, Deserialize)]
+pub struct Respond {
+    pub calendar: Id,
+    pub event: String,
+    /// From the [`Event`] that the person saw.
+    pub version: String,
+    /// For one time of a series, or for all of them.
+    #[serde(default)]
+    pub reach: Reach,
+    /// The start of that time, for one of a series.
+    #[serde(default)]
+    pub at: Option<When>,
+    pub answer: Answer,
+    /// At most [`MAX_NOTE`] characters. An empty one takes back the one from before.
+    pub note: String,
+    /// Let Google mail the organizer about it.
+    pub notify: bool,
+}
+impl Command for Respond {
+    const NAME: &'static str = "calendar.respond";
     type Output = Write;
 }
 

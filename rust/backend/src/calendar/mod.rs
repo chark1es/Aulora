@@ -1,8 +1,13 @@
 //! Google Calendar through people's own accounts. See the README of
 //! `connections`.
+mod busy;
+mod keep;
 mod meetings;
+mod pick;
 mod push;
 mod repeat;
+mod respond;
+mod series;
 mod sync;
 mod view;
 mod wire;
@@ -13,12 +18,17 @@ pub(crate) use meetings::{Meeting, drop_meeting, put_meeting};
 pub(crate) use push::channels;
 
 use crate::{
-    Ctx, Error, Handle, Job, Module, Result, Run, access, connections::Trouble, limit, stored_id,
+    Ctx, Error, Handle, Job, Module, Result, Run, access,
+    connections::{Trouble, sees_busy},
+    limit, stored_id,
 };
 use aulora_api::{
     Id,
     access::Addon,
-    calendar::{Calendars, Create, Delete, Events, GetWrite, Refresh, Role, Select, Update},
+    calendar::{
+        Calendars, Create, Delete, Events, GetWrite, MAX_SELECTED, Refresh, Respond, Role, Select,
+        Update,
+    },
 };
 use axum::{Router, routing::post};
 use serde::{Deserialize, Serialize};
@@ -79,13 +89,32 @@ pub(crate) async fn forget(ctx: &mut Ctx, connection: &Id) -> Result<()> {
 async fn clear(ctx: &mut Ctx, calendar: &str) -> Result<()> {
     for sql in [
         "UPDATE calendars SET sync_token = NULL, page_token = NULL, full_run = NULL, since = NULL,
-            synced_at = NULL WHERE id = $1",
+            synced_at = NULL, limited = false, kept_from = NULL, kept_to = NULL,
+            busy_until = NULL WHERE id = $1",
         "DELETE FROM calendar_events WHERE calendar_id = $1",
+        "DELETE FROM calendar_busy WHERE calendar_id = $1",
         "UPDATE calendar_channels SET calendar_id = NULL WHERE calendar_id = $1",
     ] {
         sqlx::query(sql).bind(calendar).execute(ctx.db()).await?;
     }
     Ok(())
+}
+
+/// How many calendars this person shows. Nobody else changes that before the transaction ends.
+/// Ask before a calendar is locked.
+async fn selected(ctx: &mut Ctx, user: &Id) -> Result<usize> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('calendar.select:' || $1, 0))")
+        .bind(user.as_str())
+        .execute(ctx.db())
+        .await?;
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM calendars c JOIN connections n ON n.id = c.connection_id
+         WHERE n.user_id = $1 AND c.selected",
+    )
+    .bind(user.as_str())
+    .fetch_one(ctx.db())
+    .await?;
+    Ok(usize::try_from(count).unwrap_or(usize::MAX))
 }
 
 /// One of the caller's calendars, which stays until the command commits.
@@ -120,10 +149,12 @@ impl Handle for Select {
     async fn run(self, ctx: &mut Ctx) -> Result<()> {
         let (user, now) = (ctx.user()?, ctx.now);
         access::member(ctx.db(), &user, false, now).await?;
+        let is_full = self.selected && selected(ctx, &user).await? >= MAX_SELECTED;
         let own = own(ctx, &self.calendar).await?;
-        if self.selected && own.role == Role::FreeBusy {
+        if self.selected && own.role == Role::FreeBusy && !sees_busy(&own.scopes) {
             return Err(Error::invalid(
-                "This calendar shares only when someone is busy. Aulora can't show it yet.",
+                "Aulora may not ask yet when others are busy. Connect Google Calendar again \
+                 and allow it.",
             ));
         }
         let changed = sqlx::query(
@@ -136,6 +167,11 @@ impl Handle for Select {
         .await?;
         if changed.rows_affected() == 0 {
             return Ok(());
+        }
+        if is_full {
+            return Err(Error::invalid(format!(
+                "Aulora shows up to {MAX_SELECTED} of your calendars. Turn another one off first."
+            )));
         }
         if self.selected {
             sync::ask(ctx, &self.calendar, now).await?;
@@ -200,6 +236,16 @@ pub fn module() -> Module {
             "calendar",
             include_str!("../../migrations/1200_calendar.sql"),
         )
+        .migration(
+            1201,
+            "calendar kept",
+            include_str!("../../migrations/1201_calendar_kept.sql"),
+        )
+        .migration(
+            1202,
+            "calendar more",
+            include_str!("../../migrations/1202_calendar_more.sql"),
+        )
         .sealed("calendars", "details", CALENDAR, "id")
         // `sync::record` in SQL.
         .sealed(
@@ -224,6 +270,7 @@ pub fn module() -> Module {
         .command::<Create>()
         .command::<Update>()
         .command::<Delete>()
+        .command::<Respond>()
         .job::<sync::List>()
         .job::<sync::Pull>()
         .job::<sync::Sweep>()

@@ -3,14 +3,15 @@
 
 use aulora_api::{
     Id,
-    calendar::{COPY_NOTICE, Event},
+    calendar::{Answer, COPY_NOTICE, Event, LIMITED_NOTICE, MAIL_NOTICE, Reach},
     connections::{Access, Service},
     meetings::Meeting,
 };
 use aulora_client_connections::{
-    calendar::{Change, Entry, Key, Piece, Plan, REMINDERS, Span, View, answer, plan, writable},
+    calendar::{Change, Entry, Key, Piece, Plan, REMINDERS, Span, View, missing, plan, writable},
     day::{Date, FULL, clock as show_clock, local},
     event::soon,
+    invite::{self, Invite},
     words::length,
 };
 use aulora_connections::{Say, Services, Wish};
@@ -29,6 +30,7 @@ use crate::{
     github::clock,
     model::{Model, press},
     parts::{Age, Look, OfAccount, find_account, line, paragraphs, place_of, stack},
+    reply::Reply,
 };
 
 /// Weeks begin on Monday.
@@ -42,10 +44,20 @@ const HOUR: u16 = 12;
 enum Side {
     None,
     Entry(Key),
-    /// Someone wants to delete this event, until they have confirmed it.
-    Delete(Key),
+    /// Someone wants to delete this event, or these times of its series, until they have
+    /// confirmed it.
+    Delete(Key, Reach),
+    /// Someone answers an invitation.
+    Reply(Box<Reply>),
     Form(Box<EventForm>),
     Settings,
+}
+
+/// What someone does with the event beside the days.
+enum Doing<'a> {
+    Look,
+    Delete(Reach),
+    Reply(&'a Reply, &'a Window),
 }
 
 pub struct CalendarView {
@@ -298,9 +310,9 @@ impl CalendarView {
     }
 
     fn send(&mut self, wish: Wish, cx: &mut Context<Self>) {
-        // A deletion has no form, so it must not take somebody's draft with it.
+        // These have no draft, so they must not take somebody's with them.
         let draft = match wish {
-            Wish::Delete { .. } => "",
+            Wish::Delete { .. } | Wish::Respond { .. } => "",
             _ => DRAFT,
         };
         if let Some(model) = &self.model {
@@ -309,6 +321,43 @@ impl CalendarView {
                     services.change_event(accounts, wish, draft, now)
                 });
             });
+        }
+    }
+
+    // The answer to an invitation.
+
+    fn reply(&mut self, event: &Event, answer: Answer, w: &mut Window, cx: &mut Context<Self>) {
+        if let Side::Reply(reply) = &mut self.side {
+            reply.answer = answer;
+        } else {
+            let look = Look::new(&self.host, "calendar", cx);
+            let reply = Reply::new(&look, key_of(event), event, answer, cx);
+            w.focus(&reply.note.focus_handle(cx), cx);
+            self.side = Side::Reply(Box::new(reply));
+        }
+        cx.notify();
+    }
+
+    fn respond(&mut self, event: &Event, w: &mut Window, cx: &mut Context<Self>) {
+        let Side::Reply(reply) = &mut self.side else {
+            return;
+        };
+        match reply.wish(event, cx) {
+            None => reply.problem = Some(invite::NOTE_TOO_LONG.into()),
+            Some(wish) => {
+                self.side = Side::Entry(reply.key.clone());
+                w.focus(&self.focus, cx);
+                self.send(wish, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Changes something in the answer.
+    fn in_reply(&mut self, change: impl FnOnce(&mut Reply), cx: &mut Context<Self>) {
+        if let Side::Reply(reply) = &mut self.side {
+            change(reply);
+            cx.notify();
         }
     }
 
@@ -384,18 +433,9 @@ impl CalendarView {
             let words = Age::of(list).words(services.is_online(), now, &offset);
             look.status("age", words).flex_1()
         });
-        let missing = list.and_then(|list| list.get()).and_then(|list| {
-            if list.more {
-                Some(
-                    "There is more than fits here. Look at fewer days to see all of it.".to_owned(),
-                )
-            } else {
-                let since = list.since.filter(|since| *since > range.0)?;
-                let day = local(since, &offset).0;
-                let day = day.short(local(now, &offset).0);
-                Some(format!("Events before {day} aren’t read from Google."))
-            }
-        });
+        let missing = list
+            .and_then(|list| list.get())
+            .and_then(|list| missing(list, range, local(now, &offset).0, &offset));
         let odd = list
             .and_then(|list| list.get())
             .is_some_and(|list| list.events.iter().any(|event| event.incomplete));
@@ -770,8 +810,15 @@ impl CalendarView {
             Side::Settings => self.settings(look, model, services),
             Side::Form(form) => self.form(look, model, services, form, w, cx),
             // It can be gone by now, or on other days.
-            Side::Entry(key) => self.details(look, model, services, find(key)?, false, cx),
-            Side::Delete(key) => self.details(look, model, services, find(key)?, true, cx),
+            Side::Entry(key) => self.details(look, model, services, find(key)?, &Doing::Look, cx),
+            Side::Delete(key, reach) => {
+                let doing = Doing::Delete(*reach);
+                self.details(look, model, services, find(key)?, &doing, cx)
+            }
+            Side::Reply(reply) => {
+                let doing = Doing::Reply(reply, w);
+                self.details(look, model, services, find(&reply.key)?, &doing, cx)
+            }
         };
         let close = cx.listener(|this: &mut Self, _, w, cx| {
             this.side = Side::None;
@@ -805,7 +852,7 @@ impl CalendarView {
         model: &Entity<Model>,
         services: &Services,
         entry: &Entry,
-        deletes: bool,
+        doing: &Doing<'_>,
         cx: &Context<Self>,
     ) -> Div {
         let (offset, now) = clock(model, cx);
@@ -821,15 +868,8 @@ impl CalendarView {
             about.extend(own.map(|one| one.name.clone()));
             about.extend(event.location.clone());
         }
-        let guests = event
-            .into_iter()
-            .flat_map(|event| &event.guests)
-            .map(|guest| {
-                let name = guest.name.as_ref().unwrap_or(&guest.email);
-                let organizer = if guest.organizer { ", organizer" } else { "" };
-                format!("{name}{organizer}: {}", answer(guest.answer))
-            });
-        let guests: Vec<String> = guests.collect();
+        let guests = event.into_iter().flat_map(|event| &event.guests);
+        let guests: Vec<String> = guests.map(invite::guest).collect();
         let description = match (&entry.meeting, event) {
             (Some(meeting), _) => Some(meeting.description.clone()),
             (None, Some(event)) => event.description.clone(),
@@ -838,8 +878,11 @@ impl CalendarView {
         let description = description.filter(|text| !text.trim().is_empty());
         let actions = match (&entry.meeting, event) {
             (Some(meeting), _) => self.about_meeting(look, model, services, meeting, now),
-            (None, Some(event)) if deletes => self.confirm(look, event, cx),
-            (None, Some(event)) => self.about_event(look, model, services, event, cx),
+            (None, Some(event)) => match doing {
+                Doing::Look => self.about_event(look, model, services, event, cx),
+                Doing::Delete(reach) => self.confirm(look, event, *reach, cx),
+                Doing::Reply(reply, w) => self.answering(look, event, reply, w, cx),
+            },
             (None, None) => stack(),
         };
         stack()
@@ -862,11 +905,25 @@ impl CalendarView {
         cx: &Context<Self>,
     ) -> Div {
         let change = Change::of(event, access(services));
+        let asked = Invite::of(event, access(services));
+        let now = invite::own(event).map(|own| own.answer);
+        let answers = (asked != Invite::No).then(|| {
+            let can = asked == Invite::Yes;
+            stack()
+                .child(kit::section(look.id("invited"), "Do you come?"))
+                .when(can, |x| x.child(self.answers(look, event, now, cx)))
+                .when(!can, |x| {
+                    x.child(look.note("invited.allow", "Allow changes first to answer here."))
+                })
+                .when(!can && change != Change::Allow, |x| {
+                    x.child(allow(look, model))
+                })
+        });
         let buttons = (change == Change::Yes).then(|| {
             let (own, key) = (event.clone(), key_of(event));
             let edit = cx.listener(move |this: &mut Self, _, w, cx| this.change(&own, w, cx));
             let gone = cx.listener(move |this: &mut Self, _, _, cx| {
-                this.pick(Side::Delete(key.clone()), cx);
+                this.pick(Side::Delete(key.clone(), Reach::One), cx);
             });
             line()
                 .child(look.button("change", "Change", Kind::Main, edit))
@@ -882,20 +939,99 @@ impl CalendarView {
             )
         });
         stack()
+            .children(answers)
             .children(change.why_not().map(|why| look.note("why", why)))
             .when(change == Change::Allow, |x| x.child(allow(look, model)))
             .children(buttons)
             .child(line().children(there))
     }
 
-    fn confirm(&self, look: &Look, event: &Event, cx: &Context<Self>) -> Div {
-        let guests = event.guests.iter().any(|guest| !guest.own);
+    /// The three answers, and which of them it is.
+    fn answers(&self, look: &Look, event: &Event, now: Option<Answer>, cx: &Context<Self>) -> Div {
+        let buttons = invite::ANSWERS.map(|(answer, words)| {
+            let event = event.clone();
+            let say = cx.listener(move |this: &mut Self, _, w, cx| {
+                this.reply(&event, answer, w, cx);
+            });
+            let name = format!("answer.{words}");
+            look.choice(&name, words, now == Some(answer), say)
+        });
+        line().children(buttons)
+    }
+
+    /// An answer before it is sent: what for, with which words, and who gets a mail.
+    fn answering(
+        &self,
+        look: &Look,
+        event: &Event,
+        reply: &Reply,
+        w: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
+        let reaches = invite::answerable(event);
+        let reach = reaches.iter().map(|reach| {
+            let reach = *reach;
+            let choose = cx.listener(move |this: &mut Self, _, _, cx| {
+                this.in_reply(|reply| reply.reach = reach, cx);
+            });
+            let words = invite::reach(reach);
+            look.choice(
+                &format!("reply.{words}"),
+                words,
+                reply.reach == reach,
+                choose,
+            )
+        });
+        let reach: Vec<_> = reach.collect();
+        let notify = reply.notify;
+        let tell = cx.listener(move |this: &mut Self, _, _, cx| {
+            this.in_reply(|reply| reply.notify = !notify, cx);
+        });
+        let own = event.clone();
+        let send = cx.listener(move |this: &mut Self, _, w, cx| this.respond(&own, w, cx));
+        let key = reply.key.clone();
+        let back = cx.listener(move |this: &mut Self, _, _, cx| {
+            this.pick(Side::Entry(key.clone()), cx);
+        });
+        stack()
+            .child(kit::section(look.id("invited"), "Do you come?"))
+            .child(self.answers(look, event, Some(reply.answer), cx))
+            .when(!reach.is_empty(), |x| x.child(line().children(reach)))
+            .child(reply.note.show(look.colors, w, cx))
+            .child(look.choice("reply.notify", invite::TELL_ORGANIZER, notify, tell))
+            .when(!notify, |x| x.child(look.note("reply.mail", MAIL_NOTICE)))
+            .children(
+                reply
+                    .problem
+                    .clone()
+                    .map(|words| look.problem("reply.problem", words)),
+            )
+            .child(
+                line()
+                    .child(look.button("reply.send", "Send the answer", Kind::Main, send))
+                    .child(look.button("reply.no", "Cancel", Kind::Other, back)),
+            )
+    }
+
+    fn confirm(&self, look: &Look, event: &Event, reach: Reach, cx: &Context<Self>) -> Div {
+        let guests = invite::has_guests(event);
+        let reaches = event.reaches.iter().map(|one| {
+            let one = *one;
+            let key = key_of(event);
+            let choose = cx.listener(move |this: &mut Self, _, _, cx| {
+                this.pick(Side::Delete(key.clone(), one), cx);
+            });
+            let words = invite::reach(one);
+            look.choice(&format!("delete.{words}"), words, one == reach, choose)
+        });
+        let reaches: Vec<_> = reaches.collect();
+        let question = invite::delete((!reaches.is_empty()).then_some(reach));
         let go = |notify: bool| {
             let event = event.clone();
             cx.listener(move |this: &mut Self, _, w, cx| {
                 this.side = Side::None;
                 w.focus(&this.focus, cx);
-                this.send(delete(&event, notify), cx);
+                this.send(delete(&event, reach, notify), cx);
                 cx.notify();
             })
         };
@@ -921,7 +1057,9 @@ impl CalendarView {
             line().child(look.button("delete.yes", "Delete", Kind::Main, go(false)))
         };
         stack()
-            .child(look.problem("delete.question", "Delete this event from Google Calendar?"))
+            .when(!reaches.is_empty(), |x| x.child(line().children(reaches)))
+            .child(look.problem("delete.question", question))
+            .when(guests, |x| x.child(look.note("delete.mail", MAIL_NOTICE)))
             .child(buttons.child(look.button("delete.no", "Keep it", Kind::Other, keep)))
     }
 
@@ -957,10 +1095,14 @@ impl CalendarView {
             let (id, on) = (one.id.clone(), one.selected);
             let busy = one.role == aulora_api::calendar::Role::FreeBusy;
             let words = format!("{} {}", if on { "✓" } else { "○" }, one.name);
-            let note = if busy {
-                Some("It only says when someone is busy, which Aulora can’t show yet.")
-            } else if on && one.synced_at.is_none() {
+            let note = if on && one.synced_at.is_none() {
                 Some("It is being read from Google for the first time.")
+            } else if one.needs_access {
+                Some("Connect Google Calendar again to see when others are busy.")
+            } else if on && busy {
+                Some("It only says when somebody is busy.")
+            } else if on && one.limited {
+                Some(LIMITED_NOTICE)
             } else {
                 None
             };
@@ -1062,9 +1204,26 @@ impl CalendarView {
                 }
                 this.changed(cx);
             });
-            look.choice("event.notify", "Mail the guests about it", notify, tell)
+            stack()
+                .gap_1()
+                .child(line().child(look.choice("event.notify", invite::TELL_GUESTS, notify, tell)))
+                .when(!notify, |x| x.child(look.note("event.mail", MAIL_NOTICE)))
         });
+        let (reaches, reach) = form.reaches();
+        let choices = reaches.iter().map(|one| {
+            let one = *one;
+            let choose = cx.listener(move |this: &mut Self, _, _, cx| {
+                if let Side::Form(form) = &mut this.side {
+                    form.set_reach(one);
+                }
+                this.changed(cx);
+            });
+            let words = invite::reach(one);
+            look.choice(&format!("event.{words}"), words, one == reach, choose)
+        });
+        let choices: Vec<_> = choices.collect();
         let offset = model.read(cx).offset();
+        let besides = invite::besides(reach, form.moves(&offset), form.guests().is_some());
         let shifted = form.is_shifted(&offset).then(|| {
             look.note(
                 "event.shifted",
@@ -1092,6 +1251,8 @@ impl CalendarView {
         let online = services.is_online();
         stack()
             .child(kit::title(look.id("event"), heading))
+            .when(!choices.is_empty(), |x| x.child(line().children(choices)))
+            .children(besides.map(|words| look.note("event.besides", words)))
             .child(form.title.show(colors, w, cx))
             .child(look.choice("event.whole", "Whole days", whole, turn))
             .child(pair(first, from))
