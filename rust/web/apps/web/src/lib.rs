@@ -97,6 +97,7 @@ pub fn start() {
     run(Options {
         begin,
         above,
+        rail_end: |shell| aulora_web_calls::rail_end(shell, parts::CALL_RAIL),
         start: Some(Route::Chat),
         // The last one first.
         parts: vec![

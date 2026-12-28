@@ -84,6 +84,9 @@ part!(meetings, draw_doors, DOORS, |shell, _| {
 part!(calls, draw_calls, CALLS, |shell, _| {
     aulora_web_calls::everywhere(shell, DEVICES, SMALL)
 });
+part!(calls, draw_call_rail, CALL_RAIL, |_, _| {
+    aulora_web_calls::rail()
+});
 part!(small, draw_small, SMALL, |_, _| aulora_web_calls::small());
 part!(devices, draw_devices, DEVICES, |_, _| {
     aulora_web_calls::devices()
@@ -109,8 +112,13 @@ pub const CALL_ENGINE: Engine = || {
     })
 };
 /// A feature with settings of its own adds a [`Group`](aulora_web_identity::Group).
-pub const SETTINGS: aulora_web_identity::Preferences =
-    aulora_web_identity::Preferences { groups: &[] };
+pub const SETTINGS: aulora_web_identity::Preferences = aulora_web_identity::Preferences {
+    groups: &[aulora_web_identity::Group {
+        section: "sound",
+        title: "Sound and camera",
+        part: DEVICES,
+    }],
+};
 pub const BOARDS: aulora_web_board::Boards = aulora_web_board::Boards {
     card: CARD,
     settings: BOARD_SETTINGS,

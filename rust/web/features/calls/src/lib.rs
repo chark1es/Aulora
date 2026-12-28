@@ -3,7 +3,7 @@
 //! pictures in `aulora-web-call`.
 //!
 //! All of it is a part of the client that comes after the first screen. Only
-//! [`begin`], [`above`] and [`occupants`] belong to the first screen, so nothing else
+//! [`begin`], [`above`], [`rail_end`] and [`occupants`] belong to the first screen, so nothing else
 //! here may be reached from there.
 #![cfg(target_family = "wasm")]
 mod bar;
@@ -13,6 +13,7 @@ mod join;
 mod line;
 mod page;
 mod person;
+mod rail;
 mod ring;
 mod rooms;
 mod small;
@@ -25,6 +26,7 @@ pub use aulora_web_call::Filter;
 pub use desk::{Facts, Place as Room, begin};
 pub use devices::devices;
 pub use line::{Engine, Kit, Line, Opening, engine};
+pub use rail::rail;
 pub use rooms::occupants;
 pub use small::small;
 pub use stage::stage;
@@ -63,6 +65,13 @@ impl View for Calls {
 /// the channel that is open. A server without calls gets it too: it says so, and it
 /// can have calls a moment later.
 pub fn above(shell: Shell, part: Part) -> AnyView {
+    overhead(shell, part, |place| {
+        matches!(place, Route::Channel(_) | Route::Call(_))
+    })
+}
+
+/// At the end of the rail. `part` draws [`rail`](rail()), and comes when [`above`] does.
+pub fn rail_end(shell: Shell, part: Part) -> AnyView {
     overhead(shell, part, |place| {
         matches!(place, Route::Channel(_) | Route::Call(_))
     })

@@ -5,7 +5,7 @@ use aulora_api::{
     calls::{Call, Participant},
 };
 use aulora_client_calls::{Notice, Off, stopped};
-use leptos::prelude::With;
+use leptos::prelude::{Track, With};
 
 /// `Ana`, `Ana and Ben`, or `Ana, Ben and 2 others`.
 pub fn list(names: &[String]) -> String {
@@ -62,6 +62,16 @@ pub fn duration(milliseconds: i64) -> String {
     } else {
         format!("{minutes}:{seconds:02}")
     }
+}
+
+/// For how long the present call has been going on. Tracks it.
+pub fn lasts(desk: Desk) -> String {
+    desk.clock.track();
+    let began = desk.read(|session| session.call().map(|call| call.started_at));
+    let now = desk.shell.live().server_time();
+    began
+        .flatten()
+        .map_or(String::new(), |began| duration(now - began))
 }
 
 pub fn notice(desk: Desk, notice: &Notice) -> String {
