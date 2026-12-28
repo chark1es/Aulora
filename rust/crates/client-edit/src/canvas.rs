@@ -115,7 +115,9 @@ pub fn name(shape: &Shape) -> String {
     let mut texts = shape.paragraphs.iter().map(|own| own.text.trim());
     let text = texts.find(|text| !text.is_empty());
     let text = text.unwrap_or(shape.name.trim());
-    let mut short: String = text.chars().take(LETTERS).collect();
+    // A break in the text is none in its name.
+    let letters = text.chars().map(|x| if x.is_control() { ' ' } else { x });
+    let mut short: String = letters.take(LETTERS).collect();
     if short.len() < text.len() {
         short.push('…');
     }
@@ -337,6 +339,47 @@ pub fn turned(own: &Geometry, to: (f64, f64), steps: bool) -> Geometry {
     }
 }
 
+/// Where something in a group comes to be when the whole goes from `was` to `now`.
+fn along(was: &Geometry, now: &Geometry, own: &Geometry) -> Geometry {
+    let grown = |new: i64, old: i64| match old {
+        0 => 1.,
+        old => new as f64 / old as f64,
+    };
+    let (across, down) = (grown(now.width, was.width), grown(now.height, was.height));
+    let at = within(was, middle(own));
+    let at = around((at.0 * across, at.1 * down), now.rotation);
+    let from = middle(now);
+    let (width, height) = (own.width as f64 * across, own.height as f64 * down);
+    let long = |size: f64| size.round() as i64;
+    Geometry {
+        x: long(from.0 + at.0 - width / 2.),
+        y: long(from.1 + at.1 - height / 2.),
+        width: long(width),
+        height: long(height),
+        rotation: (own.rotation + now.rotation - was.rotation).rem_euclid(TURN),
+        ..*own
+    }
+}
+
+/// Where everything on the slide is once this shape is there. What a group holds goes along.
+pub fn preview(slide: &Slide, id: u32, now: Geometry) -> Vec<Option<Geometry>> {
+    let all = slide.shapes.iter().enumerate();
+    let own = slide.shapes.iter().position(|own| own.id == id);
+    let was = own.and_then(|own| slide.shapes[own].geometry);
+    let is_group = own.is_some_and(|own| slide.shapes[own].kind == ShapeKind::Group);
+    all.map(|(at, shape)| {
+        if Some(at) == own {
+            return Some(now);
+        }
+        let inside = is_group && group_of(slide, at) == own;
+        match (shape.geometry, was) {
+            (Some(shape), Some(was)) if inside => Some(along(&was, &now, &shape)),
+            (shape, _) => shape,
+        }
+    })
+    .collect()
+}
+
 // --- By the keyboard, and by buttons ---
 
 /// One press, for whoever uses no pointer.
@@ -532,15 +575,20 @@ pub fn show(content: &mut Content, edits: &Edits) {
             | SlideEdit::StyleShape { slide, shape, .. } => (*slide, *shape),
             _ => continue,
         };
-        let shapes = deck.slides.get_mut(at).map(|slide| &mut slide.shapes);
-        let mut shapes = shapes.into_iter().flatten();
-        let Some(shape) = shapes.find(|shape| shape.id == id) else {
+        let Some(slide) = deck.slides.get_mut(at) else {
+            continue;
+        };
+        if let SlideEdit::PlaceShape { geometry, .. } = step {
+            let places = preview(slide, id, *geometry);
+            for (shape, place) in slide.shapes.iter_mut().zip(places) {
+                shape.geometry = place;
+            }
+        }
+        let Some(shape) = slide.shapes.iter_mut().find(|shape| shape.id == id) else {
             continue;
         };
         match step {
-            SlideEdit::PlaceShape { geometry, .. } => {
-                (shape.geometry, shape.inherited) = (Some(*geometry), false);
-            }
+            SlideEdit::PlaceShape { .. } => shape.inherited = false,
             SlideEdit::StyleShape { fill, line, .. } => {
                 if fill.is_some() {
                     shape.fill.clone_from(fill);
@@ -793,6 +841,34 @@ mod tests {
         // Its colour stays when it becomes thick.
         assert!(is_painted(own.line.paint.as_ref(), Some("1A73E8")));
         assert_eq!(own.line.width, Some(57_150));
+    }
+
+    #[test]
+    fn what_a_group_holds_goes_along_with_it() {
+        let whole = geometry(1000, 1000, 2000, 1000);
+        let group = one(1, ShapeKind::Group, Some(whole));
+        let mut inside = one(2, ShapeKind::Shape, Some(geometry(1000, 1000, 1000, 500)));
+        inside.grouped = true;
+        let beside = one(3, ShapeKind::Shape, Some(geometry(0, 0, 10, 10)));
+        let content = deck(vec![group, inside, beside]);
+        let own = slide(&content, 0).unwrap();
+        let there = |now: Geometry| {
+            let all = preview(own, 1, now);
+            assert_eq!((all[0], all[2]), (Some(now), own.shapes[2].geometry));
+            all[1].unwrap()
+        };
+        assert_eq!(there(geometry(0, 0, 2000, 1000)), geometry(0, 0, 1000, 500));
+        // Twice as wide: it fills the same part of the group.
+        let wide = there(geometry(1000, 1000, 4000, 1000));
+        assert_eq!(wide, geometry(1000, 1000, 2000, 500));
+        // On its head, the upper left part is the lower right one.
+        let rotation = 180 * DEGREE;
+        let turned = there(Geometry { rotation, ..whole });
+        let there = geometry(2000, 1500, 1000, 500);
+        assert_eq!(turned, Geometry { rotation, ..there });
+        // Something in the group doesn't take the others along.
+        let all = preview(own, 2, geometry(9, 9, 9, 9));
+        assert_eq!(all[0], own.shapes[0].geometry);
     }
 
     #[test]
