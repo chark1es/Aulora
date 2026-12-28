@@ -11,6 +11,7 @@ use aulora_calls::words;
 use aulora_media::{
     engine::{CallView, Command, Problem},
     settings::{BackgroundEffect, Settings},
+    video::{I420Frame, Rotation},
 };
 
 use crate::{
@@ -95,6 +96,50 @@ pub(crate) fn trouble(view: &CallView) -> Option<&'static str> {
 fn would_show(settings: &Settings, is_known: bool) -> bool {
     let is_hidden = !is_known || settings.background_effect != BackgroundEffect::None;
     is_hidden && !settings.background_shown
+}
+
+/// How a picture of an iPhone's camera has to be turned. `quarters` says how many quarters the
+/// phone is turned to the left, from standing upright. Its cameras lie on their side, and the two
+/// look in opposite directions.
+pub fn upright(quarters: u8, is_back: bool) -> Rotation {
+    let turned = i32::from(quarters) * 90;
+    Rotation::from_degrees(if is_back { 90 - turned } else { 90 + turned })
+}
+
+/// Copies a picture whose two colors take turns, as phones have it, out of memory that is only
+/// there for a moment. Each plane comes with its bytes from one row to the next. False if there
+/// is too little of it, and then the frame isn't a picture any more.
+pub fn read_nv12(
+    frame: &mut I420Frame,
+    (width, height): (u32, u32),
+    (luma, luma_stride): (&[u8], usize),
+    (chroma, chroma_stride): (&[u8], usize),
+) -> bool {
+    let (wide, high) = (width as usize, height as usize);
+    let (half, rows) = (wide.div_ceil(2), high.div_ceil(2));
+    // The last row may be shorter than a whole stride.
+    let holds = |plane: &[u8], stride: usize, row: usize, rows: usize| {
+        stride >= row && plane.len() >= stride * (rows - 1) + row
+    };
+    if wide == 0
+        || high == 0
+        || !holds(luma, luma_stride, wide, high)
+        || !holds(chroma, chroma_stride, half * 2, rows)
+    {
+        return false;
+    }
+    frame.reset(width, height);
+    for (to, from) in frame.y.chunks_mut(wide).zip(luma.chunks(luma_stride)) {
+        to.copy_from_slice(&from[..wide]);
+    }
+    let (us, vs) = (frame.u.chunks_mut(half), frame.v.chunks_mut(half));
+    for ((u, v), from) in us.zip(vs).zip(chroma.chunks(chroma_stride)) {
+        let pairs = from.as_chunks::<2>().0;
+        for ((u, v), pair) in u.iter_mut().zip(v).zip(pairs) {
+            [*u, *v] = *pair;
+        }
+    }
+    true
 }
 
 impl Client {
@@ -224,5 +269,42 @@ impl Client {
             busy: false,
             rows: vec![],
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_stands_upright_however_the_phone_is_held() {
+        use Rotation::{Half, None, Quarter, ThreeQuarters};
+        // Upright, on its left side, upside down, on its right side.
+        let all = |is_back| [0, 1, 2, 3].map(|quarters| upright(quarters, is_back));
+        assert_eq!(all(true), [Quarter, None, ThreeQuarters, Half]);
+        assert_eq!(all(false), [Quarter, Half, ThreeQuarters, None]);
+    }
+
+    #[test]
+    fn a_picture_is_copied_without_what_lies_between_its_rows() {
+        let mut frame = I420Frame::default();
+        // Three wide and three high, with a byte of nothing after each row but the last.
+        let luma = [1, 2, 3, 0, 4, 5, 6, 0, 7, 8, 9];
+        let chroma = [10, 20, 11, 21, 0, 12, 22, 13, 23];
+        assert!(read_nv12(&mut frame, (3, 3), (&luma, 4), (&chroma, 5)));
+        assert_eq!(frame.y, [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        assert_eq!(
+            (&*frame.u, &*frame.v),
+            (&[10, 11, 12, 13][..], &[20, 21, 22, 23][..])
+        );
+        // Too short, or nothing at all.
+        assert!(!read_nv12(
+            &mut frame,
+            (3, 3),
+            (&luma[..10], 4),
+            (&chroma, 5)
+        ));
+        assert!(!read_nv12(&mut frame, (3, 3), (&luma, 4), (&chroma, 3)));
+        assert!(!read_nv12(&mut frame, (0, 3), (&luma, 4), (&chroma, 5)));
     }
 }

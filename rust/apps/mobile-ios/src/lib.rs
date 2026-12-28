@@ -11,6 +11,12 @@ pub mod app;
 #[cfg(target_os = "ios")]
 mod call;
 #[cfg(target_os = "ios")]
+#[cfg_attr(
+    not(feature = "calls"),
+    allow(dead_code, reason = "only calls open them")
+)]
+mod camera;
+#[cfg(target_os = "ios")]
 mod disk;
 #[cfg(target_os = "ios")]
 mod emojis;
