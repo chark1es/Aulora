@@ -237,7 +237,9 @@ impl Line {
     /// and are different now.
     fn settle(&mut self, touched: &BTreeSet<i64>, reader: &Id) -> Vec<Change> {
         let messages = self.track.messages();
-        let first_unread = self.mark.and_then(|mark| self.track.first_unread(mark, reader));
+        let first_unread = self
+            .mark
+            .and_then(|mark| self.track.first_unread(mark, reader));
         let mut old = std::mem::take(&mut self.shown).into_iter().peekable();
         let mut out = vec![];
         let mut previous: Option<&Message> = None;

@@ -635,6 +635,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "aulora-conversation"
+version = "0.1.0"
+dependencies = [
+ "aulora-api",
+ "aulora-api-client",
+ "aulora-client-chat",
+ "aulora-storage",
+ "serde",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "aulora-crypto"
 version = "0.1.0"
 dependencies = [

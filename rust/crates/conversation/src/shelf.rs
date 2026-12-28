@@ -34,7 +34,10 @@ pub enum Keep {
         snapshot: ChannelSnapshot,
     },
     /// An event of the stream, with its message if it is about one.
-    Event { seq: i64, message: Option<Message> },
+    Event {
+        seq: i64,
+        message: Option<Box<Message>>,
+    },
     /// A page that joins what is kept. The server read it when the stream was at `as_of`,
     /// or later.
     Page { as_of: i64, window: Window },
@@ -100,8 +103,7 @@ impl Shelf {
     pub fn draft(&mut self, store: &Store, channel: &Id, slot: &Slot) -> String {
         let name = slot.name();
         let found = store.draft(&stream(channel), &name).unwrap_or_default();
-        self.drafts
-            .insert((channel.clone(), name), found.revision);
+        self.drafts.insert((channel.clone(), name), found.revision);
         found.text
     }
 

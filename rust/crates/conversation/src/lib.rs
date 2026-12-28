@@ -10,6 +10,8 @@ mod line;
 mod post;
 mod shelf;
 #[cfg(test)]
+mod stored;
+#[cfg(test)]
 mod tests;
 
 use aulora_api::{
@@ -85,7 +87,7 @@ pub enum Want {
     /// Go to the end of the list.
     End(Place),
     /// Someone who is looking has a new message. Read it out.
-    Speak(Message),
+    Speak(Box<Message>),
     /// Say that something didn't work, and why.
     Tell(String),
     /// These words can't be sent any more. Offer them for copying, once.

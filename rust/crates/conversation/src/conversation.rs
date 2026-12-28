@@ -316,7 +316,7 @@ impl Conversation {
                     let message = data.and_then(take::<Message>);
                     out.wants.push(Want::Keep(Keep::Event {
                         seq: *seq,
-                        message: message.clone(),
+                        message: message.clone().map(Box::new),
                     }));
                     if let Some(message) = message {
                         self.receive(message, &mut out);
@@ -402,7 +402,7 @@ impl Conversation {
             }
         }
         if new && looking && message.author != self.me && message.system.is_none() {
-            out.wants.push(Want::Speak(message));
+            out.wants.push(Want::Speak(Box::new(message)));
         }
     }
 
@@ -557,7 +557,11 @@ impl Conversation {
             }
             Purpose::Locate(message) => match read::<Locate>(answer) {
                 Ok(found) => {
-                    let anchor = found.root.as_ref().map_or(&message, |root| &root.id).clone();
+                    let anchor = found
+                        .root
+                        .as_ref()
+                        .map_or(&message, |root| &root.id)
+                        .clone();
                     if self.main.position(&anchor).is_none() {
                         self.replace(&Place::Channel, found.window, out);
                     } else {
