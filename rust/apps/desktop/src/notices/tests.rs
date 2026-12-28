@@ -240,14 +240,14 @@ impl Room {
     /// The app starts, and finds what 1.x has left.
     fn start(&self, file: NoticesFile, cx: &mut TestAppContext) -> Sounds {
         let stage = Stage::new(cx);
-        let model = cx.update(|cx| stage.desktop.alerts().unwrap());
+        let model = cx.update(|_| stage.desktop.alerts().unwrap());
         cx.update(|cx| take_when_read(file, &stage.people, &model, cx));
         let past = self.past();
         stage
             .people
             .update(cx, |people, cx| people.found_past(past, cx));
         cx.run_until_parked();
-        model.read_with(cx, |model, _| model.settings().sounds.clone())
+        model.read_with(cx, |model, _| model.settings().sounds)
     }
 }
 
