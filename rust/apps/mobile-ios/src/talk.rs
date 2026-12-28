@@ -936,6 +936,7 @@ impl Talk {
                 | Hint::Camera
                 | Hint::Cue(..)
                 | Hint::Tick
+                | Hint::KeepCalls(_)
                 | Hint::Rested => {}
             }
         }
