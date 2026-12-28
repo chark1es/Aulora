@@ -62,7 +62,7 @@ impl Pictures {
                 let _ = wake.try_send(());
             });
         });
-        cx.new(|cx| Self {
+        cx.new(|cx: &mut Context<Self>| Self {
             people,
             here: HashMap::new(),
             wanted: HashMap::new(),

@@ -206,7 +206,7 @@ impl Stage {
         self.wait(words, cx, |this, cx| this.page(cx).contains(words));
     }
 
-    fn press(&self, key: &str, cx: &mut TestAppContext) {
+    fn press(&self, key: &'static str, cx: &mut TestAppContext) {
         let mut view = VisualTestContext::from_window(self.window.into(), cx);
         view.simulate_keystrokes(key);
         // A button answers when the key comes up again.

@@ -91,7 +91,6 @@ impl Connection for Seated {
 }
 
 /// Devices and a room that need nothing of this computer.
-#[must_use]
 pub fn hosts(room: Room) -> MakeHosts {
     Box::new(move |control| Hosts {
         control,

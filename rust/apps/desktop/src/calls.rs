@@ -124,7 +124,7 @@ impl Calling {
         let folder = people.read(cx).folder();
         let file = folder.map(|folder| folder.join("calls.json"));
         let kept = file.as_ref().map(std::fs::read_to_string);
-        cx.new(|cx| {
+        cx.new(|cx: &mut Context<Self>| {
             let mut this = Self {
                 _follows: cx.subscribe(&people, |this, _, _: &CallsMoved, cx| this.moved(cx)),
                 people,
