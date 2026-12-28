@@ -21,8 +21,34 @@ fn a_pin_that_the_listing_misses_still_counts_once() {
 
 #[test]
 fn the_last_slot_is_the_hundred_and_eightieth() {
-    assert!(has_headroom(179));
-    assert!(!has_headroom(180));
+    assert!(has_headroom(179, true));
+    assert!(!has_headroom(180, true));
+}
+
+#[test]
+fn the_last_sixty_are_for_what_aulora_may_have_displaced() {
+    assert!(has_headroom(119, false));
+    assert!(!has_headroom(120, false) && has_headroom(120, true));
+}
+
+#[test]
+fn a_time_only_ever_speaks_for_a_revision() {
+    let at = |minute: u32| format!("2026-12-28T10:{minute:02}:00.000Z");
+    let ten = millis(&at(10)).unwrap();
+    let known = [Written {
+        from: ten,
+        to: Some(ten + 60_000),
+    }];
+    for (minute, near) in [(7, false), (8, true), (10, true), (13, true), (14, false)] {
+        assert_eq!(near_a_write(Some(&at(minute)), &known), near, "{minute}");
+    }
+    // Nobody knows when it landed, so anything since then may have been under it.
+    let unknown = [Written {
+        from: ten,
+        to: None,
+    }];
+    assert!(near_a_write(Some(&at(59)), &unknown) && !near_a_write(Some(&at(1)), &unknown));
+    assert!(near_a_write(None, &[]) && near_a_write(Some("yesterday"), &[]));
 }
 
 #[test]

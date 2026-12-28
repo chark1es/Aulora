@@ -631,6 +631,8 @@ mod tests {
             inherited: false,
             grouped: false,
             fill: None,
+            shade: None,
+            image: None,
             line: Line::default(),
             text: None,
             paragraphs: vec![],
@@ -646,6 +648,7 @@ mod tests {
                 hidden: false,
                 layout: None,
                 notes: false,
+                background: None,
                 shapes,
             }],
         })

@@ -1,9 +1,10 @@
 //! Reads the slides into shapes. Colours are told where the file writes them
 //! out; one that comes from the theme is left to the renderer.
 
+use super::design::{self, Background, Design, Image};
 use crate::{
     Align, ListKind, Refusal, TextFormat, TextRun,
-    parts::Parts,
+    parts::{Link, Parts},
     slides::{self, Found},
     text::{Locked, Runs},
     xml::{Ns, Xml},
@@ -81,6 +82,10 @@ pub struct ShapeModel {
     /// It is part of a group, whose own units its geometry is in.
     pub grouped: bool,
     pub fill: Option<Paint>,
+    /// The colour it has by its design, if `fill` can't say it. Of a gradient the first one.
+    pub shade: Option<String>,
+    /// What a picture shows, or a shape that is filled with one.
+    pub image: Option<Image>,
     pub line: Line,
     /// Its place among the shapes that hold text.
     pub text: Option<usize>,
@@ -93,6 +98,8 @@ pub struct SlideModel {
     /// Its layout's place in [`DeckModel::layouts`].
     pub layout: Option<usize>,
     pub notes: bool,
+    /// Its own, or that of its layout or its master.
+    pub background: Option<Background>,
     /// From back to front. A group stands before what it holds.
     pub shapes: Vec<ShapeModel>,
 }
@@ -383,12 +390,17 @@ pub(crate) fn layouts(parts: &Parts, main: usize) -> Result<Vec<Layout>, Refusal
     Ok(found)
 }
 
-fn shape(
-    xml: &Xml,
-    (node, grouped): (usize, bool),
-    texts: &[Found],
-    layout: Option<&Layout>,
-) -> Option<ShapeModel> {
+/// What all shapes of a slide are read with.
+struct Around<'a> {
+    parts: &'a Parts<'a>,
+    links: &'a [Link],
+    texts: &'a [Found],
+    layout: Option<&'a Layout>,
+    design: &'a Design,
+}
+
+fn shape(xml: &Xml, (node, grouped): (usize, bool), around: &Around) -> Option<ShapeModel> {
+    let Around { texts, layout, .. } = *around;
     let anatomy = anatomy(xml, node)?;
     let naming = xml.child(node, Ns::Slide, anatomy.naming)?;
     let id = number(xml, xml.child(naming, Ns::Slide, "cNvPr")?, "id")?;
@@ -408,6 +420,15 @@ fn shape(
         each.map(|(&node, runs)| paragraph(xml, node, runs))
             .collect()
     });
+    let fill = look.and_then(|l| paint(xml, l));
+    let shade = match &fill {
+        None => look.and_then(|l| around.design.shade(xml, node, l)),
+        Some(_) => None,
+    };
+    let shown = match anatomy.kind {
+        ShapeKind::Picture => xml.child(node, Ns::Slide, "blipFill"),
+        _ => look.and_then(|l| xml.child(l, Ns::Drawing, "blipFill")),
+    };
     Some(ShapeModel {
         id,
         name: slides::named(xml, node, anatomy.naming).0,
@@ -416,7 +437,9 @@ fn shape(
         geometry: own.or(from),
         inherited: own.is_none() && from.is_some(),
         grouped,
-        fill: look.and_then(|l| paint(xml, l)),
+        fill,
+        shade,
+        image: shown.and_then(|f| design::image(around.parts, around.links, xml, f)),
         line: Line {
             paint: line.and_then(|l| paint(xml, l)),
             width: line.and_then(|l| number(xml, l, "w")),
@@ -432,6 +455,8 @@ pub(crate) fn read(parts: &Parts, main: usize) -> Result<DeckModel, Refusal> {
     let xml = Xml::parse(&source, parts)?;
     let size = xml.child(0, Ns::Slide, "sldSz");
     let side = |name| size.and_then(|s| number(&xml, s, name)).unwrap_or(0);
+    // Read once for each layout that a slide has.
+    let mut designs: Vec<Option<Design>> = vec![None; layouts.len()];
     let mut slides = Vec::new();
     for part in slides::order(parts, main)?.0 {
         let source = parts.text(part)?;
@@ -443,13 +468,26 @@ pub(crate) fn read(parts: &Parts, main: usize) -> Result<DeckModel, Refusal> {
         let texts = slides::shapes(&xml)?;
         let shapes = listed(&xml).into_iter();
         let within = layout.map(|l| &layouts[l]);
+        let from = match layout {
+            Some(at) => designs[at]
+                .get_or_insert_with(|| design::of_layout(parts, layouts[at].part))
+                .clone(),
+            None => Design::default(),
+        };
+        let design = from.of_slide(parts, part, &xml);
+        let around = Around {
+            parts,
+            links: &links,
+            texts: &texts,
+            layout: within,
+            design: &design,
+        };
         slides.push(SlideModel {
             hidden: matches!(xml.attribute(0, "show"), Some("0" | "false")),
             layout,
             notes: links.iter().any(|l| l.kind == "notesSlide"),
-            shapes: shapes
-                .filter_map(|s| shape(&xml, s, &texts, within))
-                .collect(),
+            shapes: shapes.filter_map(|s| shape(&xml, s, &around)).collect(),
+            background: design.background(),
         });
     }
     let names = layouts.into_iter().map(|l| LayoutModel { name: l.name });

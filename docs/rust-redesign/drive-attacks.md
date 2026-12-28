@@ -7,6 +7,10 @@ Preparation for the security review of 2.0, on 28 December 2026. One person read
 **Nothing was tried against a real server or against Google.** "Holds" means: the code says so, and the test named beside it
 covers it. "By reading" means that no test shows it.
 
+**Every test named here that was there at `a9d7eaae2` has passed**, on 28 December 2026: those of `rust/files` in the run
+[52350940560](https://github.com/chark1es/Aulora/actions/runs/52350940560), all others in `quick` of
+[52350940477](https://github.com/chark1es/Aulora/actions/runs/52350940477). Those that came later aren't in these runs.
+
 ## Who attacks
 
 - **A member without rights** to a file, who knows or guesses IDs.
@@ -28,10 +32,12 @@ covers it. "By reading" means that no test shows it.
 | **The conflicted copy linked a channel's file without who manages the workspace.** Somebody links a file of their own, makes a conflict, and moves the file into a channel while the copy is on its way to Drive. The link stopped, but the copy became a link with the channel for its readers, and got every later version | A member who links a file and can move it into a channel | The readers are compared before each step of the copy, and in the transaction that makes it a link. It takes over the readers that were agreed to for the original. The holder is told of a copy that Drive has by then. `access`, `a_copy_is_no_way_round_the_approval` |
 | **Nobody told the holder that the conflicted copy stays shared** when somebody else ended the link. Whoever lost the original could keep the copy | Whoever could see the copy | The notice says so, and that they can delete it in Drive or change who sees it. `cases_end`, `the_holder_hears_of_a_copy_that_stays_shared` |
 | **A file whose name in Drive has a line break, or more than 255 bytes, couldn't be linked** | Nobody. It was a nuisance | Aulora's file gets a name that fits, as a copy does. Drive's stays. `link`, `a_name_that_only_drive_takes_is_made_to_fit` |
+| **Files kept for reading offline stayed after access had ended.** The app looked at most every ten minutes, one file after another | Whoever lost access, connected for a moment and went offline | One question names all kept files at each new connection, and what the server doesn't name is forgotten. Without a proper answer everything stays. `crates/drive`, `a_moment_of_connection_is_enough_to_forget_files_that_nobody_may_read_any_more` and `an_answer_for_another_account_takes_no_kept_file_away`; `files/tests`, `a_device_learns_with_one_question_what_it_has_to_forget` |
 | **An error that said too much.** `Link` answered differently if a file that you can't read was linked to the Drive file that you name. You need both IDs for that | A member without rights | Both answers are the same. `picked`, `only_whoever_picked_a_file_hears_of_it_and_for_a_day` |
 
-Found shortly before, and fixed too: a decision between two versions counted for one that nobody had seen, and a send that
-failed was recorded as answered.
+Three more faults were no attack, and are fixed too: a decision between two versions counted for one that nobody had seen, a
+send that failed was recorded as answered, and text that nobody had saved was erased without a word if the server said that
+the file was gone before the device had read that text back (`what_nobody_has_saved_is_offered_before_a_file_is_forgotten`).
 
 ## Open
 
@@ -59,8 +65,8 @@ failed was recorded as answered.
 | Hand in other bytes for a lost version | Holds: size and checksum have to fit. Two files with one MD5 can be made, and an editor could hand in one of them. They could save it as a new version just as well | `cases_review`, `supplied_bytes_go_where_the_capture_would_have` |
 | Lose access while a pull or a push is on its way | Holds: it is asked again under the lock, before anything is stored or sent | `cases_control`, `a6_a_new_reader_stops_an_import_in_hand`, and `access` |
 | Hear by a notice of a file that one can't read | Holds, when it is written, sent and read | `cases_notices`, `g_an_author_without_access_is_told_nothing` |
-| Open, copy or refresh a Google document in somebody else's list | Holds: every question names the caller as its owner | By reading, `own` in `native.rs` |
-| Learn whose Google document a copy was made of | Holds: other readers get only the times | By reading, `copy_of` in `native.rs` |
+| Open, view or copy a Google document in somebody else's list, or refresh a copy of it | Holds: every question names the caller as its owner | `files/tests/native`, `a_list_of_google_documents_is_its_owner_s_alone` and `a_copy_is_a_file_that_google_can_write_again` |
+| Learn whose Google document a copy was made of | Holds: other readers get only the times | `files/tests/native`, `a_copy_is_a_file_that_google_can_write_again` |
 
 ## Connections, tokens and picks
 
@@ -96,7 +102,7 @@ failed was recorded as answered.
 | Fill the server's storage by saving in Drive again and again | Holds: a full server takes no more, and the link waits | `files/tests/drive`, `a_full_server_waits_with_what_comes_from_drive` |
 | Many large files at once | Holds: only so many are in memory for each person, and in all | `files/tests/picked`, `a_link_waits_for_room_before_it_fetches_the_file`, and `files/tests`, `one_person_has_only_some_of_the_places` |
 | An empty file, or one that isn't what its name says | Holds: the log looks at the bytes of each version, and the link stops and says why. It goes on once the file is right again | `link`, `what_is_no_document_stays_in_drive_until_it_is_put_right` |
-| Use up the 200 places for old versions in Drive | Aulora stops at 180 and says so. Whoever can write to the file can still use them up in Drive | `cases_pins` |
+| Use up the 200 places for old versions in Drive, by saving there again and again | Aulora takes up to 120 for that, keeps 60 for versions that its own saves replace, and stops at 180. It says so. Whoever can write to the file can still use them up in Drive | `cases_pins`, `the_last_places_are_for_what_aulora_displaces` |
 
 ## What times can tell
 

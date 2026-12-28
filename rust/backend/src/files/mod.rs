@@ -4,11 +4,13 @@
 //! README.
 mod act;
 mod change;
+mod copying;
 mod drive;
 mod edit;
 mod engines;
 mod grants;
 mod host;
+mod images;
 mod keep;
 mod list;
 mod live;
@@ -63,6 +65,10 @@ const AT_ONCE_EACH: usize = 2;
 /// reader keeps its place, so changes don't wait here, and nobody takes all of them.
 const DOWNLOADS: usize = 16;
 const DOWNLOADS_EACH: usize = 4;
+/// And how many pictures out of presentations go out at once. Each is in memory as a whole, with up
+/// to 20 MiB.
+const IMAGES: usize = 8;
+const IMAGES_EACH: usize = 2;
 /// How much of what files hold is kept in memory, for the parts of a view that a client
 /// asks for next, and how long.
 const VIEWS: usize = 128 * 1024 * 1024;
@@ -152,6 +158,7 @@ pub(crate) struct Cache {
     editors: OnceLock<Vec<Arc<dyn Editor>>>,
     changes: OnceLock<Seats>,
     downloads: OnceLock<Seats>,
+    images: OnceLock<Seats>,
     /// What is being done to a file right now, by name.
     turns: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
     views: Mutex<VecDeque<Seen>>,
@@ -198,6 +205,11 @@ impl Cache {
     async fn download(&self, user: &Id) -> Result<Seat> {
         let seats = || Seats::new(DOWNLOADS, DOWNLOADS_EACH);
         self.downloads.get_or_init(seats).take(user.as_str()).await
+    }
+
+    async fn image(&self, user: &Id) -> Result<Seat> {
+        let seats = || Seats::new(IMAGES, IMAGES_EACH);
+        self.images.get_or_init(seats).take(user.as_str()).await
     }
 
     /// Waits until nobody else in this process does the same.

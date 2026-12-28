@@ -123,6 +123,15 @@ impl RawCell {
         let none = matches!(rest, (None, None, None, None));
         (!none).then(|| serde_json::to_string(&rest).unwrap_or_default())
     }
+
+    /// Whether its text looks one way in one part and another way in the next. Each entry goes to
+    /// the next one, and the first is left out if it says nothing.
+    fn is_parted(&self) -> bool {
+        let runs = self.text_format_runs.as_ref().and_then(Value::as_array);
+        let runs = runs.map_or(&[][..], Vec::as_slice);
+        let late = |run: &Value| run["startIndex"].as_u64().is_some_and(|at| at > 0);
+        runs.len() > 1 || runs.iter().any(late)
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -334,6 +343,7 @@ pub(super) struct Held {
     format: u32,
     /// See [`RawCell::unseen`].
     unseen: Option<String>,
+    is_parted: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -504,6 +514,7 @@ fn window(sheet: i64, area: Area, raw: &RawData) -> Window {
                 result,
                 format: u32::try_from(look).unwrap_or(0),
                 unseen,
+                is_parted: cell.is_parted(),
             };
             cells.insert((row, column), held);
         }
@@ -626,6 +637,8 @@ pub(super) fn workbook(book: &Book, window: &Window) -> wire::Workbook {
     // A cell with nothing but a note looks empty.
     let shown = |held: &Held| held.content != CellContent::Empty || held.format != 0;
     let cells = window.cells.iter().filter(|(_, held)| shown(held));
+    let parted = cells.clone().filter(|(_, held)| held.is_parted);
+    let parted = parted.map(|((row, column), _)| cell_name(*row, *column));
     let cells = cells.map(|((row, column), held)| Cell {
         at: cell_name(*row, *column),
         holds: held.content.clone(),
@@ -638,6 +651,7 @@ pub(super) fn workbook(book: &Book, window: &Window) -> wire::Workbook {
         cells: vec![wire::Cells {
             sheet: at.unwrap_or(0),
             cells: cells.collect(),
+            parted: parted.collect(),
         }],
         // Google counts as Excel usually does, from March 1900 on.
         from_1904: false,
@@ -647,6 +661,21 @@ pub(super) fn workbook(book: &Book, window: &Window) -> wire::Workbook {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_text_with_two_looks_is_known() {
+        let is = |runs: serde_json::Value| {
+            let cell = serde_json::json!({"textFormatRuns": runs});
+            serde_json::from_value::<RawCell>(cell).unwrap().is_parted()
+        };
+        let bold = serde_json::json!({"bold": true});
+        assert!(is(
+            serde_json::json!([{"format": {}}, {"startIndex": 5, "format": bold}])
+        ));
+        assert!(is(serde_json::json!([{"startIndex": 5, "format": bold}])));
+        assert!(!is(serde_json::json!([{"format": bold}])));
+        assert!(!is(serde_json::Value::Null) && !RawCell::default().is_parted());
+    }
 
     #[test]
     fn places_are_read_and_written_as_in_a_spreadsheet() {

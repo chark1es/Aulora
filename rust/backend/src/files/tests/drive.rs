@@ -446,7 +446,14 @@ async fn drive_s_jobs_run_among_the_server_s() {
         seen.reasons.iter().any(|r| r.starts_with("diverged")),
         "{seen:?}"
     );
-    assert!(seen.copy.is_some_and(|copy| copy.delivered));
+    assert!(!seen.is_copy);
+    let copy = seen.copy.expect("a copy in Drive");
+    assert!(copy.delivered);
+    // Its own link can wait for somebody too, so it is among those of the file.
+    let copy = copy.link.expect("a link of its own");
+    let links = world.open("mira", 1).await.unwrap().links;
+    assert_eq!(links, [link.clone(), copy.clone()]);
+    assert!(status(&world, &copy).await.is_copy);
     assert_eq!(google.head("drive-file"), pdf("theirs"), "untouched");
     // Whoever saved it hears of it, on their own stream and in their list.
     let notices = world.question("mira", GetNotices {}).await.unwrap();

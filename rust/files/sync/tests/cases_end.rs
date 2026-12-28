@@ -37,10 +37,18 @@ async fn a_week_later(world: &World) {
     world.sync().await;
 }
 
+/// How often something keeps a version of the file from being cleared away.
+async fn holds(world: &World) -> i64 {
+    let held = "SELECT count(*) FROM file_holds h JOIN file_revisions v ON v.id=h.revision_id
+                JOIN drive_links l ON l.file_id=v.file_id WHERE l.id=$1";
+    world.count(held).await
+}
+
 both!(nothing_goes_between_them_after_the_end, |shared| {
     let world = World::new(shared).await;
     let sent = world.push(U).await;
     assert_eq!(open(&world).await, Ending::default());
+    assert!(holds(&world).await > 0, "the version that both have");
     end(&world).await;
     let before = asked(&world);
     world.fake.edit(&world.drive_file, &pdf(B));
@@ -50,6 +58,7 @@ both!(nothing_goes_between_them_after_the_end, |shared| {
     assert_eq!(world.fake.head_bytes(&world.drive_file), pdf(B));
     assert_eq!(world.head_bytes().await, pdf("synthetic-A"));
     assert_eq!(world.bytes(sent).await, pdf(U), "it stays in Aulora");
+    assert_eq!(holds(&world).await, 0, "like in any other file");
     let status = world.status().await;
     assert_eq!(status.state, LinkState::Stopped);
     assert_eq!((status.reasons, status.ending), (vec![ENDED.into()], None));
@@ -168,7 +177,9 @@ both!(a_conflict_ends_with_both_versions_in_aulora, |shared| {
     let reminders = world.base.inboxes.of("mira", "reminder").len();
     assert_eq!(reminders, reminded, "nothing of it is owed to Drive");
 
-    // Both versions are in Aulora, and what somebody decides stays there.
+    // Both versions are in Aulora, and what somebody decides stays there. The open conflict
+    // keeps them, and nothing else does.
+    assert_eq!(holds(&world).await, 0);
     world.resolve(Choice::Branch).await;
     assert_eq!(world.head_bytes().await, pdf(B));
     world.save(&pdf(U)).await;
@@ -203,6 +214,7 @@ async fn ended_while_copying(mut world: World) -> Option<String> {
     let told = world.base.inboxes.of("mira", "access");
     let left = |lines: &&Vec<String>| lines[0].contains("a copy of this file in your Google Drive");
     assert_eq!(told.iter().filter(left).count(), 1, "{told:?}");
+    assert_eq!(holds(&world).await, 0, "nor what the copy was made of");
     let copy = world.fake.copy();
     if let Some(copy) = &copy {
         assert!(world.fake.seen_by(copy).is_empty(), "its holder's alone");
@@ -250,6 +262,7 @@ both!(
         let review = world.engine.review(&world.mira, &world.link, gap).await;
         assert!(review.is_err());
         assert_eq!(world.head_bytes().await, pdf(U));
+        assert_eq!(holds(&world).await, 0, "it was judged");
     }
 );
 

@@ -1,19 +1,15 @@
 //! What a picture, a film or a sound says beside what can be seen and heard: where it was taken,
-//! when and with what. A
-//! client asks before others can read the file, and can have a copy that says nothing.
+//! when and with what. A client asks before others can read the file, and can have a copy that
+//! says nothing.
 use super::{
-    act::{Act, author, saved, version},
-    format_of, from_log,
-    host::{access, actor},
+    act::{Act, version},
+    copying::{Copying, format},
+    from_log,
+    host::actor,
     log,
-    picked::done,
-    to_format,
 };
 use crate::{Caller, Error, Result, State, limit};
-use aulora_api::{
-    Id,
-    files::{self as api, Finding, Format, Saved, Told},
-};
+use aulora_api::files::{self as api, Finding, Format, Saved, Told};
 use aulora_client_clean::{Outcome, plan};
 use aulora_files::Revision;
 use std::{collections::BTreeSet, io::Cursor};
@@ -35,15 +31,6 @@ fn is_looked_at(format: Format) -> bool {
         Format::Film | Format::Sound | Format::Other => true,
         Format::Docx | Format::Xlsx | Format::Pptx | Format::Pdf | Format::Text => false,
     }
-}
-
-/// The caller may read the file.
-async fn format(state: &State, file: &Id) -> Result<Format> {
-    let format: Option<String> = sqlx::query_scalar("SELECT format FROM files WHERE id = $1")
-        .bind(file.as_str())
-        .fetch_optional(state.pool())
-        .await?;
-    format_of(&format.ok_or_else(Error::not_found)?)
 }
 
 /// Looks at it away from the requests, since it can be large. Nothing if that went wrong.
@@ -112,7 +99,7 @@ fn to_look_at(mut versions: Vec<Revision>, head: &Revision) -> (Vec<Revision>, b
     (picked, whole)
 }
 
-async fn throttle(state: &State, caller: &Caller) -> Result<()> {
+pub(super) async fn throttle(state: &State, caller: &Caller) -> Result<()> {
     let mut db = state.pool().acquire().await?;
     let key = format!("files.tells:{}", caller.user);
     limit::take(&mut db, state.now(), &key, 30, 30).await
@@ -166,56 +153,30 @@ impl Act for api::GetTells {
 
 impl Act for api::CopyClean {
     async fn act(self, state: &State, caller: &Caller) -> Result<Saved> {
-        throttle(state, caller).await?;
-        let actor = author(state, caller, &self.once)?;
-        let log = log(state).await?;
-        // As for a copy from Drive: the save's own name says what was asked, so a repeat is
-        // known also after the rules for cleaning have changed.
-        let asked = (
-            &caller.user,
-            &self.once.save,
-            (&self.file, self.revision),
-            &self.name,
-            &self.place,
-            &self.people,
-        );
-        let digest = log
-            .digests()
-            .tag("copy-clean", &serde_json::to_vec(&asked)?);
-        let save: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-        let _turn = state.files().turn(format!("import:{}", self.copy)).await?;
-        if let Some(done) = done(state, caller, &self.copy, &save).await? {
-            return Ok(done);
-        }
-        if actor.epoch != self.once.epoch {
-            return Err(from_log(aulora_files::Error::Expired));
-        }
-        let _room = state.files().room(&caller.user).await?;
-        // Whoever can't read the original gets no further than this.
-        let bytes = version(state, &actor, &self.file, self.revision).await?;
-        let format = format(state, &self.file).await?;
-        if !is_looked_at(format) {
-            return Err(Error::invalid(NOT_LOOKED_AT));
-        }
-        let bytes = match outcome(bytes).await {
-            (Some(Outcome::Clean(_)), bytes) => bytes,
-            (Some(Outcome::Cleaned(plan)), bytes) => {
-                let cleaned = plan.read(&mut Cursor::new(bytes), 0..plan.size());
-                cleaned.map_err(|_| Error::invalid(NOT_CLEAN))?
+        let copying = Copying {
+            kind: "copy-clean",
+            file: &self.file,
+            revision: self.revision,
+            copy: &self.copy,
+            once: &self.once,
+            name: &self.name,
+            place: &self.place,
+            people: &self.people,
+        };
+        let clean = |format: Format, bytes: Vec<u8>| async move {
+            if !is_looked_at(format) {
+                return Err(Error::invalid(NOT_LOOKED_AT));
             }
-            _ => return Err(Error::invalid(NOT_CLEAN)),
+            match outcome(bytes).await {
+                (Some(Outcome::Clean(_)), bytes) => Ok(bytes),
+                (Some(Outcome::Cleaned(plan)), bytes) => {
+                    let cleaned = plan.read(&mut Cursor::new(bytes), 0..plan.size());
+                    cleaned.map_err(|_| Error::invalid(NOT_CLEAN))
+                }
+                _ => Err(Error::invalid(NOT_CLEAN)),
+            }
         };
-        let command = aulora_files::Create {
-            file: self.copy.to_string(),
-            save,
-            epoch: self.once.epoch,
-            name: self.name.trim().to_owned(),
-            format: to_format(format),
-            access: access(&caller.user, &self.place, &self.people),
-        };
-        // It asks too whether the caller may add files there.
-        let made = log.create(&actor, command, &bytes).await;
-        saved(made.map_err(from_log)?)
+        copying.make(state, caller, clean).await
     }
 }
 

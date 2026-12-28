@@ -10,8 +10,9 @@ changed: the conflicted copy, notices, reviews and delivery. The rules are [the 
 **This is not an M0d pass, and nothing here has run against Google.** The
 [Google adapter](google/README.md) has met a fake of its HTTP API only. The engine's
 own tests use the [deterministic fake](tests/common/fake/mod.rs)
-instead, built from the behaviour the gate document records and leaves open. There is
-no OAuth and no UI.
+instead, built from the behaviour the gate document records and leaves open. Connecting an
+account, jobs and commands are the server's ([`backend/src/files`](../../backend/src/files/drive.rs)),
+and the screens are the clients'.
 
 [gate]: ../../../docs/rust-redesign/drive-sync-gate.md
 [plan]: ../../../docs/rust-redesign/architecture.md#two-way-drive-sync
@@ -156,9 +157,24 @@ three ([`tests/ordinary.rs`](tests/ordinary.rs)):
 The other 98% went to a save that the next save in Drive had displaced before any
 head read saw it. Drive's replies do not tell the two apart. A listing has no
 `version`, and the council ruled out times as proof. Refusing to guess is what the
-gate asks for, and it uses up a busy file's slots in weeks. After that every loss is
-a G5 on record, and sync goes on. **This needs the owner's decision.** It is in
-[the backlog](../../BACKLOG.md#drive-sync-m0d-slices-3a-3b-and-4).
+gate asks for, and it uses up a busy file's slots in weeks.
+
+**So the last 60 are a reserve.** From 120 on, a pin goes only to a revision that a write of
+Aulora's may have displaced, or that holds up pushes (`store::is_reserved`). For the rest, a G5
+`pin-reserve` is on record, and Drive has the version as it would without Aulora. The holder is
+told once, when it begins. A revision counts as maybe displaced if it is a candidate of a push,
+or if its time is near one: Drive may list it only after the push is over. The time only ever
+speaks for a revision. One that is listed late *and* has a time far from every push gets no
+place then, and its gap says so.
+
+**No place is ever freed.** Drive refuses to clear the mark, so the only way is to delete the
+version from its history for good. Nothing in Drive says who set a mark, so that could take a
+version that somebody there marked to keep, or that of a person who has no account here. Our
+own copy is only for whoever may read the file in Aulora, and a restore of an older backup
+loses it.
+
+How long the 60 last isn't measured yet. `ordinary.rs` now counts the pins that went to
+candidates.
 
 ## When both sides changed
 
@@ -189,6 +205,11 @@ a G5 on record, and sync goes on. **This needs the owner's decision.** It is in
   captures, so D16 holds for it without a rule of its own. Its ID comes from Drive
   and is journalled before the file is made, so there is never a second one. A later
   conflict takes the same file up again.
+- **People see both links** while the conflict is open, since each can wait for somebody. The
+  copy's says so (`is_copy`). Once somebody has decided, `links_of` leaves it out: it is
+  stopped until the next conflict, and nobody can do anything about that.
+- **One yes to new readers** counts for both, whichever link it is given on. Whoever reads
+  the file reads the copy.
 - **An edit of the copy** goes beside the head and stops the copy until a person has
   resolved it. The original's delivery waits for that too.
 - **A delivery** checks under the link's lock, before each send, that the resolved
@@ -300,8 +321,8 @@ by then, nothing happens and they look again.
   it too. Whoever picks the file again gets a new Aulora file with a link of its own.
 - The ledger, the digests, the gaps and the pins stay (RT6). A late upload of the old link
   that shows up under a new one is an ordinary change from Drive there.
-- What the old link held for a push, a conflict or an inspection is never released, so
-  retention keeps those few versions.
+- What the old link held for a push, a conflict or an inspection is let go, once a push whose
+  last bytes had left is judged. An open conflict keeps its versions by itself.
 - If somebody else ended it, the holder and whoever linked the file get a notice. It names
   the conflicted copy if there is one, since only its holder can still end who sees it.
 
@@ -649,15 +670,17 @@ Each takes the side that cannot lose a version or write to Drive on a guess.
   fake counts it as a stale write that the engine has to notice.
 - Linking only imports a picked file as a new Aulora file. Files the app creates,
   and linking an existing Aulora file, need `files.create` or a later decision.
-- Private and workspace links and a manager's approval are not modelled. A disconnect does not revoke the token at Google: the connection service
-  does that.
+- Who manages the workspace, and whether a file is in a channel, the server says
+  (`Host::agrees`, `Host::manages`). A disconnect does not revoke the token at Google: the
+  connection service does that.
 - An author who cannot be matched to a member is only ever replaced by the holder.
   The two never learn of each other.
 - Whole files are held in memory, several copies at a time.
 - Many links, many workers and Drive quotas per project are not load-tested.
   One worker takes one job at a time.
 - The ledger is read whole for each proof, and grows without bound.
-- Two links to one Drive file can each count 179 pins and both ask for one.
+- Two links to one Drive file can each count 179 pins and both ask for one. That takes one more
+  of the 20 places that Aulora leaves free, as somebody's own pin at that moment would.
 - A revision whose every head read is stale can be pinned although it is the head.
   Nothing is lost, and the pin was not needed. The next pull then imports it as
   well, so its bytes are in the log twice.

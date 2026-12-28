@@ -12,15 +12,17 @@ use std::{
 };
 
 use aulora_api::{
-    documents::{CellContent, Content, Edits, SheetEdit, SlideEdit, WordEdit},
+    documents::{CellContent, CellFormat, Content, Edits, SheetEdit, SlideEdit, WordEdit},
     files::{self, Review, Side},
 };
 
 use crate::{
     compare::{By, Region, hunks, quoted, together},
     grid::Area,
-    look::{Line, Spot, line_change, lines, meant, place, tables, words},
+    look::{Line, Spot, line_change, lines, place, tables},
+    region,
     told::did,
+    typed::{Around, numbered, said},
 };
 
 /// A paragraph with at least so many of a thousand words in common is taken for the same one.
@@ -39,12 +41,20 @@ struct Cell {
     cell: String,
     seen: CellContent,
     content: CellContent,
+    /// The format that its number needs. Without that a day would be a number of five digits.
+    number: Option<String>,
 }
 
 impl Cell {
     /// The same words for the same cell.
     fn is(&self, other: &Self) -> bool {
-        self.sheet == other.sheet && self.cell == other.cell && self.content == other.content
+        let same = self.sheet == other.sheet && self.cell == other.cell;
+        same && self.content == other.content && self.number == other.number
+    }
+
+    fn format(&self) -> Option<SheetEdit> {
+        let number = self.number.as_deref()?;
+        Some(numbered(&self.sheet, &self.cell, Some(number)))
     }
 }
 
@@ -97,6 +107,47 @@ struct OwnCell {
     was: CellContent,
     is_base: bool,
     mine: CellContent,
+    number: Option<String>,
+}
+
+/// A cell from the words that the server has for it, which aren't those that somebody types: only
+/// what a number, a formula and the like say of themselves is one, and `25%` is a text.
+fn meant(text: &str) -> CellContent {
+    let number = || {
+        let digits = text.strip_prefix('-').unwrap_or(text);
+        let is_plain = digits
+            .bytes()
+            .all(|own| own.is_ascii_digit() || own == b'.');
+        let number = text.parse::<f64>().ok().filter(|_| is_plain)?;
+        // `007` stays a text.
+        (number.to_string() == text).then_some(number)
+    };
+    match text {
+        "" => CellContent::Empty,
+        "TRUE" => CellContent::Bool(true),
+        "FALSE" => CellContent::Bool(false),
+        _ => match text.strip_prefix('=') {
+            Some(formula) if !formula.is_empty() => CellContent::Formula(formula.to_owned()),
+            _ => number().map_or_else(|| CellContent::Text(text.to_owned()), CellContent::Number),
+        },
+    }
+}
+
+fn around(format: Option<&str>, region: region::Region) -> Around<'_> {
+    Around {
+        format,
+        region,
+        ..Around::default()
+    }
+}
+
+/// The format of a number, if a step changes nothing else.
+fn number_alone(format: &CellFormat) -> Option<&String> {
+    let alone = CellFormat {
+        number: format.number.clone(),
+        ..CellFormat::default()
+    };
+    format.number.as_ref().filter(|_| *format == alone)
 }
 
 /// A text after a step. The places of a step count characters.
@@ -326,8 +377,20 @@ fn name_of(spot: Spot) -> String {
 impl Meanwhile {
     /// `edits` is all that isn't saved, and `reviews` what the server says that others wrote over.
     /// `now` is the tab that is shown as a whole, or, for a sheet, the cells of `area` in the one
-    /// of this name. Nothing if there is nothing to compare.
+    /// of this name. Nothing if there is nothing to compare. Numbers have a point, for whoever
+    /// doesn't know the region.
     pub fn new(
+        edits: Option<&Edits>,
+        reviews: &[Review],
+        now: &Content,
+        area: Option<(&str, &Area)>,
+    ) -> Option<Self> {
+        Self::in_region(region::Region::default(), edits, reviews, now, area)
+    }
+
+    /// The same with numbers as people write them there.
+    pub fn in_region(
+        region: region::Region,
         edits: Option<&Edits>,
         reviews: &[Review],
         now: &Content,
@@ -359,6 +422,7 @@ impl Meanwhile {
                         was: meant(review.now.as_deref().unwrap_or_default()),
                         is_base: false,
                         mine: meant(&review.yours),
+                        number: None,
                     });
                     continue;
                 }
@@ -379,7 +443,7 @@ impl Meanwhile {
                 .extend(collect(edits, &mut own_lines, &mut own_cells));
         }
         made.put_lines(own_lines, now);
-        made.put_cells(own_cells, now, area);
+        made.put_cells(own_cells, now, area, region);
         if made.places.is_empty() && made.there.is_empty() {
             return None;
         }
@@ -448,47 +512,63 @@ impl Meanwhile {
             .extend(placed.into_iter().map(|(_, place)| place));
     }
 
-    fn put_cells(&mut self, own: Vec<OwnCell>, now: &Content, area: Option<(&str, &Area)>) {
+    fn put_cells(
+        &mut self,
+        own: Vec<OwnCell>,
+        now: &Content,
+        area: Option<(&str, &Area)>,
+        region: region::Region,
+    ) {
         if own.is_empty() {
             return;
         }
-        let all = tables(now);
+        let all = tables(now, region);
         for own in own {
-            // Typed and taken back again.
+            let step = |number| Edits::Workbook(vec![numbered(&own.sheet, &own.cell, number)]);
+            let format = || own.number.as_deref().map(|number| did(&step(Some(number))));
+            // Typed and taken back again. Only its format can be another one.
             if own.is_base && own.was == own.mine {
+                self.rest.extend(format().into_iter().flatten());
                 continue;
             }
-            let mine = words(&own.mine);
             let name = format!("{}, {}", own.sheet, own.cell);
             let shown = area.filter(|(sheet, _)| *sheet == own.sheet);
             let at = place(&own.cell).filter(|at| shown.is_some_and(|(_, area)| area.has(*at)));
             let is_away = at.is_none();
-            let seen = match at {
-                Some((row, column)) => {
-                    let table = all.iter().find(|table| table.name == own.sheet);
-                    let cell = table.and_then(|table| table.get(row, column));
-                    if cell.as_ref().is_some_and(|cell| cell.locked) {
-                        self.lose(&mine);
-                        continue;
-                    }
-                    let holds = cell.and_then(|cell| cell.holds.clone());
-                    holds.unwrap_or(CellContent::Empty)
-                }
-                None => own.was.clone(),
+            let cell = at.and_then(|(row, column)| {
+                let table = all.iter().find(|table| table.name == own.sheet)?;
+                table.get(row, column)
+            });
+            let there = cell.as_ref().and_then(|cell| cell.format.as_ref());
+            let there = there.and_then(|format| format.number.as_deref());
+            let mine = said(&own.mine, around(own.number.as_deref().or(there), region));
+            if cell.as_ref().is_some_and(|cell| cell.locked) {
+                self.lose(&mine);
+                continue;
+            }
+            let seen = if is_away {
+                own.was.clone()
+            } else {
+                let holds = cell.as_ref().and_then(|cell| cell.holds.clone());
+                holds.unwrap_or(CellContent::Empty)
             };
+            let now = said(&seen, around(there, region));
             let is_old = own.is_base && own.was == seen;
+            if seen == own.mine && own.number.as_deref().is_some_and(|own| Some(own) != there) {
+                self.rest.extend(format().into_iter().flatten());
+            }
             let to = Cell {
                 sheet: own.sheet,
                 cell: own.cell,
                 seen,
                 content: own.mine,
+                number: own.number,
             };
             if to.seen == to.content {
                 let words = format!("{name} already reads {}.", quoted(&mine));
                 self.there.push((words, Some(to)));
                 continue;
             }
-            let now = words(&to.seen);
             let part = Part {
                 now: 0..now.len(),
                 mine: 0..mine.len(),
@@ -703,12 +783,15 @@ impl Meanwhile {
                         text = new;
                     }
                 }
-                To::Cell(own) if !taken.is_empty() => cells.push(SheetEdit::Set {
-                    sheet: own.sheet.clone(),
-                    cell: own.cell.clone(),
-                    seen: own.seen.clone(),
-                    content: own.content.clone(),
-                }),
+                To::Cell(own) if !taken.is_empty() => {
+                    cells.push(SheetEdit::Set {
+                        sheet: own.sheet.clone(),
+                        cell: own.cell.clone(),
+                        seen: own.seen.clone(),
+                        content: own.content.clone(),
+                    });
+                    cells.extend(own.format());
+                }
                 To::Cell(_) => {}
             }
         }
@@ -772,7 +855,25 @@ fn collect(edits: &Edits, lines: &mut Vec<OwnLine>, cells: &mut Vec<OwnCell>) ->
             }
         }
         Edits::Workbook(all) => {
+            let joined = all.iter().filter_map(|step| match step {
+                SheetEdit::MergeCells { sheet, range } => Some((sheet, Area::named(range)?)),
+                _ => None,
+            });
+            let joined: Vec<(&String, Area)> = joined.collect();
             for step in all {
+                if let SheetEdit::FormatCells {
+                    sheet,
+                    range,
+                    format,
+                } = step
+                    && let Some(number) = number_alone(format)
+                    && let Some(own) = cells
+                        .iter_mut()
+                        .find(|own| own.sheet == *sheet && own.cell == *range)
+                {
+                    own.number = Some(number.clone());
+                    continue;
+                }
                 let SheetEdit::Set {
                     sheet,
                     cell,
@@ -783,6 +884,15 @@ fn collect(edits: &Edits, lines: &mut Vec<OwnLine>, cells: &mut Vec<OwnCell>) ->
                     rest.extend(did(&Edits::Workbook(vec![step.clone()])));
                     continue;
                 };
+                // It was only emptied so that it could be shown as one with others. That is said, and
+                // nobody wants it empty without that.
+                let goes = |(own, area): &(&String, Area)| {
+                    let at = place(cell).filter(|at| area.has(*at) && area.first() != *at);
+                    *own == sheet && at.is_some()
+                };
+                if *content == CellContent::Empty && joined.iter().any(goes) {
+                    continue;
+                }
                 let known = cells
                     .iter_mut()
                     .find(|own| own.sheet == *sheet && own.cell == *cell);
@@ -794,6 +904,7 @@ fn collect(edits: &Edits, lines: &mut Vec<OwnLine>, cells: &mut Vec<OwnCell>) ->
                         was: seen.clone(),
                         is_base: true,
                         mine: content.clone(),
+                        number: None,
                     }),
                 }
             }
@@ -821,6 +932,7 @@ mod tests {
                 text: (*text).into(),
                 locked: vec![],
                 runs: vec![],
+                links: vec![],
                 style: None,
                 align: None,
                 list: None,
@@ -1052,6 +1164,7 @@ mod tests {
             cells: vec![Cells {
                 sheet: 0,
                 cells: cells.iter().map(cell).collect(),
+                parted: vec![],
             }],
             from_1904: false,
         })
@@ -1089,6 +1202,71 @@ mod tests {
             set("B2", number(9.), CellContent::Text("late".into())),
         ];
         assert_eq!(own.steps(&[MINE, MINE]), Ok(Some(Edits::Workbook(wanted))));
+    }
+
+    #[test]
+    fn a_day_that_was_typed_comes_back_as_one() {
+        let number = CellContent::Number;
+        let format = || numbered("Costs", "A1", Some("yyyy-mm-dd"));
+        let edits = Edits::Workbook(vec![set("A1", number(1.5), number(46_384.)), format()]);
+        let area = Area::new(0..200, 0..26);
+        let own = |now: f64| {
+            let now = costs(&[("A1", number(now))]);
+            let region = region::Region::of("de_DE");
+            let area = Some(("Costs", &area));
+            Meanwhile::in_region(region, Some(&edits), &[], &now, area).unwrap()
+        };
+        let other = own(2.5);
+        let texts = (other.text(0, Side::Current), other.text(0, Side::Other));
+        assert_eq!(texts, ("2,5", "2026-12-28"));
+        assert!(other.rest().is_empty());
+        let wanted = vec![set("A1", number(2.5), number(46_384.)), format()];
+        assert_eq!(other.steps(&[MINE]), Ok(Some(Edits::Workbook(wanted))));
+        // Somebody has written the number there without its format, and that is said.
+        let same = own(46_384.);
+        assert_eq!(same.rest(), ["You changed how A1 looks"]);
+        assert_eq!((same.len(), same.there().count()), (0, 1));
+    }
+
+    #[test]
+    fn nothing_is_emptied_for_cells_that_do_not_become_one() {
+        let number = CellContent::Number;
+        let text = |text: &str| CellContent::Text(text.into());
+        let edits = Edits::Workbook(vec![
+            set("A1", number(1.), number(2.)),
+            set("C1", text("June"), CellContent::Empty),
+            SheetEdit::MergeCells {
+                sheet: "Costs".into(),
+                range: "B1:C1".into(),
+            },
+        ]);
+        let now = costs(&[
+            ("A1", number(1.)),
+            ("B1", text("May")),
+            ("C1", text("June")),
+        ]);
+        let area = Area::new(0..200, 0..26);
+        let own = Meanwhile::new(Some(&edits), &[], &now, Some(("Costs", &area))).unwrap();
+        assert_eq!((own.len(), own.place(0)), (1, "Costs, A1"));
+        assert_eq!(own.rest(), ["You joined the cells B1:C1"]);
+    }
+
+    #[test]
+    fn the_words_of_the_server_are_no_typed_ones() {
+        let text = |text: &str| CellContent::Text(text.into());
+        for (words, wanted) in [
+            ("", CellContent::Empty),
+            ("-0.1", CellContent::Number(-0.1)),
+            ("46384", CellContent::Number(46_384.)),
+            ("=SUM(A1:A2)", CellContent::Formula("SUM(A1:A2)".into())),
+            ("TRUE", CellContent::Bool(true)),
+            ("25%", text("25%")),
+            ("007", text("007")),
+            ("2026-12-28", text("2026-12-28")),
+            ("=", text("=")),
+        ] {
+            assert_eq!(meant(words), wanted, "{words}");
+        }
     }
 
     #[test]
@@ -1133,6 +1311,7 @@ mod tests {
             hidden: false,
             layout: None,
             notes: false,
+            background: None,
             shapes: vec![Shape {
                 id: 2,
                 name: "Text".into(),
@@ -1142,6 +1321,8 @@ mod tests {
                 inherited: false,
                 grouped: false,
                 fill: None,
+                shade: None,
+                image: None,
                 line: aulora_api::documents::Line {
                     paint: None,
                     width: None,

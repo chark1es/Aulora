@@ -58,7 +58,7 @@ pub(super) fn area_of((cells, size): (Cells, (u32, u32))) -> Area {
 
 impl DocView {
     /// Compares again if either of the two has changed. Choices stay where nothing else did.
-    pub(super) fn compare(&mut self, doc: &Doc) {
+    pub(super) fn compare(&mut self, doc: &Doc, region: Region) {
         let review = match doc.stop() {
             Some(Stop::Read { review }) => review.as_slice(),
             Some(Stop::Moved { .. } | Stop::Unsure | Stop::Refused(_)) => &[],
@@ -85,7 +85,7 @@ impl DocView {
         let area = area.as_ref().and_then(|area| Some((doc.tab()?, area)));
         let mut own = doc
             .content()
-            .and_then(|now| Meanwhile::new(of.unsaved.as_ref(), review, now, area));
+            .and_then(|now| Meanwhile::in_region(region, of.unsaved.as_ref(), review, now, area));
         let before = self.beside.take();
         let chosen = before.as_ref().map_or(0, |before| before.chosen);
         let old = before.and_then(|before| Some((before.own?, before.picks, before.at)));

@@ -1,6 +1,7 @@
 //! Files with a history on a real server: the log over this server's members, roles and
 //! channels, with a store in memory.
 mod drive;
+mod images;
 mod live;
 mod native;
 mod picked;

@@ -24,8 +24,9 @@ fn count(what: String) {
 }
 
 /// What each history spent: pins after its day and after nine, revisions pinned
-/// that a write of Aulora's had displaced, and other users' writes.
-static COSTS: Mutex<Vec<[u64; 4]>> = Mutex::new(Vec::new());
+/// that a write of Aulora's had displaced, other users' writes, and the pins that may go into
+/// the last places.
+static COSTS: Mutex<Vec<[u64; 5]>> = Mutex::new(Vec::new());
 
 /// Pins on the file so far, those that went to what Aulora itself displaced, and
 /// other users' writes. The rest were displaced by those users' own next save.
@@ -72,6 +73,11 @@ fn report_costs() {
         total(2),
         total(1),
         total(3)
+    );
+    println!(
+        "  pins: {} of {} were for a candidate of a push, which the reserve is for",
+        total(4),
+        total(1)
     );
     let most = at(95).max(1);
     println!("  pins: 180 last {} such days at the p95", 180 / most);
@@ -149,7 +155,18 @@ async fn week(base: Base, seed: u64) -> Result<(), String> {
     world.clock.advance(8 * DAY);
     world.sync().await;
     let [nine, ours, others] = cost(&world);
-    COSTS.lock().unwrap().push([day, nine, ours, others]);
+    let reserved = world
+        .count(
+            "SELECT count(*) FROM drive_pins p JOIN drive_revisions r ON r.link_id=p.link_id
+               AND r.revision_id=p.revision_id
+             WHERE p.link_id=$1 AND p.state='unattributed' AND r.candidate_of IS NOT NULL",
+        )
+        .await;
+    let reserved = u64::try_from(reserved).unwrap();
+    COSTS
+        .lock()
+        .unwrap()
+        .push([day, nine, ours, others, reserved]);
     let status = world.status().await;
     count(format!("{kind}: {:?} after nine", status.state));
     for reason in status.reasons {

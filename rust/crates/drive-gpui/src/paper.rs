@@ -2,30 +2,36 @@
 //! file and an open Google document share it.
 
 use std::{
-    borrow::Cow,
     collections::HashSet,
     hash::{DefaultHasher, Hash as _, Hasher as _},
+    ops::Range,
 };
 
-use aulora_api::documents::{Content, Edits};
+use aulora_api::documents::{Content, Edits, Image, TextFormat};
 use aulora_client_edit::{
+    canvas::Look as Way,
     format::{self, Marks, Toggle},
     grid::Layout,
-    look::{Line, Look, Spot, Table, cell_change, line_change, lines, meant, name_of, tables},
+    look::{Line, Look, Spot, Table, cell_change, line_change, lines, name_of, tables},
+    region::Region,
     structure::{Offer, add_sheet, at_cell, at_line, at_sheet, at_slide, rename_sheet},
 };
 use aulora_ui_gpui::{
     Field,
     features::Host,
-    kit::{self, Kind},
+    kit::{self, Kind, Walk},
 };
 use gpui::{
-    AnyElement, App, Context, Div, FocusHandle, Focusable as _, KeyDownEvent, Modifiers, Role,
-    ScrollHandle, SharedString, Stateful, UniformListScrollHandle, Window, div, prelude::*, px,
+    AnyElement, App, Context, Div, Entity, FocusHandle, Focusable as _, FontStyle, FontWeight,
+    HighlightStyle, Hsla, KeyDownEvent, Modifiers, Role, ScrollHandle, SharedString, Stateful,
+    StrikethroughStyle, StyledText, Subscription, UnderlineStyle, UniformListScrollHandle, Window,
+    div, prelude::*, px,
 };
 
 use crate::{
-    canvas::{Slides as _, Stage},
+    album::Album,
+    canvas::{Slides as _, Stage, legible, shade, swatch},
+    cells::{Forms as _, Group},
     grid::{Grid, Grids as _, Part},
 };
 
@@ -43,12 +49,13 @@ pub struct Held {
 }
 
 impl Held {
-    pub fn new(version: String, content: &Content) -> Self {
+    /// Numbers are shown as people write them where the device is.
+    pub fn new(version: String, content: &Content, region: Region) -> Self {
         Self {
             version,
             tab: None,
             lines: lines(content),
-            tables: tables(content),
+            tables: tables(content, region),
             content: content.clone(),
         }
     }
@@ -69,6 +76,20 @@ impl Editing {
             Self::Line(_, field) | Self::Cell(_, _, field) | Self::Sheet(_, field) => field,
         }
     }
+}
+
+/// What a text has become that somebody typed into a cell, until they type into another.
+struct Became {
+    /// The row and the column.
+    place: (usize, usize),
+    /// Said to the person.
+    words: String,
+    /// What the field shows for it now.
+    now: String,
+    /// The same as a text, as somebody would type it.
+    text: String,
+    /// The steps that bring the text back.
+    back: Edits,
 }
 
 /// Somewhere in a document, for whoever looks for something in it.
@@ -96,6 +117,8 @@ pub struct Paper {
     pub stage: Stage,
     /// The table that is shown.
     pub table: usize,
+    /// The names of all sheets, which are one stop for Tab.
+    sheets: Walk,
     /// Nothing for a table that is here as a whole.
     part: Option<Part>,
     pub grid: Grid,
@@ -108,6 +131,15 @@ pub struct Paper {
     is_old: bool,
     /// Somebody changes how the line looks that they are at, so it stays open.
     stays: bool,
+    /// The letters of the open line that are selected, counted from zero.
+    letters: Option<Range<usize>>,
+    /// Follows what is selected there.
+    hears: Option<Subscription>,
+    /// The address that somebody types for the selected letters.
+    linking: Option<Field>,
+    became: Option<Became>,
+    /// Which of the ways are open in which a line can look.
+    pub group: Option<Group>,
     scroll: ScrollHandle,
     /// Of the lines of a text.
     rows: UniformListScrollHandle,
@@ -122,6 +154,7 @@ impl Paper {
             slide: None,
             stage: Stage::default(),
             table: 0,
+            sheets: Walk::default(),
             part: None,
             grid: Grid::default(),
             past: None,
@@ -129,6 +162,11 @@ impl Paper {
             now: None,
             is_old: false,
             stays: false,
+            letters: None,
+            hears: None,
+            linking: None,
+            became: None,
+            group: None,
             scroll: ScrollHandle::new(),
             rows: UniformListScrollHandle::new(),
         }
@@ -136,7 +174,8 @@ impl Paper {
 
     pub fn clear(&mut self) {
         (self.held, self.editing, self.is_old) = (None, None, false);
-        (self.stays, self.past) = (false, None);
+        (self.stays, self.past, self.linking) = (false, None, None);
+        self.became = None;
         self.stage.drop_it();
         self.mark_found(vec![], None);
     }
@@ -161,7 +200,7 @@ impl Paper {
 
     /// Another of the tables, from its beginning.
     fn show_table(&mut self, table: usize) {
-        (self.table, self.editing) = (table, None);
+        (self.table, self.editing, self.became) = (table, None, None);
         self.grid.begin();
         self.lay_out();
     }
@@ -235,16 +274,36 @@ impl Paper {
                 lines.any(|line| line.spot == Some(*spot) && line.text == self.before)
             }
             Editing::Cell(row, column, _) => {
-                let cell = table.and_then(|table| table.get(*row, *column));
-                cell.map_or(self.before.is_empty(), |cell| cell.typed == self.before)
+                table.is_some_and(|table| table.typed(*row, *column) == self.before)
             }
             Editing::Sheet(..) => false,
         };
+        let is_there = |own: &Became| {
+            table.is_some_and(|table| table.typed(own.place.0, own.place.1) == own.now)
+        };
+        self.became = self.became.take().filter(is_there);
         let stays = std::mem::take(&mut self.stays);
         self.editing = self.editing.take().filter(|own| stays && same(own));
+        if self.editing.is_none() {
+            self.linking = None;
+        }
         self.stage.take(&held.content);
         (self.held, self.is_old, self.slide) = (Some(held), false, None);
         self.lay_out();
+    }
+
+    /// The pictures of the slide on screen, and what is behind it. Nothing if this isn't a
+    /// presentation.
+    pub fn images(&self) -> Option<Vec<Image>> {
+        let content = &self.held.as_ref()?.content;
+        if !matches!(content, Content::Deck(_)) {
+            return None;
+        }
+        let slide = aulora_client_edit::canvas::slide(content, self.stage.slide);
+        let behind = slide.and_then(|slide| slide.background.as_ref()?.image.as_ref());
+        let shapes = slide.map(|slide| &slide.shapes).into_iter().flatten();
+        let own = shapes.filter_map(|shape| shape.image.as_ref());
+        Some(own.chain(behind).cloned().collect())
     }
 
     pub fn rows(&self) -> &UniformListScrollHandle {
@@ -296,6 +355,19 @@ impl Paper {
         (*value != *self.before).then(|| value.to_string())
     }
 
+    /// The letters that somebody has selected in the line that they are at. What they have typed
+    /// isn't in the file yet, so nothing is said of that.
+    fn selected(&self, cx: &App) -> Option<Range<usize>> {
+        let Some(Editing::Line(_, field)) = &self.editing else {
+            return None;
+        };
+        let part = field.selection(cx).filter(|part| !part.is_empty())?;
+        let count = |bytes: &str| bytes.chars().count();
+        let (front, chosen) = (self.before.get(..part.start)?, self.before.get(part)?);
+        let from = count(front);
+        self.typed(cx).is_none().then(|| from..from + count(chosen))
+    }
+
     /// Another number for other words, and 0 if nothing would be lost.
     pub fn revision(&self, cx: &App) -> u64 {
         self.typed(cx)
@@ -339,6 +411,34 @@ pub fn marked<T: Styled>(text: T, marks: Marks) -> T {
     }
 }
 
+/// How a part of a line looks that says something of itself. All letters of a line have one size
+/// here.
+fn highlight(format: &TextFormat, behind: Hsla) -> HighlightStyle {
+    let weight = |is| match is {
+        true => FontWeight::BOLD,
+        false => FontWeight::NORMAL,
+    };
+    let slant = |is| match is {
+        true => FontStyle::Italic,
+        false => FontStyle::Normal,
+    };
+    let color = format.color.as_deref().and_then(shade);
+    HighlightStyle {
+        color: color.map(|color| legible(Some(color), Some(behind))),
+        font_weight: format.bold.map(weight),
+        font_style: format.italic.map(slant),
+        underline: (format.underline == Some(true)).then(|| UnderlineStyle {
+            thickness: px(1.),
+            ..UnderlineStyle::default()
+        }),
+        strikethrough: (format.strike == Some(true)).then(|| StrikethroughStyle {
+            thickness: px(1.),
+            ..StrikethroughStyle::default()
+        }),
+        ..HighlightStyle::default()
+    }
+}
+
 /// A view that shows a [`Paper`].
 pub trait Shows: Sized + 'static {
     fn at(&self) -> &Host;
@@ -360,6 +460,10 @@ pub trait Shows: Sized + 'static {
     /// Asks for other cells of a large sheet that isn't here as a whole: the first row and column,
     /// and how many of both.
     fn read_cells(&mut self, _at: (u32, u32), _count: (u32, u32), _cx: &mut Context<Self>) {}
+    /// The pictures of a presentation, where they can be loaded.
+    fn album(&self) -> Option<&Entity<Album>> {
+        None
+    }
     /// What has the keyboard while nothing in the document has it.
     fn rest(&self) -> FocusHandle;
 
@@ -386,8 +490,7 @@ pub trait Shows: Sized + 'static {
         let Some(table) = self.paper().shown() else {
             return;
         };
-        let cell = table.get(row, column);
-        let typed = cell.map(|cell| cell.typed.clone()).unwrap_or_default();
+        let typed = table.typed(row, column);
         let label = format!("Content of {}", name_of(row, column));
         let field = Field::line(self.part("cell"), label, cx);
         self.enter(Editing::Cell(row, column, field), typed, w, cx);
@@ -397,8 +500,18 @@ pub trait Shows: Sized + 'static {
         let field = editing.field();
         field.set_value(text.clone(), cx);
         w.focus(&field.focus_handle(cx), cx);
+        // A field tells of every letter, and only a selection changes what is around it.
+        let hears = field.observe(cx, |this, cx| {
+            let now = this.paper().selected(cx);
+            if this.paper().letters != now {
+                this.paper_mut().letters = now;
+                cx.notify();
+            }
+        });
         let paper = self.paper_mut();
         (paper.editing, paper.before) = (Some(editing), text);
+        (paper.letters, paper.hears, paper.linking) = (None, Some(hears), None);
+        paper.became = None;
         cx.notify();
     }
 
@@ -454,6 +567,37 @@ pub trait Shows: Sized + 'static {
             self.paper_mut().put(&editing, value);
         }
         self.put_down(w, cx);
+    }
+
+    /// Takes back that a text was read as a number or a day.
+    fn keep_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(own) = self.paper_mut().became.take() else {
+            return;
+        };
+        if let Err(why) = self.send(own.back.clone(), cx) {
+            self.paper_mut().became = Some(own);
+            self.complain(why);
+        } else {
+            let paper = self.paper_mut();
+            let at = paper.table;
+            let table = paper.held.as_mut().and_then(|held| held.tables.get_mut(at));
+            if let Some(table) = table {
+                table.type_in(own.place, &own.text, true);
+            }
+        }
+        cx.notify();
+    }
+
+    fn drawn_became(&self, cx: &Context<Self>) -> Option<Div> {
+        let own = self.paper().became.as_ref()?;
+        let colors = self.at().colors(cx);
+        let words = kit::status(colors, self.part("became"), own.words.clone(), false);
+        let button = self.press("became.text", "Keep it as text", true, cx, Self::keep_text);
+        let row = div().flex().flex_none().items_center().gap_2();
+        Some(
+            row.child(div().flex_1().min_w_0().child(words))
+                .child(button),
+        )
     }
 
     /// Nobody types into a line any more, so a newer version can be shown.
@@ -563,6 +707,9 @@ pub trait Shows: Sized + 'static {
     /// Whether a key was for the line or the cell that somebody changes.
     fn paper_key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) -> bool {
         let stroke = &event.keystroke;
+        if stroke.modifiers == Modifiers::secondary_key(cx) {
+            return !event.is_held && self.mark_key(&stroke.key, w, cx);
+        }
         if stroke.modifiers != Modifiers::default() {
             return false;
         }
@@ -581,6 +728,16 @@ pub trait Shows: Sized + 'static {
             }
             return turned;
         };
+        let linking = self.paper().linking.clone();
+        if let Some(address) = linking.filter(|it| it.focus_handle(cx).is_focused(w)) {
+            match stroke.key.as_str() {
+                _ if address.is_composing(cx) => return false,
+                "enter" if !event.is_held => self.set_link(false, w, cx),
+                "escape" => self.close_link(w, cx),
+                _ => return false,
+            }
+            return true;
+        }
         if !field.focus_handle(cx).is_focused(w) || field.is_composing(cx) {
             return false;
         }
@@ -589,6 +746,76 @@ pub trait Shows: Sized + 'static {
             "escape" => self.leave(w, cx),
             _ => return false,
         }
+        true
+    }
+
+    /// Asks for the address that the selected letters are to lead to, or the whole line.
+    fn open_link(&mut self, known: String, w: &mut Window, cx: &mut Context<Self>) {
+        if self.is_busy(cx) {
+            return;
+        }
+        let field = Field::line(self.part("address"), "Where it leads to", cx);
+        let field = field.placeholder("https://example.org", cx);
+        field.set_value(known, cx);
+        w.focus(&field.focus_handle(cx), cx);
+        self.paper_mut().linking = Some(field);
+        cx.notify();
+    }
+
+    fn close_link(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.paper_mut().linking = None;
+        if let Some(editing) = &self.paper().editing {
+            w.focus(&editing.field().focus_handle(cx), cx);
+        }
+        cx.notify();
+    }
+
+    /// Takes over the address, or takes the link away.
+    fn set_link(&mut self, away: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let paper = self.paper();
+        let (Some(Editing::Line(spot, _)), Some(held)) = (&paper.editing, &paper.held) else {
+            return;
+        };
+        let typed = paper.linking.as_ref().map(|field| field.value(cx));
+        let typed = typed.filter(|_| !away).unwrap_or_default();
+        if typed.trim().is_empty() && !away {
+            return self.close_link(w, cx);
+        }
+        let part = paper.letters.as_ref();
+        match format::lead(&held.content, *spot, part, &typed) {
+            Ok(edits) => {
+                if let Some(edits) = edits {
+                    self.restyle(edits, cx);
+                }
+                self.close_link(w, cx);
+            }
+            Err(why) => {
+                self.complain(why.into());
+                cx.notify();
+            }
+        }
+    }
+
+    /// Makes the selected letters bold and the like, or the whole line, with the usual keys.
+    fn mark_key(&mut self, key: &str, w: &Window, cx: &mut Context<Self>) -> bool {
+        let wanted = match key {
+            "b" => "bold",
+            "i" => "italic",
+            "u" => "underline",
+            _ => return false,
+        };
+        let paper = self.paper();
+        let (Some(Editing::Line(spot, field)), Some(held)) = (&paper.editing, &paper.held) else {
+            return false;
+        };
+        if !field.focus_handle(cx).is_focused(w) || !self.may_restructure(cx) {
+            return false;
+        }
+        let all = format::at_line(&held.content, *spot, paper.letters.as_ref());
+        let Some(own) = all.into_iter().find(|own| own.offer.key == wanted) else {
+            return false;
+        };
+        self.restyle(own.offer.edits, cx);
         true
     }
 
@@ -635,6 +862,115 @@ pub trait Shows: Sized + 'static {
         div().flex().flex_wrap().gap_2().py_2().children(all)
     }
 
+    /// One way in which something can look: a colour, or a button with words.
+    fn drawn_choice(
+        &self,
+        look: Way,
+        cx: &Context<Self>,
+        act: impl Fn(&mut Self, Edits, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        let colors = self.at().colors(cx);
+        let may = self.may_restructure(cx);
+        let id = self.part(&format!("look.{}", look.key));
+        let is_ink = look.key.starts_with("ink.");
+        let button = if is_ink || look.key.starts_with("fill.") {
+            swatch(colors, id, &look, is_ink)
+        } else {
+            let kind = if look.on { Kind::Main } else { Kind::Other };
+            kit::button(colors, id, look.words, kind, may)
+        };
+        let edits = look.edits;
+        button.aria_selected(look.on).when(may, |x| {
+            x.on_click(cx.listener(move |this, _, _, cx| act(this, edits.clone(), cx)))
+        })
+    }
+
+    /// How the open line looks, or the letters that are selected in it.
+    fn drawn_letters(&self, held: &Held, spot: Spot, w: &Window, cx: &Context<Self>) -> Div {
+        let paper = self.paper();
+        let part = paper.letters.as_ref();
+        let colors = self.at().colors(cx);
+        let is_empty = paper.before.is_empty();
+        let groups = [
+            (Group::Colors, "line.colors", "Colours"),
+            (Group::Sizes, "line.sizes", "Sizes"),
+        ];
+        let groups = groups.map(|(group, key, words)| {
+            let open = paper.group == Some(group);
+            self.press(key, words, true, cx, move |this, _, cx| {
+                this.paper_mut().group = (!open).then_some(group);
+                cx.notify();
+            })
+            .aria_expanded(open)
+        });
+        let looks = match paper.group {
+            Some(Group::Colors) => format::inks(&held.content, spot, part),
+            Some(Group::Sizes) => format::sizes(&held.content, spot, part),
+            _ => vec![],
+        };
+        let looks: Vec<_> = looks
+            .into_iter()
+            .map(|look| self.drawn_choice(look, cx, Self::restyle))
+            .collect();
+        let leads = format::leads(&held.content, spot, part);
+        let known = leads.as_ref().and_then(|all| all.first().cloned());
+        let link = leads.is_some().then(|| {
+            let known = known.clone().unwrap_or_default();
+            self.press("line.link", "Link", true, cx, move |this, w, cx| {
+                this.open_link(known.clone(), w, cx);
+            })
+        });
+        let away = known.is_some().then(|| {
+            let may = self.may_restructure(cx);
+            self.press("link.away", "Take the link away", may, cx, |this, w, cx| {
+                this.set_link(true, w, cx);
+            })
+        });
+        let there = known.map(|target| {
+            let words = match target.strip_prefix('#') {
+                Some(_) => "It leads to another place in this document.".to_owned(),
+                None if target.is_empty() => {
+                    "It leads somewhere that can’t be shown here.".to_owned()
+                }
+                None => format!("It leads to {target}"),
+            };
+            kit::note(colors, self.part("link.there"), words)
+        });
+        let address = paper.linking.as_ref().map(|field| {
+            let may = self.may_restructure(cx);
+            div()
+                .flex()
+                .items_end()
+                .gap_2()
+                .w_full()
+                .child(div().flex_1().child(field.show(colors, w, cx)))
+                .child(
+                    self.press("link.set", "Set the link", may, cx, |this, w, cx| {
+                        this.set_link(false, w, cx);
+                    }),
+                )
+                .child(self.press("link.leave", "Leave it", true, cx, Self::close_link))
+        });
+        let whose = match part {
+            Some(_) => {
+                "These are for the selected letters. Lists and sides are for the whole line."
+            }
+            None => "These are for the whole line. Select some letters to change only those.",
+        };
+        let line = || div().flex().flex_wrap().gap_2();
+        div()
+            .w_full()
+            .child(self.styles(format::at_line(&held.content, spot, part), cx))
+            // Nothing in an empty line could have a colour.
+            .when(!is_empty, |x| {
+                x.child(line().children(groups).children(link).children(away))
+                    .children(address)
+                    .children(there)
+                    .child(line().py_2().children(looks))
+                    .child(kit::note(colors, self.part("line.whose"), whose))
+            })
+    }
+
     fn drawn_lines(&self, held: &Held, w: &Window, cx: &Context<Self>) -> AnyElement {
         if matches!(held.content, Content::Deck(_)) {
             return self.drawn_deck(held, w, cx);
@@ -673,7 +1009,7 @@ pub trait Shows: Sized + 'static {
             return div()
                 .w_full()
                 .child(self.field_row(field, w, cx))
-                .children(held.map(|held| self.styles(format::at_line(&held.content, own), cx)))
+                .children(held.map(|held| self.drawn_letters(held, own, w, cx)))
                 .child(self.offers(all.unwrap_or_default(), cx))
                 .into_any_element();
         }
@@ -707,6 +1043,13 @@ pub trait Shows: Sized + 'static {
             Look::Missing => format!("[{}]", line.text),
             _ => line.text.clone(),
         };
+        let front = shown.len() - line.text.len();
+        let page = kit::color(colors.chat).into();
+        let parts = line.parts.iter().map(|part| {
+            let range = part.range.start + front..part.range.end + front;
+            (range, highlight(&part.format, page))
+        });
+        let shown = StyledText::new(shown).with_highlights(parts.collect::<Vec<_>>());
         let changes = may && line.locked.is_none();
         let row: Stateful<Div> = match line.spot.filter(|_| changes) {
             Some(spot) => {
@@ -835,12 +1178,15 @@ pub trait Shows: Sized + 'static {
                 let place = (*row, *column);
                 let all = at_cell(&held.content, table, place);
                 let row = self.field_row(field, w, cx);
-                let looks = format::at_cell(&held.content, table, place);
+                let warning = table.warning(place.0, place.1);
+                let warning = warning
+                    .map(|words| kit::status(colors, self.part("cell.warning"), words, false));
                 Some(
                     div()
                         .w_full()
                         .child(row)
-                        .child(self.styles(looks, cx))
+                        .children(warning)
+                        .child(self.drawn_form(held, table, cx))
                         .child(self.offers(all, cx)),
                 )
             }
@@ -848,14 +1194,20 @@ pub trait Shows: Sized + 'static {
             _ => None,
         };
         let extent = self.extent(held, cx);
+        // Once for a cell that somebody changes, and here for all others.
+        let is_cell = matches!(paper.editing, Some(Editing::Cell(..)));
+        let form = (self.has_form() && !is_cell).then(|| self.drawn_form(held, table, cx));
         let body = if extent.0 == 0 || extent.1 == 0 {
             let words = "There is nothing in it.";
             vec![kit::status(colors, self.part("body"), words, false).into_any_element()]
         } else {
-            vec![
-                self.drawn_chosen(held, table, cx).into_any_element(),
-                self.drawn_grid(held, table, w, cx).into_any_element(),
-            ]
+            let chosen = self.drawn_chosen(held, table, cx).into_any_element();
+            let form = form.map(IntoElement::into_any_element);
+            let grid = self.drawn_grid(held, table, w, cx).into_any_element();
+            [Some(chosen), form, Some(grid)]
+                .into_iter()
+                .flatten()
+                .collect()
         };
         div()
             .flex()
@@ -864,10 +1216,15 @@ pub trait Shows: Sized + 'static {
             .p_4()
             .gap_2()
             .when(sheets.len() > 1, |x| {
-                x.child(div().flex().flex_wrap().gap_1().children(sheets))
+                let sheets = paper.sheets.all(sheets, Some(paper.table), |_| {}, w, cx);
+                let line = div().flex().flex_wrap().gap_1().children(sheets);
+                x.child(line.on_key_down(cx.listener(|this, event, w, cx| {
+                    this.paper().sheets.key(event, w, cx);
+                })))
             })
             .children(self.drawn_sheet(held, table, cx))
             .children(field)
+            .children(self.drawn_became(cx))
             .children(body)
             .into_any_element()
     }
@@ -890,13 +1247,20 @@ impl Paper {
                 let Some(table) = held.tables.get_mut(self.table) else {
                     return;
                 };
-                let cell = table.get(*row, *column);
-                let mut cell = cell.map(Cow::into_owned).unwrap_or_default();
-                cell.shown.clone_from(&value);
+                let place = (*row, *column);
                 let is_book = matches!(held.content, Content::Workbook(_));
-                cell.holds = is_book.then(|| meant(&value));
-                (cell.typed, cell.note) = (value, None);
-                table.put(*row, *column, cell);
+                let became = table.type_in(place, &value, is_book);
+                let now = table.typed(place.0, place.1);
+                self.became = became.map(|(own, back)| Became {
+                    place,
+                    words: format!(
+                        "{}: “{value}” was read as {own}.",
+                        name_of(place.0, place.1)
+                    ),
+                    now,
+                    text: format!("'{value}"),
+                    back,
+                });
             }
         }
     }
