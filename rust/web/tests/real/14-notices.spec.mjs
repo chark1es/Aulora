@@ -35,7 +35,7 @@ test("a mention shows a notice, and a message that isn't wanted doesn't count", 
   const page = await owner.open(`/chat/${quiet}`);
   await expect(heading(page)).toHaveText(/^levels/);
   await menu(page, "Notifications");
-  await dialog(page).getByLabel("Notify me about").selectOption({ label: "Only mentions and calls" });
+  await dialog(page).getByLabel("Notify me about").selectOption({ label: "What is meant for you" });
   await expect(dialog(page).getByText(/Not saved yet/)).toHaveCount(0);
   await dialog(page).getByRole("button", { name: "Close" }).click();
 
@@ -45,7 +45,7 @@ test("a mention shows a notice, and a message that isn't wanted doesn't count", 
   await expect(heading(page)).toHaveText("Notifications");
   // The settings name each channel that differs.
   const channels = section(page, "Channels and conversations");
-  await expect(channels.getByText("Only mentions")).toBeVisible();
+  await expect(channels.getByText("What is meant for you")).toBeVisible();
   await theo.say(quiet, "Nobody has to hear this");
   await name(theo, quiet, owner, "please look at the map");
   await expect(cards(page)).toHaveCount(1);

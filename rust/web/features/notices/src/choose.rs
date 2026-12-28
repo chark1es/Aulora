@@ -8,6 +8,8 @@ use aulora_web_ui::{Choice, Show, Toggle};
 use leptos::prelude::*;
 
 const HOUR: i64 = 60 * 60 * 1000;
+/// Mentions, conversations and calls. The apps have the same words.
+const MEANT: &str = "What is meant for you";
 
 fn word(level: Option<Level>) -> &'static str {
     match level {
@@ -31,7 +33,7 @@ fn level(word: &str) -> Option<Level> {
 pub(crate) fn summary(chosen: &Chosen, now: i64) -> Option<String> {
     let level = match chosen.level {
         Same::Yes(Some(Level::All)) => Some("All messages"),
-        Same::Yes(Some(Level::Mentions)) => Some("Only mentions"),
+        Same::Yes(Some(Level::Mentions)) => Some(MEANT),
         Same::Yes(Some(Level::Nothing)) => Some("Nothing"),
         Same::Yes(None) | Same::Mixed => None,
     };
@@ -92,7 +94,7 @@ pub(crate) fn place(shell: Shell, scope: Scope) -> AnyView {
         let same = (!whole).then_some(("same", "As the workspace"));
         let rest = [
             ("all", "All messages"),
-            ("mentions", "Only mentions and calls"),
+            ("mentions", MEANT),
             ("nothing", "Nothing"),
         ];
         let all = same.into_iter().chain(rest);
