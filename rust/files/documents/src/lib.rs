@@ -18,7 +18,7 @@ mod write;
 mod xml;
 
 pub use check::Format;
-pub use sheet::{Cell, CellContent, CellEdit, Sheet};
+pub use sheet::{Calculated, Cell, CellContent, CellEdit, Outcome, Scope, Sheet};
 pub use slides::{Shape, Slide};
 pub use text::{Locked, Paragraph, TextChange};
 
@@ -47,6 +47,9 @@ pub struct Limits {
     /// References followed while working out which formulas depend on an edit.
     /// Past it, the remaining formulas are taken to depend on it.
     pub references: usize,
+    /// Cells read and functions called in working out a workbook's formulas.
+    /// Past it, the remaining results can't be told.
+    pub steps: usize,
 }
 
 impl Default for Limits {
@@ -59,6 +62,7 @@ impl Default for Limits {
             nodes: 3_000_000,
             edits: 10_000,
             references: 500_000,
+            steps: 20_000_000,
         }
     }
 }
@@ -137,6 +141,16 @@ impl<'a> Document<'a> {
     pub fn outline(&self) -> Result<Outline, Refusal> {
         self.parts.reset();
         self.read_outline()
+    }
+
+    /// What a workbook's formulas give, for a client to show before a save.
+    /// Nothing is written: a result that can't be told for certain says so.
+    pub fn calculate(&self, scope: Scope) -> Result<Vec<Calculated>, Refusal> {
+        self.parts.reset();
+        if self.format != Format::Xlsx {
+            return Err(Refusal("not a workbook"));
+        }
+        sheet::calculate(&self.parts, self.main, scope)
     }
 
     fn read_outline(&self) -> Result<Outline, Refusal> {

@@ -2,6 +2,7 @@
 
 mod address;
 mod book;
+mod calc;
 mod depend;
 mod edit;
 mod formula;
@@ -16,6 +17,8 @@ mod syntax;
 mod value;
 mod write;
 
+pub(crate) use calc::calculate;
+pub use calc::{Calculated, Outcome, Scope};
 pub(crate) use edit::plan;
 
 /// The largest and smallest sizes of number Excel holds, other than nought.

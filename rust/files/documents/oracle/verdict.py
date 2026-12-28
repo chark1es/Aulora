@@ -10,7 +10,7 @@ import sys
 def control(case):
     """Whether the run means nothing unless this case was judged."""
     probed = "stored" in case.get("probe", {})
-    return "reported" in case or probed or case["kind"] in ("grammar", "shared")
+    return "reported" in case or probed or case["kind"] in ("grammar", "shared", "values")
 
 
 def judge(case, line):
@@ -21,6 +21,10 @@ def judge(case, line):
         if line["wrong_count"]:
             return f"{line['wrong_count']} cells stated wrongly: {line['wrong']}"
         return f"controls not reported: {line['missed']}" if line["missed"] else None
+    if case["kind"] == "values":
+        if line["wrong_count"]:
+            return f"{line['wrong_count']} results differ: {line['wrong']}"
+        return None if line["compared"] else "nothing was compared"
     if case["kind"] == "grammar":
         if line["rejected"]:
             return f"accepted formulas LibreOffice can't read: {line['rejected'][:8]}"
@@ -69,6 +73,11 @@ def main(output, root):
             print(
                 f"{path.parent.name}: {line['compared']} shared cells stated as "
                 f"LibreOffice reads them, {case['unread']} left unread"
+            )
+        elif case["kind"] == "values":
+            print(
+                f"{path.parent.name}: {line['compared']} results as LibreOffice "
+                f"works them out, {case['untold']} not told"
             )
         elif case["kind"] == "grammar":
             print(f"{path.parent.name}: {case['accepted']} accepted formulas read")

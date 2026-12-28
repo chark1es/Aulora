@@ -513,6 +513,30 @@ it alone.
 Excel's acceptance of an omitted calculation chain and of inline strings also
 needs that check.
 
+#### Results before a save
+
+`Document::calculate` works out the formulas that have no stored result, or all
+of them, for a client to show. **It writes nothing and never guesses.** An
+outcome is a value, or a sentence saying why the result can't be told: a function
+that isn't worked out, one that depends on the time or chance, an array formula,
+formulas that refer to each other in a circle, a range where one value is needed,
+or a place where programs differ. Such places are dates before March 1900, text
+that is a number only in some countries' settings, the order of text with marks
+in it, looking up a near value in a range that isn't sorted, and roundings that
+hang on a number's last bits.
+
+It knows the operators and some 130 functions: arithmetic, sums, counts and
+averages with and without conditions, `SUMPRODUCT` over arrays, choices, lookups,
+text, dates and simple loans. Names, table columns and other sheets are followed.
+Where a formula without a result needs others, those are worked out first,
+however long the chain. `Limits::steps` bounds the work.
+
+`oracle/values.py` has LibreOffice work out the same formulas, 170 chosen ones
+and 3,000 random ones, and compares: numbers to one part in 10^12. Of an error
+only that there is one is compared, since LibreOffice has some of its own. One
+formula is left out, since LibreOffice by its own default doesn't read a decimal
+written as text as a number and Excel does. Excel itself has not been used.
+
 ### Limits
 
 | `Limits` | Default |
@@ -522,6 +546,7 @@ needs that check.
 | XML depth and elements parsed | 256, 3,000,000 |
 | Edits in a call | 10,000 |
 | Formula references followed | 500,000 |
+| Cells read and functions called in working out formulas | 20,000,000 |
 
 Each `outline` or `apply` has these to itself. Of the accepted corpus files, the
 heaviest call used 46% of the elements (1.4 million, a 28 MB workbook), 27% of
