@@ -1,0 +1,1085 @@
+{
+ "http": [
+  {
+   "path": "/api/query",
+   "request": {
+    "args": [
+     {}
+    ],
+    "format": "convex_encoded_json",
+    "path": "server:publicConfig"
+   },
+   "response": {
+    "logLines": [],
+    "status": "success",
+    "value": {
+     "addons": {
+      "guestCalls": false,
+      "kanban": false,
+      "notes": false,
+      "scheduledCalls": false,
+      "transcription": false
+     },
+     "apiVersion": 1,
+     "auth": {
+      "local": {
+       "enabled": true,
+       "minPasswordLength": 12,
+       "signup": false
+      },
+      "providers": [
+       {
+        "displayName": "GitHub",
+        "id": "github",
+        "type": "oauth"
+       },
+       {
+        "clientId": "synthetic-client",
+        "discoveryUrl": "https://id.example.test/.well-known/openid-configuration",
+        "displayName": "Synthetic ID",
+        "id": "synthetic",
+        "issuer": "https://id.example.test",
+        "scopes": [
+         "openid",
+         "email"
+        ],
+        "type": "oidc"
+       }
+      ]
+     },
+     "capabilities": {
+      "mentionMarkers": false,
+      "threadInboxPaging": false,
+      "workspaceUnread": false
+     },
+     "clientVersion": {
+      "minClientVersion": "2.0.0",
+      "recommendedClientVersion": null
+     },
+     "convexUrl": "http://localhost",
+     "description": "Synthetic workspace",
+     "encryption": {
+      "algorithm": "AES-256-GCM",
+      "keyVersion": "1",
+      "mode": "server",
+      "provider": "local"
+     },
+     "features": {
+      "disableAutoDegrade": false,
+      "disableNewCallTransport": false,
+      "disablePipVideo": false
+     },
+     "iconSeed": "aulora:server:synthetic",
+     "inviteOnly": true,
+     "logoUrl": null,
+     "name": "Harbor",
+     "pushRelay": {
+      "serverId": "http://localhost"
+     },
+     "setupRequired": false,
+     "signupEnabled": false,
+     "siteUrl": "http://localhost",
+     "uploads": {
+      "maxBytes": 0
+     },
+     "version": "2.0.0",
+     "voice": {
+      "enabled": false,
+      "iceServers": [],
+      "maxParticipants": 10,
+      "screenShareEnabled": false,
+      "videoEnabled": false
+     },
+     "webPush": null
+    }
+   },
+   "status": 200
+  },
+  {
+   "path": "/api/query",
+   "request": {
+    "args": [
+     {}
+    ],
+    "format": "convex_encoded_json",
+    "path": "messages:list"
+   },
+   "response": {
+    "errorData": "This workspace now runs Aulora 2.0. Update Aulora to continue.",
+    "errorMessage": "This workspace now runs Aulora 2.0. Update Aulora to continue.",
+    "logLines": [],
+    "status": "error"
+   },
+   "status": 560
+  },
+  {
+   "path": "/api/mutation",
+   "request": {
+    "args": [
+     {
+      "body": "synthetic",
+      "channelId": "synthetic"
+     }
+    ],
+    "format": "convex_encoded_json",
+    "path": "messages:send"
+   },
+   "response": {
+    "errorData": "This workspace now runs Aulora 2.0. Update Aulora to continue.",
+    "errorMessage": "This workspace now runs Aulora 2.0. Update Aulora to continue.",
+    "logLines": [],
+    "status": "error"
+   },
+   "status": 560
+  },
+  {
+   "path": "/api/action",
+   "request": {
+    "args": [
+     {}
+    ],
+    "format": "convex_encoded_json",
+    "path": "files:download"
+   },
+   "response": {
+    "errorData": "This workspace now runs Aulora 2.0. Update Aulora to continue.",
+    "errorMessage": "This workspace now runs Aulora 2.0. Update Aulora to continue.",
+    "logLines": [],
+    "status": "error"
+   },
+   "status": 560
+  }
+ ],
+ "sockets": [
+  [
+   {
+    "config": "Harbor"
+   },
+   {
+    "client": {
+     "clientTs": 0,
+     "connectionCount": 0,
+     "lastCloseReason": "InitialConnect",
+     "sessionId": "00000000-0000-4000-8000-000000000000",
+     "type": "Connect"
+    }
+   },
+   {
+    "client": {
+     "baseVersion": 0,
+     "modifications": [
+      {
+       "args": [
+        {}
+       ],
+       "queryId": 0,
+       "type": "Add",
+       "udfPath": "server:publicConfig"
+      }
+     ],
+     "newVersion": 1,
+     "type": "ModifyQuerySet"
+    }
+   },
+   {
+    "server": {
+     "endVersion": {
+      "identity": 0,
+      "querySet": 1,
+      "ts": "AAAAAAAAAAA="
+     },
+     "modifications": [
+      {
+       "journal": null,
+       "logLines": [],
+       "queryId": 0,
+       "type": "QueryUpdated",
+       "value": {
+        "addons": {
+         "guestCalls": false,
+         "kanban": false,
+         "notes": false,
+         "scheduledCalls": false,
+         "transcription": false
+        },
+        "apiVersion": 1,
+        "auth": {
+         "local": {
+          "enabled": true,
+          "minPasswordLength": 12,
+          "signup": false
+         },
+         "providers": [
+          {
+           "displayName": "GitHub",
+           "id": "github",
+           "type": "oauth"
+          },
+          {
+           "clientId": "synthetic-client",
+           "discoveryUrl": "https://id.example.test/.well-known/openid-configuration",
+           "displayName": "Synthetic ID",
+           "id": "synthetic",
+           "issuer": "https://id.example.test",
+           "scopes": [
+            "openid",
+            "email"
+           ],
+           "type": "oidc"
+          }
+         ]
+        },
+        "capabilities": {
+         "mentionMarkers": false,
+         "threadInboxPaging": false,
+         "workspaceUnread": false
+        },
+        "clientVersion": {
+         "minClientVersion": "2.0.0",
+         "recommendedClientVersion": null
+        },
+        "convexUrl": "http://localhost",
+        "description": "Synthetic workspace",
+        "encryption": {
+         "algorithm": "AES-256-GCM",
+         "keyVersion": "1",
+         "mode": "server",
+         "provider": "local"
+        },
+        "features": {
+         "disableAutoDegrade": false,
+         "disableNewCallTransport": false,
+         "disablePipVideo": false
+        },
+        "iconSeed": "aulora:server:synthetic",
+        "inviteOnly": true,
+        "logoUrl": null,
+        "name": "Harbor",
+        "pushRelay": {
+         "serverId": "http://localhost"
+        },
+        "setupRequired": false,
+        "signupEnabled": false,
+        "siteUrl": "http://localhost",
+        "uploads": {
+         "maxBytes": 0
+        },
+        "version": "2.0.0",
+        "voice": {
+         "enabled": false,
+         "iceServers": [],
+         "maxParticipants": 10,
+         "screenShareEnabled": false,
+         "videoEnabled": false
+        },
+        "webPush": null
+       }
+      }
+     ],
+     "startVersion": {
+      "identity": 0,
+      "querySet": 0,
+      "ts": "AAAAAAAAAAA="
+     },
+     "type": "Transition"
+    }
+   },
+   {
+    "client": {
+     "args": [
+      {
+       "body": "synthetic",
+       "channelId": "synthetic"
+      }
+     ],
+     "requestId": 0,
+     "type": "Mutation",
+     "udfPath": "messages:send"
+    }
+   },
+   {
+    "server": {
+     "errorData": "This workspace now runs Aulora 2.0. Update Aulora to continue.",
+     "logLines": [],
+     "requestId": 0,
+     "result": "This workspace now runs Aulora 2.0. Update Aulora to continue.",
+     "success": false,
+     "type": "MutationResponse"
+    }
+   },
+   {
+    "client": {
+     "args": [
+      {}
+     ],
+     "requestId": 1,
+     "type": "Action",
+     "udfPath": "files:download"
+    }
+   },
+   {
+    "server": {
+     "errorData": "This workspace now runs Aulora 2.0. Update Aulora to continue.",
+     "logLines": [],
+     "requestId": 1,
+     "result": "This workspace now runs Aulora 2.0. Update Aulora to continue.",
+     "success": false,
+     "type": "ActionResponse"
+    }
+   },
+   {
+    "client": {
+     "baseVersion": 1,
+     "modifications": [
+      {
+       "args": [
+        {}
+       ],
+       "queryId": 1,
+       "type": "Add",
+       "udfPath": "messages:list"
+      }
+     ],
+     "newVersion": 2,
+     "type": "ModifyQuerySet"
+    }
+   },
+   {
+    "server": {
+     "endVersion": {
+      "identity": 0,
+      "querySet": 2,
+      "ts": "AAAAAAAAAAA="
+     },
+     "modifications": [
+      {
+       "errorData": "This workspace now runs Aulora 2.0. Update Aulora to continue.",
+       "errorMessage": "This workspace now runs Aulora 2.0. Update Aulora to continue.",
+       "journal": null,
+       "logLines": [],
+       "queryId": 1,
+       "type": "QueryFailed"
+      }
+     ],
+     "startVersion": {
+      "identity": 0,
+      "querySet": 1,
+      "ts": "AAAAAAAAAAA="
+     },
+     "type": "Transition"
+    }
+   },
+   {
+    "client": {
+     "baseVersion": 2,
+     "modifications": [
+      {
+       "queryId": 1,
+       "type": "Remove"
+      }
+     ],
+     "newVersion": 3,
+     "type": "ModifyQuerySet"
+    }
+   },
+   {
+    "server": {
+     "endVersion": {
+      "identity": 0,
+      "querySet": 3,
+      "ts": "AAAAAAAAAAA="
+     },
+     "modifications": [
+      {
+       "queryId": 1,
+       "type": "QueryRemoved"
+      }
+     ],
+     "startVersion": {
+      "identity": 0,
+      "querySet": 2,
+      "ts": "AAAAAAAAAAA="
+     },
+     "type": "Transition"
+    }
+   },
+   {
+    "config": "Harbor renamed"
+   },
+   {
+    "server": {
+     "endVersion": {
+      "identity": 0,
+      "querySet": 3,
+      "ts": "AAAAAAAAAAA="
+     },
+     "modifications": [
+      {
+       "journal": null,
+       "logLines": [],
+       "queryId": 0,
+       "type": "QueryUpdated",
+       "value": {
+        "addons": {
+         "guestCalls": false,
+         "kanban": false,
+         "notes": false,
+         "scheduledCalls": false,
+         "transcription": false
+        },
+        "apiVersion": 1,
+        "auth": {
+         "local": {
+          "enabled": true,
+          "minPasswordLength": 12,
+          "signup": false
+         },
+         "providers": [
+          {
+           "displayName": "GitHub",
+           "id": "github",
+           "type": "oauth"
+          },
+          {
+           "clientId": "synthetic-client",
+           "discoveryUrl": "https://id.example.test/.well-known/openid-configuration",
+           "displayName": "Synthetic ID",
+           "id": "synthetic",
+           "issuer": "https://id.example.test",
+           "scopes": [
+            "openid",
+            "email"
+           ],
+           "type": "oidc"
+          }
+         ]
+        },
+        "capabilities": {
+         "mentionMarkers": false,
+         "threadInboxPaging": false,
+         "workspaceUnread": false
+        },
+        "clientVersion": {
+         "minClientVersion": "2.0.0",
+         "recommendedClientVersion": null
+        },
+        "convexUrl": "http://localhost",
+        "description": "Synthetic workspace",
+        "encryption": {
+         "algorithm": "AES-256-GCM",
+         "keyVersion": "1",
+         "mode": "server",
+         "provider": "local"
+        },
+        "features": {
+         "disableAutoDegrade": false,
+         "disableNewCallTransport": false,
+         "disablePipVideo": false
+        },
+        "iconSeed": "aulora:server:synthetic",
+        "inviteOnly": true,
+        "logoUrl": null,
+        "name": "Harbor renamed",
+        "pushRelay": {
+         "serverId": "http://localhost"
+        },
+        "setupRequired": false,
+        "signupEnabled": false,
+        "siteUrl": "http://localhost",
+        "uploads": {
+         "maxBytes": 0
+        },
+        "version": "2.0.0",
+        "voice": {
+         "enabled": false,
+         "iceServers": [],
+         "maxParticipants": 10,
+         "screenShareEnabled": false,
+         "videoEnabled": false
+        },
+        "webPush": null
+       }
+      }
+     ],
+     "startVersion": {
+      "identity": 0,
+      "querySet": 3,
+      "ts": "AAAAAAAAAAA="
+     },
+     "type": "Transition"
+    }
+   },
+   {
+    "client": {
+     "baseVersion": 3,
+     "modifications": [
+      {
+       "queryId": 0,
+       "type": "Remove"
+      }
+     ],
+     "newVersion": 4,
+     "type": "ModifyQuerySet"
+    }
+   },
+   {
+    "server": {
+     "endVersion": {
+      "identity": 0,
+      "querySet": 4,
+      "ts": "AAAAAAAAAAA="
+     },
+     "modifications": [
+      {
+       "queryId": 0,
+       "type": "QueryRemoved"
+      }
+     ],
+     "startVersion": {
+      "identity": 0,
+      "querySet": 3,
+      "ts": "AAAAAAAAAAA="
+     },
+     "type": "Transition"
+    }
+   },
+   {
+    "client": {
+     "baseVersion": 4,
+     "modifications": [
+      {
+       "args": [
+        {}
+       ],
+       "queryId": 2,
+       "type": "Add",
+       "udfPath": "server:publicConfig"
+      }
+     ],
+     "newVersion": 5,
+     "type": "ModifyQuerySet"
+    }
+   },
+   {
+    "server": {
+     "endVersion": {
+      "identity": 0,
+      "querySet": 5,
+      "ts": "AAAAAAAAAAA="
+     },
+     "modifications": [
+      {
+       "journal": null,
+       "logLines": [],
+       "queryId": 2,
+       "type": "QueryUpdated",
+       "value": {
+        "addons": {
+         "guestCalls": false,
+         "kanban": false,
+         "notes": false,
+         "scheduledCalls": false,
+         "transcription": false
+        },
+        "apiVersion": 1,
+        "auth": {
+         "local": {
+          "enabled": true,
+          "minPasswordLength": 12,
+          "signup": false
+         },
+         "providers": [
+          {
+           "displayName": "GitHub",
+           "id": "github",
+           "type": "oauth"
+          },
+          {
+           "clientId": "synthetic-client",
+           "discoveryUrl": "https://id.example.test/.well-known/openid-configuration",
+           "displayName": "Synthetic ID",
+           "id": "synthetic",
+           "issuer": "https://id.example.test",
+           "scopes": [
+            "openid",
+            "email"
+           ],
+           "type": "oidc"
+          }
+         ]
+        },
+        "capabilities": {
+         "mentionMarkers": false,
+         "threadInboxPaging": false,
+         "workspaceUnread": false
+        },
+        "clientVersion": {
+         "minClientVersion": "2.0.0",
+         "recommendedClientVersion": null
+        },
+        "convexUrl": "http://localhost",
+        "description": "Synthetic workspace",
+        "encryption": {
+         "algorithm": "AES-256-GCM",
+         "keyVersion": "1",
+         "mode": "server",
+         "provider": "local"
+        },
+        "features": {
+         "disableAutoDegrade": false,
+         "disableNewCallTransport": false,
+         "disablePipVideo": false
+        },
+        "iconSeed": "aulora:server:synthetic",
+        "inviteOnly": true,
+        "logoUrl": null,
+        "name": "Harbor renamed",
+        "pushRelay": {
+         "serverId": "http://localhost"
+        },
+        "setupRequired": false,
+        "signupEnabled": false,
+        "siteUrl": "http://localhost",
+        "uploads": {
+         "maxBytes": 0
+        },
+        "version": "2.0.0",
+        "voice": {
+         "enabled": false,
+         "iceServers": [],
+         "maxParticipants": 10,
+         "screenShareEnabled": false,
+         "videoEnabled": false
+        },
+        "webPush": null
+       }
+      }
+     ],
+     "startVersion": {
+      "identity": 0,
+      "querySet": 4,
+      "ts": "AAAAAAAAAAA="
+     },
+     "type": "Transition"
+    }
+   },
+   {
+    "client": {
+     "baseVersion": 0,
+     "tokenType": "User",
+     "type": "Authenticate",
+     "value": "synthetic"
+    }
+   },
+   {
+    "server": {
+     "authUpdateAttempted": true,
+     "baseVersion": 0,
+     "error": "This workspace now runs Aulora 2.0. Update Aulora to continue.",
+     "type": "AuthError"
+    }
+   }
+  ],
+  [
+   {
+    "config": "Harbor renamed"
+   },
+   {
+    "client": {
+     "clientTs": 0,
+     "connectionCount": 1,
+     "lastCloseReason": null,
+     "maxObservedTimestamp": "AAAAAAAAAAA=",
+     "sessionId": "00000000-0000-4000-8000-000000000000",
+     "type": "Connect"
+    }
+   },
+   {
+    "client": {
+     "baseVersion": 0,
+     "modifications": [
+      {
+       "args": [
+        {}
+       ],
+       "journal": null,
+       "queryId": 2,
+       "type": "Add",
+       "udfPath": "server:publicConfig"
+      }
+     ],
+     "newVersion": 1,
+     "type": "ModifyQuerySet"
+    }
+   },
+   {
+    "server": {
+     "endVersion": {
+      "identity": 0,
+      "querySet": 1,
+      "ts": "AAAAAAAAAAA="
+     },
+     "modifications": [
+      {
+       "journal": null,
+       "logLines": [],
+       "queryId": 2,
+       "type": "QueryUpdated",
+       "value": {
+        "addons": {
+         "guestCalls": false,
+         "kanban": false,
+         "notes": false,
+         "scheduledCalls": false,
+         "transcription": false
+        },
+        "apiVersion": 1,
+        "auth": {
+         "local": {
+          "enabled": true,
+          "minPasswordLength": 12,
+          "signup": false
+         },
+         "providers": [
+          {
+           "displayName": "GitHub",
+           "id": "github",
+           "type": "oauth"
+          },
+          {
+           "clientId": "synthetic-client",
+           "discoveryUrl": "https://id.example.test/.well-known/openid-configuration",
+           "displayName": "Synthetic ID",
+           "id": "synthetic",
+           "issuer": "https://id.example.test",
+           "scopes": [
+            "openid",
+            "email"
+           ],
+           "type": "oidc"
+          }
+         ]
+        },
+        "capabilities": {
+         "mentionMarkers": false,
+         "threadInboxPaging": false,
+         "workspaceUnread": false
+        },
+        "clientVersion": {
+         "minClientVersion": "2.0.0",
+         "recommendedClientVersion": null
+        },
+        "convexUrl": "http://localhost",
+        "description": "Synthetic workspace",
+        "encryption": {
+         "algorithm": "AES-256-GCM",
+         "keyVersion": "1",
+         "mode": "server",
+         "provider": "local"
+        },
+        "features": {
+         "disableAutoDegrade": false,
+         "disableNewCallTransport": false,
+         "disablePipVideo": false
+        },
+        "iconSeed": "aulora:server:synthetic",
+        "inviteOnly": true,
+        "logoUrl": null,
+        "name": "Harbor renamed",
+        "pushRelay": {
+         "serverId": "http://localhost"
+        },
+        "setupRequired": false,
+        "signupEnabled": false,
+        "siteUrl": "http://localhost",
+        "uploads": {
+         "maxBytes": 0
+        },
+        "version": "2.0.0",
+        "voice": {
+         "enabled": false,
+         "iceServers": [],
+         "maxParticipants": 10,
+         "screenShareEnabled": false,
+         "videoEnabled": false
+        },
+        "webPush": null
+       }
+      }
+     ],
+     "startVersion": {
+      "identity": 0,
+      "querySet": 0,
+      "ts": "AAAAAAAAAAA="
+     },
+     "type": "Transition"
+    }
+   },
+   {
+    "config": "Harbor anonymous"
+   },
+   {
+    "server": {
+     "endVersion": {
+      "identity": 0,
+      "querySet": 1,
+      "ts": "AAAAAAAAAAA="
+     },
+     "modifications": [
+      {
+       "journal": null,
+       "logLines": [],
+       "queryId": 2,
+       "type": "QueryUpdated",
+       "value": {
+        "addons": {
+         "guestCalls": false,
+         "kanban": false,
+         "notes": false,
+         "scheduledCalls": false,
+         "transcription": false
+        },
+        "apiVersion": 1,
+        "auth": {
+         "local": {
+          "enabled": true,
+          "minPasswordLength": 12,
+          "signup": false
+         },
+         "providers": [
+          {
+           "displayName": "GitHub",
+           "id": "github",
+           "type": "oauth"
+          },
+          {
+           "clientId": "synthetic-client",
+           "discoveryUrl": "https://id.example.test/.well-known/openid-configuration",
+           "displayName": "Synthetic ID",
+           "id": "synthetic",
+           "issuer": "https://id.example.test",
+           "scopes": [
+            "openid",
+            "email"
+           ],
+           "type": "oidc"
+          }
+         ]
+        },
+        "capabilities": {
+         "mentionMarkers": false,
+         "threadInboxPaging": false,
+         "workspaceUnread": false
+        },
+        "clientVersion": {
+         "minClientVersion": "2.0.0",
+         "recommendedClientVersion": null
+        },
+        "convexUrl": "http://localhost",
+        "description": "Synthetic workspace",
+        "encryption": {
+         "algorithm": "AES-256-GCM",
+         "keyVersion": "1",
+         "mode": "server",
+         "provider": "local"
+        },
+        "features": {
+         "disableAutoDegrade": false,
+         "disableNewCallTransport": false,
+         "disablePipVideo": false
+        },
+        "iconSeed": "aulora:server:synthetic",
+        "inviteOnly": true,
+        "logoUrl": null,
+        "name": "Harbor anonymous",
+        "pushRelay": {
+         "serverId": "http://localhost"
+        },
+        "setupRequired": false,
+        "signupEnabled": false,
+        "siteUrl": "http://localhost",
+        "uploads": {
+         "maxBytes": 0
+        },
+        "version": "2.0.0",
+        "voice": {
+         "enabled": false,
+         "iceServers": [],
+         "maxParticipants": 10,
+         "screenShareEnabled": false,
+         "videoEnabled": false
+        },
+        "webPush": null
+       }
+      }
+     ],
+     "startVersion": {
+      "identity": 0,
+      "querySet": 1,
+      "ts": "AAAAAAAAAAA="
+     },
+     "type": "Transition"
+    }
+   }
+  ],
+  [
+   {
+    "config": "Harbor restarted"
+   },
+   {
+    "client": {
+     "clientTs": 0,
+     "connectionCount": 2,
+     "lastCloseReason": "closed",
+     "maxObservedTimestamp": "AAAAAAAAAAA=",
+     "sessionId": "00000000-0000-4000-8000-000000000000",
+     "type": "Connect"
+    }
+   },
+   {
+    "client": {
+     "baseVersion": 0,
+     "modifications": [
+      {
+       "args": [
+        {}
+       ],
+       "journal": null,
+       "queryId": 2,
+       "type": "Add",
+       "udfPath": "server:publicConfig"
+      }
+     ],
+     "newVersion": 1,
+     "type": "ModifyQuerySet"
+    }
+   },
+   {
+    "client": {
+     "args": [
+      {
+       "body": "synthetic",
+       "channelId": "synthetic"
+      }
+     ],
+     "requestId": 2,
+     "type": "Mutation",
+     "udfPath": "messages:send"
+    }
+   },
+   {
+    "server": {
+     "endVersion": {
+      "identity": 0,
+      "querySet": 1,
+      "ts": "AAAAAAAAAAA="
+     },
+     "modifications": [
+      {
+       "journal": null,
+       "logLines": [],
+       "queryId": 2,
+       "type": "QueryUpdated",
+       "value": {
+        "addons": {
+         "guestCalls": false,
+         "kanban": false,
+         "notes": false,
+         "scheduledCalls": false,
+         "transcription": false
+        },
+        "apiVersion": 1,
+        "auth": {
+         "local": {
+          "enabled": true,
+          "minPasswordLength": 12,
+          "signup": false
+         },
+         "providers": [
+          {
+           "displayName": "GitHub",
+           "id": "github",
+           "type": "oauth"
+          },
+          {
+           "clientId": "synthetic-client",
+           "discoveryUrl": "https://id.example.test/.well-known/openid-configuration",
+           "displayName": "Synthetic ID",
+           "id": "synthetic",
+           "issuer": "https://id.example.test",
+           "scopes": [
+            "openid",
+            "email"
+           ],
+           "type": "oidc"
+          }
+         ]
+        },
+        "capabilities": {
+         "mentionMarkers": false,
+         "threadInboxPaging": false,
+         "workspaceUnread": false
+        },
+        "clientVersion": {
+         "minClientVersion": "2.0.0",
+         "recommendedClientVersion": null
+        },
+        "convexUrl": "http://localhost",
+        "description": "Synthetic workspace",
+        "encryption": {
+         "algorithm": "AES-256-GCM",
+         "keyVersion": "1",
+         "mode": "server",
+         "provider": "local"
+        },
+        "features": {
+         "disableAutoDegrade": false,
+         "disableNewCallTransport": false,
+         "disablePipVideo": false
+        },
+        "iconSeed": "aulora:server:synthetic",
+        "inviteOnly": true,
+        "logoUrl": null,
+        "name": "Harbor restarted",
+        "pushRelay": {
+         "serverId": "http://localhost"
+        },
+        "setupRequired": false,
+        "signupEnabled": false,
+        "siteUrl": "http://localhost",
+        "uploads": {
+         "maxBytes": 0
+        },
+        "version": "2.0.0",
+        "voice": {
+         "enabled": false,
+         "iceServers": [],
+         "maxParticipants": 10,
+         "screenShareEnabled": false,
+         "videoEnabled": false
+        },
+        "webPush": null
+       }
+      }
+     ],
+     "startVersion": {
+      "identity": 0,
+      "querySet": 0,
+      "ts": "AAAAAAAAAAA="
+     },
+     "type": "Transition"
+    }
+   },
+   {
+    "server": {
+     "errorData": "This workspace now runs Aulora 2.0. Update Aulora to continue.",
+     "logLines": [],
+     "requestId": 2,
+     "result": "This workspace now runs Aulora 2.0. Update Aulora to continue.",
+     "success": false,
+     "type": "MutationResponse"
+    }
+   }
+  ]
+ ]
+}
