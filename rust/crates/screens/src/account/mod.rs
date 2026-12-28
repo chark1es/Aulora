@@ -7,8 +7,10 @@
 //! account like everybody else.
 
 mod devices;
+mod notices;
 mod security;
 
+pub use self::notices::{Sound, Turn, Wish};
 use aulora_account::{Account, Do, Now, Standing};
 use aulora_api::{
     Command, Id,
@@ -21,6 +23,7 @@ use aulora_api_client::Secret;
 use aulora_settings::{Field, Page, Picture, Seen as Answer, Settings};
 use serde::{Deserialize, Serialize};
 
+use self::notices::Told;
 use crate::{
     Client, Numbers,
     asking::Ask,
@@ -47,6 +50,8 @@ pub enum Pane {
     /// Turning the second factor off.
     FactorOff,
     Devices,
+    /// What someone is told about, and how that sounds.
+    Notices,
     /// What went wrong since the app started.
     Log,
     /// The server wants to know that it's really this person, for any change.
@@ -56,7 +61,12 @@ pub enum Pane {
 impl Pane {
     pub(crate) fn lasts(&self) -> bool {
         match self {
-            Self::Profile | Self::Nickname | Self::Security | Self::Devices | Self::Log => true,
+            Self::Profile
+            | Self::Nickname
+            | Self::Security
+            | Self::Devices
+            | Self::Notices
+            | Self::Log => true,
             Self::Password | Self::Address | Self::Factor | Self::FactorOff | Self::Prove => false,
         }
     }
@@ -70,7 +80,7 @@ impl Pane {
                 Some(Page::Security)
             }
             Self::Devices => Some(Page::Devices),
-            Self::Log | Self::Prove => None,
+            Self::Notices | Self::Log | Self::Prove => None,
         }
     }
 }
@@ -99,6 +109,9 @@ pub enum Act {
     /// This device gets no notices any more.
     RemoveDevice(Id),
     Delete,
+    /// About notices on this phone, and on all of someone's devices.
+    Turn(Turn),
+    Wish(Wish),
     CopyLog,
     ClearLog,
 }
@@ -128,6 +141,7 @@ struct Seen<'a> {
     /// The session or device that someone ends now.
     ending: Option<&'a Id>,
     log: &'a Log,
+    told: Told<'a>,
     authority: &'static str,
     several: bool,
     now: Now,
@@ -230,6 +244,7 @@ impl<'a> Seen<'a> {
             Some(Pane::Factor) => self.factor(),
             Some(Pane::FactorOff) => self.factor_off(),
             Some(Pane::Devices) => self.devices(numbers),
+            Some(Pane::Notices) => self.notices(numbers, &self.told),
             Some(Pane::Log) => self.log(numbers),
             Some(Pane::Prove) => self.prove(),
         }
@@ -269,6 +284,11 @@ impl<'a> Seen<'a> {
             "Open",
         );
         list.heading("This phone");
+        if self.told.settings.is_some() {
+            let detail = Self::notices_detail(&self.told);
+            let open = self.open(Pane::Notices);
+            list.tap("notices", "Notifications", detail, open, "Open");
+        }
         let detail = "Follows this phone’s light or dark mode and its text size";
         list.row("look", "Appearance", detail);
         let detail = match self.log.len() {
@@ -421,6 +441,12 @@ impl Client {
                 settings,
                 ending: self.sections.setting.ending(account.number),
                 log: &self.log,
+                told: Told {
+                    settings: self.notice_settings(),
+                    choices: self.notice_choices(account.number),
+                    allowed: self.notices_allowed(),
+                    quiet_until: self.quiet_until(),
+                },
                 authority: self.authority,
                 several: self.accounts.all().len() > 1,
                 now: self.now,
@@ -456,6 +482,7 @@ impl Client {
             Act::Open(pane) => {
                 // Such a list begins at the top each time that someone opens it.
                 self.spots.remove(&Spot::Devices(account));
+                self.spots.remove(&Spot::Notices(account));
                 self.panes.push(account, crate::Pane::Own(pane.clone()));
                 vec![]
             }
@@ -528,6 +555,8 @@ impl Client {
                 let outcome = desks.delete_account(&mut self.accounts, account, now);
                 self.take(outcome)
             }
+            Act::Turn(turn) => self.turn_notices(*turn, now),
+            Act::Wish(wish) => self.choose_notices(account, &(*wish).into(), now),
             Act::CopyLog => {
                 self.hints.push(Hint::Copy(self.log.report(now.unix)));
                 vec![]
@@ -608,7 +637,12 @@ impl Client {
                     settings.remove_factor(accounts, &code, now)
                 })
             }
-            Pane::Profile | Pane::Nickname | Pane::Security | Pane::Devices | Pane::Log => vec![],
+            Pane::Profile
+            | Pane::Nickname
+            | Pane::Security
+            | Pane::Devices
+            | Pane::Notices
+            | Pane::Log => vec![],
         }
     }
 
