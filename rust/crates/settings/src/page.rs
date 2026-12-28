@@ -58,6 +58,8 @@ pub enum Page {
     Revision(Id, i64),
     /// Tokens with which an AI client works on bots.
     BotTokens,
+    /// What writes down calls and sums them up, and for how long that is kept.
+    Transcripts,
     // The server.
     Overview,
     Storage,
@@ -113,7 +115,7 @@ impl Filter {
 
 impl Page {
     /// Those that a list of pages shows, in its order. The others belong to one of them.
-    pub const LISTED: [Self; 21] = [
+    pub const LISTED: [Self; 22] = [
         Self::Profile,
         Self::Security,
         Self::Devices,
@@ -127,6 +129,7 @@ impl Page {
         Self::Webhooks,
         Self::Bots,
         Self::BotTokens,
+        Self::Transcripts,
         Self::Overview,
         Self::Storage,
         Self::Variables,
@@ -173,6 +176,7 @@ impl Page {
             Self::Bot(_) => "Bot",
             Self::Revision(..) => "Revision",
             Self::BotTokens => "Tokens for AI clients",
+            Self::Transcripts => "Transcripts",
             Self::Overview => "Server",
             Self::Storage => "Storage",
             Self::Variables => "Server settings",
@@ -238,6 +242,7 @@ impl Page {
             Self::Bots | Self::Bot(_) | Self::Revision(..) | Self::BotTokens => {
                 rights.sees(Permission::ManageBots)
             }
+            Self::Transcripts => rights.sees(Permission::ManageTranscription),
             _ => rights.owns(),
         }
     }
@@ -346,6 +351,9 @@ impl Page {
                 }),
                 one(Bots {}),
             ],
+            // The stream about it is for those who may read transcripts, which is another right.
+            // So this is asked for again and again: see `is_about_transcripts`.
+            Self::Transcripts => vec![one(GetTranscriptionSettings {})],
             Self::Overview => vec![one(GetOverview {}), one(GetDeadJobs {})],
             Self::Storage => vec![one(GetOverview {})],
             Self::Variables => vec![one(GetEnvironment {})],

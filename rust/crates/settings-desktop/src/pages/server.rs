@@ -7,7 +7,9 @@ use aulora_api::{
     },
     identity::{GetMailSettings, GetSignInSettings, Source},
     licensing::{GetLicense, GetUsage, LicenseState, RemoveKey},
-    operations::{Backups, GetUpdates, RequestBackup, RequestUpdate, UpdateAction, UpdatePhase},
+    operations::{
+        Backups, GetUpdates, RequestBackup, RequestUpdate, SwitchNights, UpdateAction, UpdatePhase,
+    },
 };
 use aulora_settings::{
     Field, Page, Settings, Why,
@@ -428,6 +430,15 @@ const TLS: [(&str, &str); 3] = [
     ("none", "None, only inside a private network"),
 ];
 
+/// What Enter and the button do on that page.
+pub fn save_mail(view: &mut View, w: &mut gpui::Window, cx: &mut gpui::Context<View>) {
+    let password = view.take_typed("password", w, cx);
+    let key = view.take_typed("resend", w, cx);
+    view.drive(cx, |settings, accounts, now| {
+        settings.save_mail(accounts, password.as_ref(), key.as_ref(), now)
+    });
+}
+
 pub fn mail(view: &mut View, form: &mut Form) {
     let Some(found) = form.answer(view, &GetMailSettings {}) else {
         return;
@@ -458,18 +469,7 @@ pub fn mail(view: &mut View, form: &mut Form) {
         "From, such as Aulora <aulora@example.com>",
         Ok(()),
     );
-    let save: Act = Rc::new(|view, w, cx| {
-        let secret =
-            |view: &mut View, key: &str, w: &mut gpui::Window, cx: &mut gpui::Context<View>| {
-                let has = view.has_input(key) && !view.value(key, cx).is_empty();
-                has.then(|| view.take_secret(key, w, cx))
-            };
-        let password = secret(view, "password", w, cx);
-        let key = secret(view, "resend", w, cx);
-        view.drive(cx, |settings, accounts, now| {
-            settings.save_mail(accounts, password.as_ref(), key.as_ref(), now)
-        });
-    });
+    let save: Act = Rc::new(View::save);
     if relay == "smtp" {
         form.line(view, Field::Host, "Host", Ok(()));
         form.line(view, Field::Port, "Port", Ok(()));
@@ -521,13 +521,21 @@ pub fn mail(view: &mut View, form: &mut Form) {
 }
 
 pub fn backups(view: &mut View, form: &mut Form) {
-    if let Some(found) = form.answer(view, &GetOverview {})
-        && !found.backups.nightly
-    {
-        form.status(
-            "nightly",
-            "No backup is made at night on this server.",
-            true,
+    if let Some(Overview { backups, .. }) = form.answer(view, &GetOverview {}) {
+        if !backups.nightly {
+            let words = "No backup is made at night on this server.";
+            form.status("nightly", words, true);
+        }
+        let reason = words::fixed_nights(&backups).map(str::to_owned);
+        form.switch_unless(
+            "nights",
+            "A backup every night",
+            "You can ask for one at any time, whether this is on or off.",
+            backups.nightly,
+            reason,
+            |view, on, cx| {
+                change(view, SwitchNights { on }, cx);
+            },
         );
     }
     form.button("backup", "Make a backup now", Kind::Other, |view, _, cx| {
@@ -586,7 +594,7 @@ pub fn updates(view: &mut View, form: &mut Form) {
         form.muted(format!("Last looked {}", moment(at)));
     }
     if found.automatic {
-        form.muted("New versions are installed by themselves.");
+        form.muted(words::AUTOMATIC);
     }
     let rests = matches!(found.phase, UpdatePhase::Idle | UpdatePhase::Ready);
     if found.connected && found.held.is_none() && rests {

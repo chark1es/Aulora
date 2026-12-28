@@ -3,7 +3,7 @@
 use aulora_api::{
     Id,
     access::{Addon, Decision, InviteMail, InviteStatus, Permission, Scope, Source, Target},
-    administration::{KeyHealth, Level},
+    administration::{Backups, KeyHealth, Level},
     bots,
     licensing::LicenseState,
     operations::{BackupState, UpdatePhase},
@@ -256,6 +256,29 @@ pub fn backup(state: BackupState) -> &'static str {
         BackupState::Failed => "Failed",
     }
 }
+
+/// Why nobody can switch the nightly backups here. Nothing if an owner can.
+pub fn fixed_nights(backups: &Backups) -> Option<&'static str> {
+    if backups.can_switch {
+        None
+    } else if backups.nightly {
+        // One from before this could be changed in an app.
+        Some("This server can’t change that from here. Update it first.")
+    } else {
+        Some(
+            "Whoever runs this server has turned them off with BACKUP_ENABLED, so they can’t be \
+             turned on here.",
+        )
+    }
+}
+
+/// For a bot of 1.x that the old server ran, and that nothing runs since the move.
+pub const STANDS_STILL: &str = "This bot has stood still since the move from 1.x. Deploy it here, \
+    or start its program elsewhere with its token.";
+
+/// What a server does whose operator has chosen automatic updates.
+pub const AUTOMATIC: &str = "New versions are downloaded by themselves. They are only installed \
+    when an owner says so.";
 
 pub fn update(phase: UpdatePhase) -> &'static str {
     match phase {

@@ -244,6 +244,9 @@ pub fn bots(view: &mut View, form: &mut Form) {
 }
 
 fn state(bot: &Bot) -> String {
+    if bot.stands_still {
+        return words::STANDS_STILL.into();
+    }
     if !bot.enabled {
         return "Switched off".into();
     }
@@ -267,6 +270,9 @@ pub fn bot(view: &mut View, id: &Id, form: &mut Form) {
     };
     let can = may(view, form.cx, |rights| rights.bot(&bot));
     let name = bot.name.clone();
+    if bot.stands_still {
+        form.status("stands-still", words::STANDS_STILL, true);
+    }
     form.section("What it is");
     form.line(view, Field::Name, "Name", can);
     form.line(view, Field::About, "Description", can);

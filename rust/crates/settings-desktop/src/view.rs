@@ -354,13 +354,33 @@ impl View {
         }
     }
 
-    /// Sends everything on this page that isn't saved.
-    pub fn save(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(page) = self.page.clone() {
-            self.drive(cx, |settings, accounts, now| {
+    /// Sends everything on this page that isn't saved, also a password that is only typed.
+    pub fn save(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        match self.page.clone() {
+            Some(Page::Mail) => pages::save_mail(self, w, cx),
+            Some(Page::Transcripts) => pages::save_transcripts(self, w, cx),
+            Some(page) => self.drive(cx, |settings, accounts, now| {
                 settings.save(accounts, &page, now)
-            });
+            }),
+            None => {}
         }
+    }
+
+    /// The same, and it stays there.
+    pub fn typed_secret(&self, key: &str, cx: &App) -> Option<Secret> {
+        let typed = self.value(key, cx);
+        (!typed.trim().is_empty()).then(|| Secret::new(typed))
+    }
+
+    /// What is typed in a field for a secret. It is gone from the field. Nothing if it is empty.
+    pub fn take_typed(
+        &mut self,
+        key: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Secret> {
+        let typed = self.has_input(key) && !self.value(key, cx).trim().is_empty();
+        typed.then(|| self.take_secret(key, w, cx))
     }
 
     pub fn write(&mut self, field: Field, text: String, cx: &mut Context<Self>) {

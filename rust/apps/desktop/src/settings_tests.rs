@@ -392,6 +392,99 @@ fn a_refused_deletion_costs_nothing(cx: &mut TestAppContext) {
     assert!(page.contains("Half a thought"), "{page}");
 }
 
+fn overview(nightly: bool, can_switch: bool) -> Value {
+    let count = json!({"value": 1, "exact": true});
+    json!({
+        "version": "2.0.0", "apiVersion": 2, "minClientVersion": "2.0.0",
+        "recommendedClientVersion": null, "databaseVersion": "17", "schema": 1,
+        "counts": {"members": count, "channels": count, "devices": null, "files": null},
+        "storage": {"usedBytes": count, "deletedBytes": null, "quotaBytes": 0,
+            "maxUploadBytes": 1},
+        "backups": {"nightly": nightly, "canSwitch": can_switch, "last": null,
+            "lastGoodAt": null, "lastCheckedAt": null},
+        "jobs": {"queued": 0, "running": 0, "dead": 0},
+        "license": {"state": "unlicensed", "tier": null, "licensee": null, "issuedAt": null,
+            "expiresAt": null, "note": "", "licenseId": null, "billingModel": null,
+            "maskedKey": null, "tags": [], "checkedAt": null, "problem": null},
+        "keys": [], "resealing": null, "checks": [], "checkedAt": null,
+    })
+}
+
+#[gpui::test]
+fn an_owner_turns_the_nightly_backups_off_with_the_keyboard(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.snapshot("workspace", 2, workspace(true, &[]), cx);
+    stage.go("administration/page/backups", cx);
+    stage.answer("administration.overview", &overview(true, true), cx);
+    stage.answer("operations.backups", &json!([]), cx);
+    let warning = "No backup is made at night on this server.";
+    assert!(!stage.page(cx).contains(warning));
+    stage.tab_to("A backup every night", cx);
+    stage.press("enter", cx);
+    let name = "operations.switch_nights";
+    stage.wait("the wish", cx, |this, _| !this.left(name).is_empty());
+    let command = stage.left(name)[0].clone();
+    assert_eq!(command["args"], json!({"on": false}));
+    let op = fixtures::id(command["op"].as_str().unwrap());
+    let output = Value::Null;
+    stage.hear(Server::Done { op, output }, cx);
+    stage.answer("administration.overview", &overview(false, true), cx);
+    assert!(stage.page(cx).contains(warning));
+}
+
+#[gpui::test]
+fn nights_that_the_deployment_has_turned_off_say_who_can_change_that(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.snapshot("workspace", 2, workspace(true, &[]), cx);
+    stage.go("administration/page/backups", cx);
+    stage.answer("administration.overview", &overview(false, false), cx);
+    stage.answer("operations.backups", &json!([]), cx);
+    let page = stage.page(cx);
+    assert!(
+        page.contains("turned them off with BACKUP_ENABLED"),
+        "{page}"
+    );
+    // The next one can be used all the same.
+    stage.tab_to("Make a backup now", cx);
+    assert!(stage.left("operations.switch_nights").is_empty());
+}
+
+#[gpui::test]
+fn transcripts_are_set_up_with_the_keyboard(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let mut workspace = workspace(false, &[Permission::ManageTranscription]);
+    workspace["workspace"]["addons"] = json!(["transcription"]);
+    stage.snapshot("workspace", 2, workspace, cx);
+    stage.go("administration/page/transcripts", cx);
+    let found = json!({
+        "provider": "openrouter", "baseUrl": "https://openrouter.ai/api/v1", "model": "",
+        "language": null, "style": null, "retentionDays": 30, "addressProblem": null,
+        "hasKey": false,
+        "service": {"installed": true, "ready": false, "model": "m",
+            "modelStatus": "notInstalled", "progress": null, "error": null},
+    });
+    stage.answer("transcripts.settings", &found, cx);
+    let page = stage.page(cx);
+    assert!(
+        page.contains("The transcriber needs a speech model."),
+        "{page}"
+    );
+    stage.tab_to("Download the speech model", cx);
+    stage.press("enter", cx);
+    let name = "transcripts.install_model";
+    stage.wait("the wish", cx, |this, _| !this.left(name).is_empty());
+    let model = aulora_api::transcripts::MODELS[0];
+    assert_eq!(stage.left(name)[0]["args"], json!({"model": model}));
+
+    // Enter in any field saves the key as well.
+    stage.tab_to("Key", cx);
+    type_in(stage.window, "made-up-made-up", cx);
+    stage.press("enter", cx);
+    stage.answer("transcription/settings", &Value::Null, cx);
+    let page = stage.page(cx);
+    assert!(!page.contains("made-up-made-up"), "{page}");
+}
+
 /// A made-up photo whose camera has written down where it was.
 fn photo() -> Vec<u8> {
     let segment = |code: u8, body: &[u8]| {

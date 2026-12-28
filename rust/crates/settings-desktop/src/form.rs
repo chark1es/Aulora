@@ -271,6 +271,12 @@ impl<'a, 'b> Form<'a, 'b> {
         Some(model.settings.field(account, view.page()?, field))
     }
 
+    /// Whether anything on this page isn't saved.
+    pub fn is_changed(&self, view: &View) -> bool {
+        let page = view.model.as_ref().zip(view.page());
+        page.is_some_and(|(model, page)| model.read(self.cx).settings.is_changed(page))
+    }
+
     /// Save, and back to what the server has. Only while something isn't saved.
     pub fn save(&mut self, view: &View) {
         let Some((model, page)) = view.model.clone().zip(view.page().cloned()) else {
