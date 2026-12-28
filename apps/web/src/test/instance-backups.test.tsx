@@ -101,7 +101,9 @@ describe("backups in the instance panel", () => {
     render(<OverviewSection overview={overview} />);
     expect(screen.getByTestId("instance-overview")).toHaveTextContent("Needs attention");
     render(<BackupsSection overview={overview} />);
-    expect(screen.getByTestId("instance-backup-off")).toHaveTextContent("the backup runner ignored that");
+    expect(screen.getByTestId("instance-backup-off")).toHaveTextContent(
+      "the backup runner ignored that",
+    );
     await userEvent.click(screen.getByRole("button", { name: "Keep them off" }));
     expect(mock.mutate).toHaveBeenCalledWith({ enabled: false });
   });
