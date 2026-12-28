@@ -103,6 +103,8 @@ impl Phone {
     }
 
     fn reminding_after(mut self, kept: Option<&str>) -> Self {
+        // What the system is told is a time of day.
+        self.has_clock = true;
         self.client.use_notices(kept, 0);
         self.call(|client, now| client.allowed(Allowed::Yes, now));
         let chosen = json!({"workspace": {}, "dnd": "broadcasts", "noReviews": false,
