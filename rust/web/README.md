@@ -178,11 +178,21 @@ the message that quotes it.
 
 ## Administration
 
-[`features/workspace`](features/workspace/src/admin.rs) has the pages for people with rights over the
-workspace, and [`server.rs`](features/workspace/src/server.rs) the one that shows owners whether the server
-works and what is on it. It asks again after every event of the stream `administration`, and says from when it
-is while there is no connection. Storage limits, variables, backups, updates and the license key can only be
-changed in the desktop app so far.
+[`features/workspace`](features/workspace/src/admin.rs) has the list of the pages, who may see each, and those
+about the workspace. Two more parts are loaded only when somebody opens a page of theirs:
+
+- [`features/server`](features/server/src/lib.rs), for owners: how the server is, storage limits, variables,
+  backups, updates and the license.
+- [`features/bots`](features/bots/src/lib.rs): webhooks, bots with their code, variables, rights and logs, and
+  tokens for AI clients. An AI client can write a revision and never deploy it, so
+  [one dialog](features/bots/src/approve.rs) shows a person every line that differs from what runs now, and
+  what the bot may do.
+
+The words, who may do what, and the checks before a request are in
+[`aulora-client-settings`](../crates/client-settings/README.md), which has nothing of the web in it.
+[`asked.rs`](features/workspace/src/asked.rs) is what the pages have in common: it asks again after an event,
+says from when an answer is while there is no connection, and leaves alone what somebody is typing. If someone
+else changes the same text meanwhile, both stand there, and the person chooses.
 
 ## Budget
 
@@ -198,7 +208,9 @@ Most of a view's weight is generic code that the compiler writes again for each 
 | Later: signing in | 30 kB (now 27 kB) |
 | Later: people and invites | 33 kB (now 22 kB) |
 | Later: settings | 43 kB (now 38 kB) |
-| Later: administration | 73 kB (now 69 kB) |
+| Later: administration | 65 kB (was 52 kB without the server and bots) |
+| Later: the server, for its owners | 45 kB (not measured yet) |
+| Later: bots and webhooks | 45 kB (not measured yet) |
 | Later: boards | 80 kB (was 80 kB with its settings) |
 | Later: one card | 85 kB (now 75 kB) |
 | Later: settings of a board | 40 kB (not measured yet) |
@@ -217,10 +229,11 @@ what someone waits for who opens a page first: the first screen, its part, and w
 [`budget.mjs`](tests/budget.mjs) fails the build above these. Near the limit, move something that the
 first screen doesn't need into a part instead of raising it.
 
-[`parts.rs`](apps/web/src/parts.rs) names the parts: signing in, people and invites, settings, and
-administration. `wasm-split-cli` cuts the client apart at those functions. A part is loaded when it is
+[`parts.rs`](apps/web/src/parts.rs) names the parts: signing in, people and invites, settings,
+administration, and more. `wasm-split-cli` cuts the client apart at those functions. A part is loaded when it is
 opened, or in the background three seconds after someone is connected, so that it also opens without a
-connection. If it can't be loaded, its page says so and offers another try.
+connection. The pages about the server and about bots only come when somebody opens them. If a part can't be
+loaded, its page says so and offers another try.
 
 Leptos uses one type for all views (`--cfg erase_components`). That saved 60 kB. On a processor slowed down
 four times, scrolling 14,400 pixels cost 1,194 instead of 1,143 ms of work. The start (576 and 578 ms), a

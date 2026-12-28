@@ -58,12 +58,23 @@ part!(
     INVITATION,
     feature!(aulora_web_workspace::Invitation)
 );
-part!(
-    admin,
-    draw_admin,
-    ADMIN,
-    feature!(aulora_web_workspace::Admin)
-);
+pub const ADMINISTRATION: aulora_web_workspace::Admin = aulora_web_workspace::Admin {
+    server: SERVER,
+    bots: BOTS,
+};
+part!(admin, draw_admin, ADMIN, feature!(ADMINISTRATION));
+part!(server, draw_server, SERVER, |shell, place| {
+    place.map_or_else(
+        || ().into_any(),
+        |place| aulora_web_server::page(shell, place),
+    )
+});
+part!(bots, draw_bots, BOTS, |shell, place| {
+    place.map_or_else(
+        || ().into_any(),
+        |place| aulora_web_bots::page(shell, place),
+    )
+});
 pub const BOARDS: aulora_web_board::Boards = aulora_web_board::Boards {
     card: CARD,
     settings: BOARD_SETTINGS,

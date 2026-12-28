@@ -101,7 +101,7 @@ static PAGES: [Page; 17] = [
     ),
     page("server", "Server", &[], Drawn::Server),
     page("storage", "Storage", &[], Drawn::Server),
-    page("variables", "Server settings", &[], Drawn::Server),
+    page("variables", "Variables", &[], Drawn::Server),
     page("mail", "Mail", &[], Drawn::Here),
     page("sign-in", "Sign-in", &[], Drawn::Here),
     page("backups", "Backups", &[], Drawn::Server),
