@@ -152,7 +152,11 @@ impl Import for Reactions {
 - **Rows that name each other,** such as a reply and its thread, may come in any order. Store them
   first and connect them in `finish`. If the table can have millions of rows, name `parts` instead. Each
   gets a transaction of its own, and a run that stopped goes on with the next one. Don't rely on
-  statistics there: the tables were just filled, and the server's role may not analyze them.
+  statistics there: the tables were just filled, and the server's role may not analyze them. Join by one
+  unique ID and compare everything else after the join. With a channel, board or account in the condition
+  too, Postgres may merge by that alone and compare all of its rows with each other.
+- **In `compare`,** read only what belongs to the rows of the batch. A query over a whole note or account
+  would run again for each batch of it.
 - **Numbers** are floats in 1.x. Use `Ms` for times, `Whole` for counts and `Mask` for permissions.
 - **Sealed values** move as they are. `to.sealed` checks that one opens, and seals what 1.x had left
   open. Read stored files with `to.source().copy_object` on a blocking thread.
