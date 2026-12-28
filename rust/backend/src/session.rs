@@ -1,7 +1,11 @@
-use crate::{Error, Result};
+use crate::{Error, Result, licensing};
 use aulora_api::Id;
 use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
+
+/// How long a session lasts without activity, as in 1.x.
+pub(crate) const SESSION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+const TOUCH_MS: i64 = 5 * 60 * 1000;
 
 /// The signed-in account behind a request. Proven again in every transaction.
 #[derive(Clone, Debug)]
@@ -17,7 +21,31 @@ pub fn token_hash(token: &str) -> Vec<u8> {
 
 impl Caller {
     pub async fn authenticate(db: &mut PgConnection, token: &str, now: i64) -> Result<Self> {
-        Self::find(db, token_hash(token), now, false).await
+        let caller = Self::find(db, token_hash(token), now, false).await?;
+        caller.touch(db, now).await?;
+        Ok(caller)
+    }
+
+    /// Notes the activity and extends the session, so that people stay signed
+    /// in while they use Aulora. A row that is busy is left for the next time.
+    /// A bot's session was never proven by a person, and ends when it ends.
+    async fn touch(&self, db: &mut PgConnection, now: i64) -> Result<()> {
+        let touched = sqlx::query(
+            "UPDATE sessions SET seen_at = $2, expires_at = CASE WHEN proven_at IS NULL
+                THEN expires_at ELSE greatest(expires_at, $2 + $3) END
+             WHERE id = (SELECT id FROM sessions WHERE id = $1 AND revoked_at IS NULL
+                AND (seen_at IS NULL OR seen_at <= $2 - $4) FOR UPDATE SKIP LOCKED)",
+        )
+        .bind(self.session.as_str())
+        .bind(now)
+        .bind(SESSION_MS)
+        .bind(TOUCH_MS)
+        .execute(&mut *db)
+        .await?;
+        if touched.rows_affected() > 0 {
+            licensing::seen(db, &self.user, now).await;
+        }
+        Ok(())
     }
 
     /// Reads the session again. With `lock`, a revocation waits for this

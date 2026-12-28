@@ -21,6 +21,8 @@ pub(crate) enum Form {
     },
     /// Message edits, also in conversations the tab has left.
     Messages(Vec<(drafts::DraftKey, chat::Unfinished)>),
+    /// Unsent input of a registered feature's screen.
+    Screen(SharedString),
 }
 
 impl Shell {
@@ -56,6 +58,9 @@ impl Shell {
     }
 
     pub(crate) fn form(&self, tab: Tab, cx: &App) -> Option<Form> {
+        if let Some(screen) = self.views.screens.get(&tab) {
+            return screen.draft(cx).map(Form::Screen);
+        }
         let text = |f: &Entity<input::TextInput>| f.read(cx).content.clone();
         Some(match self.views.routes[&tab] {
             BOARD => {
@@ -135,6 +140,11 @@ impl Shell {
                 v.defaults = defaults.clone();
                 for (field, text) in v.fields().into_iter().zip(fields) {
                     fill(field, text);
+                }
+            }
+            Form::Screen(draft) => {
+                if let Some(screen) = self.views.screens.get(&tab).cloned() {
+                    screen.restore_draft(draft, cx);
                 }
             }
             Form::Messages(edits) => {

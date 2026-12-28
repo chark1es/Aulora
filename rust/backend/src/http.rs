@@ -1,27 +1,33 @@
 use crate::{Caller, Error, Result, State, command, socket, view};
 use aulora_api::{
-    COMMAND, CONFIG, Call, Config, DISCOVERY, Discovery, MAX_CLIENT_FRAME, QUERY, SYNC,
+    COMMAND, CONFIG, Call, Config, DISCOVERY, Discovery, MAX_CLIENT_FRAME, MAX_LARGE_FRAME, QUERY,
+    SYNC,
 };
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, FromRequestParts, Path, State as Shared, ws::WebSocketUpgrade},
+    body::to_bytes,
+    extract::{
+        DefaultBodyLimit, FromRequest, FromRequestParts, Path, Request, State as Shared,
+        rejection::JsonRejection, ws::WebSocketUpgrade,
+    },
     http::{HeaderMap, StatusCode, header, request::Parts},
-    response::Response,
+    response::{IntoResponse, Response},
     routing::{get, post},
 };
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 /// The browser's session. `__Host-` ties it to this origin over HTTPS.
 pub const COOKIE: &str = "__Host-aulora";
 const MAX_TOKEN: usize = 256;
 
-fn cookie(headers: &HeaderMap) -> Option<&str> {
+pub(crate) fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers
         .get_all(header::COOKIE)
         .iter()
         .filter_map(|value| value.to_str().ok())
         .flat_map(|value| value.split(';'))
-        .find_map(|pair| pair.trim().strip_prefix(COOKIE)?.strip_prefix('='))
+        .find_map(|pair| pair.trim().strip_prefix(name)?.strip_prefix('='))
 }
 
 /// The token of a request. Native clients send it as a bearer. A browser sends
@@ -34,10 +40,28 @@ fn token<'a>(headers: &'a HeaderMap, origin: &str) -> Option<&'a str> {
             if headers.get(header::ORIGIN)?.to_str().ok()? != origin {
                 return None;
             }
-            cookie(headers)?
+            cookie(headers, COOKIE)?
         }
     };
     (1..=MAX_TOKEN).contains(&token.len()).then_some(token)
+}
+
+/// The JSON of a request. Every route takes it like this and not as `Json`, whose
+/// refusal quotes what was sent.
+pub(crate) struct Body<T>(pub T);
+
+impl<T: DeserializeOwned> FromRequest<State> for Body<T> {
+    type Rejection = Error;
+
+    async fn from_request(request: Request, state: &State) -> Result<Self> {
+        match Json::from_request(request, state).await {
+            Ok(Json(body)) => Ok(Self(body)),
+            Err(JsonRejection::BytesRejection(_)) => {
+                Err(Error::invalid("The request is too large, or it broke off."))
+            }
+            Err(_) => Err(Error::malformed()),
+        }
+    }
 }
 
 impl FromRequestParts<State> for Caller {
@@ -50,19 +74,31 @@ impl FromRequestParts<State> for Caller {
     }
 }
 
-async fn run_command(
-    Shared(state): Shared<State>,
-    caller: Caller,
-    Json(call): Json<Call>,
-) -> Result<Json<Value>> {
-    command::execute(&state, &caller, &call).await.map(Json)
+/// Reads the body, and parses it only if it isn't too large for its command.
+async fn run_command(Shared(state): Shared<State>, caller: Caller, request: Request) -> Response {
+    let (parts, body) = request.into_parts();
+    let body = match to_bytes(body, MAX_LARGE_FRAME).await {
+        Ok(body) if command::fits(&state, &body) => body,
+        _ => {
+            let failure = Json(Error::too_large().into_failure());
+            return (StatusCode::PAYLOAD_TOO_LARGE, failure).into_response();
+        }
+    };
+    let request = Request::from_parts(parts, body.into());
+    match Body::<Call>::from_request(request, &state).await {
+        Ok(Body(call)) => command::execute(&state, &caller, &call)
+            .await
+            .map(Json)
+            .into_response(),
+        Err(refused) => refused.into_response(),
+    }
 }
 
 async fn run_query(
     Shared(state): Shared<State>,
     caller: Caller,
     Path(name): Path<String>,
-    Json(args): Json<Value>,
+    Body(args): Body<Value>,
 ) -> Result<Json<Value>> {
     view::query(&state, &caller, &name, args).await.map(Json)
 }
@@ -92,9 +128,10 @@ async fn ready(Shared(state): Shared<State>) -> StatusCode {
 
 pub(crate) fn router() -> Router<State> {
     Router::new()
-        .route(COMMAND, post(run_command))
         .route(&format!("{QUERY}/{{name}}"), post(run_query))
         .layer(DefaultBodyLimit::max(MAX_CLIENT_FRAME))
+        // Below the layer, because it has a limit of its own.
+        .route(COMMAND, post(run_command))
         .route(DISCOVERY, get(async || Json(Discovery::default())))
         .route(CONFIG, get(config))
         .route(SYNC, get(sync))

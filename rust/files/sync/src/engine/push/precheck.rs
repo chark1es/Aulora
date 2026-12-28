@@ -2,7 +2,7 @@
 //! read a head that is still P with m_P (R23). Nothing later closes the window
 //! (R24).
 
-use super::super::{Engine, access::barred, drain::Log, worker::Claim};
+use super::super::{Engine, Planted, access::barred, drain::Log, worker::Claim};
 use super::{PAST_DEADLINE, prepare::Stop};
 use crate::{
     Drive, Error,
@@ -11,7 +11,7 @@ use crate::{
         budget::Phase,
         pull::{self, Precheck, Seen},
     },
-    store::{self, LinkState, Passed, Push, Source},
+    store::{self, Link, LinkState, Passed, Push, Source},
 };
 use aulora_files::{Holder, ObjectStore};
 use sqlx::PgConnection;
@@ -39,14 +39,46 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         Ok(Err(Stop::Pause("the Drive head did not settle")))
     }
 
-    /// Drain, then authority and the queued head, as they are now.
+    async fn still_clear(&self, link: &Link, push: &Push) -> Result<Result<(), Stop>, Error> {
+        let mut db = self.pool.acquire().await?;
+        self.clear(&mut db, &link.id, push).await
+    }
+
+    /// Whoever lost the original loses the copy before anything more is sent to it:
+    /// also if that shows in the middle of a push.
+    async fn access_first(&self, claim: &Claim) -> Result<Result<(), Stop>, Error> {
+        let link = &claim.link;
+        if link.copy_of.is_none() || self.planted(Planted::SendBeforeAccess) {
+            return Ok(Ok(()));
+        }
+        let mut db = self.pool.acquire().await?;
+        let due = store::access_due(&mut db, &link.id, self.now()).await?;
+        drop(db);
+        Ok(match due && !self.settle_access(claim).await? {
+            true => Err(Stop::Changed),
+            false => Ok(()),
+        })
+    }
+
+    /// Drain, then authority and the queued head, as they are now. The drain uses
+    /// the grant too, so whether it still may be used is asked before.
     async fn revalidate(&self, claim: &Claim, push: &Push) -> Result<Result<(), Stop>, Error> {
         let link = &claim.link;
         let budget = claim.budget(Phase::Before);
+        let settled = self.access_first(claim).await?;
+        if settled.is_err() {
+            return Ok(settled);
+        }
+        let clear = self.still_clear(link, push).await?;
+        if clear.is_err() {
+            return Ok(clear);
+        }
         self.drain(&Log::of(link), budget).await?;
-        let mut db = self.pool.acquire().await?;
-        let clear = self.clear(&mut db, &link.id, push).await?;
-        drop(db);
+        let settled = self.access_first(claim).await?;
+        if settled.is_err() {
+            return Ok(settled);
+        }
+        let clear = self.still_clear(link, push).await?;
         if clear.is_err() {
             return Ok(clear);
         }
@@ -73,16 +105,34 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         push: &Push,
     ) -> Result<Result<(), Stop>, Error> {
         let now = store::load_link(db, link).await?;
-        if let Some(why) = barred(db, &now).await? {
+        if let Some(why) = barred(self.files.host(), db, &now).await? {
             return Ok(Err(Stop::Halt(why)));
         }
-        if now.state != LinkState::Active {
-            return Ok(Err(Stop::Pause("the link was halted during the push")));
+        match push.delivers {
+            None if now.state == LinkState::Active => {}
+            Some(_) if store::only_diverged(db, link).await? => {
+                // What was reviewed, or nothing: a newer edit is a new decision.
+                let same = now.divergence.as_ref().is_some_and(|d| {
+                    Some(d.id) == push.delivers
+                        && d.delivered.is_none()
+                        && d.resolved_by.is_some()
+                        && d.side.drive_revision == push.base_revision
+                });
+                if !same {
+                    return Ok(Err(Stop::Changed));
+                }
+            }
+            _ => return Ok(Err(Stop::Pause("the link was halted during the push"))),
         }
         if self.now() >= push.deadline {
             return Ok(Err(Stop::Pause(PAST_DEADLINE)));
         }
         if store::unsettled(db, link).await? {
+            return Ok(Err(Stop::Changed));
+        }
+        // A worker beside this one may have learned that somebody lost access.
+        let access = now.copy_of.is_some() && !self.planted(Planted::SendBeforeAccess);
+        if access && store::access_due(db, link, self.now()).await? {
             return Ok(Err(Stop::Changed));
         }
         Ok(Ok(()))

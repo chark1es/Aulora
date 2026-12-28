@@ -27,6 +27,8 @@ const lib = vi.hoisted(() => ({
   modelLoad: null as Promise<Uint8Array | null> | null,
   modelAsked: false,
   addModuleDelayMs: 0,
+  /** The delayed Hush worklet is loading, and its timer is set. */
+  hushWorkletLoading: false,
   storage: true,
   reportMissing: vi.fn(),
 }));
@@ -105,7 +107,10 @@ class FakeContext {
   audioWorklet = {
     addModule: async (url: string) => {
       if (url.includes("hush-worklet") && lib.addModuleDelayMs > 0) {
-        await new Promise((resolve) => setTimeout(resolve, lib.addModuleDelayMs));
+        await new Promise((resolve) => {
+          setTimeout(resolve, lib.addModuleDelayMs);
+          lib.hushWorkletLoading = true;
+        });
       }
       if (url === "gate.js" && lib.gateLoad !== null) {
         await lib.gateLoad;
@@ -158,6 +163,7 @@ beforeEach(() => {
   lib.modelLoad = null;
   lib.modelAsked = false;
   lib.addModuleDelayMs = 0;
+  lib.hushWorkletLoading = false;
   lib.storage = true;
   lib.reportMissing.mockReset();
   // Retry loops listen for "online"; take those listeners off after each test.
@@ -474,6 +480,9 @@ describe("openMicPipeline with voice isolation", () => {
       media.acquireUserMedia.mockResolvedValue(rawStream("raw"));
       const result = open("voiceIsolation");
       await vi.waitFor(() => expect(lib.modelAsked).toBe(true));
+      // The runtime and the microphone come before the worklet. Moving the clock
+      // earlier would use up the 15 s before its timer exists.
+      await vi.waitFor(() => expect(lib.hushWorkletLoading).toBe(true));
       await vi.advanceTimersByTimeAsync(15_000);
       await vi.waitFor(() =>
         expect(lib.hushMessages.some((m) => (m as { type: string }).type === "init")).toBe(true),
@@ -574,7 +583,8 @@ describe("openMicPipeline with voice isolation", () => {
       const result = openMicPipeline(settings, undefined, undefined, controller.signal);
       const rejected = expect(result).rejects.toThrow("superseded");
       await vi.waitFor(() => expect(media.acquireUserMedia).toHaveBeenCalled());
-      await vi.advanceTimersByTimeAsync(0);
+      // Abort during the load, not in one of the steps before it.
+      await vi.waitFor(() => expect(lib.hushWorkletLoading).toBe(true));
       controller.abort();
       await rejected;
       expect(raw.getTracks()[0]?.stop).toHaveBeenCalled();

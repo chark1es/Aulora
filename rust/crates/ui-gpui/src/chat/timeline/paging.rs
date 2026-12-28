@@ -33,17 +33,9 @@ fn at(item_ix: usize, offset_in_item: Pixels) -> ListOffset {
 
 impl Timeline {
     /// A row's measured height, or zero if it has not been laid out since
-    /// it arrived or the width changed. The scroll anchor, including GPUI's
-    /// end-of-list anchor, is left as it was.
+    /// it arrived or at this width.
     fn height(&self, index: usize) -> Pixels {
-        let anchor = self.list.logical_scroll_top();
-        let start = |item_ix| {
-            self.list.scroll_to(at(item_ix, px(0.)));
-            -self.list.scroll_px_offset_for_scrollbar().y
-        };
-        let height = start(index + 1) - start(index);
-        self.list.scroll_to(anchor);
-        height
+        self.list.height(index)
     }
 
     /// The scroll position as a row and an offset into it, also at GPUI's

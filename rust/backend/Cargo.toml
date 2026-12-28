@@ -8,18 +8,55 @@ publish.workspace = true
 name = "aulora"
 path = "src/main.rs"
 
+[features]
+# One more migration, so that CI can rehearse an update that has one.
+rehearsal = []
+
 [dependencies]
 anyhow = "1"
 aulora-api = { path = "../crates/api" }
+aulora-crypto = { path = "../crates/crypto" }
+aulora-documents = { path = "../files/documents" }
+aulora-drive-sync = { path = "../files/sync", default-features = false }
+aulora-files = { path = "../files", default-features = false }
+aulora-google-drive = { path = "../files/sync/google" }
+aulora-legacy = { path = "../crates/legacy" }
+aulora-operator = { path = "../crates/operator" }
+aulora-pdf = { path = "../files/pdf" }
+aulora-plain = { path = "../files/plain" }
 axum = { version = "0.8", features = ["ws"] }
+base64 = "0.22"
+futures-util = { version = "0.3", features = ["sink"] }
+httpdate = "1"
+jiff = { version = "0.2.46", default-features = false, features = ["std", "tzdb-bundle-always"] }
+lettre = { version = "0.11", default-features = false, features = ["ring", "rustls-native-certs", "smtp-transport", "tokio1-rustls"] }
+md-5 = "0.10"
 rand = "0.9"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "stream"] }
+ring = "0.17"
+rustls-native-certs = "0.8"
+rusty-s3 = "0.12"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# As in `aulora-api`.
+serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = "0.10"
 sqlx = { version = "0.8", default-features = false, features = ["postgres", "runtime-tokio", "migrate", "json"] }
-tokio = { workspace = true, features = ["signal"] }
+subtle = "2"
+tokio = { workspace = true, features = ["fs", "io-util", "process", "signal"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "handshake"] }
+unicode-normalization = "0.1"
+url = "2"
+zeroize = "1"
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+# What the process that reads files gives up before it does. Landlock and seccomp have
+# no safe interface in `rustix`.
+[target.'cfg(target_os = "linux")'.dependencies]
+landlock = "0.4"
+libc = "0.2"
+rustix = { version = "1", features = ["process", "thread"] }
+seccompiler = "0.5"
 
 [dev-dependencies]
-futures-util = { version = "0.3", features = ["sink"] }
-tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "handshake"] }
+http-body = "1"

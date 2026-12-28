@@ -6,7 +6,6 @@ use super::super::{
     access::lost,
     call::{context, point, request},
     drain::Log,
-    link::md5_hex,
     observe::About,
     worker::{Claim, Outcome},
 };
@@ -28,7 +27,7 @@ pub(crate) enum Stop {
 
 impl<D: Drive, S: ObjectStore> Engine<D, S> {
     /// Steps 1 to 3 of one push, from a head that is still P.
-    pub(super) async fn send_push(&self, claim: &Claim) -> Result<Outcome, Error> {
+    pub(crate) async fn send_push(&self, claim: &Claim) -> Result<Outcome, Error> {
         let link = &claim.link;
         let budget = claim.budget(Phase::Before);
         if let Some(why) = self.refusal(link, budget, true).await? {
@@ -37,7 +36,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         }
         self.drain(&Log::of(link), budget).await?;
         let (head, _) = self.read_head(link, budget, Source::HeadRead, None).await?;
-        let base = &link.pair;
+        let (base, _) = link.against();
         let moved = head.revision != base.drive_revision || head.md5 != base.content.md5;
         // What nothing accounts for may be an edit this push would go over.
         if moved || self.unsettled(claim).await? {
@@ -93,8 +92,9 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     /// Journal intent before sending: what is queued, against which P.
     async fn journal(&self, claim: &Claim, queued: i64, bytes: &[u8]) -> Result<Push, Error> {
         let link = &claim.link;
+        let (base, base_version) = link.against();
         let operation = self.id();
-        let md5 = md5_hex(bytes);
+        let md5 = self.drive.of(bytes);
         let mut db = self.begin().await?;
         // Held for this operation until it commits, or its session's watch ends.
         let hold = aulora_files::Hold::PendingDelivery;
@@ -106,10 +106,12 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             queued_revision: queued,
             queued_md5: &md5,
             queued_size: bytes.len() as u64,
-            base_revision: &link.pair.drive_revision,
-            base_md5: &link.pair.content.md5,
-            base_version: link.pair_version,
+            base_revision: &base.drive_revision,
+            base_md5: &base.content.md5,
+            base_version,
+            base: base.revision,
             deadline: claim.job.deadline,
+            delivers: link.divergence.as_ref().map(|d| d.id),
         };
         store::insert_push(&mut db, push).await?;
         store::set_operation(&mut db, claim.job.id, &operation).await?;

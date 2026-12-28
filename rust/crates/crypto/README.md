@@ -60,6 +60,18 @@ For attachments use `ChunkSealer`. To read, collect bytes until `FileHead::parse
 
 To convert a 1.x file, pipe `WholeOpener` into `ChunkSealer`, open the result, then swap the object.
 
+## Recognizing without storing
+
+`Keyring::fingerprint` is an HMAC-SHA256 under a key that is derived for one purpose, as
+`aulora-mac-v1.<version>.<tag>`. A plain hash of something short, such as a message or a code, lets
+anyone with a copy of the database try guesses. This one needs the root key, which isn't in the database.
+
+`Keyring::matches` uses the version that the value names, so it also works after a rotation. If that
+version's key is gone, it returns an error and never a no.
+
+Random secrets of 128 bits and more, such as session tokens, can keep a plain hash. Don't use a
+fingerprint for what must outlive its key version, because it can't be made again without the value.
+
 ## Root keys
 
 `Providers::from_env` reads the 1.x variables. Differences from 1.x:
@@ -106,7 +118,8 @@ To rotate, configure the new version, keep the old one in `AULORA_RETIRED_KEYS`,
 
 Any failure leaves the old version active. Call `rotate` again to continue. Rotating back to a retired
 version undoes it. If several server processes run, restart all of them with the new configuration
-first, and call `Keyring::refresh` when one meets an `UnknownVersion`.
+first, and call `Keyring::refresh` when one meets an `UnknownVersion`. `Keyring::retry` asks again for
+versions whose manager was away, and for nothing else.
 
 A new version of an unchanged local key gives new data keys but no protection if that key leaked.
 

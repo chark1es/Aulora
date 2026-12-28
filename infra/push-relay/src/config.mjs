@@ -4,6 +4,7 @@
  */
 
 import { readFileSync } from "node:fs";
+import { parseAllowedHosts } from "./endpoint.mjs";
 
 export const DEFAULT_PORT = 8790;
 
@@ -29,7 +30,10 @@ function readKey(env, readFile) {
  * `createProviderRegistry`. Throws only when the relay cannot authenticate
  * callers at all.
  */
-export function loadRelayConfig(env = process.env, { readFile = readFileSync } = {}) {
+export function loadRelayConfig(
+  env = process.env,
+  { readFile = readFileSync, warn = console.warn } = {},
+) {
   const token = nonEmpty(env.PUSH_RELAY_TOKEN);
   if (typeof token !== "string") {
     throw new Error("PUSH_RELAY_TOKEN is required");
@@ -66,7 +70,11 @@ export function loadRelayConfig(env = process.env, { readFile = readFileSync } =
   }
 
   if (nonEmpty(env.UNIFIEDPUSH_ENABLED) === "1") {
-    providers.unifiedpush = {};
+    const { hosts, invalid } = parseAllowedHosts(env.UNIFIEDPUSH_ALLOWED_HOSTS);
+    for (const entry of invalid) {
+      warn(`UNIFIEDPUSH_ALLOWED_HOSTS: ignoring "${entry}", which is not host or host:port`);
+    }
+    providers.unifiedpush = { allowedHosts: hosts };
   }
 
   return { token, port, providers };

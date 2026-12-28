@@ -5,7 +5,6 @@ use super::{
     Engine, Planted,
     access::barred,
     drain::download_context,
-    link::md5_hex,
     observe::About,
     worker::{Claim, Outcome},
 };
@@ -13,38 +12,43 @@ use crate::{
     Drive, Error, Head,
     engine::call::point,
     rules::{
+        PUSH_DEADLINE_MS,
         budget::Phase,
         pull::{self, Action, Content, Order, Pair},
     },
-    store::{self, Link, LinkState, Source},
+    store::{self, JobKind, Link, LinkState, NewJob, Source},
 };
-use aulora_files::{Attach, Hold, Holder, Import, ObjectStore, Receipt, Step};
+use aulora_files::{Attach, Hold, Holder, Host, Import, ObjectStore, Receipt, Step};
 use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
 
 /// Reads of an unstable or lagging head before the pull pauses.
 const ATTEMPTS: u32 = 5;
 
-enum Pulled {
+pub(super) enum Pulled {
     Finished,
     Again(&'static str),
 }
 
 /// A stable head and its bytes.
-struct Remote {
-    head: Head,
-    bytes: Vec<u8>,
-    content: Content,
+pub(super) struct Remote {
+    pub head: Head,
+    pub bytes: Vec<u8>,
+    pub content: Content,
 }
 
 /// What an import's transaction writes besides the revision.
-struct Imported<'a> {
-    link: &'a Link,
-    generation: i64,
-    remote: &'a Remote,
-    at: i64,
+pub(super) struct Imported<'a> {
+    pub host: &'a dyn Host,
+    pub link: &'a Link,
+    pub generation: i64,
+    pub remote: &'a Remote,
+    pub at: i64,
+    /// Beside the head whatever the log's head is: the sides differ already, or
+    /// this is a copy, whose edits are never taken over by themselves.
+    pub beside: bool,
     /// True only for a planted bug.
-    by_seq: bool,
+    pub by_seq: bool,
 }
 
 impl Imported<'_> {
@@ -53,23 +57,22 @@ impl Imported<'_> {
         let drive = &self.remote.head.revision;
         let revision = receipt.revision;
         store::set_imported(db, &link.id, &link.drive_file, drive, revision, None).await?;
-        if receipt.is_sibling() {
-            // Both sides changed: the pair stays frozen (slice 4 delivers).
-            let why = "diverged: the Drive edit is kept beside the Aulora head";
-            store::halt(db, &link.id, LinkState::Stopped, why, self.at).await?;
-            let detail = serde_json::json!({
-                "aulora_base": link.pair.revision, "aulora_head": receipt.head,
-                "drive_branch": revision, "drive_revision": drive,
-            })
-            .to_string();
-            store::owe(db, &link.id, "delivery", drive, &detail, self.at).await?;
+        let side = Pair {
+            revision,
+            drive_revision: drive.clone(),
+            content: self.remote.content.clone(),
+        };
+        if self.beside || receipt.is_sibling() {
+            // Both sides changed: the pair stays as it is until a person decides.
+            let missing = Error::Invalid("an edit kept beside the head opens a branch");
+            let conflict = receipt.conflict.ok_or(missing)?;
+            store::diverge(db, link, conflict, &side, self.remote.head.version, self.at).await?;
+            super::notice::tell_of_conflict(self.host, db, link, drive, self.at).await?;
+            if link.copy_of.is_none() {
+                queue_copy(db, &link.id, self.at).await?;
+            }
         } else {
-            let pair = Pair {
-                revision,
-                drive_revision: drive.clone(),
-                content: self.remote.content.clone(),
-            };
-            move_pair(db, link, &pair, self.remote.head.version).await?;
+            move_pair(db, link, &side, self.remote.head.version).await?;
         }
         if !self.by_seq {
             store::settle(db, &link.id, self.at).await?;
@@ -86,9 +89,11 @@ impl Attach for Imported<'_> {
                 .map_err(log_error)?;
             // Whoever may read the file, and whether the grant may be used, can
             // change while the bytes come. The next attempt says what did.
-            let refused = barred(db, &now).await.map_err(log_error)?;
+            let refused = barred(self.host, db, &now).await.map_err(log_error)?;
             let halted = now.state == LinkState::Stopped;
-            if halted || refused.is_some() || now.pair.revision != self.link.pair.revision {
+            let side = |link: &Link| link.against().0.drive_revision.clone();
+            let moved = side(&now) != side(self.link);
+            if halted || refused.is_some() || moved {
                 return Err(aulora_files::Error::Moved);
             }
             Ok(())
@@ -107,6 +112,19 @@ pub(crate) fn log_error(error: Error) -> aulora_files::Error {
         Error::Stale => aulora_files::Error::Moved,
         _ => aulora_files::Error::Invalid("the link's rows could not be written"),
     }
+}
+
+/// Have a copy made, or an earlier one taken up again.
+pub(crate) async fn queue_copy(db: &mut PgConnection, link: &str, at: i64) -> Result<(), Error> {
+    let job = NewJob {
+        kind: JobKind::Copy,
+        link,
+        session: None,
+        not_before: at,
+        deadline: at + PUSH_DEADLINE_MS,
+        queued: None,
+    };
+    store::enqueue(db, job).await
 }
 
 /// Move the common pair and the hold that keeps its base's bytes. The caller
@@ -170,7 +188,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         if now.state == LinkState::Stopped {
             return Ok(Pulled::Finished);
         }
-        if let Some(why) = barred(&mut db, &now).await? {
+        if let Some(why) = barred(self.files.host(), &mut db, &now).await? {
             self.stop(claim, why).await?;
             return Ok(Pulled::Finished);
         }
@@ -187,7 +205,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             Order::Contradiction => return Ok(Pulled::Again("one version with two heads")),
             Order::Current => {}
         }
-        let pair = &link.pair;
+        let (pair, _) = link.against();
         if first.revision == pair.drive_revision
             && first.md5 == pair.content.md5
             && first.size == pair.content.size
@@ -260,7 +278,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let known = store::known_revision(&mut db, &link.id, revision).await?;
         Ok(known.is_some_and(|k| {
             (k.imported.is_some() || k.attributed_to.is_some())
-                && revision != link.pair.drive_revision
+                && revision != link.against().0.drive_revision
         }))
     }
 
@@ -279,7 +297,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             .await?;
         if self.planted(Planted::TrustFirstRead) {
             let content = Content {
-                sha: Sha256::digest(&bytes).to_vec(),
+                sha: self.files.digests().content(&bytes),
                 md5: first.md5.clone(),
                 size: first.size,
             };
@@ -291,11 +309,11 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         }
         let (second, _) = self.read_head(link, budget, Source::HeadRead, None).await?;
         let same = second.revision == first.revision && second.md5 == first.md5;
-        if !same || md5_hex(&bytes) != first.md5 || bytes.len() as u64 != first.size {
+        if !same || self.drive.of(&bytes) != first.md5 || bytes.len() as u64 != first.size {
             return Ok(None);
         }
         let content = Content {
-            sha: Sha256::digest(&bytes).to_vec(),
+            sha: self.files.digests().content(&bytes),
             md5: first.md5.clone(),
             size: first.size,
         };
@@ -307,7 +325,11 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     }
 
     /// The Aulora head's content, as classification compares it.
-    async fn local(&self, holder: &Holder, link: &Link) -> Result<(i64, Content), Error> {
+    pub(crate) async fn local(
+        &self,
+        holder: &Holder,
+        link: &Link,
+    ) -> Result<(i64, Content), Error> {
         let head = self.files.head_for(holder, &link.file).await?;
         if head.id == link.pair.revision {
             return Ok((head.id, link.pair.content.clone()));
@@ -315,7 +337,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let bytes = self.bytes_of(holder, &link.file, head.id).await?;
         let content = Content {
             sha: head.digest,
-            md5: md5_hex(&bytes),
+            md5: self.drive.of(&bytes),
             size: bytes.len() as u64,
         };
         Ok((head.id, content))
@@ -324,13 +346,16 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
     async fn apply(&self, claim: &Claim, remote: Remote) -> Result<Pulled, Error> {
         let link = &claim.link;
         let holder = Holder::new(&link.holder);
+        if link.divergence.is_some() || link.copy_of.is_some() {
+            return self.apply_beside(claim, &holder, &remote).await;
+        }
         let (local_head, local) = self.local(&holder, link).await?;
         let drive = &remote.head.revision;
         let action = pull::classify(&link.pair, local_head, &local, drive, &remote.content);
         match action {
             Action::Unchanged => return self.left_behind(claim).await,
             Action::Contradiction => {
-                let why = "G7: a revision ID returned other bytes";
+                let why = "G7: the pair's own revision returned other bytes";
                 self.stop(claim, why).await?;
                 return Ok(Pulled::Finished);
             }
@@ -362,13 +387,20 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
 
     /// Both sides hold these bytes already: only the pair moves. False if the
     /// link may not go on any more.
-    async fn converge(&self, claim: &Claim, remote: &Remote, aulora: i64) -> Result<bool, Error> {
+    pub(super) async fn converge(
+        &self,
+        claim: &Claim,
+        remote: &Remote,
+        aulora: i64,
+    ) -> Result<bool, Error> {
         let link = &claim.link;
         let mut db = self.begin().await?;
         aulora_files::release_in(&mut db, &link.file, Hold::CommonBase, &link.id).await?;
         aulora_files::hold_in(&mut db, &link.file, aulora, Hold::CommonBase, &link.id).await?;
         let now = store::lock_link(&mut db, &link.id, claim.generation).await?;
-        if now.state == LinkState::Stopped || barred(&mut db, &now).await?.is_some() {
+        if now.state == LinkState::Stopped
+            || barred(self.files.host(), &mut db, &now).await?.is_some()
+        {
             db.rollback().await?;
             return Ok(false);
         }
@@ -409,10 +441,12 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             base: link.pair.revision,
         };
         let attach = Imported {
+            host: self.files.host(),
             link,
             generation: claim.generation,
             remote,
             at: self.now(),
+            beside: false,
             by_seq: self.by_seq(),
         };
         self.probe("import").await;
@@ -420,6 +454,15 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             .files
             .import(holder, command, &remote.bytes, &attach)
             .await;
+        self.imported(claim, done).await
+    }
+
+    /// What came of a commit in the log.
+    pub(super) async fn imported(
+        &self,
+        claim: &Claim,
+        done: Result<Receipt, aulora_files::Error>,
+    ) -> Result<Pulled, Error> {
         self.probe("imported").await;
         match done {
             Ok(_) => Ok(Pulled::Finished),

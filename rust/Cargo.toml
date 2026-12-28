@@ -1,8 +1,9 @@
 [workspace]
 resolver = "3"
 members = ["apps/*", "crates/*", "licenses", "server", "import", "backend"]
-# A workspace of its own: it downloads and links libwebrtc. See its README.
-exclude = ["crates/media"]
+# Workspaces of their own: the file log with its editors and Drive sync, which the
+# server uses, and the call engine, which downloads and links libwebrtc.
+exclude = ["files", "crates/media"]
 
 [workspace.package]
 version = "0.1.0"
@@ -15,6 +16,15 @@ gpui_platform = { version = "=0.3.0", features = ["wayland", "x11"] }
 
 [profile.dev]
 debug = 0
+
+# Password hashes are slow on purpose. Unoptimized, one sign-in in a test would
+# take seconds.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.scrypt]
+opt-level = 3
+[profile.dev.package.salsa20]
+opt-level = 3
 
 [workspace.dependencies.aulora-protocol]
 path = "crates/protocol"

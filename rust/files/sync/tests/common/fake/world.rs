@@ -4,6 +4,17 @@ use super::{
     Fake,
     state::{Entry, File, Grant, Rev, Write, Writer},
 };
+use aulora_drive_sync::{Account, Grantee, Role};
+
+/// `grant-mira`, and `grant-mira-2` after she connects again, are Mira's.
+pub(super) fn account_of(grant: &str) -> Account {
+    let name = grant.trim_start_matches("grant-");
+    let name = name.split('-').next().unwrap_or(name);
+    Account {
+        id: format!("account-{name}"),
+        address: format!("{name}@example.test"),
+    }
+}
 
 /// Milliseconds since 1970 as Drive writes them, from 2026 on. Good to 2099,
 /// where every fourth year is a leap year.
@@ -50,23 +61,35 @@ impl Fake {
             version: 10,
             trashed: false,
             can_modify: true,
+            can_share: true,
             google: false,
+            permissions: Vec::new(),
+            made_by: None,
             past: Vec::new(),
             stale_left: 0,
             stale_at: 0,
         };
         self.state().files.insert(id.into(), file);
         self.share(grant, id);
+        // On a shared drive the holder is a member like the others.
+        let role = match drive {
+            Some(_) => Role::Organizer,
+            None => Role::Owner,
+        };
+        let holder = account_of(grant).address;
+        self.allow(id, Grantee::User(holder), role);
         self.write(id, bytes, Writer::Other("owner".into()));
     }
 
     /// `drive.file`: a grant reaches only files picked or created with it.
     pub fn share(&self, grant: &str, file: &str) {
+        let account = account_of(grant);
         let mut state = self.state();
         let grant = state.grants.entry(grant.into()).or_insert_with(|| Grant {
             files: Default::default(),
             lost: Default::default(),
             revoked: false,
+            account,
         });
         grant.files.insert(file.into());
         grant.lost.remove(file);
@@ -75,6 +98,11 @@ impl Fake {
     /// Another user's content write. Returns the new revision's ID.
     pub fn edit(&self, file: &str, bytes: &[u8]) -> String {
         self.write(file, bytes, Writer::Other("writer-b".into()))
+    }
+
+    /// The same by somebody whose account Drive names.
+    pub fn edit_by(&self, file: &str, bytes: &[u8], account: &str) -> String {
+        self.write(file, bytes, Writer::Other(account.into()))
     }
 
     pub(super) fn write(&self, file: &str, bytes: &[u8], writer: Writer) -> String {
@@ -86,6 +114,9 @@ impl Fake {
         let hidden = state.chance(3) == 1;
         let listed_from = now + if hidden { state.listing_lag_ms } else { 0 };
         let ties = state.ties;
+        let unknown_left = state.chance(u64::from(state.unknown_reads) + 1) as u32;
+        let old_left = state.chance(u64::from(state.old_copies) + 1) as u32;
+        let purge_at = state.purge_at;
         let entry = state.files.get_mut(file).expect("a known file");
         // Drive's own clock never gives two writes of a file one time.
         let last = entry.revisions.last().and_then(|r| millis(&r.modified));
@@ -103,13 +134,19 @@ impl Fake {
             id: id.clone(),
             bytes: bytes.to_vec(),
             modified: rfc3339(modified),
+            made: rfc3339(modified),
             user: match &writer {
                 Writer::Aulora(_) => Some("holder".into()),
                 Writer::Other(name) => Some(name.clone()),
             },
             gone: false,
             listed_from,
+            pinned: false,
+            pin_shown_from: 0,
+            unknown_left,
+            old_left,
         });
+        entry.purge(purge_at);
         entry.version += 2;
         entry.past.push((id.clone(), entry.version));
         entry.lag(missed);
@@ -130,7 +167,8 @@ impl Fake {
         let id = self.edit(file, bytes);
         let mut state = self.state();
         let entry = state.files.get_mut(file).unwrap();
-        entry.revisions.last_mut().unwrap().modified = time.into();
+        let last = entry.revisions.last_mut().unwrap();
+        (last.modified, last.made) = (time.into(), time.into());
         id
     }
 
@@ -222,8 +260,13 @@ impl Fake {
     pub fn settle(&self) {
         let mut state = self.state();
         (state.changes_lag_ms, state.stale_reads) = (0, 0);
+        (state.pin_lag_ms, state.unknown_reads, state.old_copies) = (0, 0, 0);
         for file in state.files.values_mut() {
             file.stale_left = 0;
+            for revision in &mut file.revisions {
+                (revision.unknown_left, revision.old_left) = (0, 0);
+                revision.pin_shown_from = 0;
+            }
         }
     }
 

@@ -3,8 +3,7 @@
 
 use super::{
     Engine,
-    access::audience,
-    call::{Budget, point},
+    call::{Budget, Held, point},
     drain::Log,
     observe::{contradiction, take},
 };
@@ -17,9 +16,7 @@ use crate::{
     },
     store::{self, Counter, Entry, Obs, Source},
 };
-use aulora_files::{Actor, Attach, Create, Format, Member, ObjectStore, Receipt, Step};
-use md5::{Digest, Md5};
-use sha2::Sha256;
+use aulora_files::{Actor, Attach, Create, Format, Host, Member, ObjectStore, Receipt, Step};
 use sqlx::PgConnection;
 
 /// A file picked in Drive, and where it goes in Aulora.
@@ -33,33 +30,46 @@ pub struct Pick {
 }
 
 /// A stable read of a Drive file before it is linked.
-struct Original {
-    name: String,
-    head: Head,
-    listing: Vec<RevisionMeta>,
-    bytes: Vec<u8>,
+pub(crate) struct Original {
+    pub name: String,
+    pub head: Head,
+    pub listing: Vec<RevisionMeta>,
+    pub bytes: Vec<u8>,
     /// Every other answer, those of abandoned attempts first.
     seen: Vec<Obs>,
 }
 
 /// The link's rows, written with the first revision.
-struct NewLink<'a> {
-    id: &'a str,
-    pick: &'a Pick,
-    drive_id: Option<&'a str>,
-    original: &'a Original,
-    content: Content,
-    at: i64,
+pub(crate) struct NewLink<'a> {
+    pub host: &'a dyn Host,
+    pub id: &'a str,
+    pub pick: &'a Pick,
+    pub drive_id: Option<&'a str>,
+    /// For a conflicted copy: the link of its original.
+    pub copy_of: Option<&'a str>,
+    pub owner: &'a str,
+    pub original: &'a Original,
+    pub content: Content,
+    pub at: i64,
 }
 
 impl NewLink<'_> {
-    async fn insert(&self, db: &mut PgConnection, revision: i64) -> Result<(), Error> {
-        let audience = audience(db, &self.pick.file).await?;
+    pub(crate) async fn insert(&self, db: &mut PgConnection, revision: i64) -> Result<(), Error> {
+        // A disconnect takes the same row: it has this link, or this has the news.
+        let live = "SELECT NOT revoked FROM drive_grants WHERE id=$1 FOR SHARE";
+        let live: bool = sqlx::query_scalar(live)
+            .bind(&self.pick.grant)
+            .fetch_one(&mut *db)
+            .await?;
+        if !live {
+            return Err(Error::Invalid("the grant was disconnected"));
+        }
+        let audience = self.host.audience(db, &self.pick.file).await?;
         sqlx::query(
             "INSERT INTO drive_links(id,workspace,file_id,drive_file_id,grant_id,drive_id,
              audience,pair_revision,pair_drive_revision,pair_md5,pair_size,pair_sha,pulled_at,
-             pair_version) SELECT $1,f.workspace,f.id,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13
-             FROM files f WHERE f.id=$2",
+             pair_version,copy_of,owner) SELECT $1,f.workspace,f.id,$3,$4,$5,$6,$7,$8,$9,$10,$11,
+             $12,$13,$14,$15 FROM files f WHERE f.id=$2",
         )
         .bind(self.id)
         .bind(&self.pick.file)
@@ -74,6 +84,8 @@ impl NewLink<'_> {
         .bind(&self.content.sha)
         .bind(self.at)
         .bind(self.original.head.version)
+        .bind(self.copy_of)
+        .bind(self.owner)
         .execute(&mut *db)
         .await?;
         self.observe(db, revision).await
@@ -122,6 +134,7 @@ impl NewLink<'_> {
         take(db, entry, &[Obs::head(head)]).await?;
         store::set_imported(db, self.id, drive_file, &head.revision, revision, None).await?;
         store::account(db, self.id, self.at).await?;
+        store::note_history(db, self.id, listing, self.at).await?;
         sqlx::query("UPDATE drive_revisions SET checked=true WHERE link_id=$1")
             .bind(self.id)
             .execute(&mut *db)
@@ -151,34 +164,52 @@ fn format_of(name: &str) -> Result<Format, Error> {
     extension
         .as_deref()
         .and_then(Format::parse)
+        .filter(|format| format.document().is_some())
         .ok_or(Error::Invalid("only Office files and PDFs can be linked"))
 }
 
 impl<D: Drive, S: ObjectStore> Engine<D, S> {
-    /// Register a grant by its opaque reference.
+    /// Register a grant by its opaque reference. Drive itself says whose it is, and
+    /// an account that another member has connected is theirs.
     pub async fn add_grant(&self, actor: &Actor, reference: &str) -> Result<String, Error> {
-        actor.verify(&self.pool).await?;
+        self.files.verify(actor).await?;
+        let account = self.account_of(reference).await?;
         let id = self.id();
-        let added = sqlx::query(
-            "INSERT INTO drive_grants(id,workspace,member,reference)
-             SELECT $1,workspace,name,$3 FROM members WHERE name=$2 AND revoked_at IS NULL",
+        let mut db = self.begin().await?;
+        let workspace = self.files.host().live(&mut db, actor, true).await?;
+        let mine = sqlx::query_scalar::<_, String>(
+            "INSERT INTO drive_accounts AS a VALUES ($1,$2,$3) ON CONFLICT (account)
+             DO UPDATE SET at=a.at RETURNING member",
+        )
+        .bind(&account.id)
+        .bind(&actor.member)
+        .bind(self.now())
+        .fetch_one(&mut *db)
+        .await?;
+        if mine != actor.member {
+            db.rollback().await?;
+            return Err(Error::Invalid("another member uses this Drive account"));
+        }
+        sqlx::query(
+            "INSERT INTO drive_grants(id,workspace,member,reference,account,address)
+             VALUES ($1,$6,$2,$3,$4,$5)",
         )
         .bind(&id)
         .bind(&actor.member)
         .bind(reference)
-        .execute(&self.pool)
+        .bind(&account.id)
+        .bind(&account.address)
+        .bind(workspace)
+        .execute(&mut *db)
         .await?;
-        if added.rows_affected() == 1 {
-            Ok(id)
-        } else {
-            Err(Error::Invalid("unknown member"))
-        }
+        self.commit(db, "add the grant").await?;
+        Ok(id)
     }
 
     /// Link a picked file: import the verified original as revision one, or
     /// join the authority that already links this pair.
     pub async fn pick(&self, actor: &Actor, pick: Pick) -> Result<String, Error> {
-        actor.verify(&self.pool).await?;
+        self.files.verify(actor).await?;
         let reference = sqlx::query_scalar::<_, String>(
             "SELECT reference FROM drive_grants WHERE id=$1 AND member=$2 AND NOT revoked",
         )
@@ -200,15 +231,17 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         pick: &Pick,
         reference: &str,
     ) -> Result<Option<String>, Error> {
+        let mut db = self.pool.acquire().await?;
+        let workspace = self.files.host().live(&mut db, actor, false).await?;
         let found = sqlx::query_scalar::<_, String>(
-            "SELECT l.id FROM drive_links l JOIN members m ON m.workspace=l.workspace
-             WHERE m.name=$1 AND l.file_id=$2 AND l.drive_file_id=$3",
+            "SELECT id FROM drive_links WHERE workspace=$1 AND file_id=$2 AND drive_file_id=$3",
         )
-        .bind(&actor.member)
+        .bind(workspace)
         .bind(&pick.file)
         .bind(&pick.drive_file)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *db)
         .await?;
+        drop(db);
         let Some(link) = found else { return Ok(None) };
         // Only who may read the file learns of its link, with their own access
         // to the Drive file.
@@ -244,14 +277,17 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let format = format_of(&original.name)?;
         let id = self.id();
         let content = Content {
-            sha: Sha256::digest(&original.bytes).to_vec(),
+            sha: self.files.digests().content(&original.bytes),
             md5: original.head.md5.clone(),
             size: original.head.size,
         };
         let new = NewLink {
+            host: self.files.host(),
             id: &id,
             pick,
             drive_id: drive_id.as_deref(),
+            copy_of: None,
+            owner: &actor.member,
             original: &original,
             content,
             at: self.now(),
@@ -273,7 +309,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
 
     /// Read the file to link: a log token first, then a head, its bytes and
     /// its history, then the same head again.
-    async fn original(
+    pub(crate) async fn original(
         &self,
         pick: &Pick,
         reference: &str,
@@ -314,7 +350,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             let request = self.drive.head(&call, &pick.drive_file, shared);
             let head = self.once(point!("head"), request).await?;
             let same = head.revision == before.revision && head.md5 == before.md5;
-            if same && md5_hex(&bytes) == head.md5 && bytes.len() as u64 == head.size {
+            if same && self.drive.of(&bytes) == head.md5 && bytes.len() as u64 == head.size {
                 let original = Original {
                     name: meta.name,
                     head,
@@ -371,7 +407,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             job: 0,
             counter: Counter::Probe,
             deadline: 0,
-            claim: None,
+            claim: Held::Nothing,
         };
         let token = self.start_token(&log, budget).await?;
         sqlx::query("INSERT INTO drive_cursors VALUES ($1,$2,$3) ON CONFLICT DO NOTHING")
@@ -382,11 +418,4 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             .await?;
         Ok(())
     }
-}
-
-pub(crate) fn md5_hex(bytes: &[u8]) -> String {
-    Md5::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
 }

@@ -1,0 +1,104 @@
+# PDF pages: text, ink, comments and annotated copies
+
+`aulora-pdf` reads the pages of a PDF and adds to them. [Highlights](../README.md#pdf-highlights)
+came first, and what is said there of incremental updates, refusals and limits
+holds for everything here: the output is the file given, byte for byte, and an
+update after it. A signed file is never changed.
+
+```rust
+let document = Document::open(&bytes, Limits::default())?;
+document.pages();            // size, crop, rotation and unit of each page
+let text = document.text(0)?;       // characters, and where each stands
+document.annotations(0)?;           // what is on the page already
+let quads = text.quads(12..40);     // a selection, ready to highlight
+
+let mut session = Session::new(document);
+session.add(group, Mark::Highlight(..))?;   // or Mark::Ink, Mark::Comment
+session.undo();
+let saved = session.save()?;                 // one update, however many marks
+let copy = session.export(Flatten::default(), Limits::default())?;
+```
+
+Pages, text, annotations and marks serialize with `serde`, so a client on the
+other side of a process or a network can use them.
+
+`blank()` gives a new PDF of one empty A4 page.
+
+## Undo
+
+Marks that aren't saved are a list in the `Session`. Each edit names an undo
+group, a number the caller picks; edits made one after another in the same group
+go together. Undoing everything gives back the file as it was opened. A mark
+that was saved is part of the file, and can't be removed yet.
+
+## Marks
+
+| Mark | Written as |
+| --- | --- |
+| Highlight | `/Highlight`, multiplied onto the page |
+| Ink | `/Ink`: each stroke's points as given, round ends, one point a dot |
+| Comment | `/Text`: a small note, upright on a turned page, and its text |
+
+Every one has an appearance of its own, so readers needn't draw it their way.
+
+## Text
+
+`PageText` holds the page's text and a `Glyph` for each character drawn, with a
+quadrilateral from the start of its advance to the end. Blanks and line breaks
+that no glyph stands for are put in where a gap shows one. The order is the
+order the page draws in, which is not always the order it reads in.
+
+It knows the simple fonts and their encodings, `/ToUnicode` maps, composite fonts
+with `Identity-H` or a Unicode encoding, forms, and the widths of the standard
+fonts. It doesn't open font programs. **What it can't tell it says:** the
+character reads U+FFFD and `complete` is false. Text in a picture, as in a scan
+without a text layer, isn't there to be read.
+
+## Annotated copies
+
+`flatten` draws annotations into the pages with their own appearances, and takes
+them off the list. Links, form fields, hidden annotations, any without an
+appearance, and comments stay annotations; `Flatten::comments` draws comments
+too, after which their text can't be opened. The result counts what was drawn
+and kept.
+
+**It is an update like any other, so the original can still be got out of the
+copy.** It is not redaction.
+
+A page is refused if its content restores more graphics states than it saved, or
+can't be read, because what is added after it would then be drawn elsewhere.
+
+## Encrypted and damaged files
+
+Both are refused when the file is opened, with the reason: `the file is
+encrypted` and the like. An encrypted file would have to be decrypted to be
+added to, and one without a sound cross-reference written anew, which would
+change a file rather than add to it. [The backlog](../../BACKLOG.md#pdf-highlights-m0d)
+keeps both. A client can still show such a file with PDFium.
+
+## Limits
+
+Beside those of the highlights: 1,000,000 points of ink in a call, 1,000,000
+glyphs and 10,000,000 steps on a page, forms 16 deep. Work is bounded by these
+counts; no clock is read.
+
+## Checks
+
+As for [highlights](../README.md#pdf-checks), and in the same run:
+
+- `text.py` compares every character with PDFium's, in order, and that PDFium's
+  box for it is centred within the glyph's.
+- `pdfium.py` and qpdf read ink and comments back, and every pixel away from
+  them is as it was.
+- `flat.py` renders each page of a flattened copy and of the file it was made
+  from: they may differ in one pixel in five thousand. qpdf finds only the pages
+  drawn on written anew.
+- `selftest.py` plants faults that each of these must report.
+
+`../fuzz.sh pdf 60` fuzzes whole files and content streams.
+
+## Not covered
+
+Acrobat, Preview and browser viewers, and printing, still need someone to look.
+Removing or changing an annotation that is in the file, filling in forms,
+vertical text, right-to-left order, and text that only a font program explains.

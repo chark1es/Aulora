@@ -5,7 +5,7 @@ use super::{
     Effect, Fake, Kind, Lie, Sender,
     state::{Pending, Session, Writer, md5_hex},
 };
-use aulora_sync::{Call, Chunk, CompletedFile, DriveError, Reply, SessionUri, UploadReply};
+use aulora_drive_sync::{Call, Chunk, CompletedFile, DriveError, Reply, SessionUri, UploadReply};
 
 /// Fact O: a week without use.
 const TTL: i64 = 7 * 24 * 60 * 60_000;
@@ -27,6 +27,7 @@ impl Fake {
         let session = Session {
             uri: uri.clone(),
             file: file.into(),
+            creates: None,
             grant: call.grant.clone(),
             total,
             data: Vec::new(),
@@ -111,7 +112,14 @@ impl Fake {
 
     fn commit_session(&self, uri: &str) {
         let session = self.state().sessions[uri].clone();
-        let writer = Writer::Aulora(session.tag.clone().unwrap_or_default());
+        if let Some(name) = &session.creates {
+            self.create_from(&session, name);
+        }
+        let writer = match &session.creates {
+            // No push: what a copy is made with.
+            Some(_) => Writer::Other("holder".into()),
+            None => Writer::Aulora(session.tag.clone().unwrap_or_default()),
+        };
         let revision = self.write(&session.file, &session.data, writer);
         let mut state = self.state();
         let version = state.files[&session.file].version;
@@ -239,7 +247,14 @@ impl Fake {
         sender: Sender,
     ) -> Reply<UploadReply> {
         let end = chunk.offset + chunk.bytes.len() as u64;
-        let kind = if end == chunk.total {
+        let creates = self
+            .state()
+            .sessions
+            .get(&uri.0)
+            .is_some_and(|s| s.creates.is_some());
+        let kind = if creates {
+            Kind::Create
+        } else if end == chunk.total {
             Kind::Final
         } else {
             Kind::Chunk

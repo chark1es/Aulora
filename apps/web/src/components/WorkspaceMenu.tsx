@@ -15,6 +15,8 @@ import {
 import { useProfiles } from "../providers/ProfileProvider";
 import { ThemeToggle } from "./ThemeToggle";
 
+const RecoveryDialog = lazy(() => import("./RecoveryDialog"));
+
 const WorkspaceUnreadObserver = lazy(() =>
   import("../lib/WorkspaceUnreadObserver").then((module) => ({
     default: module.WorkspaceUnreadObserver,
@@ -68,6 +70,7 @@ export function WorkspaceMenu({ onlineCount, variant = "header", align }: Worksp
   );
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
+  const [recovering, setRecovering] = useState(false);
   const ref = useRef<HTMLDivElement | null>(null);
 
   useWorkspaceMenuDismiss(open, ref, setOpen);
@@ -113,7 +116,20 @@ export function WorkspaceMenu({ onlineCount, variant = "header", align }: Worksp
           unreadByProfile={unreadByProfile}
           onPick={pick}
           onAddWorkspace={addWorkspace}
+          onRecover={() => {
+            setOpen(false);
+            setRecovering(true);
+          }}
         />
+      )}
+      {recovering && (
+        <Suspense fallback={null}>
+          <RecoveryDialog
+            onClose={() => {
+              setRecovering(false);
+            }}
+          />
+        </Suspense>
       )}
     </div>
   );
@@ -205,6 +221,7 @@ function WorkspaceMenuPanel({
   unreadByProfile,
   onPick,
   onAddWorkspace,
+  onRecover,
 }: {
   readonly profiles: readonly ServerProfile[];
   readonly activeProfile: Maybe<ServerProfile>;
@@ -213,6 +230,7 @@ function WorkspaceMenuPanel({
   readonly unreadByProfile: ReadonlyMap<string, number>;
   readonly onPick: (profileId: string) => void;
   readonly onAddWorkspace: () => void;
+  readonly onRecover: () => void;
 }) {
   return (
     <div
@@ -235,6 +253,7 @@ function WorkspaceMenuPanel({
       ))}
       <div className="my-1 h-px bg-border" />
       <WorkspaceAddButton onAddWorkspace={onAddWorkspace} />
+      <WorkspaceRecoverButton onRecover={onRecover} />
       <div className="my-1 h-px bg-border" />
       <WorkspaceAppearanceRow />
     </div>
@@ -296,6 +315,22 @@ function WorkspaceAddButton({ onAddWorkspace }: { readonly onAddWorkspace: () =>
         <Icon name="plus" size={14} />
       </span>
       Add a workspace
+    </button>
+  );
+}
+
+function WorkspaceRecoverButton({ onRecover }: { readonly onRecover: () => void }) {
+  return (
+    <button
+      type="button"
+      role="menuitem"
+      onClick={onRecover}
+      className="flex w-full items-center gap-2.5 rounded-[7px] px-2 py-1.5 text-left text-[13px] text-text transition hover:bg-surface-3"
+    >
+      <span className="flex h-[26px] w-[26px] items-center justify-center text-text-muted">
+        <Icon name="download" size={14} />
+      </span>
+      Export unsent messages
     </button>
   );
 }

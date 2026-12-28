@@ -1,8 +1,7 @@
 //! Commands, and the stage that holds their bytes until they are published.
 
-use crate::{Actor, Error, Files, Format, ObjectStore, tx, upload::authorize};
+use crate::{Actor, Error, Files, Format, ObjectStore, tx};
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Member {
@@ -82,12 +81,33 @@ pub struct Import {
     pub base: i64,
 }
 
+/// An older revision of a linked Drive file, recovered beside the log's head.
+/// Like an import it is identified by the remote revision. Unlike one it never
+/// moves the head: it always waits on a branch for a person.
+#[derive(Clone, Debug, Serialize)]
+pub struct Capture {
+    pub file: String,
+    /// `capture:` then lower-case letters and digits.
+    pub save: String,
+    pub link: String,
+    pub drive_file: String,
+    pub remote_revision: String,
+    /// The push whose captures belong together. No other push's are extended.
+    pub branch: String,
+    /// Where the branch forks: what that push was made over.
+    pub base: i64,
+    /// The capture of the same branch that this one is proven to follow. Without
+    /// one it forks at the base, beside whatever else does.
+    pub after: Option<i64>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub enum Command {
     Create(Create),
     Save(Save),
     Resolve(Resolve),
     Import(Import),
+    Capture(Capture),
 }
 
 /// An object committed to the database before its upload.
@@ -127,12 +147,13 @@ fn save_id(text: &str) -> Result<(), Error> {
     }
 }
 
-fn import_id(text: &str) -> Result<(), Error> {
+/// A background job's ID, which no caller's save ID can be.
+fn job_id(text: &str, prefix: &str) -> Result<(), Error> {
     let plain = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
-    match text.strip_prefix("sync:") {
-        Some(rest) if (1..=59).contains(&rest.len()) && rest.bytes().all(plain) => Ok(()),
+    match text.strip_prefix(prefix) {
+        Some(rest) if (1..=55).contains(&rest.len()) && rest.bytes().all(plain) => Ok(()),
         _ => Err(Error::Invalid(
-            "import IDs are sync: and lower-case letters or digits",
+            "import and capture IDs are their prefix and lower-case letters or digits",
         )),
     }
 }
@@ -152,6 +173,7 @@ impl Command {
             Self::Save(c) => &c.file,
             Self::Resolve(c) => &c.file,
             Self::Import(c) => &c.file,
+            Self::Capture(c) => &c.file,
         }
     }
 
@@ -161,6 +183,7 @@ impl Command {
             Self::Save(c) => &c.save,
             Self::Resolve(c) => &c.save,
             Self::Import(c) => &c.save,
+            Self::Capture(c) => &c.save,
         }
     }
 
@@ -169,8 +192,8 @@ impl Command {
             Self::Create(c) => c.epoch,
             Self::Save(c) => c.epoch,
             Self::Resolve(c) => c.epoch,
-            // Only a background job imports, and it has no session.
-            Self::Import(_) => 0,
+            // Only a background job imports or captures, and it has no session.
+            Self::Import(_) | Self::Capture(_) => 0,
         }
     }
 
@@ -187,7 +210,7 @@ impl Command {
     /// Whether the caller brings the bytes. A fork copies stored ones.
     pub(crate) fn carries_bytes(&self) -> bool {
         match self {
-            Self::Create(_) | Self::Save(_) | Self::Import(_) => true,
+            Self::Create(_) | Self::Save(_) | Self::Import(_) | Self::Capture(_) => true,
             Self::Resolve(r) => matches!(r.choice, Choice::Merged),
         }
     }
@@ -195,7 +218,8 @@ impl Command {
     pub(crate) fn validate(&self) -> Result<(), Error> {
         file_id(self.file())?;
         match self {
-            Self::Import(_) => import_id(self.save())?,
+            Self::Import(_) => job_id(self.save(), "sync:")?,
+            Self::Capture(_) => job_id(self.save(), "capture:")?,
             _ => save_id(self.save())?,
         }
         if let Self::Create(c) = self {
@@ -230,7 +254,7 @@ impl<S: ObjectStore> Files<S> {
                 .fork()
                 .map_or(command.file(), |f| &f.file)
                 .to_owned(),
-            digest: Sha256::digest(bytes).to_vec(),
+            digest: self.digests.content(bytes),
             length: bytes.len() as i64,
         };
         tx::retry(|| self.insert_stage(actor, command, &staged)).await?;
@@ -242,8 +266,16 @@ impl<S: ObjectStore> Files<S> {
         let mut db = tx::serializable(&self.pool).await?;
         tx::gate(&mut db).await?;
         let format = match command {
-            Command::Create(c) => actor.live(&mut db, true).await.map(|_| c.format)?,
-            _ => actor.editor(&mut db, command.file(), true).await?.format,
+            Command::Create(c) => self
+                .host
+                .live(&mut db, actor, true)
+                .await
+                .map(|_| c.format)?,
+            _ => {
+                self.editor(&mut db, actor, command.file(), true)
+                    .await?
+                    .format
+            }
         };
         db.commit().await?;
         Ok(format)
@@ -262,9 +294,10 @@ impl<S: ObjectStore> Files<S> {
             Command::Create(_) => None,
             _ => Some(command.file()),
         };
-        authorize(&mut db, actor, needs).await?;
+        self.authorize(&mut db, actor, needs).await?;
+        self.host.reserve(&mut db, staged.length).await?;
         sqlx::query(
-            "INSERT INTO objects(key,file_id,member,save_id,access_file,payload,digest,length,
+            "INSERT INTO file_objects(key,file_id,member,save_id,access_file,payload,digest,length,
              state,lease_until) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'staged',$9)",
         )
         .bind(&staged.key)
@@ -272,7 +305,7 @@ impl<S: ObjectStore> Files<S> {
         .bind(&actor.member)
         .bind(command.save())
         .bind(needs)
-        .bind(command.payload(actor, command.content(Some(staged))))
+        .bind(command.payload(&self.digests, actor, command.content(Some(staged))))
         .bind(&staged.digest)
         .bind(staged.length)
         .bind(self.clock.now_ms() + self.policy.lease_ms)
@@ -290,7 +323,5 @@ async fn check(format: Format, bytes: &[u8]) -> Result<(), Error> {
     tokio::task::spawn_blocking(move || format.check(&owned))
         .await
         .map_err(|_| Error::Invalid("content could not be checked"))?
-        // The main part's name is for the editors, which come later.
-        .map(drop)
         .map_err(Error::Invalid)
 }

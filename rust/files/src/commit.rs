@@ -1,9 +1,9 @@
-//! The one guarded commit. Lock order: receipt, gate, sessions, members,
-//! files, grants, file heads by ID, objects by key, streams by ID.
+//! The one guarded commit. Lock order: receipt, gate, the host's policy rows,
+//! files, file heads by ID, objects by key, streams by ID.
 
 use crate::{
-    Actor, Attach, Command, Create, Error, Files, Holder, Import, ObjectStore, Receipt, Save,
-    Staged,
+    Actor, Attach, Capture, Command, Create, Error, Files, Holder, Import, ObjectStore, Receipt,
+    Save, Staged,
     payload::Content,
     receipt::{claim, record},
     tx,
@@ -82,6 +82,20 @@ impl<S: ObjectStore> Files<S> {
         attach: &dyn Attach,
     ) -> Result<Receipt, Error> {
         let command = Command::Import(command);
+        self.submit_with(&holder.0, &command, Some(bytes), Some(attach))
+            .await
+    }
+
+    /// Append an older remote revision on its push's branch, and leave the head
+    /// where it is.
+    pub async fn capture(
+        &self,
+        holder: &Holder,
+        command: Capture,
+        bytes: &[u8],
+        attach: &dyn Attach,
+    ) -> Result<Receipt, Error> {
+        let command = Command::Capture(command);
         self.submit_with(&holder.0, &command, Some(bytes), Some(attach))
             .await
     }
@@ -192,7 +206,7 @@ impl<S: ObjectStore> Files<S> {
         let publication = Publication {
             actor,
             command,
-            payload: command.payload(actor, command.content(staged)),
+            payload: command.payload(&self.digests, actor, command.content(staged)),
             staged,
             attach,
         };
@@ -214,7 +228,7 @@ impl<S: ObjectStore> Files<S> {
         let access = self
             .policy_rows(&mut db, actor, command, found.done.is_none())
             .await?;
-        if !command.is_payload(&found.payload, actor, publication.content()) {
+        if !command.is_payload(&self.digests, &found.payload, actor, publication.content()) {
             return Err(Error::Reused);
         }
         if let Some(done) = found.done {
@@ -280,8 +294,8 @@ impl<S: ObjectStore> Files<S> {
             return Ok(None);
         };
         // Authorize first, so that a refused actor learns nothing.
-        actor.editor(&mut db, command.file(), false).await?;
-        if !command.is_payload(&found.payload, actor, publication.content()) {
+        self.editor(&mut db, actor, command.file(), false).await?;
+        if !command.is_payload(&self.digests, &found.payload, actor, publication.content()) {
             return Err(Error::Reused);
         }
         Ok(Some(done))

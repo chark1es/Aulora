@@ -47,7 +47,7 @@ fn sub(shell: &Shell, tab: Tab, index: usize, text: &'static str) -> Control {
         .aria_label(text)
         .aria_level(2)
         .text_size(fs(FontSize::Sub))
-        .line_height(px(28.))
+        .line_height(d(28.))
         .mt_6()
         .mb_3()
         .children(shell.views.papers[&tab].tracker(index))
@@ -273,7 +273,7 @@ fn introduction(shell: &Shell, tab: Tab, cx: &Context<Shell>) -> Div {
     let paragraph = StyledText::new(text).with_highlights(layered(&marks, &found));
     div()
         .relative()
-        .line_height(px(21.))
+        .line_height(d(21.))
         .child(paragraph)
         .children(shell.views.papers[&tab].tracker(INTRODUCTION_AT))
         .child(
@@ -318,7 +318,7 @@ fn document_title(shell: &Shell, tab: Tab) -> Control {
         .aria_level(1)
         .mt_4()
         .text_size(fs(FontSize::Title))
-        .line_height(px(44.))
+        .line_height(d(44.))
         .children(shell.views.papers[&tab].tracker(TITLE_AT))
 }
 impl Shell {
@@ -347,7 +347,7 @@ impl Shell {
             .px_8()
             .pt_7()
             .pb_12()
-            .child(art("valley").w_full().h(px(115.)).rounded(s(1)))
+            .child(art("valley").w_full().h(d(115.)).rounded(s(1)))
             .child(thread::fold(colors, colors.backdrop, 4))
             .child(document_title(self, tab))
             .child(byline(self, tab))

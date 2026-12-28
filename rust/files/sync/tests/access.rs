@@ -2,8 +2,8 @@
 
 mod common;
 
+use aulora_drive_sync::{LinkState, Pick};
 use aulora_files::revoke_grant;
-use aulora_sync::{LinkState, Pick};
 use common::*;
 
 const U: &str = "synthetic-U";
@@ -37,7 +37,8 @@ both!(a_disconnected_grant_stops_the_link, |shared| {
     assert_eq!(world.fake.calls(Kind::StartUpload), 0);
 });
 
-both!(a_holder_who_may_no_longer_edit_stops_the_link, |shared| {
+/// Somebody else saves, and by then the holder may no longer edit the file.
+async fn without_the_holder(shared: bool, change: &[&str]) {
     let world = World::new(shared).await;
     let theo = world.base.actor("theo").await;
     let head = world.base.files.head(&theo, &world.file).await.unwrap();
@@ -48,9 +49,9 @@ both!(a_holder_who_may_no_longer_edit_stops_the_link, |shared| {
         base: head.id,
     };
     world.base.files.save(&theo, save, &pdf(U)).await.unwrap();
-    revoke_grant(&world.base.pool, &world.file, "mira")
-        .await
-        .unwrap();
+    for sql in change {
+        sqlx::query(sql).execute(&world.base.pool).await.unwrap();
+    }
     world.run().await;
     let reason: String = world
         .texts("SELECT reason FROM drive_halts WHERE link_id=$1")
@@ -58,6 +59,19 @@ both!(a_holder_who_may_no_longer_edit_stops_the_link, |shared| {
         .remove(0);
     assert!(reason.contains("no longer edit"), "{reason}");
     assert_eq!(world.fake.calls(Kind::StartUpload), 0);
+}
+
+both!(a_holder_who_may_no_longer_edit_stops_the_link, |shared| {
+    let change = "UPDATE file_grants SET revoked_at=now() WHERE member='mira'";
+    without_the_holder(shared, &[change]).await;
+});
+
+both!(a_holder_who_moved_away_stops_the_link, |shared| {
+    let change = [
+        "INSERT INTO workspaces VALUES ('elsewhere')",
+        "UPDATE members SET workspace='elsewhere' WHERE name='mira'",
+    ];
+    without_the_holder(shared, &change).await;
 });
 
 both!(a_changed_audience_waits_for_review, |shared| {
@@ -233,7 +247,9 @@ async fn read_by_vera(world: &World) {
 both!(an_approved_audience_does_not_lift_another_block, |shared| {
     let world = World::single(shared).await;
     world.edit_when(Kind::Final, Side::Before, "synthetic-B");
-    world.push(U).await;
+    world.save(&pdf(U)).await;
+    world.engine.schedule().await.unwrap();
+    world.engine.run_next("worker-a").await.unwrap();
     let why = world.status().await.reasons;
     assert_eq!(world.status().await.state, LinkState::Blocked, "{why:?}");
     read_by_vera(&world).await;

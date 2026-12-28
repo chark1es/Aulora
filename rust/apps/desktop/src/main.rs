@@ -1,13 +1,46 @@
+mod desktop;
+mod instance;
+mod motion;
+mod tray;
 mod window;
 
-use aulora_preferences::{MAX_WINDOWS, SavedWindow, ThemeFile, WindowFile, diagnostic_run};
-use aulora_ui_gpui::{MoveToWindow, Shell, ThemeChosen, init};
+use aulora_preferences::{
+    MAX_WINDOWS, SavedWindow, ThemeFile, WindowFile, diagnostic_run, is_link, run_dir,
+};
+use aulora_ui_gpui::{
+    MoveToWindow, Shell, ThemeChosen,
+    diagnostics::{self, Level, record},
+    init,
+};
+use desktop::Desktop;
 use gpui::{
     AnyWindowHandle, App, Entity, Pixels, QuitMode, Size, WindowBounds, WindowDecorations,
     WindowOptions, px, size,
 };
 use std::{cell::Cell, rc::Rc};
 use window::Windows;
+
+const DEFAULT_SIZE: Size<Pixels> = size(px(1440.), px(900.));
+
+/// What reaches the app from outside its windows, from any thread.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// Started again, so come to the front.
+    Show,
+    /// A link, as it came. It can hold anything.
+    Open(String),
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    TrayPresent(bool),
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    Tray(tray::Choice),
+    ReducedMotion(bool),
+}
+
+/// Errors go to the terminal and to the Diagnostics screen.
+fn report(area: &'static str, message: String) {
+    eprintln!("{message}");
+    record(Level::Error, area, message);
+}
 
 fn remember_theme(
     file: Option<ThemeFile>,
@@ -19,7 +52,10 @@ fn remember_theme(
         && windows.views().is_empty()
     {
         let theme = file.load().unwrap_or_else(|error| {
-            eprintln!("Could not read the saved theme, using dark: {error}");
+            report(
+                "theme",
+                format!("Could not read the saved theme, using dark: {error}"),
+            );
             Default::default()
         });
         shell.update(cx, |shell, cx| shell.restore_theme(theme, cx));
@@ -33,7 +69,7 @@ fn remember_theme(
         if let Some(file) = &file
             && let Err(error) = file.save(chosen.0)
         {
-            eprintln!("Could not save the theme: {error}");
+            report("theme", format!("Could not save the theme: {error}"));
         }
     })
     .detach();
@@ -46,13 +82,14 @@ struct Moving {
 }
 
 fn open(
-    windows: Rc<Windows<Shell>>,
+    desktop: Rc<Desktop>,
     saved: Option<SavedWindow>,
     remaining: &[SavedWindow],
     default: Size<Pixels>,
     moving: Option<Moving>,
     cx: &mut App,
 ) {
+    let windows = desktop.windows.clone();
     let opening = windows.start_opening(saved.as_ref(), remaining, default, cx);
     let place = opening.place;
     let layout = moving
@@ -63,7 +100,7 @@ fn open(
     // while the platform is still creating the destination window.
     let source = moving.as_ref().map(|m| m.source.clone());
     let request = moving.as_ref().map(|m| m.request.clone());
-    let group = windows.clone();
+    let group = desktop.clone();
     let accepted = Rc::new(Cell::new(false));
     let ready = accepted.clone();
     let opened = cx.open_window(
@@ -71,7 +108,12 @@ fn open(
             window_bounds: Some(WindowBounds::Windowed(opening.bounds)),
             display_id: opening.display,
             window_min_size: Some(window::MIN_SIZE),
-            titlebar: None,
+            titlebar: system_buttons().then(|| gpui::TitlebarOptions {
+                title: None,
+                appears_transparent: true,
+                // Centred in the 48 px title bar.
+                traffic_light_position: Some(gpui::point(px(18.), px(17.))),
+            }),
             app_owns_titlebar_drag: true,
             window_decorations: Some(WindowDecorations::Client),
             ..Default::default()
@@ -79,27 +121,34 @@ fn open(
         move |window, cx| {
             let shell = Shell::open(window, cx);
             if !diagnostic_run() {
-                remember_theme(ThemeFile::for_this_run(), &shell, group.clone(), cx);
-                let peer = source.or_else(|| group.views().into_iter().next());
+                remember_theme(ThemeFile::for_this_run(), &shell, group.windows.clone(), cx);
+                let peer = source.or_else(|| group.peer());
                 shell.update(cx, |s, cx| s.join_desktop(peer.as_ref(), cx));
             }
             if let Some(layout) = layout
                 && !shell.update(cx, |s, cx| s.restore_layout(&layout, window, cx))
             {
-                eprintln!("Could not use the saved layout, using the default");
+                report(
+                    "windows",
+                    "Could not use the saved layout, using the default".into(),
+                );
             } else {
                 if let Some(request) = request {
                     shell.update(cx, |s, cx| s.receive_move(&request, cx));
                 }
                 ready.set(true);
             }
-            group.remember(&shell, window, cx);
+            if system_buttons() {
+                shell.update(cx, |s, cx| s.use_system_buttons(cx));
+            }
+            group.windows.remember(&shell, window, cx);
+            group.attach(&shell, window, cx);
             window
                 .subscribe(
                     &shell,
                     cx,
                     move |shell, request: &MoveToWindow, window, cx| {
-                        if group.count() >= MAX_WINDOWS {
+                        if group.windows.count() >= MAX_WINDOWS {
                             shell.update(cx, |s, cx| s.finish_move(request, false, window, cx));
                             return;
                         }
@@ -124,7 +173,7 @@ fn open(
     cx.spawn(async move |cx| {
         let result = opened.await;
         if let Err(error) = &result {
-            eprintln!("Could not open a window: {error}");
+            report("windows", format!("Could not open a window: {error}"));
         }
         if cx.update(|cx| windows.finish_opening(place, cx)) {
             return;
@@ -140,45 +189,115 @@ fn open(
                 let _ = handle.update(cx, |_, w, _| w.activate_window());
             }
         }
+        cx.update(|cx| desktop.opened(cx));
     })
     .detach();
+}
+
+/// macOS draws its own window buttons over the title bar. Diagnostic runs keep
+/// the layout that the recorded pointer positions were made with.
+fn system_buttons() -> bool {
+    cfg!(target_os = "macos") && !diagnostic_run()
+}
+
+/// Leaves a report of a crash where the next start finds it.
+fn keep_crashes() {
+    let Some(file) = run_dir().map(|dir| dir.join("crash")) else {
+        return;
+    };
+    if let Ok(crash) = std::fs::read_to_string(&file) {
+        // Its last line is the panic itself.
+        let last = crash.lines().last().unwrap_or_default();
+        record(Level::Error, "last run", last);
+        let _ = std::fs::remove_file(&file);
+    }
+    let before = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        // The payload can quote private text, so keep only the place.
+        let place = panic
+            .location()
+            .map(|it| format!("{}:{}", it.file(), it.line()));
+        record(
+            Level::Error,
+            "crash",
+            format!("panicked at {}", place.unwrap_or_default()),
+        );
+        let _ = std::fs::write(&file, diagnostics::crash_report());
+        before(panic);
+    }));
 }
 
 fn main() {
     if aulora_ui_gpui::report_build_info(cfg!(debug_assertions)) {
         return;
     }
-    gpui_platform::application().run(|cx: &mut App| {
+    let (events, received) = async_channel::unbounded();
+    // Read only links, which `Event::Open` treats as untrusted.
+    // nosemgrep: rust.lang.security.args.args
+    let link = std::env::args().skip(1).find(|it| is_link(it.as_ref()));
+    // Held until the app ends.
+    let mut _instance = None;
+    if !cfg!(target_os = "macos")
+        && let Some(dir) = run_dir()
+    {
+        match instance::start(&dir, link.as_deref(), events.clone()) {
+            Ok(instance::Start::HandedOver) => return,
+            Ok(first) => _instance = Some(first),
+            // Better a second app than none.
+            Err(error) => report(
+                "instance",
+                format!("Could not reach the running app: {error}"),
+            ),
+        }
+    }
+    keep_crashes();
+    if let Some(link) = link {
+        let _ = events.try_send(Event::Open(link));
+    }
+    let application = gpui_platform::application();
+    let sent = events.clone();
+    application.on_open_urls(move |urls| {
+        for url in urls {
+            let _ = sent.try_send(Event::Open(url));
+        }
+    });
+    let sent = events.clone();
+    application.on_reopen(move |_| {
+        let _ = sent.try_send(Event::Show);
+    });
+    application.run(move |cx: &mut App| {
         init(cx);
         // By default GPUI quits outside macOS once no window is open, even if
         // one is still opening. `Windows` waits for it instead.
         cx.set_quit_mode(QuitMode::Explicit);
-        let height = if std::env::var_os("M0B_XVFB").is_some()
+        let default = if std::env::var_os("M0B_XVFB").is_some()
             && std::env::var_os("M0B_MEASURE").is_some()
         {
-            1800.
+            size(px(1440.), px(1800.))
         } else {
-            900.
+            DEFAULT_SIZE
         };
         let file = WindowFile::for_this_run();
         let saved = file
             .as_ref()
             .map(|file| {
                 file.load().unwrap_or_else(|error| {
-                    eprintln!("Could not read the saved windows, using the default: {error}");
+                    report(
+                        "windows",
+                        format!("Could not read the saved windows, using the default: {error}"),
+                    );
                     Vec::new()
                 })
             })
             .unwrap_or_default();
-        let windows = Windows::new(file, Shell::snapshot, cx);
-        let default = size(px(1440.), px(height));
+        let desktop = Desktop::new(Windows::new(file, Shell::snapshot, cx), events, cx);
         if saved.is_empty() {
-            open(windows.clone(), None, &[], default, None, cx);
+            open(desktop.clone(), None, &[], default, None, cx);
         }
         let mut records = saved.into_iter();
         while let Some(record) = records.next() {
             open(
-                windows.clone(),
+                desktop.clone(),
                 Some(record),
                 records.as_slice(),
                 default,
@@ -186,6 +305,12 @@ fn main() {
                 cx,
             );
         }
+        cx.spawn(async move |cx| {
+            while let Ok(event) = received.recv().await {
+                cx.update(|cx| desktop.handle(event, cx));
+            }
+        })
+        .detach();
         cx.activate(true);
     });
 }

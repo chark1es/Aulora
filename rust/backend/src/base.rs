@@ -60,6 +60,29 @@ pub fn module() -> Module {
             "identity",
             include_str!("../migrations/0100_identity.sql"),
         )
+        .migration(
+            101,
+            "encryption keys",
+            include_str!("../migrations/0101_encryption_keys.sql"),
+        )
+        .migration(
+            102,
+            "session details",
+            include_str!("../migrations/0102_session_details.sql"),
+        )
         .migration(300, "core", include_str!("../migrations/0300_core.sql"))
+        .migration(
+            301,
+            "keyed receipts",
+            include_str!("../migrations/0301_keyed_receipts.sql"),
+        )
+        .migration(
+            1600,
+            "installation",
+            include_str!("../migrations/1600_installation.sql"),
+        )
+        .kept("encryption_keys")
+        .kept("reseal_cursors")
+        .kept("installation")
         .job::<Prune>()
 }

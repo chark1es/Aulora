@@ -300,6 +300,8 @@ One row counts one independently scoped capability, including closely related ac
 
 ### Grant plan for owner review
 
+**Built as the default on 28 December 2026.** Q7 stays open, and the owner can change this. See [access control](../../rust/backend/src/access/README.md#grants-from-the-r16-plan).
+
 Keep all mask values and override positions from `C/permissions.ts`. Import existing effective permissions first. Report changes separately and require explicit approval before activating new powers. Test existing moderator end-call access independently.
 
 | Bit | Current behavior | Proposal |

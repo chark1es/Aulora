@@ -3,8 +3,20 @@
 One process with Postgres. It serves commands, queries and live streams to every client.
 The wire types are in [`aulora-api`](../crates/api/src/lib.rs).
 
-Run it with `DATABASE_URL`, `AULORA_SITE_URL` and, if needed, `AULORA_LISTEN`
-(`127.0.0.1:38200` by default). It migrates the database before it listens. Put TLS in front.
+Run it with
+
+- `AULORA_SITE_URL`, the public address, and if needed `AULORA_LISTEN` (`127.0.0.1:38200`)
+- `DATABASE_URL`, for a database role that owns nothing
+- `AULORA_MIGRATION_DATABASE_URL`, for the role that owns the tables
+- `AULORA_ENCRYPTION_KEY`, or a key manager as [the crypto crate](../crates/crypto/README.md#root-keys)
+  describes.
+
+It migrates the database, gives the serving role its rights, and then listens. Put TLS in front.
+Without `AULORA_MIGRATION_DATABASE_URL`, a server with separate roles only checks that its migrations
+have run. A [real deployment](../deploy/README.md) does it that way: `aulora setup-database` migrates,
+and the server never learns the owner's password.
+Except on localhost, it refuses to start if the serving role could change the tables, because then
+nothing would protect [second factors](src/identity/README.md#second-factors) from it.
 
 ## Add a feature
 
@@ -28,6 +40,7 @@ with other content is a conflict. A refused command leaves nothing behind.
 
 - Check access inside the command, every time. Being signed in proves only who it is.
 - Lock policy rows first, then your rows by table and key. Streams are locked on commit.
+- A frame has at most 256 KB. Set `LARGE` for a command that carries a whole document.
 - Announce changes with `ctx.emit`. Event data is stored unencrypted, so put IDs in it and
   read the content in `Stream::hydrate`.
 - After changing what someone may see, call `ctx.access_changed`. If the command takes
@@ -44,13 +57,44 @@ table as `dead`.
 
 **Settings and requests.** Read variables with `state.env()` and call other servers with
 `state.outbound()`, so that tests can replace both. Outbound requests follow no redirect.
+Owners can change [some variables](src/administration/README.md) in the app. Read those with
+`administration::environment`.
 
 **Rate limits by address.** Extract `Address`. It believes `X-Forwarded-For` only from the
 proxies in `AULORA_TRUSTED_PROXIES`, a list of addresses or CIDR ranges. Without that setting
 everyone behind a proxy shares the proxy's limit. IPv6 counts by /64.
 
+**Secrets.** Seal them with `state.keys()` under a `Context` that names what they belong to. Never
+put a password, code or token into a command: its receipt keeps a copy of the output for 31 days.
+Use a route instead. Take its JSON with `http::Body` and never with axum's `Json`, whose refusal quotes
+what was sent. Never store a plain hash of something that a person could guess, such as text, a
+short code or an address. `state.keys().fingerprint` makes one that needs the server's key.
+
+**People.** Check `access` for what someone may do. For a sensitive change also call
+`identity::confirmed`, which wants a password or second factor from the last ten minutes. Send
+mail with `mail::enqueue` inside the transaction.
+
+**Notices.** To wake people's devices, call `notifications::notify` in the transaction of what
+happened, see [its guide](src/notifications/README.md#send-a-notice).
+
+**Addresses from people.** Mark a request with `Request::public` when a person chose its address, and
+check the address with `outbound::public_url` when it is saved. It then can't reach the server's own
+network. `Outbound::deliver` also says after a failure whether the request may have arrived.
+
+**Append-only tables.** List them with `Module::append_only`, and the serving role can't change
+their rows.
+
+**Data from 1.x.** Implement `Import` for your parts of the old tables. [The import
+guide](../../docs/rust-redesign/import.md#add-an-importer-for-a-feature) shows how, and lists what is missing.
+
 **Endings.** Implement `Cleanup` for rows that belong to a session or a person, such as push
-tokens. It runs when a session ends and when an account is deleted.
+tokens. It runs when a session ends and when an account is deleted. `Cleanup::access` runs before
+every commit that called `ctx.access_changed`. Use it for what stays open outside the database, such
+as a seat in a call, or runs on in it, such as a timer. Streams and queries check access themselves
+and don't need it.
+
+**Optional features.** `Module::capability_if` announces a feature only on a server that has its
+settings.
 
 **Errors.** `Error::not_found` covers both missing and hidden. A failure's message is shown to
 people, so never put internal detail or private text in it.
@@ -62,6 +106,10 @@ people, so never put internal detail or private text in it.
   client has read `Absent`.
 - **Retry epochs** are the server's time when the connection opened. They accept new operations
   for 14 days. Receipts are kept for 31 days, so an operation never outlives its receipt.
+- **Receipts recognize a command by a keyed digest** of its content, its ID and who sent it. A plain
+  digest would let anyone with a copy of the database confirm a guess of a short message. The digest
+  names its key version, so a retry is recognized after a rotation, a restart and on another server.
+  If that key is gone, the retry is refused. So keep an old key for at least 31 days.
 - **Revocation** (replaces the M0b delivery leases). A batch must be written within two seconds
   of the moment before its access check. A revoking command answers three seconds after its commit.
   Nothing that was allowed before can still be written then, and no write needs a row in the

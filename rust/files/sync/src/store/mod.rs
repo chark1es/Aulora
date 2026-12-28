@@ -2,19 +2,33 @@
 //! decides what commits together.
 
 mod account;
+mod captures;
+mod copies;
+mod divergence;
 mod jobs;
 mod ledger;
 mod links;
+mod notices;
+mod pins;
+mod placement;
 mod pushes;
 mod records;
+mod reviews;
 mod sessions;
 
 pub(crate) use account::*;
+pub(crate) use captures::*;
+pub(crate) use copies::*;
+pub(crate) use divergence::*;
 pub use jobs::JobKind;
 pub(crate) use jobs::*;
 pub(crate) use ledger::*;
 pub use links::LinkState;
 pub(crate) use links::*;
+pub(crate) use notices::*;
+pub(crate) use pins::*;
+pub(crate) use placement::*;
 pub(crate) use pushes::*;
 pub(crate) use records::*;
+pub(crate) use reviews::*;
 pub(crate) use sessions::*;

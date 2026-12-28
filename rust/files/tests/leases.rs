@@ -41,7 +41,7 @@ impl Waiting {
     /// Hold the stage's row, as an operation that changes nothing would.
     async fn lock(&self) -> Transaction<'static, Postgres> {
         let mut holder = self.env.pool.begin().await.unwrap();
-        sqlx::query("SELECT 1 FROM objects WHERE key=$1 FOR UPDATE")
+        sqlx::query("SELECT 1 FROM file_objects WHERE key=$1 FOR UPDATE")
             .bind(self.stage.key())
             .execute(&mut *holder)
             .await

@@ -1,19 +1,29 @@
 //! Two-way Drive sync, server side: links, the observation ledger, discovery
-//! through Changes, pull, and in-place push with proven commit (M0d slice 3a).
-//! See the README for the design and what is left to later slices.
+//! through Changes, pull, in-place push with proven commit (M0d slice 3a), and
+//! the recovery of what a push displaced (3b). See the README for the design and
+//! what is left to later slices.
 
+mod disclosure;
 mod drive;
 mod engine;
 pub mod rules;
 mod store;
 
+pub use disclosure::before_linking;
 pub use drive::{
-    Call, Change, ChangePage, ChangesQuery, Chunk, CompletedFile, Drive, DriveError, Head,
-    Metadata, Reply, RevisionMeta, RevisionPage, SessionUri, UploadReply,
+    Account, Call, Change, ChangePage, ChangesQuery, Chunk, CompletedFile, Drive, DriveError,
+    Grant, Grantee, Head, Metadata, NewFile, Permission, PermissionPage, Reply, RevisionMeta,
+    RevisionPage, Role, SessionUri, UploadReply,
 };
-pub use engine::{Engine, Ids, LinkStatus, Outcome, Pick, Planted, Setup, Time};
+#[cfg(feature = "synthetic")]
+pub use engine::SyntheticDrive;
+pub use engine::{
+    Affected, Capture, CopyStatus, Delivery, Engine, GapNote, Ids, Inbox, LinkStatus, Notice,
+    Outcome, Pick, Pins, Planted, Repicked, Setup, Time, Unreached, end_grants, grants_stop,
+};
 pub use store::{JobKind, LinkState};
 
+#[cfg(feature = "standalone")]
 use sqlx::PgPool;
 
 #[derive(Debug, thiserror::Error)]
@@ -31,7 +41,11 @@ pub enum Error {
     Invalid(&'static str),
 }
 
-/// Apply the sync tables on top of the file log's schema, once.
+/// The sync tables. They go on top of the file log's.
+pub const SCHEMA: &str = include_str!("../migrations/0001_sync.sql");
+
+/// Apply the log's standalone schema and the sync tables, once.
+#[cfg(feature = "standalone")]
 pub async fn migrate(pool: &PgPool) -> Result<(), Error> {
     aulora_files::migrate(pool).await?;
     let mut tx = aulora_files::tx::read_committed(pool).await?;
@@ -42,9 +56,7 @@ pub async fn migrate(pool: &PgPool) -> Result<(), Error> {
         .fetch_one(&mut *tx)
         .await?;
     if !applied {
-        sqlx::raw_sql(include_str!("../migrations/0001_sync.sql"))
-            .execute(&mut *tx)
-            .await?;
+        sqlx::raw_sql(SCHEMA).execute(&mut *tx).await?;
     }
     tx.commit().await?;
     Ok(())

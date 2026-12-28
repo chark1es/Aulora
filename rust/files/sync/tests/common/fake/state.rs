@@ -1,5 +1,5 @@
 use super::faults::Fault;
-use aulora_sync::{CompletedFile, Head};
+use aulora_drive_sync::{Account, CompletedFile, Head, Permission};
 use md5::{Digest, Md5};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,11 +16,41 @@ pub struct Rev {
     pub id: String,
     pub bytes: Vec<u8>,
     pub modified: String,
+    /// The same as it was at first: a pin may count as a change (A7).
+    pub made: String,
     pub user: Option<String>,
     /// Deleted or auto-purged (facts B and C).
     pub gone: bool,
     /// Listings leave it out until then (fact H).
     pub listed_from: i64,
+    /// `keepForever`, and from when on replies show it and downloads honour it.
+    pub pinned: bool,
+    pub pin_shown_from: i64,
+    /// How many more requests by its ID come to a copy that has not heard of it.
+    pub unknown_left: u32,
+    /// How many more downloads of it come from a copy that serves other bytes.
+    pub old_left: u32,
+}
+
+impl Rev {
+    /// Whether a reply shows it pinned.
+    pub fn kept(&self, now: i64) -> bool {
+        self.pinned && self.pin_shown_from <= now
+    }
+}
+
+/// One request of Aulora's to pin a revision.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PinRequest {
+    pub file: String,
+    pub revision: String,
+    pub at: i64,
+    /// Whether it was the head at that moment, and whether any head read that
+    /// Aulora was answered had shown it as such.
+    pub was_head: bool,
+    pub shown_as_head: bool,
+    /// Whether it was pinned already.
+    pub was_pinned: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -33,7 +63,12 @@ pub struct File {
     pub version: i64,
     pub trashed: bool,
     pub can_modify: bool,
+    pub can_share: bool,
     pub google: bool,
+    /// Who may see it, inherited or not. The writer of a create is its owner.
+    pub permissions: Vec<Permission>,
+    /// The file the app made it as, not a person in Drive.
+    pub made_by: Option<String>,
     /// The head after each change, for replica lag.
     pub past: Vec<(String, i64)>,
     /// How many more head reads a lagging replica answers, and from which of
@@ -87,6 +122,8 @@ impl File {
 pub struct Session {
     pub uri: String,
     pub file: String,
+    /// For a create: the name. The file is there once every byte is.
+    pub creates: Option<String>,
     pub grant: String,
     pub total: u64,
     pub data: Vec<u8>,
@@ -139,6 +176,25 @@ pub struct Grant {
     /// happens to them since (fact R).
     pub lost: BTreeSet<String>,
     pub revoked: bool,
+    /// Whose it is. Every grant of one person has the same.
+    pub account: Account,
+}
+
+/// When somebody lost access to an original, and when a reply first showed it.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct Ended {
+    pub at: i64,
+    pub told: Option<i64>,
+}
+
+/// Somebody who can see or do more on a copy than on its original.
+#[derive(Clone, Debug)]
+pub struct Exposure {
+    pub copy: String,
+    pub who: String,
+    pub permission: String,
+    /// When Aulora was shown that. `i64::MIN` if they never had it there.
+    pub told: Option<i64>,
 }
 
 /// A payload that will arrive after its sender gave up.
@@ -197,9 +253,67 @@ pub struct State {
     pub listing_lag_ms: i64,
     /// Whether two writes may share a `modifiedTime`.
     pub ties: bool,
+    /// Every request to pin, in order.
+    pub pin_requests: Vec<PinRequest>,
+    /// Those whose flag was not read since the last request to set it.
+    pub unread_pins: BTreeSet<String>,
+    /// Whether one worker at a time makes them, so that the order says something.
+    pub one_worker: bool,
+    /// Revisions some head read delivered to Aulora has named.
+    pub shown_heads: BTreeSet<String>,
+    /// How long replies and downloads may take to show a pin, for one in two.
+    pub pin_lag_ms: i64,
+    /// The most requests by ID in a row that do not know a new revision.
+    pub unknown_reads: u32,
+    /// The most downloads in a row of one revision that serve another's bytes.
+    pub old_copies: u32,
+    /// Whether a download of the head may lag as head reads do.
+    pub stale_downloads: bool,
+    /// Whether a pin counts as a change of the file, and of the revision (A7).
+    pub pins_touch: bool,
+    /// With this many unpinned, an upload purges the oldest (fact C).
+    pub purge_at: usize,
+    /// Drive's limit of pins on a file (fact B).
+    pub pin_limit: usize,
+    /// What replies got wrong or refused, for whoever judges a gap: `(what,
+    /// revision)`.
+    pub wrong: BTreeSet<(String, String)>,
+    /// What the synthetic cleanup took away.
+    pub deleted: Vec<String>,
+    /// Which Drive this is, of those that tests have beside each other. Google gives
+    /// no file ID twice, so its IDs have to differ from every other's.
+    pub drive: u64,
+    /// Generated and not used yet, and for which grant.
+    pub free_ids: BTreeMap<String, String>,
+    /// Addresses that Drive will share nothing with.
+    pub unshareable: BTreeSet<String>,
+    /// Addresses that Drive will not take a permission from.
+    pub kept: BTreeSet<String>,
+    /// Who has lost an original, or some of what they could do there, by file and
+    /// name. What they still have on its copy is excused until Aulora is shown it.
+    pub ended: BTreeMap<String, BTreeMap<String, Ended>>,
+    /// Permissions on a copy that somebody in Drive made. Theirs to end.
+    pub foreign: BTreeSet<String>,
+    /// How long each removal from a copy took after Aulora was shown the change.
+    pub removals: Vec<(String, i64)>,
+    /// The original of each file the app made.
+    pub originals: BTreeMap<String, String>,
 }
 
 impl State {
+    pub fn was_wrong(&self, what: &str, revision: &str) -> bool {
+        self.wrong.contains(&(what.into(), revision.into()))
+    }
+
+    pub fn note(&mut self, what: &str, revision: &str) {
+        self.wrong.insert((what.into(), revision.into()));
+    }
+
+    pub fn pins_of(&self, file: &str) -> usize {
+        let revisions = &self.files[file].revisions;
+        revisions.iter().filter(|r| r.pinned && !r.gone).count()
+    }
+
     /// The log as far as Drive shows it, and the token after that.
     pub fn shown(&self, log: &str, now: i64) -> (Vec<&Entry>, u64) {
         let entries = self.logs.get(log).map_or(&[][..], Vec::as_slice);
@@ -249,6 +363,27 @@ impl Default for State {
             stale_reads: 0,
             listing_lag_ms: 0,
             ties: false,
+            pin_requests: Vec::new(),
+            unread_pins: BTreeSet::new(),
+            one_worker: true,
+            shown_heads: BTreeSet::new(),
+            pin_lag_ms: 0,
+            unknown_reads: 0,
+            old_copies: 0,
+            stale_downloads: false,
+            pins_touch: false,
+            purge_at: 100,
+            pin_limit: 200,
+            wrong: BTreeSet::new(),
+            deleted: Vec::new(),
+            drive: 0,
+            free_ids: BTreeMap::new(),
+            unshareable: BTreeSet::new(),
+            kept: BTreeSet::new(),
+            ended: BTreeMap::new(),
+            foreign: BTreeSet::new(),
+            removals: Vec::new(),
+            originals: BTreeMap::new(),
         }
     }
 }

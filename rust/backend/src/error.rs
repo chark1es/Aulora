@@ -27,6 +27,14 @@ impl Error {
     pub fn invalid(message: impl Into<String>) -> Self {
         Self::new(Code::Invalid, message)
     }
+    pub(crate) fn too_large() -> Self {
+        Self::invalid("That's too much for one request.")
+    }
+    /// For what can't be read. It never quotes what was sent, which can hold a
+    /// password or a key.
+    pub(crate) fn malformed() -> Self {
+        Self::invalid("The request has missing or malformed fields.")
+    }
     pub fn denied() -> Self {
         Self::new(Code::Denied, "You don't have permission to do that.")
     }
@@ -65,16 +73,25 @@ impl Error {
 
     /// What the client may know. Anything internal is logged here, once.
     pub fn into_failure(self) -> Failure {
-        let detail = match self {
-            Self::Failure(failure) => return failure,
-            Self::Database(e) => database_detail(&e),
+        match self {
+            Self::Failure(failure) => failure,
+            internal => {
+                eprintln!("internal error: {}", internal.detail());
+                Failure {
+                    code: Code::Unavailable,
+                    message: "The server couldn't finish that. Try again.".into(),
+                    retry_after_ms: None,
+                }
+            }
+        }
+    }
+
+    /// For a log or the operator at the machine, never for a client.
+    pub(crate) fn detail(&self) -> String {
+        match self {
+            Self::Failure(failure) => failure.message.clone(),
+            Self::Database(e) => database_detail(e),
             Self::Internal(e) => format!("{e:#}"),
-        };
-        eprintln!("internal error: {detail}");
-        Failure {
-            code: Code::Unavailable,
-            message: "The server couldn't finish that. Try again.".into(),
-            retry_after_ms: None,
         }
     }
 }

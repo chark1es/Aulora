@@ -7,17 +7,27 @@ layer and no UI.
 
 The [`aulora-documents`](documents/src/lib.rs) crate makes
 [targeted edits to Word, Excel and PowerPoint files](#targeted-office-edits),
-and [`aulora-pdf`](pdf/src/lib.rs) adds
-[highlights to PDFs](#pdf-highlights). [`aulora-sync`](sync/README.md) is the
+and [`aulora-pdf`](pdf/README.md) reads PDF pages and adds
+[highlights](#pdf-highlights), ink and comments. [`aulora-plain`](plain/README.md)
+edits images, text, Markdown, CSV and code. [`aulora-drive-sync`](sync/README.md) is the
 first part of two-way Google Drive sync, run only against a fake of Drive.
 
 The owner authorised starting this server work before Checkpoint B
 ([decision of 23 December 2026][decision]). Checkpoint B stays open and nothing
 here counts as an M0d pass.
 
-This crate is a workspace of its own with its own lockfile, because `rust/`'s
-manifest, lockfile, server and crates are inputs to a recorded latency series.
-The M0d slices join the server once, at the end.
+This crate is a workspace of its own with its own lockfile and CI, so that its
+tests run without the rest of the server. The server uses it as a library:
+[`rust/backend/src/files`](../backend/src/files/README.md) mounts the log and Drive
+sync as one of its modules.
+
+**The host.** Who may use a file, how a name is stored and who is told of a change
+is not the log's to say. It asks a [`Host`](src/host.rs), inside its own
+transactions. With the default feature `standalone` that is the benchmark server's
+members and sessions with a list of grants, on which the tests here run. The 2.0
+server turns the feature off and brings its own. Both apply the same
+[tables](migrations/0001_files.sql), whose names all start with `file`, because
+they share a schema with every other feature of the server.
 
 [plan]: ../../docs/rust-redesign/architecture.md#authoritative-office-and-pdf-revisions
 [decision]: ../../docs/rust-redesign/architecture.md#m0d-early-start-23-december-2026
@@ -38,8 +48,13 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo deny --config ../deny.toml check licenses
 ```
 
-Without `--workspace` Cargo tests only the log. `cargo test -p aulora-documents`
-and `-p aulora-pdf` need no services. `-p aulora-sync` needs both.
+Without `--workspace` Cargo tests only the log. `cargo test -p aulora-documents`,
+`-p aulora-pdf` and `-p aulora-plain` need no services. `-p aulora-drive-sync` needs
+both. CI runs each of those engines in a job of its own.
+
+`./fuzz.sh ENGINE SECONDS` runs an engine's fuzz targets with a nightly compiler
+and `cargo-fuzz`. [CI](../../.github/workflows/rust-files-fuzz.yml) gives each a
+minute on a pull request and an hour twice a week.
 
 [The workflow](../../.github/workflows/rust-files.yml) has the pinned images and
 `docker run` lines.
@@ -54,17 +69,29 @@ Times are milliseconds from an injected clock.
 
 | Table | Holds |
 | --- | --- |
-| `files`, `file_grants` | A file's workspace, name and format; who reads and who edits |
-| `objects` | Every key ever staged: owner, save ID, the grant it needs, the command it may serve, digest, lease and state. Never deleted |
-| `revisions`, `revision_parents` | Immutable history. A trigger refuses updates and deletes |
-| `object_refs` | The revisions whose bytes are retained |
+| `files` | A file's workspace, format, and its name as the host stores it |
+| `file_losses` | Versions whose bytes a restore couldn't bring back |
+| `file_grants` | Who reads and who edits. The host's: [standalone.sql](migrations/standalone.sql) here, and a table of the server's own there |
+| `file_objects` | Every key ever staged: owner, save ID, the grant it needs, the command it may serve, digest, lease and state. Never deleted |
+| `file_revisions`, `file_parents` | Immutable history. A trigger refuses updates and deletes |
+| `file_object_refs` | The revisions whose bytes are retained |
 | `file_heads` | One head and generation per file; the row every change to that file's log locks |
-| `conflicts` | A stale-save branch: fork point, tip, and the resolution that closed it |
-| `save_receipts` | `UNIQUE (file_id, save_id)`, versioned payload digest, stored result |
+| `file_conflicts` | A stale-save branch: fork point, tip, and the resolution that closed it |
+| `file_receipts` | `UNIQUE (file_id, save_id)`, versioned payload digest, stored result |
 | `file_streams`, `file_events` | Per-file sequence and events |
 | `file_jobs` | Stale-editor alerts |
-| `expiries`, `holds` | Retention log; protection hooks |
-| `gate`, `backups` | Restore switch; backups in progress |
+| `file_expiries`, `file_holds` | Retention log; protection hooks |
+| `file_gate`, `file_backups` | Restore switch; backups in progress |
+
+**Digests.** Nothing in the database says which document a file is, not even to
+somebody who has that document. Every stored digest is an HMAC under a key that the
+host keeps (`KeyProvider::digest_key`): of a revision, a stage, a command, and in
+[sync](sync/README.md) of Drive's MD5s. They are only ever compared with each other,
+so none has to be readable. The key is random, made once and never replaced. The host
+seals it like any other secret, so a rotation of its root key seals it again and
+leaves the digests as they are. Three things still show: a file's length, that two
+files hold the same bytes, and for backups the plain digest of each *sealed* object,
+which a fresh nonce makes different every time.
 
 ## Log invariants
 
@@ -171,13 +198,13 @@ deadlocks up to ten times with jitter and the same IDs.
 2. The gate, shared.
 3. Policy and resource rows: `sessions`, `members`, `files` (inserted here for a
    new file), `file_grants`.
-4. `file_heads`, by file ID. Taking it bumps `generation`. `conflicts` and
-   `holds` are only changed under it.
+4. `file_heads`, by file ID. Taking it bumps `generation`. `file_conflicts` and
+   `file_holds` are only changed under it.
 5. Link rows, by ID: [`drive_links`](sync/README.md#schema), then a link's
    `drive_jobs`, then `drive_cursors`. A transaction that only adds to a link's
    [ledger](sync/README.md#two-workers-and-the-ledger) takes the gate and then
    the link, before its first row.
-6. `objects` rows, by ascending key.
+6. `file_objects` rows, by ascending key.
 7. `file_streams`, by ascending `(workspace, stream_id)`.
 
 The rows a command needs are known from its input, so the set never expands.
@@ -268,8 +295,11 @@ restored one; without it `verify_restore` refuses, so it cannot end a running
 backup on a live system. The mark closes the gate. Verification checks every
 referenced object, then, in one transaction, makes the snapshot's stages `void`,
 adopts unknown objects as `void`, ends the snapshot's backups and reopens the
-gate. On a missing or altered object, or a death part way, the gate stays closed
-and it can be run again. Each mark is a new generation, and a run that finds the
+gate. If objects are missing or altered it changes nothing and names all of them in
+`Losses`. `accept_losses` takes the keys that the operator gives up, does the same, and
+opens the gate if no other loss is left. The versions that had those bytes are then
+`lost` for good: their rows stay, reading them says `Lost`, and anybody can save over
+them. After a death part way the gate stays closed, and it can be run again. Each mark is a new generation, and a run that finds the
 gate reopened or marked again changes nothing. Nothing detects a restored
 database by itself.
 
@@ -351,6 +381,9 @@ does not inflate. Of the 31 packages that say LibreOffice wrote them, the one
 refused is `xlsx-corrupted.xlsx`.
 
 ## Targeted Office edits
+
+[The model a client edits with, undo and structural edits](documents/README.md)
+build on what follows.
 
 `aulora-documents` takes a package's bytes and returns new ones. It has no
 database, network, clock or async code.
@@ -513,6 +546,49 @@ it alone.
 Excel's acceptance of an omitted calculation chain and of inline strings also
 needs that check.
 
+#### Results before a save
+
+`Document::calculate` works out the formulas that have no stored result, or all
+of them, for a client to show. **It writes nothing and never guesses.** An
+outcome is a value, or a sentence saying why the result can't be told: a function
+that isn't worked out, one that depends on the time or chance, an array formula,
+formulas that refer to each other in a circle, a range where one value is needed,
+or a place where programs differ. Such places are dates before March 1900, text
+that is a number only in some countries' settings, the order of text with marks
+in it, TRUE or FALSE compared with a number or text, looking up a near value in a
+range that isn't sorted, and roundings that hang on a number's last bits.
+
+It knows the operators and some 130 functions: arithmetic, sums, counts and
+averages with and without conditions, `SUMPRODUCT` over arrays, choices, lookups,
+text, dates and simple loans. Names, table columns and other sheets are followed.
+Where a formula without a result needs others, those are worked out first,
+however long the chain. `Limits::steps` bounds the work.
+
+**Where Microsoft documents what Excel does and LibreOffice does something else,
+the result is Excel's** and `Calculated::differs` names the rule. There are
+four, each with its source in
+[`calc/rules.rs`](documents/src/sheet/calc/rules.rs):
+
+| In Excel | Example | LibreOffice |
+| --- | --- | --- |
+| TRUE and FALSE are words where text is expected | `TRUE&"a"` is `TRUEa` | `1a` |
+| TRUE and FALSE in cells aren't numbers to `SUM`, `COUNT`, `ISNUMBER`, `SUMPRODUCT` and the like | `COUNT` passes over them | Counts them |
+| Text that is a number counts in `SUM`, `MAX` and the like when given by itself | `SUM(1,"3")` is 4 | An error |
+| `AND`, `OR` and `XOR` pass over text in an array | `AND({"x",TRUE})` is TRUE | An error |
+
+Microsoft's pages don't say what `TRUE=1` or `1<TRUE` gives, so such a result
+can't be told. Nor can `AVERAGE(3,TRUE)`: the function's own page says the TRUE
+isn't counted, and the reference for developers says it is. Nor can `IF("1",…)`
+and `NOT("TRUE")`, where text stands for TRUE or FALSE.
+
+`oracle/values.py` has LibreOffice work out the same formulas, some 210 chosen
+ones and 3,000 random ones, and compares: numbers to one part in 10^12. Of an
+error only that there is one is compared, since LibreOffice has some of its own.
+For a chosen formula under one of the four rules, what LibreOffice gives instead
+is written down in `results.rs` and must be exactly what it shows. A random one
+is left out and counted, and the run fails if those are more than one in twenty
+of the results compared. Excel itself has not been used.
+
 ### Limits
 
 | `Limits` | Default |
@@ -522,6 +598,7 @@ needs that check.
 | XML depth and elements parsed | 256, 3,000,000 |
 | Edits in a call | 10,000 |
 | Formula references followed | 500,000 |
+| Cells read and functions called in working out formulas | 20,000,000 |
 
 Each `outline` or `apply` has these to itself. Of the accepted corpus files, the
 heaviest call used 46% of the elements (1.4 million, a 28 MB workbook), 27% of
@@ -627,8 +704,6 @@ The other 40 were refused:
 ### Not covered
 
 - Word, Excel and PowerPoint have not opened any output.
-- Adding or removing paragraphs, runs, rows, columns, sheets or slides, and any
-  formatting change.
 - Text boxes, headers, footers, notes, comments, slide notes, layouts, masters.
 - Excel's data validation is not enforced, and ranges a protected sheet lets
   some users edit are treated as locked.
@@ -882,8 +957,8 @@ Not hidden in that result:
 
 - Adobe Acrobat, Preview and browser viewers have not opened any output, and
   printing was not checked. pdf.js was read, not run.
-- Extracting text, drawing ink, comments without a highlight, removing or
-  changing an annotation.
+- Removing or changing an annotation. Text, ink, comments and annotated copies
+  have [a page of their own](pdf/README.md).
 - A highlight is not entered in a tagged file's structure tree, and has no
   popup.
 - Turned quadrilaterals are checked in the appearance, not as PDFium would draw
@@ -918,41 +993,30 @@ the key, file ID, plaintext digest and key version. `KeyProvider` supplies the
 current version and old ones for reading. Objects are not re-encrypted on
 rotation. Errors carry no keys, plaintext or signed URLs, and nothing is logged.
 
-## What integration needs
+## In the server
 
-- **Migration.** `0001_files.sql` becomes the server's next migration; drop
-  `aulora_files::migrate`.
-- **Session lifetime.** The retry epoch must be at most 14 days. The server must
-  cap how far a session renewal can move its expiry; nothing here does.
-- **Restore procedure.** `mark_restored`, then `verify_restore`, before any server.
-- **Sessions.** `Actor` duplicates the session check because `Session` hides its
-  token hash and `Session::allowed` requires the design channel. The server needs
-  a channel-independent check that locks `sessions` then `members`.
-- **Revocation and delivery.** `revoke_access` has no file scope, and delivery
-  leases reference channels. File grant revocation and every byte chunk and event
-  written to a socket need the same lease fence as messages. Today a revocation
-  can commit between the access check and the caller's write.
-- **Wake-ups.** Share one Postgres listener with the server.
-- **Routes and protocol.** Authenticated routes for create, stage and save
-  upload, resolve, head, revision, history, conflicts, bytes and alerts; event
-  subscription over the sync socket, with message types in `aulora-protocol`;
-  request body limits.
-- **Configuration.** S3 endpoint, bucket and credentials; a `KeyProvider` over
-  operator-held keys; retention, backup retention, lease and size limits.
-- **Workers.** Scheduled `expire`, `collect` and `sweep`; delivery of
-  `file_jobs`; an alert for a backup left unfinished.
-- **Operations.** `begin_backup`/`finish_backup` around backups.
-- **Workspace.** Merge the lockfile, extend `rust/licenses/inventory.toml` (the
-  LibreOffice test image included), and fold this workspace's CI into the Rust
-  workflow.
-- **Load.** Move hashing and encryption to blocking threads. The type check is on
-  one already.
-- **Sync.** `0001_sync.sql` follows as its own migration. A `Drive` adapter,
-  grant storage, workers that call `schedule`, `poll` and `run_next`, and routes
-  for picking, status, retry and audience approval.
-- **Edits.** A route that reads the opened revision, applies edits off the async
-  threads and stages the result; a UI that shows refusals and `stale_caches`,
-  and places highlights from the pages `aulora-pdf` reports.
+[`rust/backend/src/files`](../backend/src/files/README.md) has the migrations, routes,
+events, keys, settings and jobs that this needs. Sessions, access and revocation are its
+[`Host`](src/host.rs). Still owed:
+
+- **Restore.** The installer has to call `mark_restored` and `accept_losses`. The server
+  has [an entry](../backend/src/files/README.md#after-a-restore) for that.
+- **Backups.** The server's backup holds a lock that its deletions share, so
+  `begin_backup` and `finish_backup` aren't called.
+- **Wake-ups.** The log keeps a Postgres listener of its own, for `subscribe`, which the
+  server doesn't use.
+- **Alerts.** The rows of `file_jobs` aren't delivered. A stale save is announced on the
+  file's stream.
+- **Load.** Hashing and sealing run on the async threads, for at most four files at once.
+- **Workspace.** `rust/files` keeps its own lockfile and workflow. What the server uses of
+  it is in `rust/Cargo.lock` and `rust/licenses/inventory.toml` too. `cargo deny` checks
+  the licenses of the rest, and nothing checks its inventory: `cargo xtask license-drift`
+  would call an entry for a crate that only this workspace uses stale. The three
+  `fuzz/Cargo.lock` files are for testing only and neither check covers them.
+- **Edits.** The server runs the document engines in
+  [a process of their own](../backend/src/files/engines/README.md) for each request. An
+  app has to show refusals, results that can't be told and charts that are stale, and
+  place highlights from the pages that `aulora-pdf` reports.
 
 ## Limits of these slices
 
@@ -960,8 +1024,8 @@ rotation. Errors carry no keys, plaintext or signed URLs, and nothing is logged.
   times the inflated size, more than a server should run many of at once.
 - Whole objects are held in memory to check, encrypt, verify and stream (100 MiB
   by default, about three copies at peak).
-- The 14-day epoch cap is not enforced (see above). Session expiry uses the
-  database clock; every rule this crate owns uses the injected one.
+- The 14-day epoch cap is the host's to enforce, and the server does. Session expiry in
+  `standalone` uses the database clock; every rule this crate owns uses the injected one.
 - A stale save off a base whose bytes already expired is still kept as a
   sibling; that base cannot be downloaded for comparison.
 - A delete request that times out may still be applied by the store later. Only

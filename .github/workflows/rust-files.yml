@@ -1,4 +1,4 @@
-name: Rust file revision log
+name: Rust files
 
 on:
   push:
@@ -19,10 +19,19 @@ on:
       - "rust/rust-toolchain.toml"
       - ".github/workflows/rust-files.yml"
   merge_group:
+  # By hand, on any branch: the long seeded runs that are too slow for each push,
+  # or one seed of them with its evidence printed.
   workflow_dispatch:
+    inputs:
+      seed:
+        description: Replay only this seed (empty for the long runs)
+        default: ""
+      suite:
+        description: The seed's suite, simulation or interleaved
+        default: simulation
 
 concurrency:
-  group: rust-files-${{ github.workflow }}-${{ github.ref }}
+  group: rust-files-${{ github.workflow }}-${{ github.ref }}-${{ inputs.seed }}
   cancel-in-progress: true
 
 permissions:
@@ -55,16 +64,13 @@ jobs:
 
   files:
     needs: changes
-    if: needs.changes.outputs.relevant == 'true'
+    if: needs.changes.outputs.relevant == 'true' && github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
-      # Where the edits' before and after files are kept for the checks below.
+      # Where the committed edits are kept for the checks below.
       AULORA_DOCUMENTS_OUT: /tmp/aulora-office-cases
       AULORA_PDF_OUT: /tmp/aulora-pdf-cases
-      # Seeded Drive sync histories: enough for the coverage floor.
-      SIM_HISTORIES: 1000
-      SIM_INTERLEAVED: 100
       # Public test credentials for containers that live for this job only.
       AULORA_FILES_DATABASE_URL: postgres://postgres:fixture@127.0.0.1:55433/postgres
       AULORA_FILES_S3_ENDPOINT: http://127.0.0.1:59000
@@ -82,46 +88,25 @@ jobs:
         with:
           workspaces: rust/files
       - name: Start Postgres and MinIO
-        run: |
-          # Statistics for some hundreds of test databases outgrow the default
-          # 64 MB. No test needs the server to survive a power cut, and waiting for
-          # the disk at each commit takes most of the time.
-          docker run -d --name files-pg --shm-size=512m \
-            -p 127.0.0.1:55433:5432 -e POSTGRES_PASSWORD=fixture \
-            postgres:17.11@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f \
-            -c max_connections=500 -c fsync=off -c full_page_writes=off
-          docker run -d --name files-s3 -p 127.0.0.1:59000:9000 \
-            -e MINIO_ROOT_USER=fixture -e MINIO_ROOT_PASSWORD=fixture-secret --tmpfs /data:mode=1777 \
-            sourcemation/minio@sha256:538065d2dd0ef360fe3f22f25d2384e6bae9075b6d2603cb5587193bd73e6276 \
-            server /data
-          for _ in {1..60}; do
-            if docker exec files-pg pg_isready -h 127.0.0.1 -U postgres &&
-              curl -fsS "$AULORA_FILES_S3_ENDPOINT/minio/health/ready"; then exit 0; fi
-            sleep 1
-          done
-          docker logs files-pg
-          docker logs files-s3
-          exit 1
+        run: ./ci-services.sh
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - run: cargo test --locked --workspace --no-fail-fast
-      - run: cargo test --locked -p aulora-documents --test oracle --test grammar --test shared -- --ignored
-      - name: Test the oracle's own judgments
-        run: python3 -I documents/oracle/selftest.py
-      - name: Compare each edit without the editor's code
-        run: python3 -I documents/oracle/compare.py "$AULORA_DOCUMENTS_OUT"
-      # Here rather than in a job of its own: it reads the revisions that the
+      # Every suite reports, even after one has failed. The engines and the Drive
+      # sync engine are tested in the jobs below.
+      - run: >-
+          cargo test --locked --workspace --no-fail-fast
+          --exclude aulora-documents --exclude aulora-pdf --exclude aulora-plain
+          --exclude aulora-drive-sync
+      # Here rather than with the engines: these are the revisions that the
       # tests above committed.
-      - name: Recalculate and read the edits in a contained LibreOffice
+      - name: Compare each committed Office edit without the editor's code
+        run: python3 -I documents/oracle/compare.py "$AULORA_DOCUMENTS_OUT"
+      - name: Read the committed Office edits in a contained LibreOffice
         run: |
           set -o pipefail
           documents/oracle/run.sh "$AULORA_DOCUMENTS_OUT" 600 | tee "$RUNNER_TEMP/oracle.log"
           python3 -I documents/oracle/verdict.py "$RUNNER_TEMP/oracle.log" "$AULORA_DOCUMENTS_OUT"
-      - run: cargo test --locked -p aulora-pdf --test oracle -- --ignored
-      - name: Test the PDF oracle against planted faults
-        run: pdf/oracle/run.sh "$(mktemp -d)" 600 selftest.py
-      # The smoke case that the tests above committed is among these.
-      - name: Read the highlighted PDFs with contained PDFium and qpdf
+      - name: Read the committed PDFs with contained PDFium and qpdf
         run: |
           set -o pipefail
           pdf/oracle/run.sh "$AULORA_PDF_OUT" 900 | tee "$RUNNER_TEMP/pdf-oracle.log"
@@ -130,3 +115,225 @@ jobs:
         with:
           tool: cargo-deny@0.22.3
       - run: cargo deny --config ../deny.toml check licenses
+
+  # The engines need no services.
+  documents:
+    needs: changes
+    if: needs.changes.outputs.relevant == 'true' && github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      # Where the edits' before and after files are kept for the checks below.
+      AULORA_DOCUMENTS_OUT: /tmp/aulora-office-cases
+    defaults:
+      run:
+        working-directory: rust/files
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.0 --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust/files
+      - run: cargo test --locked -p aulora-documents --no-fail-fast
+      - run: cargo test --locked -p aulora-documents --test oracle --test grammar --test shared -- --ignored
+      - name: Test the oracle's own judgments
+        run: python3 -I documents/oracle/selftest.py
+      - name: Compare each edit without the editor's code
+        run: python3 -I documents/oracle/compare.py "$AULORA_DOCUMENTS_OUT"
+      - name: Recalculate and read the edits in a contained LibreOffice
+        run: |
+          set -o pipefail
+          documents/oracle/run.sh "$AULORA_DOCUMENTS_OUT" 600 | tee "$RUNNER_TEMP/oracle.log"
+          python3 -I documents/oracle/verdict.py "$RUNNER_TEMP/oracle.log" "$AULORA_DOCUMENTS_OUT"
+
+      - name: Print the acceptance corpus and compare its pages
+        env:
+          AULORA_PAGES_OUT: /tmp/aulora-pages
+        run: |
+          cargo test --locked -p aulora-documents --test acceptance -- --ignored
+          documents/oracle/pages.sh "$AULORA_PAGES_OUT"
+
+  pdf:
+    needs: changes
+    if: needs.changes.outputs.relevant == 'true' && github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      AULORA_PDF_OUT: /tmp/aulora-pdf-cases
+    defaults:
+      run:
+        working-directory: rust/files
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.0 --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust/files
+      - run: cargo test --locked -p aulora-pdf --no-fail-fast
+      - run: cargo test --locked -p aulora-pdf --test oracle -- --ignored
+      - name: Test the PDF oracle against planted faults
+        run: pdf/oracle/run.sh "$(mktemp -d)" 600 selftest.py
+      - name: Read the edited PDFs with contained PDFium and qpdf
+        run: |
+          set -o pipefail
+          pdf/oracle/run.sh "$AULORA_PDF_OUT" 900 | tee "$RUNNER_TEMP/pdf-oracle.log"
+          python3 -I pdf/oracle/judge.py "$RUNNER_TEMP/pdf-oracle.log" "$AULORA_PDF_OUT"
+
+  plain:
+    needs: changes
+    if: needs.changes.outputs.relevant == 'true' && github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      AULORA_PLAIN_OUT: /tmp/aulora-plain-cases
+    defaults:
+      run:
+        working-directory: rust/files
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.0 --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust/files
+      - run: cargo test --locked -p aulora-plain --no-fail-fast
+      - run: cargo test --locked -p aulora-plain --test oracle -- --ignored
+      - name: Read the edited pictures and tables without the editor's code
+        run: python3 -I plain/oracle/check.py "$AULORA_PLAIN_OUT"
+
+  # The Drive sync engine's tests, side by side: each suite waits mostly for
+  # Postgres and its own virtual clock.
+  sync:
+    needs: changes
+    if: needs.changes.outputs.relevant == 'true' && github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: cases
+            tests: --lib --test access --test link --test sync --test cases_*
+          - suite: crash
+            tests: --test crash
+          - suite: simulation
+            tests: --test simulation seeded_histories
+          # Each bug planted on purpose has to be found. They print their seeds.
+          - suite: planted
+            tests: --test simulation catches_ -- --nocapture
+          - suite: interleaved
+            tests: --test interleaved
+          - suite: ordinary
+            tests: --test ordinary
+    env:
+      # Seeded histories: enough for the coverage floor.
+      SIM_HISTORIES: 1000
+      SIM_INTERLEAVED: 100
+      TESTS: ${{ matrix.tests }}
+      AULORA_FILES_DATABASE_URL: postgres://postgres:fixture@127.0.0.1:55433/postgres
+      AULORA_FILES_S3_ENDPOINT: http://127.0.0.1:59000
+      AULORA_FILES_S3_KEY_ID: fixture
+      AULORA_FILES_S3_SECRET: fixture-secret
+    defaults:
+      run:
+        working-directory: rust/files
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.0 --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust/files
+      - name: Start Postgres and MinIO
+        run: ./ci-services.sh
+      - name: Test
+        run: |
+          set -f
+          # shellcheck disable=SC2086 # Each word is an argument, and Cargo reads the glob.
+          cargo test --locked -p aulora-drive-sync --no-fail-fast $TESTS
+      - if: matrix.suite == 'cases'
+        run: cargo test --locked -p aulora-drive-sync --doc
+      - name: Every test file is in one of the suites
+        if: matrix.suite == 'cases'
+        run: |
+          left=$(find sync/tests -maxdepth 1 -name '*.rs' -printf '%f\n' |
+            grep -vE '^(cases_.*|access|link|sync|crash|simulation|interleaved|ordinary)\.rs$' || true)
+          if [[ -n "$left" ]]; then echo "no suite runs: $left"; exit 1; fi
+
+  # 5,000 sequential and 2,000 interleaved histories, and 600 of everyday use,
+  # with what those cost in pins.
+  histories:
+    if: github.event_name == 'workflow_dispatch' && inputs.seed == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { test: simulation, only: seeded_histories, first: 1, count: 1000 }
+          - { test: simulation, only: seeded_histories, first: 1001, count: 1000 }
+          - { test: simulation, only: seeded_histories, first: 2001, count: 1000 }
+          - { test: simulation, only: seeded_histories, first: 3001, count: 1000 }
+          - { test: simulation, only: seeded_histories, first: 4001, count: 1000 }
+          - { test: interleaved, only: interleaved_histories, first: 1, count: 500 }
+          - { test: interleaved, only: interleaved_histories, first: 501, count: 500 }
+          - { test: interleaved, only: interleaved_histories, first: 1001, count: 500 }
+          - { test: interleaved, only: interleaved_histories, first: 1501, count: 500 }
+          - { test: ordinary, only: everyday_use, first: 1, count: 600 }
+          # Where the search for each planted bug should start.
+          - { test: simulation, only: catches_, first: 1, count: 1 }
+    env:
+      SIM_FIRST: ${{ matrix.first }}
+      SIM_HISTORIES: ${{ matrix.count }}
+      SIM_INTERLEAVED: ${{ matrix.count }}
+      SIM_ORDINARY: ${{ matrix.count }}
+      AULORA_FILES_DATABASE_URL: postgres://postgres:fixture@127.0.0.1:55433/postgres
+      AULORA_FILES_S3_ENDPOINT: http://127.0.0.1:59000
+      AULORA_FILES_S3_KEY_ID: fixture
+      AULORA_FILES_S3_SECRET: fixture-secret
+    defaults:
+      run:
+        working-directory: rust/files
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.0 --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust/files
+      - name: Start Postgres and MinIO
+        run: ./ci-services.sh
+      - run: cargo test --locked -p aulora-drive-sync --test ${{ matrix.test }} ${{ matrix.only }} -- --nocapture
+
+  replay:
+    if: github.event_name == 'workflow_dispatch' && inputs.seed != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      SIM_SEED: ${{ inputs.seed }}
+      SUITE: ${{ inputs.suite }}
+      AULORA_FILES_DATABASE_URL: postgres://postgres:fixture@127.0.0.1:55433/postgres
+      AULORA_FILES_S3_ENDPOINT: http://127.0.0.1:59000
+      AULORA_FILES_S3_KEY_ID: fixture
+      AULORA_FILES_S3_SECRET: fixture-secret
+    defaults:
+      run:
+        working-directory: rust/files
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.0 --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust/files
+      - name: Start Postgres and MinIO
+        run: ./ci-services.sh
+      - run: cargo test --locked -p aulora-drive-sync --test "$SUITE" histories_keep_every_invariant -- --nocapture

@@ -4,7 +4,8 @@
 
 mod common;
 
-use aulora_sync::LinkState;
+use aulora_drive_sync::{Grantee, LinkState, Role};
+use aulora_files::Choice;
 use common::{services, *};
 use std::{
     io::{BufRead, BufReader},
@@ -22,16 +23,23 @@ enum Scenario {
     /// Half the final chunk arrives: a resume finishes it.
     Resume,
     Pull,
-    /// A competitor lands in the window: paired, and the interval owed.
+    /// A competitor lands in the window: paired, and the competitor recovered.
     Race,
-    /// Both sides changed.
+    /// Both sides changed: a copy is made and shared.
     Diverged,
+    /// A person resolved that, and the resolution goes to Drive.
+    Delivered,
     Retire,
 }
 
 use Scenario::*;
 
 impl Scenario {
+    /// `prepare` from within itself.
+    fn prepare_now(self, world: &World) -> std::pin::Pin<Box<dyn Future<Output = ()> + '_>> {
+        Box::pin(self.prepare(world))
+    }
+
     /// Everything up to the work that is then interrupted.
     async fn prepare(self, world: &World) {
         match self {
@@ -61,9 +69,16 @@ impl Scenario {
                 world.save(&pdf(U)).await;
             }
             Diverged => {
+                let theo = Grantee::User("theo@example.test".into());
+                world.fake.allow(&world.drive_file, theo, Role::Reader);
                 world.fake.edit(&world.drive_file, &pdf("synthetic-B"));
                 world.save(&pdf(U)).await;
                 world.engine.poll().await.unwrap();
+            }
+            Delivered => {
+                Diverged.prepare_now(world).await;
+                world.sync().await;
+                world.resolve(Choice::Head).await;
             }
             Retire => {
                 world.push(U).await;
@@ -85,6 +100,11 @@ struct Outcomes {
     paired: Vec<u8>,
     writes: usize,
     imports: i64,
+    /// Whether a conflicted copy was made and delivered.
+    copied: Option<bool>,
+    /// What was recovered, and how many pins that cost.
+    captured: Vec<Vec<u8>>,
+    pins: usize,
     owed: Vec<String>,
     gaps: Vec<String>,
     unretired: bool,
@@ -95,7 +115,16 @@ async fn outcomes(world: &World) -> Outcomes {
     let unretired = "SELECT count(*) FROM drive_sessions
                      WHERE link_id=$1 AND state='reconciled' AND NOT retired";
     let imports = "SELECT count(*) FROM drive_imports WHERE link_id=$1";
+    let mut captured = Vec::new();
+    for capture in &status.captures {
+        captured.push(world.bytes(capture.revision).await);
+    }
+    let pins = world.fake.state().pins_of(&world.drive_file);
+    assert_eq!(status.copy.is_some(), world.fake.copy().is_some());
     Outcomes {
+        copied: status.copy.as_ref().map(|c| c.delivered),
+        captured,
+        pins,
         state: status.state,
         reasons: status.reasons,
         drive: world.fake.head_bytes(&world.drive_file),
@@ -201,6 +230,11 @@ async fn death_at_every_point_of_a_raced_push() {
 #[tokio::test]
 async fn death_at_every_point_of_a_divergence() {
     every_point(Diverged).await;
+}
+
+#[tokio::test]
+async fn death_at_every_point_of_a_delivery() {
+    every_point(Delivered).await;
 }
 
 #[tokio::test]

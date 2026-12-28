@@ -24,24 +24,34 @@ use aulora_files::{Hold, Holder, ObjectStore};
 const PAST_DEADLINE: &str = "the push deadline passed before sending";
 
 impl<D: Drive, S: ObjectStore> Engine<D, S> {
-    pub(crate) async fn run_push(&self, claim: &Claim) -> Result<Outcome, Error> {
-        if let Some(operation) = &claim.job.operation {
-            let mut db = self.pool.acquire().await?;
-            let push = store::load_push(&mut db, operation).await?;
-            drop(db);
-            match push.phase {
-                // Judged from its own session, under its own deadline (K0).
-                PushPhase::Sending | PushPhase::Completed => {
-                    return self.recover(claim, &push).await;
-                }
-                // Nothing committed: the push begins again at step 1.
-                PushPhase::Preparing => self.abandon(claim, &push).await?,
-                PushPhase::Ended => return Ok(Outcome::Done),
+    /// What an earlier run of this job left of its push: how that ended, or
+    /// nothing if there is none to be ended.
+    pub(crate) async fn take_up(&self, claim: &Claim) -> Result<Option<Outcome>, Error> {
+        let Some(operation) = &claim.job.operation else {
+            return Ok(None);
+        };
+        let mut db = self.pool.acquire().await?;
+        let push = store::load_push(&mut db, operation).await?;
+        drop(db);
+        match push.phase {
+            // Judged from its own session, under its own deadline (K0).
+            PushPhase::Sending | PushPhase::Completed => self.recover(claim, &push).await.map(Some),
+            // Nothing committed: the push begins again at step 1.
+            PushPhase::Preparing => {
+                self.abandon(claim, &push).await?;
+                Ok(None)
             }
+            PushPhase::Ended => Ok(Some(Outcome::Done)),
+        }
+    }
+
+    pub(crate) async fn run_push(&self, claim: &Claim) -> Result<Outcome, Error> {
+        if let Some(ended) = self.take_up(claim).await? {
+            return Ok(ended);
         }
         let mut db = self.pool.acquire().await?;
         let link = store::load_link(&mut db, &claim.link.id).await?;
-        let refused = barred(&mut db, &link).await?;
+        let refused = barred(self.files.host(), &mut db, &link).await?;
         drop(db);
         if link.state != LinkState::Active {
             return Ok(Outcome::Done);
@@ -53,6 +63,15 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         if self.now() >= claim.job.deadline {
             return Ok(Outcome::Paused(PAST_DEADLINE.into()));
         }
+        // No byte goes to a copy that somebody may see who may not see the original.
+        if link.copy_of.is_some() && !self.settle_access(claim).await? {
+            return Ok(Outcome::Done);
+        }
+        self.send_when_settled(claim).await
+    }
+
+    /// Settle what earlier sessions may still do, then send.
+    pub(crate) async fn send_when_settled(&self, claim: &Claim) -> Result<Outcome, Error> {
         match self.settle_sessions(claim).await? {
             Settled::Clear => {}
             Settled::Wait(until) => return Ok(Outcome::Again(until)),

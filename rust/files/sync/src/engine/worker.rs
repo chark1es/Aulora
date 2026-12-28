@@ -1,7 +1,11 @@
 //! Durable jobs under a fenced claim on their link. A dead worker's claim
 //! expires, and whoever takes over starts from what was journalled.
 
-use super::{Engine, call::Budget, drain::Log};
+use super::{
+    Engine,
+    call::{Budget, Held},
+    drain::Log,
+};
 use crate::{
     Drive, Error,
     rules::{LEASE_MS, PUSH_DEADLINE_MS, budget::Phase, session::Event, watch},
@@ -35,7 +39,7 @@ impl Claim {
             job: self.job.id,
             counter: Counter::Provider(phase),
             deadline: self.job.deadline,
-            claim: Some((&self.link.id, self.generation)),
+            claim: Held::Link(&self.link.id, self.generation),
         }
     }
 }
@@ -55,6 +59,10 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let kind = job.kind;
         let outcome = match job.link.clone() {
             None => self.run_drain(job).await?,
+            Some(link) if kind == JobKind::Capture => match self.run_capture(job, &link).await? {
+                Some(outcome) => outcome,
+                None => return Ok(None),
+            },
             Some(link) => match self.claim(job, &link, worker).await? {
                 Some(claim) => self.run_claimed(claim).await?,
                 None => return Ok(None),
@@ -107,7 +115,12 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             JobKind::Pull => self.run_pull(&claim).await,
             JobKind::FullBytes => self.run_full_bytes(&claim).await,
             JobKind::Retire => self.run_retire(&claim).await,
-            JobKind::Drain => Err(Error::Invalid("a drain has no link")),
+            JobKind::Inspect => self.run_inspect(&claim).await,
+            JobKind::Copy => self.run_copy(&claim).await,
+            JobKind::Share => self.run_share(&claim).await,
+            JobKind::Deliver => self.run_deliver(&claim).await,
+            JobKind::Notify => self.run_notify(&claim).await,
+            JobKind::Drain | JobKind::Capture => Err(Error::Invalid("no job of a claimed link")),
         };
         match self.close(&claim, ran).await {
             // A newer claim owns the job now.
@@ -127,6 +140,13 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             Err(Error::Files(aulora_files::Error::Denied)) => {
                 let why = "the grant holder lost access to the file";
                 self.give_up(claim, why).await?
+            }
+            // Somebody can make room, and then it goes on.
+            Err(Error::Files(error @ aulora_files::Error::Full(_))) => {
+                Outcome::Paused(error.to_string())
+            }
+            Err(Error::Files(aulora_files::Error::Lost)) => {
+                self.give_up(claim, super::access::LOST_VERSION).await?
             }
             Err(error) => return Err(error),
         };
@@ -193,7 +213,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
                     job: job.id,
                     counter: Counter::Provider(Phase::Job),
                     deadline: job.deadline,
-                    claim: None,
+                    claim: Held::Nothing,
                 };
                 match self.drain(&log, budget).await {
                     Ok(()) => Outcome::Done,
@@ -213,7 +233,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let logs = sqlx::query_as::<_, (String, String)>(
             "SELECT DISTINCT l.grant_id, coalesce(l.drive_id,'user') FROM drive_links l
              JOIN drive_grants g ON g.id=l.grant_id
-             WHERE drive_state(l.id)<>'stopped' AND NOT g.revoked",
+             WHERE drive_state(l.id)<>'stopped' AND NOT g.revoked ORDER BY 1,2",
         )
         .fetch_all(&self.pool)
         .await?;
@@ -225,10 +245,17 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         Ok(())
     }
 
-    /// Queue what has become due: pushes of unpushed saves, periodic rereads
-    /// and watch retirements.
+    /// Queue what has become due: pushes of unpushed saves, inspections, resolutions,
+    /// a copy's access, notices, periodic rereads and watch retirements. Lets go of bytes that no inspection or
+    /// branch needs any more.
     pub async fn schedule(&self) -> Result<(), Error> {
         self.schedule_pushes().await?;
+        self.schedule_inspections().await?;
+        self.schedule_deliveries().await?;
+        self.schedule_copies().await?;
+        self.schedule_shares().await?;
+        self.schedule_notices().await?;
+        self.release_held().await?;
         let now = self.now();
         let stale = sqlx::query_scalar::<_, String>(
             "SELECT id FROM drive_links WHERE pulled_at<=$1 AND drive_state(id)<>'stopped'
@@ -245,12 +272,16 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         self.schedule_retirement().await
     }
 
-    /// A save the pair does not name yet. A paused push of the same revision
+    /// A save the pair does not name yet. A copy follows Aulora's branch only while
+    /// its conflict waits for a person. A paused push of the same revision
     /// waits for `retry` rather than looping.
     async fn schedule_pushes(&self) -> Result<(), Error> {
         let unpushed = sqlx::query_as::<_, (String, i64)>(
             "SELECT l.id, h.revision_id FROM drive_links l JOIN file_heads h USING (file_id)
-             WHERE h.revision_id<>l.pair_revision AND drive_state(l.id)='active' AND NOT EXISTS
+             WHERE h.revision_id<>l.pair_revision AND drive_state(l.id)='active'
+             AND (l.copy_of IS NULL OR EXISTS (SELECT FROM drive_divergences d
+               JOIN file_conflicts c ON c.id=d.conflict_id WHERE d.link_id=l.copy_of
+               AND d.closed_at IS NULL AND c.resolved_by IS NULL)) AND NOT EXISTS
              (SELECT FROM drive_jobs j WHERE j.link_id=l.id AND j.kind='push' AND
               (j.state='queued' OR (j.state='paused' AND j.queued=h.revision_id)))
              ORDER BY l.id",
@@ -301,21 +332,30 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         Ok(())
     }
 
-    /// The time the earliest queued job becomes runnable.
+    /// When there is something to do next: the earliest queued job becomes
+    /// runnable, or `schedule` has something to queue.
     pub async fn next_due(&self) -> Result<Option<i64>, Error> {
-        Ok(sqlx::query_scalar(
-            "SELECT min(greatest(j.not_before, coalesce(l.lease_until,0))) FROM drive_jobs j
+        let mut db = self.pool.acquire().await?;
+        let job: Option<i64> = sqlx::query_scalar(
+            "SELECT min(greatest(j.not_before, j.lease_until,
+               CASE WHEN j.kind='capture' THEN 0 ELSE coalesce(l.lease_until,0) END)) FROM drive_jobs j
              LEFT JOIN drive_links l ON l.id=j.link_id WHERE j.state='queued'",
         )
-        .fetch_one(&self.pool)
-        .await?)
+        .fetch_one(&mut *db)
+        .await?;
+        let look = self.to_inspect(&mut db).await?.into_iter();
+        let share = store::to_share(&mut db).await?.into_iter();
+        let notify = store::to_notify(&mut db).await?.into_iter();
+        let remind = store::to_remind(&mut db).await?.into_iter();
+        let due = look.chain(share).chain(notify).map(|(_, at)| at);
+        Ok(due.chain(remind.map(|(_, _, at)| at)).chain(job).min())
     }
 }
 
 async fn takeover(db: &mut PgConnection, link: &str, lease_until: i64) -> Result<(), Error> {
     store::record_prior_lease(db, link, lease_until).await?;
     let active = sqlx::query_scalar::<_, String>(
-        "SELECT id FROM drive_sessions WHERE link_id=$1 AND state='active'",
+        "SELECT id FROM drive_sessions WHERE link_id=$1 AND state='active' ORDER BY id",
     )
     .bind(link)
     .fetch_all(&mut *db)
@@ -332,7 +372,7 @@ async fn takeover(db: &mut PgConnection, link: &str, lease_until: i64) -> Result
 /// A pull or drain asked for again while it ran is queued anew, whether it
 /// finished or paused: what prompted the second request may have come after it
 /// looked. The new job has a budget and a deadline of its own.
-async fn record_outcome(
+pub(crate) async fn record_outcome(
     db: &mut PgConnection,
     job: &Job,
     outcome: &Outcome,

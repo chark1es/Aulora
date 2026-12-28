@@ -8,20 +8,27 @@ mod common;
 
 mod history;
 
-use aulora_sync::Planted;
+use aulora_drive_sync::Planted;
 use common::{runner::setting, *};
 
 /// What any full run must have been through.
-const REQUIRED: [&str; 14] = [
+const REQUIRED: [&str; 21] = [
     "Aulora committed",
     "resumed",
     "ended Active",
-    "ended Blocked",
     "ended Stopped",
-    "owed interval",
     "owed delivery",
-    "owed inspection",
     "owed revision",
+    "copy delivered: true",
+    "resolution delivered",
+    "reviewed",
+    "captured",
+    "pin acked-unproven",
+    "G1 a listing left it out",
+    "G2 Drive no longer has it",
+    "G3 pin denied or failed",
+    "G7 ambiguous placement",
+    "G7 baseline omission not excluded",
     "G8 suspected late completion",
     "G8 U identity ambiguous",
     "G8 session completed, U unidentified",
@@ -78,7 +85,10 @@ fn seeded_histories_keep_every_invariant() {
 }
 
 /// The simulation is only proof of anything if it fails for a broken engine. The
-/// search starts not far below the first seed that shows the bug.
+/// search starts at the seed that last showed the bug, and goes on from there once
+/// the histories have changed. Two bugs that chance hardly ever meets have a history
+/// of their own: `CursorBeforeJobs` in `cases_changes`, `GapEndsDoubt` in
+/// `cases_evidence`.
 fn caught(bug: Planted, from: u64, looking_for: &str) {
     let failures = run(from, 4000, Some(bug), Some(looking_for));
     let first = failures.iter().min_by_key(|f| f.0);
@@ -88,33 +98,52 @@ fn caught(bug: Planted, from: u64, looking_for: &str) {
 
 #[test]
 fn catches_accepting_u_by_content() {
-    caught(Planted::AcceptByContent, 1, "");
+    caught(Planted::AcceptByContent, 57, "");
 }
 
 #[test]
 fn catches_resending_after_a_lost_reply() {
-    caught(Planted::ResendAfterLost, 1, "");
-}
-
-#[test]
-fn catches_saving_the_cursor_before_the_jobs() {
-    caught(Planted::CursorBeforeJobs, 1891, "");
+    caught(Planted::ResendAfterLost, 29, "");
 }
 
 #[test]
 fn catches_trusting_the_first_read_of_a_pull() {
-    caught(Planted::TrustFirstRead, 1, "");
+    caught(Planted::TrustFirstRead, 92, "");
 }
 
 /// A1: the revision was in the ledger, by a listing or a slow page, while every
 /// head read before the send missed it.
 #[test]
 fn catches_taking_an_earlier_row_for_an_older_revision() {
-    caught(Planted::OlderBySeq, 31, "first seen before the send");
+    caught(Planted::OlderBySeq, 86, "first seen before the send");
 }
 
 /// A2: nothing showed it until the watch had retired.
 #[test]
 fn catches_looking_for_nothing_after_the_watch() {
-    caught(Planted::OlderBySeq, 471, "first seen after the watch");
+    caught(Planted::OlderBySeq, 999, "first seen after the watch");
+}
+
+#[test]
+fn catches_a_capture_that_nobody_verified() {
+    caught(Planted::UnverifiedCapture, 21, "other bytes than Drive");
+}
+
+#[test]
+fn catches_an_order_taken_from_the_times() {
+    caught(Planted::ChainByTime, 54, "no proof of their order");
+}
+
+#[test]
+fn catches_a_pin_spent_on_the_head() {
+    caught(
+        Planted::PinWithoutLooking,
+        9,
+        "though Drive had shown it as the head",
+    );
+}
+
+#[test]
+fn catches_a_pin_asked_for_twice_unread() {
+    caught(Planted::AskAgainUnread, 155, "its flag not read since");
 }

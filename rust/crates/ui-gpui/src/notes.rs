@@ -518,7 +518,7 @@ impl Shell {
                     col()
                         .flex_none()
                         .w_full()
-                        .max_w(px(640.))
+                        .max_w(d(640.))
                         .mx_auto()
                         .py_4()
                         .gap_5()

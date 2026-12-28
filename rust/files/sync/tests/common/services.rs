@@ -1,13 +1,14 @@
 //! A database and a bucket of one's own.
 
 use super::{Clock, Fake, Seeded, Shape};
+use aulora_drive_sync::{Delivery, Engine, Inbox, Notice, Setup, Unreached};
 use aulora_files::{Actor, Files, KeyProvider, Policy, S3};
-use aulora_sync::{Engine, Setup};
 use rusty_s3::{Bucket, Credentials, S3Action, UrlStyle};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, postgres::PgConnectOptions, postgres::PgPoolOptions};
 use std::{
-    sync::{Arc, atomic::AtomicU64, atomic::Ordering::SeqCst},
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, Mutex, atomic::AtomicU64, atomic::Ordering::SeqCst},
     time::Duration,
 };
 use tokio::sync::OnceCell;
@@ -15,6 +16,41 @@ use zeroize::Zeroizing;
 
 pub fn var(name: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| panic!("{name} must be set: see rust/files/README.md"))
+}
+
+/// Everybody's inboxes, and whose cannot be reached.
+#[derive(Default)]
+pub struct Inboxes {
+    entries: Mutex<BTreeMap<(String, String), Notice>>,
+    pub broken: Mutex<BTreeSet<String>>,
+}
+
+impl Inboxes {
+    /// What a member finds, by kind: the lines of each entry.
+    pub fn of(&self, member: &str, kind: &str) -> Vec<Vec<String>> {
+        let entries = self.entries.lock().unwrap();
+        let own = entries
+            .iter()
+            .filter(|((to, _), n)| to == member && n.kind == kind);
+        own.map(|(_, notice)| notice.lines.clone()).collect()
+    }
+
+    pub fn break_for(&self, member: &str) {
+        self.broken.lock().unwrap().insert(member.into());
+    }
+}
+
+impl Inbox for Inboxes {
+    fn put<'a>(&'a self, member: &'a str, notice: &'a Notice) -> Delivery<'a> {
+        Box::pin(async move {
+            if self.broken.lock().unwrap().contains(member) {
+                return Err(Unreached);
+            }
+            let key = (member.to_owned(), notice.id.clone());
+            self.entries.lock().unwrap().insert(key, notice.clone());
+            Ok(())
+        })
+    }
 }
 
 /// Generated per run.
@@ -28,6 +64,10 @@ impl KeyProvider for Keys {
     fn key(&self, version: u32) -> Option<Zeroizing<[u8; 32]>> {
         (version == 1).then(|| Zeroizing::new(self.0))
     }
+
+    fn digest_key(&self) -> Zeroizing<[u8; 32]> {
+        Zeroizing::new([7; 32])
+    }
 }
 
 #[derive(Clone)]
@@ -37,6 +77,8 @@ pub struct Base {
     pub database: String,
     pub bucket: String,
     pub keys: Arc<Keys>,
+    /// Kept outside the engines, as the server keeps them.
+    pub inboxes: Arc<Inboxes>,
 }
 
 pub fn options(database: &str) -> PgConnectOptions {
@@ -111,7 +153,7 @@ async fn create_database(how: &str) -> String {
 async fn template() -> String {
     let database = create_database("").await;
     let made = pool(&database, "setup").await;
-    aulora_sync::migrate(&made).await.unwrap();
+    aulora_drive_sync::migrate(&made).await.unwrap();
     sqlx::raw_sql(
         "INSERT INTO workspaces VALUES ('w');
          INSERT INTO members(name,workspace) VALUES ('mira','w'), ('theo','w'), ('vera','w');",
@@ -143,7 +185,11 @@ impl Base {
     /// Postgres reports under `name`.
     pub async fn named(&self, name: &str) -> Self {
         let (database, bucket) = (self.database.clone(), self.bucket.clone());
-        Self::open_as(database, bucket, self.keys.clone(), name).await
+        let opened = Self::open_as(database, bucket, self.keys.clone(), name).await;
+        Self {
+            inboxes: self.inboxes.clone(),
+            ..opened
+        }
     }
 
     async fn open_as(database: String, bucket: String, keys: Arc<Keys>, name: &str) -> Self {
@@ -159,6 +205,7 @@ impl Base {
             database,
             bucket,
             keys,
+            inboxes: Arc::default(),
         }
     }
 
@@ -175,6 +222,7 @@ impl Base {
             time: clock.clone(),
             ids: Arc::new(ids),
             keys: self.keys.clone(),
+            inbox: self.inboxes.clone(),
             chunk,
         })
         .is_ok()
@@ -187,9 +235,24 @@ impl Base {
             .await
     }
 
+    pub fn engine_now(&self, world: &super::World) -> Engine<Fake, S3> {
+        let start = world.starts.fetch_add(1, SeqCst);
+        self.made(&world.fake, &world.clock, world.shape, start)
+    }
+
     /// The `start`-th engine of a world. Each takes its IDs from a range of
     /// its own, the same in every replay of a seed.
     pub async fn engine_at(
+        &self,
+        fake: &Arc<Fake>,
+        clock: &Arc<Clock>,
+        shape: Shape,
+        start: u64,
+    ) -> Engine<Fake, S3> {
+        self.made(fake, clock, shape, start)
+    }
+
+    fn made(
         &self,
         fake: &Arc<Fake>,
         clock: &Arc<Clock>,
@@ -207,6 +270,7 @@ impl Base {
             time: clock.clone(),
             ids: Arc::new(ids),
             keys: self.keys.clone(),
+            inbox: self.inboxes.clone(),
             chunk: shape.chunk,
         })
         .unwrap();
@@ -265,9 +329,13 @@ impl Base {
     pub async fn retire_all(&self) {
         sqlx::raw_sql(
             "UPDATE drive_jobs SET state='done';
+             UPDATE drive_owed SET closed_at=0 WHERE closed_at IS NULL;
              INSERT INTO drive_halts(link_id,state,reason,at) SELECT id,'stopped','set aside',0
                FROM drive_links ON CONFLICT DO NOTHING;
-             UPDATE drive_sessions SET retired=true;",
+             UPDATE drive_sessions SET retired=true;
+             UPDATE drive_divergences SET closed_at=0 WHERE closed_at IS NULL;
+             UPDATE drive_copies SET look_at=9000000000000000;
+             UPDATE drive_notice_entries SET failed_at=0;",
         )
         .execute(&self.pool)
         .await

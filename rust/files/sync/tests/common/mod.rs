@@ -3,20 +3,24 @@
 #![allow(dead_code)]
 
 pub mod check;
+mod conflict;
 pub mod fake;
 mod hold;
 pub mod runner;
 pub mod services;
+mod story;
 
 #[allow(unused_imports)]
-pub use fake::{Effect, Failure, Fake, Kind, Lie, Side, State, Writer, rfc3339};
+pub use conflict::{copied, delivered, reaches_copy, user};
+#[allow(unused_imports)]
+pub use fake::{Effect, Failure, Fake, Kind, Lie, PinRequest, Side, State, Write, Writer, rfc3339};
 #[allow(unused_imports)]
 pub use hold::Hold;
 #[allow(unused_imports)]
 pub use services::{Base, Keys};
 
+use aulora_drive_sync::{Engine, Ids, JobKind, LinkStatus, Outcome, Pick, Time};
 use aulora_files::{Actor, Member, S3, Save};
-use aulora_sync::{Engine, Ids, JobKind, LinkStatus, Outcome, Pick, Time};
 use std::{
     pin::Pin,
     sync::{
@@ -146,7 +150,7 @@ pub struct Shape {
     pub chunk: u64,
     pub seed: u64,
     /// A planted bug, to show that the simulation catches it.
-    pub bug: Option<aulora_sync::Planted>,
+    pub bug: Option<aulora_drive_sync::Planted>,
 }
 
 impl Default for Shape {
@@ -178,6 +182,8 @@ impl World {
         let clock = Clock::at(START);
         let fake = Arc::new(Fake::new(clock.clone()));
         fake.audit_with(base.pool.clone());
+        // Worlds on one database have a seed each.
+        fake.state().drive = shape.seed;
         let drive_file = format!(
             "syn-{}-file-{}",
             if shape.shared { "sd" } else { "md" },
@@ -254,6 +260,25 @@ impl World {
             link,
             grant: self.grant.clone(),
             saves: AtomicU64::new(0),
+            starts: self.starts.clone(),
+        }
+    }
+
+    /// Another link of the same history, as its world.
+    pub fn beside(&self, link: String, drive_file: String) -> World {
+        World {
+            base: self.base.clone(),
+            fake: self.fake.clone(),
+            clock: self.clock.clone(),
+            engine: self.base.engine_now(self),
+            mira: self.mira.clone(),
+            shared: false,
+            shape: self.shape,
+            drive_file,
+            file: self.file.clone(),
+            link,
+            grant: self.grant.clone(),
+            saves: AtomicU64::new(1 << 32),
             starts: self.starts.clone(),
         }
     }

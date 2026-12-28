@@ -20,7 +20,7 @@ import {
   resolveLocalAuthEnabled,
 } from "./lib/env";
 import { effectiveEnvFromSealed } from "./lib/envOverrides";
-import { authReadAllowedWhileFrozen, type FreezePhase, frozenResponse } from "./lib/freeze";
+import { type ActionPhase, authReadAllowedWhileFrozen, frozenResponse } from "./lib/freeze";
 import { extractGroups, roleNamesForGroups } from "./lib/oidc";
 
 /** The component's reads, with its writes replaced by the ones that check the freeze. */
@@ -259,7 +259,7 @@ export const createAuthOptions = (
 };
 
 async function isFrozen(ctx: GenericCtx<DataModel>): Promise<boolean> {
-  const phase: FreezePhase = await requireActionCtx(ctx).runQuery(internal.bridge.phase, {});
+  const phase: ActionPhase = await requireActionCtx(ctx).runQuery(internal.bridge.phase, {});
   return phase === "frozen";
 }
 
