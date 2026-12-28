@@ -45,7 +45,7 @@ an `Act`, and draws the step that `enter` returns. `net::Server` carries out `Do
 
 `Desk` is told where files go, which key store there is and whom to trust. It answers each call with a
 `Step`: what was told, and a page to open. What other threads bring comes through its callback as `Happened`,
-from any thread. Hand it to the thread that has the `Desk`, and an `Event` in it to `Desk::handle`.
+from any thread. Hand it to the thread that has the `Desk`, and there to `Desk::handle`.
 
 - **Sign-ins** have an entry each in the key store, because Windows takes 2,560 bytes for one. One more entry
   lists them, and names an entry before it is written. A file without content, `signed-in`, says that there is

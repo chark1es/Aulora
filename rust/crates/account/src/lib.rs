@@ -32,7 +32,7 @@ use serde::{Deserialize, Serialize};
 pub use self::{
     account::{Account, Kept, Status},
     client::Accounts,
-    desk::{Desk, Happened, Setup, Step, now},
+    desk::{Desk, Happened, Setup, Step, Trouble, now},
     enter::{Act, Enter, Problem, explain},
     lists::{Entry, Group, GroupKind, Lists, Need, Standing},
     refusal::Refusal,
