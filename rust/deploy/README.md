@@ -227,7 +227,9 @@ auloractl go-live
 - **`BACKUP_RETENTION` never deletes the last whole backup.** It counts only backups without lost files, and
   keeps the last one of each day for itself, so that many on one day don't push out the days before. A
   file that the storage lost is taken over from an earlier backup into each new one. Owners get mail then,
-  and restoring the newest backup puts it back.
+  and restoring the newest backup puts it back. **A file that no backup has** makes every later backup
+  incomplete, and owners read that in the overview, until somebody gives it up: `auloractl restore
+  <the last backup> --replace --force` and then `auloractl go-live`. Backups after that are whole again.
 - **The backup service lists every stored file in memory.** Its 512 MB are enough for about 480,000 files.
   With more, a backup says how much it needs before it begins, and `BACKUP_MEMORY_LIMIT` gives it that.
 - By default all copies are on the disk that also holds the data, and `check` and `doctor` say so. Set
