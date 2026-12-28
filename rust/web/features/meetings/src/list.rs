@@ -130,11 +130,16 @@ fn past(book: Book) -> AnyView {
         }
         busy.set(true);
         let now = book.now.get_untracked();
-        let last = shown.with_untracked(|shown| shown.last().map(|one| one.starts_at));
+        let last = shown.with_untracked(|shown| {
+            let last = shown.last()?;
+            Some((last.starts_at, last.id.clone()))
+        });
+        let (until, after) = last.unzip();
         spawn_local(async move {
             let question = ListMeetings {
                 from: Some(0),
-                until: Some(last.unwrap_or(now)),
+                until: Some(until.unwrap_or(now)),
+                after,
                 limit: Some(PAGE),
             };
             let answer = book.shell.http().ask(&question).await;
@@ -149,7 +154,7 @@ fn past(book: Book) -> AnyView {
                     let mut new = false;
                     shown.update(|shown| {
                         for one in found {
-                            // One that began at the same moment comes twice.
+                            // One that was moved in the meantime can come twice.
                             let known = shown.iter().any(|other| other.id == one.id);
                             if !known && is_over(&one, now) {
                                 shown.push(one);
