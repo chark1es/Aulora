@@ -2,10 +2,13 @@
 //! a cell of a document looks is in `aulora-client-edit`, which the desktop uses too.
 
 use aulora_api::{
-    documents::{self, Block, Content, TextKind, Word},
+    documents::{self, Block, Content, Horizontal, TextKind, Word},
     notes::MAX_BODY,
 };
-use aulora_client_edit::look::{self, Look, Table, TableCell, letters};
+use aulora_client_edit::{
+    look::{self, Look, Table, TableCell, letters},
+    region::Region,
+};
 use aulora_client_files::viewer::Viewer;
 use aulora_drive::{Doc, Sheet};
 
@@ -130,7 +133,8 @@ impl Reading {
             }
             Content::Workbook(_) | Content::Grid(_) => {
                 self.is_book = true;
-                self.tables = look::tables(content);
+                // Nobody tells the region of a phone yet, so numbers have a point.
+                self.tables = look::tables(content, Region::default());
                 self.show_sheet(self.sheet);
             }
             // The app draws these from their bytes, or from pictures of the server.
@@ -204,7 +208,7 @@ impl Reading {
     }
 
     fn read_table(&mut self, table: &documents::Table) {
-        let mut own = Table::new(String::new());
+        let mut own = Table::new(String::new(), Region::default());
         for (row, cells) in table.rows.iter().enumerate() {
             if self.is_full() {
                 break;
@@ -264,13 +268,17 @@ impl Reading {
             let cell = own.get(row, column);
             let cell = cell.as_deref();
             let words = cell.map_or("", |cell| cell.shown.as_str());
+            // As every program for tables does it. Only a workbook says which side it is.
+            let is_end = match cell.and_then(|cell| cell.side) {
+                Some(side) => side == Horizontal::Right,
+                None => words.parse::<f64>().is_ok(),
+            };
             Cell {
                 label: self.column_name(table, column),
                 words: clip(words),
                 is_cut: words.chars().nth(MOST_IN_CELL).is_some(),
                 is_strong: cell.is_some_and(|cell| cell.marks.bold),
-                // As every program for tables does it.
-                is_end: self.is_book && words.parse::<f64>().is_ok(),
+                is_end: self.is_book && is_end,
             }
         });
         Some(Cells {
@@ -382,23 +390,51 @@ fn drawn(line: &look::Line, is_slide: bool) -> Option<Line> {
     if words.trim().is_empty() {
         return None;
     }
-    let to = words.encode_utf16().count();
-    let looks = [
-        (line.marks.bold, text::Look::Bold),
-        (line.marks.italic, text::Look::Italic),
-    ];
-    let marks = looks.into_iter().filter(|(is_so, _)| *is_so);
-    let marks = marks.map(|(_, look)| Mark { from: 0, to, look });
     Some(Line {
         prose: Prose {
             kind,
             goes_on: false,
-            marks: marks.collect(),
+            marks: marked(line),
         },
         words,
         depth,
         tick: None,
     })
+}
+
+/// Which parts of a line are bold or italic, counted in what is shown of it. They are in the order
+/// in which they begin.
+fn marked(line: &look::Line) -> Vec<Mark> {
+    let (mut bold, mut italic) = (Vec::<Mark>::new(), Vec::<Mark>::new());
+    let (mut at, mut from) = (0, 0);
+    let mut add = |end: usize, is_bold: bool, is_italic: bool| {
+        let to = from + shown(&line.text[at..end]).encode_utf16().count();
+        for (is_so, all, look) in [
+            (is_bold, &mut bold, text::Look::Bold),
+            (is_italic, &mut italic, text::Look::Italic),
+        ] {
+            match all.last_mut() {
+                _ if !is_so || from == to => {}
+                Some(last) if last.to == from => last.to = to,
+                _ => all.push(Mark { from, to, look }),
+            }
+        }
+        (at, from) = (end, to);
+    };
+    let usual = line.marks;
+    for part in &line.parts {
+        let own = &part.format;
+        add(part.range.start, usual.bold, usual.italic);
+        add(
+            part.range.end,
+            own.bold.unwrap_or(usual.bold),
+            own.italic.unwrap_or(usual.italic),
+        );
+    }
+    add(line.text.len(), usual.bold, usual.italic);
+    bold.append(&mut italic);
+    bold.sort_by_key(|mark| mark.from);
+    bold
 }
 
 /// A long line in several parts, each of which ends with a word if it can.
@@ -425,10 +461,17 @@ fn split(line: Line) -> Vec<Line> {
         return vec![line];
     }
     let (mut all, mut from) = (vec![], 0);
+    // They come in the order in which they begin. Each part looks only at those that aren't over,
+    // since a file can have very many.
+    let mut later = line.prose.marks.into_iter().peekable();
+    let mut open: Vec<Mark> = vec![];
     for part in parts(&line.words) {
         let to = from + part.encode_utf16().count();
-        let marks = line.prose.marks.iter();
-        let marks = marks.filter(|mark| mark.to > from && mark.from < to);
+        open.retain(|mark| mark.to > from);
+        while let Some(mark) = later.next_if(|mark| mark.from < to) {
+            open.push(mark);
+        }
+        let marks = open.iter().filter(|mark| mark.to > from);
         let marks = marks.map(|mark| Mark {
             from: mark.from.max(from) - from,
             to: mark.to.min(to) - from,
@@ -565,7 +608,7 @@ mod tests {
 
     #[test]
     fn a_sheet_with_one_cell_far_away_is_one_row_and_few_columns() {
-        let mut table = Table::new("Plan".to_owned());
+        let mut table = Table::new("Plan".to_owned(), Region::default());
         let far = TableCell {
             shown: "far".to_owned(),
             ..TableCell::default()
@@ -695,16 +738,25 @@ mod tests {
         let cells = |sheet, at: &str| documents::Cells {
             sheet,
             cells: vec![cell(at, 7.)],
+            parted: vec![],
+        };
+        let percent = documents::CellFormat {
+            number: Some("0%".into()),
+            ..documents::CellFormat::default()
         };
         let book = Workbook {
             sheets,
-            formats: vec![],
+            formats: vec![percent],
             cells: vec![cells(0, "A1"), cells(1, "A1"), cells(2, "B5")],
+            from_1904: false,
         };
         let mut reading = read(&Content::Workbook(book), Viewer::Workbook);
         let names: Vec<&str> = reading.tables.iter().map(|own| own.name.as_str()).collect();
         assert_eq!(names, ["Plan", "Cost"]);
         assert_eq!(reading.pieces, [Piece::Row(0, 0)]);
+        // A number stays at the right side, also with a sign behind it.
+        let shown = &reading.cells(0, 0).unwrap().all[0];
+        assert_eq!((shown.words.as_str(), shown.is_end), ("700%", true));
         reading.show_sheet(1);
         assert_eq!(reading.pieces, [Piece::Row(1, 4)]);
         // There can be fewer in the next version.
@@ -758,6 +810,32 @@ mod tests {
         let wanted = ["Before (not shown here)", "Hut, Beds", "Hut: Mera", "After"];
         assert_eq!(words, wanted);
         assert!(reading.tables[0].columns <= MOST_COLUMNS);
+    }
+
+    #[test]
+    fn a_part_of_a_paragraph_looks_as_the_file_says() {
+        let own = json!({"block": "paragraph", "index": 0, "text": "\u{fffc} The 🌊 boat house",
+        "locked": [], "style": null, "align": null, "list": null, "runs": [
+            {"start": 0, "end": 8, "format": {}},
+            {"start": 8, "end": 12, "format": {"bold": true}},
+            {"start": 12, "end": 13, "format": {"bold": true, "italic": true}},
+            {"start": 13, "end": 18, "format": {"italic": true}},
+        ]});
+        let word = Word {
+            styles: vec![],
+            blocks: vec![serde_json::from_value(own).unwrap()],
+        };
+        let reading = read(&Content::Word(word), Viewer::Word);
+        let [Piece::Line(line)] = reading.pieces.as_slice() else {
+            panic!("{:?}", reading.pieces);
+        };
+        assert_eq!(line.words, "(not shown here) The 🌊 boat house");
+        let mark = |from, to, look| Mark { from, to, look };
+        let wanted = [
+            mark(24, 29, text::Look::Bold),
+            mark(28, 34, text::Look::Italic),
+        ];
+        assert_eq!(line.prose.marks, wanted);
     }
 
     #[test]

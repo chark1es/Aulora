@@ -4,11 +4,13 @@
 //! README.
 mod act;
 mod change;
+mod copying;
 mod drive;
 mod edit;
 mod engines;
 mod grants;
 mod host;
+mod images;
 mod keep;
 mod list;
 mod live;

@@ -6,9 +6,9 @@
 
 use std::{collections::BTreeMap, ops::Range, rc::Rc};
 
-use aulora_api::documents::{Content, Sheet};
+use aulora_api::documents::{CellContent, CellFormat, Content, Sheet, Workbook};
 
-use crate::look::place;
+use crate::look::{letters, name_of, place};
 
 /// The most rows and columns of a workbook.
 pub const MOST: (usize, usize) = (1_048_576, 16_384);
@@ -22,6 +22,10 @@ const BESIDE: f64 = 16.;
 /// No line gets thinner or thicker than this, or nobody would find the next one.
 const HEIGHTS: (f64, f64) = (6., 900.);
 const WIDTHS: (f64, f64) = (12., 1_600.);
+/// The widest column that is shown as wide as it is, in the letters that a workbook counts in.
+pub const WIDEST: f64 = (WIDTHS.1 - BESIDE) / LETTER;
+/// The usual size of letters, in points. Larger ones make their row higher.
+pub const LETTERS: f64 = 11.;
 /// Lines that stay in sight take no more than this part of the room. In a small window nothing
 /// else would be left.
 const STAYS: f64 = 0.6;
@@ -129,6 +133,41 @@ impl Area {
         (area.rows.end <= MOST.0 && area.columns.end <= MOST.1).then_some(area)
     }
 
+    /// `B2`, or `B2:C5` for more than one.
+    pub fn name(&self) -> String {
+        let (first, last) = (self.first(), self.last());
+        let own = name_of(first.0, first.1);
+        if first == last {
+            own
+        } else {
+            format!("{own}:{}", name_of(last.0, last.1))
+        }
+    }
+
+    /// All of its rows, such as `2:5`.
+    pub fn rows_name(&self) -> String {
+        format!("{}:{}", self.rows.start + 1, self.last().0 + 1)
+    }
+
+    /// All of its columns, such as `B:C`.
+    pub fn columns_name(&self) -> String {
+        format!("{}:{}", letters(self.columns.start), letters(self.last().1))
+    }
+
+    /// How many cells it has.
+    pub fn count(&self) -> usize {
+        self.rows.len().saturating_mul(self.columns.len())
+    }
+
+    /// The smallest one that has both in it.
+    fn with(&self, other: &Self) -> Self {
+        let both = |a: &Range<usize>, b: &Range<usize>| a.start.min(b.start)..a.end.max(b.end);
+        Self::new(
+            both(&self.rows, &other.rows),
+            both(&self.columns, &other.columns),
+        )
+    }
+
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty() || self.columns.is_empty()
     }
@@ -172,7 +211,7 @@ pub struct Layout {
 
 impl Default for Layout {
     fn default() -> Self {
-        Self::of(None)
+        Self::of(None, BTreeMap::new())
     }
 }
 
@@ -183,11 +222,16 @@ impl Layout {
             return Self::default();
         };
         let mut sheets = book.sheets.iter();
-        Self::of(sheets.find(|sheet| sheet.cells && sheet.name == name))
+        let found = sheets.position(|sheet| sheet.cells && sheet.name == name);
+        let Some(at) = found else {
+            return Self::default();
+        };
+        Self::of(Some(&book.sheets[at]), grown(book, at))
     }
 
-    fn of(sheet: Option<&Sheet>) -> Self {
-        let (mut rows, mut columns) = (BTreeMap::new(), BTreeMap::new());
+    /// `rows` are those that are higher because of what is in them.
+    fn of(sheet: Option<&Sheet>, mut rows: BTreeMap<usize, f64>) -> Self {
+        let mut columns = BTreeMap::new();
         for row in sheet.map(|sheet| &sheet.rows).into_iter().flatten() {
             let height = row.height.map(|points| {
                 let height = points * USUAL.0 / POINTS;
@@ -246,6 +290,56 @@ impl Layout {
         let found = merged.find(|area| area.has(cell)).cloned();
         found.unwrap_or_else(|| Area::cell(cell))
     }
+
+    /// All between two cells, from whichever corners. Cells that are shown as one are in it as a
+    /// whole.
+    pub fn between(&self, one: (usize, usize), other: (usize, usize)) -> Area {
+        let mut area = self.around(one).with(&self.around(other));
+        loop {
+            let met = self.merged.iter().filter(|own| own.meets(&area));
+            let grown = met.fold(area.clone(), |all, own| all.with(own));
+            if grown == area {
+                return area;
+            }
+            area = grown;
+        }
+    }
+
+    /// How wide a column is, in the letters that a workbook counts in.
+    pub fn width(&self, column: usize) -> f64 {
+        ((self.columns.size(column) - BESIDE) / LETTER).max(0.)
+    }
+
+    /// How high a row is, in points.
+    pub fn height(&self, row: usize) -> f64 {
+        self.rows.size(row) * POINTS / USUAL.0
+    }
+}
+
+/// Rows with letters that are larger than usual. Cells that are shown as one don't count.
+fn grown(book: &Workbook, sheet: usize) -> BTreeMap<usize, f64> {
+    let larger = |format: &CellFormat| format.size.filter(|size| *size > LETTERS);
+    let sizes: Vec<Option<f64>> = book.formats.iter().map(larger).collect();
+    let mut rows = BTreeMap::new();
+    if sizes.iter().all(Option::is_none) {
+        return rows;
+    }
+    let merged = book.sheets[sheet].merged.iter();
+    let merged: Vec<Area> = merged.filter_map(|name| Area::named(name)).collect();
+    let cells = book.cells.iter().filter(|cells| cells.sheet == sheet);
+    for cell in cells.flat_map(|cells| &cells.cells) {
+        let size = sizes.get(cell.format as usize).copied().flatten();
+        let (Some(size), Some(at)) = (size, place(&cell.at)) else {
+            continue;
+        };
+        if cell.holds == CellContent::Empty || merged.iter().any(|area| area.has(at)) {
+            continue;
+        }
+        let height = (USUAL.0 * size / LETTERS).min(HEIGHTS.1);
+        let own = rows.entry(at.0).or_insert(height);
+        *own = own.max(height);
+    }
+    rows
 }
 
 /// The rows or the columns, with how much room there is for them.
@@ -310,6 +404,17 @@ impl Axis {
         first..last.clamp(first, self.count)
     }
 
+    /// The one that is this far from the edge of the view, or the nearest one.
+    pub fn under(&self, from: f64, at: f64) -> usize {
+        if self.count == 0 {
+            return 0;
+        }
+        let from = from.clamp(0., self.room);
+        let from = if from < self.fixed() { from } else { from + at };
+        let there = self.lines.at(from / self.scale);
+        self.go(there, there)
+    }
+
     /// The nearest place where all of this one is in view.
     pub fn showing(&self, at: f64, index: usize) -> f64 {
         if index < self.frozen {
@@ -353,6 +458,14 @@ impl Axis {
             return 0.;
         }
         self.within(handle / way * self.end())
+    }
+
+    /// This one, or the nearest before it that isn't hidden.
+    pub fn up_to(&self, index: usize) -> usize {
+        match self.count {
+            0 => 0,
+            _ => self.go(index + 1, index),
+        }
     }
 
     /// From `index` to this one, or to the next that isn't hidden.
@@ -420,7 +533,7 @@ pub fn next(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aulora_api::documents::{Column, Row, Workbook};
+    use aulora_api::documents::{Cell, Cells, Column, Row};
 
     fn lines(one: f64, own: &[(usize, f64)]) -> Rc<Lines> {
         Rc::new(Lines::new(one, &own.iter().copied().collect()))
@@ -601,6 +714,89 @@ mod tests {
         assert_eq!(found.around((3, 2)).first(), (1, 1));
         assert_eq!(found.around((0, 0)), Area::cell((0, 0)));
         assert_eq!(Layout::named(&book, "Other"), Layout::default());
+    }
+
+    #[test]
+    fn all_between_two_cells_is_chosen_with_whole_ones() {
+        let layout = Layout {
+            merged: vec![Area::new(1..3, 1..3), Area::new(2..4, 3..4)],
+            ..Layout::default()
+        };
+        let names = |one, other| layout.between(one, other).name();
+        assert_eq!(names((0, 0), (0, 0)), "A1");
+        assert_eq!(names((5, 1), (4, 0)), "A5:B6");
+        assert_eq!(names((1, 0), (1, 1)), "A2:C3");
+        assert_eq!(names((2, 0), (2, 3)), "A2:D4");
+        let area = Area::new(1..4, 25..28);
+        assert_eq!((area.rows_name().as_str(), area.count()), ("2:4", 9));
+        assert_eq!(area.columns_name(), "Z:AB");
+    }
+
+    #[test]
+    fn the_last_line_that_can_be_seen_is_found() {
+        let own = Axis::new(&lines(10., &[(3, 0.), (4, 0.)]), 5, 0, 1., 200.);
+        assert_eq!((own.up_to(1), own.up_to(4), own.up_to(9)), (1, 2, 2));
+        let empty = Axis::new(&lines(10., &[]), 0, 0, 1., 200.);
+        assert_eq!(empty.up_to(0), 0);
+    }
+
+    #[test]
+    fn the_pointer_finds_the_cell_that_is_there() {
+        let all = lines(10., &[(1, 30.), (4, 0.)]);
+        let own = Axis::new(&all, 100, 2, 2., 200.);
+        // Those that stay in sight are there wherever the others are.
+        for at in [0., 100.] {
+            assert_eq!((own.under(10., at), own.under(30., at)), (0, 1));
+        }
+        assert_eq!(own.under(90., 0.), 2);
+        assert_eq!(own.under(90., 100.), 8);
+        // Beyond the edge it is the last one in view.
+        assert_eq!((own.under(-5., 100.), own.under(999., 0.)), (0, 9));
+        let empty = Axis::new(&lines(10., &[]), 0, 0, 1., 200.);
+        assert_eq!(empty.under(50., 0.), 0);
+    }
+
+    #[test]
+    fn a_row_is_as_high_as_its_letters_need() {
+        let cell = |at: &str, format| Cell {
+            at: at.into(),
+            holds: CellContent::Number(1.),
+            result: None,
+            format,
+        };
+        let size = |size| CellFormat {
+            size,
+            ..CellFormat::default()
+        };
+        let mut own = sheet();
+        own.rows = vec![Row {
+            row: 3,
+            height: Some(15.),
+            hidden: false,
+        }];
+        let book = Content::Workbook(Workbook {
+            sheets: vec![own],
+            formats: vec![size(None), size(Some(22.)), size(Some(8.))],
+            cells: vec![Cells {
+                sheet: 0,
+                cells: vec![
+                    cell("A1", 0),
+                    cell("B1", 1),
+                    cell("F2", 2),
+                    cell("F3", 1),
+                    // This one is a part of `B2:C5`, which has room.
+                    cell("B4", 1),
+                ],
+                parted: vec![],
+            }],
+            ..Workbook::default()
+        });
+        let found = Layout::named(&book, "Tides");
+        // Where the file says a height, that counts.
+        let heights = [64., 32., 32., 32.];
+        for (row, height) in heights.into_iter().enumerate() {
+            assert_eq!(found.rows.size(row), height, "{row}");
+        }
     }
 
     #[test]

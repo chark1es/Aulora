@@ -129,7 +129,19 @@ pub(crate) fn formatted(
     format: &TextFormat,
     clear: bool,
 ) -> Result<Vec<(usize, String)>, Refusal> {
+    wrapped(xml, runs, range, (format, clear), ("", ""))
+}
+
+/// The same with something in front of the range, and something behind it.
+pub(crate) fn wrapped(
+    xml: &Xml,
+    runs: &Runs,
+    range: &Range<usize>,
+    (format, clear): (&TextFormat, bool),
+    (open, close): (&str, &str),
+) -> Result<Vec<(usize, String)>, Refusal> {
     let mut found = Vec::new();
+    let mut opened = false;
     for run in listed(runs) {
         if run.start >= range.end || run.end <= range.start {
             continue;
@@ -148,8 +160,17 @@ pub(crate) fn formatted(
         let mut made = String::new();
         for (at, props) in [(0, old), (1, new.as_str()), (2, old)] {
             let piece = cuts[at]..cuts[at + 1];
-            if !piece.is_empty() {
-                made += &part(xml, runs, &run, &piece, props)?;
+            if piece.is_empty() {
+                continue;
+            }
+            let ends = at == 1 && piece.end == range.end;
+            if at == 1 && !opened {
+                made += open;
+                opened = true;
+            }
+            made += &part(xml, runs, &run, &piece, props)?;
+            if ends {
+                made += close;
             }
         }
         found.push((run.node, made));

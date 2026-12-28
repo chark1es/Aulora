@@ -13,10 +13,10 @@ use aulora_api::documents::{
 use serde::{Deserialize, de::IgnoredAny};
 use serde_json::Value;
 
-/// Everything that is shown or that an edit needs, and nothing of the masters' looks.
-pub(super) const FIELDS: &str = "revisionId,pageSize,masters(objectId),\
-    layouts(objectId,layoutProperties(masterObjectId,displayName)),\
-    slides(objectId,pageElements,slideProperties(layoutObjectId,masterObjectId,isSkipped,\
+/// Everything that is shown or that an edit needs, and of the masters only their colours.
+pub(super) const FIELDS: &str = "revisionId,pageSize,masters(objectId,pageProperties(pageBackgroundFill,colorScheme)),\
+    layouts(objectId,pageProperties(pageBackgroundFill),layoutProperties(masterObjectId,displayName)),\
+    slides(objectId,pageElements,pageProperties(pageBackgroundFill),slideProperties(layoutObjectId,masterObjectId,isSkipped,\
     notesPage(pageElements(shape(placeholder(type),text)))))";
 /// EMU in a point.
 const POINT: f64 = 12_700.0;
@@ -39,8 +39,30 @@ struct RawDeck {
 struct RawPage {
     object_id: String,
     page_elements: Vec<RawElement>,
+    page_properties: RawPageProperties,
     slide_properties: RawSlide,
     layout_properties: RawLayout,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawPageProperties {
+    page_background_fill: RawFill,
+    color_scheme: RawScheme,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawScheme {
+    colors: Vec<RawNamed>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawNamed {
+    #[serde(rename = "type")]
+    name: String,
+    color: RawRgb,
 }
 
 #[derive(Default, Deserialize)]
@@ -190,6 +212,7 @@ struct RawSolid {
 #[serde(default, rename_all = "camelCase")]
 struct RawColor {
     rgb_color: Option<RawRgb>,
+    theme_color: String,
 }
 
 #[derive(Default, Deserialize)]
@@ -410,6 +433,7 @@ pub(super) struct Slide {
     layout: Option<usize>,
     notes: bool,
     pub shapes: Vec<Shape>,
+    background: Option<wire::Background>,
     /// This edit makes it, so nobody knows yet what Google puts on it.
     pub fresh: bool,
     /// With its pictures, its tables and the speaker's notes. The API doesn't tell of
@@ -445,14 +469,40 @@ fn emu(length: RawLength) -> f64 {
 
 /// Six digits. `None` for a colour of the theme, which has none of its own.
 fn color(raw: &RawColor) -> Option<String> {
-    let RawRgb { red, green, blue } = raw.rgb_color.as_ref()?;
+    raw.rgb_color.as_ref().map(written)
+}
+
+fn written(RawRgb { red, green, blue }: &RawRgb) -> String {
     let part = |value: &f64| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
-    Some(format!(
-        "{:02x}{:02x}{:02x}",
-        part(red),
-        part(green),
-        part(blue)
-    ))
+    format!("{:02x}{:02x}{:02x}", part(red), part(green), part(blue))
+}
+
+/// What is behind a slide: what it says itself, or else its layout or its master. A picture there
+/// has only an address that ends soon, so nobody says what it is.
+fn background(pages: [Option<&RawPage>; 3]) -> Option<wire::Background> {
+    let master = pages[2];
+    let mut fills = pages
+        .into_iter()
+        .flatten()
+        .map(|page| &page.page_properties.page_background_fill);
+    let own = fills.find(|fill| fill.solid_fill.is_some())?;
+    let own = &own.solid_fill.as_ref()?.color;
+    let named = || {
+        let name = match own.theme_color.as_str() {
+            "BACKGROUND1" => "LIGHT1",
+            "BACKGROUND2" => "LIGHT2",
+            "TEXT1" => "DARK1",
+            "TEXT2" => "DARK2",
+            other => other,
+        };
+        let mut all = master?.page_properties.color_scheme.colors.iter();
+        all.find(|one| one.name == name)
+            .map(|one| written(&one.color))
+    };
+    Some(wire::Background {
+        color: Some(color(own).or_else(named)?),
+        image: None,
+    })
 }
 
 fn paint(fill: &RawFill, state: &str) -> Option<Paint> {
@@ -550,6 +600,7 @@ impl Reader {
                     letter: OBJECT,
                     size,
                     look: 0,
+                    link: None,
                     lock: Some(NUMBER),
                 });
                 continue;
@@ -561,6 +612,7 @@ impl Reader {
                 letter: if letter == BREAK { '\n' } else { letter },
                 size: letter.len_utf16() as u32,
                 look,
+                link: None,
                 lock: None,
             }));
         }
@@ -716,6 +768,10 @@ pub(super) fn read(bytes: &[u8]) -> Result<Deck, Refusal> {
     let mut slides = Vec::with_capacity(raw.slides.len());
     for (at, page) in raw.slides.iter().enumerate() {
         let known = &page.slide_properties;
+        let mut above = raw.layouts.iter();
+        let layout = above.find(|it| it.object_id == known.layout_object_id);
+        let mut above = raw.masters.iter();
+        let master = above.find(|it| it.object_id == known.master_object_id);
         let mut shapes = Vec::with_capacity(page.page_elements.len());
         for element in &page.page_elements {
             reader.element(element, &Affine::NONE, 0, &mut shapes);
@@ -729,6 +785,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Deck, Refusal> {
                 .position(|it| it.id == known.layout_object_id),
             notes: known.notes_page.as_ref().is_some_and(|page| noted(page)),
             shapes,
+            background: background([Some(page), layout, master]),
             fresh: false,
             whole: whole([&all["slides"][at]]),
         });
@@ -761,6 +818,7 @@ impl Slide {
             layout: Some(layout),
             notes: false,
             shapes: Vec::new(),
+            background: None,
             fresh: true,
             whole: Whole::default(),
         }
@@ -813,7 +871,7 @@ impl Deck {
         let shapes = slide.shapes.iter().enumerate().map(|(at, shape)| {
             let pars = shape.text.iter().flatten();
             let paragraphs = pars.enumerate().map(|(index, par)| {
-                let found = shown(par, &self.looks, index);
+                let found = shown(par, &self.looks, &[], index);
                 SlideParagraph {
                     text: found.text,
                     locked: found.locked,
@@ -832,6 +890,8 @@ impl Deck {
                 inherited: false,
                 grouped: shape.grouped,
                 fill: shape.fill.clone(),
+                shade: None,
+                image: None,
                 line: shape.line.clone(),
                 text: slide.text_of(at),
                 paragraphs: paragraphs.collect(),
@@ -841,6 +901,7 @@ impl Deck {
             hidden: slide.hidden,
             layout: slide.layout,
             notes: slide.notes,
+            background: slide.background.clone(),
             shapes: shapes.collect(),
         }
     }
@@ -859,6 +920,43 @@ impl Deck {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slide_has_the_background_of_whoever_says_one() {
+        let page = |id: &str, fill: Value| serde_json::json!({"objectId": id, "pageProperties": {"pageBackgroundFill": fill}});
+        let red = serde_json::json!({"propertyState": "RENDERED",
+            "solidFill": {"color": {"rgbColor": {"red": 1.0}}, "alpha": 1.0}});
+        let named = serde_json::json!({"solidFill": {"color": {"themeColor": "BACKGROUND1"}}});
+        let mut master = page("m", named);
+        master["pageProperties"]["colorScheme"] = serde_json::json!({"colors": [
+            {"type": "DARK1", "color": {}},
+            {"type": "LIGHT1", "color": {"blue": 1.0}},
+        ]});
+        let layouts = [page("plain", Value::Null), page("red", red)];
+        let slide = |id: &str, layout: &str| {
+            let mut own = page(id, serde_json::json!({}));
+            own["slideProperties"] =
+                serde_json::json!({"layoutObjectId": layout, "masterObjectId": "m"});
+            own
+        };
+        let deck = |layouts: &[Value]| {
+            let raw = serde_json::json!({"masters": [master], "layouts": layouts,
+                "slides": [slide("a", "plain"), slide("b", "red"), slide("c", "gone")]});
+            read(raw.to_string().as_bytes()).unwrap()
+        };
+        let layouts = layouts.map(|mut layout| {
+            // Google leaves out what isn't said.
+            if layout["pageProperties"]["pageBackgroundFill"].is_null() {
+                layout["pageProperties"] = serde_json::json!({});
+            }
+            layout
+        });
+        let colors = deck(&layouts).shown().into_iter().map(|slide| {
+            let own = slide.background.and_then(|own| own.color);
+            own.unwrap_or_default()
+        });
+        assert_eq!(colors.collect::<Vec<_>>(), ["0000ff", "ff0000", "0000ff"]);
+    }
 
     fn geometry(x: i64, y: i64, width: i64, height: i64) -> Geometry {
         Geometry {

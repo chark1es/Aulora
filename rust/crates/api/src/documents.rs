@@ -54,6 +54,26 @@ pub struct Run {
     pub format: TextFormat,
 }
 
+/// Part of a text that leads somewhere.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Link {
+    pub start: usize,
+    pub end: usize,
+    /// An address. For a place in the document itself it begins with `#`, and it is "" if nobody
+    /// can say where it leads.
+    pub target: String,
+}
+
+/// Whether a link may lead there: to a page or to a person. Anything else could start a program.
+pub fn is_address(target: &str) -> bool {
+    let lower = target.to_ascii_lowercase();
+    let mut kinds = ["https://", "http://", "mailto:"].into_iter();
+    let rest = kinds.find_map(|kind| lower.strip_prefix(kind));
+    let odd = |c: char| c.is_control() || c.is_whitespace();
+    rest.is_some_and(|rest| !rest.is_empty()) && target.len() <= 2048 && !target.contains(odd)
+}
+
 /// Part of a text that can't be typed over, and why. A picture and the like reads as
 /// U+FFFC.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,6 +130,8 @@ pub struct Paragraph {
     pub text: String,
     pub locked: Vec<Locked>,
     pub runs: Vec<Run>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<Link>,
     pub style: Option<String>,
     pub align: Option<Align>,
     pub list: Option<ListItem>,
@@ -164,6 +186,16 @@ pub enum WordEdit {
         /// First take away what the text says of itself.
         #[serde(default)]
         clear: bool,
+    },
+    /// Let part of a text lead to an address that [`is_address`] takes. A link in which that part
+    /// is gets the new address as a whole. "" takes away every link that the part touches, also as
+    /// a whole.
+    Link {
+        paragraph: usize,
+        seen: String,
+        start: usize,
+        end: usize,
+        target: String,
     },
     /// Set what is stated and leave the rest.
     FormatParagraph {
@@ -236,6 +268,9 @@ pub struct Workbook {
     /// Cells that hold something or have a format, sheet by sheet, row by row. A sheet
     /// can come more than once.
     pub cells: Vec<Cells>,
+    /// Its days are counted from 1 January 1904, as old programs for the Mac did. Otherwise
+    /// day 61 is 1 March 1900. Only the format of a cell says that a number is a day.
+    pub from_1904: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -277,6 +312,10 @@ pub struct Cells {
     /// The sheet's place in the workbook.
     pub sheet: usize,
     pub cells: Vec<Cell>,
+    /// Those of them whose text looks one way in one part and another way in the next, such as
+    /// `B7`. A change gives all of it one look, so say that before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parted: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -340,7 +379,8 @@ pub enum Horizontal {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct CellFormat {
-    /// As Excel writes it, such as `0.00` or `yyyy-mm-dd`.
+    /// As Excel writes it, such as `0.00` or `yyyy-mm-dd`. A date whose order each system
+    /// decides by itself comes with the year first.
     pub number: Option<String>,
     pub bold: Option<bool>,
     pub italic: Option<bool>,
@@ -450,6 +490,31 @@ pub struct Layout {
     pub name: String,
 }
 
+/// A picture in the file, and what of it is shown.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Image {
+    /// Its name, for [`Images::of`](crate::files::Images::of).
+    pub part: String,
+    /// The same name with the same sum is the same picture, also in another version of the file.
+    pub sum: u32,
+    /// How much is cut off at the left, the top, the right and the bottom, in 100,000ths of its
+    /// size. Less than nothing leaves room there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crop: Option<[i32; 4]>,
+}
+
+/// What is behind the shapes of a slide.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Background {
+    /// Of a gradient the first one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<Image>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Slide {
@@ -457,6 +522,9 @@ pub struct Slide {
     /// Its place in [`Deck::layouts`].
     pub layout: Option<usize>,
     pub notes: bool,
+    /// Its own, or that of its layout or its master. Nothing if nobody knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<Background>,
     /// From back to front.
     pub shapes: Vec<Shape>,
 }
@@ -516,6 +584,12 @@ pub struct Shape {
     pub inherited: bool,
     pub grouped: bool,
     pub fill: Option<Paint>,
+    /// The colour it has by its design, if `fill` can't say it. It is only for showing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shade: Option<String>,
+    /// What a picture shows, or a shape that is filled with one. Nothing if it can't be shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<Image>,
     pub line: Line,
     /// Its place among the shapes with text. Edits of text name it.
     pub text: Option<usize>,

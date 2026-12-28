@@ -9,8 +9,8 @@ use super::{
     whole::{Whole, whole},
 };
 use aulora_api::documents::{
-    Align, Block, ListItem, ListKind, Locked, Paragraph, Run, Style, Table, TableCell, TableRow,
-    TextFormat, WordEdit,
+    Align, Block, Link, ListItem, ListKind, Locked, Paragraph, Run, Style, Table, TableCell,
+    TableRow, TextFormat, WordEdit,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -180,6 +180,14 @@ struct RawText {
     font_size: Option<RawSize>,
     foreground_color: Option<RawOptionalColor>,
     weighted_font_family: Option<RawFont>,
+    link: Option<RawLink>,
+}
+
+/// Google also names tabs, headings and bookmarks, each in more than one way.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawLink {
+    url: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -263,6 +271,8 @@ pub(super) struct Tab {
     pub parent: Option<String>,
     pub styles: Vec<Style>,
     pub looks: Vec<TextFormat>,
+    /// Where its links lead.
+    pub links: Vec<String>,
     pub body: Vec<Node>,
     /// Names and IDs of the ranges that Aulora left, see `Plan::mark`.
     pub marks: Vec<(String, String)>,
@@ -305,6 +315,8 @@ pub(super) struct Unit {
     pub size: u32,
     /// Its place in [`Tab::looks`].
     pub look: u32,
+    /// Where it leads, by its place in [`Tab::links`].
+    pub link: Option<u32>,
     pub lock: Option<&'static str>,
 }
 
@@ -410,8 +422,19 @@ fn object(names: &HashMap<String, serde_json::Value>) -> &'static str {
     "something that can't be edited here is there"
 }
 
+/// The place of an address among those that are known.
+pub(super) fn linked(links: &mut Vec<String>, target: &str) -> u32 {
+    let known = links.iter().rposition(|known| known == target);
+    let at = known.unwrap_or_else(|| {
+        links.push(target.to_owned());
+        links.len() - 1
+    });
+    u32::try_from(at).unwrap_or(0)
+}
+
 struct Reader<'a> {
     looks: Vec<TextFormat>,
+    links: Vec<String>,
     lists: &'a HashMap<String, RawList>,
     exact: bool,
 }
@@ -428,6 +451,12 @@ impl Reader<'_> {
         u32::try_from(at).unwrap_or(0)
     }
 
+    fn link(&mut self, raw: &RawText) -> Option<u32> {
+        let target = raw.link.as_ref()?.url.as_deref();
+        // A place in the document. Which one doesn't matter to anybody here.
+        Some(linked(&mut self.links, target.unwrap_or("#")))
+    }
+
     fn paragraph(&mut self, raw: &RawParagraph) -> Par {
         let mut units = Vec::new();
         let mut end = false;
@@ -439,11 +468,13 @@ impl Reader<'_> {
                     letter: OBJECT,
                     size: piece.end_index.saturating_sub(piece.start_index),
                     look: 0,
+                    link: None,
                     lock: Some(object(&piece.other)),
                 });
                 continue;
             };
             let look = self.look(&run.text_style);
+            let link = self.link(&run.text_style);
             let waits = !run.suggested_insertion_ids.is_empty()
                 || !run.suggested_deletion_ids.is_empty()
                 || !run.suggested_text_style_changes.is_empty();
@@ -457,6 +488,7 @@ impl Reader<'_> {
                     letter: if letter == BREAK { '\n' } else { letter },
                     size: letter.len_utf16() as u32,
                     look,
+                    link,
                     lock: waits.then_some(SUGGESTED),
                 });
             }
@@ -633,6 +665,7 @@ fn read_tab(raw: &RawTab, all: &Value, tabs: &mut Vec<Tab>) {
     let inside = &raw.document_tab;
     let mut reader = Reader {
         looks: vec![TextFormat::default()],
+        links: Vec::new(),
         lists: &inside.lists,
         exact: true,
     };
@@ -664,6 +697,7 @@ fn read_tab(raw: &RawTab, all: &Value, tabs: &mut Vec<Tab>) {
         marks: marks.collect(),
         exact: reader.exact,
         looks: reader.looks,
+        links: reader.links,
         body,
         whole: whole([own]),
     });
@@ -691,8 +725,9 @@ pub(super) fn read(bytes: &[u8]) -> Result<Doc, Refusal> {
 
 // --- For the wire ---
 
-pub(super) fn shown(par: &Par, looks: &[TextFormat], index: usize) -> Paragraph {
+pub(super) fn shown(par: &Par, looks: &[TextFormat], links: &[String], index: usize) -> Paragraph {
     let (mut runs, mut locked): (Vec<Run>, Vec<Locked>) = (Vec::new(), Vec::new());
+    let mut leads: Vec<Link> = Vec::new();
     let mut last: Option<Unit> = None;
     for (at, unit) in par.units.iter().enumerate() {
         match runs.last_mut() {
@@ -702,6 +737,16 @@ pub(super) fn shown(par: &Par, looks: &[TextFormat], index: usize) -> Paragraph 
                 end: at + 1,
                 format: looks.get(unit.look as usize).cloned().unwrap_or_default(),
             }),
+        }
+        if let Some(target) = unit.link.and_then(|link| links.get(link as usize)) {
+            match leads.last_mut() {
+                Some(link) if link.end == at && link.target == *target => link.end = at + 1,
+                _ => leads.push(Link {
+                    start: at,
+                    end: at + 1,
+                    target: target.clone(),
+                }),
+            }
         }
         if let Some(reason) = unit.lock.or(par.closed) {
             match locked.last_mut() {
@@ -720,6 +765,7 @@ pub(super) fn shown(par: &Par, looks: &[TextFormat], index: usize) -> Paragraph 
         text: par.text(),
         locked,
         runs,
+        links: leads,
         style: par.style.clone(),
         align: par.align,
         list: par.list,
@@ -732,12 +778,12 @@ struct Count {
     tables: usize,
 }
 
-fn block(node: &Node, looks: &[TextFormat], count: &mut Count) -> Block {
+fn block(node: &Node, tab: &Tab, count: &mut Count) -> Block {
     match node {
         Node::Paragraph(par) => {
             let index = count.paragraphs;
             count.paragraphs += 1;
-            Block::Paragraph(shown(par, looks, index))
+            Block::Paragraph(shown(par, &tab.looks, &tab.links, index))
         }
         Node::Table(grid) => {
             let index = count.tables;
@@ -750,7 +796,7 @@ fn block(node: &Node, looks: &[TextFormat], count: &mut Count) -> Block {
                     let blocks: Vec<Block> = cell
                         .body
                         .iter()
-                        .map(|node| block(node, looks, count))
+                        .map(|node| block(node, tab, count))
                         .collect();
                     if !cell.hidden {
                         cells.push(TableCell {
@@ -774,9 +820,7 @@ impl Tab {
         let first = matches!(self.body.first(), Some(Node::Fixed(1)));
         let mut count = Count::default();
         let nodes = self.body.iter().skip(usize::from(first));
-        nodes
-            .map(|node| block(node, &self.looks, &mut count))
-            .collect()
+        nodes.map(|node| block(node, self, &mut count)).collect()
     }
 
     /// The text of every paragraph, in the order that the wire counts them.
@@ -894,6 +938,9 @@ impl Tab {
             });
             each.sum()
         }
-        walk(&self.body) + self.looks.len() * size_of::<TextFormat>() + 1024
+        walk(&self.body)
+            + self.looks.len() * size_of::<TextFormat>()
+            + self.links.iter().map(|link| link.len() + 32).sum::<usize>()
+            + 1024
     }
 }

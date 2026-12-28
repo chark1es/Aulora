@@ -1075,6 +1075,7 @@ version = "0.1.0"
 dependencies = [
  "aulora-account",
  "aulora-api",
+ "aulora-api-client",
  "aulora-client-edit",
  "aulora-client-files",
  "aulora-conversation",
@@ -1435,6 +1436,7 @@ version = "0.1.0"
 dependencies = [
  "aulora-api",
  "aulora-api-client",
+ "aulora-client-edit",
  "aulora-client-files",
  "aulora-feature",
  "aulora-local-files",

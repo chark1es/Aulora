@@ -18,6 +18,8 @@ fn work(task: Task, files: &[Vec<u8>], guard: Guard) -> Result<(Vec<Vec<u8>>, bo
             Ok((vec![serde_json::to_vec(&guard).map_err(odd)?], false))
         }
         Ask::View => Ok((view::view(task.format, task.kind, base?)?, false)),
+        Ask::Image { part } => Ok((vec![view::image(task.format, &part, base?)?], false)),
+        Ask::Drawn => Ok((vec![view::drawn(base?)?], false)),
         Ask::Edit { edits, by, at } => {
             let head = files.get(1).map(Vec::as_slice);
             let made = change::change(task.format, base?, head, edits, &by, at)?;

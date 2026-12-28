@@ -196,7 +196,10 @@ here, the server does, so that no client has to fetch it for a question:
 - `CopyClean` makes a new file of one version without that data. The caller has to be able to read the one and to
   add files at the other's place. A picture that can't be cleaned for certain is refused.
 
-[`client-clean`](../../../crates/client-clean/README.md) does both. It is safe Rust without dependencies, reads at most
+`CopyDrawn` makes a file in the same way out of one version of a PDF, with its highlights and drawings as a part of the
+pages. Comments stay comments. It is always the caller's own, and they share it like any other file.
+
+[`client-clean`](../../../crates/client-clean/README.md) looks and cleans. It is safe Rust without dependencies, reads at most
 256 KiB at once, and decodes nothing, so it runs in this process, away from the requests. At most 100 versions and
 200 MB are looked at. What is beyond that, damaged or unknown counts as unsure, and never as clean. Office files and PDFs
 aren't looked at: their authors and the pictures in them stay.
