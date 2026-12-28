@@ -320,6 +320,39 @@ const trial = {
     }));
   },
 
+  /** Everything that says why a picture stands still, at both ends. */
+  async examines(name, who, source) {
+    const person = find(name);
+    const pick = (entry, keys) =>
+      Object.fromEntries(keys.filter((key) => key in entry).map((key) => [key, entry[key]]));
+    const video = person.pictures.get(`${who} ${source}`);
+    if (video) {
+      const [track] = video.srcObject.getVideoTracks();
+      const [, receiving] = person.call.connections();
+      const receiver = receiving.getReceivers().find((each) => each.track === track);
+      const [inbound = {}] = receiver ? await stats(receiver, "inbound-rtp") : [];
+      const keys = ["packetsReceived", "packetsLost", "packetsDiscarded", "framesReceived"];
+      keys.push("framesDecoded", "keyFramesDecoded", "framesDropped", "framesAssembledFromMultiplePackets");
+      keys.push("pliCount", "firCount", "nackCount", "freezeCount", "jitterBufferEmittedCount");
+      keys.push("frameWidth", "frameHeight", "decoderImplementation", "timestamp");
+      const element = { at: video.currentTime, ready: video.readyState, paused: video.paused };
+      return { receives: pick(inbound, keys), element, muted: track.muted, track: track.readyState };
+    }
+    const sender = senderOf(person, source);
+    if (!sender) return null;
+    const keys = ["active", "framesEncoded", "keyFramesEncoded", "framesSent", "bytesSent"];
+    keys.push("packetsSent", "frameWidth", "frameHeight", "framesPerSecond", "pliCount", "firCount");
+    keys.push("nackCount", "qualityLimitationReason", "targetBitrate", "timestamp");
+    const sizes = await stats(sender, "outbound-rtp");
+    const { width, height, frameRate } = sender.track.getSettings();
+    return {
+      sends: Object.fromEntries(sizes.map((entry) => [entry.rid ?? "", pick(entry, keys)])),
+      source: (await stats(sender, "media-source")).map((entry) => pick(entry, ["frames", "width", "height"])),
+      track: { width, height, frameRate, state: sender.track.readyState, muted: sender.track.muted },
+      encodings: sender.getParameters().encodings,
+    };
+  },
+
   /** How the media goes: the kind of our end for each connection in use. */
   async routes(name) {
     const found = [];

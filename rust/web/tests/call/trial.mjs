@@ -208,6 +208,60 @@ const equal = (what, one, two) => {
   }
 };
 
+/** What both ends say about a camera that stands still, and what helps. */
+async function why(room, viewer, sender) {
+  const lines = [];
+  const look = async () => {
+    const [sends, receives] = await Promise.all([
+      room.do(sender, "examines", room.id(viewer), "camera"),
+      room.do(viewer, "examines", room.id(sender), "camera"),
+    ]);
+    lines.push(`${JSON.stringify(sends)}\n  -> ${JSON.stringify(receives)}`);
+  };
+  const helps = async (what, work) => {
+    await work();
+    const seen = await room.sees(viewer, sender, { color: null, most: 4_000 }).then(
+      () => "yes",
+      () => "no",
+    );
+    lines.push(`${what} helps: ${seen}`);
+    return seen === "yes";
+  };
+  for (let times = 0; times < 3; times += 1) {
+    await look();
+    await pause(700);
+  }
+  const steps = [
+    [
+      "another size",
+      async () => {
+        await room.show(viewer, sender, "camera", 160, 90);
+        await pause(500);
+        await room.show(viewer, sender, "camera", 640, 360);
+      },
+    ],
+    [
+      "muting and unmuting",
+      async () => {
+        await room.call(sender, "mute", "camera", true);
+        await pause(500);
+        await room.call(sender, "mute", "camera", false);
+      },
+    ],
+    [
+      "off and on",
+      async () => {
+        await room.call(sender, "stop", "camera");
+        await pause(500);
+        await room.call(sender, "camera", true, 640, 360, 15);
+      },
+    ],
+  ];
+  for (const [what, work] of steps) if (await helps(what, work)) break;
+  await look();
+  return lines.join("\n");
+}
+
 const scenarios = {
   async "join and leave"(room) {
     await room.enter(["a", "b"]);
@@ -377,7 +431,9 @@ const scenarios = {
     }
     for (const at of [0, cameras.length - 1]) {
       await room.call("a", "camera", wants(cameras[at]), 640, 360, 15);
-      await room.sees("b", "a", { color: null });
+      await room.sees("b", "a", { color: null }).catch(async (error) => {
+        throw new Error(`${error.message}\n${await why(room, "b", "a")}`);
+      });
     }
     equal("devices that are on", (await tab.run("open_devices")).sort(), ["audio", "video"]);
     const off = (await room.do("b", "log")).filter((line) => line[1] === "track" && line[4] === "off");
