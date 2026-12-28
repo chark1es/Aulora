@@ -338,7 +338,12 @@ impl Row {
                     (None, Some(number)) => div().child(format!("{number}.")).into_any_element(),
                     (None, None) => div().child("•").into_any_element(),
                 };
-                named(Role::ListItem, plain)
+                // Its number is only drawn, and nobody would hear it.
+                let spoken = match (tick, number) {
+                    (None, Some(number)) => format!("{number}. {plain}"),
+                    _ => plain,
+                };
+                named(Role::ListItem, spoken)
                     .pt_1()
                     .child(
                         div()
@@ -443,7 +448,7 @@ mod tests {
     #[test]
     fn long_texts_are_drawn_in_parts_and_lose_nothing() {
         let line = "a line of a long text, with é in it";
-        let long = vec![line; 1000].join("\n");
+        let long = [line; 1000].join("\n");
         let found = rows(&long);
         assert!(found.len() > 10);
         let whole = found.iter().map(|row| match row {

@@ -213,8 +213,11 @@ pub fn take_photo(from: &Path, into: &Path) -> Option<About> {
     })
 }
 
-/// The size of a picture in a file that goes as it is, and the small one for it.
-pub fn inspect(path: &Path) -> Option<((u32, u32), Option<Vec<u8>>)> {
+/// The size of a picture, and the small one for it.
+pub type Inspected = ((u32, u32), Option<Vec<u8>>);
+
+/// For a picture in a file that goes as it is.
+pub fn inspect(path: &Path) -> Option<Inspected> {
     let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
     autoreleasepool(|_| {
         let source = Source::file(path)?;

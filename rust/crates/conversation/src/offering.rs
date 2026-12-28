@@ -1,14 +1,27 @@
-//! The names to choose from while someone writes `@` or `#`.
+//! What to choose from while someone writes: names behind `@` or `#`, and emojis behind `:`.
+use crate::codes;
 use aulora_client_chat::{
     Names,
     mentions::{Offer, Token, complete, offers, token},
 };
+use aulora_client_emoji::{Support, Tone};
 use std::ops::Range;
+
+/// How many emojis are offered for a code.
+const CODES: usize = 8;
+
+#[derive(Clone, PartialEq)]
+enum What {
+    Name(Token),
+    Code(codes::Token),
+}
 
 /// What someone is naming right now, and what it can be.
 pub struct Naming {
-    token: Token,
+    what: What,
     pub found: Vec<Offer>,
+    /// For a code, the emoji of each.
+    signs: Vec<String>,
     pub chosen: usize,
     closed: bool,
 }
@@ -17,11 +30,17 @@ impl Naming {
     /// The name that isn't finished in front of the caret. `before` stays as it is if it is
     /// still the same one.
     pub fn at(text: &str, caret: Option<usize>, before: Option<Self>) -> Option<Self> {
-        let token = token(text, caret?)?;
-        let same = before.filter(|before| before.token == token);
+        let caret = caret?;
+        let name = token(text, caret).map(|it| (it.start, What::Name(it)));
+        let code = codes::token(text, caret).map(|it| (it.start, What::Code(it)));
+        // Names can have several words, so a code can stand in one. It was begun later.
+        let both = name.into_iter().chain(code);
+        let (_, what) = both.max_by_key(|(start, _)| *start)?;
+        let same = before.filter(|before| before.what == what);
         Some(same.unwrap_or(Self {
-            token,
+            what,
             found: vec![],
+            signs: vec![],
             chosen: 0,
             closed: false,
         }))
@@ -36,11 +55,42 @@ impl Naming {
         !self.closed && !self.found.is_empty()
     }
 
+    /// Whether it is an emoji and not a name.
+    pub fn is_code(&self) -> bool {
+        matches!(self.what, What::Code(_))
+    }
+
+    /// Finds the emojis that fit. Nothing changes for a name.
+    pub fn look_for_codes(&mut self, support: &Support, tone: Option<Tone>) {
+        let What::Code(token) = &self.what else {
+            return;
+        };
+        let all = codes::offers(token, support, tone, CODES);
+        self.signs = all.iter().map(|one| one.sign.clone()).collect();
+        let offers = all.into_iter().map(|one| Offer {
+            name: format!("{} :{}:", one.sign, one.code),
+            kind: one.name,
+        });
+        self.found = offers.collect();
+        self.chosen = self.chosen.min(self.found.len().saturating_sub(1));
+    }
+
+    /// The emoji and its name, once someone takes this one.
+    pub fn emoji(&self, at: usize) -> Option<(String, String)> {
+        Some((
+            self.signs.get(at)?.clone(),
+            self.found.get(at)?.kind.clone(),
+        ))
+    }
+
     /// Finds the names that fit. More of them can become known meanwhile, and what is chosen
-    /// stays chosen then.
+    /// stays chosen then. Nothing changes for an emoji.
     pub fn look(&mut self, names: &Names) {
+        let What::Name(token) = &self.what else {
+            return;
+        };
         let before = self.found.get(self.chosen).cloned();
-        self.found = offers(names, &self.token);
+        self.found = offers(names, token);
         let still = before.and_then(|before| self.found.iter().position(|one| *one == before));
         self.chosen = still.unwrap_or(0);
     }
@@ -51,16 +101,24 @@ impl Naming {
         self.chosen = (self.chosen + if down { 1 } else { count - 1 }) % count;
     }
 
-    /// Which part of the text a name replaces, and with what. The caret goes behind it.
+    /// Which part of the text the choice replaces, and with what. The caret goes behind it.
     pub fn fill(&self, text: &str, at: usize) -> Option<(Range<usize>, String)> {
+        let own = match &self.what {
+            What::Name(own) => own,
+            What::Code(own) => {
+                let end = own.start + 1 + own.query.len();
+                let still = codes::token(text, end).as_ref() == Some(own);
+                return still.then_some((own.start..end, self.signs.get(at)?.clone()));
+            }
+        };
         let name = &self.found.get(at)?.name;
-        let Token { mark, start, query } = &self.token;
+        let Token { mark, start, query } = own;
         let end = start + mark.len_utf8() + query.len();
         // The text can have changed since.
-        if token(text, end).as_ref() != Some(&self.token) {
+        if token(text, end).as_ref() != Some(own) {
             return None;
         }
-        let (done, caret) = complete(text, end, &self.token, name);
+        let (done, caret) = complete(text, end, own, name);
         // A space that is there already is the one behind the name.
         let space = usize::from(text[end..].starts_with(' '));
         Some((*start..end + space, done[*start..caret].to_owned()))
@@ -111,6 +169,23 @@ mod tests {
         assert!(Naming::at("hi", Some(2), None).is_none());
         // Text is selected, or an input method is at work.
         assert!(Naming::at("@th", None, None).is_none());
+    }
+
+    #[test]
+    fn a_code_offers_emojis_and_becomes_one() {
+        let text = "@mira :tad";
+        let mut naming = Naming::at(text, Some(text.len()), None).unwrap();
+        assert!(naming.is_code(), "it was begun later than the name");
+        naming.look_for_codes(&Support::default(), None);
+        assert_eq!(naming.found[0].name, "🎉 :tada:");
+        assert!(
+            naming
+                .spoken()
+                .starts_with("🎉 :tada:, party popper, 1 of ")
+        );
+        assert_eq!(naming.fill(text, 0), Some((6..10, "🎉".into())));
+        assert_eq!(naming.fill("@mira", 0), None);
+        assert!(Naming::at("at 10:30", Some(8), None).is_none());
     }
 
     #[test]

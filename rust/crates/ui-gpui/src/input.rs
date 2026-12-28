@@ -852,6 +852,28 @@ pub(super) fn bind(cx: &mut App) {
 }
 
 impl TextInput {
+    /// Takes text that changed elsewhere, and leaves the lines where they are. `chosen` is what
+    /// is selected in it then, or where the caret is. Undo forgets what was typed before: it
+    /// would bring back what somebody else has changed since.
+    pub(super) fn take_over(
+        &mut self,
+        value: SharedString,
+        chosen: Range<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.content == value || self.marked_range.is_some() {
+            return;
+        }
+        let reversed = self.selection_reversed;
+        // Most paragraphs are the same, and don't have to be shaped again.
+        let layout = self.last_layout.take();
+        self.rejoin(value, 0, cx);
+        self.last_layout = layout;
+        self.selected_range = self.part(chosen);
+        self.selection_reversed = reversed && !self.selected_range.is_empty();
+        self.follow = false;
+    }
+
     /// Takes text that was joined with a change from elsewhere, and leaves the
     /// caret after what was typed here.
     pub(super) fn rejoin(&mut self, value: SharedString, caret: usize, cx: &mut Context<Self>) {
@@ -882,15 +904,21 @@ impl TextInput {
         }
     }
 
-    /// What is selected, or an empty part where the caret is.
-    pub(super) fn chosen(&self) -> Range<usize> {
-        self.selected_range.clone()
+    /// What is selected, or an empty part where the caret is. Nothing while an input method
+    /// is composing.
+    pub(super) fn chosen(&self) -> Option<Range<usize>> {
+        let composing = self.marked_range.is_some();
+        (!composing).then(|| self.selected_range.clone())
     }
 
-    /// Selects a part of the text. It doesn't split a letter.
-    pub(super) fn choose(&mut self, part: Range<usize>, window: &Window, cx: &mut Context<Self>) {
+    /// The nearest part of the text that there is, without half of a character.
+    pub(super) fn part(&self, part: Range<usize>) -> Range<usize> {
         let whole = |at: usize| self.content.floor_char_boundary(at);
-        let part = whole(part.start)..whole(part.end.max(part.start));
+        whole(part.start)..whole(part.end.max(part.start))
+    }
+
+    pub(super) fn choose(&mut self, part: Range<usize>, window: &Window, cx: &mut Context<Self>) {
+        let part = self.part(part);
         self.move_to(part.start, window, cx);
         if !part.is_empty() {
             self.select_to(part.end, window, cx);

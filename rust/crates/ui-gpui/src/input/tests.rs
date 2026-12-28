@@ -289,56 +289,167 @@ fn a_password_shows_and_gives_away_only_its_length() {
     assert!(page.contains("two w"));
 }
 
-/// Every line of the last frame, with its caret stops.
-fn stops(
-    view: &VisualTestContext,
-    input: &Entity<TextInput>,
-) -> Vec<Rc<aulora_text_layout::VisualLine>> {
-    input.read_with(view, |field, _| {
-        let lines = field.last_layout.as_ref().unwrap().visual();
-        (0..lines.count()).map(|i| lines.shape(i)).collect()
-    })
+/// What is drawn, and where the caret can stand: each line's part of the text, its width and
+/// the place of every character in it.
+type Look = Vec<(Range<usize>, Pixels, Vec<Pixels>)>;
+
+fn look(shaped: &Shaped) -> Look {
+    let order = shaped.visual();
+    let lines = shaped.lines.iter();
+    lines
+        .map(|(at, line)| {
+            let part = &shaped.content[at.clone()];
+            let places = part.grapheme_indices(true).flat_map(|(i, _)| {
+                [false, true].map(|leading| {
+                    order.x(Caret {
+                        offset: at.start + i,
+                        leading,
+                    })
+                })
+            });
+            let places = places.chain([order.x(at.end.into())]).collect();
+            (at.clone(), line.width(), places)
+        })
+        .collect()
+}
+
+/// The field as it is, and as one that never had another text would draw it.
+fn compare(view: &mut VisualTestContext, input: &Entity<TextInput>, after: &str) {
+    view.run_until_parked();
+    view.update(|w, cx| {
+        input.update(cx, |field, cx| {
+            let last = field.last_layout.take().unwrap();
+            assert_eq!(last.content, field.content, "{after}");
+            let style = field.style.clone().unwrap();
+            let width = field.viewport.map(|viewport| viewport.size.width);
+            let fresh = Shaped::new(field, &style, width, w, cx);
+            assert_eq!(look(&last), look(&fresh), "{after}: {:?}", field.content);
+            field.last_layout = Some(last);
+        });
+    });
 }
 
 #[test]
-fn a_key_shapes_only_its_own_paragraph_again() {
-    let text = "a paragraph that is long enough to go on in another line of a narrow field\n";
-    let (mut view, input) = draft(&text.repeat(40));
-    let check = |view: &mut VisualTestContext, keys_pressed: &str, new: usize| {
-        let before = stops(view, &input);
-        keys(view, keys_pressed);
-        let after = stops(view, &input);
-        let known = |line: &Rc<aulora_text_layout::VisualLine>| {
-            before.iter().any(|old| Rc::ptr_eq(old, line))
-        };
-        let made = after.iter().filter(|line| !known(line)).count();
-        assert!(made <= new, "{keys_pressed}: {made} of {}", after.len());
-        // The same lines as those of a field that never had another text.
-        view.update(|w, cx| {
-            input.update(cx, |field, cx| {
-                let last = field.last_layout.take().unwrap();
-                let style = field.style.clone().unwrap();
-                let width = field.viewport.map(|viewport| viewport.size.width);
-                let fresh = Shaped::new(field, &style, width, w, cx);
-                let of = |shaped: &Shaped| {
-                    let lines = shaped.lines.iter();
-                    let lines = lines.map(|(at, line)| (at.clone(), line.width()));
-                    lines.collect::<Vec<_>>()
-                };
-                assert_eq!(of(&last), of(&fresh), "{keys_pressed}");
-                field.last_layout = Some(last);
-            })
-        });
+fn a_changed_text_looks_as_if_it_had_been_shaped_as_a_whole() {
+    let mut seed = 11_u64;
+    let mut random = |most: usize| {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) as usize % most
     };
-    let lines = stops(&view, &input).len();
-    let each = (lines - 1) / 40;
-    check(&mut view, "x", 1);
-    for _ in 0..20 {
+    let long = "a very long line without a break ".repeat(60);
+    let texts = [
+        "x",
+        " ",
+        "\n",
+        "\n\n",
+        "a word",
+        "👩‍👩‍👧",
+        "🌲e\u{301}",
+        "אבג דה",
+        "abc אבג 12",
+        "語の行",
+        "one\ntwo\nthree",
+        "\nאבג\n👩‍👩‍👧 x\n",
+        long.as_str(),
+    ];
+    let (mut view, input) = draft("one\ntwo\n\nthree");
+    compare(&mut view, &input, "the first text");
+    for round in 0..250 {
+        let text = input.read_with(&view, |field, _| field.content.clone());
+        let mut stops: Vec<usize> = text.grapheme_indices(true).map(|(i, _)| i).collect();
+        stops.push(text.len());
+        let from = random(stops.len());
+        // Often nothing or little, and sometimes several paragraphs.
+        let many = [0, 0, 1, 3, 40, 400][random(6)];
+        let to = (from + many).min(stops.len() - 1);
+        // It would only grow otherwise.
+        let new = if text.len() > 6_000 {
+            ""
+        } else {
+            texts[random(texts.len())]
+        };
+        let range = if text.len() > 6_000 {
+            0..stops[stops.len() / 2]
+        } else {
+            stops[from]..stops[to]
+        };
+        let after = format!("{round}: {new:?} for {range:?}");
+        view.update(|w, cx| input.update(cx, |field, cx| field.put(range, new, w, cx)));
+        compare(&mut view, &input, &after);
+    }
+}
+
+fn made(view: &VisualTestContext, input: &Entity<TextInput>) -> usize {
+    input.read_with(view, |field, _| field.last_layout.as_ref().unwrap().made)
+}
+
+/// Counted, not timed, so it says the same on every computer.
+#[test]
+fn a_key_shapes_only_its_own_paragraph() {
+    let (mut view, input) = draft(&"a paragraph of a long note\n".repeat(500));
+    assert_eq!(made(&view, &input), 501);
+    for _ in 0..50 {
         keys(&mut view, "up");
     }
-    check(&mut view, "x", each + 1);
-    check(&mut view, "shift-enter", 2 * each + 2);
-    check(&mut view, "backspace", 2 * each + 2);
-    check(&mut view, "ctrl-backspace", each + 1);
-    check(&mut view, "ctrl-z", each + 1);
+    for (key, most) in [
+        ("x", 1),
+        ("backspace", 1),
+        ("shift-enter", 2),
+        ("backspace", 2),
+        // It takes the break before the caret too, so two become one, and then two again.
+        ("ctrl-backspace", 1),
+        ("ctrl-z", 2),
+    ] {
+        keys(&mut view, key);
+        let made = made(&view, &input);
+        assert!(made <= most, "{key}: {made}");
+        compare(&mut view, &input, key);
+    }
+}
+
+/// Somebody else writes in the same text.
+#[test]
+fn a_change_from_elsewhere_shapes_only_its_own_paragraph() {
+    let line = "a paragraph of a long note\n";
+    let (mut view, input) = draft(&line.repeat(500));
+    let theirs = format!("{}theirs {}", line.repeat(200), line.repeat(300));
+    let at = theirs.len() - 5;
+    view.update(|_, cx| input.update(cx, |field, cx| field.take_over(theirs.into(), at..at, cx)));
+    compare(&mut view, &input, "a change from elsewhere");
+    assert!(made(&view, &input) <= 1);
+}
+
+#[test]
+fn another_look_is_shaped_as_a_whole() {
+    let (mut view, input) = draft(&"two words\n".repeat(20));
+    let new = |view: &mut VisualTestContext, change: &dyn Fn(&mut TextStyle, &mut Pixels)| {
+        view.update(|w, cx| {
+            input.update(cx, |field, cx| {
+                let mut style = field.style.clone().unwrap();
+                let mut width = field.viewport.unwrap().size.width;
+                change(&mut style, &mut width);
+                field.content = format!("{}x", field.content).into();
+                let made = Shaped::new(field, &style, Some(width), w, cx).made;
+                field.content = field.last_layout.as_ref().unwrap().content.clone();
+                made
+            })
+        })
+    };
+    assert_eq!(new(&mut view, &|_, _| {}), 1);
+    assert_eq!(new(&mut view, &|_, width| *width *= 0.5), 21);
+    let larger = |style: &mut TextStyle, _: &mut Pixels| style.font_size = px(31.).into();
+    assert_eq!(new(&mut view, &larger), 21);
+    let light = |style: &mut TextStyle, _: &mut Pixels| style.color = gpui::red();
+    assert_eq!(new(&mut view, &light), 21);
+    let bold = |style: &mut TextStyle, _: &mut Pixels| style.font_weight = gpui::FontWeight::BOLD;
+    assert_eq!(new(&mut view, &bold), 21);
+    // Dots, and the text again.
+    view.update(|_, cx| input.update(cx, |field, cx| field.hide(true, cx)));
+    view.run_until_parked();
+    assert_eq!(made(&view, &input), 1);
+    view.update(|_, cx| input.update(cx, |field, cx| field.hide(false, cx)));
+    view.run_until_parked();
+    assert_eq!(made(&view, &input), 21);
 }

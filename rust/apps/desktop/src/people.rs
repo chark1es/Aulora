@@ -15,6 +15,7 @@ use aulora_api::{
 };
 use aulora_api_client::News;
 use aulora_client_chat::{Names, text::Unsendable};
+use aulora_client_emoji::{Recent, Tone};
 use aulora_conversation::{
     Back, Conversation, Drawer, Now as Clock, Out, Say, Search, Slot, Talks,
 };
@@ -663,6 +664,20 @@ impl People {
     pub fn searched(&self, number: u64) -> (usize, usize) {
         let talking = self.talking.get(&number);
         talking.map_or((0, 0), |talking| talking.talks.searched())
+    }
+
+    /// The emojis that someone used last, and their skin tone.
+    pub fn recent(&self, number: u64) -> Option<&Recent> {
+        Some(self.talking.get(&number)?.talks.recent())
+    }
+
+    /// Someone has chosen this emoji. `name` is what a screen reader says for it.
+    pub fn used(&mut self, number: u64, emoji: &str, name: &str, cx: &mut Context<Self>) {
+        self.talk(number, cx, |talks, _, now| talks.used(emoji, name, now));
+    }
+
+    pub fn set_tone(&mut self, number: u64, tone: Option<Tone>, cx: &mut Context<Self>) {
+        self.talk(number, cx, |talks, _, now| talks.set_tone(tone, now));
     }
 
     /// Finds out what these people are called.
