@@ -1,8 +1,7 @@
 //! Carries out what [`Connection`] decides, in a page.
 use crate::{Connection, Effect, Fetch, Link, News, Reply};
-use aulora_api::{
-    Code, Command, Failure, Id, MAX_CLIENT_FRAME, QUERY, Query, SYNC, Server, identity::GetMe,
-};
+use aulora_api::{Code, Command, Failure, Id, QUERY, Query, SYNC, Server, identity::GetMe};
+use aulora_api_client::Reader;
 use futures_channel::oneshot;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -18,8 +17,6 @@ use web_sys::{
     RequestRedirect, Response, VisibilityState, WebSocket, Window,
 };
 
-/// How long a stream stays open after its last view, for a quick return.
-const GRACE: i32 = 20_000;
 const REQUEST_LIMIT: u32 = 20_000;
 
 fn window() -> Window {
@@ -189,7 +186,6 @@ struct Inner {
     socket: RefCell<Option<Socket>>,
     timer: RefCell<Option<Timer>>,
     listeners: RefCell<BTreeMap<String, Vec<(u64, Listener)>>>,
-    leaving: RefCell<BTreeMap<String, Timer>>,
     watchers: RefCell<Vec<Watcher>>,
     answers: RefCell<BTreeMap<Id, Answer>>,
     next: Cell<u64>,
@@ -205,10 +201,27 @@ pub struct Subscription {
     live: Weak<Inner>,
     stream: String,
     id: u64,
+    reader: Option<Reader>,
 }
 
+/// Milliseconds that never go back, and go on while the device sleeps. No clock
+/// of a page does both: the time of day can be set, and the other one stops
+/// during sleep in some browsers. So the one that moved further counts.
 fn now() -> u64 {
-    js_sys::Date::now() as u64
+    thread_local! {
+        /// The two clocks at the last look, and the sum so far.
+        static LAST: Cell<(f64, f64, f64)> = const { Cell::new((0., 0., 0.)) };
+    }
+    let steady = window().performance().map_or(0., |clock| clock.now());
+    let day = js_sys::Date::now();
+    let (steady_before, day_before, sum) = LAST.get();
+    let passed = if day_before == 0. {
+        0.
+    } else {
+        (steady - steady_before).max(day - day_before).max(0.)
+    };
+    LAST.set((steady, day, sum + passed));
+    (sum + passed) as u64
 }
 
 impl Default for Live {
@@ -226,7 +239,6 @@ impl Live {
             socket: RefCell::default(),
             timer: RefCell::default(),
             listeners: RefCell::default(),
-            leaving: RefCell::default(),
             watchers: RefCell::default(),
             answers: RefCell::default(),
             next: Cell::new(0),
@@ -279,18 +291,23 @@ impl Live {
     pub fn subscribe(&self, stream: &str, listener: impl Fn(&Update) + 'static) -> Subscription {
         let id = self.0.next.get();
         self.0.next.set(id + 1);
-        self.0.leaving.borrow_mut().remove(stream);
         self.0
             .listeners
             .borrow_mut()
             .entry(stream.into())
             .or_default()
             .push((id, Rc::new(listener)));
-        self.act(|c, _| c.subscribe(stream));
+        let mut reader = None;
+        self.act(|c, _| {
+            let (new, effects) = c.subscribe(stream, None);
+            reader = Some(new);
+            effects
+        });
         Subscription {
             live: Rc::downgrade(&self.0),
             stream: stream.into(),
             id,
+            reader,
         }
     }
 
@@ -309,9 +326,6 @@ impl Live {
 
     /// For the outbox, which has its own IDs.
     pub async fn send(&self, op: Id, name: &str, args: Value) -> Result<Value, Failure> {
-        if args.to_string().len() > MAX_CLIENT_FRAME / 2 {
-            return Err(failure(Code::Invalid, "This is too large to send."));
-        }
         let (answer, answered) = oneshot::channel();
         self.0.answers.borrow_mut().insert(op.clone(), answer);
         self.act(|c, now| c.command(op, name, args, now));
@@ -346,7 +360,7 @@ impl Live {
                     let _ = socket.socket.send_with_str(&text);
                 }
             }
-            Effect::Probe => {
+            Effect::Probe(number) => {
                 let live = self.clone();
                 spawn_local(async move {
                     let signed_in = match Http::session().ask(&GetMe {}).await {
@@ -355,7 +369,7 @@ impl Live {
                         // A proxy without its server isn't an answer.
                         Err(_) => None,
                     };
-                    live.act(|c, now| c.probed(signed_in, now));
+                    live.act(|c, now| c.probed(number, signed_in, now));
                 });
             }
             Effect::Wake(milliseconds) => {
@@ -416,7 +430,7 @@ impl Live {
         match &news {
             News::Done { op, output } => self.answer(op, Ok(output.clone())),
             News::Failed { op, error } => self.answer(op, Err(error.clone())),
-            News::Snapshot { stream, data } => {
+            News::Snapshot { stream, data, .. } => {
                 self.update(stream, &Update::Snapshot(data.clone()));
             }
             News::Event {
@@ -436,7 +450,11 @@ impl Live {
             News::Closed { stream, error } => {
                 self.update(stream, &Update::Closed(error.clone()));
             }
-            News::Link(_) | News::Welcome { .. } => {}
+            // An operation from the outbox, which watches for its answers.
+            News::Absent { .. } => {}
+            // The views keep what they show, and the rest comes by itself.
+            News::Delayed { .. } => {}
+            News::Link(_) | News::Welcome { .. } | News::OtherAccount { .. } => {}
         }
         let watchers = self.0.watchers.borrow().clone();
         for watcher in watchers {
@@ -476,37 +494,17 @@ impl Drop for Subscription {
             return;
         };
         let live = Live(inner);
-        let left = {
+        {
             let mut listeners = live.0.listeners.borrow_mut();
-            let Some(of_stream) = listeners.get_mut(&self.stream) else {
-                return;
-            };
-            of_stream.retain(|(id, _)| *id != self.id);
-            let left = of_stream.len();
-            if left == 0 {
-                listeners.remove(&self.stream);
+            if let Some(of_stream) = listeners.get_mut(&self.stream) {
+                of_stream.retain(|(id, _)| *id != self.id);
+                if of_stream.is_empty() {
+                    listeners.remove(&self.stream);
+                }
             }
-            left
-        };
-        if left > 0 {
-            return;
         }
-        let stream = self.stream.clone();
-        let again = live.clone();
-        let timer = after(GRACE, move || {
-            let old = again.0.leaving.borrow_mut().remove(&stream);
-            later(old);
-            if !again.0.listeners.borrow().contains_key(&stream) {
-                again.act(|c, _| c.unsubscribe(&stream));
-            }
-        });
-        if let Some(timer) = timer {
-            let old = live
-                .0
-                .leaving
-                .borrow_mut()
-                .insert(self.stream.clone(), timer);
-            later(old);
+        if let Some(reader) = self.reader.take() {
+            live.act(|c, now| c.unsubscribe(reader, now));
         }
     }
 }

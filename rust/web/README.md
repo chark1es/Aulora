@@ -80,7 +80,7 @@ isn't Safari, and CI machines have no graphics hardware.
 Each feature is a crate of its own in `features/<name>`, so packages can work side by side.
 
 1. Implement [`Feature`](crates/client/src/feature.rs): its name, its label on the rail, its home and
-   whether this server offers it. It draws every [`Route`](crates/client/src/route.rs) whose
+   whether this server offers it. It draws every [`Route`](../crates/api-client/src/route.rs) whose
    `feature()` is its name. The routes already exist.
 2. Implement [`View`](crates/shell/src/lib.rs): `view(shell, place)` draws one view with one `<h1>`,
    and `badge(shell)` says what waits.
@@ -132,7 +132,7 @@ something newer was stored: see [`journal.rs`](crates/storage/src/journal.rs).
 | --- | --- |
 | [`apps/web`](apps/web/src/lib.rs) | The signed-in client: the shell and the list of features |
 | [`apps/guest`](apps/guest/src/lib.rs) | The guest page. A separate program: no member cookie, no stored data, none of the client |
-| [`crates/client`](crates/client/src/lib.rs) | The page's socket and requests, driven by [`aulora-api-client`](../crates/api-client/README.md), every [route](crates/client/src/route.rs) and the [feature interface](crates/client/src/feature.rs). No views |
+| [`crates/client`](crates/client/src/lib.rs) | The page's socket and requests, driven by [`aulora-api-client`](../crates/api-client/README.md), which also has every [route](../crates/api-client/src/route.rs), and the [feature interface](crates/client/src/feature.rs). No views |
 | [`crates/shell`](crates/shell/src/lib.rs) | The frame around the features: gate, session, navigation, kept views, notices, updates, themes and [push](crates/shell/src/push.rs) |
 | [`crates/storage`](crates/storage/src/lib.rs) | Runs [`aulora-storage`](../crates/storage/README.md) over IndexedDB, with one Web Lock for each account |
 | [`crates/theme`](crates/theme/src/lib.rs) | Ember Loam as CSS, from `aulora-tokens` |
