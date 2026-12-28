@@ -61,3 +61,4 @@ part!(
     feature!(aulora_web_workspace::Admin)
 );
 part!(board, draw_board, BOARD, feature!(aulora_web_board::Boards));
+part!(notes, draw_notes, NOTES, feature!(aulora_web_notes::Notes));

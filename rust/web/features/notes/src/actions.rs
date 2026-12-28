@@ -1,0 +1,425 @@
+//! What someone does with a whole note, a folder or a tag.
+use crate::shelf::Shelf;
+use aulora_api::{
+    Id,
+    notes::{
+        ArchiveNote, CreateFolder, CreateNote, CreateTag, DeleteFolder, DeleteNote, DeleteTag,
+        Folder, MoveFolder, NoteSummary, RenameFolder, Tag, UpdateTag,
+    },
+};
+use aulora_web_identity::run;
+use aulora_web_shell::Route;
+use aulora_web_ui::{Choice, Confirm, Dialog, TextField, Toggle};
+use leptos::prelude::*;
+
+const FIRST_COLOR: &str = "#c2410c";
+
+/// A folder's name with its depth, for a list of choices.
+fn indented(depth: usize, name: &str) -> String {
+    format!("{}{}", "\u{2003}".repeat(depth), folder_name(name))
+}
+
+pub fn folder_name(name: &str) -> String {
+    if name.is_empty() {
+        "A folder that can't be read".into()
+    } else {
+        name.into()
+    }
+}
+
+pub fn note_title(note: &NoteSummary) -> String {
+    if note.damaged {
+        "A note that can't be read".into()
+    } else {
+        note.title.clone()
+    }
+}
+
+/// Every folder but those that `leave_out` names, with an empty ID for none.
+fn places(shelf: Shelf, none: &str, leave_out: impl Fn(&Id) -> bool) -> Vec<(String, String)> {
+    let mut all = vec![(String::new(), none.to_owned())];
+    let tree = shelf.read(|shelves| shelves.tree()).unwrap_or_default();
+    let kept = tree.into_iter().filter(|one| !leave_out(&one.folder.id));
+    all.extend(kept.map(|one| {
+        (
+            one.folder.id.to_string(),
+            indented(one.depth, &one.folder.name),
+        )
+    }));
+    all
+}
+
+/// Title and folder. The text follows on its own page.
+#[component]
+pub fn NewNote(open: RwSignal<bool>, shelf: Shelf, folder: Signal<Option<Id>>) -> impl IntoView {
+    let shell = shelf.shell;
+    let title = RwSignal::new(String::new());
+    let create = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        let command = CreateNote {
+            title: title.get_untracked(),
+            body: String::new(),
+            folder: folder.get_untracked(),
+            tags: vec![],
+        };
+        let from = shell.route().get_untracked();
+        run(shell, command, move |id| {
+            title.try_set(String::new());
+            open.try_set(false);
+            shell.follow(from.as_ref(), &Route::Note(id));
+        });
+    };
+    view! {
+        <Dialog open title="New note">
+            <form on:submit=create>
+                <TextField label="Title" value=title />
+                <button class="button primary" type="submit">
+                    "Create"
+                </button>
+            </form>
+        </Dialog>
+    }
+}
+
+#[component]
+pub fn NewFolder(open: RwSignal<bool>, shelf: Shelf, parent: Signal<Option<Id>>) -> impl IntoView {
+    let name = RwSignal::new(String::new());
+    let create = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        let command = CreateFolder {
+            name: name.get_untracked(),
+            parent: parent.get_untracked(),
+        };
+        run(shelf.shell, command, move |_| {
+            name.try_set(String::new());
+            open.try_set(false);
+        });
+    };
+    let inside = move || {
+        let parent = parent.get()?;
+        shelf
+            .read(|shelves| shelves.folder(&parent).map(|own| own.name.clone()))
+            .flatten()
+    };
+    view! {
+        <Dialog open title="New folder">
+            {move || inside().map(|name| view! { <p>"Inside " <strong>{name}</strong></p> })}
+            <form on:submit=create>
+                <TextField label="Name" value=name />
+                <button class="button primary" type="submit">
+                    "Create"
+                </button>
+            </form>
+        </Dialog>
+    }
+}
+
+#[component]
+pub fn NewTag(open: RwSignal<bool>, shelf: Shelf) -> impl IntoView {
+    let name = RwSignal::new(String::new());
+    let color = RwSignal::new(FIRST_COLOR.to_owned());
+    let create = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        let command = CreateTag {
+            name: name.get_untracked(),
+            color: color.get_untracked(),
+        };
+        run(shelf.shell, command, move |_| {
+            name.try_set(String::new());
+            open.try_set(false);
+        });
+    };
+    view! {
+        <Dialog open title="New tag">
+            <form on:submit=create>
+                <TextField label="Name" value=name />
+                <TextField label="Color" kind="color" value=color />
+                <button class="button primary" type="submit">
+                    "Create"
+                </button>
+            </form>
+        </Dialog>
+    }
+}
+
+/// Opens while `chosen` has something, and clears it when it closes.
+fn follow<T: Clone + Send + Sync + 'static>(chosen: RwSignal<Option<T>>) -> RwSignal<bool> {
+    let open = RwSignal::new(false);
+    Effect::new(move |_| {
+        if chosen.with(Option::is_some) {
+            open.set(true);
+        }
+    });
+    Effect::new(move |_| {
+        if !open.get() {
+            chosen.set(None);
+        }
+    });
+    open
+}
+
+/// Folder, tags, archive and deletion of one note.
+#[component]
+pub fn NoteDialog(shelf: Shelf, chosen: RwSignal<Option<Id>>) -> impl IntoView {
+    let shell = shelf.shell;
+    let open = follow(chosen);
+    let note = Memo::new(move |_| chosen.get().and_then(|id| shelf.note(&id)));
+    let title = move || note.with(|note| note.as_ref().map(note_title).unwrap_or_default());
+    let edits = Memo::new(move |_| shelf.may(|rights| rights.edit().is_ok()));
+    let deletes = Memo::new(move |_| shelf.may(|rights| rights.delete().is_ok()));
+    let folders = Signal::derive(move || places(shelf, "No folder", |_| false));
+    let folder = Signal::derive(move || {
+        note.with(|note| {
+            let folder = note.as_ref().and_then(|note| note.folder.as_ref());
+            folder.map(ToString::to_string).unwrap_or_default()
+        })
+    });
+    let file = Callback::new(move |id: String| {
+        let folder = Id::new(id);
+        if let Some(note) = note.get_untracked() {
+            shelf.file(&note, move |_, change| change.folder = Some(folder.clone()));
+        }
+    });
+    let tags = move || {
+        let all = shelf.read(|shelves| shelves.tags().into_iter().cloned().collect::<Vec<Tag>>());
+        all.unwrap_or_default()
+    };
+    let archived = Memo::new(move |_| note.with(|n| n.as_ref().is_some_and(|n| n.archived)));
+    let archive = move |_| {
+        if let Some(note) = chosen.get_untracked() {
+            let archived = !archived.get_untracked();
+            run(shell, ArchiveNote { note, archived }, |()| {});
+        }
+    };
+    let asking = RwSignal::new(None::<Id>);
+    let sure = follow(asking);
+    let delete = Callback::new(move |()| {
+        let Some(note) = asking.get_untracked() else {
+            return;
+        };
+        let from = shell.route().get_untracked();
+        let here = from == Some(Route::Note(note.clone()));
+        run(shell, DeleteNote { note }, move |()| {
+            if here {
+                shell.follow(from.as_ref(), &Route::Notes);
+            }
+        });
+    });
+    view! {
+        <Dialog open title=Signal::derive(title)>
+            <Show when=move || edits.get()>
+                <Choice label="Folder" options=folders value=folder on_change=file />
+                <Show when=move || !tags().is_empty()>
+                    <fieldset class="choices-list">
+                        <legend>"Tags"</legend>
+                        <For
+                            each=tags
+                            key=|tag| (tag.id.clone(), tag.name.clone())
+                            let(tag)
+                        >
+                            <OneTag shelf note tag />
+                        </For>
+                    </fieldset>
+                </Show>
+            </Show>
+            <div class="actions">
+                <Show when=move || edits.get()>
+                    <button class="button" type="button" on:click=archive>
+                        {move || if archived.get() { "Restore" } else { "Archive" }}
+                    </button>
+                </Show>
+                <Show when=move || deletes.get()>
+                    <button
+                        class="button danger"
+                        type="button"
+                        on:click=move |_| {
+                            asking.set(chosen.get_untracked());
+                            open.set(false);
+                        }
+                    >
+                        "Delete"
+                    </button>
+                </Show>
+            </div>
+        </Dialog>
+        <Confirm
+            open=sure
+            title="Delete this note?"
+            text="Its history goes with it. It can't be brought back. An archived note can."
+            action="Delete the note"
+            on_yes=delete
+        />
+    }
+}
+
+#[component]
+fn OneTag(shelf: Shelf, note: Memo<Option<NoteSummary>>, tag: Tag) -> impl IntoView {
+    let id = StoredValue::new(tag.id);
+    let on = Signal::derive(move || {
+        note.with(|note| {
+            let note = note.as_ref();
+            note.is_some_and(|note| id.with_value(|id| note.tags.contains(id)))
+        })
+    });
+    let change = Callback::new(move |on: bool| {
+        let Some(note) = note.get_untracked() else {
+            return;
+        };
+        let id = id.get_value();
+        shelf.file(&note, move |now, change| {
+            let mut tags = now.tags.clone();
+            tags.retain(|own| *own != id);
+            if on {
+                tags.push(id.clone());
+            }
+            change.tags = Some(tags);
+        });
+    });
+    view! { <Toggle label=tag.name checked=on on_change=change /> }
+}
+
+/// Name, place and deletion of a folder.
+#[component]
+pub fn FolderDialog(shelf: Shelf, chosen: RwSignal<Option<Folder>>) -> impl IntoView {
+    let shell = shelf.shell;
+    let open = follow(chosen);
+    let name = RwSignal::new(String::new());
+    let id = Memo::new(move |_| chosen.with(|own| own.as_ref().map(|own| own.id.clone())));
+    Effect::new(move |_| {
+        if let Some(own) = chosen.get() {
+            name.set(own.name);
+        }
+    });
+    let edits = Memo::new(move |_| shelf.may(|rights| rights.edit().is_ok()));
+    let deletes = Memo::new(move |_| shelf.may(|rights| rights.delete().is_ok()));
+    let rename = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        let Some(folder) = id.get_untracked() else {
+            return;
+        };
+        let name = name.get_untracked();
+        run(shell, RenameFolder { folder, name }, move |()| {
+            open.try_set(false);
+        });
+    };
+    // Not into itself.
+    let places = Signal::derive(move || {
+        let own = id.get();
+        places(shelf, "At the top", |parent| {
+            own.as_ref()
+                .is_some_and(|own| shelf.read(|s| s.can_hold(parent, own)) == Some(false))
+        })
+    });
+    let parent = Signal::derive(move || {
+        let own = id.get();
+        let parent = own.and_then(|own| {
+            shelf.read(|shelves| shelves.folder(&own).and_then(|own| own.parent.clone()))
+        });
+        parent
+            .flatten()
+            .map(|id| id.to_string())
+            .unwrap_or_default()
+    });
+    let relocate = Callback::new(move |to: String| {
+        if let Some(folder) = id.get_untracked() {
+            let parent = Id::new(to);
+            run(shell, MoveFolder { folder, parent }, |()| {});
+        }
+    });
+    let empty = Memo::new(move |_| {
+        let own = id.get();
+        own.is_some_and(|own| shelf.read(|shelves| shelves.is_empty(&own)) == Some(true))
+    });
+    let delete = move |_| {
+        if let Some(folder) = id.get_untracked() {
+            run(shell, DeleteFolder { folder }, move |()| {
+                open.try_set(false);
+            });
+        }
+    };
+    view! {
+        <Dialog open title="Folder">
+            <Show when=move || edits.get()>
+                <form on:submit=rename>
+                    <TextField label="Name" value=name />
+                    <button class="button primary" type="submit">
+                        "Rename"
+                    </button>
+                </form>
+                <Choice label="Inside" options=places value=parent on_change=relocate />
+            </Show>
+            <Show when=move || deletes.get()>
+                <Show
+                    when=move || empty.get()
+                    fallback=|| {
+                        view! {
+                            <p class="hint">
+                                "Only an empty folder can be deleted. Archived notes count."
+                            </p>
+                        }
+                    }
+                >
+                    <button class="button danger" type="button" on:click=delete>
+                        "Delete the folder"
+                    </button>
+                </Show>
+            </Show>
+        </Dialog>
+    }
+}
+
+#[component]
+pub fn TagDialog(shelf: Shelf, chosen: RwSignal<Option<Tag>>) -> impl IntoView {
+    let shell = shelf.shell;
+    let open = follow(chosen);
+    let (name, color) = (
+        RwSignal::new(String::new()),
+        RwSignal::new(FIRST_COLOR.to_owned()),
+    );
+    Effect::new(move |_| {
+        if let Some(own) = chosen.get() {
+            name.set(own.name);
+            color.set(own.color);
+        }
+    });
+    let edits = Memo::new(move |_| shelf.may(|rights| rights.edit().is_ok()));
+    let deletes = Memo::new(move |_| shelf.may(|rights| rights.delete().is_ok()));
+    let id = move || chosen.with_untracked(|own| own.as_ref().map(|own| own.id.clone()));
+    let save = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        let Some(tag) = id() else { return };
+        let command = UpdateTag {
+            tag,
+            name: Some(name.get_untracked()),
+            color: Some(color.get_untracked()),
+        };
+        run(shell, command, move |()| {
+            open.try_set(false);
+        });
+    };
+    let delete = move |_| {
+        let Some(tag) = id() else { return };
+        run(shell, DeleteTag { tag }, move |()| {
+            open.try_set(false);
+        });
+    };
+    view! {
+        <Dialog open title="Tag">
+            <Show when=move || edits.get()>
+                <form on:submit=save>
+                    <TextField label="Name" value=name />
+                    <TextField label="Color" kind="color" value=color />
+                    <button class="button primary" type="submit">
+                        "Save"
+                    </button>
+                </form>
+            </Show>
+            <Show when=move || deletes.get()>
+                <p class="hint">"Deleting it also takes it off every note."</p>
+                <button class="button danger" type="button" on:click=delete>
+                    "Delete the tag"
+                </button>
+            </Show>
+        </Dialog>
+    }
+}

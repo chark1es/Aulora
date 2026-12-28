@@ -1,0 +1,561 @@
+//! Writing in a note. It saves itself a moment after typing stops. What isn't
+//! saved is a draft in this browser, also after the page was closed.
+use crate::{
+    note::Page,
+    shelf::{TOO_BUSY, TRIES},
+};
+use aulora_api::{
+    Code,
+    notes::{MAX_BODY, UpdateNote},
+};
+use aulora_client_chat::{
+    document::{Tick, ticked},
+    text::{from_utf16, to_utf16},
+};
+use aulora_client_notes::{
+    Editing, Kind, Mark, Next, Part,
+    edit::{PAUSE_MS, applied, draft_slot},
+    folded, lines, mark,
+};
+use aulora_web_shell::{Draft, Storage, pause};
+use aulora_web_ui::{TextField, fresh_id};
+use aulora_web_workspace::document;
+use leptos::{ev::KeyboardEvent, html::Textarea, prelude::*, task::spawn_local};
+use std::time::Duration;
+use wasm_bindgen::JsCast;
+use web_sys::{HtmlDocument, HtmlTextAreaElement};
+
+#[derive(Clone, Debug, PartialEq)]
+enum State {
+    /// The server has everything that was typed.
+    Saved,
+    /// Something was typed, or is on its way.
+    Waiting,
+    Unnamed,
+    /// In the server's words.
+    Refused(String),
+}
+
+#[derive(Clone, Copy)]
+pub struct Writer {
+    page: Page,
+    editing: RwSignal<Option<Editing>>,
+    state: RwSignal<State>,
+    draft: Draft,
+    /// One save at a time.
+    saving: StoredValue<bool>,
+    /// Grows with each change, so that only the last one's pause counts.
+    typed: StoredValue<u32>,
+    node: NodeRef<Textarea>,
+}
+
+impl Writer {
+    pub fn new(page: Page, visible: Signal<bool>) -> Self {
+        let shell = page.shelf.shell;
+        let slot = page.id.with_value(draft_slot);
+        let draft = Draft::new(shell, "notes".into(), slot);
+        let kept = Editing::restored(&draft.text.get_untracked());
+        let writer = Self {
+            page,
+            state: RwSignal::new(if kept.is_some() {
+                State::Waiting
+            } else {
+                State::Saved
+            }),
+            editing: RwSignal::new(kept),
+            draft,
+            saving: StoredValue::new(false),
+            typed: StoredValue::new(0),
+            node: NodeRef::new(),
+        };
+        Effect::new(move |_| {
+            let kept = writer.editing.with(|own| own.as_ref().map(Editing::stored));
+            let kept = kept.unwrap_or_default();
+            if draft.text.with_untracked(|text| *text != kept) {
+                draft.text.set(kept);
+            }
+        });
+        // What others wrote where nobody typed here shows up at once. A draft
+        // from an earlier visit goes on being saved.
+        Effect::new(move |_| {
+            page.note.with(|note| {
+                let Some(note) = note else { return };
+                let mut next = writer.editing.get_untracked();
+                if let Some(own) = &mut next
+                    && own.follow(note)
+                {
+                    writer.editing.set(next);
+                }
+                if writer.state.get_untracked() == State::Waiting {
+                    writer.save();
+                }
+            });
+        });
+        // Leaving the note doesn't wait for the pause.
+        Effect::new(move |_| {
+            if !visible.get() {
+                writer.save();
+            }
+        });
+        let storage = shell.storage();
+        shell.protect(Signal::derive(move || {
+            let changed = writer
+                .editing
+                .with(|own| own.as_ref().is_some_and(Editing::is_changed));
+            changed && storage.get() != Storage::Ready
+        }));
+        writer
+    }
+
+    /// Whether someone writes here.
+    pub fn is_open(&self) -> bool {
+        self.editing.with(Option::is_some)
+    }
+
+    pub fn begin(self) {
+        let own = self
+            .page
+            .note
+            .with_untracked(|note| note.as_ref().map(Editing::new));
+        if own.is_none() {
+            return;
+        }
+        self.state.set(State::Saved);
+        self.editing.set(own);
+        request_animation_frame(move || {
+            if let Some(area) = self.node.try_get_untracked().flatten() {
+                let _ = area.focus();
+            }
+        });
+    }
+
+    /// Ticks a box in the text without opening it. One goes after the other,
+    /// over whatever the text is by then.
+    pub fn tick(self, tick: Tick) {
+        spawn_local(async move {
+            while self.saving.try_get_value() == Some(true) {
+                pause(Duration::from_millis(50)).await;
+            }
+            if self.saving.try_get_value().is_none() {
+                return;
+            }
+            self.saving.set_value(true);
+            let done = self.send_tick(tick).await;
+            self.saving.try_set_value(false);
+            if let Err(why) = done {
+                self.page.shelf.shell.tell(why);
+                // The browser has ticked the box already.
+                self.page.redraw.try_update(|n| *n = n.wrapping_add(1));
+            }
+        });
+    }
+
+    async fn send_tick(&self, tick: Tick) -> Result<(), String> {
+        for _ in 0..TRIES {
+            let now = self.page.note.try_get_untracked().flatten();
+            let Some(now) = now else { return Ok(()) };
+            let Some(body) = ticked(&now.body, tick) else {
+                return Err("Someone else has just changed this text. Look at it again.".into());
+            };
+            let mut own = Editing::new(&now);
+            own.text.body = body;
+            // Someone else was quicker if it isn't saved.
+            if self.send(&own).await?.0 == State::Saved {
+                return Ok(());
+            }
+        }
+        Err(TOO_BUSY.into())
+    }
+
+    fn type_in(self, change: impl FnOnce(&mut Editing)) {
+        self.editing.update(|own| {
+            if let Some(own) = own {
+                change(own);
+            }
+        });
+        self.state.set(State::Waiting);
+        self.typed.update_value(|n| *n = n.wrapping_add(1));
+        let own = self.typed.get_value();
+        set_timeout(
+            move || {
+                if self.typed.try_get_value() == Some(own) {
+                    self.save();
+                }
+            },
+            Duration::from_millis(PAUSE_MS),
+        );
+    }
+
+    fn save(self) {
+        if self.saving.get_value() || !self.editing.with_untracked(Option::is_some) {
+            return;
+        }
+        self.saving.set_value(true);
+        spawn_local(async move {
+            self.save_all().await;
+            self.saving.try_set_value(false);
+        });
+    }
+
+    /// Until nothing is left, or a person has to decide.
+    async fn save_all(self) {
+        loop {
+            let own = self.editing.try_get_untracked().flatten();
+            let Some(own) = own else { return };
+            let sent = self.send(&own).await;
+            if self.editing.is_disposed() {
+                return;
+            }
+            // More can have been typed meanwhile. That goes over what was saved.
+            if let Ok((_, Some(command))) = &sent {
+                self.editing.update(|now| {
+                    if let Some(now) = now {
+                        now.saved(command);
+                    }
+                });
+            }
+            match sent.map(|(state, _)| state) {
+                Err(why) => {
+                    self.state.set(State::Refused(why));
+                    return;
+                }
+                Ok(next) if next != State::Saved => {
+                    self.state.set(next);
+                    return;
+                }
+                Ok(_) => {}
+            }
+            let same = |now: &Option<Editing>| now.as_ref().is_none_or(|now| now.text == own.text);
+            if self.editing.with_untracked(same) {
+                self.state.set(State::Saved);
+                return;
+            }
+        }
+    }
+
+    /// Saves this text over whatever the note is by now, and returns what was
+    /// saved.
+    async fn send(&self, own: &Editing) -> Result<(State, Option<UpdateNote>), String> {
+        let shell = self.page.shelf.shell;
+        for _ in 0..TRIES {
+            let now = self.page.note.try_get_untracked().flatten();
+            let Some(now) = now else {
+                return Ok((State::Waiting, None));
+            };
+            let command = match own.next(&now) {
+                Next::Send(command) => *command,
+                Next::Nothing => return Ok((State::Saved, None)),
+                Next::Unnamed => return Ok((State::Unnamed, None)),
+                Next::Contested => return Ok((State::Waiting, None)),
+            };
+            let failure = match shell.live().run(&command).await {
+                Ok(revision) => {
+                    if !self.page.note.is_disposed() {
+                        self.page.received(applied(&now, &command, revision));
+                    }
+                    return Ok((State::Saved, Some(command)));
+                }
+                Err(failure) => failure,
+            };
+            if failure.code != Code::Conflict {
+                return Err(failure.message);
+            }
+            let found = self.page.ask().await.map_err(|failure| failure.message)?;
+            if found.summary.revision == command.revision {
+                return Err(failure.message);
+            }
+            if self.page.note.is_disposed() {
+                return Ok((State::Waiting, None));
+            }
+            self.page.received(found);
+        }
+        Err(TOO_BUSY.into())
+    }
+
+    /// What was typed and can't be saved, because the note is gone.
+    pub fn left_over(&self) -> Option<String> {
+        self.editing.with(|own| {
+            let own = own.as_ref().filter(|own| own.is_changed())?;
+            Some(format!("{}\n\n{}", own.text.title, own.text.body))
+        })
+    }
+
+    pub fn close(self) {
+        self.editing.set(None);
+        self.state.set(State::Saved);
+    }
+}
+
+const MARKS: [(&str, &str, Mark); 7] = [
+    ("B", "Bold", Mark::Bold),
+    ("I", "Italic", Mark::Italic),
+    ("H", "Heading", Mark::Heading),
+    ("•", "List", Mark::List),
+    ("☑", "Checklist", Mark::Ticks),
+    ("❝", "Quote", Mark::Quote),
+    ("<>", "Code", Mark::Code),
+];
+
+/// Changes the text in the field as if it had been typed, so that the browser's
+/// own undo takes it back.
+fn put(area: &HtmlTextAreaElement, sign: Mark) {
+    let text = area.value();
+    let place = |at: Option<u32>| from_utf16(&text, at.unwrap_or(0) as usize);
+    let start = place(area.selection_start().ok().flatten());
+    let end = place(area.selection_end().ok().flatten());
+    let edit = mark(&text, start, end, sign);
+    let units = |text: &str, at: usize| u32::try_from(to_utf16(text, at)).unwrap_or(u32::MAX);
+    let _ = area.focus();
+    let _ = area.set_selection_range(units(&text, edit.start), units(&text, edit.end));
+    let page: HtmlDocument = leptos::prelude::document().unchecked_into();
+    let done = if edit.with.is_empty() {
+        page.exec_command("delete")
+    } else {
+        page.exec_command_with_show_ui_and_value("insertText", false, &edit.with)
+    };
+    if !matches!(done, Ok(true)) {
+        return;
+    }
+    let text = area.value();
+    let (from, to) = edit.select;
+    let _ = area.set_selection_range(units(&text, from), units(&text, to));
+}
+
+#[component]
+pub fn Form(writer: Writer, edits: Memo<bool>) -> impl IntoView {
+    let (page, editing, node) = (writer.page, writer.editing, writer.node);
+    let preview = RwSignal::new(false);
+    let id = fresh_id("note");
+    let title = RwSignal::new(
+        editing
+            .with_untracked(|own| own.as_ref().map(|own| own.text.title.clone()))
+            .unwrap_or_default(),
+    );
+    // The field and the note follow each other.
+    Effect::new(move |_| {
+        let typed = title.get();
+        let differs = |own: &Option<Editing>| own.as_ref().is_some_and(|o| o.text.title != typed);
+        if editing.with_untracked(differs) {
+            writer.type_in(|own| own.text.title = typed);
+        }
+    });
+    Effect::new(move |_| {
+        let now = editing.with(|own| own.as_ref().map(|own| own.text.title.clone()));
+        if let Some(now) = now.filter(|now| title.with_untracked(|title| title != now)) {
+            title.set(now);
+        }
+    });
+    let body = move || {
+        editing
+            .with(|own| own.as_ref().map(|own| own.text.body.clone()))
+            .unwrap_or_default()
+    };
+    let contested = Memo::new(move |_| {
+        editing.with(|own| {
+            own.as_ref().is_some_and(|own| {
+                page.note
+                    .with(|note| note.as_ref().is_some_and(|note| own.is_contested(note)))
+            })
+        })
+    });
+    let over = move || {
+        let length = body().chars().count();
+        let over = length.saturating_sub(MAX_BODY);
+        (over > 0).then(|| format!("This is {over} characters too long to be saved."))
+    };
+    let state = move || {
+        if contested.get() {
+            return "Not saved: someone else has changed the same text.".to_owned();
+        }
+        match writer.state.get() {
+            State::Saved => "Saved".into(),
+            State::Waiting => "Not saved yet…".into(),
+            State::Unnamed => "Not saved: a note needs a title.".into(),
+            State::Refused(why) => format!("Not saved. {why}"),
+        }
+    };
+    let done = move |_| {
+        let changed = editing.with_untracked(|o| o.as_ref().is_some_and(Editing::is_changed));
+        if !changed {
+            writer.close();
+            return;
+        }
+        spawn_local(async move {
+            writer.save_all().await;
+            let left = editing.try_with_untracked(|o| o.as_ref().is_some_and(Editing::is_changed));
+            if left == Some(false) {
+                writer.close();
+            }
+        });
+    };
+    let keys = move |event: KeyboardEvent| {
+        if !(event.ctrl_key() || event.meta_key()) || event.alt_key() || event.is_composing() {
+            return;
+        }
+        let sign = match event.key().as_str() {
+            "b" => Some(Mark::Bold),
+            "i" => Some(Mark::Italic),
+            "s" => None,
+            _ => return,
+        };
+        event.prevent_default();
+        match (sign, node.get_untracked()) {
+            (Some(sign), Some(area)) => put(&area, sign),
+            _ => writer.save(),
+        }
+    };
+    let buttons = MARKS
+        .map(|(face, name, sign)| {
+            view! {
+                <button
+                    class="button"
+                    type="button"
+                    aria-label=name
+                    title=name
+                    on:click=move |_| {
+                        if let Some(area) = node.get_untracked() {
+                            put(&area, sign);
+                        }
+                    }
+                >
+                    {face}
+                </button>
+            }
+        })
+        .collect_view();
+    view! {
+        <Show when=move || contested.get()>
+            <Theirs writer />
+        </Show>
+        <Show when=move || !edits.get()>
+            <p class="problem">"You can't change this note any more. Copy what you need."</p>
+        </Show>
+        <TextField label="Title" value=title />
+        <div class="actions" role="group" aria-label="Formatting">
+            {buttons}
+            <button
+                class="button"
+                type="button"
+                aria-pressed=move || preview.get().to_string()
+                on:click=move |_| preview.update(|on| *on = !*on)
+            >
+                "Preview"
+            </button>
+        </div>
+        <div class="writing" class:split=move || preview.get()>
+            <div class="field">
+                <label for=id.clone()>"Text, with Markdown"</label>
+                <textarea
+                    id=id
+                    rows="20"
+                    autocomplete="off"
+                    node_ref=node
+                    prop:value=body
+                    on:keydown=keys
+                    on:input=move |event| {
+                        let text = event_target_value(&event);
+                        writer.type_in(|own| own.text.body = text);
+                    }
+                ></textarea>
+            </div>
+            <Show when=move || preview.get()>
+                <div class="paper document-text" role="region" aria-label="Preview">
+                    {move || document(&body(), 1, None)}
+                </div>
+            </Show>
+        </div>
+        <p class="problem" role="alert">
+            {over}
+        </p>
+        <div class="actions">
+            <button class="button primary" type="button" on:click=done>
+                "Done"
+            </button>
+            <p class="hint" role="status">
+                {state}
+            </p>
+        </div>
+    }
+}
+
+/// What the other person wrote, against what stands here.
+#[component]
+fn Theirs(writer: Writer) -> impl IntoView {
+    let page = writer.page;
+    let shown = move || {
+        let mine = writer.editing.get()?.text;
+        let note = page.note.get()?;
+        let theirs = note.summary.title;
+        let renamed = (theirs != mine.title).then(|| {
+            view! { <p>"Their title: " <strong>{theirs}</strong></p> }
+        });
+        Some(view! { {renamed} <Changes before=mine.body after=note.body /> })
+    };
+    let keep = move |_| {
+        writer.editing.update(|own| {
+            page.note.with_untracked(|note| {
+                if let (Some(own), Some(note)) = (own, note) {
+                    own.accept(note);
+                }
+            });
+        });
+        writer.save();
+    };
+    let take = move |_| {
+        let theirs = page
+            .note
+            .with_untracked(|note| note.as_ref().map(Editing::new));
+        writer.editing.set(theirs);
+        writer.state.set(State::Saved);
+    };
+    view! {
+        <div class="theirs" role="status">
+            <p>
+                "Someone else has changed this meanwhile. This is what would change here with their version:"
+            </p>
+            {shown}
+            <div class="actions">
+                <button class="button" type="button" on:click=keep>
+                    "Keep mine"
+                </button>
+                <button class="button" type="button" on:click=take>
+                    "Take theirs"
+                </button>
+            </div>
+        </div>
+    }
+}
+
+/// Two texts line by line, with what is far from a change left out.
+#[component]
+pub fn Changes(before: String, after: String) -> impl IntoView {
+    let all = lines(&before, &after);
+    let line = |line: &aulora_client_notes::Line<'_>| {
+        let (class, spoken) = match line.kind {
+            Kind::Same => ("same", ""),
+            Kind::Removed => ("removed", "Removed: "),
+            Kind::Added => ("added", "Added: "),
+        };
+        view! {
+            <li class=class>
+                <span class="spoken">{spoken}</span>
+                {line.text.to_owned()}
+            </li>
+        }
+        .into_any()
+    };
+    let parts: Vec<AnyView> = folded(&all, 3)
+        .into_iter()
+        .map(|part| match part {
+            Part::Lines(lines) => lines.iter().map(line).collect_view().into_any(),
+            Part::Skipped(count) => {
+                view! { <li class="hint">{format!("{count} lines are the same")}</li> }.into_any()
+            }
+        })
+        .collect();
+    view! {
+        <ol role="list" class="changes" aria-label="Changes">
+            {parts}
+        </ol>
+    }
+}

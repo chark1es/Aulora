@@ -18,6 +18,7 @@ const limits = [
   ["Later: settings", /^part-settings\./, 43_000],
   ["Later: administration", /^part-admin\./, 65_000],
   ["Later: board", /^part-board\./, 60_000],
+  ["Later: notes", /^part-notes\./, 60_000],
   ["Later: what these share", /^part-chunk_/, 25_000],
 ];
 console.log("| part | brotli | limit |\n|---|---|---|");
