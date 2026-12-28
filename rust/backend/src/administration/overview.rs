@@ -1,10 +1,13 @@
 //! One screen that says how the server is doing. It reads single rows, short
 //! indexes and at most a few thousand rows, however large the workspace is.
 use super::{backups, checkup, counts, jobs, limits};
-use crate::{Answer, Result, State, View, access, licensing, operations};
+use crate::{
+    Answer, Result, State, View, access, licensing,
+    operations::{self, Queue},
+};
 use aulora_api::{
     administration::{
-        Check, Counts, EncryptionKey, GetOverview, KeyHealth, Level, Overview, Storage,
+        Check, Counts, EncryptionKey, GetOverview, Jobs, KeyHealth, Level, Overview, Storage,
     },
     licensing::{License, LicenseState},
 };
@@ -74,7 +77,7 @@ impl Answer for GetOverview {
         .await?;
         let last = checkup::last(db).await?;
         let facts = backups::read(state.env(), db).await?;
-        let (numbers, oldest) = jobs::read(db).await?;
+        let queue = Queue::read(&state, db).await?;
         let license = licensing::status(&state, db, now).await?;
         let limits = limits(&state, db).await?;
         let members = counts::read(db, "members").await?;
@@ -84,7 +87,7 @@ impl Answer for GetOverview {
         let missing = || anyhow::anyhow!("a table is missing from the counted ones");
 
         let mut checks = backups::judge(&facts, last.first_at.unwrap_or(now), now);
-        checks.push(jobs::judge(&numbers, oldest, now));
+        checks.extend(jobs::judge(&queue, now));
         checks.push(license_check(&license));
         checks.extend(operations::encryption(&state).into_iter().map(Check::from));
         checks.push(match state.held() {
@@ -129,7 +132,11 @@ impl Answer for GetOverview {
                 max_upload_bytes: limits.max_upload_bytes,
             },
             backups: backups::summary(&facts),
-            jobs: numbers,
+            jobs: Jobs {
+                queued: queue.queued,
+                running: queue.running,
+                dead: queue.dead,
+            },
             license,
             keys: keys(&state),
             checks,

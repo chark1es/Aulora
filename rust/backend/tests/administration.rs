@@ -341,6 +341,37 @@ async fn dead_jobs_are_seen_and_tried_again() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn jobs_of_a_newer_version_are_named_and_not_late() {
+    let Some(office) = office(&[]).await else {
+        return;
+    };
+    office.drain().await;
+    // One was waiting and one was running when the update was rolled back.
+    office
+        .sql(
+            "INSERT INTO jobs (id, kind, key, payload, state, run_at, lease, lease_until,
+                created_at)
+             VALUES ('a', 'later.sweep', 'periodic', '{}', 'queued', 1, NULL, NULL, 1),
+                ('b', 'later.send', NULL, '{}', 'running', 1, 'gone', 1, 1)",
+        )
+        .await;
+    let seen = overview(&office).await;
+    let jobs = about(&seen, "jobs");
+    assert_eq!(jobs.len(), 2, "{jobs:?}");
+    assert_eq!((jobs[0].0, jobs[1].0), (Level::Warning, Level::Ok));
+    assert!(jobs[0].1.starts_with("2 waiting"), "{jobs:?}");
+    assert!(jobs[0].1.contains("later.send, later.sweep"), "{jobs:?}");
+    // No worker takes them, and they hide no job that really is late.
+    office.drain().await;
+    let left = "SELECT count(*) FROM jobs WHERE kind LIKE 'later.%'";
+    assert_eq!(office.number(left).await, 2);
+    office.server.advance(2 * HOUR);
+    let jobs = about(&overview(&office).await, "jobs");
+    assert_eq!((jobs[0].0, jobs[1].0), (Level::Broken, Level::Warning));
+    office.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_saved_value_wins_at_once_and_can_be_taken_back() {
     let Some(office) = office(&[("AUTH_RATE_LIMIT_MAX", "50")]).await else {
         return;

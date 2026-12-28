@@ -39,6 +39,8 @@ server process.
 - **One checkup for all servers.** The job has one row, and one worker holds it.
 - **No more than the proxy takes.** An owner can't save an upload limit above `AULORA_MAX_UPLOAD`, and `limits`
   never returns a larger one. A proxy of your own has its own limit, which the server can't know.
+- **Jobs of a newer version aren't late.** After a rollback they wait for the next update, so they get a line of
+  their own. `operations::Queue` reads the queue, also for `doctor`.
 - **Counting stops at 5,000 rows.** Larger tables show the checkup's last number, and jobs stop at 10,000.
 - **Owners hear about backups by mail:** at once when one fails or none was made for two days, then weekly
   until it works. A server with `BACKUP_ENABLED=false` only shows a warning.

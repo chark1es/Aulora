@@ -1,62 +1,48 @@
 //! Background work: how much waits, and what gave up.
 use super::changed;
-use crate::{Answer, Ctx, Error, Handle, Result, View, access, operations};
-use aulora_api::administration::{Check, DeadJobs, GetDeadJobs, Jobs, Level, RetryJobs};
+use crate::{
+    Answer, Ctx, Error, Handle, Result, View, access,
+    operations::{self, Queue},
+};
+use aulora_api::administration::{Check, DeadJobs, GetDeadJobs, Level, RetryJobs};
 use serde_json::json;
-use sqlx::PgConnection;
 
-/// Nobody needs a larger number, and counting stops here.
-const MOST: i64 = 10_000;
 const LATE_MS: i64 = 10 * 60 * 1000;
 
-/// Each part uses an index and stops at [`MOST`]. The time is that of the job
-/// that has waited longest.
-pub(super) async fn read(db: &mut PgConnection) -> Result<(Jobs, Option<i64>)> {
-    let (queued, running, dead, oldest) = sqlx::query_as::<_, (i64, i64, i64, Option<i64>)>(
-        "SELECT (SELECT count(*) FROM (SELECT 1 FROM jobs WHERE state = 'queued' LIMIT $1) q),
-            (SELECT count(*) FROM (SELECT 1 FROM jobs WHERE state = 'running' LIMIT $1) r),
-            (SELECT count(*) FROM (SELECT 1 FROM jobs WHERE state = 'dead' LIMIT $1) d),
-            (SELECT min(run_at) FROM jobs WHERE state = 'queued')",
-    )
-    .bind(MOST)
-    .fetch_one(db)
-    .await?;
-    let jobs = Jobs {
-        queued,
-        running,
-        dead,
-    };
-    Ok((jobs, oldest))
-}
-
-pub(super) fn judge(jobs: &Jobs, oldest: Option<i64>, now: i64) -> Check {
+/// How background work is doing, and on a line of its own what a newer version
+/// left behind.
+pub(super) fn judge(queue: &Queue, now: i64) -> Vec<Check> {
     let check = |level, detail: String| Check {
         what: "jobs".into(),
         level,
         detail,
     };
-    let late = oldest.map_or(0, |at| now - at);
-    if late >= LATE_MS {
+    let late = queue.oldest.map_or(0, |at| now - at);
+    let mut checks = vec![if late >= LATE_MS {
         let minutes = late / 60_000;
-        return check(
+        check(
             Level::Broken,
             format!(
                 "Background work is behind: the oldest job has waited for {minutes} minutes. \
                  Restart the server if this doesn't pass."
             ),
-        );
-    }
-    match jobs.dead {
-        0 => check(Level::Ok, format!("{} waiting.", jobs.queued)),
-        1 => check(
-            Level::Warning,
-            "1 job gave up. See why, then retry it.".into(),
-        ),
-        dead => check(
-            Level::Warning,
-            format!("{dead} jobs gave up. See why, then retry them."),
-        ),
-    }
+        )
+    } else {
+        match queue.dead {
+            0 => check(Level::Ok, format!("{} waiting.", queue.queued)),
+            1 => check(
+                Level::Warning,
+                "1 job gave up. See why, then retry it.".into(),
+            ),
+            dead => check(
+                Level::Warning,
+                format!("{dead} jobs gave up. See why, then retry them."),
+            ),
+        }
+    }];
+    let unknown = queue.about_unknown();
+    checks.extend(unknown.map(|detail| check(Level::Warning, detail)));
+    checks
 }
 
 impl Answer for GetDeadJobs {
@@ -106,12 +92,14 @@ mod tests {
 
     #[test]
     fn late_work_is_worse_than_dead_work() {
-        let jobs = |dead| Jobs {
+        let queue = |dead, oldest| Queue {
             queued: 3,
             running: 0,
             dead,
+            oldest,
+            unknown: vec![],
         };
-        let level = |dead, oldest| judge(&jobs(dead), oldest, LATE_MS).level;
+        let level = |dead, oldest| judge(&queue(dead, oldest), LATE_MS)[0].level;
         assert_eq!(level(0, None), Level::Ok);
         // Planned for later.
         assert_eq!(level(0, Some(2 * LATE_MS)), Level::Ok);
