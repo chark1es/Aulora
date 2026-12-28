@@ -131,7 +131,7 @@ fn shown(alerts: &[Alert]) -> Vec<&Notice> {
 #[test]
 fn nobody_is_asked_if_no_server_can_wake_the_phone() {
     let mut phone = Phone::noticing(false, None);
-    assert_eq!(phone.above(), ["For you"]);
+    assert_eq!(phone.above(), ["For you", "Members", "New conversation"]);
     phone.call(|client, now| client.allowed(Allowed::Yes, now));
     let asks = |alert: &Alert| matches!(alert, Alert::FindAddress | Alert::AskPermission);
     assert!(!phone.client.alerts().iter().any(asks));
@@ -142,13 +142,19 @@ fn someone_turns_notices_on_and_off_again() {
     let mut phone = Phone::noticing(true, None);
     assert_eq!(
         phone.above(),
-        ["Turn on notifications", "Not now", "For you"]
+        [
+            "Turn on notifications",
+            "Not now",
+            "For you",
+            "Members",
+            "New conversation"
+        ]
     );
     phone.act(&Action::AllowNotices);
     assert!(phone.client.alerts().contains(&Alert::AskPermission));
     // Only now does Apple hear of this phone, and then the server.
     phone.call(|client, now| client.allowed(Allowed::Yes, now));
-    assert_eq!(phone.above(), ["For you"]);
+    assert_eq!(phone.above(), ["For you", "Members", "New conversation"]);
     assert_eq!(phone.client.alerts(), [Alert::FindAddress]);
     phone.call(|client, now| client.reachable_at(Some(target()), now));
     let asked = phone.serve(true);
@@ -189,10 +195,10 @@ fn a_phone_that_nobody_can_find_is_looked_for_again_later() {
 fn whoever_says_not_now_is_left_alone_after_a_restart_too() {
     let mut phone = Phone::noticing(true, None);
     phone.act(&Action::NoNotices);
-    assert_eq!(phone.above(), ["For you"]);
+    assert_eq!(phone.above(), ["For you", "Members", "New conversation"]);
     let alerts = phone.client.alerts();
     let mut again = Phone::noticing(true, Some(kept(&alerts).unwrap()));
-    assert_eq!(again.above(), ["For you"]);
+    assert_eq!(again.above(), ["For you", "Members", "New conversation"]);
     // The settings still lead to it. After a no, only the system's own ones help.
     again.call(|client, now| client.allowed(Allowed::No, now));
     again.client.alerts();

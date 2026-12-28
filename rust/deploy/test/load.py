@@ -14,11 +14,15 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from client import Client, Refused  # noqa: E402
 
 site = sys.argv[1]
+# measure.py reads here what goes on when a service needs the most.
+STEP = pathlib.Path(sys.argv[2]) if len(sys.argv) > 2 else None
 PART = 4 * 1024 * 1024
 PDF = b"%PDF-1.7\n" + os.urandom(90 * 1024 * 1024) + b"\n%%EOF\n"
 
 
 def together(name, threads, jobs):
+    if STEP:
+        STEP.write_text(name)
     start, refused = time.monotonic(), 0
     with concurrent.futures.ThreadPoolExecutor(threads) as pool:
         results = []

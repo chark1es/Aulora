@@ -1,10 +1,9 @@
 //! What a notice says.
 
-use aulora_account::Account;
 use aulora_api::{Id, chat::Message, connections::Service, github};
 use aulora_client_chat::{Names, markup};
 
-use crate::{Content, Kind, book::Deed};
+use crate::{Content, Kind, Known, book::Deed};
 
 /// Longer texts are cut. Systems show less than this.
 const LONGEST: usize = 240;
@@ -31,11 +30,11 @@ pub(crate) fn text(message: &Message) -> String {
 }
 
 /// Where a message is, as in "Kai in #general". Nothing for a conversation with one person.
-pub(crate) fn place(account: &Account, channel: &Id, thread: bool) -> Option<String> {
-    let channel = account.lists.channel(channel)?;
+pub(crate) fn place(account: &dyn Known, channel: &Id, thread: bool) -> Option<String> {
+    let channel = account.lists().channel(channel)?;
     let title = match &channel.name {
         Some(name) => format!("#{name}"),
-        None if channel.people.len() > 2 => account.lists.title(channel),
+        None if channel.people.len() > 2 => account.lists().title(channel),
         None if thread => return Some("a thread".into()),
         None => return None,
     };

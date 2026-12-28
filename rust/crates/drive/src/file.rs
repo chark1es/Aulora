@@ -11,6 +11,7 @@ use aulora_api::{
         PageText, Pages, Side, Version, Viewed,
     },
 };
+use aulora_client_edit::structure::{is_structure, waits};
 use aulora_client_files::{
     conflict::Compared,
     history::Versions,
@@ -59,6 +60,8 @@ pub struct Sheet {
     versions_asked: bool,
     links: BTreeMap<Id, Option<DriveLink>>,
     session: Option<Session>,
+    /// What each version has become by a save from here alone.
+    own: BTreeMap<i64, i64>,
     leaves: Option<u64>,
     /// Charts in it show old numbers until Excel opens it.
     stale_charts: bool,
@@ -89,6 +92,7 @@ impl Sheet {
             versions_asked: false,
             links: BTreeMap::new(),
             session: None,
+            own: BTreeMap::new(),
             leaves: None,
             stale_charts: false,
             opening: false,
@@ -680,15 +684,27 @@ impl Sheets {
     // What someone types.
 
     /// Somebody typed. Each step counts places as the one before it left them.
-    pub fn edit(&mut self, hub: &mut Hub, id: &Id, edits: Edits, now: Now) -> Result<(), String> {
+    /// `seen` is the version that they had on screen, if it can be another one than the newest.
+    pub fn edit(
+        &mut self,
+        hub: &mut Hub,
+        id: &Id,
+        seen: Option<i64>,
+        edits: Edits,
+        now: Now,
+    ) -> Result<(), String> {
         let sheet = self.open.get_mut(id).ok_or(NOT_HERE)?;
         let may = sheet.shown.as_ref().is_some_and(|shown| shown.edit);
-        let base = sheet
-            .current
+        let base = seen
+            .map(|seen| sheet.became(seen))
+            .or(sheet.current)
             .or(sheet.file.as_ref().map(|file| file.revision));
         let (true, Some(base)) = (may, base) else {
             return Err(CANT_EDIT.into());
         };
+        if let Some(why) = waits(sheet.unsaved().as_ref(), &edits) {
+            return Err(why.into());
+        }
         let file = id.clone();
         let target = Target::File { file, base };
         let session = sheet
@@ -722,10 +738,19 @@ impl Sheets {
         let Some(session) = &mut sheet.session else {
             return News::default();
         };
+        let old = base_of(session);
+        // Whoever has the version before it on screen has other places than this one.
+        let moves = session.unsaved().as_ref().is_some_and(is_structure);
         let effect = match &answer {
             Ok(edited) => session.answered(Ok(edited.clone()), now.ticks),
             Err(why) => session.answered(Err(Some(why)), now.ticks),
         };
+        // Nothing but this person's own changes lies between the two.
+        if let (Effect::Saved { .. }, Some(old), Some(new)) = (effect, old, base_of(session))
+            && !moves
+        {
+            sheet.own.insert(old, new);
+        }
         let stop = session.stop().cloned();
         sheet.write_down(hub);
         match (effect, stop) {
@@ -911,7 +936,25 @@ fn way(file: &File) -> aulora_api::files::Way {
     }
 }
 
+fn base_of(session: &Session) -> Option<i64> {
+    match session.target() {
+        Target::File { base, .. } => Some(*base),
+        Target::Google { .. } => None,
+    }
+}
+
 impl Sheet {
+    /// The version that this one has become by what was saved here alone. A screen that shows
+    /// the old one with those changes in it shows the new one.
+    fn became(&self, seen: i64) -> i64 {
+        let mut now = seen;
+        // Each save makes a larger number, so this ends.
+        while let Some(next) = self.own.get(&now).filter(|next| **next > now) {
+            now = *next;
+        }
+        now
+    }
+
     /// Asks for what a view of the current version needs.
     fn follow(&mut self, hub: &mut Hub) {
         let (Some(file), Some(shown)) = (&self.file, &self.shown) else {

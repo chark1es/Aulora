@@ -11,9 +11,12 @@ use objc2::{
     runtime::{AnyClass, AnyObject, ClassBuilder, Sel},
     sel,
 };
-use objc2_foundation::{NSInteger, NSString};
+use objc2_foundation::{NSInteger, NSString, NSUInteger};
 
-use crate::phone::{App, Held, Kind, follow, hold};
+use crate::{
+    phone::{App, Held, Kind, follow, hold},
+    server,
+};
 
 /// Runs when the runner loads this library, before it looks for tests.
 #[used]
@@ -27,22 +30,24 @@ extern "C" fn register() {
         eprintln!("checks: there is no XCTestCase");
         return;
     };
-    let Some(mut builder) = ClassBuilder::new(c"AuloraChecks", case) else {
-        return;
-    };
     macro_rules! checks {
-        ($($name:ident: $check:path),* $(,)?) => {
-            $({
-                extern "C-unwind" fn test(case: &AnyObject, _: Sel) {
-                    run(case, $check);
-                }
-                // SAFETY: a test takes nothing beside itself and returns nothing.
-                unsafe { builder.add_method(sel!($name), test as extern "C-unwind" fn(_, _)) };
-            })*
+        ($class:literal: $($name:ident: $check:path),* $(,)?) => {
+            if let Some(mut builder) = ClassBuilder::new($class, case) {
+                $({
+                    extern "C-unwind" fn test(case: &AnyObject, _: Sel) {
+                        run(case, stringify!($name), $check);
+                    }
+                    // SAFETY: a test takes nothing beside itself and returns nothing.
+                    unsafe {
+                        builder.add_method(sel!($name), test as extern "C-unwind" fn(_, _));
+                    }
+                })*
+                builder.register();
+            }
         };
     }
     // prove.sh counts them.
-    checks! {
+    checks! { c"AuloraChecks":
         testShows: shows,
         testKeyboard: an_address_has_its_own_keyboard,
         testLinks: a_link_fills_in_the_server,
@@ -52,13 +57,36 @@ extern "C" fn register() {
         // The last one by its name, which is the order in which they run: it signs in.
         testWatching: what_plays_stops_with_its_screen,
     }
-    builder.register();
+    // Only with a server. prove.sh runs them by their names, and notices one that it forgot.
+    checks! { c"AuloraServerChecks":
+        testServerRefused: server::refuses,
+        testServerSignIn: server::signs_in,
+        testServerStays: server::stays,
+        testServerMessage: server::writes,
+        testServerReturns: server::returns,
+        testServerNews: server::hears,
+    }
 }
 
 /// A panic is a failed check, and must not go on through Objective-C.
-fn run(case: &AnyObject, check: fn()) {
+fn run(case: &AnyObject, name: &str, check: fn()) {
     if let Err(why) = catch_unwind(AssertUnwindSafe(check)) {
         fail(case, &words(&*why));
+    }
+    // XCTest notices some failures by itself.
+    // SAFETY: a test that runs has a run, which counts them.
+    let failures: NSUInteger = unsafe {
+        let run: Option<Retained<AnyObject>> = msg_send![case, testRun];
+        run.map_or(0, |run| msg_send![&*run, failureCount])
+    };
+    if failures > 0 {
+        // Another panic would end the runner, and with it the reason for this failure.
+        let kept = catch_unwind(|| {
+            let pictures = format!("{}-{name}", given("AULORA_PICTURES"));
+            App::keep(&given("AULORA_APP"), &pictures)
+        });
+        let kept = kept.unwrap_or_else(|why| words(&*why));
+        eprintln!("checks: the screen of this failure is {kept}");
     }
 }
 
@@ -81,11 +109,11 @@ fn fail(case: &AnyObject, why: &str) {
 }
 
 /// What `prove.sh` gave.
-fn given(name: &str) -> String {
+pub fn given(name: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| panic!("{name} is missing"))
 }
 
-fn open() -> App {
+pub fn open() -> App {
     App::open(&given("AULORA_APP"))
 }
 
@@ -94,7 +122,7 @@ fn shows() {
     open().shows(&given("AULORA_LOOK_FOR"));
 }
 
-const ADDRESS: &str = "Server address";
+pub const ADDRESS: &str = "Server address";
 
 /// Only the keyboard for addresses has this key beside the letters.
 fn an_address_has_its_own_keyboard() {
@@ -154,8 +182,12 @@ fn everyone_can_use_the_first_screen() {
     let app = open();
     app.element(Kind::Field, ADDRESS).wait();
     for held in [Held::Sideways, Held::Upright] {
-        hold(held);
-        app.audit();
+        app.turn(held, "Add a workspace");
+        let way = match held {
+            Held::Sideways => "sideways",
+            Held::Upright => "upright",
+        };
+        app.audit(&format!("{}-{way}", given("AULORA_PICTURES")));
     }
 }
 
