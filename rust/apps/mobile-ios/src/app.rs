@@ -988,6 +988,10 @@ pub fn no_player() {
 
 /// The call that someone is in.
 pub fn call() -> Option<Call> {
+    #[cfg(feature = "trial")]
+    if let Some(call) = crate::trial::call() {
+        return Some(call);
+    }
     running()?.client.borrow().call()
 }
 
@@ -1033,6 +1037,8 @@ pub fn sound(sound: Sound) {
 /// Whether the sentences about a transcript can be read now. Nothing is drawn, because that is
 /// going on.
 pub fn notice_shown(shown: bool) {
+    #[cfg(feature = "trial")]
+    crate::trial::notice_shown(shown);
     if let Some(app) = running() {
         app.client.borrow_mut().notice_shown(shown);
     }
@@ -1599,6 +1605,10 @@ impl App {
         call::follow();
         let ringing = self.client.borrow().ringing();
         window.show_ringing(ringing.as_ref());
+        // Its card can lie on the sentences about a transcript.
+        if let Some(call) = window.call() {
+            call.say_notice();
+        }
         for hint in after {
             let text = match hint {
                 Hint::Copy(text) => {
@@ -1649,6 +1659,15 @@ impl App {
                 }
                 Hint::Camera => {
                     camera::ask(filming);
+                    continue;
+                }
+                Hint::TakeSound => {
+                    let has = sound::take_back();
+                    self::sound(if has {
+                        Sound::Returned
+                    } else {
+                        Sound::Interrupted
+                    });
                     continue;
                 }
                 Hint::Float => {
@@ -1711,6 +1730,15 @@ impl App {
         }
         // The small window of a call grows out of the call's page, and iOS needs to see it for
         // that. So this one page is covered only once the app is away.
+    }
+
+    /// Whatever lay over the app is gone, such as a phone call that never took all of the screen.
+    pub fn is_in_front(&self) {
+        self.hides(false);
+        self.run(|client, _| {
+            client.take_sound_back();
+            vec![]
+        });
     }
 
     /// iOS takes the picture for the app switcher now.

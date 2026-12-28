@@ -269,6 +269,17 @@ fn returned() {
     crate::app::sound(Sound::Returned);
 }
 
+/// Tries to get the sound back for a call, after something else had it. iOS refuses during a phone
+/// call. It doesn't always say when an interruption is over, so somebody has to try.
+pub fn take_back() -> bool {
+    // SAFETY: as in `prepare`.
+    let has: Bool = unsafe {
+        let session: Retained<AnyObject> = msg_send![class!(AVAudioSession), sharedInstance];
+        msg_send![&*session, setActive: true, error: null_mut::<*mut NSError>()]
+    };
+    has.as_bool()
+}
+
 /// Hears when something else needs the sound, such as a phone call, for as long as it is kept.
 pub struct Interruptions {
     _observer: Retained<ProtocolObject<dyn NSObjectProtocol>>,

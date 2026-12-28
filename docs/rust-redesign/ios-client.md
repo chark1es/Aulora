@@ -105,6 +105,8 @@ open, and Apple's accessibility audit in both directions, each once the screen h
 fails the check, with the element, its place and a picture. In the offline demo of `demo.aulora.example`, it also plays
 a film and a sound, on their own screens and in their message, pauses both, and sees that only one of them plays and
 that neither goes on after its screen or its conversation.
+A small app beside it shows the screen of a made-up call, because the simulator has no LiveKit: the sentences about a
+transcript and the way out have to stay when somebody scrolls, also with the largest letters.
 If the app doesn't open, it skips the rest on that iOS. Every log and a picture of the app are kept for
 seven days. The other rows of the table are still to come.
 
@@ -253,7 +255,18 @@ phone would have ended the call. The decision has two parts.
 - Whoever comes back to the app finds its line about the call, with a way into it.
 - The own camera pauses in the background, and the others see that it does.
 - Whoever refuses the microphone can still listen.
+- Something else can take the sound, such as a phone call, and iOS promises no word when that is over. So the app tries to
+  get it back whenever it comes to the front, and the call has a button for it, "Go on". Android does the same.
 - Android behaves the same, and has a notification for it.
+
+**The sentences about a transcript stand above everything that scrolls.** Nobody hears a person before all of these
+sentences have stood on their screen for three seconds. [`fitting`](../../rust/crates/screens/src/fitting.rs) decides that
+for both phones: a text that is cut off, or that a ringing call lies on, doesn't count. With very large letters only the
+first button and "Leave call" stay below, and the others scroll with the people.
+
+**The background mode for pushes: yes.** `remote-notification` lets a push without a text take away a notice that was read
+on another device. iOS starts the app for that without showing it. The app asks its server what is over, and shows
+nothing. Apple drops some of these pushes, so the app asks again whenever somebody opens it.
 
 **CallKit: not in 2.0.** It would add ringing like a phone call while the app is closed, and controls on the lock
 screen. Ringing also needs Apple's special push for calls and a relay that sends it, estimated together at 5 to 8

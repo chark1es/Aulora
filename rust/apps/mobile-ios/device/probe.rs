@@ -71,6 +71,20 @@ mod ios {
         UIApplication::main(None, Some(&delegate), mtm);
     }
 
+    /// The screen of a call, in place of everything else.
+    #[cfg(feature = "trial")]
+    fn trial(what: &str, mtm: MainThreadMarker) -> Retained<UIWindow> {
+        use objc2_ui_kit::UINavigationController;
+
+        let screen = aulora_mobile_ios::trial::in_a_call(what == "covered", mtm);
+        let new = mtm.alloc::<UINavigationController>();
+        let stack = UINavigationController::initWithRootViewController(new, &screen);
+        let window = UIWindow::new(mtm);
+        window.setRootViewController(Some(&stack));
+        window.makeKeyAndVisible();
+        window
+    }
+
     define_class!(
         // SAFETY: UIResponder has no subclassing requirements, and no Drop here.
         #[unsafe(super(UIResponder))]
@@ -95,6 +109,11 @@ mod ios {
             #[unsafe(method(application:didFinishLaunchingWithOptions:))]
             fn launched(&self, _: &UIApplication, _: Option<&AnyObject>) -> bool {
                 let mtm = self.mtm();
+                #[cfg(feature = "trial")]
+                if let Ok(what) = std::env::var("AULORA_TRIAL") {
+                    let _ = self.ivars().set(trial(&what, mtm));
+                    return true;
+                }
                 let label = UILabel::new(mtm);
                 label.setText(Some(fields(mtm)));
                 // Nearly as light as what is behind it.

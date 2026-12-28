@@ -126,7 +126,7 @@ define_class!(
         #[unsafe(method(sceneDidBecomeActive:))]
         fn is_in_front(&self, _: &UIScene) {
             if let Some(app) = app::running() {
-                app.hides(false);
+                app.is_in_front();
             }
         }
 

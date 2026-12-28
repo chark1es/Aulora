@@ -744,6 +744,7 @@ impl App {
                 | Hint::Tick
                 | Hint::Microphone
                 | Hint::Camera
+                | Hint::TakeSound
                 | Hint::KeepHiding(_)
                 | Hint::Screen => {
                     after.push(hint);
@@ -862,6 +863,10 @@ impl App {
                 }
                 Hint::Microphone => {
                     call::ask_for_microphone(env, self, activity)?;
+                    continue;
+                }
+                Hint::TakeSound => {
+                    call::take_back(env, self)?;
                     continue;
                 }
                 Hint::Camera => {

@@ -23,6 +23,7 @@ pub mod drive;
 mod enter;
 pub mod files;
 mod finding;
+pub mod fitting;
 mod foryou;
 pub mod hiding;
 pub mod input;
@@ -846,6 +847,7 @@ impl Client {
         out.extend(self.run(now, |accounts| accounts.shown(shown, now)));
         if shown {
             out.extend(self.look_at_over(now));
+            self.take_sound_back();
         }
         out
     }

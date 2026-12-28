@@ -410,9 +410,37 @@ pub fn ended(env: &mut Env, id: jlong) -> Result<()> {
 }
 
 pub fn focus_changed(env: &mut Env, change: jint) -> Result<()> {
-    let (Some(app), Some(sound)) = (app::running(), sound(change)) else {
+    match (app::running(), sound(change)) {
+        (Some(app), Some(sound)) => now_has(env, &app, sound),
+        _ => Ok(()),
+    }
+}
+
+/// Asks for the sound again, after something else had it. Whoever took it for a moment can forget
+/// to give it back, and Android would wait for that for ever. During a phone call it says no.
+pub fn take_back(env: &mut Env, app: &Rc<App>) -> Result<()> {
+    let asks = HELD.with_borrow(|held| {
+        let held = held.as_ref()?;
+        let both = env.new_local_ref(&held.manager).and_then(|manager| {
+            let request = env.new_local_ref(&held.request)?;
+            Ok((manager, request))
+        });
+        Some(both)
+    });
+    // Not while it is borrowed, because Android can answer at once.
+    let Some((manager, request)) = asks.transpose()? else {
         return Ok(());
     };
+    let answer = manager.request_audio_focus(env, &request)?;
+    let sound = if answer == voice::AUDIOFOCUS_REQUEST_GRANTED {
+        Sound::Returned
+    } else {
+        Sound::Interrupted
+    };
+    now_has(env, app, sound)
+}
+
+fn now_has(env: &mut Env, app: &Rc<App>, sound: Sound) -> Result<()> {
     if sound == Sound::Returned
         && let Some(manager) = manager(env)?
     {

@@ -53,6 +53,13 @@ pub fn lies(place: NSRect) {
     PLACE.set(Some(place));
 }
 
+/// How far down the window the card reaches while it lies there. Nothing above that can be read.
+pub fn covered() -> f64 {
+    let is_there = CARD.with_borrow(Over::is_there);
+    let place = PLACE.get().filter(|_| is_there);
+    place.map_or(0., |place| place.origin.y + place.size.height)
+}
+
 /// Somebody presses a button on the card. Say it before that does anything.
 pub fn answers() {
     CARD.with_borrow_mut(Over::used);
