@@ -254,6 +254,16 @@ fn films(now: &Value, is_high: bool) -> bool {
         && (height > width) == is_high
 }
 
+/// Waits until the pictures of the camera are turned for a phone that is held like this.
+fn until_turned(phone: &Phone, quarters: u64) -> Outcome {
+    let mut last = 0;
+    let turned = phone.until("a picture for how the phone is held", 20, || {
+        last = phone.counters_of(MAIN)?["camera_turn"];
+        Ok((last == quarters).then_some(()))
+    });
+    turned.map_err(|error| format!("the last one was turned for {last}: {error}"))
+}
+
 fn is_dark(now: &Value) -> bool {
     now["camera"] == false && now["frames"] == 0
 }
@@ -282,6 +292,13 @@ pub fn shows(phone: &Phone) -> Outcome {
     phone.picture("films")?;
     phone.rotate(1)?;
     until_she_sees(phone, "the front camera, sideways", |now| films(now, false))?;
+    until_turned(phone, 1)?;
+    // Straight to the other side. Nothing has another size then, and Android tells no activity.
+    phone.rotate(3)?;
+    until_turned(phone, 3)?;
+    until_she_sees(phone, "the front camera, on its other side", |now| {
+        films(now, false)
+    })?;
     press_button(phone, "Use the back camera")?;
     phone.find("Use the front camera")?;
     until_she_sees(phone, "the back camera, sideways", |now| films(now, false))?;

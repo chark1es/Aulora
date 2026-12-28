@@ -1,5 +1,5 @@
 //! The phone's two cameras, for a call. Android brings each picture on a thread of its own, and
-//! the engine gets a copy of it right there. The main thread only says how the phone is held.
+//! the engine gets a copy of it right there. The main thread has no part in it.
 
 use aulora_media::video::{I420Frame, Rotation};
 
@@ -69,7 +69,7 @@ fn nearest(sizes: impl Iterator<Item = (u32, u32)>, wanted: (u32, u32)) -> Optio
 }
 
 #[cfg(all(feature = "calls", target_os = "android"))]
-pub use native::{Cameras, hold};
+pub use native::{Cameras, begin, turn};
 
 #[cfg(all(feature = "calls", target_os = "android"))]
 mod native {
@@ -80,7 +80,7 @@ mod native {
         ptr::{null_mut, without_provenance_mut},
         slice,
         sync::{
-            Arc, Mutex, MutexGuard, PoisonError,
+            Arc, Mutex, MutexGuard, OnceLock, PoisonError,
             atomic::{AtomicU8, AtomicUsize, Ordering},
         },
     };
@@ -91,11 +91,14 @@ mod native {
         video::{I420Frame, Layer},
     };
     use aulora_screens::camera::{BACK, FRONT};
-    use jni::{Env, errors::Result as Told};
+    use jni::{Env, errors::Result as Told, refs::Global, sys::jint};
     use ndk_sys::*;
 
     use super::{Plane, nearest, read, upright};
-    use crate::android::Activity;
+    use crate::{
+        android::{Context, Display, DisplayManager},
+        net::with_env,
+    };
 
     // `ndk-sys` declares these functions, and leaves out where they are.
     #[link(name = "camera2ndk")]
@@ -106,8 +109,9 @@ mod native {
     /// One is being copied, one waits, and the camera writes the third.
     const PICTURES: i32 = 3;
 
-    /// How Android has turned what is on the screen, in quarters. The main thread writes it, and
-    /// each picture takes it along.
+    /// The phone's own display, which knows how it is held.
+    static DISPLAY: OnceLock<Global<Display<'static>>> = OnceLock::new();
+    /// How Android had turned what is on it at the last picture, in quarters.
     static HELD: AtomicU8 = AtomicU8::new(0);
 
     /// What the callbacks of an open camera need. They get a number and look here, so one that
@@ -131,12 +135,37 @@ mod native {
         lock(&EYES).get(&context.addr()).cloned()
     }
 
-    /// Remembers how the phone is held.
-    pub fn hold(env: &mut Env, activity: &Activity) -> Told<()> {
-        let display = activity.get_window_manager(env)?.get_default_display(env)?;
-        let quarters = display.get_rotation(env)?;
-        HELD.store(u8::try_from(quarters).unwrap_or(0), Ordering::Relaxed);
+    /// Finds the display, on the main thread and before the first call. `context` is the app's, so
+    /// that this keeps no activity.
+    pub fn begin(env: &mut Env, context: &Context) -> Told<()> {
+        const DISPLAY_SERVICE: &str = "display";
+        const DEFAULT_DISPLAY: jint = 0;
+        let name = env.new_string(DISPLAY_SERVICE)?;
+        let service = context.get_system_service(env, &name)?;
+        let manager = env.cast_local::<DisplayManager>(service)?;
+        let display = manager.get_display(env, DEFAULT_DISPLAY)?;
+        // Once here, because a thread of Android's own may not look for classes and methods.
+        display.get_rotation(env)?;
+        let _ = DISPLAY.set(env.new_global_ref(&display)?);
         Ok(())
+    }
+
+    /// Asks with each picture. From one side straight to the other, Android turns what is on the
+    /// screen and tells no activity, because nothing has another size then.
+    fn hold() -> u8 {
+        let told = DISPLAY
+            .get()
+            .and_then(|display| with_env(|env| display.get_rotation(env)).ok());
+        // Without an answer it is held like before.
+        if let Some(quarters) = told.and_then(|quarters| u8::try_from(quarters).ok()) {
+            HELD.store(quarters, Ordering::Relaxed);
+        }
+        turn()
+    }
+
+    /// For `adb shell dumpsys activity`.
+    pub fn turn() -> u8 {
+        HELD.load(Ordering::Relaxed)
     }
 
     /// What Android gives and wants back.
@@ -282,6 +311,7 @@ mod native {
         }
         let image = Image(image);
         let Some(eye) = eye(context) else { return };
+        let held = hold();
         let mut sink = lock(&eye.sink);
         let Some((sink, frame)) = &mut *sink else {
             return;
@@ -297,7 +327,7 @@ mod native {
             u32::try_from(height).unwrap_or(0),
         );
         if read(frame, size, [0, 1, 2].map(|at| plane(&image, at))) {
-            frame.rotation = upright(eye.sensor, HELD.load(Ordering::Relaxed), eye.is_back);
+            frame.rotation = upright(eye.sensor, held, eye.is_back);
             sink(frame);
         }
     }

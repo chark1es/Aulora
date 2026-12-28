@@ -322,7 +322,7 @@ fn engine(env: &mut Env, context: &Context) -> Option<MakeHosts> {
         phone::{Devices, hosts_with},
     };
 
-    use crate::camera::Cameras;
+    use crate::camera::{self, Cameras};
 
     let started = context.get_application_context(env).and_then(|app| {
         let vm = env.get_java_vm()?.get_raw();
@@ -334,6 +334,13 @@ fn engine(env: &mut Env, context: &Context) -> Option<MakeHosts> {
         })
     });
     if started.is_err() {
+        env.exception_clear();
+    }
+    let has_display = context
+        .get_application_context(env)
+        .and_then(|app| camera::begin(env, &app));
+    if has_display.is_err() {
+        // Then a picture stands as if the phone were upright.
         env.exception_clear();
     }
     // LiveKit's SDK finds no certificate authorities on Android.
@@ -627,11 +634,6 @@ impl App {
         let line = call.map(|call| call.line());
         window.host.show_line(env, line.as_deref())?;
         let activity = &window.host.activity;
-        // Android makes another activity when someone turns the phone, and that draws anew.
-        #[cfg(all(feature = "calls", target_os = "android"))]
-        if view.shape.call {
-            crate::camera::hold(env, activity)?;
-        }
         let ringing = self.client.borrow().ringing();
         let spoken = ringing.as_ref().map(ui::ringing_spoken);
         let is_new = window.card.show(env, &window.host, self, ringing)?;
