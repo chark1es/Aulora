@@ -4,7 +4,7 @@
 //! registers with [`features::register`], one at a time.
 use super::*;
 use aulora_workspace::valid_id;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Presence {
@@ -86,6 +86,52 @@ pub struct Badge {
     pub label: SharedString,
 }
 
+/// A picture that is ready to draw.
+#[derive(Clone)]
+pub enum Drawing {
+    /// Someone uploaded it.
+    Loaded(Arc<RenderImage>),
+    /// The app made it itself.
+    Made(Arc<Image>),
+}
+
+impl PartialEq for Drawing {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Loaded(one), Self::Loaded(other)) => Arc::ptr_eq(one, other),
+            (Self::Made(one), Self::Made(other)) => Arc::ptr_eq(one, other),
+            _ => false,
+        }
+    }
+}
+impl Eq for Drawing {}
+
+impl std::fmt::Debug for Drawing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Loaded(_) => "Loaded",
+            Self::Made(_) => "Made",
+        })
+    }
+}
+
+impl From<Drawing> for ImageSource {
+    fn from(drawing: Drawing) -> Self {
+        match drawing {
+            Drawing::Loaded(image) => image.into(),
+            Drawing::Made(image) => image.into(),
+        }
+    }
+}
+
+/// What the frame shows of a server besides letters.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Pictures {
+    pub logo: Option<Drawing>,
+    /// Of whoever is signed in there.
+    pub face: Option<Drawing>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Profile {
     pub account: Account,
@@ -97,6 +143,8 @@ pub struct Profile {
     slots: Vec<SharedString>,
     /// By the feature's ID.
     pub badges: HashMap<SharedString, Badge>,
+    /// By the server's ID. Letters stand in for those that aren't here.
+    pub pictures: HashMap<SharedString, Pictures>,
 }
 
 /// A profile the shell can't show.
@@ -139,6 +187,7 @@ impl Default for Profile {
                 badge("github", 2, "GitHub, 2 review requests"),
                 badge("meetings", 0, "Meetings, Roadmap sync starts at 11:00"),
             ]),
+            pictures: HashMap::new(),
         }
     }
 }
@@ -155,6 +204,7 @@ impl Profile {
             servers: vec![],
             slots: vec![],
             badges: HashMap::new(),
+            pictures: HashMap::new(),
         }
     }
 

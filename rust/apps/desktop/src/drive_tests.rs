@@ -1,7 +1,7 @@
 //! The files of an account in a whole window, with nothing but the keyboard. The test plays the
 //! server, as in the tests of the chat.
 use crate::{chat::tests::Stage, desktop::tests::type_in};
-use aulora_account::fixtures::id;
+use aulora_account::{Bytes, Event, fixtures::id};
 use aulora_api::{
     Server,
     documents::{Content, Text, TextKind},
@@ -64,12 +64,17 @@ fn done(stage: &Stage, command: &str, output: Value, cx: &mut TestAppContext) {
     stage.hear(Server::Done { op, output }, cx);
 }
 
-/// A picture whose camera wrote something into it.
-fn photo() -> Vec<u8> {
+fn plain_picture() -> Vec<u8> {
     let mut plain = vec![];
     let picture = image::RgbaImage::from_pixel(3, 2, image::Rgba([9, 8, 7, 255]));
     let to = &mut std::io::Cursor::new(&mut plain);
     picture.write_to(to, image::ImageFormat::Png).unwrap();
+    plain
+}
+
+/// A picture whose camera wrote something into it.
+fn photo() -> Vec<u8> {
+    let plain = plain_picture();
     let notes = [b"MM\0*".as_slice(), PLACE].concat();
     // Behind the head, which ends at 33. Nobody here looks at the checksum.
     let mut photo = plain[..33].to_vec();
@@ -204,6 +209,145 @@ fn a_file_of_google_drive_is_linked_with_the_keyboard_alone(cx: &mut TestAppCont
     press_on(&stage, "I have read this. Link the file", cx);
     stage.answer("drive/link", &json!("n1"), cx);
     says(&mut stage, "Linked. Both sides are kept the same", cx);
+}
+
+/// The server says how this version of the picture is, and sends its bytes.
+fn load_picture(stage: &mut Stage, revision: i64, cx: &mut TestAppContext) {
+    let bytes = plain_picture();
+    let mut file = file(revision);
+    (file["name"], file["format"]) = (json!("lake.png"), json!("png"));
+    file["size"] = json!(bytes.len());
+    let opened = json!({"file": file, "way": "edit_original", "reason": null,
+        "url": "/v2/files/content/a", "links": []});
+    stage.answer("files.open", &opened, cx);
+    stage.answer("files.content", &json!("/v2/files/content/a"), cx);
+    stage.wait("the picture", cx, |this, _| !this.fetches.is_empty());
+    let ticket = stage.fetches.remove(0);
+    let fetched = Event::Fetched {
+        ticket,
+        status: 206,
+        bytes: Some(Bytes(bytes)),
+    };
+    stage.happens(fetched, cx);
+    says(stage, "Picture lake.png", cx);
+}
+
+#[gpui::test]
+fn a_picture_is_turned_and_nothing_is_lost_if_somebody_was_faster(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    stage.go("drive/file/lake", cx);
+    load_picture(&mut stage, 1, cx);
+    press_on(&stage, "Turn or crop", cx);
+    let about = json!({"revision": 1, "parts": 1,
+        "content": {"kind": "picture", "holds": {"width": 3, "height": 2, "lossy": false}}});
+    stage.answer("files/view", &about, cx);
+    says(&mut stage, "All of the picture, 3 by 2 pixels", cx);
+    // Before anything is saved, it says who can still see what is cut away.
+    assert!(
+        stage
+            .page(cx)
+            .contains("Earlier versions stay in the history.")
+    );
+    press_on(&stage, "Turn right", cx);
+    says(&mut stage, "All of the picture, 2 by 3 pixels", cx);
+    // The frame gets smaller with Shift and an arrow key.
+    tab_until(&stage, "Picture lake.png", cx);
+    stage.press("shift-up", cx);
+    says(&mut stage, "Keeps 2 by 2 pixels", cx);
+    press_on(&stage, "Keep all of it", cx);
+    press_on(&stage, "Save picture", cx);
+
+    std::thread::sleep(Duration::from_millis(900));
+    cx.executor().advance_clock(Duration::from_millis(900));
+    let moved = json!({"is": "moved", "head": 2,
+        "why": "That doesn’t fit any more: somebody changed the picture."});
+    stage.answer("files/edit", &moved, cx);
+    load_picture(&mut stage, 2, cx);
+    let page = stage.page(cx);
+    assert!(
+        page.contains("You turned the picture to the right"),
+        "{page}"
+    );
+    assert!(page.contains("Save mine beside it") && page.contains("Drop mine"));
+    let edits = |stage: &Stage| {
+        let edits = stage.asked.iter();
+        edits
+            .filter(|(_, path)| path.ends_with("/files/edit"))
+            .count()
+    };
+    assert_eq!(edits(&stage), 0, "nothing leaves before somebody decides");
+    press_on(&stage, "Do it on this version", cx);
+    stage.wait("the turn", cx, |this, _| {
+        let mut asked = this.asked.iter();
+        asked.any(|(_, path)| path.ends_with("/files/edit"))
+    });
+}
+
+#[gpui::test]
+fn slides_and_paragraphs_are_added_with_the_keyboard_alone(cx: &mut TestAppContext) {
+    let slide = |text: &str| {
+        json!({"hidden": false, "layout": 0, "notes": false, "shapes": [{
+            "id": 2, "name": "Title", "kind": "shape", "placeholder": "title",
+            "geometry": null, "inherited": true, "grouped": false, "fill": null,
+            "line": {"paint": null, "width": null}, "text": 0,
+            "paragraphs": [{"text": text, "locked": [], "runs": [], "align": null, "level": 0,
+                "list": null}],
+        }]})
+    };
+    let deck = |revision: i64, slides: Vec<Value>| {
+        json!({"revision": revision, "parts": 1, "content": {"kind": "deck", "holds": {
+            "width": 9_144_000, "height": 6_858_000, "layouts": [{"name": "Title"}],
+            "slides": slides}}})
+    };
+    let opened = |revision: i64| {
+        let mut file = file(revision);
+        (file["name"], file["format"]) = (json!("walk.pptx"), json!("pptx"));
+        json!({"file": file, "way": "edit_original", "reason": null,
+            "url": "/v2/files/content/a", "links": []})
+    };
+    let mut stage = Stage::new(cx);
+    stage.go("drive/file/lake", cx);
+    stage.answer("files.open", &opened(1), cx);
+    stage.answer("files/view", &deck(1, vec![slide("The lake")]), cx);
+    press_on(&stage, "Options for Slide 1", cx);
+    // The only slide can't be deleted, so nobody is offered that.
+    assert!(!stage.page(cx).contains("Delete this slide"));
+    press_on(&stage, "Add a slide after this one", cx);
+    std::thread::sleep(Duration::from_millis(900));
+    cx.executor().advance_clock(Duration::from_millis(900));
+    let saved = json!({"is": "saved", "merged": false, "staleCharts": false,
+        "saved": {"revision": 2, "head": 2, "conflict": null, "fork": null}});
+    stage.answer("files/edit", &saved, cx);
+    let both = deck(2, vec![slide("The lake"), slide("")]);
+    stage.answer("files/view", &both, cx);
+    says(&mut stage, "Options for Slide 2", cx);
+    press_on(&stage, "Options for Slide 2", cx);
+    assert!(stage.page(cx).contains("Delete this slide"));
+    // A paragraph has its own ones as soon as somebody changes it.
+    press_on(&stage, "Change: The lake", cx);
+    assert_eq!(stage.focused(cx), "Text of this line");
+    assert!(stage.page(cx).contains("Add a paragraph below"));
+    // The line stays open while it gets bold, for whatever comes next.
+    press_on(&stage, "Bold", cx);
+    std::thread::sleep(Duration::from_millis(900));
+    cx.executor().advance_clock(Duration::from_millis(900));
+    let saved = json!({"is": "saved", "merged": false, "staleCharts": false,
+        "saved": {"revision": 3, "head": 3, "conflict": null, "fork": null}});
+    stage.answer("files/edit", &saved, cx);
+    let mut bold = slide("The lake");
+    bold["shapes"][0]["paragraphs"][0]["runs"] =
+        json!([{"start": 0, "end": 8, "format": {"bold": true}}]);
+    stage.answer("files/view", &deck(3, vec![bold, slide("")]), cx);
+    says(&mut stage, "Text of this line", cx);
+    tab_until(&stage, "Text of this line", cx);
+    // Whoever has typed something finishes that first, so that it isn't lost.
+    type_in(stage.window, "x", cx);
+    press_on(&stage, "Add a paragraph below", cx);
+    says(
+        &mut stage,
+        "Finish the line that you are changing first.",
+        cx,
+    );
 }
 
 #[gpui::test]

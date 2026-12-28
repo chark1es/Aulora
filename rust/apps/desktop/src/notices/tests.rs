@@ -3,7 +3,7 @@
 use super::*;
 use crate::chat::tests::{Stage, message};
 use aulora_api::Server;
-use aulora_client_notices::{Kind, Place};
+use aulora_client_notices::{Kind, Place, Sounds};
 use gpui::{SystemNotificationResponse, TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
 
@@ -176,6 +176,31 @@ fn a_switch_answers_the_keyboard_and_says_what_it_is(cx: &mut TestAppContext) {
             .any(|(_, to)| to.ends_with("/people.by_id"))
     );
     assert!(cx.shown_system_notifications().is_empty());
+}
+
+/// Whoever had no sounds in 1.x comes with all of them switched off.
+#[gpui::test]
+fn every_sound_can_be_switched_on_again(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    know(&mut stage, cx);
+    let alerts = cx.update(|_| stage.desktop.alerts().unwrap());
+    let off = Sounds::of_1x(&json!({"enabled": false})).unwrap();
+    alerts.update(cx, |alerts, cx| alerts.set(|own| own.sounds = off, cx));
+    go(&stage, "notifications", cx);
+    route(&stage, cx);
+    for name in [
+        "Messages",
+        "Mentions",
+        "Incoming call",
+        "Call connects",
+        "Someone joins",
+        "Someone leaves",
+    ] {
+        stage.tab_to(name, cx);
+        stage.press("space", cx);
+    }
+    let sounds = alerts.read_with(cx, |alerts, _| alerts.settings().sounds);
+    assert_eq!(sounds, Sounds::default());
 }
 
 /// GPUI stops a test as soon as two things on a page have the same ID.
