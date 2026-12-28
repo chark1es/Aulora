@@ -1106,6 +1106,8 @@ impl Desktop {
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
+        // A question can take the keyboard.
+        shell.update(cx, |shell, cx| shell.rest(window, cx));
         // The last look can be a few seconds old. Never vanish into a tray
         // that has gone since.
         #[cfg(target_os = "windows")]

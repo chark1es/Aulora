@@ -22,7 +22,10 @@ use aulora_api::{
 use aulora_api_client::{Origin, Reply, Secret};
 use aulora_client_chat::{text::Unsendable, unread::Total};
 use aulora_client_update::Phase;
-use aulora_ui_gpui::Shell;
+use aulora_ui_gpui::{
+    Shell,
+    settings::{Settings, System},
+};
 use gpui::{KeyUpEvent, Keystroke, TestAppContext, VisualTestContext, WindowHandle};
 use jiff::civil::date;
 use serde_json::{Value, json};
@@ -1814,4 +1817,52 @@ fn a_link_to_github_has_a_card_below_it(cx: &mut TestAppContext) {
     stage.press("shift-tab", cx);
     stage.press("up", cx);
     stage.tab_to(card, cx);
+}
+
+/// As in 1.x, whose window was only hidden.
+#[gpui::test]
+fn someone_goes_on_in_the_same_field_after_the_tray(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    let root = Message {
+        replies: Some(Replies {
+            count: 1,
+            last_at: 0,
+            people: vec![id("theo")],
+        }),
+        ..message(1, "theo", "Where do we meet?")
+    };
+    stage.has(vec![root], 1, cx);
+    let tray = System {
+        tray: true,
+        ..System::default()
+    };
+    cx.update(|cx| Settings::set_system(tray, cx));
+    let again = |stage: &mut Stage, cx: &mut TestAppContext| {
+        let mut view = VisualTestContext::from_window(stage.window.into(), cx);
+        assert!(view.simulate_close());
+        let closes = |_: &mut Shell, w: &mut Window, _: &mut Context<Shell>| w.remove_window();
+        stage.window.update(cx, closes).unwrap();
+        assert!(windows(&stage.desktop, cx).is_empty());
+        cx.update(|cx| stage.desktop.show(cx));
+        stage.window = windows(&stage.desktop, cx)[0];
+        let mut view = VisualTestContext::from_window(stage.window.into(), cx);
+        view.simulate_accessibility_activation();
+        stage.page(cx);
+        cx.run_until_parked();
+    };
+    stage.press("shift-tab", cx);
+    stage.press("up", cx);
+    stage.tab_to("1 reply", cx);
+    stage.press("enter", cx);
+    assert_eq!(stage.focused(cx), "Reply in the thread");
+    again(&mut stage, cx);
+    assert_eq!(stage.focused(cx), "Reply in the thread");
+    stage.tab_to("Filter conversations", cx);
+    again(&mut stage, cx);
+    assert_eq!(stage.focused(cx), "Filter conversations");
+    // Everywhere else it begins with the message, and the thread is only open.
+    stage.tab_to("Members of this conversation", cx);
+    again(&mut stage, cx);
+    assert_eq!(stage.focused(cx), "Message");
+    assert!(stage.page(cx).contains("Reply in the thread"));
 }

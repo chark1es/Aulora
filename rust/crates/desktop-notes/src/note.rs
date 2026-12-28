@@ -44,6 +44,7 @@ pub(crate) enum Side {
 /// Where the keyboard goes with the next frame.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Enter {
+    Title,
     Text,
     Side,
     Reading,
@@ -853,10 +854,21 @@ impl NoteView {
         let writing = self.page(cx).is_some_and(Page::is_writing) && !self.preview;
         let focus = match to {
             Enter::Side => self.side_focus.clone(),
+            Enter::Title if writing => self.title.focus_handle(cx),
             Enter::Text | Enter::Reading if writing => self.body.focus_handle(cx),
-            Enter::Text | Enter::Reading => self.prose.focus_handle().clone(),
+            Enter::Title | Enter::Text | Enter::Reading => self.prose.focus_handle().clone(),
         };
         w.focus(&focus, cx);
+    }
+
+    /// Whether the title has the keyboard. The text gets it by itself.
+    pub fn is_title(&self, focus: &FocusHandle, cx: &App) -> bool {
+        self.title.focus_handle(cx) == *focus
+    }
+
+    pub fn enter_title(&mut self, cx: &mut Context<Self>) {
+        self.enters = Some(Enter::Title);
+        cx.notify();
     }
 
     /// For the buttons of the panel at the side.

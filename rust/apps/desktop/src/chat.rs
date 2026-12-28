@@ -30,6 +30,11 @@ use lane::{Lane, OpenPdf, OpenPicture, OpenThread};
 use paper::Paper;
 use viewer::{Closed, Viewer};
 
+/// The names of what is at the side, for [`ChatView::part`].
+const THREAD: &str = "thread.";
+const PINS: &str = "pins";
+const MEMBERS: &str = "members";
+
 /// What is beside the messages.
 enum Side {
     Thread(Id, Entity<Lane>),
@@ -182,6 +187,30 @@ impl ChatView {
             Some(Side::Thread(root, _)) => vec![root.to_string()],
             Some(Side::Pins(_) | Side::Members(..)) | None => vec![],
         })
+    }
+
+    /// What is open at the side, with a star if it has the keyboard.
+    pub fn part(&self, focus: Option<&FocusHandle>, cx: &App) -> Option<String> {
+        let (name, own) = match self.side.as_ref()? {
+            Side::Thread(root, lane) => (format!("{THREAD}{root}"), lane.focus_handle(cx)),
+            Side::Pins(focus) => (PINS.to_owned(), focus.clone()),
+            Side::Members(_, focus) => (MEMBERS.to_owned(), focus.clone()),
+        };
+        let star = if focus == Some(&own) { "*" } else { "" };
+        Some(name + star)
+    }
+
+    pub fn come_back(&mut self, part: &str, cx: &mut Context<Self>) {
+        let name = part.trim_end_matches('*');
+        match name {
+            PINS => self.open_pins(cx),
+            MEMBERS => self.open_members(cx),
+            _ => match name.strip_prefix(THREAD).and_then(Id::new) {
+                Some(root) => self.open_thread(root, cx),
+                None => return,
+            },
+        }
+        self.enters = name != part;
     }
 
     fn open_thread(&mut self, root: Id, cx: &mut Context<Self>) {

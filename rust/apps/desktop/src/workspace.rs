@@ -36,6 +36,8 @@ use std::{collections::BTreeSet, rc::Rc};
 const GONE: &str = "This conversation isn’t here. It may be gone, or you may not see it any more.";
 const FOR_YOU: &str = "For you";
 const SEARCH: &str = "Search messages";
+/// The field over the list, for [`Screen::part`].
+const FILTER: &str = "filter";
 const EMPTY: &str = "There is nothing here yet that you can see.";
 
 pub struct WorkspaceFeature(pub Entity<People>);
@@ -133,6 +135,24 @@ impl Screen for WorkspaceScreen {
     fn revision(&self, _: &App) -> u64 {
         0
     }
+    fn part(&self, focus: Option<&FocusHandle>, cx: &App) -> Option<String> {
+        let view = self.0.read(cx);
+        let chat = view.chat.as_ref();
+        let part = chat.and_then(|chat| chat.read(cx).part(focus, cx));
+        if focus == Some(&view.filter.focus_handle(cx)) {
+            return Some(format!("{FILTER} {}", part.unwrap_or_default()));
+        }
+        part
+    }
+    fn come_back(&self, part: &str, cx: &mut App) {
+        self.0.update(cx, |view, cx| {
+            let rest = part.strip_prefix(FILTER);
+            view.enters_filter = rest.is_some();
+            let part = rest.unwrap_or(part).trim();
+            view.part = Some(part.to_owned()).filter(|part| !part.is_empty());
+            view.go_back(cx);
+        });
+    }
     fn find(&self, w: &mut Window, cx: &mut App) -> bool {
         let chat = self.0.read(cx).chat.clone();
         chat.is_some_and(|chat| chat.update(cx, |chat, cx| chat.find(w, cx)))
@@ -163,6 +183,9 @@ struct WorkspaceView {
     /// Who is there, beside the names.
     there: Option<There>,
     menu: Option<menu::Shown>,
+    /// Where someone was before the window closed, until that is there again.
+    part: Option<String>,
+    enters_filter: bool,
     moves: moves::Moves,
     acting: Acting,
     _follows: Vec<Subscription>,
@@ -315,6 +338,8 @@ impl WorkspaceView {
             closed: None,
             there: None,
             menu: None,
+            part: None,
+            enters_filter: false,
             moves: moves::Moves::default(),
             acting: Acting::default(),
         }
@@ -360,6 +385,17 @@ impl WorkspaceView {
         {
             self.go_to(message, cx);
         }
+        self.go_back(cx);
+    }
+
+    /// The next frame does the rest for the field over the list.
+    fn go_back(&mut self, cx: &mut Context<Self>) {
+        if let Some(chat) = &self.chat
+            && let Some(part) = self.part.take()
+        {
+            chat.update(cx, |chat, cx| chat.come_back(&part, cx));
+        }
+        cx.notify();
     }
 
     /// What all tabs of the account share.
@@ -753,6 +789,11 @@ impl WorkspaceView {
 
 impl Render for WorkspaceView {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let is_member = |account: &Account| account.lists.standing() == Standing::Member;
+        if self.enters_filter && self.account(cx).is_some_and(is_member) {
+            self.enters_filter = false;
+            w.focus(&self.filter.focus_handle(cx), cx);
+        }
         // The tab was chosen before its conversation was here.
         if self.focus.is_focused(w)
             && let Some(chat) = &self.chat

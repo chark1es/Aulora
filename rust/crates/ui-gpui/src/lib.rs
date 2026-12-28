@@ -268,6 +268,8 @@ pub struct Shell {
     move_pending: bool,
     /// Unsaved work that someone has agreed to lose.
     let_go: Vec<commands::Work>,
+    /// What had the keyboard when the window closed.
+    rested: Option<FocusHandle>,
     /// The question about unsaved work is on screen, so don't ask it twice.
     asking: bool,
     /// The pane command came from an arrow key, which stops at the edge.
@@ -436,6 +438,7 @@ impl Shell {
             move_pending: false,
             asking: false,
             let_go: Vec::new(),
+            rested: None,
             arrow_pane: false,
             refocus: false,
             arrived: false,

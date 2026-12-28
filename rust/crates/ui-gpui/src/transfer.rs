@@ -631,6 +631,11 @@ impl Shell {
         self.views.routes.get(&tab) == Some(&route) && self.form(tab, cx) == *form
     }
 
+    /// Call it before the window closes. [`Self::take_over`] goes back there.
+    pub fn rest(&mut self, w: &Window, cx: &App) {
+        self.rested = w.focused(cx);
+    }
+
     /// Goes on where a window that closed to the tray or the Dock left off:
     /// its servers, tabs and closed tabs, with what was typed into them. Call
     /// this after [`Self::join_desktop`] with the same shell, which brings the
@@ -661,6 +666,11 @@ impl Shell {
             (words, cargo)
         };
         let cargo: Vec<_> = old.open_tabs().into_iter().map(pack).collect();
+        let part = |(_, tab): (usize, Tab)| {
+            let screen = old.views.screens.get(&tab)?;
+            screen.part(old.rested.as_ref(), cx)
+        };
+        let parts: Vec<_> = old.open_tabs().into_iter().map(part).collect();
         let (layout, waiting) = (old.window_layout(cx), old.absent.clone());
         if !layout.is_some_and(|layout| self.apply_layout(&layout, usize::MAX, w, cx)) {
             return cargo.into_iter().filter_map(|(words, _)| words).collect();
@@ -676,6 +686,10 @@ impl Shell {
             let tab = tab.filter(|tab| self.views.routes[tab] == route);
             if let Some(tab) = tab {
                 self.unload(tab, cargo, cx);
+                let screen = self.views.screens.get(&tab).cloned();
+                if let (Some(screen), Some(part)) = (screen, &parts[i]) {
+                    screen.come_back(part, cx);
+                }
             }
             if !tab.is_some_and(|tab| self.accepts(tab, route, &form, cx)) {
                 refused.extend(words);
