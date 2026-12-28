@@ -10,7 +10,7 @@ use aulora_storage::{Account as Owner, DataKey, KeyError, KeyProvider, MemoryBac
 use super::*;
 use crate::{
     chat::{Board, Does, Room, Said, State, Text},
-    finding::PAUSE,
+    finding::{PAUSE, SETTLE},
 };
 
 struct NoKeys;
@@ -368,6 +368,52 @@ fn a_word_is_found_and_its_message_opened() {
     assert_eq!(view(&mut phone.client).rows.len(), 2);
     phone.act(&Action::Back);
     assert!(phone.client.finding.is_empty() && phone.client.ahead.is_empty());
+}
+
+#[test]
+fn the_index_is_filled_only_with_what_the_phone_can_spare() {
+    let mut phone = Phone::new();
+    let account = phone.account;
+    let reads = |phone: &mut Phone| {
+        let out = std::mem::take(&mut phone.out);
+        out.iter().any(|one| match one {
+            Do::Frame { text, .. } => {
+                text.contains(r#""type":"subscribe""#) && text.contains("chat:general")
+            }
+            _ => false,
+        })
+    };
+    let limits = |phone: &mut Phone, metered: bool, saving: bool| {
+        phone.call(|client, now| client.limits(metered, saving, now));
+    };
+    // Nobody has said yet what the connection costs.
+    phone.pass(60_000);
+    assert!(!reads(&mut phone));
+    for (metered, saving) in [(true, false), (false, true)] {
+        limits(&mut phone, metered, saving);
+        phone.pass(60_000);
+        assert!(!reads(&mut phone));
+    }
+    limits(&mut phone, false, false);
+    phone.pass(SETTLE - 1);
+    assert!(!reads(&mut phone));
+    phone.pass(1);
+    assert!(reads(&mut phone));
+
+    // In the background nothing goes on, and nothing begins.
+    phone.call(|client, now| client.shown(false, now));
+    assert!(phone.client.ahead.is_empty());
+    phone.pass(60_000);
+    assert!(phone.client.ahead.is_empty() && phone.client.finding_wake().is_none());
+
+    // Someone who searches doesn't wait, also where data costs something.
+    phone.call(|client, now| client.shown(true, now));
+    limits(&mut phone, true, true);
+    assert!(phone.client.ahead.is_empty());
+    phone.act(&Action::OpenSearch(account));
+    assert!(phone.client.ahead.contains_key(&account));
+    phone.act(&Action::Back);
+    assert!(phone.client.ahead.is_empty());
 }
 
 #[test]

@@ -41,6 +41,7 @@ const AUTHORITY: &str = "This phone doesn’t know who issued the server’s cer
 
 // Values of public constants in the Android SDK.
 const CONNECTIVITY_SERVICE: &str = "connectivity";
+const POWER_SERVICE: &str = "power";
 const ACTION_VIEW: &str = "android.intent.action.VIEW";
 const CATEGORY_BROWSABLE: &str = "android.intent.category.BROWSABLE";
 
@@ -64,6 +65,8 @@ pub struct App {
     windows: RefCell<Vec<Rc<Window>>>,
     /// What the client described last.
     view: RefCell<Option<Described>>,
+    /// When the phone was asked whether its connection is metered and its battery is low.
+    asked: Cell<Option<u64>>,
     /// Where someone was typing, for an activity that takes over.
     cursor: Cell<Option<Cursor>>,
     /// The same for the field of a conversation.
@@ -168,6 +171,7 @@ pub fn start(env: &mut Env, activity: &Activity) -> Result<Rc<App>> {
         moves: RefCell::default(),
         windows: RefCell::default(),
         view: RefCell::new(None),
+        asked: Cell::new(None),
         cursor: Cell::new(None),
         _network: listen(env, context),
     });
@@ -217,9 +221,36 @@ impl App {
         decide: impl FnOnce(&mut Client, Now) -> Vec<Do>,
     ) -> Result<()> {
         let now = now(env)?;
-        let todo = decide(&mut self.client.borrow_mut(), now);
+        let limits = self.limits(env, now);
+        let todo = {
+            let mut client = self.client.borrow_mut();
+            let mut todo = Vec::new();
+            if let Some((metered, saving)) = limits {
+                todo.extend(client.limits(metered, saving, now));
+            }
+            todo.extend(decide(&mut client, now));
+            todo
+        };
         self.carry_out(env, todo)?;
         self.draw(env)
+    }
+
+    /// Whether the connection is metered, and whether the phone saves its battery. Now and
+    /// then, because Android has to be asked for both.
+    fn limits(&self, env: &mut Env, now: Now) -> Option<(bool, bool)> {
+        const OFTEN: u64 = 30_000;
+        let asked = self.asked.get();
+        if asked.is_some_and(|asked| now.ticks.saturating_sub(asked) < OFTEN) {
+            return None;
+        }
+        let window = self.newest()?;
+        self.asked.set(Some(now.ticks));
+        let found = limits(env, window.host.activity.as_ref());
+        // Whoever doesn't answer has nothing to spare.
+        Some(found.unwrap_or_else(|_| {
+            env.exception_clear();
+            (true, true)
+        }))
     }
 
     fn carry_out(&self, env: &mut Env, todo: Vec<Do>) -> Result<()> {
@@ -465,10 +496,13 @@ impl App {
     }
 
     pub fn network(self: &Rc<Self>, env: &mut Env, there: bool) -> Result<()> {
+        // Another one can cost something else.
+        self.asked.set(None);
         self.run(env, |client, now| client.network(there, now))
     }
 
     pub fn shown(self: &Rc<Self>, env: &mut Env, shown: bool) -> Result<()> {
+        self.asked.set(None);
         self.run(env, |client, now| client.shown(shown, now))
     }
 
@@ -509,6 +543,19 @@ impl App {
         let own = self.client.borrow().report();
         own.into_iter().chain(net::report())
     }
+}
+
+fn limits(env: &mut Env, context: &Context) -> Result<(bool, bool)> {
+    let name = env.new_string(CONNECTIVITY_SERVICE)?;
+    let network = context.get_system_service(env, &name)?;
+    let network = env.cast_local::<ConnectivityManager>(network)?;
+    let name = env.new_string(POWER_SERVICE)?;
+    let power = context.get_system_service(env, &name)?;
+    let power = env.cast_local::<PowerManager>(power)?;
+    Ok((
+        network.is_active_network_metered(env)?,
+        power.is_power_save_mode(env)?,
+    ))
 }
 
 fn open_page(env: &mut Env, context: &Context, page: &str) -> Result<()> {

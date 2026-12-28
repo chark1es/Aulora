@@ -34,7 +34,7 @@ use serde::{Deserialize, Serialize};
 pub use self::rooms::Errand;
 use self::{
     chat::{Hint, Room},
-    finding::Finding,
+    finding::{Ahead, Finding},
     panes::Panes,
     rooms::Rooms,
     stores::Stored,
@@ -130,7 +130,10 @@ pub struct Client {
     /// The search of each workspace where it is open.
     finding: BTreeMap<u64, Finding>,
     /// The accounts that fill their index now.
-    ahead: BTreeSet<u64>,
+    ahead: BTreeMap<u64, Ahead>,
+    ahead_wake: Option<u64>,
+    /// Whether data and battery are to spare.
+    is_spare: bool,
     /// Only while someone reads them.
     licences: Option<Notices>,
     /// Said once, above the lists.
@@ -177,7 +180,9 @@ impl Client {
             authority,
             spots: BTreeMap::new(),
             finding: BTreeMap::new(),
-            ahead: BTreeSet::new(),
+            ahead: BTreeMap::new(),
+            ahead_wake: None,
+            is_spare: false,
             licences: None,
             notice: None,
             owed: vec![],

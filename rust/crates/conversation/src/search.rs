@@ -24,6 +24,8 @@ use crate::{
 const BETWEEN: u64 = 200;
 /// Longer than the store's own pause between two pages.
 const PAUSE: u64 = 550;
+/// Either of them while nobody waits for a result.
+const SLOW: u64 = 3_000;
 /// How long a channel may take to catch up before the next one has its turn.
 const PATIENCE: u64 = 5_000;
 /// Hits on one page of results. The server is asked about all of them at once.
@@ -87,9 +89,24 @@ pub struct Index {
     /// Those that have had their turn in this round.
     tried: BTreeSet<Id>,
     progress: (usize, usize),
+    slow: bool,
 }
 
 impl Index {
+    /// Takes its time, as long as nobody waits for a result.
+    pub fn set_slow(&mut self, slow: bool, now: Now) {
+        self.slow = slow;
+        if let State::Resting(until) = &mut self.state
+            && !slow
+        {
+            *until = (*until).min(now.ticks + PAUSE);
+        }
+    }
+
+    fn pause(&self, quick: u64) -> u64 {
+        if self.slow { SLOW } else { quick }
+    }
+
     /// How many channels are searched in full, and how many there are. Say so beside the
     /// results while it isn't all.
     pub fn progress(&self) -> (usize, usize) {
@@ -177,13 +194,13 @@ impl Index {
                 let last = last.and_then(|(_, last)| *last);
                 self.visited.insert(channel.clone(), last);
                 out.push(Fill::Unfollow(channel));
-                self.state = State::Resting(now.ticks + BETWEEN);
+                self.state = State::Resting(now.ticks + self.pause(BETWEEN));
             }
             News::Closed { stream, .. } if *stream == own => {
                 out.push(Fill::Keep(channel.clone(), Keep::Purge));
                 self.channels.retain(|(id, _)| *id != channel);
                 out.push(Fill::Unfollow(channel));
-                self.state = State::Resting(now.ticks + BETWEEN);
+                self.state = State::Resting(now.ticks + self.pause(BETWEEN));
             }
             _ => {}
         }
@@ -196,7 +213,7 @@ impl Index {
         match &self.state {
             State::Visiting { channel, since } if since + PATIENCE <= now.ticks => {
                 out.push(Fill::Unfollow(channel.clone()));
-                self.state = State::Resting(now.ticks + BETWEEN);
+                self.state = State::Resting(now.ticks + self.pause(BETWEEN));
             }
             State::Resting(until) if *until <= now.ticks => self.step(&mut out, now),
             _ => {}
@@ -225,7 +242,7 @@ impl Index {
                 out.push(Fill::Ask(archive));
                 State::Asking
             }
-            Next::Wait if self.online => State::Resting(now.ticks + PAUSE),
+            Next::Wait if self.online => State::Resting(now.ticks + self.pause(PAUSE)),
             Next::Wait | Next::Done => State::Idle,
         };
         self.finish(out, now)
@@ -242,7 +259,7 @@ impl Index {
         if self.state == State::Asking {
             let page = answer.ok().and_then(|text| parse::<Archive>(&text));
             out.push(Fill::Save(page));
-            self.state = State::Resting(now.ticks + PAUSE);
+            self.state = State::Resting(now.ticks + self.pause(PAUSE));
         }
         self.finish(out, now)
     }
