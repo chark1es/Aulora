@@ -685,12 +685,13 @@ What has to be in it, beside what `main` has already:
 | --- | --- |
 | Freezing a large server (#265, in `main` since #272) | The last step of the old server. Without it, a large one can't be exported |
 | Offering 2.0 only where it runs, and finding a server that has moved (#288) | The old app decides both, on the day of the move |
+| Leaving the choices for a device to 2.0: sound, voice, theme (#309) | They are in the web view of 1.x, which 2.0 can't read. Without it, people set them again |
 | The push relay understands `"v": 2` (#286) | Its image comes only with a release of 1.x. Without it, phones with 2.0 still get their notifications, but Android shows only "New message" |
 
 What has to have passed:
 
 - [ ] The large rehearsal, with 50,000 messages in one channel, into the 2.0 that people will get
-- [ ] The checks of #286 and #288, and those of `main` after both
+- [ ] The checks of #286, #288 and #309, and those of `main` after all of them
 - [ ] An app that says that its system is too old, seen once on a real one: macOS 10.15 or 11, or an iPhone before
       iOS 18. After the move, **Open in browser** has to work there. The web client needs Safari 16, Chrome or Edge
       108, or Firefox 102, so on macOS 10.15 it needs Firefox
