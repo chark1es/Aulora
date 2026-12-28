@@ -6,7 +6,7 @@ use aulora_client_connections::{
     github::{FILTERS, filter, matches, parts, queue, reason, spoken, state},
     words::ago,
 };
-use aulora_connections::{GitHub, Services, Shown, Subject};
+use aulora_connections::{GitHub, Services, Shown, Standing, Subject};
 use aulora_ui_gpui::{
     Field,
     features::Host,
@@ -350,6 +350,22 @@ impl HubView {
     }
 
     /// Reviews and work that wait for the person.
+    /// Comments that GitHub didn't take, wherever they were written. Their page can be closed.
+    fn refused(look: &Look, model: &Entity<Model>, services: &Services) -> Option<Div> {
+        let all = services.letters().iter();
+        let all = all.filter(|one| one.wish.is_comment());
+        let refused = all.filter(|one| matches!(one.standing, Standing::Refused(_)));
+        let refused = look.letters(model, refused);
+        (!refused.is_empty()).then(|| {
+            stack()
+                .child(kit::section(
+                    look.id("refused"),
+                    "Comments that didn’t arrive",
+                ))
+                .children(refused)
+        })
+    }
+
     fn home(&self, look: &Look, model: &Entity<Model>, services: &Services, cx: &App) -> Div {
         let (offset, now) = clock(model, cx);
         let github = services.github();
@@ -384,6 +400,7 @@ impl HubView {
                 )
                 .children(look.notice(model, cx)),
             look.body("queue")
+                .children(Self::refused(look, model, services))
                 .when(empty, |x| {
                     x.child(look.text(
                         "nothing",
@@ -553,11 +570,12 @@ impl Render for HubView {
             return alone(kit::column().child(look.status("age", age)));
         }
         if !is_connected(services) {
-            return alone(unconnected(
+            let connect = unconnected(
                 &look,
                 "Connect your GitHub account to see your repositories, issues and pull requests \
                  here.",
-            ));
+            );
+            return alone(connect.children(Self::refused(&look, model, services)));
         }
         let shown = match self.shown() {
             None => self.home(&look, model, services, cx),

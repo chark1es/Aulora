@@ -22,7 +22,7 @@ use crate::{
     Shown, Step, Subject, Transcripts, Wish,
     drafts::Drafts,
     github::Look,
-    letters::{End, Letters},
+    letters::{End, KEPT, Letters},
 };
 
 const WORKSPACE: &str = "workspace";
@@ -116,6 +116,7 @@ impl Services {
         let step = this.act(accounts, now, |this, ctx| {
             this.links.begin(ctx);
             this.drafts.begin(ctx);
+            this.letters.begin(ctx);
             this.agenda.begin(ctx);
             this.meetings.begin(ctx);
             let account = ctx.accounts.account(ctx.number);
@@ -193,6 +194,12 @@ impl Services {
         // A bit later than the moment itself, so that it is over then.
         step.wake = next.map(|at| (at - server).max(0).unsigned_abs() + 50);
         step
+    }
+
+    /// For a call that changes nothing. An empty step would turn off the timer that reminders
+    /// and doors wait for.
+    fn nothing(&mut self, accounts: &mut Accounts, now: Now) -> Step {
+        self.act(accounts, now, |_, _| {})
     }
 
     fn online(&mut self, ctx: &mut Ctx<'_>) {
@@ -421,6 +428,10 @@ impl Services {
                     this.drafts.came(ctx, &slot, came);
                     continue;
                 }
+                if slot == KEPT {
+                    this.letters.came(ctx, &came);
+                    continue;
+                }
                 if this.links.came(ctx, &slot, &came) {
                     this.spread(ctx);
                 }
@@ -579,7 +590,7 @@ impl Services {
     pub fn answer_offer(&mut self, accounts: &mut Accounts, yes: bool, now: Now) -> Step {
         let offered = self.linked.offered().filter(|_| yes);
         let Some((message, preview)) = offered else {
-            return Step::default();
+            return self.nothing(accounts, now);
         };
         let then = Then::Offer(message.clone());
         let share = ShareLink { message, preview };
@@ -649,7 +660,7 @@ impl Services {
         let making = self.making.as_ref();
         match making.and_then(|making| making.command(title)) {
             Some(command) => self.fill_in(accounts, now, &command, Part::GitHub, ""),
-            None => (None, Step::default()),
+            None => (None, self.nothing(accounts, now)),
         }
     }
 
@@ -1001,10 +1012,24 @@ impl Services {
     }
 
     /// Whether something is written in any draft of this account, also in one that nobody has
-    /// opened since the start. For the question before someone signs out, which takes them all.
-    /// Nothing until the device has said it.
+    /// opened since the start, or whether GitHub or Google has refused something that is only on
+    /// this device. For the question before someone signs out, which takes them all. Nothing
+    /// until the device has said it.
     pub fn has_drafts(&self) -> Option<bool> {
-        self.drafts.is_any()
+        match (self.drafts.is_any(), self.letters.is_any_refused()) {
+            (Some(true), _) | (_, Some(true)) => Some(true),
+            (Some(false), Some(false)) => Some(false),
+            _ => None,
+        }
+    }
+
+    /// Stands for all of that. Another number after each change, so that the question can come
+    /// again. Nothing if there is nothing. Right after a start only
+    /// [`has_unsaved`](crate::has_unsaved) knows.
+    pub fn unsaved_mark(&self) -> Option<u64> {
+        // Both only go up, so their sum is never the same again.
+        let changes = self.drafts.changes() + self.letters.changes();
+        (self.has_drafts() == Some(true)).then_some(changes)
     }
 
     /// Whether everything of it is written down.

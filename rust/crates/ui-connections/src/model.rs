@@ -109,6 +109,11 @@ impl Model {
         self.services.as_ref()
     }
 
+    /// Also for an account that nobody can use right now, because its words are still here.
+    pub fn unsaved_mark(&self) -> Option<u64> {
+        self.services.as_ref()?.unsaved_mark()
+    }
+
     pub fn notice(&self) -> Option<SharedString> {
         self.notice.clone()
     }
