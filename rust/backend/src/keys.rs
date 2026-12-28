@@ -180,3 +180,14 @@ impl Registry for PgRegistry {
         .await
     }
 }
+
+/// Activates the key that these variables describe, as an operator's rotation
+/// does.
+#[cfg(test)]
+pub(crate) async fn rotate_to(state: &crate::State, env: &crate::Env) -> anyhow::Result<()> {
+    let remote = Remote::new(Arc::new(Bridge(state.outbound().clone())), TIMEOUT);
+    let lookup = |name: &str| env.get(name).map(str::to_owned);
+    let providers = Providers::from_env(&lookup, &remote)?;
+    rotate(state.keys(), &providers, &PgRegistry(state.pool().clone())).await?;
+    Ok(())
+}
