@@ -198,9 +198,9 @@ jobs:
     env:
       ARCH: ${{ matrix.arch }}
       TARGET: ${{ matrix.arch }}-apple-darwin
-      # What 1.x said, so that nobody who has it is left out. An Apple chip never had less than 11.
-      # Nobody has started 2.0 on a system that old yet.
-      MACOSX_DEPLOYMENT_TARGET: ${{ matrix.arch == 'aarch64' && '11.0' || '10.15' }}
+      # GPUI compiles its shaders for 12.0, so an older Mac could start the app but draw nothing.
+      # Info.plist takes the number from the program.
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
