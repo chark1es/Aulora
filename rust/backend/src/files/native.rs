@@ -12,7 +12,7 @@ use super::{
     host::access,
     live::ANSWER,
     log,
-    picked::{done, name_of},
+    picked::done,
     rights::{self, Hold},
     to_format,
 };
@@ -33,7 +33,7 @@ use aulora_drive_sync::{Call, DriveError};
 use aulora_files::{Attach, Receipt, Step};
 use aulora_google_drive::Native;
 use serde_json::json;
-use sqlx::PgConnection;
+use sqlx::{AssertSqlSafe, PgConnection};
 
 pub(super) const NAME: &str = "file.google.name";
 /// An export takes Google a while.
@@ -184,7 +184,7 @@ impl Entry {
 pub(super) async fn own(state: &State, caller: &Caller, id: &Id) -> Result<Entry> {
     let mut db = state.pool().acquire().await?;
     policy::member(&mut db, &caller.user, false, state.now()).await?;
-    let row: Option<Row> = sqlx::query_as(&format!("{ENTRY} AND g.id = $2"))
+    let row: Option<Row> = sqlx::query_as(AssertSqlSafe(format!("{ENTRY} AND g.id = $2")))
         .bind(caller.user.as_str())
         .bind(id.as_str())
         .fetch_optional(&mut *db)
@@ -272,10 +272,12 @@ impl Answer for api::GetGoogleFiles {
     async fn run(self, view: &mut View) -> Result<Vec<GoogleFile>> {
         let (state, user, now) = (view.state.clone(), view.caller.user.clone(), view.now);
         policy::member(view.db(), &user, false, now).await?;
-        let rows: Vec<Row> = sqlx::query_as(&format!("{ENTRY} ORDER BY g.modified_at DESC, g.id"))
-            .bind(user.as_str())
-            .fetch_all(view.db())
-            .await?;
+        let rows: Vec<Row> = sqlx::query_as(AssertSqlSafe(format!(
+            "{ENTRY} ORDER BY g.modified_at DESC, g.id"
+        )))
+        .bind(user.as_str())
+        .fetch_all(view.db())
+        .await?;
         let entries = rows.into_iter().map(entry);
         entries.map(|entry| Ok(entry?.shown(&state))).collect()
     }
@@ -537,7 +539,7 @@ impl Act for api::CopyGoogle {
             file: self.file.to_string(),
             save: save.clone(),
             epoch: self.once.epoch,
-            name: name_of(&format!("{}.{}", native.name, format.as_str())),
+            name: aulora_files::fitting_name(&format!("{}.{}", native.name, format.as_str())),
             format,
             access: access(&caller.user, &self.place, &self.people),
         };

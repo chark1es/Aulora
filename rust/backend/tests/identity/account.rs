@@ -1,5 +1,6 @@
 use crate::world::{MINUTE, OWNER, PASSWORD, TOKEN, World};
-use aulora_api::identity::path;
+use aulora_api::identity::{RevokeOthers, path};
+use aulora_backend::recover_factor;
 use serde_json::json;
 
 const MIRA: &str = "mira@example.com";
@@ -439,6 +440,58 @@ async fn a_reset_never_clears_the_second_factor() {
     world.server.close().await;
 }
 
+/// It has shown the old password and the code, and has no session yet.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_in_its_last_step_does_not_survive_the_end_of_all_sessions() {
+    let Some((world, _)) = World::new(&[]).await else {
+        return;
+    };
+    let session = world.account(MIRA).await;
+    let app = world.protect(&session).await;
+    let challenge = world.sign_in(MIRA, PASSWORD).await.ok().text("challenge");
+    let token = forgot(&world, MIRA).await;
+    let wire = json!({"token": token, "password": "Second-pass-2"});
+    let code = app.code(world.server.now());
+    let (late, reset) = world
+        .while_held(
+            MIRA,
+            world.answer(&challenge, &code),
+            world.post(path::RESET_FINISH, wire),
+        )
+        .await;
+    reset.ok();
+    assert!(!world.works(&late.ok().token()).await);
+
+    // The same when the factor itself goes. Neither waits for the other for good.
+    let waiting = world.sign_in(MIRA, "Second-pass-2").await.ok();
+    let challenge = waiting.text("challenge");
+    let (late, recovered) = world
+        .while_held(
+            MIRA,
+            world.answer(&challenge, &app.codes[0]),
+            recover_factor(&world.server.state, MIRA),
+        )
+        .await;
+    recovered.unwrap();
+    assert!(!world.works(&late.ok().token()).await);
+    world.server.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn signing_out_everywhere_else_also_ends_a_sign_in_that_waits() {
+    let Some((world, _)) = World::new(&[]).await else {
+        return;
+    };
+    let session = world.account(MIRA).await;
+    let app = world.protect(&session).await;
+    let waiting = world.sign_in(MIRA, PASSWORD).await.ok().text("challenge");
+    world.command(&session, &RevokeOthers {}).await.ok();
+    let late = world.answer(&waiting, &app.codes[0]).await;
+    late.refused("sign_in_required");
+    assert!(world.works(&session).await);
+    world.server.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn passwords_can_be_switched_off_everywhere() {
     let extra = [
@@ -495,5 +548,32 @@ async fn a_stranger_cant_keep_somebody_from_signing_in() {
         .unwrap();
     sign_in("192.0.2.2", "wrong").await.refused("invalid");
     assert_eq!(sign_in("192.0.2.3", "wrong").await.status, 429);
+    world.server.close().await;
+}
+
+/// One customer of a provider has up to 65,536 places. Together they get what four have.
+#[tokio::test(flavor = "multi_thread")]
+async fn many_places_of_one_network_cant_lock_somebody_out() {
+    let Some((world, _)) = World::new(&[]).await else {
+        return;
+    };
+    let sign_in = async |from: &str, password: &str| {
+        let wire = json!({"email": OWNER, "password": password});
+        let request = world.request(path::SIGN_IN, &wire);
+        world.send(request.header("x-forwarded-for", from)).await
+    };
+    sign_in("2001:db8:1:1::1", "wrong").await.refused("invalid");
+    // The first of the 40 tries of a /48 for one account. This leaves out most others.
+    let spent = world.sql("UPDATE rate_limits SET tokens = 1 WHERE tokens = 39");
+    assert_eq!(spent.await, Ok(1));
+    let other = sign_in("2001:db8:1:200::1", "wrong").await;
+    other.refused("invalid");
+    assert_eq!(sign_in("2001:db8:1:300::1", "wrong").await.status, 429);
+    // The account has nearly all of its 200 left, so its owner gets in from elsewhere.
+    let left = world.sql("UPDATE rate_limits SET tokens = tokens WHERE tokens = 198");
+    assert_eq!(left.await, Ok(1));
+    sign_in("2001:db8:2:1::1", PASSWORD).await.ok();
+    sign_in("198.51.100.7", PASSWORD).await.ok();
+    assert_eq!(sign_in("2001:db8:1:400::1", "wrong").await.status, 429);
     world.server.close().await;
 }

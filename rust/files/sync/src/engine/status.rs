@@ -307,10 +307,16 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         let found = self.editable(&mut db, actor, link).await?;
         drop(db);
         let mut db = self.begin().await?;
+        // Here and not before: somebody can move the file at the same moment. It stays
+        // where it is until this is over.
+        let host = self.files.host();
+        let agrees = host.agrees(&mut db, &found.file, &actor.member).await?;
         store::lock_ledger(&mut db, &found.id).await?;
         // A grant that changes from here on differs from what is stored, and
         // stops the link again.
-        let refused = if self.files.host().audience(&mut db, &found.file).await? != reviewed {
+        let refused = if !agrees {
+            Some("only somebody who manages the workspace can agree to this")
+        } else if host.audience(&mut db, &found.file).await? != reviewed {
             Some("the audience changed: review it again")
         } else if !store::lift(&mut db, &found.id, AUDIENCE, self.now()).await? {
             Some("no audience is waiting for review")

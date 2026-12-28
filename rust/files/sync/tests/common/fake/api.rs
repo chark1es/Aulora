@@ -219,7 +219,10 @@ impl Fake {
             .into_iter()
             .filter(|e| e.seq >= from && (e.removed || seen(&e.file)))
             .collect();
-        let (changes, next, new_start) = page_of(&state, grant, log, &entries, after);
+        let (changes, mut next, mut new_start) = page_of(&state, grant, log, &entries, after);
+        if state.endless == Some(Kind::Changes) {
+            (next, new_start) = (Some(query.page_token.to_owned()), None);
+        }
         let page_size = state.page_size.max(1);
         let shows = entries.iter().take(page_size);
         let shows: Vec<(String, i64)> = shows.map(|e| (e.file.clone(), e.at)).collect();

@@ -8,7 +8,7 @@ pub use auth::Session;
 use axum::{Json, Router, routing::get};
 pub use delivery::{Delivery, reclaim};
 use sqlx::{
-    PgPool,
+    PgPool, SqlStr,
     migrate::{Migration, MigrationType, Migrator},
     postgres::PgListener,
 };
@@ -20,7 +20,7 @@ pub async fn migrate(pool: &PgPool) -> anyhow::Result<()> {
         1,
         "design".into(),
         MigrationType::Simple,
-        include_str!("../migrations/0001_design.sql").into(),
+        SqlStr::from_static(include_str!("../migrations/0001_design.sql")),
         false,
     );
     Migrator {
@@ -30,21 +30,21 @@ pub async fn migrate(pool: &PgPool) -> anyhow::Result<()> {
                 2,
                 "revocation".into(),
                 MigrationType::Simple,
-                include_str!("../migrations/0002_revocation.sql").into(),
+                SqlStr::from_static(include_str!("../migrations/0002_revocation.sql")),
                 false,
             ),
             Migration::new(
                 3,
                 "session fence".into(),
                 MigrationType::Simple,
-                include_str!("../migrations/0003_session_fence.sql").into(),
+                SqlStr::from_static(include_str!("../migrations/0003_session_fence.sql")),
                 false,
             ),
             Migration::new(
                 4,
                 "session renewal".into(),
                 MigrationType::Simple,
-                include_str!("../migrations/0004_session_renewal.sql").into(),
+                SqlStr::from_static(include_str!("../migrations/0004_session_renewal.sql")),
                 false,
             ),
         ]

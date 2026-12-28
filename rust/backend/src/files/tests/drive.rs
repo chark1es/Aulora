@@ -726,7 +726,8 @@ async fn a_link_ends_for_good_after_a_look_at_what_is_open() {
     assert!(open.unsent);
     let early = world.act("theo", &ends(Ending::default())).await;
     assert_eq!(early.unwrap_err().code, Code::Invalid);
-    assert_eq!(world.open("theo", 1).await.unwrap().links, [link.clone()]);
+    let links = world.open("theo", 1).await.unwrap().links;
+    assert_eq!(links, std::slice::from_ref(&link));
     let news = format!(
         "SELECT count(*) FROM stream_events WHERE stream = 'file:{}' AND kind = 'details'",
         file(1)
@@ -778,5 +779,80 @@ async fn a_link_ends_for_good_after_a_look_at_what_is_open() {
     assert_eq!(world.open("mira", 2).await.unwrap().links, [made]);
     assert_eq!(world.read("mira", 2).await, pdf("theirs"));
     assert_eq!(world.read("mira", 1).await, two);
+    world.server.close().await;
+}
+
+/// Mira owns the file and the Google account, and manages nothing. She has read who is in the
+/// channel. Then she moves the file out, agrees, and moves it back in at the same moment.
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_agrees_for_a_channel_by_moving_the_file_meanwhile() {
+    let google = Google::start().await;
+    let Some((world, link)) = linked(&google).await else {
+        return;
+    };
+    let into = async |place| {
+        let file = file(1);
+        world.run("mira", Move { file, place }).await.unwrap();
+    };
+    settle(&world).await;
+    into(open_channel()).await;
+    google.write("drive-file", &pdf("two"), "account-mira");
+    settle(&world).await;
+    let waiting = status(&world, &link).await;
+    assert_eq!(waiting.state, LinkState::Stopped);
+    let approve = Decide {
+        link: link.clone(),
+        step: LinkStep::Approve {
+            audience: waiting.audience.unwrap(),
+        },
+    };
+    let stands = async || {
+        let state = status(&world, &link).await.state;
+        assert_eq!(state, LinkState::Stopped);
+        assert_eq!(world.read("mira", 1).await, pdf("one"));
+    };
+
+    // One after the other, in both orders.
+    let refused = world.act("mira", &approve).await.unwrap_err();
+    assert_eq!(refused.code, Code::Denied, "it is in the channel");
+    into(FilePlace::Private).await;
+    let refused = world.act("mira", &approve).await.unwrap_err();
+    assert_eq!(refused.code, Code::Invalid, "others read a private file");
+    into(open_channel()).await;
+    stands().await;
+
+    // Both at once. The answer has read the file's place, and then has to wait for the link.
+    into(FilePlace::Private).await;
+    let mut held = world.server.state.pool().begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM drive_links WHERE id = $1 FOR UPDATE")
+        .bind(link.as_str())
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let moment = Duration::from_millis(500);
+    // Both are dropped before the server closes, which takes the world apart.
+    let mut agreeing = Box::pin(world.act("mira", &approve));
+    let early = tokio::time::timeout(moment, &mut agreeing).await;
+    assert!(early.is_err(), "it waits: {early:?}");
+    let mut moving = Box::pin(into(open_channel()));
+    let moved = tokio::time::timeout(moment, &mut moving).await.is_ok();
+    held.rollback().await.unwrap();
+    let agreed = agreeing.as_mut().await;
+    drop(agreeing);
+    assert!(agreed.is_err(), "{agreed:?}");
+    if !moved {
+        moving.as_mut().await;
+    }
+    drop(moving);
+    settle(&world).await;
+    stands().await;
+
+    // Somebody who manages the workspace can.
+    world
+        .sql("UPDATE members SET owner = true WHERE user_id = 'mira'")
+        .await;
+    world.act("mira", &approve).await.unwrap();
+    settle(&world).await;
+    assert_eq!(world.read("mira", 1).await, pdf("two"));
     world.server.close().await;
 }

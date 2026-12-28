@@ -371,7 +371,7 @@ async fn verify(
     {
         let mut db = state.pool().acquire().await?;
         access::require_owner(&mut db, &caller.user, now).await?;
-        limit::take(&mut db, now, &format!("license:{}", from.as_str()), 10, 5).await?;
+        limit::take_from(&mut db, now, "license", &from, 10, 5).await?;
     }
     let Some(asked) = refresh::ask(&state).await? else {
         return Ok(Json(Verified {

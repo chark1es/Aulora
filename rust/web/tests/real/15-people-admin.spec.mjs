@@ -72,15 +72,24 @@ test("two browsers never overwrite each other's note without a word", async ({
   const theo = await member(unique("Theo"));
   const second = new Person(await browser.newContext(contextOptions));
   await second.post("/v2/auth/sign-in", { email: OWNER.email, password: PASSWORD });
-  const page = await owner.open(`/people/${theo.user}`);
-  const other = await second.open(`/people/${theo.user}`);
+  /** Opens their page, and waits until it knows that there is no note. */
+  const begin = async (person) => {
+    const answer = person.context.waitForEvent("response", (one) =>
+      one.url().endsWith("/v2/query/people.note"),
+    );
+    const opened = await person.open(`/people/${theo.user}`);
+    await (await answer).finished();
+    return opened;
+  };
+  const page = await begin(owner);
+  const other = await begin(second);
   const kept = async () =>
     (await owner.ask("people.note", { about: theo.user }))?.body ?? null;
   const save = async (one, words) => {
     await field(one, "Your private note").fill(words);
     await press(one, "Save the note");
   };
-  const theirs = (one) => view(one).getByText(/^You wrote this on another device meanwhile/);
+  const theirs = (one) => view(one).getByText(/^Your saved note says this/);
 
   // Both begin without a note. The second one hears of the first one's words.
   await save(page, "Knows the huts");
@@ -144,6 +153,22 @@ test("someone is banned for a week with a reason, and the log says so", async ({
   await page.goto("/admin/bans");
   await row.getByRole("button", { name: /^Lift the ban/ }).click();
   await expect(view(page).getByText("“Keeps moving the signs”")).toHaveCount(0);
+});
+
+test("a ban stays when the account is deleted, and can still be lifted", async ({
+  owner,
+  member,
+}) => {
+  const theo = await member(unique("Theo"));
+  const reason = unique("Sells tents");
+  await owner.run("access.ban", { user: theo.user, reason });
+  await theo.run("identity.delete_account");
+  const page = await owner.open("/admin/bans");
+  const row = line(page, reason);
+  await expect(row).toContainText("A deleted account");
+  await expect(row).not.toContainText("Theo");
+  await row.getByRole("button", { name: "Lift the ban: A deleted account" }).click();
+  await expect(row).toHaveCount(0);
 });
 
 test("the log is searched by group, person and day", async ({ owner }) => {

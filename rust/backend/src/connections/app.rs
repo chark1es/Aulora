@@ -298,8 +298,7 @@ fn page(origin: &str, organization: Option<&str>, visit: &str) -> String {
 
 async fn limited(state: &State, address: &Address) -> Result<()> {
     let mut db = state.pool().acquire().await?;
-    let key = format!("connect-app:{}", address.as_str());
-    limit::take(&mut db, state.now(), &key, 30, 30).await
+    limit::take_from(&mut db, state.now(), "connect-app", address, 30, 30).await
 }
 
 pub(super) async fn go(

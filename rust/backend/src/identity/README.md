@@ -15,7 +15,14 @@ and every address are in [`aulora_api::identity`](../../../crates/api/src/identi
   or under a row lock, together with what it allows. It is valid while `expires_at > now`.
 - **A checked password must still be the current one** when the session starts, so a sign-in can't
   slip in behind a password change.
+- **Whatever ends sessions first ends the sign-ins that wait for a second factor.** One in its last step
+  holds its row, so the end waits for it and then finds its session too. `sessions::end` does both, and
+  `end_replaced` also removes links for a new password. A sign-in with a provider holds the row of that
+  identity in the same way, so whoever removes the identity finds the session.
+- **A ban outlives the account.** `create` and `link` refuse what belonged to somebody who is banned, once it is
+  proven. Deleting the account and disconnecting a provider call `access::keep_out` before anything goes.
 - **Every way in asks for the second factor,** providers included. 1.x didn't ask after a provider.
+- **Limits by network use `limit::take_from`,** which also counts the /56 and the /48 around an IPv6 address.
 - **Failures count.** Limits use a connection of their own, and a wrong code commits its count
   before the request fails.
 

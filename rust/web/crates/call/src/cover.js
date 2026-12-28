@@ -3,8 +3,9 @@
 // been found once, all of a picture is covered, and if anything fails, nothing more comes.
 //
 // The page begins it with the program that finds the person, what to put behind them, and
-// either the two ends of a camera's stream, or nothing. Then it hands over one picture
-// after the other and gets each back.
+// the two ends of a camera's stream if it has them. Without, it gives the camera's track, if
+// that can leave the page, and gets a finished one back. If that isn't possible either, it
+// hands over one picture after the other and gets each back.
 const WIDTH = 256;
 const HEIGHT = 144;
 /** Whoever sends more has it scaled down again anyway, and the work grows with it. */
@@ -91,6 +92,9 @@ void main() {
 const APPS = { primaries: "smpte170m", transfer: "smpte170m", matrix: "smpte170m", fullRange: false };
 
 const whole = (side, by) => Math.max(by, Math.round(side / by) * by);
+
+/** Pictures in a row that a stream may give without anything in them. */
+const EMPTY = 100;
 
 /** The largest part of a picture that has the form of the camera's, from its middle. */
 function cut(picture, width, height) {
@@ -200,7 +204,10 @@ class Cover {
     const pen = canvas.getContext("2d");
     const { picture, colors } = this.behind;
     if (picture) {
-      pen.drawImage(picture, ...cut(picture, width, height), 0, 0, width, height);
+      // It comes as its pixels: Safari can lose an `ImageBitmap` on its way into a thread.
+      const all = new OffscreenCanvas(picture.width, picture.height);
+      all.getContext("2d").putImageData(picture, 0, 0);
+      pen.drawImage(all, ...cut(picture, width, height), 0, 0, width, height);
     } else {
       const across = pen.createLinearGradient(0, 0, width, height);
       colors.forEach((color, at) => across.addColorStop(at / (colors.length - 1), color));
@@ -303,6 +310,9 @@ class Cover {
 
 let cover;
 let over = false;
+/** The handle to the camera, and what makes the finished track, if this thread has them. */
+let camera = null;
+let maker = null;
 
 function end(what) {
   if (over) return;
@@ -315,9 +325,19 @@ const fail = (error) => end({ failed: String(error?.message ?? error) });
 /** From one end of a stream to the other, as long as the camera gives pictures. */
 async function carry({ readable, writable }) {
   const [reader, writer] = [readable.getReader(), writable.getWriter()];
+  let empty = 0;
   while (!over) {
     const { done, value: frame } = await reader.read();
-    if (done) return;
+    if (done || over) {
+      frame?.close();
+      return;
+    }
+    if (!frame) {
+      empty += 1;
+      if (empty > EMPTY) throw new Error("the stream has no pictures in it");
+      continue;
+    }
+    empty = 0;
     try {
       const { displayWidth, displayHeight, timestamp } = frame;
       const goesOn = cover.draw(frame, displayWidth, displayHeight, timestamp);
@@ -332,14 +352,33 @@ async function carry({ readable, writable }) {
   }
 }
 
-async function begin({ program, behind, stream }) {
+/**
+ * Safari has the ends of a stream only in a thread. The finished track goes back to the page.
+ * Nothing if this browser can't do it here either.
+ */
+function apart(track) {
+  if (!track) return null;
+  camera = track;
+  try {
+    const { readable } = new MediaStreamTrackProcessor({ track });
+    maker = new VideoTrackGenerator();
+    return { readable, writable: maker.writable, made: maker.track };
+  } catch {
+    track.stop();
+    return null;
+  }
+}
+
+async function begin({ program, behind, stream: given, track }) {
+  const stream = given ?? apart(track);
   const reply = await fetch(program);
   if (!reply.ok) throw new Error("the program isn't there");
   const { instance } = await WebAssembly.instantiate(await reply.arrayBuffer());
   cover = new Cover(instance.exports, behind, Boolean(stream));
   // The first look is slow, and nobody should wait for it with the camera on.
   instance.exports.cover_picture();
-  postMessage({ ready: true });
+  const made = stream?.made;
+  postMessage({ ready: true, track: made }, made ? [made] : []);
   if (stream) await carry(stream);
 }
 
@@ -348,7 +387,17 @@ onmessage = ({ data }) => {
     begin(data).catch(fail);
     return;
   }
+  if (data.end) {
+    over = true;
+    camera?.stop();
+    close();
+    return;
+  }
   const { frame } = data;
+  if (!frame) {
+    postMessage({ done: null });
+    return;
+  }
   try {
     if (over) return;
     if (!cover.draw(frame, frame.width, frame.height)) {

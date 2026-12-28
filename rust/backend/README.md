@@ -52,10 +52,16 @@ with other content is a conflict. A refused command leaves nothing behind.
 
 **Streams** are ordered, without gaps, and authorized again before every batch. A client that
 missed too much gets a fresh snapshot, so keep snapshots bounded and page the rest with a query.
+A stream that a device follows for many keys, and that nobody looks at by itself, says so with `BESIDE`. It is opened
+after the others, and answers for many keys at once in `allowed` and `snapshots`.
 
 **One connection for each request.** A command, a query and a stream hold one of the server's 32 connections until
 they are done. Never take a second one meanwhile, not even through another feature or the log of the files: enough
 requests at once would all wait for each other, and nobody else would get an answer.
+
+**Stopping.** Whatever a stopping program waits for has a limit in [`stopping.rs`](src/stopping.rs). Close a pool
+with `stopping::close`: `PgPool::close` waits for every connection that is out, for ever if a variable still holds
+one. So a test gives back what it took before it closes its server.
 
 **Lanes.** Each job names a `LANE` with workers of its own. One that waits for another server, the storage or a model
 never belongs to `Lane::Usual`. A periodic job is never given up: after its last try it waits for its next turn.

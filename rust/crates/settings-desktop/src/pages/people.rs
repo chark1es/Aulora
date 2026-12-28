@@ -849,7 +849,11 @@ pub fn bans(view: &mut View, form: &mut Form) {
         form.muted("Nobody is banned.");
     }
     for ban in &bans {
-        let name = called(view, &ban.user, form.cx);
+        let name = if ban.deleted {
+            words::DELETED_ACCOUNT.to_owned()
+        } else {
+            called(view, &ban.user, form.cx)
+        };
         let mut detail = vec![format!("Since {}", moment(ban.at))];
         detail.push(match ban.expires_at {
             Some(at) => format!("until {}", moment(at)),

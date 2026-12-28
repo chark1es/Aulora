@@ -68,6 +68,10 @@ impl NewLink<'_> {
         if !live {
             return Err(Error::Invalid("the grant was disconnected"));
         }
+        // The bytes took a while, and by now somebody else may manage the workspace.
+        if self.copy_of.is_none() && !self.host.agrees(db, &self.pick.file, self.owner).await? {
+            return Err(aulora_files::Error::Denied.into());
+        }
         let audience = self.host.audience(db, &self.pick.file).await?;
         sqlx::query(
             "INSERT INTO drive_links(id,workspace,file_id,drive_file_id,grant_id,drive_id,
@@ -282,7 +286,9 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         reference: &str,
     ) -> Result<String, Error> {
         let (original, drive_id) = self.original(pick, reference).await?;
-        let format = format_of(&original.name)?;
+        // Drive takes names that the log does not.
+        let name = aulora_files::fitting_name(&original.name);
+        let format = format_of(&name)?;
         let id = self.id();
         let content = Content {
             sha: self.files.digests().content(&original.bytes),
@@ -304,7 +310,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
             file: pick.file.clone(),
             save: format!("link-{id}"),
             epoch: actor.epoch,
-            name: original.name.clone(),
+            name,
             format,
             access: pick.access.clone(),
         };

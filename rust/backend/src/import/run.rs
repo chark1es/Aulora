@@ -18,7 +18,7 @@ use aulora_api::Id;
 use aulora_crypto::{KeyState, Keyring, Providers, Registry, Status, attest, rotate};
 use serde::Deserialize;
 use serde_json::Value;
-use sqlx::{Connection, PgConnection, PgPool, postgres::PgPoolOptions};
+use sqlx::{AssertSqlSafe, Connection, PgConnection, PgPool, postgres::PgPoolOptions};
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     path::Path,
@@ -244,7 +244,10 @@ async fn used_tables(pool: &PgPool) -> anyhow::Result<Vec<String>> {
             .map_or("true", |(_, condition)| *condition);
         // Postgres quoted the name, and the condition is one of ours.
         let sql = format!("SELECT EXISTS (SELECT 1 FROM {quoted} WHERE {condition})");
-        if sqlx::query_scalar(&sql).fetch_one(pool).await? {
+        if sqlx::query_scalar(AssertSqlSafe(sql))
+            .fetch_one(pool)
+            .await?
+        {
             used.push(name);
         }
     }
@@ -930,7 +933,9 @@ async fn overall(
     for (table, condition, what) in QUIET {
         // The names and conditions are the ones above.
         let sql = format!("SELECT count(*) FROM {table} WHERE {condition}");
-        let count: i64 = sqlx::query_scalar(&sql).fetch_one(to.db()).await?;
+        let count: i64 = sqlx::query_scalar(AssertSqlSafe(sql))
+            .fetch_one(to.db())
+            .await?;
         if count > 0 {
             to.differs(
                 table,

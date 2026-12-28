@@ -8,6 +8,7 @@ use std::ptr::{NonNull, null_mut};
 
 use aulora_api::Id;
 use aulora_screens::{
+    aim,
     board::{Detail, Tile, Wall as Shown, Walled},
     view::{Typed, View},
 };
@@ -43,6 +44,7 @@ use crate::app;
 use crate::list;
 use crate::screen::{self, Place};
 use crate::talk::{Line, TARGET, names, path, paths};
+use crate::touches::{self, Aimed, Instead, Touches};
 
 /// What a row differs by.
 type Look = (u64, u64, i64);
@@ -54,6 +56,7 @@ struct Parts {
     strip: Retained<UIScrollView>,
     heads: Retained<UIStackView>,
     table: Retained<UITableView>,
+    touches: Touches,
     /// Makes a card in the column in view.
     add: Retained<UIButton>,
 }
@@ -108,7 +111,22 @@ define_class!(
 
     unsafe impl NSObjectProtocol for Wall {}
 
-    unsafe impl UIScrollViewDelegate for Wall {}
+    unsafe impl UIScrollViewDelegate for Wall {
+        #[unsafe(method(scrollViewWillBeginDragging:))]
+        fn scrolls(&self, _: &UIScrollView) {
+            self.has_gone();
+        }
+
+        #[unsafe(method(scrollViewDidEndDragging:willDecelerate:))]
+        fn let_go(&self, _: &UIScrollView, _: bool) {
+            self.has_gone();
+        }
+
+        #[unsafe(method(scrollViewDidEndDecelerating:))]
+        fn rests(&self, _: &UIScrollView) {
+            self.has_gone();
+        }
+    }
 
     unsafe impl UITableViewDataSource for Wall {
         #[unsafe(method(tableView:numberOfRowsInSection:))]
@@ -156,7 +174,7 @@ define_class!(
         #[unsafe(method(tableView:didSelectRowAtIndexPath:))]
         fn selected(&self, table: &UITableView, path: &NSIndexPath) {
             table.deselectRowAtIndexPath_animated(path, true);
-            if let Some(tap) = self.card(path).and_then(|card| card.tap) {
+            if let Some(tap) = touches::tap(self.card(path).and_then(|card| card.tap)) {
                 app::act(&tap, &Typed::default());
             }
         }
@@ -260,7 +278,11 @@ fn fill(cell: &UITableViewCell, card: Option<&Walled>, mtm: MainThreadMarker) {
         let look = UIButtonConfiguration::plainButtonConfiguration(mtm);
         look.setBaseForegroundColor(Some(&color(|p| p.text_muted)));
         look.setImage(UIImage::systemImageNamed(ns_string!("ellipsis")).as_deref());
-        let run = move || app::act(&more, &Typed::default());
+        let run = move || {
+            if let Some(more) = touches::more(Some(more.clone())) {
+                app::act(&more, &Typed::default());
+            }
+        };
         let tap = action("", None, run, mtm);
         let button = UIButton::buttonWithConfiguration_primaryAction(&look, Some(&tap));
         button.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(TARGET, TARGET)));
@@ -275,6 +297,25 @@ fn fill(cell: &UITableViewCell, card: Option<&Walled>, mtm: MainThreadMarker) {
     cell.setAccessibilityLabel(spoken.as_deref(), mtm);
     let can_tap = card.is_some_and(|card| card.tap.is_some());
     cell.setAccessibilityTraits(if can_tap { button } else { plain }, mtm);
+}
+
+impl Aimed for Wall {
+    fn stands(&self) -> Vec<aim::Place> {
+        let Some(parts) = self.ivars().parts.get() else {
+            return vec![];
+        };
+        let name = |at: usize| self.ivars().keys.borrow().get(at).map(|(id, _)| *id);
+        touches::places(&parts.table, 0, name)
+    }
+
+    fn instead(&self, id: i64) -> Instead {
+        let card = self.named(id);
+        card.map_or_else(Instead::default, |card| Instead {
+            tap: card.tap,
+            more: card.more,
+            ..Instead::default()
+        })
+    }
 }
 
 impl Wall {
@@ -306,6 +347,12 @@ impl Wall {
         let ivars = self.ivars();
         let at = usize::try_from(path.row()).ok()?;
         let id = ivars.keys.borrow().get(at)?.0;
+        self.named(id)
+    }
+
+    /// The card with this name in the column in view.
+    fn named(&self, id: i64) -> Option<Walled> {
+        let ivars = self.ivars();
         let column = ivars.column.borrow().clone();
         let now = {
             let wall = ivars.wall.borrow();
@@ -318,7 +365,12 @@ impl Wall {
 
     /// What a long press on this row opens. Nothing on a card that is only being made.
     fn menu_at(&self, path: &NSIndexPath) -> Option<Retained<UIContextMenuConfiguration>> {
-        let card = self.card(path)?.card?;
+        // It goes on as a tap if there is none, so the touch isn't over.
+        let card = match touches::meant() {
+            Some(id) => self.named(id),
+            None => self.card(path),
+        };
+        let card = card?.card?;
         let mtm = self.mtm();
         let account = self.ivars().account;
         let build = RcBlock::new(move |_: NonNull<NSArray<UIMenuElement>>| -> *mut UIMenu {
@@ -338,7 +390,10 @@ impl Wall {
 
     /// What a finger takes along from this row.
     fn lift(&self, path: &NSIndexPath) -> Retained<NSArray<UIDragItem>> {
-        let Some(card) = self.card(path).filter(|card| card.card.is_some()) else {
+        // The table can only lift the one that lies there.
+        let is_meant = touches::meant().is_none();
+        let card = self.card(path);
+        let Some(card) = card.filter(|card| is_meant && card.card.is_some()) else {
             return NSArray::new();
         };
         let title = string(&card.tile.title);
@@ -418,6 +473,7 @@ impl Wall {
             sifted: Line::new(|p| p.text_muted, 0, mtm),
             strip,
             heads,
+            touches: Touches::on(self, &table, mtm),
             table,
             add,
         };
@@ -453,6 +509,13 @@ impl Wall {
         NSLayoutConstraint::activateConstraints(&NSArray::from_retained_slice(&limits), mtm);
         let is_first = self.ivars().parts.set(parts).is_ok();
         assert!(is_first, "viewDidLoad runs once");
+    }
+
+    /// Somebody has scrolled the cards.
+    fn has_gone(&self) {
+        if let Some(parts) = self.ivars().parts.get() {
+            parts.touches.moved();
+        }
     }
 
     fn add(&self) {
@@ -492,6 +555,8 @@ impl Wall {
         let Some(parts) = ivars.parts.get() else {
             return;
         };
+        // A line above them can come or go too.
+        parts.touches.before();
         let status = ivars.view.borrow().status.clone();
         let is_new = parts.status.say(status.as_deref());
         let is_seen = parts.table.window().is_some();
@@ -583,6 +648,10 @@ impl Wall {
             return;
         }
         let is_other = *ivars.column.borrow() != column;
+        // Another column is what somebody has just chosen.
+        if !is_other && *ivars.keys.borrow() != new && parts.touches.holds() {
+            return;
+        }
         ivars.column.replace(column);
         let old = ivars.keys.replace(new.clone());
         if !is_other && old == new {
@@ -595,6 +664,9 @@ impl Wall {
             if is_other && !new.is_empty() {
                 let top = UITableViewScrollPosition::Top;
                 table.scrollToRowAtIndexPath_atScrollPosition_animated(&path(0), top, false);
+            }
+            if is_other {
+                parts.touches.moved();
             }
             return;
         };

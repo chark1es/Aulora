@@ -9,6 +9,7 @@ use aulora_api::{
 };
 use aulora_backend::{Caller, Result, State, modules, query};
 use serde_json::Value;
+use sqlx::AssertSqlSafe;
 use std::collections::HashMap;
 use support::{Fixture, server};
 
@@ -18,7 +19,7 @@ const VIEW: i64 = 1;
 const SEND: i64 = 4096;
 
 async fn sql(server: &Fixture, text: &str) {
-    sqlx::raw_sql(text)
+    sqlx::raw_sql(AssertSqlSafe(text))
         .execute(server.state.pool())
         .await
         .unwrap();

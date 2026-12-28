@@ -30,6 +30,11 @@ extern "C" {
     fn copy(this: &Copied) -> MediaStreamTrack;
 }
 
+/// Another handle to the same device, which goes on until it is stopped itself.
+pub fn copied(track: &MediaStreamTrack) -> MediaStreamTrack {
+    track.unchecked_ref::<Copied>().copy()
+}
+
 /// Makes the track that is sent from the one that a device gives.
 pub trait Shaper {
     /// Once this goes, it is off.
@@ -414,7 +419,7 @@ impl Sending {
         let old = self.capture.as_ref()?;
         let capture = Capture {
             source: old.source,
-            track: old.track.unchecked_ref::<Copied>().copy(),
+            track: copied(&old.track),
             width: old.width,
             height: old.height,
             rate: old.rate,

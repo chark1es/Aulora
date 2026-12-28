@@ -13,7 +13,7 @@ use aulora_api_client::News;
 use aulora_client_chat::unread::Total;
 
 use crate::{
-    Back, Choices, Cue, Edit, Host, Inbox, Outcome, Place, Settings, Step, View,
+    Back, Choices, Cue, Edit, Host, Inbox, Notice, Outcome, Place, Settings, Step, View,
     account::{Cx, One, Shared},
     choices::{One as Single, split},
     table::Table,
@@ -252,6 +252,28 @@ impl Notices {
             one.take_back(route, cx);
         });
         self.finish(accounts, step, now)
+    }
+
+    /// What [`Notices::tell`] would show at the moment `at`, by this device's clock, for a system
+    /// that takes a notice beforehand and shows it while the app is stopped. Nothing if this device
+    /// is quiet then, or if what the person chose keeps it back. It changes nothing.
+    ///
+    /// Look again whenever something of that is different, and hand over all of them anew: nobody
+    /// here takes them away. Before [`Choices::is_known`] nobody can say which there are.
+    pub fn later(
+        &self,
+        accounts: &dyn Host,
+        number: u64,
+        route: &str,
+        said: (&str, &str),
+        at: i64,
+        now: Now,
+    ) -> Option<Notice> {
+        let account = accounts.account(number)?;
+        let server = account.server_time(now.ticks).unwrap_or(now.unix);
+        let one = self.ones.get(&number)?;
+        let times = (at, at + (server - now.unix));
+        one.later(account, &self.shared, route, said, times)
     }
 
     /// This person doesn't want to answer the call. So they didn't miss it.

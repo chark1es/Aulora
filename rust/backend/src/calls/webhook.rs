@@ -1,10 +1,10 @@
 //! LiveKit says that something happened in a room. It is only a hint to look:
 //! what counts is what LiveKit answers when [`rooms`](super::rooms) asks it. So a
 //! webhook that comes twice, late, in the wrong order or never does no harm.
-use super::{livekit::LiveKit, rooms::Room, rooms_prefix};
-use crate::{Ctx, Error, Result, State};
+use super::{MAX_WEBHOOK, livekit::LiveKit, rooms::Room, rooms_prefix};
+use crate::{Address, Ctx, Error, Result, State, http::taken};
 use axum::{
-    body::Bytes,
+    body::Body,
     extract::State as Shared,
     http::{HeaderMap, StatusCode, header},
 };
@@ -25,18 +25,20 @@ struct About {
 
 pub(super) async fn receive(
     Shared(state): Shared<State>,
+    address: Address,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Result<StatusCode> {
     let livekit = LiveKit::of(&state).ok_or_else(Error::not_found)?;
     let signature = headers
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
-        .unwrap_or_default();
-    if !livekit.signed(signature, &body, state.now()) {
+        .ok_or_else(Error::sign_in)?;
+    let sent = taken(&state, &address, body, MAX_WEBHOOK).await?;
+    if !livekit.signed(signature, &sent.bytes, state.now()) {
         return Err(Error::sign_in());
     }
-    let notice: Notice = serde_json::from_slice(&body)
+    let notice: Notice = serde_json::from_slice(&sent.bytes)
         .map_err(|_| Error::invalid("The event has missing or malformed fields."))?;
     let started = notice.event == "room_started";
     let matters = started

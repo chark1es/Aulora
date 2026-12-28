@@ -328,3 +328,41 @@ both!(rt6_a_file_linked_again_keeps_its_pins, |shared| {
     assert_eq!(again.head_bytes().await, pdf("synthetic-C"));
     assert_eq!(world.head_bytes().await, pdf(U));
 });
+
+/// The link counts as Theo's, and he ends it. What Mira hears, whose account it uses.
+async fn told_to_the_holder(world: &World) -> Vec<String> {
+    sqlx::query("UPDATE drive_links SET owner='theo' WHERE id=$1")
+        .bind(&world.link)
+        .execute(&world.base.pool)
+        .await
+        .unwrap();
+    let theo = world.base.actor("theo").await;
+    let shown = world.engine.status(&theo, &world.link).await.unwrap();
+    let seen = shown.ending.expect("he linked it");
+    let done = world.engine.end_link(&theo, &world.link, seen);
+    done.await.unwrap();
+    world.run().await;
+    let ended = |lines: &Vec<String>| lines[0].contains("ended the link");
+    assert!(!world.base.inboxes.of("theo", "access").iter().any(ended));
+    let mut told = world.base.inboxes.of("mira", "access");
+    told.retain(ended);
+    assert_eq!(told.len(), 1, "{told:?}");
+    told.remove(0)
+}
+
+both!(the_holder_hears_of_a_copy_that_stays_shared, |shared| {
+    let (world, copy) = copied(shared, |world| {
+        let file = &world.drive_file;
+        world.fake.allow(file, user("vera"), Role::Reader);
+    })
+    .await;
+    let told = told_to_the_holder(&world).await;
+    assert_eq!(told.len(), 2, "{told:?}");
+    for words in ["a copy in your Google Drive", "stays shared", "delete it"] {
+        assert!(told[1].contains(words), "{words}: {told:?}");
+    }
+    assert_eq!(world.fake.seen_by(&copy), ["vera@example.test Reader"]);
+
+    let plain = World::new(shared).await;
+    assert_eq!(told_to_the_holder(&plain).await.len(), 1, "there is none");
+});

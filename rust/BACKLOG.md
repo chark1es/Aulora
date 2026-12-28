@@ -21,6 +21,10 @@ The measurements above still decide whether it is enough.
 - **A film or a recording plays once all of it is here**, and its row shows how far that is. To play it while it loads,
   each system's player would need a source of its own that waits for the missing parts.
 
+- **Exact reminders on Android.** From Android 12 on, a reminder of someone's own event comes in the ten minutes before
+  its moment, and waits while the phone sleeps deeply. Exact alarms need `SCHEDULE_EXACT_ALARM`, which people have to
+  switch on in Android's settings, or `USE_EXACT_ALARM`, for which Google Play has rules. Left out for 2.0.
+
 - **Typing in a very long note on the phones, before 2.0.** In the part that both share, a letter takes 1.1 ms and a
   pause 3.0 ms on GitHub's machine. On the iPhone's simulator, a letter took 257 ms more in 500 paragraphs than in one,
   because the whole text was laid out again. A long text scrolls by itself now, and the check with a server fails if a
@@ -319,28 +323,17 @@ these are called, and this is best done together with it.
   in one build, `rustls` can't choose and ends the app at the first connection.
 - The sound and pictures of calls are encrypted by libwebrtc, which this doesn't change.
 
-## Many devices that check all their streams (M5 benchmark)
+## Many devices at once (M5 benchmark)
 
-A change that names nobody, such as switching calls off, concerns every socket, and each quiet one also looks every 30
-seconds. A desktop follows up to 180 streams in a large workspace. Until 28 December each stream was authorized in a
-transaction of its own. Since then a socket checks all of them in one, and channels with a few queries together.
-[Rust devices](../.github/workflows/rust-devices.yml) measures both states: how long the devices are held up, and how
-many transactions it takes. Record its numbers with the benchmark of M5.
+A change that concerns everybody holds up 1,000 devices for 0.6 seconds at most, and
+[all goals are met](evidence/m5/devices.md). Still to be measured: how long it takes until all devices have opened what
+they follow after an update of the server. Put the label `rust-devices` on a pull request, and record the numbers there.
 
-**What would be good enough**, written down before anything was measured. For 1,000 devices on a machine of CI, with
-four processors and Postgres on the same one:
+## Half-sent messages on many sockets
 
-| Number | Good enough | Why |
-| --- | --- | --- |
-| A device is held up, 95% | 3 seconds | As long as a revoking command waits anyway. Longer looks as if the app hangs |
-| The same, all | 8 seconds | An app that sent something and hears nothing for 10 seconds takes the connection for lost and makes a new one. Then all of them would begin again |
-| Somebody else is answered meanwhile, 95% | 500 ms | One change must not slow down people who have nothing to do with it |
-| The same, all | 2 seconds | Beyond 5 the server says that it is busy |
-| Transactions at rest | 1,000 a second, one for each device | Each takes about 2 ms, so this keeps 2 of 32 connections busy. With 181 checks for each device every 30 seconds it was about 6,000 by calculation, and with one it is about 35 |
-| Closed sockets | None | The measurement fails then. A single check that waits for more than 2 seconds closes its socket |
-
-If 200 devices miss one of these, it has to be fixed before 2.0. If only 1,000 do, the largest size that holds goes into
-the guide for operators, and the fix can follow.
+After 2.0. A signed-in account can hold 64 MiB with half-sent messages on 64 sockets, because a socket takes commands of
+up to 1 MiB. Taking large commands only over HTTP would close it, where a request needs a place before it is taken in,
+but that changes the protocol.
 
 ## The bundled push relay serves no UnifiedPush
 

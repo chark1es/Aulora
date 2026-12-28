@@ -17,7 +17,7 @@ use aulora_api::{
 };
 use aulora_crypto::{Context, scope};
 use serde_json::json;
-use sqlx::{PgConnection, Row as _, postgres::PgRow};
+use sqlx::{AssertSqlSafe, PgConnection, Row as _, postgres::PgRow};
 use std::time::{Duration, SystemTime};
 
 /// Transcripts in one answer, and lines.
@@ -70,10 +70,10 @@ pub(super) async fn newest(
     before: Option<(i64, &Id)>,
     limit: i64,
 ) -> Result<Vec<Row>> {
-    let rows = sqlx::query(&format!(
+    let rows = sqlx::query(AssertSqlSafe(format!(
         "{ROW} WHERE $1::bigint IS NULL OR (t.started_at, t.id) < ($1, $2)
          ORDER BY t.started_at DESC, t.id DESC LIMIT $3"
-    ))
+    )))
     .bind(before.map(|(at, _)| at))
     .bind(before.map(|(_, id)| id.as_str()))
     .bind(limit)
@@ -84,7 +84,7 @@ pub(super) async fn newest(
 
 pub(super) async fn named(db: &mut PgConnection, ids: &[Id]) -> Result<Vec<Row>> {
     let ids: Vec<&str> = ids.iter().map(Id::as_str).collect();
-    let rows = sqlx::query(&format!("{ROW} WHERE t.id = ANY($1)"))
+    let rows = sqlx::query(AssertSqlSafe(format!("{ROW} WHERE t.id = ANY($1)")))
         .bind(ids)
         .fetch_all(db)
         .await?;
@@ -130,11 +130,11 @@ pub(super) async fn lines(
     after: Option<LineCursor>,
     limit: i64,
 ) -> Result<Vec<Stored>> {
-    let rows = sqlx::query(&format!(
+    let rows = sqlx::query(AssertSqlSafe(format!(
         "{LINE} WHERE l.transcript_id = $1
          AND ($2::bigint IS NULL OR (l.start_ms, l.place) > ($2, $3))
          ORDER BY l.start_ms, l.place LIMIT $4"
-    ))
+    )))
     .bind(transcript.as_str())
     .bind(after.map(|after| after.start_ms))
     .bind(after.map(|after| after.place))
@@ -151,9 +151,9 @@ pub(super) async fn last_lines(
     transcript: &Id,
     limit: i64,
 ) -> Result<Vec<Line>> {
-    let rows = sqlx::query(&format!(
+    let rows = sqlx::query(AssertSqlSafe(format!(
         "{LINE} WHERE l.transcript_id = $1 ORDER BY l.start_ms DESC, l.place DESC LIMIT $2"
-    ))
+    )))
     .bind(transcript.as_str())
     .bind(limit)
     .fetch_all(db)
@@ -168,7 +168,7 @@ pub(super) async fn named_lines(
     ids: &[Id],
 ) -> Result<Vec<Line>> {
     let ids: Vec<&str> = ids.iter().map(Id::as_str).collect();
-    let rows = sqlx::query(&format!("{LINE} WHERE l.id = ANY($1)"))
+    let rows = sqlx::query(AssertSqlSafe(format!("{LINE} WHERE l.id = ANY($1)")))
         .bind(ids)
         .fetch_all(db)
         .await?;

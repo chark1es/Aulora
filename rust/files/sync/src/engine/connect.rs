@@ -4,7 +4,7 @@
 
 use super::{
     Engine,
-    access::{DISCONNECTED, MOVED, PICK_AGAIN, RESUMABLE},
+    access::{DISCONNECTED, GOOGLE_NOW, MOVED, PICK_AGAIN, REFUSED, RESUMABLE},
     call::{Budget, Held, point},
     drain::Log,
 };
@@ -387,6 +387,7 @@ impl<D: Drive, S: ObjectStore> Engine<D, S> {
         for why in RESUMABLE.into_iter().chain([DISCONNECTED, PICK_AGAIN]) {
             store::lift(&mut db, &link.id, why, at).await?;
         }
+        store::lift_those(&mut db, &link.id, REFUSED, at).await?;
         // What paused over it is due again.
         sqlx::query("UPDATE drive_jobs SET state='done' WHERE link_id=$1 AND state='paused'")
             .bind(&link.id)
@@ -405,7 +406,7 @@ fn refuses(link: &Link, found: &Metadata, moved: bool) -> Option<&'static str> {
     if found.trashed {
         Some("the Drive file is in the trash")
     } else if found.google_native {
-        Some("the Drive file is a Google document")
+        Some(GOOGLE_NOW)
     } else if found.drive_id != link.drive_id && !moved {
         Some(MOVED)
     } else {
