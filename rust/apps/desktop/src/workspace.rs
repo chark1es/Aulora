@@ -9,6 +9,7 @@ use crate::{
 use aulora_account::{Account, Entry, Group, GroupKind, Standing};
 use aulora_api::{Id, chat::Unread};
 use aulora_client_chat::unread::label;
+use aulora_desktop_people::{begin, home};
 use aulora_ui_gpui::{
     Field,
     features::{Feature, Host, Manifest, Place, Screen},
@@ -376,6 +377,24 @@ impl WorkspaceView {
         )
     }
 
+    /// A button to one of the pages about people.
+    fn way(
+        &self,
+        name: &str,
+        words: &'static str,
+        route: fn() -> Option<Route>,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let id = self.host.control_id(&format!("workspace.{name}"));
+        kit::button(self.host.colors(cx), id, words, Kind::Other, true)
+            .px_2()
+            .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
+                if let Some(route) = route() {
+                    this.host.open(&route, place_of(event, cx), w, cx);
+                }
+            }))
+    }
+
     /// The way to everything that waits. It is always there, so that the list doesn't jump.
     fn for_you(&self, account: &Account, cx: &Context<Self>) -> Stateful<Div> {
         let count = self.people.read(cx).waiting(account).for_you;
@@ -449,6 +468,14 @@ impl WorkspaceView {
                 }))
         });
         kit::side_list(colors, id("list"), "Conversations")
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .mb_2()
+                    .child(self.way("new", "New conversation", begin, cx))
+                    .child(self.way("people", "People", home, cx)),
+            )
             .child(self.filter.show_bare(colors, w, cx))
             .children(for_you)
             .children(past)

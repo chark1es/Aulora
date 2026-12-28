@@ -913,12 +913,14 @@ dependencies = [
  "aulora-conversation",
  "aulora-desktop-board",
  "aulora-desktop-notes",
+ "aulora-desktop-people",
  "aulora-drive-gpui",
  "aulora-feature",
  "aulora-for-you",
  "aulora-from-1x",
  "aulora-local-files",
  "aulora-media",
+ "aulora-people",
  "aulora-player",
  "aulora-preferences",
  "aulora-prose",
@@ -983,6 +985,26 @@ dependencies = [
  "aulora-workspace",
  "gpui",
  "jiff 0.2.46",
+ "serde_json",
+]
+
+[[package]]
+name = "aulora-desktop-people"
+version = "0.1.0"
+dependencies = [
+ "aulora-account",
+ "aulora-api",
+ "aulora-api-client",
+ "aulora-client-avatars",
+ "aulora-feature",
+ "aulora-local-files",
+ "aulora-people",
+ "aulora-storage",
+ "aulora-tokens",
+ "aulora-ui-gpui",
+ "aulora-workspace",
+ "gpui",
+ "image",
  "serde_json",
 ]
 
@@ -1331,6 +1353,18 @@ dependencies = [
  "serde",
  "serde_json",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "aulora-people"
+version = "0.1.0"
+dependencies = [
+ "aulora-account",
+ "aulora-api",
+ "aulora-api-client",
+ "aulora-client-avatars",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

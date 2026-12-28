@@ -54,7 +54,7 @@ Each one is a PR with tests for refusal, retry, two windows, a restart and acces
 | **3. Workspace** (built) | The real name of the workspace, its categories, channels and conversations with their counts, current while others change them. Someone who is not in the workspace gets the way in: invite, request, or joining | 2 |
 | **4. Reading** (built) | A channel with its messages, older ones on the way up, threads, who is typing, where the unread ones begin. Cached content at once and offline | 3 |
 | **5. Writing** (built) | Send, answer, edit, delete, react, pin, mention. Drafts and unsent messages survive a crash. The question about unsent messages when quitting goes away | 4 |
-| **6. Finding** (built, but Jump doesn't offer people one has no conversation with) | Search over all that one may read, Jump to people and channels, links to messages | 4 |
+| **6. Finding** (built. Jump offers only people one has a conversation with, and the section People has everybody) | Search over all that one may read, Jump to people and channels, links to messages | 4 |
 | **7. Notices** | System notices and badges, with do not disturb and the choices for each channel. For you | 4 |
 | **8. The rest of the account** | Profile, picture, status, second factor, providers, workspace settings that a member has | 3 |
 
