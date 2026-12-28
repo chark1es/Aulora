@@ -722,7 +722,8 @@ impl Desktop {
         }
     }
 
-    /// Whether there is a call, also if only its own window is open.
+    /// Whether there is a call, or somebody is just joining one. The menus only know of it once
+    /// the server has let them in.
     fn in_call(&self, cx: &App) -> bool {
         let calling = self.calling.get();
         self.call(cx).active || calling.is_some_and(|calling| calling.read(cx).is_busy())

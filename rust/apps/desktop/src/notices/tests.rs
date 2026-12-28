@@ -2,6 +2,7 @@
 //! platform the system.
 use super::*;
 use crate::chat::tests::{Stage, message};
+use crate::update::tests as update;
 use aulora_api::Server;
 use aulora_client_notices::{Kind, Place, Sounds};
 use gpui::{SystemNotificationResponse, TestAppContext, VisualTestContext};
@@ -236,6 +237,28 @@ fn signing_out_takes_its_notices_away(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert!(cx.delivered_system_notifications().is_empty());
+}
+
+/// A click on a notice of the version before would lead nowhere.
+#[gpui::test]
+fn a_restart_takes_the_notices_away(cx: &mut TestAppContext) {
+    let mut stage = Stage::new(cx);
+    know(&mut stage, cx);
+    go(&stage, "for-you", cx);
+    let updating = cx.update(|cx| update::offered(&stage.desktop, cx));
+    mention(&mut stage, cx);
+    stage.name_everyone(cx);
+    assert_eq!(cx.delivered_system_notifications().len(), 1);
+    let mut restarts = cx.expect_restart();
+    cx.update(|cx| stage.desktop.request_restart(cx));
+    cx.run_until_parked();
+    // Until the new version is in its place, this one can go on after all.
+    assert_eq!(cx.delivered_system_notifications().len(), 1);
+    assert_eq!(restarts.try_recv(), Ok(None));
+    cx.update(|cx| update::exchange(&updating, cx));
+    cx.run_until_parked();
+    assert!(cx.delivered_system_notifications().is_empty());
+    assert!(restarts.try_recv().unwrap().is_some());
 }
 
 /// Where 1.x has left its sounds, and 2.0 keeps its settings.

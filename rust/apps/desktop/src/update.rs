@@ -392,6 +392,7 @@ impl Render for UpdatesView {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::desktop::Desktop;
     use aulora_client_update::{Offer, Package, Problem};
     use gpui::TestAppContext;
 
@@ -416,6 +417,21 @@ pub(crate) mod tests {
             updating.hear(found("2.0.1"), true, cx);
             updating.hear(Event::Loaded(Ok(())), true, cx);
         });
+    }
+
+    /// A newer version is loaded, and somebody has heard of it.
+    pub fn offered(desktop: &Rc<Desktop>, cx: &mut App) -> Entity<Updating> {
+        let updating = played(cx);
+        desktop.keep_updated(updating.clone(), cx);
+        make_ready(&updating, cx);
+        updating.update(cx, |updating, _| updating.take_news());
+        updating
+    }
+
+    /// The new version is in its place now.
+    pub fn exchange(updating: &Entity<Updating>, cx: &mut App) {
+        let done = Event::Installed(Ok(Done::Restart(None)));
+        updating.update(cx, |updating, cx| updating.hear(done, true, cx));
     }
 
     #[test]

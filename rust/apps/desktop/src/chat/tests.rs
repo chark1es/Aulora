@@ -10,6 +10,7 @@ use crate::{
         tests::{BUSY, start, type_in, windows},
     },
     people::id_of,
+    update::tests as update,
 };
 use aulora_account::{Bytes, Do, Event, Kept, Saved, fixtures};
 use aulora_api::{
@@ -20,6 +21,7 @@ use aulora_api::{
 };
 use aulora_api_client::{Origin, Reply, Secret};
 use aulora_client_chat::{text::Unsendable, unread::Total};
+use aulora_client_update::Phase;
 use aulora_ui_gpui::Shell;
 use gpui::{KeyUpEvent, Keystroke, TestAppContext, VisualTestContext, WindowHandle};
 use jiff::civil::date;
@@ -909,6 +911,61 @@ fn the_app_asks_while_something_is_on_its_way(cx: &mut TestAppContext) {
     BUSY.set(None);
     quit(cx);
     assert!(!cx.has_pending_prompt() && crate::session::has_agreed());
+}
+
+#[gpui::test]
+fn a_restart_asks_while_something_is_on_its_way(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let updating = cx.update(|cx| update::offered(&stage.desktop, cx));
+    let phase = |cx: &mut TestAppContext| updating.read_with(cx, |it, _| it.phase());
+    let restart = |cx: &mut TestAppContext| {
+        cx.update(|cx| stage.desktop.request_restart(cx));
+        cx.run_until_parked();
+    };
+    let answer = |button: &str, cx: &mut TestAppContext| {
+        cx.simulate_prompt_answer(button);
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt());
+    };
+    BUSY.set(Some("A card is still being moved."));
+    restart(cx);
+    let (question, detail) = cx.pending_prompt().unwrap();
+    assert_eq!(question, "Restart Aulora before everything has arrived?");
+    assert_eq!(detail, "A card is still being moved.");
+    answer("Cancel", cx);
+    assert_eq!(phase(cx), Phase::Ready);
+
+    restart(cx);
+    answer("Restart anyway", cx);
+    assert_eq!(phase(cx), Phase::Installing);
+    let mut restarts = cx.expect_restart();
+    assert_eq!(restarts.try_recv(), Ok(None), "it isn't in its place yet");
+    // It says how far it is, and somebody has agreed to that already.
+    BUSY.set(Some("The card is almost there."));
+    cx.update(|cx| update::exchange(&updating, cx));
+    cx.run_until_parked();
+    assert!(restarts.try_recv().unwrap().is_some());
+}
+
+#[gpui::test]
+fn what_begins_during_an_update_keeps_the_app_open(cx: &mut TestAppContext) {
+    let stage = Stage::new(cx);
+    let updating = cx.update(|cx| update::offered(&stage.desktop, cx));
+    // Nothing to ask about.
+    cx.update(|cx| stage.desktop.request_restart(cx));
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    assert_eq!(
+        updating.read_with(cx, |it, _| it.phase()),
+        Phase::Installing
+    );
+    // The system can ask for a password meanwhile, and that can take long.
+    BUSY.set(Some("A card is still being moved."));
+    let mut restarts = cx.expect_restart();
+    cx.update(|cx| update::exchange(&updating, cx));
+    cx.run_until_parked();
+    assert_eq!(restarts.try_recv(), Ok(None));
+    assert!(!crate::session::has_agreed());
 }
 
 #[gpui::test]
